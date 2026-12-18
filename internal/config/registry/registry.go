@@ -79,12 +79,14 @@ const SlotName = ""
 var ErrUnknownType = errors.New("unknown Policy type")
 
 // ErrNoBodyOracle reports Phase selection for an authz.cel Policy with a
-// rule but no BodyOracle. Without the oracle the registry cannot tell an
-// onRequestBody rule from an onRequestHeaders one, and a silent
-// onRequestHeaders fallback would run a body rule before the body exists
-// and hide its body read from the cache guardrail (RZ-CFG-038). Every
-// binary links the CEL compiler, so this is a programming error.
-var ErrNoBodyOracle = errors.New("authz.cel Phase selection needs a BodyOracle")
+// rule but no BodyOracle, or for an authz.opa or authz.cedar Policy with
+// inline policies but no EngineBody. Without the oracle the registry
+// cannot tell an onRequestBody Policy from an onRequestHeaders one, and a
+// silent onRequestHeaders fallback would run a body rule before the body
+// exists and hide its body read from the cache guardrail (RZ-CFG-038).
+// Every binary links the CEL compiler and the engine checks, so this is a
+// programming error.
+var ErrNoBodyOracle = errors.New("authz Phase selection needs a BodyOracle")
 
 // selector names how a type's Phases at one attachment follow from its
 // config (Phase selection).
@@ -96,9 +98,11 @@ const (
 	// selAuthzCEL runs onRequestBody when config.rule references
 	// request.body, else onRequestHeaders.
 	selAuthzCEL
-	// selHeadersOnly runs onRequestHeaders only: authz.opa and
-	// authz.cedar until their body analysis lands (M2).
-	selHeadersOnly
+	// selAuthzEngine runs onRequestBody when an authz.opa or authz.cedar
+	// Policy reads the request body, else onRequestHeaders: a bundle
+	// declares it with readsBody, inline policies are analyzed
+	// (EngineBody).
+	selAuthzEngine
 	// selHeaders runs the request-op Phase iff request ops exist and the
 	// response-op Phase iff response ops exist.
 	selHeaders
@@ -258,9 +262,9 @@ func newConfig[T any]() func() any { return func() any { return new(T) } }
 
 // table builds foundation pack section 10 row by row. Rows that list
 // several types are expanded in their listed order. Served is true exactly
-// for the types this release builds: those of M1 and auth.jwt-sign and
-// authz.geoip, of the milestone in progress; plugin, authz.opa,
-// authz.cedar, auth.upstream-sigv4 and ai.* are RZ-CFG-040.
+// for the types this release builds: those of M1 and auth.jwt-sign,
+// authz.opa, authz.cedar and authz.geoip, of the milestone in progress;
+// plugin, auth.upstream-sigv4 and ai.* are RZ-CFG-040.
 func table() []Entry {
 	const (
 		closed = v1alpha1.FailureModeClosed
@@ -284,10 +288,10 @@ func table() []Entry {
 		}
 	}
 	// authz is the shared row shape of authz.*.
-	authz := func(t v1alpha1.PolicyType, ps phase.Set, sel selector, served bool, planned string, cfg func() any) Entry {
+	authz := func(t v1alpha1.PolicyType, ps phase.Set, sel selector, planned string, cfg func() any) Entry {
 		return Entry{
 			Type: t, Class: phase.ClassAuthz, Phases: ps, Scopes: gr, Slot: SlotName,
-			DefaultFailureMode: closed, ClosedOnly: true, Served: served, Planned: planned, NewConfig: cfg, sel: sel,
+			DefaultFailureMode: closed, ClosedOnly: true, Served: true, Planned: planned, NewConfig: cfg, sel: sel,
 		}
 	}
 	// upstreamAuth is the shared row of auth.upstream-*.
@@ -309,11 +313,11 @@ func table() []Entry {
 			Scopes: routeOnly, Slot: SlotName, DefaultFailureMode: closed, ClosedOnly: true, Served: true, Planned: m2,
 			NewConfig: newConfig[v1alpha1.AuthJWTSignConfig](),
 		},
-		authz(v1alpha1.PolicyTypeAuthzCEL, headersAnd, selAuthzCEL, true, m1, newConfig[v1alpha1.AuthzCELConfig]()),
-		authz(v1alpha1.PolicyTypeAuthzOPA, headersAnd, selHeadersOnly, false, m2, newConfig[v1alpha1.AuthzOPAConfig]()),
-		authz(v1alpha1.PolicyTypeAuthzCedar, headersAnd, selHeadersOnly, false, m2, newConfig[v1alpha1.AuthzCedarConfig]()),
-		authz(v1alpha1.PolicyTypeAuthzIP, reqHeaders, selFixed, true, m1, newConfig[v1alpha1.AuthzIPConfig]()),
-		authz(v1alpha1.PolicyTypeAuthzGeoIP, reqHeaders, selFixed, true, m2, newConfig[v1alpha1.AuthzGeoIPConfig]()),
+		authz(v1alpha1.PolicyTypeAuthzCEL, headersAnd, selAuthzCEL, m1, newConfig[v1alpha1.AuthzCELConfig]()),
+		authz(v1alpha1.PolicyTypeAuthzOPA, headersAnd, selAuthzEngine, m2, newConfig[v1alpha1.AuthzOPAConfig]()),
+		authz(v1alpha1.PolicyTypeAuthzCedar, headersAnd, selAuthzEngine, m2, newConfig[v1alpha1.AuthzCedarConfig]()),
+		authz(v1alpha1.PolicyTypeAuthzIP, reqHeaders, selFixed, m1, newConfig[v1alpha1.AuthzIPConfig]()),
+		authz(v1alpha1.PolicyTypeAuthzGeoIP, reqHeaders, selFixed, m2, newConfig[v1alpha1.AuthzGeoIPConfig]()),
 		{
 			Type: v1alpha1.PolicyTypeRateLimit, Class: phase.ClassAdmission, Phases: reqHeaders, Scopes: gr,
 			Slot: SlotName, DefaultFailureMode: open, Served: true, Planned: m1,

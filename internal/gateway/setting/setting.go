@@ -341,8 +341,9 @@ type Settings struct {
 	// source's default, 60 s (target).
 	OCIPollInterval time.Duration
 	// RegistryAuthFile is RURALZ_REGISTRY_AUTH_FILE, "" without the
-	// setting; RegistryCredentials is the file read at start in ModeOCI,
-	// nil otherwise: anonymous pulls.
+	// setting; RegistryCredentials is the file read at start in either
+	// file mode, for OCI Revisions and policy artifacts, nil otherwise:
+	// anonymous pulls.
 	RegistryAuthFile    string
 	RegistryCredentials *signing.Credentials
 	// TrustPolicyFile is RURALZ_TRUST_POLICY_FILE, "" without the setting.
@@ -448,18 +449,24 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 	s.TrustPolicy = l.trustPolicy(ctx, s.TrustPolicyFile, get(EnvConfig))
 	s.OCIPollInterval = l.ociPollInterval(get(EnvOCIPollInterval))
 	s.RegistryAuthFile = l.absolute(EnvRegistryAuthFile, get(EnvRegistryAuthFile))
-	if s.Mode == ModeOCI && s.RegistryAuthFile != "" {
+	if s.Mode != ModeControl && s.RegistryAuthFile != "" {
 		creds, err := signing.ReadCredentialFile(s.RegistryAuthFile)
 		if err != nil {
 			l.fail(EnvRegistryAuthFile, err)
 		}
 		s.RegistryCredentials = creds
 	}
-	// The OCI settings serve OCI file mode; the trust policy file also
-	// serves Plugin artifacts, which no Bundle of this release fetches.
-	unused := []string{EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvOCIPollInterval}
-	if s.Mode == ModeOCI {
+	// In both file modes the trust policy file's plugins member and the
+	// registry credentials serve the policy artifacts of authz.opa and
+	// authz.cedar; the poll interval serves OCI file mode alone.
+	unused := []string{EnvEnrollmentTokenFile, EnvOCIPollInterval}
+	switch s.Mode {
+	case ModeFile:
+	case ModeOCI:
 		unused = []string{EnvEnrollmentTokenFile}
+	case ModeControl:
+		// A Control-mode Node pulls through Ruralz Control's relay.
+		unused = []string{EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvOCIPollInterval}
 	}
 	for _, name := range unused {
 		if get(name) != "" {

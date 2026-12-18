@@ -271,6 +271,11 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	for i, ds := range jds {
 		keep.add(stageJ, i, ds)
 	}
+	engines, eds, err := p.compileEngines(ctx, b, chains, in.files)
+	if err != nil {
+		return err
+	}
+	keep.add(stageJ, len(jds), eds)
 	if keep.full() {
 		res.stop(keep)
 		return nil
@@ -299,7 +304,7 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 			return nil
 		}
 	}
-	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Secrets: vres.Secrets, CEL: uses}
+	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Secrets: vres.Secrets, CEL: uses, Engines: engines}
 	res.Rendered = rendered
 	if in.online {
 		ds, err := p.Online(ctx, res.Validated)

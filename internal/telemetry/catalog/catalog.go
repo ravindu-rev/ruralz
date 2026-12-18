@@ -147,6 +147,8 @@ const (
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
 	ConfigRetiredSnapshots              = "ruralz_config_retired_snapshots"
+	ConfigEngineMemoryBytes             = "ruralz_config_engine_memory_bytes"
+	ConfigEngineEntities                = "ruralz_config_engine_entities"
 	SnapshotRetirementEndedTotal        = "ruralz_snapshot_retirement_ended_total"
 	ConfigSecretRotationFailuresTotal   = "ruralz_config_secret_rotation_failures_total" //nolint:gosec // G101: a metric name, not a credential.
 	NodeDegradedInfo                    = "ruralz_node_degraded_info"
@@ -299,6 +301,8 @@ func Families() []Family {
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},
 		{ConfigRetiredSnapshots, Gauge, BoundsNone, "{snapshots}", nil, ClassListener, false},
+		{ConfigEngineMemoryBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
+		{ConfigEngineEntities, Gauge, BoundsNone, "{entities}", nil, ClassListener, false},
 		{SnapshotRetirementEndedTotal, Counter, BoundsNone, "{requests}", nil, ClassListener, false},
 		{ConfigSecretRotationFailuresTotal, Counter, BoundsNone, "{failures}", []Label{{Name: "provider", Values: []string{"env", "file", "kubernetes", "vault"}}}, ClassListener, false},
 		{NodeDegradedInfo, Gauge, BoundsNone, "1", []Label{{Name: "reason", Values: ReasonNames()}}, ClassListener, false},

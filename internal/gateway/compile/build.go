@@ -99,6 +99,13 @@ type build struct {
 	shared       *shared
 	carry        carryOver
 
+	// policyEngines fills these: the compiled engine of each attached
+	// authz.opa and authz.cedar Policy by name, the policy artifact
+	// references, and the engines' Revision-wide use.
+	engines     map[string]*hub.CompiledEngine
+	artifacts   []string
+	engineUsage hub.UsageTotal
+
 	// compile fills these.
 	set           *upstream.Set
 	routes        []*snapshot.Route

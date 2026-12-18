@@ -145,9 +145,12 @@ func (b *build) result() *Compiled {
 		Routers: b.routers, Routes: b.routes, Consumers: b.consumers, Programs: b.builder.Build(),
 		Metrics: b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set,
 		StateStore: hs.Main, CacheStore: hs.Cache, Resources: res,
+		EngineMemoryBytes: b.engineUsage.MemoryBytes, EngineEntities: b.engineUsage.Entities,
 	}
+	retainer, _ := b.c.d.PolicyArtifacts.(Retainer)
 	return &Compiled{
 		Snapshot: s, Secrets: b.secrets, Upstreams: b.set, Warnings: b.warnings,
 		UpstreamConnections: b.upstreamConns, resolver: b.c.d.Secrets, opened: b.opened,
+		artifacts: b.artifacts, retainer: retainer,
 	}
 }

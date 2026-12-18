@@ -24,7 +24,7 @@ func TestNewRefusesIncompleteWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	full := func() Options {
-		return Options{Schemas: b.schemas, Views: b.views, CEL: b.cel, Checks: hub.Checks{}}
+		return Options{Schemas: b.schemas, Views: b.views, CEL: b.cel, Checks: hub.Checks{}, Engines: hub.Engines{}}
 	}
 	tests := []struct {
 		name string
@@ -62,7 +62,7 @@ func TestNewDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := New(Options{CEL: b.cel, Checks: hub.Checks{}})
+	p, err := New(Options{CEL: b.cel, Checks: hub.Checks{}, Engines: hub.Engines{}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

@@ -56,10 +56,12 @@ linters:
             # M2 modules; each has a Tech stack catalog row.
             - connectrpc.com/connect
             - github.com/aws/aws-sdk-go-v2/aws
+            - github.com/cedar-policy/cedar-go
             - github.com/hashicorp/go-hclog
             - github.com/hashicorp/go-metrics
             - github.com/hashicorp/raft
             - github.com/hashicorp/raft-boltdb/v2
+            - github.com/open-policy-agent/opa/v1
             - github.com/opencontainers/go-digest
             - github.com/opencontainers/image-spec
             - github.com/oschwald/maxminddb-golang/v2
@@ -143,6 +145,28 @@ linters:
           deny:
             - pkg: github.com/oschwald/maxminddb-golang
               desc: the MaxMind DB reader is confined to the authz.geoip Filter, which only ruralzd links; its check lives apart
+        # OPA's ast package, the Rego compiler, serves the offline check every
+        # binary runs; the evaluator and its store serve the authz.opa
+        # Filter, which only ruralzd links, since topdown links jwx v3.
+        opa:
+          files: ["$all", "!**/internal/filter/authz/opa/**"]
+          deny:
+            - pkg: github.com/open-policy-agent/opa
+              desc: OPA is confined to internal/filter/authz/opa and its check
+        opaevaluator:
+          files: ["$all", "!**/internal/filter/authz/opa/*.go"]
+          deny:
+            - pkg: github.com/open-policy-agent/opa/v1/rego
+              desc: the evaluator is the authz.opa Filter's, which only ruralzd links; the check uses ast alone
+            - pkg: github.com/open-policy-agent/opa/v1/topdown
+              desc: the evaluator is the authz.opa Filter's, which only ruralzd links; the check uses ast alone
+            - pkg: github.com/open-policy-agent/opa/v1/storage
+              desc: the data store is the authz.opa Filter's
+        cedar:
+          files: ["$all", "!**/internal/filter/authz/cedar/**"]
+          deny:
+            - pkg: github.com/cedar-policy/cedar-go
+              desc: cedar-go is confined to internal/filter/authz/cedar and its check
         awssigner:
           files: ["$all", "!**/internal/filter/auth/upstreamsigv4/**"]
           deny:

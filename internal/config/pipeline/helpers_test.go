@@ -60,6 +60,9 @@ func newPipeline(t testing.TB, o Options) *Pipeline {
 	if o.Checks == nil {
 		o.Checks = hub.Checks{}
 	}
+	if o.Engines == nil {
+		o.Engines = hub.Engines{}
+	}
 	p, err := New(o)
 	if err != nil {
 		t.Fatalf("New: %v", err)

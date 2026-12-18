@@ -119,10 +119,10 @@ func newSuite() (*suite, error) {
 		return nil, err
 	}
 	s := &suite{root: root, corpus: c, cel: compiler}
-	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
+	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
 		return nil, err
 	}
-	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: compiler}); err != nil {
+	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: compiler}); err != nil {
 		return nil, err
 	}
 	si, err := newStandIns()

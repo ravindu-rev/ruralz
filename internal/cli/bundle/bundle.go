@@ -171,7 +171,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
@@ -200,6 +202,13 @@ type Options struct {
 	// pipelineFunc builds the configuration pipeline of one run; nil is
 	// newPipeline. Tests set it.
 	pipelineFunc func(o Options) (*pipeline.Pipeline, error)
+	// artifacts fetches policy artifacts for the online stage of a run
+	// that has one (ruralz bundle build, ruralz bundle validate --online);
+	// nil without one.
+	artifacts hub.PolicyArtifacts
+	// env reads the environment and home directory the registry flags
+	// use; the zero Env reads the process's. Tests set it.
+	env ociclient.Env
 }
 
 // timer returns the configured clock, or the real one.
@@ -264,7 +273,8 @@ func newPipeline(o Options) (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	return pipeline.New(pipeline.Options{
-		Checks: checks.Table(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
+		Checks: checks.Table(), Engines: checks.Engines(), PolicyArtifacts: o.artifacts, CEL: c,
+		Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
 	})
 }
 

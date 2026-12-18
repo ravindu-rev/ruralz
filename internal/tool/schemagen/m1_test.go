@@ -250,6 +250,8 @@ func TestImpactClasses(t *testing.T) {
 		"AIProviderSpec.credentials":                        "ai,security",
 		"APIKey.secretRef":                                  "security",
 		"AuthJWTSignConfig.signingKey":                      "security",
+		"AuthzCedarConfig.bundle":                           "security",
+		"AuthzOPAConfig.bundle":                             "security",
 		"AuthMTLSConfig.caCertificate":                      "security",
 		"AuthMTLSConfig.crl":                                "security",
 		"AuthUpstreamOAuth2Config.clientSecret":             "security",
@@ -489,8 +491,10 @@ func TestPolicyConfigClosure(t *testing.T) {
 		"AuthBasicConfig":            false,
 		"AuthMTLSConfig":             false,
 		"AuthzCELConfig":             true,
-		"AuthzOPAConfig":             true,
-		"AuthzCedarConfig":           true,
+		"AuthzOPAConfig":             false, // every authz.opa field is registered
+		"AuthzCedarConfig":           false, // every authz.cedar field is registered
+		"CedarEntity":                false,
+		"CedarEntityUID":             false,
 		"AuthzIPConfig":              false,
 		"AuthzGeoIPConfig":           false,
 		"RateLimitConfig":            false, // every ratelimit field is registered

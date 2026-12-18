@@ -28,6 +28,9 @@ type rejection struct {
 	diags  diag.List
 	err    error
 	stack  []byte
+	// unavailable marks findings that are all policy artifacts whose
+	// registry did not answer (compile.ErrArtifactsUnavailable).
+	unavailable bool
 }
 
 // code returns the code of the first error, the rejection's code.
@@ -43,9 +46,14 @@ func (r rejection) code() string {
 // "Validation gate", last column): a secretRef that does not resolve
 // (RZ-CFG-026) or a State Store URL this Node refuses (RZ-CFG-042),
 // values only this Node resolves; a port that cannot be bound
-// (RZ-CFG-039); the compile deadline (RZ-CFG-044). Such a load is retried
-// until it activates or the source changes.
+// (RZ-CFG-039); the compile deadline (RZ-CFG-044); and policy artifacts
+// whose registry did not answer (RZ-CFG-054 with unavailable set), while a
+// digest mismatch or a signature that does not pass stays refused. Such a
+// load is retried until it activates or the source changes.
 func (r rejection) transient() bool {
+	if r.unavailable {
+		return true
+	}
 	errs := 0
 	for _, d := range r.diags {
 		if d.Severity == diag.SeverityWarning {

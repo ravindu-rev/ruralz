@@ -140,21 +140,92 @@ type AuthzCELConfig struct {
 	Rule string `json:"rule"`
 }
 
-// AuthzOPAConfig is the config of an authz.opa Policy, Planned (M2): exactly
-// one of an inline Rego module or a signed OCI policy artifact pinned by
-// digest, the query that decides, and inline data beside a module. Its
-// fields ship with the authz.opa Filter.
+// AuthzOPAConfig is the config of an authz.opa Policy: exactly one of an
+// inline Rego module and a signed OCI policy artifact pinned by digest, the
+// query that decides, inline data beside a module only, and readsBody
+// beside a bundle only; any other combination is RZ-CFG-005.
 // +ruralz:policyType=authz.opa
-// +ruralz:open
-type AuthzOPAConfig struct{}
+// +ruralz:exactlyOneOf=module,bundle
+// +ruralz:atMostOneOf=data,bundle
+// +ruralz:atMostOneOf=readsBody,module
+type AuthzOPAConfig struct {
+	// Module is an inline Rego module, compiled with the Revision; it may read only allowlisted pure built-ins, and a module that fails to compile is RZ-CFG-053.
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Module string `json:"module,omitempty"`
+	// Bundle is an OCI policy artifact holding Rego modules and data, pinned by digest, as in registry.example/policies/orders:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy (RZ-CFG-054).
+	// +ruralz:pattern=^[^\s@]+/[^\s@]+@sha256:[0-9a-f]{64}$
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Bundle string `json:"bundle,omitempty"`
+	// Query is the Rego reference that decides, such as data.ruralz.allow: only true allows, and false, undefined or a value that is not a boolean denies.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Query string `json:"query"`
+	// Data is an inline JSON document served as data, beside module only.
+	// +ruralz:since=1
+	Data map[string]any `json:"data,omitempty"`
+	// ReadsBody declares that the bundle's Rego reads input.request.body, so the Policy decides in onRequestBody, where the decoded request body is a gate; beside bundle only, since an inline module is analyzed instead.
+	// +ruralz:since=1
+	ReadsBody *bool `json:"readsBody,omitempty"`
+}
 
-// AuthzCedarConfig is the config of an authz.cedar Policy, Planned (M2):
-// exactly one of inline Cedar policy text or a signed OCI policy artifact
-// pinned by digest, and inline entities beside the policy text. Its fields
-// ship with the authz.cedar Filter.
+// AuthzCedarConfig is the config of an authz.cedar Policy: exactly one of
+// inline Cedar policy text and a signed OCI policy artifact pinned by
+// digest, inline entities beside the policy text only, and readsBody beside
+// a bundle only; any other combination is RZ-CFG-005.
 // +ruralz:policyType=authz.cedar
-// +ruralz:open
-type AuthzCedarConfig struct{}
+// +ruralz:exactlyOneOf=policies,bundle
+// +ruralz:atMostOneOf=entities,bundle
+// +ruralz:atMostOneOf=readsBody,policies
+type AuthzCedarConfig struct {
+	// Policies is inline Cedar policy text, parsed with the Revision; text that fails to parse is RZ-CFG-053.
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Policies string `json:"policies,omitempty"`
+	// Bundle is an OCI policy artifact holding Cedar policies and entities, pinned by digest, as in registry.example/policies/orders:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy (RZ-CFG-054).
+	// +ruralz:pattern=^[^\s@]+/[^\s@]+@sha256:[0-9a-f]{64}$
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Bundle string `json:"bundle,omitempty"`
+	// Entities are inline Cedar entities, beside policies only.
+	// +ruralz:list=atomic
+	// +ruralz:since=1
+	Entities []CedarEntity `json:"entities,omitempty"`
+	// ReadsBody declares that the bundle's policies read context.request.body, so the Policy decides in onRequestBody, where the decoded request body is a gate; beside bundle only, since inline policies are analyzed instead.
+	// +ruralz:since=1
+	ReadsBody *bool `json:"readsBody,omitempty"`
+}
+
+// CedarEntity is one Cedar entity in Cedar's entity JSON form: its uid,
+// its attributes and its parents.
+type CedarEntity struct {
+	// UID names the entity.
+	// +ruralz:required
+	// +ruralz:since=1
+	UID CedarEntityUID `json:"uid"`
+	// Attrs are the entity's attributes in Cedar's JSON value form: an entity reference is written {"__entity": {"type": ..., "id": ...}} and an extension value {"__extn": {"fn": ..., "arg": ...}}.
+	// +ruralz:since=1
+	Attrs map[string]any `json:"attrs,omitempty"`
+	// Parents are the entities this one is a member of.
+	// +ruralz:list=atomic
+	// +ruralz:since=1
+	Parents []CedarEntityUID `json:"parents,omitempty"`
+}
+
+// CedarEntityUID names a Cedar entity by its type and id.
+type CedarEntityUID struct {
+	// Type is the entity type, such as Ruralz::Consumer or a namespaced type of the policies.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Type string `json:"type"`
+	// ID is the entity id.
+	// +ruralz:required
+	// +ruralz:since=1
+	ID string `json:"id"`
+}
 
 // AuthzIPConfig is the config of an authz.ip Policy. Both lists empty is
 // RZ-CFG-005.

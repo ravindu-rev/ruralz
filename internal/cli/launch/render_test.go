@@ -37,7 +37,7 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	return pipeline.New(pipeline.Options{
-		Checks: checks.Table(), CEL: c, Workers: runtime.GOMAXPROCS(0),
+		Checks: checks.Table(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0),
 		Now: clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)).Now,
 	})
 })

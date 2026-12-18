@@ -7,15 +7,18 @@ import (
 	"context"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 )
 
 // validateHelp is the paragraph of ruralz bundle validate --help.
 const validateHelp = `Runs every offline stage of the configuration pipeline and prints each
-diagnostic as one line, or with --output json as one JSON array. With
---environments and no --env it runs once per Environment of the file, in file
-order. Exits 1 when a diagnostic is an error, 0 otherwise.`
+diagnostic as one line, or with --output json as one JSON array; --online also
+runs the online stage, which fetches the policy artifact of each authz.opa and
+authz.cedar Policy, verified under the plugins policy of --trust-policy-file.
+With --environments and no --env it runs once per Environment of the file, in
+file order. Exits 1 when a diagnostic is an error, 0 otherwise.`
 
 // ValidateSpec returns the ruralz bundle validate command.
 func ValidateSpec(o Options) command.Spec {
@@ -30,16 +33,19 @@ func ValidateSpec(o Options) command.Spec {
 
 // validateCommand is one run of ruralz bundle validate.
 type validateCommand struct {
-	opts   Options
-	bundle bundleFlags
-	online bool
-	output string
+	opts     Options
+	bundle   bundleFlags
+	registry ociclient.Flags
+	online   bool
+	output   string
 }
 
-// Flags binds the Bundle flags, --online and --output text or json.
+// Flags binds the Bundle flags, --online, the registry flags its online
+// stage reads and --output text or json.
 func (c *validateCommand) Flags(f *command.Flags) {
 	c.bundle.bind(f)
-	f.Bool(&c.online, "online", "Also check each Plugin artifact (fetching artifacts is Planned (M2))")
+	c.registry.Bind(f)
+	f.Bool(&c.online, "online", "Also run the online stage: the Plugin and policy artifact checks")
 	f.Output(&c.output, outputText, outputText, outputJSON)
 }
 
@@ -48,7 +54,14 @@ func (c *validateCommand) Run(ctx context.Context, sio command.IO, args []string
 	if err := c.bundle.check(); err != nil {
 		return err
 	}
-	inv, err := start(sio, c.opts)
+	opts := c.opts
+	if c.online {
+		var err error
+		if opts.artifacts, err = c.registry.PolicyArtifacts(ctx, opts.env); err != nil {
+			return err
+		}
+	}
+	inv, err := start(sio, opts)
 	if err != nil {
 		return err
 	}

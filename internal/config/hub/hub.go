@@ -354,4 +354,9 @@ type Validated struct {
 	Secrets []SecretUse
 	// CEL lists every expression with its site.
 	CEL []CELUse
+	// Engines holds the compiled engine of each authz.opa and authz.cedar
+	// Policy some effective chain runs, by Policy name: from its inline
+	// policies at stage J, and from its policy artifact at the online
+	// stage. A Node compiles a bundle's engine at activation instead.
+	Engines map[string]*CompiledEngine
 }

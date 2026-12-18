@@ -509,6 +509,10 @@ ruralz_config_activation_duration_seconds{size_class="le10000",stage="total"} co
 ruralz_config_activation_duration_seconds{size_class="gt10000",stage="total"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 # ruralz_config_retired_snapshots gauge {snapshots}
 ruralz_config_retired_snapshots{} 0 start=0s
+# ruralz_config_engine_memory_bytes gauge By
+ruralz_config_engine_memory_bytes{} 0 start=0s
+# ruralz_config_engine_entities gauge {entities}
+ruralz_config_engine_entities{} 0 start=0s
 # ruralz_snapshot_retirement_ended_total counter {requests} monotonic=true cumulative=true
 ruralz_snapshot_retirement_ended_total{} 0 start=0s
 # ruralz_config_secret_rotation_failures_total counter {failures} monotonic=true cumulative=true
@@ -595,7 +599,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_cel_errors_total"
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_pool_connections"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_mirrors_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 1674 start=0s
+ruralz_telemetry_series{state="live"} 1676 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

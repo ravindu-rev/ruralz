@@ -240,7 +240,7 @@ var sharedSpoke = sync.OnceValues(func() (*toolchain, error) {
 		return nil, err
 	}
 	p, err := pipeline.New(pipeline.Options{
-		Checks: checks.Table(), CEL: tc.cel, Workers: 2, Schemas: schemas, Views: views, Converters: conv,
+		Checks: checks.Table(), Engines: checks.Engines(), CEL: tc.cel, Workers: 2, Schemas: schemas, Views: views, Converters: conv,
 	})
 	if err != nil {
 		return nil, err

@@ -1,0 +1,5 @@
+ruralz.yaml:40:13 error RZ-CFG-053 Policy/opa-gate spec.config.module: module:3: rego_type_error: undefined function http.send
+ruralz.yaml:40:13 error RZ-CFG-053 Policy/opa-gate spec.config.module: module:4: rego_type_error: undefined function net.lookup_ip_addr
+ruralz.yaml:40:13 error RZ-CFG-053 Policy/opa-gate spec.config.module: module:5: rego_type_error: undefined function time.now_ns
+ruralz.yaml:40:13 error RZ-CFG-053 Policy/opa-gate spec.config.module: module:6: rego_type_error: undefined function rand.intn
+ruralz.yaml:40:13 error RZ-CFG-053 Policy/opa-gate spec.config.module: module:7: rego_type_error: undefined function uuid.rfc4122

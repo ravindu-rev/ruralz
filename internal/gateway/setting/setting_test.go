@@ -555,7 +555,8 @@ func TestLoadReportsEverySetting(t *testing.T) {
 }
 
 // TestUnusedM2Settings covers M2 settings: a set one is reported for a
-// warn log, by name only.
+// warn log, by name only. A directory source uses the trust policy file,
+// whose plugins member governs policy artifacts.
 func TestUnusedM2Settings(t *testing.T) {
 	trust := filepath.Join(t.TempDir(), "trust.json")
 	writeFile(t, trust, `{"environment": "prod"}`, 0o600)
@@ -568,7 +569,7 @@ func TestUnusedM2Settings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{EnvTrustPolicyFile, EnvEnrollmentTokenFile}; !slices.Equal(s.Unused, want) {
+	if want := []string{EnvEnrollmentTokenFile}; !slices.Equal(s.Unused, want) {
 		t.Fatalf("Unused = %v, want %v", s.Unused, want)
 	}
 	if s.TrustPolicy == nil || s.TrustPolicy.Environment != "prod" {
@@ -580,8 +581,9 @@ func TestUnusedM2Settings(t *testing.T) {
 }
 
 // TestOCIMode covers OCI file mode: the oci:// reference, the poll
-// interval and the registry credentials it uses, which a directory
-// source reports as unused.
+// interval and the registry credentials it uses. A directory source uses
+// the trust policy file and the credentials too, for policy artifacts,
+// and reports the poll interval unused.
 func TestOCIMode(t *testing.T) {
 	dir := t.TempDir()
 	trust := filepath.Join(dir, "trust.json")
@@ -607,17 +609,16 @@ func TestOCIMode(t *testing.T) {
 	if len(s.Unused) != 0 {
 		t.Errorf("Unused = %v in OCI file mode, want none", s.Unused)
 	}
-	// A directory source uses none of them.
 	e[EnvConfig] = "/srv/bundle"
 	s, err = Load(t.Context(), nil, e.lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{EnvTrustPolicyFile, EnvRegistryAuthFile, EnvOCIPollInterval}; s.Mode != ModeFile || !slices.Equal(s.Unused, want) {
+	if want := []string{EnvOCIPollInterval}; s.Mode != ModeFile || !slices.Equal(s.Unused, want) {
 		t.Fatalf("mode %v, Unused = %v, want %v", s.Mode, s.Unused, want)
 	}
-	if s.RegistryCredentials != nil {
-		t.Error("a directory source read the registry credentials")
+	if s.RegistryCredentials == nil {
+		t.Error("a directory source did not read the registry credentials, which policy artifacts use")
 	}
 }
 

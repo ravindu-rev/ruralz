@@ -503,7 +503,7 @@ func (j *celStage) groups(r *hub.Resource, p *v1alpha1.Policy) (gs []siteGroup, 
 		if !e.Scopes.Has(scope) {
 			continue
 		}
-		phases, err := j.p.reg.Phases(registry.Attachment{Policy: p, Config: r.Config, Scope: scope, PluginPhases: pluginPhases}, j.p.cel)
+		phases, err := j.p.reg.Phases(registry.Attachment{Policy: p, Config: r.Config, Scope: scope, PluginPhases: pluginPhases}, j.p.body)
 		var se *registry.ScopeError
 		switch {
 		case errors.As(err, &se):

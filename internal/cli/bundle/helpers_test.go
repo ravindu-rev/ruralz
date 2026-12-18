@@ -47,7 +47,7 @@ func newTestPipeline(o pipeline.Options) (*pipeline.Pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	o.Checks, o.CEL, o.Now = checks.Table(), c, clocktest.New(epoch()).Now
+	o.Checks, o.Engines, o.CEL, o.Now = checks.Table(), checks.Engines(), c, clocktest.New(epoch()).Now
 	return pipeline.New(o)
 }
 

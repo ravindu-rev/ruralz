@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
@@ -102,4 +103,38 @@ func registryDialer(registry string, guard *egress.Guard) func(ctx context.Conte
 		}
 		return guarded.DialContext(ctx, network, address)
 	}
+}
+
+// policyArtifacts builds the store of the policy artifacts of authz.opa and
+// authz.cedar Policies (internal/gateway/artifact): in file mode it pulls
+// with RURALZ_REGISTRY_AUTH_FILE's credentials, every connection through
+// the egress guard and RURALZ_FETCH_ALLOW, since a Bundle names these
+// registries, and verifies under the trust policy file's plugins policy,
+// which without the file trusts nothing. A plugins policy of mode off
+// raises plugin_signature_off.
+func (n *node) policyArtifacts(ctx context.Context, guard *egress.Guard) (*artifact.Store, error) {
+	s, clk, rt := n.s, n.clk, n.rt
+	policy := signing.Policy{Mode: signing.ModeEnforce}
+	if s.TrustPolicy != nil {
+		policy = s.TrustPolicy.Plugins
+	}
+	var v *signing.SigstoreVerifier
+	if policy.Mode == signing.ModeOff {
+		rt.SetDegraded(catalog.ReasonPluginSignatureOff, trustPolicySource, true)
+		n.log.WarnContext(ctx, "policy artifact signatures are not verified: the trust policy's plugins mode is off",
+			catalog.KeyReason, catalog.ReasonPluginSignatureOff.String())
+	} else {
+		var err error
+		if v, err = signing.NewSigstoreVerifier(policy); err != nil {
+			return nil, fmt.Errorf("%s: %w", setting.EnvTrustPolicyFile, err)
+		}
+	}
+	opts := signing.RegistryOptions{
+		Credentials: s.RegistryCredentials, RootCAs: n.p.registryRoots, DialContext: guard.Dialer(egress.DefaultDialTimeout).DialContext,
+		UserAgent: "ruralzd/" + n.version, Clock: clk,
+	}
+	if guard.EnvProxy() {
+		opts.Proxy = http.ProxyFromEnvironment
+	}
+	return artifact.New(artifact.Config{DataDir: s.DataDir, Verifier: v, Registry: opts, Logger: rt.Logger(componentCompile)})
 }

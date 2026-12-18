@@ -3,16 +3,20 @@ Usage: ruralz bundle validate [DIR] [FLAGS]
 Offline validation, source-mapped diagnostics.
 
 Runs every offline stage of the configuration pipeline and prints each
-diagnostic as one line, or with --output json as one JSON array. With
---environments and no --env it runs once per Environment of the file, in file
-order. Exits 1 when a diagnostic is an error, 0 otherwise.
+diagnostic as one line, or with --output json as one JSON array; --online also
+runs the online stage, which fetches the policy artifact of each authz.opa and
+authz.cedar Policy, verified under the plugins policy of --trust-policy-file.
+With --environments and no --env it runs once per Environment of the file, in
+file order. Exits 1 when a diagnostic is an error, 0 otherwise.
 
 Arguments:
   DIR  Bundle directory, one-file Bundle, or - for standard input (default .)
 
 Flags:
-  --env NAME           Render with this Environment's overlay and variables, read from --environments
-  --environments FILE  Local Environment resources
-  --help               Print this help
-  --online             Also check each Plugin artifact (fetching artifacts is Planned (M2))
-  --output text|json   Output format (text or json, default text)
+  --env NAME                 Render with this Environment's overlay and variables, read from --environments
+  --environments FILE        Local Environment resources
+  --help                     Print this help
+  --online                   Also run the online stage: the Plugin and policy artifact checks
+  --output text|json         Output format (text or json, default text)
+  --registry-auth-file PATH  Registry credentials in the container credential file format, in place of the standard file
+  --trust-policy-file PATH   Trust policy file in the RURALZ_TRUST_POLICY_FILE form (default RURALZ_TRUST_POLICY_FILE)

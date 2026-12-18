@@ -109,7 +109,7 @@ func TestFlags(t *testing.T) {
 		spec command.Spec
 		want []flag
 	}{
-		{ValidateSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"online", ""}, {"output", "text"}}},
+		{ValidateSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"online", ""}, {"output", "text"}, {"registry-auth-file", ""}, {"trust-policy-file", ""}}},
 		{RenderSpec(Options{}), []flag{
 			{"api-version", ""},
 			{"effective", ""},
@@ -138,7 +138,7 @@ func TestFlags(t *testing.T) {
 			{"to-client-key", ""},
 			{"to-env", ""},
 		}},
-		{BuildSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"offline", ""}, {"output", "text"}, {"output-file", ""}}},
+		{BuildSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"offline", ""}, {"output", "text"}, {"output-file", ""}, {"registry-auth-file", ""}, {"trust-policy-file", ""}}},
 		{ImportSpec(Options{}), []flag{{"output-dir", ""}}},
 		{ExportSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"output", "yaml"}, {"output-file", ""}, {"route", ""}}},
 		{AuditSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"output", "text"}}},

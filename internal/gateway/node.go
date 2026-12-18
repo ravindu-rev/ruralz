@@ -327,7 +327,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("cel: %w", err)
 	}
-	n.pipe, err = pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: celc, Now: n.p.wall.Now})
+	n.pipe, err = pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: celc, Now: n.p.wall.Now})
 	if err != nil {
 		return fail("configuration pipeline: %w", err)
 	}
@@ -367,8 +367,13 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("replay: %w", err)
 	}
+	artifacts, err := n.policyArtifacts(ctx, guard)
+	if err != nil {
+		return refuse("policy artifacts: %w", err)
+	}
 	compiler, err := compile.New(compile.Deps{
-		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Secrets: n.res, LookupEnv: n.p.lookupEnv,
+		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: artifacts,
+		Secrets: n.res, LookupEnv: n.p.lookupEnv,
 		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: meter, Status: rt, Clock: clk,
 		Logger: rt.Logger(componentCompile), Replayer: replayer,
 	})

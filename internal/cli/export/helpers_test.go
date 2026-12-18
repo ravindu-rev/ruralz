@@ -35,7 +35,7 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	clk := clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC))
-	return pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: c, Workers: 2, Now: clk.Now})
+	return pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: c, Workers: 2, Now: clk.Now})
 })
 
 // validatedDir runs the shared pipeline on the Bundle at path, rendered

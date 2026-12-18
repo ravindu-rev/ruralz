@@ -601,3 +601,39 @@ func TestPrepareErrorWithoutCodeIsAFault(t *testing.T) {
 	r.l.Offer(load(result("B")))
 	waitFor(t, "the fault", func() bool { return r.metrics.rejections("RZ-CFG-045") == 1 })
 }
+
+// TestUnavailableArtifactIsRetried checks that a compile refused only for
+// policy artifacts whose registry did not answer is retried with backoff,
+// while the same RZ-CFG-054 for a deterministic failure is not.
+func TestUnavailableArtifactIsRetried(t *testing.T) {
+	r := newRig(t)
+	unavailable := finding("RZ-CFG-054", 7, "policy artifact registry.example/p@sha256:... is unavailable: connection refused")
+	r.comp.script(rev("B").Digest, func(context.Context, compile.Input) (Compiled, diag.List, error) {
+		return nil, diag.List{unavailable}, compile.ErrArtifactsUnavailable
+	}, func(_ context.Context, in compile.Input) (Compiled, diag.List, error) {
+		return r.comp.make(in), nil, nil
+	})
+	r.start()
+	r.booted()
+	r.l.Offer(load(result("B")))
+	waitFor(t, "the rejection", func() bool { return r.metrics.rejections("RZ-CFG-054") == 1 })
+	r.idle()
+	r.armed(RetryMin)
+	r.clk.Advance(RetryMin)
+	r.waitActive("B")
+
+	deterministic := finding("RZ-CFG-054", 7, "policy artifact registry.example/p@sha256:...: no valid signature")
+	r.comp.script(rev("C").Digest, findings(deterministic))
+	r.l.Offer(load(result("C")))
+	waitFor(t, "the deterministic rejection", func() bool { return r.metrics.rejections("RZ-CFG-054") == 2 })
+	waitFor(t, "the loader to settle", r.settled)
+	if p := r.l.Snapshots().Pending; p != nil {
+		t.Errorf("pending %s, want no retry of a deterministic RZ-CFG-054", *p)
+	}
+	if (rejection{diags: diag.List{deterministic}}).transient() {
+		t.Error("a deterministic RZ-CFG-054 is transient")
+	}
+	if !(rejection{diags: diag.List{unavailable}, unavailable: true}).transient() {
+		t.Error("an unavailable artifact is not transient")
+	}
+}

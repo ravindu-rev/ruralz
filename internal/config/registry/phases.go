@@ -24,6 +24,17 @@ type BodyOracle interface {
 	ReferencesRequestBody(src string) (bool, error)
 }
 
+// EngineBody decides the Phase of an authz.opa or authz.cedar Policy with
+// inline policies: whether they can read the request body
+// (docs/architecture/08-security-and-identity.md "OPA and Cedar schemas").
+// The BodyOracle the pipeline passes implements it beside the CEL oracle,
+// over each binary's engine checks; the registry never imports an engine.
+type EngineBody interface {
+	// EngineReadsBody reports whether the inline policies of cfg, the
+	// config of a Policy of type t, can read the request body.
+	EngineReadsBody(t v1alpha1.PolicyType, cfg any) (bool, error)
+}
+
 // Attachment is one Policy attached at one scope, as Phase selection reads
 // it.
 type Attachment struct {
@@ -121,8 +132,13 @@ func scopeList(set phase.ScopeSet) string {
 //     Check as a backstop), or a rule body cannot check, selects
 //     onRequestHeaders: stage J reports a rule that does not compile
 //     (RZ-CFG-014).
-//   - authz.opa and authz.cedar run in onRequestHeaders (body analysis is
-//     M2).
+//   - authz.opa and authz.cedar run in onRequestBody when they read the
+//     request body, else in onRequestHeaders, never both: a config naming
+//     a bundle declares it with readsBody; inline policies are analyzed by
+//     the BodyOracle's EngineBody, without which Phases fails with
+//     ErrNoBodyOracle rather than guess. Inline policies the analysis
+//     cannot read select onRequestHeaders: stage J reports them
+//     (RZ-CFG-053).
 //   - headers runs in onRequestHeaders (onUpstreamRequest at Upstream
 //     scope) iff config.request holds an entry, and in onResponse
 //     (onUpstreamResponseHeaders) iff config.response holds one.
@@ -166,8 +182,8 @@ func (r *Registry) Phases(a Attachment, body BodyOracle) (phase.Set, error) {
 	switch e.sel {
 	case selAuthzCEL:
 		return authzCELPhase(a.Policy.Metadata.Name, typedConfig[v1alpha1.AuthzCELConfig](a.Config), body)
-	case selHeadersOnly:
-		return phase.Of(phase.OnRequestHeaders), nil
+	case selAuthzEngine:
+		return enginePhase(a.Policy.Metadata.Name, e.Type, a.Config, body)
 	case selHeaders:
 		return headersPhases(typedConfig[v1alpha1.HeadersConfig](a.Config), upstream), nil
 	case selTransform:
@@ -220,6 +236,45 @@ func authzCELPhase(name string, c *v1alpha1.AuthzCELConfig, body BodyOracle) (ph
 	}
 	if refs, err := body.ReferencesRequestBody(c.Rule); err == nil && refs {
 		return phase.Of(phase.OnRequestBody), nil
+	}
+	return headers, nil
+}
+
+// enginePhase selects onRequestBody or onRequestHeaders for cfg, the
+// config of the authz.opa or authz.cedar Policy named name: readsBody for a
+// bundle, the inline policies' analysis otherwise.
+func enginePhase(name string, t v1alpha1.PolicyType, cfg any, body BodyOracle) (phase.Set, error) {
+	headers, reqBody := phase.Of(phase.OnRequestHeaders), phase.Of(phase.OnRequestBody)
+	var declared *bool
+	inline := false
+	switch t {
+	case v1alpha1.PolicyTypeAuthzOPA:
+		c := typedConfig[v1alpha1.AuthzOPAConfig](cfg)
+		if c == nil {
+			return headers, nil
+		}
+		declared, inline = c.ReadsBody, c.Bundle == "" && c.Module != ""
+		cfg = c
+	default:
+		c := typedConfig[v1alpha1.AuthzCedarConfig](cfg)
+		if c == nil {
+			return headers, nil
+		}
+		declared, inline = c.ReadsBody, c.Bundle == "" && c.Policies != ""
+		cfg = c
+	}
+	if !inline {
+		if declared != nil && *declared {
+			return reqBody, nil
+		}
+		return headers, nil
+	}
+	eb, ok := body.(EngineBody)
+	if !ok {
+		return 0, fmt.Errorf("registry: Policy %q: %w", name, ErrNoBodyOracle)
+	}
+	if reads, err := eb.EngineReadsBody(t, cfg); err == nil && reads {
+		return reqBody, nil
 	}
 	return headers, nil
 }

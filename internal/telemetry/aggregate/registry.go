@@ -364,6 +364,8 @@ func (r *Registry) buildNode() error {
 	n.Config.Activated = act.shared.counter(0)
 	n.Config.Rejected = &codeH{t: act.code.table}
 	n.Config.RetiredSnapshots = gauge(catalog.ConfigRetiredSnapshots)
+	n.Config.EngineMemory = gauge(catalog.ConfigEngineMemoryBytes)
+	n.Config.EngineEntities = gauge(catalog.ConfigEngineEntities)
 	n.Config.RetirementEnded = counter(catalog.SnapshotRetirementEndedTotal, 0)
 	dur := r.byName[catalog.ConfigActivationDurationSeconds]
 	durGroup := r.nodeGroup(catalog.ConfigActivationDurationSeconds)

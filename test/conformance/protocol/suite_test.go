@@ -156,7 +156,7 @@ func revisionDigest(t testing.TB) func([]byte) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: celc, Now: pipelineEpoch})
+	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: celc, Now: pipelineEpoch})
 	if err != nil {
 		t.Fatal(err)
 	}

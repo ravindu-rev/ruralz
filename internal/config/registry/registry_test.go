@@ -304,8 +304,8 @@ func TestTableSpecRows(t *testing.T) {
 		v1alpha1.PolicyTypeAuthJWTSign: {phase.ClassAuth, phase.Of(phase.OnResponse), 0, scR, SlotName, closed, true, true},
 		// Authz stacks (slot = name), closed only.
 		v1alpha1.PolicyTypeAuthzCEL:   {phase.ClassAuthz, phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), 0, scG, SlotName, closed, true, true},
-		v1alpha1.PolicyTypeAuthzOPA:   {phase.ClassAuthz, phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), 0, scG, SlotName, closed, true, false},
-		v1alpha1.PolicyTypeAuthzCedar: {phase.ClassAuthz, phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), 0, scG, SlotName, closed, true, false},
+		v1alpha1.PolicyTypeAuthzOPA:   {phase.ClassAuthz, phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), 0, scG, SlotName, closed, true, true},
+		v1alpha1.PolicyTypeAuthzCedar: {phase.ClassAuthz, phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), 0, scG, SlotName, closed, true, true},
 		v1alpha1.PolicyTypeAuthzIP:    {phase.ClassAuthz, rqH, 0, scG, SlotName, closed, true, true},
 		v1alpha1.PolicyTypeAuthzGeoIP: {phase.ClassAuthz, rqH, 0, scG, SlotName, closed, true, true},
 		// Rate limits stack (slot = name), open by default.
@@ -355,20 +355,19 @@ func TestTableSpecRows(t *testing.T) {
 	}
 }
 
-// TestServedSet: RZ-CFG-040 applies to exactly plugin, authz.opa,
-// authz.cedar, auth.upstream-sigv4 and ai.*; auth.jwt-sign and
+// TestServedSet: RZ-CFG-040 applies to exactly plugin,
+// auth.upstream-sigv4 and ai.*; auth.jwt-sign, authz.opa, authz.cedar and
 // authz.geoip, of the milestone in progress, are served with the M1 types
 // since their Filters are built.
 func TestServedSet(t *testing.T) {
 	unserved := []v1alpha1.PolicyType{
-		v1alpha1.PolicyTypeAuthzOPA, v1alpha1.PolicyTypeAuthzCedar,
 		v1alpha1.PolicyTypeAuthUpstreamSigV4, v1alpha1.PolicyTypeAITokenBudget,
 		v1alpha1.PolicyTypeAISemanticCache, v1alpha1.PolicyTypeAIGuardrail, v1alpha1.PolicyTypePlugin,
 	}
 	served := []v1alpha1.PolicyType{
 		v1alpha1.PolicyTypeAuthJWT, v1alpha1.PolicyTypeAuthAPIKey, v1alpha1.PolicyTypeAuthBasic,
 		v1alpha1.PolicyTypeAuthMTLS, v1alpha1.PolicyTypeAuthJWTSign, v1alpha1.PolicyTypeAuthzCEL, v1alpha1.PolicyTypeAuthzIP,
-		v1alpha1.PolicyTypeAuthzGeoIP,
+		v1alpha1.PolicyTypeAuthzOPA, v1alpha1.PolicyTypeAuthzCedar, v1alpha1.PolicyTypeAuthzGeoIP,
 		v1alpha1.PolicyTypeRateLimit, v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeValidationJSONSchema,
 		v1alpha1.PolicyTypeCORS, v1alpha1.PolicyTypeCache, v1alpha1.PolicyTypeHeaders,
 		v1alpha1.PolicyTypeTransformRequest, v1alpha1.PolicyTypeTransformResponse,

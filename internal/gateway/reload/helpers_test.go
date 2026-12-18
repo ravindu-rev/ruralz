@@ -368,6 +368,21 @@ type fakeMetrics struct {
 	rejected  map[string]int
 	durations map[string][]time.Duration
 	info      map[string]string
+	// engineMemory and engineEntities are the engine gauges' values.
+	engineMemory, engineEntities int64
+}
+
+// gaugeFunc is a Gauge whose Set calls the function.
+type gaugeFunc func(v int64)
+
+func (f gaugeFunc) Add(emit.Stripe, int64) {}
+func (f gaugeFunc) Set(v int64)            { f(v) }
+
+// engines returns the engine gauges' values.
+func (m *fakeMetrics) engines() (int64, int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.engineMemory, m.engineEntities
 }
 
 func newFakeMetrics() *fakeMetrics {
@@ -398,6 +413,16 @@ func (m *fakeMetrics) handles() *emit.ConfigMetrics {
 			m.info[role] = display
 			m.mu.Unlock()
 		},
+		EngineMemory: gaugeFunc(func(v int64) {
+			m.mu.Lock()
+			m.engineMemory = v
+			m.mu.Unlock()
+		}),
+		EngineEntities: gaugeFunc(func(v int64) {
+			m.mu.Lock()
+			m.engineEntities = v
+			m.mu.Unlock()
+		}),
 	}
 }
 

@@ -339,3 +339,35 @@ func TestMetricsDefaults(t *testing.T) {
 		t.Fatal("fill cleared a handle")
 	}
 }
+
+// recordingGauge records the value of its last Set.
+type recordingGauge struct{ v int64 }
+
+func (g *recordingGauge) Add(_ emit.Stripe, d int64) { g.v += d }
+func (g *recordingGauge) Set(v int64)                { g.v = v }
+
+// TestEngineGauges checks that the engine gauges a Loader is given are
+// copied over its no-op defaults and set from the activated snapshot.
+func TestEngineGauges(t *testing.T) {
+	m := nopMetrics()
+	m.EngineMemory.Set(1)
+	m.EngineEntities.Set(1)
+	mem, ents := &recordingGauge{}, &recordingGauge{}
+	fill(&m, emit.ConfigMetrics{EngineMemory: mem, EngineEntities: ents})
+	if m.EngineMemory != mem || m.EngineEntities != ents {
+		t.Fatal("fill dropped the engine gauges")
+	}
+	r := newRig(t)
+	r.comp.script(rev("B").Digest, func(_ context.Context, in compile.Input) (Compiled, diag.List, error) {
+		c := r.comp.make(in)
+		c.Snapshot().EngineMemoryBytes, c.Snapshot().EngineEntities = 4096, 7
+		return c, nil, nil
+	})
+	r.start()
+	r.booted()
+	r.l.Offer(load(result("B")))
+	r.waitActive("B")
+	if memory, entities := r.metrics.engines(); memory != 4096 || entities != 7 {
+		t.Errorf("gauges = %d bytes, %d entities; want 4096, 7", memory, entities)
+	}
+}

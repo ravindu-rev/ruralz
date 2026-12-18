@@ -250,6 +250,7 @@ func (l *Loader) failed(ctx, actx context.Context, c *candidate, ds diag.List, e
 		return
 	case len(ds) > 0:
 		r = findingsRejection(c.digest, ds)
+		r.unavailable = errors.Is(err, compile.ErrArtifactsUnavailable)
 	case errors.Is(cause, errDeadline):
 		r = deadlineRejection(c.digest, l.deadline)
 	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
@@ -327,6 +328,10 @@ func (l *Loader) recordActivation(ctx context.Context, c *candidate, prev revisi
 	record(stageSwap, swapped.Sub(compiled))
 	record(stageTotal, c.spent+swapped.Sub(start))
 	l.metrics.RevisionInfo("active", c.digest.Short())
+	if s := cmp.Snapshot(); s != nil {
+		l.metrics.EngineMemory.Set(s.EngineMemoryBytes)
+		l.metrics.EngineEntities.Set(int64(s.EngineEntities))
+	}
 
 	attrs := []any{
 		catalog.KeyRevision, c.digest.Short(), "digest", c.digest.String(), "origin", c.origin.String(),

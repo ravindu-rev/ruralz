@@ -23,7 +23,7 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pipeline.New(pipeline.Options{Checks: hub.Checks{}, CEL: c, Workers: 1})
+	return pipeline.New(pipeline.Options{Checks: hub.Checks{}, Engines: hub.Engines{}, CEL: c, Workers: 1})
 })
 
 // gatewayDoc is a Gateway with one listener and the spec lines extra.

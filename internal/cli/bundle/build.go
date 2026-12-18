@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 )
 
 // buildHelp is the paragraph of ruralz bundle build --help.
 const buildHelp = `Builds the Revision of one Environment and prints rev-<12 hex> and its full
-digest. The online Plugin check runs unless --offline is set; fetching Plugin
+digest. The online stage runs unless --offline is set: it fetches the policy
+artifact of each authz.opa and authz.cedar Policy by digest, verified under the
+plugins policy of --trust-policy-file, and compiles it; fetching Plugin
 artifacts is Planned (M2), so a Bundle that holds a Plugin needs --offline.
 --output-file receives the ruralz.canonical.v1 content, which hashes to the
 digest.`
@@ -32,6 +35,7 @@ func BuildSpec(o Options) command.Spec {
 type buildCommand struct {
 	opts       Options
 	bundle     bundleFlags
+	registry   ociclient.Flags
 	offline    bool
 	outputFile string
 	output     string
@@ -41,7 +45,8 @@ type buildCommand struct {
 // or json.
 func (c *buildCommand) Flags(f *command.Flags) {
 	c.bundle.bind(f)
-	f.Bool(&c.offline, "offline", "Skip the online Plugin check")
+	c.registry.Bind(f)
+	f.Bool(&c.offline, "offline", "Skip the online stage: the Plugin and policy artifact checks")
 	f.OutputFile(&c.outputFile, "Write the canonical content (ruralz.canonical.v1) to PATH")
 	f.Output(&c.output, outputText, outputText, outputJSON)
 }
@@ -63,7 +68,14 @@ func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	if err := c.bundle.oneEnvironment("build"); err != nil {
 		return err
 	}
-	inv, err := start(sio, c.opts)
+	opts := c.opts
+	if !c.offline {
+		var err error
+		if opts.artifacts, err = c.registry.PolicyArtifacts(ctx, opts.env); err != nil {
+			return err
+		}
+	}
+	inv, err := start(sio, opts)
 	if err != nil {
 		return err
 	}

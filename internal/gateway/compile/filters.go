@@ -240,6 +240,7 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		Metrics: a.metrics, Status: b.c.d.Status, Clock: b.c.clk, Logger: b.c.log,
 		Shared: b.shared, Replayer: b.c.d.Replayer,
 		Previous: b.carry.previous(a),
+		Engine:   b.engines[a.key.policy],
 	}
 	f, err := fac.Build(ctx, env)
 	switch {

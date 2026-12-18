@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-046",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 39,
+    "column": 15,
+    "resource": {
+      "kind": "Policy",
+      "name": "cedar-gate"
+    },
+    "path": [
+      "spec",
+      "config",
+      "policies"
+    ],
+    "message": "1001 Cedar policies, more than the 1000 an authz.cedar Policy holds"
+  }
+]

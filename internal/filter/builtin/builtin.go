@@ -42,9 +42,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/jwtsign"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/mtls"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamoauth2"
+	"github.com/ravindu-rev/ruralz/internal/filter/authz/cedar"
 	authzcel "github.com/ravindu-rev/ruralz/internal/filter/authz/cel"
 	"github.com/ravindu-rev/ruralz/internal/filter/authz/geoip"
 	"github.com/ravindu-rev/ruralz/internal/filter/authz/ip"
+	"github.com/ravindu-rev/ruralz/internal/filter/authz/opa"
 	"github.com/ravindu-rev/ruralz/internal/filter/cache"
 	"github.com/ravindu-rev/ruralz/internal/filter/cache/revalidate"
 	"github.com/ravindu-rev/ruralz/internal/filter/cors"
@@ -195,6 +197,8 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeAuthMTLS:             mtls.NewFactory(revoker),
 		v1alpha1.PolicyTypeAuthJWTSign:          jwtsign.Factory{},
 		v1alpha1.PolicyTypeAuthzCEL:             authzcel.Factory{},
+		v1alpha1.PolicyTypeAuthzOPA:             opa.Factory{},
+		v1alpha1.PolicyTypeAuthzCedar:           cedar.Factory{},
 		v1alpha1.PolicyTypeAuthzIP:              ip.Factory{},
 		v1alpha1.PolicyTypeAuthzGeoIP:           geoip.Factory{Database: geo},
 		v1alpha1.PolicyTypeRateLimit:            ratelimit.Factory{Table: limits},

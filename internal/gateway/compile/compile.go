@@ -60,6 +60,17 @@ type Deps struct {
 	// Filters are the Filter tables (internal/filter/builtin), injected so
 	// the compiler never imports them. Required.
 	Filters *filter.Registry
+	// Engines are the offline sides of authz.opa and authz.cedar
+	// (internal/filter/builtin/checks.Engines()), which compile the
+	// policy artifacts the activation fetches; nil compiles none, and a
+	// Revision naming a bundle is then a fault.
+	Engines hub.Engines
+	// PolicyArtifacts fetches the policy artifacts of authz.opa and
+	// authz.cedar bundles, verified under the Plugin trust policy
+	// (internal/gateway/artifact); nil fails each bundle with RZ-CFG-054.
+	// One that implements Retainer keeps, after each activation, only the
+	// artifacts the active Revision names.
+	PolicyArtifacts hub.PolicyArtifacts
 	// Secrets resolves every secretRef of a Revision
 	// (internal/secret/resolver). Required.
 	Secrets secret.Resolver
@@ -196,8 +207,10 @@ type Compiled struct {
 	// the connection ceilings.
 	UpstreamConnections int
 
-	resolver secret.Resolver
-	opened   resources
+	resolver  secret.Resolver
+	artifacts []string
+	retainer  Retainer
+	opened    resources
 	// state is 0 until Activate (1) or Discard (2).
 	state atomic.Uint32
 }
@@ -213,6 +226,9 @@ func (c *Compiled) Activate() {
 	}
 	c.resolver.Activate(c.Secrets)
 	c.Upstreams.Activate()
+	if c.retainer != nil {
+		c.retainer.Retain(context.Background(), c.artifacts)
+	}
 }
 
 // Discard releases a compiled snapshot that is never published: it closes
@@ -291,6 +307,11 @@ func (c *Compiler) Compile(ctx context.Context, in Input) (*Compiled, diag.List,
 		}
 	}()
 	b.collect()
+	// Step 1 for policy artifacts: fetch, verify and compile each bundle,
+	// and check the engines' Revision-wide ceiling.
+	if ds, err := b.policyEngines(ctx); err != nil || len(ds) > 0 {
+		return nil, ds, err
+	}
 	// Step 9: resolve every secretRef and open the State Store handles.
 	if ds, err := b.resolve(ctx); err != nil || len(ds) > 0 {
 		return nil, ds, err

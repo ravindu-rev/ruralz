@@ -62,7 +62,7 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: c, Workers: 1})
+	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: c, Workers: 1})
 	if err != nil {
 		return nil, err
 	}
@@ -332,9 +332,23 @@ func (h *harness) buildValidated(t *testing.T, v *hub.Validated) []build {
 	var out []build
 	for _, a := range as {
 		env := h.env(r, pol, r.Config, a.scope, a.phases, v.Bundle, consumers, secrets)
+		// A Node builds with the engine stage J compiled.
+		env.Engine = v.Engines[policyName]
 		out = append(out, build{scope: a.scope, err: h.build(t, env)})
 	}
 	return out
+}
+
+// engineOracle is the Phase oracle the pipeline gives the registry: the
+// CEL compiler, and the engine checks for authz.opa and authz.cedar.
+type engineOracle struct {
+	*cel.Compiler
+	engines hub.Engines
+}
+
+// EngineReadsBody asks the engine check of t.
+func (o engineOracle) EngineReadsBody(t v1alpha1.PolicyType, cfg any) (bool, error) {
+	return o.engines[t].ReadsRequestBody(cfg)
 }
 
 // buildDecoded decodes config as typ's typed config, as stage G would,
@@ -352,7 +366,7 @@ func (h *harness) buildDecoded(t *testing.T, typ v1alpha1.PolicyType, config str
 	pol := &v1alpha1.Policy{Metadata: v1alpha1.ObjectMeta{Name: policyName}, Spec: v1alpha1.PolicySpec{Type: typ}}
 	h.reg.Materialize(pol)
 	r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindPolicy, Name: policyName}, Object: pol, Config: cfg}
-	phases, err := h.reg.Phases(registry.Attachment{Policy: pol, Config: cfg, Scope: scope}, h.cel)
+	phases, err := h.reg.Phases(registry.Attachment{Policy: pol, Config: cfg, Scope: scope}, engineOracle{h.cel, checks.Engines()})
 	if err != nil {
 		e, _ := h.reg.Lookup(typ)
 		phases = e.Phases

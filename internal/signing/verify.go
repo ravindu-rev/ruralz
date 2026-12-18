@@ -310,6 +310,9 @@ type Signature struct {
 	// Timestamps are the verified times of a keyless signature, at which
 	// its certificate was valid; none for a key.
 	Timestamps []time.Time
+	// Bundle is the Sigstore bundle's JSON that verified, so a cache can
+	// verify it again offline (VerifyBundle).
+	Bundle []byte
 }
 
 // VerifyBundle verifies data, a Sigstore bundle in its JSON form, as a
@@ -375,7 +378,7 @@ func (v *SigstoreVerifier) VerifyBundle(data []byte, subject revision.Digest) (S
 	default:
 		return Signature{}, errors.New("the bundle holds neither a certificate nor a public key")
 	}
-	sig := Signature{Signer: signer}
+	sig := Signature{Signer: signer, Bundle: data}
 	for _, ts := range res.VerifiedTimestamps {
 		sig.Timestamps = append(sig.Timestamps, ts.Timestamp)
 	}

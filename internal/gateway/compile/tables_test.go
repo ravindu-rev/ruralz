@@ -22,7 +22,7 @@ var checkedToolchain = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: c, Workers: 1})
+	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: c, Workers: 1})
 	if err != nil {
 		return nil, err
 	}

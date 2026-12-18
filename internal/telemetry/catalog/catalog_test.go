@@ -106,6 +106,8 @@ func m1Families() []family {
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []string{"result=activated|rejected", "code!"}, L, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []string{"stage=verify|plugin_compile|compile|swap|total", "size_class=le1000|le10000|gt10000"}, L, false},
 		{ConfigRetiredSnapshots, Gauge, BoundsNone, "{snapshots}", nil, L, false},
+		{ConfigEngineMemoryBytes, Gauge, BoundsNone, "By", nil, L, false},
+		{ConfigEngineEntities, Gauge, BoundsNone, "{entities}", nil, L, false},
 		{SnapshotRetirementEndedTotal, Counter, BoundsNone, "{requests}", nil, L, false},
 		{ConfigSecretRotationFailuresTotal, Counter, BoundsNone, "{failures}", []string{"provider=env|file|kubernetes|vault"}, L, false},
 		{NodeDegradedInfo, Gauge, BoundsNone, "1", []string{"reason=" + strings.Join(ReasonNames(), "|")}, L, false},
@@ -142,7 +144,7 @@ func TestFamiliesMatchSpec(t *testing.T) {
 	want := m1Families()
 	got := Families()
 	if len(got) != len(want) {
-		t.Fatalf("%d families, want the %d M1 families", len(got), len(want))
+		t.Fatalf("%d families, want the %d spec families", len(got), len(want))
 	}
 	deviations := contractDeviations()
 	for i, w := range want {

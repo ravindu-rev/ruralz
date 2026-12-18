@@ -186,6 +186,8 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_config_activations_total` | Counter | activations | `result`, `code` | activated, rejected; a rejected file-mode load counts once with its first error's code, parse and schema stages included, and a load that renders the active digest counts nothing |
 | `ruralz_config_activation_duration_seconds` | Histogram, control | seconds | `stage`, `size_class` | SLI of SLO-GW-6 |
 | `ruralz_config_retired_snapshots` | Gauge | snapshots | none | Pinned retired |
+| `ruralz_config_engine_memory_bytes` | Gauge | bytes | none | The active snapshot's distinct `authz.opa` and `authz.cedar` engines: estimated compiled memory ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)); Planned (M2) |
+| `ruralz_config_engine_entities` | Gauge | entities | none | The active snapshot's distinct `authz.cedar` engines: Cedar entities; Planned (M2) |
 | `ruralz_snapshot_retirement_ended_total` | Counter | requests | none | Ended by `RZ-RT-014` |
 | `ruralz_config_secret_rotation_failures_total` | Counter | failures | `provider` | env, file, kubernetes, vault |
 | `ruralz_node_degraded_info` | Gauge | info | `reason` | [Degraded states](#degraded-states) |

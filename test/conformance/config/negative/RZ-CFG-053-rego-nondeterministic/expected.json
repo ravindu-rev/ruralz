@@ -1,0 +1,87 @@
+[
+  {
+    "code": "RZ-CFG-053",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 40,
+    "column": 13,
+    "resource": {
+      "kind": "Policy",
+      "name": "opa-gate"
+    },
+    "path": [
+      "spec",
+      "config",
+      "module"
+    ],
+    "message": "module:3: rego_type_error: undefined function http.send"
+  },
+  {
+    "code": "RZ-CFG-053",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 40,
+    "column": 13,
+    "resource": {
+      "kind": "Policy",
+      "name": "opa-gate"
+    },
+    "path": [
+      "spec",
+      "config",
+      "module"
+    ],
+    "message": "module:4: rego_type_error: undefined function net.lookup_ip_addr"
+  },
+  {
+    "code": "RZ-CFG-053",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 40,
+    "column": 13,
+    "resource": {
+      "kind": "Policy",
+      "name": "opa-gate"
+    },
+    "path": [
+      "spec",
+      "config",
+      "module"
+    ],
+    "message": "module:5: rego_type_error: undefined function time.now_ns"
+  },
+  {
+    "code": "RZ-CFG-053",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 40,
+    "column": 13,
+    "resource": {
+      "kind": "Policy",
+      "name": "opa-gate"
+    },
+    "path": [
+      "spec",
+      "config",
+      "module"
+    ],
+    "message": "module:6: rego_type_error: undefined function rand.intn"
+  },
+  {
+    "code": "RZ-CFG-053",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 40,
+    "column": 13,
+    "resource": {
+      "kind": "Policy",
+      "name": "opa-gate"
+    },
+    "path": [
+      "spec",
+      "config",
+      "module"
+    ],
+    "message": "module:7: rego_type_error: undefined function uuid.rfc4122"
+  }
+]

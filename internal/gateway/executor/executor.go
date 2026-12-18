@@ -100,6 +100,10 @@ const (
 	errTypePath         = "path_error"
 	errTypeOutputCap    = "output_cap"
 	errTypeResultType   = "result_type"
+	errTypeRego         = "rego_error"
+	errTypeCedar        = "cedar_error"
+	errTypeDeadline     = "deadline"
+	errTypeInput        = "input"
 )
 
 // Sentinel causes the executor records as a Result.Err.
@@ -413,7 +417,8 @@ func errorType(err error) string {
 func knownErrorType(t string) bool {
 	switch t {
 	case errTypeInternal, errTypeCEL, errTypeState, errTypeBudget, errTypeTooLarge, errTypeBadResult,
-		errTypeInvalidValue, errTypeNullBody, errTypePath, errTypeOutputCap, errTypeResultType:
+		errTypeInvalidValue, errTypeNullBody, errTypePath, errTypeOutputCap, errTypeResultType,
+		errTypeRego, errTypeCedar, errTypeDeadline, errTypeInput:
 		return true
 	default:
 		return false

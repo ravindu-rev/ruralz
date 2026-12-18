@@ -381,6 +381,11 @@ type ConfigMetrics struct {
 	ActivationDuration func(stage string, sizeClass string) Histogram
 	RetiredSnapshots   Gauge
 	RetirementEnded    Counter
+	// EngineMemory and EngineEntities are the active snapshot's
+	// authz.opa and authz.cedar engines: estimated compiled memory and
+	// Cedar entities.
+	EngineMemory   Gauge
+	EngineEntities Gauge
 	// RevisionInfo sets the at most two ruralz_config_revision_info series.
 	RevisionInfo       func(role string, display string)
 	SecretRotationFail func(provider string) Counter

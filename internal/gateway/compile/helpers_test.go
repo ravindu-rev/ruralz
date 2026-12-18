@@ -58,7 +58,7 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 	}
 	// No offline checks of the Policy types: the fake Factories decide
 	// what a Build refuses.
-	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, CEL: c, Workers: 1})
+	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, Engines: hub.Engines{}, CEL: c, Workers: 1})
 	if err != nil {
 		return nil, err
 	}

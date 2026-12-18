@@ -374,15 +374,56 @@ An `authz.cel` rule runs once per request: in `onRequestBody` when it reads `req
 
 This document authors both engine schemas ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)), Planned (M2) and registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents). Each engine takes its policies inline or from an OCI policy artifact: an OCI reference pinned by digest, which the online stage fetches by digest and verifies as it does Plugin artifacts, under the Plugin trust policy ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)). A policy artifact has artifact type `application/vnd.ruralz.policy.v1` and one layer per Rego module, Cedar policy file or JSON document (OPA data, Cedar entities); it is pushed with any OCI client and signed as Plugins are, cosign referrers included. Under the OCI empty config, a Rego module is a layer of media type `application/vnd.ruralz.policy.rego.v1`, a Cedar policy file one of `application/vnd.ruralz.policy.cedar.v1`, and OPA data or Cedar entities one of `application/vnd.ruralz.policy.data.v1+json`, each layer's `org.opencontainers.image.title` annotation naming its file.
 
+An `authz.opa` artifact's Rego module layers compile together, each named by its title, and its data layers follow OPA's bundle convention: a layer titled `a/b/data.json` holds a JSON object placed at `data.a.b`, one titled `data.json` an object at the root, and two layers that define one path are RZ-CFG-053. An `authz.cedar` artifact's Cedar layers form one policy set, each policy named `<title>:<index>`, and its data layers each hold a JSON array of Cedar entities, merged into one set, a uid two layers declare being RZ-CFG-053. A layer of an unknown media type or of the other engine's, and a missing, repeated or unclean title (absolute, empty segments, `.` or `..`), are RZ-CFG-054, as is an artifact without layers.
+
+A Node fetches a policy artifact at activation, in either file mode, from the registry its reference names: with the credentials of `RURALZ_REGISTRY_AUTH_FILE`, every connection through the egress guard and `RURALZ_FETCH_ALLOW`, since a Bundle names these registries, and within the 64 MiB and 30 s fetch limits (target). It verifies the artifact under the `plugins` policy of `RURALZ_TRUST_POLICY_FILE`, which without the file trusts nothing, and keeps it in the disposable cache `${RURALZ_DATA_DIR}/cache/oci/sha256/` ([Data plane](03-data-plane.md#durable-and-shared-state)): a cached artifact is verified again whenever it is read, every blob against its digest and its Sigstore bundles under the trust policy in force, so a restarted Node boots Last-Known-Good while the registry is down; after each activation the cache keeps only the artifacts the active Revision names. A registry that does not answer is RZ-CFG-054 retried with backoff, as a missing secret is ([Sources, Last-Known-Good and Drain](03-data-plane.md#sources-last-known-good-and-drain)), while a digest mismatch or a signature that does not pass is a deterministic RZ-CFG-054. In Control mode the Node pulls through Ruralz Control's relay instead, as Plugins are ([WASM plugin system](05-wasm-plugin-system.md#oci-artifact)).
+
 A Rego module or Cedar policy that fails to compile, inline or fetched, is RZ-CFG-053: in `ruralz bundle validate` (stage J) for an inline policy, and in the online stage for a fetched one. A policy artifact that is unavailable, mismatches its digest or fails signature verification is RZ-CFG-054, in the online stage. The online stage runs in `ruralz bundle build` and `ruralz bundle validate --online`, at Ruralz Control ingest and at Node activation, where either code is a NACK.
 
 | Type | Field | Shape and rule |
 |---|---|---|
 | `authz.opa` | `config.module`, `config.bundle` | Exactly one: an inline Rego module, or an OCI reference pinned by `sha256:<64 hex>` holding modules and data, verified under the Plugin trust policy |
-| `authz.opa` | `config.query` | Required Rego reference, for example `data.ruralz.allow`; only `true` allows, and `false`, undefined or a non-boolean is 403 RZ-AUTH-011 |
-| `authz.opa` | `config.data` | Optional inline JSON document served as `data`; with `module` only |
+| `authz.opa` | `config.query` | Required Rego reference into `data`, for example `data.ruralz.allow`, else RZ-CFG-005; only `true` allows, and `false`, undefined or a non-boolean is 403 RZ-AUTH-011 |
+| `authz.opa` | `config.data` | Optional inline JSON object served as `data`; with `module` only |
+| `authz.opa` | `config.readsBody` | Optional boolean, default `false`, with `bundle` only: the artifact's Rego reads `input.request.body` |
 | `authz.cedar` | `config.policies`, `config.bundle` | Exactly one: inline Cedar policy text, or a pinned OCI reference holding policies and entities, verified as above |
 | `authz.cedar` | `config.entities` | Optional inline Cedar entity JSON (`uid`, `attrs`, `parents`); with `policies` only |
+| `authz.cedar` | `config.readsBody` | Optional boolean, default `false`, with `bundle` only: the artifact's policies read `context.request.body` |
+
+Each engine decides once per request: in `onRequestBody` when it reads the request body, which makes the body a gate (413 RZ-RT-003 over its cap and 503 RZ-RT-004 for a spent buffer budget, neither a decision, as for `authz.cel`), else in `onRequestHeaders`. Inline policies are analyzed: Rego reads the body when it refers to `input.request.body`, or to `input` or `input.request` whole or by a key computed at evaluation, which may be `body`; Cedar when a condition reads `context.request.body`, tests `context.request has body`, or uses `context` or `context.request` whole, Cedar having no computed attribute names. A `bundle`, which no offline stage can read, declares it with `readsBody`, and fetched policies that read the body without the declaration are RZ-CFG-053, since they would read nothing there.
+
+Rego modules parse as Rego v1 and may call only the allowlisted built-ins: every built-in OPA v1.23.3 declares deterministic, except `crypto.x509.parse_and_verify_certificates` and `crypto.x509.parse_and_verify_certificates_with_options`, which verify against the current time; `crypto.parse_private_keys`, `crypto.x509.parse_keypair`, `crypto.x509.parse_rsa_private_key` and `providers.aws.sign_req`, which take key material; and `print` and `trace`, debugging output. OPA's nondeterministic built-ins, `http.send`, `io.jwt.decode_verify`, `io.jwt.encode_sign`, `io.jwt.encode_sign_raw`, `json.match_schema`, `json.verify_schema`, `net.lookup_ip_addr`, `opa.runtime`, `rand.intn`, `time.now_ns` and `uuid.rfc4122`, are out too. A module that calls another fails to compile, RZ-CFG-053, as does one defining a rule at a path its data holds. A test pins the list to the linked OPA, so an upgrade that adds a built-in fails until ADR-0019 names it:
+
+| Built-ins | Allowed |
+|---|---|
+| Operators, comparison, aggregates, types and strings | `abs`, `all`, `and`, `any`, `assign`, `cast_array`, `cast_boolean`, `cast_null`, `cast_object`, `cast_set`, `cast_string`, `ceil`, `concat`, `contains`, `count`, `div`, `endswith`, `eq`, `equal`, `floor`, `format_int`, `gt`, `gte`, `indexof`, `indexof_n`, `intersection`, `is_array`, `is_boolean`, `is_null`, `is_number`, `is_object`, `is_set`, `is_string`, `lower`, `lt`, `lte`, `max`, `min`, `minus`, `mul`, `neq`, `or`, `plus`, `product`, `re_match`, `rem`, `replace`, `round`, `set_diff`, `sort`, `split`, `sprintf`, `startswith`, `substring`, `sum`, `to_number`, `trim`, `trim_left`, `trim_prefix`, `trim_right`, `trim_space`, `trim_suffix`, `type_name`, `union`, `upper`, `walk` |
+| `array.*` | `array.concat`, `array.flatten`, `array.reverse`, `array.slice` |
+| `base64.*` | `base64.decode`, `base64.encode`, `base64.is_valid` |
+| `base64url.*` | `base64url.decode`, `base64url.encode`, `base64url.encode_no_pad` |
+| `bits.*` | `bits.and`, `bits.lsh`, `bits.negate`, `bits.or`, `bits.rsh`, `bits.xor` |
+| `crypto.*` | `crypto.hmac.equal`, `crypto.hmac.md5`, `crypto.hmac.sha1`, `crypto.hmac.sha256`, `crypto.hmac.sha512`, `crypto.md5`, `crypto.sha1`, `crypto.sha256`, `crypto.x509.parse_certificate_request`, `crypto.x509.parse_certificates` |
+| `glob.*` | `glob.match`, `glob.quote_meta` |
+| `graph.*` | `graph.reachable`, `graph.reachable_paths` |
+| `graphql.*` | `graphql.is_valid`, `graphql.parse`, `graphql.parse_and_verify`, `graphql.parse_query`, `graphql.parse_schema`, `graphql.schema_is_valid` |
+| `hex.*` | `hex.decode`, `hex.encode` |
+| `internal.*` | `internal.member_2`, `internal.member_3`, `internal.template_string`, `internal.test_case` |
+| `io.*` | `io.jwt.decode`, `io.jwt.verify_eddsa`, `io.jwt.verify_es256`, `io.jwt.verify_es384`, `io.jwt.verify_es512`, `io.jwt.verify_hs256`, `io.jwt.verify_hs384`, `io.jwt.verify_hs512`, `io.jwt.verify_ps256`, `io.jwt.verify_ps384`, `io.jwt.verify_ps512`, `io.jwt.verify_rs256`, `io.jwt.verify_rs384`, `io.jwt.verify_rs512` |
+| `json.*` | `json.filter`, `json.is_valid`, `json.marshal`, `json.marshal_with_options`, `json.patch`, `json.pointer_escape`, `json.remove`, `json.unmarshal` |
+| `net.*` | `net.cidr_contains`, `net.cidr_contains_matches`, `net.cidr_expand`, `net.cidr_intersects`, `net.cidr_is_valid`, `net.cidr_merge`, `net.cidr_overlap` |
+| `numbers.*` | `numbers.range`, `numbers.range_step` |
+| `object.*` | `object.filter`, `object.get`, `object.keys`, `object.remove`, `object.subset`, `object.union`, `object.union_n` |
+| `regex.*` | `regex.find_all_string_submatch_n`, `regex.find_n`, `regex.globs_match`, `regex.is_valid`, `regex.match`, `regex.replace`, `regex.split`, `regex.template_match` |
+| `rego.*` | `rego.metadata.chain`, `rego.metadata.rule`, `rego.parse_module` |
+| `semver.*` | `semver.compare`, `semver.is_valid` |
+| `strings.*` | `strings.any_prefix_match`, `strings.any_suffix_match`, `strings.count`, `strings.render_template`, `strings.replace_n`, `strings.reverse`, `strings.split_n` |
+| `time.*` | `time.add_date`, `time.clock`, `time.date`, `time.diff`, `time.format`, `time.parse_duration_ns`, `time.parse_ns`, `time.parse_rfc3339_ns`, `time.weekday` |
+| `units.*` | `units.parse`, `units.parse_bytes` |
+| `uri.*` | `uri.is_valid`, `uri.parse` |
+| `urlquery.*` | `urlquery.decode`, `urlquery.decode_object`, `urlquery.encode`, `urlquery.encode_object` |
+| `uuid.*` | `uuid.parse` |
+| `yaml.*` | `yaml.is_valid`, `yaml.marshal`, `yaml.unmarshal` |
+
+The query is prepared once per engine and query and evaluated with strict built-in errors, so a built-in's error is an evaluation error, RZ-AUTH-015, never an undefined result. The data document is immutable, behind a lock-free read-only store. An engine's caps count its canonical content: the sources of its Rego modules or Cedar policy files and the canonical JSON of its data or entities. OPA's 16 MiB of data per Policy (target) counts that JSON; the Revision-wide estimate of compiled engine memory is that content times 4, each distinct engine counted once, and the Node reports the active snapshot's in `ruralz_config_engine_memory_bytes` and `ruralz_config_engine_entities`. Cedar entities that repeat a uid or whose parents form a cycle are RZ-CFG-053; each entity's parents are closed over its ancestors once per Revision.
 
 Modules, data, policies and entities are fixed per Revision and count toward the caps above; no engine fetches anything at request time.
 
@@ -390,10 +431,10 @@ The OPA `input` is fixed to the base CEL variables as JSON: `request` (`body` on
 
 Cedar requests use a fixed mapping:
 
-- **Principal:** `Ruralz::Consumer::"<consumer.name>"`, with `tier` and `tags` as attributes, when bound; else `Ruralz::Subject::"<iss>#<sub>"` from JWT claims; else `Ruralz::Anonymous::""`.
+- **Principal:** `Ruralz::Consumer::"<consumer.name>"`, with `tier`, when set, and `tags` as attributes, when bound; else `Ruralz::Subject::"<iss>#<sub>"` from the string `iss` and `sub` claims of a verified JWT; else `Ruralz::Anonymous::""`.
 - **Action:** `Ruralz::Action::"<method>"`.
-- **Resource:** `Ruralz::Path::"<normalized path>"`, whose parent is `Ruralz::Route::"<route.name>"`, so `resource in Ruralz::Route::"orders"` scopes a rule.
-- **Context:** the remaining `input` fields, claims included.
+- **Resource:** `Ruralz::Path::"<normalized path>"`, whose parents are `Ruralz::Route::"<route.name>"` and its declared ancestors, so `resource in Ruralz::Route::"orders"` scopes a rule.
+- **Context:** the `input` fields as a record, claims included, with `request.body` only in `onRequestBody`. JSON null is an absent attribute; an integer within int64 is a `Long`, another number a `decimal` when it has at most four fraction digits within `decimal`'s range and else a `String` of its JSON text; an array is a `Set`, an object a `Record`, and `source.ip` an `ipaddr`.
 
 Ruralz adds the principal and resource entities per request, merging parents with a declared entity of the same `uid`, such as a Consumer in a group. Any policy error in the diagnostics is RZ-AUTH-015, so an erroring `forbid` never admits a request.
 

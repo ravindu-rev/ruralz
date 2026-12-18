@@ -30,6 +30,8 @@ func checked() []v1alpha1.PolicyType {
 		v1alpha1.PolicyTypeAuthAPIKey,
 		v1alpha1.PolicyTypeAuthJWTSign,
 		v1alpha1.PolicyTypeAuthzCEL,
+		v1alpha1.PolicyTypeAuthzOPA,
+		v1alpha1.PolicyTypeAuthzCedar,
 		v1alpha1.PolicyTypeAuthzIP,
 		v1alpha1.PolicyTypeAuthzGeoIP,
 		v1alpha1.PolicyTypeRateLimit,
@@ -114,6 +116,8 @@ func TestTableWiresEachType(t *testing.T) {
 			Paths: []string{"a..b"}, Algorithm: v1alpha1.JWTSignAlgorithmES256,
 		}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeAuthzCEL:   {&v1alpha1.AuthzCELConfig{}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAuthzOPA:   {&v1alpha1.AuthzOPAConfig{Module: "package ruralz", Query: "input.allow"}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAuthzCedar: {&v1alpha1.AuthzCedarConfig{}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeAuthzIP:    {&v1alpha1.AuthzIPConfig{Allow: []string{"office"}}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeAuthzGeoIP: {&v1alpha1.AuthzGeoIPConfig{Allow: []v1alpha1.CountryCode{}}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeRateLimit: {&v1alpha1.RateLimitConfig{Limits: []v1alpha1.RateLimit{
@@ -237,5 +241,21 @@ func TestTableLinksOnlyCLIModules(t *testing.T) {
 				t.Errorf("links module %s (package %s), which cmd/ruralz must not link", m, denied[m])
 			}
 		})
+	}
+}
+
+// TestEngines: Engines holds the offline side of exactly the two policy
+// engine types, each new per call.
+func TestEngines(t *testing.T) {
+	es := Engines()
+	got := slices.Sorted(maps.Keys(es))
+	want := []v1alpha1.PolicyType{v1alpha1.PolicyTypeAuthzCedar, v1alpha1.PolicyTypeAuthzOPA}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Engines() types = %v, want %v", got, want)
+	}
+	for typ, e := range es {
+		if e == nil {
+			t.Errorf("Engines()[%s] is nil", typ)
+		}
 	}
 }

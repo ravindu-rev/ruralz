@@ -104,7 +104,8 @@ type Result struct {
 	// Filter names the error.type by returning or wrapping an error with an
 	// `ErrorType() string` method (found with errors.As). Its value is one
 	// of cel_error, invalid_value, null_body, path_error, output_cap,
-	// result_type or internal, or the executor's own state_store,
+	// result_type, rego_error, cedar_error, deadline, input or internal,
+	// or the executor's own state_store,
 	// buffer_budget, too_large or invalid_result. Any other value is
 	// recorded as internal, so the attribute never carries request data.
 	// Without such an error the executor maps *expr.EvalError to cel_error,
@@ -768,6 +769,11 @@ type BuildEnv struct {
 	// Previous is the Filter built for the same Policy identity and
 	// canonical config in the previous snapshot, for carry-over; nil if none.
 	Previous Filter
+	// Engine is the compiled engine of an authz.opa or authz.cedar
+	// Policy: from its inline policies at stage J, or from its policy
+	// artifact, fetched and verified at the activation; nil for other
+	// types.
+	Engine *hub.CompiledEngine
 }
 
 // Factory builds Filters for one Policy type. An error carries an RZ-CFG

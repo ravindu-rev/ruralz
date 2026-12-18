@@ -105,8 +105,6 @@ type exemption struct {
 func exemptions() []exemption {
 	return []exemption{
 		{"RZ-CFG-021", v1alpha1.KindPolicy, "the configSchema half: a plugin Policy config that violates its Plugin's configSchema", "M2"},
-		{"RZ-CFG-046", v1alpha1.KindPolicy, "authz.opa and authz.cedar engine caps and the per-Revision engine ceiling", "M2"},
-		{"RZ-CFG-053", v1alpha1.KindPolicy, "an inline authz.opa Rego module or authz.cedar policy that fails to compile", "M2"},
 	}
 }
 

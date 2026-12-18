@@ -55,6 +55,7 @@ const (
 	gcpProvider    = `//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/shop/providers/edge`
 	codeCFG5       = "RZ-CFG-005"
 	codeCEL        = "RZ-CFG-014"
+	codeEngine     = "RZ-CFG-053"
 	codeHTTPS      = "RZ-CFG-037"
 )
 
@@ -71,6 +72,12 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeAuthMTLS, name: "any verified leaf with a CRL", config: `{"caCertificate":` + caRef + `,"crl":` + crlRef + `}`},
 		{typ: v1alpha1.PolicyTypeAuthzCEL, name: "header rule", config: `{"rule":"consumer != null"}`},
 		{typ: v1alpha1.PolicyTypeAuthzCEL, name: "body rule", config: `{"rule":"request.body.amount < 100"}`},
+		{typ: v1alpha1.PolicyTypeAuthzOPA, name: "inline module", config: `{"module":"package ruralz\nallow if input.request.method == \"GET\"","query":"data.ruralz.allow"}`},
+		{typ: v1alpha1.PolicyTypeAuthzOPA, name: "module with data", config: `{"module":"package ruralz\nallow if input.consumer.name in data.vips","query":"data.ruralz.allow","data":{"vips":["acme"]}}`},
+		{typ: v1alpha1.PolicyTypeAuthzOPA, name: "body module", config: `{"module":"package ruralz\nallow if input.request.body.amount < 100","query":"data.ruralz.allow"}`},
+		{typ: v1alpha1.PolicyTypeAuthzCedar, name: "inline policies", config: `{"policies":"permit(principal, action == Ruralz::Action::\"GET\", resource);"}`},
+		{typ: v1alpha1.PolicyTypeAuthzCedar, name: "entities", config: `{"policies":"permit(principal in Group::\"gold\", action, resource);","entities":[{"uid":{"type":"Group","id":"gold"}},{"uid":{"type":"Ruralz::Consumer","id":"acme"},"parents":[{"type":"Group","id":"gold"}]}]}`},
+		{typ: v1alpha1.PolicyTypeAuthzCedar, name: "body policy", config: `{"policies":"permit(principal, action, resource) when { context.request.body.amount < 100 };"}`},
 		{typ: v1alpha1.PolicyTypeAuthzIP, name: "both lists", config: `{"allow":["10.0.0.0/8","2001:db8::1"],"deny":["10.1.0.0/16"]}`},
 		{typ: v1alpha1.PolicyTypeAuthzIP, name: "deny beside an empty allow", config: `{"allow":[],"deny":["192.0.2.1"]}`},
 		{typ: v1alpha1.PolicyTypeRateLimit, name: "one limit", config: `{"limits":[{"requests":100,"window":"1s"}]}`},
@@ -132,6 +139,18 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeAuthzCEL, "empty rule", `{"rule":""}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthzCEL, "syntax error", `{"rule":"consumer !="}`, codeCEL},
 		{v1alpha1.PolicyTypeAuthzCEL, "not a bool", `{"rule":"request.method"}`, codeCEL},
+		{v1alpha1.PolicyTypeAuthzOPA, "module syntax error", `{"module":"package ruralz\nallow if {","query":"data.ruralz.allow"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "http.send", `{"module":"package ruralz\nallow if http.send({\"method\":\"GET\",\"url\":\"https://x.example\"}).status_code == 200","query":"data.ruralz.allow"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "time.now_ns", `{"module":"package ruralz\nallow if time.now_ns() > 0","query":"data.ruralz.allow"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "print", `{"module":"package ruralz\nallow if print(input)","query":"data.ruralz.allow"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "data under a rule", `{"module":"package ruralz\nallow := true","query":"data.ruralz.allow","data":{"ruralz":{"allow":false}}}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "query into input", `{"module":"package ruralz\nallow := true","query":"input.allow"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzOPA, "module and bundle", `{"module":"package ruralz\nallow := true","bundle":"registry.example/p@sha256:` + strings.Repeat("a", 64) + `","query":"data.ruralz.allow"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzOPA, "readsBody beside module", `{"module":"package ruralz\nallow := true","readsBody":true,"query":"data.ruralz.allow"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzCedar, "policies syntax error", `{"policies":"permit(principal, action"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzCedar, "entity cycle", `{"policies":"permit(principal, action, resource);","entities":[{"uid":{"type":"G","id":"a"},"parents":[{"type":"G","id":"b"}]},{"uid":{"type":"G","id":"b"},"parents":[{"type":"G","id":"a"}]}]}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzCedar, "entity repeated", `{"policies":"permit(principal, action, resource);","entities":[{"uid":{"type":"G","id":"a"}},{"uid":{"type":"G","id":"a"}}]}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzCedar, "entities beside bundle", `{"bundle":"registry.example/p@sha256:` + strings.Repeat("a", 64) + `","entities":[{"uid":{"type":"G","id":"a"}}]}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthzIP, "both written empty", `{"allow":[],"deny":[]}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthzIP, "allow written empty", `{"allow":[]}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthzIP, "not an address", `{"allow":["office-net"]}`, codeCFG5},

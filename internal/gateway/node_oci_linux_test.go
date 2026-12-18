@@ -56,7 +56,7 @@ func canonicalOf(t *testing.T, path string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pipe, err := pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: celc, Now: epoch})
+	pipe, err := pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: celc, Now: epoch})
 	if err != nil {
 		t.Fatal(err)
 	}

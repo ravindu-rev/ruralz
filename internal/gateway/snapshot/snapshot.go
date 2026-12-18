@@ -76,6 +76,13 @@ type Snapshot struct {
 	StateStore, CacheStore StoreHandle
 	// Resources are closed at zero pins unless a newer snapshot shares them.
 	Resources []io.Closer
+	// EngineMemoryBytes and EngineEntities are the Revision-wide use of
+	// its distinct authz.opa and authz.cedar engines: their estimated
+	// compiled memory and their Cedar entities, which the activation
+	// reports (ruralz_config_engine_memory_bytes,
+	// ruralz_config_engine_entities).
+	EngineMemoryBytes int64
+	EngineEntities    int
 	// Pins counts requests running on the snapshot.
 	Pins *Pins
 }
