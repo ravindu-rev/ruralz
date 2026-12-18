@@ -231,10 +231,11 @@ func errText(err error) string {
 // Offer takes one load of the source: the Sink of the source Watcher. A
 // source that cannot be read is logged and changes nothing. A load that
 // failed is rejected; one past the compile deadline is loaded again after
-// a full-jitter backoff. A Revision equal to the active one activates
-// nothing, counts nothing and logs at debug; any other becomes the
-// latest pending Revision, replacing any earlier one and its retries.
-// Offers after Stop are ignored.
+// a full-jitter backoff. Any other Revision becomes the latest pending
+// Revision, replacing any earlier one and its retries; plan compares it
+// with the active Revision once no activation runs, so a load that
+// renders the Revision active before an activation in flight still
+// replaces it (rendersActiveLocked). Offers after Stop are ignored.
 func (l *Loader) Offer(ld source.Load) {
 	ctx := context.Background()
 	if l.isStopped() {
@@ -263,17 +264,29 @@ func (l *Loader) Offer(ld source.Load) {
 	}
 	c := candidateOf(ld)
 	l.mu.Lock()
-	if c.digest == l.active.Digest {
-		l.next = nil
-		l.setLKGBootLocked(false)
-		l.mu.Unlock()
-		l.log.DebugContext(ctx, "configuration source renders the active revision", catalog.KeyRevision, c.digest.Short(),
-			"trigger", ld.Trigger.String())
-		return
-	}
 	l.next = c
 	l.mu.Unlock()
 	l.wake()
+}
+
+// rendersActiveLocked takes a pending source Revision equal to the active
+// one: it activates nothing and counts nothing, ends lkg_boot and logs at
+// debug. A signed OCI sequence above the mark the Node holds becomes the
+// active Revision's mark, held and owed to lkg/sequence.json, so a
+// re-push of the active Revision refuses the sequences below it too.
+func (l *Loader) rendersActiveLocked(ctx context.Context, c *candidate) {
+	if c.origin != OriginSource {
+		return
+	}
+	l.setLKGBootLocked(false)
+	if m := c.seqMark; m != nil {
+		if held, ok := l.cfg.LKG.Held(); !ok || m.Sequence > held.Sequence {
+			l.cfg.LKG.Hold(*m)
+			l.seqMark, l.seqWritten = m, false
+		}
+	}
+	l.log.DebugContext(ctx, "configuration source renders the active revision", catalog.KeyRevision, c.digest.Short(),
+		"trigger", c.trigger.String())
 }
 
 // loadFailed rejects a load that has no result: one past the compile

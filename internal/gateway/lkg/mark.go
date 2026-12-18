@@ -49,12 +49,57 @@ type markFile struct {
 	WrittenAt   string `json:"writtenAt"`
 }
 
-// Mark reads sequence.json. ok is false when the file is absent, the
-// absent mark 0; a file that does not parse, carries a format other than
-// Format, an empty Environment, a sequence that is not a canonical
-// decimal within uint64 or a digest that is not sha256:<64 hex> matches
-// ErrMarkInvalid. Other I/O errors are returned as they are.
+// Admits reports whether a Revision at sequence seq from manifest passes
+// the high-water mark m: above it, or equal to it on the manifest that set
+// it, so racing pushes that drew one sequence cannot replay each other.
+// The absent mark, without a manifest, admits every sequence.
+// signing.BindRevision applies the same rule when it pulls.
+func (m Mark) Admits(seq uint64, manifest revision.Digest) bool {
+	return m.Manifest.IsZero() || seq > m.Sequence || (seq == m.Sequence && manifest == m.Manifest)
+}
+
+// Mark returns the Node's high-water mark: the higher of sequence.json and
+// the mark Hold recorded, so a mark the Node activated but has not
+// written, or failed to write, refuses lower sequences all the same. ok is
+// false when there is neither, the absent mark 0. A sequence.json that
+// does not parse, carries a format other than Format, an empty
+// Environment, a sequence that is not a canonical decimal within uint64
+// or a digest that is not sha256:<64 hex> matches ErrMarkInvalid, whatever
+// is held; other I/O errors are returned as they are. A file naming
+// another Environment than the held mark is returned as it is, for the
+// caller to refuse.
 func (s *Store) Mark() (m Mark, ok bool, err error) {
+	m, ok, err = s.readMark()
+	if err != nil {
+		return Mark{}, false, err
+	}
+	if held, holds := s.Held(); holds && (!ok || (held.Environment == m.Environment && held.Sequence >= m.Sequence)) {
+		return held, true, nil
+	}
+	return m, ok, nil
+}
+
+// Hold records m as the mark of a Revision the Node activated, kept in
+// memory until the process ends, so Mark answers it before sequence.json
+// names it. A mark at or below the one held changes nothing: the mark
+// only rises.
+func (s *Store) Hold(m Mark) {
+	s.markMu.Lock()
+	defer s.markMu.Unlock()
+	if !s.holds || m.Sequence > s.held.Sequence {
+		s.held, s.holds = m, true
+	}
+}
+
+// Held returns the mark Hold recorded, false before any.
+func (s *Store) Held() (Mark, bool) {
+	s.markMu.Lock()
+	defer s.markMu.Unlock()
+	return s.held, s.holds
+}
+
+// readMark reads sequence.json alone, as Mark describes it.
+func (s *Store) readMark() (Mark, bool, error) {
 	path := s.Path(SequenceFile)
 	data, err := readFile(path, maxPointerBytes)
 	switch {
@@ -87,10 +132,11 @@ func (s *Store) Mark() (m Mark, ok bool, err error) {
 }
 
 // WriteMark writes m to sequence.json through lock, atomically, as the
-// pointers are written; the caller writes it after the candidate of the
-// Revision the mark's manifest carried, once that Revision activated. Its
-// failures are the Store's write failures: they raise lkg_write_failed
-// until a write succeeds.
+// pointers are written; the caller writes it once the Revision the mark's
+// manifest carried activated, before that Revision's candidate, so the
+// candidate never names a Revision above the mark on disk. Its failures
+// are the Store's write failures: they raise lkg_write_failed until a
+// write succeeds.
 func (s *Store) WriteMark(lock *nodedir.Lock, m Mark) error {
 	if lock == nil {
 		return ErrNotHolder

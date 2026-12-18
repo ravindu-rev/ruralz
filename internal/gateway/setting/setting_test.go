@@ -200,6 +200,8 @@ func TestLoadExit2(t *testing.T) {
 	}
 	registryAuth := filepath.Join(f.base, "config.json")
 	writeFile(t, registryAuth, `{"auths": {"registry.example": {"auth": "dXNlcjpwYXNz"}}}`, 0o600)
+	insideAuth := filepath.Join(f.root, "config.json")
+	writeFile(t, insideAuth, `{"auths": {"registry.example": {"auth": "dXNlcjpwYXNz"}}}`, 0o600)
 	trustPolicy := filepath.Join(f.base, "trust.yaml")
 	writeFile(t, trustPolicy, "environment: prod\nplugins: {mode: warn}\n", 0o600)
 	badTrustPolicy := filepath.Join(f.base, "bad-trust.yaml")
@@ -321,6 +323,10 @@ func TestLoadExit2(t *testing.T) {
 		{name: "admin token inside root", env: good.with(EnvAdminTokenFile, filepath.Join(f.root, "admin.token")), setting: EnvAdminTokenFile, want: ErrInsideSecretRoot},
 		{name: "metrics token inside root", env: good.with(EnvAdminMetricsTokenFile, filepath.Join(f.root, "sub", "..", "m.token")), setting: EnvAdminMetricsTokenFile, want: ErrInsideSecretRoot},
 		{name: "enrollment token inside root", env: good.with(EnvEnrollmentTokenFile, filepath.Join(f.root, "enroll")), setting: EnvEnrollmentTokenFile, want: ErrInsideSecretRoot},
+		// The registry credentials are the Node's own secret, so no
+		// secretRef may read them, in OCI file mode or not.
+		{name: "registry auth file inside root", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvRegistryAuthFile, insideAuth), setting: EnvRegistryAuthFile, want: ErrInsideSecretRoot},
+		{name: "unused registry auth file inside root", env: good.with(EnvRegistryAuthFile, insideAuth), setting: EnvRegistryAuthFile, want: ErrInsideSecretRoot},
 		// RURALZ_FETCH_ALLOW.
 		{name: "fetch allow host name", env: good.with(EnvFetchAllow, "localhost"), setting: EnvFetchAllow, want: ErrFetchAllow, msg: `entry 1 ("localhost")`},
 		{name: "fetch allow bad prefix", env: good.with(EnvFetchAllow, "127.0.0.1/8,10.0.0.0/33"), setting: EnvFetchAllow, want: ErrFetchAllow, msg: "entry 2"},
@@ -618,7 +624,10 @@ func TestOCIMode(t *testing.T) {
 // TestProtected covers the protected path list handed to the secret
 // resolver.
 func TestProtected(t *testing.T) {
-	s := Settings{DataDir: "/d", AdminTLSDir: "/t", AdminTokenFile: "/a", AdminMetricsTokenFile: "/m", MACKeyFile: "/k", EnrollmentTokenFile: "/e"}
+	s := Settings{
+		DataDir: "/d", AdminTLSDir: "/t", AdminTokenFile: "/a", AdminMetricsTokenFile: "/m", MACKeyFile: "/k",
+		EnrollmentTokenFile: "/e", RegistryAuthFile: "/r",
+	}
 	got := s.Protected()
 	want := []ProtectedPath{
 		{EnvDataDir, "/d"},
@@ -627,6 +636,7 @@ func TestProtected(t *testing.T) {
 		{EnvAdminMetricsTokenFile, "/m"},
 		{EnvStateStoreMACKeyFile, "/k"},
 		{EnvEnrollmentTokenFile, "/e"},
+		{EnvRegistryAuthFile, "/r"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Protected = %v", got)

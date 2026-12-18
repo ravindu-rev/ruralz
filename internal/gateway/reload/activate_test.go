@@ -151,7 +151,7 @@ func TestSameRevisionActivatesNothing(t *testing.T) {
 	r.booted()
 	before := len(r.comp.calls())
 	r.l.Offer(load(result("A")))
-	r.idle()
+	waitFor(t, "the loader to settle", r.settled)
 	if n := len(r.comp.calls()); n != before {
 		t.Fatalf("compiled %d times after a load of the active Revision, want %d", n, before)
 	}

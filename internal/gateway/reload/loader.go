@@ -460,6 +460,7 @@ func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
 		switch {
 		case c.digest == l.active.Digest:
 			l.next = nil
+			l.rendersActiveLocked(ctx, c)
 		case now.Before(c.due):
 			due = earliest(due, c.due)
 		case !l.cfg.Holder.CanActivate():

@@ -370,10 +370,12 @@ type ProtectedPath struct {
 }
 
 // Protected returns every set protected path, including the effective
-// data directory, in a fixed order; the secret resolver repeats the
-// check.
+// data directory, in a fixed order: the files and directories that hold
+// the Node's own secrets, which a secretRef must never read
+// (docs/architecture/08-security-and-identity.md "Secrets", rule 5). The
+// secret resolver repeats the check.
 func (s *Settings) Protected() []ProtectedPath {
-	out := make([]ProtectedPath, 0, 6)
+	out := make([]ProtectedPath, 0, 7)
 	for _, p := range []ProtectedPath{
 		{EnvDataDir, s.DataDir},
 		{EnvAdminTLSDir, s.AdminTLSDir},
@@ -381,6 +383,7 @@ func (s *Settings) Protected() []ProtectedPath {
 		{EnvAdminMetricsTokenFile, s.AdminMetricsTokenFile},
 		{EnvStateStoreMACKeyFile, s.MACKeyFile},
 		{EnvEnrollmentTokenFile, s.EnrollmentTokenFile},
+		{EnvRegistryAuthFile, s.RegistryAuthFile},
 	} {
 		if p.Path != "" {
 			out = append(out, p)

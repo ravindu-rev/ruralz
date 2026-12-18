@@ -140,6 +140,10 @@ type Store struct {
 	mu      sync.Mutex // serializes writes and the degraded state
 	failing bool       // lkg_write_failed is raised
 
+	markMu sync.Mutex // guards held and holds
+	held   Mark       // the high-water mark Hold recorded
+	holds  bool       // Hold recorded one
+
 	// afterPointer runs after read read a pointer, before the content.
 	// Tests only.
 	afterPointer func()

@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -53,9 +54,9 @@ type candidate struct {
 	due     time.Time
 	// counted is set once its rejection counted.
 	counted bool
-	// seqMark is the OCI sequence mark its signature bound, written to
-	// lkg/sequence.json after its candidate once it activates; nil for a
-	// watched directory and without OCI signatures.
+	// seqMark is the OCI sequence mark its signature bound, held once it
+	// activates and written to lkg/sequence.json before its candidate;
+	// nil for a watched directory and without OCI signatures.
 	seqMark *lkg.Mark
 }
 
@@ -102,6 +103,10 @@ func sizeClass(n int) string {
 // before its swap ends quietly.
 func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	l.mark()
+	if r, refused := l.markRefusal(c); refused {
+		l.reject(ctx, c, r)
+		return false
+	}
 	start := l.clk.Now()
 	actx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -196,6 +201,9 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	prev := l.active
 	l.active, l.origin = c.res.Validated.Revision, c.origin
 	l.seqMark, l.seqWritten = c.seqMark, false
+	if c.seqMark != nil {
+		l.cfg.LKG.Hold(*c.seqMark)
+	}
 	if l.next != nil && l.next.digest == c.digest {
 		l.next = nil
 	}
@@ -419,23 +427,35 @@ func (l *Loader) lkgOwedLocked() bool {
 	return !d.IsZero() && (l.lkgCandidate != d || l.lkgPointer != d || (l.seqMark != nil && !l.seqWritten))
 }
 
-// writeLKG writes the active Revision under lkg/ as the candidate and, in
-// file mode, Last-Known-Good, when the process holds the lock. A failed
-// write retries after lkg.RetryDelay; the Store raises lkg_write_failed
+// writeLKG writes what lkg/ owes the active Revision when the process
+// holds the lock: its OCI sequence mark first, then the Revision as the
+// candidate and, in file mode, Last-Known-Good, so the candidate never
+// names a Revision above the mark on disk and a Node restarted after a
+// failed mark write cannot accept a sequence the candidate's Revision
+// outranks. A failed write retries after lkg.RetryDelay, a failed mark
+// leaving the candidate unwritten; the Store raises lkg_write_failed
 // meanwhile. Without the lock nothing is written, and nothing is owed
 // until it is held.
 func (l *Loader) writeLKG(ctx context.Context) {
 	lock := l.lock()
 	l.mu.Lock()
-	rev, stopped, mark := l.active, l.stopped, l.seqMark
+	rev, stopped, mark, markDone := l.active, l.stopped, l.seqMark, l.seqWritten
 	l.mu.Unlock()
 	if lock == nil || stopped || rev.Digest.IsZero() {
 		return
 	}
-	err := l.cfg.LKG.Write(lock, rev, true)
-	if err == nil && mark != nil {
-		// The mark follows the candidate that names its Revision.
-		err = l.cfg.LKG.WriteMark(lock, *mark)
+	var err error
+	if mark != nil && !markDone {
+		if err = l.cfg.LKG.WriteMark(lock, *mark); err == nil {
+			l.mu.Lock()
+			if l.seqMark == mark {
+				l.seqWritten = true
+			}
+			l.mu.Unlock()
+		}
+	}
+	if err == nil {
+		err = l.cfg.LKG.Write(lock, rev, true)
 	}
 	now := l.clk.Now()
 	l.mu.Lock()
@@ -443,9 +463,6 @@ func (l *Loader) writeLKG(ctx context.Context) {
 	switch {
 	case err == nil:
 		l.lkgCandidate, l.lkgPointer = rev.Digest, rev.Digest
-		if mark != nil && l.seqMark == mark {
-			l.seqWritten = true
-		}
 		l.lkgFailures, l.lkgDue = 0, time.Time{}
 		l.metrics.RevisionInfo("lkg", rev.Digest.Short())
 		l.log.DebugContext(ctx, "Last-Known-Good written", catalog.KeyRevision, rev.Digest.Short())
@@ -476,6 +493,33 @@ func (l *Loader) initPointers(ctx context.Context) {
 
 // gatewayOf returns the Gateway resource of c's Revision, the resource an
 // activation-wide finding names: a listener or the admin port.
+// markRefusal refuses, with RZ-CFG-033, a candidate whose OCI sequence
+// the mark the Node holds no longer admits: a pull bound against an
+// older mark while another Revision activated
+// (docs/architecture/08-security-and-identity.md "Signed Revisions and
+// Plugin artifacts"). The held mark rises only in activate and in plan,
+// which never run at once, so the check holds until c swaps.
+func (l *Loader) markRefusal(c *candidate) (rejection, bool) {
+	m := c.seqMark
+	if m == nil {
+		return rejection{}, false
+	}
+	held, ok := l.cfg.LKG.Held()
+	if !ok || held.Admits(m.Sequence, m.Manifest) {
+		return rejection{}, false
+	}
+	msg := fmt.Sprintf("OCI Revision sequence %d of manifest %s is below the high-water mark %d of manifest %s the Node holds",
+		m.Sequence, m.Manifest.Short(), held.Sequence, held.Manifest.Short())
+	if m.Sequence == held.Sequence {
+		msg = fmt.Sprintf("OCI Revision sequence %d of manifest %s equals the high-water mark the Node holds for manifest %s",
+			m.Sequence, m.Manifest.Short(), held.Manifest.Short())
+	}
+	return findingsRejection(c.digest, diag.List{{
+		Code: signing.CodeSignature, Severity: diag.SeverityError, Resource: gatewayOf(c), Message: msg,
+		Hint: "re-push the Revision with ruralz bundle push to give it a new sequence",
+	}}), true
+}
+
 func gatewayOf(c *candidate) *diag.ResourceID {
 	if c == nil || c.res == nil || c.res.Validated == nil || c.res.Validated.Bundle == nil {
 		return nil

@@ -50,7 +50,9 @@ type Status interface {
 	SetDegraded(r catalog.Reason, source string, on bool)
 }
 
-// MarkReader reads the OCI sequence mark (lkg.Store).
+// MarkReader reads the Node's OCI sequence mark: lkg.Store, which answers
+// the higher of lkg/sequence.json and the mark held since an activation,
+// so a pull never binds against a mark that trails the active Revision.
 type MarkReader interface {
 	Mark() (lkg.Mark, bool, error)
 }
@@ -106,7 +108,7 @@ type OCIConfig struct {
 // Drain"): it polls a tag with jitter, or fetches a pinned digest until
 // it delivers it, pulls the manifest a tag names by digest, checks its
 // layout and signatures and binds the signed Environment and sequence
-// above the mark in lkg/sequence.json (signing.PullRevision), then
+// above the mark the Node keeps (MarkReader, signing.PullRevision), then
 // re-enters the Revision's canonical content through the pipeline. A
 // manifest refused for its layout, content or signature is delivered as
 // a rejected Load and not pulled again until the tag moves; a registry

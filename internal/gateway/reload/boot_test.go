@@ -99,7 +99,7 @@ func TestSourceRenderingTheActiveRevisionClearsLKGBoot(t *testing.T) {
 	r.start()
 	r.booted()
 	r.l.Offer(load(result("L")))
-	r.idle()
+	waitFor(t, "the loader to settle", r.settled)
 	if r.status.raised("lkg_boot") {
 		t.Fatal("lkg_boot stays raised once the source renders the active Revision")
 	}
