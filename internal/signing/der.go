@@ -10,8 +10,17 @@ import (
 )
 
 // ErrTimestampEncoding reports a bundle whose RFC 3161 timestamp is not in
-// DER's TLV structure (checkDER).
+// DER's TLV structure, or nests deeper than MaxTimestampNesting (checkDER).
 var ErrTimestampEncoding = errors.New("signing: RFC 3161 timestamp not in DER")
+
+// MaxTimestampNesting is how deep the elements of an RFC 3161 timestamp may
+// nest, the outermost element at level 1: the bound of the fixed BER
+// decoder of github.com/digitorus/pkcs7, far above the 18 levels a
+// timestamp authority's response nests
+// (docs/architecture/08-security-and-identity.md "Signed Revisions and
+// Plugin artifacts"). The pinned decoder's cost grows faster than the
+// depth, so a deeper timestamp fails as one that is not DER does.
+const MaxTimestampNesting = 500
 
 // checkDER reports whether b is exactly one ASN.1 element in the TLV
 // structure DER requires, under the rules encoding/asn1 applies to every
@@ -24,8 +33,9 @@ var ErrTimestampEncoding = errors.New("signing: RFC 3161 timestamp not in DER")
 // links, re-parses the bytes an element claims past its parent's end, so a
 // crafted timestamp of some hundred bytes exhausts memory at every version
 // on the Go version floor (docs/architecture/08-security-and-identity.md
-// "Signed Revisions and Plugin artifacts"). The walk is iterative, so
-// nesting costs no stack.
+// "Signed Revisions and Plugin artifacts"). An element deeper than
+// MaxTimestampNesting levels fails too. The walk is iterative, so nesting
+// costs no stack.
 func checkDER(b []byte) error {
 	if len(b) == 0 {
 		return errors.New("no ASN.1 element")
@@ -38,6 +48,10 @@ func checkDER(b []byte) error {
 		limit := len(b)
 		if n := len(ends); n > 0 {
 			limit = ends[n-1]
+		}
+		// The element at off sits one level below the open elements.
+		if len(ends) >= MaxTimestampNesting {
+			return fmt.Errorf("offset %d: elements nest deeper than %d levels", off, MaxTimestampNesting)
 		}
 		constructed, content, end, err := readTLV(b, off, limit)
 		if err != nil {

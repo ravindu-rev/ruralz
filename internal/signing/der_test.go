@@ -8,6 +8,7 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -58,6 +59,22 @@ func nested(depth int) []byte {
 	return append(out, 0x30, 0x00)
 }
 
+// nestedOffset returns where the element at level (1 is the outermost)
+// of nested(depth) starts: after the headers of the levels above it.
+func nestedOffset(depth, level int) int {
+	headers := make([]int, depth)
+	size := 2
+	for i := range headers {
+		headers[i] = len(seqHeader(size))
+		size += headers[i]
+	}
+	off := 0
+	for i := depth - 1; i >= depth-level+1; i-- {
+		off += headers[i]
+	}
+	return off
+}
+
 // overrunTimestamp is an RFC 3161 response whose token, of a definite
 // length that encoding/asn1 takes, holds pkcs7Overrun.
 func overrunTimestamp(t *testing.T) []byte {
@@ -93,7 +110,9 @@ func TestCheckDER(t *testing.T) {
 		{name: "high tag number of 31 bits", in: []byte{0x1f, 0x87, 0xff, 0xff, 0xff, 0x7f, 0x00}},
 		{name: "one length octet", in: append([]byte{0x04, 0x81, 0x80}, long...)},
 		{name: "two length octets", in: append([]byte{0x04, 0x82, 0x01, 0x00}, longer...)},
-		{name: "deep nesting", in: nested(100000)},
+		{name: "500 levels", in: nested(MaxTimestampNesting - 1)},
+		{name: "501 levels", in: nested(MaxTimestampNesting), want: fmt.Sprintf("offset %d: elements nest deeper than 500 levels", nestedOffset(MaxTimestampNesting, MaxTimestampNesting+1))},
+		{name: "deep nesting", in: nested(100000), want: fmt.Sprintf("offset %d: elements nest deeper than 500 levels", nestedOffset(100000, MaxTimestampNesting+1))},
 		{name: "a crafted RFC 3161 response", in: overrunTimestamp(t), want: "offset 11: indefinite length"},
 
 		{name: "empty", in: nil, want: "no ASN.1 element"},
@@ -134,8 +153,8 @@ func TestCheckDER(t *testing.T) {
 	}
 }
 
-// asn1Walk checks b with encoding/asn1, element by element: the reference
-// checkDER follows.
+// asn1Walk checks b with encoding/asn1, element by element, and the
+// nesting bound: the reference checkDER follows.
 func asn1Walk(b []byte) error {
 	var raw asn1.RawValue
 	rest, err := asn1.Unmarshal(b, &raw)
@@ -145,21 +164,24 @@ func asn1Walk(b []byte) error {
 	if len(rest) > 0 {
 		return errors.New("data after the element")
 	}
-	return asn1Children(raw)
+	return asn1Children(raw, 1)
 }
 
-// asn1Children checks the content of a constructed element.
-func asn1Children(raw asn1.RawValue) error {
+// asn1Children checks the content of a constructed element at level.
+func asn1Children(raw asn1.RawValue, level int) error {
 	if !raw.IsCompound {
 		return nil
 	}
 	for rest := raw.Bytes; len(rest) > 0; {
+		if level >= MaxTimestampNesting {
+			return errors.New("elements nest deeper than the bound")
+		}
 		var child asn1.RawValue
 		var err error
 		if rest, err = asn1.Unmarshal(rest, &child); err != nil {
 			return err
 		}
-		if err := asn1Children(child); err != nil {
+		if err := asn1Children(child, level+1); err != nil {
 			return err
 		}
 	}
@@ -167,7 +189,7 @@ func asn1Children(raw asn1.RawValue) error {
 }
 
 // FuzzCheckDER checks that checkDER never panics and accepts exactly what
-// encoding/asn1 parses, element by element.
+// encoding/asn1 parses, element by element, within the nesting bound.
 func FuzzCheckDER(f *testing.F) {
 	for _, seed := range [][]byte{
 		{0x30, 0x00},
@@ -180,6 +202,8 @@ func FuzzCheckDER(f *testing.F) {
 		{0x30, 0x05, 0x30, 0x02, 0x02, 0x01, 0x05},
 		{0x1f, 0x80, 0x1f, 0x00},
 		{0x02, 0x01, 0x05, 0x00},
+		nested(MaxTimestampNesting - 1),
+		nested(MaxTimestampNesting),
 	} {
 		f.Add(seed)
 	}

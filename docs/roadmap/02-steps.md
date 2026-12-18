@@ -4,7 +4,6 @@ The work left in the current milestone, M2 WASM + Control/GitOps, in build order
 
 | Step | Paths | Design |
 |---|---|---|
-| Signature verification: the `RURALZ_TRUST_POLICY_FILE` trust policy, the 500-level bound on RFC 3161 timestamp nesting, and the cosign interoperability job with the OCI registry integration tests | `internal/signing/`, `test/integration/` | [ADR-0017](../adr/0017-artifact-signing.md), [Security and identity](../architecture/08-security-and-identity.md) |
 | File mode pulling `oci://` Revisions: the OCI Revision layout, the jittered `RURALZ_OCI_POLL_INTERVAL` poll, the sequence mark in `lkg/sequence.json`, registry addresses and registry credentials | `internal/gateway/source/`, `internal/signing/` | [Deployment topologies](../operations/01-deployment-topologies.md), [ADR-0017](../adr/0017-artifact-signing.md), [Data plane](../architecture/03-data-plane.md) |
 | Gate G3 evidence for OPA v1: the cryptographic packages it links, checked against the FIPS build rules | `internal/tool/depgate/`, `docs/engineering/` | [Tech stack](../engineering/01-tech-stack-and-libraries.md) |
 | `authz.opa` and `authz.cedar` on cedar-go v1.9.x, with RZ-CFG-053 and RZ-CFG-054, and OCI policy artifacts with their `rego`, `cedar` and `data` layer media types | `internal/filter/authz/opa/`, `internal/filter/authz/cedar/` | [Security and identity](../architecture/08-security-and-identity.md), [ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md) |

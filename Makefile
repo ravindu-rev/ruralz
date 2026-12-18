@@ -140,6 +140,9 @@ $(PROTOC_GEN_CONNECT_GO): scripts/install-tools.sh go.mod
 $(PROMTOOL): scripts/install-tools.sh
 	bash scripts/install-tools.sh promtool
 
+$(COSIGN): scripts/install-tools.sh
+	bash scripts/install-tools.sh cosign
+
 lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters), actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate
 	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) fmt --diff ./...
@@ -193,7 +196,7 @@ supply-chain: $(GOVULNCHECK) ## go mod verify, govulncheck, then depgate: licens
 	go run ./internal/tool/depgate
 
 # The promtool of bin/ comes first on PATH for the alert rule tests.
-integration: $(PROMTOOL) ## Integration tests (tag integration): the conformance suites, the State Store, CLI and Node suites and the alert rule tests
+integration: $(PROMTOOL) $(COSIGN) ## Integration tests (tag integration): the conformance suites, the State Store, CLI and Node suites, the alert rule tests and the cosign interoperability test
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
 # The release (docs/engineering/04-release-versioning-and-compatibility.md,

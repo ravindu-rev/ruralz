@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
 // env is a fake environment for Load.
@@ -197,6 +198,10 @@ func TestLoadExit2(t *testing.T) {
 	if err := os.Symlink(groupReadable, linkToGroup); err != nil {
 		t.Fatal(err)
 	}
+	trustPolicy := filepath.Join(f.base, "trust.yaml")
+	writeFile(t, trustPolicy, "environment: prod\nplugins: {mode: warn}\n", 0o600)
+	badTrustPolicy := filepath.Join(f.base, "bad-trust.yaml")
+	writeFile(t, badTrustPolicy, "environment: prod\nregistry: example.com\n", 0o600)
 	linkToGood := filepath.Join(f.base, "keys", "goodlink.key")
 	if err := os.Symlink(f.key, linkToGood); err != nil {
 		t.Fatal(err)
@@ -351,7 +356,7 @@ func TestLoadExit2(t *testing.T) {
 		{name: "bind loopback padded", env: good.with(EnvBindLoopback, " true"), setting: EnvBindLoopback, want: ErrBindLoopback},
 		{name: "bind loopback long echo bounded", env: good.with(EnvBindLoopback, strings.Repeat("t", 200)), setting: EnvBindLoopback, want: ErrBindLoopback, msg: `..."`},
 		// M2 settings only warn.
-		{name: "M2 settings set", env: good.with(EnvTrustPolicyFile, "p", EnvEnrollmentTokenFile, "/run/enroll", EnvRegistryAuthFile, "a"), want: nil},
+		{name: "M2 settings set", env: good.with(EnvTrustPolicyFile, trustPolicy, EnvEnrollmentTokenFile, "/run/enroll", EnvRegistryAuthFile, "a"), want: nil},
 		// RURALZ_GEOIP_DATABASE_FILE: an absolute path, which need not
 		// exist yet and may lie inside the secret root, since the database
 		// holds no credential.
@@ -360,6 +365,16 @@ func TestLoadExit2(t *testing.T) {
 		{name: "geoip database empty is unset", env: good.with(EnvGeoIPDatabaseFile, ""), want: nil},
 		{name: "geoip database relative", env: good.with(EnvGeoIPDatabaseFile, "GeoLite2-Country.mmdb"), setting: EnvGeoIPDatabaseFile, want: ErrNotAbsolute, msg: `"GeoLite2-Country.mmdb"`},
 		{name: "geoip database dot relative", env: good.with(EnvGeoIPDatabaseFile, "./geoip/db.mmdb"), setting: EnvGeoIPDatabaseFile, want: ErrNotAbsolute},
+		// RURALZ_TRUST_POLICY_FILE: an absolute path read at start; a file
+		// that cannot be used, or the setting in Control mode, refuses
+		// start (docs/architecture/08-security-and-identity.md "Signed
+		// Revisions and Plugin artifacts").
+		{name: "trust policy file", env: good.with(EnvTrustPolicyFile, trustPolicy), want: nil},
+		{name: "trust policy file empty is unset", env: good.with(EnvTrustPolicyFile, ""), want: nil},
+		{name: "trust policy file relative", env: good.with(EnvTrustPolicyFile, "trust.yaml"), setting: EnvTrustPolicyFile, want: ErrNotAbsolute},
+		{name: "trust policy file missing", env: good.with(EnvTrustPolicyFile, filepath.Join(f.base, "none", "trust.yaml")), setting: EnvTrustPolicyFile, want: signing.ErrTrustPolicyFile},
+		{name: "trust policy file with an unknown key", env: good.with(EnvTrustPolicyFile, badTrustPolicy), setting: EnvTrustPolicyFile, want: signing.ErrTrustPolicyFile, msg: `unknown field "registry"`},
+		{name: "trust policy file in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvTrustPolicyFile, trustPolicy), setting: EnvConfig, want: ErrTrustPolicyControlMode, msg: EnvTrustPolicyFile + ": " + ErrTrustPolicyControlMode.Error()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -517,9 +532,11 @@ func TestLoadReportsEverySetting(t *testing.T) {
 // TestUnusedM2Settings covers M2 settings: a set one is reported for a
 // warn log, by name only.
 func TestUnusedM2Settings(t *testing.T) {
+	trust := filepath.Join(t.TempDir(), "trust.json")
+	writeFile(t, trust, `{"environment": "prod"}`, 0o600)
 	s, err := Load(nil, env{
 		EnvConfig:              "/srv/b",
-		EnvTrustPolicyFile:     "/etc/trust.json",
+		EnvTrustPolicyFile:     trust,
 		EnvEnrollmentTokenFile: "enroll.token",
 		EnvRegistryAuthFile:    "",
 	}.lookup)
@@ -528,6 +545,9 @@ func TestUnusedM2Settings(t *testing.T) {
 	}
 	if want := []string{EnvTrustPolicyFile, EnvEnrollmentTokenFile}; !slices.Equal(s.Unused, want) {
 		t.Fatalf("Unused = %v, want %v", s.Unused, want)
+	}
+	if s.TrustPolicy == nil || s.TrustPolicy.Environment != "prod" {
+		t.Errorf("TrustPolicy = %+v, want the file's Environment prod", s.TrustPolicy)
 	}
 	if s.EnrollmentTokenFile != mustAbs(t, "enroll.token") {
 		t.Errorf("EnrollmentTokenFile = %q", s.EnrollmentTokenFile)

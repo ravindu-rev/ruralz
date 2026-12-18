@@ -101,7 +101,7 @@ flowchart LR
 ### Confirmation
 
 - **Integration tests**, Planned (M2): the OCI registry container asserts RZ-CFG-027 (Revision digest), RZ-CFG-028 (Plugin digest), RZ-CFG-033 (signature) and the referrer bounds at each place pack 8.14 names ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)).
-- **Interoperability job**, Planned (M2), with the OCI registry integration tests: cosign 3.1.3 or newer referrers, keyless bundles included, verify with sigstore-go with egress denied (hypothesis until it passes).
+- **Interoperability check**, with the OCI registry integration tests: the pinned cosign 3.1.3 signs an artifact in the registry container with a key and writes the referrer, and a Node's verifier, every connection but the registry's refused, verifies it and binds its signed Environment and sequence; the keyless referrer cosign 3.1.3 wrote for the `ruralzd` 0.1.0 image, recorded with the public-good trusted root, verifies offline in a unit test, and the provenance attestation beside it signs nothing.
 - **FIPS CI job**, Planned (M5): the G3 check confirms `crypto/ecdsa` signing and decides sigstore-go under OQ-tech-stack-and-libraries-9.
 - **Amendment trigger**: a pull request that skips the verifier, reads a trust policy from a Bundle, or makes the Control-mode check configurable MUST amend this ADR.
 

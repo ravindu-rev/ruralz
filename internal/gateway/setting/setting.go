@@ -10,8 +10,9 @@
 // Settings errors carry no RZ code.
 //
 // Load checks syntax, RURALZ_ZONE and RURALZ_BIND_LOOPBACK included, the
-// configuration mode, the secret root overlap rule and reads the State
-// Store entry MAC key. The
+// configuration mode, the secret root overlap rule, reads the State Store
+// entry MAC key and loads the trust policy file through
+// internal/signing.LoadTrustPolicyFile. The
 // owners of the other settings read their files later: internal/adminauth
 // the admin token files and TLS directory, internal/egress.ParseAllow the
 // fetch allow-list (whose syntax Load already checked, so both reject the
@@ -22,6 +23,7 @@
 package setting
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,6 +31,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
 // Process setting names (pack section 2).
@@ -66,7 +70,8 @@ const (
 	// EnvGeoIPDatabaseFile is the MaxMind-format database file of
 	// authz.geoip: an absolute path.
 	EnvGeoIPDatabaseFile = "RURALZ_GEOIP_DATABASE_FILE"
-	// EnvTrustPolicyFile is Planned (M2); unused in M1.
+	// EnvTrustPolicyFile is the file holding a file-mode Node's Environment
+	// and its OCI Revision and Plugin trust policies: an absolute path.
 	EnvTrustPolicyFile = "RURALZ_TRUST_POLICY_FILE"
 	// EnvEnrollmentTokenFile is Planned (M2); unused in M1.
 	EnvEnrollmentTokenFile = "RURALZ_ENROLLMENT_TOKEN_FILE"
@@ -125,6 +130,10 @@ once at start:
   RURALZ_GEOIP_DATABASE_FILE       MaxMind-format database of authz.geoip,
                                    an absolute path, read again when it
                                    changes (default none)
+  RURALZ_TRUST_POLICY_FILE         the Node's Environment and its OCI Revision
+                                   and Plugin trust policies, an absolute
+                                   path read at start (default an empty
+                                   policy, which refuses every signed pull)
 `
 
 // Errors of Load, each wrapped in an *Error naming the setting.
@@ -135,6 +144,10 @@ var (
 	ErrRequired = errors.New("required setting is not set")
 	// ErrPlanned reports a configuration mode that is Planned (M2).
 	ErrPlanned = errors.New("configuration mode is Planned (M2)")
+	// ErrTrustPolicyControlMode reports RURALZ_TRUST_POLICY_FILE set for a
+	// Control-mode Node, whose trust policies arrive in root-signed anchor
+	// sets.
+	ErrTrustPolicyControlMode = errors.New("a Control-mode Node takes its trust policies from anchor sets, never from a trust policy file")
 	// ErrSource reports a RURALZ_CONFIG URL with an unknown scheme.
 	ErrSource = errors.New("not a directory path or a known configuration source")
 	// ErrLogLevel reports a log level other than debug, info, warn or
@@ -301,6 +314,13 @@ type Settings struct {
 	// "IP filtering and GeoIP"); the file need not exist yet, since the
 	// database polls it, and "" without the setting.
 	GeoIPDatabaseFile string
+	// TrustPolicyFile is RURALZ_TRUST_POLICY_FILE, "" without the setting.
+	TrustPolicyFile string
+	// TrustPolicy is the trust policy file's content, loaded at start
+	// (docs/architecture/08-security-and-identity.md "Signed Revisions and
+	// Plugin artifacts"); nil without the setting, which is the empty
+	// policy: every signed pull is refused.
+	TrustPolicy *signing.TrustPolicyFile
 	// EnrollmentTokenFile is RURALZ_ENROLLMENT_TOKEN_FILE (M2, unused);
 	// kept for the secret root rule.
 	EnrollmentTokenFile string
@@ -386,6 +406,8 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Settings, error
 	s.AdminTLSDir = l.absolute(EnvAdminTLSDir, get(EnvAdminTLSDir))
 	s.MACKeyFile = l.absolute(EnvStateStoreMACKeyFile, get(EnvStateStoreMACKeyFile))
 	s.GeoIPDatabaseFile = l.absolute(EnvGeoIPDatabaseFile, get(EnvGeoIPDatabaseFile))
+	s.TrustPolicyFile = l.absolute(EnvTrustPolicyFile, get(EnvTrustPolicyFile))
+	s.TrustPolicy = l.trustPolicy(s.TrustPolicyFile, get(EnvConfig))
 	for _, name := range []string{EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile} {
 		if get(name) != "" {
 			s.Unused = append(s.Unused, name)
@@ -476,6 +498,26 @@ func (l *loader) logLevel(v string) LogLevel {
 	}
 	l.fail(EnvLogLevel, fmt.Errorf("%w, got %q", ErrLogLevel, v))
 	return ""
+}
+
+// trustPolicy loads the trust policy file at path, nil for "". A
+// Control-mode Node (config with the ruralz-control:// scheme) takes its
+// trust policies from anchor sets and refuses the setting; a file that
+// cannot be read or used refuses start.
+func (l *loader) trustPolicy(path, config string) *signing.TrustPolicyFile {
+	if path == "" {
+		return nil
+	}
+	if scheme, ok := urlScheme(config); ok && strings.EqualFold(scheme, "ruralz-control") {
+		l.fail(EnvTrustPolicyFile, ErrTrustPolicyControlMode)
+		return nil
+	}
+	tp, err := signing.LoadTrustPolicyFile(context.Background(), path)
+	if err != nil {
+		l.fail(EnvTrustPolicyFile, err)
+		return nil
+	}
+	return tp
 }
 
 // absolute requires an absolute path and cleans it; "" stays "".

@@ -63,6 +63,10 @@ func (c *Container) Host() string { return c.host }
 // RootCAs returns a pool holding the CA of the registry's certificate.
 func (c *Container) RootCAs() *x509.CertPool { return c.ca.Pool() }
 
+// WriteCA writes the CA of the registry's certificate to path as PEM, for
+// a client outside the process, such as cosign through SSL_CERT_FILE.
+func (c *Container) WriteCA(path string) error { return c.ca.WriteFile(path) }
+
 // StartContainer runs Image for tb, terminated when tb ends. The
 // registry image is a container kind of the integration tests, so it runs
 // with the container flavor of redisserver.EnvStateStore: tb skips when
