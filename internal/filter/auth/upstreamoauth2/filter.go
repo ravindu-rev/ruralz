@@ -5,16 +5,16 @@ package upstreamoauth2
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
-	"sync/atomic"
-	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/phase"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -22,14 +22,30 @@ import (
 var (
 	errNoRegistry = errors.New("auth.upstream-oauth2: factory has no registry")
 	errNoRequest  = errors.New("no outgoing request in onUpstreamRequest")
+	// errNoToken is an entry whose credential is not a token: entries are
+	// keyed by each type's own parameter type, so only a fault of the
+	// Node's wiring could cause it.
+	errNoToken = errors.New("the credential registry entry holds no token")
 )
 
-// Factory builds auth.upstream-oauth2 Filters on a Registry
-// (filter.Factory); internal/filter/builtin constructs the Registry once
-// per process and lists it among the Components.
+// Factory builds auth.upstream-oauth2 Filters on the upstream credential
+// registry (filter.Factory); internal/filter/builtin constructs the
+// Registry once per process and lists it among the Components.
 type Factory struct {
 	// Registry holds the tokens; it must be set.
-	Registry *Registry
+	Registry *upstreamcred.Registry
+	// Guard is the egress guard of the token endpoint connections
+	// (egress.FromEnv); nil applies the default deny table alone.
+	Guard *egress.Guard
+	// TLS is the token endpoint client configuration; nil uses
+	// tlsconf.IdentityProvider(). The guarded client never disables
+	// verification.
+	TLS *tls.Config
+	// metadataURL and iamURL, set by in-package tests, replace
+	// MetadataServerURL and IAMCredentialsURL with mock servers, and
+	// wrapClient, when set, replaces each client a source builds.
+	metadataURL, iamURL string
+	wrapClient          func(*http.Client) *http.Client
 }
 
 var _ filter.Factory = Factory{}
@@ -73,21 +89,13 @@ func (fa Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter
 	if env.Policy != nil {
 		name = env.Policy.Metadata.Name
 	}
-	h := &holder{secrets: env.Secrets, log: env.Logger, age: nopGauge{}, failures: nopCounter{}}
-	if h.log == nil {
-		h.log = fa.Registry.log
-	}
+	h := upstreamcred.Holder{Secrets: env.Secrets, Log: env.Logger}
 	if m := env.Metrics; m != nil {
-		if m.UpstreamTokenAge != nil {
-			h.age = m.UpstreamTokenAge
-		}
-		if m.UpstreamRefreshes != nil {
-			h.failures = m.UpstreamRefreshes
-		}
+		h.Age, h.Failures = m.UpstreamTokenAge, m.UpstreamRefreshes
 	}
-	f := &Filter{e: fa.Registry.acquire(entryKey{policy: name, settings: s}, h), h: h}
-	f.lastAge.Store(-1)
-	return f, nil
+	key := upstreamcred.Key{Policy: name, Params: s, Timeout: s.timeout}
+	lease := fa.Registry.Acquire(key, func() upstreamcred.Source { return fa.newSource(s) }, h)
+	return &Filter{lease: lease}, nil
 }
 
 // credentialField returns the config field holding the credential secret
@@ -109,12 +117,9 @@ func credentialField(g grant) string {
 // token on every attempt of the legs of its Upstreams. It is safe for
 // concurrent Handle calls.
 type Filter struct {
-	e *entry
-	h *holder
-	// lastAge is the token age, in whole seconds, the Filter last
-	// recorded, so concurrent requests write the gauge once per second.
-	lastAge atomic.Int64
-	closed  atomic.Bool
+	// lease holds the Policy's entry in the upstream credential registry,
+	// whose credentials are *token.
+	lease *upstreamcred.Lease
 }
 
 var (
@@ -136,15 +141,15 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if h == nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-oauth2: %w", errNoRequest))
 	}
-	tok, now, err := f.e.get(ctx)
+	cred, _, err := f.lease.Get(ctx)
 	if err != nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-oauth2: %w", err))
 	}
-	h[headerAuthorization] = []string{tok.header}
-	if age := int64(now.Sub(tok.obtained) / time.Second); f.lastAge.Load() != age {
-		f.lastAge.Store(age)
-		f.h.age.Set(age)
+	tok, ok := cred.Value.(*token)
+	if !ok || tok == nil {
+		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-oauth2: %w", errNoToken))
 	}
+	h[headerAuthorization] = []string{tok.header}
 	return filter.Next()
 }
 
@@ -168,18 +173,6 @@ func outgoingHeader(x filter.Exchange) http.Header {
 // Close releases the Filter's entry; the last Filter of an entry closes
 // it. It is idempotent and always returns nil.
 func (f *Filter) Close() error {
-	if f.closed.CompareAndSwap(false, true) {
-		f.e.reg.release(f.e, f.h)
-	}
+	f.lease.Close()
 	return nil
 }
-
-// nopGauge and nopCounter stand in for handles a BuildEnv leaves unset.
-type (
-	nopGauge   struct{}
-	nopCounter struct{}
-)
-
-func (nopGauge) Add(emit.Stripe, int64)    {}
-func (nopGauge) Set(int64)                 {}
-func (nopCounter) Add(emit.Stripe, uint64) {}

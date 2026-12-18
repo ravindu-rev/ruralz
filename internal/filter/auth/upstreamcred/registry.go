@@ -1,39 +1,35 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-package upstreamoauth2
+package upstreamcred
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"log/slog"
 	"maps"
-	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
-	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/filter"
-	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
 
 // ComponentName is the Registry's filter.Component name.
-const ComponentName = "auth.upstream-oauth2 token registry"
+const ComponentName = "upstream credential registry"
 
 // MinFetchInterval is the shortest time between the starts of two fetches
-// of one entry: 1 s. It floors the refresh and retry times, and
-// a miss within it of a failed fetch fails at once instead of starting
-// another, so a failing token endpoint gets at most one request per
-// MinFetchInterval per Policy and Node however many requests arrive.
+// of one entry: 1 s. It floors the refresh and retry times, and a miss
+// within it of a failed fetch fails at once instead of starting another,
+// so a failing endpoint gets at most one request per MinFetchInterval per
+// Policy and Node however many requests arrive.
 const MinFetchInterval = time.Second
 
 // ErrRunning reports a Run while another Run of the same Registry is
 // active.
-var ErrRunning = errors.New("upstreamoauth2: registry already running")
+var ErrRunning = errors.New("upstreamcred: registry already running")
 
 // Registry states.
 const (
@@ -44,29 +40,25 @@ const (
 
 // Options configure a Registry.
 type Options struct {
-	// Guard is the egress guard of the token endpoint connections
-	// (egress.FromEnv); nil applies the default deny table alone.
-	Guard *egress.Guard
-	// TLS is the token endpoint client configuration; nil uses
-	// tlsconf.IdentityProvider(). The guarded client never disables
-	// verification.
-	TLS *tls.Config
-	// Clock drives token lifetimes, refreshes and MinFetchInterval; nil
-	// uses clock.Real().
+	// Clock drives credential lifetimes, refreshes and MinFetchInterval;
+	// nil uses clock.Real().
 	Clock clock.Clock
-	// Logger receives fetch failures when a Filter's BuildEnv has no
-	// logger; nil discards them.
+	// Logger receives fetch failures when a Holder has no logger; nil
+	// discards them.
 	Logger *slog.Logger
+	// AfterFetch, when set, is called after every fetch published its
+	// result and scheduled the next one; tests synchronize on it.
+	AfterFetch func()
 }
 
-// Registry is the upstream token registry: the Node-wide filter.Component
-// holding one token entry per Policy name and fetch parameters (package
-// documentation "Token registry"). Factory builds its Filters on it.
+// Registry is the upstream credential registry: the Node-wide
+// filter.Component holding one entry per Policy name and fetch parameters
+// (package documentation). The upstream-auth Factories build their
+// Filters on it.
 type Registry struct {
-	guard *egress.Guard
-	tls   *tls.Config
-	clock clock.Clock
-	log   *slog.Logger
+	clock      clock.Clock
+	log        *slog.Logger
+	afterFetch func()
 	// wake asks Run for a scheduling pass (capacity 1, sent without
 	// blocking).
 	wake chan struct{}
@@ -75,17 +67,7 @@ type Registry struct {
 	state atomic.Int32
 
 	mu      sync.Mutex // guards entries; taken before any entry.mu
-	entries map[entryKey]*entry
-
-	// metadataURL and iamURL are the metadata server's and the IAM
-	// Service Account Credentials API's addresses: MetadataServerURL and
-	// IAMCredentialsURL, which in-package tests replace with mock servers
-	// before the first Build.
-	metadataURL, iamURL string
-
-	// fetchHook, set by in-package tests before Run, is called after
-	// every fetch published its result.
-	fetchHook func()
+	entries map[Key]*entry
 }
 
 var _ filter.Component = (*Registry)(nil)
@@ -93,17 +75,11 @@ var _ filter.Component = (*Registry)(nil)
 // NewRegistry returns an idle Registry; the supervisor runs it (Run).
 func NewRegistry(o Options) *Registry {
 	r := &Registry{
-		guard:       o.Guard,
-		tls:         o.TLS,
-		clock:       o.Clock,
-		log:         o.Logger,
-		wake:        make(chan struct{}, 1),
-		entries:     map[entryKey]*entry{},
-		metadataURL: MetadataServerURL,
-		iamURL:      IAMCredentialsURL,
-	}
-	if r.tls == nil {
-		r.tls = tlsconf.IdentityProvider()
+		clock:      o.Clock,
+		log:        o.Logger,
+		afterFetch: o.AfterFetch,
+		wake:       make(chan struct{}, 1),
+		entries:    map[Key]*entry{},
 	}
 	if r.clock == nil {
 		r.clock = clock.Real()
@@ -117,17 +93,34 @@ func NewRegistry(o Options) *Registry {
 // Name implements filter.Component.
 func (*Registry) Name() string { return ComponentName }
 
-// client returns a guarded client for the fetches of k, bound to the
-// origin destination (egress.ClientOptions.Destination); cleartext lets
-// it fetch that origin over http, for the metadata server.
-func (r *Registry) client(k entryKey, destination string, cleartext bool) *http.Client {
-	return r.guard.Client(egress.ClientOptions{
-		TLS:          r.tls,
-		Destination:  destination,
-		Cleartext:    cleartext,
-		DialTimeout:  min(k.timeout, egress.DefaultDialTimeout),
-		MaxBodyBytes: MaxResponseBytes,
-	})
+// Acquire returns a Lease on the entry of k, creating the entry, with the
+// Source newSource returns, when the Registry holds none, and makes h its
+// newest holder. It fetches nothing: the first Get does. Close the Lease
+// once its Filter retires, or the entry keeps refreshing.
+func (r *Registry) Acquire(k Key, newSource func() Source, h Holder) *Lease {
+	hd := &holder{secrets: h.Secrets, log: h.Log, age: h.Age, failures: h.Failures}
+	if hd.log == nil {
+		hd.log = r.log
+	}
+	if hd.age == nil {
+		hd.age = nopGauge{}
+	}
+	if hd.failures == nil {
+		hd.failures = nopCounter{}
+	}
+	r.mu.Lock()
+	e := r.entries[k]
+	if e == nil {
+		e = &entry{reg: r, key: k, src: newSource()}
+		r.entries[k] = e
+	}
+	e.mu.Lock()
+	e.holders = append(e.holders, hd)
+	e.mu.Unlock()
+	r.mu.Unlock()
+	l := &Lease{e: e, h: hd}
+	l.lastAge.Store(-1)
+	return l
 }
 
 // Run starts the fetches the entries need, a miss's at once and a refresh
@@ -143,7 +136,7 @@ func (r *Registry) Run(ctx context.Context) error {
 	defer func() {
 		r.state.Store(stateStopped)
 		for _, e := range r.list() {
-			e.abandon(errStopped)
+			e.abandon(ErrStopped)
 		}
 		fetches.Wait()
 	}()
@@ -182,6 +175,14 @@ func (r *Registry) dispatch(ctx context.Context, fetches *sync.WaitGroup) time.T
 	return next
 }
 
+// Len returns the number of entries the Registry holds: one per Policy
+// name and fetch parameters some live Lease holds.
+func (r *Registry) Len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.entries)
+}
+
 // list returns the current entries.
 func (r *Registry) list() []*entry {
 	r.mu.Lock()
@@ -197,25 +198,9 @@ func (r *Registry) kick() {
 	}
 }
 
-// acquire returns the entry of k, creating it, and registers h as its
-// newest holder.
-func (r *Registry) acquire(k entryKey, h *holder) *entry {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	e := r.entries[k]
-	if e == nil {
-		e = newEntry(r, k)
-		r.entries[k] = e
-	}
-	e.mu.Lock()
-	e.holders = append(e.holders, h)
-	e.mu.Unlock()
-	return e
-}
-
 // release unregisters h from e; the last holder closes e: its refresh is
 // unscheduled, a pending miss fails, a running fetch is canceled, and the
-// entry leaves the Registry, so a later acquire of its key starts afresh.
+// entry leaves the Registry, so a later Acquire of its key starts afresh.
 func (r *Registry) release(e *entry, h *holder) {
 	r.mu.Lock()
 	e.mu.Lock()
@@ -223,15 +208,17 @@ func (r *Registry) release(e *entry, h *holder) {
 		e.holders = slices.Delete(e.holders, i, i+1)
 	}
 	last := len(e.holders) == 0 && !e.closed
+	running := false
 	if last {
 		e.closed = true
 		e.refreshAt = time.Time{}
 		if f := e.flight; f != nil {
 			if f.started {
 				f.cancel()
+				running = true
 			} else {
 				e.flight = nil
-				f.settle(nil, errClosed)
+				f.settle(nil, ErrClosed)
 			}
 		}
 	}
@@ -240,7 +227,8 @@ func (r *Registry) release(e *entry, h *holder) {
 		delete(r.entries, e.key)
 	}
 	r.mu.Unlock()
-	if last {
-		e.closeIdle()
+	if last && !running {
+		// A running fetch closes them once it returns (finish).
+		e.src.CloseIdleConnections()
 	}
 }

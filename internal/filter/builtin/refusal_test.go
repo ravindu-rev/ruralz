@@ -48,6 +48,9 @@ const (
 	signEdRef      = `{"secretRef":{"provider":"env","name":"` + jwtSignEd25519 + `"}}`
 	jwksURL        = `https://127.0.0.1:1/jwks` // refused by the egress guard at once: no network
 	oauthEndpoint  = `https://idp.example/token`
+	awsKeyRef      = `{"secretRef":{"provider":"env","name":"AWS_SECRET_ACCESS_KEY"}}`
+	awsTokenRef    = `{"secretRef":{"provider":"env","name":"AWS_SESSION_TOKEN"}}` //nolint:gosec // G101: a secret reference, not a credential
+	awsRole        = `arn:aws:iam::123456789012:role/gateway`
 	gcpKeyRef      = `{"secretRef":{"provider":"env","name":"GCP_KEY"}}`
 	gcpSubjectRef  = `{"secretRef":{"provider":"file","name":"/var/run/secrets/tokens/gcp"}}`
 	gcpToken       = `https://oauth2.googleapis.com/token` //nolint:gosec // G101: a token endpoint address, not a credential
@@ -103,6 +106,9 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "metadata-server", config: `{"grantType":"metadata-server","scopes":["https://www.googleapis.com/auth/cloud-platform"],"timeout":"2s"}`},
 		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "metadata-server ID token", config: `{"grantType":"metadata-server","audience":"https://orders.shop.example"}`},
 		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "token-exchange", config: `{"grantType":"token-exchange","tokenUrl":"` + gcpSTS + `","subjectToken":` + gcpSubjectRef + `,"workloadIdentityProvider":"` + gcpProvider + `","scopes":["https://www.googleapis.com/auth/cloud-platform"]}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamSigV4, name: "static keys", config: `{"region":"us-east-1","service":"lambda","credentials":"static","accessKeyId":"AKIAIOSFODNN7EXAMPLE","secretAccessKey":` + awsKeyRef + `,"sessionToken":` + awsTokenRef + `}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamSigV4, name: "web identity", config: `{"region":"eu-west-1","service":"execute-api","credentials":"web-identity","roleArn":"` + awsRole + `","webIdentityTokenFile":"/var/run/secrets/aws/token"}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamSigV4, name: "instance metadata unsigned", config: `{"region":"us-west-2","service":"s3","payload":"unsigned","credentials":"instance-metadata"}`},
 		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "token-exchange impersonating for an ID token", config: `{"grantType":"token-exchange","tokenUrl":"` + gcpSTS + `","subjectToken":` + gcpSubjectRef + `,"subjectTokenType":"urn:ietf:params:oauth:token-type:id_token","workloadIdentityProvider":"` + gcpProvider + `","serviceAccount":"orders@shop.iam.gserviceaccount.com","audience":"https://orders.shop.example"}`},
 		// Appended last, so the fuzz corpus keeps its type indexes.
 		{typ: v1alpha1.PolicyTypeAuthzGeoIP, name: "both lists", config: `{"allow":["DE","FR"],"deny":["KP"]}`},
@@ -201,6 +207,10 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeTransformResponse, "to holds a star", `{"arrayOps":[{"op":"append","from":"a","to":"b.*"}]}`, codeCFG5},
 		{v1alpha1.PolicyTypeTransformResponse, "content-encoding in a body rewrite", `{"body":"response.body","set":[{"target":"header","name":"content-encoding","valueExpression":"\"gzip\""}]}`, codeCFG5},
 		{v1alpha1.PolicyTypeTransformResponse, "delete with to", `{"arrayOps":[{"op":"delete","from":"a","to":"b"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamSigV4, "region that is no host name label", `{"region":"us-east-1.example","service":"s3","credentials":"instance-metadata"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamSigV4, "static keys with a role", `{"region":"us-east-1","service":"s3","credentials":"static","accessKeyId":"AKIAIOSFODNN7EXAMPLE","secretAccessKey":` + awsKeyRef + `,"roleArn":"` + awsRole + `"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamSigV4, "web identity without a role", `{"region":"us-east-1","service":"s3","credentials":"web-identity"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamSigV4, "instance metadata with a key", `{"region":"us-east-1","service":"s3","credentials":"instance-metadata","secretAccessKey":` + awsKeyRef + `}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "http tokenUrl", `{"tokenUrl":"http://idp.example/token","clientId":"shop","clientSecret":` + oauthRef + `}`, codeHTTPS},
 		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "tokenUrl without host", `{"tokenUrl":"https://","clientId":"shop","clientSecret":` + oauthRef + `}`, codeHTTPS},
 		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "zero timeout", `{"tokenUrl":"` + oauthEndpoint + `","clientId":"shop","clientSecret":` + oauthRef + `,"timeout":"0s"}`, codeCFG5},

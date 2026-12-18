@@ -44,6 +44,8 @@ func TestEverySecretFieldClassified(t *testing.T) {
 		"Policy|auth.upstream-oauth2|spec.config.subjectToken":      {kind: secret.KindOpaque, dest: destTokenURL},
 		"Policy|auth.upstream-oauth2|spec.config.serviceAccountKey": {kind: secret.KindServiceAccountKey},
 		"Policy|auth.jwt-sign|spec.config.signingKey":               {kind: secret.KindOpaque},
+		"Policy|auth.upstream-sigv4|spec.config.secretAccessKey":    {kind: secret.KindOpaque},
+		"Policy|auth.upstream-sigv4|spec.config.sessionToken":       {kind: secret.KindOpaque, dest: destUpstream},
 		"Consumer||spec.credentials.apiKeys[].secretRef":            {kind: secret.KindAPIKey},
 		"AIProvider||spec.credentials.apiKey":                       {kind: secret.KindOpaque},
 	}

@@ -308,6 +308,11 @@ type SecretUse struct {
 // DestinationLocal marks a secret that is never transmitted.
 const DestinationLocal = "local"
 
+// DestinationUpstreamPrefix starts the destination of an
+// auth.upstream-sigv4 sessionToken: "upstream:" and the names of the
+// Upstreams the Policy signs for, sorted and joined by commas.
+const DestinationUpstreamPrefix = "upstream:"
+
 // DestinationStateStore is the destination of stateStore.url and
 // stateStore.cache.url: the State Store the URL itself names, which the
 // dialer alone connects to.

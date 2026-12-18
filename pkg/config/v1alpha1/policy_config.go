@@ -704,8 +704,30 @@ const (
 	SigV4PayloadUnsigned SigV4Payload = "unsigned"
 )
 
-// AuthUpstreamSigV4Config is the config of an auth.upstream-sigv4 Policy.
+// SigV4Credentials selects the source of the credentials an
+// auth.upstream-sigv4 Policy signs with.
+type SigV4Credentials string
+
+// SigV4 credential sources.
+const (
+	// SigV4CredentialsStatic signs with static keys.
+	SigV4CredentialsStatic SigV4Credentials = "static"
+	// SigV4CredentialsWebIdentity exchanges a projected token at AWS STS
+	// for a role's credentials.
+	SigV4CredentialsWebIdentity SigV4Credentials = "web-identity"
+	// SigV4CredentialsInstanceMetadata obtains the instance's credentials
+	// from IMDSv2.
+	SigV4CredentialsInstanceMetadata SigV4Credentials = "instance-metadata"
+)
+
+// AuthUpstreamSigV4Config is the config of an auth.upstream-sigv4 Policy:
+// the region and service it signs for, its payload mode, and its
+// credential source with the fields that source takes. A field the source
+// does not take, or one it requires and misses, is RZ-CFG-005.
 // +ruralz:policyType=auth.upstream-sigv4
+// +ruralz:requiredIf=accessKeyId,credentials=static
+// +ruralz:requiredIf=secretAccessKey,credentials=static
+// +ruralz:requiredIf=roleArn,credentials=web-identity
 type AuthUpstreamSigV4Config struct {
 	// Region is the AWS region.
 	// +ruralz:required
@@ -716,6 +738,34 @@ type AuthUpstreamSigV4Config struct {
 	// Payload is signed or unsigned.
 	// +ruralz:default=signed
 	Payload *SigV4Payload `json:"payload,omitempty"`
+	// Credentials is the source of the credentials the Node signs with: static keys, web-identity at AWS STS or the instance's credentials from IMDSv2, which works only where RURALZ_FETCH_ALLOW holds its link-local address.
+	// +ruralz:required
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Credentials SigV4Credentials `json:"credentials"`
+	// AccessKeyID is the access key ID of static keys; with static only.
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	AccessKeyID string `json:"accessKeyId,omitempty"`
+	// SecretAccessKey is the secret access key of static keys, which never leaves the Node; with static only.
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	SecretAccessKey *SecretValue `json:"secretAccessKey,omitempty"`
+	// SessionToken is the session token of temporary static keys, sent only to the Upstream the Policy signs for; optional, with static only.
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	SessionToken *SecretValue `json:"sessionToken,omitempty"`
+	// RoleARN is the role web-identity assumes at AWS STS; with web-identity only.
+	// +ruralz:minLength=1
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	RoleARN string `json:"roleArn,omitempty"`
+	// WebIdentityTokenFile is the projected token web-identity reads before each exchange; absent, the EKS path /var/run/secrets/eks.amazonaws.com/serviceaccount/token. With web-identity only.
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	WebIdentityTokenFile string `json:"webIdentityTokenFile,omitempty"`
 }
 
 // AITokenBudgetConfig is the config of an ai.token-budget Policy.

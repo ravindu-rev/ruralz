@@ -58,8 +58,6 @@ var (
 	errTokenChars    = errors.New("token response access_token is not visible ASCII")
 	errTokenType     = errors.New("token response token_type is not Bearer")
 	errExpiresIn     = errors.New("token response expires_in is not a positive integer")
-	errExpired       = errors.New("token expired before its response arrived")
-	errPanic         = errors.New("token fetch panicked")
 )
 
 // token is an obtained access or ID token. It never prints its value.
@@ -107,44 +105,30 @@ func knownErrorCodes() []string {
 	}
 }
 
-// fetch runs one grant for e with the secret table of h; start is the
-// Registry clock's time of sending, the start of the token's lifetime. A
-// grant that fails once ctx ended (the end of Run, the last Close,
-// config.timeout) fails with ctx's cause, whatever the token endpoint
-// answered: the transport hands back an answer that races the end of ctx,
-// and the endpoint may have written it in reply to the connection teardown
-// instead of to the grant, such as the empty 200 of a server whose handler
-// returns when its client goes away. An error that carries the cause
-// already, the transport's own, is kept.
-func (e *entry) fetch(ctx context.Context, h *holder, start time.Time) (*token, error) {
-	tok, err := e.grant(ctx, h, start)
-	if err != nil && ctx.Err() != nil && !errors.Is(err, context.Cause(ctx)) {
-		return nil, fmt.Errorf("token request: %w", context.Cause(ctx))
-	}
-	return tok, err
-}
-
-// grant obtains the token of e's grant type with the secret of h, its
-// lifetime starting at start.
-func (e *entry) grant(ctx context.Context, h *holder, start time.Time) (*token, error) {
-	switch e.key.grant {
+// grant obtains the token of the source's grant type with the secrets of
+// the table secrets, its lifetime starting at start.
+func (src *source) grant(ctx context.Context, secrets secret.Store, start time.Time) (*token, error) {
+	switch src.key.grant {
 	case grantClientCredentials:
-		return e.clientCredentials(ctx, h, start)
+		return src.clientCredentials(ctx, secrets, start)
 	case grantJWTBearer:
-		return e.jwtBearer(ctx, h, start)
+		return src.jwtBearer(ctx, secrets, start)
 	case grantMetadataServer:
-		return e.metadataServer(ctx, start)
+		return src.metadataServer(ctx, start)
 	case grantTokenExchange:
-		return e.tokenExchange(ctx, h, start)
+		return src.tokenExchange(ctx, secrets, start)
 	default:
 		return nil, errGrant
 	}
 }
 
-// credential returns the resolved value of the entry's credential secret
-// in the secret table of h; the caller clears it.
-func (e *entry) credential(h *holder) ([]byte, error) {
-	v, ok := h.secrets.Get(e.key.ref)
+// credential returns the resolved value of the source's credential secret
+// in the table secrets; the caller clears it.
+func (src *source) credential(secrets secret.Store) ([]byte, error) {
+	if secrets == nil {
+		return nil, errNoSecret
+	}
+	v, ok := secrets.Get(src.key.ref)
 	if !ok {
 		return nil, errNoSecret
 	}
@@ -153,20 +137,20 @@ func (e *entry) credential(h *holder) ([]byte, error) {
 
 // clientCredentials runs the client credentials grant (RFC 6749 section
 // 4.4) with client_secret_basic.
-func (e *entry) clientCredentials(ctx context.Context, h *holder, start time.Time) (*token, error) {
-	v, err := e.credential(h)
+func (src *source) clientCredentials(ctx context.Context, secrets secret.Store, start time.Time) (*token, error) {
+	v, err := src.credential(secrets)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(v)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.key.endpoint, strings.NewReader(e.form))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, src.key.endpoint, strings.NewReader(src.form))
 	if err != nil {
 		return nil, fmt.Errorf("token request: %w", err)
 	}
 	req.Header.Set("Content-Type", contentTypeForm)
 	req.Header.Set("Accept", mediaJSON)
-	req.Header.Set(headerAuthorization, basicCredentials(e.key.clientID, v))
-	body, err := roundTrip(e.client, req)
+	req.Header.Set(headerAuthorization, basicCredentials(src.key.clientID, v))
+	body, err := roundTrip(src.client, req)
 	if err != nil {
 		return nil, err
 	}

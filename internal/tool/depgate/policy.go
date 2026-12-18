@@ -130,6 +130,16 @@ func jwxModules() []string {
 	return []string{"github.com/lestrrat-go/jwx"}
 }
 
+// awsModules must never be linked into ruralz: the auth.upstream-sigv4
+// Filter, whose check lives in a package of its own for that reason,
+// links aws-sdk-go-v2 and smithy-go, while the offline Policy checks the
+// CLI links import neither (docs/engineering/01-tech-stack-and-libraries.md,
+// "Dependency graph"). ruralz-control's aws-kms Revision signer links the
+// SDK there.
+func awsModules() []string {
+	return []string{"github.com/aws/aws-sdk-go-v2", "github.com/aws/smithy-go"}
+}
+
 // gatewayOnlyModules must never be linked into ruralz or ruralz-control:
 // the MaxMind DB reader serves the authz.geoip Filter, which only ruralzd
 // links, while the offline Policy checks every binary links import its

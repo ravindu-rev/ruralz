@@ -213,6 +213,36 @@ func TestDestinationReadsTreeWithoutConfig(t *testing.T) {
 	}
 }
 
+// TestSessionTokenDestination: an auth.upstream-sigv4 sessionToken's
+// destination is the set of Upstreams whose spec.policies attach its
+// Policy, sorted and distinct whatever order and repetition they attach it
+// in, and local for a Policy no Upstream attaches.
+func TestSessionTokenDestination(t *testing.T) {
+	upstream := func(name string, policies ...string) *hub.Resource {
+		u := &v1alpha1.Upstream{TypeMeta: v1alpha1.TypeMeta{APIVersion: "ruralz/v1alpha1", Kind: v1alpha1.KindUpstream}, Metadata: v1alpha1.ObjectMeta{Name: name}}
+		for _, p := range policies {
+			u.Spec.Policies = append(u.Spec.Policies, v1alpha1.PolicyRef{Name: p})
+		}
+		return &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindUpstream, Name: name}, Object: u}
+	}
+	v := newValidator(t, nil)
+	b := hub.NewBundle([]*hub.Resource{
+		upstream("s3-reports", "sign"), upstream("s3-assets", "sign", "sign"), upstream("queue", "other"),
+	})
+	ix := v.index(b, nil, &work{})
+	for policy, want := range map[string]string{
+		"sign":       "upstream:s3-assets,s3-reports",
+		"other":      "upstream:queue",
+		"unattached": hub.DestinationLocal,
+	} {
+		r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindPolicy, Name: policy}}
+		u := &unit{ix: ix, r: r, f: locator{}.newFinder(r, &work{})}
+		if got := u.destination(secretClass{dest: destUpstream}); got != want {
+			t.Errorf("sessionToken destination of %s = %q, want %q", policy, got, want)
+		}
+	}
+}
+
 // TestNetaddrShared: stage H accepts exactly the Endpoint addresses, dns
 // discovery names and ports, and OTLP endpoints that internal/netaddr,
 // and so the Upstream layer and the Node's telemetry, accept, and states

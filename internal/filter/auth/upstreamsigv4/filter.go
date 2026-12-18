@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	sigv4check "github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamsigv4/check"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -29,8 +30,9 @@ const Type = v1alpha1.PolicyTypeAuthUpstreamSigV4
 // Codes, each registered in internal/errcode.
 const (
 	// CodeConfig is a config the Factory cannot use: the wrong config
-	// type.
-	CodeConfig = "RZ-CFG-005"
+	// type, or one that breaks a rule of the offline check (package
+	// check).
+	CodeConfig = sigv4check.CodeConfig
 	// CodeUpstreamAuth is an upstream credential that was not obtained or
 	// signed: the code of every CannotDecide the Filter returns (401).
 	CodeUpstreamAuth = "RZ-AUTH-020"
@@ -87,10 +89,14 @@ type Factory struct {
 
 var _ filter.Factory = Factory{}
 
-// Build returns the Filter of env's Policy: a config of the wrong type is
-// RZ-CFG-005. The signing time is env.Clock's, else the real clock's. A
-// ctx that has ended is its error, unchanged, as is a Factory without a
-// credential source and the error of its Credentials.
+// Build returns the Filter of env's Policy: a config of the wrong type, or
+// one that breaks a rule of Check, is RZ-CFG-005. The signing time is
+// env.Clock's, else the real clock's. A ctx that has ended is its error,
+// unchanged, as is a Factory without a credential source, and the error of
+// its Credentials carries its own code. Build fetches nothing: the first
+// request of a keyless source does. Close every Filter Build returns,
+// including those of a snapshot that is never published, or a keyless
+// credential keeps refreshing.
 func (fa Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -98,6 +104,9 @@ func (fa Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter
 	cfg, ok := env.Config.(*v1alpha1.AuthUpstreamSigV4Config)
 	if !ok || cfg == nil {
 		return nil, errcode.Errorf(CodeConfig, "auth.upstream-sigv4: config is %T, want *v1alpha1.AuthUpstreamSigV4Config", env.Config)
+	}
+	if err := sigv4check.Problem(cfg); err != nil {
+		return nil, fmt.Errorf("auth.upstream-sigv4: %w", err)
 	}
 	if fa.Credentials == nil {
 		return nil, ErrNoCredentialSource

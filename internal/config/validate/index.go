@@ -156,15 +156,20 @@ type bundleIndex struct {
 	// failed an RZ-CFG-005 rule; each worker writes only its own indexes,
 	// and the cross-resource passes read them after the workers end.
 	badMatch []bool
+	// upstreamsOf maps a Policy name to the names of the Upstreams whose
+	// spec.policies attach it, sorted and distinct: the destination of an
+	// auth.upstream-sigv4 sessionToken.
+	upstreamsOf map[string][]string
 }
 
 // index builds the bundle index of b; files locates authored settings.
 func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundleIndex {
 	ix := &bundleIndex{
-		resources: b.Resources(),
-		byKind:    map[v1alpha1.Kind]map[string]*hub.Resource{},
-		names:     map[v1alpha1.Kind]*nameSet{},
-		quotas:    map[string]map[v1alpha1.QuotaUnit]quotaDecl{},
+		resources:   b.Resources(),
+		byKind:      map[v1alpha1.Kind]map[string]*hub.Resource{},
+		names:       map[v1alpha1.Kind]*nameSet{},
+		quotas:      map[string]map[v1alpha1.QuotaUnit]quotaDecl{},
+		upstreamsOf: map[string][]string{},
 	}
 	ix.badMatch = make([]bool, len(ix.resources))
 	names := map[v1alpha1.Kind][]string{}
@@ -188,6 +193,13 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 		case v1alpha1.KindGateway:
 			if g, ok := hub.Object[v1alpha1.Gateway](r); ok && g != nil && ix.gateway == nil {
 				ix.gateway, ix.gw = r, g
+			}
+		case v1alpha1.KindUpstream:
+			if u, ok := hub.Object[v1alpha1.Upstream](r); ok && u != nil {
+				for _, p := range u.Spec.Policies {
+					w.charge(1)
+					ix.upstreamsOf[p.Name] = append(ix.upstreamsOf[p.Name], r.Name)
+				}
 			}
 		case v1alpha1.KindConsumer:
 			c, ok := hub.Object[v1alpha1.Consumer](r)
@@ -217,6 +229,10 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 	ix.quotaNames = map[v1alpha1.QuotaUnit]*nameSet{}
 	for u, ns := range quotaNames {
 		ix.quotaNames[u] = newNameSet(ns)
+	}
+	for name, ups := range ix.upstreamsOf {
+		slices.Sort(ups)
+		ix.upstreamsOf[name] = slices.Compact(ups)
 	}
 	ix.listenerSet = map[string]int{}
 	ix.adminPort = setting{value: v.defaults.adminPort}

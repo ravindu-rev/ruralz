@@ -177,7 +177,7 @@ func TestS3Examples(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "s3"}, example(""), clocktest.New(s3Date()))
+			f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "s3"}, example(""), clocktest.New(s3Date()))
 			r := outgoingRequest(tc.method, host, tc.path, tc.query, tc.body)
 			for k, vs := range tc.header {
 				r.Header[k] = vs
@@ -233,7 +233,7 @@ func TestPayloadHash(t *testing.T) {
 		}, "", errStreamedBody},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "lambda", Payload: tc.mode}, example(""), clocktest.New(s3Date()))
+			f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "lambda", Payload: tc.mode}, example(""), clocktest.New(s3Date()))
 			r := tc.req()
 			x := leg(r)
 			if res := f.Handle(t.Context(), phase.OnUpstreamRequest, x); res.Outcome != filter.Continue {
@@ -267,7 +267,7 @@ func TestPayloadHash(t *testing.T) {
 func TestSigningTimeIsTheClock(t *testing.T) {
 	clk := clocktest.New(time.Date(2026, 11, 7, 9, 30, 15, 0, time.UTC))
 	src := example("")
-	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "eu-west-1", Service: "execute-api"}, src, clk)
+	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "eu-west-1", Service: "execute-api"}, src, clk)
 	first := outgoingRequest(http.MethodGet, "abc.execute-api.eu-west-1.amazonaws.com", "/prod/orders", "", nil)
 	x := leg(first)
 	signOn(t, f, x)
@@ -304,7 +304,7 @@ func TestSignedFieldsOwned(t *testing.T) {
 	}
 	r := outgoingRequest(http.MethodGet, "sts.amazonaws.com", "/", "Action=GetCallerIdentity&Version=2011-06-15", nil)
 	r.Header = h
-	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "sts"}, example(exampleToken), clocktest.New(s3Date()))
+	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "sts"}, example(exampleToken), clocktest.New(s3Date()))
 	signOn(t, f, leg(r))
 	if got := strings.Join(client, "|"); got != "Bearer client|20000101T000000Z|client-token|bogus" {
 		t.Errorf("client values became %q: signing wrote into shared arrays", got)
@@ -329,7 +329,7 @@ func TestCaseVariantsMerged(t *testing.T) {
 	r.Header["X-Tenant"] = []string{"a"}
 	r.Header[lower] = []string{"b"}
 	r.Header[upper] = []string{"c"}
-	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "service"}, example(""), clocktest.New(s3Date()))
+	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "service"}, example(""), clocktest.New(s3Date()))
 	signOn(t, f, leg(r))
 	if got := r.Header["X-Tenant"]; strings.Join(got, ",") != "a,c,b" {
 		t.Errorf("X-Tenant = %q, want the canonical line, then X-TENANT, then x-tenant", got)
@@ -346,7 +346,7 @@ func TestCaseVariantsMerged(t *testing.T) {
 // host without its default port and the query in canonical form.
 func TestHostAndQuerySent(t *testing.T) {
 	r := outgoingRequest(http.MethodGet, "search.eu-west-1.es.amazonaws.com:443", "/orders/_search", "q=status%3Aopen&size=10&from=0", nil)
-	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "eu-west-1", Service: "es"}, example(""), clocktest.New(s3Date()))
+	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "eu-west-1", Service: "es"}, example(""), clocktest.New(s3Date()))
 	signOn(t, f, leg(r))
 	if r.Host != "search.eu-west-1.es.amazonaws.com" {
 		t.Errorf("Host = %q, want the authority without its default port", r.Host)
@@ -407,7 +407,7 @@ func TestCanonicalPath(t *testing.T) {
 // RZ-CFG-005, a Factory without a credential source and a source that
 // fails are the Node's faults, and an ended context its error.
 func TestBuild(t *testing.T) {
-	cfg := &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "lambda"}
+	cfg := &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "lambda"}
 	errSource := errors.New("test: no source")
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -444,7 +444,7 @@ func TestBuild(t *testing.T) {
 // cannot give, empty credentials and a leg view without a request are
 // RZ-AUTH-020; every other Phase continues untouched.
 func TestHandleRefusals(t *testing.T) {
-	cfg := &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "lambda"}
+	cfg := &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "lambda"}
 	errFetch := errors.New("test: credentials unavailable")
 	r := outgoingRequest(http.MethodGet, "lambda.us-east-1.amazonaws.com", "/", "", nil)
 
@@ -468,7 +468,7 @@ func TestHandleRefusals(t *testing.T) {
 // whose onUpstreamRequest recorded no credentials, and that Finish drops
 // them when the leg ends.
 func TestSignNeedsRecordedCredentials(t *testing.T) {
-	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "lambda"}, example(""), clocktest.New(s3Date()))
+	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "lambda"}, example(""), clocktest.New(s3Date()))
 	r := outgoingRequest(http.MethodGet, "lambda.us-east-1.amazonaws.com", "/", "", nil)
 	x := leg(r)
 	wantUndecided(t, f.Sign(t.Context(), x), errNotRecorded)
@@ -484,7 +484,7 @@ func TestSignNeedsRecordedCredentials(t *testing.T) {
 // io.Closer, once.
 func TestCloseClosesTheSource(t *testing.T) {
 	src := example("")
-	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "lambda"}, src, clocktest.New(s3Date()))
+	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "lambda"}, src, clocktest.New(s3Date()))
 	_ = f.Close()
 	_ = f.Close()
 	if n := src.closed.Load(); n != 1 {
@@ -507,7 +507,7 @@ func TestCredentialsNeverPrint(t *testing.T) {
 	if !strings.Contains(out, exampleKeyID) {
 		t.Errorf("output %q does not name the access key ID", out)
 	}
-	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Region: "us-east-1", Service: "lambda"}, example(exampleToken), clocktest.New(s3Date()))
+	f := build(t, &v1alpha1.AuthUpstreamSigV4Config{Credentials: v1alpha1.SigV4CredentialsInstanceMetadata, Region: "us-east-1", Service: "lambda"}, example(exampleToken), clocktest.New(s3Date()))
 	r := outgoingRequest(http.MethodPut, "lambda.us-east-1.amazonaws.com", "/", "", nil)
 	r.Body, r.ContentLength = io.NopCloser(strings.NewReader("streamed")), -1
 	x := leg(r)

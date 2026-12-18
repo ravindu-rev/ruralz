@@ -271,8 +271,12 @@ func TestSigV4EndToEnd(t *testing.T) {
 	sig, err := upstreamsigv4.Factory{Credentials: func(filter.BuildEnv) (upstreamsigv4.CredentialSource, error) {
 		return staticCredentials{}, nil
 	}}.Build(t.Context(), filter.BuildEnv{
-		Config: &v1alpha1.AuthUpstreamSigV4Config{Region: "eu-west-1", Service: "execute-api"},
-		Clock:  k.clk, Scope: phase.ScopeUpstream, Phases: phase.Of(phase.OnUpstreamRequest),
+		Config: &v1alpha1.AuthUpstreamSigV4Config{
+			Region: "eu-west-1", Service: "execute-api", Credentials: v1alpha1.SigV4CredentialsStatic, AccessKeyID: sigv4KeyID,
+			SecretAccessKey: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderEnv, Name: "AWS_SECRET_ACCESS_KEY"}},
+			SessionToken:    &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderEnv, Name: "AWS_SESSION_TOKEN"}},
+		},
+		Clock: k.clk, Scope: phase.ScopeUpstream, Phases: phase.Of(phase.OnUpstreamRequest),
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)

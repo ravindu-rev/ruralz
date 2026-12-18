@@ -981,8 +981,82 @@
     },
     "AuthUpstreamSigV4Config": {
       "additionalProperties": false,
-      "description": "AuthUpstreamSigV4Config is the config of an auth.upstream-sigv4 Policy.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "credentials": {
+                "const": "static"
+              }
+            },
+            "required": [
+              "credentials"
+            ]
+          },
+          "then": {
+            "required": [
+              "accessKeyId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "credentials": {
+                "const": "static"
+              }
+            },
+            "required": [
+              "credentials"
+            ]
+          },
+          "then": {
+            "required": [
+              "secretAccessKey"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "credentials": {
+                "const": "web-identity"
+              }
+            },
+            "required": [
+              "credentials"
+            ]
+          },
+          "then": {
+            "required": [
+              "roleArn"
+            ]
+          }
+        }
+      ],
+      "description": "AuthUpstreamSigV4Config is the config of an auth.upstream-sigv4 Policy: the region and service it signs for, its payload mode, and its credential source with the fields that source takes. A field the source does not take, or one it requires and misses, is RZ-CFG-005.",
       "properties": {
+        "accessKeyId": {
+          "description": "AccessKeyID is the access key ID of static keys; with static only.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "credentials": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SigV4Credentials"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Credentials is the source of the credentials the Node signs with: static keys, web-identity at AWS STS or the instance's credentials from IMDSv2, which works only where RURALZ_FETCH_ALLOW holds its link-local address.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
         "payload": {
           "anyOf": [
             {
@@ -999,14 +1073,48 @@
           "description": "Region is the AWS region.",
           "type": "string"
         },
+        "roleArn": {
+          "description": "RoleARN is the role web-identity assumes at AWS STS; with web-identity only.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
+        "secretAccessKey": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SecretAccessKey is the secret access key of static keys, which never leaves the Node; with static only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
         "service": {
           "description": "Service is the AWS service name.",
           "type": "string"
+        },
+        "sessionToken": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SessionToken is the session token of temporary static keys, sent only to the Upstream the Policy signs for; optional, with static only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
+        "webIdentityTokenFile": {
+          "description": "WebIdentityTokenFile is the projected token web-identity reads before each exchange; absent, the EKS path /var/run/secrets/eks.amazonaws.com/serviceaccount/token. With web-identity only.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
         }
       },
       "required": [
         "region",
-        "service"
+        "service",
+        "credentials"
       ],
       "type": "object"
     },
@@ -5175,6 +5283,15 @@
         }
       },
       "type": "object"
+    },
+    "SigV4Credentials": {
+      "description": "SigV4Credentials selects the source of the credentials an auth.upstream-sigv4 Policy signs with.",
+      "enum": [
+        "static",
+        "web-identity",
+        "instance-metadata"
+      ],
+      "type": "string"
     },
     "SigV4Payload": {
       "description": "SigV4Payload selects whether the payload is signed.",

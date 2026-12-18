@@ -41,7 +41,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/jwt/jwks"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/jwtsign"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/mtls"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamoauth2"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamsigv4"
 	"github.com/ravindu-rev/ruralz/internal/filter/authz/cedar"
 	authzcel "github.com/ravindu-rev/ruralz/internal/filter/authz/cel"
 	"github.com/ravindu-rev/ruralz/internal/filter/authz/geoip"
@@ -86,13 +88,13 @@ type Options struct {
 	// ruralz_cache_revalidation_drops_total, looked up once by New; nil
 	// records neither.
 	Counter CounterFunc
-	// Guard is the egress guard of jwksUrl and tokenUrl fetches
-	// (egress.FromEnv, RURALZ_FETCH_ALLOW); nil applies the default deny
-	// table alone.
+	// Guard is the egress guard of jwksUrl, tokenUrl, AWS STS and IMDSv2
+	// fetches (egress.FromEnv, RURALZ_FETCH_ALLOW); nil applies the
+	// default deny table alone.
 	Guard *egress.Guard
-	// TLS is the client configuration of jwksUrl and tokenUrl fetches; nil
-	// uses tlsconf.IdentityProvider(). It is cloned, and verification is
-	// never disabled.
+	// TLS is the client configuration of jwksUrl, tokenUrl and AWS STS
+	// fetches; nil uses tlsconf.IdentityProvider(). It is cloned, and
+	// verification is never disabled.
 	TLS *tls.Config
 	// Revoker is consulted by every client authentication type and on
 	// every JWKS key load; nil means identity.NopRevoker, the M1 wiring.
@@ -114,6 +116,9 @@ type Options struct {
 	// Environment is the Node's Environment name, the rzplg: namespace of
 	// its Plugins' State Store keys.
 	Environment string
+	// NodeID is the Node's node.id, which names the AWS STS sessions of
+	// auth.upstream-sigv4 web-identity credentials (ruralz-<node.id>).
+	NodeID string
 }
 
 // New returns the table of the built-in Filters: a Factory for every
@@ -123,8 +128,9 @@ type Options struct {
 // supervisor starts them: the JWKS manager (auth.jwt), the auth.basic
 // throttle, the GeoIP database (authz.geoip), the rate-limit key table
 // (ratelimit), the quota denial cache, the Response Cache revalidation
-// workers (cache), the upstream token registry (auth.upstream-oauth2)
-// and, once the release serves the plugin type, the Plugin host (plugin).
+// workers (cache), the upstream credential registry (auth.upstream-oauth2
+// and auth.upstream-sigv4) and, once the release serves the plugin type,
+// the Plugin host (plugin).
 // The GeoIP database reads Options.GeoIPDatabaseFile here: a file that
 // cannot be read or is not valid leaves the Node without a database and
 // raises geoip_database_stale, never an error. New fails when the
@@ -170,7 +176,8 @@ func New(o Options) (*filter.Registry, error) {
 		return nil, fmt.Errorf("builtin: %w", err)
 	}
 	workers := revalidate.New(revalidate.Options{Clock: o.Clock, Rand: src, Logger: o.Logger, Drops: drops, Status: o.Status})
-	tokens := upstreamoauth2.NewRegistry(upstreamoauth2.Options{Guard: o.Guard, TLS: o.TLS, Clock: o.Clock, Logger: o.Logger})
+	creds := upstreamcred.NewRegistry(upstreamcred.Options{Clock: o.Clock, Logger: o.Logger})
+	aws := upstreamsigv4.Sources{Registry: creds, Guard: o.Guard, TLS: o.TLS, NodeID: o.NodeID}
 	plugins := pluginhost.NewEngine(pluginhost.Options{Clock: o.Clock, Logger: o.Logger, Status: o.Status, Source: o.PluginSource})
 
 	jwtFactory, err := jwt.NewFactory(keys, revoker)
@@ -209,9 +216,10 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeHeaders:              header.Factory{},
 		v1alpha1.PolicyTypeTransformRequest:     request.Factory{},
 		v1alpha1.PolicyTypeTransformResponse:    response.Factory{},
-		v1alpha1.PolicyTypeAuthUpstreamOAuth2:   upstreamoauth2.Factory{Registry: tokens},
+		v1alpha1.PolicyTypeAuthUpstreamOAuth2:   upstreamoauth2.Factory{Registry: creds, Guard: o.Guard, TLS: o.TLS},
+		v1alpha1.PolicyTypeAuthUpstreamSigV4:    upstreamsigv4.Factory{Credentials: aws.For},
 	}
-	components := []filter.Component{keys, throttle, geo, limits, denials, workers, tokens}
+	components := []filter.Component{keys, throttle, geo, limits, denials, workers, creds}
 	// The plugin type joins the table, with the Plugin host, once the
 	// release serves it (internal/config/registry).
 	if registry.New().Served(v1alpha1.PolicyTypePlugin) {

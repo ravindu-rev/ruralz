@@ -31,16 +31,17 @@
 // to the fields it takes and requires, RZ-CFG-005, and the Factory refuses
 // the same configs with the same codes.
 //
-// # Token registry
+// # Tokens in the upstream credential registry
 //
-// Registry is the Node-wide filter.Component that holds the tokens: one
-// entry per Policy name and fetch parameters (grant type, tokenUrl,
+// The tokens live in the Node's upstream credential registry
+// (internal/filter/auth/upstreamcred), which auth.upstream-sigv4 shares:
+// one entry per Policy name and fetch parameters (grant type, tokenUrl,
 // clientId, credential reference, scopes, audience, the token-exchange
-// fields, timeout), shared by the Filters every
-// live snapshot builds for that Policy, so a Hot Reload that keeps the
-// config keeps the token. The last Filter's Close removes the entry.
+// fields, timeout), shared by the Filters every live snapshot builds for
+// that Policy, so a Hot Reload that keeps the config keeps the token. The
+// last Filter's Close removes the entry.
 //
-//   - A request whose entry holds a token valid at the Registry clock's
+//   - A request whose entry holds a token valid at the registry clock's
 //     now reads it with one atomic load: no lock, no wait. Every attempt
 //     of a leg, retries included, sets the header anew.
 //   - A miss (no token yet, or the token expired) runs one single-flight
@@ -56,19 +57,16 @@
 //     expires_in, or DefaultLifetime when the response has none, as ID
 //     tokens and impersonated access tokens have, counted from the moment
 //     the request was sent.
-//   - A new fetch of one entry starts at least MinFetchInterval after the
-//     previous one started; a miss within MinFetchInterval of a failed
-//     fetch fails at once with RZ-AUTH-020 instead of starting another.
+//   - A new fetch of one entry starts at least upstreamcred.MinFetchInterval
+//     after the previous one started; a miss within it of a failed fetch
+//     fails at once with RZ-AUTH-020 instead of starting another.
 //
-// Fetches never run on the request goroutine: Registry.Run, which the
-// ruralzd supervisor runs before the first activation, starts each one on
-// a goroutine it owns, at most one per entry, and at shutdown cancels them
-// and returns after they exit. A miss before Run starts waits for it; a
-// miss after Run returned fails at once. A fetch that fails once it was
-// canceled, by the end of Run or the last Close, or timed out fails with
-// that cause, whatever the token endpoint answered meanwhile: an answer
-// that races the cancellation may reply to the connection teardown rather
-// than to the grant.
+// Fetches never run on the request goroutine: the registry's Run, which
+// the ruralzd supervisor runs before the first activation, starts each one
+// on a goroutine it owns, at most one per entry, and at shutdown cancels
+// them and returns after they exit. A fetch that fails once it was
+// canceled or timed out fails with that cause, whatever the token endpoint
+// answered meanwhile.
 //
 // # The token endpoint hop
 //

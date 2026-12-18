@@ -55,12 +55,51 @@
 // # Credentials
 //
 // The Policy signs with the credentials of its credential source,
-// Factory.Credentials: the source config.credentials selects, static keys
-// with a local secretAccessKey, or the keyless web-identity and
-// instance-metadata sources (docs/architecture/08-security-and-identity.md
-// "Upstream authentication"). Until those sources are built, the Policy
-// type registry does not serve the type (RZ-CFG-040) and
-// internal/filter/builtin registers no Factory for it.
+// Factory.Credentials, which Sources.For builds from config.credentials
+// (docs/architecture/08-security-and-identity.md "Upstream
+// authentication"). The offline check, package check, holds each source to
+// the fields it takes and requires, and config.region to one host name
+// label, RZ-CFG-005; the Factory refuses the same configs with the same
+// code.
+//
+//   - static: config.accessKeyId with config.secretAccessKey, local to
+//     the Node, and the optional config.sessionToken, bound to the
+//     Upstreams the Policy signs for. Both secrets are read from the
+//     Revision's secret table on every request, trimmed of surrounding
+//     white space, as a key file ends with a newline, so a rotated value
+//     signs from the next request on; one the table does not hold at Build
+//     is RZ-CFG-026.
+//   - web-identity: keyless. The Node reads the projected token from
+//     config.webIdentityTokenFile (DefaultWebIdentityTokenFile when
+//     absent) anew on every fetch, at most MaxResponseBytes, trimmed of
+//     surrounding white space, and posts it unsigned to the regional STS
+//     endpoint of config.region (STSEndpoint) as AssumeRoleWithWebIdentity
+//     for config.roleArn, with the session name ruralz-<node.id>
+//     (Sources.NodeID). The client is bound to that endpoint's origin,
+//     verifies it against the system roots (tlsconf.IdentityProvider) and
+//     passes the egress guard.
+//   - instance-metadata: keyless. The Node asks IMDSv2 at IMDSAddress
+//     over cleartext HTTP, which the egress guard refuses unless
+//     RURALZ_FETCH_ALLOW holds the address: a session token from a PUT,
+//     the instance's IAM role, the first its security-credentials listing
+//     names, and that role's credentials, each request with the session
+//     token.
+//
+// The keyless credentials live in the Node's upstream credential registry
+// (internal/filter/auth/upstreamcred) under the refresh and fetch rules of
+// auth.upstream-oauth2: one entry per Policy and fetch parameters, one
+// single-flight fetch per Policy and Node, bounded by FetchTimeout, a
+// refresh at two thirds of the lifetime from the request to the
+// response's Expiration, a failed refresh keeping the held credentials
+// until they expire, and fetches at least upstreamcred.MinFetchInterval
+// apart. A response must be a 200 of at most MaxResponseBytes carrying an
+// access key ID and a session token of visible ASCII, a secret access key
+// and an RFC 3339 Expiration; IMDSv2's must state Code Success. Each
+// request records the credentials' age in
+// ruralz_auth_upstream_token_age_seconds, and each failed fetch counts in
+// ruralz_auth_upstream_refresh_failures_total and logs one warning with a
+// fixed message, a status and at most an STS error code from a fixed
+// list, never response content.
 //
 // # Failures
 //

@@ -298,6 +298,49 @@ func TestAnalyzeJWXDenylist(t *testing.T) {
 	}
 }
 
+// TestAnalyzeAWSDenylist: ruralz never links the AWS SDK or smithy-go,
+// whose signer only the auth.upstream-sigv4 Filter uses, since the offline
+// Policy checks it links import no module the CLI does not link;
+// ruralzd and ruralz-control link them freely.
+func TestAnalyzeAWSDenylist(t *testing.T) {
+	read := fakeFS(map[string][]legalText{
+		"github.com/aws/aws-sdk-go-v2":             lic(mitText),
+		"github.com/aws/aws-sdk-go-v2/service/kms": lic(mitText),
+		"github.com/aws/smithy-go":                 lic(mitText),
+	})
+	signer := []goPackage{pkg("github.com/aws/aws-sdk-go-v2/aws/signer/v4", mod("github.com/aws/aws-sdk-go-v2", "v1.47.8"))}
+	kms := []goPackage{pkg("github.com/aws/aws-sdk-go-v2/service/kms", mod("github.com/aws/aws-sdk-go-v2/service/kms", "v1.62.5"))}
+	smithy := []goPackage{pkg("github.com/aws/smithy-go/middleware", mod("github.com/aws/smithy-go", "v1.28.8"))}
+	for _, tt := range []struct {
+		name   string
+		target target
+		pkgs   []goPackage
+		want   string
+	}{
+		{"ruralz links the signer", target{"ruralz", "darwin", "arm64"}, signer, "ruralz darwin/arm64: github.com/aws/aws-sdk-go-v2: ruralz never links the AWS SDK"},
+		{"ruralz links a service client", target{"ruralz", "windows", "amd64"}, kms, "ruralz windows/amd64: github.com/aws/aws-sdk-go-v2/service/kms: ruralz never links the AWS SDK"},
+		{"ruralz links smithy-go", target{"ruralz", "linux", "amd64"}, smithy, "ruralz linux/amd64: github.com/aws/smithy-go: ruralz never links the AWS SDK"},
+		{"ruralzd", target{"ruralzd", "linux", "arm64"}, signer, ""},
+		{"ruralz-control", target{"ruralz-control", "linux", "amd64"}, kms, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := analyze(tt.target, tt.pkgs, read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" {
+				if len(got.findings) != 0 {
+					t.Errorf("findings = %q, want none", got.findings)
+				}
+				return
+			}
+			if len(got.findings) != 1 || !strings.HasPrefix(got.findings[0], tt.want) {
+				t.Errorf("findings = %q, want one starting %q", got.findings, tt.want)
+			}
+		})
+	}
+}
+
 // TestAnalyzeGatewayOnly: only ruralzd links the MaxMind DB reader, which
 // the authz.geoip Filter alone uses; ruralz and ruralz-control linking it,
 // at any major version, is a finding.

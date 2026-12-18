@@ -263,8 +263,8 @@ func newConfig[T any]() func() any { return func() any { return new(T) } }
 // table builds foundation pack section 10 row by row. Rows that list
 // several types are expanded in their listed order. Served is true exactly
 // for the types this release builds: those of M1 and auth.jwt-sign,
-// authz.opa, authz.cedar and authz.geoip, of the milestone in progress;
-// plugin, auth.upstream-sigv4 and ai.* are RZ-CFG-040.
+// authz.opa, authz.cedar, authz.geoip and auth.upstream-sigv4, of the
+// milestone in progress; plugin and ai.* are RZ-CFG-040.
 func table() []Entry {
 	const (
 		closed = v1alpha1.FailureModeClosed
@@ -368,7 +368,7 @@ func table() []Entry {
 			NewConfig: newConfig[v1alpha1.TransformResponseConfig](), sel: selTransform,
 		},
 		upstreamAuth(v1alpha1.PolicyTypeAuthUpstreamOAuth2, true, m1, newConfig[v1alpha1.AuthUpstreamOAuth2Config]()),
-		upstreamAuth(v1alpha1.PolicyTypeAuthUpstreamSigV4, false, m2, newConfig[v1alpha1.AuthUpstreamSigV4Config]()),
+		upstreamAuth(v1alpha1.PolicyTypeAuthUpstreamSigV4, true, m2, newConfig[v1alpha1.AuthUpstreamSigV4Config]()),
 		{
 			// Closed.
 			Type: v1alpha1.PolicyTypeAITokenBudget, Class: phase.ClassAdmission,

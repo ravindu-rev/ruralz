@@ -261,6 +261,10 @@ func TestImpactClasses(t *testing.T) {
 		"AuthUpstreamOAuth2Config.subjectToken":             "security",
 		"AuthUpstreamOAuth2Config.tokenUrl":                 "security",
 		"AuthUpstreamOAuth2Config.workloadIdentityProvider": "security",
+		"AuthUpstreamSigV4Config.credentials":               "security",
+		"AuthUpstreamSigV4Config.roleArn":                   "security",
+		"AuthUpstreamSigV4Config.secretAccessKey":           "security",
+		"AuthUpstreamSigV4Config.sessionToken":              "security",
 		"Certificate.certificate":                           "security",
 		"Certificate.privateKey":                            "security",
 		"ConsumerSpec.credentials":                          "security",
@@ -511,7 +515,7 @@ func TestPolicyConfigClosure(t *testing.T) {
 		"TransformRequestConfig":     false,
 		"TransformResponseConfig":    false,
 		"AuthUpstreamOAuth2Config":   false, // every auth.upstream-oauth2 field is registered
-		"AuthUpstreamSigV4Config":    false,
+		"AuthUpstreamSigV4Config":    false, // every auth.upstream-sigv4 field is registered
 		"AITokenBudgetConfig":        true,
 		"AISemanticCacheConfig":      true,
 		"AIGuardrailConfig":          true,

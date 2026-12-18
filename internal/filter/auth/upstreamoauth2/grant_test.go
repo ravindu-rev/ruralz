@@ -10,6 +10,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -201,15 +202,15 @@ func TestGrantSettings(t *testing.T) {
 // grant whose credential secret the Revision did not resolve (RZ-CFG-026),
 // and builds metadata-server, which has none, without a secret table.
 func TestBuildChecksGrantSecrets(t *testing.T) {
-	reg := NewRegistry(Options{})
+	reg := upstreamcred.NewRegistry(upstreamcred.Options{})
 	empty := &fakeSecrets{vals: map[secret.Ref]secret.Value{}}
 	for _, cfg := range []*v1alpha1.AuthUpstreamOAuth2Config{jwtConfig("https://oauth2.googleapis.com/token"), exchangeConfig("https://sts.googleapis.com/v1/token")} {
-		_, err := Factory{reg}.Build(t.Context(), filter.BuildEnv{Config: cfg, Secrets: empty})
+		_, err := Factory{Registry: reg}.Build(t.Context(), filter.BuildEnv{Config: cfg, Secrets: empty})
 		if code, _ := errcode.CodeOf(err); code != CodeUnresolved {
 			t.Errorf("Build of %s without its secret = %v, want %s", *cfg.GrantType, err, CodeUnresolved)
 		}
 	}
-	f, err := Factory{reg}.Build(t.Context(), filter.BuildEnv{Config: metadataConfig()})
+	f, err := Factory{Registry: reg}.Build(t.Context(), filter.BuildEnv{Config: metadataConfig()})
 	if err != nil {
 		t.Fatalf("Build of metadata-server = %v", err)
 	}

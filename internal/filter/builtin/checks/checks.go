@@ -32,6 +32,7 @@ import (
 	jwtcheck "github.com/ravindu-rev/ruralz/internal/filter/auth/jwt/check"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/jwtsign"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamoauth2"
+	sigv4check "github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamsigv4/check"
 	cedarcheck "github.com/ravindu-rev/ruralz/internal/filter/authz/cedar/check"
 	authzcel "github.com/ravindu-rev/ruralz/internal/filter/authz/cel"
 	geoipcheck "github.com/ravindu-rev/ruralz/internal/filter/authz/geoip/check"
@@ -56,6 +57,10 @@ import (
 //   - auth.jwt-sign: dot paths and target, target only beside claims
 //     (RZ-CFG-005);
 //   - authz.cel: a non-empty rule (RZ-CFG-005);
+//   - authz.opa: a query that is a Rego reference into data, and the
+//     presence rules of module, bundle, data and readsBody (RZ-CFG-005);
+//   - authz.cedar: the presence rules of policies, bundle, entities and
+//     readsBody (RZ-CFG-005);
 //   - authz.ip: CIDR or address entries, not both lists empty (RZ-CFG-005);
 //   - authz.geoip: not both lists empty (RZ-CFG-005);
 //   - ratelimit: at most 8 limits[] entries with distinct requests and
@@ -68,16 +73,17 @@ import (
 //   - auth.upstream-oauth2: an https tokenUrl (RZ-CFG-037), the fields
 //     each grantType takes and requires, an audience neither beside scopes
 //     nor under token-exchange without serviceAccount, and a positive
-//     timeout (RZ-CFG-005).
+//     timeout (RZ-CFG-005);
+//   - auth.upstream-sigv4: a region that is one host name label, and the
+//     fields each credentials source takes and requires (RZ-CFG-005).
 //
-// The other types have no check: auth.basic and auth.upstream-sigv4 are
-// validated by the schema alone, auth.mtls's subjects rules are the
-// schema's (stage F), a quota config is the schema's and its consumerQuota
-// a cross-resource rule of stage H (RZ-CFG-009), a cache config holds only
-// CEL, which stage J compiles, the authz.opa, authz.cedar and ai.* configs
-// register no rule yet, and the plugin configSchema rule ships with the
-// plugin Policy, Planned (M2). Each call returns a fresh map, so a caller
-// may keep or change its copy.
+// The other types have no check: auth.basic is validated by the schema
+// alone, auth.mtls's subjects rules are the schema's (stage F), a quota
+// config is the schema's and its consumerQuota a cross-resource rule of
+// stage H (RZ-CFG-009), a cache config holds only CEL, which stage J
+// compiles, the ai.* configs register no rule yet, and the plugin
+// configSchema rule ships with the plugin Policy, Planned (M2). Each call
+// returns a fresh map, so a caller may keep or change its copy.
 func Table() hub.Checks {
 	return hub.Checks{
 		v1alpha1.PolicyTypeAuthJWT:              jwtcheck.Check,
@@ -95,6 +101,7 @@ func Table() hub.Checks {
 		v1alpha1.PolicyTypeTransformRequest:     request.Check,
 		v1alpha1.PolicyTypeTransformResponse:    response.Check,
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2:   upstreamoauth2.Check,
+		v1alpha1.PolicyTypeAuthUpstreamSigV4:    sigv4check.Check,
 	}
 }
 

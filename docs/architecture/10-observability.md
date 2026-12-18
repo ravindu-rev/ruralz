@@ -146,8 +146,8 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_filter_short_circuits_total` | Counter | responses | `policy`, `phase`, `status_class` | Policy responses |
 | `ruralz_filter_failures_total` | Counter | failures | `policy`, `phase`, `mode` | open, closed |
 | `ruralz_auth_decisions_total` | Counter | decisions | `policy`, `result`, `code` | allow, deny |
-| `ruralz_auth_jwks_age_seconds`, `ruralz_auth_upstream_token_age_seconds` | Gauge | seconds | `policy` | Key and token age |
-| `ruralz_auth_upstream_refresh_failures_total` | Counter | failures | `policy` | Token fetches |
+| `ruralz_auth_jwks_age_seconds`, `ruralz_auth_upstream_token_age_seconds` | Gauge | seconds | `policy` | Key age; the age of the `auth.upstream-oauth2` token or `auth.upstream-sigv4` keyless credentials a request used |
+| `ruralz_auth_upstream_refresh_failures_total` | Counter | failures | `policy` | Failed token and keyless credential fetches |
 | `ruralz_auth_basic_refusals_total` | Counter | refusals | `cause` | queue, create, delay, source: `auth.basic` attempts the Node-wide throttle refused before any hash ([Pre-authentication throttling](08-security-and-identity.md#pre-authentication-throttling)) |
 | `ruralz_security_cleartext_hops` | Gauge | hops | `hop` | client, upstream, state_store, telemetry, admin |
 | `ruralz_ratelimit_decisions_total` | Counter | decisions | `policy`, `result` | allow, deny_local, deny_global, fail_open, fail_closed (503 under `closed`), allow_local (admitted by a local-only entry or a `localOnly` Policy, without GCRA) ([ADR-0008](../adr/0008-rate-limiting-local-bucket-and-gcra.md)) |

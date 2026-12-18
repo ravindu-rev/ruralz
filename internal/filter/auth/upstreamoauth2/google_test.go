@@ -26,6 +26,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -147,18 +148,18 @@ func newGoogleHarness(t *testing.T, tokens, iam, md responder) *googleHarness {
 	pool := x509.NewCertPool()
 	pool.AddCert(g.ts.srv.Certificate())
 	pool.AddCert(g.iam.srv.Certificate())
-	g.reg = NewRegistry(Options{
-		Guard: guard, TLS: tlsconf.Client(pool), Clock: g.clk,
+	g.reg = upstreamcred.NewRegistry(upstreamcred.Options{
+		Clock:  g.clk,
 		Logger: slog.New(slog.NewJSONHandler(g.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		AfterFetch: func() {
+			g.fetched.Add(1)
+			select {
+			case g.fetchSig <- struct{}{}:
+			default:
+			}
+		},
 	})
-	g.reg.metadataURL, g.reg.iamURL = g.md.srv.URL, g.iam.srv.URL
-	g.reg.fetchHook = func() {
-		g.fetched.Add(1)
-		select {
-		case g.fetchSig <- struct{}{}:
-		default:
-		}
-	}
+	g.fa = Factory{Registry: g.reg, Guard: guard, TLS: tlsconf.Client(pool), metadataURL: g.md.srv.URL, iamURL: g.iam.srv.URL}
 	g.secrets.set(secret.RefOf(keyRef()), serviceAccountJSON(t, testKey(t)))
 	g.secrets.set(secret.RefOf(subjectRef()), testSubject+"\n")
 	t.Cleanup(func() { _ = g.stop() })
@@ -265,8 +266,8 @@ func TestJWTBearerIDToken(t *testing.T) {
 		"iss": testAccount, "sub": testAccount, "target_audience": testAudience,
 		"aud": g.ts.url(), "iat": iat, "exp": iat + 3600,
 	})
-	if at, _ := entryState(b.e); !at.Equal(testStart().Add(200 * time.Second)) {
-		t.Fatalf("refresh at %v, want two thirds of the 5-minute default lifetime", at.Sub(testStart()))
+	if at := b.credential(t).Expires; !at.Equal(testStart().Add(DefaultLifetime)) {
+		t.Fatalf("token expires %v after the fetch, want the 5-minute default lifetime", at.Sub(testStart()))
 	}
 	g.advanceArmed(200 * time.Second)
 	g.waitFetches(2)
@@ -290,7 +291,7 @@ func TestJWTBearerKeyFailures(t *testing.T) {
 		t.Fatalf("refused grant = %v, want the endpoint's invalid_grant", r.Err)
 	}
 	g.secrets.set(secret.RefOf(keyRef()), `{"type":"service_account"}`)
-	g.clk.Advance(MinFetchInterval)
+	g.clk.Advance(upstreamcred.MinFetchInterval)
 	r, _ = handle(t.Context(), b)
 	wantUndecided(t, r, errBadKey)
 	if n := g.ts.count(); n != 1 {
@@ -322,8 +323,8 @@ func TestMetadataServerAccessToken(t *testing.T) {
 	if m.header.Get("Metadata-Flavor") != "Google" || m.header.Get("Authorization") != "" {
 		t.Errorf("metadata request header = %v, want Metadata-Flavor: Google and no credential", m.header)
 	}
-	if at, _ := entryState(b.e); !at.Equal(testStart().Add(2400 * time.Second)) {
-		t.Errorf("refresh at %v, want two thirds of an hour", at.Sub(testStart()))
+	if at := b.credential(t).Expires; !at.Equal(testStart().Add(time.Hour)) {
+		t.Errorf("token expires %v after the fetch, want an hour", at.Sub(testStart()))
 	}
 }
 
@@ -345,8 +346,8 @@ func TestMetadataServerIDToken(t *testing.T) {
 	if err != nil || m.path != metadataIdentityPath || len(q) != 1 || q.Get("audience") != testAudience || m.header.Get("Metadata-Flavor") != "Google" {
 		t.Errorf("identity request = %s?%s with %v, want the identity path for the audience", m.path, m.rawQuery, m.header)
 	}
-	if at, _ := entryState(b.e); !at.Equal(testStart().Add(200 * time.Second)) {
-		t.Errorf("refresh at %v, want two thirds of the default lifetime", at.Sub(testStart()))
+	if at := b.credential(t).Expires; !at.Equal(testStart().Add(DefaultLifetime)) {
+		t.Errorf("token expires %v after the fetch, want the default lifetime", at.Sub(testStart()))
 	}
 }
 
@@ -360,7 +361,7 @@ func TestMetadataServerNeedsTheAllowList(t *testing.T) {
 		t.Fatalf("MetadataServerURL = %q", MetadataServerURL)
 	}
 	h := newHarness(t, none(t))
-	h.reg.guard = nil
+	h.fa.Guard = nil
 	h.start()
 	b := h.build("gcp-md", metadataConfig())
 	r, _ := handle(t.Context(), b)
@@ -368,7 +369,7 @@ func TestMetadataServerNeedsTheAllowList(t *testing.T) {
 
 	md := newMDServer(t, none(t))
 	h2 := newHarness(t, none(t))
-	h2.reg.guard, h2.reg.metadataURL = nil, md.srv.URL
+	h2.fa.Guard, h2.fa.metadataURL = nil, md.srv.URL
 	h2.start()
 	b2 := h2.build("gcp-md", metadataConfig())
 	r, _ = handle(t.Context(), b2)
@@ -415,12 +416,12 @@ func TestTokenExchangeRefusals(t *testing.T) {
 	r, _ := handle(t.Context(), b)
 	wantUndecided(t, r, errIssuedType)
 	g.secrets.set(secret.RefOf(subjectRef()), " \n")
-	g.clk.Advance(MinFetchInterval)
+	g.clk.Advance(upstreamcred.MinFetchInterval)
 	r, _ = handle(t.Context(), b)
 	wantUndecided(t, r, errNoSubject)
 	g.secrets.set(secret.RefOf(subjectRef()), testSubject)
 	g.ts.setResponder(fail(http.StatusBadRequest, "invalid_grant"))
-	g.clk.Advance(MinFetchInterval)
+	g.clk.Advance(upstreamcred.MinFetchInterval)
 	r, _ = handle(t.Context(), b)
 	var se *statusError
 	if wantUndecided(t, r, nil); !errors.As(r.Err, &se) || se.code != "invalid_grant" {
@@ -463,8 +464,8 @@ func TestTokenExchangeImpersonation(t *testing.T) {
 		t.Errorf("IAM request = %s with %q", path, bearer)
 	}
 	wantMembers(t, "generateAccessToken body", body, map[string]any{"scope": []any{testScope, "https://www.googleapis.com/auth/pubsub"}})
-	if at, _ := entryState(b.e); !at.Equal(testStart().Add(200 * time.Second)) {
-		t.Errorf("refresh at %v, want two thirds of the default lifetime", at.Sub(testStart()))
+	if at := b.credential(t).Expires; !at.Equal(testStart().Add(DefaultLifetime)) {
+		t.Errorf("token expires %v after the fetch, want the default lifetime", at.Sub(testStart()))
 	}
 }
 
@@ -500,7 +501,7 @@ func TestImpersonationRefusals(t *testing.T) {
 		t.Errorf("refused impersonation = %v, want status 403 without an error code", r.Err)
 	}
 	g.iam.setResponder(answer(http.StatusOK, `{"expireTime":"x"}`))
-	g.clk.Advance(MinFetchInterval)
+	g.clk.Advance(upstreamcred.MinFetchInterval)
 	r, _ = handle(t.Context(), b)
 	wantUndecided(t, r, errNoAccessToken)
 }

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -205,8 +206,7 @@ func TestFetchBodyCap(t *testing.T) {
 func TestFetchGuarded(t *testing.T) {
 	t.Run("denied address", func(t *testing.T) {
 		h := newHarness(t, issue(300))
-		h.reg = NewRegistry(Options{TLS: h.ts.roots(), Clock: h.clk})
-		h.reg.fetchHook = func() {}
+		h.fa.Guard = nil
 		h.start()
 		b := h.build(testPolicy, h.config())
 		r, _ := handle(t.Context(), b)
@@ -221,8 +221,7 @@ func TestFetchGuarded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.reg = NewRegistry(Options{Guard: guard, Clock: h.clk})
-		h.reg.fetchHook = func() {}
+		h.fa.Guard, h.fa.TLS = guard, nil
 		h.start()
 		b := h.build(testPolicy, h.config())
 		r, _ := handle(t.Context(), b)
@@ -266,8 +265,7 @@ func TestMockIdPInterop(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHarness(t, issue(300))
-	h.reg = NewRegistry(Options{Guard: guard, TLS: tlsconf.Client(ca.Pool()), Clock: h.clk})
-	h.reg.fetchHook = func() {}
+	h.fa.Guard, h.fa.TLS = guard, tlsconf.Client(ca.Pool())
 	h.start()
 	b := h.build(testPolicy, h.config(func(c *v1alpha1.AuthUpstreamOAuth2Config) {
 		c.TokenURL = strPtr(idp.TokenURL())
@@ -286,7 +284,7 @@ func TestMockIdPInterop(t *testing.T) {
 		t.Fatalf("mock IdP saw grant %q scope %q and answered %d", got.GrantType, got.Scope, got.Status)
 	}
 	wantBearer(t, r, auth, got.AccessToken)
-	if exp := b.e.tok.Load().expires.Sub(testStart()); exp != 10*time.Minute {
+	if exp := b.credential(t).Expires.Sub(testStart()); exp != 10*time.Minute {
 		t.Errorf("token lifetime = %v, want the IdP's expires_in of 10m", exp)
 	}
 }
@@ -324,8 +322,8 @@ func TestFetchPanicRecovered(t *testing.T) {
 	}
 	h.secrets.mu.Unlock()
 	r, _ := handle(t.Context(), b)
-	wantUndecided(t, r, errPanic)
-	h.clk.Advance(MinFetchInterval)
+	wantUndecided(t, r, upstreamcred.ErrPanic)
+	h.clk.Advance(upstreamcred.MinFetchInterval)
 	r, auth := handle(t.Context(), b)
 	wantBearer(t, r, auth, "tok-1")
 }
@@ -419,12 +417,14 @@ func TestEndedFetchFailsWithCause(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := running(t, issue(300))
-			b := h.build(testPolicy, h.config(func(c *v1alpha1.AuthUpstreamOAuth2Config) { c.Timeout = duration(tc.timeout) }))
-			if d := b.e.client.Timeout; d != 0 {
-				t.Fatalf("token client deadline = %v, want none beside the fetch context", d)
-			}
 			late := lateAnswer{waiting: make(chan struct{}, 1)}
-			b.e.client = &http.Client{Transport: late}
+			h.fa.wrapClient = func(c *http.Client) *http.Client {
+				if c.Timeout != 0 {
+					t.Errorf("token client deadline = %v, want none beside the fetch context", c.Timeout)
+				}
+				return &http.Client{Transport: late}
+			}
+			b := h.build(testPolicy, h.config(func(c *v1alpha1.AuthUpstreamOAuth2Config) { c.Timeout = duration(tc.timeout) }))
 			ch := handleAsync(t.Context(), b)
 			if tc.end != nil {
 				select {
@@ -443,7 +443,7 @@ func TestEndedFetchFailsWithCause(t *testing.T) {
 				wantN, wantW = 1, 1
 			}
 			logs := string(h.logs.Bytes())
-			if n, w := b.failures.n.Load(), strings.Count(logs, msgFetchFailed); n != wantN || w != wantW {
+			if n, w := b.failures.n.Load(), strings.Count(logs, upstreamcred.MsgFetchFailed); n != wantN || w != wantW {
 				t.Errorf("refresh failures = %d with %d warnings, want %d", n, w, wantW)
 			}
 			if strings.Contains(logs, errMalformed.Error()) || (tc.failed && !strings.Contains(logs, tc.want.Error())) {

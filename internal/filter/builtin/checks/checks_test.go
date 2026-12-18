@@ -41,6 +41,7 @@ func checked() []v1alpha1.PolicyType {
 		v1alpha1.PolicyTypeTransformRequest,
 		v1alpha1.PolicyTypeTransformResponse,
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2,
+		v1alpha1.PolicyTypeAuthUpstreamSigV4,
 	}
 }
 
@@ -65,7 +66,7 @@ func TestTableTypes(t *testing.T) {
 		}
 	}
 	for _, typ := range []v1alpha1.PolicyType{
-		v1alpha1.PolicyTypeAuthBasic, v1alpha1.PolicyTypeAuthMTLS, v1alpha1.PolicyTypeAuthUpstreamSigV4,
+		v1alpha1.PolicyTypeAuthBasic, v1alpha1.PolicyTypeAuthMTLS,
 		v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeCache, v1alpha1.PolicyTypePlugin,
 	} {
 		if _, ok := tab[typ]; ok {
@@ -136,6 +137,9 @@ func TestTableWiresEachType(t *testing.T) {
 			TokenURL: str("https://idp.example/token"), ClientID: str("c"),
 			ClientSecret: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderEnv, Name: "RURALZ_SECRET_OAUTH"}},
 			Timeout:      &zero,
+		}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAuthUpstreamSigV4: {&v1alpha1.AuthUpstreamSigV4Config{
+			Region: "us-east-1.example", Service: "s3", Credentials: v1alpha1.SigV4CredentialsInstanceMetadata,
 		}, "RZ-CFG-005"},
 	}
 	tab := Table()

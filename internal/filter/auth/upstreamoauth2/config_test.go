@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -199,7 +200,7 @@ func TestSettings(t *testing.T) {
 // hold (RZ-CFG-026); and the failures of the compile itself, an ended
 // context and a Factory without a Registry, which carry no code.
 func TestBuildRefuses(t *testing.T) {
-	reg := NewRegistry(Options{})
+	reg := upstreamcred.NewRegistry(upstreamcred.Options{})
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	ok := validConfig("https://auth.shop.example/token")
@@ -213,13 +214,13 @@ func TestBuildRefuses(t *testing.T) {
 		code string
 		is   error
 	}{
-		{"wrong config type", t.Context(), Factory{reg}, filter.BuildEnv{Config: &v1alpha1.CORSConfig{}, Secrets: newSecrets("x")}, CodeConfig, nil},
-		{"nil config", t.Context(), Factory{reg}, filter.BuildEnv{Config: (*v1alpha1.AuthUpstreamOAuth2Config)(nil), Secrets: newSecrets("x")}, CodeConfig, nil},
-		{"http tokenUrl", t.Context(), Factory{reg}, filter.BuildEnv{Config: validConfig("http://auth.shop.example/token"), Secrets: newSecrets("x")}, CodeNotHTTPS, errTokenURL},
-		{"zero timeout", t.Context(), Factory{reg}, filter.BuildEnv{Config: zero, Secrets: newSecrets("x")}, CodeConfig, errTimeout},
-		{"no secret table", t.Context(), Factory{reg}, filter.BuildEnv{Config: ok}, CodeUnresolved, nil},
-		{"secret not resolved", t.Context(), Factory{reg}, filter.BuildEnv{Config: ok, Secrets: &fakeSecrets{vals: map[secret.Ref]secret.Value{}}}, CodeUnresolved, nil},
-		{"ended context", canceled, Factory{reg}, filter.BuildEnv{Config: ok, Secrets: newSecrets("x")}, "", context.Canceled},
+		{"wrong config type", t.Context(), Factory{Registry: reg}, filter.BuildEnv{Config: &v1alpha1.CORSConfig{}, Secrets: newSecrets("x")}, CodeConfig, nil},
+		{"nil config", t.Context(), Factory{Registry: reg}, filter.BuildEnv{Config: (*v1alpha1.AuthUpstreamOAuth2Config)(nil), Secrets: newSecrets("x")}, CodeConfig, nil},
+		{"http tokenUrl", t.Context(), Factory{Registry: reg}, filter.BuildEnv{Config: validConfig("http://auth.shop.example/token"), Secrets: newSecrets("x")}, CodeNotHTTPS, errTokenURL},
+		{"zero timeout", t.Context(), Factory{Registry: reg}, filter.BuildEnv{Config: zero, Secrets: newSecrets("x")}, CodeConfig, errTimeout},
+		{"no secret table", t.Context(), Factory{Registry: reg}, filter.BuildEnv{Config: ok}, CodeUnresolved, nil},
+		{"secret not resolved", t.Context(), Factory{Registry: reg}, filter.BuildEnv{Config: ok, Secrets: &fakeSecrets{vals: map[secret.Ref]secret.Value{}}}, CodeUnresolved, nil},
+		{"ended context", canceled, Factory{Registry: reg}, filter.BuildEnv{Config: ok, Secrets: newSecrets("x")}, "", context.Canceled},
 		{"no registry", t.Context(), Factory{}, filter.BuildEnv{Config: ok, Secrets: newSecrets("x")}, "", errNoRegistry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -236,7 +237,7 @@ func TestBuildRefuses(t *testing.T) {
 			}
 		})
 	}
-	if n := len(reg.list()); n != 0 {
+	if n := reg.Len(); n != 0 {
 		t.Errorf("refused Builds left %d entries", n)
 	}
 }

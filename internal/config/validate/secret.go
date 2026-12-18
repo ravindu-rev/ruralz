@@ -32,6 +32,9 @@ const (
 	// destTokenURL is an auth.upstream-oauth2 clientSecret or
 	// subjectToken, sent only to the origin of its Policy's tokenUrl.
 	destTokenURL
+	// destUpstream is an auth.upstream-sigv4 sessionToken, sent only to
+	// the Upstreams its Policy signs for.
+	destUpstream
 )
 
 // secretClass is what one x-ruralz-secret field holds and where it goes.
@@ -76,8 +79,12 @@ func classify(key string) (secretClass, bool) {
 	case "Policy|auth.upstream-oauth2|spec.config.clientSecret",
 		"Policy|auth.upstream-oauth2|spec.config.subjectToken":
 		return secretClass{kind: secret.KindOpaque, dest: destTokenURL}, true
-	case "Policy|auth.jwt-sign|spec.config.signingKey":
+	case "Policy|auth.jwt-sign|spec.config.signingKey",
+		"Policy|auth.upstream-sigv4|spec.config.secretAccessKey":
+		// A signing key signs on the Node and never leaves it.
 		return secretClass{kind: secret.KindOpaque, dest: destLocal}, true
+	case "Policy|auth.upstream-sigv4|spec.config.sessionToken":
+		return secretClass{kind: secret.KindOpaque, dest: destUpstream}, true
 	case "Policy|auth.upstream-oauth2|spec.config.serviceAccountKey":
 		// The key signs jwt-bearer assertions on the Node; the assertion,
 		// never the key, goes to the tokenUrl.
@@ -162,6 +169,15 @@ func (u *unit) destination(cls secretClass) string {
 			raw = n.Text
 		}
 		return tokenOrigin(raw)
+	case destUpstream:
+		// The Upstreams whose spec.policies attach the Policy, together
+		// one destination: the same token anywhere else must name the
+		// same set. A Policy no Upstream attaches sends it nowhere.
+		ups := u.ix.upstreamsOf[u.r.Name]
+		if len(ups) == 0 {
+			return hub.DestinationLocal
+		}
+		return hub.DestinationUpstreamPrefix + strings.Join(ups, ",")
 	default:
 		return hub.DestinationLocal
 	}

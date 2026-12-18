@@ -96,6 +96,9 @@ func TestFixtures(t *testing.T) {
 		{"041-accepted", "one origin spelled twice, the State Store URL twice, distinct keys of one file", nil},
 		{"041-signing-key-to-token-url", "an auth.jwt-sign signing key, which binds as local, also sent to a tokenUrl", []string{CodeDestination}},
 		{"041-signing-key-local", "one auth.jwt-sign signing key in two Policies, local in both", nil},
+		{"041-session-token-two-upstream-sets", "one auth.upstream-sigv4 sessionToken in two Policies that sign for different Upstreams", []string{CodeDestination}},
+		{"041-session-token-to-token-url", "an auth.upstream-sigv4 sessionToken that is also a clientSecret sent to a token origin", []string{CodeDestination}},
+		{"041-session-token-upstreams", "one sessionToken signing for two Upstreams through one Policy, a secretAccessKey local in two Policies, a sessionToken of a Policy no Upstream attaches", nil},
 		{"035-basic-username", "a basic username declared by two Consumers (internal/identity)", []string{"RZ-CFG-035"}},
 		{"036-iterations", "basic iterations below 600,000 (internal/identity)", []string{"RZ-CFG-036"}},
 	}

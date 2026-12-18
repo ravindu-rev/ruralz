@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/serviceaccount"
 )
 
@@ -124,11 +125,11 @@ func assertion(key *serviceaccount.Key, tokenURL, scope, audience string, iat ti
 }
 
 // jwtBearer runs the JWT bearer grant (RFC 7523) with the service-account
-// key of h's secret table: an assertion signed at start, sent to the
+// key of the secret table secrets: an assertion signed at start, sent to the
 // tokenUrl, whose answer is an access token, or with config.audience the
 // ID token of its id_token member.
-func (e *entry) jwtBearer(ctx context.Context, h *holder, start time.Time) (*token, error) {
-	raw, err := e.credential(h)
+func (src *source) jwtBearer(ctx context.Context, secrets secret.Store, start time.Time) (*token, error) {
+	raw, err := src.credential(secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -137,22 +138,22 @@ func (e *entry) jwtBearer(ctx context.Context, h *holder, start time.Time) (*tok
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errBadKey, err)
 	}
-	a, err := assertion(key, e.key.endpoint, e.key.scope, e.key.audience, start)
+	a, err := assertion(key, src.key.endpoint, src.key.scope, src.key.audience, start)
 	if err != nil {
 		return nil, err
 	}
 	form := url.Values{"grant_type": {grantTypeJWTBearer}, "assertion": {a}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.key.endpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, src.key.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("token request: %w", err)
 	}
 	req.Header.Set("Content-Type", contentTypeForm)
 	req.Header.Set("Accept", mediaJSON)
-	body, err := roundTrip(e.client, req)
+	body, err := roundTrip(src.client, req)
 	if err != nil {
 		return nil, err
 	}
-	if e.key.audience != "" {
+	if src.key.audience != "" {
 		return memberToken(body, "id_token", errNoIDToken, start)
 	}
 	return parseToken(body, start)
@@ -162,14 +163,14 @@ func (e *entry) jwtBearer(ctx context.Context, h *holder, start time.Time) (*tok
 // account the workload runs as: an access token, for config.scopes when
 // set (comma-separated, as the server takes them), or with config.audience
 // the ID token its identity endpoint answers with as the whole body.
-func (e *entry) metadataServer(ctx context.Context, start time.Time) (*token, error) {
-	u := e.reg.metadataURL + metadataTokenPath
+func (src *source) metadataServer(ctx context.Context, start time.Time) (*token, error) {
+	u := src.metadataURL + metadataTokenPath
 	q := url.Values{}
-	if e.key.audience != "" {
-		u = e.reg.metadataURL + metadataIdentityPath
-		q.Set("audience", e.key.audience)
-	} else if e.key.scope != "" {
-		q.Set("scopes", strings.ReplaceAll(e.key.scope, " ", ","))
+	if src.key.audience != "" {
+		u = src.metadataURL + metadataIdentityPath
+		q.Set("audience", src.key.audience)
+	} else if src.key.scope != "" {
+		q.Set("scopes", strings.ReplaceAll(src.key.scope, " ", ","))
 	}
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -179,24 +180,24 @@ func (e *entry) metadataServer(ctx context.Context, start time.Time) (*token, er
 		return nil, fmt.Errorf("token request: %w", err)
 	}
 	req.Header.Set(headerMetadataFlavor, metadataFlavorGoogle)
-	body, err := roundTrip(e.client, req)
+	body, err := roundTrip(src.client, req)
 	if err != nil {
 		return nil, err
 	}
-	if e.key.audience != "" {
+	if src.key.audience != "" {
 		return idToken(string(bytes.TrimSpace(body)), start)
 	}
 	return parseToken(body, start)
 }
 
 // tokenExchange runs the token exchange (RFC 8693) of the subject token
-// in h's secret table at the tokenUrl, Google's Security Token Service,
+// in the secret table secrets at the tokenUrl, Google's Security Token Service,
 // for an access token whose audience is config.workloadIdentityProvider.
 // Without config.serviceAccount that federated token is the token, for
 // config.scopes; with it, it asks for the cloud-platform scope and
 // impersonates the account (impersonate).
-func (e *entry) tokenExchange(ctx context.Context, h *holder, start time.Time) (*token, error) {
-	raw, err := e.credential(h)
+func (src *source) tokenExchange(ctx context.Context, secrets secret.Store, start time.Time) (*token, error) {
+	raw, err := src.credential(secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -205,27 +206,27 @@ func (e *entry) tokenExchange(ctx context.Context, h *holder, start time.Time) (
 	if subject == "" {
 		return nil, errNoSubject
 	}
-	scope := e.key.scope
-	if e.key.serviceAccount != "" {
+	scope := src.key.scope
+	if src.key.serviceAccount != "" {
 		scope = scopeCloudPlatform
 	}
 	form := url.Values{
 		"grant_type":           {grantTypeTokenExchange},
-		"audience":             {e.key.provider},
+		"audience":             {src.key.provider},
 		"requested_token_type": {tokenTypeAccessToken},
 		"subject_token":        {subject},
-		"subject_token_type":   {e.key.subjectTokenType},
+		"subject_token_type":   {src.key.subjectTokenType},
 	}
 	if scope != "" {
 		form.Set("scope", scope)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.key.endpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, src.key.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("token request: %w", err)
 	}
 	req.Header.Set("Content-Type", contentTypeForm)
 	req.Header.Set("Accept", mediaJSON)
-	body, err := roundTrip(e.client, req)
+	body, err := roundTrip(src.client, req)
 	if err != nil {
 		return nil, err
 	}
@@ -237,10 +238,10 @@ func (e *entry) tokenExchange(ctx context.Context, h *holder, start time.Time) (
 		return nil, errIssuedType
 	}
 	federated, err := accessToken(r, start)
-	if err != nil || e.key.serviceAccount == "" {
+	if err != nil || src.key.serviceAccount == "" {
 		return federated, err
 	}
-	return e.impersonate(ctx, federated, start)
+	return src.impersonate(ctx, federated, start)
 }
 
 // generateAccessTokenRequest and generateIDTokenRequest are the bodies of
@@ -259,19 +260,19 @@ type (
 // federated token, for config.serviceAccount's access token for
 // config.scopes (generateAccessToken), or with config.audience for its ID
 // token, naming the account's email (generateIdToken).
-func (e *entry) impersonate(ctx context.Context, federated *token, start time.Time) (*token, error) {
-	name := e.reg.iamURL + "/v1/projects/-/serviceAccounts/" + url.PathEscape(e.key.serviceAccount)
+func (src *source) impersonate(ctx context.Context, federated *token, start time.Time) (*token, error) {
+	name := src.iamURL + "/v1/projects/-/serviceAccounts/" + url.PathEscape(src.key.serviceAccount)
 	var (
 		u, member string
 		missing   error
 		payload   any
 	)
-	if e.key.audience != "" {
+	if src.key.audience != "" {
 		u, member, missing = name+":generateIdToken", "token", errNoIDToken
-		payload = generateIDTokenRequest{Audience: e.key.audience, IncludeEmail: true}
+		payload = generateIDTokenRequest{Audience: src.key.audience, IncludeEmail: true}
 	} else {
 		u, member, missing = name+":generateAccessToken", "accessToken", errNoAccessToken
-		payload = generateAccessTokenRequest{Scope: strings.Fields(e.key.scope)}
+		payload = generateAccessTokenRequest{Scope: strings.Fields(src.key.scope)}
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -284,7 +285,7 @@ func (e *entry) impersonate(ctx context.Context, federated *token, start time.Ti
 	req.Header.Set("Content-Type", mediaJSON)
 	req.Header.Set("Accept", mediaJSON)
 	req.Header.Set(headerAuthorization, federated.header)
-	body, err := roundTrip(e.iam, req)
+	body, err := roundTrip(src.iam, req)
 	if err != nil {
 		return nil, err
 	}

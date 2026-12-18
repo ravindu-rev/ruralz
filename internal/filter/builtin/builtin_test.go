@@ -19,7 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/basic"
-	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamoauth2"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/authz/geoip"
 	"github.com/ravindu-rev/ruralz/internal/filter/authz/geoip/geoiptest"
 	"github.com/ravindu-rev/ruralz/internal/filter/cache/revalidate"
@@ -81,7 +81,7 @@ func TestNewComponents(t *testing.T) {
 	}
 	want := []string{
 		"jwks", basic.ComponentName, geoip.ComponentName, ratelimit.TableName, quota.CacheName,
-		revalidate.ComponentName, upstreamoauth2.ComponentName,
+		revalidate.ComponentName, upstreamcred.ComponentName,
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("Components = %q, want %q", names, want)

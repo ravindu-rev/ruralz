@@ -4,7 +4,6 @@ The work left in the current milestone, M2 WASM + Control/GitOps, in build order
 
 | Step | Paths | Design |
 |---|---|---|
-| Serve `auth.upstream-sigv4` with its `static`, `web-identity` and `instance-metadata` credentials, STS and IMDSv2 called through Ruralz code on `net/http` | `internal/filter/auth/upstreamsigv4/`, `internal/filter/builtin/`, `pkg/config/v1alpha1/` | [Security and identity](../architecture/08-security-and-identity.md) |
 | `secretRef` providers `kubernetes` and `vault` | `internal/secret/` | [Security and identity](../architecture/08-security-and-identity.md) |
 | Serve `Route.spec.redirect.locationExpression`, answering 500 RZ-RT-027 when it fails | `internal/gateway/redirect/`, `internal/gateway/handler/`, `pkg/config/v1alpha1/` | [Traffic management](../architecture/09-traffic-management-and-resilience.md#redirects), [Configuration model](../architecture/02-configuration-model.md) |
 | `ruralz test run` | `internal/cli/` | [CLI and API surface](../reference/01-cli-and-api-surface.md) |
