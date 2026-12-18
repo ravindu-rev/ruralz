@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
@@ -45,24 +46,38 @@ func signed(signer string, ann map[string]string) Signature {
 	return Signature{Signer: signer, Annotations: ann}
 }
 
+// Manifest digests the binding tests sign.
+var (
+	thisManifest  = revision.Sum([]byte("this manifest"))
+	otherManifest = revision.Sum([]byte("other manifest"))
+)
+
+// markAt returns a mark of seq set by thisManifest.
+func markAt(seq uint64) Mark { return Mark{Sequence: seq, Manifest: thisManifest} }
+
 func TestBindRevision(t *testing.T) {
 	prod := func(seq string) map[string]string {
 		return map[string]string{AnnotationEnvironment: "prod", AnnotationSequence: seq}
 	}
 	tests := []struct {
-		name    string
-		valid   []Signature
-		env     string
-		mark    uint64
-		want    Binding
-		wantErr error
+		name     string
+		valid    []Signature
+		env      string
+		mark     Mark
+		manifest revision.Digest // zero means thisManifest
+		want     Binding
+		wantErr  error
 	}{
 		{
-			name: "one signature at the mark", valid: []Signature{signed("ci", prod("7"))}, env: "prod", mark: 7,
+			name: "at the mark on the manifest that set it", valid: []Signature{signed("ci", prod("7"))}, env: "prod", mark: markAt(7),
 			want: Binding{Environment: "prod", Sequence: 7, Signer: "ci"},
 		},
 		{
-			name: "above the mark", valid: []Signature{signed("ci", prod("9"))}, env: "prod", mark: 7,
+			name: "at the mark on another manifest", valid: []Signature{signed("ci", prod("7"))}, env: "prod", mark: markAt(7),
+			manifest: otherManifest, wantErr: ErrSequence,
+		},
+		{
+			name: "above the mark", valid: []Signature{signed("ci", prod("9"))}, env: "prod", mark: markAt(7), manifest: otherManifest,
 			want: Binding{Environment: "prod", Sequence: 9, Signer: "ci"},
 		},
 		{
@@ -70,7 +85,11 @@ func TestBindRevision(t *testing.T) {
 			want: Binding{Environment: "prod", Sequence: 1, Signer: "ci"},
 		},
 		{
-			name: "highest of several", env: "prod", mark: 5,
+			name: "sequence 0 against the absent mark", valid: []Signature{signed("ci", prod("0"))}, env: "prod", manifest: otherManifest,
+			want: Binding{Environment: "prod", Sequence: 0, Signer: "ci"},
+		},
+		{
+			name: "highest of several", env: "prod", mark: markAt(5),
 			valid: []Signature{signed("old", prod("3")), signed("new", prod("8")), signed("mid", prod("6"))},
 			want:  Binding{Environment: "prod", Sequence: 8, Signer: "new"},
 		},
@@ -79,8 +98,8 @@ func TestBindRevision(t *testing.T) {
 			valid: []Signature{signed("staging", map[string]string{AnnotationEnvironment: "staging", AnnotationSequence: "99"}), signed("prod", prod("4"))},
 			want:  Binding{Environment: "prod", Sequence: 4, Signer: "prod"},
 		},
-		{name: "below the mark", valid: []Signature{signed("ci", prod("6"))}, env: "prod", mark: 7, wantErr: ErrSequence},
-		{name: "highest still below the mark", valid: []Signature{signed("a", prod("2")), signed("b", prod("6"))}, env: "prod", mark: 7, wantErr: ErrSequence},
+		{name: "below the mark", valid: []Signature{signed("ci", prod("6"))}, env: "prod", mark: markAt(7), wantErr: ErrSequence},
+		{name: "highest still below the mark", valid: []Signature{signed("a", prod("2")), signed("b", prod("6"))}, env: "prod", mark: markAt(7), wantErr: ErrSequence},
 		{
 			name: "another Environment's Revision", env: "prod", wantErr: ErrEnvironment,
 			valid: []Signature{signed("ci", map[string]string{AnnotationEnvironment: "staging", AnnotationSequence: "9"})},
@@ -95,7 +114,11 @@ func TestBindRevision(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := BindRevision(tt.valid, tt.env, tt.mark)
+			manifest := tt.manifest
+			if manifest.IsZero() {
+				manifest = thisManifest
+			}
+			got, err := BindRevision(tt.valid, tt.env, tt.mark, manifest)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("BindRevision = %+v, %v, want %v", got, err, tt.wantErr)
@@ -113,12 +136,16 @@ func TestBindRevision(t *testing.T) {
 }
 
 func TestBindRevisionMessages(t *testing.T) {
-	_, err := BindRevision([]Signature{signed("ci", map[string]string{AnnotationEnvironment: "staging", AnnotationSequence: "9"})}, "prod", 0)
+	_, err := BindRevision([]Signature{signed("ci", map[string]string{AnnotationEnvironment: "staging", AnnotationSequence: "9"})}, "prod", Mark{}, thisManifest)
 	if err == nil || !strings.Contains(err.Error(), `"staging"`) || !strings.Contains(err.Error(), `"prod"`) {
 		t.Fatalf("wrong Environment message: %v", err)
 	}
-	_, err = BindRevision([]Signature{signed("ci", map[string]string{AnnotationEnvironment: "prod", AnnotationSequence: "3"})}, "prod", 5)
+	_, err = BindRevision([]Signature{signed("ci", map[string]string{AnnotationEnvironment: "prod", AnnotationSequence: "3"})}, "prod", markAt(5), thisManifest)
 	if err == nil || !strings.Contains(err.Error(), "sequence 3") || !strings.Contains(err.Error(), "high-water mark 5") {
 		t.Fatalf("older sequence message: %v", err)
+	}
+	_, err = BindRevision([]Signature{signed("ci", map[string]string{AnnotationEnvironment: "prod", AnnotationSequence: "5"})}, "prod", markAt(5), otherManifest)
+	if err == nil || !strings.Contains(err.Error(), "equals the high-water mark of manifest "+thisManifest.Short()) || !strings.Contains(err.Error(), "on manifest "+otherManifest.Short()) {
+		t.Fatalf("raced push message: %v", err)
 	}
 }

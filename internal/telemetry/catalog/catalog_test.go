@@ -331,14 +331,16 @@ func TestLookup(t *testing.T) {
 func TestReasons(t *testing.T) {
 	// The M1 degraded reasons plus crl_stale and
 	// cache_revalidation_saturated, then the authz.geoip database's
-	// geoip_database_stale and the Plugin host's reasons.
+	// geoip_database_stale, the Plugin host's reasons and the artifact
+	// signing reasons.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
 		"state_store_breaker_open", "state_store_eviction_policy", "upstream_panic", "discovery_stale",
 		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
-		"plugin_parked_bound_low", "plugin_memlimit",
+		"plugin_parked_bound_low", "plugin_memlimit", "revision_signature_off", "plugin_signature_off",
+		"oci_sequence_mark_invalid",
 	}
 	if !slices.Equal(ReasonNames(), want) {
 		t.Fatalf("ReasonNames = %v", ReasonNames())

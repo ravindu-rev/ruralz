@@ -125,7 +125,7 @@ type node struct {
 	adminSrv  *admin.Server
 	adminSock *reload.AdminSocket
 	store     *lkg.Store
-	watcher   *source.Watcher
+	watcher   configSource
 	loader    *reload.Loader
 	notifier  *sdnotify.Notifier
 	interval  sdnotifyInterval
@@ -237,7 +237,7 @@ func (n *node) build(ctx context.Context, stdout io.Writer) *refusal {
 	n.log = n.rt.Logger(componentNode)
 	info := buildinfo.Get()
 	n.log.InfoContext(ctx, "ruralzd starting", "version", info.Version, "commit", info.Commit, "flavor", info.Flavor,
-		catalog.KeyNodeID, n.nodeID.String(), "mode", s.Mode.String(), catalog.KeyPath, s.Config, "pid", n.p.pid)
+		catalog.KeyNodeID, n.nodeID.String(), "mode", s.Mode.String(), catalog.KeyPath, sourceName(s), "pid", n.p.pid)
 	for _, name := range s.Unused {
 		n.log.WarnContext(ctx, "process setting unused in file mode", "setting", name)
 	}
@@ -407,17 +407,18 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("last-known-good: %w", err)
 	}
-	if r := n.buildLoader(ctx, compiler, hub, requestID); r != nil {
+	if r := n.buildLoader(ctx, compiler, hub, requestID, guard); r != nil {
 		return r
 	}
 	return n.buildDrain(ctx)
 }
 
-// buildLoader builds the admin server and its sockets, the source watcher,
-// sd_notify and the activation loader, which the admin server serves
-// /config/dump and /debug/snapshots from.
-func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub *tap.Hub, requestID func(*http.Request) string) *refusal {
-	s, clk, rt := n.s, n.clk, n.rt
+// buildLoader builds the admin server and its sockets, the configuration
+// source, which reaches an OCI registry through guard, sd_notify and the
+// activation loader, which the admin server serves /config/dump and
+// /debug/snapshots from.
+func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub *tap.Hub, requestID func(*http.Request) string, guard *egress.Guard) *refusal {
+	clk, rt := n.clk, n.rt
 	meter := rt.Meter()
 	var err error
 	// The loader is built below: the handlers reach it once the admin
@@ -441,12 +442,9 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		return fail("admin socket: %w", err)
 	}
 	n.onClose(func() { _ = n.adminSock.Close() })
-	n.watcher, err = source.New(source.Config{
-		Path: s.Config, Pipeline: n.pipe, Variables: n.vars, Clock: clk, Logger: rt.Logger(componentSource),
-		Sink: func(ld source.Load) { loader.Offer(ld) }, //nolint:contextcheck // the watcher calls its Sink on its own goroutine, after the build.
-	})
+	n.watcher, err = n.buildSource(ctx, guard, func(ld source.Load) { loader.Offer(ld) }) //nolint:contextcheck // the source calls its Sink on its own goroutine, after the build.
 	if err != nil {
-		return fail("configuration source: %w", err)
+		return refuse("configuration source: %w", err)
 	}
 	n.interval.env, n.interval.err = sdnotify.ReadEnv(func(k string) string { v, _ := n.p.lookupEnv(k); return v }, n.p.pid)
 	if n.interval.err != nil {

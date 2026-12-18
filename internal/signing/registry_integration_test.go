@@ -125,7 +125,7 @@ func TestRegistryContainer(t *testing.T) {
 		if err != nil || len(res.Valid) != 1 {
 			t.Fatalf("VerifyReferrers = %+v, %v", res, err)
 		}
-		b, err := BindRevision(res.Valid, "prod", 1)
+		b, err := BindRevision(res.Valid, "prod", Mark{Sequence: 1, Manifest: first.Digest}, second.Digest)
 		if err != nil || b.Sequence != 2 || b.Signer != testIssuer+" "+testIdentity {
 			t.Fatalf("BindRevision = %+v, %v", b, err)
 		}
@@ -137,7 +137,7 @@ func TestRegistryContainer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = BindRevision(res.Valid, "prod", 2)
+		_, err = BindRevision(res.Valid, "prod", Mark{Sequence: 2, Manifest: second.Digest}, staging.Digest)
 		if !errors.Is(err, ErrEnvironment) || !strings.Contains(err.Error(), `"staging"`) {
 			t.Fatalf("a staging Revision on a prod Node: %v", err)
 		}
@@ -152,7 +152,7 @@ func TestRegistryContainer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = BindRevision(res.Valid, "prod", 2)
+		_, err = BindRevision(res.Valid, "prod", Mark{Sequence: 2, Manifest: second.Digest}, first.Digest)
 		if !errors.Is(err, ErrSequence) {
 			t.Fatalf("an older sequence: %v", err)
 		}
@@ -166,7 +166,7 @@ func TestRegistryContainer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b, err := BindRevision(res.Valid, "prod", 2); err != nil || b.Sequence != 3 {
+		if b, err := BindRevision(res.Valid, "prod", Mark{Sequence: 2, Manifest: second.Digest}, first.Digest); err != nil || b.Sequence != 3 {
 			t.Fatalf("the rollback = %+v, %v", b, err)
 		}
 	})

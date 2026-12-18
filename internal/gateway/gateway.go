@@ -95,6 +95,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -161,6 +162,10 @@ type process struct {
 	// start is when the process started: a handover successor's gate
 	// counts from it. Zero means the process clock's reading at start.
 	start time.Time
+	// registryRoots verify the certificates of OCI registries; nil means
+	// the system roots, which SSL_CERT_FILE and SSL_CERT_DIR extend. Tests
+	// set it for a registry of their own CA.
+	registryRoots *x509.CertPool
 }
 
 // osProcess returns the process of the ruralzd binary.
@@ -190,7 +195,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, p process
 		return ExitRuntime
 	}
 	vars := p.variables()
-	s, err := setting.Load(args, p.lookupEnv)
+	s, err := setting.Load(ctx, args, p.lookupEnv)
 	if err != nil {
 		reportSettings(stderr, err)
 		return setting.ExitCode(err)

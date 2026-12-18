@@ -53,6 +53,20 @@ type candidate struct {
 	due     time.Time
 	// counted is set once its rejection counted.
 	counted bool
+	// seqMark is the OCI sequence mark its signature bound, written to
+	// lkg/sequence.json after its candidate once it activates; nil for a
+	// watched directory and without OCI signatures.
+	seqMark *lkg.Mark
+}
+
+// candidateOf returns the candidate of a source load that holds a
+// Revision.
+func candidateOf(ld source.Load) *candidate {
+	c := &candidate{
+		res: ld.Result, origin: OriginSource, digest: ld.Result.Validated.Revision.Digest,
+		trigger: ld.Trigger, spent: ld.Spent, verified: ld.Verified, verify: ld.Verify, seqMark: ld.Mark,
+	}
+	return c
 }
 
 // routes returns the Revision's Route count.
@@ -181,6 +195,7 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	published = true
 	prev := l.active
 	l.active, l.origin = c.res.Validated.Revision, c.origin
+	l.seqMark, l.seqWritten = c.seqMark, false
 	if l.next != nil && l.next.digest == c.digest {
 		l.next = nil
 	}
@@ -401,7 +416,7 @@ func (l *Loader) lock() *nodedir.Lock {
 // lock.
 func (l *Loader) lkgOwedLocked() bool {
 	d := l.active.Digest
-	return !d.IsZero() && (l.lkgCandidate != d || l.lkgPointer != d)
+	return !d.IsZero() && (l.lkgCandidate != d || l.lkgPointer != d || (l.seqMark != nil && !l.seqWritten))
 }
 
 // writeLKG writes the active Revision under lkg/ as the candidate and, in
@@ -412,18 +427,25 @@ func (l *Loader) lkgOwedLocked() bool {
 func (l *Loader) writeLKG(ctx context.Context) {
 	lock := l.lock()
 	l.mu.Lock()
-	rev, stopped := l.active, l.stopped
+	rev, stopped, mark := l.active, l.stopped, l.seqMark
 	l.mu.Unlock()
 	if lock == nil || stopped || rev.Digest.IsZero() {
 		return
 	}
 	err := l.cfg.LKG.Write(lock, rev, true)
+	if err == nil && mark != nil {
+		// The mark follows the candidate that names its Revision.
+		err = l.cfg.LKG.WriteMark(lock, *mark)
+	}
 	now := l.clk.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch {
 	case err == nil:
 		l.lkgCandidate, l.lkgPointer = rev.Digest, rev.Digest
+		if mark != nil && l.seqMark == mark {
+			l.seqWritten = true
+		}
 		l.lkgFailures, l.lkgDue = 0, time.Time{}
 		l.metrics.RevisionInfo("lkg", rev.Digest.Short())
 		l.log.DebugContext(ctx, "Last-Known-Good written", catalog.KeyRevision, rev.Digest.Short())

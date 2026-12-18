@@ -31,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
@@ -75,8 +76,12 @@ const (
 	EnvTrustPolicyFile = "RURALZ_TRUST_POLICY_FILE"
 	// EnvEnrollmentTokenFile is Planned (M2); unused in M1.
 	EnvEnrollmentTokenFile = "RURALZ_ENROLLMENT_TOKEN_FILE"
-	// EnvRegistryAuthFile is Planned (M2); unused in M1.
+	// EnvRegistryAuthFile is the file holding the registry credentials of
+	// the Node's OCI pulls: an absolute path.
 	EnvRegistryAuthFile = "RURALZ_REGISTRY_AUTH_FILE"
+	// EnvOCIPollInterval is the poll interval of an oci:// tag: a duration
+	// from 10s to 1h.
+	EnvOCIPollInterval = "RURALZ_OCI_POLL_INTERVAL"
 )
 
 // Defaults.
@@ -108,7 +113,10 @@ const Usage = `usage: ruralzd
 ruralzd takes no arguments or flags. It reads these environment settings
 once at start:
 
-  RURALZ_CONFIG                    rendered Bundle directory (required)
+  RURALZ_CONFIG                    rendered Bundle directory, or
+                                   oci://REGISTRY/REPOSITORY:TAG or
+                                   oci://REGISTRY/REPOSITORY@sha256:DIGEST
+                                   for a signed OCI Revision (required)
   RURALZ_DATA_DIR                  data directory (default /var/lib/ruralz)
   RURALZ_LOG_LEVEL                 debug, info, warn or error (default info)
   RURALZ_SECRET_ROOT               root of file secrets (default /etc/ruralz)
@@ -134,6 +142,11 @@ once at start:
                                    and Plugin trust policies, an absolute
                                    path read at start (default an empty
                                    policy, which refuses every signed pull)
+  RURALZ_REGISTRY_AUTH_FILE        registry credentials of OCI pulls, in the
+                                   container credential file format, an
+                                   absolute path (default anonymous)
+  RURALZ_OCI_POLL_INTERVAL         poll interval of an oci:// tag, a duration
+                                   from 10s to 1h (default 60s)
 `
 
 // Errors of Load, each wrapped in an *Error naming the setting.
@@ -150,6 +163,12 @@ var (
 	ErrTrustPolicyControlMode = errors.New("a Control-mode Node takes its trust policies from anchor sets, never from a trust policy file")
 	// ErrSource reports a RURALZ_CONFIG URL with an unknown scheme.
 	ErrSource = errors.New("not a directory path or a known configuration source")
+	// ErrOCIReference reports an oci:// RURALZ_CONFIG that names no
+	// REGISTRY/REPOSITORY:TAG or REGISTRY/REPOSITORY@sha256:<64 hex>.
+	ErrOCIReference = errors.New("not an OCI reference")
+	// ErrOCIPollInterval reports a RURALZ_OCI_POLL_INTERVAL that is not a
+	// duration from 10s to 1h.
+	ErrOCIPollInterval = errors.New("OCI poll interval must be a duration from 10s to 1h")
 	// ErrLogLevel reports a log level other than debug, info, warn or
 	// error.
 	ErrLogLevel = errors.New("log level must be debug, info, warn or error")
@@ -215,15 +234,16 @@ func ExitCode(err error) int {
 	return ExitRuntime
 }
 
-// Mode is the configuration mode chosen at boot from RURALZ_CONFIG. M1
-// serves ModeFile only.
+// Mode is the configuration mode chosen at boot from RURALZ_CONFIG:
+// ModeFile and ModeOCI are file mode, ModeControl is Planned (M2).
 type Mode uint8
 
 // Configuration modes.
 const (
 	// ModeFile watches a rendered Bundle directory.
 	ModeFile Mode = iota + 1
-	// ModeOCI pulls Revisions from an OCI registry (oci://), Planned (M2).
+	// ModeOCI pulls signed Revisions from an OCI registry (oci://): OCI
+	// file mode.
 	ModeOCI
 	// ModeControl follows the Control Stream (ruralz-control://), Planned
 	// (M2).
@@ -314,6 +334,17 @@ type Settings struct {
 	// "IP filtering and GeoIP"); the file need not exist yet, since the
 	// database polls it, and "" without the setting.
 	GeoIPDatabaseFile string
+	// OCI is RURALZ_CONFIG's oci:// reference in ModeOCI: a tag polled or
+	// a digest pinned.
+	OCI signing.Reference
+	// OCIPollInterval is RURALZ_OCI_POLL_INTERVAL, zero for the OCI
+	// source's default, 60 s (target).
+	OCIPollInterval time.Duration
+	// RegistryAuthFile is RURALZ_REGISTRY_AUTH_FILE, "" without the
+	// setting; RegistryCredentials is the file read at start in ModeOCI,
+	// nil otherwise: anonymous pulls.
+	RegistryAuthFile    string
+	RegistryCredentials *signing.Credentials
 	// TrustPolicyFile is RURALZ_TRUST_POLICY_FILE, "" without the setting.
 	TrustPolicyFile string
 	// TrustPolicy is the trust policy file's content, loaded at start
@@ -360,10 +391,11 @@ func (s *Settings) Protected() []ProtectedPath {
 
 // Load parses the command-line arguments (os.Args[1:]) and the settings
 // read through lookupEnv (nil selects os.LookupEnv), and reads the MAC key
-// file. An empty variable counts as unset. Any argument is a usage error
-// reported alone; otherwise every invalid setting is reported, joined, as
-// *Error values.
-func Load(args []string, lookupEnv func(string) (string, bool)) (Settings, error) {
+// file, the trust policy file and, in OCI file mode, the registry
+// credentials; ctx bounds parsing the trust policy file. An empty variable
+// counts as unset. Any argument is a usage error reported alone; otherwise
+// every invalid setting is reported, joined, as *Error values.
+func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bool)) (Settings, error) {
 	if len(args) > 0 {
 		return Settings{}, &Error{Err: fmt.Errorf("%w (got %q)", ErrUsage, args[0])}
 	}
@@ -381,7 +413,10 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Settings, error
 		LogLevel:   DefaultLogLevel,
 		SecretRoot: DefaultSecretRoot,
 	}
-	s.Config = l.config(get(EnvConfig))
+	s.Config, s.OCI = l.config(get(EnvConfig))
+	if !s.OCI.Digest.IsZero() || s.OCI.Tag != "" {
+		s.Mode = ModeOCI
+	}
 	if v := get(EnvDataDir); v != "" {
 		s.DataDir = l.makeAbs(EnvDataDir, v)
 	}
@@ -407,8 +442,23 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Settings, error
 	s.MACKeyFile = l.absolute(EnvStateStoreMACKeyFile, get(EnvStateStoreMACKeyFile))
 	s.GeoIPDatabaseFile = l.absolute(EnvGeoIPDatabaseFile, get(EnvGeoIPDatabaseFile))
 	s.TrustPolicyFile = l.absolute(EnvTrustPolicyFile, get(EnvTrustPolicyFile))
-	s.TrustPolicy = l.trustPolicy(s.TrustPolicyFile, get(EnvConfig))
-	for _, name := range []string{EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile} {
+	s.TrustPolicy = l.trustPolicy(ctx, s.TrustPolicyFile, get(EnvConfig))
+	s.OCIPollInterval = l.ociPollInterval(get(EnvOCIPollInterval))
+	s.RegistryAuthFile = l.absolute(EnvRegistryAuthFile, get(EnvRegistryAuthFile))
+	if s.Mode == ModeOCI && s.RegistryAuthFile != "" {
+		creds, err := signing.ReadCredentialFile(s.RegistryAuthFile)
+		if err != nil {
+			l.fail(EnvRegistryAuthFile, err)
+		}
+		s.RegistryCredentials = creds
+	}
+	// The OCI settings serve OCI file mode; the trust policy file also
+	// serves Plugin artifacts, which no Bundle of this release fetches.
+	unused := []string{EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvOCIPollInterval}
+	if s.Mode == ModeOCI {
+		unused = []string{EnvEnrollmentTokenFile}
+	}
+	for _, name := range unused {
 		if get(name) != "" {
 			s.Unused = append(s.Unused, name)
 		}
@@ -449,26 +499,46 @@ func (l *loader) fail(setting string, err error) {
 	l.errs = append(l.errs, &Error{Setting: setting, Err: err})
 }
 
-// config parses RURALZ_CONFIG: a path selects file mode; oci:// and
-// ruralz-control:// are Planned (M2); any other URL is refused. Only the
-// scheme is echoed in errors.
-func (l *loader) config(v string) string {
+// config parses RURALZ_CONFIG: a path selects file mode and returns the
+// path; oci:// selects OCI file mode and returns its reference, a tag
+// polled or a digest pinned; ruralz-control:// is Planned (M2); any other
+// URL is refused. Only the scheme is echoed in errors.
+func (l *loader) config(v string) (string, signing.Reference) {
 	if v == "" {
-		l.fail(EnvConfig, fmt.Errorf("%w; set it to a rendered Bundle directory", ErrRequired))
-		return ""
+		l.fail(EnvConfig, fmt.Errorf("%w; set it to a rendered Bundle directory or an oci:// reference", ErrRequired))
+		return "", signing.Reference{}
 	}
 	if scheme, ok := urlScheme(v); ok {
 		switch strings.ToLower(scheme) {
 		case "oci":
-			l.fail(EnvConfig, fmt.Errorf("%w: oci:// selects OCI pull mode; M1 serves file mode only", ErrPlanned))
+			ref, err := signing.ParseReference(v[len(scheme)+len("://"):])
+			if err != nil {
+				l.fail(EnvConfig, fmt.Errorf("%w: %w", ErrOCIReference, err))
+				return "", signing.Reference{}
+			}
+			return "", ref
 		case "ruralz-control":
-			l.fail(EnvConfig, fmt.Errorf("%w: ruralz-control:// selects Control mode; M1 serves file mode only", ErrPlanned))
+			l.fail(EnvConfig, fmt.Errorf("%w: ruralz-control:// selects Control mode; this release serves file mode only", ErrPlanned))
 		default:
 			l.fail(EnvConfig, fmt.Errorf("%w: scheme %q", ErrSource, scheme))
 		}
-		return ""
+		return "", signing.Reference{}
 	}
-	return l.makeAbs(EnvConfig, v)
+	return l.makeAbs(EnvConfig, v), signing.Reference{}
+}
+
+// ociPollInterval parses RURALZ_OCI_POLL_INTERVAL: a Go duration from
+// 10s to 1h, "" for the default of the OCI source.
+func (l *loader) ociPollInterval(v string) time.Duration {
+	if v == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 10*time.Second || d > time.Hour {
+		l.fail(EnvOCIPollInterval, fmt.Errorf("%w, got %q", ErrOCIPollInterval, v))
+		return 0
+	}
+	return d
 }
 
 // urlScheme returns the scheme of v when v starts with an RFC 3986
@@ -504,7 +574,7 @@ func (l *loader) logLevel(v string) LogLevel {
 // Control-mode Node (config with the ruralz-control:// scheme) takes its
 // trust policies from anchor sets and refuses the setting; a file that
 // cannot be read or used refuses start.
-func (l *loader) trustPolicy(path, config string) *signing.TrustPolicyFile {
+func (l *loader) trustPolicy(ctx context.Context, path, config string) *signing.TrustPolicyFile {
 	if path == "" {
 		return nil
 	}
@@ -512,7 +582,7 @@ func (l *loader) trustPolicy(path, config string) *signing.TrustPolicyFile {
 		l.fail(EnvTrustPolicyFile, ErrTrustPolicyControlMode)
 		return nil
 	}
-	tp, err := signing.LoadTrustPolicyFile(context.Background(), path)
+	tp, err := signing.LoadTrustPolicyFile(ctx, path)
 	if err != nil {
 		l.fail(EnvTrustPolicyFile, err)
 		return nil

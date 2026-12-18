@@ -325,10 +325,10 @@ func (s *Store) write(lock *nodedir.Lock, rev revision.Revision, promote bool) e
 }
 
 // collect deletes every file of lkg/ that no pointer names: content of
-// older Revisions, temporary files a crash left, anything else.
-// Directories are left alone.
+// older Revisions, temporary files a crash left, anything else, but the
+// OCI sequence mark, SequenceFile. Directories are left alone.
 func (s *Store) collect(lock *nodedir.Lock) {
-	keep := map[string]bool{CandidateFile: true, LKGFile: true}
+	keep := map[string]bool{CandidateFile: true, LKGFile: true, SequenceFile: true}
 	for _, n := range []string{CandidateFile, LKGFile} {
 		if d, _, err := s.pointer(n); err == nil {
 			keep[ContentName(d)] = true

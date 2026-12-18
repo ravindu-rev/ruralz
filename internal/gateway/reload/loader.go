@@ -246,6 +246,11 @@ type Loader struct {
 	lkgCandidate, lkgPointer revision.Digest
 	lkgFailures              int
 	lkgDue                   time.Time
+	// seqMark is the OCI sequence mark the active Revision's signature
+	// bound, nil without one; seqWritten is set once lkg/sequence.json
+	// holds it.
+	seqMark    *lkg.Mark
+	seqWritten bool
 	// holds counts the handover holds; activations wait while positive.
 	holds int
 	// stopped is set by Stop; closed when the retirer closed.

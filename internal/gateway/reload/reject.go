@@ -261,7 +261,7 @@ func (l *Loader) Offer(ld source.Load) {
 		l.reject(ctx, nil, r)
 		return
 	}
-	c := &candidate{res: res, origin: OriginSource, digest: res.Validated.Revision.Digest, trigger: ld.Trigger, spent: ld.Spent}
+	c := candidateOf(ld)
 	l.mu.Lock()
 	if c.digest == l.active.Digest {
 		l.next = nil

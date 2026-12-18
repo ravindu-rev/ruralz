@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
@@ -30,8 +31,9 @@ var (
 	// Node's Environment: another Environment's Revision.
 	ErrEnvironment = errors.New("signing: no valid signature binds the Revision to this Environment")
 	// ErrSequence reports a Revision whose highest signed sequence is
-	// below the Node's high-water mark: an older Revision replayed.
-	ErrSequence = errors.New("signing: the Revision's signed sequence is below the high-water mark")
+	// below the Node's high-water mark, or equal to it on another
+	// manifest: an older Revision replayed, or a push that raced another.
+	ErrSequence = errors.New("signing: the Revision's signed sequence is below the high-water mark or replays it")
 	// ErrSequenceSyntax reports a sequence annotation that is not a
 	// canonical decimal within uint64.
 	ErrSequenceSyntax = errors.New("signing: not a sequence")
@@ -72,16 +74,30 @@ type Binding struct {
 	Signer string
 }
 
+// Mark is a Node's high-water mark of OCI Revision sequences for its
+// Environment: the highest sequence it activated and the manifest that
+// carried it. The zero Mark is the absent mark, before any.
+type Mark struct {
+	// Sequence is the highest sequence activated.
+	Sequence uint64
+	// Manifest is the digest of the manifest that set it; zero for the
+	// absent mark.
+	Manifest revision.Digest
+}
+
 // BindRevision returns the binding of the valid signature that names
 // environment, the Node's Environment, with the highest sequence, since a
-// manifest can carry several signatures. mark is the Node's high-water
-// mark of environment, the highest sequence it accepted, 0 before any; a
-// sequence equal to it is accepted, as a restart pulls the Revision that
-// set it. A signature without both annotations in their forms names no
-// Environment. The errors are RZ-CFG-033: ErrEnvironment when no valid
-// signature names environment (an empty environment included), ErrSequence
-// when the highest such sequence is below mark.
-func BindRevision(valid []Signature, environment string, mark uint64) (Binding, error) {
+// manifest can carry several signatures. manifest is the digest of the
+// manifest the signatures sign, and mark the Node's high-water mark of
+// environment. A sequence above the mark passes; one equal to it passes
+// only on the manifest the mark records, as a restart pulls that manifest
+// again, so two pushes that raced cannot replay each other; against the
+// absent mark every sequence passes. A signature without both annotations
+// in their forms names no Environment. The errors are RZ-CFG-033:
+// ErrEnvironment when no valid signature names environment (an empty
+// environment included), ErrSequence when the highest such sequence is
+// below the mark or equal to it on another manifest.
+func BindRevision(valid []Signature, environment string, mark Mark, manifest revision.Digest) (Binding, error) {
 	if environment == "" {
 		return Binding{}, errcode.Wrap(CodeSignature, fmt.Errorf("%w: the trust policy names no Environment", ErrEnvironment))
 	}
@@ -115,9 +131,14 @@ func BindRevision(valid []Signature, environment string, mark uint64) (Binding, 
 		}
 		return Binding{}, errcode.Wrap(CodeSignature, fmt.Errorf("%w %q: %s", ErrEnvironment, environment, detail))
 	}
-	if best.Sequence < mark {
+	switch {
+	case mark.Manifest.IsZero():
+	case best.Sequence < mark.Sequence:
 		return Binding{}, errcode.Wrap(CodeSignature, fmt.Errorf("%w: sequence %d of Environment %q is below the high-water mark %d",
-			ErrSequence, best.Sequence, environment, mark))
+			ErrSequence, best.Sequence, environment, mark.Sequence))
+	case best.Sequence == mark.Sequence && manifest != mark.Manifest:
+		return Binding{}, errcode.Wrap(CodeSignature, fmt.Errorf("%w: sequence %d of Environment %q equals the high-water mark of manifest %s on manifest %s",
+			ErrSequence, best.Sequence, environment, mark.Manifest.Short(), manifest.Short()))
 	}
 	return best, nil
 }

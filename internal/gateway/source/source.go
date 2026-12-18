@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
+	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -106,6 +107,16 @@ type Load struct {
 	// Spent is how long it took, which counts against the compile
 	// deadline of the activation that follows.
 	Spent time.Duration
+	// Verified is set for canonical content pulled from OCI, whose digest
+	// and signature were checked; Verify is the part of Spent the check
+	// took. A watched directory is unsigned and sets neither.
+	Verified bool
+	Verify   time.Duration
+	// Mark is the OCI sequence mark the Revision's signature bound, which
+	// the loader writes to lkg/sequence.json once the Revision activates;
+	// nil for a watched directory and when the OCI Revision trust policy
+	// is off.
+	Mark *lkg.Mark
 }
 
 // Unavailable reports a load whose source could not be read.

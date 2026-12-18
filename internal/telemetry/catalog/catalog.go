@@ -359,6 +359,10 @@ const (
 	ReasonPluginPoolDegraded
 	ReasonPluginParkedBoundLow
 	ReasonPluginMemlimit
+	// Artifact signing reasons (docs/adr/0017-artifact-signing.md).
+	ReasonRevisionSignatureOff
+	ReasonPluginSignatureOff
+	ReasonOCISequenceMarkInvalid
 	NumReasons
 )
 
@@ -378,7 +382,8 @@ func ReasonNames() []string {
 		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
-		"plugin_parked_bound_low", "plugin_memlimit",
+		"plugin_parked_bound_low", "plugin_memlimit", "revision_signature_off", "plugin_signature_off",
+		"oci_sequence_mark_invalid",
 	}
 }
 

@@ -109,7 +109,7 @@ func TestCosignInterop(t *testing.T) {
 	if len(res.Valid) != 1 || res.Valid[0].Signer != "key "+pub.ID() {
 		t.Fatalf("Valid = %+v, want one signature by key %s", res.Valid, pub.ID())
 	}
-	b, err := BindRevision(res.Valid, "prod", 0)
+	b, err := BindRevision(res.Valid, "prod", Mark{}, md.Digest)
 	if err != nil {
 		t.Fatalf("BindRevision = %v (annotations %v)", err, res.Valid[0].Annotations)
 	}

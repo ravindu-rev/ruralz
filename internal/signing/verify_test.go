@@ -573,14 +573,14 @@ func TestVerifyReferrers(t *testing.T) {
 	if res.Tried != 2 || len(res.Valid) != 1 || len(res.Failures) != 1 || res.Valid[0].Referrer.Digest != ref.Digest {
 		t.Fatalf("Result = %+v", res)
 	}
-	b, err := BindRevision(res.Valid, "prod", 2)
+	b, err := BindRevision(res.Valid, "prod", Mark{Sequence: 2, Manifest: md.Digest}, md.Digest)
 	if err != nil || b.Sequence != 2 {
 		t.Fatalf("BindRevision = %+v, %v", b, err)
 	}
-	if _, err := BindRevision(res.Valid, "staging", 0); !errors.Is(err, ErrEnvironment) {
+	if _, err := BindRevision(res.Valid, "staging", Mark{}, md.Digest); !errors.Is(err, ErrEnvironment) {
 		t.Fatalf("another Environment: %v", err)
 	}
-	if _, err := BindRevision(res.Valid, "prod", 3); !errors.Is(err, ErrSequence) {
+	if _, err := BindRevision(res.Valid, "prod", Mark{Sequence: 3, Manifest: revision.Sum([]byte("an older manifest"))}, md.Digest); !errors.Is(err, ErrSequence) {
 		t.Fatalf("older sequence: %v", err)
 	}
 }

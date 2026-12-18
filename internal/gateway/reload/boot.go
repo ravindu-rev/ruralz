@@ -92,7 +92,7 @@ func (l *Loader) fromLoad(ctx context.Context, ld source.Load) (*candidate, bool
 		l.reject(ctx, nil, r)
 		return nil, false
 	}
-	return &candidate{res: res, origin: OriginSource, digest: res.Validated.Revision.Digest, trigger: ld.Trigger, spent: ld.Spent}, true
+	return candidateOf(ld), true
 }
 
 // bootLKG boots Last-Known-Good under degraded reason lkg_boot, unless
