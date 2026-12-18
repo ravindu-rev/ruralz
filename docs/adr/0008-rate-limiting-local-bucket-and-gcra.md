@@ -120,7 +120,7 @@ flowchart TD
 ### Leases or asynchronous sync
 
 - Good, because Nodes call the store once per lease or sync interval, not per request ([source](https://github.com/youtube/doorman)).
-- Bad, because overage grows with Node count and sync interval, and leasing is OQ-system-overview-15.
+- Bad, because overage grows with Node count and sync interval, and leasing is OQ-scalability-and-distributed-state-1.
 
 ### Local bucket plus GCRA, fail-closed by default
 
@@ -131,4 +131,4 @@ flowchart TD
 
 - Owning document: [Traffic management and resilience](../architecture/09-traffic-management-and-resilience.md#rate-limiting), with [Per-Node ceiling](../architecture/09-traffic-management-and-resilience.md#per-node-ceiling) and the [Failure matrix](../architecture/09-traffic-management-and-resilience.md#failure-matrix).
 - Related decisions: [ADR-0014](0014-ai-api-surface.md) (Token Budgets fail closed) and [ADR-0007](0007-control-stream-protocol.md) (Control Stream carrying the Node count).
-- Revisit when OQ-system-overview-15 chooses leases or per-shard script throughput is measured.
+- Revisit when OQ-scalability-and-distributed-state-1 chooses leases or per-shard script throughput is measured.

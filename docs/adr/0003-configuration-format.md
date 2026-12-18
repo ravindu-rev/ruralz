@@ -8,7 +8,7 @@ status: accepted
 
 ## Context and problem statement
 
-Ruralz is configured through Bundles: directories rooted at `ruralz.yaml` that render into one content-addressed Revision per Environment ([Configuration model](../architecture/02-configuration-model.md#canonical-form-and-revision), [System overview](../architecture/01-system-overview.md#configuration-lifecycle)). The same files are reviewed in Git (P5), validated by the `ruralz` CLI, re-rendered by Ruralz Control, loaded by file-mode Nodes (P2) and, Planned (M2), mirrored as CRDs ([ADR-0016](0016-kubernetes-helm-and-crds.md), proposed; [principles](../vision/01-vision-and-positioning.md#principles)).
+Ruralz is configured through Bundles: directories rooted at `ruralz.yaml` that render into one content-addressed Revision per Environment ([Configuration model](../architecture/02-configuration-model.md#canonical-form-and-revision), [System overview](../architecture/01-system-overview.md#configuration-lifecycle)). The same files are reviewed in Git (P5), validated by the `ruralz` CLI, re-rendered by Ruralz Control, loaded by file-mode Nodes (P2) and, Planned (M2), mirrored as CRDs ([ADR-0016](0016-kubernetes-helm-and-crds.md); [principles](../vision/01-vision-and-positioning.md#principles)).
 
 Which format gives all of them one schema, identical parsing and no construct that expands without bound, and what parses it? Candidate formats range from one JSON file to HCL and a flat file expanded by a template language. Candidate YAML parsers read valid YAML 1.2 otherwise: `goccy/go-yaml` takes `010` as an octal ([source](https://github.com/goccy/go-yaml/issues/894)) and drops a tab inside a plain scalar ([source](https://github.com/goccy/go-yaml/issues/940)), and go-yaml v4 refuses `%YAML 1.2` documents ([source](https://github.com/yaml/go-yaml/issues/146)).
 
@@ -45,7 +45,7 @@ Chosen option: "YAML 1.2 validated by a published JSON Schema (draft 2020-12), w
 | JSON | `.json` files share the loader, schema and Revision digest | |
 | Bundle merge | Base files form a union; `overlays/<env>/` patch by `x-ruralz-list` strategic merge; `${VAR}` substitution runs once, between merge and validation | |
 | Libraries | `santhosh-tekuri/jsonschema/v6` with its `Vocabulary` API; `go.yaml.in/yaml/v3` only in the parser's tests, as a differential oracle | |
-| CRD mirror | `ruralz.io/v1alpha1`, translated by changing only the group ([ADR-0016](0016-kubernetes-helm-and-crds.md), proposed) | Planned (M2) |
+| CRD mirror | `ruralz.io/v1alpha1`, translated by changing only the group ([ADR-0016](0016-kubernetes-helm-and-crds.md)) | Planned (M2) |
 
 An example resource; its JSON twin validates identically:
 

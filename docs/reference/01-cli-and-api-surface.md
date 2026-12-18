@@ -48,7 +48,7 @@ mindmap
     completion
 ```
 
-*Figure 2: CLI command tree, part 2: Plugin, AI, development, Node and control.*
+*Figure 2: CLI command tree, part 2: Plugin, AI and development.*
 
 ```mermaid
 mindmap
@@ -65,6 +65,13 @@ mindmap
     dev
       run
       tap
+```
+
+*Figure 3: CLI command tree, part 3: Node and control.*
+
+```mermaid
+mindmap
+  root((ruralz))
     node
       list
       drain
@@ -76,11 +83,13 @@ mindmap
       join
       backup
       restore
+      finalize
+      confirm
 ```
 
 ### Command table
 
-Every command from pack 9 and other documents, plus `ruralz rollout reject`; Figure 3 shows what each calls. `[DIR]` defaults to `.`, and for `ruralz bundle validate`, `render` and `build` it may be `-`, a one-file Bundle read from standard input ([Bundle verbs in detail](#bundle-verbs-in-detail)); "Bundle flags" are `--env` and `--environments`; `--output` formats are [below](#output-formats-and-exit-codes).
+Every command from pack 9 and other documents, plus `ruralz rollout reject`; Figure 4 shows what each calls. `[DIR]` defaults to `.`, and for `ruralz bundle validate`, `render` and `build` it may be `-`, a one-file Bundle read from standard input ([Bundle verbs in detail](#bundle-verbs-in-detail)); "Bundle flags" are `--env` and `--environments`; `--output` formats are [below](#output-formats-and-exit-codes).
 
 | Command | Purpose | Arguments and command flags | Planned |
 |---|---|---|---|
@@ -88,8 +97,8 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 | `ruralz bundle render` | Render one Environment's one-file Bundle | `[DIR]`, Bundle flags, `--effective` (resolved Filter Chains of every Route, or with `--route NAME` of one), `--api-version VERSION --output-dir DIR` (conversion), `--output-file` | |
 | `ruralz bundle diff` | Compare FROM with TO | `FROM TO` (forms below), Bundle flags, `--from-env`, `--to-env`, per-side admin credentials `--from-admin-token-file PATH`, `--to-admin-token-file PATH`, `--from-client-cert PATH`, `--from-client-key PATH`, `--to-client-cert PATH`, `--to-client-key PATH`, `--timeout DURATION` (default 5m (target)) | Revision sources Planned (M2) |
 | `ruralz bundle build` | Build a Revision, print its digest | `[DIR]`, Bundle flags, `--offline` (no Plugin check), `--output-file` (`ruralz.canonical.v1`) | |
-| `ruralz bundle push` | Send source to Ruralz Control, or a signed Revision to OCI | `[DIR]`, `--env` (required), `--oci REFERENCE`, `--key PATH` (else Sigstore keyless) | Planned (M2) |
-| `ruralz bundle import openapi` | Routes and Upstreams from OpenAPI 3.x | `FILE`, `--output-dir DIR` | Planned (M2) |
+| `ruralz bundle push` | Send source to Ruralz Control, or a signed Revision to OCI | `[DIR]`, `--env` (required), `--oci REFERENCE`; for `--oci`, `--key PATH` (else Sigstore keyless), `--signing-config PATH`, `--trust-policy-file PATH` (default `RURALZ_TRUST_POLICY_FILE`) | Planned (M2) |
+| `ruralz bundle import openapi` | Routes and Upstreams from OpenAPI 3.x | `FILE`, `--output-dir DIR`, `--server URL` | Planned (M2) |
 | `ruralz bundle export openapi` | OpenAPI 3.x for HTTP Routes | `[DIR]`, Bundle flags, `--output-file` | Planned (M2) |
 | `ruralz bundle export postman` | Postman collection of those Routes | `[DIR]`, Bundle flags, `--output-file` | Planned (M2) |
 | `ruralz bundle export dot` | DOT graph of Routes, Policies, Upstreams | `[DIR]`, Bundle flags, `--route NAME`, `--output-file` | Planned (M2) |
@@ -119,7 +128,9 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 | `ruralz control serve` | Launch a `ruralz-control` replica | `--data-dir PATH`; arguments after `--` pass through | Planned (M2) |
 | `ruralz control join` | Get a new replica's peer certificate | `--data-dir PATH`, `--peer HOST:8092`, `--advertise HOST:8092` (required), `--join-token-file PATH` | Planned (M2) |
 | `ruralz control backup` | Snapshot the Control Store and Node revocation list | `--output-file` (required), `--revocation-list-file PATH` | Planned (M2) |
-| `ruralz control restore` | Restore into an empty deployment | `--data-dir PATH` with `--prepare`, or with `FILE`, `--advertise HOST:8092`, `--anchor-set PATH`, `--backup-key-file PATH`, `--revocation-list PATH` | Planned (M2) |
+| `ruralz control restore` | Restore into an empty deployment | `FILE`, `--data-dir PATH` and `--backup-key-file PATH` with `--prepare`, or with `FILE`, `--advertise HOST:8092`, `--anchor-set PATH`, `--backup-key-file PATH`, `--revocation-list PATH`, `--retirement-record PATH` | Planned (M2) |
+| `ruralz control finalize` | Finalize a Ruralz Control upgrade | None | Planned (M2) |
+| `ruralz control confirm` | Confirm the restore hold | None | Planned (M2) |
 | `ruralz version` | Version, commit, flavor, levels | None | |
 | `ruralz completion` | Shell completion script | `bash`, `zsh`, `fish` or `powershell` | |
 
@@ -178,7 +189,11 @@ A FROM or TO that starts with `http://` or `https://` is an admin URL and one th
 
 Without `--oci`, `ruralz bundle push` uploads the source Bundle with the CLI's digest; Ruralz Control re-renders it, rejects a mismatch (RZ-CFG-027) and refuses it under `requireApproval` unless process configuration allows it. With `--oci` it publishes the rendered, Sigstore-signed Revision for file-mode Nodes ([ADR-0017](../adr/0017-artifact-signing.md)).
 
-Every command that calls an OCI registry reads its credentials from the standard container credential file by default: `config.json` under `DOCKER_CONFIG`, else under `~/.docker/`, through the credential helpers it names ([source](https://pkg.go.dev/oras.land/oras-go/v2/registry/remote/credentials)). These commands are `ruralz bundle push --oci`, `ruralz plugin push` and `ruralz plugin inspect`, the online Plugin check of `ruralz bundle build` and `ruralz bundle validate --online`, and an OCI side of `ruralz bundle diff`. The global `--registry-auth-file PATH` names a file in the same format, that of `RURALZ_REGISTRY_AUTH_FILE`, in its place. A missing standard file means no credentials, a missing `--registry-auth-file` exits 2, and each credential goes only to the registry host it is keyed by ([Signed Revisions and Plugin artifacts](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts)). What `ruralz bundle push --oci` signs with is OQ-cli-and-api-surface-16, and how it finds its sequence OQ-cli-and-api-surface-17.
+Without `--key`, `ruralz bundle push --oci` signs keyless, with the OIDC token in `SIGSTORE_ID_TOKEN`, else the CI's ambient token (GitHub Actions, GitLab CI) for audience `sigstore`, and with the Fulcio, Rekor v2 and timestamp authority endpoints of `--signing-config PATH`, a Sigstore signing configuration, else the public-good instance's ([Tech stack and libraries](../engineering/01-tech-stack-and-libraries.md#library-catalog)); it verifies the signed bundle before upload, under the trust policy of `--trust-policy-file PATH`, a file in the `RURALZ_TRUST_POLICY_FILE` form that defaults to that setting ([Signed Revisions and Plugin artifacts](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts)). `--key PATH` names cosign's encrypted key file, its password in `COSIGN_PASSWORD`, or an unencrypted PKCS #8 ECDSA P-256 key.
+
+The `ruralz.io/sequence` annotation that push signs beside `ruralz.io/environment` comes from the repository: push lists every tag of the repository, at most 10,000 (target), resolves each, verifies each manifest's Sigstore referrers under the trust policy of `--trust-policy-file`, and signs one more than the highest sequence a valid signature names for `--env`. A Node refuses an equal sequence on another manifest, so two pushes that raced cannot replay each other.
+
+Every command that calls an OCI registry reads its credentials from the standard container credential file by default: `config.json` under `DOCKER_CONFIG`, else under `~/.docker/`, through the credential helpers it names ([source](https://pkg.go.dev/oras.land/oras-go/v2/registry/remote/credentials)). These commands are `ruralz bundle push --oci`, `ruralz plugin push` and `ruralz plugin inspect`, the online Plugin check of `ruralz bundle build` and `ruralz bundle validate --online`, and an OCI side of `ruralz bundle diff`. The global `--registry-auth-file PATH` names a file in the same format, that of `RURALZ_REGISTRY_AUTH_FILE`, in its place. A missing standard file means no credentials, a missing `--registry-auth-file` exits 2, and each credential goes only to the registry host it is keyed by ([Signed Revisions and Plugin artifacts](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts)).
 
 `ruralz bundle render` writes the [Rendered Bundle](../architecture/02-configuration-model.md#rendered-bundle) of one Environment as YAML; `--output json` writes the same resources as one JSON array, a form for tooling rather than a Bundle file. A secret field that holds anything but a reference fails the render with RZ-CFG-012 and exit 1, and nothing is written.
 
@@ -201,11 +216,11 @@ The document maps to a Bundle (OQ-cli-and-api-surface-18):
 | OpenAPI | Bundle |
 |---|---|
 | The document | `ruralz.yaml`: Gateway `edge` with one `http` listener, `http`, on port 8080 |
-| The server of an operation: the first of its own `servers`, else of its path item's, else of the document's, whose URL, its variables at their defaults, is an absolute `http` or `https` URL | One Upstream per scheme, host and port: `protocol: http`, the one Endpoint `host:port`, the scheme's port unless the URL names one, and `tls: {}` for `https`; named after the host, then `-<port>` unless it is the scheme's default |
+| The server of an operation: the first of its own `servers`, else of its path item's, else of the document's, whose URL, its variables at their defaults, is an absolute `http` or `https` URL; for an operation without one, the URL of `--server` | One Upstream per scheme, host and port: `protocol: http`, the one Endpoint `host:port`, the scheme's port unless the URL names one, and `tls: {}` for `https`; named after the host, then `-<port>` unless it is the scheme's default |
 | An operation | One Route: `match.methods` its method; `match.path` the server URL's path, without a trailing `/`, joined with the operation's path, as `exact` without parameters, `template` when each parameter fills a whole segment, its name made `[A-Za-z_][A-Za-z0-9_]*` (another character becomes `_`, a leading digit gets `_` before it, a repeated name `_2`, `_3`), else `regex`, each parameter matching `[^/]+`; `upstreams` its server's Upstream; named after `operationId`, else the method and path |
 | Webhooks, security schemes, request and response schemas, other parameters, callbacks | Not imported (OQ-cli-and-api-surface-19) |
 
-Names are RFC 1123 labels: lower-case letters and digits, a hyphen where other characters stand and where a lower-case letter or digit meets an upper-case one or an acronym ends, so `getPetById` becomes `get-pet-by-id`, cut at 63 characters, and a name its kind already holds takes `-2`, `-3`. An operation without such a server, as when the document names none or only relative ones such as the default `/` (OQ-cli-and-api-surface-20), whose path the Router cannot match, or whose method and path an earlier Route already matches, is left out, and so are webhooks; each prints `warning: <file>:<line>:<column>: <message>` on standard error, as does a servers list that holds other servers than the one imported. Warnings never change the exit code.
+Names are RFC 1123 labels: lower-case letters and digits, a hyphen where other characters stand and where a lower-case letter or digit meets an upper-case one or an acronym ends, so `getPetById` becomes `get-pet-by-id`, cut at 63 characters, and a name its kind already holds takes `-2`, `-3`. `--server URL` names the server of every operation whose servers list holds no absolute `http` or `https` URL, as when the document names none or only relative ones such as the default `/`. Without the flag such an operation is left out, as is one whose path the Router cannot match or whose method and path an earlier Route already matches, and so are webhooks; each prints `warning: <file>:<line>:<column>: <message>` on standard error, as does a servers list that holds other servers than the one imported. Warnings never change the exit code.
 
 The Bundle then runs through every offline stage, as `ruralz bundle validate` runs it; one that does not validate prints its diagnostics and exits 2, writing nothing. With `--output-dir DIR`, which MUST NOT exist or MUST be empty, it is written as `ruralz.yaml`, `upstreams/<name>.yaml` and `routes/<name>.yaml` into a hidden directory beside DIR that is renamed into place, so DIR holds every file or none; without it, standard output receives it as a one-file Bundle in canonical order.
 
@@ -278,14 +293,16 @@ During a Zero-Downtime Upgrade the lock moves at Drain start; the CLI still awai
 
 `Join` only issues the certificate and records a pending member; no voter set changes. When `ruralz control serve` on that directory first connects over 8092, the leader adds it as a non-voter, promoting it to voter once it reaches the leader's commit index, so quorum never counts a stopped replica ([Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)). `serve` bootstraps a cluster and creates or loads CAs only on an empty Control Store, never on a directory `join` or `restore` wrote.
 
-`ruralz control backup` writes a backup encrypted to one or more operator public keys and signed ([Backup, restore and `postgres`](../architecture/04-control-plane-and-gitops.md#backup-restore-and-postgres)); with `--revocation-list-file PATH` it also writes the Node revocation list, revoked `node.id`s and certificate serials, signed like the backup. The flags and settings that name those public keys, and the signing key, are OQ-cli-and-api-surface-15.
+`ruralz control backup` writes a backup that the leader encrypts to every PEM public key that `backup.recipientFiles[]` names in Ruralz Control's [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration), so no `admin` token chooses a key and the command takes no recipient flag; the leader's online key signs it ([Backup, restore and `postgres`](../architecture/04-control-plane-and-gitops.md#backup-restore-and-postgres)). With `--revocation-list-file PATH` it also writes the Node revocation list, revoked `node.id`s and certificate serials, which the online key signs too.
 
-A `ruralz control` verb finalizes a Ruralz Control upgrade through `POST /api/v1/control-store/finalize`, prompting for step-up TOTP ([Finalizing an upgrade](../architecture/04-control-plane-and-gitops.md#finalizing-an-upgrade)); its name is OQ-release-versioning-and-compatibility-14.
+`ruralz control finalize` finalizes a Ruralz Control upgrade through `POST /api/v1/control-store/finalize`, prompting for step-up TOTP ([Finalizing an upgrade](../architecture/04-control-plane-and-gitops.md#finalizing-an-upgrade)). A timed soak finalizes without it: process configuration `controlStore.finalizeAfter`, a duration applied on reload, sets the soak, and unset means none.
 
 `ruralz control restore` runs only on the host of an empty Control Store, never through REST ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)):
 
-1. `--prepare --data-dir PATH` generates the new online key there, encrypted under the key-encryption key, and prints its public half for offline root signing.
-2. `FILE --data-dir PATH --advertise HOST:8092 --anchor-set PATH --backup-key-file PATH` verifies and decrypts the backup, requires a root-signed anchor set holding the prepared key, and opens a higher `storeEpoch` before any delivery. It resets the snapshot's Raft membership to one voter, this replica at `--advertise` under a new server ID, and drops old peer certificates, so it elects itself; others then run `ruralz control join`. With a verified `--revocation-list PATH`, earlier Node certificates stay valid unless listed; without it, every Node re-enrolls. `--backup-key-file` names the operator private key that matches one of the public keys the backup is encrypted to.
+1. `FILE --prepare --data-dir PATH --backup-key-file PATH` generates the new online key there, encrypted under the key-encryption key, and prints its public half for offline root signing. It also reads the old deployment's `storeEpoch` and 8091 server CA fingerprint from the backup and prints a retirement record naming them, which the offline root signs with the anchor set.
+2. `FILE --data-dir PATH --advertise HOST:8092 --anchor-set PATH --backup-key-file PATH` verifies and decrypts the backup, requires a root-signed anchor set holding the prepared key, and opens a higher `storeEpoch` before any delivery. It resets the snapshot's Raft membership to one voter, this replica at `--advertise` under a new server ID, and drops old peer certificates, so it elects itself; others then run `ruralz control join`. With a verified `--revocation-list PATH`, earlier Node certificates stay valid unless listed; without it, every Node re-enrolls. `--backup-key-file` names the operator private key that matches one of the public keys the backup is encrypted to, and the online key's signatures over the backup and its revocation list verify through the backup's anchor set, against the trust root that signed `--anchor-set`. `--retirement-record PATH` stores the signed retirement record, which the restored deployment sends to every Node with the anchor set: Nodes refuse the deployment it names and present the record in `Hello`, and a replica or relay given a record naming its own deployment stops serving.
+
+`ruralz control restore` always enters the [restore hold](../operations/04-high-availability-and-disaster-recovery.md#holding-deliveries-during-recovery), and a first `ruralz control serve` on an empty Control Store enters it when process configuration sets `bootstrap.restoreHold: true`. `ruralz control confirm` confirms the hold through `POST /api/v1/control-store/confirm`, prompting for step-up TOTP: an `admin` action, audited, which Confirm in Ruralz Console Settings also takes. `GET /api/v1/control-store` shows the hold with each Cluster's adopted digests.
 
 ### Local ruralzd launched by the CLI
 
@@ -421,7 +438,7 @@ The CLI's admin client follows these rules, whichever command calls it:
 
 Besides [9902](#ruralz-control-admin-api-on-9902), Ruralz Control serves the REST API and Ruralz Console on 8090, the Control Stream on 8091 (never used by the CLI) and the peer layer on 8092.
 
-*Figure 3: surfaces commands call; dashed edges need Ruralz Control; version and completion are local.*
+*Figure 4: surfaces commands call; dashed edges need Ruralz Control; version and completion are local.*
 
 ```mermaid
 flowchart LR
@@ -443,7 +460,7 @@ flowchart LR
     cli -->|"test run with a target"| target
     cli -->|"node drain, control serve"| proc
     cli -->|"dev tap, node dump, diff of a Node"| adm
-    cli -.->|"rollout verbs, node list, token, revoke, bundle push, control backup, diff and ai models of a Revision"| rest
+    cli -.->|"rollout verbs, node list, token, revoke, bundle push, control backup, finalize and confirm, diff and ai models of a Revision"| rest
     cli -.->|"control join"| peer
     cli -->|"control join, control restore"| store
     nodes -.->|"Enroll, Stream"| cs
@@ -463,12 +480,12 @@ The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v
 | `/api/v1/rollouts`, `/api/v1/rollouts/{id}` with `/pause`, `/resume`, `/rollback`, `/approve`, `/reject` | GET, POST | State, plan, batches, ACK and NACK codes, lagging Nodes; `/approve` releases and `/reject` discards a held revert | `operator`; approve: `approver` with step-up |
 | `/api/v1/nodes`, `/api/v1/nodes/{nodeId}` with `/revoke` | GET, POST | Digests, version, schema levels, readiness | `security-admin` |
 | `/api/v1/enrollment-tokens` | POST | One-time Enrollment token for one Cluster | `security-admin`, or a Cluster-scoped API token |
-| `/api/v1/trust` | GET, POST | Anchor sets, online key rotation | `admin`; anchor sets: `security-admin` |
+| `/api/v1/trust` | GET, POST | Anchor sets, online key rotation | `admin`; anchor sets: `security-admin`; GET also the chart's replacement Job token |
 | `/api/v1/drift` | GET, POST | Drift records; re-deliver, quarantine | `operator` |
 | `/api/v1/audit` | GET | Entries, chain verification, export | `auditor`, also for reads |
 | `/api/v1/changes` | POST | Ruralz Console write-back to Git | `editor` |
 | `/api/v1/replicas`, `/api/v1/replicas/{serverId}` | GET, POST, DELETE | Replica health; one-time join token; voter removal | `admin`; DELETE: step-up |
-| `/api/v1/control-store` with `/finalize` | GET, POST | Control Store version, reported binary versions and snapshots, soak start, timed finalize; finalize | `admin`, also for reads; finalize: step-up |
+| `/api/v1/control-store` with `/finalize`, `/confirm` | GET, POST | Control Store version, reported binary versions and snapshots, soak start, timed finalize, the restore hold with each Cluster's adopted digests; finalize; confirm the restore hold | `admin`, also for reads; finalize and confirm: step-up |
 | `/api/v1/revocations`, `/api/v1/revocations/{entryId}` | GET, POST, DELETE | Revocation entries of the signed revocation feed; POST refused at the Cluster's entry cap with `RZ-CP-022` | `security-admin`, also for reads; writes: step-up |
 | `/api/v1/access` | GET, POST, DELETE | Users, role bindings, API tokens | `admin`, also for reads |
 | `/api/v1/backup` | GET, POST | Encrypted, signed backups; downloads audited | `admin`, also for reads |
@@ -516,13 +533,13 @@ Every surface denies by default; only `/healthz` and `/readyz` MAY be open (pack
 | Admin `/debug/*`, `/config/dump`, `/tap` | 9901 (`/debug/*` also 9902) | Operator token or client certificate; off without an operator token | Read-only | Same | 9902 Planned (M2) |
 | REST API | 8090 | Session cookie (Ruralz Console) or API token, TLS 1.3 by default | Roles bound globally, per Environment or per Cluster; step-up TOTP for approvals, reverts, trust uploads and Access changes | 401 for failed authentication (code: OQ-cli-and-api-surface-12); `RZ-CP-007` for RBAC or separation-of-duties denials; audited | Planned (M2) |
 | Forge webhook | 8090 `/api/v1/hooks/git` | Per-source HMAC | Triggers an authenticated fetch only | `RZ-CP-018` | Planned (M2) |
-| Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token (OQ-deployment-topologies-24), over TLS with a pinned server CA (TB-5) | One Cluster; token consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled); lockout per source address and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | Planned (M2) |
+| Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token whose issuer, audience and subject an `enrollment.serviceAccounts[]` entry of Ruralz Control's process configuration admits, over TLS with a pinned server CA (TB-5) | One Cluster: the token's, or the entry's `cluster`; a one-time token is consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled); lockout per source address and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | Planned (M2) |
 | Control Stream `Stream` (including renewal) | 8091 | Per-Node certificate (mTLS), the only source of `node.id` | That Node and its Cluster | `RZ-CP-002`, `RZ-CP-003` | Planned (M2) |
 | Peer layer | 8092 | Peer or relay certificate (mTLS); one-time `admin` token for `Join` over a pinned server CA (TB-11; OQ-control-plane-and-gitops-15) | Class by certificate role | Connection refused | Planned (M2); relay Planned (M4) |
 
 ### Admin API
 
-Admin credentials are Node process settings, never Bundle fields ([Admin ports](../architecture/08-security-and-identity.md#admin-ports)); admin ports bind all interfaces for kubelet probes (OQ-system-overview-6), or loopback only under `RURALZ_BIND_LOOPBACK`. The CLI sends the token of `--admin-token-file` as a bearer token, or presents `--client-cert` and `--client-key`.
+Admin credentials are Node process settings, never Bundle fields ([Admin ports](../architecture/08-security-and-identity.md#admin-ports)). Ports 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopback only under `RURALZ_BIND_LOOPBACK`, and every path but `/healthz` and `/readyz` needs a credential. The CLI sends the token of `--admin-token-file` as a bearer token, or presents `--client-cert` and `--client-key`.
 
 The CLI never sends a token in cleartext beyond loopback. Holding a token over `http`, it tests the connected peer address by the Node's rule, 127.0.0.0/8, ::1 or an IPv4-mapped loopback address, so `localhost` works, and exits 2 before sending a byte to any other peer. A token file follows the Node's rule: a regular file holding 22 to 4,096 RFC 6750 `b64token` characters once trailing whitespace is trimmed, else exit 2 before any request. `--client-cert` and `--client-key` come together and only with `https`, as unencrypted PEM; anything else is a usage error, exit 2.
 
@@ -532,7 +549,7 @@ Ruralz Console uses local accounts, TOTP and same-site, CSRF-protected session c
 
 ### Control Stream
 
-`ruralz node token` mints the one-time token, stored hashed, embedding fingerprints that pin the first dial; `ruralz node revoke` closes the stream and refuses renewal ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)).
+`ruralz node token` mints the one-time token, stored hashed, embedding fingerprints that pin the first dial; `ruralz node revoke` closes the stream and refuses renewal ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)). A Kubernetes pod needs no minted token: `RURALZ_ENROLLMENT_TOKEN_FILE` names its projected service account token, and the same projected volume carries a ConfigMap, written by the bootstrap Job, with both fingerprints, the 8091 server CA's and the trust root's ([Enrollment per topology](../operations/01-deployment-topologies.md#enrollment-per-topology)).
 
 ## Output formats and exit codes
 
@@ -601,12 +618,8 @@ An invalid Bundle is 1 for `validate`, `render`, `build`, `export` and `audit`, 
 | OQ-cli-and-api-surface-6 | Which records does `ruralz ai cost` read? | (a) JSON access log records (proposed); (b) OpenTelemetry log exports; (c) Either, logging AI usage whatever `accessLog.when` selects | observability | No, until OQ-observability-3 decides |
 | OQ-cli-and-api-surface-12 | Which codes cover an invalid REST request and failed authentication? | (a) Two new `RZ-CP` codes (proposed); (b) Plain 400 and 401 | control-plane-and-gitops | No |
 | OQ-cli-and-api-surface-13 | How does `ruralz.test.v1` express gRPC, WebSocket, SSE, repeated requests and TLS or SNI targets? | (a) Additive `protocol`, `repeat`, `tls` members (proposed); (b) `ruralz.test.v2` | cli-and-api-surface | No |
-| OQ-cli-and-api-surface-15 | Which flags or settings name the operator public keys that backups are encrypted to, in which key format, and which key signs a backup and its revocation list? | (a) Ruralz Control process configuration `backup.recipientFiles[]`, PEM public keys: the leader encrypts every backup to all of them, so no `admin` token chooses a key, and `ruralz control backup` takes no recipient flag; the leader's online key signs both, verified at restore through the backup's anchor set against the trust root that signed `--anchor-set` (proposed); (b) a repeatable `ruralz control backup --recipient-file PATH`, the CLI encrypting on download, and a backup signing key in process configuration | control-plane-and-gitops | Yes, for Planned (M2) backups |
-| OQ-cli-and-api-surface-16 | What does `ruralz bundle push --oci` sign with, keyless and with `--key PATH`? | (a) Keyless: the OIDC token from `SIGSTORE_ID_TOKEN`, else the CI's ambient token (GitHub Actions, GitLab CI) for audience `sigstore`; the Fulcio, Rekor v2 and timestamp authority endpoints from `--signing-config PATH`, a Sigstore signing configuration, else the public-good instance's; the bundle verified before upload under the trust policy of OQ-cli-and-api-surface-17. `--key PATH`: cosign's encrypted key file, its password in `COSIGN_PASSWORD`, or an unencrypted PKCS #8 ECDSA P-256 key (proposed); (b) `--key PATH` only, keyless pushes signing with cosign after an unsigned push | cli-and-api-surface | Yes, for Planned (M2) signed OCI Revisions |
-| OQ-cli-and-api-surface-17 | How does `ruralz bundle push --oci` find the highest signed sequence of the repository's Revisions for `--env`, and what does a Node do with a sequence equal to its mark on another manifest? | (a) Push lists every tag of the repository, at most 10,000 (target), resolves each, verifies each manifest's Sigstore referrers under `--trust-policy-file PATH`, in the `RURALZ_TRUST_POLICY_FILE` form and defaulting to that setting, and signs one more than the highest sequence a valid signature names for `--env`; a Node refuses an equal sequence on another manifest, so two pushes that raced cannot replay each other (proposed); (b) push reads the signed annotations without verifying them, and a Node accepts an equal sequence | cli-and-api-surface | Yes, for Planned (M2) signed OCI Revisions |
 | OQ-cli-and-api-surface-18 | How does `ruralz bundle import openapi` map a document to a Bundle, and which limits bound its input? | (a) As built: a Gateway `edge` with one `http` listener on 8080; one Upstream per scheme, host and port of the first absolute server; one Route per operation, its path the server path joined with the operation's, exact, template or regex, named after `operationId`; files `ruralz.yaml`, `upstreams/` and `routes/`, or a one-file Bundle on standard output; one Bundle load's limits (current); (b) one Route per path item with all its methods; (c) import into an existing Bundle directory, adding Routes and Upstreams beside its `ruralz.yaml` | cli-and-api-surface | No |
 | OQ-cli-and-api-surface-19 | Should the import also generate Policies from the document? | (a) Routes and Upstreams only (current); (b) also a `validation.json-schema` Policy per operation with a JSON request body, its schema bundled into one draft 2020-12 document, a 3.0 schema converted (proposed); (c) (b), plus auth Policies from security schemes where the document names their issuer or key location | cli-and-api-surface | No |
-| OQ-cli-and-api-surface-20 | Where does an operation without an absolute `http` or `https` server get its Upstream address? Of the SM-8 corpus, 15 of 47 documents name no server or only a relative one, so 32 (68.1%) import without manual edits | (a) A `--server URL` flag naming the server of every operation whose servers list holds no absolute URL (proposed); (b) the Upstream `localhost:80`, OpenAPI's default server `/` taken as a local one; (c) leave such operations out with a warning (current) | cli-and-api-surface | Yes, for M2 exit criterion 1 |
 | OQ-cli-and-api-surface-21 | What else does `ruralz bundle export` describe? | (a) As built: no servers, responses, security or query parameters, and no Route `match.hosts` (current); (b) servers from the listeners and exact Route hosts, security schemes from the chain's auth Policies, and a default response per operation (proposed); (c) (b) with query parameters from a new Route field | cli-and-api-surface | No |
 | OQ-cli-and-api-surface-22 | Are the audit rule names, their severities and the finding forms right? | (a) As built: the rules and severities of [Bundle audit](#bundle-audit), every rule finding but `plugin-enforcing-open` and `plugin-pool-small` a warning, findings in the diagnostic forms (current); (b) a configurable severity per rule | cli-and-api-surface | No |
 | OQ-cli-and-api-surface-23 | How does the audit report unused Plugin grants and compiled-code accounting, which need the artifact? | (a) An `--online` flag on `ruralz bundle audit` that fetches each Plugin artifact as `ruralz bundle validate --online` does (proposed); (b) only the online stage reports them | wasm-plugin-system | No |

@@ -140,10 +140,9 @@ const (
 	RuleWriteEntry                          // the access log entry is written
 	RuleSkipCandidate                       // M3
 	RuleBadGateway                          // M4 messaging: 502
-	// RuleRedirectFails: the Route answers with its redirect's failure
-	// instead of a Location; which response that is, is
-	// OQ-traffic-management-and-resilience-26, and the place stays
-	// unserved until it is answered (+ruralz:planned).
+	// RuleRedirectFails: the Route answers 500 RZ-RT-027, a redirect
+	// without a Location, instead of a Location; the place stays unserved
+	// while it is Planned (M2) (+ruralz:planned).
 	RuleRedirectFails
 )
 

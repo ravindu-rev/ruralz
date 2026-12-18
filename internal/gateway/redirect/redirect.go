@@ -35,9 +35,11 @@
 // locationExpression, Planned (M2), builds the whole Location instead: a
 // string under the computed-value rule of a header field (spaces and tabs
 // around it trimmed, at most 8 KiB, httpfield.NormalizeValue) that holds
-// only the characters of an RFC 3986 URI reference and parses as one. Its
-// runtime-error rule is OQ-traffic-management-and-resilience-26, so the
-// serve check refuses the field (RZ-CFG-040) until it is answered.
+// only the characters of an RFC 3986 URI reference and parses as one. A
+// runtime failure or an invalid Location answers 500 RZ-RT-027, a redirect
+// without a Location (docs/architecture/09-traffic-management-and-resilience.md
+// "Redirects"); while the field is Planned (M2) the serve check refuses it
+// (RZ-CFG-040).
 //
 // A Redirect is immutable and safe for concurrent use. Location allocates
 // the Location it returns and nothing else.

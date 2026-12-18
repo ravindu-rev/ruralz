@@ -70,6 +70,7 @@ func offlineStages() map[string]string {
 		"RZ-CFG-043": "J",
 		"RZ-CFG-046": "J",
 		"RZ-CFG-052": "H",
+		"RZ-CFG-053": "J",
 	}
 }
 
@@ -83,6 +84,7 @@ func postDigestCodes() []string {
 		"RZ-CFG-024", "RZ-CFG-026", "RZ-CFG-027", "RZ-CFG-028", "RZ-CFG-033",
 		"RZ-CFG-039", "RZ-CFG-040", "RZ-CFG-042", "RZ-CFG-044", "RZ-CFG-045",
 		"RZ-CFG-047", "RZ-CFG-048", "RZ-CFG-049", "RZ-CFG-050", "RZ-CFG-051",
+		"RZ-CFG-054",
 	}
 }
 
@@ -104,6 +106,7 @@ func exemptions() []exemption {
 	return []exemption{
 		{"RZ-CFG-021", v1alpha1.KindPolicy, "the configSchema half: a plugin Policy config that violates its Plugin's configSchema", "M2"},
 		{"RZ-CFG-046", v1alpha1.KindPolicy, "authz.opa and authz.cedar engine caps and the per-Revision engine ceiling", "M2"},
+		{"RZ-CFG-053", v1alpha1.KindPolicy, "an inline authz.opa Rego module or authz.cedar policy that fails to compile", "M2"},
 	}
 }
 

@@ -29,25 +29,28 @@ Pack name: **M2** WASM + Control/GitOps. M2 delivers differentiators (1) and (3)
 
 | Area | Planned (M2) items |
 |---|---|
-| Ruralz Control | `cmd/ruralz-control` replicas; Control Store on Raft ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)): interface, consensus, snapshots, transport, content store, membership, telemetry; Rollouts with canary, gates (OQ-system-overview-9), `autoRollback`, promotions, skew checks; Drift; REST API with its `/api/v1/` OpenAPI description in `api/openapi/`, Revision resources and digest-prefix lookup; RBAC; audit log; published Node count; OTLP export like a Node; skew checks from each Node's `binaryVersion` in `Hello`; rendering at the Control Store version's schema levels while replicas run mixed binaries; finalizing an upgrade by REST action, `ruralz control` verb or timed soak |
+| Ruralz Control | `cmd/ruralz-control` replicas; Control Store on Raft ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)): interface, consensus, snapshots, transport, content store, membership, telemetry; Rollouts with canary, gates on heartbeat counters and external metrics stores, `autoRollback`, promotions, skew checks; Drift; REST API with its `/api/v1/` OpenAPI description in `api/openapi/`, Revision resources and digest-prefix lookup; RBAC; audit log; published Node count; OTLP export like a Node; skew checks from each Node's `binaryVersion` in `Hello`; rendering at the Control Store version's schema levels while replicas run mixed binaries; finalizing an upgrade by REST action, `ruralz control` verb or timed soak |
 | Control Stream | Control mode, Nodes enrolled with Ruralz Control ([ADR-0007](../adr/0007-control-stream-protocol.md)): service, delivery, ACK/NACK, flow control, reconnect, heartbeat, trust, evolution; `Enroll`; `Stream` with renewal; peer layer; forge webhook; TCP 8090 (TB-6), 8091 (TB-5), 8092 (TB-11); `ruralz-control` admin 9902: `/healthz`, `/readyz`, `/metrics`, `/debug/pprof/`; protobuf runtime and code generation; `buf lint`, `buf breaking` |
 | Ruralz Console | Control plane with web console at `/console`, built from `console/` and embedded in `ruralz-control`: local accounts, TOTP, roles |
-| WASM Plugins | `Plugin` kind and `plugin` Policy; WASM runtime wazero; Plugin ABI v1 and PDK conventions ([ADR-0005](../adr/0005-plugin-abi-v1.md)); Capabilities, Host Functions, limits; Plugin ABI conformance suite; Rust and Go (TinyGo) PDKs in `sdk/`; `api/proto/ruralz/plugin/v1/` with the Host Function field identifiers, return codes and artifact config message every PDK generates its constants from; `rzplg:` State Store keys |
-| CLI | `ruralz bundle` verbs `push`, `import openapi`, `export openapi`, `export postman`, `export dot`, `audit`; `ruralz test run`; `ruralz rollout` verbs `start`, `status`, `pause`, `resume`, `rollback`, `approve`, `reject`; `ruralz node` verbs `list`, `token`, `revoke`; `ruralz control` verbs `serve`, `join`, `backup`, `restore`; `ruralz plugin` verbs `init`, `build`, `test`, `push`, `inspect`; `--env` without `--environments FILE` fetches from Ruralz Control; `rev-<12 hex>` and `sha256:<64 hex>` Revision sources; registry credentials from the standard container credential file or a named credential file |
+| WASM Plugins | `Plugin` kind and `plugin` Policy; WASM runtime wazero; Plugin ABI v1 and PDK conventions ([ADR-0005](../adr/0005-plugin-abi-v1.md)); Capabilities, Host Functions, limits; Plugin ABI conformance suite; Rust and Go (TinyGo) PDKs in `sdk/`; example Plugins in `examples/plugins/`, each in Go (TinyGo) and Rust; `api/proto/ruralz/plugin/v1/` with the Host Function field identifiers, return codes and artifact config message every PDK generates its constants from; `rzplg:` State Store keys |
+| CLI | `ruralz bundle` verbs `push`, `import openapi`, `export openapi`, `export postman`, `export dot`, `audit`; `ruralz test run`; `ruralz rollout` verbs `start`, `status`, `pause`, `resume`, `rollback`, `approve`, `reject`; `ruralz node` verbs `list`, `token`, `revoke`; `ruralz control` verbs `serve`, `join`, `backup`, `restore`, `finalize`, `confirm`; `ruralz plugin` verbs `init`, `build`, `test`, `push`, `inspect`; `--env` without `--environments FILE` fetches from Ruralz Control; `rev-<12 hex>` and `sha256:<64 hex>` Revision sources; registry credentials from the standard container credential file or a named credential file |
 | Signing and file mode | Topology T2 with OCI pull by `oci://REPOSITORY@sha256:<64 hex>`; signed Plugin artifact; signed Revision in Control mode ([ADR-0017](../adr/0017-artifact-signing.md)); OCI registry integration tests and interoperability job |
 | Security | `authz.opa`, `authz.cedar` (authorization engines, engine configuration, engine memory; no Lua), `authz.geoip` refusing clients by country (MaxMind-format reader), `auth.upstream-sigv4`, `secretRef` `kubernetes` and `vault`, JWT signing, GCP authentication; signed revocation list and bloom filter: JWT by jti, subject's older tokens, IdP key, API key hash or `auth.basic` username, client certificate by issuer and serial; also revoked: API key in Control mode, Enrollment identity, operator session or token, Plugin publisher |
 | Traffic | Built-in client redirects, `Route.spec.redirect`; `Route` mirroring, `Route.spec.mirrors`; `kubernetes` discovery |
-| Kubernetes | Topology T4 Kubernetes (Helm, HPA, CRDs): CRD mirror in `ruralz.io/v1alpha1`, CRDs serve every served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), proposed); `Cluster`; Ruralz Control, including the CRD path (OQ-system-overview-8); `x-ruralz-validations[].rule`; Helm chart in `deploy/`, deploying Ruralz Control and Nodes, with a values JSON Schema; only Ruralz Control watches CRDs (OQ-configuration-model-2, option (a)); no Gateway API conformance (deferred) |
+| Kubernetes | Topology T4 Kubernetes (Helm, HPA, CRDs): CRD mirror in `ruralz.io/v1alpha1`, CRDs serve every served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)); `Cluster`; Ruralz Control, including the CRD path, one primary source per Environment, a Git path or one bound namespace; `x-ruralz-validations[].rule`; Helm chart in `deploy/`, deploying Ruralz Control and Nodes, with a values JSON Schema; only Ruralz Control watches CRDs (OQ-configuration-model-2, option (a)); no Gateway API conformance (deferred) |
 | Operations | Topologies T3 Cluster with Ruralz Control, T5 in Control mode, T6 edge, T7 per-team, T8 multi-cluster, T10 hybrid; degraded states `detached`, `plugin_pool_degraded`, `plugin_parked_bound_low`, `revision_signature_off`, `plugin_signature_off`, `revocation_sequence_gap`, `state_store_memory_multi_node`, `node_count_unknown` |
 | Observability | Metrics `ruralz_plugin_*`, `ruralz_node_detached_seconds`, `ruralz_node_revocation_mark_age_seconds` and `ruralz_node_control_stream_reconnects_total` |
-| Quality | Container-free integration tests; fencing test; fuzzing of Control Stream decoding and Plugin Host Functions; non-Go license gate |
+| Quality | Container-free integration tests; fencing test; fuzzing of Control Stream decoding and Plugin Host Functions; non-Go license gate; OPA v1 gate G3 evidence; gRPC and GraphQL study (R-1), its measurements written into [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) and [Multi-protocol](../architecture/07-multi-protocol.md) |
 
 ### M2 exit criteria
 
 1. `ruralz bundle import openapi` imports 90% or more of the SM-8 OpenAPI corpus without manual edits (target).
-2. OpenSSF Scorecard is 8.0 or higher (hypothesis), per SM-12; no Plugin sandbox escape stays unpatched past 30 days (target), per SM-13.
-3. Every Open question blocking an M2 feature is closed: every row whose Blocking column names M2.
-4. 100% of Feature Catalog rows tagged Planned (M2) are implemented (target), per SM-3.
+2. No Plugin sandbox escape stays unpatched past 30 days (target), per SM-13.
+3. The Plugin ABI conformance suite passes 100% of cases (target) for the Go (TinyGo) and Rust PDKs.
+4. Every Open question blocking an M2 feature is closed: every row whose Blocking column names M2.
+5. 100% of Feature Catalog rows tagged Planned (M2) are implemented (target), per SM-3.
+
+Measured and published at exit, not gating: the OpenSSF Scorecard of SM-12 (hypothesis).
 
 ## M3 AI gateway, gRPC, GraphQL, WebSocket and SSE
 
@@ -67,11 +70,19 @@ Currency budgets are unscheduled until OQ-ai-llm-gateway-7 is decided; M3 offers
 
 ### M3 exit criteria
 
-1. Token Budget overshoot is 1% of B or less (hypothesis) in SM-10's scenario of the Token Budget property test.
-2. Prompt Cache markers survive native passthrough in 100% of test cases (target), per SM-11.
-3. Protocol conformance passes 100% of cases (target) for gRPC, GraphQL, WebSocket, SSE and HTTP/3.
-4. The Open questions blocking M3 features are closed: 12 in AI/LLM gateway, 10 in Multi-protocol, OQ-tech-stack-and-libraries-21, OQ-system-overview-5 with OQ-multi-protocol-3, OQ-testing-and-quality-strategy-6 and -7, OQ-capacity-planning-1, and OQ-deployment-topologies-13 (conversion webhook port, pack 8.4 amendment).
-5. 100% of Feature Catalog rows tagged Planned (M3) are implemented (target), per SM-3.
+M3 exits per track: AI gateway; gRPC and GraphQL; WebSocket and SSE; HTTP/3. A track exits once its own criteria and the shared criteria hold for its features. M3 exits with its last track, which also carries the M3 items outside the four tracks, such as the TypeScript PDK and `ruralz/v1beta1`. How a track's tagged items are served at its exit is OQ-repository-layout-and-conventions-8.
+
+| Track | Criteria |
+|---|---|
+| AI gateway | Token Budget overshoot is 1% of B or less (hypothesis) in SM-10's scenario of the Token Budget property test; Prompt Cache markers survive native passthrough in 100% of test cases (target), per SM-11 |
+| gRPC and GraphQL | Protocol conformance passes 100% of cases (target) for gRPC and GraphQL |
+| WebSocket and SSE | Protocol conformance passes 100% of cases (target) for WebSocket and SSE |
+| HTTP/3 | Protocol conformance passes 100% of cases (target) for HTTP/3 |
+
+Shared criteria, for the features of the track that exits:
+
+1. Every Open question blocking them is closed, among the rows whose Blocking column names M3.
+2. 100% of their Feature Catalog rows tagged Planned (M3) are implemented (target), per SM-3.
 
 Measured and published at exit, not gating: SM-14 (hypothesis).
 
@@ -92,7 +103,7 @@ Not planned: OQ-scalability-and-distributed-state-1 (GCRA leases; current: per r
 ### M4 exit criteria
 
 1. Messaging integration tests pass 100% of cases (target).
-2. OQ-wasm-plugin-system-8 and -17, OQ-multi-protocol-7, -8, -9, -10 and -18, OQ-control-plane-and-gitops-22, OQ-deployment-topologies-17 (Region relay loss), OQ-system-overview-16 (regional Ruralz Control) and OQ-traffic-management-and-resilience-5 (M4 part: hedging) are closed.
+2. Every Open question blocking an M4 feature is closed: every row whose Blocking column names M4.
 3. 100% of Feature Catalog rows tagged Planned (M4) are implemented (target), per SM-3.
 
 Measured and published at exit, not gating: SM-15 (hypothesis).
@@ -105,7 +116,7 @@ Pack name: **M5** Enterprise hardening (SSO/SAML for Ruralz Console, FIPS build,
 
 | Area | Planned (M5) items |
 |---|---|
-| FIPS build | FIPS variant and build flavors from `GOFIPS140`; a FIPS job fails if quic-go appears; FIPS mode does not cover Wasm, so Plugin cryptography goes through `crypto.use`; OPA v1 gate G3 evidence; UDP 8443 off; the same OpenTelemetry signals (objective O8) |
+| FIPS build | FIPS variant and build flavors from `GOFIPS140`; a FIPS job fails if quic-go appears; FIPS mode does not cover Wasm, so Plugin cryptography goes through `crypto.use`; UDP 8443 off; the same OpenTelemetry signals (objective O8) |
 | Console and product | Ruralz Console OIDC and SAML SSO (TB-6), `sso.config.changed`; monetization hooks, no full API management suite; A2A-aware gateway; no feature or edition tiers |
 | Remaining catalog rows | OpenAPI server (OQ-vision-and-positioning-11), faster JSON decoding, gzip compression, JSON Schema response validation, static web server, SOAP integration, intermediary web proxy, OpenTelemetry SaaS authentication, exporter override, advanced logging: each implemented or marked Not planned |
 
@@ -116,11 +127,11 @@ Not planned today: produce-only Kafka proxying (M5 is option (b) of OQ-multi-pro
 1. The same tests pass on `GOFIPS140` artifacts except HTTP/3 cases.
 2. 100% of Feature Catalog rows not marked `Not planned` are implemented (target), per SM-3.
 3. Ruralz Console signs in through OIDC and SAML in the one build, and SSO changes reach the audit log.
-4. The Open questions blocking M5 features are closed: OQ-tech-stack-and-libraries-9 and every Feature Catalog Open question whose Blocking column names M5.
+4. Every Open question blocking an M5 feature is closed: every row whose Blocking column names M5.
 
 ## Sequencing
 
-Milestones exit in order; spikes and PDKs MAY start early. A slipping item blocks its milestone's exit unless its owning document moves it.
+Milestones exit in order, M3 track by track; PDKs MAY start early. A slipping item blocks its milestone's exit, or its M3 track's, unless its owning document moves it.
 
 *Figure 1: relative milestone sequencing M2 to M5 with parallel tracks; axis ticks count relative effort units, not calendar dates.*
 
@@ -136,9 +147,8 @@ gantt
     M4 Event protocols + multi-region               :m4, after m3, 6d
     M5 Enterprise hardening                         :m5, after m4, 5d
     section Parallel tracks
-    Plugin ABI and wazero spikes                    :t1, 0, 4d
-    gRPC and GraphQL spikes only (R-1)              :t3, 0, 4d
-    FIPS G3 evidence                                :t4, 0, 10d
+    gRPC and GraphQL study (R-1)                    :t3, 0, 4d
+    OPA v1 gate G3 evidence                         :t4, 0, 3d
     SAML library research                           :t6, after m3, 4d
 ```
 
@@ -146,12 +156,12 @@ gantt
 
 | ID | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
-| R-1 | M3 bundles AI, four protocols and HTTP/3, and slips whole | High | High | gRPC and GraphQL spikes during M2; per-track exit (OQ-roadmap-and-milestones-3) |
+| R-1 | M3 bundles AI, four protocols and HTTP/3, and slips whole | High | High | gRPC and GraphQL study during M2; M3 exits per track |
 | R-2 | gRPC waits for M3, so earlier evaluations needing it exclude Ruralz | High | Medium | As R-1 |
 | R-3 | Go garbage collection breaks the 1 ms p99 of SLO-GW-2 (target) | Medium | High | `GOMEMLIMIT` guidance ([Capacity planning](../operations/03-capacity-planning.md)); SLO-GW-2's burn-rate alerts ([Observability](../architecture/10-observability.md#slo-definitions)) |
 | R-6 | wazero has no fuel metering ([source](https://github.com/wazero/wazero/issues/422)); deadline interruption (`WithCloseOnContextDone`) costs 10 to 20x on loop-heavy guests ([source](https://github.com/wazero/wazero/issues/2466)), threatening the 50 µs pooled Phase call (target) of the [WASM plugin system](../architecture/05-wasm-plugin-system.md) | Medium | High | Per-call deadlines and host-side Host Function call budgets ([WASM plugin system](../architecture/05-wasm-plugin-system.md#wazero-on-every-node)); revisit per [ADR-0004](../adr/0004-wasm-runtime-wazero.md) |
 | R-7 | Non-OpenAI token estimates miss SM-10 | Medium | Medium | Provider-reported usage stays authoritative; calibration (OQ-ai-llm-gateway-2) |
-| R-8 | Thin maintenance: paho.golang last tagged 2025-09-06 ([source](https://github.com/eclipse-paho/paho.golang)), mochi-mqtt 2025-03-01 ([source](https://github.com/mochi-mqtt/server)); cedar-go has no default-branch commit since 2026-06-01 ([source](https://github.com/cedar-policy/cedar-go)) | Medium | Medium | Internal interfaces; replace or fork if still stale |
+| R-8 | Thin maintenance: paho.golang last tagged 2025-09-06 ([source](https://github.com/eclipse-paho/paho.golang)), mochi-mqtt 2025-03-01 ([source](https://github.com/mochi-mqtt/server)) | Medium | Medium | Internal interfaces; replace or fork if still stale |
 | R-10 | Few outside contributors; no Plugin ecosystem yet | Medium | Medium | Contribution surface; PDKs and example Plugins in M2 |
 
 ## Contribution surface
@@ -170,4 +180,3 @@ Contributors sign off under the DCO.
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
 | OQ-roadmap-and-milestones-2 | Should milestones carry dates, which the vision Summary places here? | (a) Relative order only (current), amending the vision; (b) target quarters; (c) dates per release only | ruralz-core | No |
-| OQ-roadmap-and-milestones-3 | Should M3 exit per track (AI, gRPC and GraphQL, WebSocket and SSE, HTTP/3)? | (a) One exit (current); (b) per-track exits, amending pack section 2; (c) HTTP/3 to M4 | ruralz-core | No |

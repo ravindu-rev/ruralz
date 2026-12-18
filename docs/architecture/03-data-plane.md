@@ -21,7 +21,7 @@ Ruralz Gateway keeps no durable local state other than its enrollment identity, 
 | State | Location | Lost on restart? |
 |---|---|---|
 | `node.id` in `identity/node-id`, written at first boot; Enrollment identity, Planned (M2) | `${RURALZ_DATA_DIR}/identity/` | No |
-| Last-Known-Good and candidate | `${RURALZ_DATA_DIR}/lkg/` ([files](#last-known-good-files)) | No |
+| Last-Known-Good, candidate and the OCI sequence mark | `${RURALZ_DATA_DIR}/lkg/` ([files](#last-known-good-files)) | No |
 | Coordination: `lock` (`flock`), [`holder.json`](../reference/01-cli-and-api-surface.md#rollout-promotion-and-node-verbs) and `handover.sock` | `${RURALZ_DATA_DIR}/` | Rewritten by each lock holder |
 | Plugin artifacts, Planned (M2) | `${RURALZ_DATA_DIR}/cache/oci/sha256/` | Disposable; refetched and verified |
 | Snapshots, compiled Plugin code, token buckets, Endpoint health, breakers, pools | Memory | Yes |
@@ -467,12 +467,12 @@ The snapshot compiler checks every resource of the Revision for unserved feature
 
 The config loader activates a Revision off the request path, in the order of [Compile before swap](01-system-overview.md#compile-before-swap):
 
-1. Verify the full `sha256` digest (RZ-CFG-027; RZ-CFG-028 for a Plugin artifact) and the signature ([ADR-0017](../adr/0017-artifact-signing.md); RZ-CFG-033); a watched directory is unsigned (pack 8.14), and trust policy `off` is a degraded state.
+1. Verify the full `sha256` digest (RZ-CFG-027; RZ-CFG-028 for a Plugin artifact) and the signature ([ADR-0017](../adr/0017-artifact-signing.md); RZ-CFG-033), either check of an OCI policy artifact failing with RZ-CFG-054; a watched directory is unsigned (pack 8.14), and trust policy `off` is a degraded state.
 2. Validate, refuse every feature this release does not serve (RZ-CFG-040), resolve every `secretRef` (RZ-CFG-026; RZ-CFG-042 for a State Store URL the Node refuses), build Routers and chains, compile CEL under the Revision's input caps ([Limits](02-configuration-model.md#limits)) and Plugins by digest.
 3. Carry over unchanged pools, Plugin instances and token buckets by identity and hash; warm only new ones; bind added or changed listeners (RZ-CFG-039).
 4. Publish the snapshot with one atomic pointer store: the Hot Reload.
 5. ACK over the Control Stream in Control mode ([ADR-0007](../adr/0007-control-stream-protocol.md)); the ACK means active, not durable.
-6. Write the Revision's canonical form to `${RURALZ_DATA_DIR}/lkg/` as a candidate ([files](#last-known-good-files)).
+6. Write the Revision's canonical form to `${RURALZ_DATA_DIR}/lkg/` as a candidate, then, for an OCI Revision, its sequence as the high-water mark ([files](#last-known-good-files)).
 7. Retire the previous snapshot.
 
 A failure before step 4 NACKs in Control mode, logs in file mode, and leaves the running snapshot untouched. In file mode each rejected load writes one warn record with the code of its first error, the number of its diagnostics and up to 10 of them (target), the rest at debug one per record, and counts once in `ruralz_config_activations_total` with that code, parse and schema failures included, its retries logging at info ([Validation gate](../operations/02-zero-downtime-upgrades-and-hot-reload.md#validation-gate)); `/debug/snapshots` keeps the last rejection as `lastRejected` ([Admin endpoints](#admin-endpoints)). Building Routers and chains for 10,000 Routes takes 2 s or less on one core, excluding cold Plugin compilation (target).
@@ -549,8 +549,11 @@ At Drain start the source stops: nothing more activates and a pending Revision i
 |---|---|
 | `sha256-<64 hex>.json` | One Revision's exact `ruralz.canonical.v1` bytes, never resolved secrets |
 | `candidate.json`, `lkg.json` | Pointers: `{"format":"ruralz.lkg.v1","digest":"sha256:<64 hex>","writtenAt":"<RFC 3339 UTC>","version":"<ruralzd version>"}` |
+| `sequence.json` | The high-water mark of OCI Revision sequences in file mode ([Signed Revisions and Plugin artifacts](08-security-and-identity.md#signed-revisions-and-plugin-artifacts)): `{"format":"ruralz.lkg.v1","environment":"<name>","sequence":"<decimal>","digest":"sha256:<64 hex>","writtenAt":"<RFC 3339 UTC>"}`, its `digest` the manifest digest of the Revision that set the mark |
 
-Writes use a temporary file, `fsync`, `rename` and a directory `fsync`, content before pointer, so a crash keeps the previous pointer valid; unnamed files are deleted. A failed write retries with backoff from 1 s to 60 s (target) under degraded reason `lkg_write_failed`; an unknown `format` counts as absent. At boot the Node re-hashes the content (a mismatch boots nothing, RZ-CFG-027), re-validates it from the schema stage (newer-release content is RZ-CFG-024) and serves it under degraded reason `lkg_boot` until a source Revision activates or a source load renders the Revision it serves.
+Writes use a temporary file, `fsync`, `rename` and a directory `fsync`, content before pointer, so a crash keeps the previous pointer valid; files other than `sequence.json` that no pointer names are deleted. A failed write retries with backoff from 1 s to 60 s (target) under degraded reason `lkg_write_failed`; a pointer of unknown `format` counts as absent. At boot the Node re-hashes the content (a mismatch boots nothing, RZ-CFG-027), re-validates it from the schema stage (newer-release content is RZ-CFG-024) and serves it under degraded reason `lkg_boot` until a source Revision activates or a source load renders the Revision it serves.
+
+`sequence.json`, Planned (M2), is written as the pointers are, after `candidate.json`, once the Revision it names activates, so a Revision that fails activation leaves the mark. An absent file is mark 0. A file that does not parse, carries an unknown `format` or names another Environment than the trust policy refuses every OCI pull and raises the degraded reason `oci_sequence_mark_invalid`.
 
 ## Admin endpoints
 
@@ -643,6 +646,7 @@ gRPC requests get the matching `grpc-status` and upgraded WebSockets a close cod
 | RZ-RT-024 | 503 | No Revision is active yet, so this admin endpoint has nothing to serve |
 | RZ-RT-025 | 500 before commit; stream ended after | An internal fault in request handling outside the Filter Chain |
 | RZ-RT-026 | 416 | A Range request that the stored Response Cache entry cannot satisfy |
+| RZ-RT-027 | 500 | A redirect without a valid `Location`: its `locationExpression` failed at runtime or yielded an invalid `Location` |
 
 ## Open questions
 
@@ -659,4 +663,3 @@ gRPC requests get the matching `grpc-status` and upgraded WebSockets a close cod
 | OQ-data-plane-17 | How does `transform.response` read an XML response body for SOAP integration? | (a) A `plugin` Policy for XML responses (current); (b) an XML decoder exposing XML bodies to CEL as `dyn`, a Configuration model change | data-plane | Yes, for the SOAP integration row (M5) |
 | OQ-data-plane-18 | Should overload keep the fixed in-flight ceiling, or move to an adaptive limiter? | (a) Fixed in-flight ceiling (current); (b) an adaptive limiter | data-plane | No |
 | OQ-data-plane-19 | Should listeners bound concurrent TLS handshakes, so a burst of new connections cannot slow established traffic? | (a) `GOMAXPROCS` at once (proposed); (b) none; (c) a listener field | data-plane | No |
-| OQ-data-plane-20 | Which file in `lkg/` holds a file-mode Node's high-water mark of OCI Revision sequences, and when does it rise? | (a) `sequence.json`, `{"format":"ruralz.lkg.v1","environment":"<name>","sequence":"<decimal>","digest":"sha256:<64 hex>","writtenAt":"<RFC 3339 UTC>"}`, written as the pointers are, after `candidate.json`, once the Revision it names activates, so a Revision that fails activation leaves the mark; an absent file is mark 0, and one that does not parse, or names another Environment than the trust policy, refuses OCI pulls with a degraded reason (proposed); (b) members `environment` and `sequence` of `candidate.json` and `lkg.json`, so the mark moves with the pointers | data-plane | Yes, for Planned (M2) OCI pull |

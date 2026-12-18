@@ -349,7 +349,7 @@ Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-a
 2. **One replica at a time.** Move leadership off (`POST /api/v1/replicas/{serverId}/transfer`), replace the binary with N, and await `/readyz` on 9902, Raft catch-up and a recovered `ruralz_control_connected_nodes`; three voters keep a quorum of two. A failing replica returns to N-1 and the upgrade stops.
 3. **Regional Ruralz Control relays**, Planned (M4), one at a time; their Nodes stay on N-1.
 4. **Finalize.** Once `GET /api/v1/control-store` shows every replica and relay at N and a 24-hour soak (target), an `admin` calls `POST /api/v1/control-store/finalize` or its `ruralz control` verb (step-up; else `RZ-CP-021`), or a configured timed soak finalizes once its healthy time passes ([Finalizing an upgrade](../architecture/04-control-plane-and-gitops.md#finalizing-an-upgrade)); migrations run as log entries and replicas snapshot.
-5. **After finalize.** Apply `ruralz-crds.yaml` if it adds a served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), proposed), pin the CI CLI to N, resume pushes, then upgrade Nodes one Cluster at a time.
+5. **After finalize.** Apply `ruralz-crds.yaml` if it adds a served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), pin the CI CLI to N, resume pushes, then upgrade Nodes one Cluster at a time.
 
 Replicas over one minor above the Control Store version, or meeting unknown entries, stop before serving. With `postgres`, Planned (M4), finalize and migrations are transactions.
 

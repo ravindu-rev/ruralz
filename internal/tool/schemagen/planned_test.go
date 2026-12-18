@@ -324,8 +324,7 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 // of docs/architecture/02-configuration-model.md "Error codes": the kinds
 // Plugin, AIProvider and AIModel; an Upstream protocol other than http,
 // kubernetes discovery and messaging; a listener's http3; a Route's
-// match.grpc, match.graphql, match.topic and redirect.locationExpression,
-// whose runtime-error rule is OQ-traffic-management-and-resilience-26.
+// match.grpc, match.graphql, match.topic and redirect.locationExpression.
 // Policy types take theirs from the Policy type registry, so none is a
 // row.
 func TestM1Planned(t *testing.T) {

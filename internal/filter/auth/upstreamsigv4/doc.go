@@ -54,12 +54,13 @@
 //
 // # Credentials
 //
-// The Policy signs with the credentials of the Node's credential source,
-// Factory.Credentials. Which source a Node has, static keys through
-// secretRef or the workload's own keyless identity, is
-// OQ-security-and-identity-45 (docs/architecture/08-security-and-identity.md
-// "Open questions"), so the Policy type registry does not serve the type
-// yet (RZ-CFG-040) and internal/filter/builtin registers no Factory for it.
+// The Policy signs with the credentials of its credential source,
+// Factory.Credentials: the source config.credentials selects, static keys
+// with a local secretAccessKey, or the keyless web-identity and
+// instance-metadata sources (docs/architecture/08-security-and-identity.md
+// "Upstream authentication"). Until those sources are built, the Policy
+// type registry does not serve the type (RZ-CFG-040) and
+// internal/filter/builtin registers no Factory for it.
 //
 // # Failures
 //

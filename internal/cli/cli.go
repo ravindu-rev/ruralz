@@ -124,5 +124,7 @@ func plannedSpecs() []command.Spec {
 		{Path: []string{"control", "join"}, Summary: "Get a new replica's peer certificate", Planned: "M2"},
 		{Path: []string{"control", "backup"}, Summary: "Snapshot the Control Store and Node revocation list", Planned: "M2"},
 		{Path: []string{"control", "restore"}, Summary: "Restore into an empty deployment", Planned: "M2"},
+		{Path: []string{"control", "finalize"}, Summary: "Finalize a Ruralz Control upgrade", Planned: "M2"},
+		{Path: []string{"control", "confirm"}, Summary: "Confirm the restore hold", Planned: "M2"},
 	}
 }

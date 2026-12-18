@@ -4657,7 +4657,7 @@
           "x-ruralz-since": 1
         },
         "locationExpression": {
-          "description": "LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. Planned (M2): its runtime-error rule is OQ-traffic-management-and-resilience-26.",
+          "description": "LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. A runtime failure or an invalid Location answers 500 RZ-RT-027. Planned (M2).",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {

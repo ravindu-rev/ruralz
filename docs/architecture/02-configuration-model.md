@@ -6,14 +6,14 @@ This document defines how Ruralz is configured: YAML 1.2 resources in the Kubern
 
 ## Scope and non-goals
 
-In scope: everything the Summary lists, including `overlays/<env>/`, the canonical form behind a Revision digest, error codes and the Kubernetes CRD mapping, `Planned (M2)` ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), proposed).
+In scope: everything the Summary lists, including `overlays/<env>/`, the canonical form behind a Revision digest, error codes and the Kubernetes CRD mapping, `Planned (M2)` ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)).
 
 Non-goals:
 
 - Runtime semantics of each Policy type's `config`, owned by feature documents such as [Traffic management and resilience](09-traffic-management-and-resilience.md). Each feature document authors its type's `config` schema, and this document registers and publishes it ([foundation pack](../_meta/foundation-pack.md) section 3).
 - Rollouts and the Control Stream ([Control plane and GitOps](04-control-plane-and-gitops.md), [ADR-0007](../adr/0007-control-stream-protocol.md)), and artifact signing ([ADR-0017](../adr/0017-artifact-signing.md), owned by [Security and identity](08-security-and-identity.md)); this document registers only the signature error code.
 - Host Functions and Capabilities ([WASM plugin system](05-wasm-plugin-system.md)).
-- Gateway API conformance, deferred by ADR-0016 (proposed), and Helm values ([Deployment topologies](../operations/01-deployment-topologies.md)).
+- Gateway API conformance, deferred by ADR-0016, and Helm values ([Deployment topologies](../operations/01-deployment-topologies.md)).
 - A built-in template language.
 
 ## Format decision
@@ -22,7 +22,7 @@ Configuration is YAML 1.2 with a published JSON Schema (draft 2020-12) and a Kub
 
 ### Why the Kubernetes resource model
 
-The envelope maps one to one onto CRDs, so the CRD path in ADR-0016 (proposed) is a translation, not a second schema, and existing YAML language servers, linters and policy engines work unchanged. Kubernetes stays optional: `ruralzd` can watch a Bundle directory, pull a Revision from an OCI registry, or receive one from Ruralz Control.
+The envelope maps one to one onto CRDs, so the CRD path in ADR-0016 is a translation, not a second schema, and existing YAML language servers, linters and policy engines work unchanged. Kubernetes stays optional: `ruralzd` can watch a Bundle directory, pull a Revision from an OCI registry, or receive one from Ruralz Control.
 
 | Option | Schema and editor story | CRD path | Diffs | Verdict |
 |---|---|---|---|---|
@@ -114,7 +114,7 @@ Unknown fields outside labels and annotations are rejected with a nearest-match 
 
 ### Kubernetes mapping
 
-Mirrored CRDs for all ten kinds are `Planned (M2)` ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), proposed). A CRD group needs a dot, so CRDs use `ruralz.io/v1alpha1` and translate to the Bundle `ruralz/v1alpha1` by changing only the group; Bundles keep `ruralz/v1alpha1` (foundation pack section 2 Config unit row, section 7 ADR-0016 row and section 12). CRDs publish the rendered view; unconstrained string fields may still carry `${VAR}` for Ruralz Control to substitute.
+Mirrored CRDs for all ten kinds are `Planned (M2)` ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). A CRD group needs a dot, so CRDs use `ruralz.io/v1alpha1` and translate to the Bundle `ruralz/v1alpha1` by changing only the group; Bundles keep `ruralz/v1alpha1` (foundation pack section 2 Config unit row, section 7 ADR-0016 row and section 12). CRDs publish the rendered view; unconstrained string fields may still carry `${VAR}` for Ruralz Control to substitute.
 
 | Aspect | Bundle form | CRD form |
 |---|---|---|
@@ -125,7 +125,7 @@ Mirrored CRDs for all ten kinds are `Planned (M2)` ([ADR-0016](../adr/0016-kuber
 | `status` | Rejected | Status subresource with conditions |
 | `Environment`, `Cluster` | Outside the Bundle | Cluster-scoped CRDs read only by Ruralz Control |
 
-Ruralz Control is the only Kubernetes controller in this path: it watches the CRDs, assembles each namespace into a Bundle and runs the Git pipeline; `ruralzd` never reads CRDs (OQ-configuration-model-2). Whether one Cluster may take both Git and CRD changes stays OQ-system-overview-8, owned by [Deployment topologies](../operations/01-deployment-topologies.md). Mirrored CRDs expose every feature, so Gateway API ([source](https://gateway-api.sigs.k8s.io/implementations/)) is a later adapter.
+Ruralz Control is the only Kubernetes controller in this path: it watches the CRDs, converts and assembles each bound namespace's objects into a Bundle and runs it through the same Revision pipeline as Git; `ruralzd` never reads CRDs (OQ-configuration-model-2). Each Environment, whose Clusters share one Revision, has one primary source, a Git path or one bound namespace ([Deployment topologies](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)). Mirrored CRDs expose every feature, so Gateway API ([source](https://gateway-api.sigs.k8s.io/implementations/)) is a later adapter.
 
 ## Kind catalog
 
@@ -484,10 +484,10 @@ These fields are registered as their feature documents authored them, so each co
 | `auth.jwt-sign` | Exactly one of `config.paths` (an `atomic` list of at least one body dot path) and `config.claims` (CEL; a map); `config.target` (a body dot path, with `claims` only); `config.signingKey` (required `SecretValue`: a private JWK or an unencrypted PEM key); `config.algorithm` (required: `RS256`, `PS256`, `ES256` or `EdDSA`); `config.keyId` (the tokens' `kid`) | Both or neither of `paths` and `claims`, an empty `paths` or `claims`, and an `algorithm` outside those four are RZ-CFG-005 at stage F; a `paths` entry or `target` that is not a dot path of [Transform Policies](03-data-plane.md#transform-policies), `target` beside `paths` and `claims` without `target` are RZ-CFG-005, checked offline in every binary; a `signingKey` the Node cannot resolve, or whose value is not a private key fitting `algorithm`, is RZ-CFG-026 on the Node | [JWT signing](08-security-and-identity.md#jwt-signing) |
 | `authz.ip` | `config.allow`, `config.deny`: `set` of CIDRs or bare addresses | Both empty, or an entry that is neither a CIDR nor an address, is RZ-CFG-005 | [IP filtering and GeoIP](08-security-and-identity.md#ip-filtering-and-geoip) |
 | `authz.geoip` | `config.allow`, `config.deny`: `set` of ISO 3166-1 alpha-2 codes | Both empty is RZ-CFG-005, checked offline in every binary | [IP filtering and GeoIP](08-security-and-identity.md#ip-filtering-and-geoip) |
-| `authz.opa` | Exactly one of `config.module` (an inline Rego module) and `config.bundle` (an OCI policy artifact reference pinned by `sha256:<64 hex>`); `config.query` (required Rego reference, such as `data.ruralz.allow`); `config.data` (an inline JSON document served as `data`, with `module` only) | Both or neither of `module` and `bundle`, `data` beside `bundle`, or a `bundle` without its digest is RZ-CFG-005; a Policy over its engine's caps, or engines over the Revision's ceiling, is RZ-CFG-046; a policy that fails to compile: OQ-security-and-identity-36 | [OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas) |
+| `authz.opa` | Exactly one of `config.module` (an inline Rego module) and `config.bundle` (an OCI policy artifact reference pinned by `sha256:<64 hex>`); `config.query` (required Rego reference, such as `data.ruralz.allow`); `config.data` (an inline JSON document served as `data`, with `module` only) | Both or neither of `module` and `bundle`, `data` beside `bundle`, or a `bundle` without its digest is RZ-CFG-005; a Policy over its engine's caps, or engines over the Revision's ceiling, is RZ-CFG-046; a Rego module that fails to compile, inline or fetched, is RZ-CFG-053; a `bundle` artifact that is unavailable, mismatches its digest or fails signature verification is RZ-CFG-054 | [OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas) |
 | `authz.cedar` | Exactly one of `config.policies` (inline Cedar policy text) and `config.bundle` (a pinned OCI policy artifact reference, as for `authz.opa`); `config.entities` (inline Cedar entity JSON of `uid`, `attrs` and `parents`, with `policies` only) | As for `authz.opa`, with `policies` for `module` and `entities` for `data` | [OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas) |
 | `cors` | `config.allowHeaders` (`set` of request header names a preflight may ask for, `*` for any; absent allows only CORS-safelisted request headers), `config.allowCredentials` (boolean; absent means false), `config.maxAge` (duration, sent in whole seconds; absent sends no `Access-Control-Max-Age`), `config.exposeHeaders` (`set` of response header names, `*` for all; absent exposes none) | An `allowOrigins` entry that is neither `*` nor a serialized origin (`null`, or `scheme://host[:port]` in lower case without a default port or a path); an `allowMethods`, `allowHeaders` or `exposeHeaders` entry that is not an RFC 9110 token; and `allowCredentials: true` with `*` or `null` in `allowOrigins`, or with `*` in `allowHeaders` or `exposeHeaders`, are RZ-CFG-005 | [CORS](03-data-plane.md#cors) |
-| `auth.upstream-sigv4` | `config.region`, `config.service` (both required), `config.payload` (`signed`, the default, or `unsigned`) | Schema only | [Upstream authentication](08-security-and-identity.md#upstream-authentication) |
+| `auth.upstream-sigv4` | `config.region`, `config.service` (both required), `config.payload` (`signed`, the default, or `unsigned`), `config.credentials` (required; the credential source: `static`, `web-identity` or `instance-metadata`); with `static`, `config.accessKeyId`, `config.secretAccessKey` (`SecretValue`, bound `local`) and an optional `config.sessionToken` (`SecretValue`, bound to the Upstream it signs for); with `web-identity`, `config.roleArn` (the role assumed at AWS STS) and `config.webIdentityTokenFile` (the projected token, by default `/var/run/secrets/eks.amazonaws.com/serviceaccount/token`) | Schema only | [Upstream authentication](08-security-and-identity.md#upstream-authentication) |
 | `auth.upstream-oauth2` | `config.timeout`, default `2s` (target) | `tokenUrl`, like `auth.jwt` `jwksUrl`, not `https` is RZ-CFG-037; a zero `timeout` is RZ-CFG-005 | [Upstream authentication](08-security-and-identity.md#upstream-authentication) |
 | `auth.upstream-oauth2`, Planned (M2) | `config.grantType` (`client-credentials`, the default, `jwt-bearer`, RFC 7523, `metadata-server`, or `token-exchange`, RFC 8693); `config.serviceAccountKey` (`SecretValue` holding a service-account JSON key, required with `jwt-bearer`); `config.subjectToken` (`SecretValue`, required with `token-exchange`); `config.subjectTokenType` (default `urn:ietf:params:oauth:token-type:jwt`); `config.workloadIdentityProvider` (required with `token-exchange`); `config.serviceAccount` (an account `token-exchange` impersonates); `config.audience` (requests an ID token for that audience instead of an access token for `scopes`). `tokenUrl`, `clientId` and `clientSecret` are required with `client-credentials` only | A field the `grantType` does not take, or one it requires missing ([Upstream authentication](08-security-and-identity.md#upstream-authentication) lists both), `audience` beside `scopes`, and `audience` under `token-exchange` without `serviceAccount` are RZ-CFG-005 | [Upstream authentication](08-security-and-identity.md#upstream-authentication) |
 | `ratelimit` | `limits[].perNodeCeiling` (integer, 1 to `requests`; unset means derived), `limits[].burst` (integer, 0 to `requests`; default `requests`), `config.localOnly` (boolean; default `false`) | Out of range is RZ-CFG-005; `localOnly` follows foundation pack section 8.8 | [Per-Node ceiling](09-traffic-management-and-resilience.md#per-node-ceiling) |
@@ -633,7 +633,15 @@ spec:
     strategy: canary               # all-at-once | canary
     canary: {percent: 10, bake: 15m}
     autoRollback: true
+    gates:                         # external gates, Planned (M2); map keyed by name
+      - name: checkout-errors
+        prometheus:
+          query: 'sum(rate(checkout_errors_total[5m]))'  # required; PromQL returning one value
+        threshold: {max: 0.5}      # required; exactly one of max | min
+        interval: 30s              # required
 ```
+
+`rollout.gates[]` adds external gates to the canary and batch gates: Ruralz Control runs each `prometheus.query` every `interval` against the Prometheus store its process configuration names, so Git never holds the store's credentials, and the gate holds while the value stays at most `threshold.max` or at least `threshold.min` ([Rollout plan, batches and gates](04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)).
 
 All Clusters of an Environment converge on the same Revision; during a canary Rollout they briefly differ. With `autoRollback: true` a deterministic NACK, failed gate or lagging threshold ends a Rollout in `rolled-back`; with `false` it enters `paused` (foundation pack section 8.3). In CRD form the name collides with Kubernetes clusters (OQ-configuration-model-3). Enrollment and Rollout semantics belong to [Control plane and GitOps](04-control-plane-and-gitops.md).
 
@@ -793,7 +801,7 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `Policy.spec.when` | bool | Once, before the Policy's first Phase | Base; `response` if that Phase is a response Phase | `closed`: Policy runs; `open`: skipped | |
 | `Route.spec.composition.steps[].pathExpression` | string | Before the step | Base, `steps` | Step fails; `optional` decides | |
 | `Route.spec.composition.steps[].when` | bool | Before the step | Base, `steps` | Step fails; `optional` decides | |
-| `Route.spec.redirect.locationExpression` | string | After onRequestHeaders, on a redirect Route | Base | OQ-traffic-management-and-resilience-26 | Planned (M2) |
+| `Route.spec.redirect.locationExpression` | string | After onRequestHeaders, on a redirect Route | Base | 500 RZ-RT-027, as for an invalid `Location` | Planned (M2) |
 | `authz.cel` `config.rule` | bool | onRequestHeaders or onRequestBody | Base | Deny | |
 | `auth.jwt-sign` `config.claims` | dyn; a map | onResponse | `response` with `body`, `consumer`, `auth` | Policy `failureMode` (closed only) | Planned (M2) |
 | `ratelimit`, `quota` `config.key` | string | onRequestHeaders | Base | Policy `failureMode` | |
@@ -916,7 +924,7 @@ flowchart TD
     F --> G["G. Materialize defaults and convert to hub form: 005, 025"]
     G --> H["H. References, cross-resource rules, secret destinations, Plugin pools: 005, 009, 012, 021, 023, 031, 032, 035 to 037, 041, 052"]
     H --> I["I. Compute effective Filter Chains, slots, guardrails: 018 to 020, 029, 038"]
-    I --> J["J. Compile CEL, Rego and Cedar, check cost and engine limits: 014, 015, 043, 046"]
+    I --> J["J. Compile CEL, Rego and Cedar, check cost and engine limits: 014, 015, 043, 046, 053"]
     J --> K["K. Check effective-chain rules: 034"]
     K --> L["L. Canonicalize as ruralz.canonical.v1"]
     L --> M["M. Revision sha256 digest, displayed as rev-12hex"]
@@ -931,16 +939,16 @@ flowchart TD
     I -- error --> X
     J -- error --> X
     K -- error --> X
-    M --> Q["Online: fetch Plugin and policy artifacts by digest, verify signatures, check ABI, Phases, Capabilities and engine limits, compile, instantiate and configure Plugins: 028, 033, 046 to 052"]
-    Q -- "error RZ-CFG-028, RZ-CFG-033, or RZ-CFG-046 to RZ-CFG-052" --> X
+    M --> Q["Online: fetch Plugin and policy artifacts by digest, verify signatures, check ABI, Phases, Capabilities and engine limits, compile, instantiate and configure Plugins: 028, 033, 046 to 054"]
+    Q -- "error RZ-CFG-028, RZ-CFG-033, or RZ-CFG-046 to RZ-CFG-054" --> X
     Q --> N["Ruralz Control records and signs the Revision, checks Node schema level: 024, 027"]
-    Q --> O["File-mode ruralzd loads, refuses unserved features, resolves secretRef and binds listeners; an OCI Revision is first verified by digest and signature: 024, 026 to 028, 033, 039, 040, 042, 044 to 052"]
-    N --> P["Node verifies digest and signature, re-validates, refuses unserved features, repeats the online check, resolves secretRef, binds listeners, ACK or NACK: 024, 026 to 028, 033, 039, 040, 042, 044 to 052"]
+    Q --> O["File-mode ruralzd loads, refuses unserved features, resolves secretRef and binds listeners; an OCI Revision is first verified by digest and signature: 024, 026 to 028, 033, 039, 040, 042, 044 to 054"]
+    N --> P["Node verifies digest and signature, re-validates, refuses unserved features, repeats the online check, resolves secretRef, binds listeners, ACK or NACK: 024, 026 to 028, 033, 039, 040, 042, 044 to 054"]
 ```
 
 Stages up to the digest run offline and report every error in one run. Each stage runs on what passed the stages before it: stage G on the resources stage F accepted, and stages H to K on the Bundle of the resources stage G built. A finding that only restates an earlier failure, such as RZ-CFG-009 for a reference to a resource that failed stage F or G, is left out. A stage that stops the load, at a limit (RZ-CFG-001), the diagnostics cap, the substitution output limit or an Environment that cannot be used, ends the run there. Stages L and M run only on a Bundle without errors, so an invalid Bundle has no Revision.
 
-The online stage never changes the digest: it fetches each Plugin artifact by digest and checks that its ABI and exported Phases equal `spec.abi` and `spec.phases` and that its requested Capabilities are a subset of `spec.capabilities`. From M2 it also fetches the OCI policy artifact of each `authz.opa` and `authz.cedar` Policy by digest, verifies it under the Plugin trust policy and compiles it, a Policy over its engine's caps or engines over the Revision's ceiling being RZ-CFG-046 ([Authorization](08-security-and-identity.md#authorization)); the codes of its other failures are OQ-security-and-identity-36. `ruralz bundle build` runs it unless `--offline` is set, `ruralz bundle validate` only with `--online`, Ruralz Control at ingest and Nodes at activation, where a failure is a NACK. A Plugin failure takes the code of its kind: RZ-CFG-028 for an unavailable artifact, a digest mismatch or disagreement with `Plugin.spec`, then RZ-CFG-047 to RZ-CFG-052 for compile, structure, compiled-code, Capability, `config` and memory-reservation failures, each NACK flagging a transient one beside its code ([WASM plugin system](05-wasm-plugin-system.md#failure-semantics-and-the-rz-plg-registry)). Until Plugin artifacts can be fetched, Planned (M2), the online stage fails each Plugin of the Bundle with RZ-CFG-028, naming the Plugin, and passes a Bundle without Plugins, so `ruralz bundle build` needs `--offline` for a Bundle that holds a Plugin. Signatures follow [ADR-0017](../adr/0017-artifact-signing.md) and foundation pack section 8.14; every Revision or Plugin signature failure is RZ-CFG-033, and signing never changes the digest.
+The online stage never changes the digest: it fetches each Plugin artifact by digest and checks that its ABI and exported Phases equal `spec.abi` and `spec.phases` and that its requested Capabilities are a subset of `spec.capabilities`. From M2 it also fetches the OCI policy artifact of each `authz.opa` and `authz.cedar` Policy by digest, verifies it under the Plugin trust policy and compiles it, a Policy over its engine's caps or engines over the Revision's ceiling being RZ-CFG-046 ([Authorization](08-security-and-identity.md#authorization)), a Rego module or Cedar policy that fails to compile RZ-CFG-053, and an artifact that is unavailable, mismatches its digest or fails signature verification RZ-CFG-054 ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)). `ruralz bundle build` runs it unless `--offline` is set, `ruralz bundle validate` only with `--online`, Ruralz Control at ingest and Nodes at activation, where a failure is a NACK. A Plugin failure takes the code of its kind: RZ-CFG-028 for an unavailable artifact, a digest mismatch or disagreement with `Plugin.spec`, then RZ-CFG-047 to RZ-CFG-052 for compile, structure, compiled-code, Capability, `config` and memory-reservation failures, each NACK flagging a transient one beside its code ([WASM plugin system](05-wasm-plugin-system.md#failure-semantics-and-the-rz-plg-registry)). Until Plugin artifacts can be fetched, Planned (M2), the online stage fails each Plugin of the Bundle with RZ-CFG-028, naming the Plugin, and passes a Bundle without Plugins, so `ruralz bundle build` needs `--offline` for a Bundle that holds a Plugin. Signatures follow [ADR-0017](../adr/0017-artifact-signing.md) and foundation pack section 8.14; every Revision or Plugin signature failure is RZ-CFG-033 and every policy artifact signature failure RZ-CFG-054, and signing never changes the digest.
 
 Validating 10,000 resources takes under 2 seconds on a four-core laptop, and the 20,000-resource default limit under 4 seconds (target). On a Node the pipeline gates every Hot Reload; a failed render keeps the active Revision serving (foundation pack section 8.2). A Node that loads canonical JSON, such as Last-Known-Good, a handover candidate or a Control-mode Revision, skips stages A to E, re-runs F to M and rejects content whose recomputed canonical bytes differ (RZ-CFG-027), with peak validation memory under four times the canonical size (target).
 
@@ -982,7 +990,7 @@ Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, 
 | RZ-CFG-030 | Overlay `apiVersion` differs from its base resource |
 | RZ-CFG-031 | More composition steps than `maxCompositionSteps` |
 | RZ-CFG-032 | Step `maxBodyBytes` values exceed `maxResponseBodyBytes` or leave no default share |
-| RZ-CFG-033 | Signature verification failed for a Revision or Plugin artifact, an OCI Revision signed for another Environment or at a sequence below the Node's high-water mark included ([ADR-0017](../adr/0017-artifact-signing.md)) |
+| RZ-CFG-033 | Signature verification failed for a Revision or Plugin artifact, an OCI Revision signed for another Environment, at a sequence below the Node's high-water mark, or at a sequence equal to it on another manifest included ([ADR-0017](../adr/0017-artifact-signing.md)) |
 | RZ-CFG-034 | `AIModel` reachable from a Route with an `ai.token-budget` Policy sets no `limits.maxOutputTokens` |
 | RZ-CFG-035 | A `credentials.basic` `username`, or a `credentials.certificates` `subject` or `uriSan`, declared by two Consumers |
 | RZ-CFG-036 | `credentials.basic[].iterations` outside 600,000 to 1,000,000 |
@@ -1002,6 +1010,8 @@ Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, 
 | RZ-CFG-050 | A Plugin artifact's imports request a Capability its `spec.capabilities` does not grant |
 | RZ-CFG-051 | A Plugin's `rz_configure` rejects a `plugin` Policy's `config`, or the guest traps while it configures; past the instantiate limit it is transient until the online stage reproduces it |
 | RZ-CFG-052 | Plugin pools that can never fit the Node Plugin memory cap: their warm minimums together, or one `limits.memoryBytes` above its pool's share |
+| RZ-CFG-053 | An `authz.opa` Rego module or `authz.cedar` policy, inline or fetched, fails to compile ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)); raised for inline policies at stage J, and for OCI policy artifacts by the online stage and at Node activation |
+| RZ-CFG-054 | An `authz.opa` or `authz.cedar` policy artifact is unavailable, mismatches its digest or fails signature verification ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)); raised by the online stage and at Node activation |
 
 This document owns the RZ-CFG registry (foundation pack section 8.6).
 
@@ -1034,7 +1044,7 @@ A hint compares at most 64 names within three bytes of the reference's length, t
 
 ### Secret-to-destination binding
 
-Stage H gives each `secretRef` use a static destination: `auth.upstream-oauth2` `config.clientSecret` and `config.subjectToken` the origin of their `tokenUrl`, written `scheme://host:port` in lower case with the default port, `stateStore.url` and `stateStore.cache.url` the State Store (`state-store`), and, Planned (M3), `AIProvider` `credentials.apiKey` its `baseUrl` origin, binding as `local` until then. Every other secret, such as a TLS key, CA bundle, CRL, Consumer API key, `auth.jwt-sign` signing key or `auth.upstream-oauth2` `config.serviceAccountKey`, which signs assertions on the Node, is `local` and never leaves the Node, the `stateStore.tls` and `stateStore.cache.tls` values as the `Upstream.spec.tls` and `telemetry.otlp.tls` ones, so one CA bundle file can serve Upstreams and both State Store connections. One secret used with two destinations is RZ-CFG-041, so no Bundle can send a Consumer API key to a `tokenUrl`. Two uses name one secret when the Node reads them from one source: an `env` reference by its variable, whose `key` is unused; a `file` reference by its cleaned path and `key`, where a reference without `key` reads the whole file and so holds each of its keys; `kubernetes` and `vault` references by `name` and `key`. Each use is reported against the earliest use, in canonical order, of the same secret with another destination. The Node sends a value only to its destination, following no token redirect; adding a reference or moving a destination is a `security` change in diffs.
+Stage H gives each `secretRef` use a static destination: `auth.upstream-oauth2` `config.clientSecret` and `config.subjectToken` the origin of their `tokenUrl`, written `scheme://host:port` in lower case with the default port, `stateStore.url` and `stateStore.cache.url` the State Store (`state-store`), `auth.upstream-sigv4` `config.sessionToken` the Upstream it signs for, and, Planned (M3), `AIProvider` `credentials.apiKey` its `baseUrl` origin, binding as `local` until then. Every other secret, such as a TLS key, CA bundle, CRL, Consumer API key, `auth.jwt-sign` signing key, `auth.upstream-oauth2` `config.serviceAccountKey`, which signs assertions on the Node, or `auth.upstream-sigv4` `config.secretAccessKey`, which signs requests there, is `local` and never leaves the Node, the `stateStore.tls` and `stateStore.cache.tls` values as the `Upstream.spec.tls` and `telemetry.otlp.tls` ones, so one CA bundle file can serve Upstreams and both State Store connections. One secret used with two destinations is RZ-CFG-041, so no Bundle can send a Consumer API key to a `tokenUrl`. Two uses name one secret when the Node reads them from one source: an `env` reference by its variable, whose `key` is unused; a `file` reference by its cleaned path and `key`, where a reference without `key` reads the whole file and so holds each of its keys; `kubernetes` and `vault` references by `name` and `key`. Each use is reported against the earliest use, in canonical order, of the same secret with another destination. The Node sends a value only to its destination, following no token redirect; adding a reference or moving a destination is a `security` change in diffs.
 
 ### Diagnostics and source map
 

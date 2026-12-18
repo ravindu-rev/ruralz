@@ -540,7 +540,7 @@ The redirect answers after the `onRequestHeaders` Policies, so authentication an
 
 `path` and `prefix` are written normalized, start with `/` and hold no `?` or `#`, nor anything a literal composition step `path` refuses (RZ-CFG-005). With an authority, `Location` is absolute; a request without a `Host` field to a redirect without `host` gets an absolute-path reference, written with a leading `/.` when its path starts with `//`, so it never reads as a network-path reference.
 
-`locationExpression` reads the Base variables and yields a URI reference under the computed header value rule: spaces and tabs around it trimmed, at most 8 KiB (target), and only URI characters. It compiles and is costed as every CEL place is (RZ-CFG-014, RZ-CFG-015); what the redirect answers when it fails at runtime or yields an invalid `Location` is OQ-traffic-management-and-resilience-26, and until that is answered the serve check refuses the field (RZ-CFG-040). Upstream 3xx responses pass through unchanged.
+`locationExpression` reads the Base variables and yields a URI reference under the computed header value rule: spaces and tabs around it trimmed, at most 8 KiB (target), and only URI characters. It compiles and is costed as every CEL place is (RZ-CFG-014, RZ-CFG-015). A `locationExpression` that fails at runtime, or yields an invalid `Location`, answers 500 RZ-RT-027: a redirect without a `Location`. Upstream 3xx responses pass through unchanged.
 
 ## Overload protection
 
@@ -629,4 +629,3 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 | OQ-traffic-management-and-resilience-17 | How is a percentage-sticky split declared? | (a) A hash key on `upstreams`; (b) a CEL hash; (c) a cookie-setting Plugin | configuration-model | No |
 | OQ-traffic-management-and-resilience-22 | Should the upgrade handover also pass the rate-limit key table, beside the Node count pack 8.8 hands over? | (a) Yes; (b) the count only (current) | zero-downtime-upgrades-and-hot-reload | No |
 | OQ-traffic-management-and-resilience-23 | How is the 256 MiB balancer budget (target) reported and sized? | (a) A warning and a new `RZ-CFG` code when static Endpoints exceed half; (b) a warning; any with (c) a Gateway `limits` field in Data plane's Node memory sum | data-plane | No |
-| OQ-traffic-management-and-resilience-26 | What does a redirect answer when its `locationExpression` fails at runtime or yields an invalid `Location`? | (a) 500 with a new `RZ-RT` code for a redirect without a `Location` (proposed); (b) 500 `RZ-RT-025`, the internal fault | data-plane | Yes, for `redirect.locationExpression`, Planned (M2) |

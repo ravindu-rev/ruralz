@@ -118,7 +118,7 @@ type RouteRedirect struct {
 	// +ruralz:default="keep"
 	// +ruralz:since=1
 	Query *RedirectQuery `json:"query,omitempty"`
-	// LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. Planned (M2): its runtime-error rule is OQ-traffic-management-and-resilience-26.
+	// LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. A runtime failure or an invalid Location answers 500 RZ-RT-027. Planned (M2).
 	// +ruralz:cel=request,source,route,consumer,auth,now:string
 	// +ruralz:since=1
 	// +ruralz:planned=M2

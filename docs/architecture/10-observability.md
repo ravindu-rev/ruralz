@@ -226,6 +226,7 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 | `lkg_boot` | Booted Last-Known-Good; no source answered |
 | `lkg_write_failed` | Last-Known-Good writes keep failing |
 | `revision_signature_off`, `plugin_signature_off` | Revision or Plugin verification is `off` ([ADR-0017](../adr/0017-artifact-signing.md)); Planned (M2) |
+| `oci_sequence_mark_invalid` | The file-mode OCI sequence high-water mark, `${RURALZ_DATA_DIR}/lkg/sequence.json` ([Data plane](03-data-plane.md#last-known-good-files)), does not parse, carries an unknown `format` or names another Environment than the trust policy, so OCI pulls are refused; Planned (M2) |
 | `plugin_pool_degraded` | A pool is degraded after `RZ-PLG-008`; Planned (M2) |
 | `plugin_parked_bound_low` | A `state.*` Plugin pool's guaranteed parked bound is below 16 (target); Planned (M2) |
 | `plugin_memlimit` | Plugins are active and `GOMEMLIMIT` is unset or below the Plugin memory cap plus [M_fix](../operations/03-capacity-planning.md#formulas); Planned (M2) |
@@ -399,7 +400,7 @@ The access log `ai` object adds the virtual model, candidates, usage, cost, `pri
 
 ### Grafana dashboard pack
 
-Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the Helm chart from Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), proposed), with alert rules generated from the catalog. CI fails on a panel using an unlisted metric and parses every rule with a PromQL parser.
+Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the Helm chart from Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), with alert rules generated from the catalog. CI fails on a panel using an unlisted metric and parses every rule with a PromQL parser.
 
 | Grafana dashboard | Main panels |
 |---|---|
@@ -548,11 +549,12 @@ Ruralz Control (Planned (M2)) exports signals like a Node, with the same aggrega
 | `ruralz_control_auth_failures_total` | Counter | events | none | R | Sign-in failures over the cap |
 | `ruralz_control_leader_info` | Gauge | info | none | R | Raft leader or `postgres` lease holder |
 | `ruralz_control_leader_contact_age_seconds` | Gauge | seconds | none | R | Staleness: stale above one election timeout ([fencing](04-control-plane-and-gitops.md#fencing-stale-replicas)) |
+| `ruralz_control_retired_info` | Gauge | info | none | R | 1 while this replica or relay holds a retirement record naming its own deployment and has stopped serving ([Backup, restore and `postgres`](04-control-plane-and-gitops.md#backup-restore-and-postgres)) |
 | `ruralz_control_raft_commit_duration_seconds` | Histogram, request | seconds | none | R | Raft commit time |
 
 The action and operation registries belong to [Control plane and GitOps](04-control-plane-and-gitops.md#drift-detection); these names fill its Drift metric deferral.
 
-The audit export uses OpenTelemetry logs, with the Control Store's committed audit log as the queue (OQ-control-plane-and-gitops-12). It crosses a trust boundary of its own, TB-14 ([System overview](01-system-overview.md#trust-boundaries)): the Ruralz Control leader exports committed audit entries through its dedicated OTLP log exporter to the audit sink, which MAY differ from the telemetry Collector (settings: OQ-observability-23), since entries carry sensitive data. The leader exports batches keyed by Raft index and advances a Raft-recorded high-water mark, at most once per second (target), to the highest contiguously acknowledged index; an OTLP partial success counts as failure. Export retries from the Control Store, so on failure it lags and never drops, unlike TB-12; a new leader resumes from the mark, so delivery is durable and at least once, deduplicated on the Raft index attribute. `/api/v1/audit` stays authoritative.
+The audit export uses OpenTelemetry logs, with the Control Store's committed audit log as the queue (OQ-control-plane-and-gitops-12). It crosses a trust boundary of its own, TB-14 ([System overview](01-system-overview.md#trust-boundaries)): the Ruralz Control leader exports committed audit entries through its dedicated OTLP log exporter to the audit sink that `audit.otlp.endpoint` and `audit.otlp.caFile` name in its [process configuration](04-control-plane-and-gitops.md#process-configuration), defaulting to the `telemetry.otlp` values when unset; the sink MAY differ from the telemetry Collector, since entries carry sensitive data. The leader exports batches keyed by Raft index and advances a Raft-recorded high-water mark, at most once per second (target), to the highest contiguously acknowledged index; an OTLP partial success counts as failure. Export retries from the Control Store, so on failure it lags and never drops, unlike TB-12; a new leader resumes from the mark, so delivery is durable and at least once, deduplicated on the Raft index attribute. `/api/v1/audit` stays authoritative.
 
 ## Cardinality and overhead budgets
 
@@ -620,4 +622,3 @@ With the Route histogram at its limit it is about 82,700 (hypothesis): about 8.3
 | OQ-observability-20 | Should TB-12 allow unreported cleartext OTLP to a loopback address or Unix socket, checked on the resolved address? | (a) Yes (proposed; see OQ-security-and-identity-29); (b) No (current) | system-overview | No |
 | OQ-observability-21 | Which cleartext hops should alert, given that Security and identity makes every cleartext hop a degraded state? | (a) Ticket for `state_store`, `telemetry` and `admin`, chart only for `client` and `upstream` (current); (b) no degraded reason for hops the transport table allows | security-and-identity | No |
 | OQ-observability-22 | Should the injected `traceparent` keep a valid parent's random flag (`02`) of Trace Context Level 2, a draft? | (a) No: flags `01` or `00`, Level 1 (current); (b) keep `02` from a valid parent, as Level 2 and the OpenTelemetry Go SDK's propagator do | observability | No |
-| OQ-observability-23 | Which Ruralz Control process configuration settings name the audit sink of TB-14, apart from `telemetry.otlp`? | (a) `audit.otlp.endpoint` and `audit.otlp.caFile`, defaulting to the `telemetry.otlp` values when unset (proposed); (b) no settings of its own: the export uses `telemetry.otlp`, and the operator's Collector routes audit records to the sink | control-plane-and-gitops | Yes, for the Planned (M2) audit export |
