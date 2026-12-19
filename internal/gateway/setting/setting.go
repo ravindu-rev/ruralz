@@ -356,6 +356,9 @@ type Settings struct {
 	// EnrollmentTokenFile is RURALZ_ENROLLMENT_TOKEN_FILE (M2, unused);
 	// kept for the secret root rule.
 	EnrollmentTokenFile string
+	// Vault is the Node's Vault client settings, RURALZ_VAULT_*; nil
+	// without RURALZ_VAULT_ADDR, and the Node then has no vault provider.
+	Vault *VaultSettings
 	// Unused names the set Planned (M2) settings, which the Node logs at
 	// warn as unused in file mode without OCI.
 	Unused []string
@@ -376,8 +379,8 @@ type ProtectedPath struct {
 // (docs/architecture/08-security-and-identity.md "Secrets", rule 5). The
 // secret resolver repeats the check.
 func (s *Settings) Protected() []ProtectedPath {
-	out := make([]ProtectedPath, 0, 7)
-	for _, p := range []ProtectedPath{
+	out := make([]ProtectedPath, 0, 11)
+	for _, p := range append([]ProtectedPath{
 		{EnvDataDir, s.DataDir},
 		{EnvAdminTLSDir, s.AdminTLSDir},
 		{EnvAdminTokenFile, s.AdminTokenFile},
@@ -385,7 +388,7 @@ func (s *Settings) Protected() []ProtectedPath {
 		{EnvStateStoreMACKeyFile, s.MACKeyFile},
 		{EnvEnrollmentTokenFile, s.EnrollmentTokenFile},
 		{EnvRegistryAuthFile, s.RegistryAuthFile},
-	} {
+	}, s.Vault.protected()...) {
 		if p.Path != "" {
 			out = append(out, p)
 		}
@@ -478,6 +481,7 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		// syntax is not checked until M2.
 		s.EnrollmentTokenFile = l.makeAbs(EnvEnrollmentTokenFile, v)
 	}
+	s.Vault = l.vault(get)
 	if s.SecretRoot != "" {
 		for _, p := range s.Protected() {
 			if within(p.Path, s.SecretRoot) {

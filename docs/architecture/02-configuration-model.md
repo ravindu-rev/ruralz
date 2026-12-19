@@ -871,17 +871,17 @@ password:
   secretRef:
     provider: kubernetes     # required: env | file | kubernetes | vault
     name: redis-auth         # required; meaning depends on provider
-    key: password            # optional; key within the secret
+    key: password            # key within the secret; required for kubernetes and vault
 ```
 
 | Provider | `name` means | `key` means | Rotation | Planned |
 |---|---|---|---|---|
 | `env` | `ruralzd` process variable: `RURALZ_STATE_STORE_URL` or a name starting `RURALZ_SECRET_` | Unused | Restart | |
 | `file` | Absolute path under `RURALZ_SECRET_ROOT` (default `/etc/ruralz`) | Optional JSON key | File watch | |
-| `kubernetes` | Secret in the Node's namespace | Data key | API watch | Planned (M2) |
-| `vault` | Secret path | Field | Lease renewal | Planned (M2) |
+| `kubernetes` | Secret in the Node's namespace | Data key, required | API watch | Planned (M2) |
+| `vault` | API path after `/v1/`, such as `secret/data/app` or `database/creds/app` | String field, required; of `data.data` for KV version 2 | Lease renewal and re-read; a secret without a lease every 5 minutes | Planned (M2) |
 
-Cloud secret managers are OQ-configuration-model-5. Only Nodes resolve secrets, at load and on rotation, and keep resolved values in memory across Hot Reloads. A literal in a `SecretValue` field is RZ-CFG-012; a credential-shaped literal elsewhere warns (RZ-CFG-013). An unresolvable reference, including an `env` or `file` name outside those limits, is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps serving its active Revision.
+Cloud secret managers are OQ-configuration-model-5. Only Nodes resolve secrets, at load and on rotation, and keep resolved values in memory across Hot Reloads ([Secrets](08-security-and-identity.md#secrets)). A literal in a `SecretValue` field is RZ-CFG-012, and so is a `kubernetes` or `vault` reference without `key`; a credential-shaped literal elsewhere warns (RZ-CFG-013). An unresolvable reference, including an `env` or `file` name outside those limits, is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps serving its active Revision.
 
 A failed rotation keeps the last value and increments `ruralz_config_secret_rotation_failures_total`. Rotating a value needs no Rollout; changing the reference is a normal diff with impact `security`.
 

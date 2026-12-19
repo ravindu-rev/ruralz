@@ -24,11 +24,13 @@ const Redacted = "[REDACTED]"
 // Ref identifies a secret: provider, name and optional key. It is part of
 // the canonical form; the resolved value never is.
 type Ref struct {
-	// Provider is env or file in M1 (kubernetes and vault from M2).
+	// Provider is env, file, kubernetes or vault.
 	Provider v1alpha1.SecretProvider
-	// Name is the variable name or absolute file path.
+	// Name is the variable name, absolute file path, Kubernetes Secret
+	// name or Vault API path.
 	Name string
-	// Key selects a JSON member of a file; unused for env.
+	// Key selects a JSON member of a file, a Secret data key or a Vault
+	// field; unused for env.
 	Key string
 }
 
@@ -168,17 +170,56 @@ type Store interface {
 	Watch(r Ref, fn func(Value) error) (stop func())
 }
 
-// Resolver resolves every Use of a Revision before activation (env and
-// file in M1) and polls file references afterwards.
+// Entries are one state of a secret held behind an API, a Kubernetes
+// Secret or a Vault secret: its values by key, and the provider's position
+// in the secret's history, opaque to the resolver, from which Follow
+// continues. Values hold secrets: never print them, and clear them once
+// done (Clear).
+type Entries struct {
+	// Values maps each key the secret holds to its value.
+	Values map[string][]byte
+	// State is the provider's position: a Kubernetes resourceVersion or a
+	// Vault lease; nil when unknown, and Follow then reads first.
+	State any
+}
+
+// Clear zeroes every value, best effort: copies the provider's decoders
+// made are left to the garbage collector.
+func (e Entries) Clear() {
+	for _, v := range e.Values {
+		clear(v)
+	}
+}
+
+// Remote is a secretRef provider reached over an API: kubernetes and vault
+// (docs/architecture/08-security-and-identity.md "Secrets"). Its errors
+// name the reference and a fixed reason, never a value.
+type Remote interface {
+	// Read returns the current entries of the secret name, waiting within
+	// ctx; each request is bounded by the provider's own timeout.
+	Read(ctx context.Context, name string) (Entries, error)
+	// Follow observes the secret name from from, the state Read returned
+	// (a zero State reads first), until ctx ends, calling observe with
+	// each later state, a Kubernetes watch event or a Vault renewal or
+	// re-read, and with each failure to observe it; a failure is retried
+	// with backoff. observe runs on Follow's goroutine and must not block;
+	// the entries it receives are the caller's to keep or clear.
+	Follow(ctx context.Context, name string, from Entries, observe func(Entries, error))
+}
+
+// Resolver resolves every Use of a Revision before activation and keeps
+// the active Revision's references current afterwards: it polls file
+// references and follows remote ones.
 type Resolver interface {
 	// Resolve returns a Store holding every use, or RZ-CFG-026 diagnostics
 	// for each failing use (all reported, values never included).
 	Resolve(ctx context.Context, uses []Use) (Store, diag.List)
-	// Activate makes s current: the polled set becomes s's file
-	// references. Watch registrations are kept.
+	// Activate makes s current: the polled and followed set becomes s's
+	// file and remote references. Watch registrations are kept.
 	Activate(s Store)
 	// Current returns the active Store.
 	Current() Store
-	// Run polls file references until ctx is done; its owner waits for it.
+	// Run polls file references and follows remote ones until ctx is
+	// done; its owner waits for it.
 	Run(ctx context.Context) error
 }

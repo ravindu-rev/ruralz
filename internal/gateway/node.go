@@ -48,8 +48,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
+	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
+	"github.com/ravindu-rev/ruralz/internal/secret/vault"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
 	"github.com/ravindu-rev/ruralz/internal/statestore/memory"
@@ -271,16 +273,56 @@ func (n *node) buildIdentity(ctx context.Context) *refusal {
 		protected = append(protected, resolver.Protected{Setting: pp.Setting, Path: pp.Path})
 	}
 	meter := n.rt.Meter()
-	n.res, err = resolver.NewResolver(resolver.Config{
+	rcfg := resolver.Config{
 		Root: s.SecretRoot, Protected: protected, LookupEnv: n.p.lookupEnv, Clock: n.clk,
 		Logger: n.rt.Logger(componentSecret), RotationFailures: meter.Node().Config.SecretRotationFail, Status: n.rt,
-	})
+	}
+	if err := n.remoteProviders(&rcfg); err != nil {
+		return refuse("%s: %w", setting.EnvVaultAddr, err)
+	}
+	n.res, err = resolver.NewResolver(rcfg)
 	if err != nil {
 		return refuse("%s: %w", setting.EnvSecretRoot, err)
 	}
 	if s.BindLoopback {
 		n.hosts = listener.LoopbackHosts(ctx)
 	}
+	return nil
+}
+
+// remoteProviders sets the remote secretRef providers of cfg
+// (docs/architecture/08-security-and-identity.md "Secrets"): kubernetes
+// on the in-cluster API client of the Pod the Node runs in, and vault on
+// the client the RURALZ_VAULT_* settings configure. Outside a Pod, or
+// without RURALZ_VAULT_ADDR, the provider is absent and its references
+// fail RZ-CFG-026 with the reason; an in-cluster configuration that
+// cannot be read is that reason too. A Vault client the settings cannot
+// build is an error.
+func (n *node) remoteProviders(cfg *resolver.Config) error {
+	log := n.rt.Logger(componentSecret)
+	client, err := kube.NewInCluster(kube.Options{LookupEnv: n.p.lookupEnv, Clock: n.clk, Logger: log})
+	if err == nil {
+		var secrets *kube.Secrets
+		if secrets, err = client.Secrets(); err == nil {
+			cfg.Kubernetes = secrets
+		}
+	}
+	if err != nil && !errors.Is(err, kube.ErrNotInCluster) {
+		cfg.KubernetesUnavailable = err
+	}
+	v := n.s.Vault
+	if v == nil {
+		return nil
+	}
+	vc, err := vault.New(vault.Config{
+		Addr: v.Addr, Roots: v.Roots, Method: vault.Method(v.Auth), AuthPath: v.AuthPath, Role: v.Role,
+		RoleIDFile: v.RoleIDFile, SecretIDFile: v.SecretIDFile, TokenFile: v.TokenFile,
+		Clock: n.clk, Logger: log,
+	})
+	if err != nil {
+		return err
+	}
+	cfg.Vault = vc
 	return nil
 }
 

@@ -848,15 +848,18 @@ func (m *mapper) declaredPath(n *schemaidx.Node, rel diag.Path) string {
 func (m *mapper) flushSecrets() {
 	for _, f := range m.order {
 		m.work.tick()
-		shape, ok := m.shapes[f.at.schema]
-		if !ok {
-			shape = m.secretShape(f.at.schema, 0)
-			m.shapes[f.at.schema] = shape
-		}
 		var msg string
 		if f.at.node == nil || f.at.node.Kind != tree.KindMap {
+			shape, ok := m.shapes[f.at.schema]
+			if !ok {
+				shape = m.secretShape(f.at.schema, 0, nil)
+				m.shapes[f.at.schema] = shape
+			}
 			msg = "a literal value is not allowed in a secret field; reference the secret as " + shape
 		} else {
+			// The shape follows the reference's own dispatch: a kubernetes
+			// or vault reference also needs its key.
+			shape := m.secretShape(f.at.schema, 0, f.at.node)
 			msg = "invalid secret reference: " + strings.Join(sortedCopy(f.reasons), "; ") + "; write it as " + shape
 		}
 		m.emit(CodeLiteral, f.at, f.at.pos, msg, "")
@@ -866,11 +869,22 @@ func (m *mapper) flushSecrets() {
 }
 
 // secretShape describes the required shape of a secret field from its
-// schema, members in schema order, such as "{secretRef: {provider, name}}".
-func (m *mapper) secretShape(n *schemaidx.Node, depth int) string {
+// schema, members in schema order, such as "{secretRef: {provider, name}}",
+// followed by the members the dispatch of inst, the field's instance
+// object when not nil, also requires, such as the key of a kubernetes
+// reference: "{secretRef: {provider, name, key}}".
+func (m *mapper) secretShape(n *schemaidx.Node, depth int, inst *tree.Node) string {
+	if inst != nil && inst.Kind == tree.KindMap {
+		n = n.Select(inst)
+	}
 	req := m.v.required(n.Def())
 	if len(req) == 0 {
 		req = n.Required()
+	}
+	for _, r := range n.Required() {
+		if !slices.Contains(req, r) {
+			req = append(req, r)
+		}
 	}
 	if len(req) == 0 {
 		return "a secretRef"
@@ -879,7 +893,11 @@ func (m *mapper) secretShape(n *schemaidx.Node, depth int) string {
 	for _, r := range req {
 		child, _ := n.Property(r)
 		if depth < 2 && len(child.Required()) > 0 {
-			parts = append(parts, r+": "+m.secretShape(child, depth+1))
+			var sub *tree.Node
+			if inst != nil && inst.Kind == tree.KindMap {
+				sub, _ = inst.Get(r)
+			}
+			parts = append(parts, r+": "+m.secretShape(child, depth+1, sub))
 			continue
 		}
 		parts = append(parts, r)

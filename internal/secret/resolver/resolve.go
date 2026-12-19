@@ -29,8 +29,12 @@ var errCanceled = errors.New("secret resolution canceled")
 // every new use. A file reference whose last poll failed also keeps its
 // cell, but its file is read again: a current value the new uses accept
 // becomes a pending value of the new Store, which Activate applies to the
-// shared cell (see retry and Resolver.settleLocked). Other references are
-// read now. Resolve is serialized with Activate and the poller.
+// shared cell (see retry and Resolver.settleLocked). A remote reference
+// takes its value from its secret's followed state when the active Store
+// references the secret, else from a read of the secret, which Resolve
+// runs first, with no lock held, once per secret, and which Activate then
+// follows from. Other references are read now. Resolve calls run one at a
+// time, serialized with Activate and the poller.
 func (r *Resolver) Resolve(ctx context.Context, uses []secret.Use) (secret.Store, diag.List) {
 	byRef := map[secret.Ref][]secret.Use{}
 	for _, u := range uses {
@@ -38,6 +42,9 @@ func (r *Resolver) Resolve(ctx context.Context, uses []secret.Use) (secret.Store
 	}
 	refs := slices.SortedFunc(maps.Keys(byRef), compareRefs)
 
+	r.resolveMu.Lock()
+	defer r.resolveMu.Unlock()
+	remoteReads := r.readRemote(ctx, r.planReads(refs))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rs := &resolution{r: r, byRef: byRef, now: r.clock.Now()}
@@ -49,7 +56,16 @@ func (r *Resolver) Resolve(ctx context.Context, uses []secret.Use) (secret.Store
 		uses:    make(map[secret.Ref][]useCheck, len(refs)),
 		refs:    refs,
 		checked: map[secret.Ref]uint64{},
+		reads:   map[groupKey]secret.Entries{},
 	}
+	defer func() {
+		// Reads no reference took serve nobody: clear them.
+		for key, res := range remoteReads {
+			if _, kept := st.reads[key]; !kept {
+				res.entries.Clear()
+			}
+		}
+	}()
 	files := map[string][]secret.Ref{} // clean name -> references
 	reads := map[string]*pendingRead{} // clean name -> references to read now
 	for _, ref := range refs {
@@ -62,6 +78,9 @@ func (r *Resolver) Resolve(ctx context.Context, uses []secret.Use) (secret.Store
 		}
 		if c, ok := active.cells[ref]; ok {
 			st.cells[ref] = c
+			if ref.Provider == providerKubernetes || ref.Provider == providerVault {
+				st.checked[ref] = c.load().version
+			}
 			if ref.Provider == providerFile {
 				name, _ := cleanName(ref.Name)
 				files[name] = append(files[name], ref)
@@ -96,7 +115,7 @@ func (r *Resolver) Resolve(ctx context.Context, uses []secret.Use) (secret.Store
 			p := pendingOf(reads, name)
 			p.fresh = append(p.fresh, ref)
 		case providerKubernetes, providerVault:
-			rs.failRef(ref, errPlanned)
+			rs.resolveRemote(ref, st, remoteReads)
 		default:
 			rs.failRef(ref, errProvider)
 		}
@@ -106,9 +125,13 @@ func (r *Resolver) Resolve(ctx context.Context, uses []secret.Use) (secret.Store
 		rs.readGroup(ctx, name, reads[name], st, pending)
 	}
 	if rs.diags.HasErrors() {
+		for _, e := range st.reads {
+			e.Clear()
+		}
 		rs.diags.Sort()
 		return nil, rs.diags
 	}
+	st.remotes = remoteGroups(refs)
 	if len(pending) > 0 {
 		st.pending.Store(&pending)
 	}

@@ -70,6 +70,13 @@ linters:
             - go.etcd.io/bbolt
             - google.golang.org/protobuf
             - oras.land/oras-go/v2
+            # client-go and the API modules it reads, with klog, whose
+            # output internal/kube routes to slog (catalog row "Service
+            # discovery"); the kube rule below confines them.
+            - k8s.io/api
+            - k8s.io/apimachinery
+            - k8s.io/client-go
+            - k8s.io/klog/v2
         banned:
           list-mode: lax
           files: ["$all"]
@@ -104,6 +111,11 @@ linters:
           deny:
             - pkg: github.com/redis/rueidis
               desc: rueidis is wrapped by internal/statestore/redis
+        kube:
+          files: ["$all", "!**/internal/kube/**"]
+          deny:
+            - pkg: k8s.io/
+              desc: client-go is wrapped by internal/kube
         connect:
           files: ["$all", "!**/internal/gen/proto/**", "!**/internal/controlstream/**"]
           deny:

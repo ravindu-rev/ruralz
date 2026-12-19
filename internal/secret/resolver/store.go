@@ -18,8 +18,9 @@ type cell struct {
 	ref secret.Ref
 	cur atomic.Pointer[cellValue]
 
-	// Poll state, guarded by Resolver.mu (file references only).
-	fp     fingerprint // of the last examination (read or failure)
+	// Poll state, guarded by Resolver.mu: of file references, and of
+	// remote ones but racy.
+	fp     fingerprint // of the last examination (read, observation or failure)
 	racy   bool        // the file changed too close to that read to trust fp
 	failed bool        // the last examination failed; the value is the last good one
 }
@@ -88,6 +89,11 @@ type store struct {
 	uses  map[secret.Ref][]useCheck
 	refs  []secret.Ref // sorted
 	files []fileGroup  // sorted by name
+	// remotes are the references to each remote secret, sorted by secret.
+	remotes []remoteRefs
+	// reads are the remote secrets this Store's Resolve read, which
+	// Activate follows from; guarded by Resolver.mu, emptied by Activate.
+	reads map[groupKey]secret.Entries
 
 	// pending holds the refused rotations this Store's uses accept, which
 	// Get returns instead of the shared cell's value until Activate
@@ -95,8 +101,8 @@ type store struct {
 	// immutable.
 	pending atomic.Pointer[map[secret.Ref]*pendingValue]
 
-	// checked is the version of each file reference's value last checked
-	// against this Store's uses; guarded by Resolver.mu.
+	// checked is the version of each file and remote reference's value
+	// last checked against this Store's uses; guarded by Resolver.mu.
 	checked map[secret.Ref]uint64
 }
 

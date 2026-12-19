@@ -158,15 +158,24 @@ func (r *Resolver) failLocked(ctx context.Context, c *cell, err error, fp finger
 		slog.String(catalog.KeyError, err.Error()))
 }
 
-// syncDegradedLocked raises secret_rotation_failed for every reference of
-// st whose last examination failed and clears it for every other one.
+// syncDegradedLocked raises secret_rotation_failed for every file and
+// remote reference of st whose last examination failed and clears it for
+// every other one.
 func (r *Resolver) syncDegradedLocked(st *store) {
+	raise := func(ref secret.Ref) {
+		if st.cells[ref].failed && !r.raised[ref] {
+			r.raised[ref] = true
+			r.setDegraded(pollSource(ref), true)
+		}
+	}
 	for _, g := range st.files {
 		for _, ref := range g.refs {
-			if st.cells[ref].failed && !r.raised[ref] {
-				r.raised[ref] = true
-				r.setDegraded(pollSource(ref), true)
-			}
+			raise(ref)
+		}
+	}
+	for _, g := range st.remotes {
+		for _, ref := range g.refs {
+			raise(ref)
 		}
 	}
 	for ref := range r.raised {

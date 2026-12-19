@@ -4545,20 +4545,56 @@
     },
     "SecretRef": {
       "additionalProperties": false,
-      "description": "SecretRef points to a secret held outside the Bundle.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "kubernetes"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "then": {
+            "required": [
+              "key"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "vault"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "then": {
+            "required": [
+              "key"
+            ]
+          }
+        }
+      ],
+      "description": "SecretRef points to a secret held outside the Bundle. A kubernetes or vault reference without key is RZ-CFG-005: a Secret or a Vault secret holds several entries.",
       "properties": {
         "key": {
-          "description": "Key selects a JSON member, Secret data key or Vault field; unused for env.",
+          "description": "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env.",
           "type": "string"
         },
         "name": {
-          "description": "Name is the variable, absolute file path, Kubernetes Secret or Vault path.",
+          "description": "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app.",
           "minLength": 1,
           "type": "string"
         },
         "provider": {
           "$ref": "#/$defs/SecretProvider",
-          "description": "Provider resolves the secret: env or file; kubernetes and vault are Planned (M2)."
+          "description": "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
         }
       },
       "required": [
