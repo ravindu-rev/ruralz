@@ -30,7 +30,9 @@
 //
 // Read sends GET /v1/<name>: name is the API path after /v1/, as `vault
 // read` takes it, such as secret/data/app for KV version 2 or
-// database/creds/app for a dynamic secret. A response whose data holds a
+// database/creds/app for a dynamic secret, never under auth/, sys/,
+// identity/ or cubbyhole/, Vault's own mounts, which hold the Node's
+// token and Vault's configuration. A response whose data holds a
 // data and a metadata object is KV version 2, and the values are its
 // data.data members, else the data members; only string members are
 // values, as a file reference's JSON member must be a string. A deleted or
@@ -136,7 +138,12 @@ var (
 	errNoClientToken  = errors.New("the login answered no client token")
 	errEmpty          = errors.New("the file is empty")
 	errPath           = errors.New("the Vault path has an empty, . or .. segment")
-	errMethod         = errors.New("unknown RURALZ_VAULT_AUTH method")
+	// errSystemPath is a path under one of Vault's own mounts, which hold
+	// the Node's token and Vault's configuration, never a Bundle's
+	// secrets: a reference to auth/token/lookup-self would otherwise
+	// resolve the Node's own token.
+	errSystemPath = errors.New("the Vault path is under auth/, sys/, identity/ or cubbyhole/, Vault's own mounts, which no secretRef reads")
+	errMethod     = errors.New("unknown RURALZ_VAULT_AUTH method")
 )
 
 // statusError is a Vault answer other than 2xx.
@@ -375,6 +382,9 @@ func readFile(name, setting string) (string, error) {
 }
 
 // apiPath returns the URL path of a Vault API path: each segment escaped.
+// A path under one of Vault's own mounts is refused (errSystemPath), so no
+// secretRef reads the Node's token or Vault's configuration
+// (docs/architecture/08-security-and-identity.md "Secrets" rule 5).
 func apiPath(name string) (string, error) {
 	name = strings.Trim(name, "/")
 	segs := strings.Split(name, "/")
@@ -383,6 +393,10 @@ func apiPath(name string) (string, error) {
 			return "", errPath
 		}
 		segs[i] = url.PathEscape(s)
+	}
+	switch segs[0] {
+	case "auth", "sys", "identity", "cubbyhole":
+		return "", errSystemPath
 	}
 	return strings.Join(segs, "/"), nil
 }

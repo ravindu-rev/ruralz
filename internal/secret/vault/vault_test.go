@@ -335,6 +335,28 @@ func TestReadFailures(t *testing.T) {
 	}
 }
 
+func TestReadRefusesVaultsOwnMounts(t *testing.T) {
+	// No reference reads Vault's own mounts: auth/token/lookup-self would
+	// resolve the Node's token, which a Bundle could then send to an
+	// origin it names. Nothing is sent for them.
+	h := newHarness(t, MethodKubernetes)
+	h.v.login("kubernetes", 3600, true)
+	for _, p := range []string{"auth/token/lookup-self", "/sys/mounts", "identity/entity/name/edge", "cubbyhole/response"} {
+		if _, err := h.c.Read(t.Context(), p); !errors.Is(err, errSystemPath) {
+			t.Errorf("Read(%q) = %v, want errSystemPath", p, err)
+		}
+	}
+	if r := h.v.requests(""); len(r) != 0 {
+		t.Errorf("Vault got %d requests for refused paths", len(r))
+	}
+	h.v.handle("GET /v1/secret/data/auth/app", func(vaultRequest) (int, any) {
+		return 200, kv2(map[string]any{"k": "v"})
+	})
+	if _, err := h.c.Read(t.Context(), "secret/data/auth/app"); err != nil {
+		t.Errorf("a KV secret named auth was refused: %v", err)
+	}
+}
+
 func TestReadLogsInAgainOnForbidden(t *testing.T) {
 	// A 403 logs in again and sends the request once more.
 	h := newHarness(t, MethodAppRole)
