@@ -4,7 +4,6 @@ The work left in the current milestone, M2 WASM + Control/GitOps, in build order
 
 | Step | Paths | Design |
 |---|---|---|
-| Example Plugins `header-rewrite`, `hmac-auth` and `consumer-counter`, each in Go (TinyGo) and Rust | `examples/plugins/`, `test/integration/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) |
 | `ruralz plugin` verbs and signed Plugin artifacts, signing keyless through Ruralz's own Fulcio and timestamp authority clients | `internal/cli/`, `internal/signing/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md), [CLI and API surface](../reference/01-cli-and-api-surface.md), [Tech stack](../engineering/01-tech-stack-and-libraries.md) |
 | gRPC and GraphQL study (R-1): gRPC proxying over `net/http` and the graphql-go-tools engine measured in `ruralzd`, the results written into the design | `docs/adr/0012-graphql-engine-graphql-go-tools.md`, `docs/architecture/07-multi-protocol.md` | [Multi-protocol](../architecture/07-multi-protocol.md), [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) |
 | Ruralz Control process: replicas, port 9902, replica join, leadership transfer, voter removal, backups encrypted to `backup.recipientFiles[]`, restore, upgrade finalize with `controlStore.finalizeAfter`; `ruralz control` verbs | `cmd/ruralz-control/`, `internal/control/`, `internal/cli/` | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md), [High availability and disaster recovery](../operations/04-high-availability-and-disaster-recovery.md) |

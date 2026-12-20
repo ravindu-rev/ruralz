@@ -127,8 +127,10 @@ type Topology struct {
 	ports map[int]bool // every port handed out
 	// held keeps the ports handed out bound until the teardown
 	// (freePort).
-	held       []*reuseport.Socket
-	stores     map[string]*StateStore
+	held   []*reuseport.Socket
+	stores map[string]*StateStore
+	// trusted are the CAs TrustCA added to the bundle, PEM.
+	trusted    [][]byte
 	mocks      []*mockup.Server
 	idps       []*mockidp.Server
 	sinks      []*otlpsink.Sink
@@ -274,13 +276,27 @@ func (t *Topology) ServerTLS(hosts ...string) (*tls.Config, error) {
 // loopbackHosts are the names a loopback server answers to.
 func loopbackHosts() []string { return []string{"localhost", "127.0.0.1", "::1"} }
 
-// writeBundle writes the SSL_CERT_FILE bundle: the harness's CA and every
-// State Store's.
+// TrustCA adds certPEM, the certificates of a CA a case runs a server
+// under, such as an OCI registry it serves Plugins from, to the
+// SSL_CERT_FILE bundle every Node trusts. A Node reads the bundle as it
+// starts, so the Nodes added afterwards trust the CA.
+func (t *Topology) TrustCA(certPEM []byte) error {
+	t.mu.Lock()
+	t.trusted = append(t.trusted, append([]byte(nil), certPEM...))
+	t.mu.Unlock()
+	return t.writeBundle()
+}
+
+// writeBundle writes the SSL_CERT_FILE bundle: the harness's CA, every
+// State Store's, and the CAs of TrustCA.
 func (t *Topology) writeBundle() error {
 	b := append([]byte(nil), t.ca.CertPEM...)
 	t.mu.Lock()
 	for _, s := range t.stores {
 		b = append(b, s.caPEM...)
+	}
+	for _, pem := range t.trusted {
+		b = append(b, pem...)
 	}
 	t.mu.Unlock()
 	tmp := t.bundle + ".tmp"

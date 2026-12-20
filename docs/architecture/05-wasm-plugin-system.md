@@ -461,7 +461,15 @@ Each PDK exports the four required functions, so a Plugin author exports only th
 | AssemblyScript, C, Zig | Community PDKs from this specification | None from Ruralz | Any | Not planned | Specification and conformance suite |
 | Python | None selected | None | None | Not planned (OQ-wasm-plugin-system-11) | Revisit after M3 |
 
-Example Plugins, Planned (M2), ship under `examples/plugins/`, each in Go (TinyGo) and Rust: `header-rewrite` sets a request header from a config field; `hmac-auth` verifies an HMAC request signature with a secret config field and the crypto Host Functions; and `consumer-counter` keeps a per-Consumer counter on `rzplg:` State Store keys. The integration tests build each and run it against `ruralzd`.
+Example Plugins, Planned (M2), ship under `examples/plugins/`, each in Go (TinyGo) and Rust, with a README whose Plugin and Policy YAML the integration tests run:
+
+| Example | Config | Behavior | Capabilities |
+|---|---|---|---|
+| `header-rewrite` | `name`, an RFC 9110 token, and `value`, both required | `onRequestHeaders` sets request header `name` to `value`, replacing any value the client sent; a header the host refuses to write cannot decide, so `failureMode` applies | `request.headers.write`, `log.write` |
+| `hmac-auth` | `key`, an `x-ruralz-key` HS256 field with operation `hmac`, so the key never enters guest memory; `toleranceSeconds`, 1 to 3600, default 300 | `onRequestBody` checks `x-signature-timestamp`, Unix seconds, against `clock_now` within the tolerance, and compares `x-signature`, the hexadecimal HMAC-SHA256 of `<timestamp>.<body>` under the key, in constant time; a missing, stale or wrong signature gets 401 through `response_send`. Its Policy is in the `auth` class | `request.headers.read`, `request.body.read`, `crypto.use`, `clock.read`, `response.send` |
+| `consumer-counter` | `windowSeconds`, 1 to 86400, default 60 | Behind an authentication Policy, `onRequestHeaders` increments, by `state_incr`, the `rzplg:` key of the Consumer's name, which expires `windowSeconds` after the Consumer's first request, and keeps the count in the request's context; `onResponse` answers it in `x-consumer-count`. A request without a Consumer, or one the State Store cannot count, gets no header | `consumer.read`, `state.write`, `context.use`, `response.headers.write`, `log.write` |
+
+The Go builds also need `clock.read`, `random.read` and `log.write`, which the TinyGo runtime's WASI imports request, so each README's Plugin grants the Capabilities of both builds. Each Go example is a module of its own, whose `replace` directive points at `sdk/go`; the Rust examples are the crates of one Cargo workspace in `examples/plugins`, with the PDK's pinned toolchain and a committed `Cargo.lock`. The integration suite `test/integration/plugins` builds each, pushes it as a signed artifact and runs it on `ruralzd` ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)).
 
 ## Developer experience and test harness
 

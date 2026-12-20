@@ -1,0 +1,23 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+
+# The Rust example Plugins, each a cdylib built for a wasm32 target:
+#   cargo build --release --target wasm32-unknown-unknown
+
+[workspace]
+resolver = "3"
+members = ["header-rewrite/rust", "hmac-auth/rust", "consumer-counter/rust"]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+ruralz-pdk = { path = "../../sdk/rust", features = ["allocator", "panic-handler"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

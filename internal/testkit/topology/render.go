@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost/configschema"
 )
 
 // DefaultAdminPort is the admin.port of a Gateway that sets none.
@@ -74,8 +75,11 @@ func DisplayRevision(digest string) string {
 // renderBundle builds the Node's test render of src: listener ports and
 // admin.port become free loopback ports, the same for a listener name
 // across renders, and every secretRef a file reference under the Node's
-// secret root that keeps its key. src is a rendered Bundle in the
-// restricted YAML profile holding exactly one Gateway.
+// secret root that keeps its key: those of the typed SecretValue and
+// SecretRef fields, and those a plugin Policy's config holds at the fields
+// its Plugin's configSchema marks, which the Node resolves alike. src is a
+// rendered Bundle in the restricted YAML profile holding exactly one
+// Gateway.
 func (n *Node) renderBundle(ctx context.Context, src []byte) (*Render, error) {
 	docs, diags, err := profile.Parse(ctx, src, 1, "bundle.yaml", profile.FormatYAML, profile.Options{})
 	if err != nil {
@@ -90,6 +94,22 @@ func (n *Node) renderBundle(ctx context.Context, src []byte) (*Render, error) {
 	}
 	r := &Render{}
 	seen := map[string]bool{}
+	// rewrite moves the reference ref under the secret root, unless the
+	// test keeps it as authored.
+	rewrite := func(ref *tree.Node) error {
+		if n.authored(text(ref, "provider"), text(ref, "name"), text(ref, "key")) {
+			return nil
+		}
+		sr, err := n.rewriteRef(ref)
+		if err != nil {
+			return err
+		}
+		if !seen[sr.Ref] {
+			seen[sr.Ref] = true
+			r.Secrets = append(r.Secrets, sr)
+		}
+		return nil
+	}
 	roots := make([]*tree.Node, 0, len(docs))
 	gateways := 0
 	for _, d := range docs {
@@ -122,16 +142,8 @@ func (n *Node) renderBundle(ctx context.Context, src []byte) (*Render, error) {
 			if !ok || ref.Kind != tree.KindMap {
 				return schemaidx.ErrSkipChildren
 			}
-			if n.authored(text(ref, "provider"), text(ref, "name"), text(ref, "key")) {
-				return schemaidx.ErrSkipChildren
-			}
-			sr, err := n.rewriteRef(ref)
-			if err != nil {
+			if err := rewrite(ref); err != nil {
 				return err
-			}
-			if !seen[sr.Ref] {
-				seen[sr.Ref] = true
-				r.Secrets = append(r.Secrets, sr)
 			}
 			return schemaidx.ErrSkipChildren
 		}
@@ -141,6 +153,9 @@ func (n *Node) renderBundle(ctx context.Context, src []byte) (*Render, error) {
 	}
 	if gateways != 1 {
 		return nil, fmt.Errorf("topology: %s: the rendered Bundle holds %d Gateways, want exactly one to rewrite", n.name, gateways)
+	}
+	if err := pluginConfigRefs(roots, rewrite); err != nil {
+		return nil, fmt.Errorf("topology: %s: %w", n.name, err)
 	}
 	// The parsed tree still holds the rendered Bundle's "$${" escapes, since
 	// substitution never runs on it, so it is written verbatim: the default
@@ -157,6 +172,85 @@ func (n *Node) renderBundle(ctx context.Context, src []byte) (*Render, error) {
 		return nil, fmt.Errorf("topology: %s: test digest: %w", n.name, err)
 	}
 	return r, nil
+}
+
+// pluginConfigRefs calls fn on every secretRef a plugin Policy's config
+// holds at a field its Plugin's configSchema marks x-ruralz-secret or
+// x-ruralz-key (configschema.Fields), the values a Node resolves before
+// rz_configure. A configSchema the host refuses marks nothing here: the
+// Node refuses its Plugin anyway.
+func pluginConfigRefs(roots []*tree.Node, fn func(ref *tree.Node) error) error {
+	marked := map[string][]configschema.Field{}
+	for _, root := range roots {
+		spec, ok := root.Get("spec")
+		if text(root, "kind") != "Plugin" || !ok {
+			continue
+		}
+		meta, ok := root.Get("metadata")
+		cs, has := spec.Get("configSchema")
+		if !ok || !has {
+			continue
+		}
+		schema, ok := cs.JSONValue().(map[string]any)
+		if !ok {
+			continue
+		}
+		if fields, err := configschema.Fields(schema); err == nil {
+			marked[text(meta, "name")] = fields
+		}
+	}
+	for _, root := range roots {
+		spec, ok := root.Get("spec")
+		if text(root, "kind") != "Policy" || !ok || text(spec, "type") != "plugin" {
+			continue
+		}
+		cfg, ok := spec.Get("config")
+		if !ok {
+			continue
+		}
+		for _, f := range marked[text(spec, "plugin")] {
+			err := visitPath(cfg, f.Path, func(v *tree.Node) error {
+				if v.Kind != tree.KindMap {
+					return nil
+				}
+				if ref, ok := v.Get("secretRef"); ok && ref.Kind == tree.KindMap {
+					return fn(ref)
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// visitPath calls fn on every value n holds at a configschema.Field path:
+// member names, "[]" for every list element and "{}" for every member.
+func visitPath(n *tree.Node, path []string, fn func(*tree.Node) error) error {
+	if len(path) == 0 {
+		return fn(n)
+	}
+	switch {
+	case path[0] == "[]" && n.Kind == tree.KindList:
+		for _, it := range n.Items {
+			if err := visitPath(it, path[1:], fn); err != nil {
+				return err
+			}
+		}
+	case path[0] == "{}" && n.Kind == tree.KindMap:
+		for _, m := range n.Members {
+			if err := visitPath(m.Value, path[1:], fn); err != nil {
+				return err
+			}
+		}
+	case n.Kind == tree.KindMap:
+		if v, ok := n.Get(path[0]); ok {
+			return visitPath(v, path[1:], fn)
+		}
+	}
+	return nil
 }
 
 // rewritePorts gives every listener of the Gateway gw its Node port and

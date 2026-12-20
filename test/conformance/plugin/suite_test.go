@@ -17,7 +17,7 @@
 // state that never crosses requests, a Plugin without credentials.read
 // that cannot read authorization, and the scaffold guests activating. A
 // PDK whose toolchain is missing skips, unless RURALZ_TEST_PDK_TOOLCHAINS
-// is required, as in CI.
+// is required, as in CI (internal/testkit/pluginbuild).
 package plugin
 
 import (

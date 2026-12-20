@@ -6,8 +6,8 @@
 # release.yml runs it again on the main commit it releases, through
 # workflow_call. Its jobs run in order, each after the one before passed:
 #   ci           make lint (golangci-lint with .golangci.yml, gofumpt and
-#                goimports, on the module and the Go PDK, cargo fmt and
-#                clippy on the Rust workspaces, actionlint with the pinned
+#                goimports, on the module, the Go PDK and the Go example
+#                Plugins, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned
 #                shellcheck, and the buf rules checks: buf format, buf
 #                lint, buf breaking against origin/main and the newest
 #                release tags, and the generated protobuf code), make dco

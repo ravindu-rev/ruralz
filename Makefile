@@ -38,7 +38,9 @@ TINYGO := $(BIN)/tinygo
 # reads it from the directory cargo runs in, so recipes cd there. The
 # guests build only for the wasm32 targets.
 RUST_PDK := sdk/rust
-RUST_WORKSPACES := $(RUST_PDK) test/conformance/plugin/testdata/rust
+RUST_WORKSPACES := $(RUST_PDK) examples/plugins test/conformance/plugin/testdata/rust
+# The Go example Plugins, each a module of its own built for wasip1.
+GO_EXAMPLES := $(wildcard examples/plugins/*/go)
 RUST_TARGETS := wasm32-unknown-unknown wasm32v1-none
 
 BINARIES := ruralzd ruralz-control ruralz
@@ -165,13 +167,14 @@ $(COSIGN): scripts/install-tools.sh
 $(TINYGO): scripts/install-tools.sh
 	bash scripts/install-tools.sh tinygo
 
-lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module and on the Go PDK for the host and wasip1, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate
+lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate
 	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) fmt --diff ./...
 	$(GOLANGCI_LINT) run ./...
 	cd sdk/go && $(GOLANGCI_LINT) fmt --diff ./...
 	cd sdk/go && $(GOLANGCI_LINT) run ./...
 	cd sdk/go && GOOS=wasip1 GOARCH=wasm $(GOLANGCI_LINT) run ./...
+	for d in $(GO_EXAMPLES); do (cd $$d && $(GOLANGCI_LINT) fmt --diff ./... && GOOS=wasip1 GOARCH=wasm $(GOLANGCI_LINT) run ./...); done
 	for ws in $(RUST_WORKSPACES); do (cd $$ws && cargo fmt --check); done
 	cd $(RUST_PDK) && cargo clippy --locked --all-targets --all-features -- -D warnings
 	for ws in $(RUST_WORKSPACES); do for t in $(RUST_TARGETS); do \
@@ -186,6 +189,7 @@ lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PRO
 fmt: $(GOLANGCI_LINT) $(BUF) ## Rewrite files with gofumpt and goimports, the Rust workspaces with cargo fmt, and the protos with buf format
 	$(GOLANGCI_LINT) fmt ./...
 	cd sdk/go && $(GOLANGCI_LINT) fmt ./...
+	for d in $(GO_EXAMPLES); do (cd $$d && $(GOLANGCI_LINT) fmt ./...); done
 	for ws in $(RUST_WORKSPACES); do (cd $$ws && cargo fmt); done
 	$(BUF) format --write
 

@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
 // Tests for the Nodes part of the process harness
@@ -179,6 +180,66 @@ spec:
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the harness wrote %s for an authored reference (%v)", p, err)
 		}
+	}
+}
+
+// A plugin Policy's config holds secretRefs at the fields its Plugin's
+// configSchema marks x-ruralz-secret or x-ruralz-key, which a Node
+// resolves like a typed SecretValue: the test render moves those under the
+// secret root, in arrays too, and leaves a {secretRef: ...} object at an
+// unmarked field, which is data the guest receives.
+func TestTestRenderRewritesPluginConfigSecretRefs(t *testing.T) {
+	topo := standinTopology(t)
+	o := nodeOptions(t, topo)
+	o.Bundle = []byte(testBundle + `---
+apiVersion: ruralz/v1alpha1
+kind: Plugin
+metadata:
+  name: signer
+spec:
+  image: registry.test/signer@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  abi: ruralz.plugin.v1
+  phases: [onRequestHeaders]
+  capabilities: [crypto.use]
+  configSchema:
+    type: object
+    properties:
+      token: {x-ruralz-secret: true}
+      keys:
+        type: array
+        items:
+          type: object
+          properties:
+            key:
+              x-ruralz-key: {algorithm: HS256, operations: [hmac]}
+      plain: {type: object}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: sign
+spec:
+  type: plugin
+  plugin: signer
+  config:
+    token: {secretRef: {provider: file, name: /etc/ruralz/plugin/token}}
+    keys:
+      - key: {secretRef: {provider: file, name: /etc/ruralz/plugin/k1}}
+      - key: {secretRef: {provider: file, name: /etc/ruralz/plugin/k2}}
+    plain: {secretRef: {provider: file, name: /etc/ruralz/plugin/data}}
+`)
+	o.NoWait = true
+	n := addNodes(t, topo, 1, o)[0]
+	for _, ref := range []string{"file:/etc/ruralz/plugin/token", "file:/etc/ruralz/plugin/k1", "file:/etc/ruralz/plugin/k2"} {
+		if path, ok := n.SecretPath(ref); !ok || !strings.HasPrefix(path, n.SecretRoot()+string(filepath.Separator)) {
+			t.Errorf("the marked %s maps to %q (%v), want a file under the secret root", ref, path, ok)
+		}
+	}
+	if path, ok := n.SecretPath("file:/etc/ruralz/plugin/data"); ok {
+		t.Errorf("the unmarked field's object moved to %s, want it left as data", path)
+	}
+	if !bytes.Contains(n.Render().Bytes, []byte("/etc/ruralz/plugin/data")) {
+		t.Error("the test render lost the unmarked field's object")
 	}
 }
 
@@ -367,6 +428,26 @@ func TestNodeEnvironment(t *testing.T) {
 	one := addNodes(t, single, 1, nodeOptions(t, single))[0]
 	if m := waitLine(t, one, `standin: env GOMAXPROCS=(\S*) `); m[1] != "" {
 		t.Errorf("a lone Node got GOMAXPROCS=%q, want the Go default", m[1])
+	}
+}
+
+// TrustCA adds a case's CA to the SSL_CERT_FILE bundle beside the
+// harness's own, for the Nodes added afterwards.
+func TestTrustCA(t *testing.T) {
+	topo := standinTopology(t)
+	ca, err := pki.NewCA(pki.CAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := topo.TrustCA(ca.CertPEM); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(topo.bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, topo.CA().CertPEM) || !bytes.Contains(b, ca.CertPEM) {
+		t.Errorf("the bundle holds the harness CA %v and the trusted CA %v, want both", bytes.Contains(b, topo.CA().CertPEM), bytes.Contains(b, ca.CertPEM))
 	}
 }
 
