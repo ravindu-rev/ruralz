@@ -131,6 +131,10 @@ type Options struct {
 	// catalog.Families(), Ruralz Gateway's. Ruralz Control registers
 	// catalog.ProcessFamilies and catalog.ControlFamilies.
 	Families []catalog.Family
+	// LeaderOnly names the families only a leader exports, such as Ruralz
+	// Control's leader series: hidden until Lead, and between Unlead and
+	// the next Lead.
+	LeaderOnly []string
 }
 
 // maxStripes is the stripe cap.
@@ -276,6 +280,13 @@ func New(o Options) (*Registry, error) {
 	}
 	if err := r.buildNode(); err != nil {
 		return nil, err
+	}
+	for _, name := range o.LeaderOnly {
+		f := r.byName[name]
+		if f == nil || f.role != roleNode || len(f.fixed) != 1 {
+			return nil, fmt.Errorf("%w: leader-only %s is not a Node-wide family", errCatalog, name)
+		}
+		f.hidden = true
 	}
 	r.reserveFixedStripes()
 	r.rtSamples = []metrics.Sample{
@@ -531,6 +542,59 @@ func (r *Registry) Gauge(name string, values ...string) (emit.Gauge, error) {
 		return nil, fmt.Errorf("%w: %s is not a gauge", ErrNotNodeFamily, name)
 	}
 	return g.shared.gauge(i), nil
+}
+
+// Lead starts a leadership term of the leader-only families names
+// (docs/architecture/10-observability.md "Control plane observability"):
+// each is exported again, its series anew at 0 with the term's start
+// time, and the handles already returned record into them.
+func (r *Registry) Lead(names ...string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clk.Now()
+	for _, name := range names {
+		f, err := r.leaderFamily(name)
+		if err != nil {
+			return err
+		}
+		old := f.fixed[0]
+		g := r.newGroup(f, groupSpec{key: old.key, striped: old.striped, start: now})
+		g.state = stFixed
+		g.shared = old.shared
+		g.shared.retarget(g)
+		f.fixed[0] = g
+		f.dirty = true
+		f.hidden = false
+	}
+	return nil
+}
+
+// Unlead ends a leadership term: the leader-only families names export
+// nothing until the next Lead.
+func (r *Registry) Unlead(names ...string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, name := range names {
+		f, err := r.leaderFamily(name)
+		if err != nil {
+			return err
+		}
+		f.hidden = true
+	}
+	return nil
+}
+
+// leaderFamily resolves a Node-wide family for Lead and Unlead; r.mu is
+// held.
+func (r *Registry) leaderFamily(name string) (*family, error) {
+	f := r.byName[name]
+	if f == nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownFamily, name)
+	}
+	if f.role != roleNode || len(f.fixed) != 1 || f.layout != layoutValues {
+		return nil, fmt.Errorf("%w: %s", ErrNotNodeFamily, name)
+	}
+	return f, nil
 }
 
 // Histogram returns the handle of one label set of a Node-wide histogram

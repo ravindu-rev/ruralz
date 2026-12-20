@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
+	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
@@ -59,6 +61,8 @@ type Options struct {
 	StopNotify func(c chan<- os.Signal)
 	// Dial opens join's connections; nil is a net.Dialer.
 	Dial join.Dialer
+	// Prompt asks for a step-up TOTP code; nil prompts on a terminal.
+	Prompt func(ctx context.Context, prompt string) (string, error)
 }
 
 // notify returns the configured signal registration.
@@ -94,7 +98,10 @@ func Specs(o Options) []command.Spec {
 		},
 		{Path: []string{"control", "backup"}, Summary: "Snapshot the Control Store and Node revocation list", Planned: "M2"},
 		{Path: []string{"control", "restore"}, Summary: "Restore into an empty deployment", Planned: "M2"},
-		{Path: []string{"control", "finalize"}, Summary: "Finalize a Ruralz Control upgrade", Planned: "M2"},
+		{
+			Path: []string{"control", "finalize"}, Summary: "Finalize a Ruralz Control upgrade", Help: finalizeHelp,
+			New: func() command.Command { return &finalizeCommand{opts: o} },
+		},
 		{Path: []string{"control", "confirm"}, Summary: "Confirm the restore hold", Planned: "M2"},
 	}
 }
@@ -115,6 +122,42 @@ peer key there, redeems the one-time join token from --join-token-file at
 fingerprint, and stores the certificate chain, the peer CA and the
 server ID the leader assigned. --advertise is the replica's own peer
 address, which its certificate names.`
+
+// finalizeHelp is ruralz control finalize's help.
+const finalizeHelp = `Commits the Control Store's version advance through POST
+/api/v1/control-store/finalize once every replica runs the new minor,
+the soak has passed and every replica reported its snapshot; an admin
+action with step-up, for which it prompts for a TOTP code on a terminal.
+Refused with RZ-CP-021, it exits 2 naming the conditions that fail.`
+
+// finalizeCommand is ruralz control finalize.
+type finalizeCommand struct {
+	opts                       Options
+	control, tokenFile, caFile string
+}
+
+// Flags binds the flags.
+func (c *finalizeCommand) Flags(f *command.Flags) {
+	f.String(&c.control, "control", "URL", "", "The REST API base, such as https://control.example:8090 (required)", command.CompleteNone)
+	f.String(&c.tokenFile, "token-file", "PATH", "", "The API token (required)", command.CompleteFile)
+	f.String(&c.caFile, "ca-file", "PATH", "", "Extra trust anchors for the REST API", command.CompleteFile)
+}
+
+// Run finalizes.
+func (c *finalizeCommand) Run(ctx context.Context, sio command.IO, _ []string) error {
+	client, err := restclient.New(restclient.Config{URL: c.control, TokenFile: c.tokenFile, CAFile: c.caFile}, restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Version string `json:"version"`
+	}
+	if err := client.Call(ctx, http.MethodPost, "/api/v1/control-store/finalize", nil, &out); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(sio.Stdout, "finalized: the Control Store version is %s\n", command.Printable(out.Version))
+	return nil
+}
 
 // dataDir returns --data-dir, else RURALZ_DATA_DIR, else the default,
 // absolute.

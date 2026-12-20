@@ -628,6 +628,7 @@ Ruralz Control holds the keys to every Cluster, so it denies by default ([Contro
 
 Local accounts, TOTP, sessions and the seven roles follow [RBAC and SSO](04-control-plane-and-gitops.md#rbac-and-sso), Planned (M2); OIDC and SAML SSO for Ruralz Console is Planned (M5), free. Added rules:
 
+- Passwords are 12 to 128 characters, stored as PBKDF2-HMAC-SHA-256 with a 16-byte salt and 600,000 iterations (target); TOTP is RFC 6238 with HMAC-SHA-1, 6 digits and a 30-second step, one step of drift either way, each code accepted once, its secret sealed under the key-encryption key. Sessions, API tokens, step-up and sign-in throttling follow [API summary](04-control-plane-and-gitops.md#api-summary).
 - Nobody edits their own bindings or approves their own change.
 - `auditor` reads the audit log without write roles; `viewer` gets none.
 - `ruralz bundle push` skips review, so it is off by default under `requireApproval`.
@@ -700,6 +701,7 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `session.created`, `token.created` | An operator signs in; an API token is issued |
 | `session.failed` | Sign-in failures, aggregated per minute |
 | `session.revoked` | A session or token is revoked |
+| `user.changed` | A local account is created or deleted |
 | `rbac.binding.changed` | A role binding changes |
 | `source.changed`, `crd.changed` | A Git source, credential reference or CRD changes |
 | `revision.recorded`, `revision.pushed` | A Revision is built and signed, or pushed by `ruralz bundle push` |
@@ -716,7 +718,10 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `control.backup.created`, `control.restored` | A backup completes or is downloaded; a restore completes |
 | `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |
 | `control.ca.created` | The first serve of an empty Control Store creates or loads a CA |
+| `control.join-token.issued` | A join token is minted |
 | `control.replica.joined` | A join token is redeemed: the leader records the pending member |
+| `control.replica.removed` | A voter or pending member is removed and its peer certificates revoked |
+| `control.leadership.transferred` | Leadership is moved off a replica on request, audited before it starts; a transfer that fails adds a failure entry |
 | `control.finalized` | An upgrade is finalized, by an operator or the timed soak |
 | `sso.config.changed` | An SSO provider setting changes |
 

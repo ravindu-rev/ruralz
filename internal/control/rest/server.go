@@ -1,0 +1,516 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// Package rest is Ruralz Control's REST API on 8090
+// (docs/architecture/04-control-plane-and-gitops.md "API summary",
+// docs/reference/01-cli-and-api-surface.md "REST API on 8090"): versioned
+// under /api/v1/, described by api/openapi/ruralz-control-v1.yaml, every
+// request authenticated by a session cookie, an API token or the
+// bootstrap credential and authorized against the operation registry.
+// Errors are RFC 9457 problem documents with an RZ-CP code and the
+// request ID. Writes, and reads of the leader's own state, run on the
+// leader: a follower forwards them over the 8092 ruralz-forward class and
+// the leader authenticates the original credential again.
+package rest
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/control/access"
+	"github.com/ravindu-rev/ruralz/internal/control/join"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+)
+
+// Headers and cookies of the API.
+const (
+	// HeaderRequestID carries every response's request ID.
+	HeaderRequestID = "X-Request-Id"
+	// HeaderCSRF echoes the CSRF cookie on a session's writes.
+	HeaderCSRF = "X-Ruralz-CSRF"
+	// HeaderTOTP carries a step-up TOTP code.
+	HeaderTOTP = "X-Ruralz-TOTP"
+	// headerForwardedFor is the client address a follower saw, trusted
+	// only on a forwarded connection.
+	headerForwardedFor = "X-Ruralz-Forwarded-For"
+	// CookieSession and CookieCSRF are the session's cookies.
+	CookieSession = "ruralz-session"
+	CookieCSRF    = "ruralz-csrf"
+	// MaxBody bounds a request body (target).
+	MaxBody = 1 << 20
+	// realm is the WWW-Authenticate challenge of a 401.
+	challenge = `Bearer realm="ruralz-control"`
+)
+
+// Store is what the API needs of the Control Store.
+type Store interface {
+	ServerID() controlstore.ServerID
+	View(fn func(controlstore.View)) error
+	Propose(ctx context.Context, p controlstore.Proposal) (controlstore.Result, error)
+	Content(ctx context.Context, d controlstore.Digest) (controlstore.Object, error)
+	Leader() (controlstore.ServerID, string)
+	LeaderInfo() int64
+	LiveReports() []raft.LiveReport
+	FinalizeStatus() (controlstore.FinalizeStatus, error)
+	Finalize(ctx context.Context, audit []byte) error
+	RemoveVoter(ctx context.Context, id controlstore.ServerID, audit []byte) error
+	TransferLeadership(ctx context.Context, from controlstore.ServerID) error
+	DialLeader(ctx context.Context) (net.Conn, error)
+}
+
+// Options configure a Server.
+type Options struct {
+	Store  Store
+	Access *access.Directory
+	Joiner *join.Joiner
+	// Meter holds ruralz_control_api_requests_total and
+	// ruralz_control_auth_failures_total.
+	Meter *aggregate.Registry
+	// Clock times sign-in throttling and audit entries; nil is
+	// clock.Real().
+	Clock  clock.Clock
+	Logger *slog.Logger
+	// Advertise is this replica's peer address, which join tokens the
+	// leader mints name.
+	Advertise string
+	// OpenAPI is the API's OpenAPI document.
+	OpenAPI []byte
+}
+
+// Server serves the REST API.
+type Server struct {
+	o        Options
+	mux      *http.ServeMux
+	ops      map[string]Operation
+	handlers map[string]handler
+	requests map[string][]emit.Counter
+	authFail emit.Counter
+	throttle *throttle
+
+	fwdLn  *connListener
+	fwdSrv *http.Server
+	fwdWG  sync.WaitGroup
+}
+
+// handler serves one operation.
+type handler func(w http.ResponseWriter, req *request) error
+
+// request is one authorized request.
+type request struct {
+	r         *http.Request
+	op        Operation
+	principal access.Principal
+	source    string
+	id        string
+}
+
+// who returns the request's principal for audit entries.
+func (q *request) who() access.Who {
+	return access.Who{Actor: q.principal.Actor(), Role: q.op.Role, Source: q.source}
+}
+
+// New builds a Server.
+func New(o Options) (*Server, error) {
+	if o.Clock == nil {
+		o.Clock = clock.Real()
+	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	s := &Server{
+		o: o, mux: http.NewServeMux(), ops: map[string]Operation{}, requests: map[string][]emit.Counter{},
+		throttle: newThrottle(o.Clock),
+	}
+	s.handlers = map[string]handler{
+		"openapi.get": s.openAPI, "session.create": s.createSession, "session.delete": s.deleteSession,
+		"access.get": s.getAccess, "access.users.create": s.createUser, "access.users.delete": s.deleteUser,
+		"access.bindings.create": s.createBinding, "access.bindings.delete": s.deleteBinding,
+		"access.tokens.create": s.createToken, "access.tokens.delete": s.deleteToken,
+		"audit.list": s.listAudit, "audit.verify": s.verifyAudit, "audit.export": s.exportAudit,
+		"replicas.list": s.listReplicas, "replicas.create": s.createJoinToken, "replicas.delete": s.removeReplica,
+		"replicas.transfer": s.transferLeadership, "control-store.get": s.getControlStore, "control-store.finalize": s.finalize,
+	}
+	for _, op := range Operations() {
+		if s.handlers[op.Name] == nil {
+			return nil, fmt.Errorf("rest: operation %s has no handler", op.Name)
+		}
+		s.ops[op.Name] = op
+		s.mux.Handle(op.Method+" "+op.Path, opHandler{s: s, name: op.Name})
+	}
+	var err error
+	for _, name := range catalog.ControlOperations() {
+		for _, class := range []string{"1xx", "2xx", "3xx", "4xx", "5xx"} {
+			c, cerr := o.Meter.Counter(catalog.ControlAPIRequestsTotal, name, class)
+			if cerr != nil {
+				return nil, fmt.Errorf("rest: %w", cerr)
+			}
+			s.requests[name] = append(s.requests[name], c)
+		}
+	}
+	if s.authFail, err = o.Meter.Counter(catalog.ControlAuthFailuresTotal); err != nil {
+		return nil, fmt.Errorf("rest: %w", err)
+	}
+	s.fwdLn = newConnListener()
+	s.fwdSrv = &http.Server{
+		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, true) }),
+		ReadHeaderTimeout: readHeaderTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(o.Logger.Handler(), slog.LevelDebug),
+	}
+	s.fwdWG.Go(func() { _ = s.fwdSrv.Serve(s.fwdLn) })
+	return s, nil
+}
+
+// HTTP bounds of forwarded requests.
+const (
+	readHeaderTimeout = 10 * time.Second
+	maxHeaderBytes    = 256 << 10
+)
+
+// TakeFailures returns and resets the sign-in failures counted since the
+// last call, which the leader audits once a minute as session.failed.
+func (s *Server) TakeFailures() int { return s.throttle.takeMinute() }
+
+// Close stops serving forwarded requests.
+func (s *Server) Close() {
+	_ = s.fwdSrv.Close()
+	s.fwdWG.Wait()
+}
+
+// opHandler is a mux route's operation: the mux matches it, fills the
+// request's path values and runs the pipeline's operation half.
+type opHandler struct {
+	s    *Server
+	name string
+}
+
+// ServeHTTP runs the operation with the request state serve stored.
+func (h opHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	st, ok := r.Context().Value(stateKey{}).(*state)
+	if !ok {
+		return
+	}
+	st.name = h.name
+	h.s.run(w, r, st)
+}
+
+// stateKey keys the request state in the context.
+type stateKey struct{}
+
+// state is one request's pipeline state across the mux.
+type state struct {
+	id        string
+	name      string
+	forwarded bool
+}
+
+// ServeHTTP serves one request.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.serve(w, r, false) }
+
+// statusWriter records the response status.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Flush flushes a streamed response.
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// serve runs the pipeline: match, place, authenticate, check CSRF,
+// authorize, step up, handle; forwarded requests come from a replica.
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
+	st := &state{id: newRequestID(), name: "_unmatched", forwarded: forwarded}
+	sw := &statusWriter{ResponseWriter: w}
+	sw.Header().Set(HeaderRequestID, st.id)
+	defer func() { s.count(st.name, sw.status) }()
+	h, pattern := s.mux.Handler(r)
+	if _, ok := h.(opHandler); !ok {
+		status := http.StatusNotFound
+		if pattern == "" && s.pathKnown(r) {
+			status = http.StatusMethodNotAllowed
+		}
+		s.problem(sw, st.id, status, errcode.Errorf(access.CodeInvalid, "no operation %s %s", r.Method, r.URL.Path))
+		return
+	}
+	s.mux.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), stateKey{}, st)))
+}
+
+// run serves a matched operation.
+func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
+	op := s.ops[st.name]
+	source := r.RemoteAddr
+	if st.forwarded {
+		if v := r.Header.Get(headerForwardedFor); v != "" {
+			source = v
+		}
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
+	if op.Placing == Leader && s.o.Store.LeaderInfo() != 1 {
+		if st.forwarded {
+			s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "this replica no longer leads"))
+			return
+		}
+		s.forward(w, r, st.id, source)
+		return
+	}
+	req := &request{r: r, op: op, source: source, id: st.id}
+	if !op.Public {
+		p, err := s.authenticate(r)
+		if err != nil {
+			s.problem(w, st.id, 0, err)
+			return
+		}
+		req.principal = p
+		if err := s.authorize(r.Context(), req); err != nil {
+			s.problem(w, st.id, 0, err)
+			return
+		}
+	}
+	if err := s.handlers[st.name](w, req); err != nil {
+		s.problem(w, st.id, 0, err)
+	}
+}
+
+// pathKnown reports whether any operation serves the request's path with
+// another method.
+func (s *Server) pathKnown(r *http.Request) bool {
+	for _, op := range s.ops {
+		probe := r.Clone(r.Context())
+		probe.Method = op.Method
+		if h, _ := s.mux.Handler(probe); h != nil {
+			if _, ok := h.(opHandler); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// count records the request in ruralz_control_api_requests_total.
+func (s *Server) count(name string, status int) {
+	class := status/100 - 1
+	if status == 0 {
+		class = 1
+	}
+	if c := s.requests[name]; class >= 0 && class < len(c) {
+		c[class].Add(0, 1)
+	}
+}
+
+// authenticate resolves the request's credential: a bearer API token or
+// bootstrap credential, else the session cookie.
+func (s *Server) authenticate(r *http.Request) (access.Principal, error) {
+	if values := r.Header.Values("Authorization"); len(values) > 0 {
+		if len(values) > 1 {
+			return access.Principal{}, errcode.Errorf(access.CodeAuthentication, "more than one Authorization field")
+		}
+		token, ok := strings.CutPrefix(values[0], "Bearer ")
+		if !ok || token == "" {
+			return access.Principal{}, errcode.Errorf(access.CodeAuthentication, "the Authorization field is not a bearer token")
+		}
+		return s.o.Access.AuthenticateBearer(token)
+	}
+	c, err := r.Cookie(CookieSession)
+	if err != nil {
+		return access.Principal{}, errcode.Errorf(access.CodeAuthentication, "no credential")
+	}
+	p, err := s.o.Access.AuthenticateSession(c.Value)
+	if err != nil {
+		return access.Principal{}, err
+	}
+	if unsafe(r.Method) && subtle.ConstantTimeCompare([]byte(r.Header.Get(HeaderCSRF)), []byte(p.CSRF)) != 1 {
+		return access.Principal{}, errcode.Errorf(access.CodeDenied, "a session's write needs the %s header matching the %s cookie", HeaderCSRF, CookieCSRF)
+	}
+	return p, nil
+}
+
+// unsafe reports whether a method writes.
+func unsafe(method string) bool {
+	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
+}
+
+// authorize checks the operation's role, a token's operation scope, the
+// bootstrap credential's operations, and step-up.
+func (s *Server) authorize(ctx context.Context, req *request) error {
+	p, op := req.principal, req.op
+	if p.Kind == access.KindBootstrap {
+		if !op.Bootstrap {
+			return errcode.Errorf(access.CodeDenied, "the bootstrap credential may not %s", op.Name)
+		}
+		return nil
+	}
+	if op.Role != "" && !p.Allows(op.Role, access.Global()) {
+		return errcode.Errorf(access.CodeDenied, "%s needs the %s role", op.Name, op.Role)
+	}
+	if !p.Admits(op.Name) {
+		return errcode.Errorf(access.CodeDenied, "the API token's scope does not admit %s", op.Name)
+	}
+	if !op.StepUp {
+		return nil
+	}
+	// A token whose operation scope names the operation stands in for
+	// step-up, as the replacement Job's does.
+	if p.Kind == access.KindToken && len(p.Operations) > 0 {
+		return nil
+	}
+	code := req.r.Header.Get(HeaderTOTP)
+	if code == "" {
+		return &stepUpError{}
+	}
+	if err := s.o.Access.StepUp(ctx, p.User, code); err != nil {
+		if c, _ := errcode.CodeOf(err); c == access.CodeAuthentication {
+			return &stepUpError{}
+		}
+		return err
+	}
+	return nil
+}
+
+// stepUpError is a missing or wrong step-up code: 403 RZ-CP-007 with
+// stepUp true.
+type stepUpError struct{}
+
+func (*stepUpError) Error() string { return "step-up TOTP required: a fresh code in " + HeaderTOTP }
+
+// problemDoc is the API's RFC 9457 problem document.
+type problemDoc struct {
+	Title     string `json:"title"`
+	Status    int    `json:"status"`
+	Code      string `json:"code"`
+	RequestID string `json:"requestId"`
+	Detail    string `json:"detail,omitempty"`
+	StepUp    bool   `json:"stepUp,omitempty"`
+}
+
+// problem writes err as a problem document; status zero derives it.
+func (s *Server) problem(w http.ResponseWriter, id string, status int, err error) {
+	doc := problemDoc{RequestID: id, Detail: err.Error()}
+	var su *stepUpError
+	code, _ := errcode.CodeOf(err)
+	switch {
+	case errors.As(err, &su):
+		code, doc.StepUp, status = access.CodeDenied, true, http.StatusForbidden
+	case errors.Is(err, access.ErrNotFound):
+		code, status = access.CodeInvalid, http.StatusNotFound
+	case errors.Is(err, access.ErrExists):
+		code, status = access.CodeInvalid, http.StatusConflict
+	case code == "" && errors.Is(err, controlstore.ErrInvalid):
+		code, status = access.CodeInvalid, http.StatusBadRequest
+	case code == "" && controlstore.CodeOf(err) != "":
+		code = controlstore.CodeOf(err)
+	case code == "":
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			code, status = access.CodeInvalid, http.StatusRequestEntityTooLarge
+		} else {
+			// A failure without a code is the Control Store's: no
+			// quorum or leader to complete the request.
+			code = controlstore.CodeNoLeader
+			if status == 0 {
+				status = http.StatusInternalServerError
+			}
+			s.o.Logger.Error("REST request failed", slog.String(catalog.KeyError, err.Error()))
+		}
+	}
+	if status == 0 {
+		status = statusOf(code)
+	}
+	doc.Code, doc.Status, doc.Title = code, status, http.StatusText(status)
+	h := w.Header()
+	h.Set("Content-Type", "application/problem+json")
+	if status == http.StatusUnauthorized {
+		h.Set("WWW-Authenticate", challenge)
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(doc)
+}
+
+// statusOf maps an RZ-CP code to its HTTP status.
+func statusOf(code string) int {
+	switch code {
+	case access.CodeInvalid:
+		return http.StatusBadRequest
+	case access.CodeAuthentication:
+		return http.StatusUnauthorized
+	case access.CodeDenied:
+		return http.StatusForbidden
+	case controlstore.CodeNoLeader, "RZ-CP-013", "RZ-CP-014":
+		return http.StatusServiceUnavailable
+	case "RZ-CP-019", controlstore.CodeFinalize:
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
+}
+
+// newRequestID returns 32 random hex digits.
+func newRequestID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// decode reads a strict JSON body: one value, no unknown member.
+func decode(r *http.Request, v any) error {
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return errcode.Errorf(access.CodeInvalid, "the request body: %v", err)
+	}
+	if dec.More() {
+		return errcode.Errorf(access.CodeInvalid, "the request body holds more than one value")
+	}
+	return nil
+}
+
+// writeJSON writes a JSON body.
+func writeJSON(w http.ResponseWriter, status int, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, err = w.Write(append(b, '\n'))
+	return err
+}

@@ -5,15 +5,21 @@ package control
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 
+	"github.com/ravindu-rev/ruralz/internal/buildinfo"
+	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -27,6 +33,7 @@ func (r *replica) leaderLoop(ctx context.Context) {
 		term, cancel := context.WithCancel(ctx)
 		var wg sync.WaitGroup
 		wg.Go(func() { r.leaderWork(term) })
+		wg.Go(func() { r.auditServices(term) })
 		select {
 		case <-lead.Lost():
 		case <-ctx.Done():
@@ -52,6 +59,7 @@ func (r *replica) leaderWork(ctx context.Context) {
 	steps := []leaderStep{
 		{"pin the trust root", r.pinRoot},
 		{"create the CAs", r.bootstrapCAs},
+		{"create the bootstrap credential", r.bootstrapCredential},
 		{"keep an online key", r.ensureOnlineKey},
 		{"rewrap under the key-encryption key", r.rewrap},
 		{"commit the process configuration audit entry", r.flushConfigAudit},
@@ -112,6 +120,68 @@ func (r *replica) pinRoot(ctx context.Context) error {
 		return err
 	}
 	return r.keys.PinRoot(ctx, root, entry)
+}
+
+// bootstrapCredential stores, on the first serve of an empty Control
+// Store, the bootstrap credential's hash: the one
+// bootstrap.adminCredentialFile holds, else a new one written readable
+// only by its user to ${RURALZ_DATA_DIR}/bootstrap-credential. A restore
+// or a later serve never creates one.
+func (r *replica) bootstrapCredential(ctx context.Context) error {
+	if !r.first {
+		return nil
+	}
+	if has, err := r.access.HasBootstrap(); err != nil || has {
+		return err
+	}
+	var cred string
+	var err error
+	if path := r.start.Bootstrap.AdminCredentialFile; path != "" {
+		if cred, err = readBootstrapCredential(path); err != nil {
+			return err
+		}
+	} else {
+		if cred, err = access.NewBootstrapCredential(rand.Reader); err != nil {
+			return err
+		}
+		if err := nodedir.WriteFileAtomic(r.dir.Root, bootstrapCredentialFile, []byte(cred+"\n"), nodedir.FilePerm); err != nil {
+			return err
+		}
+	}
+	return r.access.CreateBootstrap(ctx, cred, access.Who{Actor: audit.Actor{Kind: audit.ActorReplica, Name: r.id}})
+}
+
+// bootstrapCredentialFile is where the first serve writes the bootstrap
+// credential without bootstrap.adminCredentialFile.
+const bootstrapCredentialFile = "bootstrap-credential" //nolint:gosec // G101: a file name, not a credential.
+
+// readBootstrapCredential reads a bootstrap credential file.
+func readBootstrapCredential(path string) (string, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator's bootstrap.adminCredentialFile.
+	if err != nil {
+		return "", err
+	}
+	cred := strings.TrimSpace(string(b))
+	if !access.IsBootstrapCredential(cred) {
+		return "", fmt.Errorf("the credential is %s and the base64url of 32 bytes", access.BootstrapPrefix)
+	}
+	return cred, nil
+}
+
+// auditExporter builds the audit sink's exporter from audit.otlp, each
+// setting defaulting to telemetry.otlp's; none without an endpoint.
+func auditExporter(cfg *config.Config, serverID string) (*auditexport.Exporter, error) {
+	endpoint, caFile := cfg.Audit.OTLP.Endpoint, cfg.Audit.OTLP.CAFile
+	if endpoint == "" {
+		endpoint = cfg.Telemetry.OTLP.Endpoint
+	}
+	if caFile == "" {
+		caFile = cfg.Telemetry.OTLP.CAFile
+	}
+	if endpoint == "" {
+		return nil, nil
+	}
+	return auditexport.New(auditexport.Options{Endpoint: endpoint, CAFile: caFile, ServerID: serverID, Version: buildinfo.Get().Version})
 }
 
 // supplied returns the CAs process configuration supplies.

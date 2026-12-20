@@ -19,20 +19,24 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/api/openapi"
 	"github.com/ravindu-rev/ruralz/internal/adminauth"
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/control/signer"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
@@ -42,6 +46,7 @@ const (
 	componentControl = "control"
 	componentStore   = "controlstore"
 	componentAdmin   = "admin"
+	componentAPI     = "api"
 )
 
 // stopBound bounds closing the HTTP servers once the Control Store
@@ -67,13 +72,18 @@ type replica struct {
 	start *config.Config
 	cfg   atomic.Pointer[config.Config]
 
-	store  *raft.Store
-	keys   *keys.Custodian
-	ca     *pki.Authority
-	joiner *join.Joiner
-	auth   *adminauth.Authenticator
-	creds  *credentials
-	met    metrics
+	store    *raft.Store
+	keys     *keys.Custodian
+	ca       *pki.Authority
+	joiner   *join.Joiner
+	access   *access.Directory
+	rest     *rest.Server
+	exporter *auditexport.Exporter
+	auth     *adminauth.Authenticator
+	creds    *credentials
+	met      metrics
+	// first marks the first serve of an empty data directory.
+	first bool
 
 	api, stream, admin *http.Server
 	lns                []net.Listener
@@ -131,6 +141,12 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.first = first
+	if first && cfg.Bootstrap.AdminCredentialFile != "" {
+		if _, err := readBootstrapCredential(cfg.Bootstrap.AdminCredentialFile); err != nil {
+			return nil, refuse("bootstrap.adminCredentialFile: %w", err)
+		}
+	}
 	if r.rt, err = telemetry.New(telemetry.Options{ //nolint:contextcheck // the runtime's workers run on their own contexts until Shutdown, past the start.
 		Service: telemetry.ServiceControl, NodeID: r.id, Version: buildinfo.Get().Version, Stdout: stdout, Level: s.level, Clock: r.clk,
 	}); err != nil {
@@ -181,6 +197,16 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	}
 	r.ca = pki.New(r.store, r.keys, r.clk, r.id)
 	r.joiner = join.New(r.store, leadership{r.store}, r.ca, r.clk)
+	r.access = access.New(access.Options{Store: r.store, Sealer: r.keys, Clock: r.clk})
+	if r.exporter, err = auditExporter(cfg, r.id); err != nil {
+		return nil, refuse("%w", err)
+	}
+	if r.rest, err = rest.New(rest.Options{
+		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
+		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(),
+	}); err != nil {
+		return nil, err
+	}
 	r.creds.refreshPools(r.ca)
 	if err := r.serveHTTP(); err != nil {
 		return nil, err
@@ -303,6 +329,11 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 		JoinHandler: func(ctx context.Context, c *raft.PeerConn) {
 			if r.up.Load() {
 				r.joiner.Serve(ctx, c, c.RemoteAddr().String())
+			}
+		},
+		ForwardHandler: func(ctx context.Context, c *raft.PeerConn) {
+			if r.up.Load() {
+				r.rest.ForwardHandler()(ctx, c)
 			}
 		},
 		StatusHandler: r.handleStatus,
@@ -456,6 +487,12 @@ func (r *replica) abort(ctx context.Context) {
 		_ = ln.Close()
 	}
 	r.wg.Wait()
+	if r.rest != nil {
+		r.rest.Close()
+	}
+	if r.exporter != nil {
+		_ = r.exporter.Close()
+	}
 	if r.store != nil {
 		_ = r.store.Shutdown(sctx)
 	}

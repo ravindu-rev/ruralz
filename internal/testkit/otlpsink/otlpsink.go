@@ -92,8 +92,8 @@ func (s Signal) String() string {
 	return fmt.Sprintf("Signal(%d)", int(s))
 }
 
-// Mode is the sink's answer to export requests: Accept, Reject, Stall or
-// Down.
+// Mode is the sink's answer to export requests: Accept, Partial, Reject,
+// Stall or Down.
 type Mode interface{ mode() }
 
 // Accept records every export and answers OK.
@@ -112,15 +112,24 @@ type Reject struct {
 // closes.
 type Stall struct{}
 
+// Partial records every export and answers OK with a partial success
+// that rejects Rejected records with Message, as a collector refusing
+// part of a batch does.
+type Partial struct {
+	Rejected int64
+	Message  string
+}
+
 // Down stops the gRPC server: the listener closes, so dials are refused,
 // and live connections and in-flight exports end. Leaving Down listens on
 // the same address again.
 type Down struct{}
 
-func (Accept) mode() {}
-func (Reject) mode() {}
-func (Stall) mode()  {}
-func (Down) mode()   {}
+func (Accept) mode()  {}
+func (Partial) mode() {}
+func (Reject) mode()  {}
+func (Stall) mode()   {}
+func (Down) mode()    {}
 
 // String names the mode.
 func (Accept) String() string { return "accept" }
@@ -132,11 +141,14 @@ func (r Reject) String() string { return "reject(" + r.Code.String() + ")" }
 func (Stall) String() string { return "stall" }
 
 // String names the mode.
+func (Partial) String() string { return "partial" }
+
+// String names the mode.
 func (Down) String() string { return "down" }
 
 func validMode(m Mode) error {
 	switch m := m.(type) {
-	case Accept, Stall, Down:
+	case Accept, Stall, Down, Partial:
 		return nil
 	case Reject:
 		if m.Code == codes.OK {
@@ -403,7 +415,7 @@ func (s *Sink) admit(ctx context.Context) error {
 			return status.FromContextError(err).Err()
 		}
 		switch m := m.(type) {
-		case Accept:
+		case Accept, Partial:
 			return nil
 		case Reject:
 			msg := m.Message

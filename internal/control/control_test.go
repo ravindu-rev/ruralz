@@ -431,7 +431,7 @@ func TestStartRefuses(t *testing.T) {
 func TestJoinAndRenewal(t *testing.T) {
 	h := newHarness(t)
 	n1 := h.firstServe("")
-	tok, err := n1.r.joiner.Mint(t.Context(), n1.advertise(), nil)
+	tok, err := n1.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n1.advertise()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +544,7 @@ func TestStopTransfersLeadership(t *testing.T) {
 	n1 := h.firstServe("")
 	nodes := []*node{n1}
 	for range 2 {
-		tok, err := n1.r.joiner.Mint(t.Context(), n1.advertise(), nil)
+		tok, err := n1.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n1.advertise()})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -156,12 +156,15 @@ type family struct {
 	unmatchedStriped bool
 
 	// Registry state, guarded by Registry.mu.
-	groups        map[groupKey]*group
-	fixed         []*group
-	overflow      map[int8]*group
-	unmatched     *group
-	sorted        []*group
-	dirty         bool
+	groups    map[groupKey]*group
+	fixed     []*group
+	overflow  map[int8]*group
+	unmatched *group
+	sorted    []*group
+	dirty     bool
+	// hidden marks a leader-only family outside a leadership term, which
+	// exports nothing (guarded by Registry.mu).
+	hidden        bool
 	activeFolded  int
 	ceilingFolded int
 }

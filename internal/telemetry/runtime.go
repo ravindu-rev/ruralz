@@ -170,12 +170,14 @@ func (r *Runtime) build(o Options) error {
 	// (docs/architecture/10-observability.md "Control plane
 	// observability"), never a Node's; it keeps no degraded states.
 	var families []catalog.Family
+	var leaderOnly []string
 	if o.Service == ServiceControl {
 		families = append(catalog.ProcessFamilies(), catalog.ControlFamilies()...)
+		leaderOnly = catalog.ControlLeaderFamilies()
 	}
 	var err error
 	r.meter, err = aggregate.New(aggregate.Options{
-		Clock: r.clk, Stripes: o.Stripes, Codes: ids, Logger: r.log, ScopeVersion: o.Version, Families: families,
+		Clock: r.clk, Stripes: o.Stripes, Codes: ids, Logger: r.log, ScopeVersion: o.Version, Families: families, LeaderOnly: leaderOnly,
 	})
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)

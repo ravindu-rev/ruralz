@@ -496,3 +496,38 @@ func TestFollowerRefuses(t *testing.T) {
 		t.Errorf("Rotate on a follower = %v, want RZ-CP-004", err)
 	}
 }
+
+// TestSealedBytes stores secret bytes under the KEK, bound to their
+// purpose and ID, rewraps them with the keys, and deletes them.
+func TestSealedBytes(t *testing.T) {
+	r := newRig(t, Options{})
+	put, err := r.c.SealBytesOp("totp", "alice", []byte("secret-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.Propose(t.Context(), controlstore.Proposal{Ops: []controlstore.Op{put}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok, err := r.c.Bytes("totp", "alice"); err != nil || !ok || string(b) != "secret-bytes" {
+		t.Errorf("Bytes = %q, %v, %v", b, ok, err)
+	}
+	if _, ok, _ := r.c.Bytes("totp", "bob"); ok {
+		t.Error("Bytes found an absent record")
+	}
+	if _, err := r.c.SealBytesOp("online", "x", nil); err == nil {
+		t.Error("SealBytesOp took the online purpose")
+	}
+	next := r.with(t, Options{KEK: kek(t), PreviousKEK: r.kek})
+	if _, ok, err := next.Bytes("totp", "alice"); !ok || err != nil {
+		t.Fatalf("the previous KEK's bytes do not open: %v", err)
+	}
+	if n, err := next.Rewrap(t.Context(), nil); err != nil || n == 0 {
+		t.Fatalf("Rewrap = %d, %v", n, err)
+	}
+	if _, err := r.store.Propose(t.Context(), controlstore.Proposal{Ops: []controlstore.Op{next.DeleteSealedOp("totp", "alice")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := next.Bytes("totp", "alice"); ok {
+		t.Error("the deleted record is still stored")
+	}
+}

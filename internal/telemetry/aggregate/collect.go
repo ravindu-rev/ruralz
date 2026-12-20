@@ -195,6 +195,7 @@ type famSnap struct {
 	groups   []*group
 	retiring []bool
 	folded   int
+	hidden   bool
 }
 
 // snapshot copies, under the registry mutex, what the collection reads.
@@ -229,7 +230,7 @@ func (r *Registry) snapshot() ([]famSnap, map[funcKey]func() int64, [2]revisionI
 		for _, g := range f.sorted {
 			buf = append(buf, g.state == stRetiring)
 		}
-		out[f.idx] = famSnap{groups: f.sorted, retiring: buf[at:len(buf):len(buf)], folded: f.activeFolded + f.ceilingFolded}
+		out[f.idx] = famSnap{groups: f.sorted, retiring: buf[at:len(buf):len(buf)], folded: f.activeFolded + f.ceilingFolded, hidden: f.hidden}
 	}
 	r.retiringBuf = buf
 	infos := make(map[int]infoSeries, len(r.infos))
@@ -263,6 +264,9 @@ func (r *Registry) collect(c *collection, now time.Time) {
 	for _, f := range r.fams {
 		fd := &c.fams[f.idx]
 		fd.sums, fd.gauges, fd.hists = fd.sums[:0], fd.gauges[:0], fd.hists[:0]
+		if snaps[f.idx].hidden {
+			continue
+		}
 		switch f.layout {
 		case layoutRevisionInfo:
 			for i := range rev {

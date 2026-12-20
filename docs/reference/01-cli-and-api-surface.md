@@ -296,6 +296,8 @@ During a Zero-Downtime Upgrade the lock moves at Drain start; the CLI still awai
 
 `ruralz control join` runs on the new replica's host before `ruralz control serve`, on a `--data-dir` that holds no server ID, peer certificate or Control Store. It generates a key pair there and dials `--peer`, by default the peer the token names, pinned to the peer CA's SHA-256 fingerprint from the join token, as with Enrollment tokens, never unpinned; a follower names the leader, which it dials once more under the same pin. It redeems the one-time `admin` token from `--join-token-file`, issued by `/api/v1/replicas`, in `Join` with a certificate request for `--advertise`, the replica's own peer address, which the certificate names, then stores the certificate chain, the peer CA and the peer that answered beside the key, which stays local, and last the server ID the leader assigned and the address, printing both. `--advertise` and `--join-token-file` are required; a refused join or an unusable directory exits 2.
 
+`ruralz control finalize` calls `POST /api/v1/control-store/finalize` with `--control` and `--token-file`, prompting for a TOTP code on a terminal for the step-up, else exiting 2, and prints the new Control Store version; refused with `RZ-CP-021`, it exits 2 naming the conditions that fail.
+
 `Join` only issues the certificate and records a pending member; no voter set changes. When `ruralz control serve` on that directory first connects over 8092, the leader adds it as a non-voter, promoting it to voter once it reaches the leader's commit index, so quorum never counts a stopped replica ([Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)). `serve` bootstraps a cluster and creates or loads CAs only on an empty Control Store, never on a directory `join` or `restore` wrote.
 
 `ruralz control backup` writes a backup that the leader encrypts to every PEM public key that `backup.recipientFiles[]` names in Ruralz Control's [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration), so no `admin` token chooses a key and the command takes no recipient flag; the leader's online key signs it ([Backup, restore and `postgres`](../architecture/04-control-plane-and-gitops.md#backup-restore-and-postgres)). With `--revocation-list-file PATH` it also writes the Node revocation list, revoked `node.id`s and certificate serials, which the online key signs too.
@@ -544,12 +546,14 @@ The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v
 | `/api/v1/enrollment-tokens` | POST | One-time Enrollment token for one Cluster | `security-admin`, or a Cluster-scoped API token |
 | `/api/v1/trust` | GET, POST | Anchor sets, online key rotation | `admin`; anchor sets: `security-admin`; GET also the chart's replacement Job token |
 | `/api/v1/drift` | GET, POST | Drift records; re-deliver, quarantine | `operator` |
-| `/api/v1/audit` | GET | Entries, chain verification, export | `auditor`, also for reads |
+| `/api/v1/audit` with `/verify`, `/export` | GET | Entries newest first, `limit` (1 to 1,000, default 100) at a time from the `cursor` the previous page's `next` gives, filtered by `action`, `actor`, `since` and `until`; chain verification; NDJSON export oldest first | `auditor`, also for reads |
 | `/api/v1/changes` | POST | Ruralz Console write-back to Git | `editor` |
-| `/api/v1/replicas`, `/api/v1/replicas/{serverId}` | GET, POST, DELETE | Replica health; one-time join token; voter removal | `admin`; DELETE: step-up |
+| `/api/v1/replicas`, `/api/v1/replicas/{serverId}` with `/transfer` | GET, POST, DELETE | Replica health; one-time join token; voter removal; leadership transfer | `admin`; DELETE: step-up |
 | `/api/v1/control-store` with `/finalize`, `/confirm` | GET, POST | Control Store version, reported binary versions and snapshots, soak start, timed finalize, the restore hold with each Cluster's adopted digests; finalize; confirm the restore hold | `admin`, also for reads; finalize and confirm: step-up |
 | `/api/v1/revocations`, `/api/v1/revocations/{entryId}` | GET, POST, DELETE | Revocation entries of the signed revocation feed; POST refused at the Cluster's entry cap with `RZ-CP-022` | `security-admin`, also for reads; writes: step-up |
-| `/api/v1/access` | GET, POST, DELETE | Users, role bindings, API tokens | `admin`, also for reads |
+| `/api/v1/access`, `/api/v1/access/users`, `/api/v1/access/users/{name}`, `/api/v1/access/bindings`, `/api/v1/access/bindings/{id}`, `/api/v1/access/tokens`, `/api/v1/access/tokens/{id}` | GET, POST, DELETE | Users, role bindings, API tokens; a new user's TOTP enrollment URI and a new token appear once, in the creating answer | `admin`, also for reads; writes: step-up |
+| `/api/v1/session` | POST, DELETE | Sign in with user, password and TOTP code, or out | None to sign in |
+| `/api/v1/openapi.yaml` | GET | This API's OpenAPI document | Read only |
 | `/api/v1/backup` | GET, POST | Encrypted, signed backups; downloads audited | `admin`, also for reads |
 | `/api/v1/hooks/git` | POST | Forge webhook; triggers an authenticated fetch only | Per-source HMAC |
 
@@ -565,8 +569,8 @@ The ten [Configuration model](../architecture/02-configuration-model.md#kind-cat
 
 Conventions:
 
-- Errors are RFC 9457 problem documents with `requestId` and an `RZ-CP` or `RZ-CFG` `code`.
-- Digests in paths and bodies are full `sha256:<64 hex>` values; only `digestPrefix` takes 12 hex characters. Unknown request fields are rejected: RZ-CFG-006 for Bundle fields, else 400 (code: OQ-cli-and-api-surface-12).
+- Errors are RFC 9457 problem documents with `requestId`, which the `X-Request-Id` header of every answer carries, and an `RZ-CP` or `RZ-CFG` `code`; one that needs step-up adds `stepUp: true`.
+- Digests in paths and bodies are full `sha256:<64 hex>` values; only `digestPrefix` takes 12 hex characters. Unknown request fields are rejected: RZ-CFG-006 for Bundle fields, else 400 with `RZ-CP-025`, which also covers malformed JSON and bad parameters.
 - Collections list newest first, with a `next` cursor; Rollout, promotion and Node IDs are ULIDs.
 
 ### gRPC on 8091: `ruralz.control.v1.ControlStream`
@@ -593,7 +597,7 @@ Every surface denies by default; only `/healthz` and `/readyz` MAY be open (pack
 | Admin `/healthz`, `/readyz` | 9901, 9902 | None | None | Not applicable | 9902 Planned (M2) |
 | Admin `/metrics` | 9901, 9902 | Metrics or operator token, or client certificate, on every interface including loopback | Read-only | 401 RZ-AUTH-001 or RZ-AUTH-002 | 9902 Planned (M2) |
 | Admin `/debug/*`, `/config/dump`, `/tap` | 9901 (`/debug/*` also 9902) | Operator token or client certificate; off without an operator token | Read-only | Same | 9902 Planned (M2) |
-| REST API | 8090 | Session cookie (Ruralz Console) or API token, TLS 1.3 by default | Roles bound globally, per Environment or per Cluster; step-up TOTP for approvals, reverts, trust uploads and Access changes | 401 for failed authentication (code: OQ-cli-and-api-surface-12); `RZ-CP-007` for RBAC or separation-of-duties denials; audited | Planned (M2) |
+| REST API | 8090 | Session cookie (Ruralz Console) or API token, TLS 1.3 by default | Roles bound globally, per Environment or per Cluster; step-up TOTP for approvals, reverts, trust uploads and Access changes | 401 with `RZ-CP-026` for failed authentication; `RZ-CP-007` for RBAC or separation-of-duties denials; audited | Planned (M2) |
 | Forge webhook | 8090 `/api/v1/hooks/git` | Per-source HMAC | Triggers an authenticated fetch only | `RZ-CP-018` | Planned (M2) |
 | Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token whose issuer, audience and subject an `enrollment.serviceAccounts[]` entry of Ruralz Control's process configuration admits, over TLS with a pinned server CA (TB-5) | One Cluster: the token's, or the entry's `cluster`; a one-time token is consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled); lockout per source address and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | Planned (M2) |
 | Control Stream `Stream` (including renewal) | 8091 | Per-Node certificate (mTLS), the only source of `node.id` | That Node and its Cluster | `RZ-CP-002`, `RZ-CP-003` | Planned (M2) |
@@ -607,7 +611,7 @@ The CLI never sends a token in cleartext beyond loopback. Holding a token over `
 
 ### REST API
 
-Ruralz Console uses local accounts, TOTP and same-site, CSRF-protected session cookies, Planned (M2); OIDC and SAML SSO is Planned (M5), in the one build (P1). The CLI and CI send scoped, expiring API tokens an `admin` issues under Access. Approvers never approve a change they authored, committed, wrote back, pushed, started or requested, and nobody edits their own bindings. On step-up the CLI prompts for TOTP on a terminal, else exits 2 (OQ-cli-and-api-surface-5).
+Ruralz Console uses local accounts, TOTP and same-site, CSRF-protected session cookies, Planned (M2); OIDC and SAML SSO is Planned (M5), in the one build (P1). The CLI and CI send scoped, expiring API tokens an `admin` issues under Access ([API summary](../architecture/04-control-plane-and-gitops.md#api-summary) defines sessions, tokens, step-up and the operation registry). A REST caller takes `--control` and `--token-file`, a token file under the Node's rule read before any request, and `--ca-file` for extra trust anchors; it never sends the token in cleartext beyond loopback, testing the connected peer as with the admin API. Approvers never approve a change they authored, committed, wrote back, pushed, started or requested, and nobody edits their own bindings. On step-up the CLI prompts for TOTP on a terminal, else exits 2 (OQ-cli-and-api-surface-5).
 
 ### Control Stream
 
@@ -680,7 +684,6 @@ An invalid Bundle is 1 for `validate`, `render`, `build`, `export` and `audit`, 
 | OQ-cli-and-api-surface-4 | How does `ruralz node drain` reach a remote Control-mode Node? | (a) A Control Stream drain message behind a `nodes/{nodeId}/drain` action; (b) Local SIGTERM only (current); (c) Pod deletion only | control-plane-and-gitops | No |
 | OQ-cli-and-api-surface-5 | May an API token satisfy step-up, so pipelines can approve? | (a) No (current); (b) A short-lived approval token per record | security-and-identity | No |
 | OQ-cli-and-api-surface-6 | Which records does `ruralz ai cost` read? | (a) JSON access log records (proposed); (b) OpenTelemetry log exports; (c) Either, logging AI usage whatever `accessLog.when` selects | observability | No, until OQ-observability-3 decides |
-| OQ-cli-and-api-surface-12 | Which codes cover an invalid REST request and failed authentication? | (a) Two new `RZ-CP` codes (proposed); (b) Plain 400 and 401 | control-plane-and-gitops | No |
 | OQ-cli-and-api-surface-13 | How does `ruralz.test.v1` express gRPC, WebSocket, SSE, repeated requests and TLS or SNI targets? | (a) Additive `protocol`, `repeat`, `tls` members (proposed); (b) `ruralz.test.v2` | cli-and-api-surface | No |
 | OQ-cli-and-api-surface-18 | How does `ruralz bundle import openapi` map a document to a Bundle, and which limits bound its input? | (a) As built: a Gateway `edge` with one `http` listener on 8080; one Upstream per scheme, host and port of the first absolute server; one Route per operation, its path the server path joined with the operation's, exact, template or regex, named after `operationId`; files `ruralz.yaml`, `upstreams/` and `routes/`, or a one-file Bundle on standard output; one Bundle load's limits (current); (b) one Route per path item with all its methods; (c) import into an existing Bundle directory, adding Routes and Upstreams beside its `ruralz.yaml` | cli-and-api-surface | No |
 | OQ-cli-and-api-surface-19 | Should the import also generate Policies from the document? | (a) Routes and Upstreams only (current); (b) also a `validation.json-schema` Policy per operation with a JSON request body, its schema bundled into one draft 2020-12 document, a 3.0 schema converted (proposed); (c) (b), plus auth Policies from security schemes where the document names their issuer or key location | cli-and-api-surface | No |

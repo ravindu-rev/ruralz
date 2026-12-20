@@ -143,7 +143,7 @@ func (r *rig) serve(j *Joiner, leafOnly bool) string {
 // mint mints a token for peer.
 func (r *rig) mint(peer string) Token {
 	r.t.Helper()
-	tok, err := r.joiner.Mint(r.t.Context(), peer, []byte(`{"action":"control.joinToken.minted"}`))
+	tok, err := r.joiner.Mint(r.t.Context(), MintOptions{Peer: peer, Audit: func(string) ([]byte, error) { return []byte(`{"action":"control.joinToken.minted"}`), nil }})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestToken(t *testing.T) {
 			t.Error("the minting's audit entry did not commit")
 		}
 	})
-	if _, err := r.joiner.Mint(t.Context(), "nohost", nil); err == nil {
+	if _, err := r.joiner.Mint(t.Context(), MintOptions{Peer: "nohost"}); err == nil {
 		t.Error("Mint for a peer without a port passed")
 	}
 	bad := tok

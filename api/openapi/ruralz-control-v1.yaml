@@ -1,0 +1,705 @@
+openapi: 3.1.0
+info:
+  title: Ruralz Control REST API
+  version: v1
+  summary: The REST API of Ruralz Control on port 8090, additive within v1.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://control.example:8090
+security:
+  - session: []
+  - bearer: []
+tags:
+  - name: session
+  - name: access
+  - name: audit
+  - name: replicas
+  - name: control-store
+paths:
+  /api/v1/openapi.yaml:
+    get:
+      operationId: openapi.get
+      summary: This document.
+      x-ruralz-role: viewer
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The OpenAPI document.
+          content:
+            application/yaml:
+              schema:
+                type: string
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/session:
+    post:
+      operationId: session.create
+      tags: [session]
+      summary: Sign in with a password and a TOTP code; sets the session and CSRF cookies.
+      security: []
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionRequest"
+      responses:
+        "201":
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: session.delete
+      tags: [session]
+      summary: Sign out and clear the session cookies.
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      responses:
+        "204":
+          description: Signed out.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access:
+    get:
+      operationId: access.get
+      tags: [access]
+      summary: Users, role bindings and API tokens, without secrets.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The access state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Access"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/users:
+    post:
+      operationId: access.users.create
+      tags: [access]
+      summary: Create a local account; the answer carries its TOTP enrollment once.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserRequest"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserCreated"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/users/{name}:
+    delete:
+      operationId: access.users.delete
+      tags: [access]
+      summary: Delete an account with its bindings, API tokens and sessions.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Deleted.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/bindings:
+    post:
+      operationId: access.bindings.create
+      tags: [access]
+      summary: Bind a user to a role, globally or for one Environment or Cluster.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BindingRequest"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Binding"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/bindings/{id}:
+    delete:
+      operationId: access.bindings.delete
+      tags: [access]
+      summary: Delete a binding.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Deleted.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/tokens:
+    post:
+      operationId: access.tokens.create
+      tags: [access]
+      summary: Issue an API token; the answer carries the token once.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenRequest"
+      responses:
+        "201":
+          description: Issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenIssued"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/tokens/{id}:
+    delete:
+      operationId: access.tokens.delete
+      tags: [access]
+      summary: Revoke an API token.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Revoked.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/audit:
+    get:
+      operationId: audit.list
+      tags: [audit]
+      summary: Committed audit entries, newest first.
+      x-ruralz-role: auditor
+      x-ruralz-step-up: false
+      parameters:
+        - name: cursor
+          in: query
+          description: The sequence number below which the page starts, from the previous page's next.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - $ref: "#/components/parameters/Action"
+        - $ref: "#/components/parameters/Actor"
+        - $ref: "#/components/parameters/Since"
+        - $ref: "#/components/parameters/Until"
+      responses:
+        "200":
+          description: A page of entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/audit/verify:
+    get:
+      operationId: audit.verify
+      tags: [audit]
+      summary: Verify the hash chain of sealed segments and the unsealed entries after it.
+      x-ruralz-role: auditor
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The verification.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Verification"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/audit/export:
+    get:
+      operationId: audit.export
+      tags: [audit]
+      summary: Committed audit entries, oldest first, one JSON object per line.
+      x-ruralz-role: auditor
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Action"
+        - $ref: "#/components/parameters/Actor"
+        - $ref: "#/components/parameters/Since"
+        - $ref: "#/components/parameters/Until"
+      responses:
+        "200":
+          description: NDJSON of AuditEntry objects.
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/AuditEntry"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/replicas:
+    get:
+      operationId: replicas.list
+      tags: [replicas]
+      summary: Members and pending members with the leader's newest report of each.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The replicas.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Replicas"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: replicas.create
+      tags: [replicas]
+      summary: Mint a one-time join token naming the leader's peer address.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "201":
+          description: Minted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinToken"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/replicas/{serverId}:
+    delete:
+      operationId: replicas.delete
+      tags: [replicas]
+      summary: Remove a voter or pending member and revoke its peer certificates.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/ServerID"
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Removed.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/replicas/{serverId}/transfer:
+    post:
+      operationId: replicas.transfer
+      tags: [replicas]
+      summary: Move leadership off the named replica, a no-op unless it leads.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ServerID"
+      responses:
+        "204":
+          description: Transferred, or a no-op.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/control-store:
+    get:
+      operationId: control-store.get
+      tags: [control-store]
+      summary: The Control Store version, each reported binary version and snapshot, the soak and a timed finalize.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The finalize status.
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/control-store/finalize:
+    post:
+      operationId: control-store.finalize
+      tags: [control-store]
+      summary: Commit the version-advance entry; RZ-CP-021 names the failing conditions.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "200":
+          description: Finalized.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version:
+                    type: string
+        default:
+          $ref: "#/components/responses/Problem"
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: ruralz-session
+      description: A Ruralz Console session; writes echo the ruralz-csrf cookie in X-Ruralz-CSRF.
+    bearer:
+      type: http
+      scheme: bearer
+      description: An API token, rzapi1.<id>.<secret>, or the bootstrap credential, rzboot1.<secret>.
+  parameters:
+    TOTP:
+      name: X-Ruralz-TOTP
+      in: header
+      description: A fresh TOTP code of the acting user, for an operation that needs step-up.
+      schema:
+        type: string
+        pattern: "^[0-9]{6}$"
+    ServerID:
+      name: serverId
+      in: path
+      required: true
+      schema:
+        type: string
+    Action:
+      name: action
+      in: query
+      schema:
+        type: string
+    Actor:
+      name: actor
+      in: query
+      schema:
+        type: string
+    Since:
+      name: since
+      in: query
+      schema:
+        type: string
+        format: date-time
+    Until:
+      name: until
+      in: query
+      schema:
+        type: string
+        format: date-time
+  responses:
+    Problem:
+      description: An RFC 9457 problem document with an RZ-CP code.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    Problem:
+      type: object
+      required: [title, status, code, requestId]
+      properties:
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+          pattern: "^RZ-(CP|CFG)-[0-9]{3}$"
+        requestId:
+          type: string
+        detail:
+          type: string
+        stepUp:
+          type: boolean
+          description: True when the operation needs a fresh TOTP code in X-Ruralz-TOTP.
+    SessionRequest:
+      type: object
+      additionalProperties: false
+      required: [user, password, totp]
+      properties:
+        user:
+          type: string
+        password:
+          type: string
+        totp:
+          type: string
+    Session:
+      type: object
+      required: [user, expires]
+      properties:
+        user:
+          type: string
+        expires:
+          type: string
+          format: date-time
+    Scope:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [global, environment, cluster]
+        name:
+          type: string
+    Grant:
+      type: object
+      additionalProperties: false
+      required: [role, scope]
+      properties:
+        role:
+          type: string
+          enum: [viewer, operator, editor, approver, security-admin, admin, auditor]
+        scope:
+          $ref: "#/components/schemas/Scope"
+    Binding:
+      type: object
+      required: [id, user, role, scope]
+      properties:
+        id:
+          type: string
+        user:
+          type: string
+        role:
+          type: string
+        scope:
+          $ref: "#/components/schemas/Scope"
+    BindingRequest:
+      type: object
+      additionalProperties: false
+      required: [user, role, scope]
+      properties:
+        user:
+          type: string
+        role:
+          type: string
+        scope:
+          $ref: "#/components/schemas/Scope"
+    UserRequest:
+      type: object
+      additionalProperties: false
+      required: [name, password]
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+    UserCreated:
+      type: object
+      required: [name, totpUri]
+      properties:
+        name:
+          type: string
+        totpUri:
+          type: string
+    Token:
+      type: object
+      required: [id, user, grants, created]
+      properties:
+        id:
+          type: string
+        user:
+          type: string
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+        operations:
+          type: array
+          items:
+            type: string
+        created:
+          type: string
+          format: date-time
+        expires:
+          type: string
+          format: date-time
+    TokenRequest:
+      type: object
+      additionalProperties: false
+      required: [user]
+      properties:
+        user:
+          type: string
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+        operations:
+          type: array
+          items:
+            type: string
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+        never:
+          type: boolean
+    TokenIssued:
+      allOf:
+        - $ref: "#/components/schemas/Token"
+        - type: object
+          required: [token]
+          properties:
+            token:
+              type: string
+    Access:
+      type: object
+      required: [users, bindings, tokens]
+      properties:
+        users:
+          type: array
+          items:
+            type: object
+            required: [name, created]
+            properties:
+              name:
+                type: string
+              created:
+                type: string
+                format: date-time
+        bindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Binding"
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/Token"
+    AuditEntry:
+      type: object
+      required: [seq, index, at, sealed, entry]
+      properties:
+        seq:
+          type: integer
+        index:
+          type: integer
+        at:
+          type: string
+          format: date-time
+        sealed:
+          type: boolean
+        entry:
+          type: object
+          description: The audit entry, its canonical JSON.
+    AuditPage:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+        next:
+          type: string
+    Verification:
+      type: object
+      required: [ok, segments, entries, problems]
+      properties:
+        ok:
+          type: boolean
+        segments:
+          type: integer
+        entries:
+          type: integer
+        firstSeq:
+          type: integer
+        lastSeq:
+          type: integer
+        head:
+          type: string
+        problems:
+          type: array
+          items:
+            type: string
+    Replicas:
+      type: object
+      required: [replicas]
+      properties:
+        replicas:
+          type: array
+          items:
+            type: object
+            required: [serverId, address, membership, leader, configMatches]
+            properties:
+              serverId:
+                type: string
+              address:
+                type: string
+              membership:
+                type: string
+                enum: [voter, non-voter, pending]
+              leader:
+                type: boolean
+              binaryVersion:
+                type: string
+              appliedIndex:
+                type: integer
+              snapshotIndex:
+                type: integer
+              configDigest:
+                type: string
+              configMatches:
+                type: boolean
+              lastReport:
+                type: string
+                format: date-time
+    JoinToken:
+      type: object
+      required: [token, peer, expires]
+      properties:
+        token:
+          type: string
+        peer:
+          type: string
+        expires:
+          type: string
+          format: date-time

@@ -604,6 +604,20 @@ func (c *Custodian) SealOp(purpose, id string, priv *ecdsa.PrivateKey) (controls
 
 // PrivateKey returns a sealed key, and false when none is stored.
 func (c *Custodian) PrivateKey(purpose, id string) (*ecdsa.PrivateKey, bool, error) {
+	der, ok, err := c.Bytes(purpose, id)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	priv, err := parseP256(der)
+	if err != nil {
+		return nil, true, fmt.Errorf("keys: %s key %s: %w", purpose, id, err)
+	}
+	return priv, true, nil
+}
+
+// Bytes returns the plaintext of a sealed record, and false when none of
+// that purpose and ID is stored.
+func (c *Custodian) Bytes(purpose, id string) ([]byte, bool, error) {
 	var rec sealedRecord
 	var found bool
 	var decodeErr error
@@ -621,17 +635,32 @@ func (c *Custodian) PrivateKey(purpose, id string) (*ecdsa.PrivateKey, bool, err
 		return nil, false, nil
 	}
 	if decodeErr != nil {
-		return nil, true, fmt.Errorf("keys: %s key %s: %w", purpose, id, decodeErr)
+		return nil, true, fmt.Errorf("keys: sealed %s %s: %w", purpose, id, decodeErr)
 	}
-	der, err := c.open(purpose, id, rec.KEK, rec.Wrapped)
+	b, err := c.open(purpose, id, rec.KEK, rec.Wrapped)
 	if err != nil {
-		return nil, true, errcode.Wrap(CodeKeyUnavailable, fmt.Errorf("%s key %s: %w", purpose, id, err))
+		return nil, true, errcode.Wrap(CodeKeyUnavailable, fmt.Errorf("sealed %s %s: %w", purpose, id, err))
 	}
-	priv, err := parseP256(der)
+	return b, true, nil
+}
+
+// SealBytesOp returns the op storing secret bytes of a purpose, such as a
+// TOTP secret, wrapped under the KEK and bound to the purpose and ID,
+// replacing any record of both; Rewrap moves it as it moves keys.
+func (c *Custodian) SealBytesOp(purpose, id string, b []byte) (controlstore.Put, error) {
+	if purpose == "" || purpose == purposeOnline || strings.Contains(purpose, "/") || id == "" {
+		return controlstore.Put{}, fmt.Errorf("keys: purpose %q and ID %q", purpose, id)
+	}
+	wrapped, err := c.o.KEK.seal(purpose, id, b)
 	if err != nil {
-		return nil, true, fmt.Errorf("keys: %s key %s: %w", purpose, id, err)
+		return controlstore.Put{}, err
 	}
-	return priv, true, nil
+	return put(bucketKeys, prefixSealed+purpose+"/"+id, sealedRecord{Purpose: purpose, ID: id, Wrapped: wrapped, KEK: c.o.KEK.ID()}, controlstore.Cond{})
+}
+
+// DeleteSealedOp returns the op deleting a sealed record.
+func (c *Custodian) DeleteSealedOp(purpose, id string) controlstore.Delete {
+	return controlstore.Delete{Bucket: bucketKeys, Key: prefixSealed + purpose + "/" + id}
 }
 
 // Rewrap moves every key the previous KEK wrapped to the current KEK in

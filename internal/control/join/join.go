@@ -180,11 +180,22 @@ func New(store Store, lead Leadership, issuer Issuer, clk clock.Clock) *Joiner {
 	return &Joiner{store: store, lead: lead, issuer: issuer, clk: clk}
 }
 
-// Mint stores a new token for dialing peer, pinned to the peer CA,
-// committing auditEntry, the minting's audit entry, in the same entry,
-// and returns it.
-func (j *Joiner) Mint(ctx context.Context, peer string, auditEntry []byte) (Token, error) {
-	if _, err := pki.CheckAdvertise(peer); err != nil {
+// MintOptions describe a join token to mint.
+type MintOptions struct {
+	// Peer is the 8092 address the token tells the new replica to dial.
+	Peer string
+	// Audit builds the minting's audit entry for the token's ID; nil
+	// commits none.
+	Audit func(tokenID string) ([]byte, error)
+	// Extra returns an op to commit with the token, such as the bootstrap
+	// credential's record of it; nil adds none.
+	Extra func(tokenID string) (controlstore.Op, error)
+}
+
+// Mint stores a new token pinned to the peer CA, with its audit entry and
+// extra op in the same entry, and returns it.
+func (j *Joiner) Mint(ctx context.Context, o MintOptions) (Token, error) {
+	if _, err := pki.CheckAdvertise(o.Peer); err != nil {
 		return Token{}, fmt.Errorf("join: the peer: %w", err)
 	}
 	ca, err := j.issuer.CA(pki.KindPeer)
@@ -199,14 +210,25 @@ func (j *Joiner) Mint(ctx context.Context, peer string, auditEntry []byte) (Toke
 	if _, err := rand.Read(secret); err != nil {
 		return Token{}, err
 	}
-	t := Token{ID: id.String(), Secret: secret, Peer: peer, PeerCA: fingerprint(ca.Raw), Expires: j.clk.Now().UTC().Add(TokenLifetime)}
+	t := Token{ID: id.String(), Secret: secret, Peer: o.Peer, PeerCA: fingerprint(ca.Raw), Expires: j.clk.Now().UTC().Add(TokenLifetime)}
 	rec, err := json.Marshal(tokenRecord{Hash: hash(secret), Expires: t.Expires})
 	if err != nil {
 		return Token{}, err
 	}
 	ops := []controlstore.Op{controlstore.Put{Bucket: bucketTokens, Key: t.ID, Value: rec, Cond: controlstore.Cond{Absent: true}}}
-	if len(auditEntry) > 0 {
-		ops = append(ops, controlstore.AppendAudit{Entries: [][]byte{auditEntry}})
+	if o.Extra != nil {
+		op, err := o.Extra(t.ID)
+		if err != nil {
+			return Token{}, err
+		}
+		ops = append(ops, op)
+	}
+	if o.Audit != nil {
+		entry, err := o.Audit(t.ID)
+		if err != nil {
+			return Token{}, err
+		}
+		ops = append(ops, controlstore.AppendAudit{Entries: [][]byte{entry}})
 	}
 	if _, err := j.store.Propose(ctx, controlstore.Proposal{Ops: ops}); err != nil {
 		return Token{}, fmt.Errorf("join: mint: %w", err)

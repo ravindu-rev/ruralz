@@ -1,0 +1,233 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package rest
+
+import (
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/control/access"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
+)
+
+// openAPI serves the OpenAPI document.
+func (s *Server) openAPI(w http.ResponseWriter, _ *request) error {
+	w.Header().Set("Content-Type", "application/yaml")
+	w.WriteHeader(http.StatusOK)
+	_, err := w.Write(s.o.OpenAPI)
+	return err
+}
+
+// sessionRequest signs in.
+type sessionRequest struct {
+	User     string `json:"user"`
+	Password string `json:"password"`
+	TOTP     string `json:"totp"`
+}
+
+// sessionAnswer describes a new session.
+type sessionAnswer struct {
+	User    string    `json:"user"`
+	Expires time.Time `json:"expires"`
+}
+
+// createSession signs a user in, throttled per user and source address,
+// and sets the session and CSRF cookies.
+func (s *Server) createSession(w http.ResponseWriter, req *request) error {
+	var in sessionRequest
+	if err := decode(req.r, &in); err != nil {
+		return err
+	}
+	keys := keysOf(in.User, req.source)
+	if s.throttle.locked(keys) {
+		s.throttle.refused()
+		s.authFail.Add(0, 1)
+		return errcode.Errorf(access.CodeAuthentication, "sign-in is locked for a while after repeated failures")
+	}
+	secret, csrf, expires, err := s.o.Access.Login(req.r.Context(), in.User, in.Password, in.TOTP, req.source)
+	if err != nil {
+		if c, _ := errcode.CodeOf(err); c == access.CodeAuthentication {
+			s.throttle.fail(keys)
+		}
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: CookieSession, Value: secret, Path: "/", Expires: expires, MaxAge: int(access.SessionLifetime / time.Second),
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
+	})
+	// The CSRF cookie is read by Ruralz Console's script, which echoes it.
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: a double-submit CSRF cookie is readable by design; Secure and SameSite=Strict.
+		Name: CookieCSRF, Value: csrf, Path: "/", Expires: expires, MaxAge: int(access.SessionLifetime / time.Second),
+		Secure: true, SameSite: http.SameSiteStrictMode,
+	})
+	return writeJSON(w, http.StatusCreated, sessionAnswer{User: in.User, Expires: expires})
+}
+
+// deleteSession signs the session out and clears its cookies.
+func (s *Server) deleteSession(w http.ResponseWriter, req *request) error {
+	if req.principal.Kind != access.KindSession {
+		return errcode.Errorf(access.CodeInvalid, "only a session signs out; revoke an API token under Access")
+	}
+	c, err := req.r.Cookie(CookieSession)
+	if err != nil {
+		return errcode.Errorf(access.CodeAuthentication, "no session")
+	}
+	if err := s.o.Access.Logout(req.r.Context(), c.Value, req.source); err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{Name: CookieSession, Value: "", Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: CookieCSRF, Value: "", Path: "/", MaxAge: -1, Secure: true, SameSite: http.SameSiteStrictMode}) //nolint:gosec // G124: clears the double-submit CSRF cookie.
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// getAccess lists users, bindings and API tokens.
+func (s *Server) getAccess(w http.ResponseWriter, _ *request) error {
+	v, err := s.o.Access.List()
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, v)
+}
+
+// userRequest creates an account.
+type userRequest struct {
+	Name     string         `json:"name"`
+	Password string         `json:"password"`
+	Grants   []access.Grant `json:"grants"`
+}
+
+// userAnswer is a new account's TOTP enrollment, shown once.
+type userAnswer struct {
+	Name    string `json:"name"`
+	TOTPURI string `json:"totpUri"`
+}
+
+// createUser creates an account; the bootstrap credential creates only
+// global admin and security-admin accounts.
+func (s *Server) createUser(w http.ResponseWriter, req *request) error {
+	var in userRequest
+	if err := decode(req.r, &in); err != nil {
+		return err
+	}
+	if req.principal.Kind == access.KindBootstrap && !access.MayBootstrapCreate(in.Grants) {
+		return errcode.Errorf(access.CodeDenied, "the bootstrap credential creates only global admin and security-admin accounts")
+	}
+	uri, err := s.o.Access.CreateUser(req.r.Context(), in.Name, in.Password, in.Grants, req.who())
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, userAnswer{Name: in.Name, TOTPURI: uri})
+}
+
+// notSelf refuses a principal's change to its own account or bindings.
+func notSelf(req *request, user string) error {
+	if req.principal.User != "" && req.principal.User == user {
+		return errcode.Errorf(access.CodeDenied, "nobody edits their own bindings")
+	}
+	return nil
+}
+
+// deleteUser deletes an account.
+func (s *Server) deleteUser(w http.ResponseWriter, req *request) error {
+	name := req.r.PathValue("name")
+	if err := notSelf(req, name); err != nil {
+		return err
+	}
+	if err := s.o.Access.DeleteUser(req.r.Context(), name, req.who()); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// bindingRequest creates a binding.
+type bindingRequest struct {
+	User  string       `json:"user"`
+	Role  string       `json:"role"`
+	Scope access.Scope `json:"scope"`
+}
+
+// createBinding binds a user to a role.
+func (s *Server) createBinding(w http.ResponseWriter, req *request) error {
+	var in bindingRequest
+	if err := decode(req.r, &in); err != nil {
+		return err
+	}
+	if err := notSelf(req, in.User); err != nil {
+		return err
+	}
+	b, err := s.o.Access.CreateBinding(req.r.Context(), in.User, access.Grant{Role: in.Role, Scope: in.Scope}, req.who())
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, b)
+}
+
+// deleteBinding deletes a binding.
+func (s *Server) deleteBinding(w http.ResponseWriter, req *request) error {
+	id := req.r.PathValue("id")
+	b, ok, err := s.o.Access.Binding(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: binding %s", access.ErrNotFound, id)
+	}
+	if err := notSelf(req, b.User); err != nil {
+		return err
+	}
+	if _, err := s.o.Access.DeleteBinding(req.r.Context(), id, req.who()); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// tokenRequest issues an API token.
+type tokenRequest struct {
+	User       string         `json:"user"`
+	Grants     []access.Grant `json:"grants,omitempty"`
+	Operations []string       `json:"operations,omitempty"`
+	Days       int            `json:"days,omitempty"`
+	Never      bool           `json:"never,omitempty"`
+}
+
+// tokenAnswer carries the token, shown once, and its metadata.
+type tokenAnswer struct {
+	Token      string         `json:"token"`
+	ID         string         `json:"id"`
+	User       string         `json:"user"`
+	Grants     []access.Grant `json:"grants"`
+	Operations []string       `json:"operations,omitempty"`
+	Created    time.Time      `json:"created"`
+	Expires    time.Time      `json:"expires,omitzero"`
+}
+
+// createToken issues an API token.
+func (s *Server) createToken(w http.ResponseWriter, req *request) error {
+	var in tokenRequest
+	if err := decode(req.r, &in); err != nil {
+		return err
+	}
+	tok, meta, err := s.o.Access.CreateToken(req.r.Context(), access.TokenSpec{
+		User: in.User, Grants: in.Grants, Operations: in.Operations, Days: in.Days, Never: in.Never,
+	}, req.who())
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, tokenAnswer{
+		Token: tok, ID: meta.ID, User: meta.User, Grants: meta.Grants, Operations: meta.Operations, Created: meta.Created, Expires: meta.Expires,
+	})
+}
+
+// deleteToken revokes an API token.
+func (s *Server) deleteToken(w http.ResponseWriter, req *request) error {
+	if err := s.o.Access.DeleteToken(req.r.Context(), req.r.PathValue("id"), req.who()); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}

@@ -12,6 +12,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,7 +117,7 @@ func newLeader(t *testing.T) *leader {
 // tokenFile mints a token and writes it to a file.
 func (l *leader) tokenFile(t *testing.T) string {
 	t.Helper()
-	tok, err := l.joiner.Mint(t.Context(), l.addr, nil)
+	tok, err := l.joiner.Mint(t.Context(), join.MintOptions{Peer: l.addr})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,5 +219,44 @@ func TestJoinRefuses(t *testing.T) {
 		if code != command.ExitNoResult || !strings.Contains(errOut, tc.want) {
 			t.Errorf("%s: join = %d, %q; want 2 naming %q", name, code, errOut, tc.want)
 		}
+	}
+}
+
+// TestFinalize calls the finalize operation with step-up and prints the
+// new version; RZ-CP-021 exits 2.
+func TestFinalize(t *testing.T) {
+	const tok = "rzapi1.01JTOKEN0000000000000000AA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != "/api/v1/control-store/finalize" || r.Header.Get("Authorization") != "Bearer "+tok:
+			w.WriteHeader(http.StatusUnauthorized)
+		case fail:
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"status":409,"code":"RZ-CP-021","detail":"the soak runs until 2027-01-05"}`))
+		case r.Header.Get("X-Ruralz-TOTP") == "":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"status":403,"code":"RZ-CP-007","stepUp":true}`))
+		default:
+			_, _ = w.Write([]byte(`{"version":"0.3"}`))
+		}
+	}))
+	defer srv.Close()
+	tf := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tf, []byte(tok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := Options{Prompt: func(context.Context, string) (string, error) { return "654321", nil }}
+	code, out, errOut := run(t, o, nil, "control", "finalize", "--control", srv.URL, "--token-file", tf)
+	if code != command.ExitOK || out != "finalized: the Control Store version is 0.3\n" {
+		t.Errorf("finalize = %d, %q, %q", code, out, errOut)
+	}
+	fail = true
+	code, _, errOut = run(t, o, nil, "control", "finalize", "--control", srv.URL, "--token-file", tf)
+	if code != command.ExitNoResult || !strings.Contains(errOut, "RZ-CP-021") || !strings.Contains(errOut, "soak") {
+		t.Errorf("a refused finalize = %d, %q", code, errOut)
+	}
+	if code, _, errOut := run(t, o, nil, "control", "finalize", "--token-file", tf); code != command.ExitNoResult || !strings.Contains(errOut, "--control is required") {
+		t.Errorf("finalize without --control = %d, %q", code, errOut)
 	}
 }

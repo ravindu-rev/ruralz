@@ -13,6 +13,8 @@
 package audit
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -36,6 +38,27 @@ const (
 	// ActionFinalized: an upgrade was finalized, by an operator or the
 	// timed soak; the entry commits with the version advance.
 	ActionFinalized = "control.finalized"
+	// ActionJoinTokenIssued: a join token was minted.
+	ActionJoinTokenIssued = "control.join-token.issued"
+	// ActionReplicaRemoved: a voter or pending member was removed and its
+	// peer certificates revoked.
+	ActionReplicaRemoved = "control.replica.removed"
+	// ActionLeadershipTransferred: leadership moved off a replica on
+	// request.
+	ActionLeadershipTransferred = "control.leadership.transferred"
+	// ActionSessionCreated, ActionSessionFailed, ActionSessionRevoked:
+	// a sign-in, the sign-in failures of one minute, and a session or API
+	// token revoked.
+	ActionSessionCreated = "session.created"
+	ActionSessionFailed  = "session.failed"
+	ActionSessionRevoked = "session.revoked"
+	// ActionTokenCreated: an API token or the bootstrap credential was
+	// issued.
+	ActionTokenCreated = "token.created"
+	// ActionUserChanged: a local account was created or deleted.
+	ActionUserChanged = "user.changed"
+	// ActionBindingChanged: a role binding was created or deleted.
+	ActionBindingChanged = "rbac.binding.changed"
 )
 
 // Actor kinds.
@@ -86,4 +109,70 @@ func (e Entry) Encode() ([]byte, error) {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
 	return b, nil
+}
+
+// SegmentFormat is the content format of a sealed audit segment.
+const SegmentFormat = "ruralz.audit.v1"
+
+// Segment is a sealed audit segment's content: the oldest unsealed
+// entries FirstSeq to LastSeq, chained by Prev to the previous segment's
+// digest, empty for the first. Its bytes are the RFC 8785 canonical JSON
+// of Segment, and its digest the content object's.
+type Segment struct {
+	Prev     string        `json:"prev,omitempty"`
+	FirstSeq uint64        `json:"firstSeq"`
+	LastSeq  uint64        `json:"lastSeq"`
+	Entries  []SealedEntry `json:"entries"`
+}
+
+// SealedEntry is one entry of a segment: its sequence number, the Raft
+// index and time it committed at, and its bytes.
+type SealedEntry struct {
+	Seq   uint64          `json:"seq"`
+	Index uint64          `json:"index"`
+	At    time.Time       `json:"at"`
+	Data  json.RawMessage `json:"data"`
+}
+
+// EncodeSegment returns a segment's canonical bytes, after checking its
+// entries run from FirstSeq to LastSeq without a gap.
+func EncodeSegment(s Segment) ([]byte, error) {
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	for i := range s.Entries {
+		s.Entries[i].At = s.Entries[i].At.UTC()
+	}
+	b, err := signed.Canonical(s)
+	if err != nil {
+		return nil, fmt.Errorf("audit: %w", err)
+	}
+	return b, nil
+}
+
+// DecodeSegment reads a segment and checks its sequence.
+func DecodeSegment(b []byte) (Segment, error) {
+	var s Segment
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&s); err != nil {
+		return Segment{}, fmt.Errorf("audit: segment: %w", err)
+	}
+	if err := s.check(); err != nil {
+		return Segment{}, err
+	}
+	return s, nil
+}
+
+// check verifies the entries run from FirstSeq to LastSeq.
+func (s Segment) check() error {
+	if len(s.Entries) == 0 || s.Entries[0].Seq != s.FirstSeq || s.Entries[len(s.Entries)-1].Seq != s.LastSeq {
+		return errors.New("audit: a segment's entries do not span its sequence numbers")
+	}
+	for i := 1; i < len(s.Entries); i++ {
+		if s.Entries[i].Seq != s.Entries[i-1].Seq+1 {
+			return fmt.Errorf("audit: a segment skips from %d to %d", s.Entries[i-1].Seq, s.Entries[i].Seq)
+		}
+	}
+	return nil
 }

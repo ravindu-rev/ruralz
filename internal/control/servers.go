@@ -49,10 +49,9 @@ func (r *replica) serveHTTP() error {
 			ErrorLog: slog.NewLogLogger(r.rt.ErrorLog(component), slog.LevelDebug),
 		}
 	}
-	// 8090: the REST API and Ruralz Console arrive with their row; until
-	// then every path is 404, over TLS 1.3 (TB-6) with the server CA's
+	// 8090: the REST API over TLS 1.3 (TB-6) with the server CA's
 	// certificate or the operator's.
-	r.api = newServer(http.NotFoundHandler(), "api")
+	r.api = newServer(r.rest, componentAPI)
 	r.api.TLSConfig = &tls.Config{
 		MinVersion:     tls.VersionTLS13,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.api.get() },

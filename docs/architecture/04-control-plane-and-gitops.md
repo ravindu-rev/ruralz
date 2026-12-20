@@ -136,7 +136,7 @@ This file also names the [audit sink](10-observability.md#control-plane-observab
 
 #### Bootstrap credential
 
-The first `serve` on an empty Control Store stores the credential's hash and audits it. It is a bearer credential for exactly two things: creating the first `admin` and `security-admin` at `POST /api/v1/access`, each enrolling TOTP, and minting join tokens at `POST /api/v1/replicas`. It expires 24 hours after that `serve` (target), or once both users exist and every join token it minted is redeemed; each use is audited as the bootstrap principal. A restore or a later `serve` never imports one.
+The first `serve` on an empty Control Store stores the credential's hash and audits it as `token.created`. The credential is `rzboot1.` followed by the base64url of 32 random bytes; one `bootstrap.adminCredentialFile` holds must have that form, else the first serve refuses to start. It is a bearer credential for exactly two things: creating the first `admin` and `security-admin` at `POST /api/v1/access/users`, only global `admin` and `security-admin` bindings, each enrolling TOTP, and minting join tokens at `POST /api/v1/replicas`. It expires 24 hours after that `serve` (target), or once both users exist and every join token it minted is redeemed; each use is audited as the bootstrap principal. A restore or a later `serve` never imports one.
 
 ### Node process configuration
 
@@ -626,7 +626,26 @@ Resources are `environments` and `clusters` (read only), `promotions`, `revision
 | `GET /api/v1/control-store` | Control Store version, reported binary versions and snapshots, soak start, timed finalize; the restore hold with each Cluster's adopted digests | `admin` |
 | `POST /api/v1/control-store/finalize` | Commits the version-advance entry ([Finalizing an upgrade](#finalizing-an-upgrade)) | `admin` with step-up; audited |
 | `POST /api/v1/control-store/confirm` | Confirms the [restore hold](#backup-restore-and-postgres), so deliveries resume | `admin` with step-up; audited |
-| `POST /api/v1/access`, `POST /api/v1/replicas` with the bootstrap credential | First `admin` and `security-admin`; join tokens ([Bootstrap credential](#bootstrap-credential)) | Bootstrap principal; audited |
+| `POST /api/v1/access/users`, `POST /api/v1/replicas` with the bootstrap credential | First `admin` and `security-admin`; join tokens ([Bootstrap credential](#bootstrap-credential)) | Bootstrap principal; audited |
+
+The operation registry names every operation `<resource>.<verb>`: the `operation` value of `ruralz_control_api_requests_total`, which counts a request no operation matches as `_unmatched`, and an API token's scope names. Each runs where it is placed: a local operation reads the replica's committed state, and a leader operation, every write and every read of the leader's own state, runs on the leader, so a follower forwards it over the 8092 `ruralz-forward` class with the client address it saw, and the leader authenticates the original credential again; a replica that no longer leads answers a forwarded request `RZ-CP-004`.
+
+| Operation | Request | Role | Step-up | Placing |
+|---|---|---|---|---|
+| `openapi.get` | `GET /api/v1/openapi.yaml` | `viewer` | No | Local |
+| `session.create` | `POST /api/v1/session` | None | No | Leader |
+| `session.delete` | `DELETE /api/v1/session` | A session | No | Leader |
+| `access.get` | `GET /api/v1/access` | `admin` | No | Local |
+| `access.users.create`, `access.users.delete` | `POST /api/v1/access/users`, `DELETE /api/v1/access/users/{name}` | `admin`; create also the bootstrap credential | Yes | Leader |
+| `access.bindings.create`, `access.bindings.delete` | `POST /api/v1/access/bindings`, `DELETE /api/v1/access/bindings/{id}` | `admin` | Yes | Leader |
+| `access.tokens.create`, `access.tokens.delete` | `POST /api/v1/access/tokens`, `DELETE /api/v1/access/tokens/{id}` | `admin` | Yes | Leader |
+| `audit.list`, `audit.verify`, `audit.export` | `GET /api/v1/audit`, `/api/v1/audit/verify`, `/api/v1/audit/export` | `auditor` | No | Local |
+| `replicas.list`, `replicas.create` | `GET /api/v1/replicas`, `POST /api/v1/replicas` | `admin`; create also the bootstrap credential | No | Leader |
+| `replicas.delete` | `DELETE /api/v1/replicas/{serverId}` | `admin` | Yes | Leader |
+| `replicas.transfer` | `POST /api/v1/replicas/{serverId}/transfer` | `admin` | No | Leader |
+| `control-store.get`, `control-store.finalize` | `GET /api/v1/control-store`, `POST /api/v1/control-store/finalize` | `admin` | finalize | Leader |
+
+Requests authenticate with a session cookie, an API token or the bootstrap credential as a bearer token. A session starts at `POST /api/v1/session` with the user, password and a TOTP code: its cookie `ruralz-session`, 32 random bytes stored as a SHA-256 hash, is `HttpOnly`, `Secure` and `SameSite=Strict` and lasts 8 hours (target), and every write the session makes echoes the `ruralz-csrf` cookie, derived from the session, in `X-Ruralz-CSRF`, else `RZ-CP-007`. Ten sign-in failures within 10 minutes (target) for one user or one source address lock that key for 10 minutes (target); an attempt refused while locked counts `ruralz_control_auth_failures_total`, and the leader audits each minute's failures in one `session.failed` entry. An API token is `rzapi1.<id>.<secret>`, stored as the secret's hash, issued by an `admin` for one user with a subset of that user's bindings, which shrink with the user's, and optionally an operation scope; it lives 1 to 365 days, 90 by default (target), and only a scoped token may never expire. An operation that needs step-up takes a fresh TOTP code of the acting user, each code accepted once, in `X-Ruralz-TOTP`; without a valid one the answer is `RZ-CP-007` with `stepUp: true`, and a token whose operation scope names the operation stands in for it, as the replacement Job's does. Errors are problem documents whose `requestId` the `X-Request-Id` header also carries; a missing or failed credential is 401 `RZ-CP-026` and an invalid request 400 `RZ-CP-025`, 404 for an unknown resource, 409 for one that exists.
 
 Ports: 8090 REST API, Ruralz Console and webhooks; 8091 Control Stream and [Plugin pull relay](#plugin-pull-relay); 8092 peer layer, unused with `postgres`; 9902 admin. This document owns the `RZ-CP` registry (pack 8.6):
 
@@ -656,10 +675,12 @@ Ports: 8090 REST API, Ruralz Console and webhooks; 8091 Control Stream and [Plug
 | RZ-CP-022 | Revocation entry refused: the Cluster's entry cap is reached |
 | RZ-CP-023 | Rollback or revert target tombstoned: an older Revision that holds a revoked API key hash |
 | RZ-CP-024 | Anchor set or root link refused: its signature, order or content |
+| RZ-CP-025 | Invalid REST request: malformed JSON, an unknown field or a bad parameter (400) |
+| RZ-CP-026 | REST authentication failed: no, an invalid or an expired credential, or a locked sign-in (401) |
 
 ## Audit and security
 
-Every state change is audited, including logins, REST API writes, Enrollment, approvals, CRD changes with their Kubernetes user, and key rotations. Entries record actor, role, action, target, digests, source, result and time, and commit through Raft every 250 ms (target) before the write returns; the leader seals them into hash-chained segments of at most 4 MiB (target). The Control Store numbers committed entries in order; a seal moves the oldest unsealed entries into a segment object that chains to the previous segment and reaches a content quorum before the seal commits. Audit retention is `audit.retentionDays` in [process configuration](#process-configuration), an integer number of days, 365 by default (target), applied on reload: the leader prunes a sealed segment older than it only once a backup holds that segment, oldest first, at the moment the oldest held segment's newest entry passes the retention or a backup holding it is recorded. Export is OQ-control-plane-and-gitops-12.
+Every state change is audited, including logins, REST API writes, Enrollment, approvals, CRD changes with their Kubernetes user, and key rotations. Entries record actor, role, action, target, digests, source, result and time, and commit in the change's own Raft entry before the write returns; the leader seals them into hash-chained segments of at most 4 MiB (target), once the unsealed entries reach that size or the oldest is an hour old (target). A segment is the RFC 8785 canonical JSON of the previous segment's digest (`prev`, empty for the first), `firstSeq`, `lastSeq` and its `entries`, each with its `seq`, the Raft `index` and time it committed at and its `data`, in content format `ruralz.audit.v1`. The Control Store numbers committed entries in order; a seal moves the oldest unsealed entries into a segment object that chains to the previous segment and reaches a content quorum before the seal commits. Audit retention is `audit.retentionDays` in [process configuration](#process-configuration), an integer number of days, 365 by default (target), applied on reload: the leader prunes a sealed segment older than it only once a backup holds that segment, oldest first, at the moment the oldest held segment's newest entry passes the retention or a backup holding it is recorded. Export is OQ-control-plane-and-gitops-12.
 
 [Security and identity](08-security-and-identity.md) owns the full threat model; the sections above mitigate stolen Node certificates, compromised operator or editor accounts, tampered configuration and reconnect storms. Threats specific to Ruralz Control:
 

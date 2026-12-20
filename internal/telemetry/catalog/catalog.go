@@ -333,7 +333,45 @@ const (
 	ControlRaftCommitDurationSeconds = "ruralz_control_raft_commit_duration_seconds"
 	ControlConfigReloadsTotal        = "ruralz_control_config_reloads_total"
 	ControlConfigInfo                = "ruralz_control_config_info"
+	ControlAPIRequestsTotal          = "ruralz_control_api_requests_total"
+	ControlAuthFailuresTotal         = "ruralz_control_auth_failures_total"
+	ControlAuditEventsTotal          = "ruralz_control_audit_events_total"
+	ControlAuditExportLagEntries     = "ruralz_control_audit_export_lag_entries"
 )
+
+// ControlOperations returns the operation registry of the REST API
+// (docs/architecture/04-control-plane-and-gitops.md "API summary"), the
+// values of ruralz_control_api_requests_total{operation}: one name per
+// operation, <resource>.<verb>, and _unmatched for a request no operation
+// matches.
+func ControlOperations() []string {
+	return []string{
+		"_unmatched", "openapi.get", "session.create", "session.delete",
+		"access.get", "access.users.create", "access.users.delete", "access.bindings.create", "access.bindings.delete",
+		"access.tokens.create", "access.tokens.delete", "audit.list", "audit.verify", "audit.export",
+		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize",
+	}
+}
+
+// ControlAuditActions returns the action registry, the audit events of
+// docs/architecture/08-security-and-identity.md "Compliance", the values
+// of ruralz_control_audit_events_total{action}.
+func ControlAuditActions() []string {
+	return []string{
+		"session.created", "token.created", "session.failed", "session.revoked", "user.changed", "rbac.binding.changed",
+		"source.changed", "crd.changed", "revision.recorded", "revision.pushed", "revision.rejected", "revision.tombstoned",
+		"writeback.submitted", "rollout.changed", "node.token.issued", "node.enrolled", "node.revoked", "credential.revoked",
+		"trust-policy.changed", "signature.failed", "control.backup.created", "control.restored", "control.config.applied",
+		"control.ca.created", "control.join-token.issued", "control.replica.joined", "control.replica.removed",
+		"control.leadership.transferred", "control.finalized", "sso.config.changed",
+	}
+}
+
+// ControlLeaderFamilies returns the leader series (L) of ControlFamilies:
+// only the leader exports them, each term anew.
+func ControlLeaderFamilies() []string {
+	return []string{ControlAuditEventsTotal, ControlAuditExportLagEntries}
+}
 
 // ControlFamilies returns the families only ruralz-control exports, beside
 // ProcessFamilies.
@@ -344,6 +382,10 @@ func ControlFamilies() []Family {
 		{ControlRaftCommitDurationSeconds, Histogram, BoundsRequest, "s", nil, ClassListener, false},
 		{ControlConfigReloadsTotal, Counter, BoundsNone, "{reloads}", []Label{{Name: "result", Values: []string{"applied", "refused"}}}, ClassListener, false},
 		{ControlConfigInfo, Gauge, BoundsNone, "1", []Label{{Name: "digest"}}, ClassListener, false},
+		{ControlAPIRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "operation", Values: ControlOperations()}, {Name: "status_class", Values: statusClasses()}}, ClassListener, false},
+		{ControlAuthFailuresTotal, Counter, BoundsNone, "{events}", nil, ClassListener, false},
+		{ControlAuditEventsTotal, Counter, BoundsNone, "{events}", []Label{{Name: "action", Values: ControlAuditActions()}, {Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
+		{ControlAuditExportLagEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
 	}
 }
 

@@ -113,3 +113,49 @@ func TestPartialGatewayFamiliesRefused(t *testing.T) {
 		t.Errorf("New = %v, want errCatalog", err)
 	}
 }
+
+// TestLeaderOnlyFamilies: a leader-only family exports nothing outside a
+// term; each Lead starts its series anew at 0 with the term's start time,
+// and handles taken before keep recording into the current term.
+func TestLeaderOnlyFamilies(t *testing.T) {
+	r, clk := newTestRegistry(t, func(o *Options) {
+		o.Families, o.LeaderOnly = controlFamilies(), catalog.ControlLeaderFamilies()
+	})
+	events, err := r.Counter(catalog.ControlAuditEventsTotal, "control.config.applied", "success")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := catalog.ControlAuditEventsTotal + `{action="control.config.applied",result="success"}`
+	if pts := familySeries(collectNow(t, r, clk), catalog.ControlAuditEventsTotal); len(pts) != 0 {
+		t.Fatalf("a follower exports %d leader series", len(pts))
+	}
+	events.Add(0, 5)
+	if err := r.Lead(catalog.ControlLeaderFamilies()...); err != nil {
+		t.Fatal(err)
+	}
+	termStart := clk.Now()
+	events.Add(0, 2)
+	p := mustGet(t, collectNow(t, r, clk), key)
+	if p.value != 2 || !p.start.Equal(termStart) {
+		t.Errorf("first term = %v from %v, want 2 from %v", p.value, p.start, termStart)
+	}
+	mustGet(t, collectNow(t, r, clk), catalog.ControlAuditExportLagEntries+`{}`)
+	if err := r.Unlead(catalog.ControlLeaderFamilies()...); err != nil {
+		t.Fatal(err)
+	}
+	if pts := familySeries(collectNow(t, r, clk), catalog.ControlAuditEventsTotal); len(pts) != 0 {
+		t.Error("an ended term still exports")
+	}
+	if err := r.Lead(catalog.ControlAuditEventsTotal); err != nil {
+		t.Fatal(err)
+	}
+	if p := mustGet(t, collectNow(t, r, clk), key); p.value != 0 || !p.start.After(termStart) {
+		t.Errorf("second term = %v from %v, want 0 from a later start", p.value, p.start)
+	}
+	if err := r.Lead(catalog.ControlConfigInfo); !errors.Is(err, ErrNotNodeFamily) {
+		t.Errorf("Lead of an info family = %v, want ErrNotNodeFamily", err)
+	}
+	if _, err := New(Options{Families: controlFamilies(), LeaderOnly: []string{"ruralz_control_missing_total"}}); !errors.Is(err, errCatalog) {
+		t.Errorf("an unknown leader-only family = %v, want errCatalog", err)
+	}
+}

@@ -260,7 +260,13 @@ func TestCodeGateControlFamilies(t *testing.T) {
 			obs.metrics[k] = v
 		}
 	}
-	cv := catalogView{controlFamilies: linkedCatalog().controlFamilies}
+	covered := []string{catalog.ControlLeaderInfo, catalog.ControlLeaderContactAgeSeconds, catalog.ControlRaftCommitDurationSeconds, catalog.ControlConfigReloadsTotal, catalog.ControlConfigInfo}
+	var cv catalogView
+	for _, f := range linkedCatalog().controlFamilies {
+		if slices.Contains(covered, f.Name) {
+			cv.controlFamilies = append(cv.controlFamilies, f)
+		}
+	}
 	var got []string
 	for _, f := range codeGate(obs, cv, 2) {
 		got = append(got, fmt.Sprintf("%d: %s", f.line, f.msg))

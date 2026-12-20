@@ -4,8 +4,15 @@
 package audit
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
 // TestEncode writes canonical JSON in UTC and refuses an entry without an
@@ -33,5 +40,63 @@ func TestEncode(t *testing.T) {
 		if _, err := bad.Encode(); err == nil {
 			t.Errorf("%s: Encode passed", name)
 		}
+	}
+}
+
+// TestActionRegistry: the action registry is the Compliance table of
+// the security document, and holds every action this package names.
+func TestActionRegistry(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "08-security-and-identity.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	start := strings.Index(doc, "## Compliance")
+	end := strings.Index(doc[start:], "\n## ")
+	if start < 0 || end < 0 {
+		t.Fatal("no Compliance section")
+	}
+	var documented []string
+	for _, line := range strings.Split(doc[start:start+end], "\n") {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		first := strings.SplitN(line, "|", 3)[1]
+		for _, part := range strings.Split(first, ",") {
+			documented = append(documented, strings.Trim(strings.TrimSpace(part), "`"))
+		}
+	}
+	registry := catalog.ControlAuditActions()
+	slices.Sort(documented)
+	sorted := slices.Sorted(slices.Values(registry))
+	if !slices.Equal(documented, sorted) {
+		t.Errorf("Compliance table %v, registry %v", documented, sorted)
+	}
+	for _, a := range []string{
+		ActionConfigApplied, ActionCACreated, ActionReplicaJoined, ActionTrustPolicyChanged, ActionFinalized, ActionJoinTokenIssued,
+		ActionReplicaRemoved, ActionLeadershipTransferred, ActionSessionCreated, ActionSessionFailed, ActionSessionRevoked,
+		ActionTokenCreated, ActionUserChanged, ActionBindingChanged,
+	} {
+		if !slices.Contains(registry, a) {
+			t.Errorf("action %s is not in the registry", a)
+		}
+	}
+}
+
+// TestSegment encodes a gapless segment canonically and refuses a gap.
+func TestSegment(t *testing.T) {
+	at := time.Date(2027, 1, 4, 0, 0, 0, 0, time.FixedZone("x", 3600))
+	s := Segment{FirstSeq: 3, LastSeq: 4, Entries: []SealedEntry{{Seq: 3, Index: 9, At: at, Data: json.RawMessage(`{"a":1}`)}, {Seq: 4, Index: 9, At: at, Data: json.RawMessage(`{"b":2}`)}}}
+	b, err := EncodeSegment(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodeSegment(b)
+	if err != nil || got.FirstSeq != 3 || len(got.Entries) != 2 || !got.Entries[0].At.Equal(at) || got.Entries[0].At.Location() != time.UTC {
+		t.Errorf("DecodeSegment = %+v, %v", got, err)
+	}
+	s.Entries[1].Seq = 5
+	if _, err := EncodeSegment(s); err == nil {
+		t.Error("a segment with a gap was encoded")
 	}
 }
