@@ -119,13 +119,15 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 	if err != nil {
 		return command.NoResultf("ruralz plugin inspect: the module: %w", err)
 	}
+	// The artifact, its registry and its signatures choose the text below:
+	// it prints Printable, so it cannot drive the terminal.
 	if !slices.Equal(cfg.GetPhases(), strs(info.Phases)) {
 		_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin inspect: the ArtifactConfig lists the Phases [%s]; the module exports [%s]\n",
-			strings.Join(cfg.GetPhases(), ", "), strings.Join(strs(info.Phases), ", "))
+			command.Printable(strings.Join(cfg.GetPhases(), ", ")), strings.Join(strs(info.Phases), ", "))
 	}
 	if !slices.Equal(cfg.GetCapabilities(), strs(info.Capabilities)) {
 		_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin inspect: the ArtifactConfig lists the Capabilities [%s]; the module requests [%s]\n",
-			strings.Join(cfg.GetCapabilities(), ", "), strings.Join(strs(info.Capabilities), ", "))
+			command.Printable(strings.Join(cfg.GetCapabilities(), ", ")), strings.Join(strs(info.Capabilities), ", "))
 	}
 	sigs, err := signatures(ctx, repo, md, verifier)
 	if err != nil {
@@ -158,7 +160,7 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 		{"signatures", fmt.Sprint(len(sigs))},
 	}
 	for _, r := range rows {
-		_, _ = fmt.Fprintf(sio.Stdout, "%-14s%s\n", r[0], r[1])
+		_, _ = fmt.Fprintf(sio.Stdout, "%-14s%s\n", r[0], command.Printable(r[1]))
 	}
 	for _, s := range sigs {
 		who := s.Key
@@ -173,7 +175,7 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 		if s.Keyless {
 			kind = "keyless"
 		}
-		_, _ = fmt.Fprintf(sio.Stdout, "  %-8s %s  %s  %s\n", kind, s.Referrer, who, state)
+		_, _ = fmt.Fprintf(sio.Stdout, "  %-8s %s  %s  %s\n", kind, command.Printable(s.Referrer), command.Printable(who), command.Printable(state))
 	}
 	return nil
 }
