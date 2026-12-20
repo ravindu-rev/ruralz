@@ -112,6 +112,7 @@ func runnablePaths() [][]string {
 		{"dev", "tap"},
 		{"node", "drain"},
 		{"node", "dump"},
+		{"test", "run"},
 		{"version"},
 	}
 }
@@ -495,7 +496,7 @@ func TestPlannedCommands(t *testing.T) {
 			t.Errorf("the root help lists the Planned %s", s.Name())
 		}
 	}
-	for noun, m := range map[string]string{"test": "M2", "rollout": "M2", "plugin": "M2", "ai": "M3", "control": "M2"} {
+	for noun, m := range map[string]string{"rollout": "M2", "plugin": "M2", "ai": "M3", "control": "M2"} {
 		r := execute(t, o, "linux", noun)
 		want := "ruralz " + noun + " is Planned (" + m + ") and not in this build\n"
 		if r.code != ExitNoResult || r.stderr != want {

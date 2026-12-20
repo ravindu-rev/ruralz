@@ -13,6 +13,7 @@ Commands:
   dev tap          Stream redacted /tap metadata
   node drain       Drain the local ruralzd
   node dump        Save /config/dump, secrets omitted
+  test run         Run request and expected-response cases
   version          Version, commit, flavor, levels
 
 Run 'ruralz help <command>' or 'ruralz <command> --help' for details.

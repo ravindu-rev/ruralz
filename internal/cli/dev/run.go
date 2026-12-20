@@ -114,15 +114,20 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 		return err
 	}
 	notify, stopNotify := c.opts.notify()
+	sigs := make(chan os.Signal, 4)
+	errw := command.NewLineWriter(sio.Stderr)
 	r := &runner{
 		sio: sio, clock: lo.Clock, lo: lo, ws: ws, bin: bin, src: src,
 		environments: c.environments, overrides: c.overrides,
 		json:         c.output == "json",
 		readyTimeout: c.readyTimeout,
 		out:          command.NewLineWriter(sio.Stdout),
-		errw:         command.NewLineWriter(sio.Stderr),
-		sigs:         make(chan os.Signal, 4),
-		colorErr:     command.Colors(sio, sio.Stderr, c.opts.isTerminalFunc()),
+		errw:         errw,
+		sigs:         sigs,
+		sup: launch.NewSupervisor(ws, bin, lo, sigs, func(err error) {
+			_ = errw.Line("ruralz dev run: " + err.Error())
+		}),
+		colorErr: command.Colors(sio, sio.Stderr, c.opts.isTerminalFunc()),
 	}
 	r.compact = !r.json && c.opts.isTerminalFunc()(sio.Stderr)
 	r.renderer = launch.NewRenderer(p, ws, launch.Request{
@@ -207,29 +212,4 @@ func readEnvironments(ctx context.Context, p *pipeline.Pipeline, file string) er
 		return command.NoResultf("no Environment in %s", file)
 	}
 	return nil
-}
-
-// errExited is the end of a ruralzd that exited on its own.
-var errExited = errors.New("ruralzd exited")
-
-// exitedError is the exit 2 of a child that exited on its own, naming its
-// exit status.
-func exitedError(c *launch.Child, ready bool) error {
-	if !ready {
-		return command.NoResultf("%w before it was ready: %s", errExited, c.Status())
-	}
-	return command.NoResultf("%w: %s", errExited, c.Status())
-}
-
-// interruptionOf returns the error a run a signal ended returns: the first
-// signal dev run received, else the cause of ctx, so command.Code exits
-// 130 after SIGINT and 143 after SIGTERM.
-func interruptionOf(ctx context.Context, first os.Signal) error {
-	if first != nil {
-		return command.Interrupted{Signal: first}
-	}
-	if cause := context.Cause(ctx); cause != nil {
-		return cause
-	}
-	return context.Canceled
 }

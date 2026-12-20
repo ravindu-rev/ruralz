@@ -1,0 +1,217 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration && unix
+
+package testrun
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
+)
+
+// buildTimeout bounds the build of ruralzd.
+const buildTimeout = 10 * time.Minute
+
+// step is how far each drive moves both clocks.
+const step = 100 * time.Millisecond
+
+// builtRuralzd holds the ruralzd TestMain built, or took from
+// RURALZ_TEST_BIN_DIR.
+var builtRuralzd binaries.Set
+
+// TestMain builds ruralzd once per test binary as the controllable-clock
+// build, and removes it when the tests end.
+func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "ruralz-test-bin-")
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "testrun: %v\n", err)
+		return 2
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	root, err := binaries.RepoRoot(".")
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "testrun: %v\n", err)
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
+	defer cancel()
+	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "testrun: %v\n", err)
+		return 2
+	}
+	return m.Run()
+}
+
+// lockedBuffer is a buffer safe for concurrent use.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// bundleYAML is a Bundle whose one Route redirects /old to /new.
+const bundleYAML = `apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: moved
+spec:
+  match:
+    path: {prefix: /old}
+  redirect: {status: 308, prefix: /new}
+`
+
+// bundleCases pass against bundleYAML but the last.
+const bundleCases = `format: ruralz.test.v1
+name: redirects
+cases:
+  - name: redirects old paths
+    request:
+      method: GET
+      path: /old/orders
+      headers: {host: api.shop.example}
+    expect:
+      status: 308
+      headers: {location: http://api.shop.example/new/orders}
+  - name: unknown paths are not found
+    request: {method: GET, path: /elsewhere}
+    expect: {status: 200}
+`
+
+// runBundle runs ruralz test run --bundle on bundleYAML and bundleCases
+// with the built ruralzd, driving the command's and the child's clocks
+// once the child serves, until the command ends.
+func runBundle(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	if !builtRuralzd.TestClock {
+		t.Skip("the ruralzd under test is not the controllable-clock build")
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	dir := filepath.Join(tmp, "bundle")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ruralz.yaml"), []byte(bundleYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := filepath.Join(tmp, "redirects.yaml")
+	if err := os.WriteFile(cases, []byte(bundleCases), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clk := clocktest.New(epoch())
+	node, child := launchtest.CommandSocket(t)
+	o := Options{Clock: clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd)}
+	o.Launch.ExtraFiles = []*os.File{child}
+	o.Notify = func(chan<- os.Signal, ...os.Signal) {}
+	o.StopNotify = func(chan<- os.Signal) {}
+	stdout, stderr := &lockedBuffer{}, &lockedBuffer{}
+	sio := command.NewIO(stdout, stderr, nil, epoch, "linux")
+	done := make(chan int, 1)
+	all := append(append([]string{"test", "run", "--bundle", dir, "--ruralzd", builtRuralzd.Ruralzd}, args...), cases)
+	go func() { done <- command.Execute(context.Background(), sio, "ruralz", Specs(o), all) }()
+	deadline := time.Now().Add(90 * time.Second)
+	serving := false
+	for {
+		select {
+		case code := <-done:
+			return code, stdout.String(), stderr.String()
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the command did not end\n--- stdout ---\n%s\n--- stderr ---\n%s", stdout, stderr)
+		}
+		if !serving {
+			// Its start is real work: wait for it before moving the
+			// command's clock, so its ready timeout cannot run out on the
+			// test clock first.
+			s := stderr.String()
+			serving = strings.Contains(s, "revision activated") && strings.Contains(s, "listener serving")
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		clk.Advance(step)
+		node.Advance(t, step)
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// TestBundleRun launches ruralzd on the Bundle with every port rewritten,
+// sends the cases to its http listener, prints the port mapping on
+// standard error, reports each case and the summary, stops the child and
+// exits 1 for the failing case.
+func TestBundleRun(t *testing.T) {
+	code, stdout, stderr := runBundle(t)
+	if code != command.ExitNegative {
+		t.Fatalf("exit %d, want 1\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
+	}
+	for _, want := range []string{
+		": redirects old paths\n",
+		"FAIL ", ": unknown paths are not found: status 404, want 200",
+		"1/2 cases passed\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	if !strings.Contains(stderr, "http: 8080 -> ") || !strings.Contains(stderr, "admin: 9901 -> ") {
+		t.Errorf("stderr lacks the port mapping:\n%s", stderr)
+	}
+}
+
+// TestBundleRunJSON tags each result with the Revision and the test
+// digest.
+func TestBundleRunJSON(t *testing.T) {
+	code, stdout, stderr := runBundle(t, "--output", "json")
+	if code != command.ExitNegative {
+		t.Fatalf("exit %d, want 1\n%s%s", code, stdout, stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout = %q, want two results", stdout)
+	}
+	var r result
+	if err := json.Unmarshal([]byte(lines[0]), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Passed || !strings.HasPrefix(r.Revision, "sha256:") || !strings.HasPrefix(r.TestDigest, "sha256:") || r.Revision == r.TestDigest {
+		t.Errorf("result = %+v, want a passed case with distinct Revision and test digests", r)
+	}
+}

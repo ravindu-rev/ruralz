@@ -28,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
 	"github.com/ravindu-rev/ruralz/internal/cli/dev"
 	"github.com/ravindu-rev/ruralz/internal/cli/node"
+	"github.com/ravindu-rev/ruralz/internal/cli/testrun"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
 
@@ -68,6 +69,9 @@ type Options struct {
 	// Dev holds the launcher's and the signals' dependencies of ruralz dev
 	// run; its Clock, Rand and Version come from these Options.
 	Dev dev.Options
+	// Test holds those of ruralz test run --bundle; its Clock, Rand and
+	// Version come from these Options.
+	Test testrun.Options
 }
 
 // Registry returns the command table of ruralz: the rows of every noun,
@@ -80,6 +84,9 @@ func Registry(o Options) []command.Spec {
 	d.Clock, d.Rand, d.Version = o.Clock, o.Rand, o.Version
 	specs = append(specs, dev.Specs(d)...)
 	specs = append(specs, node.Specs(node.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version})...)
+	tr := o.Test
+	tr.Clock, tr.Rand, tr.Version = o.Clock, o.Rand, o.Version
+	specs = append(specs, testrun.Specs(tr)...)
 	specs = append(specs, plannedSpecs()...)
 	specs = append(specs, versionSpec(o))
 	comp := completion.Spec(Program, func() []command.Spec { return Registry(o) })
@@ -101,11 +108,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // plannedSpecs returns the commands of the nouns without a package in this
-// build, each a Planned row: ruralz test, rollout, plugin, ai and control
+// build, each a Planned row: ruralz rollout, plugin, ai and control
 // (docs/reference/01-cli-and-api-surface.md "Command table").
 func plannedSpecs() []command.Spec {
 	return []command.Spec{
-		{Path: []string{"test", "run"}, Summary: "Run request and expected-response cases", Planned: "M2"},
 		{Path: []string{"rollout", "start"}, Summary: "Start a revert Rollout, print its ID", Planned: "M2"},
 		{Path: []string{"rollout", "status"}, Summary: "State, batches, ACKs, NACKs, lagging Nodes", Planned: "M2"},
 		{Path: []string{"rollout", "pause"}, Summary: "Enter paused", Planned: "M2"},
