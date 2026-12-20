@@ -24,10 +24,12 @@ const importFormatOpenAPI = "openapi"
 const importHelp = `Reads an OpenAPI 3.0 or 3.1 document, YAML or JSON, with the files its
 relative $ref references name, and writes a Bundle: a Gateway with one http
 listener on port 8080, one Upstream per server the operations use and one
-Route per operation. The Bundle goes to --output-dir DIR, which must not exist
-or must be empty, or as a one-file Bundle to standard output. An operation
-that cannot be mapped is left out with a warning on standard error. Exits 2
-when the document cannot be read or is no OpenAPI 3.0 or 3.1 document.`
+Route per operation. --server URL is the server of every operation whose
+servers list holds no absolute http or https URL. The Bundle goes to
+--output-dir DIR, which must not exist or must be empty, or as a one-file
+Bundle to standard output. An operation that cannot be mapped is left out
+with a warning on standard error. Exits 2 when the document cannot be read
+or is no OpenAPI 3.0 or 3.1 document.`
 
 // ImportSpec returns the ruralz bundle import command.
 func ImportSpec(o Options) command.Spec {
@@ -51,19 +53,27 @@ type importCommand struct {
 	opts      Options
 	f         *command.Flags
 	outputDir string
+	server    string
 }
 
-// Flags binds --output-dir.
+// Flags binds --output-dir and --server.
 func (c *importCommand) Flags(f *command.Flags) {
 	c.f = f
 	f.String(&c.outputDir, "output-dir", "DIR", "",
 		"Write the Bundle as a directory to DIR, which must not exist or must be empty", command.CompleteDir)
+	f.String(&c.server, "server", "URL", "",
+		"The server of every operation whose servers list holds no absolute http or https URL", command.CompleteNone)
 }
 
 // Run imports the document that args[1] names.
 func (c *importCommand) Run(ctx context.Context, sio command.IO, args []string) error {
 	if c.f.IsSet("output-dir") && c.outputDir == "" {
 		return command.Usagef("--output-dir needs a directory")
+	}
+	if c.f.IsSet("server") {
+		if err := openapi.CheckServer(c.server); err != nil {
+			return command.Usagef("--server: %v", err)
+		}
 	}
 	inv, err := start(sio, c.opts)
 	if err != nil {
@@ -74,7 +84,7 @@ func (c *importCommand) Run(ctx context.Context, sio command.IO, args []string) 
 	if err != nil {
 		return importLoadError(sio, file, err)
 	}
-	b := openapi.Import(doc)
+	b := openapi.Import(doc, openapi.ImportOptions{Server: c.server})
 	for _, w := range b.Warnings {
 		_, _ = sio.Stderr.Write([]byte("warning: " + w.String() + "\n"))
 	}

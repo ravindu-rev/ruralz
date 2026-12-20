@@ -95,7 +95,7 @@ func FuzzLoad(f *testing.F) {
 			}
 			return
 		}
-		checkImport(t, Import(doc))
+		checkImport(t, Import(doc, ImportOptions{}))
 	})
 }
 

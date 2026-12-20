@@ -4,7 +4,6 @@ The work left in the current milestone, M2 WASM + Control/GitOps, in build order
 
 | Step | Paths | Design |
 |---|---|---|
-| `ruralz bundle import openapi --server URL` | `internal/cli/` | [CLI and API surface](../reference/01-cli-and-api-surface.md) |
 | Serve the `Plugin` kind: Plugin artifacts fetched by digest through OCI and verified under the trust policy | `internal/pluginhost/`, `internal/signing/`, `pkg/config/v1alpha1/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md), [ADR-0017](../adr/0017-artifact-signing.md) |
 | Go (TinyGo) and Rust PDKs generated from `api/proto/ruralz/plugin/v1/`, the Plugin ABI conformance suite and its test harness | `sdk/go/`, `sdk/rust/`, `test/conformance/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) |
 | Example Plugins `header-rewrite`, `hmac-auth` and `consumer-counter`, each in Go (TinyGo) and Rust | `examples/plugins/`, `test/integration/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) |

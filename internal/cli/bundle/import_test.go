@@ -55,8 +55,8 @@ func TestImportSpec(t *testing.T) {
 	for _, f := range command.FlagSpecsOf(s) {
 		names = append(names, f.Name)
 	}
-	if !slices.Equal(names, []string{"output-dir"}) {
-		t.Errorf("flags = %q, want output-dir", names)
+	if !slices.Equal(names, []string{"output-dir", "server"}) {
+		t.Errorf("flags = %q, want output-dir and server", names)
 	}
 }
 
@@ -73,6 +73,22 @@ func TestImportStdout(t *testing.T) {
 	golden(t, "import/petstore.yaml", r.stdout)
 	file := writeFile(t, "imported.yaml", r.stdout)
 	run(t, "bundle", "validate", file).want(t, "validate the imported Bundle", command.ExitOK, "", "")
+}
+
+// TestImportServerFlag: --server gives a document without servers its
+// Upstream, and a --server that is no absolute http or https URL is a
+// usage error.
+func TestImportServerFlag(t *testing.T) {
+	doc := writeFile(t, "noservers.yaml", "openapi: 3.0.3\ninfo: {title: t, version: '1'}\npaths:\n  /orders:\n    get: {operationId: listOrders}\n")
+	r := run(t, "bundle", "import", "openapi", doc, "--server", "https://orders.example/v1")
+	r.wantCode(t, "import --server", command.ExitOK)
+	if !strings.Contains(r.stdout, `address: "orders.example:443"`) || !strings.Contains(r.stdout, "exact: /v1/orders") || r.stderr != "" {
+		t.Errorf("import --server = stdout %q stderr %q", r.stdout, r.stderr)
+	}
+	r = run(t, "bundle", "import", "openapi", doc, "--server", "/v1")
+	if r.code != command.ExitNoResult || !strings.Contains(r.stderr, "--server: server URL \"/v1\" is relative") {
+		t.Errorf("relative --server = exit %d stderr %q", r.code, r.stderr)
+	}
 }
 
 // TestImportOutputDir: --output-dir writes ruralz.yaml, upstreams/ and

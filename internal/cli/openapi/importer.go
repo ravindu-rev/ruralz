@@ -6,6 +6,7 @@ package openapi
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -63,13 +64,19 @@ type Resource struct {
 // Route matching its method and its server's path joined with the
 // operation's path: an exact path without parameters, a template when
 // every parameter fills a whole segment, a regex when one shares a segment
-// with text. An operation without such a server, whose path the Router
-// cannot match, or whose criteria an earlier Route already has is left out
-// with a warning, and so are the webhooks. Import never fails.
-func Import(doc *Document) *Bundle {
+// with text. An operation without such a server takes o.Server, when set;
+// one without either, one whose path the Router cannot match, or one whose
+// criteria an earlier Route already has is left out with a warning, and so
+// are the webhooks. Import never fails; o.Server must pass CheckServer.
+func Import(doc *Document, o ImportOptions) *Bundle {
 	im := &importer{
 		doc: doc, upstreams: map[string]string{}, criteria: map[routematch.Key]string{},
 		names: map[v1alpha1.Kind]map[string]bool{}, warned: map[diag.Location]bool{},
+	}
+	if o.Server != "" {
+		if ep, why := resolveServer(Server{URL: o.Server}); why == "" {
+			im.fallback = &ep
+		}
 	}
 	gw := resourceDoc(v1alpha1.KindGateway, gatewayName, mapNode(
 		"listeners", listNode(mapNode("name", strNode(listenerName), "protocol", strNode("http"), "port", intNode(listenerPort))),
@@ -102,10 +109,29 @@ func kindOrder(k v1alpha1.Kind) int {
 	}
 }
 
+// ImportOptions adjust an Import.
+type ImportOptions struct {
+	// Server is --server URL: the server of every operation whose servers
+	// list holds no absolute http or https URL; "" for none.
+	Server string
+}
+
+// CheckServer returns why raw cannot be --server URL: an absolute http
+// or https URL with a host, without user information, query or fragment,
+// whose host and port form an Endpoint address. nil when it can.
+func CheckServer(raw string) error {
+	if _, why := resolveServer(Server{URL: raw}); why != "" {
+		return errors.New(why)
+	}
+	return nil
+}
+
 // importer is the state of one Import.
 type importer struct {
 	doc *Document
 	b   Bundle
+	// fallback is the endpoint of ImportOptions.Server; nil without it.
+	fallback *endpoint
 	// upstreams maps an endpoint key to its Upstream's name.
 	upstreams map[string]string
 	// criteria maps the match criteria of each Route to its name.
@@ -171,10 +197,14 @@ func (im *importer) operation(p Path, op *Operation) {
 
 // server returns the endpoint of the first server of list with an
 // absolute http or https URL, warning once per list that holds other
-// servers, or the reason none is usable: the first server's.
+// servers, else the --server endpoint, or the reason none is usable: the
+// first server's.
 func (im *importer) server(list []Server) (endpoint, string) {
 	if len(list) == 0 {
-		return endpoint{}, "the document names no server, so no Upstream address"
+		if im.fallback != nil {
+			return *im.fallback, ""
+		}
+		return endpoint{}, "the document names no server, so no Upstream address; --server URL names one"
 	}
 	first := ""
 	for _, s := range list {
@@ -191,7 +221,10 @@ func (im *importer) server(list []Server) (endpoint, string) {
 		}
 		return ep, ""
 	}
-	return endpoint{}, first
+	if im.fallback != nil {
+		return *im.fallback, ""
+	}
+	return endpoint{}, first + "; --server URL names one"
 }
 
 // upstream returns the name of the Upstream of ep, adding it on first

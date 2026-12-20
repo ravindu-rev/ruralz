@@ -139,7 +139,7 @@ func TestFlags(t *testing.T) {
 			{"to-env", ""},
 		}},
 		{BuildSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"offline", ""}, {"output", "text"}, {"output-file", ""}, {"registry-auth-file", ""}, {"trust-policy-file", ""}}},
-		{ImportSpec(Options{}), []flag{{"output-dir", ""}}},
+		{ImportSpec(Options{}), []flag{{"output-dir", ""}, {"server", ""}}},
 		{ExportSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"output", "yaml"}, {"output-file", ""}, {"route", ""}}},
 		{AuditSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"output", "text"}}},
 	}

@@ -20,7 +20,7 @@ import (
 // importDoc loads src as a.yaml and imports it.
 func importDoc(t *testing.T, src string) *Bundle {
 	t.Helper()
-	return Import(mustLoad(t, "a.yaml", map[string]string{"a.yaml": src}))
+	return Import(mustLoad(t, "a.yaml", map[string]string{"a.yaml": src}), ImportOptions{})
 }
 
 // get returns the scalar text at the dot path p of n, "" when absent.
@@ -165,14 +165,63 @@ paths:
 		t.Errorf("resources = %q", got)
 	}
 	want := []string{
-		"a.yaml:4:5: GET /a is not imported: the document names no server, so no Upstream address",
-		`a.yaml:7:5: GET /b is not imported: server URL "/v1" is relative: it names no host`,
+		"a.yaml:4:5: GET /a is not imported: the document names no server, so no Upstream address; --server URL names one",
+		`a.yaml:7:5: GET /b is not imported: server URL "/v1" is relative: it names no host; --server URL names one`,
 	}
 	if got := warnings(b); !slices.Equal(got, want) {
 		t.Errorf("warnings = %q, want %q", got, want)
 	}
 	if b.Operations != 3 || b.Routes != 1 {
 		t.Errorf("operations %d routes %d", b.Operations, b.Routes)
+	}
+}
+
+// TestImportWithServerFlag: --server is the server of every operation
+// whose servers list holds no absolute URL, its path the base of their
+// Routes; an absolute server of the document still wins.
+func TestImportWithServerFlag(t *testing.T) {
+	doc := mustLoad(t, "a.yaml", map[string]string{"a.yaml": `openapi: 3.0.3
+paths:
+  /a:
+    get: {operationId: none}
+  /b:
+    servers: [{url: /v1}]
+    get: {operationId: relative}
+  /c:
+    servers: [{url: "https://c.example"}]
+    get: {operationId: absolute}
+`})
+	b := Import(doc, ImportOptions{Server: "http://orders.svc:8080/api/"})
+	want := []string{
+		"Gateway/edge",
+		"Upstream/c-example c.example:443 tls",
+		"Upstream/orders-svc-8080 orders.svc:8080",
+		"Route/absolute exact=/c GET -> c-example",
+		"Route/none exact=/api/a GET -> orders-svc-8080",
+		"Route/relative exact=/api/b GET -> orders-svc-8080",
+	}
+	if got := summary(b); !slices.Equal(got, want) {
+		t.Errorf("resources = %q, want %q", got, want)
+	}
+	if w := warnings(b); len(w) != 0 {
+		t.Errorf("warnings = %q, want none", w)
+	}
+}
+
+// TestCheckServer: --server takes what a document's absolute server is.
+func TestCheckServer(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"https://api.example":       true,
+		"http://10.0.0.1:8080/base": true,
+		"/v1":                       false,
+		"ftp://api.example":         false,
+		"https://user@api.example":  false,
+		"https://api.example/?q=1":  false,
+		"https://api.example:99999": false,
+	} {
+		if err := CheckServer(raw); (err == nil) != ok {
+			t.Errorf("CheckServer(%q) = %v, want ok %v", raw, err, ok)
+		}
 	}
 }
 
