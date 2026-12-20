@@ -181,16 +181,18 @@ func TestRedirectHEAD(t *testing.T) {
 	}
 }
 
-// TestRedirectLocationFault checks a Location the redirect cannot build:
-// only a locationExpression fails, which the serve check refuses, so the
-// snapshot holding it is a fault of the release, 500 RZ-RT-025.
-func TestRedirectLocationFault(t *testing.T) {
-	k := newKit(t)
-	k.publish(handlertest.Spec{Routes: []handlertest.Route{{Name: "moved", Redirect: &fakeRedirect{status: http.StatusFound, err: redirect.ErrLocation}}}})
-	res := k.get("/v1/a")
-	wantProblem(t, res, http.StatusInternalServerError, codeFault)
-	if res.Header().Get("Location") != "" {
-		t.Errorf("Location = %q, want none", res.Header().Get("Location"))
+// TestRedirectLocationFailure checks a Location the redirect cannot
+// build: a locationExpression that failed at runtime or built no valid
+// Location answers 500 RZ-RT-027 without a Location.
+func TestRedirectLocationFailure(t *testing.T) {
+	for _, err := range []error{redirect.ErrLocation, errors.New("redirect: locationExpression: no such key: x-target")} {
+		k := newKit(t)
+		k.publish(handlertest.Spec{Routes: []handlertest.Route{{Name: "moved", Redirect: &fakeRedirect{status: http.StatusFound, err: err}}}})
+		res := k.get("/v1/a")
+		wantProblem(t, res, http.StatusInternalServerError, codeRedirectLocation)
+		if res.Header().Get("Location") != "" {
+			t.Errorf("Location = %q, want none", res.Header().Get("Location"))
+		}
 	}
 }
 

@@ -61,9 +61,10 @@
 // (docs/architecture/09-traffic-management-and-resilience.md
 // "Redirects"): its redirect status with the Location its
 // snapshot.Redirector builds from the request's scheme, Host field,
-// normalized path, raw query and Base variables, and no content; no body
-// is read, onRequestBody, onRoute and no Forwarder run, and the response
-// Phases run on it. On any other Route the request body is prepared
+// normalized path, raw query and Base variables, and no content, or 500
+// RZ-RT-027 when its locationExpression failed or built no valid
+// Location; no body is read, onRequestBody, onRoute and no Forwarder run,
+// and the response Phases run on it. On any other Route the request body is prepared
 // (exchange.Request.PrepareBody: a gated body read whole as client I/O, a
 // declared or read length over limits.maxRequestBodyBytes 413 RZ-RT-003, a
 // spent buffer budget 503 RZ-RT-004, a body that cannot be read aborts the

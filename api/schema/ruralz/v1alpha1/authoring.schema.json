@@ -4979,7 +4979,7 @@
           "x-ruralz-since": 1
         },
         "locationExpression": {
-          "description": "LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. A runtime failure or an invalid Location answers 500 RZ-RT-027. Planned (M2).",
+          "description": "LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. A runtime failure or an invalid Location answers 500 RZ-RT-027.",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {

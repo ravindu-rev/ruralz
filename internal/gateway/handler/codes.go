@@ -36,6 +36,9 @@ const (
 	codeWebSocket = "RZ-RT-023"
 	// codeFault is 500: an internal fault outside the Filter Chain.
 	codeFault = "RZ-RT-025"
+	// codeRedirectLocation is 500: a redirect whose locationExpression
+	// failed or built no valid Location.
+	codeRedirectLocation = "RZ-RT-027"
 	// codeUpstreamTimeout and codeUpstreamReset are a response body that
 	// failed while the response gate read it: a deadline ended it, or
 	// anything else did.

@@ -734,17 +734,16 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 // redirectTo returns a redirect Route's answer, the response onResponse
 // runs on: the redirect status with the Location r builds from the
 // request (docs/architecture/09-traffic-management-and-resilience.md
-// "Redirects") and no content. A Location r cannot build comes only from a
-// locationExpression, which the serve check refuses (RZ-CFG-040) while it
-// is Planned (M2), so a snapshot that holds one is a fault of the release:
-// 500 RZ-RT-025.
+// "Redirects") and no content. A Location r cannot build, a
+// locationExpression that failed at runtime or built no valid Location,
+// is 500 RZ-RT-027: a redirect without a Location.
 func (st *state) redirectTo(r snapshot.Redirector) *filter.Response {
 	st.redirect = snapshot.RedirectRequest{
 		Scheme: st.scheme, Host: st.r.Host, Path: st.path, RawQuery: st.r.URL.RawQuery, Vars: st.x.Exchange().Vars(),
 	}
 	loc, err := r.Location(&st.redirect)
 	if err != nil {
-		return st.nodeResponse(codeFault)
+		return st.nodeResponse(codeRedirectLocation)
 	}
 	if st.locHdr == nil {
 		st.locHdr = make(http.Header, 1)

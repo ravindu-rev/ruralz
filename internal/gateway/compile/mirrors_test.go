@@ -4,11 +4,12 @@
 package compile
 
 import (
+	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -63,19 +64,17 @@ func TestRedirectRouteDefaults(t *testing.T) {
 	}
 }
 
-// TestServeCheckRefusesLocationExpression checks that the serve check
-// refuses redirect.locationExpression, planned for M2, with RZ-CFG-040.
-func TestServeCheckRefusesLocationExpression(t *testing.T) {
+// TestRedirectLocationExpression checks that redirect.locationExpression
+// is served: the Route validates without RZ-CFG-040, and its compiled
+// redirect builds the Location from the request's Base variables.
+func TestRedirectLocationExpression(t *testing.T) {
 	h := newHarness(t)
-	res := h.validate(gateway(""), redirectRouteDoc("moved", "/v1", "    locationExpression: '\"https://shop.example\" + request.path'\n"))
-	found := false
-	for _, l := range h.rejects(res) {
-		if strings.Contains(l, "RZ-CFG-040") && strings.Contains(l, "spec.redirect.locationExpression") {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("findings = %q, want RZ-CFG-040 at spec.redirect.locationExpression", h.rejects(res))
+	res := h.validate(gateway(""), redirectRouteDoc("moved", "/v1", "    status: 301\n    locationExpression: '\"https://shop.example/v2\" + request.path'\n"))
+	rt := routeOf(t, h.mustCompile(res, nil).Snapshot, "moved")
+	req := &expr.Request{Method: http.MethodGet, Scheme: "https", Host: "shop.example", Path: "/v1/orders"}
+	loc, err := rt.Redirect.Location(&snapshot.RedirectRequest{Vars: &expr.Vars{Request: req, Route: &expr.Route{Name: "moved"}}})
+	if rt.Redirect.Status() != 301 || err != nil || loc != "https://shop.example/v2/v1/orders" {
+		t.Errorf("redirect = %d %q, %v; want 301 https://shop.example/v2/v1/orders", rt.Redirect.Status(), loc, err)
 	}
 }
 

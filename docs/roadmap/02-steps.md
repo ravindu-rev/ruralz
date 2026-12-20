@@ -4,7 +4,6 @@ The work left in the current milestone, M2 WASM + Control/GitOps, in build order
 
 | Step | Paths | Design |
 |---|---|---|
-| Serve `Route.spec.redirect.locationExpression`, answering 500 RZ-RT-027 when it fails | `internal/gateway/redirect/`, `internal/gateway/handler/`, `pkg/config/v1alpha1/` | [Traffic management](../architecture/09-traffic-management-and-resilience.md#redirects), [Configuration model](../architecture/02-configuration-model.md) |
 | `ruralz test run` | `internal/cli/` | [CLI and API surface](../reference/01-cli-and-api-surface.md) |
 | `ruralz bundle import openapi --server URL` | `internal/cli/` | [CLI and API surface](../reference/01-cli-and-api-surface.md) |
 | Serve the `Plugin` kind: Plugin artifacts fetched by digest through OCI and verified under the trust policy | `internal/pluginhost/`, `internal/signing/`, `pkg/config/v1alpha1/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md), [ADR-0017](../adr/0017-artifact-signing.md) |
