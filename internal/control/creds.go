@@ -314,7 +314,11 @@ func (r *replica) handleStatus(ctx context.Context, from controlstore.PeerIdenti
 		}
 		return json.Marshal(a)
 	case statusConfigApplied:
-		return nil, r.commitConfigAudit(ctx, string(from.ServerID), payload)
+		var req configApplied
+		if err := decodeStrict(payload, &req); err != nil {
+			return nil, errcode.Errorf(join.CodeRefused, "a malformed configuration application: %v", err)
+		}
+		return nil, r.commitConfigAudit(ctx, string(from.ServerID), req.Digest)
 	default:
 		return nil, errcode.Errorf(join.CodeRefused, "unknown status kind %q", kind)
 	}

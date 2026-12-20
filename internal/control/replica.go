@@ -89,10 +89,10 @@ type replica struct {
 	// reloadKick and renewKick wake the reload and renewal loops.
 	reloadKick chan struct{}
 	renewKick  chan struct{}
-	// pendingAudit is this replica's newest configuration audit entry not
-	// committed yet (guarded by mu).
+	// pendingAudit is the digest of this replica's newest configuration
+	// application not audited yet (guarded by mu).
 	mu           sync.Mutex
-	pendingAudit []byte
+	pendingAudit string
 
 	ctx    context.Context
 	cancel context.CancelFunc

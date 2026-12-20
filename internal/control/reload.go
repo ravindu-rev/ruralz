@@ -4,10 +4,11 @@
 package control
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
@@ -98,69 +99,87 @@ func (r *replica) apply(ctx context.Context, next *config.Config) {
 	_ = r.flushConfigAudit(ctx)
 }
 
-// queueConfigAudit records the audit entry of a configuration this
-// replica applied, replacing an older one not committed yet.
+// queueConfigAudit records that this replica applied the configuration
+// file of digest, replacing an older application not audited yet.
 func (r *replica) queueConfigAudit(digest string) {
-	entry, err := audit.Entry{
-		Time: r.clk.Now(), Actor: audit.Actor{Kind: audit.ActorReplica, Name: r.id}, Action: audit.ActionConfigApplied,
-		Target: "replica " + r.id, Digests: []string{digest}, Result: audit.ResultSuccess,
-	}.Encode()
-	if err != nil {
-		r.log.Error("process configuration audit entry", slog.String(catalog.KeyError, err.Error()))
-		return
-	}
 	r.mu.Lock()
-	r.pendingAudit = entry
+	r.pendingAudit = digest
 	r.mu.Unlock()
 }
 
-// auditPending reports whether a configuration audit entry waits.
+// auditPending reports whether a configuration audit waits.
 func (r *replica) auditPending() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.pendingAudit != nil
+	return r.pendingAudit != ""
 }
 
-// flushConfigAudit commits the waiting configuration audit entry: on the
+// configApplied is the status-forwarding payload of statusConfigApplied:
+// only the digest, as the leader builds the audit entry itself.
+type configApplied struct {
+	Digest string `json:"digest"`
+}
+
+// flushConfigAudit audits the waiting configuration application: on the
 // leader directly, from a follower over the status class.
 func (r *replica) flushConfigAudit(ctx context.Context) error {
 	r.mu.Lock()
-	entry := r.pendingAudit
+	digest := r.pendingAudit
 	r.mu.Unlock()
-	if entry == nil {
+	if digest == "" {
 		return nil
 	}
-	var err error
 	if (leadership{r.store}).Leads() {
-		err = r.commitConfigAudit(ctx, r.id, entry)
+		if err := r.commitConfigAudit(ctx, r.id, digest); err != nil {
+			return err
+		}
 	} else {
-		_, err = r.store.SendStatus(ctx, statusConfigApplied, entry)
-	}
-	if err != nil {
-		return err
+		payload, err := json.Marshal(configApplied{Digest: digest})
+		if err != nil {
+			return err
+		}
+		if _, err := r.store.SendStatus(ctx, statusConfigApplied, payload); err != nil {
+			return err
+		}
 	}
 	r.mu.Lock()
-	if bytes.Equal(r.pendingAudit, entry) {
-		r.pendingAudit = nil
+	if r.pendingAudit == digest {
+		r.pendingAudit = ""
 	}
 	r.mu.Unlock()
 	return nil
 }
 
-// commitConfigAudit commits, on the leader, the configuration audit entry
-// replica from sent, which must name it and one digest.
-func (r *replica) commitConfigAudit(ctx context.Context, from string, entry []byte) error {
-	var e audit.Entry
-	if err := decodeStrict(entry, &e); err != nil {
-		return errcode.Errorf(join.CodeRefused, "a malformed configuration audit entry: %v", err)
+// commitConfigAudit commits, on the leader, the audit entry of replica
+// from applying the configuration file of digest. The leader builds the
+// whole entry from what it trusts, its own clock, the authenticated
+// replica and the address the membership records for it, and takes from
+// the replica only the digest, which must be sha256: and 64 hex digits.
+func (r *replica) commitConfigAudit(ctx context.Context, from, digest string) error {
+	if !isDigest(digest) {
+		return errcode.Errorf(join.CodeRefused, "a configuration digest is sha256: and 64 lower-case hex digits")
 	}
-	if e.Action != audit.ActionConfigApplied || e.Actor.Kind != audit.ActorReplica || e.Actor.Name != from || len(e.Digests) != 1 {
-		return errcode.Errorf(join.CodeRefused, "a configuration audit entry must name its sender and one digest")
-	}
-	canonical, err := e.Encode()
+	entry, err := audit.Entry{
+		Time: r.clk.Now(), Actor: audit.Actor{Kind: audit.ActorReplica, Name: from}, Action: audit.ActionConfigApplied,
+		Target: "replica " + from, Digests: []string{digest}, Source: r.addressOf(from), Result: audit.ResultSuccess,
+	}.Encode()
 	if err != nil {
-		return errcode.Errorf(join.CodeRefused, "%v", err)
+		return err
 	}
-	_, err = r.store.Propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.AppendAudit{Entries: [][]byte{canonical}}}})
+	_, err = r.store.Propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.AppendAudit{Entries: [][]byte{entry}}}})
 	return err
+}
+
+// isDigest reports whether s is sha256: and 64 lower-case hex digits.
+func isDigest(s string) bool {
+	h, ok := strings.CutPrefix(s, "sha256:")
+	if !ok || len(h) != 64 {
+		return false
+	}
+	for _, c := range h {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

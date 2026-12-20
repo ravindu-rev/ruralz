@@ -604,3 +604,37 @@ func TestStopContext(t *testing.T) {
 		t.Fatal("a second SIGTERM did not cancel the wait")
 	}
 }
+
+// TestConfigAuditFromAReplicaIsRebuilt: the leader takes only a
+// well-formed digest from a replica's configuration application and
+// builds the audit entry itself, so a replica cannot choose its time,
+// target, source or result.
+func TestConfigAuditFromAReplicaIsRebuilt(t *testing.T) {
+	h := newHarness(t)
+	n := h.firstServe("")
+	from := controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: "01JRBPNC0000000000000000AA"}
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	forged := `{"time":"2001-01-01T00:00:00Z","actor":{"kind":"replica","name":"01JRBPNC0000000000000000AA"},"action":"control.config.applied","target":"replica other","digests":["` + digest + `"],"source":"forged","result":"failure"}`
+	for name, payload := range map[string]string{
+		"a whole entry": forged,
+		"a bad digest":  `{"digest":"sha256:XYZ"}`,
+		"no digest":     `{}`,
+	} {
+		if _, err := n.r.handleStatus(t.Context(), from, statusConfigApplied, json.RawMessage(payload)); err == nil {
+			t.Errorf("%s: handleStatus accepted it", name)
+		}
+	}
+	if _, err := n.r.handleStatus(t.Context(), from, statusConfigApplied, json.RawMessage(`{"digest":"`+digest+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var got audit.Entry
+	for _, e := range n.audits() {
+		if e.Action == audit.ActionConfigApplied && e.Actor.Name == string(from.ServerID) {
+			got = e
+		}
+	}
+	if got.Target != "replica "+string(from.ServerID) || got.Result != audit.ResultSuccess || !got.Time.Equal(h.clk.Now()) ||
+		len(got.Digests) != 1 || got.Digests[0] != digest || got.Source == "forged" {
+		t.Errorf("the committed entry = %+v", got)
+	}
+}
