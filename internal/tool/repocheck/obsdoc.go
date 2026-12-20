@@ -23,6 +23,7 @@ const (
 // the catalog.
 const (
 	gatewayMetricsHeading = "Ruralz Gateway metrics"
+	controlMetricsHeading = "Control plane observability"
 	degradedHeading       = "Degraded states"
 )
 
@@ -369,17 +370,30 @@ func codeGate(obs obsCatalog, cv catalogView, current int) []finding {
 		return strings.ToLower(v), ok
 	}
 	families := map[string]catalog.Family{}
+	// Ruralz Gateway's families, the shared ones among them, sit in its
+	// table; Ruralz Control's own in the Control plane observability one.
+	type listed struct {
+		f       catalog.Family
+		heading string
+	}
+	var all []listed
 	for _, f := range cv.families {
 		families[f.Name] = f
+		all = append(all, listed{f, gatewayMetricsHeading})
 	}
-	for _, f := range cv.families {
+	for _, f := range cv.controlFamilies {
+		families[f.Name] = f
+		all = append(all, listed{f, controlMetricsHeading})
+	}
+	for _, l := range all {
+		f := l.f
 		m, ok := obs.metrics[f.Name]
 		switch {
 		case !ok:
 			at(0, "catalog family %s is missing from the metrics catalog tables", f.Name)
 			continue
-		case m.heading != gatewayMetricsHeading:
-			at(m.line, "catalog family %s is listed under %q, not in the %q table", f.Name, m.heading, gatewayMetricsHeading)
+		case m.heading != l.heading:
+			at(m.line, "catalog family %s is listed under %q, not in the %q table", f.Name, m.heading, l.heading)
 			continue
 		}
 		typ, typOK := cell(m, "Type", m.typ, ";")

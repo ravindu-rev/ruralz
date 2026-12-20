@@ -17,6 +17,9 @@ import (
 // testdata/bad/docs/architecture/10-observability.md.
 func badCatalog() catalogView {
 	cv := linkedCatalog()
+	// The fixture's observability document has no Control plane table;
+	// TestCodeGateControlFamilies covers that gate.
+	cv.controlFamilies = nil
 	route, status := catalog.Label{Name: "route"}, catalog.Label{Name: "status_class", Values: []string{"2xx"}}
 	listener := catalog.Label{Name: "listener"}
 	cv.families = []catalog.Family{

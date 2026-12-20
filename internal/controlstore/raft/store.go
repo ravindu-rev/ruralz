@@ -83,14 +83,20 @@ type Config struct {
 	// Logger receives the store's and raft's records; nil discards.
 	Logger *slog.Logger
 	// AuditRetention prunes sealed audit segments older than it once a
-	// backup holds them; zero is DefaultAuditRetention.
+	// backup holds them; zero is DefaultAuditRetention. SetAuditRetention
+	// changes it while the store runs.
 	AuditRetention time.Duration
 	// TimedSoak, when positive, finalizes an upgrade without an operator
 	// once the finalize conditions have held without a break for it,
 	// committing the entry TimedFinalizeAudit returns with the version
-	// advance.
+	// advance. SetTimedSoak changes it while the store runs; a positive
+	// soak needs TimedFinalizeAudit.
 	TimedSoak          time.Duration
 	TimedFinalizeAudit func(controlstore.FinalizeStatus) []byte
+	// ConfigDigest, when set, returns the digest of the process
+	// configuration this replica applies, which its status reports carry
+	// so the leader sees replicas that disagree.
+	ConfigDigest func() string
 	// HeartbeatTimeout, ElectionTimeout, LeaderLeaseTimeout and
 	// CommitTimeout override hashicorp/raft's defaults (1000 ms, 1000 ms,
 	// 500 ms and 50 ms) when positive.
@@ -106,6 +112,9 @@ type Config struct {
 	// of kinds other than the store's own replica reports, which
 	// followers send with SendStatus; nil refuses them.
 	StatusHandler func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error)
+	// beforeInitVersion, set only by tests, runs before a new store's first
+	// leader proposes the Control Store version.
+	beforeInitVersion func()
 	// OnHalt is told once when the replica halts, so the process exports
 	// it and stops before serving.
 	OnHalt func(*controlstore.HaltError)
@@ -146,9 +155,17 @@ type Store struct {
 	leadChanged chan struct{}
 	leaderUntil time.Time
 	halted      *controlstore.HaltError
+	// tunedCh is closed and replaced at each SetTimedSoak and
+	// SetAuditRetention, waking the leader loops that use them.
+	tunedCh     chan struct{}
 	closed      bool
 	futuresDone bool
 	live        map[controlstore.ServerID]liveReport
+
+	// soak and retention hold the timed soak and the audit retention,
+	// which a process configuration reload changes.
+	soak      atomic.Int64
+	retention atomic.Int64
 
 	// beforeBarrier, set only by tests, runs when this replica becomes
 	// raft leader, before its Barrier.
@@ -188,7 +205,9 @@ func (c *Config) validate() (controlstore.Version, error) {
 		return controlstore.Version{}, fmt.Errorf("%w: an 8092 listener", controlstore.ErrInvalid)
 	case c.TLS == nil:
 		return controlstore.Version{}, fmt.Errorf("%w: peer TLS credentials", controlstore.ErrInvalid)
-	case (c.TimedSoak > 0) != (c.TimedFinalizeAudit != nil):
+	case c.TimedSoak < 0 || c.AuditRetention < 0:
+		return controlstore.Version{}, fmt.Errorf("%w: a negative timed soak or audit retention", controlstore.ErrInvalid)
+	case c.TimedSoak > 0 && c.TimedFinalizeAudit == nil:
 		return controlstore.Version{}, fmt.Errorf("%w: a timed soak needs its audit entry", controlstore.ErrInvalid)
 	}
 	if err := c.ServerID.Validate(); err != nil {
@@ -224,8 +243,10 @@ func Open(cfg Config) (*Store, error) {
 		log:     cfg.Logger.With(slog.String(catalog.KeyComponent, "controlstore")),
 		machine: controlstore.NewMachine(binary), ready: make(chan struct{}),
 		fetchCh: make(chan struct{}, 1), reportCh: make(chan struct{}, 1), truncCh: make(chan struct{}, 1), haltCh: make(chan struct{}, 1),
-		leadChanged: make(chan struct{}), live: map[controlstore.ServerID]liveReport{},
+		leadChanged: make(chan struct{}), live: map[controlstore.ServerID]liveReport{}, tunedCh: make(chan struct{}),
 	}
+	s.soak.Store(int64(cfg.TimedSoak))
+	s.retention.Store(int64(cfg.AuditRetention))
 	s.started = s.rclk.Now()
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if err := s.open(); err != nil {

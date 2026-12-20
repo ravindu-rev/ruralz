@@ -13,13 +13,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 )
 
-// binaryName is the file name of ruralzd on the running platform.
-func binaryName() string {
+// exeName is the file name of a binary on the running platform.
+func exeName(name string) string {
 	if runtime.GOOS == "windows" {
-		return "ruralzd.exe"
+		return name + ".exe"
 	}
-	return "ruralzd"
+	return name
 }
+
+// binaryName is the file name of ruralzd on the running platform.
+func binaryName() string { return exeName("ruralzd") }
 
 // FindRuralzd returns the absolute path of the ruralzd to launch
 // (docs/reference/01-cli-and-api-surface.md "Local ruralzd launched by the
@@ -40,13 +43,28 @@ func FindRuralzd(sio command.IO, flagPath string, o Options) (string, error) {
 		}
 		return abs, nil
 	}
+	return find(sio, binaryName(), "; name it with --ruralzd PATH", o)
+}
+
+// FindBinary returns the absolute path of the binary name to launch, such
+// as ruralz-control for ruralz control serve: the one beside the running
+// ruralz, its symbolic links resolved, else the first on the PATH of the
+// invocation's environment, relative PATH entries skipped. None in either
+// place exits 2, naming both.
+func FindBinary(sio command.IO, name string, o Options) (string, error) {
+	return find(sio, exeName(name), "", o)
+}
+
+// find searches beside ruralz, then PATH, for the file name; hint ends
+// the error naming both places.
+func find(sio command.IO, name, hint string, o Options) (string, error) {
 	beside := ""
 	if exe, err := o.executable(); err == nil {
 		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = resolved
 		}
 		beside = filepath.Dir(exe)
-		if p := filepath.Join(beside, binaryName()); checkExecutable(p) == nil {
+		if p := filepath.Join(beside, name); checkExecutable(p) == nil {
 			return p, nil
 		}
 	}
@@ -55,7 +73,7 @@ func FindRuralzd(sio command.IO, flagPath string, o Options) (string, error) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
-		if p := filepath.Join(dir, binaryName()); checkExecutable(p) == nil {
+		if p := filepath.Join(dir, name); checkExecutable(p) == nil {
 			return p, nil
 		}
 	}
@@ -63,7 +81,7 @@ func FindRuralzd(sio command.IO, flagPath string, o Options) (string, error) {
 	if beside != "" {
 		where += " in " + beside
 	}
-	return "", command.NoResultf("no %s %s or on PATH; name it with --ruralzd PATH", binaryName(), where)
+	return "", command.NoResultf("no %s %s or on PATH%s", name, where, hint)
 }
 
 // errNotExecutable reports a file without an execute permission bit.

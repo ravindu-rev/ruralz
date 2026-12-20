@@ -50,6 +50,9 @@ const (
 	layoutCode
 	// layoutRevisionInfo: ruralz_config_revision_info (at most two series).
 	layoutRevisionInfo
+	// layoutInfo: an info gauge of one series whose labels are free
+	// values, such as ruralz_control_config_info{digest}, set by SetInfo.
+	layoutInfo
 	// layoutComputed: values computed at collection (runtime metrics,
 	// folded label sets, series counts).
 	layoutComputed
@@ -196,6 +199,8 @@ func specialLayout(name string) (layout, bool) {
 		return layoutCode, true
 	case catalog.ConfigRevisionInfo:
 		return layoutRevisionInfo, true
+	case catalog.ControlConfigInfo:
+		return layoutInfo, true
 	case catalog.RuntimeGoroutines, catalog.RuntimeHeapBytes, catalog.RuntimeGCCyclesTotal,
 		catalog.RuntimeGCCPUSecondsTotal, catalog.RuntimeAllocationsTotal,
 		catalog.TelemetryFoldedLabelSets, catalog.TelemetrySeries:
@@ -303,6 +308,11 @@ func (f *family) checkLayout() error {
 			return bad("[]")
 		}
 		f.n = 0
+	case layoutInfo:
+		if !f.gauge || len(f.enums) != 0 || len(f.cat.Labels) == 0 {
+			return bad("[] on a gauge with free labels")
+		}
+		f.n = 0
 	case layoutRevisionInfo, layoutComputed:
 		f.n = 0
 	case layoutValues:
@@ -391,7 +401,7 @@ func (f *family) hasUnmatched() bool {
 		return true
 	case layoutValues:
 		return f.hist
-	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutRevisionInfo, layoutComputed:
+	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed:
 	}
 	return false
 }

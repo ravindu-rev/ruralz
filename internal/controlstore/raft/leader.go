@@ -91,6 +91,11 @@ func (s *Store) leadership() *leadState {
 // Control Store version of a new store, this replica's status report, the
 // audit retention and the optional timed soak.
 func (s *Store) leaderServices(lead *leadState) {
+	// Reports a previous term received are stale; this term collects its
+	// own.
+	s.mu.Lock()
+	clear(s.live)
+	s.mu.Unlock()
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.wg.Go(func() {
 		select {
@@ -102,6 +107,9 @@ func (s *Store) leaderServices(lead *leadState) {
 	var set bool
 	s.machine.View(func(v controlstore.View) { _, set = v.Version() })
 	if !set {
+		if s.cfg.beforeInitVersion != nil {
+			s.cfg.beforeInitVersion()
+		}
 		if _, err := s.propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.InitVersion{Version: s.binary}}}); err != nil &&
 			!errors.Is(err, controlstore.ErrRejected) {
 			s.log.WarnContext(ctx, "set the Control Store version", slog.String(catalog.KeyError, err.Error()))
@@ -109,12 +117,14 @@ func (s *Store) leaderServices(lead *leadState) {
 	}
 	signal(s.reportCh)
 	s.wg.Go(func() { s.auditLoop(ctx) })
-	if s.cfg.TimedSoak > 0 {
+	if s.cfg.TimedFinalizeAudit != nil {
 		s.wg.Go(func() { s.timedSoakLoop(ctx) })
 	}
 }
 
-// AwaitLeadership blocks until this replica leads after its Barrier.
+// AwaitLeadership blocks until this replica leads after its Barrier and
+// the Control Store version is set, which a new store's first leader
+// commits first, so the caller may propose at once.
 func (s *Store) AwaitLeadership(ctx context.Context) (controlstore.Leadership, error) {
 	for {
 		if err := s.check(); err != nil {
@@ -123,8 +133,15 @@ func (s *Store) AwaitLeadership(ctx context.Context) (controlstore.Leadership, e
 		s.mu.Lock()
 		lead, ch := s.lead, s.leadChanged
 		s.mu.Unlock()
+		// changed is read before the version, so no apply is missed.
+		var changed <-chan struct{}
 		if lead != nil {
-			return controlstore.NewLeadership(lead.term, lead.barrier, lead.lost), nil
+			changed = s.machine.Changed()
+			var set bool
+			s.machine.View(func(v controlstore.View) { _, set = v.Version() })
+			if set {
+				return controlstore.NewLeadership(lead.term, lead.barrier, lead.lost), nil
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -132,6 +149,7 @@ func (s *Store) AwaitLeadership(ctx context.Context) (controlstore.Leadership, e
 		case <-s.ctx.Done():
 			return controlstore.Leadership{}, controlstore.ErrClosed
 		case <-ch:
+		case <-changed:
 		}
 	}
 }

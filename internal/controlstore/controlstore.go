@@ -88,9 +88,10 @@ type Store interface {
 	// HasContent reports whether an object is stored on this replica.
 	HasContent(d Digest) bool
 
-	// AwaitLeadership blocks until this replica leads and its Barrier
-	// applied every entry committed before the election; leader services
-	// start then and stop when Lost is closed.
+	// AwaitLeadership blocks until this replica leads, its Barrier
+	// applied every entry committed before the election and the Control
+	// Store version is set, so the caller may propose at once; leader
+	// services start then and stop when Lost is closed.
 	AwaitLeadership(ctx context.Context) (Leadership, error)
 	// Leader returns the current leader's server ID and peer address, or
 	// empty strings when none is known.

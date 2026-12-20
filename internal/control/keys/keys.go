@@ -571,18 +571,7 @@ func parseP256(der []byte) (*ecdsa.PrivateKey, error) {
 // wrapped under the KEK; an existing key of the same purpose and ID
 // stays.
 func (c *Custodian) SealKey(ctx context.Context, purpose, id string, priv *ecdsa.PrivateKey, audit []byte) error {
-	if purpose == "" || purpose == purposeOnline || strings.Contains(purpose, "/") || id == "" {
-		return fmt.Errorf("keys: purpose %q and ID %q", purpose, id)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return fmt.Errorf("keys: encode %s key: %w", purpose, err)
-	}
-	wrapped, err := c.o.KEK.seal(purpose, id, der)
-	if err != nil {
-		return err
-	}
-	p, err := put(bucketKeys, prefixSealed+purpose+"/"+id, sealedRecord{Purpose: purpose, ID: id, Wrapped: wrapped, KEK: c.o.KEK.ID()}, controlstore.Cond{Absent: true})
+	p, err := c.SealOp(purpose, id, priv)
 	if err != nil {
 		return err
 	}
@@ -593,6 +582,24 @@ func (c *Custodian) SealKey(ctx context.Context, purpose, id string, priv *ecdsa
 		return fmt.Errorf("keys: seal %s key %s: %w", purpose, id, err)
 	}
 	return nil
+}
+
+// SealOp returns the op storing a sealed key, for a caller that commits
+// it with other records in one entry, such as a CA's certificate; it
+// fails the entry when a key of the same purpose and ID exists.
+func (c *Custodian) SealOp(purpose, id string, priv *ecdsa.PrivateKey) (controlstore.Put, error) {
+	if purpose == "" || purpose == purposeOnline || strings.Contains(purpose, "/") || id == "" {
+		return controlstore.Put{}, fmt.Errorf("keys: purpose %q and ID %q", purpose, id)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return controlstore.Put{}, fmt.Errorf("keys: encode %s key: %w", purpose, err)
+	}
+	wrapped, err := c.o.KEK.seal(purpose, id, der)
+	if err != nil {
+		return controlstore.Put{}, err
+	}
+	return put(bucketKeys, prefixSealed+purpose+"/"+id, sealedRecord{Purpose: purpose, ID: id, Wrapped: wrapped, KEK: c.o.KEK.ID()}, controlstore.Cond{Absent: true})
 }
 
 // PrivateKey returns a sealed key, and false when none is stored.

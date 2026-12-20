@@ -1,27 +1,209 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package control is Ruralz Control, the control plane run by ruralz-control.
-// The REST API, Rollouts, Drift detection, enrollment and the Control Store
-// arrive in milestone M2 (docs/architecture/04-control-plane-and-gitops.md).
+// Package control is Ruralz Control, the control plane ruralz-control runs
+// (docs/architecture/04-control-plane-and-gitops.md). A replica reads its
+// settings from RURALZ_* environment variables and the process
+// configuration file RURALZ_CONFIG names, which it reloads on SIGHUP or
+// when the file changes; it runs the Control Store over Raft on 8092,
+// with the CAs the first serve of an empty Control Store creates or
+// loads, replica join and certificate renewal over 8092, and port 9902.
+// The REST API on 8090 and the Control Stream on 8091 bind with their
+// certificates and answer 404 and UNIMPLEMENTED until their rows add
+// them. SIGTERM fails /readyz, transfers leadership and stops.
 package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
+	"os"
+	"strconv"
+	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/buildinfo"
+	"github.com/ravindu-rev/ruralz/internal/adminauth"
+	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
 )
 
-// ExitNotImplemented is returned while the control plane is not implemented.
-const ExitNotImplemented = 2
+// Exit codes of ruralz-control; they never change once released.
+const (
+	// ExitOK is a clean stop.
+	ExitOK = 0
+	// ExitFailure is a replica that failed or halted while serving.
+	ExitFailure = 1
+	// ExitRefused is a configuration or start refusal: an invalid process
+	// configuration file or setting, an argument, a missing
+	// RURALZ_ADVERTISE on a first serve, a data directory that does not
+	// match it, or a port another process holds.
+	ExitRefused = 2
+)
 
-// Run starts a Ruralz Control replica and returns the process exit code.
-// Until M2 it only reports that the control plane is not implemented yet.
-func Run(_ context.Context, _ []string, _, stderr io.Writer) int {
-	info := buildinfo.Get()
-	_, _ = fmt.Fprintf(stderr, "ruralz-control %s (commit %s, flavor %s): Ruralz Control is not implemented yet; it is Planned (M2)\n",
-		info.Version, info.Commit, info.Flavor)
-	return ExitNotImplemented
+// Process settings of ruralz-control (docs/_meta/foundation-pack.md
+// section 2), which takes no flags or arguments. The admin settings
+// RURALZ_ADMIN_TOKEN_FILE, RURALZ_ADMIN_METRICS_TOKEN_FILE and
+// RURALZ_ADMIN_TLS_DIR are internal/adminauth's.
+const (
+	EnvConfig       = "RURALZ_CONFIG"
+	EnvDataDir      = "RURALZ_DATA_DIR"
+	EnvLogLevel     = "RURALZ_LOG_LEVEL"
+	EnvAdvertise    = "RURALZ_ADVERTISE"
+	EnvBindLoopback = "RURALZ_BIND_LOOPBACK"
+)
+
+// Ports of a replica (docs/_meta/foundation-pack.md section 2).
+const (
+	PortAPI    = 8090
+	PortStream = 8091
+	PortPeer   = 8092
+	PortAdmin  = 9902
+)
+
+// DefaultReloadInterval is how often a replica checks its process
+// configuration file for a change.
+const DefaultReloadInterval = time.Second
+
+// settings are the process settings of one start.
+type settings struct {
+	configFile string
+	dataDir    string
+	level      slog.Level
+	advertise  string
+	loopback   bool
+	admin      adminauth.Settings
+}
+
+// refusal is a start refusal, exit 2.
+type refusal struct{ err error }
+
+func (r *refusal) Error() string { return r.err.Error() }
+func (r *refusal) Unwrap() error { return r.err }
+
+// refuse wraps a start refusal.
+func refuse(format string, args ...any) error { return &refusal{err: fmt.Errorf(format, args...)} }
+
+// exitOf returns the exit code of a start error.
+func exitOf(err error) int {
+	var r *refusal
+	if errors.As(err, &r) {
+		return ExitRefused
+	}
+	return ExitFailure
+}
+
+// loadSettings reads the process settings.
+func loadSettings(getenv func(string) string) (settings, error) {
+	s := settings{configFile: getenv(EnvConfig), dataDir: getenv(EnvDataDir), advertise: getenv(EnvAdvertise)}
+	if s.configFile == "" {
+		return settings{}, refuse("%s names no process configuration file", EnvConfig)
+	}
+	if s.dataDir == "" {
+		s.dataDir = nodedir.DefaultRoot
+	}
+	level, err := logsink.ParseLevel(getenv(EnvLogLevel))
+	if err != nil {
+		return settings{}, refuse("%s: %w", EnvLogLevel, err)
+	}
+	s.level = level
+	switch v := getenv(EnvBindLoopback); v {
+	case "", "false":
+	case "true":
+		s.loopback = true
+	default:
+		return settings{}, refuse("%s must be true or false, got %q", EnvBindLoopback, v)
+	}
+	if s.admin, err = adminauth.LoadSettings(getenv); err != nil {
+		return settings{}, refuse("admin settings: %w", err)
+	}
+	return s, nil
+}
+
+// Options are the process's dependencies; the zero value is the real
+// machine.
+type Options struct {
+	// Getenv reads the process settings; nil is os.Getenv.
+	Getenv func(string) string
+	// Clock runs the Control Store's times, certificate renewal and the
+	// configuration checks; nil is clock.Real().
+	Clock clock.Clock
+	// Listen binds a replica port; nil binds it on every interface, or on
+	// 127.0.0.1 with RURALZ_BIND_LOOPBACK=true.
+	Listen func(ctx context.Context, port int, loopback bool) (net.Listener, error)
+	// Notify and StopNotify register the process signals; nil is
+	// os/signal.
+	Notify     func(c chan<- os.Signal, sig ...os.Signal)
+	StopNotify func(c chan<- os.Signal)
+	// ReloadInterval is how often the configuration file is checked; zero
+	// is DefaultReloadInterval.
+	ReloadInterval time.Duration
+	// Raft adjusts the Control Store configuration before it opens, such
+	// as tests shortening raft's timing.
+	Raft func(*raft.Config)
+}
+
+// getenv returns the configured settings reader.
+func (o Options) getenv() func(string) string {
+	if o.Getenv == nil {
+		return os.Getenv
+	}
+	return o.Getenv
+}
+
+// clock returns the configured clock.
+func (o Options) clock() clock.Clock {
+	if o.Clock == nil {
+		return clock.Real()
+	}
+	return o.Clock
+}
+
+// listen binds a port.
+func (o Options) listen(ctx context.Context, port int, loopback bool) (net.Listener, error) {
+	if o.Listen != nil {
+		return o.Listen(ctx, port, loopback)
+	}
+	host := ""
+	if loopback {
+		host = "127.0.0.1"
+	}
+	var lc net.ListenConfig
+	return lc.Listen(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+}
+
+// reloadInterval returns the configuration check interval.
+func (o Options) reloadInterval() time.Duration {
+	if o.ReloadInterval <= 0 {
+		return DefaultReloadInterval
+	}
+	return o.ReloadInterval
+}
+
+// Run starts a Ruralz Control replica and returns the process exit code
+// once it stops: ExitOK after SIGTERM or SIGINT, ExitRefused when it
+// refuses to start, ExitFailure when it fails while serving.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return run(ctx, args, stdout, stderr, Options{})
+}
+
+// run is Run with dependencies.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
+	if len(args) > 0 {
+		_, _ = fmt.Fprintf(stderr, "ruralz-control takes no flags or arguments; its settings are the RURALZ_* environment variables and the %s file\n", EnvConfig)
+		return ExitRefused
+	}
+	// Signals are caught before anything starts, so neither SIGHUP nor
+	// an early SIGTERM ends the process by Go's default action.
+	sigs, stop := o.signals()
+	defer stop()
+	r, err := start(ctx, o, stdout)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "ruralz-control: %v\n", err)
+		return exitOf(err)
+	}
+	return r.serve(ctx, sigs)
 }

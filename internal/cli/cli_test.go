@@ -108,6 +108,8 @@ func runnablePaths() [][]string {
 		{"bundle", "render"},
 		{"bundle", "validate"},
 		{"completion"},
+		{"control", "join"},
+		{"control", "serve"},
 		{"dev", "run"},
 		{"dev", "tap"},
 		{"node", "drain"},
@@ -444,7 +446,7 @@ func TestGoldenHelp(t *testing.T) {
 		forms [][]string
 	}
 	cases := []form{{"root", [][]string{{"--help"}, {"-h"}, {"help"}}}}
-	for _, noun := range []string{"bundle", "dev", "node", "plugin", "trust"} {
+	for _, noun := range []string{"bundle", "control", "dev", "node", "plugin", "trust"} {
 		cases = append(cases, form{noun, [][]string{{noun, "--help"}, {"help", noun}}})
 	}
 	for _, p := range runnablePaths() {
@@ -502,7 +504,7 @@ func TestPlannedCommands(t *testing.T) {
 			t.Errorf("the root help lists the Planned %s", s.Name())
 		}
 	}
-	for noun, m := range map[string]string{"rollout": "M2", "ai": "M3", "control": "M2"} {
+	for noun, m := range map[string]string{"rollout": "M2", "ai": "M3"} {
 		r := execute(t, o, "linux", noun)
 		want := "ruralz " + noun + " is Planned (" + m + ") and not in this build\n"
 		if r.code != ExitNoResult || r.stderr != want {
@@ -511,8 +513,9 @@ func TestPlannedCommands(t *testing.T) {
 	}
 }
 
-// TestPlatformGates: dev run is not planned on Windows, node drain on
-// macOS and Windows, each exiting 2 with the reason; the others run there.
+// TestPlatformGates: dev run, control serve and control join are not
+// planned on Windows, node drain on macOS and Windows, each exiting 2 with
+// the reason; the others run there.
 func TestPlatformGates(t *testing.T) {
 	o := testOptions()
 	cases := []struct {
@@ -523,6 +526,8 @@ func TestPlatformGates(t *testing.T) {
 		{"windows", []string{"dev", "run"}, "ruralz dev run is not planned on windows: there is no ruralzd build; use WSL\n"},
 		{"darwin", []string{"node", "drain"}, "ruralz node drain is not planned on darwin: it needs /proc/locks\n"},
 		{"windows", []string{"node", "drain"}, "ruralz node drain is not planned on windows: there is no ruralzd and no SIGTERM\n"},
+		{"windows", []string{"control", "serve"}, "ruralz control serve is not planned on windows: there is no ruralz-control build\n"},
+		{"windows", []string{"control", "join"}, "ruralz control join is not planned on windows: there is no ruralz-control build\n"},
 	}
 	for _, c := range cases {
 		r := execute(t, o, c.goos, c.args...)
@@ -640,7 +645,7 @@ func TestCompletionCoversRegistry(t *testing.T) {
 				}
 			}
 		}
-		for _, planned := range []string{"rollout", "control"} {
+		for _, planned := range []string{"rollout"} {
 			if strings.Contains(r.stdout, planned) {
 				t.Errorf("%s script completes the Planned noun %s", sh, planned)
 			}

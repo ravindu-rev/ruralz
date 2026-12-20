@@ -1,0 +1,340 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// Package replicadir is the data directory of a Ruralz Control replica,
+// RURALZ_DATA_DIR (docs/architecture/04-control-plane-and-gitops.md
+// "Certificates and replica join"). Beside the Control Store, which
+// internal/controlstore/raft keeps in raft/, snapshots/ and content/, it
+// holds the replica's server ID, its advertised peer address, the peer a
+// joined replica reports to until it knows the leader, and the replica's
+// local keys and certificates: the 8092 peer credential with the peer CA,
+// the 8091 server credential and, unless process configuration supplies
+// one, the 8090 credential. Keys are ECDSA P-256 PKCS #8 files readable
+// only by their user, and never leave the host; ruralz control serve and
+// ruralz control join write it, the latter only while it holds no peer
+// certificate.
+package replicadir
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/ulid"
+)
+
+// File names at the directory's root.
+const (
+	// ServerIDFile holds the replica's server ID, a ULID.
+	ServerIDFile = "server-id"
+	// AdvertiseFile holds the advertised peer address, HOST:PORT, whose
+	// host the peer certificate names.
+	AdvertiseFile = "advertise"
+	// JoinPeerFile holds the peer ruralz control join redeemed its token
+	// at, which serve reports to until it knows the leader.
+	JoinPeerFile = "join-peer"
+)
+
+// Kind is a local credential, a directory of the data directory.
+type Kind string
+
+// Credentials.
+const (
+	// Peer is the 8092 peer credential, issued by the peer CA.
+	Peer Kind = "peer"
+	// Server is the 8091 server credential, issued by the server CA.
+	Server Kind = "server"
+	// API is the 8090 credential, issued by the server CA unless process
+	// configuration names api.tlsCertFile.
+	API Kind = "api"
+)
+
+// Kinds returns every credential kind.
+func Kinds() []Kind { return []Kind{Peer, Server, API} }
+
+// Files of a credential directory.
+const (
+	// KeyFile is the credential's private key, PKCS #8 PEM.
+	KeyFile = "key.pem"
+	// ChainFile is the certificate chain, leaf first, PEM.
+	ChainFile = "chain.pem"
+	// CAFile is the peer CA, in the peer directory only.
+	CAFile = "ca.pem"
+)
+
+// maxFile bounds every file the directory holds.
+const maxFile = 64 << 10
+
+// ErrNoCertificate reports a credential without a certificate yet.
+var ErrNoCertificate = errors.New("replicadir: no certificate yet")
+
+// Dir is a replica's data directory.
+type Dir struct {
+	// Root is the directory, RURALZ_DATA_DIR.
+	Root string
+}
+
+// ensure creates dir with nodedir.DirPerm.
+func ensure(dir string) error {
+	if err := os.MkdirAll(dir, nodedir.DirPerm); err != nil {
+		return fmt.Errorf("replicadir: %w", err)
+	}
+	return nil
+}
+
+// read reads a file of at most maxFile bytes; false when it is absent.
+func read(path string) ([]byte, bool, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: a fixed name under the operator's data directory.
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("replicadir: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("replicadir: %s: %w", path, err)
+	}
+	if len(b) > maxFile {
+		return nil, false, fmt.Errorf("replicadir: %s is over %d bytes", path, maxFile)
+	}
+	return b, true, nil
+}
+
+// write replaces dir/name atomically with mode nodedir.FilePerm.
+func write(dir, name string, data []byte) error {
+	if err := ensure(dir); err != nil {
+		return err
+	}
+	if err := nodedir.WriteFileAtomic(dir, name, data, nodedir.FilePerm); err != nil {
+		return fmt.Errorf("replicadir: %w", err)
+	}
+	return nil
+}
+
+// line reads a one-line file.
+func (d Dir) line(name string) (string, bool, error) {
+	b, ok, err := read(filepath.Join(d.Root, name))
+	if err != nil || !ok {
+		return "", ok, err
+	}
+	s := strings.TrimSpace(string(b))
+	if s == "" || strings.ContainsAny(s, "\r\n") {
+		return "", false, fmt.Errorf("replicadir: %s holds no single value", name)
+	}
+	return s, true, nil
+}
+
+// ServerID returns the server ID; false when the directory has none.
+func (d Dir) ServerID() (string, bool, error) {
+	s, ok, err := d.line(ServerIDFile)
+	if err != nil || !ok {
+		return "", ok, err
+	}
+	if _, err := ulid.Parse(s); err != nil {
+		return "", false, fmt.Errorf("replicadir: %s: %w", ServerIDFile, err)
+	}
+	return s, true, nil
+}
+
+// Advertise returns the advertised peer address; false when absent.
+func (d Dir) Advertise() (string, bool, error) { return d.line(AdvertiseFile) }
+
+// JoinPeer returns the peer a joined replica reports to first; false
+// when absent.
+func (d Dir) JoinPeer() (string, bool, error) { return d.line(JoinPeerFile) }
+
+// HasControlStore reports whether the directory holds a Control Store:
+// Raft's log or a snapshot.
+func (d Dir) HasControlStore() (bool, error) {
+	if _, err := os.Stat(filepath.Join(d.Root, "raft", "raft.db")); err == nil {
+		return true, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("replicadir: %w", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(d.Root, "snapshots"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("replicadir: %w", err)
+	}
+	return len(entries) > 0, nil
+}
+
+// Init records a new replica's server ID and advertised address; both
+// files must be absent.
+func (d Dir) Init(serverID, advertise string) error {
+	if _, err := ulid.Parse(serverID); err != nil {
+		return fmt.Errorf("replicadir: server ID: %w", err)
+	}
+	for _, name := range []string{ServerIDFile, AdvertiseFile} {
+		if _, err := os.Stat(filepath.Join(d.Root, name)); err == nil {
+			return fmt.Errorf("replicadir: %s exists", name)
+		}
+	}
+	if err := write(d.Root, AdvertiseFile, []byte(advertise+"\n")); err != nil {
+		return err
+	}
+	return write(d.Root, ServerIDFile, []byte(serverID+"\n"))
+}
+
+// SetJoinPeer records the peer a joined replica reports to first.
+func (d Dir) SetJoinPeer(peer string) error { return write(d.Root, JoinPeerFile, []byte(peer+"\n")) }
+
+// path returns a credential file's path.
+func (d Dir) path(k Kind, name string) string { return filepath.Join(d.Root, string(k), name) }
+
+// Key returns a credential's key; false when absent.
+func (d Dir) Key(k Kind) (*ecdsa.PrivateKey, bool, error) {
+	b, ok, err := read(d.path(k, KeyFile))
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	block, _ := pem.Decode(b)
+	if block == nil || block.Type != "PRIVATE KEY" {
+		return nil, false, fmt.Errorf("replicadir: %s/%s holds no PEM PRIVATE KEY", k, KeyFile)
+	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, false, fmt.Errorf("replicadir: %s/%s: %w", k, KeyFile, err)
+	}
+	ec, isEC := key.(*ecdsa.PrivateKey)
+	if !isEC || ec.Curve != elliptic.P256() {
+		return nil, false, fmt.Errorf("replicadir: %s/%s is not an ECDSA P-256 key", k, KeyFile)
+	}
+	return ec, true, nil
+}
+
+// EnsureKey returns a credential's key, generating and storing one first
+// when absent.
+func (d Dir) EnsureKey(k Kind) (*ecdsa.PrivateKey, error) {
+	key, ok, err := d.Key(k)
+	if err != nil || ok {
+		return key, err
+	}
+	key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("replicadir: generate the %s key: %w", k, err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("replicadir: %w", err)
+	}
+	if err := write(filepath.Join(d.Root, string(k)), KeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// CSR returns a certificate request for a credential's key, generating
+// the key first when absent. The issuer names the certificate; the
+// request only proves the key.
+func (d Dir) CSR(k Kind) ([]byte, error) {
+	key, err := d.EnsureKey(k)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	if err != nil {
+		return nil, fmt.Errorf("replicadir: %s certificate request: %w", k, err)
+	}
+	return der, nil
+}
+
+// Chain returns a credential's certificate chain, leaf first;
+// ErrNoCertificate when absent.
+func (d Dir) Chain(k Kind) ([]*x509.Certificate, error) {
+	b, ok, err := read(d.path(k, ChainFile))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrNoCertificate, k)
+	}
+	certs, err := parseCertificates(b)
+	if err != nil {
+		return nil, fmt.Errorf("replicadir: %s/%s: %w", k, ChainFile, err)
+	}
+	return certs, nil
+}
+
+// WriteChain replaces a credential's chain, whose leaf must certify the
+// credential's key.
+func (d Dir) WriteChain(k Kind, chain [][]byte) error {
+	if len(chain) == 0 {
+		return errors.New("replicadir: an empty chain")
+	}
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		return fmt.Errorf("replicadir: the %s leaf: %w", k, err)
+	}
+	key, ok, err := d.Key(k)
+	if err != nil {
+		return err
+	}
+	if pub, isEC := leaf.PublicKey.(*ecdsa.PublicKey); !ok || !isEC || !pub.Equal(&key.PublicKey) {
+		return fmt.Errorf("replicadir: the %s certificate does not certify the %s key", k, k)
+	}
+	var b []byte
+	for _, der := range chain {
+		b = append(b, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	}
+	return write(filepath.Join(d.Root, string(k)), ChainFile, b)
+}
+
+// PeerCA returns the peer CA; ErrNoCertificate when absent.
+func (d Dir) PeerCA() (*x509.Certificate, error) {
+	b, ok, err := read(d.path(Peer, CAFile))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("%w: the peer CA", ErrNoCertificate)
+	}
+	certs, err := parseCertificates(b)
+	if err != nil || len(certs) != 1 {
+		return nil, fmt.Errorf("replicadir: %s/%s holds not one certificate: %w", Peer, CAFile, err)
+	}
+	return certs[0], nil
+}
+
+// WritePeerCA replaces the peer CA.
+func (d Dir) WritePeerCA(ca *x509.Certificate) error {
+	return write(filepath.Join(d.Root, string(Peer)), CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}))
+}
+
+// parseCertificates reads every CERTIFICATE block of b.
+func parseCertificates(b []byte) ([]*x509.Certificate, error) {
+	var out []*x509.Certificate
+	for {
+		var block *pem.Block
+		block, b = pem.Decode(b)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("a PEM %s block", block.Type)
+		}
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no certificate")
+	}
+	return out, nil
+}

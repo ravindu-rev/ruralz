@@ -1,0 +1,60 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package control
+
+import (
+	"fmt"
+
+	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+)
+
+// metrics are a replica's own series (docs/architecture/10-observability.md
+// "Control plane observability").
+type metrics struct {
+	reg     *aggregate.Registry
+	applied emit.Counter
+	refused emit.Counter
+	commit  emit.Histogram
+}
+
+// newMetrics resolves the handles.
+func newMetrics(reg *aggregate.Registry) (metrics, error) {
+	m := metrics{reg: reg}
+	var err error
+	if m.applied, err = reg.Counter(catalog.ControlConfigReloadsTotal, "applied"); err != nil {
+		return metrics{}, fmt.Errorf("control: %w", err)
+	}
+	if m.refused, err = reg.Counter(catalog.ControlConfigReloadsTotal, "refused"); err != nil {
+		return metrics{}, fmt.Errorf("control: %w", err)
+	}
+	if m.commit, err = reg.Histogram(catalog.ControlRaftCommitDurationSeconds); err != nil {
+		return metrics{}, fmt.Errorf("control: %w", err)
+	}
+	return m, nil
+}
+
+// setDigest sets ruralz_control_config_info to the applied file's digest.
+func (m metrics) setDigest(digest string) error {
+	if err := m.reg.SetInfo(catalog.ControlConfigInfo, digest); err != nil {
+		return fmt.Errorf("control: %w", err)
+	}
+	return nil
+}
+
+// watchStore reads the leader and staleness gauges from the Control Store
+// at collection: ruralz_control_leader_info is 1 while this replica
+// leads, and ruralz_control_leader_contact_age_seconds its leader contact
+// age in whole seconds, 0 while it leads.
+func (m metrics) watchStore(s *raft.Store) error {
+	if err := m.reg.GaugeFunc(catalog.ControlLeaderInfo, nil, s.LeaderInfo); err != nil {
+		return fmt.Errorf("control: %w", err)
+	}
+	if err := m.reg.GaugeFunc(catalog.ControlLeaderContactAgeSeconds, nil, s.LeaderContactAgeSeconds); err != nil {
+		return fmt.Errorf("control: %w", err)
+	}
+	return nil
+}

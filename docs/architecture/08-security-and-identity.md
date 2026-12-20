@@ -115,7 +115,7 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server` and `auth.upstream-sigv4` `instance-metadata` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | Planned (M2) |
 | Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | 9902 Planned (M2) |
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | Planned (M2) |
-| 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over a pinned server CA | Planned (M2) |
+| 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | Planned (M2) |
 | Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4) |
 | 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | Planned (M2) |
 
@@ -714,6 +714,10 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `trust-policy.changed` | A trust policy, anchor set or signing key changes |
 | `signature.failed` | A signature fails at ingest or on a Node |
 | `control.backup.created`, `control.restored` | A backup completes or is downloaded; a restore completes |
+| `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |
+| `control.ca.created` | The first serve of an empty Control Store creates or loads a CA |
+| `control.replica.joined` | A join token is redeemed: the leader records the pending member |
+| `control.finalized` | An upgrade is finalized, by an operator or the timed soak |
 | `sso.config.changed` | An SSO provider setting changes |
 
 Data-plane decisions are telemetry, not audit events. Other evidence:

@@ -106,6 +106,15 @@ func (s *Store) apply(ops []controlstore.Op, version controlstore.Version) (cont
 	return res, nil
 }
 
+// SetMembers commits a Raft configuration of members, as the driver
+// mirrors one.
+func (s *Store) SetMembers(members []controlstore.Member) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.index++
+	s.m.SetConfiguration(s.index, members)
+}
+
 // View runs fn on the committed state.
 func (s *Store) View(fn func(controlstore.View)) error {
 	s.m.View(fn)

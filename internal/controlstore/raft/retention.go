@@ -52,7 +52,7 @@ func (s *Store) PruneAudit(ctx context.Context) (int, error) {
 // pruneAudit prunes the eligible prefix and returns its length and when
 // the next held segment comes of age, zero when none waits on time.
 func (s *Store) pruneAudit(ctx context.Context) (int, time.Time, error) {
-	retention := s.cfg.AuditRetention
+	retention := s.auditRetention()
 	now := s.clk.Now()
 	var through controlstore.Digest
 	n := 0
@@ -92,7 +92,7 @@ func (s *Store) auditLoop(ctx context.Context) {
 	}()
 	due := make(chan struct{}, 1)
 	for {
-		changed := s.machine.Changed()
+		changed, tuned := s.machine.Changed(), s.tuned()
 		_, next, err := s.pruneAudit(ctx)
 		if err != nil && ctx.Err() == nil && !errors.Is(err, controlstore.ErrRejected) {
 			s.log.WarnContext(ctx, "audit retention", slog.String(catalog.KeyError, err.Error()))
@@ -108,6 +108,7 @@ func (s *Store) auditLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-changed:
+		case <-tuned:
 		case <-due:
 		}
 	}

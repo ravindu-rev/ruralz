@@ -32,7 +32,7 @@ func (s *Store) finalizeStatus() controlstore.FinalizeStatus {
 		if a, ok := v.LastAdvance(); ok {
 			last = &a
 		}
-		st = controlstore.EvaluateFinalize(version, last, v.MemberIDs(), v.Reports(), s.clk.Now(), s.cfg.TimedSoak)
+		st = controlstore.EvaluateFinalize(version, last, v.MemberIDs(), v.Reports(), s.clk.Now(), s.timedSoak())
 	})
 	return st
 }
@@ -74,8 +74,8 @@ func (s *Store) finalize(ctx context.Context, audit []byte) error {
 // timedSoakLoop finalizes without an operator: once the conditions have
 // held without a break for the timed soak's healthy time, the leader
 // commits the version advance with the audit entry TimedFinalizeAudit
-// builds. It re-evaluates after every applied index and when the due
-// time arrives.
+// builds. It re-evaluates after every applied index, when the due time
+// arrives and when SetTimedSoak changes the soak; without a soak it waits.
 func (s *Store) timedSoakLoop(ctx context.Context) {
 	var timer clock.Timer
 	defer func() {
@@ -85,7 +85,7 @@ func (s *Store) timedSoakLoop(ctx context.Context) {
 	}()
 	due := make(chan struct{}, 1)
 	for {
-		changed := s.machine.Changed()
+		changed, tuned := s.machine.Changed(), s.tuned()
 		st := s.finalizeStatus()
 		if timer != nil {
 			timer.Stop()
@@ -107,6 +107,7 @@ func (s *Store) timedSoakLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-changed:
+		case <-tuned:
 		case <-due:
 		}
 	}

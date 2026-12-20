@@ -1,0 +1,9 @@
+Usage: ruralz control <verb> [ARGS] [FLAGS]
+
+Run and join Ruralz Control replicas.
+
+Verbs:
+  join   Get a new replica's peer certificate
+  serve  Launch a ruralz-control replica
+
+Run 'ruralz control <verb> --help' for details.

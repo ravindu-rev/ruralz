@@ -1,0 +1,17 @@
+Usage: ruralz control serve [ARG...] [FLAGS]
+
+Launch a ruralz-control replica.
+
+Runs ruralz-control, the one beside ruralz or else the first on PATH,
+with RURALZ_DATA_DIR set to --data-dir. Its other settings are the
+RURALZ_* environment variables and the RURALZ_CONFIG file. SIGTERM and
+SIGINT reach it as SIGTERM, a second one skipping its leadership
+transfer wait, and SIGHUP reloads its process configuration. The exit
+code is the replica's.
+
+Arguments:
+  ARG  Passed to ruralz-control after --
+
+Flags:
+  --data-dir PATH  The replica's data directory; default RURALZ_DATA_DIR
+  --help           Print this help

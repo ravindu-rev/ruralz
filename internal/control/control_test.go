@@ -5,19 +5,602 @@ package control
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/join"
+	"github.com/ravindu-rev/ruralz/internal/control/keys"
+	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 )
 
-func TestRunReportsNotImplemented(t *testing.T) {
-	var out, errOut bytes.Buffer
-	if code := Run(t.Context(), nil, &out, &errOut); code != ExitNotImplemented {
-		t.Fatalf("Run = %d, want %d", code, ExitNotImplemented)
+// testStart is the store clock's start in these tests; certificates are
+// issued and verified on it. Raft elects and replicates on the real
+// clock, so the tests poll conditions under waitBound.
+var testStart = time.Date(2027, 1, 4, 10, 0, 0, 0, time.UTC)
+
+// waitBound bounds every real-time wait.
+const waitBound = 30 * time.Second
+
+// syncBuffer is a concurrency-safe log buffer.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// harness is the shared key-encryption key, admin token and store clock
+// of a test's replicas.
+type harness struct {
+	t     *testing.T
+	clk   *clocktest.Fake
+	kek   string
+	token string
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	dir := t.TempDir()
+	k := make([]byte, keys.KEKSize)
+	if _, err := rand.Read(k); err != nil {
+		t.Fatal(err)
 	}
-	if out.Len() != 0 {
-		t.Errorf("Run wrote to stdout: %q", out.String())
+	h := &harness{t: t, clk: clocktest.New(testStart), kek: filepath.Join(dir, "kek"), token: filepath.Join(dir, "admin-token")}
+	if err := os.WriteFile(h.kek, k, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(errOut.String(), "Planned (M2)") {
-		t.Errorf("stderr = %q, want the milestone", errOut.String())
+	if err := os.WriteFile(h.token, []byte("operator-token-0123456789\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// node is one test replica.
+type node struct {
+	h        *harness
+	dir      string
+	cfgFile  string
+	env      map[string]string
+	peerPort string
+	peerLn   net.Listener
+	out      *syncBuffer
+	sigs     chan os.Signal
+	r        *replica
+	exit     chan int
+}
+
+// newNode prepares a replica with a fresh data directory, a configuration
+// file of the harness's key plus extra, and a reserved 8092 port.
+func (h *harness) newNode(extra string) *node {
+	h.t.Helper()
+	n := &node{h: h, dir: filepath.Join(h.t.TempDir(), "data"), cfgFile: filepath.Join(h.t.TempDir(), "ruralz-control.yaml"), out: &syncBuffer{}}
+	n.peerLn = listen(h.t.Context(), h.t, "")
+	_, n.peerPort, _ = net.SplitHostPort(n.peerLn.Addr().String())
+	n.writeConfig(extra)
+	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
+	return n
+}
+
+// writeConfig writes the configuration file.
+func (n *node) writeConfig(extra string) {
+	n.h.t.Helper()
+	body := "keyEncryptionKeyFile: " + n.h.kek + "\n" + extra
+	if err := os.WriteFile(n.cfgFile, []byte(body), 0o600); err != nil {
+		n.h.t.Fatal(err)
+	}
+}
+
+// advertise is the replica's peer address.
+func (n *node) advertise() string { return "127.0.0.1:" + n.peerPort }
+
+// options are the replica's dependencies: its settings, the harness's
+// clock, loopback ports with 8092 fixed, and fast raft timing.
+func (n *node) options() Options {
+	return Options{
+		Getenv: func(k string) string { return n.env[k] },
+		Clock:  n.h.clk,
+		Listen: func(ctx context.Context, port int, _ bool) (net.Listener, error) {
+			if port == PortPeer {
+				if ln := n.peerLn; ln != nil {
+					n.peerLn = nil
+					return ln, nil
+				}
+				return listen(ctx, n.h.t, n.peerPort), nil
+			}
+			return (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+		},
+		Raft: func(c *raft.Config) {
+			c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout, c.CommitTimeout = 100*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond, 5*time.Millisecond
+		},
+	}
+}
+
+// start starts the replica and serves it until stopped.
+func (n *node) start() {
+	n.h.t.Helper()
+	r, err := start(context.Background(), n.options(), n.out)
+	if err != nil {
+		n.h.t.Fatalf("start: %v\n%s", err, n.out.String())
+	}
+	n.r, n.sigs, n.exit = r, make(chan os.Signal, 4), make(chan int, 1)
+	go func() { n.exit <- r.serve(context.Background(), n.sigs) }()
+	n.h.t.Cleanup(n.stop)
+}
+
+// stop sends SIGTERM and waits for the exit code.
+func (n *node) stop() {
+	if n.r == nil {
+		return
+	}
+	n.sigs <- syscall.SIGTERM
+	select {
+	case <-n.exit:
+	case <-time.After(waitBound):
+		n.h.t.Error("the replica did not stop")
+	}
+	n.r = nil
+}
+
+// listen binds a loopback listener, on port when not empty, retrying
+// while a closed listener's port frees.
+func listen(ctx context.Context, t *testing.T, port string) net.Listener {
+	t.Helper()
+	if port == "" {
+		port = "0"
+	}
+	deadline := time.Now().Add(waitBound)
+	for {
+		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
+		if err == nil {
+			return ln
+		}
+		if port == "0" || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		pause()
+	}
+}
+
+// pause is the pause between two polls.
+func pause() {
+	t := time.NewTimer(5 * time.Millisecond)
+	defer t.Stop()
+	<-t.C
+}
+
+// waitFor polls cond until it holds or waitBound passes.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitBound)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		pause()
+	}
+}
+
+// issued reports whether the replica serves all three certificates.
+func (n *node) issued() bool {
+	return n.r.creds.peer.leaf() != nil && n.r.creds.server.leaf() != nil && n.r.creds.api.leaf() != nil
+}
+
+// leads reports whether the replica leads past its Barrier.
+func (n *node) leads() bool { return n.r.store.LeaderInfo() == 1 }
+
+// auditActions returns the committed audit entries' actions and digests.
+func (n *node) audits() []audit.Entry {
+	var out []audit.Entry
+	_ = n.r.store.View(func(v controlstore.View) {
+		for _, e := range v.AuditEntries() {
+			var a audit.Entry
+			if json.Unmarshal(e.Data, &a) == nil {
+				out = append(out, a)
+			}
+		}
+	})
+	return out
+}
+
+// hasAudit reports whether an entry of action holds digest, or any entry
+// of action when digest is empty.
+func (n *node) hasAudit(action, digest string) bool {
+	for _, e := range n.audits() {
+		if e.Action == action && (digest == "" || (len(e.Digests) == 1 && e.Digests[0] == digest)) {
+			return true
+		}
+	}
+	return false
+}
+
+// admin requests a 9902 path, with the operator token when token is set.
+func (n *node) admin(t *testing.T, path string, token bool) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+n.r.lns[2].Addr().String()+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token {
+		req.Header.Set("Authorization", "Bearer operator-token-0123456789")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// firstServe starts a replica on an empty data directory and waits until
+// it leads with its CAs and certificates.
+func (h *harness) firstServe(extra string) *node {
+	h.t.Helper()
+	n := h.newNode(extra)
+	n.env[EnvAdvertise] = n.advertise()
+	n.start()
+	h.t.Cleanup(func() {
+		if h.t.Failed() {
+			h.t.Logf("replica log:\n%s", n.out.String())
+		}
+	})
+	waitFor(h.t, "the first replica to lead with its certificates", func() bool { return n.leads() && n.issued() })
+	return n
+}
+
+// TestFirstServe: the first serve of an empty data directory records its
+// identity, creates the three CAs, issues its own certificates, audits
+// each, serves 9902, 8090 and 8091, and exports its configuration digest.
+func TestFirstServe(t *testing.T) {
+	h := newHarness(t)
+	n := h.firstServe("")
+	d := replicadir.Dir{Root: n.dir}
+	if id, ok, _ := d.ServerID(); !ok || id != n.r.id {
+		t.Errorf("server-id = %q, %v; want %s", id, ok, n.r.id)
+	}
+	if adv, ok, _ := d.Advertise(); !ok || adv != n.advertise() {
+		t.Errorf("advertise = %q, want %s", adv, n.advertise())
+	}
+	for _, kind := range pki.Kinds() {
+		if _, err := n.r.ca.CA(kind); err != nil {
+			t.Errorf("the %s CA: %v", kind, err)
+		}
+	}
+	if err := checkPeerLeaf(n.r.creds.peer.leaf(), n.r.id, "127.0.0.1"); err != nil {
+		t.Errorf("the peer certificate: %v", err)
+	}
+	waitFor(t, "the audit entries", func() bool {
+		return n.hasAudit(audit.ActionCACreated, "") && n.hasAudit(audit.ActionTrustPolicyChanged, "") && n.hasAudit(audit.ActionConfigApplied, n.r.cfg.Load().Digest)
+	})
+	if code, body := n.admin(t, "/healthz", false); code != http.StatusOK {
+		t.Errorf("/healthz = %d %s", code, body)
+	}
+	code, body := n.admin(t, "/readyz", false)
+	var rz adminapi.Readyz
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &rz) != nil || rz.Status != "ready" {
+		t.Errorf("/readyz = %d %s", code, body)
+	}
+	if code, _ := n.admin(t, "/metrics", false); code != http.StatusUnauthorized {
+		t.Errorf("/metrics without a token = %d, want 401", code)
+	}
+	h.clk.Advance(time.Second)
+	code, body = n.admin(t, "/metrics", true)
+	for _, want := range []string{
+		`ruralz_control_config_info{digest="` + n.r.cfg.Load().Digest + `"} 1`, "ruralz_control_leader_info 1",
+		`ruralz_control_config_reloads_total{result="applied"} 0`, "ruralz_control_raft_commit_duration_seconds_count",
+	} {
+		if code != http.StatusOK || !strings.Contains(body, want) {
+			t.Errorf("/metrics = %d, lacks %q", code, want)
+		}
+	}
+	if strings.Contains(body, "ruralz_http_") {
+		t.Error("/metrics of Ruralz Control holds Gateway series")
+	}
+	if code, _ := n.admin(t, "/debug/pprof/goroutine", true); code != http.StatusOK {
+		t.Errorf("/debug/pprof/goroutine = %d", code)
+	}
+	serverCA, _ := n.r.ca.CA(pki.KindServer)
+	roots := x509.NewCertPool()
+	roots.AddCert(serverCA)
+	client := &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, Time: h.clk.Now}, ForceAttemptHTTP2: true,
+	}}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[1].Addr().String()+"/ruralz.control.v1.ControlStream/Enroll", nil)
+	req.Header.Set("Content-Type", "application/grpc")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("8091: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.ProtoMajor != 2 || resp.Header.Get("Grpc-Status") != grpcUnimplemented {
+		t.Errorf("8091 answered %s with grpc-status %q", resp.Proto, resp.Header.Get("Grpc-Status"))
+	}
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[0].Addr().String()+"/api/v1/trust", nil)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("8090: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("8090 = %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestRestart: a later serve reads its identity from the data directory
+// without RURALZ_ADVERTISE, keeps its CAs and certificates, and refuses a
+// RURALZ_ADVERTISE naming another address.
+func TestRestart(t *testing.T) {
+	h := newHarness(t)
+	n := h.firstServe("")
+	id := n.r.id
+	ca, _ := n.r.ca.CA(pki.KindPeer)
+	serial := n.r.creds.server.leaf().SerialNumber
+	n.stop()
+	delete(n.env, EnvAdvertise)
+	n.start()
+	waitFor(t, "the restarted replica to lead", n.leads)
+	again, _ := n.r.ca.CA(pki.KindPeer)
+	if n.r.id != id || !again.Equal(ca) || n.r.creds.server.leaf().SerialNumber.Cmp(serial) != 0 {
+		t.Errorf("the restart changed the server ID, peer CA or server certificate")
+	}
+	n.stop()
+	n.env[EnvAdvertise] = "127.0.0.1:1"
+	if _, err := start(context.Background(), n.options(), io.Discard); exitOf(err) != ExitRefused || !strings.Contains(err.Error(), "not "+n.advertise()) {
+		t.Errorf("start with another RURALZ_ADVERTISE = %v", err)
+	}
+}
+
+// TestStartRefuses every invalid start with exit 2.
+func TestStartRefuses(t *testing.T) {
+	h := newHarness(t)
+	for name, tc := range map[string]struct {
+		mod  func(n *node)
+		want string
+	}{
+		"no RURALZ_CONFIG":    {mod: func(n *node) { delete(n.env, EnvConfig) }, want: EnvConfig},
+		"no RURALZ_ADVERTISE": {mod: func(*node) {}, want: EnvAdvertise + " is required"},
+		"a bad advertise":     {mod: func(n *node) { n.env[EnvAdvertise] = "nohost" }, want: EnvAdvertise},
+		"an invalid file":     {mod: func(n *node) { n.writeConfig("unknownSetting: 1\n") }, want: `unknown field "unknownSetting"`},
+		"a missing KEK file": {
+			mod: func(n *node) {
+				n.env[EnvAdvertise] = n.advertise()
+				n.h.kek = filepath.Join(n.h.t.TempDir(), "absent")
+				n.writeConfig("")
+			}, want: "keyEncryptionKeyFile",
+		},
+		"a bad loopback setting": {mod: func(n *node) { n.env[EnvBindLoopback] = "yes" }, want: EnvBindLoopback},
+		"a cleartext OTLP endpoint": {
+			mod: func(n *node) {
+				n.env[EnvAdvertise] = n.advertise()
+				n.writeConfig("telemetry:\n  otlp:\n    endpoint: http://otel:4317\n")
+			}, want: "not an https endpoint",
+		},
+	} {
+		hh := *h
+		n := hh.newNode("")
+		tc.mod(n)
+		_, err := start(context.Background(), n.options(), io.Discard)
+		if exitOf(err) != ExitRefused || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: start = %v, want a refusal naming %q", name, err, tc.want)
+		}
+		if n.peerLn != nil {
+			_ = n.peerLn.Close()
+		}
+	}
+	var stderr bytes.Buffer
+	if code := run(context.Background(), []string{"--flag"}, io.Discard, &stderr, Options{}); code != ExitRefused || !strings.Contains(stderr.String(), "no flags or arguments") {
+		t.Errorf("run with an argument = %d, %s", code, stderr.String())
+	}
+}
+
+// TestJoinAndRenewal: a joined replica starts from the directory join
+// wrote, becomes a voter, gets its 8091 and 8090 certificates from the
+// leader over the status class, and both replicas renew every
+// certificate at two thirds of its validity.
+func TestJoinAndRenewal(t *testing.T) {
+	h := newHarness(t)
+	n1 := h.firstServe("")
+	tok, err := n1.r.joiner.Mint(t.Context(), n1.advertise(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2 := h.newNode("")
+	res, err := join.Client{Clock: h.clk}.JoinDir(t.Context(), replicadir.Dir{Root: n2.dir}, tok.String(), "", n2.advertise())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2.start()
+	if n2.r.id != res.ServerID {
+		t.Errorf("the joined replica runs as %s, want %s", n2.r.id, res.ServerID)
+	}
+	waitFor(t, "the joined replica to vote and hold its certificates", func() bool {
+		h.clk.Advance(raft.ReportInterval)
+		voter := false
+		_ = n1.r.store.View(func(v controlstore.View) {
+			for _, m := range v.Members() {
+				voter = voter || (string(m.ServerID) == res.ServerID && m.Voter)
+			}
+		})
+		return voter && n2.issued()
+	})
+	if !n2.hasAudit(audit.ActionReplicaJoined, "") {
+		t.Error("the join was not audited")
+	}
+	waitFor(t, "the joined replica's configuration audit entry", func() bool {
+		h.clk.Advance(raft.ReportInterval)
+		return n1.hasAudit(audit.ActionConfigApplied, n2.r.cfg.Load().Digest) && countAudit(n1, audit.ActionConfigApplied) >= 2
+	})
+	before := map[*node]time.Time{n1: n1.r.creds.server.leaf().NotBefore, n2: n2.r.creds.server.leaf().NotBefore}
+	peerBefore := n2.r.creds.peer.leaf().NotBefore
+	h.clk.Advance(pki.LeafLifetime * 2 / 3)
+	waitFor(t, "every certificate renewed", func() bool {
+		h.clk.Advance(raft.ReportInterval)
+		for n, nb := range before {
+			if !n.r.creds.server.leaf().NotBefore.After(nb) || !n.r.creds.api.leaf().NotBefore.After(nb) {
+				return false
+			}
+		}
+		return n2.r.creds.peer.leaf().NotBefore.After(peerBefore)
+	})
+	n1.r.creds.refreshPools(n1.r.ca)
+	if err := checkPeerLeaf(n2.r.creds.peer.leaf(), res.ServerID, "127.0.0.1"); err != nil {
+		t.Errorf("the renewed peer certificate: %v", err)
+	}
+	put := controlstore.Proposal{Ops: []controlstore.Op{controlstore.Put{Bucket: "t", Key: "after-renewal", Value: []byte("1")}}}
+	waitFor(t, "a write after renewal to reach the joined replica", func() bool {
+		if _, err := n1.r.store.Propose(t.Context(), put); err != nil && !errors.Is(err, controlstore.ErrRejected) {
+			return false
+		}
+		found := false
+		_ = n2.r.store.View(func(v controlstore.View) { _, found = v.Record("t", "after-renewal") })
+		return found
+	})
+}
+
+// countAudit counts the committed entries of action.
+func countAudit(n *node, action string) int {
+	c := 0
+	for _, e := range n.audits() {
+		if e.Action == action {
+			c++
+		}
+	}
+	return c
+}
+
+// TestReload: SIGHUP applies a changed file and audits its digest; an
+// invalid file is refused once and keeps the previous settings; a change
+// to a setting that applies at restart is logged.
+func TestReload(t *testing.T) {
+	h := newHarness(t)
+	n := h.firstServe("audit:\n  retentionDays: 30\n")
+	first := n.r.cfg.Load().Digest
+	waitFor(t, "the start's audit entry", func() bool { return n.hasAudit(audit.ActionConfigApplied, first) })
+	n.writeConfig("audit:\n  retentionDays: 60\ncontrolStore:\n  finalizeAfter: 1h\n")
+	n.sigs <- syscall.SIGHUP
+	waitFor(t, "the reload", func() bool { return n.r.cfg.Load().Digest != first })
+	second := n.r.cfg.Load().Digest
+	if n.r.cfg.Load().AuditRetentionDays() != 60 {
+		t.Error("the reload did not apply audit.retentionDays")
+	}
+	waitFor(t, "the reload's audit entry", func() bool { return n.hasAudit(audit.ActionConfigApplied, second) })
+	n.writeConfig("unknownSetting: 1\n")
+	n.sigs <- syscall.SIGHUP
+	waitFor(t, "the refusal", func() bool { return strings.Contains(n.out.String(), "process configuration refused") })
+	n.sigs <- syscall.SIGHUP
+	h.clk.Advance(DefaultReloadInterval)
+	h.clk.Advance(time.Second)
+	_, body := n.admin(t, "/metrics", true)
+	for _, want := range []string{`ruralz_control_config_reloads_total{result="applied"} 1`, `ruralz_control_config_reloads_total{result="refused"} 1`, second} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics lacks %q", want)
+		}
+	}
+	if n.r.cfg.Load().Digest != second {
+		t.Error("an invalid file replaced the settings")
+	}
+	n.writeConfig("audit:\n  retentionDays: 60\nsigner:\n  driver: local\n")
+	h.clk.Advance(DefaultReloadInterval)
+	waitFor(t, "the restart-only change to be logged", func() bool {
+		return strings.Contains(n.out.String(), "settings that apply at restart changed") && strings.Contains(n.out.String(), `"signer"`)
+	})
+}
+
+// TestStopTransfersLeadership: SIGTERM to the leader of three voters
+// fails its /readyz, hands leadership to another voter and exits 0.
+func TestStopTransfersLeadership(t *testing.T) {
+	h := newHarness(t)
+	n1 := h.firstServe("")
+	nodes := []*node{n1}
+	for range 2 {
+		tok, err := n1.r.joiner.Mint(t.Context(), n1.advertise(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := h.newNode("")
+		if _, err := (join.Client{Clock: h.clk}).JoinDir(t.Context(), replicadir.Dir{Root: n.dir}, tok.String(), "", n.advertise()); err != nil {
+			t.Fatal(err)
+		}
+		n.start()
+		nodes = append(nodes, n)
+	}
+	waitFor(t, "three voters", func() bool {
+		h.clk.Advance(raft.ReportInterval)
+		voters := 0
+		_ = n1.r.store.View(func(v controlstore.View) {
+			for _, m := range v.Members() {
+				if m.Voter {
+					voters++
+				}
+			}
+		})
+		return voters == 3
+	})
+	r := n1.r
+	n1.sigs <- syscall.SIGTERM
+	select {
+	case code := <-n1.exit:
+		if code != ExitOK {
+			t.Errorf("exit = %d, want 0", code)
+		}
+	case <-time.After(waitBound):
+		t.Fatal("the leader did not stop")
+	}
+	n1.r = nil
+	if !r.draining.Load() {
+		t.Error("the stopping replica was not draining")
+	}
+	waitFor(t, "another leader", func() bool { return nodes[1].leads() || nodes[2].leads() })
+}
+
+// TestStopContext: a second stop signal cancels the leadership transfer
+// wait; SIGHUP does not.
+func TestStopContext(t *testing.T) {
+	r := &replica{log: slog.New(slog.DiscardHandler)}
+	sigs := make(chan os.Signal, 2)
+	ctx, release := r.stopContext(t.Context(), sigs)
+	defer release()
+	sigs <- syscall.SIGHUP
+	select {
+	case <-ctx.Done():
+		t.Fatal("SIGHUP canceled the stop")
+	case <-time.After(20 * time.Millisecond):
+	}
+	sigs <- syscall.SIGTERM
+	select {
+	case <-ctx.Done():
+	case <-time.After(waitBound):
+		t.Fatal("a second SIGTERM did not cancel the wait")
 	}
 }

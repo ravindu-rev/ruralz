@@ -238,6 +238,43 @@ func TestCodeGateSeveralTypes(t *testing.T) {
 	}
 }
 
+// TestCodeGateControlFamilies checks Ruralz Control's catalog families
+// against the Control plane observability table: one listed under the
+// Gateway's table, one of another type and one missing are findings.
+func TestCodeGateControlFamilies(t *testing.T) {
+	row := func(line int, heading, typ, unit, labels string, names ...string) map[string]obsMetric {
+		out := map[string]obsMetric{}
+		for i, n := range names {
+			out[n] = obsMetric{line: line, heading: heading, index: i, names: names, typ: typ, unit: unit, labels: labels}
+		}
+		return out
+	}
+	obs := obsCatalog{metrics: map[string]obsMetric{}}
+	for _, m := range []map[string]obsMetric{
+		row(3, controlMetricsHeading, "Gauge", "info", "none", catalog.ControlLeaderInfo),
+		row(4, gatewayMetricsHeading, "Gauge", "seconds", "none", catalog.ControlLeaderContactAgeSeconds),
+		row(5, controlMetricsHeading, "Gauge", "reloads", "`result`", catalog.ControlConfigReloadsTotal),
+		row(6, controlMetricsHeading, "Gauge", "info", "`digest`", catalog.ControlConfigInfo),
+	} {
+		for k, v := range m {
+			obs.metrics[k] = v
+		}
+	}
+	cv := catalogView{controlFamilies: linkedCatalog().controlFamilies}
+	var got []string
+	for _, f := range codeGate(obs, cv, 2) {
+		got = append(got, fmt.Sprintf("%d: %s", f.line, f.msg))
+	}
+	want := []string{
+		`4: catalog family ruralz_control_leader_contact_age_seconds is listed under "Ruralz Gateway metrics", not in the "Control plane observability" table`,
+		"0: catalog family ruralz_control_raft_commit_duration_seconds is missing from the metrics catalog tables",
+		`5: ruralz_control_config_reloads_total is a counter in the catalog, "gauge" here`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("codeGate = %q, want %q", got, want)
+	}
+}
+
 func TestDocUnitAndWords(t *testing.T) {
 	for _, tc := range []struct {
 		f    catalog.Family

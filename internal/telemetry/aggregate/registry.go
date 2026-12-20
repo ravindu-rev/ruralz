@@ -127,6 +127,10 @@ type Options struct {
 	// ScopeVersion is the instrumentation scope version of the produced
 	// metrics (the build version).
 	ScopeVersion string
+	// Families are the families to register, in order; nil is
+	// catalog.Families(), Ruralz Gateway's. Ruralz Control registers
+	// catalog.ProcessFamilies and catalog.ControlFamilies.
+	Families []catalog.Family
 }
 
 // maxStripes is the stripe cap.
@@ -172,6 +176,8 @@ type Registry struct {
 	// set; replaced copy-on-write (guarded by mu).
 	funcs map[funcKey]func() int64
 	rev   [2]revisionInfo
+	// infos are the layoutInfo series by family index (guarded by mu).
+	infos map[int]infoSeries
 
 	producer *Producer
 	// Collector-owned state.
@@ -186,6 +192,12 @@ type Registry struct {
 type funcKey struct {
 	fam int
 	i   int
+}
+
+// infoSeries is the one series of a layoutInfo family.
+type infoSeries struct {
+	attrs attribute.Set
+	start time.Time
 }
 
 // revisionInfo is one role's ruralz_config_revision_info series.
@@ -223,6 +235,7 @@ func New(o Options) (*Registry, error) {
 		scope:  o.ScopeVersion,
 		byName: make(map[string]*family),
 		funcs:  make(map[funcKey]func() int64),
+		infos:  make(map[int]infoSeries),
 	}
 	if r.clk == nil {
 		r.clk = clock.Real()
@@ -246,7 +259,11 @@ func New(o Options) (*Registry, error) {
 	}
 	r.start = r.clk.Now()
 	r.lastCollect = r.start
-	for i, c := range catalog.Families() {
+	fams := o.Families
+	if fams == nil {
+		fams = catalog.Families()
+	}
+	for i, c := range fams {
 		f, err := newFamily(i, c)
 		if err != nil {
 			return nil, err
@@ -320,7 +337,7 @@ func (r *Registry) buildNode() error {
 			continue
 		}
 		switch f.layout {
-		case layoutRevisionInfo, layoutComputed:
+		case layoutRevisionInfo, layoutInfo, layoutComputed:
 			continue
 		case layoutValues, layoutResultCode, layoutCode:
 		case layoutStatus, layoutListenerRequests, layoutAttempts:
@@ -335,6 +352,21 @@ func (r *Registry) buildNode() error {
 				r.nodeStripedSeries += g.n
 			}
 		}
+	}
+	// The Node handles exist only with the Gateway's Node-wide families:
+	// a registry of other families, such as Ruralz Control's, has none.
+	var missing []string
+	for _, name := range gatewayNodeFamilies() {
+		if r.nodeGroup(name) == nil {
+			missing = append(missing, name)
+		}
+	}
+	switch len(missing) {
+	case 0:
+	case len(gatewayNodeFamilies()):
+		return nil
+	default:
+		return fmt.Errorf("%w: the Gateway's Node-wide families lack %v", errCatalog, missing)
 	}
 	n := &emit.NodeMetrics{}
 	counter := func(name string, i int) emit.Counter { return r.nodeGroup(name).shared.counter(i) }
@@ -386,6 +418,17 @@ func (r *Registry) buildNode() error {
 	}
 	r.node = n
 	return nil
+}
+
+// gatewayNodeFamilies are the families of the Gateway's Node handles.
+func gatewayNodeFamilies() []string {
+	return []string{
+		catalog.HTTPNodeResponsesTotal, catalog.HTTPGatewayDurationSkippedTotal, catalog.NodeBufferedBytes, catalog.TapEventsDroppedTotal,
+		catalog.TelemetryAccessLogCELErrorsTotal, catalog.StateCallDurationSeconds, catalog.StateOpsTotal, catalog.StateCallsTotal,
+		catalog.StateWritesDroppedTotal, catalog.StateWriteQueueItems, catalog.StateInflightCalls, catalog.ConfigActivationsTotal,
+		catalog.ConfigRetiredSnapshots, catalog.ConfigEngineMemoryBytes, catalog.ConfigEngineEntities, catalog.SnapshotRetirementEndedTotal,
+		catalog.ConfigActivationDurationSeconds, catalog.ConfigSecretRotationFailuresTotal,
+	}
 }
 
 // reserveFixedStripes decides at start which _overflow and _unmatched
@@ -488,6 +531,54 @@ func (r *Registry) Gauge(name string, values ...string) (emit.Gauge, error) {
 		return nil, fmt.Errorf("%w: %s is not a gauge", ErrNotNodeFamily, name)
 	}
 	return g.shared.gauge(i), nil
+}
+
+// Histogram returns the handle of one label set of a Node-wide histogram
+// family, such as ruralz_control_raft_commit_duration_seconds.
+func (r *Registry) Histogram(name string, values ...string) (emit.Histogram, error) {
+	g, i, err := r.nodeFamily(name, values)
+	if err != nil {
+		return nil, err
+	}
+	if !g.fam.hist {
+		return nil, fmt.Errorf("%w: %s is not a histogram", ErrNotNodeFamily, name)
+	}
+	return g.shared.hist(i), nil
+}
+
+// SetInfo sets the one series of an info family with free labels, such as
+// ruralz_control_config_info{digest}, to values in catalog order; no
+// values removes it. A changed series starts anew.
+func (r *Registry) SetInfo(name string, values ...string) error {
+	f := r.byName[name]
+	if f == nil {
+		return fmt.Errorf("%w: %s", ErrUnknownFamily, name)
+	}
+	if f.layout != layoutInfo {
+		return fmt.Errorf("%w: %s is not an info family with free labels", ErrNotNodeFamily, name)
+	}
+	if len(values) != 0 && len(values) != len(f.cat.Labels) {
+		return fmt.Errorf("%w: %s%v", ErrLabelValues, name, values)
+	}
+	kv := make([]attribute.KeyValue, len(values))
+	for i, v := range values {
+		if v == "" {
+			return fmt.Errorf("%w: %s%v", ErrLabelValues, name, values)
+		}
+		kv[i] = attribute.String(f.cat.Labels[i].Name, v)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(values) == 0 {
+		delete(r.infos, f.idx)
+		return nil
+	}
+	set := attribute.NewSet(kv...)
+	if old, ok := r.infos[f.idx]; ok && old.attrs.Equals(&set) {
+		return nil
+	}
+	r.infos[f.idx] = infoSeries{attrs: set, start: r.clk.Now()}
+	return nil
 }
 
 // GaugeFunc makes one label set of a Node-wide gauge family read f at

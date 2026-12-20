@@ -553,6 +553,8 @@ Ruralz Control (Planned (M2)) exports signals like a Node, with the same aggrega
 | `ruralz_control_leader_contact_age_seconds` | Gauge | seconds | none | R | Staleness: stale above one election timeout ([fencing](04-control-plane-and-gitops.md#fencing-stale-replicas)) |
 | `ruralz_control_retired_info` | Gauge | info | none | R | 1 while this replica or relay holds a retirement record naming its own deployment and has stopped serving ([Backup, restore and `postgres`](04-control-plane-and-gitops.md#backup-restore-and-postgres)) |
 | `ruralz_control_raft_commit_duration_seconds` | Histogram, request | seconds | none | R | Raft commit time |
+| `ruralz_control_config_reloads_total` | Counter | reloads | `result` | R | applied, refused: [process configuration](04-control-plane-and-gitops.md#process-configuration) reloads, a refused file keeping the previous settings |
+| `ruralz_control_config_info` | Gauge | info | `digest` | R | The SHA-256 digest of the process configuration file the replica applies |
 
 The action and operation registries belong to [Control plane and GitOps](04-control-plane-and-gitops.md#drift-detection); these names fill its Drift metric deferral.
 

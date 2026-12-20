@@ -166,15 +166,24 @@ func (r *Runtime) build(o Options) error {
 	for i, c := range codes {
 		ids[i] = c.ID
 	}
+	// Ruralz Control exports the families both binaries share and its own
+	// (docs/architecture/10-observability.md "Control plane
+	// observability"), never a Node's; it keeps no degraded states.
+	var families []catalog.Family
+	if o.Service == ServiceControl {
+		families = append(catalog.ProcessFamilies(), catalog.ControlFamilies()...)
+	}
 	var err error
 	r.meter, err = aggregate.New(aggregate.Options{
-		Clock: r.clk, Stripes: o.Stripes, Codes: ids, Logger: r.log, ScopeVersion: o.Version,
+		Clock: r.clk, Stripes: o.Stripes, Codes: ids, Logger: r.log, ScopeVersion: o.Version, Families: families,
 	})
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
-	if r.status, err = newNodeStatus(r.meter, r.log); err != nil {
-		return err
+	if o.Service != ServiceControl {
+		if r.status, err = newNodeStatus(r.meter, r.log); err != nil {
+			return err
+		}
 	}
 	r.health = &exportHealth{clk: r.clk, interval: r.metricInterval, status: r.status, log: r.log}
 	r.streams, err = newStreamStats(r.meter, r.streamCounts)

@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strings"
+	"time"
 
 	hraft "github.com/hashicorp/raft"
 
@@ -30,6 +32,7 @@ type replicaStatus struct {
 	BinaryVersion string                `json:"binaryVersion"`
 	AppliedIndex  uint64                `json:"appliedIndex"`
 	SnapshotIndex uint64                `json:"snapshotIndex"`
+	ConfigDigest  string                `json:"configDigest,omitempty"`
 }
 
 // statusRequest is one status-forwarding request.
@@ -151,10 +154,59 @@ func (s *Store) handleReport(ctx context.Context, from controlstore.ServerID, st
 
 // ownStatus is this replica's status report.
 func (s *Store) ownStatus() replicaStatus {
-	return replicaStatus{
+	st := replicaStatus{
 		ServerID: s.id, Address: s.cfg.Address, BinaryVersion: s.cfg.BinaryVersion,
 		AppliedIndex: s.machine.Index(), SnapshotIndex: s.newestSnapshot(),
 	}
+	if s.cfg.ConfigDigest != nil {
+		st.ConfigDigest = s.cfg.ConfigDigest()
+	}
+	return st
+}
+
+// LiveReport is the leader's newest status report of one replica.
+type LiveReport struct {
+	ServerID      controlstore.ServerID
+	Address       string
+	BinaryVersion string
+	AppliedIndex  uint64
+	SnapshotIndex uint64
+	// ConfigDigest is the digest of the replica's process configuration.
+	ConfigDigest string
+	// At is when the leader received the report.
+	At time.Time
+}
+
+// LiveReports returns, on the leader, the newest report this term of
+// every member and pending member, ordered by server ID, so a replica
+// whose process configuration differs shows; a follower receives none.
+func (s *Store) LiveReports() []LiveReport {
+	if s.leadership() == nil {
+		return nil
+	}
+	known := map[controlstore.ServerID]bool{}
+	s.machine.View(func(v controlstore.View) {
+		for _, id := range v.MemberIDs() {
+			known[id] = true
+		}
+		for _, p := range v.Pending() {
+			known[p.ServerID] = true
+		}
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]LiveReport, 0, len(s.live))
+	for id, r := range s.live {
+		if !known[id] {
+			continue
+		}
+		out = append(out, LiveReport{
+			ServerID: id, Address: r.status.Address, BinaryVersion: r.status.BinaryVersion, AppliedIndex: r.status.AppliedIndex,
+			SnapshotIndex: r.status.SnapshotIndex, ConfigDigest: r.status.ConfigDigest, At: r.at,
+		})
+	}
+	slices.SortFunc(out, func(a, b LiveReport) int { return strings.Compare(string(a.ServerID), string(b.ServerID)) })
+	return out
 }
 
 // reportLoop reports this replica's status to the leader every
@@ -245,6 +297,9 @@ func (s *Store) sendToLeader(ctx context.Context, req statusRequest) (statusResp
 			rest := slices.DeleteFunc(slices.Clone(targets[i+1:]), func(a string) bool { return a == resp.Leader })
 			targets = append(append(targets[:i+1:i+1], resp.Leader), rest...)
 		}
+	}
+	if len(errs) == 0 {
+		return statusResponse{}, fmt.Errorf("%w: no leader is known", errNoLeaderReachable)
 	}
 	return statusResponse{}, fmt.Errorf("%w: %w", errNoLeaderReachable, errors.Join(errs...))
 }

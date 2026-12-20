@@ -27,8 +27,10 @@ const spanNS = "ruralz"
 // linked catalog in production, a fixture in tests.
 type catalogView struct {
 	families []catalog.Family
-	reasons  []string
-	hops     []string
+	// controlFamilies are Ruralz Control's own families.
+	controlFamilies []catalog.Family
+	reasons         []string
+	hops            []string
 	// Span names: the route-match span, the Filter and Upstream prefixes, and
 	// the names FilterSpanName and UpstreamSpanName build for a sample name.
 	spanRouteMatch, spanFilterPrefix, spanUpstreamPrefix string
@@ -43,6 +45,7 @@ const spanSample = "sample"
 func linkedCatalog() catalogView {
 	return catalogView{
 		families:           catalog.Families(),
+		controlFamilies:    catalog.ControlFamilies(),
 		reasons:            catalog.ReasonNames(),
 		hops:               catalog.HopNames(),
 		spanRouteMatch:     catalog.SpanRouteMatch,
@@ -64,7 +67,7 @@ func validateCatalog(c catalogView) []string {
 	var out []string
 	add := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
 	seen := map[string]bool{}
-	for _, f := range c.families {
+	for _, f := range append(slices.Clone(c.families), c.controlFamilies...) {
 		n := f.Name
 		if !grammar.MatchString(n) {
 			add("%s does not match the pack grammar %s", n, grammar)

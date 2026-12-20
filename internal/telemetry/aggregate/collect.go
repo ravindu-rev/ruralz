@@ -202,7 +202,7 @@ type famSnap struct {
 // ruralz_telemetry_series{state="retiring"} counts one consistent state
 // that the retiring ceiling held, however lifecycle calls interleave with
 // the rest of the collection.
-func (r *Registry) snapshot() ([]famSnap, map[funcKey]func() int64, [2]revisionInfo) {
+func (r *Registry) snapshot() ([]famSnap, map[funcKey]func() int64, [2]revisionInfo, map[int]infoSeries) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]famSnap, len(r.fams))
@@ -232,7 +232,11 @@ func (r *Registry) snapshot() ([]famSnap, map[funcKey]func() int64, [2]revisionI
 		out[f.idx] = famSnap{groups: f.sorted, retiring: buf[at:len(buf):len(buf)], folded: f.activeFolded + f.ceilingFolded}
 	}
 	r.retiringBuf = buf
-	return out, r.funcs, r.rev
+	infos := make(map[int]infoSeries, len(r.infos))
+	for k, v := range r.infos {
+		infos[k] = v
+	}
+	return out, r.funcs, r.rev, infos
 }
 
 // seriesCount accumulates the exported series by state.
@@ -248,7 +252,7 @@ func (s *seriesCount) add(retiring bool, n int) {
 
 // collect fills c from the aggregates at time now. It runs single-flight.
 func (r *Registry) collect(c *collection, now time.Time) {
-	snaps, funcs, rev := r.snapshot()
+	snaps, funcs, rev, infos := r.snapshot()
 	metrics.Read(r.rtSamples)
 	c.metrics = c.metrics[:0]
 	c.buckets = c.buckets[:0]
@@ -268,6 +272,11 @@ func (r *Registry) collect(c *collection, now time.Time) {
 					})
 					sc.live++
 				}
+			}
+		case layoutInfo:
+			if s, ok := infos[f.idx]; ok {
+				fd.gauges = append(fd.gauges, metricdata.DataPoint[int64]{Attributes: s.attrs, StartTime: s.start, Time: now, Value: 1})
+				sc.live++
 			}
 		case layoutComputed:
 			if f.cat.Name == catalog.TelemetrySeries {

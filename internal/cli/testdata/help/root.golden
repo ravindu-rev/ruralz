@@ -9,6 +9,8 @@ Commands:
   bundle render    Render one Environment's one-file Bundle
   bundle validate  Offline validation, source-mapped diagnostics
   completion       Shell completion script
+  control join     Get a new replica's peer certificate
+  control serve    Launch a ruralz-control replica
   dev run          Local ruralzd with Hot Reload
   dev tap          Stream redacted /tap metadata
   node drain       Drain the local ruralzd

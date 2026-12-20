@@ -170,6 +170,10 @@ func TestOpenValidates(t *testing.T) {
 		"no TLS":            func(cfg *Config) { cfg.TLS = nil },
 		"bad version":       func(cfg *Config) { cfg.BinaryVersion = "dev" },
 		"timed soak alone":  func(cfg *Config) { cfg.TimedSoak = time.Hour },
+		"negative soak": func(cfg *Config) {
+			cfg.TimedSoak, cfg.TimedFinalizeAudit = -time.Hour, func(controlstore.FinalizeStatus) []byte { return nil }
+		},
+		"negative audit retention": func(cfg *Config) { cfg.AuditRetention = -time.Hour },
 	}
 	for name, mod := range cases {
 		cfg := good()

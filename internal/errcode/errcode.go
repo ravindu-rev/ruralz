@@ -259,7 +259,7 @@ func All() []Code {
 		{ID: "RZ-CP-004", Area: AreaCP, Meaning: "No quorum, leader or lease"},
 		{ID: "RZ-CP-005", Area: AreaCP, Meaning: "Promotion gate not satisfied"},
 		{ID: "RZ-CP-006", Area: AreaCP, Meaning: "Awaiting approval"},
-		{ID: "RZ-CP-007", Area: AreaCP, Meaning: "RBAC or separation-of-duties denial"},
+		{ID: "RZ-CP-007", Area: AreaCP, Meaning: "RBAC or separation-of-duties denial, or a refused replica `Join`"},
 		{ID: "RZ-CP-008", Area: AreaCP, Meaning: "Rollout transition not allowed"},
 		{ID: "RZ-CP-009", Area: AreaCP, Meaning: "Another Rollout is active for the Cluster"},
 		{ID: "RZ-CP-010", Area: AreaCP, Meaning: "Shed; retry later"},

@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
+	"github.com/ravindu-rev/ruralz/internal/cli/control"
 	"github.com/ravindu-rev/ruralz/internal/cli/dev"
 	"github.com/ravindu-rev/ruralz/internal/cli/node"
 	"github.com/ravindu-rev/ruralz/internal/cli/plugin"
@@ -77,6 +78,9 @@ type Options struct {
 	// Plugin holds those of the plugin commands; its Clock comes from these
 	// Options.
 	Plugin plugin.Options
+	// Control holds those of ruralz control serve and join; its Clock
+	// comes from these Options.
+	Control control.Options
 }
 
 // Registry returns the command table of ruralz: the rows of every noun,
@@ -96,6 +100,9 @@ func Registry(o Options) []command.Spec {
 	po.Clock = o.Clock
 	specs = append(specs, plugin.Specs(po)...)
 	specs = append(specs, trust.Specs(trust.Options{Clock: o.Clock})...)
+	co := o.Control
+	co.Clock = o.Clock
+	specs = append(specs, control.Specs(co)...)
 	specs = append(specs, plannedSpecs()...)
 	specs = append(specs, versionSpec(o))
 	comp := completion.Spec(Program, func() []command.Spec { return Registry(o) })
@@ -117,7 +124,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // plannedSpecs returns the commands of the nouns without a package in this
-// build, each a Planned row: ruralz rollout, ai and control
+// build, each a Planned row: ruralz rollout and ai
 // (docs/reference/01-cli-and-api-surface.md "Command table").
 func plannedSpecs() []command.Spec {
 	return []command.Spec{
@@ -130,11 +137,5 @@ func plannedSpecs() []command.Spec {
 		{Path: []string{"rollout", "reject"}, Summary: "Discard a queued promotion or held revert", Planned: "M2"},
 		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: "M3"},
 		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: "M3"},
-		{Path: []string{"control", "serve"}, Summary: "Launch a ruralz-control replica", Planned: "M2"},
-		{Path: []string{"control", "join"}, Summary: "Get a new replica's peer certificate", Planned: "M2"},
-		{Path: []string{"control", "backup"}, Summary: "Snapshot the Control Store and Node revocation list", Planned: "M2"},
-		{Path: []string{"control", "restore"}, Summary: "Restore into an empty deployment", Planned: "M2"},
-		{Path: []string{"control", "finalize"}, Summary: "Finalize a Ruralz Control upgrade", Planned: "M2"},
-		{Path: []string{"control", "confirm"}, Summary: "Confirm the restore hold", Planned: "M2"},
 	}
 }

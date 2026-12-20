@@ -1,0 +1,18 @@
+Usage: ruralz control join [FLAGS]
+
+Get a new replica's peer certificate.
+
+Runs on a new replica's host before its first ruralz control serve, on a
+data directory that holds no peer certificate. It generates the replica's
+peer key there, redeems the one-time join token from --join-token-file at
+--peer, the token's peer by default, pinned to the token's peer CA
+fingerprint, and stores the certificate chain, the peer CA and the
+server ID the leader assigned. --advertise is the replica's own peer
+address, which its certificate names.
+
+Flags:
+  --advertise HOST:8092   This replica's peer address (required)
+  --data-dir PATH         The new replica's data directory; default RURALZ_DATA_DIR
+  --help                  Print this help
+  --join-token-file PATH  The one-time join token (required)
+  --peer HOST:8092        The replica to redeem the token at; default the token's peer

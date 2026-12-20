@@ -514,3 +514,30 @@ func TestSpansAndKeys(t *testing.T) {
 		seen[k] = true
 	}
 }
+
+// TestControlFamilies: Ruralz Control's families are its own, valid, found
+// by Lookup, and ProcessFamilies are the shared runtime and telemetry
+// families of the catalog.
+func TestControlFamilies(t *testing.T) {
+	gateway := map[string]bool{}
+	for _, f := range Families() {
+		gateway[f.Name] = true
+	}
+	for _, f := range ControlFamilies() {
+		if gateway[f.Name] || !strings.HasPrefix(f.Name, "ruralz_control_") || f.Class != ClassListener {
+			t.Errorf("control family %s overlaps the Gateway's or is misclassed", f.Name)
+		}
+		if got, ok := Lookup(f.Name); !ok || got.Name != f.Name {
+			t.Errorf("Lookup(%s) = %v", f.Name, ok)
+		}
+	}
+	shared := ProcessFamilies()
+	if len(shared) != len(processFamilyNames()) {
+		t.Errorf("ProcessFamilies = %d families, want %d", len(shared), len(processFamilyNames()))
+	}
+	for _, f := range shared {
+		if !strings.HasPrefix(f.Name, "ruralz_runtime_") && !strings.HasPrefix(f.Name, "ruralz_telemetry_") || f.Name == TelemetryAccessLogCELErrorsTotal {
+			t.Errorf("ProcessFamilies holds %s", f.Name)
+		}
+	}
+}

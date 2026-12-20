@@ -324,9 +324,57 @@ func Families() []Family {
 	}
 }
 
-// Lookup returns the family named name.
+// Ruralz Control metric families (docs/architecture/10-observability.md
+// "Control plane observability"): the replica series ruralz-control
+// exports. Code uses these constants, never literals.
+const (
+	ControlLeaderInfo                = "ruralz_control_leader_info"
+	ControlLeaderContactAgeSeconds   = "ruralz_control_leader_contact_age_seconds"
+	ControlRaftCommitDurationSeconds = "ruralz_control_raft_commit_duration_seconds"
+	ControlConfigReloadsTotal        = "ruralz_control_config_reloads_total"
+	ControlConfigInfo                = "ruralz_control_config_info"
+)
+
+// ControlFamilies returns the families only ruralz-control exports, beside
+// ProcessFamilies.
+func ControlFamilies() []Family {
+	return []Family{
+		{ControlLeaderInfo, Gauge, BoundsNone, "1", nil, ClassListener, false},
+		{ControlLeaderContactAgeSeconds, Gauge, BoundsNone, "s", nil, ClassListener, false},
+		{ControlRaftCommitDurationSeconds, Histogram, BoundsRequest, "s", nil, ClassListener, false},
+		{ControlConfigReloadsTotal, Counter, BoundsNone, "{reloads}", []Label{{Name: "result", Values: []string{"applied", "refused"}}}, ClassListener, false},
+		{ControlConfigInfo, Gauge, BoundsNone, "1", []Label{{Name: "digest"}}, ClassListener, false},
+	}
+}
+
+// processFamilyNames are the families of Families that both binaries
+// export: the Go runtime's and the telemetry pipeline's own, without the
+// access log's, which only a Node writes.
+func processFamilyNames() []string {
+	return []string{
+		RuntimeGoroutines, RuntimeHeapBytes, RuntimeGCCyclesTotal, RuntimeGCCPUSecondsTotal, RuntimeAllocationsTotal,
+		TelemetrySpansTotal, TelemetrySpansDroppedTotal, TelemetryTracesUnsampledTotal, TelemetryLogsTotal, TelemetryLogsDroppedTotal,
+		TelemetryFoldedLabelSets, TelemetrySeries,
+	}
+}
+
+// ProcessFamilies returns the families of Families that ruralz-control
+// exports too, in catalog order.
+func ProcessFamilies() []Family {
+	names := processFamilyNames()
+	var out []Family
+	for _, f := range Families() {
+		if slices.Contains(names, f.Name) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Lookup returns the family named name, of Ruralz Gateway or Ruralz
+// Control.
 func Lookup(name string) (Family, bool) {
-	fs := Families()
+	fs := append(Families(), ControlFamilies()...)
 	i := slices.IndexFunc(fs, func(f Family) bool { return f.Name == name })
 	if i < 0 {
 		return Family{}, false
@@ -490,4 +538,15 @@ const (
 	KeyExternal         = "external"
 	KeyCount            = "count"
 	KeyKEKID            = "kek_id"
+	// Ruralz Control replicas: a server ID, a peer address, whether a
+	// start is the first serve of an empty data directory, a process
+	// configuration digest, the settings a reload applies only at
+	// restart, a local credential and a certificate's end of validity.
+	KeyServerID   = "server_id"
+	KeyAddress    = "address"
+	KeyFirstServe = "first_serve"
+	KeyDigest     = "digest"
+	KeySettings   = "settings"
+	KeyCredential = "credential"
+	KeyNotAfter   = "not_after"
 )
