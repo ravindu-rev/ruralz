@@ -46,10 +46,10 @@ type request struct {
 	hasJSON bool
 }
 
-// header is a request header field, its value literal or read from file
-// at run time.
+// header is a request header field, its value literal or read at run
+// time from file, a local path under dir, the case file's directory.
 type header struct {
-	name, value, file string
+	name, value, file, dir string
 }
 
 // expect is a case's expectations.
@@ -316,11 +316,15 @@ func (d decoder) headers(n *tree.Node, files bool) []header {
 			out = append(out, header{name: m.Key, value: v.Text})
 		case files && v.Kind == tree.KindMap && len(v.Members) == 1 && v.Members[0].Key == "file" &&
 			v.Members[0].Value.Kind == tree.KindString && v.Members[0].Value.Text != "":
-			p := v.Members[0].Value.Text
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(filepath.Dir(d.file), p)
+			// A case file reads only files beside it, so one from an
+			// untrusted change cannot send the runner's own files to
+			// the target.
+			p := filepath.FromSlash(v.Members[0].Value.Text)
+			if !filepath.IsLocal(p) {
+				d.fail(v.Members[0].Value.Pos, "header %s file must be a path inside the case file's directory", m.Key)
+				continue
 			}
-			out = append(out, header{name: m.Key, file: p})
+			out = append(out, header{name: m.Key, file: p, dir: filepath.Dir(d.file)})
 		case files:
 			d.fail(v.Pos, "header %s must be a string or {file: PATH}", m.Key)
 		default:

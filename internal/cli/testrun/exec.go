@@ -135,7 +135,7 @@ func (t *target) newRequest(ctx context.Context, c *testCase) (*http.Request, er
 	for _, h := range c.req.headers {
 		v := h.value
 		if h.file != "" {
-			b, err := os.ReadFile(h.file)
+			b, err := readLocal(h.dir, h.file)
 			if err != nil {
 				return nil, fmt.Errorf("header %s: %w", h.name, err)
 			}
@@ -151,6 +151,17 @@ func (t *target) newRequest(ctx context.Context, c *testCase) (*http.Request, er
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return req, nil
+}
+
+// readLocal reads the local path name under dir through an os.Root, so
+// neither .. nor a symbolic link reaches a file outside dir.
+func readLocal(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(name)
 }
 
 // match returns the failures of resp and its body against e: the status

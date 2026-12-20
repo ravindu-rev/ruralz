@@ -274,6 +274,55 @@ cases:
 	}
 }
 
+// TestHeaderFilesStayInside: a header file is a path inside the case
+// file's directory: an absolute or escaping path is a problem before any
+// case runs, and a symbolic link leading outside fails its case without
+// reading the file.
+func TestHeaderFilesStayInside(t *testing.T) {
+	ts := newTargetServer(t)
+	outside := t.TempDir()
+	write(t, outside, "secret", "runner secret")
+	dir := t.TempDir()
+	for _, p := range []string{filepath.Join(outside, "secret"), "../secret"} {
+		file := write(t, dir, "bad.yaml", `format: ruralz.test.v1
+name: bad
+cases:
+  - name: c
+    request:
+      method: GET
+      path: /moved
+      headers: {authorization: {file: '`+p+`'}}
+    expect: {status: 302}
+`)
+		r := execute(t, "linux", "--target", ts.srv.URL+"/api/v1", file)
+		if r.code != command.ExitNoResult || !strings.Contains(r.stderr, "must be a path inside the case file's directory") {
+			t.Errorf("file %q: exit %d stderr %q", p, r.code, r.stderr)
+		}
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(dir, "link")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	file := write(t, dir, "link.yaml", `format: ruralz.test.v1
+name: link
+cases:
+  - name: c
+    request:
+      method: GET
+      path: /moved
+      headers: {authorization: {file: ./link}}
+    expect: {status: 302}
+`)
+	r := execute(t, "linux", "--target", ts.srv.URL+"/api/v1", file)
+	if r.code != command.ExitNegative || !strings.Contains(r.stdout, "FAIL "+file+": c: header authorization:") {
+		t.Errorf("symlink out: exit %d stdout %q", r.code, r.stdout)
+	}
+	for _, req := range ts.requests() {
+		if strings.Contains(req.header.Get("Authorization"), "runner secret") {
+			t.Error("a file outside the case file's directory reached the target")
+		}
+	}
+}
+
 // TestUsage checks the flag rules.
 func TestUsage(t *testing.T) {
 	dir := t.TempDir()

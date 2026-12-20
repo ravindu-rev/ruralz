@@ -14,8 +14,9 @@
 // file holds format, name and a non-empty cases list; a case holds name,
 // request (method, path, headers, an optional body or json) and expect
 // (any of status, headers, json and bodyContains), unknown fields refused.
-// A header value is a string or {file: PATH}, PATH relative to the case
-// file, read when the case runs with one final newline removed. Every
+// A header value is a string or {file: PATH}, PATH a path inside the
+// case file's directory, read when the case runs, through an os.Root so
+// no symbolic link leaves the directory, with one final newline removed. Every
 // problem of the case files prints as <file>:<line>:<column>: <message>
 // and exits 2 before any case runs.
 //
