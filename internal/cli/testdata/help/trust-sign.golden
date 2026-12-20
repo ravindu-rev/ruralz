@@ -1,0 +1,26 @@
+Usage: ruralz trust sign FILE [FLAGS]
+
+Sign an anchor set or root link offline.
+
+Signs FILE, an unsigned anchor set or root link in JSON, with the trust
+root's key from --root-key-file, and writes its Signed form, the payload
+in RFC 8785 canonical JSON with the key's ID and an ECDSA P-256
+signature, to --output-file for upload to Ruralz Control.
+
+An anchor set holds onlineKeys, serverCaFingerprint, storeEpoch, and
+optionally pluginTrustPolicy and compromisedSince. A root link holds
+rootKey, the next root's DER public key in base64, and optionally
+previousKeyId, which must name the signing key. A missing version takes
+the signing time, and an anchor set without storeEpoch opens a new
+storeEpoch at its version, as restores and emergency removals need.
+
+--root-key-file reads cosign's encrypted key, its password in
+COSIGN_PASSWORD, or an unencrypted PKCS #8 ECDSA P-256 key.
+
+Arguments:
+  FILE  The unsigned anchor set or root link, in JSON
+
+Flags:
+  --help                Print this help
+  --output-file PATH    Where the Signed object goes (required)
+  --root-key-file PATH  The trust root's key (required)

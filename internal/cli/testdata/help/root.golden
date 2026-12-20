@@ -19,6 +19,7 @@ Commands:
   plugin push      Publish to OCI and sign
   plugin test      Test on ruralzd's wazero host
   test run         Run request and expected-response cases
+  trust sign       Sign an anchor set or root link offline
   version          Version, commit, flavor, levels
 
 Run 'ruralz help <command>' or 'ruralz <command> --help' for details.

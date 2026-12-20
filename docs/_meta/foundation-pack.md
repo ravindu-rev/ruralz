@@ -337,7 +337,7 @@ The trust policy (trusted identities or keys) lives in Ruralz Control's configur
 
 ## 9. CLI command registry
 
-Nouns are fixed: `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control`, `test`. `docs/reference/01-cli-and-api-surface.md` MUST list every command below; it MAY add verbs and flags under these nouns, and a new noun needs the owner's decision. `ruralz version` and `ruralz completion` are the only commands outside the noun-verb form. The CLI document defines every flag.
+Nouns are fixed: `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control`, `test`, `trust`. `docs/reference/01-cli-and-api-surface.md` MUST list every command below; it MAY add verbs and flags under these nouns, and a new noun needs the owner's decision. `ruralz version` and `ruralz completion` are the only commands outside the noun-verb form. The CLI document defines every flag.
 
 | Command | Purpose | Planned |
 |---|---|---|
@@ -378,6 +378,7 @@ Nouns are fixed: `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control`, 
 | `ruralz control restore` | Restore a Control Store snapshot | Planned (M2) |
 | `ruralz control finalize` | Finalize a Ruralz Control upgrade before its timed soak ends | Planned (M2) |
 | `ruralz control confirm` | Confirm a restored or rebuilt deployment's restore hold | Planned (M2) |
+| `ruralz trust sign` | Sign an anchor set or root link offline with the trust root's key | Planned (M2) |
 
 Serving an OpenAPI document from Ruralz Gateway is not a CLI command and stays OQ-vision-and-positioning-11.
 

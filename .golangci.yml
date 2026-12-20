@@ -68,6 +68,16 @@ linters:
             - github.com/sigstore/sigstore-go
             - github.com/sigstore/sigstore/pkg/cryptoutils
             - github.com/sigstore/sigstore/pkg/signature
+            # Ruralz Control's external signers (catalog "Revision signer
+            # clients"), each confined to its driver package below.
+            - cloud.google.com/go/kms
+            - github.com/Azure/azure-sdk-for-go/sdk/azcore
+            - github.com/Azure/azure-sdk-for-go/sdk/azidentity
+            - github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys
+            - github.com/aws/aws-sdk-go-v2/config
+            - github.com/aws/aws-sdk-go-v2/credentials
+            - github.com/aws/aws-sdk-go-v2/service/kms
+            - google.golang.org/api/option
             # The gRPC and GraphQL study's modules, used only by test/study
             # until M3; each has a Tech stack catalog row.
             - github.com/coder/websocket
@@ -202,10 +212,22 @@ linters:
             - pkg: github.com/cedar-policy/cedar-go
               desc: cedar-go is confined to internal/filter/authz/cedar and its check
         awssigner:
-          files: ["$all", "!**/internal/filter/auth/upstreamsigv4/**"]
+          files: ["$all", "!**/internal/filter/auth/upstreamsigv4/**", "!**/internal/control/signer/awskms/**"]
           deny:
             - pkg: github.com/aws
-              desc: the SigV4 signer of aws-sdk-go-v2 is confined to the auth.upstream-sigv4 Filter, which only ruralzd links
+              desc: aws-sdk-go-v2 is confined to the auth.upstream-sigv4 Filter, which only ruralzd links, and Ruralz Control's aws-kms signer
+        gcpsigner:
+          files: ["$all", "!**/internal/control/signer/gcpkms/**"]
+          deny:
+            - pkg: cloud.google.com/go/kms
+              desc: the Cloud KMS client is confined to Ruralz Control's gcp-kms signer
+            - pkg: google.golang.org/api
+              desc: Google API clients are confined to Ruralz Control's gcp-kms signer
+        azuresigner:
+          files: ["$all", "!**/internal/control/signer/azurekeyvault/**"]
+          deny:
+            - pkg: github.com/Azure/azure-sdk-for-go
+              desc: the Azure SDK is confined to Ruralz Control's azure-key-vault signer
         # The Filter imports the signer and its credential type alone, so
         # aws-sdk-go-v2 links no service client, credential chain or
         # smithy-go package beyond the signer's own.

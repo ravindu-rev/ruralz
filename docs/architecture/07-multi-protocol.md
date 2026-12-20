@@ -101,7 +101,7 @@ Each stream, session or long-lived operation holds one in-flight unit (503 `RZ-R
 
 `connectrpc.com/connect` serves gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)); `WithRequestGate` lets `auth.*` reject a call before decompression ([source](https://github.com/connectrpc/connect-go/releases/tag/v1.21.0)). Each call opens one grpc-go client stream; grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)).
 
-The gRPC and GraphQL study (R-1) measured this pass-through as the tests of `test/study/grpc`, on connect-go v1.21.1 and grpc-go v1.85.0:
+The gRPC and GraphQL study (R-1) measured this pass-through as the tests of `test/study/grpc`, on connect-go v1.21.1 and grpc-go v1.86.0:
 
 - Generic handlers carry all four stream types for gRPC over HTTP/2, with prior knowledge and over TLS, gRPC-Web and Connect over HTTP/2 and HTTP/1.1, and gRPC over HTTP/1.1 for unary and server-streaming calls, with payloads, text and binary metadata, response headers and trailers intact. One handler serves every method of a service prefix, the procedure taken from the request path.
 - The pass-through codec forwards messages as bytes yet still marshals Protobuf messages: connect-go encodes the `google.rpc.Status` of `grpc-status-details-bin` with the handler's `proto` codec, and a codec of bytes alone turns every gRPC or gRPC-Web error carrying details into `INTERNAL`. Headers become metadata, binary ones decoded, and the Upstream's headers and trailers pass back.

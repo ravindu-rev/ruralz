@@ -113,6 +113,9 @@ func cryptoExceptions() map[string]string {
 		// The SigV4a key derivation of OPA's providers.aws.sign_req, a
 		// built-in outside the authz.opa allowlist (ADR-0019).
 		"github.com/open-policy-agent/opa": "accepted outside FIPS builds",
+		// azidentity's client certificate credential reads PKCS #12 files;
+		// the azure-key-vault signer links it into ruralz-control alone.
+		"github.com/Azure/azure-sdk-for-go/sdk/azidentity": "accepted outside FIPS builds",
 	}
 }
 

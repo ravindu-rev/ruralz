@@ -276,6 +276,7 @@ func All() []Code {
 		{ID: "RZ-CP-021", Area: AreaCP, Meaning: "Finalize refused, or a status report from a binary newer than the Control Store version allows is rejected"},
 		{ID: "RZ-CP-022", Area: AreaCP, Meaning: "Revocation entry refused: the Cluster's entry cap is reached"},
 		{ID: "RZ-CP-023", Area: AreaCP, Meaning: "Rollback or revert target tombstoned: an older Revision that holds a revoked API key hash"},
+		{ID: "RZ-CP-024", Area: AreaCP, Meaning: "Anchor set or root link refused: its signature, order or content"},
 		{ID: "RZ-STS-001", Area: AreaSTS, StatusNote: "Per pack 8.10", Meaning: "The call exceeded `stateStoreTimeout` or the remaining per-request deadline"},
 		{ID: "RZ-STS-002", Area: AreaSTS, StatusNote: "Per pack 8.10", Meaning: "Connection error, error reply (such as out of memory or `NOSCRIPT`) or unparsable reply"},
 		{ID: "RZ-STS-003", Area: AreaSTS, StatusNote: "Per pack 8.10", Meaning: "Skipped: the shard's State client breaker was open"},

@@ -154,6 +154,17 @@ type KeySigner struct {
 // cosign's too), or an unencrypted PKCS #8 ECDSA P-256 key. Every error
 // matches ErrSigningKey and never quotes the file or the password.
 func LoadKeySigner(path string, password []byte, passwordSet bool) (*KeySigner, error) {
+	key, err := LoadPrivateKey(path, password, passwordSet)
+	if err != nil {
+		return nil, err
+	}
+	return newKeySigner(key)
+}
+
+// LoadPrivateKey reads an ECDSA P-256 private key file as LoadKeySigner
+// does: cosign's encrypted key with its password, or an unencrypted
+// PKCS #8 key. ruralz trust sign reads the offline root's key this way.
+func LoadPrivateKey(path string, password []byte, passwordSet bool) (*ecdsa.PrivateKey, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the key file the user names.
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSigningKey, err)
@@ -179,7 +190,7 @@ func LoadKeySigner(path string, password []byte, passwordSet bool) (*KeySigner, 
 	if !ok || key.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("%w: %s is no ECDSA P-256 key", ErrSigningKey, path)
 	}
-	return newKeySigner(key)
+	return key, nil
 }
 
 // newKeySigner signs with key.

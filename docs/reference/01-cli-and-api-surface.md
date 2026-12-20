@@ -131,6 +131,7 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 | `ruralz control restore` | Restore into an empty deployment | `FILE`, `--data-dir PATH` and `--backup-key-file PATH` with `--prepare`, or with `FILE`, `--advertise HOST:8092`, `--anchor-set PATH`, `--backup-key-file PATH`, `--revocation-list PATH`, `--retirement-record PATH` | Planned (M2) |
 | `ruralz control finalize` | Finalize a Ruralz Control upgrade | None | Planned (M2) |
 | `ruralz control confirm` | Confirm the restore hold | None | Planned (M2) |
+| `ruralz trust sign` | Sign an anchor set or root link offline | `FILE`, `--root-key-file PATH` (required), `--output-file PATH` (required) | Planned (M2) |
 | `ruralz version` | Version, commit, flavor, levels | None | |
 | `ruralz completion` | Shell completion script | `bash`, `zsh`, `fish` or `powershell` | |
 
@@ -284,6 +285,10 @@ On success `ruralz node drain` prints `drained Node <nodeId> (pid <pid>) in <sec
 `ruralz node dump` checks the `/config/dump` document before it writes anything: its content must hash to its digest (RZ-CFG-027) and decode at schema levels the CLI serves (RZ-CFG-024). A failed check, or 503 `RZ-RT-024` from a Node with no active Revision, exits 2 and writes nothing. A dump that passes is written exactly as received, so the file is a `ruralz bundle diff` source; standard output then holds only the document, and with `--output-file` one line on standard error names its `rev-<12 hex>`, its full digest and its Last-Known-Good digest.
 
 During a Zero-Downtime Upgrade the lock moves at Drain start; the CLI still awaits the signaled process. Under Kubernetes, delete the Pod; under systemd, `systemctl stop`. A remote drain is OQ-cli-and-api-surface-4. `ruralz node token` output is a secret, never in a Bundle.
+
+### Trust root verbs
+
+`ruralz trust sign FILE` signs an anchor set or a root link for Ruralz Control's offline trust root, on the host that holds the root's key and never through Ruralz Control ([Revision signing and verification](../architecture/04-control-plane-and-gitops.md#revision-signing-and-verification)). FILE holds the unsigned object in JSON with the members of its signed content: an anchor set, which holds `onlineKeys`, `serverCaFingerprint` and `storeEpoch`, and optionally `pluginTrustPolicy` and `compromisedSince`, or a root link, which holds `rootKey`, the next root's DER SubjectPublicKeyInfo in base64, and optionally `previousKeyId`, which must name the signing key. Unknown members and duplicates are refused. A missing `version` takes the signing time, and an anchor set without `storeEpoch` opens a new storeEpoch at its version, as restores, Control Store moves, emergency removals and server CA replacements need. `--root-key-file` reads the root's key as `ruralz plugin push --key` reads a key, cosign's encrypted key with its password in `COSIGN_PASSWORD` or an unencrypted PKCS #8 ECDSA P-256 key. The command validates the object as Ruralz Control does, signs its RFC 8785 canonical JSON, and writes the Signed form, `payload`, `keyId` and `signature`, to `--output-file`; standard output names the object, its version, whether it opens a storeEpoch and the root's key ID. A key it cannot read, or an object it refuses, exits 2.
 
 ### Ruralz Control replica verbs
 

@@ -30,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/node"
 	"github.com/ravindu-rev/ruralz/internal/cli/plugin"
 	"github.com/ravindu-rev/ruralz/internal/cli/testrun"
+	"github.com/ravindu-rev/ruralz/internal/cli/trust"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
 
@@ -94,6 +95,7 @@ func Registry(o Options) []command.Spec {
 	po := o.Plugin
 	po.Clock = o.Clock
 	specs = append(specs, plugin.Specs(po)...)
+	specs = append(specs, trust.Specs(trust.Options{Clock: o.Clock})...)
 	specs = append(specs, plannedSpecs()...)
 	specs = append(specs, versionSpec(o))
 	comp := completion.Spec(Program, func() []command.Spec { return Registry(o) })

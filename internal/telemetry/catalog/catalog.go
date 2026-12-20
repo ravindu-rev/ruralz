@@ -480,4 +480,14 @@ const (
 	KeyTruncated    = "truncated"
 	KeyBytes        = "bytes"
 	KeyBound        = "bound"
+	// Key custody of Ruralz Control: a key's ID, the root a root link
+	// follows, an anchor set's version and whether it opens a storeEpoch,
+	// an external key, a count of keys, and a key-encryption key's ID.
+	KeyKeyID            = "key_id"
+	KeyPreviousKeyID    = "previous_key_id"
+	KeyAnchorSetVersion = "anchor_set_version"
+	KeyOpensEpoch       = "opens_epoch"
+	KeyExternal         = "external"
+	KeyCount            = "count"
+	KeyKEKID            = "kek_id"
 )

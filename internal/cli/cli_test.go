@@ -118,6 +118,7 @@ func runnablePaths() [][]string {
 		{"plugin", "push"},
 		{"plugin", "test"},
 		{"test", "run"},
+		{"trust", "sign"},
 		{"version"},
 	}
 }
@@ -421,7 +422,7 @@ func TestRegistryCoversThePack(t *testing.T) {
 			t.Errorf("%s of the CLI command registry %v", r.command, err)
 		}
 	}
-	nouns := []string{"bundle", "rollout", "plugin", "ai", "dev", "node", "control", "test"}
+	nouns := []string{"bundle", "rollout", "plugin", "ai", "dev", "node", "control", "test", "trust"}
 	for name := range specs {
 		word, _, two := strings.Cut(name, " ")
 		if two && !slices.Contains(nouns, word) {
@@ -443,7 +444,7 @@ func TestGoldenHelp(t *testing.T) {
 		forms [][]string
 	}
 	cases := []form{{"root", [][]string{{"--help"}, {"-h"}, {"help"}}}}
-	for _, noun := range []string{"bundle", "dev", "node", "plugin"} {
+	for _, noun := range []string{"bundle", "dev", "node", "plugin", "trust"} {
 		cases = append(cases, form{noun, [][]string{{noun, "--help"}, {"help", noun}}})
 	}
 	for _, p := range runnablePaths() {
