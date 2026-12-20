@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -54,16 +55,16 @@ func TestLoadVault(t *testing.T) {
 		want VaultSettings
 	}{
 		{
-			"kubernetes", f.env().with(EnvVaultAddr, "https://vault.example:8200", EnvVaultAuth, "kubernetes", EnvVaultRole, "ruralzd", EnvVaultCAFile, ca),
-			VaultSettings{Addr: "https://vault.example:8200", Auth: "kubernetes", AuthPath: "kubernetes", Role: "ruralzd", CAFile: ca},
+			"kubernetes", f.env().with(EnvVaultAddr, "https://vault.example:8200", EnvVaultAllowedPrefixes, " /secret/data/edge/ , database/creds", EnvVaultAuth, "kubernetes", EnvVaultRole, "ruralzd", EnvVaultCAFile, ca),
+			VaultSettings{Addr: "https://vault.example:8200", AllowedPrefixes: []string{"secret/data/edge", "database/creds"}, Auth: "kubernetes", AuthPath: "kubernetes", Role: "ruralzd", CAFile: ca},
 		},
 		{
-			"approle at a mount", f.env().with(EnvVaultAddr, "https://vault.example", EnvVaultAuth, "approle", EnvVaultAuthPath, "/edge/approle/", EnvVaultRoleIDFile, roleID, EnvVaultSecretIDFile, secretID),
-			VaultSettings{Addr: "https://vault.example", Auth: "approle", AuthPath: "edge/approle", RoleIDFile: roleID, SecretIDFile: secretID},
+			"approle at a mount", f.env().with(EnvVaultAddr, "https://vault.example", EnvVaultAllowedPrefixes, "kv", EnvVaultAuth, "approle", EnvVaultAuthPath, "/edge/approle/", EnvVaultRoleIDFile, roleID, EnvVaultSecretIDFile, secretID),
+			VaultSettings{Addr: "https://vault.example", AllowedPrefixes: []string{"kv"}, Auth: "approle", AuthPath: "edge/approle", RoleIDFile: roleID, SecretIDFile: secretID},
 		},
 		{
-			"token", f.env().with(EnvVaultAddr, "https://vault.example", EnvVaultAuth, "token", EnvVaultTokenFile, tokenFile),
-			VaultSettings{Addr: "https://vault.example", Auth: "token", AuthPath: "token", TokenFile: tokenFile},
+			"token", f.env().with(EnvVaultAddr, "https://vault.example", EnvVaultAllowedPrefixes, "ns1/kv", EnvVaultAuth, "token", EnvVaultTokenFile, tokenFile),
+			VaultSettings{Addr: "https://vault.example", AllowedPrefixes: []string{"ns1/kv"}, Auth: "token", AuthPath: "token", TokenFile: tokenFile},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,8 +80,13 @@ func TestLoadVault(t *testing.T) {
 				t.Errorf("Roots set %v, want %v", v.Roots != nil, tc.want.CAFile != "")
 			}
 			v.Roots = nil
-			if *v != tc.want {
-				t.Errorf("Vault = %+v, want %+v", *v, tc.want)
+			if !slices.Equal(v.AllowedPrefixes, tc.want.AllowedPrefixes) {
+				t.Errorf("AllowedPrefixes = %q, want %q", v.AllowedPrefixes, tc.want.AllowedPrefixes)
+			}
+			got, want := *v, tc.want
+			got.AllowedPrefixes, want.AllowedPrefixes = nil, nil
+			if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+				t.Errorf("Vault = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -101,7 +107,7 @@ func TestLoadVaultRefusals(t *testing.T) {
 	notPEM := filepath.Join(dir, "not.pem")
 	writeFile(t, notPEM, "not a certificate", 0o600)
 	tokenFile := filepath.Join(dir, "token")
-	kube := f.env().with(EnvVaultAddr, "https://vault.example", EnvVaultAuth, "kubernetes", EnvVaultRole, "ruralzd")
+	kube := f.env().with(EnvVaultAddr, "https://vault.example", EnvVaultAllowedPrefixes, "secret/data", EnvVaultAuth, "kubernetes", EnvVaultRole, "ruralzd")
 	for _, tc := range []struct {
 		name    string
 		env     env
@@ -109,6 +115,10 @@ func TestLoadVaultRefusals(t *testing.T) {
 		want    error
 	}{
 		{"setting without the address", f.env().with(EnvVaultRole, "ruralzd"), EnvVaultRole, ErrVaultUnset},
+		{"no allowed prefixes", kube.without(EnvVaultAllowedPrefixes), EnvVaultAllowedPrefixes, ErrRequired},
+		{"prefix naming a system mount", kube.with(EnvVaultAllowedPrefixes, "secret/data,ns1/auth"), EnvVaultAllowedPrefixes, ErrVaultPrefix},
+		{"empty prefix", kube.with(EnvVaultAllowedPrefixes, "secret/data,,kv"), EnvVaultAllowedPrefixes, ErrVaultPrefix},
+		{"prefix with a dot segment", kube.with(EnvVaultAllowedPrefixes, "secret/../sys"), EnvVaultAllowedPrefixes, ErrVaultPrefix},
 		{"http address", kube.with(EnvVaultAddr, "http://vault.example:8200"), EnvVaultAddr, ErrVaultAddr},
 		{"address with a query", kube.with(EnvVaultAddr, "https://vault.example?x=1"), EnvVaultAddr, ErrVaultAddr},
 		{"no method", kube.without(EnvVaultAuth), EnvVaultAuth, ErrRequired},

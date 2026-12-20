@@ -143,7 +143,8 @@ func newHarness(t *testing.T, method Method) *harness {
 	pool.AddCert(h.v.srv.Certificate())
 	cfg := Config{
 		Addr: h.v.srv.URL, Roots: pool, Method: method, Role: "ruralzd",
-		RoleIDFile: h.write("role-id", "role-123\n"), SecretIDFile: h.write("secret-id", "secret-456\n"),
+		AllowedPrefixes: []string{"secret/data", "/kv/", "database/creds"},
+		RoleIDFile:      h.write("role-id", "role-123\n"), SecretIDFile: h.write("secret-id", "secret-456\n"),
 		TokenFile: h.write("token", "agent-token-1\n"), ServiceAccountTokenFile: h.write("sa-token", "sa-jwt\n"),
 		Clock: h.clk,
 	}
@@ -228,11 +229,15 @@ func kv2(fields map[string]any) map[string]any {
 }
 
 func TestNewValidates(t *testing.T) {
+	ok := []string{"secret/data"}
 	for _, cfg := range []Config{
-		{Addr: "http://vault.example:8200", Method: MethodToken},
-		{Addr: "https://", Method: MethodToken},
-		{Addr: "https://vault.example?x=1", Method: MethodToken},
-		{Addr: "https://vault.example", Method: "userpass"},
+		{Addr: "http://vault.example:8200", Method: MethodToken, AllowedPrefixes: ok},
+		{Addr: "https://", Method: MethodToken, AllowedPrefixes: ok},
+		{Addr: "https://vault.example?x=1", Method: MethodToken, AllowedPrefixes: ok},
+		{Addr: "https://vault.example", Method: "userpass", AllowedPrefixes: ok},
+		{Addr: "https://vault.example", Method: MethodToken},
+		{Addr: "https://vault.example", Method: MethodToken, AllowedPrefixes: []string{"ns1/auth"}},
+		{Addr: "https://vault.example", Method: MethodToken, AllowedPrefixes: []string{"secret//data"}},
 	} {
 		if _, err := New(cfg); err == nil {
 			t.Errorf("New(%+v) accepted", cfg)
@@ -335,25 +340,37 @@ func TestReadFailures(t *testing.T) {
 	}
 }
 
-func TestReadRefusesVaultsOwnMounts(t *testing.T) {
-	// No reference reads Vault's own mounts: auth/token/lookup-self would
-	// resolve the Node's token, which a Bundle could then send to an
-	// origin it names. Nothing is sent for them.
+func TestReadBoundsPaths(t *testing.T) {
+	// A reference reads only under an allowed prefix, segment-aligned, and
+	// never a path with a segment naming Vault's own mounts, wherever a
+	// namespace prefix puts it: auth/token/lookup-self would resolve the
+	// Node's token, which a Bundle could then send to an origin it names.
+	// Nothing is sent for a refused path.
 	h := newHarness(t, MethodKubernetes)
 	h.v.login("kubernetes", 3600, true)
-	for _, p := range []string{"auth/token/lookup-self", "/sys/mounts", "identity/entity/name/edge", "cubbyhole/response"} {
-		if _, err := h.c.Read(t.Context(), p); !errors.Is(err, errSystemPath) {
-			t.Errorf("Read(%q) = %v, want errSystemPath", p, err)
+	for p, want := range map[string]error{
+		"auth/token/lookup-self":                 errSystemPath,
+		"/sys/mounts":                            errSystemPath,
+		"identity/entity/name/edge":              errSystemPath,
+		"cubbyhole/response":                     errSystemPath,
+		"secret/data/ns1/auth/token/lookup-self": errSystemPath,
+		"secret/data/team/sys":                   errSystemPath,
+		"other/app":                              errNotAllowed,
+		"secret/dataX/app":                       errNotAllowed,
+		"secret":                                 errNotAllowed,
+	} {
+		if _, err := h.c.Read(t.Context(), p); !errors.Is(err, want) {
+			t.Errorf("Read(%q) = %v, want %v", p, err, want)
 		}
 	}
 	if r := h.v.requests(""); len(r) != 0 {
 		t.Errorf("Vault got %d requests for refused paths", len(r))
 	}
-	h.v.handle("GET /v1/secret/data/auth/app", func(vaultRequest) (int, any) {
-		return 200, kv2(map[string]any{"k": "v"})
+	h.v.handle("GET /v1/kv", func(vaultRequest) (int, any) {
+		return 200, map[string]any{"data": map[string]any{"k": "v"}}
 	})
-	if _, err := h.c.Read(t.Context(), "secret/data/auth/app"); err != nil {
-		t.Errorf("a KV secret named auth was refused: %v", err)
+	if _, err := h.c.Read(t.Context(), "kv"); err != nil {
+		t.Errorf("the prefix itself was refused: %v", err)
 	}
 }
 

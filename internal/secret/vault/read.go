@@ -42,7 +42,7 @@ func (l *lease) end() time.Time { return l.granted.Add(l.duration) }
 // Read implements secret.Remote: it reads the Vault API path name
 // (package documentation "Reading"). Its State is the secret's lease.
 func (c *Client) Read(ctx context.Context, name string) (secret.Entries, error) {
-	p, err := apiPath(name)
+	p, err := c.apiPath(name)
 	if err != nil {
 		return secret.Entries{}, fmt.Errorf("vault path %s: %w", name, err)
 	}

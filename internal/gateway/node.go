@@ -315,7 +315,7 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 		return nil
 	}
 	vc, err := vault.New(vault.Config{
-		Addr: v.Addr, Roots: v.Roots, Method: vault.Method(v.Auth), AuthPath: v.AuthPath, Role: v.Role,
+		Addr: v.Addr, AllowedPrefixes: v.AllowedPrefixes, Roots: v.Roots, Method: vault.Method(v.Auth), AuthPath: v.AuthPath, Role: v.Role,
 		RoleIDFile: v.RoleIDFile, SecretIDFile: v.SecretIDFile, TokenFile: v.TokenFile,
 		Clock: n.clk, Logger: log,
 	})

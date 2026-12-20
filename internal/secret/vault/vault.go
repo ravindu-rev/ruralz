@@ -30,9 +30,11 @@
 //
 // Read sends GET /v1/<name>: name is the API path after /v1/, as `vault
 // read` takes it, such as secret/data/app for KV version 2 or
-// database/creds/app for a dynamic secret, never under auth/, sys/,
-// identity/ or cubbyhole/, Vault's own mounts, which hold the Node's
-// token and Vault's configuration. A response whose data holds a
+// database/creds/app for a dynamic secret. It must lie under a
+// RURALZ_VAULT_ALLOWED_PREFIXES prefix, segment-aligned, and no segment
+// may be named auth, sys, identity or cubbyhole, Vault's own mounts, which
+// hold the Node's token and Vault's configuration, wherever a Vault
+// Enterprise namespace prefix puts them. A response whose data holds a
 // data and a metadata object is KV version 2, and the values are its
 // data.data members, else the data members; only string members are
 // values, as a file reference's JSON member must be a string. A deleted or
@@ -73,6 +75,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,11 +141,16 @@ var (
 	errNoClientToken  = errors.New("the login answered no client token")
 	errEmpty          = errors.New("the file is empty")
 	errPath           = errors.New("the Vault path has an empty, . or .. segment")
-	// errSystemPath is a path under one of Vault's own mounts, which hold
-	// the Node's token and Vault's configuration, never a Bundle's
-	// secrets: a reference to auth/token/lookup-self would otherwise
-	// resolve the Node's own token.
-	errSystemPath = errors.New("the Vault path is under auth/, sys/, identity/ or cubbyhole/, Vault's own mounts, which no secretRef reads")
+	// errSystemPath is a path with a segment named after one of Vault's
+	// own mounts, which hold the Node's token and Vault's configuration,
+	// never a Bundle's secrets: auth/token/lookup-self, or
+	// ns1/auth/token/lookup-self under a Vault Enterprise namespace, would
+	// otherwise resolve the Node's own token.
+	errSystemPath = errors.New("the Vault path has an auth, sys, identity or cubbyhole segment, naming Vault's own mounts, which no secretRef reads")
+	// errNotAllowed is a path under no RURALZ_VAULT_ALLOWED_PREFIXES
+	// prefix.
+	errNotAllowed = errors.New("the Vault path lies under no RURALZ_VAULT_ALLOWED_PREFIXES prefix")
+	errNoPrefixes = errors.New("RURALZ_VAULT_ALLOWED_PREFIXES names no prefix")
 	errMethod     = errors.New("unknown RURALZ_VAULT_AUTH method")
 )
 
@@ -167,6 +175,10 @@ func (e *statusError) Error() string {
 type Config struct {
 	// Addr is RURALZ_VAULT_ADDR, an https URL.
 	Addr string
+	// AllowedPrefixes are RURALZ_VAULT_ALLOWED_PREFIXES: the API path
+	// prefixes a reference may read, each segment-aligned, at least one,
+	// none with a system mount segment (CheckPrefix).
+	AllowedPrefixes []string
 	// Roots verifies Vault's certificate: RURALZ_VAULT_CA_FILE's bundle;
 	// nil uses the system roots.
 	Roots *x509.CertPool
@@ -203,6 +215,8 @@ type Client struct {
 	saFile     string
 	clock      clock.Clock
 	log        *slog.Logger
+	// prefixes are the allowed path prefixes, each split in segments.
+	prefixes [][]string
 
 	mu   sync.Mutex
 	tok  *token
@@ -224,6 +238,17 @@ func New(cfg Config) (*Client, error) {
 	default:
 		return nil, fmt.Errorf("vault: %w %q", errMethod, cfg.Method)
 	}
+	if len(cfg.AllowedPrefixes) == 0 {
+		return nil, fmt.Errorf("vault: %w", errNoPrefixes)
+	}
+	var prefixes [][]string
+	for _, p := range cfg.AllowedPrefixes {
+		segs, err := CheckPrefix(p)
+		if err != nil {
+			return nil, fmt.Errorf("vault: RURALZ_VAULT_ALLOWED_PREFIXES %q: %w", p, err)
+		}
+		prefixes = append(prefixes, segs)
+	}
 	c := &Client{
 		base:       strings.TrimRight(cfg.Addr, "/"),
 		method:     cfg.Method,
@@ -233,6 +258,7 @@ func New(cfg Config) (*Client, error) {
 		secretFile: cfg.SecretIDFile,
 		tokenFile:  cfg.TokenFile,
 		saFile:     cfg.ServiceAccountTokenFile,
+		prefixes:   prefixes,
 		clock:      cfg.Clock,
 		log:        cfg.Logger,
 		ends:       map[uint64]tokenEnd{},
@@ -381,24 +407,53 @@ func readFile(name, setting string) (string, error) {
 	return v, nil
 }
 
-// apiPath returns the URL path of a Vault API path: each segment escaped.
-// A path under one of Vault's own mounts is refused (errSystemPath), so no
-// secretRef reads the Node's token or Vault's configuration
-// (docs/architecture/08-security-and-identity.md "Secrets" rule 5).
-func apiPath(name string) (string, error) {
-	name = strings.Trim(name, "/")
-	segs := strings.Split(name, "/")
-	for i, s := range segs {
-		if s == "" || s == "." || s == ".." {
-			return "", errPath
+// segments splits a Vault path, trimmed of slashes, into its segments:
+// none empty, . or .., and none named after one of Vault's own mounts,
+// wherever a namespace prefix puts it.
+func segments(name string) ([]string, error) {
+	segs := strings.Split(strings.Trim(name, "/"), "/")
+	for _, s := range segs {
+		switch s {
+		case "", ".", "..":
+			return nil, errPath
+		case "auth", "sys", "identity", "cubbyhole":
+			return nil, errSystemPath
 		}
-		segs[i] = url.PathEscape(s)
 	}
-	switch segs[0] {
-	case "auth", "sys", "identity", "cubbyhole":
-		return "", errSystemPath
+	return segs, nil
+}
+
+// CheckPrefix returns the segments of a RURALZ_VAULT_ALLOWED_PREFIXES
+// entry: trimmed of slashes, no segment empty, . or .., and none named
+// auth, sys, identity or cubbyhole, so no prefix lets a reference reach
+// Vault's own mounts.
+func CheckPrefix(p string) ([]string, error) { return segments(p) }
+
+// apiPath returns the URL path of a Vault API path, each segment escaped,
+// when it lies under an allowed prefix, segment-aligned, and has no
+// system mount segment, so no secretRef reads the Node's token or Vault's
+// configuration (docs/architecture/08-security-and-identity.md "Secrets"
+// rule 5).
+func (c *Client) apiPath(name string) (string, error) {
+	segs, err := segments(name)
+	if err != nil {
+		return "", err
 	}
-	return strings.Join(segs, "/"), nil
+	allowed := false
+	for _, p := range c.prefixes {
+		if len(p) <= len(segs) && slices.Equal(p, segs[:len(p)]) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return "", errNotAllowed
+	}
+	out := make([]string, len(segs))
+	for i, s := range segs {
+		out[i] = url.PathEscape(s)
+	}
+	return strings.Join(out, "/"), nil
 }
 
 // current returns the token to send, logging in, renewing it or reading

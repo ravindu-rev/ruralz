@@ -11,6 +11,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/secret/vault"
 )
 
 // The Node's Vault client settings, for the secretRef provider vault
@@ -18,6 +20,10 @@ import (
 const (
 	// EnvVaultAddr is Vault's address: an https URL.
 	EnvVaultAddr = "RURALZ_VAULT_ADDR"
+	// EnvVaultAllowedPrefixes are the Vault API path prefixes a vault
+	// reference may read: comma-separated, segment-aligned, required with
+	// RURALZ_VAULT_ADDR.
+	EnvVaultAllowedPrefixes = "RURALZ_VAULT_ALLOWED_PREFIXES"
 	// EnvVaultCAFile is an optional CA bundle verifying Vault: an absolute
 	// path, read at start.
 	EnvVaultCAFile = "RURALZ_VAULT_CA_FILE"
@@ -60,12 +66,18 @@ var (
 	ErrVaultAuthPath = errors.New("must be a mount path without empty, . or .. segments")
 	// ErrVaultCA is a CA bundle holding no PEM certificate.
 	ErrVaultCA = errors.New("holds no PEM certificate")
+	// ErrVaultPrefix is an allowed prefix that is empty, has an empty, .
+	// or .. segment, or names one of Vault's own mounts.
+	ErrVaultPrefix = errors.New("each prefix must be a Vault path without empty, ., .., auth, sys, identity or cubbyhole segments")
 )
 
 // VaultSettings are the Node's Vault client settings.
 type VaultSettings struct {
 	// Addr is RURALZ_VAULT_ADDR.
 	Addr string
+	// AllowedPrefixes are RURALZ_VAULT_ALLOWED_PREFIXES's entries, trimmed
+	// of spaces and slashes.
+	AllowedPrefixes []string
 	// CAFile is RURALZ_VAULT_CA_FILE and Roots its certificates, read at
 	// start; nil without the setting: the system roots.
 	CAFile string
@@ -101,7 +113,7 @@ func (v *VaultSettings) protected() []ProtectedPath {
 // required, each method requires its own settings and refuses the others',
 // files are absolute paths and the CA bundle is read now.
 func (l *loader) vault(get func(string) string) *VaultSettings {
-	names := []string{EnvVaultCAFile, EnvVaultAuth, EnvVaultAuthPath, EnvVaultRole, EnvVaultRoleIDFile, EnvVaultSecretIDFile, EnvVaultTokenFile}
+	names := []string{EnvVaultAllowedPrefixes, EnvVaultCAFile, EnvVaultAuth, EnvVaultAuthPath, EnvVaultRole, EnvVaultRoleIDFile, EnvVaultSecretIDFile, EnvVaultTokenFile}
 	addr := get(EnvVaultAddr)
 	if addr == "" {
 		for _, n := range names {
@@ -123,6 +135,18 @@ func (l *loader) vault(get func(string) string) *VaultSettings {
 	}
 	if u, err := url.Parse(addr); err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
 		l.fail(EnvVaultAddr, fmt.Errorf("%w: %q", ErrVaultAddr, addr))
+	}
+	if raw := get(EnvVaultAllowedPrefixes); raw == "" {
+		l.fail(EnvVaultAllowedPrefixes, fmt.Errorf("%w with %s", ErrRequired, EnvVaultAddr))
+	} else {
+		for _, p := range strings.Split(raw, ",") {
+			p = strings.Trim(strings.TrimSpace(p), "/")
+			if _, err := vault.CheckPrefix(p); err != nil {
+				l.fail(EnvVaultAllowedPrefixes, fmt.Errorf("%w: %q", ErrVaultPrefix, p))
+				continue
+			}
+			v.AllowedPrefixes = append(v.AllowedPrefixes, p)
+		}
 	}
 	var takes, requires []string
 	switch v.Auth {

@@ -879,7 +879,7 @@ password:
 | `env` | `ruralzd` process variable: `RURALZ_STATE_STORE_URL` or a name starting `RURALZ_SECRET_` | Unused | Restart | |
 | `file` | Absolute path under `RURALZ_SECRET_ROOT` (default `/etc/ruralz`) | Optional JSON key | File watch | |
 | `kubernetes` | Secret in the Node's namespace | Data key, required | API watch | Planned (M2) |
-| `vault` | API path after `/v1/`, such as `secret/data/app` or `database/creds/app` | String field, required; of `data.data` for KV version 2 | Lease renewal and re-read; a secret without a lease every 5 minutes | Planned (M2) |
+| `vault` | API path after `/v1/`, such as `secret/data/app` or `database/creds/app`, under a `RURALZ_VAULT_ALLOWED_PREFIXES` prefix | String field, required; of `data.data` for KV version 2 | Lease renewal and re-read; a secret without a lease every 5 minutes | Planned (M2) |
 
 Cloud secret managers are OQ-configuration-model-5. Only Nodes resolve secrets, at load and on rotation, and keep resolved values in memory across Hot Reloads ([Secrets](08-security-and-identity.md#secrets)). A literal in a `SecretValue` field is RZ-CFG-012, and so is a `kubernetes` or `vault` reference without `key`; a credential-shaped literal elsewhere warns (RZ-CFG-013). An unresolvable reference, including an `env` or `file` name outside those limits, is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps serving its active Revision.
 
