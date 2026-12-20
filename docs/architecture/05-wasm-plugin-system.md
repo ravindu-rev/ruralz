@@ -345,17 +345,17 @@ The inline `Plugin.spec` stays authoritative over the config blob, which neither
 
 ### Signing and verification
 
-Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as an OCI referrer (pack section 8.14). The online stage and activation verify offline against local trust roots, the `plugins` policy of the trust policy file: `enforce` by default; `warn` in `ruralz dev run`, which gives the `ruralzd` it launches a copy of `RURALZ_TRUST_POLICY_FILE` with that mode, or a file holding only it ([CLI and API surface](../reference/01-cli-and-api-surface.md#plugin-ai-and-development-verbs)); `off` degraded (`plugin_signature_off`); failure is RZ-CFG-033. Referrers written by cosign should verify (hypothesis), checked in CI. Air-gapped installs copy artifacts and referrers by digest.
+Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as an OCI referrer (pack section 8.14), and push verifies the signature under its trust policy before it uploads anything ([Plugin verbs in detail](../reference/01-cli-and-api-surface.md#plugin-verbs-in-detail)). Keyless signing takes an OIDC token from `SIGSTORE_ID_TOKEN` or GitHub Actions, a certificate from Fulcio for an ephemeral ECDSA P-256 key, a dsse 0.0.1 entry in each Rekor v1 log and a timestamp from each timestamp authority the signing configuration selects, through Ruralz's own clients ([Library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)). The online stage and activation verify offline against local trust roots, the `plugins` policy of the trust policy file: `enforce` by default; `warn` in `ruralz dev run`, which gives the `ruralzd` it launches a copy of `RURALZ_TRUST_POLICY_FILE` with that mode, or a file holding only it ([CLI and API surface](../reference/01-cli-and-api-surface.md#plugin-ai-and-development-verbs)); `off` degraded (`plugin_signature_off`); failure is RZ-CFG-033. Referrers written by cosign should verify (hypothesis), checked in CI. Air-gapped installs copy artifacts and referrers by digest.
 
 ### Plugin commands
 
 | Command | Role in packaging | Planned |
 |---|---|---|
-| `ruralz plugin init` | Scaffold a PDK project and tests | Planned (M2) |
-| `ruralz plugin build` | Compile, check structure, derive Capabilities, generate shims | Planned (M2) |
-| `ruralz plugin test` | Run test cases on the same wazero host as `ruralzd` | Planned (M2) |
-| `ruralz plugin push` | Publish to an OCI registry, sign, print the digest | Planned (M2) |
-| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures | Planned (M2) |
+| `ruralz plugin init` | Scaffold a PDK project, `plugin.yaml` and tests, pinning this CLI's PDK version | Planned (M2) |
+| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; shims with the engine-based PDKs, Planned (M3) | Planned (M2) |
+| `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd` | Planned (M2) |
+| `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest | Planned (M2) |
+| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig` | Planned (M2) |
 
 The example Bundle's `geo-block` uses the Rust PDK, which needs no WASI. Its country header MUST come from a trusted edge that overwrites client values; otherwise use `authz.geoip` (Planned (M2)).
 
@@ -489,7 +489,7 @@ ruralz dev run ./shop-bundle
 
 ### Test harness
 
-The harness is `internal/pluginhost/harness`: it loads a Plugin binary on the Plugin host and limits a Node runs, through the `plugin` Filter's own activation, and makes in-process Phase calls on exchanges a test builds, with the host fakes below; `ruralz plugin test` and the ABI conformance suite run on it.
+The harness is `internal/pluginhost/harness`: it loads a Plugin binary on the Plugin host and limits a Node runs, through the `plugin` Filter's own activation, and makes in-process Phase calls on exchanges a test builds, with the host fakes below; `ruralz plugin test` and the ABI conformance suite run on it. Its clock starts the guest's time where a case sets it and moves it with a base clock, on which the call deadline, the instantiation limit and the State Store fake's timeouts and latency run: real time in `ruralz plugin test`, so a case meets the limits a Node enforces, and a manually advanced clock in Ruralz's suites, where a limit fires only when the test advances it ([Hermetic rule scope](../engineering/03-testing-and-quality-strategy.md#hermetic-rule-scope)). A State Store call slower than the Policy's `stateStoreTimeout`, the Gateway default when unset, fails with a timeout, as a Node's State client fails it.
 
 | Test type | What it checks | Where it runs |
 |---|---|---|

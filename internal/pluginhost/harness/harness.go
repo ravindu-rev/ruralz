@@ -8,8 +8,10 @@
 // the plugin Filter on an Exchange that holds a request, its response and
 // chunk, the guest's per-request state across the request's Phases, and
 // the State Store, clock and random source fakes, which inject failures.
-// The Plugin ABI conformance suite (test/conformance/plugin) and ruralz
-// plugin test run Plugins through it.
+// The limits run on the Clock's base: real time in ruralz plugin test, as
+// on a Node, and a manually advanced clock in Ruralz's suites. The Plugin
+// ABI conformance suite (test/conformance/plugin) and ruralz plugin test
+// run Plugins through it.
 package harness
 
 import (
@@ -25,12 +27,15 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/statestore"
+	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -57,10 +62,15 @@ type Options struct {
 	// Scope is the attachment's scope; 0 is Route.
 	Scope phase.Scope
 	// Clock, Random and State are the fakes; nil makes new ones: the clock
-	// at 2026-01-01T00:00:00Z, the random stream from 0.
+	// at 2026-01-01T00:00:00Z moving with clock.Real(), the random stream
+	// from 0.
 	Clock  *Clock
 	Random *Random
 	State  *StateStore
+	// StateStoreTimeout is the Policy's stateStoreTimeout; 0 is
+	// statestore.DefaultTimeout, the Gateway default a Node applies to a
+	// Policy that sets none.
+	StateStoreTimeout time.Duration
 	// Limits are the Node's body limits; zero ones are 10 MiB.
 	Limits filter.Limits
 }
@@ -79,6 +89,10 @@ type Plugin struct {
 
 // imageName names the artifact of every harness Plugin.
 const imageName = "harness.test/plugin"
+
+// environment is the Environment of every harness Plugin, the namespace of
+// its State Store keys.
+const environment = "harness"
 
 // Load activates a Plugin as a Node's activation would: an error carries
 // the activation's RZ code (errcode.CodeOf), RZ-CFG-028 and RZ-CFG-047 to
@@ -103,10 +117,13 @@ func Load(ctx context.Context, o Options) (*Plugin, error) {
 		o.Scope = phase.ScopeRoute
 	}
 	if o.Clock == nil {
-		o.Clock = NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		o.Clock = NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), clock.Real())
 	}
 	if o.Random == nil {
 		o.Random = NewRandom(0)
+	}
+	if o.StateStoreTimeout == 0 {
+		o.StateStoreTimeout = statestore.DefaultTimeout
 	}
 	if o.State == nil {
 		o.State = NewStateStore(o.Clock)
@@ -161,9 +178,9 @@ func Load(ctx context.Context, o Options) (*Plugin, error) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	p := &Plugin{o: o, engine: engine, cel: celc, logs: logs, cancel: cancel}
 	p.wg.Go(func() { _ = engine.Run(runCtx) })
-	f, err := pluginhost.Factory{Engine: engine, Environment: "harness", CEL: celc}.Build(ctx, filter.BuildEnv{
+	f, err := pluginhost.Factory{Engine: engine, Environment: environment, CEL: celc}.Build(ctx, filter.BuildEnv{
 		Policy: pol, Config: &cfg, Scope: o.Scope, Phases: phases, Bundle: b,
-		Secrets: sec, StateStore: o.State, Enqueuer: o.State, StateStoreTimeout: time.Second,
+		Secrets: sec, StateStore: o.State, Enqueuer: o.State, StateStoreTimeout: o.StateStoreTimeout,
 		Limits: o.Limits, Clock: o.Clock, Logger: slog.New(logs), Shared: &shared{},
 	})
 	if err != nil {
@@ -172,6 +189,12 @@ func Load(ctx context.Context, o Options) (*Plugin, error) {
 	}
 	p.filter = f
 	return p, nil
+}
+
+// SetState sets key, a guest key of the Plugin's Policy, to the integer n
+// in its State Store, as earlier increments would have, without an expiry.
+func (p *Plugin) SetState(key string, n int64) {
+	p.o.State.set(string(keys.AppendPlugin(nil, environment, p.o.Policy, key)), n)
 }
 
 // Close closes the Plugin's pool and the host.

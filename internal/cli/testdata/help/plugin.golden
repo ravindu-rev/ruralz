@@ -1,0 +1,12 @@
+Usage: ruralz plugin <verb> [ARGS] [FLAGS]
+
+Build, test, publish and inspect WASM Plugins.
+
+Verbs:
+  build    Compile to WASM, derive Capabilities, generate shims
+  init     Scaffold a Plugin with tests (plugin generator)
+  inspect  ABI, Phases, Capabilities, digest, signatures
+  push     Publish to OCI and sign
+  test     Test on ruralzd's wazero host
+
+Run 'ruralz plugin <verb> --help' for details.

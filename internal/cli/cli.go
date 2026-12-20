@@ -8,7 +8,7 @@
 // being the only exceptions. The table holds every noun and verb of the
 // CLI command registry (docs/_meta/foundation-pack.md section 9) and the
 // reference's command table: the commands this build runs, from the noun
-// packages bundle, dev and node, version and completion, and every command
+// packages bundle, dev, node, plugin and test, version and completion, and every command
 // a later milestone builds as a Planned row, which exits 2 naming its
 // milestone and stays out of help and completion.
 //
@@ -28,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
 	"github.com/ravindu-rev/ruralz/internal/cli/dev"
 	"github.com/ravindu-rev/ruralz/internal/cli/node"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin"
 	"github.com/ravindu-rev/ruralz/internal/cli/testrun"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
@@ -72,6 +73,9 @@ type Options struct {
 	// Test holds those of ruralz test run --bundle; its Clock, Rand and
 	// Version come from these Options.
 	Test testrun.Options
+	// Plugin holds those of the plugin commands; its Clock comes from these
+	// Options.
+	Plugin plugin.Options
 }
 
 // Registry returns the command table of ruralz: the rows of every noun,
@@ -87,6 +91,9 @@ func Registry(o Options) []command.Spec {
 	tr := o.Test
 	tr.Clock, tr.Rand, tr.Version = o.Clock, o.Rand, o.Version
 	specs = append(specs, testrun.Specs(tr)...)
+	po := o.Plugin
+	po.Clock = o.Clock
+	specs = append(specs, plugin.Specs(po)...)
 	specs = append(specs, plannedSpecs()...)
 	specs = append(specs, versionSpec(o))
 	comp := completion.Spec(Program, func() []command.Spec { return Registry(o) })
@@ -108,7 +115,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // plannedSpecs returns the commands of the nouns without a package in this
-// build, each a Planned row: ruralz rollout, plugin, ai and control
+// build, each a Planned row: ruralz rollout, ai and control
 // (docs/reference/01-cli-and-api-surface.md "Command table").
 func plannedSpecs() []command.Spec {
 	return []command.Spec{
@@ -119,11 +126,6 @@ func plannedSpecs() []command.Spec {
 		{Path: []string{"rollout", "rollback"}, Summary: "Re-deliver the previous Revision", Planned: "M2"},
 		{Path: []string{"rollout", "approve"}, Summary: "Approve a queued promotion or held revert", Planned: "M2"},
 		{Path: []string{"rollout", "reject"}, Summary: "Discard a queued promotion or held revert", Planned: "M2"},
-		{Path: []string{"plugin", "init"}, Summary: "Scaffold a Plugin with tests (plugin generator)", Planned: "M2"},
-		{Path: []string{"plugin", "build"}, Summary: "Compile to WASM, derive Capabilities, generate shims", Planned: "M2"},
-		{Path: []string{"plugin", "test"}, Summary: "Test on ruralzd's wazero host", Planned: "M2"},
-		{Path: []string{"plugin", "push"}, Summary: "Publish to OCI and sign", Planned: "M2"},
-		{Path: []string{"plugin", "inspect"}, Summary: "ABI, Phases, Capabilities, digest, signatures", Planned: "M2"},
 		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: "M3"},
 		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: "M3"},
 		{Path: []string{"control", "serve"}, Summary: "Launch a ruralz-control replica", Planned: "M2"},

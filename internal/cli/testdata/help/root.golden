@@ -13,6 +13,11 @@ Commands:
   dev tap          Stream redacted /tap metadata
   node drain       Drain the local ruralzd
   node dump        Save /config/dump, secrets omitted
+  plugin build     Compile to WASM, derive Capabilities, generate shims
+  plugin init      Scaffold a Plugin with tests (plugin generator)
+  plugin inspect   ABI, Phases, Capabilities, digest, signatures
+  plugin push      Publish to OCI and sign
+  plugin test      Test on ruralzd's wazero host
   test run         Run request and expected-response cases
   version          Version, commit, flavor, levels
 

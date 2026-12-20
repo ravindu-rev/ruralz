@@ -15,12 +15,15 @@
 // key handles that sign, verify and compute HMACs while no key byte
 // reaches the guest, secrets that reach only rz_configure, per-request
 // state that never crosses requests, a Plugin without credentials.read
-// that cannot read authorization, and the scaffold guests activating. A
-// PDK whose toolchain is missing skips, unless RURALZ_TEST_PDK_TOOLCHAINS
-// is required, as in CI (internal/testkit/pluginbuild).
+// that cannot read authorization, and the scaffold guests activating. The
+// Plugin limits run on a manually advanced clock, so a deadline fires only
+// where a case advances it. A PDK whose toolchain is missing skips, unless
+// RURALZ_TEST_PDK_TOOLCHAINS is required, as in CI
+// (internal/testkit/pluginbuild).
 package plugin
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hmac"
@@ -38,6 +41,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -84,8 +88,17 @@ const (
 	hmacSecret = "hmac-secret-bytes-0123456789abcd" //nolint:gosec // G101: a test value, not a credential
 )
 
+// newClock returns a harness Clock at the suite's start on a manually
+// advanced base, so no Plugin limit fires unless a case advances the base.
+func newClock() (*harness.Clock, *clocktest.Fake) {
+	start := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	base := clocktest.New(start)
+	return harness.NewClock(start, base), base
+}
+
 // fullOptions are the full guest's Plugin: every Phase and Capability, and
-// a configSchema with a secret field and an HMAC and an ES256 key field.
+// a configSchema with a secret field and an HMAC and an ES256 key field,
+// under the default limits.
 func fullOptions(t *testing.T, bin []byte, clk *harness.Clock, st *harness.StateStore) harness.Options {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -103,14 +116,10 @@ func fullOptions(t *testing.T, bin []byte, clk *harness.Clock, st *harness.State
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A second per call keeps the cases clear of the deadline under the
-	// race detector; the deadline case sets its own.
-	timeout := v1alpha1.Duration(time.Second)
 	return harness.Options{
 		Binary: bin, Config: cfg, Clock: clk, State: st,
 		Spec: v1alpha1.PluginSpec{
 			ABI: v1alpha1.PluginABIV1, Phases: allPhases(), Capabilities: allCapabilities(),
-			Limits: &v1alpha1.PluginLimits{Timeout: &timeout},
 			ConfigSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"token":  map[string]any{"x-ruralz-secret": true},
 				"signer": map[string]any{"x-ruralz-key": map[string]any{"algorithm": "HS256", "operations": []any{"hmac"}}},
@@ -136,6 +145,45 @@ type call struct {
 // run sends one request of case c through phases on p.
 func run(t *testing.T, p *harness.Plugin, c string, req harness.Request, phases ...phase.Phase) call {
 	t.Helper()
+	out, err := runCase(t.Context(), p, c, req, phases...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// runAdvancing runs case c through phases on p in a goroutine while, for
+// each wait in order, it waits until the base has a timer due that much
+// after the previous due time, the start for the first, and advances the
+// base to it: the Plugin limits fire only there.
+func runAdvancing(t *testing.T, p *harness.Plugin, base *clocktest.Fake, c string, waits []time.Duration, phases ...phase.Phase) call {
+	t.Helper()
+	type result struct {
+		out call
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := runCase(t.Context(), p, c, harness.Request{}, phases...)
+		done <- result{out, err}
+	}()
+	at := base.Now()
+	for _, w := range waits {
+		at = at.Add(w)
+		if err := base.BlockUntilDue(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+		base.Set(at)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	return r.out
+}
+
+// runCase sends one request of case c through phases on p.
+func runCase(ctx context.Context, p *harness.Plugin, c string, req harness.Request, phases ...phase.Phase) (call, error) {
 	if req.Header == nil {
 		req.Header = http.Header{}
 	}
@@ -144,13 +192,14 @@ func run(t *testing.T, p *harness.Plugin, c string, req harness.Request, phases 
 	x := p.NewRequest(req)
 	var out call
 	for _, ph := range phases {
-		r, err := x.Call(t.Context(), ph)
+		r, err := x.Call(ctx, ph)
 		if err != nil {
-			t.Fatal(err)
+			x.Finish(ctx)
+			return call{}, err
 		}
 		out.results = append(out.results, r)
 	}
-	x.Finish(t.Context())
+	x.Finish(ctx)
 	out.logs = p.Logs()[before:]
 	out.report = map[string]string{}
 	for _, l := range out.logs {
@@ -158,7 +207,7 @@ func run(t *testing.T, p *harness.Plugin, c string, req harness.Request, phases 
 			out.report[k] = v
 		}
 	}
-	return out
+	return out, nil
 }
 
 // want checks reports.
@@ -182,7 +231,7 @@ func outcome(t *testing.T, r harness.Result, want filter.Outcome, code string) {
 // TestFullGuest runs every Host Function through each PDK.
 func TestFullGuest(t *testing.T) {
 	eachFlavor(t, func(t *testing.T, f *flavor) {
-		clk := harness.NewClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+		clk, _ := newClock()
 		st := harness.NewStateStore(clk)
 		p, err := harness.Load(t.Context(), fullOptions(t, f.guests["full"], clk, st))
 		if err != nil {
@@ -354,47 +403,43 @@ func TestFaults(t *testing.T) {
 	eachFlavor(t, func(t *testing.T, f *flavor) {
 		for _, tc := range []struct {
 			name, code string
-			timeout    time.Duration
+			// waits are the advances of the base the case needs.
+			waits []time.Duration
 		}{
-			{name: "trap", code: pluginhost.CodeTrap, timeout: time.Second},
-			{name: "deadline", code: pluginhost.CodeDeadline, timeout: 20 * time.Millisecond},
-			{name: "memory", code: pluginhost.CodeMemory, timeout: time.Second},
+			{name: "trap", code: pluginhost.CodeTrap},
+			{name: "deadline", code: pluginhost.CodeDeadline, waits: []time.Duration{pluginhost.DefaultTimeout}},
+			{name: "memory", code: pluginhost.CodeMemory},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				clk := harness.NewClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-				o := fullOptions(t, f.guests["full"], clk, harness.NewStateStore(clk))
-				d := v1alpha1.Duration(tc.timeout)
-				o.Spec.Limits = &v1alpha1.PluginLimits{Timeout: &d}
-				p, err := harness.Load(t.Context(), o)
+				clk, base := newClock()
+				p, err := harness.Load(t.Context(), fullOptions(t, f.guests["full"], clk, harness.NewStateStore(clk)))
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer p.Close()
-				c := run(t, p, tc.name, harness.Request{}, phase.OnRequestHeaders)
+				c := runAdvancing(t, p, base, tc.name, tc.waits, phase.OnRequestHeaders)
 				outcome(t, c.results[0], filter.CannotDecide, tc.code)
 			})
 		}
 	})
 }
 
-// TestParkedCallStopsTheDeadline: a state_get parked longer than
-// limits.timeout returns without RZ-PLG-002, and the guest then looping
-// past its remaining time gets RZ-PLG-002 (ADR-0004 "Confirmation").
+// TestParkedCallStopsTheDeadline: a state_get parked longer than the
+// default limits.timeout, within the State Store timeout, returns without
+// RZ-PLG-002, and the guest then looping past its remaining time gets
+// RZ-PLG-002 (ADR-0004 "Confirmation").
 func TestParkedCallStopsTheDeadline(t *testing.T) {
 	eachFlavor(t, func(t *testing.T, f *flavor) {
-		const timeout = 20 * time.Millisecond
-		clk := harness.NewClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+		const parked = 8 * pluginhost.DefaultTimeout
+		clk, base := newClock()
 		st := harness.NewStateStore(clk)
-		o := fullOptions(t, f.guests["full"], clk, st)
-		d := v1alpha1.Duration(timeout)
-		o.Spec.Limits = &v1alpha1.PluginLimits{Timeout: &d}
-		p, err := harness.Load(t.Context(), o)
+		p, err := harness.Load(t.Context(), fullOptions(t, f.guests["full"], clk, st))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer p.Close()
-		st.Delay(3 * timeout)
-		c := run(t, p, "parked", harness.Request{}, phase.OnRequestHeaders)
+		st.Delay(parked)
+		c := runAdvancing(t, p, base, "parked", []time.Duration{parked, pluginhost.DefaultTimeout}, phase.OnRequestHeaders)
 		c.want(t, map[string]string{"get": "!absent"})
 		outcome(t, c.results[0], filter.CannotDecide, pluginhost.CodeDeadline)
 	})
@@ -408,7 +453,8 @@ func TestNoCredentialsRead(t *testing.T) {
 		if f.WASI {
 			caps = append(caps, wasiCapabilities()...)
 		}
-		p, err := harness.Load(t.Context(), harness.Options{Binary: f.guests["headers"], Spec: v1alpha1.PluginSpec{
+		clk, _ := newClock()
+		p, err := harness.Load(t.Context(), harness.Options{Binary: f.guests["headers"], Clock: clk, Spec: v1alpha1.PluginSpec{
 			ABI: v1alpha1.PluginABIV1, Phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders}, Capabilities: caps,
 		}})
 		if err != nil {
@@ -433,7 +479,8 @@ func TestScaffold(t *testing.T) {
 		if f.WASI {
 			caps = wasiCapabilities()
 		}
-		p, err := harness.Load(t.Context(), harness.Options{Binary: f.guests["scaffold"], Spec: v1alpha1.PluginSpec{
+		clk, _ := newClock()
+		p, err := harness.Load(t.Context(), harness.Options{Binary: f.guests["scaffold"], Clock: clk, Spec: v1alpha1.PluginSpec{
 			ABI: v1alpha1.PluginABIV1, Phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders}, Capabilities: caps,
 		}})
 		if err != nil {
@@ -458,7 +505,8 @@ func TestScaffold(t *testing.T) {
 // does not grant fails activation with RZ-CFG-050.
 func TestCapabilityExcess(t *testing.T) {
 	eachFlavor(t, func(t *testing.T, f *flavor) {
-		_, err := harness.Load(t.Context(), harness.Options{Binary: f.guests["full"], Spec: v1alpha1.PluginSpec{
+		clk, _ := newClock()
+		_, err := harness.Load(t.Context(), harness.Options{Binary: f.guests["full"], Clock: clk, Spec: v1alpha1.PluginSpec{
 			ABI: v1alpha1.PluginABIV1, Phases: allPhases(), Capabilities: []v1alpha1.Capability{v1alpha1.CapabilityLogWrite},
 		}})
 		if code, _ := errcode.CodeOf(err); code != "RZ-CFG-050" {

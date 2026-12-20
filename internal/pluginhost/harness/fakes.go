@@ -16,54 +16,66 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 )
 
-// Clock is the host clock of a harness: the time the guest reads through
-// clock_now and WASI's clock_time_get stays where Set puts it, while the
-// host's call deadlines and timers run on real time, so a limit case
-// meets the deadline a Node enforces.
+// Clock is the host clock of a harness. The time the guest reads through
+// clock_now and WASI's clock_time_get starts where NewClock or Set puts it
+// and moves with the base clock, on which the host's call deadlines,
+// instantiation limit, State Store timeouts and latency run: ruralz plugin
+// test passes clock.Real(), so a limit case meets the deadline a Node
+// enforces, and Ruralz's suites pass a manually advanced clock, so a limit
+// fires only when the test advances it
+// (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
+// scope"). The host measures the time a call ran before it parked on the
+// guest time, so it moves with the base too.
 type Clock struct {
 	mu   sync.Mutex
-	now  time.Time
-	real clock.Clock
+	base clock.Clock
+	// shift is the guest time minus the base time.
+	shift time.Duration
 }
 
-// NewClock returns a Clock reading now.
-func NewClock(now time.Time) *Clock { return &Clock{now: now, real: clock.Real()} }
+// NewClock returns a Clock reading now, moving with base.
+func NewClock(now time.Time, base clock.Clock) *Clock {
+	return &Clock{base: base, shift: now.Sub(base.Now())}
+}
 
-// Set moves the time the guest reads to t.
+// Set moves the time the guest reads to t; the base and its timers stay.
 func (c *Clock) Set(t time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.now = t
+	c.shift = t.Sub(c.base.Now())
 }
 
-// Now implements clock.Clock: the time Set put.
-func (c *Clock) Now() time.Time {
+// offset returns the guest time minus the base time.
+func (c *Clock) offset() time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now
+	return c.shift
 }
+
+// Now implements clock.Clock: the guest time.
+func (c *Clock) Now() time.Time { return c.base.Now().Add(c.offset()) }
 
 // Since implements clock.Clock against Now.
 func (c *Clock) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
 
-// NewTimer implements clock.Clock on real time.
-func (c *Clock) NewTimer(d time.Duration) clock.Timer { return c.real.NewTimer(d) }
+// NewTimer implements clock.Clock on the base.
+func (c *Clock) NewTimer(d time.Duration) clock.Timer { return c.base.NewTimer(d) }
 
-// AfterFunc implements clock.Clock on real time.
-func (c *Clock) AfterFunc(d time.Duration, f func()) clock.Timer { return c.real.AfterFunc(d, f) }
+// AfterFunc implements clock.Clock on the base.
+func (c *Clock) AfterFunc(d time.Duration, f func()) clock.Timer { return c.base.AfterFunc(d, f) }
 
-// NewTimerAt implements clock.Clock: the timer fires after t minus Now,
-// in real time.
-func (c *Clock) NewTimerAt(t time.Time) clock.Timer { return c.real.NewTimer(t.Sub(c.Now())) }
+// NewTimerAt implements clock.Clock: the timer fires when the guest time
+// reaches t, on the base.
+func (c *Clock) NewTimerAt(t time.Time) clock.Timer { return c.base.NewTimerAt(t.Add(-c.offset())) }
 
-// AfterFuncAt implements clock.Clock: f runs after t minus Now, in real
-// time.
+// AfterFuncAt implements clock.Clock: f runs when the guest time reaches
+// t, on the base.
 func (c *Clock) AfterFuncAt(t time.Time, f func()) clock.Timer {
-	return c.real.AfterFunc(t.Sub(c.Now()), f)
+	return c.base.AfterFuncAt(t.Add(-c.offset()), f)
 }
 
-// Sleep implements clock.Clock on real time.
-func (c *Clock) Sleep(ctx context.Context, d time.Duration) error { return c.real.Sleep(ctx, d) }
+// Sleep implements clock.Clock on the base.
+func (c *Clock) Sleep(ctx context.Context, d time.Duration) error { return c.base.Sleep(ctx, d) }
 
 var _ clock.Clock = (*Clock)(nil)
 
@@ -105,7 +117,8 @@ var _ io.Reader = (*Random)(nil)
 // StateStore is the State Store of a harness: the rzplg: keys of plugin
 // State Store calls in memory, each increment's key expiring its ttl
 // after it is created on the harness Clock, failures injected per call,
-// and a latency of its blocking calls.
+// and a latency of its blocking calls, measured against each call's State
+// Store timeout as a Node's State client does.
 type StateStore struct {
 	mu      sync.Mutex
 	clk     *Clock
@@ -131,26 +144,35 @@ func (s *StateStore) FailNext(errs ...*statestore.Error) {
 	s.fail = append(s.fail, errs...)
 }
 
-// Delay makes every later blocking call wait d on real time before it
-// answers, as a slow State Store does: the guest stays parked that long,
-// its call deadline stopped (docs/architecture/05-wasm-plugin-system.md
-// "Contract"), and a call whose State Store timeout passes first fails
-// with statestore.ErrTimeout. 0 answers at once.
+// Delay makes every later blocking call take d on the harness Clock's
+// base before it answers, as a slow State Store does: the guest stays
+// parked that long, its call deadline stopped
+// (docs/architecture/05-wasm-plugin-system.md "Contract"). A call whose
+// State Store timeout is shorter fails with statestore.ErrTimeout once
+// that timeout passes. 0 answers at once.
 func (s *StateStore) Delay(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.delay = d
 }
 
-// wait waits out the delay, reporting false when ctx ended first.
-func (s *StateStore) wait(ctx context.Context) bool {
+// wait waits out the delay, or the calls' State Store timeout when that is
+// shorter, on the harness Clock's base, reporting whether the calls are
+// answered: false when the timeout passed first or ctx ended.
+func (s *StateStore) wait(ctx context.Context, calls []*statestore.Call) bool {
 	s.mu.Lock()
 	d := s.delay
 	s.mu.Unlock()
-	if d <= 0 {
-		return true
+	answered := true
+	for _, c := range calls {
+		if c.Timeout > 0 && c.Timeout < d {
+			d, answered = c.Timeout, false
+		}
 	}
-	return s.clk.Sleep(ctx, d) == nil
+	if d > 0 && s.clk.Sleep(ctx, d) != nil {
+		return false
+	}
+	return answered
 }
 
 // Value returns the integer of key, the full rzplg: key, and whether it
@@ -169,6 +191,14 @@ func (s *StateStore) expire(key string) {
 		delete(s.values, key)
 		delete(s.expires, key)
 	}
+}
+
+// set sets key, a full rzplg: key, to n without an expiry.
+func (s *StateStore) set(key string, n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.values[key] = n
+	delete(s.expires, key)
 }
 
 // incr adds delta to key, giving a new key ttl.
@@ -217,9 +247,10 @@ func (s *StateStore) Read(ctx context.Context, _ *statestore.RequestBudget, call
 }
 
 // blocking answers blocking calls after the delay, or fails them with
-// statestore.ErrTimeout when ctx ends first.
+// statestore.ErrTimeout when their State Store timeout passes or ctx ends
+// first.
 func (s *StateStore) blocking(ctx context.Context, calls []*statestore.Call) {
-	waited := s.wait(ctx)
+	waited := s.wait(ctx, calls)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range calls {

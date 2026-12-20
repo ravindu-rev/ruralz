@@ -114,8 +114,8 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 | `ruralz plugin init` | Scaffold a Plugin with tests (plugin generator) | `NAME`, `--language rust`, `go`, `typescript` or `csharp` | Planned (M2); TypeScript Planned (M3); C# Planned (M4) |
 | `ruralz plugin build` | Compile to WASM, derive Capabilities, generate shims | `[DIR]` | Planned (M2) |
 | `ruralz plugin test` | Test on `ruralzd`'s wazero host | `[DIR]` | Planned (M2) |
-| `ruralz plugin push` | Publish to OCI and sign | `REFERENCE`, `--key PATH` (else keyless) | Planned (M2) |
-| `ruralz plugin inspect` | ABI, Phases, Capabilities, digest, signatures | `REFERENCE` | Planned (M2) |
+| `ruralz plugin push` | Publish to OCI and sign | `REFERENCE`, `[DIR]`, `--key PATH` (else keyless), `--signing-config PATH`, `--trust-policy-file PATH` | Planned (M2) |
+| `ruralz plugin inspect` | ABI, Phases, Capabilities, digest, signatures | `REFERENCE`, `--trust-policy-file PATH` | Planned (M2) |
 | `ruralz ai cost` | Cost attribution from provider-reported usage | `FILE...` or standard input, `--group-by` | Planned (M3) |
 | `ruralz ai models` | List `AIModel` candidates | `[DIR]` with Bundle flags, or `--revision sha256:DIGEST` | Planned (M3) |
 | `ruralz dev run` | Local `ruralzd` with Hot Reload | `[DIR]`, Bundle flags, `--secret-overrides FILE`, `--ephemeral-ports`, `--memory-state-store`, `--ready-timeout DURATION` (default 30s (target)), `--ruralzd PATH` | |
@@ -189,7 +189,7 @@ A FROM or TO that starts with `http://` or `https://` is an admin URL and one th
 
 Without `--oci`, `ruralz bundle push` uploads the source Bundle with the CLI's digest; Ruralz Control re-renders it, rejects a mismatch (RZ-CFG-027) and refuses it under `requireApproval` unless process configuration allows it. With `--oci` it publishes the rendered, Sigstore-signed Revision for file-mode Nodes ([ADR-0017](../adr/0017-artifact-signing.md)).
 
-Without `--key`, `ruralz bundle push --oci` signs keyless, with the OIDC token in `SIGSTORE_ID_TOKEN`, else the CI's ambient token (GitHub Actions, GitLab CI) for audience `sigstore`, and with the Fulcio, Rekor v2 and timestamp authority endpoints of `--signing-config PATH`, a Sigstore signing configuration, else the public-good instance's ([Tech stack and libraries](../engineering/01-tech-stack-and-libraries.md#library-catalog)); it verifies the signed bundle before upload, under the trust policy of `--trust-policy-file PATH`, a file in the `RURALZ_TRUST_POLICY_FILE` form that defaults to that setting ([Signed Revisions and Plugin artifacts](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts)). `--key PATH` names cosign's encrypted key file, its password in `COSIGN_PASSWORD`, or an unencrypted PKCS #8 ECDSA P-256 key.
+Without `--key`, `ruralz bundle push --oci` signs keyless, with the OIDC token in `SIGSTORE_ID_TOKEN`, else the CI's ambient token (GitHub Actions, GitLab CI) for audience `sigstore`, and with the Fulcio, Rekor v1 and timestamp authority endpoints of `--signing-config PATH`, a Sigstore signing configuration, else the public-good instance's, embedded in the CLI (a configuration with no Rekor v1 log valid now exits 2, since Ruralz logs keyless signatures to Rekor v1) ([Tech stack and libraries](../engineering/01-tech-stack-and-libraries.md#library-catalog)); it verifies the signed bundle before upload, under the trust policy of `--trust-policy-file PATH`, a file in the `RURALZ_TRUST_POLICY_FILE` form that defaults to that setting ([Signed Revisions and Plugin artifacts](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts)). `--key PATH` names cosign's encrypted key file, its password in `COSIGN_PASSWORD`, or an unencrypted PKCS #8 ECDSA P-256 key.
 
 The `ruralz.io/sequence` annotation that push signs beside `ruralz.io/environment` comes from the repository: push lists every tag of the repository, at most 10,000 (target), resolves each, verifies each manifest's Sigstore referrers under the trust policy of `--trust-policy-file`, and signs one more than the highest sequence a valid signature names for `--env`. A Node refuses an equal sequence on another manifest, so two pushes that raced cannot replay each other.
 
@@ -335,6 +335,59 @@ During a Zero-Downtime Upgrade the lock moves at Drain start; the CLI still awai
 The text form prints one line per event, `<time> <status> <method> <host><path> route=<route> upstream=<upstream> code=<code> <durationMs>ms`, leaving out members that are empty, and, when the event carries headers, one line per value indented by two spaces, in name order: `> <name>: <value>` for a request header and `< <name>: <value>` for a response header, redacted as `/tap` gives them. Control characters in the Node's text print as U+FFFD, so a line cannot break the form or drive a terminal, and a line that is no event warns on standard error. `--output json` re-emits every line as received, `{"dropped":N}` lines included.
 
 When the Node ends the stream, as at a Drain or shutdown, an admin port move or a missed write deadline, `ruralz dev tap` says so on standard error and subscribes again with backoff from 1 s, doubling to 30 s (target) and starting over once a subscription is accepted, reading the token file again each time, until Ctrl-C. The first subscription must succeed, else exit 2. A Node that cannot be reached, a refused or reset connection or a missed connection or header deadline, only lengthens the backoff, while a later subscription the Node refuses, with 401, 503 `RZ-RT-019` or any other problem document, redirect or unexpected status, exits 2.
+
+### Plugin verbs in detail
+
+A Plugin project is a directory holding `plugin.yaml`, format `ruralz.plugin-project.v1`: `name`, the Plugin's name, an RFC 1123 label that also names the module and crate; `language`, `go` or `rust`, the PDK the project builds with (`typescript` is Planned (M3), `csharp` Planned (M4)); and the Plugin's spec without its image, `abi` (`ruralz.plugin.v1`), `phases`, `capabilities`, `configSchema` and `limits`, checked as the configuration pipeline checks a Plugin's, the configSchema vocabulary and compile included. Unknown fields are refused, and every problem prints as `<file>:<line>:<column>: <message>` and exits 2.
+
+`ruralz plugin init NAME --language rust|go` writes `NAME/` from the language's scaffold, refusing a directory that exists and is not empty: `plugin.yaml`, the PDK project pinning the PDK version this CLI ships with (Go: `go.mod` requiring `github.com/ravindu-rev/ruralz/sdk/go` at its tag and `main.go`; Rust: `Cargo.toml` pinning `ruralz-pdk`, `rust-toolchain.toml` and `src/lib.rs`), `.gitignore`, and `tests/plugin.yaml`, a case the scaffold passes unchanged. The scaffold continues every request.
+
+`ruralz plugin build [DIR]` compiles DIR, `.` by default, with the `tinygo` on `PATH` for Go (`-target=wasip1 -buildmode=c-shared`) or the `cargo` on `PATH` for Rust (`--release --target wasm32-unknown-unknown`, the crate named as the Plugin), whose output goes to standard error, into `DIR/build/<name>.wasm`; a toolchain missing from `PATH` exits 2. It then checks the module as a Node's activation does, its structure, required exports, Phase exports equal to `phases`, imports the host implements and Capabilities within `capabilities`, and prints its digest, the Phases it exports and the Capabilities its imports request. A compile that fails, or a module the check refuses, exits 1 with the check's RZ code. Engine-based PDKs, Planned (M3), add shims.
+
+`ruralz plugin test [DIR]` reads DIR's `tests/` case files, builds, then runs each case on the in-process harness of `internal/pluginhost/harness`, the Plugin host and limits a Node runs, a fresh Plugin per case ([Plugin test case format](#plugin-test-case-format)). It prints as `ruralz test run` does and exits 0 when every case passed, 1 when any failed or the build failed, and 2 when it could not run them.
+
+`ruralz plugin push REFERENCE [DIR]` builds DIR and publishes its module to REFERENCE, a repository and a tag without a digest, as a Plugin artifact ([OCI artifact](../architecture/05-wasm-plugin-system.md#oci-artifact)): the module as the one layer, titled `<name>.wasm`, and an `ArtifactConfig` of the ABI, the Phases and Capabilities the module states, the project's `configSchema` and the PDK version its `go.mod` requires or its `Cargo.lock` resolved, with the manifest annotation `org.opencontainers.image.created`. It signs the manifest digest with `--key PATH`, cosign's encrypted key file with its password in `COSIGN_PASSWORD` or an unencrypted PKCS #8 ECDSA P-256 key, else keyless as `ruralz bundle push --oci` does, and verifies the signature under the `plugins` policy of `--trust-policy-file`, else `RURALZ_TRUST_POLICY_FILE`, before it uploads anything: no trust policy, a key or signing configuration it cannot use, or a failing Sigstore service exits 2, and a signature the policy does not verify exits 1 with nothing uploaded. It then pushes the blobs, the manifest under the tag and the signature referrer, and prints `REFERENCE@sha256:<64 hex>`.
+
+`ruralz plugin inspect REFERENCE`, by tag or digest, reads the artifact by digest within the Plugin artifact's limits and prints its digest, the ABI, the Phases and Capabilities its module states, the PDK version and `configSchema` of its `ArtifactConfig`, and each signature referrer, keyless with its issuer and subject or by key with the key's ID, and whether it verifies under the `plugins` policy of `--trust-policy-file`, else `RURALZ_TRUST_POLICY_FILE`. A module whose Phases or Capabilities differ from its `ArtifactConfig`'s is named on standard error.
+
+### Plugin test case format
+
+`ruralz plugin test` reads the YAML files of the project's `tests/` directory, recursively in lexical path order, marked `format: ruralz.plugintest.v1`; a directory with none exits 2. Unknown fields are refused at every level, and every problem prints as `<file>:<line>:<column>: <message>` and exits 2 before any case runs.
+
+```yaml
+format: ruralz.plugintest.v1
+name: hmac-auth
+cases:
+  - name: answers 401 to a stale signature
+    config:
+      key: {secretRef: {provider: file, name: /etc/ruralz/secrets/hmac-key}}
+    secrets:
+      file:/etc/ruralz/secrets/hmac-key: test-key
+    time: 2026-06-01T12:00:00Z
+    request:
+      method: POST
+      path: /orders
+      headers: {x-signature-timestamp: "1780305000", x-signature: 00ff}
+      body: '{"order":1}'
+    phases: [onRequestBody]
+    expect:
+      result: respond
+      response: {status: 401, body: "invalid request signature\n"}
+```
+
+| Field | Meaning |
+|---|---|
+| `format`, `name`, `cases[].name` | Required; `name` is reported in results |
+| `cases[].config` | The plugin Policy's `config`, checked against the `configSchema` as at activation; `{}` when absent |
+| `cases[].secrets` | The values of the secretRefs the config names, keyed `provider:name` or `provider:name#key` |
+| `cases[].time` | The RFC 3339 time `clock_now` and WASI read when the case starts, moving on in real time; the CLI's clock when absent |
+| `cases[].request` | `method` (GET), `path` with an optional query (`/`), `host`, `headers`, `body`, `source` (an address and port), `route`, and `consumer`: `name`, `tier`, `tags`, `method`, `claims` |
+| `cases[].response`, `cases[].chunk` | The upstream response, `status`, `headers` and `body`; the `onChunk` chunk, `data` and `toClient` |
+| `cases[].state` | The State Store: `keys`, guest keys and their integers; `fail`, a failure for each next blocking call, `timeout`, `failed` or `breakerOpen`; `latency`, a duration each blocking call takes, one past the Gateway's default State Store timeout (50 ms) failing with a timeout, as on a Node |
+| `cases[].phases` | Required: the Phases to run, in order |
+| `cases[].expect` | At least one of `result` (`continue`, `respond`, `endStream`, `cannotDecide`), `code` (the outcome's RZ code), `response` (`status`, `body`), `requestHeaders` and `responseHeaders` (a field's values joined by `, `, or `null` for its absence, names compared without regard to case), `requestBody`, `responseBody`, `chunk`, and `logs` (texts each some guest log line contains) |
+
+Each case activates a fresh Plugin with its config and secrets, under the project's `limits` in real time, a case whose Plugin does not activate failing with the activation's RZ code. Its Phases run in order on one request until one does not continue, as a Filter Chain stops at it, then the request ends; the expectations compare with that last call and the guest log lines of the case.
 
 ### Test case format
 
@@ -569,6 +622,8 @@ Data goes to standard output; progress, warnings and prompts to standard error. 
 | `ruralz bundle audit` | One finding per line: the diagnostic form with the rule in the code position | Findings with `severity`, `rule`, `resource`, `message`, then `file`, `line`, `column`, `path`, `hint`, `related` and `environment` when set |
 | `ruralz bundle export` | OpenAPI 3.x YAML, Postman JSON or DOT text | OpenAPI as JSON |
 | `ruralz test run`, `ruralz plugin test` | One line per case, `PASS <file>: <case>` or `FAIL <file>: <case>: <failure>; ...`, then `<passed>/<total> cases passed` | One NDJSON object per case with `file`, `name` (the case file's), `case`, `passed` and `failures`; `ruralz test run --bundle` adds `revision` and `testDigest` |
+| `ruralz plugin build` | `<module>: <size> bytes, sha256:<64 hex>`, then `phases: ...` and `capabilities: ...` lines | `module`, `digest`, `size`, `phases`, `capabilities` |
+| `ruralz plugin push` | One line: `REFERENCE@sha256:<64 hex>` | `reference`, `digest`, `signature` (the referrer's digest), `signer` |
 | `ruralz plugin inspect`, commands reading REST | Tables | The inspected artifact or REST resource |
 | `ruralz ai cost` | Table per currency; also `--output csv` | Rows with `currency` and `approximate` |
 | `ruralz dev run` | At readiness, one block: `revision` (`rev-<12 hex>` and the full digest), `testDigest`, `admin` (the URL), `adminTokenFile`, one `listener <name>: <URL>` line per listener, the port mapping, and a `ruralz dev tap` command line to paste; after each reload, `active rev-<12 hex>` or `rejected, still serving rev-<12 hex>` | One NDJSON object per event: `event` (`ready`, `active` or `rejected`), `revision`, `digest`, `testDigest`, `admin`, `adminTokenFile`, `listeners` (`name`, `url`), `ports` (`name`, `port`, `testPort`; `[]` without a rewrite), describing the test render the Node serves after the event: the new one for `ready` and `active`, the one it still serves for `rejected` |

@@ -112,6 +112,11 @@ func runnablePaths() [][]string {
 		{"dev", "tap"},
 		{"node", "drain"},
 		{"node", "dump"},
+		{"plugin", "build"},
+		{"plugin", "init"},
+		{"plugin", "inspect"},
+		{"plugin", "push"},
+		{"plugin", "test"},
 		{"test", "run"},
 		{"version"},
 	}
@@ -438,7 +443,7 @@ func TestGoldenHelp(t *testing.T) {
 		forms [][]string
 	}
 	cases := []form{{"root", [][]string{{"--help"}, {"-h"}, {"help"}}}}
-	for _, noun := range []string{"bundle", "dev", "node"} {
+	for _, noun := range []string{"bundle", "dev", "node", "plugin"} {
 		cases = append(cases, form{noun, [][]string{{noun, "--help"}, {"help", noun}}})
 	}
 	for _, p := range runnablePaths() {
@@ -496,7 +501,7 @@ func TestPlannedCommands(t *testing.T) {
 			t.Errorf("the root help lists the Planned %s", s.Name())
 		}
 	}
-	for noun, m := range map[string]string{"rollout": "M2", "plugin": "M2", "ai": "M3", "control": "M2"} {
+	for noun, m := range map[string]string{"rollout": "M2", "ai": "M3", "control": "M2"} {
 		r := execute(t, o, "linux", noun)
 		want := "ruralz " + noun + " is Planned (" + m + ") and not in this build\n"
 		if r.code != ExitNoResult || r.stderr != want {
@@ -634,7 +639,7 @@ func TestCompletionCoversRegistry(t *testing.T) {
 				}
 			}
 		}
-		for _, planned := range []string{"rollout", "plugin", "control"} {
+		for _, planned := range []string{"rollout", "control"} {
 			if strings.Contains(r.stdout, planned) {
 				t.Errorf("%s script completes the Planned noun %s", sh, planned)
 			}

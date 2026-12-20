@@ -1,0 +1,20 @@
+//! {{.Name}}: a Ruralz Plugin built with the Rust PDK.
+
+#![no_std]
+
+extern crate alloc;
+
+use ruralz_pdk::CONTINUE;
+
+#[global_allocator]
+static ALLOCATOR: ruralz_pdk::allocator::Allocator = ruralz_pdk::allocator::Allocator::new();
+
+// The four required exports; `plugin!(configure = f)` takes the Policy's
+// config, canonical JSON, in `fn f(config: &[u8]) -> bool`.
+ruralz_pdk::plugin!();
+
+/// Runs in onRequestHeaders.
+#[unsafe(no_mangle)]
+pub extern "C" fn rz_on_request_headers() -> i32 {
+    CONTINUE
+}

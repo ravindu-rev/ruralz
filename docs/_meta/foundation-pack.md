@@ -146,7 +146,7 @@ plus the streaming hook **`onChunk`**, invoked per SSE event, WebSocket message,
 | gRPC ingress / upstream | `connectrpc.com/connect` (gRPC, gRPC-Web, Connect on `net/http`); `grpc-go` for upstream clients | (tech stack doc) |
 | Redis client | `github.com/redis/rueidis`; client-side caching off by default | (tech stack doc) |
 | JOSE / OIDC | `github.com/lestrrat-go/jwx/v4` + `github.com/coreos/go-oidc/v3` | (tech stack doc) |
-| Revision and Plugin distribution | `oras.land/oras-go/v2` (v2.6.4 or newer), `sigstore/sigstore-go` and, for keyless signing, the Rekor v2 write client of `sigstore/rekor-tiles` | (tech stack doc; ADR-0017) |
+| Revision and Plugin distribution | `oras.land/oras-go/v2` (v2.6.4 or newer), `sigstore/sigstore-go`; keyless signing through Ruralz's own Fulcio, Rekor v1 and timestamp authority clients | (tech stack doc; ADR-0017) |
 | Tokenizer | `tiktoken-go/tokenizer`, estimates only | (tech stack doc; ADR-0014) |
 | Semantic cache | Redis 8 Vector Sets or valkey-search 1.2 on the same State Store deployment through dedicated connections, never the auto-pipelined rate-limit and quota connections. Servers without either (Dragonfly, Valkey below 9.0.1) cannot serve it: the Policy then behaves as a State Store failure under its `failureMode` (default `open`, cache bypassed) and the Node reports a degraded state. | (AI doc) |
 | YAML 1.2 parser | Ruralz code in `internal/config/profile`, written for the YAML 1.2.2 productions: it types plain scalars by the YAML 1.2 core schema, refuses duplicate keys, and rejects anchors, aliases, merge keys and custom tags. No YAML module links into a binary; `go.yaml.in/yaml/v3` (MIT and Apache-2.0) serves only the parser's tests, as a differential oracle. | (tech stack doc; ADR-0003) |

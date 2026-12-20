@@ -1,0 +1,80 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package pluginhost
+
+import (
+	"errors"
+
+	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// ModuleInfo is what a Plugin module states about itself.
+type ModuleInfo struct {
+	// Phases are the Phases it exports, in Phase order.
+	Phases []v1alpha1.Phase
+	// Capabilities are the Capabilities its imports request, in Capability
+	// order.
+	Capabilities []v1alpha1.Capability
+}
+
+// Inspect reads bin, a Plugin module, and returns the Phases it exports
+// and the Capabilities its imports request, what ruralz plugin build
+// derives and ruralz plugin inspect shows
+// (docs/architecture/05-wasm-plugin-system.md "Contract"). A module the
+// host cannot read fails as activation fails it: RZ-CFG-048 past the size
+// and structure limits, RZ-CFG-047 when it does not compile, RZ-CFG-028
+// for a Phase export of the wrong signature or an import the host does not
+// implement.
+func Inspect(bin []byte) (ModuleInfo, error) {
+	info, err := readModule(bin)
+	if err != nil {
+		var se *structureError
+		if errors.As(err, &se) {
+			return ModuleInfo{}, fail(CodeStructure, "Plugin artifact: %s", se.msg)
+		}
+		return ModuleInfo{}, fail(CodeCompile, "Plugin artifact does not compile: %s", err.Error())
+	}
+	var out ModuleInfo
+	for p := phase.OnRequestHeaders; p < phase.Count; p++ {
+		t, ok := info.exportedFunc(phaseExport(p))
+		if !ok {
+			continue
+		}
+		if !t.equal(nil, []byte{valI32}) {
+			return ModuleInfo{}, fail(CodeArtifact, "the Plugin artifact's %s has the wrong signature", phaseExport(p))
+		}
+		out.Phases = append(out.Phases, v1alpha1.Phase(p.String()))
+	}
+	caps, err := checkImports(info)
+	if err != nil {
+		return ModuleInfo{}, err
+	}
+	names := capabilityNames()
+	for c := capability(0); c < numCapabilities; c++ {
+		if caps.has(c) {
+			out.Capabilities = append(out.Capabilities, names[c])
+		}
+	}
+	return out, nil
+}
+
+// Capabilities returns every Capability of Plugin ABI v1, in Capability
+// order.
+func Capabilities() []v1alpha1.Capability {
+	names := capabilityNames()
+	return names[:]
+}
+
+// CheckModule checks bin against spec as a Node's activation does
+// (checkArtifact): structure and size, one memory whose declared limits
+// fit spec's limits.memoryBytes, the four required exports and no _start,
+// Phase exports equal to spec.phases, imports the host implements, and
+// Capabilities within spec.capabilities. The error carries its RZ-CFG
+// code.
+func CheckModule(bin []byte, spec *v1alpha1.PluginSpec) error {
+	memBytes, _ := limitsOf(spec)
+	_, err := checkArtifact(bin, spec, uint32(memBytes/pageBytes)) //nolint:gosec // G115: limits.memoryBytes is far below 2^48.
+	return err
+}

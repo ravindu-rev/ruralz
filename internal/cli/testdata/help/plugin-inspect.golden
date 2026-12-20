@@ -1,0 +1,19 @@
+Usage: ruralz plugin inspect REFERENCE [FLAGS]
+
+ABI, Phases, Capabilities, digest, signatures.
+
+Reads the Plugin artifact REFERENCE, by tag or digest, and prints its
+digest, ABI, the Phases and Capabilities its module states, its PDK version
+and configSchema, and each signature: keyless with its issuer and subject,
+or by key with the key's ID, and whether it verifies under the plugins policy
+of the trust policy file. A module whose Phases or Capabilities differ from
+its ArtifactConfig's is named on standard error.
+
+Arguments:
+  REFERENCE  The Plugin artifact, by tag or digest
+
+Flags:
+  --help                     Print this help
+  --output text|json         Output format (text or json, default text)
+  --registry-auth-file PATH  Registry credentials in the container credential file format, in place of the standard file
+  --trust-policy-file PATH   Trust policy file in the RURALZ_TRUST_POLICY_FILE form (default RURALZ_TRUST_POLICY_FILE)

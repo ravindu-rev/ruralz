@@ -82,27 +82,13 @@ type Fetchers struct {
 // read, and a trust policy that does not compile exit 2; a missing
 // standard credential file means anonymous pulls.
 func (fl *Flags) Fetchers(ctx context.Context, env Env) (Fetchers, error) {
-	var creds *signing.Credentials
-	var err error
-	if fl.authFile != "" {
-		creds, err = signing.ReadCredentialFile(fl.authFile)
-	} else {
-		creds, err = signing.ReadDefaultCredentials(env.lookup(), env.home())
-	}
+	creds, err := fl.Credentials(env)
 	if err != nil {
-		return Fetchers{}, command.NoResultf("registry credentials: %w", err)
+		return Fetchers{}, err
 	}
-	path := fl.trustFile
-	if path == "" {
-		path, _ = env.lookup()(EnvTrustPolicyFile)
-	}
-	policy := signing.Policy{Mode: signing.ModeEnforce}
-	if path != "" {
-		tp, err := signing.LoadTrustPolicyFile(ctx, path)
-		if err != nil {
-			return Fetchers{}, command.NoResultf("trust policy: %w", err)
-		}
-		policy = tp.Plugins
+	policy, path, err := fl.PluginsPolicy(ctx, env)
+	if err != nil {
+		return Fetchers{}, err
 	}
 	var v *signing.SigstoreVerifier
 	if policy.Mode != signing.ModeOff {
@@ -115,6 +101,42 @@ func (fl *Flags) Fetchers(ctx context.Context, env Env) (Fetchers, error) {
 		opts:     signing.RegistryOptions{Credentials: creds, UserAgent: "ruralz/" + buildinfo.Get().Version},
 	}
 	return Fetchers{Policies: f, Plugins: pluginFetcher{f}}, nil
+}
+
+// Credentials returns the registry credentials of --registry-auth-file,
+// else of the standard credential file, none when it is missing. A missing
+// --registry-auth-file and a file that cannot be read exit 2.
+func (fl *Flags) Credentials(env Env) (*signing.Credentials, error) {
+	var creds *signing.Credentials
+	var err error
+	if fl.authFile != "" {
+		creds, err = signing.ReadCredentialFile(fl.authFile)
+	} else {
+		creds, err = signing.ReadDefaultCredentials(env.lookup(), env.home())
+	}
+	if err != nil {
+		return nil, command.NoResultf("registry credentials: %w", err)
+	}
+	return creds, nil
+}
+
+// PluginsPolicy returns the plugins policy of the trust policy file
+// --trust-policy-file names, else RURALZ_TRUST_POLICY_FILE, with the
+// file's path; without either, the policy trusts nothing under enforce,
+// and the path is "". A file that cannot be read or decoded exits 2.
+func (fl *Flags) PluginsPolicy(ctx context.Context, env Env) (signing.Policy, string, error) {
+	path := fl.trustFile
+	if path == "" {
+		path, _ = env.lookup()(EnvTrustPolicyFile)
+	}
+	if path == "" {
+		return signing.Policy{Mode: signing.ModeEnforce}, "", nil
+	}
+	tp, err := signing.LoadTrustPolicyFile(ctx, path)
+	if err != nil {
+		return signing.Policy{}, path, command.NoResultf("trust policy: %w", err)
+	}
+	return tp.Plugins, path, nil
 }
 
 // fetcher pulls artifacts by digest, without a cache: each CLI run fetches

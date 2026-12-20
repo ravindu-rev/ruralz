@@ -1,0 +1,15 @@
+Usage: ruralz plugin init NAME [FLAGS]
+
+Scaffold a Plugin with tests (plugin generator).
+
+Writes the Plugin project NAME/ from the --language scaffold: plugin.yaml,
+the PDK project pinning the PDK version of this CLI, and tests/plugin.yaml,
+a case that ruralz plugin test passes unchanged. NAME is the Plugin's name,
+an RFC 1123 label; the directory must not exist or be empty.
+
+Arguments:
+  NAME  The Plugin's name and directory
+
+Flags:
+  --help               Print this help
+  --language LANGUAGE  The PDK language: rust or go (typescript Planned (M3), csharp Planned (M4))

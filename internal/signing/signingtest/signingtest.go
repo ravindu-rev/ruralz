@@ -24,10 +24,13 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"testing"
+
+	"github.com/sigstore/sigstore/pkg/cryptoutils"
 )
 
 // Media types of the Sigstore formats.
@@ -183,6 +186,39 @@ func (k *Key) PublicKeyPEM(tb testing.TB) []byte {
 		tb.Fatal(err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+}
+
+// PKCS8PEM returns the key as an unencrypted PKCS #8 PEM PRIVATE KEY
+// block, a key file ruralz plugin push --key reads.
+func (k *Key) PKCS8PEM(tb testing.TB) []byte {
+	tb.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(k.priv)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+// CosignPEM returns the key as cosign's encrypted key file under password.
+func (k *Key) CosignPEM(tb testing.TB, password string) []byte {
+	tb.Helper()
+	der, err := cryptoutils.MarshalPrivateKeyToEncryptedDER(k.priv, func(bool) ([]byte, error) { return []byte(password), nil })
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED SIGSTORE PRIVATE KEY", Bytes: der})
+}
+
+// ID returns sha256:<64 hex> of the key's DER public key, as a trust
+// policy's key ID names it.
+func (k *Key) ID(tb testing.TB) string {
+	tb.Helper()
+	der, err := x509.MarshalPKIXPublicKey(&k.priv.PublicKey)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	sum := sha256.Sum256(der)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // Sign returns a bundle in which the key signs statement, an in-toto

@@ -1,0 +1,24 @@
+Usage: ruralz plugin push REFERENCE [DIR] [FLAGS]
+
+Publish to OCI and sign.
+
+Builds the Plugin project DIR and publishes its module to REFERENCE, a
+repository and tag, as a signed Plugin artifact: the module as its one
+layer, and an ArtifactConfig of the Phases and Capabilities the module
+states, the project's configSchema and its PDK version. Signs with --key,
+else keyless, with the OIDC token of SIGSTORE_ID_TOKEN or GitHub Actions and
+the services of --signing-config, else of Sigstore's public-good instance,
+and verifies the signature under the plugins policy of the trust policy file
+before it uploads anything. Prints REFERENCE@sha256:<digest>.
+
+Arguments:
+  REFERENCE  The repository and tag to publish to
+  DIR        The Plugin project (default .)
+
+Flags:
+  --help                     Print this help
+  --key PATH                 Sign with this key: cosign's encrypted key file, its password in COSIGN_PASSWORD, or an unencrypted PKCS #8 ECDSA P-256 key (default: keyless)
+  --output text|json         Output format (text or json, default text)
+  --registry-auth-file PATH  Registry credentials in the container credential file format, in place of the standard file
+  --signing-config PATH      The Sigstore signing configuration keyless signing uses (default: Sigstore's public-good instance)
+  --trust-policy-file PATH   Trust policy file in the RURALZ_TRUST_POLICY_FILE form (default RURALZ_TRUST_POLICY_FILE)

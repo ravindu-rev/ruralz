@@ -234,7 +234,7 @@ PDK packages are those of the [WASM plugin system](../architecture/05-wasm-plugi
 | JSON Schema; OpenAPI for `/api/v1/` | One file per apiVersion and view; one description | Product version; `x-ruralz-since` marks levels | Schema published and attached to releases; OpenAPI Planned (M2) |
 
 - A PDK minor adds wrappers for a newer ABI level, never raising a Plugin's level by itself; the two newest PDK minors get fixes (target), tested against the ABI conformance suites of N and N-1.
-- Each published PDK package carries `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)); the Rust PDK's `NOTICE` and `THIRD_PARTY_LICENSES` are what `depgate -cargo -notices` writes from its `cargo metadata` output ([CI tooling](01-tech-stack-and-libraries.md#ci-tooling)), Planned (M2).
+- The release pipeline publishes the Go PDK by the tag `sdk/go/vX.Y.Z` and the Rust PDK to crates.io through its trusted publishing, the release workflow's OIDC identity with no stored token, Planned (M2). `ruralz plugin init` pins the PDK versions the CLI ships with. Each published PDK package carries `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)); the Rust PDK's `NOTICE` and `THIRD_PARTY_LICENSES` are what `depgate -cargo -notices` writes from its `cargo metadata` output ([CI tooling](01-tech-stack-and-libraries.md#ci-tooling)), Planned (M2).
 - `pkg/` follows SemVer from `1.0.0`, `internal/` never. Since `pkg/` is in the root module, a product `2.0.0` also moves the module path to `github.com/ravindu-rev/ruralz/v2`. Generated REST clients are Not planned: users generate them from OpenAPI.
 
 ## Release cadence and support windows
