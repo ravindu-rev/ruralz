@@ -7,7 +7,11 @@
 # request run what it runs:
 #   make lint dco supply-chain test integration
 # make integration needs a local redis-server, and Docker for the State
-# Store container kinds.
+# Store container kinds. make lint, test, supply-chain and integration also
+# need rustup, which installs the toolchain each Cargo workspace's
+# rust-toolchain.toml pins; the Plugin ABI suite skips a PDK whose
+# toolchain is missing unless RURALZ_TEST_PDK_TOOLCHAINS=required, as in
+# CI.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -23,9 +27,19 @@ SHELLCHECK := $(BIN)/shellcheck
 BUF := $(BIN)/buf
 PROTOC_GEN_GO := $(BIN)/protoc-gen-go
 PROTOC_GEN_CONNECT_GO := $(BIN)/protoc-gen-connect-go
+PROTOC_GEN_PDK := $(BIN)/protoc-gen-ruralz-pdk
 PROMTOOL := $(BIN)/promtool
 COSIGN := $(BIN)/cosign
 SYFT := $(BIN)/syft
+TINYGO := $(BIN)/tinygo
+
+# The Rust PDK and the Rust conformance guests, each a Cargo workspace whose
+# rust-toolchain.toml pins the toolchain and its wasm32 targets; rustup
+# reads it from the directory cargo runs in, so recipes cd there. The
+# guests build only for the wasm32 targets.
+RUST_PDK := sdk/rust
+RUST_WORKSPACES := $(RUST_PDK) test/conformance/plugin/testdata/rust
+RUST_TARGETS := wasm32-unknown-unknown wasm32v1-none
 
 BINARIES := ruralzd ruralz-control ruralz
 # Production platforms of every binary, and the extra CLI platforms (ADR-0001).
@@ -65,13 +79,13 @@ BREAKING_MAIN ?= origin/main
 export BREAKING_MAIN
 
 # The protobuf code buf generate writes with the local plugins of
-# buf.gen.yaml. PROTO_OUT names every output directory of buf.gen.yaml,
-# which bufcheck compares with buf generate's output; PROTO_GENERATED
-# matches the generated files in them, whose stale copies make generate
-# reports with the other generated trees, and leaves out the hand-written
-# tests beside them.
-PROTO_OUT := internal/gen/proto
-PROTO_GENERATED := 'internal/gen/proto/*.pb.go' 'internal/gen/proto/*.connect.go'
+# buf.gen.yaml, and the PDK constants pdkgen writes beside it. PROTO_OUT
+# names every output directory of buf.gen.yaml, which bufcheck compares
+# with buf generate's output; PROTO_GENERATED matches the generated files
+# in them, whose stale copies make generate reports with the other
+# generated trees, and leaves out the hand-written tests beside them.
+PROTO_OUT := internal/gen/proto sdk/go/abi sdk/rust/src/abi
+PROTO_GENERATED := 'internal/gen/proto/*.pb.go' 'internal/gen/proto/*.connect.go' 'sdk/go/abi/*.go' 'sdk/rust/src/abi/*.rs'
 
 # make integration. RURALZ_TEST_STATESTORE (process, container or
 # process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
@@ -111,7 +125,7 @@ TEST_FLAGS ?=
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROMTOOL) ## Install the pinned, checksum-verified developer tools into bin/
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) ## Install the pinned, checksum-verified developer tools into bin/
 
 $(GOLANGCI_LINT): scripts/install-tools.sh
 	bash scripts/install-tools.sh golangci-lint
@@ -137,24 +151,42 @@ $(PROTOC_GEN_GO): scripts/install-tools.sh go.mod
 $(PROTOC_GEN_CONNECT_GO): scripts/install-tools.sh go.mod
 	bash scripts/install-tools.sh protoc-gen-connect-go
 
+# The PDK constants' plugin is the repository's own internal/tool/pdkgen,
+# built from the checkout whenever its source or the protobuf module moves.
+$(PROTOC_GEN_PDK): $(wildcard internal/tool/pdkgen/*.go) go.mod go.sum
+	go build -o $@ ./internal/tool/pdkgen
+
 $(PROMTOOL): scripts/install-tools.sh
 	bash scripts/install-tools.sh promtool
 
 $(COSIGN): scripts/install-tools.sh
 	bash scripts/install-tools.sh cosign
 
-lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters), actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate
+$(TINYGO): scripts/install-tools.sh
+	bash scripts/install-tools.sh tinygo
+
+lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module and on the Go PDK for the host and wasip1, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate
 	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) fmt --diff ./...
 	$(GOLANGCI_LINT) run ./...
+	cd sdk/go && $(GOLANGCI_LINT) fmt --diff ./...
+	cd sdk/go && $(GOLANGCI_LINT) run ./...
+	cd sdk/go && GOOS=wasip1 GOARCH=wasm $(GOLANGCI_LINT) run ./...
+	for ws in $(RUST_WORKSPACES); do (cd $$ws && cargo fmt --check); done
+	cd $(RUST_PDK) && cargo clippy --locked --all-targets --all-features -- -D warnings
+	for ws in $(RUST_WORKSPACES); do for t in $(RUST_TARGETS); do \
+		(cd $$ws && cargo clippy --locked --release --all-features --target $$t -- -D warnings); \
+	done; done
 	$(ACTIONLINT) -shellcheck=$(SHELLCHECK)
 	$(BUF) format --diff --exit-code
 	$(BUF) lint
 	go run ./internal/tool/bufcheck breaking -buf $(BUF) -main "$$BREAKING_MAIN"
 	go run ./internal/tool/bufcheck generate -buf $(BUF) $(addprefix -out ,$(PROTO_OUT))
 
-fmt: $(GOLANGCI_LINT) $(BUF) ## Rewrite files with gofumpt and goimports, and the protos with buf format
+fmt: $(GOLANGCI_LINT) $(BUF) ## Rewrite files with gofumpt and goimports, the Rust workspaces with cargo fmt, and the protos with buf format
 	$(GOLANGCI_LINT) fmt ./...
+	cd sdk/go && $(GOLANGCI_LINT) fmt ./...
+	for ws in $(RUST_WORKSPACES); do (cd $$ws && cargo fmt); done
 	$(BUF) format --write
 
 dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main..HEAD), Dependabot's commits aside
@@ -166,7 +198,7 @@ dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main
 # on; and the protobuf code, whose stale copy make lint fails on.
 GENERATED := api/schema/ruralz internal/config/registry/planned_gen.go deploy/grafana $(PROTO_GENERATED)
 
-generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, and the protobuf code, and fail where they differ from the index
+generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, and the protobuf code, and fail where they differ from the index
 	go generate ./...
 	go run ./internal/tool/bufcheck generate -write -buf $(BUF) $(addprefix -out ,$(PROTO_OUT))
 	git diff --exit-code -- $(GENERATED) || { echo "generated files are stale: commit the output of 'make generate'" >&2; exit 1; }
@@ -186,17 +218,26 @@ build: ## Cross-build every binary for linux/amd64 and linux/arm64 and the CLI f
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o $$out ./cmd/ruralz; \
 	done
 
-test: ## Unit tests: the race tests with cgo, then the shipped CGO_ENABLED=0 configuration
+test: ## Unit tests: the race tests with cgo, then the shipped CGO_ENABLED=0 configuration, of the module and of the Go PDK; then the Rust PDK's tests
 	CGO_ENABLED=1 go test -race -shuffle=on -tags netgo,osusergo -cover ./...
 	CGO_ENABLED=0 go test -shuffle=on ./...
+	cd sdk/go && CGO_ENABLED=1 go test -race -shuffle=on ./...
+	cd sdk/go && CGO_ENABLED=0 go test -shuffle=on ./...
+	cd $(RUST_PDK) && cargo test --locked --all-features
 
-supply-chain: $(GOVULNCHECK) ## go mod verify, govulncheck, then depgate: licenses (G2), crypto (G3), the ruralzd Raft, ruralz jwx and ruralz and ruralz-control MaxMind DB reader denylists, no test support in a binary, advisory floors
+supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the ruralzd Raft, ruralz jwx and ruralz and ruralz-control MaxMind DB reader denylists, no test support in a binary, advisory floors; and the crates the Rust PDK ships for each wasm32 target
 	go mod verify
 	$(GOVULNCHECK) ./...
 	go run ./internal/tool/depgate
+	cd sdk/go && go mod verify
+	cd sdk/go && $(GOVULNCHECK) ./...
+	for t in $(RUST_TARGETS); do \
+		(cd $(RUST_PDK) && cargo metadata --locked --format-version 1 --filter-platform $$t) | go run ./internal/tool/depgate -cargo -; \
+	done
 
-# The promtool of bin/ comes first on PATH for the alert rule tests.
-integration: $(PROMTOOL) $(COSIGN) ## Integration tests (tag integration): the conformance suites, the State Store, CLI and Node suites, the alert rule tests and the cosign interoperability test
+# The promtool and tinygo of bin/ come first on PATH, for the alert rule
+# tests and the Go PDK's conformance guests.
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) ## Integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests and the cosign interoperability test
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
 # The release (docs/engineering/04-release-versioning-and-compatibility.md,

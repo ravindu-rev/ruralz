@@ -101,7 +101,7 @@ func (c Checker) Check(ctx context.Context, plugins []hub.PluginCheck) ([]hub.Pl
 				first = p.Name
 			}
 		}
-		rt, err := e.compiled(ctx, d, pages)
+		rt, err := e.compiled(ctx, d)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -159,7 +159,7 @@ func (c Checker) configure(ctx context.Context, e *Engine, p *hub.PluginCheck, d
 	}
 	memBytes, timeout := limitsOf(p.Spec)
 	pl := &pool{
-		e: e, d: d, rt: rt, pages: rt.pages, memBytes: memBytes, timeout: timeout, phases: art.phases, n: 1,
+		e: e, d: d, rt: rt, pages: uint32(memBytes / pageBytes), memBytes: memBytes, timeout: timeout, phases: art.phases, n: 1, //nolint:gosec // G115: limits.memoryBytes is far below 2^48.
 		config: input, keys: keys, idle: make(chan *instance, 1), compute: make(chan struct{}, 1), refs: 1,
 	}
 	pl.configBinding = &binding{

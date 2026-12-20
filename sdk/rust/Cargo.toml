@@ -1,0 +1,28 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "ruralz-pdk"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Plugin development kit of Ruralz Plugin ABI v1 (ruralz.plugin.v1)"
+repository = "https://github.com/ravindu-rev/ruralz"
+readme = false
+keywords = ["ruralz", "wasm", "plugin", "gateway"]
+categories = ["wasm", "no-std"]
+
+[features]
+# A global allocator for targets without std, such as wasm32v1-none.
+allocator = []
+# A panic handler that traps, for targets without std.
+panic-handler = []
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

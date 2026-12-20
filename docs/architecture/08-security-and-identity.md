@@ -612,7 +612,7 @@ Plugins are a Node's only third-party code, so the sandbox is the whole TB-2 def
 | Isolation | wazero; the host is reachable only through Plugin ABI v1 Host Functions |
 | Capabilities | Deny by default; RZ-CFG-028 for requests beyond `Plugin.spec.capabilities` |
 | Credential headers | Hidden unless a separate, flagged credential Capability is granted |
-| Memory | `limits.memoryBytes` via `WithMemoryLimitPages`, since wazero defaults to 4 GiB ([source](https://github.com/wazero/wazero/blob/main/config.go)); `limits.maxPluginMemoryBytes` caps the Node |
+| Memory | `limits.memoryBytes` held by each instance's memory allocator, which refuses a grow past it, since wazero's page limit defaults to 4 GiB ([source](https://github.com/wazero/wazero/blob/main/config.go)); `limits.maxPluginMemoryBytes` caps the Node |
 | CPU time | Context deadlines, since wazero has no fuel metering ([source](https://github.com/wazero/wazero/issues/422)) |
 | Supply chain | Digest-pinned `image`, Sigstore `enforce`, flagged Capability diffs |
 | Failure | Traps fail the Policy (`RZ-PLG`); auth and authz classes closed only |

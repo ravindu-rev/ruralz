@@ -22,6 +22,13 @@ const (
 	exportConfigure  = "rz_configure"
 )
 
+// WASI entry points: a reactor's _initialize, which the host calls once
+// after instantiation, and a command's _start, whose main would never run.
+const (
+	exportInitialize = "_initialize"
+	exportStart      = "_start"
+)
+
 // phaseExport returns the export of Phase p: rz_ and the Phase in snake
 // case, such as rz_on_request_headers.
 func phaseExport(p phase.Phase) string {
@@ -77,6 +84,9 @@ func checkArtifact(bin []byte, spec *v1alpha1.PluginSpec, pages uint32) (*artifa
 	if err := checkRequiredExports(info); err != nil {
 		return nil, err
 	}
+	if err := checkEntryPoints(info); err != nil {
+		return nil, err
+	}
 	phases, err := checkPhaseExports(info, spec.Phases)
 	if err != nil {
 		return nil, err
@@ -92,8 +102,9 @@ func checkArtifact(bin []byte, spec *v1alpha1.PluginSpec, pages uint32) (*artifa
 }
 
 // checkMemory requires one defined memory whose declared limits fit pages:
-// under WithMemoryCapacityFromMax wazero refuses a declared minimum or
-// maximum above the page limit (the wazero study).
+// the runtime's page limit is the wasm32 maximum, so the declared minimum
+// and maximum are checked against limits.memoryBytes here, before any
+// instance's linearMemory would have to hold them.
 func checkMemory(info *moduleInfo, pages uint32) error {
 	if info.memoryImports > 0 {
 		return fail(CodeArtifact, "the Plugin artifact imports its memory; Plugin ABI v1 guests define it")
@@ -110,6 +121,20 @@ func checkMemory(info *moduleInfo, pages uint32) error {
 	}
 	if m.hasMax && m.max > uint64(pages) {
 		return fail(CodeArtifact, "the Plugin artifact declares a memory maximum of %d pages, above limits.memoryBytes (%d pages)", m.max, pages)
+	}
+	return nil
+}
+
+// checkEntryPoints refuses a WASI command module, which exports _start:
+// Plugin ABI v1 guests are reactors, whose main never runs, so a command's
+// initialization would be skipped. An _initialize export, the reactor's
+// initialization, must take and return nothing.
+func checkEntryPoints(info *moduleInfo) error {
+	if _, ok := info.exportedFunc(exportStart); ok {
+		return fail(CodeArtifact, "the Plugin artifact exports %s, a WASI command's entry point; Plugin ABI v1 guests are reactors, built without main (as TinyGo's -buildmode=c-shared builds them)", exportStart)
+	}
+	if t, ok := info.exportedFunc(exportInitialize); ok && !t.equal(nil, nil) {
+		return fail(CodeArtifact, "the Plugin artifact's %s has the wrong signature: a reactor's initialization takes and returns nothing", exportInitialize)
 	}
 	return nil
 }

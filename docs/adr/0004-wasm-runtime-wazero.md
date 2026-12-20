@@ -31,16 +31,16 @@ Which WebAssembly runtime executes Plugins in a `CGO_ENABLED=0` static binary ([
 
 ## Decision outcome
 
-Chosen option: "wazero, imported as `github.com/tetratelabs/wazero`", because it is the only researched pure-Go runtime engine, which the Extism and mosn hosts wrap, and "doesn't rely on CGO" ([source](https://github.com/wazero/wazero/blob/main/README.md)), is Apache-2.0 ([source](https://github.com/wazero/wazero/blob/v1.12.0/LICENSE)), and offers the page limits, context interruption and shared compiled code the owning document's [Runtime](../architecture/05-wasm-plugin-system.md#runtime) rules need. This matches the foundation pack section 7 WASM runtime row: repository `github.com/wazero/wazero`, Go module path `github.com/tetratelabs/wazero`. Code and `go.mod` MUST use the module path; `import "github.com/wazero/wazero"` fails because the `.mod` file declares the other path ([source](https://proxy.golang.org/github.com/wazero/wazero/@v/v1.12.0.mod)). Rules, all Planned (M2):
+Chosen option: "wazero, imported as `github.com/tetratelabs/wazero`", because it is the only researched pure-Go runtime engine, which the Extism and mosn hosts wrap, and "doesn't rely on CGO" ([source](https://github.com/wazero/wazero/blob/main/README.md)), is Apache-2.0 ([source](https://github.com/wazero/wazero/blob/v1.12.0/LICENSE)), and offers the memory allocator hook, context interruption and shared compiled code the owning document's [Runtime](../architecture/05-wasm-plugin-system.md#runtime) rules need. This matches the foundation pack section 7 WASM runtime row: repository `github.com/wazero/wazero`, Go module path `github.com/tetratelabs/wazero`. Code and `go.mod` MUST use the module path; `import "github.com/wazero/wazero"` fails because the `.mod` file declares the other path ([source](https://proxy.golang.org/github.com/wazero/wazero/@v/v1.12.0.mod)). Rules, all Planned (M2):
 
 | Concern | Rule |
 |---|---|
 | Version and wrapping | v1.12.x floor, pinned in `go.mod`; imported only by `internal/pluginhost`, which both `ruralzd` and the CLI link ([Banned imports](../engineering/02-repository-layout-and-conventions.md#banned-imports)) |
 | Engine | `NewRuntimeConfigCompiler()`, never `NewRuntimeConfig()`, which silently falls back to the interpreter ([source](https://github.com/wazero/wazero/blob/main/config.go)), often ten times slower ([source](https://github.com/wazero/wazero/blob/main/README.md)). Compiler mode runs only on amd64 and arm64, the `ruralzd` production platforms ([Static builds](../engineering/01-tech-stack-and-libraries.md#static-builds)); without it, `ruralzd` activates no Plugins and reports a degraded state |
-| Runtimes and cache | A runtime per distinct `limits.memoryBytes` of each digest, since the page limit is a runtime setting, the digest's runtimes sharing one in-memory `NewCompilationCache()` of its own, closed with its last pool ([wazero study](../architecture/05-wasm-plugin-system.md#wazero-study)); never `NewCompilationCacheWithDir`, since no signature covers persisted native code ([source](https://github.com/wazero/wazero/blob/main/cache.go)) |
+| Runtimes and cache | One runtime per digest, whatever the `limits.memoryBytes` of its pools, since each instance's memory allocator holds the limit, with an in-memory `NewCompilationCache()` of its own, both closed with the digest's last pool ([wazero study](../architecture/05-wasm-plugin-system.md#wazero-study)); never `NewCompilationCacheWithDir`, since no signature covers persisted native code ([source](https://github.com/wazero/wazero/blob/main/cache.go)) |
 | Compilation | Once per digest, off the request path and deduplicated, since the cache does not lock during compilation ([source](https://github.com/wazero/wazero/blob/main/cache.go)); one compile at a time with `experimental.WithCompilationWorkers` at most max(1, `GOMAXPROCS`/4) (target) ([source](https://github.com/wazero/wazero/blob/main/experimental/compilationworkers.go)) |
 | Instances | `InstantiateModule` on the shared compiled code, one instance per concurrent Phase call, because `api.Function.Call` is not goroutine-safe ([source](https://github.com/wazero/wazero/blob/main/api/wasm.go)); a background pool manager instantiates, never the request path |
-| Memory | `WithMemoryLimitPages` of floor(`limits.memoryBytes` / 64 KiB), alike on Nodes and in audit, default 16 MiB (target), not wazero's 4 GiB default; `WithMemoryCapacityFromMax(true)` reserves it eagerly, so `memory.grow` never copies ([source](https://github.com/wazero/wazero/blob/main/config.go)). `GOMEMLIMIT` MUST be at least [M_node](../operations/03-capacity-planning.md#formulas), counting this cap once; with Plugins active and `GOMEMLIMIT` unset or below the cap plus M_fix, the Node reports `ruralz_node_degraded_info{reason="plugin_memlimit"}`; an off-heap `experimental.MemoryAllocator` is the fallback ([source](https://github.com/wazero/wazero/blob/main/experimental/memory.go)) |
+| Memory | Each instance's linear memory comes from an `experimental.MemoryAllocator` of its own, passed at `InstantiateModule` ([source](https://github.com/wazero/wazero/blob/main/experimental/memory.go)), holding floor(`limits.memoryBytes` / 64 KiB) pages, alike on Nodes and in audit, default 16 MiB (target): it reserves them as one Go heap allocation at instantiation, so `memory.grow` never copies, and refuses and records a grow past them, so a call that traps after one is `RZ-PLG-003` however far below the limit the grow started. `WithMemoryLimitPages` is the wasm32 maximum of 65,536 pages, wazero's 4 GiB default ([source](https://github.com/wazero/wazero/blob/main/config.go)), because wazero refuses a grow past the module's maximum before the allocator sees it; the artifact check refuses a declared minimum or maximum above `limits.memoryBytes` (RZ-CFG-028). `GOMEMLIMIT` MUST be at least [M_node](../operations/03-capacity-planning.md#formulas), counting this cap once; with Plugins active and `GOMEMLIMIT` unset or below the cap plus M_fix, the Node reports `ruralz_node_degraded_info{reason="plugin_memlimit"}`; an off-heap allocator behind the same interface is the fallback |
 | Time | `WithCloseOnContextDone(true)` ([source](https://github.com/wazero/wazero/blob/main/config.go)) on a cancel-only per-call context (`context.WithCancel` of the request context), cancelled by a host timer of `limits.timeout`, default 5 ms (target), that stops while the guest is parked in its State Store call and resumes with the remaining time; that call has its own `stateStoreTimeout` context (pack section 8.7). 1,000 Host Function calls per call (target) replace fuel, which wazero lacks ([source](https://github.com/wazero/wazero/issues/422)) |
 | Faults | A trapped or timed-out instance is discarded; refills are rate-limited per [Default limits](../architecture/05-wasm-plugin-system.md#default-limits) |
 
@@ -50,19 +50,21 @@ Chosen option: "wazero, imported as `github.com/tetratelabs/wazero`", because it
 flowchart LR
   art["Verified Plugin artifact, pinned by digest"]
   q["Compile queue: one at a time, deduplicated"]
-  rt["wazero runtime per limits.memoryBytes"]
-  cc["Shared in-memory compilation cache"]
+  rt["wazero runtime per digest"]
+  cc["The digest's in-memory compilation cache"]
   cm["Compiled code per digest"]
   pm["Pool manager, off the request path"]
   pool["Instance pool, one instance per call"]
+  mem["Instance memory allocator: limits.memoryBytes reserved, refused grows recorded"]
   fc["Filter Chain executor"]
   pc["Phase call: cancel-only context, host timer paused while parked"]
   hf["Host Functions behind Capability checks"]
   ss["State Store call under stateStoreTimeout"]
-  flt["Trap or timeout: instance discarded, failureMode applies"]
+  flt["Trap, timeout or memory limit: instance discarded, failureMode applies"]
   art --> q --> rt
   rt --- cc
   rt --> cm --> pm --> pool
+  pool --- mem
   fc --> pc
   pool --> pc
   pc --> hf
@@ -74,7 +76,7 @@ flowchart LR
 
 - Good, because the gateway stays one static `CGO_ENABLED=0` binary and wazero's only `go.mod` dependency is `golang.org/x/sys` ([source](https://github.com/wazero/wazero/blob/main/go.mod)), so G1, G2 and S6 hold.
 - Good, because `ruralz plugin test` links the same `internal/pluginhost`, enforcing Node limits exactly.
-- Good, because compiled code is shared across instances and a digest's runtimes in memory ([source](https://github.com/wazero/wazero/blob/main/cache.go)), so a Hot Reload keeping a digest reuses its compiled code, and unchanged pools carry over; Retire closes a digest's runtimes and compilation cache with its last pool, which frees its code at the next garbage collection.
+- Good, because compiled code is shared across a digest's instances in memory ([source](https://github.com/wazero/wazero/blob/main/cache.go)), so a Hot Reload keeping a digest reuses its compiled code, and unchanged pools carry over; Retire closes a digest's runtime and compilation cache with its last pool, which frees its code at the next garbage collection.
 - Bad, because interruption costs 10 to 20x on loop-heavy guests, and no fix had merged by 2026-09-12 ([source](https://github.com/wazero/wazero/issues/2466)); the 50 µs call cost (target) includes it and its fixed per-call cancellation cost; whether a wall clock suffices stays OQ-wasm-plugin-system-10.
 - Bad, because a function in progress cannot be cancelled and compiled size has no API, so the owning document bounds abandoned compiles to 1 per Node (target), accounts 6 × Wasm bytes plus 128 KiB per digest (target), the factor its [wazero study](../architecture/05-wasm-plugin-system.md#wazero-study) measured, and on Linux measures the executable mappings each compile adds.
 - Bad, because reserved linear memory is live Go heap that raises the `GOGC` heap goal ([source](https://go.dev/doc/gc-guide)), which the [wazero study](../architecture/05-wasm-plugin-system.md#wazero-study) measured, so without `GOMEMLIMIT` resident memory can exceed M_node by up to the live heap (hypothesis); the off-heap allocator stays the fallback.
@@ -91,7 +93,7 @@ flowchart LR
 - **Node memory bound**, Planned (M2): at the Node cap, with every instance at its limit and `GOMEMLIMIT` = M_node, resident memory stays at or below `GOMEMLIMIT` / 0.9 (target).
 - **Fuzzing**, Planned (M2): one target per Host Function group; out-of-bounds guest pointers trap the guest, never the host ([Fuzzing](../engineering/03-testing-and-quality-strategy.md#fuzzing)).
 - **`govulncheck`** on every pull request; SM-13 keeps unpatched sandbox escapes older than 30 days at zero (target).
-- **Amendment trigger**: a pull request that uses `NewRuntimeConfig()`, enables `NewCompilationCacheWithDir`, disables `WithCloseOnContextDone`, gives it a deadline context, omits `WithMemoryLimitPages` or `WithMemoryCapacityFromMax`, or adds a second WebAssembly runtime MUST amend this ADR.
+- **Amendment trigger**: a pull request that uses `NewRuntimeConfig()`, enables `NewCompilationCacheWithDir`, disables `WithCloseOnContextDone`, gives it a deadline context, sets `WithMemoryLimitPages` below the wasm32 maximum, instantiates a module without its own memory allocator, or adds a second WebAssembly runtime MUST amend this ADR.
 
 ## Pros and cons of the options
 

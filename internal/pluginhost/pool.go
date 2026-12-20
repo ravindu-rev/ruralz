@@ -535,6 +535,7 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	c := &call{e: p.e, b: b, x: x, ph: ph, req: req, reqCtx: ctx, inst: inst}
+	inst.mem.takeRefused()
 	c.timer = startTimer(p.e.clk, p.timeout, cancel)
 	g0 := p.e.clk.Now()
 	res, callErr := fn.Call(context.WithValue(cctx, callKey{}, c))
@@ -545,8 +546,7 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 	if callErr == nil && len(res) > 0 {
 		r = int32(uint32(res[0])) //nolint:gosec // G115: an i32 result is its low 32 bits.
 	}
-	atLimit := int64(inst.mod.Memory().Size())+pageBytes > p.memBytes
-	o := c.classify(r, callErr, atLimit)
+	o := c.classify(r, callErr, inst.mem.takeRefused())
 	if !o.discard {
 		p.breaker.record(o.fault, probe)
 	}

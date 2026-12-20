@@ -209,19 +209,18 @@ func compilerSupported() (ok bool) {
 }
 
 // digestEntry is one Plugin artifact's compiled code: its binary, its
-// structure, the compilation cache of its own that every runtime of the
-// digest shares, and a runtime per limits.memoryBytes. The wazero study
-// fixed one cache per digest: the cache keys compiled code by the binary,
-// whatever the runtime's page limit, so the digest compiles once, and
-// closing the digest's runtimes and cache at retire frees its code at the
-// next garbage collection, which CompiledModule.Close on a cache shared by
-// every digest does not guarantee.
+// structure, and its one runtime with a compilation cache of its own,
+// whatever the limits.memoryBytes of its pools, which each instance's
+// linearMemory holds. The wazero study fixed one cache per digest: closing
+// the digest's runtime and cache at retire frees its code at the next
+// garbage collection, which CompiledModule.Close on a cache shared by every
+// digest does not guarantee.
 type digestEntry struct {
 	digest revision.Digest
 	bin    []byte
 	cache  wazero.CompilationCache
-	// runtimes are the digest's runtimes by page limit.
-	runtimes map[uint32]*runtimeEntry
+	// rt is the digest's runtime once a compile succeeded.
+	rt *runtimeEntry
 	// refs counts the pools holding the digest.
 	refs int
 	// accounted is the digest's accounted compiled code.
@@ -231,62 +230,59 @@ type digestEntry struct {
 	err   error
 }
 
-// runtimeEntry is one wazero runtime of a digest at one page limit.
+// runtimeEntry is a digest's wazero runtime and its compiled code.
 type runtimeEntry struct {
 	rt       wazero.Runtime
 	compiled wazero.CompiledModule
-	pages    uint32
 }
 
 // runtimeConfig is the configuration ADR-0004 fixes: compiler mode, the
-// digest's in-memory cache, the page limit with its whole capacity
-// reserved at instantiation, interruption on context done, the
-// WebAssembly 2.0 features and no DWARF.
-func runtimeConfig(cache wazero.CompilationCache, pages uint32) wazero.RuntimeConfig {
+// digest's in-memory cache, the wasm32 page maximum, so each instance's
+// linearMemory sees every grow its guest makes, interruption on context
+// done, the WebAssembly 2.0 features and no DWARF.
+func runtimeConfig(cache wazero.CompilationCache) wazero.RuntimeConfig {
 	return wazero.NewRuntimeConfigCompiler().
 		WithCompilationCache(cache).
-		WithMemoryLimitPages(pages).
-		WithMemoryCapacityFromMax(true).
+		WithMemoryLimitPages(wasmMaxPages).
 		WithCloseOnContextDone(true).
 		WithCoreFeatures(api.CoreFeaturesV2).
 		WithDebugInfoEnabled(false)
 }
 
-// compiled returns the runtime of d at pages, compiling d once: the first
-// compile runs in the compile queue under the cold compilation limit; a
-// later page limit compiles from the digest's cache.
-func (e *Engine) compiled(ctx context.Context, d *digestEntry, pages uint32) (*runtimeEntry, error) {
+// compiled returns the runtime of d, compiling d once in the compile
+// queue under the cold compilation limit.
+func (e *Engine) compiled(ctx context.Context, d *digestEntry) (*runtimeEntry, error) {
 	e.mu.Lock()
-	if r, ok := d.runtimes[pages]; ok {
+	if r := d.rt; r != nil {
 		e.mu.Unlock()
 		return r, nil
 	}
 	e.mu.Unlock()
-	r, err := e.compileRuntime(ctx, d, pages)
+	r, err := e.compileRuntime(ctx, d)
 	if err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if have, ok := d.runtimes[pages]; ok {
+	if have := d.rt; have != nil {
 		_ = r.rt.Close(context.WithoutCancel(ctx))
 		return have, nil
 	}
-	d.runtimes[pages] = r
+	d.rt = r
 	return r, nil
 }
 
 // errCompileDeadline is a cold compile past its 30 s limit.
 var errCompileDeadline = errors.New("the compile did not finish within the cold compilation limit")
 
-// compileRuntime makes a runtime of d at pages and compiles d in it: one
+// compileRuntime makes the runtime of d and compiles d in it: one
 // compile at a time, abandoned after the cold compilation limit when no
 // other abandoned compile still runs, and retried twice before the
 // transient failure is returned.
-func (e *Engine) compileRuntime(ctx context.Context, d *digestEntry, pages uint32) (*runtimeEntry, error) {
+func (e *Engine) compileRuntime(ctx context.Context, d *digestEntry) (*runtimeEntry, error) {
 	var last error
 	for range 1 + compileRetries {
-		r, err := e.compileOnce(ctx, d, pages)
+		r, err := e.compileOnce(ctx, d)
 		if err == nil || !errors.Is(err, errCompileDeadline) {
 			return r, err
 		}
@@ -296,7 +292,7 @@ func (e *Engine) compileRuntime(ctx context.Context, d *digestEntry, pages uint3
 }
 
 // compileOnce is one compile attempt.
-func (e *Engine) compileOnce(ctx context.Context, d *digestEntry, pages uint32) (*runtimeEntry, error) {
+func (e *Engine) compileOnce(ctx context.Context, d *digestEntry) (*runtimeEntry, error) {
 	select {
 	case e.compile <- struct{}{}:
 	case <-ctx.Done():
@@ -313,7 +309,7 @@ func (e *Engine) compileOnce(ctx context.Context, d *digestEntry, pages uint32) 
 	// The runtime outlives the activation that compiles it, and an
 	// abandoned compile outlives the attempt: neither ends with ctx.
 	bg := context.WithoutCancel(ctx)
-	rt := wazero.NewRuntimeWithConfig(bg, runtimeConfig(d.cache, pages))
+	rt := wazero.NewRuntimeWithConfig(bg, runtimeConfig(d.cache))
 	if err := instantiateHost(bg, rt); err != nil {
 		_ = rt.Close(bg)
 		return nil, fmt.Errorf("pluginhost: host modules: %w", err)
@@ -338,7 +334,7 @@ func (e *Engine) compileOnce(ctx context.Context, d *digestEntry, pages uint32) 
 			_ = rt.Close(bg)
 			return nil, fail(CodeCompile, "Plugin artifact %s does not compile: %s", d.digest, clip(r.err.Error()))
 		}
-		return &runtimeEntry{rt: rt, compiled: r.cm, pages: pages}, nil
+		return &runtimeEntry{rt: rt, compiled: r.cm}, nil
 	case <-timer.C():
 		stopped = errCompileDeadline
 	case <-ctx.Done():
@@ -407,17 +403,17 @@ func (e *Engine) closeAll(ctx context.Context) {
 	e.code = 0
 }
 
-// close closes the digest's runtimes and cache, whether or not ctx is
+// close closes the digest's runtime and cache, whether or not ctx is
 // done.
 func (d *digestEntry) close(ctx context.Context) {
 	bg := context.WithoutCancel(ctx)
-	for _, r := range d.runtimes {
+	if r := d.rt; r != nil {
 		if r.compiled != nil {
 			_ = r.compiled.Close(bg)
 		}
 		_ = r.rt.Close(bg)
 	}
-	d.runtimes = map[uint32]*runtimeEntry{}
+	d.rt = nil
 	if d.cache != nil {
 		_ = d.cache.Close(bg)
 	}

@@ -4,7 +4,6 @@ The work left in the current milestone, M2 WASM + Control/GitOps, in build order
 
 | Step | Paths | Design |
 |---|---|---|
-| Go (TinyGo) and Rust PDKs generated from `api/proto/ruralz/plugin/v1/`, the Plugin ABI conformance suite and its test harness | `sdk/go/`, `sdk/rust/`, `test/conformance/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) |
 | Example Plugins `header-rewrite`, `hmac-auth` and `consumer-counter`, each in Go (TinyGo) and Rust | `examples/plugins/`, `test/integration/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) |
 | `ruralz plugin` verbs and signed Plugin artifacts, signing keyless through Ruralz's own Fulcio and timestamp authority clients | `internal/cli/`, `internal/signing/` | [WASM plugin system](../architecture/05-wasm-plugin-system.md), [CLI and API surface](../reference/01-cli-and-api-surface.md), [Tech stack](../engineering/01-tech-stack-and-libraries.md) |
 | gRPC and GraphQL study (R-1): gRPC proxying over `net/http` and the graphql-go-tools engine measured in `ruralzd`, the results written into the design | `docs/adr/0012-graphql-engine-graphql-go-tools.md`, `docs/architecture/07-multi-protocol.md` | [Multi-protocol](../architecture/07-multi-protocol.md), [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) |

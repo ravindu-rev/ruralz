@@ -25,13 +25,12 @@ import (
 )
 
 // studyConfig is the runtime configuration ruralzd runs (ADR-0004):
-// compiler mode, the shared in-memory cache, a page limit with the full
-// capacity reserved, and interruption on context done.
-func studyConfig(cache wazero.CompilationCache, pages uint32) wazero.RuntimeConfig {
+// compiler mode, the shared in-memory cache, the wasm32 page maximum, and
+// interruption on context done.
+func studyConfig(cache wazero.CompilationCache) wazero.RuntimeConfig {
 	return wazero.NewRuntimeConfigCompiler().
 		WithCompilationCache(cache).
-		WithMemoryLimitPages(pages).
-		WithMemoryCapacityFromMax(true).
+		WithMemoryLimitPages(wasmMaxPages).
 		WithCloseOnContextDone(true).
 		WithDebugInfoEnabled(false)
 }
@@ -70,7 +69,7 @@ func TestStudyCompileChecksContextPerFunctionWithTwoWorkers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cache := wazero.NewCompilationCache()
 			defer func() { _ = cache.Close(context.Background()) }()
-			rt := wazero.NewRuntimeWithConfig(t.Context(), studyConfig(cache, 1))
+			rt := wazero.NewRuntimeWithConfig(t.Context(), studyConfig(cache))
 			defer func() { _ = rt.Close(context.Background()) }()
 			ctx, cancel := context.WithCancel(experimental.WithCompilationWorkers(t.Context(), tc.workers))
 			cancel()
@@ -98,7 +97,7 @@ func TestStudyGuestLoopDoesNotHoldGarbageCollection(t *testing.T) {
 	cache := wazero.NewCompilationCache()
 	defer func() { _ = cache.Close(context.Background()) }()
 	ctx := t.Context()
-	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, 1))
+	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache))
 	defer func() { _ = rt.Close(context.Background()) }()
 
 	entered := make(chan struct{})
@@ -160,16 +159,16 @@ func heapObjectBytes() uint64 {
 	return s[0].Value.Uint64()
 }
 
-// TestStudyLinearMemoryIsGoHeap: with WithMemoryCapacityFromMax, each
-// instance's linear memory is one Go heap allocation of its full limit at
-// instantiation, so reserved Plugin memory counts toward GOMEMLIMIT and
-// the GOGC heap goal whether or not the guest touches it.
+// TestStudyLinearMemoryIsGoHeap: each instance's linearMemory is one Go
+// heap allocation of its whole limit at instantiation, so reserved Plugin
+// memory counts toward GOMEMLIMIT and the GOGC heap goal whether or not
+// the guest touches it.
 func TestStudyLinearMemoryIsGoHeap(t *testing.T) {
 	const pages, instances = 256, 4 // 16 MiB each
 	cache := wazero.NewCompilationCache()
 	defer func() { _ = cache.Close(context.Background()) }()
 	ctx := t.Context()
-	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, pages))
+	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache))
 	defer func() { _ = rt.Close(context.Background()) }()
 	var m ht.Module
 	m.Memory(1, 0, false)
@@ -180,19 +179,20 @@ func TestStudyLinearMemoryIsGoHeap(t *testing.T) {
 	before := heapObjectBytes()
 	mods := make([]api.Module, 0, instances)
 	for range instances {
-		mod, err := rt.InstantiateModule(ctx, cm, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+		mem := newLinearMemory(pages * pageBytes)
+		mod, err := rt.InstantiateModule(experimental.WithMemoryAllocator(ctx, mem.allocator()), cm, wazero.NewModuleConfig().WithName("").WithStartFunctions())
 		if err != nil {
 			t.Fatal(err)
 		}
 		mods = append(mods, mod)
 	}
 	after := heapObjectBytes()
-	const want = instances * pages * 65536
+	const want = instances * pages * pageBytes
 	if after < before || after-before < want-(1<<20) {
 		t.Errorf("live heap was %d bytes after %d instances of %d pages and %d before, want at least %d more", after, instances, pages, before, want)
 	}
 	for _, mod := range mods {
-		if got := mod.Memory().Size(); got != 65536 {
+		if got := mod.Memory().Size(); got != pageBytes {
 			t.Errorf("Memory().Size() = %d, want one page in use", got)
 		}
 		_ = mod.Close(ctx)
@@ -200,49 +200,71 @@ func TestStudyLinearMemoryIsGoHeap(t *testing.T) {
 	runtime.KeepAlive(mods)
 }
 
-// TestStudyDeclaredMemoryAboveTheLimitFailsCompile: under
-// WithMemoryCapacityFromMax, a module whose declared minimum or declared
-// maximum exceeds the page limit fails CompileModule, and a module that
-// declares no maximum gets the limit as its maximum.
-func TestStudyDeclaredMemoryAboveTheLimitFailsCompile(t *testing.T) {
+// TestStudyAllocatorSeesEveryGrowUpToTheModuleMaximum: with the runtime's
+// page limit at the wasm32 maximum, a module that declares no maximum gets
+// that maximum, and wazero hands every memory.grow up to the module's
+// maximum to the instance's allocator, whose refusal memory.grow returns as
+// -1 with the memory unchanged, however far past the reservation the grow
+// reaches; a grow past a declared maximum fails before the allocator.
+func TestStudyAllocatorSeesEveryGrowUpToTheModuleMaximum(t *testing.T) {
 	const limit = 16
 	cases := []struct {
-		name     string
-		min, max uint32
-		hasMax   bool
-		wantErr  bool
-		wantPage uint32
+		name        string
+		max         uint32
+		hasMax      bool
+		delta       int32
+		wantResult  int32
+		wantPages   uint32
+		wantRefused bool
 	}{
-		{name: "no maximum takes the limit", min: 1, wantPage: limit},
-		{name: "maximum within the limit", min: 1, max: 8, hasMax: true, wantPage: 8},
-		{name: "maximum at the limit", min: 1, max: limit, hasMax: true, wantPage: limit},
-		{name: "maximum above the limit", min: 1, max: limit + 1, hasMax: true, wantErr: true},
-		{name: "maximum of 4 GiB", min: 1, max: 65536, hasMax: true, wantErr: true},
-		{name: "minimum above the limit", min: limit + 1, wantErr: true},
+		{name: "within the reservation", delta: 4, wantResult: 1, wantPages: 5},
+		{name: "to the reservation", delta: limit - 1, wantResult: 1, wantPages: limit},
+		{name: "one page past the reservation", delta: limit, wantResult: -1, wantPages: 1, wantRefused: true},
+		{name: "far past the reservation", delta: 4096, wantResult: -1, wantPages: 1, wantRefused: true},
+		{name: "to the wasm32 maximum", delta: wasmMaxPages - 1, wantResult: -1, wantPages: 1, wantRefused: true},
+		{name: "past a declared maximum", max: 8, hasMax: true, delta: 8, wantResult: -1, wantPages: 1},
 	}
+	cache := wazero.NewCompilationCache()
+	defer func() { _ = cache.Close(context.Background()) }()
+	ctx := t.Context()
+	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache))
+	defer func() { _ = rt.Close(context.Background()) }()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cache := wazero.NewCompilationCache()
-			defer func() { _ = cache.Close(context.Background()) }()
-			ctx := t.Context()
-			rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, limit))
-			defer func() { _ = rt.Close(context.Background()) }()
 			var m ht.Module
-			m.Memory(tc.min, tc.max, tc.hasMax)
+			m.Memory(1, tc.max, tc.hasMax)
 			m.Export("memory", ht.KindMemory, 0)
+			m.ExportFunc("grow", m.Func(ht.Sig(ht.Params(ht.I32), ht.I32), nil, ht.LocalGet(0), ht.MemoryGrow()))
 			cm, err := rt.CompileModule(ctx, m.Encode())
-			if tc.wantErr {
-				if err == nil {
-					t.Fatal("CompileModule succeeded, want an error")
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			def := cm.ExportedMemories()["memory"]
-			if got, encoded := def.Max(); got != tc.wantPage || encoded != tc.hasMax {
-				t.Errorf("Max() = %d, %v, want %d, %v", got, encoded, tc.wantPage, tc.hasMax)
+			defer func() { _ = cm.Close(ctx) }()
+			wantMax := uint32(wasmMaxPages)
+			if tc.hasMax {
+				wantMax = tc.max
+			}
+			if got, _ := cm.ExportedMemories()["memory"].Max(); got != wantMax {
+				t.Errorf("Max() = %d, want %d", got, wantMax)
+			}
+			mem := newLinearMemory(limit * pageBytes)
+			mod, err := rt.InstantiateModule(experimental.WithMemoryAllocator(ctx, mem.allocator()), cm, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = mod.Close(ctx) }()
+			res, err := mod.ExportedFunction("grow").Call(ctx, api.EncodeI32(tc.delta))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := api.DecodeI32(res[0]); got != tc.wantResult {
+				t.Errorf("memory.grow(%d) = %d, want %d", tc.delta, got, tc.wantResult)
+			}
+			if got := mod.Memory().Size() / pageBytes; got != tc.wantPages {
+				t.Errorf("memory is %d pages, want %d", got, tc.wantPages)
+			}
+			if got := mem.takeRefused(); got != tc.wantRefused {
+				t.Errorf("the allocator recorded a refusal: %v, want %v", got, tc.wantRefused)
 			}
 		})
 	}

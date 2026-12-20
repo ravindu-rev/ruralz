@@ -13,6 +13,9 @@ Thumbs.db
 *.out
 coverage.*
 
+# Rust: cargo build output of the PDK and the conformance guests
+target/
+
 # Local env
 .env
 .env.*

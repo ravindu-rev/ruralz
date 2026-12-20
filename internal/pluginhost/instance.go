@@ -10,6 +10,7 @@ import (
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
@@ -19,6 +20,8 @@ import (
 type instance struct {
 	p   *pool
 	mod api.Module
+	// mem backs the instance's linear memory.
+	mem *linearMemory
 	// phases holds the Phase exports by Phase.
 	phases [phase.Count]api.Function
 	// calls counts the Phase calls served, for recycling.
@@ -31,11 +34,14 @@ var errConfigRejected = errors.New("rz_configure refused the Policy config")
 // errABIVersion is rz_abi_version returning another version.
 var errABIVersion = errors.New("rz_abi_version did not return 1")
 
-// newInstance instantiates the pool's compiled code and configures it
-// within the instantiate limit (100 ms, rz_configure included): the
-// guest's rz_abi_version must return 1, and rz_configure receives the
-// Policy's canonical config, rz_alloc giving the buffer and rz_free taking
-// it back. rz_configure may call only log, clock, random and crypto.
+// newInstance instantiates the pool's compiled code, its linear memory
+// holding the pool's whole page limit, and configures it within the
+// instantiate limit (100 ms, rz_configure included): a WASI
+// reactor's _initialize, when the guest exports one, runs first, as its
+// runtime and package initializers need; then the guest's rz_abi_version
+// must return 1, and rz_configure receives the Policy's canonical config,
+// rz_alloc giving the buffer and rz_free taking it back. _initialize and
+// rz_configure may call only log, clock, random and crypto.
 func (p *pool) newInstance(ctx context.Context) (*instance, error) {
 	ictx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -43,11 +49,13 @@ func (p *pool) newInstance(ctx context.Context) (*instance, error) {
 	defer timer.stop()
 	c := &call{e: p.e, b: p.configBinding, configuring: true, reqCtx: ictx, timer: timer}
 	cctx := context.WithValue(ictx, callKey{}, c)
-	mod, err := p.rt.rt.InstantiateModule(cctx, p.rt.compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	mem := newLinearMemory(uint64(p.pages) * pageBytes)
+	mctx := experimental.WithMemoryAllocator(cctx, mem.allocator())
+	mod, err := p.rt.rt.InstantiateModule(mctx, p.rt.compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
 	if err != nil {
 		return nil, p.instantiateError(timer, err)
 	}
-	inst := &instance{p: p, mod: mod}
+	inst := &instance{p: p, mod: mod, mem: mem}
 	c.inst = inst
 	ok := false
 	defer func() {
@@ -57,6 +65,11 @@ func (p *pool) newInstance(ctx context.Context) (*instance, error) {
 	}()
 	for _, ph := range p.phases.Phases() {
 		inst.phases[ph] = mod.ExportedFunction(phaseExport(ph))
+	}
+	if init := mod.ExportedFunction(exportInitialize); init != nil {
+		if _, err := init.Call(cctx); err != nil {
+			return nil, p.instantiateError(timer, err)
+		}
 	}
 	res, err := mod.ExportedFunction(exportABIVersion).Call(cctx)
 	if err != nil {

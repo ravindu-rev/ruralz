@@ -4,8 +4,9 @@
 // Package pluginhost is the WASM Plugin host of Ruralz Gateway and of
 // `ruralz plugin test` (docs/architecture/05-wasm-plugin-system.md;
 // ADR-0004, ADR-0005), and the Filter of the plugin Policy type: wazero in
-// compiler mode, one compilation cache per artifact digest shared by a
-// runtime per limits.memoryBytes, compiled code in memory only; Plugin ABI
+// compiler mode, one runtime and compilation cache per artifact digest,
+// compiled code in memory only, each instance's linear memory reserving its
+// limits.memoryBytes and recording the grows it refuses; Plugin ABI
 // v1 (ruralz.plugin.v1) Host Functions and the WASI shim behind the
 // Capability gate; per-call deadlines and Host Function call budgets in
 // place of fuel; instance pools a pool manager fills off the request path,

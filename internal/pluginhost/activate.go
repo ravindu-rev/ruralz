@@ -139,7 +139,7 @@ func (e *Engine) digest(ctx context.Context, name string, spec *v1alpha1.PluginS
 	e.mu.Lock()
 	entry, ok := e.digests[d]
 	if !ok {
-		entry = &digestEntry{digest: d, runtimes: map[uint32]*runtimeEntry{}, ready: make(chan struct{})}
+		entry = &digestEntry{digest: d, ready: make(chan struct{})}
 		e.digests[d] = entry
 		e.mu.Unlock()
 		entry.err = e.load(ctx, entry, spec.Image)
@@ -222,7 +222,7 @@ func (e *Engine) retain(d *digestEntry) {
 	d.refs++
 }
 
-// drop releases a pool's hold on d: at the last one the digest's runtimes
+// drop releases a pool's hold on d: at the last one the digest's runtime
 // and cache close, which frees its code at the next garbage collection.
 func (e *Engine) drop(ctx context.Context, d *digestEntry) {
 	e.mu.Lock()
@@ -303,12 +303,12 @@ func (e *Engine) checkCode(revisionCode, newCode int64) error {
 	return nil
 }
 
-// measureCompile compiles d at pages, checking the measured native code a
-// cold compile maps against the limit: an overrun is transient
+// measureCompile compiles d, checking the measured native code a cold
+// compile maps against the limit: an overrun is transient
 // (plugin_compiled_code_over_estimate).
-func (e *Engine) measureCompile(ctx context.Context, d *digestEntry, pages uint32) (*runtimeEntry, error) {
+func (e *Engine) measureCompile(ctx context.Context, d *digestEntry) (*runtimeEntry, error) {
 	before, ok := e.measure()
-	r, err := e.compiled(ctx, d, pages)
+	r, err := e.compiled(ctx, d)
 	if err != nil || !ok {
 		return r, err
 	}

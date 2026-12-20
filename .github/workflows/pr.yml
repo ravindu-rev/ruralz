@@ -6,15 +6,22 @@
 # release.yml runs it again on the main commit it releases, through
 # workflow_call. Its jobs run in order, each after the one before passed:
 #   ci           make lint (golangci-lint with .golangci.yml, gofumpt and
-#                goimports, actionlint with the pinned shellcheck, and the
-#                buf rules checks: buf format, buf lint, buf breaking
-#                against origin/main and the newest release tags, and the
-#                generated protobuf code), make dco (the sign-off of the
-#                change's own non-merge commits, Dependabot's aside) and
-#                make supply-chain (go mod verify, govulncheck, depgate)
-#   unit         make test: the race tests with cgo, then CGO_ENABLED=0
+#                goimports, on the module and the Go PDK, cargo fmt and
+#                clippy on the Rust workspaces, actionlint with the pinned
+#                shellcheck, and the buf rules checks: buf format, buf
+#                lint, buf breaking against origin/main and the newest
+#                release tags, and the generated protobuf code), make dco
+#                (the sign-off of the change's own non-merge commits,
+#                Dependabot's aside) and make supply-chain (go mod verify,
+#                govulncheck, depgate, and depgate over the crates the Rust
+#                PDK ships)
+#   unit         make test: the race tests with cgo, then CGO_ENABLED=0,
+#                of the module and the Go PDK, then the Rust PDK's tests
 #   integration  make integration: the integration-tagged tests, with a
-#                local redis-server and the runner's Docker
+#                local redis-server, the runner's Docker, and both PDKs'
+#                toolchains, which the Plugin ABI suite requires
+# Every job installs the Rust toolchain sdk/rust/rust-toolchain.toml pins
+# with the runner's rustup.
 #   pr           passes only when the three passed; the one required status
 #                check
 # A caller grants contents: read; the pipeline needs no other permission
@@ -54,6 +61,9 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      - name: Install the pinned Rust toolchain
+        working-directory: sdk/rust
+        run: rustup toolchain install
       - run: make lint
       - name: DCO sign-off of the change's commits
         env:
@@ -95,6 +105,9 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      - name: Install the pinned Rust toolchain
+        working-directory: sdk/rust
+        run: rustup toolchain install
       - run: make test
 
   integration:
@@ -109,6 +122,9 @@ jobs:
       # runner's Docker, and fail rather than skip when either cannot run;
       # the process harness runs on the local redis-server.
       RURALZ_TEST_STATESTORE: process,container
+      # The Plugin ABI suite fails rather than skip a PDK whose toolchain
+      # is missing: TinyGo from make integration, Rust from rustup.
+      RURALZ_TEST_PDK_TOOLCHAINS: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,6 +140,9 @@ jobs:
           sudo systemctl disable --now redis-server
           echo "RURALZ_TEST_REDIS_SERVER=$(command -v redis-server)" >>"$GITHUB_ENV"
           redis-server --version
+      - name: Install the pinned Rust toolchain
+        working-directory: sdk/rust
+        run: rustup toolchain install
       - name: Allow unprivileged user namespaces
         # The security suite gives an admin client a non-loopback address
         # inside a user and network namespace; Ubuntu's AppArmor otherwise

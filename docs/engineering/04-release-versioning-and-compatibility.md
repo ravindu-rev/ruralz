@@ -223,9 +223,9 @@ flowchart TD
 
 ## SDK versioning
 
-PDK package names are [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) proposals, Apache-2.0 under `sdk/` ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)).
+PDK packages are those of the [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) SDK matrix, Apache-2.0 under `sdk/` ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)); the TypeScript and C# names are proposals.
 
-| SDK | Package (proposed) | Version scheme | Planned |
+| SDK | Package | Version scheme | Planned |
 |---|---|---|---|
 | Rust PDK | `ruralz-pdk` crate | Own SemVer; major 1 targets `ruralz.plugin.v1` | Planned (M2) |
 | Go PDK | `github.com/ravindu-rev/ruralz/sdk/go`, tags `sdk/go/vX.Y.Z` | Own SemVer; major 1 targets `ruralz.plugin.v1` | Planned (M2) |

@@ -190,14 +190,16 @@ func waitIdle(t *testing.T, p *pool) {
 	}
 }
 
-// drainIdle destroys the idle instances, so the next call takes a new
-// one.
+// drainIdle destroys the idle instances and wakes the pool manager, as
+// every path that destroys an instance does, so the pool refills and the
+// next call takes a new instance.
 func drainIdle(p *pool) {
 	for {
 		select {
 		case inst := <-p.idle:
 			p.destroy(context.Background(), inst)
 		default:
+			p.wake()
 			return
 		}
 	}
@@ -223,24 +225,84 @@ func TestDeadline(t *testing.T) {
 	}
 }
 
-// TestMemoryLimit: a guest that grows its memory to the limit and traps
-// when memory.grow fails gets RZ-PLG-003.
+// TestMemoryLimit: a call that traps after its linear memory refused a
+// grow past limits.memoryBytes gets RZ-PLG-003, whether the guest grew to
+// the limit page by page or asked far past it in one grow from well below
+// it; a trap with no refused grow, even with memory full, is RZ-PLG-001,
+// and a guest that survives a refused grow continues
+// (docs/architecture/05-wasm-plugin-system.md "Default limits").
 func TestMemoryLimit(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    [][]byte
+		code    string
+		outcome filter.Outcome
+	}{
+		{
+			name: "page by page to the limit, then a trap",
+			body: [][]byte{
+				ht.Loop(ht.BlockEmpty),
+				ht.I32Const(1), ht.MemoryGrow(), ht.I32Const(-1), ht.Op(ht.OpI32Ne), ht.BrIf(0),
+				ht.End(),
+				ht.Op(ht.OpUnreachable),
+			},
+			code: CodeMemory, outcome: filter.CannotDecide,
+		},
+		{
+			name: "one grow far past the limit from well below it, then a trap",
+			body: [][]byte{
+				ht.I32Const(1024), ht.MemoryGrow(), ht.Op(ht.OpDrop),
+				ht.Op(ht.OpUnreachable),
+			},
+			code: CodeMemory, outcome: filter.CannotDecide,
+		},
+		{
+			name: "memory full without a refused grow, then a trap",
+			body: [][]byte{
+				ht.I32Const(2), ht.MemoryGrow(), ht.Op(ht.OpDrop),
+				ht.Op(ht.OpUnreachable),
+			},
+			code: CodeTrap, outcome: filter.CannotDecide,
+		},
+		{
+			name: "a refused grow the guest survives",
+			body: [][]byte{
+				ht.I32Const(1024), ht.MemoryGrow(), ht.Op(ht.OpDrop),
+				ht.I32Const(0),
+			},
+			outcome: filter.Continue,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			bin := simple(nil, nil, func(*ht.Guest) [][]byte { return tc.body })
+			p := headersPlugin(bin)
+			p.memBytes = 4 * pageBytes
+			f := h.one(p, buildOpts{})
+			r := handle(f, phase.OnRequestHeaders, exchange(nil))
+			if r.Outcome != tc.outcome || codeOf(r) != tc.code {
+				t.Fatalf("Handle = %+v, want %v %q", r, tc.outcome, tc.code)
+			}
+		})
+	}
+}
+
+// TestMemoryRefusalIsPerCall: a grow refused before a call, in an
+// earlier call the guest survived or in rz_configure, never makes the
+// call's trap RZ-PLG-003.
+func TestMemoryRefusalIsPerCall(t *testing.T) {
 	h := newHarness(t)
-	bin := simple(nil, nil, func(*ht.Guest) [][]byte {
-		return [][]byte{
-			ht.Loop(ht.BlockEmpty),
-			ht.I32Const(1), ht.MemoryGrow(), ht.I32Const(-1), ht.Op(ht.OpI32Ne), ht.BrIf(0),
-			ht.End(),
-			ht.Op(ht.OpUnreachable),
-		}
-	})
-	p := headersPlugin(bin)
+	p := headersPlugin(simple(nil, nil, func(*ht.Guest) [][]byte { return [][]byte{ht.Op(ht.OpUnreachable)} }))
 	p.memBytes = 4 * pageBytes
 	f := h.one(p, buildOpts{})
-	r := handle(f, phase.OnRequestHeaders, exchange(nil))
-	if r.Outcome != filter.CannotDecide || codeOf(r) != CodeMemory {
-		t.Fatalf("Handle = %+v, want CannotDecide %s", r, CodeMemory)
+	waitIdle(t, f.pool)
+	inst := <-f.pool.idle
+	inst.mem.refused = true
+	f.pool.idle <- inst
+	drainOthers(f.pool, inst)
+	if r := handle(f, phase.OnRequestHeaders, exchange(nil)); codeOf(r) != CodeTrap {
+		t.Fatalf("Handle = %+v, want %s", r, CodeTrap)
 	}
 }
 

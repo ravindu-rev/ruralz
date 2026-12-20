@@ -160,14 +160,15 @@ type outcome struct {
 
 // classify maps a finished guest call to its outcome
 // (docs/architecture/05-wasm-plugin-system.md "Failure semantics and the
-// RZ-PLG registry"): a timer expiry is RZ-PLG-002; a trap at the memory
-// limit RZ-PLG-003; any other trap, proc_exit or recovered host panic
+// RZ-PLG registry"): a timer expiry is RZ-PLG-002; a trap after the
+// call's linear memory refused a grow past limits.memoryBytes (refused)
+// RZ-PLG-003; any other trap, proc_exit or recovered host panic
 // RZ-PLG-001; then a sticky error RZ-PLG-006 whatever the guest returned;
 // RESPOND without an accepted response_send, END_STREAM outside onChunk or
 // an unknown result RZ-PLG-007; and a negative result cannot decide, under
 // the State Store failure behind an ERR_UNAVAILABLE (RZ-STS), the parked
 // bound's RZ-PLG-010, else RZ-PLG-011.
-func (c *call) classify(r int32, err error, atLimit bool) outcome {
+func (c *call) classify(r int32, err error, refused bool) outcome {
 	if err != nil {
 		var exit *sys.ExitError
 		switch {
@@ -176,7 +177,7 @@ func (c *call) classify(r int32, err error, atLimit bool) outcome {
 		case errors.As(err, &exit) && (exit.ExitCode() == sys.ExitCodeContextCanceled || exit.ExitCode() == sys.ExitCodeDeadlineExceeded):
 			// The request ended the call: no Plugin fault.
 			return outcome{discard: true, code: CodeDeadline, err: err}
-		case atLimit && !errors.Is(err, errOutOfBounds) && !errors.Is(err, errProcExit):
+		case refused && !errors.Is(err, errOutOfBounds) && !errors.Is(err, errProcExit):
 			return outcome{fault: true, code: CodeMemory, err: err}
 		default:
 			return outcome{fault: true, code: CodeTrap, err: err}

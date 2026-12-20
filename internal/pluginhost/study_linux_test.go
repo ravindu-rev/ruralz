@@ -108,41 +108,6 @@ func quiesce(t *testing.T) []span {
 	return nil
 }
 
-// TestStudyCompiledCodeIsSharedAcrossMemoryLimits: the compilation cache
-// keys compiled code by the SHA-256 of the binary (wazero's module ID),
-// not by the runtime's page limit, so runtimes with different
-// limits.memoryBytes that share one cache compile a digest once: the
-// second compile maps no executable memory.
-func TestStudyCompiledCodeIsSharedAcrossMemoryLimits(t *testing.T) {
-	ctx := t.Context()
-	cache := wazero.NewCompilationCache()
-	defer func() { _ = cache.Close(context.Background()) }()
-	small := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, 16))
-	defer func() { _ = small.Close(context.Background()) }()
-	large := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, 256))
-	defer func() { _ = large.Close(context.Background()) }()
-	bin := manyFunctions(200, 101)
-
-	base := total(quiesce(t))
-	a, err := small.CompileModule(ctx, bin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := total(quiesce(t))
-	if first <= base {
-		t.Fatalf("executable mappings were %d bytes after the first compile and %d before it, want more after", first, base)
-	}
-	b, err := large.CompileModule(ctx, bin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second := total(quiesce(t)); second != first {
-		t.Errorf("executable mappings were %d bytes after the second compile, at another page limit, and %d before it, want no change", second, first)
-	}
-	runtime.KeepAlive(a)
-	runtime.KeepAlive(b)
-}
-
 // compileAndRun compiles bin in rt, instantiates it once and closes the
 // instance, returning the compiled module, still open.
 func compileAndRun(t *testing.T, rt wazero.Runtime, bin []byte) wazero.CompiledModule {
@@ -173,7 +138,7 @@ func compileAndRun(t *testing.T, rt wazero.Runtime, bin []byte) wazero.CompiledM
 func TestStudyCloseLeavesTheLastClosedModuleMappedUntilTheCacheCloses(t *testing.T) {
 	ctx := t.Context()
 	cache := wazero.NewCompilationCache()
-	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, 1))
+	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache))
 	base := total(quiesce(t))
 	a := compileAndRun(t, rt, manyFunctions(300, 202))
 	b := compileAndRun(t, rt, manyFunctions(300, 404))
@@ -201,34 +166,31 @@ func TestStudyCloseLeavesTheLastClosedModuleMappedUntilTheCacheCloses(t *testing
 	}
 }
 
-// TestStudyClosingADigestCacheFreesItsCode: a compilation cache per digest,
-// shared by that digest's runtimes, frees exactly that digest's code when
-// its runtimes and cache close, while another digest's cache keeps its own.
+// TestStudyClosingADigestCacheFreesItsCode: a compilation cache per digest
+// frees exactly that digest's code when its runtime and cache close, while
+// another digest's cache keeps its own.
 func TestStudyClosingADigestCacheFreesItsCode(t *testing.T) {
 	ctx := t.Context()
 	keepCache := wazero.NewCompilationCache()
 	defer func() { _ = keepCache.Close(context.Background()) }()
-	keep := wazero.NewRuntimeWithConfig(ctx, studyConfig(keepCache, 1))
+	keep := wazero.NewRuntimeWithConfig(ctx, studyConfig(keepCache))
 	defer func() { _ = keep.Close(context.Background()) }()
 	kept := compileAndRun(t, keep, manyFunctions(300, 505))
 	base := total(quiesce(t))
 
 	cache := wazero.NewCompilationCache()
-	small := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, 1))
-	large := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, 16))
-	bin := manyFunctions(300, 606)
-	x := compileAndRun(t, small, bin)
-	y := compileAndRun(t, large, bin)
+	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache))
+	x := compileAndRun(t, rt, manyFunctions(300, 606))
 	if total(quiesce(t)) <= base {
 		t.Fatal("compiling the digest mapped no executable bytes")
 	}
-	for _, c := range []interface{ Close(context.Context) error }{x, y, small, large, cache} {
+	for _, c := range []interface{ Close(context.Context) error }{x, rt, cache} {
 		if err := c.Close(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if got := total(quiesce(t)); got != base {
-		t.Errorf("executable mappings were %d bytes after the digest's runtimes and cache closed and %d with the other digest's alone, want equal", got, base)
+		t.Errorf("executable mappings were %d bytes after the digest's runtime and cache closed and %d with the other digest's alone, want equal", got, base)
 	}
 	runtime.KeepAlive(kept)
 }
@@ -288,7 +250,7 @@ func compiledBytes(t *testing.T, bin []byte) uint64 {
 	defer func() { _ = cache.Close(context.Background()) }()
 	// 4096 pages, the proposed 256 MiB maximum: Zig sets a 257-page
 	// minimum.
-	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache, 4096).WithCoreFeatures(api.CoreFeaturesV2))
+	rt := wazero.NewRuntimeWithConfig(ctx, studyConfig(cache).WithCoreFeatures(api.CoreFeaturesV2))
 	defer func() { _ = rt.Close(context.Background()) }()
 	before := total(quiesce(t))
 	cm, err := rt.CompileModule(ctx, bin)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
@@ -330,5 +331,58 @@ func TestInstantiateDeadline(t *testing.T) {
 	wantCode(t, err, CodeConfigRejected)
 	if !IsTransient(err) {
 		t.Error("an instantiate timeout is deterministic, want transient")
+	}
+}
+
+// TestInitializeRunsFirst: a WASI reactor's _initialize runs once after
+// instantiation, before rz_abi_version and rz_configure, so a guest whose
+// configure depends on its initialization activates; one that would fail
+// without it proves the call.
+func TestInitializeRunsFirst(t *testing.T) {
+	h := newHarness(t)
+	g := ht.NewGuest()
+	ready := g.M.Global(ht.I32, true, 0)
+	init := g.Func(ht.Sig(nil), nil, ht.I32Const(1), ht.GlobalSet(ready))
+	g.M.ExportFunc("_initialize", init)
+	// rz_configure refuses unless _initialize ran.
+	g.Configure(ht.GlobalGet(ready), ht.I32Const(1), ht.Op(ht.OpI32Ne))
+	g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	if _, err := h.build(h.bundleOf(pluginOpts{name: "p", policy: "pol", bin: g.Encode(), phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders}}), "pol", buildOpts{}); err != nil {
+		t.Fatalf("a reactor whose configure needs its initialization: %v", err)
+	}
+}
+
+// TestInitializeMayCallOnlyLogClockRandomCrypto: _initialize runs with
+// rz_configure's subset of Host Functions, so another one fails the
+// activation as rz_configure's would.
+func TestInitializeMayCallOnlyLogClockRandomCrypto(t *testing.T) {
+	h := newHarness(t)
+	g := ht.NewGuest("request_header_get")
+	init := g.Func(ht.Sig(nil), nil,
+		g.Call("request_header_get", g.Str("a"), ht.I32Const(int32(ht.Scratch)), ht.I32Const(4)), ht.Op(ht.OpDrop))
+	g.M.ExportFunc("_initialize", init)
+	g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	p := headersPlugin(g.Encode(), v1alpha1.CapabilityRequestHeadersRead)
+	p.name, p.policy = "p", "pol"
+	_, err := h.build(h.bundleOf(p), "pol", buildOpts{})
+	wantCode(t, err, CodeConfigRejected)
+}
+
+// TestEntryPoints: a WASI command, exporting _start, and an _initialize
+// that takes or returns a value fail activation with RZ-CFG-028.
+func TestEntryPoints(t *testing.T) {
+	for name, export := range map[string]func(g *ht.Guest){
+		"a command's _start": func(g *ht.Guest) { g.M.ExportFunc("_start", g.Func(ht.Sig(nil), nil)) },
+		"an _initialize returning a value": func(g *ht.Guest) {
+			g.M.ExportFunc("_initialize", g.Func(ht.Sig(nil, ht.I32), nil, ht.I32Const(0)))
+		},
+	} {
+		g := ht.NewGuest()
+		export(g)
+		g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+		_, err := checkArtifact(g.Encode(), headersSpec(), 256)
+		if code, _ := errcode.CodeOf(err); code != CodeArtifact {
+			t.Errorf("%s: checkArtifact = %v, want RZ-CFG-028", name, err)
+		}
 	}
 }

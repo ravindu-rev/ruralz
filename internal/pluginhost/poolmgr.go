@@ -61,7 +61,7 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	if err := e.checkCode(s.digest.accounted, newCode); err != nil {
 		return nil, err
 	}
-	rt, err := e.measureCompile(ctx, s.digest, s.pages)
+	rt, err := e.measureCompile(ctx, s.digest)
 	if err != nil {
 		return nil, err
 	}

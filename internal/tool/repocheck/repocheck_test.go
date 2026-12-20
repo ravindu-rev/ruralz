@@ -67,6 +67,8 @@ func TestBadRepo(t *testing.T) {
 		`pkg/p/p.go:6: public package imports "github.com/example/thirdparty"`,
 		`pkg/p/p.go:7: public package imports "github.com/ravindu-rev/ruralz/internal/errcode"`,
 		"console/app.ts:1: missing license header",
+		// A generated Rust file (gen.rs) needs none.
+		"sdk/rust/src/lib.rs:1: missing license header",
 		// Checks (a) to (c); names_test.go and the catalog raise nothing.
 		`internal/telemetry/names.go:5: metric name "ruralz_http_requests_total": use the internal/telemetry/catalog constant`,
 		`internal/telemetry/names.go:7: span name "ruralz.filter.x"`,

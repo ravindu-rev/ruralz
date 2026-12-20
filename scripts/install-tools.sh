@@ -25,11 +25,16 @@
 #   promtool       make integration: the alert rule tests (from the
 #                  Prometheus release archive)
 #   cosign, syft   the release: keyless signing and CycloneDX SBOMs
+#   tinygo         make integration: builds the Go PDK's conformance guests
+#                  (the whole release tree in bin/tinygo-<version>/, run
+#                  through the bin/tinygo wrapper, since TinyGo finds its
+#                  root from its own path)
 #
 # Pins cover linux and darwin on amd64 and arm64. The SHA-256 values come
-# from each release's checksums file; shellcheck publishes none, so its
-# values were recorded from the release assets when the version was
-# pinned. TOOLS_BIN overrides the install directory (default bin/).
+# from each release's checksums file; shellcheck and TinyGo publish none,
+# so their values are the digests GitHub records for the release assets,
+# read when the version was pinned. TOOLS_BIN overrides the install
+# directory (default bin/).
 set -euo pipefail
 
 GOLANGCI_LINT_VERSION=2.15.0
@@ -40,6 +45,7 @@ BUF_VERSION=1.73.0
 PROMETHEUS_VERSION=3.15.0
 COSIGN_VERSION=3.1.3
 SYFT_VERSION=1.52.0
+TINYGO_VERSION=0.45.0
 
 # pin <tool> <os>-<arch> prints the SHA-256 of that tool's release asset.
 pin() {
@@ -72,6 +78,10 @@ pin() {
     "syft linux-arm64") echo c46d5e4c28e12aa4c5becfaa343ef1c7f89045b6b895f2c21d471c62db09c706 ;;
     "syft darwin-amd64") echo 56975f5d7ffa9846a1eaf64330647841b878097bc7e3730cb9325f93add96917 ;;
     "syft darwin-arm64") echo 014d561b6d13059124155f74a6c5a9a99501f5e209313638dd884f39eb418ee6 ;;
+    "tinygo linux-amd64") echo a8557e525b8b125b02ca52b6ece5ec3bd9bda8e6d9a04321a3b3a9c5c82bc8a8 ;;
+    "tinygo linux-arm64") echo 20884c786bd891a6dc7f195d9fd71ddf2a9554039a039d9d5b986667cfb81576 ;;
+    "tinygo darwin-amd64") echo 75b73c69374a6a71b2e21dedd5d244bb3a8c2fd680c3df2fa5c2576319501979 ;;
+    "tinygo darwin-arm64") echo 3feb25a3f5c0a9f95351724bd587611ff80fba29a6e26100d777ff8fe5c513a7 ;;
     *) echo "install-tools: no pinned $1 for $2" >&2; return 1 ;;
   esac
 }
@@ -123,6 +133,7 @@ current() {
     buf) "$bin/$1" --version 2>&1 | grep -qx "$2" ;;
     cosign) "$bin/$1" version 2>&1 | grep -q "GitVersion: *v$2\$" ;;
     promtool) "$bin/$1" --version 2>&1 | grep -q "version $2 " ;;
+    tinygo) "$bin/$1" version 2>&1 | grep -q "^tinygo version $2 " ;;
     *) return 1 ;;
   esac
 }
@@ -226,6 +237,27 @@ install_buf() {
     "https://github.com/bufbuild/buf/releases/download/v$BUF_VERSION/buf-$os-$arch"
 }
 
+# install_tinygo installs the TinyGo release tree as bin/tinygo-<version>/
+# and bin/tinygo, a wrapper that runs its binary: TinyGo locates its
+# standard library and targets from the path of the binary that runs, which
+# a symlink would not give on every OS.
+install_tinygo() {
+  local plat want tmp root
+  current tinygo "$TINYGO_VERSION" && return
+  plat=$(platform)
+  want=$(pin tinygo "$plat")
+  tmp="$work/tinygo"
+  mkdir -p "$tmp"
+  fetch "https://github.com/tinygo-org/tinygo/releases/download/v$TINYGO_VERSION/tinygo$TINYGO_VERSION.$plat.tar.gz" "$want" "$tmp/archive.tar.gz"
+  tar -xzf "$tmp/archive.tar.gz" -C "$tmp" tinygo
+  root="$bin/tinygo-$TINYGO_VERSION"
+  rm -rf "$bin"/tinygo-*/
+  mv "$tmp/tinygo" "$root"
+  printf '#!/bin/sh\nexec "$(dirname "$0")/tinygo-%s/bin/tinygo" "$@"\n' "$TINYGO_VERSION" >"$tmp/wrapper"
+  install -m 0755 "$tmp/wrapper" "$bin/tinygo"
+  echo "installed tinygo $TINYGO_VERSION"
+}
+
 # install_protoc_plugin <tool> <module> <package> builds a protoc plugin from
 # the module at its go.mod version, which a dependency update moves, so the
 # check compares the installed binary's version with go.mod each time.
@@ -260,7 +292,7 @@ install_govulncheck() {
 # With no arguments install the tools of `make tools` (make lint, generate,
 # supply-chain and integration); otherwise only the named ones.
 tools=("$@")
-(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool)
+(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo)
 for tool in "${tools[@]}"; do
   case "$tool" in
     golangci-lint) install_golangci_lint ;;
@@ -273,6 +305,7 @@ for tool in "${tools[@]}"; do
     promtool) install_promtool ;;
     cosign) install_cosign ;;
     syft) install_syft ;;
+    tinygo) install_tinygo ;;
     *) echo "install-tools: unknown tool $tool" >&2; exit 2 ;;
   esac
 done
