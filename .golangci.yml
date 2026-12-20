@@ -68,6 +68,11 @@ linters:
             - github.com/sigstore/sigstore-go
             - github.com/sigstore/sigstore/pkg/cryptoutils
             - github.com/sigstore/sigstore/pkg/signature
+            # The gRPC and GraphQL study's modules, used only by test/study
+            # until M3; each has a Tech stack catalog row.
+            - github.com/coder/websocket
+            - github.com/wundergraph/astjson
+            - github.com/wundergraph/graphql-go-tools/v2
             - go.etcd.io/bbolt
             - google.golang.org/protobuf
             - oras.land/oras-go/v2
@@ -118,10 +123,26 @@ linters:
             - pkg: k8s.io/
               desc: client-go is wrapped by internal/kube
         connect:
-          files: ["$all", "!**/internal/gen/proto/**", "!**/internal/controlstream/**"]
+          files: ["$all", "!**/internal/gen/proto/**", "!**/internal/controlstream/**", "!**/test/study/grpc/**"]
           deny:
             - pkg: connectrpc.com/connect
               desc: the Control Stream's connect client and server live in internal/controlstream, beside the generated internal/gen/proto (ADR-0007)
+        graphql:
+          files: ["$all", "!**/test/study/graphql/**"]
+          deny:
+            - pkg: github.com/wundergraph
+              desc: graphql-go-tools and its astjson serve only the GraphQL study until Ruralz's internal/ GraphQL interface exists (ADR-0012)
+            - pkg: github.com/coder/websocket
+              desc: WebSocket framing is Planned (M3); only the GraphQL study's subgraph uses it
+        graphqlengines:
+          files: ["$all"]
+          deny:
+            - pkg: github.com/99designs/gqlgen
+              desc: the GraphQL engine is graphql-go-tools (ADR-0012)
+            - pkg: github.com/movio/bramble
+              desc: the GraphQL engine is graphql-go-tools (ADR-0012)
+            - pkg: github.com/graphql-go/graphql
+              desc: the GraphQL engine is graphql-go-tools (ADR-0012)
         yamlv3:
           files: ["$all", "!**/internal/config/profile/*_test.go"]
           deny:
@@ -212,8 +233,11 @@ linters:
               desc: OpenTelemetry is confined to internal/telemetry (ADR-0018)
             - pkg: github.com/prometheus
               desc: /metrics exposition is internal/telemetry's
+        grpc:
+          files: ["$all", "!**/internal/telemetry/**", "!**/internal/testkit/otlpsink/**", "!**/test/study/grpc/**"]
+          deny:
             - pkg: google.golang.org/grpc
-              desc: gRPC links only for OTLP export in internal/telemetry until M3
+              desc: gRPC links only for OTLP export in internal/telemetry, and in the gRPC study, until M3
         xsys:
           files: ["$all", "!**/internal/gateway/reuseport/**", "!**/internal/gateway/handover/**", "!**/internal/testkit/proc/**"]
           deny:

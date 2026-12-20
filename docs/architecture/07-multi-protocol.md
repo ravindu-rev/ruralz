@@ -99,7 +99,18 @@ Each stream, session or long-lived operation holds one in-flight unit (503 `RZ-R
 
 ### Libraries and pass-through
 
-`connectrpc.com/connect` serves gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)); `WithRequestGate` lets `auth.*` reject a call before decompression ([source](https://github.com/connectrpc/connect-go/releases/tag/v1.21.0)). Each call opens one grpc-go client stream; grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)). The pass-through codec forwards messages as bytes; headers become metadata, trailers pass back, and an unmatched procedure gets `UNIMPLEMENTED` unread (spike: OQ-multi-protocol-2).
+`connectrpc.com/connect` serves gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)); `WithRequestGate` lets `auth.*` reject a call before decompression ([source](https://github.com/connectrpc/connect-go/releases/tag/v1.21.0)). Each call opens one grpc-go client stream; grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)).
+
+The gRPC and GraphQL study (R-1) measured this pass-through as the tests of `test/study/grpc`, on connect-go v1.21.1 and grpc-go v1.85.0:
+
+- Generic handlers carry all four stream types for gRPC over HTTP/2, with prior knowledge and over TLS, gRPC-Web and Connect over HTTP/2 and HTTP/1.1, and gRPC over HTTP/1.1 for unary and server-streaming calls, with payloads, text and binary metadata, response headers and trailers intact. One handler serves every method of a service prefix, the procedure taken from the request path.
+- The pass-through codec forwards messages as bytes yet still marshals Protobuf messages: connect-go encodes the `google.rpc.Status` of `grpc-status-details-bin` with the handler's `proto` codec, and a codec of bytes alone turns every gRPC or gRPC-Web error carrying details into `INTERNAL`. Headers become metadata, binary ones decoded, and the Upstream's headers and trailers pass back.
+- The Upstream's status reaches every protocol with its code, message, details and trailers. Over `net/http`, connect-go sends a gRPC error that precedes every message as headers followed by HTTP trailers, never as one HEADERS frame, so `grpc-status` is a trailer; a gRPC-Web error without response headers is trailers-only, `grpc-status` a header.
+- The client's deadline, from `grpc-timeout` or `connect-timeout-ms`, reaches the Upstream through the handler's context, clamped by the Route `timeout`, which also applies to a call without one.
+- A client resetting its stream cancels the Upstream stream at once: grpc-go clients reset on cancellation, connect-go clients when they close the response. A client's half-close reaches the Upstream as the end of its messages.
+- A procedure no Route matches, and a JSON call without descriptors, get `UNIMPLEMENTED` from connect-go's `ErrorWriter` in the client's protocol without a byte of the request body read.
+- A Connect GET reaches the unary handler when the handler is marked free of side effects, for every procedure that handler serves.
+- The pass-through adds connect-go, 0.3 MiB stripped, to a `ruralzd` that already links grpc-go for OTLP export. On one AMD Ryzen 9 9950X3D under Docker, a 1 KiB unary call took 191 µs direct and 504 µs proxied, with 247 more allocations (hypothesis: the second loopback hop dominates).
 
 ### Method types, retries and balancing
 
@@ -112,11 +123,11 @@ Without descriptors the Node cannot tell unary from streaming methods:
 | Other enveloped calls on HTTP/1.x | Half-duplex server stream: one request message, then responses; a second request message is an error | Before the request message is forwarded |
 | Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message (proposed, OQ-multi-protocol-17); no body Phases or `cache` | Before the first request message is forwarded |
 
-connect-go serves bidirectional handlers only over HTTP/2 (spike: OQ-multi-protocol-2), so protocol version also picks the handler ([gRPC proxying](../engineering/01-tech-stack-and-libraries.md#grpc-proxying)).
+connect-go serves a bidirectional handler only over HTTP/2, answering HTTP/1.x with 505 and a closed connection, so the protocol version also picks the handler ([gRPC proxying](../engineering/01-tech-stack-and-libraries.md#grpc-proxying)): on HTTP/1.x a server-streaming handler serves enveloped calls half-duplex, and a second request message gets `UNIMPLEMENTED`. connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending.
 
 A unary message is a gate reserved from `maxBufferedBytes`: over `maxRequestBodyBytes` it gets 413 (`RESOURCE_EXHAUSTED`), and unreservable 503 `RZ-RT-004` (`UNAVAILABLE`), before commit.
 
-JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. Message-less errors carry `grpc-status` in headers, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`.
+JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. grpc-go reports a message-less Upstream error as a status, not frames, and the Node presents it to `retryOn` as `response.headers["grpc-status"]`, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`.
 
 ### Status mapping
 
@@ -130,7 +141,7 @@ connect-go encodes each outcome per protocol, with the `RZ-<AREA>-<NNN>` code in
 | Closed non-security `failureMode`, Node overload, open breaker, full bulkhead, no Endpoint | 503 | `UNAVAILABLE` (14) |
 | Other Upstream leg failure or retries exhausted | 502 | `UNAVAILABLE` |
 | Deadline expired | 504 | `DEADLINE_EXCEEDED` |
-| No matching Route or procedure | 404 | `UNIMPLEMENTED` |
+| No matching Route or procedure | 404; a Connect call 501, connect-go's mapping | `UNIMPLEMENTED` |
 | Transcoded request that fails to parse (code: OQ-multi-protocol-16) | 400 | `INVALID_ARGUMENT` |
 
 An Upstream's own non-OK `grpc-status` passes through with its message and details; `RZ-UP` codes mark only leg failures (pack 8.6).
@@ -222,6 +233,14 @@ The engine is graphql-go-tools v2 ([ADR-0012](../adr/0012-graphql-engine-graphql
 
 Pass-through mode forwards each operation to one `graphql` Upstream, enforcing syntax, depth, alias and field-count limits. Federation mode would plan against a supergraph SDL composed outside Ruralz and pinned by digest (OQ-multi-protocol-4), since the engine has no composition package ([source](https://github.com/wundergraph/graphql-go-tools/tree/master/v2)).
 
+The gRPC and GraphQL study (R-1) measured the engine as the tests of `test/study/graphql`, on v2.38.0 with a products and a reviews subgraph:
+
+- Planning needs no client: the zero-value `graphql_datasource` planner factory plans federated queries and subscriptions against version 1 and version 2 subgraphs, and a factory over a transport refusing every request is never called. An uncached plan of a two-subgraph query took 421 µs and 1,700 allocations on one AMD Ryzen 9 9950X3D under Docker, so Nodes cache plans by operation.
+- The engine reads no supergraph SDL: it plans from each subgraph's upstream schema, `_service` SDL, root and child nodes, keys, `@requires` and `@provides`. A version 1 subgraph's upstream schema must define the entity types its SDL extends, as composition gives it; its `_service` SDL alone fails to plan an entity fetch. Option (c) of OQ-multi-protocol-4 therefore needs a Ruralz reader deriving that configuration from the supergraph's `@join__` directives.
+- Each subgraph's fetches go through the `http.Client` of its planner factory, so a factory per subgraph gives each upstream leg its client; the reviews of both products came in one batched `_entities` fetch.
+- `ResolveGraphQLResponse` never shares a request with another client's; `ArenaResolveGraphQLResponse` shares identical concurrent requests unless `DisableInboundRequestDeduplication` is set ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/resolve.go)). Nodes resolve with `ResolveGraphQLResponse`; the loader still deduplicates identical subgraph requests within one operation.
+- Linking the engine grows stripped `ruralzd` by 12.6 MiB; planning alone grows the CLI by 12.0 MiB, since `graphql_datasource` imports the resolver, the subscription client over coder/websocket, the gRPC data source over connect-go and protocompile, and, from a non-test file, `stretchr/testify`; that growth is accepted, so planning errors surface in `ruralz bundle validate` ([Tech stack](../engineering/01-tech-stack-and-libraries.md#dependency-graph)), and validation without planning would have cost 8.4 MiB.
+
 Proposed Route fields, OQ-multi-protocol-4 option (c), submitted for Configuration model registration, declare it. `graphql.supergraph` is a Bundle-relative `file` with its `digest` or a pinned OCI `image`, as for `grpc.descriptors`, so the Revision digest covers the SDL. `graphql.subgraphs` is a map keyed by the supergraph's subgraph name whose `upstream` names a `graphql` Upstream. `graphql` replaces `upstreams`, as `composition` does. A missing supergraph or an unmapped, unknown or non-`graphql` subgraph is rejected ([Validation rules](#validation-rules), code: OQ-multi-protocol-13), offline for a `file` and at the online stage for an `image`. REST-to-GraphQL operations stay open.
 
 ```yaml
@@ -256,7 +275,7 @@ spec:
 
 ### Subscriptions
 
-Clients subscribe over WebSocket (`graphql-transport-ws` or `graphql-ws`) or SSE, which runs the request Phases like a query; subgraphs get `graphql-transport-ws` (SSE: OQ-multi-protocol-12). A WebSocket upgrade runs `onRequestHeaders` and `onResponse` as session admission; each `subscribe` is proposed to run `onRequestBody`, the checks below and per-subgraph `onUpstreamRequest`, without the State Store (OQ-multi-protocol-17). A denial sends an `error` for that operation id, keeping the socket; each event runs `onChunk`. `connection_init` credentials are OQ-multi-protocol-7. Bounds (settings: OQ-multi-protocol-5):
+Clients subscribe over WebSocket (`graphql-transport-ws` or `graphql-ws`) or SSE, which runs the request Phases like a query; subgraphs get `graphql-transport-ws` (SSE: OQ-multi-protocol-12). The engine dials a subgraph subscription through the upgrade `http.Client` of the leg's subscription client, with the operation's subgraph headers. It shares one subgraph subscription among operations whose input and subgraph headers hash alike, and one socket among subscriptions to an endpoint with the same headers, so Nodes give each operation its own hash through the resolver's `SubgraphHeadersBuilder`, which the study measured as one subgraph subscription on one socket per operation. The subscription client's read limit bounds each subgraph event; an event past it never resolves, and the client gets one GraphQL error whose extension code the client's default error code sets. A WebSocket upgrade runs `onRequestHeaders` and `onResponse` as session admission; each `subscribe` is proposed to run `onRequestBody`, the checks below and per-subgraph `onUpstreamRequest`, without the State Store (OQ-multi-protocol-17). A denial sends an `error` for that operation id, keeping the socket; each event runs `onChunk`. `connection_init` credentials are OQ-multi-protocol-7. Bounds (settings: OQ-multi-protocol-5):
 
 - At most 20 concurrent and 10 new operations per second per session (target), counted locally.
 - Each active operation takes one in-flight unit from the proposed long-lived share (OQ-multi-protocol-20); one over a bound or refused gets an `error`.
@@ -666,10 +685,9 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-multi-protocol-1 | Where do gRPC descriptors come from, deterministic per digest (OQ-tech-stack-and-libraries-21)? | (a) A digest-pinned set named by a new `Upstream` field (proposed, [HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)): `grpc.descriptors`, a FileDescriptorSet `file` with `digest` or a pinned OCI `image`, on `grpc` and, for reverse transcoding, `http` Upstreams; (b) Compile-time reflection; (c) Both, reflection only in `ruralz dev run` | multi-protocol | Yes, for gRPC, Planned (M3) |
-| OQ-multi-protocol-2 | Does connect-go pass-through hold for trailers, deadlines, stream types, errors and half-duplex HTTP/1.1 streams (OQ-tech-stack-and-libraries-21)? | (a) Generic handlers (proposed); (b) Raw HTTP/2 proxy | multi-protocol | Yes, for gRPC, Planned (M3) |
+| OQ-multi-protocol-1 | Where do gRPC descriptors come from, deterministic per digest? | (a) A digest-pinned set named by a new `Upstream` field (proposed, [HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)): `grpc.descriptors`, a FileDescriptorSet `file` with `digest` or a pinned OCI `image`, on `grpc` and, for reverse transcoding, `http` Upstreams; (b) Compile-time reflection; (c) Both, reflection only in `ruralz dev run` | multi-protocol | Yes, for gRPC, Planned (M3) |
 | OQ-multi-protocol-3 | How does `match.graphql` select a Route before `onRequestHeaders` (answers OQ-system-overview-5)? | (a) Bounded prefix read (proposed); (b) Query string or hash only; (c) An `onRoute` leg selector | multi-protocol | Yes, for Data plane, Planned (M3) |
-| OQ-multi-protocol-4 | How are subgraphs, the supergraph and REST-to-GraphQL operations declared with deterministic digests? | (a) A `federation` composition mode; (b) `Route.spec.graphql` fields; (c) An external supergraph pinned by digest (proposed, [Engine](#engine)): `Route.spec.graphql.supergraph`, a `file` with `digest` or a pinned OCI `image`, and `graphql.subgraphs`, mapping each subgraph name to a `graphql` Upstream; REST-to-GraphQL operations undecided; (d) Composition in Ruralz Control | multi-protocol | Yes, for federation, Planned (M3) |
+| OQ-multi-protocol-4 | How are subgraphs, the supergraph and REST-to-GraphQL operations declared with deterministic digests? | (a) A `federation` composition mode; (b) `Route.spec.graphql` fields; (c) An external supergraph pinned by digest (proposed, [Engine](#engine)): `Route.spec.graphql.supergraph`, a `file` with `digest` or a pinned OCI `image`, and `graphql.subgraphs`, mapping each subgraph name to a `graphql` Upstream, which needs a Ruralz reader of the supergraph's `@join__` directives ([Engine](#engine)); REST-to-GraphQL operations undecided; (d) Composition in Ruralz Control | multi-protocol | Yes, for federation, Planned (M3) |
 | OQ-multi-protocol-5 | How are the GraphQL limits and per-session bounds configured? | (a) A validation-class type (proposed); (b) Route fields; (c) A Plugin | multi-protocol | Yes, for GraphQL limits, Planned (M3) |
 | OQ-multi-protocol-6 | Where do the WebSocket mode, timeouts, compression and multiplexer settings live? The envelope is fixed in [Multiplexing](#multiplexing) | (a) An `Upstream` `websocket` object (proposed): `mode: direct \| multiplex` (default `direct`), `claims` (auth claims copied into the `open` envelope), `writeTimeout` and `compression`; (b) Node defaults, direct mode only; (c) A Policy type | multi-protocol | Yes, for the multiplexer, Planned (M3) |
 | OQ-multi-protocol-7 | How do browser WebSocket sessions and MQTT CONNECT present credentials to `auth.*`? | (a) Map the carrier into what `auth.*` reads; (b) Cookies and passwords only; (c) A Plugin | security-and-identity | Yes, for the embedded broker, Planned (M4) |

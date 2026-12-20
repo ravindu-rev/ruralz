@@ -22,6 +22,7 @@ A defect found in a higher layer MUST add a regression test at the lowest layer 
 | Fuzzing | Go native fuzzing, each target's seed corpus run as a test | 25 or more targets by M2 (target) | `unit` | M1 |
 | Integration | Local `redis-server`; testcontainers-go v0.44.x; built binaries on the [process harness](#process-harness) | Every State Store Policy type and messaging protocol: 100% (target) | `integration` | M1 |
 | Conformance | The three [suites](#conformance-suites) | 100% of cases (target) | `unit` for untagged cases; `integration` | M1; the rest Planned (M2) to Planned (M4) |
+| Study | `test/study`: a library's behavior the design relies on, measured as tests, such as the gRPC and GraphQL study (R-1); binary growth from size probes under `integration` | Every measurement a design document states: 100% (target) | `unit`; `integration` for size | Planned (M2) |
 | Security scanning | `govulncheck`, depgate, golangci-lint, the no-license-check scan, `buf breaking` | Zero reachable vulnerabilities (target) | `ci`; the no-license-check scan in `unit` | M0; `buf breaking` Planned (M2) |
 
 ### PR pipeline
