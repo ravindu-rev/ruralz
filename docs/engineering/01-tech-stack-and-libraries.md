@@ -239,8 +239,8 @@ The minimum Go version is 1.26 ([ADR-0001](../adr/0001-implementation-language-g
 
 jwx v4 needs `encoding/json/v2`, standard in Go 1.27 and behind `GOEXPERIMENT=jsonv2` on 1.26 ([source](https://github.com/lestrrat-go/jwx/blob/develop/v4/README.md)). The 1.26 floor stays, as foundation pack section 7 (Language / build) fixes:
 
-- Release and FIPS binaries MUST use the latest patch of the newest Go release (Go 1.27.3 ([source](https://go.dev/doc/devel/release))), pinned by `toolchain go1.27.3`, and never set a `GOEXPERIMENT`.
-- Under the default `GOTOOLCHAIN=auto`, a Go 1.26 `go` command switches to go1.27.3, so plain builds need no flags.
+- Release and FIPS binaries MUST use the latest patch of the newest Go release (Go 1.27.5 ([source](https://go.dev/doc/devel/release))), pinned by `toolchain go1.27.5`, and never set a `GOEXPERIMENT`.
+- Under the default `GOTOOLCHAIN=auto`, a Go 1.26 `go` command switches to go1.27.5, so plain builds need no flags.
 - The `go 1.26.10` line keeps the code on Go 1.26 APIs: vet's `stdversion` check, which golangci-lint runs in `make lint`, reports any standard library API newer than it.
 - A Go 1.26 build, with `GOTOOLCHAIN` set to a 1.26 release, needs `GOEXPERIMENT=jsonv2`: a guard file constrained to `go1.26 && !go1.27 && !goexperiment.jsonv2` fails compilation without it, with an identifier naming the fix.
 - JSON golden tests (Bundle loading, Control Stream JSON, JOSE) MUST produce identical bytes on the floor and release toolchains.

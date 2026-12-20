@@ -2,7 +2,7 @@ module github.com/ravindu-rev/ruralz
 
 go 1.26.10
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	cel.dev/cel-go v0.33.1
