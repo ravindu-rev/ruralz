@@ -222,6 +222,11 @@ func nativeVal(n any) ref.Val {
 			return types.NullValue
 		}
 		return listView[*jsonArray]{&jsonArray{x}}
+	case expr.Unknown:
+		// A value validation cannot see: CEL's unknown, which every
+		// operation that reads it propagates, so an x-ruralz-validations
+		// rule that depends on it decides nothing.
+		return types.NewUnknown(0, types.NewAttributeTrail(varSelf))
 	}
 	return errVal(fmt.Errorf("%w: %T in a JSON tree", ErrUnsupported, n))
 }

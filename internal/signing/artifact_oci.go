@@ -4,6 +4,7 @@
 package signing
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,15 +26,36 @@ const maxArtifactLayers = 1024
 // type a pull wants: its artifact type, config or a layer descriptor.
 var ErrArtifactLayout = errors.New("signing: the manifest is not an artifact of the wanted type")
 
-// ArtifactOptions configures PullArtifact.
-type ArtifactOptions struct {
+// ArtifactLayout is the manifest layout of one kind of OCI artifact.
+type ArtifactLayout struct {
 	// ArtifactType is the artifact type the manifest must carry.
 	// Required.
 	ArtifactType string
-	// Code is the RZ code of every deterministic failure: a layout of
-	// another kind, content that does not hash to its digest or passes
-	// MaxBytes, and a signature that does not pass. Required.
+	// ConfigMediaType is the media type the config must have, its digest
+	// a sha256 one and its size positive; "" wants the OCI empty config.
+	ConfigMediaType string
+	// LayerMediaType is the media type every layer must have; "" admits
+	// any.
+	LayerMediaType string
+	// Layers is the layer count; 0 admits 1 to 1024.
+	Layers int
+}
+
+// ArtifactOptions configures PullArtifact.
+type ArtifactOptions struct {
+	// ArtifactLayout is the layout the manifest must have. Required.
+	ArtifactLayout
+	// Code is the RZ code of every deterministic failure SignatureCode and
+	// SizeCode leave to it: a layout of another kind, content that does
+	// not hash to its digest, layers past MaxBytes and a signature that
+	// does not pass. Required.
 	Code string
+	// SignatureCode is the RZ code of a signature that does not pass; ""
+	// uses Code.
+	SignatureCode string
+	// SizeCode is the RZ code of layers that hold more than MaxBytes
+	// together, as their descriptors state; "" uses Code.
+	SizeCode string
 	// Verifier checks the manifest's signatures under the trust policy
 	// that governs the artifact; nil, or one of mode off, checks none,
 	// which is a degraded state of the caller's to raise. Under ModeWarn
@@ -81,12 +103,12 @@ type LayerDescriptor struct {
 }
 
 // ParseArtifact reads manifest, an OCI artifact's manifest, and returns
-// its layers: an OCI image manifest of artifact type want over the OCI
-// empty config, of 1 to 1024 layers, each with a media type, a sha256
+// its layers: an OCI image manifest of l's artifact type over l's config,
+// with l's layers, each with a media type, l's when it names one, a sha256
 // digest and a positive size. Any other layout matches ErrArtifactLayout
 // and carries no RZ code: the caller's kind of artifact decides it.
-func ParseArtifact(manifest []byte, want string) ([]LayerDescriptor, error) {
-	descs, err := artifactLayout(manifest, want)
+func ParseArtifact(manifest []byte, l ArtifactLayout) ([]LayerDescriptor, error) {
+	descs, err := artifactLayout(manifest, l)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +121,7 @@ func ParseArtifact(manifest []byte, want string) ([]LayerDescriptor, error) {
 }
 
 // artifactLayout is ParseArtifact over the JSON descriptors.
-func artifactLayout(manifest []byte, want string) ([]ociDescriptor, error) {
+func artifactLayout(manifest []byte, want ArtifactLayout) ([]ociDescriptor, error) {
 	var m referrerManifest
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		return nil, fmt.Errorf("%w: not JSON: %w", ErrArtifactLayout, err)
@@ -107,16 +129,31 @@ func artifactLayout(manifest []byte, want string) ([]ociDescriptor, error) {
 	switch {
 	case m.SchemaVersion != 2 || m.MediaType != MediaTypeImageManifest:
 		return nil, fmt.Errorf("%w: schema version %d and media type %q, want an OCI image manifest", ErrArtifactLayout, m.SchemaVersion, m.MediaType)
-	case m.ArtifactType != want:
-		return nil, fmt.Errorf("%w: artifact type %q, want %s", ErrArtifactLayout, m.ArtifactType, want)
-	case m.Config.MediaType != MediaTypeEmpty:
+	case m.ArtifactType != want.ArtifactType:
+		return nil, fmt.Errorf("%w: artifact type %q, want %s", ErrArtifactLayout, m.ArtifactType, want.ArtifactType)
+	case want.ConfigMediaType == "" && m.Config.MediaType != MediaTypeEmpty:
 		return nil, fmt.Errorf("%w: config media type %q, want the OCI empty config", ErrArtifactLayout, m.Config.MediaType)
-	case len(m.Layers) == 0 || len(m.Layers) > maxArtifactLayers:
+	case want.ConfigMediaType != "" && m.Config.MediaType != want.ConfigMediaType:
+		return nil, fmt.Errorf("%w: config media type %q, want %s", ErrArtifactLayout, m.Config.MediaType, want.ConfigMediaType)
+	case want.Layers == 0 && (len(m.Layers) == 0 || len(m.Layers) > maxArtifactLayers):
 		return nil, fmt.Errorf("%w: %d layers, want 1 to %d", ErrArtifactLayout, len(m.Layers), maxArtifactLayers)
+	case want.Layers > 0 && len(m.Layers) != want.Layers:
+		return nil, fmt.Errorf("%w: %d layers, want %d", ErrArtifactLayout, len(m.Layers), want.Layers)
+	}
+	if want.ConfigMediaType != "" {
+		if _, err := ParseDigest(m.Config.Digest); err != nil {
+			return nil, fmt.Errorf("%w: config digest: %w", ErrArtifactLayout, err)
+		}
+		if m.Config.Size <= 0 {
+			return nil, fmt.Errorf("%w: config size %d", ErrArtifactLayout, m.Config.Size)
+		}
 	}
 	for i, l := range m.Layers {
-		if l.MediaType == "" {
+		switch {
+		case l.MediaType == "":
 			return nil, fmt.Errorf("%w: layer %d has no media type", ErrArtifactLayout, i)
+		case want.LayerMediaType != "" && l.MediaType != want.LayerMediaType:
+			return nil, fmt.Errorf("%w: layer %d media type %q, want %s", ErrArtifactLayout, i, l.MediaType, want.LayerMediaType)
 		}
 		if _, err := ParseDigest(l.Digest); err != nil {
 			return nil, fmt.Errorf("%w: layer %d digest: %w", ErrArtifactLayout, i, err)
@@ -129,14 +166,16 @@ func artifactLayout(manifest []byte, want string) ([]ociDescriptor, error) {
 }
 
 // PullArtifact pulls the OCI artifact whose manifest is m from repo,
-// within FetchTimeout: the manifest, by digest, checked against the layout
-// of o.ArtifactType; its signatures under o.Verifier; then each layer by
+// within FetchTimeout: the manifest, by digest, checked against
+// o.ArtifactLayout; its signatures under o.Verifier; then each layer by
 // digest, all within MaxBytes together. Nothing of the layers is read
-// before the signature passes. A layout of another kind, content that does
-// not hash to its digest or passes MaxBytes, and a signature that does not
-// pass carry o.Code and are deterministic; a registry that cannot answer
-// (ErrUnavailable, ErrDenied, ErrNotFound) or the time budget passing
-// (ErrTimeout) carries none, so the caller retries.
+// before the signature passes, and nothing past MaxBytes is fetched: the
+// descriptors' sizes decide before any layer. The config is never
+// fetched. A layout of another kind and content that does not hash to its
+// digest carry o.Code, layers past MaxBytes o.SizeCode and a signature
+// that does not pass o.SignatureCode, each deterministic; a registry that
+// cannot answer (ErrUnavailable, ErrDenied, ErrNotFound) or the time
+// budget passing (ErrTimeout) carries none, so the caller retries.
 func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o ArtifactOptions) (*PulledArtifact, error) {
 	if o.ArtifactType == "" || o.Code == "" {
 		return nil, errors.New("signing: PullArtifact needs an artifact type and a code")
@@ -149,6 +188,8 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 		m.MediaType = MediaTypeImageManifest
 	}
 	deterministic := func(err error) error { return errcode.Wrap(o.Code, err) }
+	signature := func(err error) error { return errcode.Wrap(cmp.Or(o.SignatureCode, o.Code), err) }
+	size := func(err error) error { return errcode.Wrap(cmp.Or(o.SizeCode, o.Code), err) }
 	var out *PulledArtifact
 	err := repo.within(ctx, FetchTimeout, func(ctx context.Context) error {
 		raw, err := repo.FetchManifest(ctx, m)
@@ -158,7 +199,7 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 			}
 			return err
 		}
-		descs, err := artifactLayout(raw, o.ArtifactType)
+		descs, err := artifactLayout(raw, o.ArtifactLayout)
 		if err != nil {
 			return deterministic(err)
 		}
@@ -166,7 +207,7 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 		for _, d := range descs {
 			total += d.Size
 			if total > limit {
-				return deterministic(fmt.Errorf("%w: the artifact's layers hold more than %d bytes", ErrTooLarge, limit))
+				return size(fmt.Errorf("%w: the artifact's layers hold more than %d bytes", ErrTooLarge, limit))
 			}
 		}
 		p := &PulledArtifact{Manifest: m, Raw: raw}
@@ -178,7 +219,7 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 			case errors.Is(err, ErrUnsigned) && o.Verifier.Mode() == ModeWarn:
 				p.Unverified = err
 			case errors.Is(err, ErrUnsigned):
-				return deterministic(err)
+				return signature(err)
 			default:
 				return err
 			}

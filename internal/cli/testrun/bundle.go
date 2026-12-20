@@ -39,7 +39,7 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 		return command.NoResultf("build the configuration pipeline: %w", err)
 	}
 	p, err := pipeline.New(pipeline.Options{
-		Checks: checks.Table(), Engines: checks.Engines(), CEL: cc, Workers: runtime.GOMAXPROCS(0), Now: lo.Clock.Now,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: cc, Workers: runtime.GOMAXPROCS(0), Now: lo.Clock.Now,
 	})
 	if err != nil {
 		return command.NoResultf("build the configuration pipeline: %w", err)
@@ -128,7 +128,7 @@ func (c *runCommand) launched(ctx context.Context, sio command.IO, lp launchPart
 	}
 	if sup.Child, err = launch.Start(ctx, launch.StartOptions{
 		Binary:  lp.bin,
-		Environ: launch.Environ(sio.Environ, lp.ws, c.overrides != ""),
+		Environ: launch.Environ(sio.Environ, lp.ws, c.overrides != "", ""),
 		Logs:    sio.Stderr,
 	}, lp.lo); err != nil {
 		return err

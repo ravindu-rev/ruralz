@@ -82,7 +82,7 @@ func TestPullArtifact(t *testing.T) {
 		testLayer{"application/vnd.ruralz.policy.rego.v1", "a/b.rego", []byte("package a")},
 		testLayer{"application/vnd.ruralz.policy.data.v1+json", "data.json", []byte(`{}`)})
 	signWith(ctx, t, r, k, m)
-	p, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, ArtifactOptions{ArtifactType: testArtifactType, Code: testCode, Verifier: trustKeys(t, k)})
+	p, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, ArtifactOptions{ArtifactLayout: ArtifactLayout{ArtifactType: testArtifactType}, Code: testCode, Verifier: trustKeys(t, k)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestPullArtifact(t *testing.T) {
 	if len(p.Signatures) != 1 || len(p.Signatures[0].Bundle) == 0 || p.Unverified != nil {
 		t.Errorf("signatures %+v, unverified %v", p.Signatures, p.Unverified)
 	}
-	descs, err := ParseArtifact(p.Raw, testArtifactType)
+	descs, err := ParseArtifact(p.Raw, ArtifactLayout{ArtifactType: testArtifactType})
 	if err != nil || len(descs) != 2 || descs[0].Title != "a/b.rego" {
 		t.Errorf("ParseArtifact(Raw) = %+v, %v", descs, err)
 	}
@@ -101,7 +101,7 @@ func TestPullArtifact(t *testing.T) {
 		t.Errorf("VerifyBundle of the kept bundle: %v", err)
 	}
 	// Without a Verifier nothing is checked.
-	if p, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, ArtifactOptions{ArtifactType: testArtifactType, Code: testCode}); err != nil || len(p.Signatures) != 0 {
+	if p, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, ArtifactOptions{ArtifactLayout: ArtifactLayout{ArtifactType: testArtifactType}, Code: testCode}); err != nil || len(p.Signatures) != 0 {
 		t.Errorf("PullArtifact without a Verifier = %+v, %v", p, err)
 	}
 }
@@ -117,7 +117,7 @@ func TestPullArtifactRefusals(t *testing.T) {
 	signWith(ctx, t, r, k, good)
 	unsigned := pushArtifact(ctx, t, r, testArtifactType, testLayer{"x/y", "u", []byte("unsigned")})
 	other := pushArtifact(ctx, t, r, "application/vnd.other", testLayer{"x/y", "o", []byte("other")})
-	opts := ArtifactOptions{ArtifactType: testArtifactType, Code: testCode, Verifier: trustKeys(t, k)}
+	opts := ArtifactOptions{ArtifactLayout: ArtifactLayout{ArtifactType: testArtifactType}, Code: testCode, Verifier: trustKeys(t, k)}
 	for _, tt := range []struct {
 		name string
 		m    Descriptor
@@ -126,7 +126,7 @@ func TestPullArtifactRefusals(t *testing.T) {
 	}{
 		{"unsigned", unsigned, opts, ErrUnsigned},
 		{"another artifact type", other, opts, ErrArtifactLayout},
-		{"over the size limit", good, ArtifactOptions{ArtifactType: testArtifactType, Code: testCode, MaxBytes: 3}, ErrTooLarge},
+		{"over the size limit", good, ArtifactOptions{ArtifactLayout: ArtifactLayout{ArtifactType: testArtifactType}, Code: testCode, MaxBytes: 3}, ErrTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := PullArtifact(ctx, r, Descriptor{Digest: tt.m.Digest}, tt.o)
@@ -139,7 +139,7 @@ func TestPullArtifactRefusals(t *testing.T) {
 		})
 	}
 	// A layer whose bytes do not hash to its digest.
-	descs, _ := ParseArtifact(mustManifest(ctx, t, r, good), testArtifactType)
+	descs, _ := ParseArtifact(mustManifest(ctx, t, r, good), ArtifactLayout{ArtifactType: testArtifactType})
 	s.Tamper(descs[0].Digest.String(), []byte("tampered!!!"))
 	if _, err := PullArtifact(ctx, r, Descriptor{Digest: good.Digest}, opts); !errors.Is(err, ErrMismatch) {
 		t.Errorf("a tampered layer: %v, want ErrMismatch", err)
@@ -162,7 +162,7 @@ func TestPullArtifactRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := PullArtifact(ctx, r, Descriptor{Digest: unsigned.Digest}, ArtifactOptions{ArtifactType: testArtifactType, Code: testCode, Verifier: warn})
+	p, err := PullArtifact(ctx, r, Descriptor{Digest: unsigned.Digest}, ArtifactOptions{ArtifactLayout: ArtifactLayout{ArtifactType: testArtifactType}, Code: testCode, Verifier: warn})
 	if err != nil || !errors.Is(p.Unverified, ErrUnsigned) {
 		t.Errorf("under warn: %+v, %v", p, err)
 	}
@@ -197,7 +197,7 @@ func TestParseArtifact(t *testing.T) {
 		b, _ := json.Marshal(m)
 		return b
 	}
-	if descs, err := ParseArtifact(manifest(func(map[string]any) {}), testArtifactType); err != nil || len(descs) != 1 || descs[0].Title != "" {
+	if descs, err := ParseArtifact(manifest(func(map[string]any) {}), ArtifactLayout{ArtifactType: testArtifactType}); err != nil || len(descs) != 1 || descs[0].Title != "" {
 		t.Fatalf("ParseArtifact = %+v, %v", descs, err)
 	}
 	for name, edit := range map[string]func(m map[string]any){
@@ -212,11 +212,65 @@ func TestParseArtifact(t *testing.T) {
 		"an index":        func(m map[string]any) { m["mediaType"] = "application/vnd.oci.image.index.v1+json" },
 		"too many layers": func(m map[string]any) { m["layers"] = make([]any, maxArtifactLayers+1) },
 	} {
-		if _, err := ParseArtifact(manifest(edit), testArtifactType); !errors.Is(err, ErrArtifactLayout) {
+		if _, err := ParseArtifact(manifest(edit), ArtifactLayout{ArtifactType: testArtifactType}); !errors.Is(err, ErrArtifactLayout) {
 			t.Errorf("%s: ParseArtifact = %v, want ErrArtifactLayout", name, err)
 		}
 	}
-	if _, err := ParseArtifact([]byte("{"), testArtifactType); !errors.Is(err, ErrArtifactLayout) {
+	if _, err := ParseArtifact([]byte("{"), ArtifactLayout{ArtifactType: testArtifactType}); !errors.Is(err, ErrArtifactLayout) {
 		t.Errorf("not JSON: %v", err)
 	}
+
+	// A kind with a config of its own and exactly one layer of one media
+	// type, the Plugin artifact's shape.
+	one := ArtifactLayout{ArtifactType: testArtifactType, ConfigMediaType: "x/config", LayerMediaType: "x/y", Layers: 1}
+	withConfig := func(m map[string]any) { m["config"] = map[string]any{"mediaType": "x/config", "digest": d, "size": 5} }
+	if descs, err := ParseArtifact(manifest(withConfig), one); err != nil || len(descs) != 1 {
+		t.Fatalf("ParseArtifact(one layer over a config) = %+v, %v", descs, err)
+	}
+	for name, edit := range map[string]func(m map[string]any){
+		"the empty config": func(map[string]any) {},
+		"another config":   func(m map[string]any) { m["config"] = map[string]any{"mediaType": "x/other", "digest": d, "size": 5} },
+		"a config bad digest": func(m map[string]any) {
+			m["config"] = map[string]any{"mediaType": "x/config", "digest": "sha256:z", "size": 5}
+		},
+		"a config of size 0": func(m map[string]any) { m["config"] = map[string]any{"mediaType": "x/config", "digest": d, "size": 0} },
+		"two layers":         func(m map[string]any) { withConfig(m); m["layers"] = []any{layer("x/y", d, 3), layer("x/y", d, 3)} },
+		"another layer type": func(m map[string]any) { withConfig(m); m["layers"] = []any{layer("x/z", d, 3)} },
+	} {
+		if _, err := ParseArtifact(manifest(edit), one); !errors.Is(err, ErrArtifactLayout) {
+			t.Errorf("%s: ParseArtifact = %v, want ErrArtifactLayout", name, err)
+		}
+	}
+}
+
+// TestPullArtifactCodes: layers past MaxBytes carry SizeCode and are
+// refused before any layer is fetched, a signature that does not pass
+// carries SignatureCode, and a layout of another kind Code.
+func TestPullArtifactCodes(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	r := newRepo(t, s, nil)
+	ctx := t.Context()
+	m := pushArtifact(ctx, t, r, testArtifactType, testLayer{mediaType: "x/y", data: []byte("hello")})
+	base := ArtifactOptions{ArtifactLayout: ArtifactLayout{ArtifactType: testArtifactType}, Code: "RZ-CFG-028", SignatureCode: "RZ-CFG-033", SizeCode: "RZ-CFG-048"}
+	big := base
+	big.MaxBytes = 3
+	if _, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, big); !errors.Is(err, ErrTooLarge) || !hasCode(err, "RZ-CFG-048") {
+		t.Errorf("past MaxBytes: %v, want RZ-CFG-048", err)
+	}
+	signed := base
+	signed.Verifier = trustKeys(t, signingtest.NewKey(t))
+	if _, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, signed); !errors.Is(err, ErrUnsigned) || !hasCode(err, "RZ-CFG-033") {
+		t.Errorf("unsigned: %v, want RZ-CFG-033", err)
+	}
+	other := base
+	other.LayerMediaType = "x/z"
+	if _, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, other); !errors.Is(err, ErrArtifactLayout) || !hasCode(err, "RZ-CFG-028") {
+		t.Errorf("another layout: %v, want RZ-CFG-028", err)
+	}
+}
+
+// hasCode reports whether err carries code.
+func hasCode(err error, code string) bool {
+	c, ok := errcode.CodeOf(err)
+	return ok && c == code
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/configschema"
@@ -44,6 +45,10 @@ type Factory struct {
 	Environment string
 	// Telemetry returns a Policy's Plugin telemetry; nil records none.
 	Telemetry func(policy, plugin string) Telemetry
+	// CEL compiles the configSchemas' x-ruralz-validations rules for the
+	// check of each resolved config; nil refuses a configSchema with
+	// rules.
+	CEL expr.Compiler
 }
 
 // Build implements filter.Factory.
@@ -86,9 +91,18 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	if err != nil {
 		return nil, errcode.Wrap(codeSecret, fmt.Errorf("plugin Policy %q: %w", pol.Metadata.Name, err))
 	}
+	// The resolved config meets the whole configSchema before the guest
+	// sees it: offline a secret field held its reference, so its schema and
+	// the rules reading it waited for the value the Node resolves.
+	if err := e.configCheckOf(pl.Spec.ConfigSchema, f.CEL).check(conf.doc); err != nil {
+		return nil, errcode.Wrap(codeSchema, fmt.Errorf("plugin Policy %q of Plugin %q: %w", pol.Metadata.Name, pl.Metadata.Name, err))
+	}
 
 	d, art, err := e.digest(ctx, pl.Metadata.Name, &pl.Spec, pages)
 	if err != nil {
+		return nil, err
+	}
+	if err := addRevisionCode(env.Shared, d); err != nil {
 		return nil, err
 	}
 	logger := env.Logger

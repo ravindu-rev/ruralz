@@ -33,7 +33,9 @@ const (
 	// CodeReference is RZ-CFG-009: a missing or wrong-kind reference
 	// target.
 	CodeReference = "RZ-CFG-009"
-	// CodePlugin is RZ-CFG-021: a Plugin image without an @sha256 digest.
+	// CodePlugin is RZ-CFG-021: a Plugin image without an @sha256 digest,
+	// a configSchema the host cannot honor or no Node compiles, or a
+	// plugin Policy config its Plugin's configSchema refuses.
 	CodePlugin = "RZ-CFG-021"
 	// CodeDuplicateMatch is RZ-CFG-023: two Routes with identical match
 	// criteria on a common listener.
@@ -80,6 +82,11 @@ type Options struct {
 	// to workers goroutines at once, so a check must be safe for
 	// concurrent use. New copies the map.
 	Checks hub.Checks
+	// ConfigSchemas compiles Plugin configSchemas: each binary passes
+	// internal/filter/builtin/checks.ConfigSchemas(). Nil leaves the JSON
+	// Schema of every configSchema unchecked, its markers and rules still
+	// read.
+	ConfigSchemas hub.ConfigSchemas
 	// MaxDiagnostics is the cap of the run: the pipeline passes its
 	// Limits.MaxDiagnostics, or what earlier stages left of it. Run
 	// returns at most MaxDiagnostics+1 diagnostics, so a diag.Collector of
@@ -111,6 +118,7 @@ type Validator struct {
 	hub            *schemaidx.Index
 	reg            *registry.Registry
 	checks         hub.Checks
+	schemas        hub.ConfigSchemas
 	maxDiagnostics int
 	now            func() time.Time
 	yieldAfter     time.Duration
@@ -144,7 +152,7 @@ func New(o Options) (*Validator, error) {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	return &Validator{
-		hub: idx, reg: o.Registry, checks: maps.Clone(o.Checks),
+		hub: idx, reg: o.Registry, checks: maps.Clone(o.Checks), schemas: o.ConfigSchemas,
 		maxDiagnostics: cmp.Or(o.MaxDiagnostics, DefaultMaxDiagnostics),
 		now:            o.Now, yieldAfter: cmp.Or(o.YieldAfter, DefaultYieldAfter),
 		defaults: d,
@@ -157,6 +165,11 @@ type Result struct {
 	// in canonical resource order, each resource's in document order, with
 	// the kind of value it holds and its destination.
 	Secrets []hub.SecretUse
+	// AcceptedConfigs names the plugin Policies whose config the JSON
+	// Schema of their Plugin's configSchema accepts, the configSchema read
+	// and compiled: the configs whose x-ruralz-validations stage J
+	// decides.
+	AcceptedConfigs map[string]bool
 }
 
 // Run is stage H on b, the Bundle stage G built: the per-resource rules
@@ -221,6 +234,7 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 		all = append(all, s...)
 	}
 	l := locator{files: files}
+	accepted := map[string]bool{}
 	// The cross-resource passes report after every resource, each as one
 	// more work unit.
 	passUnit := uint64(len(rs))
@@ -229,6 +243,7 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 		func(out *sink) { v.checkMatches(ix, l, main, out) },
 		func(out *sink) { checkSecrets(all, main, out) },
 		func(out *sink) { checkPluginPools(ix, l, out) },
+		func(out *sink) { v.checkPluginConfigs(ix, l, out, accepted) },
 	} {
 		if err := ctx.Err(); err != nil {
 			return Result{}, nil, err
@@ -236,7 +251,7 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 		pass(&sink{k: keep, unit: passUnit})
 		passUnit++
 	}
-	return Result{Secrets: all}, keep.list(), nil
+	return Result{Secrets: all, AcceptedConfigs: accepted}, keep.list(), nil
 }
 
 // runState is what the workers of one Run share about a stop: the stop

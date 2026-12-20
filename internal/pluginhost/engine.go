@@ -98,6 +98,11 @@ type Engine struct {
 
 	// work queues pools for the pool manager.
 	work chan *pool
+	// checks are the compiled configSchemas by their canonical bytes' hash,
+	// checkOrder their insertion order, at most maxConfigChecks.
+	checksMu   sync.Mutex
+	checks     map[[32]byte]*configCheck
+	checkOrder [][32]byte
 }
 
 // NewEngine returns an Engine; its pool manager starts with Run.
@@ -107,6 +112,7 @@ func NewEngine(o Options) *Engine {
 		memLim: o.MemLimit, measure: o.Measure,
 		digests: map[revision.Digest]*digestEntry{},
 		pools:   map[poolKey]*pool{},
+		checks:  map[[32]byte]*configCheck{},
 		compile: make(chan struct{}, 1),
 		nodeCap: DefaultNodeCap,
 	}
@@ -136,8 +142,11 @@ func NewEngine(o Options) *Engine {
 	return e
 }
 
+// ComponentName is the Engine's filter.Component name.
+const ComponentName = "plugin host"
+
 // Name implements filter.Component.
-func (*Engine) Name() string { return "plugin host" }
+func (*Engine) Name() string { return ComponentName }
 
 // managerWorkers is the pool manager's worker count: max(1, GOMAXPROCS/2).
 func (e *Engine) managerWorkers() int { return max(1, e.procs/2) }

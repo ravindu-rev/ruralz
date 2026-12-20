@@ -12,7 +12,6 @@ func plannedFeatures() []Feature {
 		{Kind: "AIModel", Milestone: "M3"},
 		{Kind: "AIProvider", Milestone: "M3"},
 		{Kind: "Gateway", Path: "spec.listeners[].http3", Milestone: "M3"},
-		{Kind: "Plugin", Milestone: "M2"},
 		{Kind: "Route", Path: "spec.match.graphql", Milestone: "M3"},
 		{Kind: "Route", Path: "spec.match.grpc", Milestone: "M3"},
 		{Kind: "Route", Path: "spec.match.topic", Milestone: "M4"},

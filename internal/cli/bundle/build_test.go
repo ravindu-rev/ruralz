@@ -4,6 +4,7 @@
 package bundle
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -12,7 +13,9 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 )
 
 // Tests of ruralz bundle build (docs/reference/01-cli-and-api-surface.md
@@ -130,19 +133,49 @@ func TestBuildOutputFile(t *testing.T) {
 }
 
 // TestBuildOnlineStage: without --offline the online stage runs, failing
-// each Plugin with RZ-CFG-028 until fetching Plugin artifacts ships, so a
-// Bundle with a Plugin exits 1 and prints no digest; --offline skips it,
-// and a Bundle without Plugins passes it.
+// a Plugin whose artifact cannot be fetched with RZ-CFG-028, so a Bundle
+// with a Plugin exits 1 and prints no digest; --offline skips it, and a
+// Bundle without Plugins passes it. A fetched artifact meets the Plugin
+// host a Node runs: one its Plugin.spec admits builds, one importing a
+// Host Function spec.capabilities does not grant fails with RZ-CFG-050.
 func TestBuildOnlineStage(t *testing.T) {
 	files := simpleBundle()
 	files["plugins.yaml"] = pluginDoc
 	dir := writeBundle(t, files)
 	run(t, "bundle", "build", dir).want(t, "build", command.ExitNegative, "",
-		`plugins.yaml:1:1 error RZ-CFG-028 Plugin/geo: Plugin "geo" cannot be checked online: fetching Plugin artifacts by digest is Planned (M2)`+"\n")
+		`plugins.yaml:6:10 error RZ-CFG-028 Plugin/geo spec.image: Plugin "geo" cannot be fetched: this run has no registry access`+"\n")
 	rev := build(t, dir, "", "")
 	run(t, "bundle", "build", "--offline", dir).want(t, "build --offline", command.ExitOK, rev.Digest.Short()+" "+rev.Digest.String()+"\n", "")
 	run(t, "bundle", "build", writeBundle(t, simpleBundle())).wantCode(t, "build without Plugins", command.ExitOK)
+
+	headers := ht.NewGuest()
+	headers.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	execute(t, withPlugin(headers.Encode()), nil, "bundle", "build", dir).
+		want(t, "build with a fetched Plugin", command.ExitOK, rev.Digest.Short()+" "+rev.Digest.String()+"\n", "")
+	writer := ht.NewGuest("request_header_set")
+	writer.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	r := execute(t, withPlugin(writer.Encode()), nil, "bundle", "build", dir)
+	r.wantCode(t, "build with a Capability excess", command.ExitNegative)
+	if !strings.Contains(r.stderr, "plugins.yaml:9:17 error RZ-CFG-050 Plugin/geo spec.capabilities:") {
+		t.Errorf("stderr = %q, want RZ-CFG-050 at spec.capabilities", r.stderr)
+	}
 }
+
+// withPlugin returns options whose online stage fetches bin for every
+// Plugin and checks it on the Plugin host, without a registry.
+func withPlugin(bin []byte) Options {
+	o := testOptions()
+	o.pipelineFunc = newPipeline
+	o.fetchersFunc = func(context.Context) (ociclient.Fetchers, error) {
+		return ociclient.Fetchers{Plugins: staticPlugin(bin)}, nil
+	}
+	return o
+}
+
+// staticPlugin fetches one binary for every image.
+type staticPlugin []byte
+
+func (s staticPlugin) Fetch(context.Context, string) ([]byte, error) { return s, nil }
 
 // TestBuildStandardInput: "-" builds the one-file Bundle read from
 // standard input; its Revision equals the directory's.

@@ -135,7 +135,7 @@ func All() []Code {
 		{ID: "RZ-CFG-018", Area: AreaCFG, Meaning: "Two Policies in one slot at one scope"},
 		{ID: "RZ-CFG-019", Area: AreaCFG, Meaning: "Excluding or replacing an `overridable: false` Policy"},
 		{ID: "RZ-CFG-020", Area: AreaCFG, Meaning: "Policy type or Plugin Phases not allowed at the scope"},
-		{ID: "RZ-CFG-021", Area: AreaCFG, Meaning: "Plugin without digest, or `config` violates its schema"},
+		{ID: "RZ-CFG-021", Area: AreaCFG, Meaning: "Plugin without digest, a `configSchema` the host cannot honor or no Node compiles, or a `config` its Plugin's `configSchema` refuses"},
 		{ID: "RZ-CFG-022", Area: AreaCFG, Meaning: "Promotion cycle"},
 		{ID: "RZ-CFG-023", Area: AreaCFG, Meaning: "Two Routes with identical match criteria"},
 		{ID: "RZ-CFG-024", Area: AreaCFG, Meaning: "Field newer than the oldest target Node serves"},

@@ -1,0 +1,22 @@
+[
+  {
+    "code": "RZ-CFG-014",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 23,
+    "column": 15,
+    "resource": {
+      "kind": "Plugin",
+      "name": "geo-block"
+    },
+    "path": [
+      "spec",
+      "configSchema",
+      "x-ruralz-validations",
+      0,
+      "rule"
+    ],
+    "message": "Plugin \"geo-block\" configSchema/x-ruralz-validations/0: CEL x-ruralz-validations[].rule: undeclared reference to 'request'",
+    "hint": "x-ruralz-validations[].rule has self"
+  }
+]

@@ -107,7 +107,7 @@ func revisionDigest() (func([]byte) (string, error), error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: celc, Now: time.Now})
+	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: time.Now})
 	if err != nil {
 		return nil, err
 	}

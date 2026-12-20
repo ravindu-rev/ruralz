@@ -75,7 +75,7 @@ func (r *runner) runChild(ctx context.Context) error {
 	}
 	if r.sup.Child, err = launch.Start(ctx, launch.StartOptions{
 		Binary:  r.bin,
-		Environ: launch.Environ(r.sio.Environ, r.ws, r.overrides != ""),
+		Environ: launch.Environ(r.sio.Environ, r.ws, r.overrides != "", r.ws.TrustPolicyFile()),
 		Logs:    r.sio.Stderr,
 		Compact: r.compact,
 	}, r.lo); err != nil {

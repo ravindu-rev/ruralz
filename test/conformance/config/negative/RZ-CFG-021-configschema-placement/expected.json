@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-021",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 5,
+    "resource": {
+      "kind": "Plugin",
+      "name": "geo-block"
+    },
+    "path": [
+      "spec",
+      "configSchema"
+    ],
+    "message": "Plugin \"geo-block\" configSchema: x-ruralz-secret at configSchema/allOf/0/properties/apiKey: misplaced keyword: honored only on the configSchema root and under properties, items and additionalProperties",
+    "hint": "state markers and x-ruralz-validations on the root or under properties, items and additionalProperties, not inside a marked field"
+  }
+]

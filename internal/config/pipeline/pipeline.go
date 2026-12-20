@@ -56,9 +56,18 @@ type Options struct {
 	// is; an empty map has none, and a Bundle running an engine type
 	// without its Engine is a fault.
 	Engines hub.Engines
+	// ConfigSchemas compiles Plugin configSchemas for stage H: each binary
+	// passes internal/filter/builtin/checks.ConfigSchemas(). Required, as
+	// Checks is.
+	ConfigSchemas hub.ConfigSchemas
 	// PolicyArtifacts fetches policy artifacts for the online stage; nil
 	// fails every Policy naming a bundle there with RZ-CFG-054.
 	PolicyArtifacts hub.PolicyArtifacts
+	// PluginArtifacts fetches Plugin artifacts for the online stage, and
+	// Plugins checks them as a Node activates them (pluginhost.Checker);
+	// without both the stage fails every Plugin with RZ-CFG-028.
+	PluginArtifacts hub.PluginArtifacts
+	Plugins         hub.PluginChecker
 	// CEL is the CEL compiler (internal/cel in every binary): stage I asks
 	// it which authz.cel rules read the request body, and stage J compiles
 	// every expression with it. Required.
@@ -102,6 +111,8 @@ type Pipeline struct {
 	cel        expr.Compiler
 	engines    hub.Engines
 	artifacts  hub.PolicyArtifacts
+	pluginArts hub.PluginArtifacts
+	plugins    hub.PluginChecker
 	body       phaseOracle
 	loader     *loader.Loader
 	defaults   *defaults.Stage
@@ -117,7 +128,8 @@ type Pipeline struct {
 
 // New returns a Pipeline. It compiles the embedded schemas when o leaves
 // them nil, which takes a while, and builds every stage once. It fails
-// with an error wrapping ErrOptions for a missing CEL compiler, Checks or Engines,
+// with an error wrapping ErrOptions for a missing CEL compiler, Checks,
+// Engines or ConfigSchemas,
 // a nil check, a negative limit, worker count or yield time, and options
 // the stages refuse together.
 func New(o Options) (*Pipeline, error) {
@@ -128,12 +140,15 @@ func New(o Options) (*Pipeline, error) {
 		return nil, fmt.Errorf("%w: Checks is required: every binary passes checks.Table()", ErrOptions)
 	case o.Engines == nil:
 		return nil, fmt.Errorf("%w: Engines is required: every binary passes checks.Engines()", ErrOptions)
+	case o.ConfigSchemas == nil:
+		return nil, fmt.Errorf("%w: ConfigSchemas is required: every binary passes checks.ConfigSchemas()", ErrOptions)
 	case o.Workers < 0 || o.YieldAfter < 0:
 		return nil, fmt.Errorf("%w: Workers %d and YieldAfter %v must not be negative", ErrOptions, o.Workers, o.YieldAfter)
 	}
 	p := &Pipeline{
 		schemas: o.Schemas, views: o.Views, reg: o.Registry, conv: o.Converters, cel: o.CEL,
-		engines: o.Engines, artifacts: o.PolicyArtifacts, body: phaseOracle{cel: o.CEL, engines: o.Engines},
+		engines: o.Engines, artifacts: o.PolicyArtifacts, pluginArts: o.PluginArtifacts, plugins: o.Plugins,
+		body:    phaseOracle{cel: o.CEL, engines: o.Engines},
 		workers: o.Workers, now: o.Now, yieldAfter: cmp.Or(o.YieldAfter, loader.DefaultYieldAfter),
 	}
 	if p.workers == 0 {
@@ -172,7 +187,8 @@ func New(o Options) (*Pipeline, error) {
 	}
 	p.hub = p.defaults.HubIndex()
 	if p.validator, err = validate.New(validate.Options{
-		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
+		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas,
+		MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}

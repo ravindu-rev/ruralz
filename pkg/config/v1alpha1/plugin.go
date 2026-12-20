@@ -89,8 +89,7 @@ const (
 	PluginABIV1 PluginABI = "ruralz.plugin.v1"
 )
 
-// PluginSpec is the spec of a Plugin. Planned (M2).
-// +ruralz:planned=M2
+// PluginSpec is the spec of a Plugin.
 type PluginSpec struct {
 	// Image is the OCI reference; it MUST carry an @sha256 digest (RZ-CFG-021), and the tag is informational.
 	// +ruralz:required

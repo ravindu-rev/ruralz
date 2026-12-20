@@ -212,3 +212,58 @@ func TestLoadTrustPolicyFile(t *testing.T) {
 		t.Error("a key path relative to the working directory loaded, want it resolved against the file's directory")
 	}
 }
+
+// TestWarnPlugins covers ruralz dev run's trust policy: without a file,
+// only plugins in mode warn; with one, its environment, trustedRoot,
+// identities and Revision policy kept, the plugins mode set to warn, and
+// every relative path absolute, so the copy loads from another directory;
+// a file a Node would refuse to decode is refused.
+func TestWarnPlugins(t *testing.T) {
+	ctx := t.Context()
+	data, err := WarnPlugins(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := ParseTrustPolicyFile(ctx, data, "trust.json", func(string) ([]byte, error) { return nil, errors.New("none") })
+	if err != nil || p.Plugins.Mode != ModeWarn || p.Revisions.Mode != ModeEnforce {
+		t.Fatalf("WarnPlugins(\"\") = %s: %+v, %v", data, p, err)
+	}
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("root.json", cosignFixture(t, "trusted_root.json"))
+	write("plugins.pem", signingtest.NewKey(t).PublicKeyPEM(t))
+	write("revs.pem", signingtest.NewKey(t).PublicKeyPEM(t))
+	src := write("trust.yaml", []byte("environment: staging\ntrustedRoot: root.json\n"+
+		"revisions: {mode: enforce, keys: [revs.pem]}\n"+
+		"plugins:\n  mode: enforce\n  keys: [plugins.pem]\n"+
+		"  identities: [{issuer: https://token.actions.githubusercontent.com, subject: https://github.com/acme/p/.github/workflows/push.yml@refs/heads/main}]\n"))
+	data, err = WarnPlugins(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "trust-policy.json")
+	if err := os.WriteFile(elsewhere, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err = LoadTrustPolicyFile(ctx, elsewhere)
+	if err != nil {
+		t.Fatalf("the copy does not load from another directory: %v\n%s", err, data)
+	}
+	if p.Environment != "staging" || p.Plugins.Mode != ModeWarn || len(p.Plugins.Keys) != 1 || len(p.Plugins.Identities) != 1 ||
+		p.Plugins.Root == nil || p.Revisions.Mode != ModeEnforce || len(p.Revisions.Keys) != 1 {
+		t.Errorf("the copy = %+v", p)
+	}
+	if _, err := WarnPlugins(ctx, write("bad.yaml", []byte("plugins: {mode: enforce, extra: 1}\n"))); !errors.Is(err, ErrTrustPolicyFile) {
+		t.Errorf("an unknown key: %v, want ErrTrustPolicyFile", err)
+	}
+	if _, err := WarnPlugins(ctx, filepath.Join(dir, "gone.yaml")); !errors.Is(err, ErrTrustPolicyFile) {
+		t.Errorf("a missing file: %v, want ErrTrustPolicyFile", err)
+	}
+}

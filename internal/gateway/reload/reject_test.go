@@ -32,7 +32,7 @@ import (
 
 func TestRejectedRevisionKeepsServing(t *testing.T) {
 	r := newRig(t)
-	r.comp.script(rev("B").Digest, findings(finding("RZ-CFG-040", 3, "kind Plugin is not served by this release")))
+	r.comp.script(rev("B").Digest, findings(finding("RZ-CFG-040", 3, "kind AIModel is not served by this release")))
 	r.start()
 	r.booted()
 	r.l.Offer(load(result("B")))
@@ -49,7 +49,7 @@ func TestRejectedRevisionKeepsServing(t *testing.T) {
 	if rec.level != 4 || rec.attrs["code"] != "RZ-CFG-040" || rec.attrs["diagnostics"] != int64(1) || rec.attrs["revision"] != rev("B").Digest.Short() {
 		t.Errorf("record %+v", rec)
 	}
-	if f, ok := rec.attrs["findings"].(diag.List); !ok || len(f) != 1 || string(f[0].AppendText(nil)) != "ruralz.yaml:3:1 error RZ-CFG-040: kind Plugin is not served by this release" {
+	if f, ok := rec.attrs["findings"].(diag.List); !ok || len(f) != 1 || string(f[0].AppendText(nil)) != "ruralz.yaml:3:1 error RZ-CFG-040: kind AIModel is not served by this release" {
 		t.Errorf("findings %#v", rec.attrs["findings"])
 	}
 	lr := r.l.Snapshots().LastRejected
@@ -255,7 +255,7 @@ func TestRejectionRecordsReadBack(t *testing.T) {
 // the step's first error's and its warnings make it no more transient.
 func TestRejectionAfterDigestKeepsWarnings(t *testing.T) {
 	r := newRig(t)
-	served := finding("RZ-CFG-040", 3, "kind Plugin is not served by this release")
+	served := finding("RZ-CFG-040", 3, "kind AIModel is not served by this release")
 	r.comp.script(rev("B").Digest, findings(served))
 	r.start()
 	r.booted()

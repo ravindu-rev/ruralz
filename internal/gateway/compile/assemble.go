@@ -151,6 +151,21 @@ func (b *build) result() *Compiled {
 	return &Compiled{
 		Snapshot: s, Secrets: b.secrets, Upstreams: b.set, Warnings: b.warnings,
 		UpstreamConnections: b.upstreamConns, resolver: b.c.d.Secrets, opened: b.opened,
-		artifacts: b.artifacts, retainer: retainer,
+		artifacts: append(slices.Clone(b.artifacts), pluginImages(b.v.Bundle)...), retainer: retainer,
 	}
+}
+
+// pluginImages returns the image of every Plugin of b, in canonical order:
+// the Plugin artifacts the cache keeps beside the policy artifacts.
+func pluginImages(b *hub.Bundle) []string {
+	var out []string
+	for _, r := range b.Resources() {
+		if r.Kind != v1alpha1.KindPlugin {
+			continue
+		}
+		if pl, ok := hub.Object[v1alpha1.Plugin](r); ok && pl != nil {
+			out = append(out, pl.Spec.Image)
+		}
+	}
+	return out
 }

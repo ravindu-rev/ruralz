@@ -3111,7 +3111,7 @@
     },
     "PluginSpec": {
       "additionalProperties": false,
-      "description": "PluginSpec is the spec of a Plugin. Planned (M2).",
+      "description": "PluginSpec is the spec of a Plugin.",
       "properties": {
         "abi": {
           "$ref": "#/$defs/PluginABI",

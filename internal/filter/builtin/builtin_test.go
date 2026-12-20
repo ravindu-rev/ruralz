@@ -27,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/quota"
 	"github.com/ravindu-rev/ruralz/internal/filter/ratelimit"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -81,7 +82,7 @@ func TestNewComponents(t *testing.T) {
 	}
 	want := []string{
 		"jwks", basic.ComponentName, geoip.ComponentName, ratelimit.TableName, quota.CacheName,
-		revalidate.ComponentName, upstreamcred.ComponentName,
+		revalidate.ComponentName, upstreamcred.ComponentName, pluginhost.ComponentName,
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("Components = %q, want %q", names, want)

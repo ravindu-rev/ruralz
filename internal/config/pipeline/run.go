@@ -276,6 +276,11 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return err
 	}
 	keep.add(stageJ, len(jds), eds)
+	rds, err := p.pluginRules(ctx, b, in.files, vres.AcceptedConfigs)
+	if err != nil {
+		return err
+	}
+	keep.add(stageJ, len(jds)+1, rds)
 	if keep.full() {
 		res.stop(keep)
 		return nil

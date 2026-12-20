@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -77,7 +78,7 @@ func enginePipeline(t *testing.T, e hub.Engine) *pipeline.Pipeline {
 		t.Fatal(err)
 	}
 	p, err := pipeline.New(pipeline.Options{
-		Checks: hub.Checks{}, Engines: hub.Engines{v1alpha1.PolicyTypeAuthzOPA: e}, CEL: tc.cel, Workers: 1,
+		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{v1alpha1.PolicyTypeAuthzOPA: e}, CEL: tc.cel, Workers: 1,
 		Schemas: tc.pipe.Schemas(),
 	})
 	if err != nil {

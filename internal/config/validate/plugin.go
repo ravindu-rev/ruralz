@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -22,9 +23,9 @@ import (
 // plugin checks a Plugin: spec.image ends in "@sha256:" and 64 lower-case
 // hexadecimal characters (revision.Parse), so every Node fetches the
 // bytes the Revision names (RZ-CFG-021); the tag is informational; and its
-// configSchema's key declarations (pluginMarkers). The config of a
-// plugin Policy is checked against the Plugin's configSchema with the
-// plugin Policy, Planned (M2).
+// configSchema's markers and rules (pluginMarkers). The configSchema's
+// JSON Schema and the configs of the plugin Policies naming the Plugin
+// are checked after every resource (checkPluginConfigs).
 func (u *unit) plugin() {
 	p, ok := hub.Object[v1alpha1.Plugin](u.r)
 	if !ok || p == nil {
@@ -108,15 +109,119 @@ func (u *unit) pluginSecrets(p *v1alpha1.Policy) {
 	}
 }
 
-// pluginMarkers reports a configSchema whose markers the host cannot
-// honor (RZ-CFG-021, the configSchema rule): an x-ruralz-secret other than
-// true, or an x-ruralz-key with an unknown JWA algorithm or operations its
-// keys do not support.
+// pluginMarkers reports a configSchema whose markers or rules the host
+// cannot honor (RZ-CFG-021, configschema.Read): a malformed marker, a
+// malformed x-ruralz-validations, or one of the three keywords where the
+// host would not honor it.
 func (u *unit) pluginMarkers(p *v1alpha1.Plugin) {
-	if _, err := configschema.Fields(p.Spec.ConfigSchema); err != nil {
-		u.report(CodePlugin, specPath(diag.Field("configSchema")), "Plugin "+quote(p.Metadata.Name)+" configSchema: "+err.Error(),
-			"mark a secret field x-ruralz-secret: true and a key field x-ruralz-key: {algorithm: <JWA>, operations: [sign, verify] or [hmac]}", nil)
+	_, err := configschema.Read(p.Spec.ConfigSchema)
+	if err == nil {
+		return
 	}
+	hint := "mark a secret field x-ruralz-secret: true and a key field x-ruralz-key: {algorithm: <JWA>, operations: [sign, verify] or [hmac]}"
+	switch {
+	case errors.Is(err, configschema.ErrPlacement):
+		hint = "state markers and x-ruralz-validations on the root or under properties, items and additionalProperties, not inside a marked field"
+	case errors.Is(err, configschema.ErrRule):
+		hint = "write x-ruralz-validations as a list of {rule: <CEL over self>, message: <text>}"
+	}
+	u.report(CodePlugin, specPath(diag.Field("configSchema")), "Plugin "+quote(p.Metadata.Name)+" configSchema: "+err.Error(), hint, nil)
+}
+
+// checkPluginConfigs checks Plugin configSchemas and plugin Policy configs
+// with v's ConfigSchemas (RZ-CFG-021), after every resource, and records
+// in accepted the plugin Policies whose config its Plugin's configSchema
+// accepts, those whose rules stage J then decides. Without ConfigSchemas
+// every config of a Plugin whose configSchema reads counts as accepted.
+// Each Plugin
+// whose configSchema reads (configschema.Read) compiles once, its marked
+// fields' schemas waived (configschema.Waive): offline such a field holds
+// its {secretRef: ...}, and its own schema applies on the Node to the
+// value it resolves. A configSchema that does not compile is the
+// Plugin's finding, at each offending keyword; the config of each plugin
+// Policy naming a Plugin whose configSchema compiled is then validated
+// against it, a refused one the Policy's finding at spec.config, naming
+// the configSchema keyword that fails.
+func (v *Validator) checkPluginConfigs(ix *bundleIndex, l locator, out *sink, accepted map[string]bool) {
+	compiled := map[string]hub.ConfigSchema{}
+	readable := map[string]bool{}
+	for _, r := range ix.resources {
+		if r == nil || r.Kind != v1alpha1.KindPlugin {
+			continue
+		}
+		pl, ok := hub.Object[v1alpha1.Plugin](r)
+		if !ok || pl == nil || pl.Spec.ConfigSchema == nil {
+			continue
+		}
+		layout, err := configschema.Read(pl.Spec.ConfigSchema)
+		if err != nil {
+			continue
+		}
+		if v.schemas == nil {
+			readable[pl.Metadata.Name] = true
+			continue
+		}
+		doc := configschema.Waive(pl.Spec.ConfigSchema, layout.Fields)
+		s, issues := v.schemas.Compile(doc)
+		for _, is := range issues {
+			path := append(specPath(diag.Field("configSchema")), diag.PointerPath(doc, is.Pointer)...)
+			at := "configSchema"
+			if is.Pointer != "" {
+				at += is.Pointer
+			}
+			out.add(diag.Diagnostic{
+				Code: CodePlugin, Severity: diag.SeverityError, Resource: r.ResourceID(), Path: path,
+				Location: l.position(r, deepestNode(r, path)),
+				Message:  "Plugin " + quote(pl.Metadata.Name) + " " + at + " does not compile: " + is.Message,
+				Hint:     "write configSchema as JSON Schema draft 2020-12 within the rules of validation.json-schema schemas",
+			})
+		}
+		if len(issues) == 0 && s != nil {
+			compiled[pl.Metadata.Name] = s
+		}
+	}
+	for _, r := range ix.resources {
+		p, ok := hub.Object[v1alpha1.Policy](r)
+		if !ok || p == nil || p.Spec.Type != v1alpha1.PolicyTypePlugin {
+			continue
+		}
+		if readable[p.Spec.Plugin] {
+			accepted[p.Metadata.Name] = true
+			continue
+		}
+		s, ok := compiled[p.Spec.Plugin]
+		if !ok {
+			continue
+		}
+		cfg := map[string]any{}
+		if c, ok := r.Config.(*v1alpha1.PluginConfig); ok && c != nil {
+			cfg = map[string]any(*c)
+		}
+		kw, valid := s.Validate(cfg)
+		if valid {
+			accepted[p.Metadata.Name] = true
+			continue
+		}
+		path := specPath(diag.Field("config"))
+		out.add(diag.Diagnostic{
+			Code: CodePlugin, Severity: diag.SeverityError, Resource: r.ResourceID(), Path: path,
+			Location: l.position(r, deepestNode(r, path)),
+			Message: "plugin Policy " + quote(p.Metadata.Name) + " config does not satisfy Plugin " + quote(p.Spec.Plugin) +
+				" configSchema: keyword configSchema" + kw + " fails",
+			Hint: "change config so that Plugin " + quote(p.Spec.Plugin) + "'s configSchema accepts it",
+		})
+	}
+}
+
+// deepestNode returns the tree position of the longest prefix of path
+// that r's tree holds, or of r itself.
+func deepestNode(r *hub.Resource, path diag.Path) tree.Pos {
+	for n := len(path); n > 0; n-- {
+		if node, ok := r.Tree.At(path[:n]); ok && node != nil {
+			return node.Pos
+		}
+	}
+	return r.Tree.Pos
 }
 
 // Plugin pool sizing that stage H checks offline, the targets of

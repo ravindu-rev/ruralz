@@ -1,0 +1,1 @@
+ruralz.yaml:38:5 error RZ-CFG-021 Policy/geo-block-default spec.config: plugin Policy "geo-block-default" config does not satisfy Plugin "geo-block" configSchema: keyword configSchema/properties/denyCountries/items/pattern fails (change config so that Plugin "geo-block"'s configSchema accepts it)

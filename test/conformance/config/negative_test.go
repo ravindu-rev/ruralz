@@ -53,7 +53,7 @@ func offlineStages() map[string]string {
 		"RZ-CFG-018": "I",
 		"RZ-CFG-019": "I",
 		"RZ-CFG-020": "I",
-		"RZ-CFG-021": "H",
+		"RZ-CFG-021": "HJ",
 		"RZ-CFG-022": "C",
 		"RZ-CFG-023": "H",
 		"RZ-CFG-025": "G",
@@ -101,11 +101,10 @@ type exemption struct {
 	milestone string
 }
 
-// exemptions returns the suite's exempt list.
+// exemptions returns the suite's exempt list, empty while every offline
+// rule has a fixture.
 func exemptions() []exemption {
-	return []exemption{
-		{"RZ-CFG-021", v1alpha1.KindPolicy, "the configSchema half: a plugin Policy config that violates its Plugin's configSchema", "M2"},
-	}
+	return nil
 }
 
 // sources returns the values of a fixture's source: where the position of

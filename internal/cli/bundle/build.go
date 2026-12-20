@@ -13,10 +13,10 @@ import (
 
 // buildHelp is the paragraph of ruralz bundle build --help.
 const buildHelp = `Builds the Revision of one Environment and prints rev-<12 hex> and its full
-digest. The online stage runs unless --offline is set: it fetches the policy
-artifact of each authz.opa and authz.cedar Policy by digest, verified under the
-plugins policy of --trust-policy-file, and compiles it; fetching Plugin
-artifacts is Planned (M2), so a Bundle that holds a Plugin needs --offline.
+digest. The online stage runs unless --offline is set: it fetches each Plugin
+artifact and the policy artifact of each authz.opa and authz.cedar Policy by
+digest, verified under the plugins policy of --trust-policy-file, checks each
+Plugin as a Node activates it, rz_configure included, and compiles each policy.
 --output-file receives the ruralz.canonical.v1 content, which hashes to the
 digest.`
 
@@ -70,10 +70,11 @@ func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	}
 	opts := c.opts
 	if !c.offline {
-		var err error
-		if opts.artifacts, err = c.registry.PolicyArtifacts(ctx, opts.env); err != nil {
+		f, err := opts.fetchers(ctx, &c.registry)
+		if err != nil {
 			return err
 		}
+		opts.artifacts, opts.plugins = f.Policies, f.Plugins
 	}
 	inv, err := start(sio, opts)
 	if err != nil {

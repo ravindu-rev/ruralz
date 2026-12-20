@@ -332,7 +332,7 @@ func TestTableSpecRows(t *testing.T) {
 		v1alpha1.PolicyTypeAITokenBudget:   {phase.ClassAdmission, phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnLog), 0, scG, SlotName, closed, false, false},
 		v1alpha1.PolicyTypeAISemanticCache: {phase.ClassCache, phase.Of(phase.OnRequestBody, phase.OnResponse), 0, scR, "semantic-cache", open, false, false},
 		v1alpha1.PolicyTypeAIGuardrail:     {phase.ClassValidation, phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse), 0, scG, SlotName, closed, false, false},
-		v1alpha1.PolicyTypePlugin:          {phase.ClassCustom, 0, 0, scGRU, SlotName, closed, false, false},
+		v1alpha1.PolicyTypePlugin:          {phase.ClassCustom, 0, 0, scGRU, SlotName, closed, false, true},
 	}
 	reg := New()
 	if len(tests) != len(reg.Entries()) {
@@ -355,14 +355,14 @@ func TestTableSpecRows(t *testing.T) {
 	}
 }
 
-// TestServedSet: RZ-CFG-040 applies to exactly plugin and ai.*;
-// auth.jwt-sign, authz.opa, authz.cedar, authz.geoip and
-// auth.upstream-sigv4, of the milestone in progress, are served with the
-// M1 types since their Filters are built.
+// TestServedSet: RZ-CFG-040 applies to exactly ai.*; auth.jwt-sign,
+// authz.opa, authz.cedar, authz.geoip, auth.upstream-sigv4 and plugin, of
+// the milestone in progress, are served with the M1 types since their
+// Filters are built.
 func TestServedSet(t *testing.T) {
 	unserved := []v1alpha1.PolicyType{
 		v1alpha1.PolicyTypeAITokenBudget,
-		v1alpha1.PolicyTypeAISemanticCache, v1alpha1.PolicyTypeAIGuardrail, v1alpha1.PolicyTypePlugin,
+		v1alpha1.PolicyTypeAISemanticCache, v1alpha1.PolicyTypeAIGuardrail,
 	}
 	served := []v1alpha1.PolicyType{
 		v1alpha1.PolicyTypeAuthJWT, v1alpha1.PolicyTypeAuthAPIKey, v1alpha1.PolicyTypeAuthBasic,
@@ -371,7 +371,7 @@ func TestServedSet(t *testing.T) {
 		v1alpha1.PolicyTypeRateLimit, v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeValidationJSONSchema,
 		v1alpha1.PolicyTypeCORS, v1alpha1.PolicyTypeCache, v1alpha1.PolicyTypeHeaders,
 		v1alpha1.PolicyTypeTransformRequest, v1alpha1.PolicyTypeTransformResponse,
-		v1alpha1.PolicyTypeAuthUpstreamOAuth2, v1alpha1.PolicyTypeAuthUpstreamSigV4,
+		v1alpha1.PolicyTypeAuthUpstreamOAuth2, v1alpha1.PolicyTypeAuthUpstreamSigV4, v1alpha1.PolicyTypePlugin,
 	}
 	reg := New()
 	if len(served)+len(unserved) != len(reg.Types()) {

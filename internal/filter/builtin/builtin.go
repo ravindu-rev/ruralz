@@ -32,8 +32,8 @@ import (
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/apikey"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/basic"
@@ -113,6 +113,10 @@ type Options struct {
 	// PluginSource fetches Plugin artifacts by digest, verified; nil fails
 	// every Plugin with RZ-CFG-028 (artifact unavailable).
 	PluginSource pluginhost.Source
+	// CEL compiles the x-ruralz-validations rules of Plugin configSchemas,
+	// which every plugin Policy's resolved config meets before
+	// rz_configure; nil refuses a configSchema with rules.
+	CEL expr.Compiler
 	// Environment is the Node's Environment name, the rzplg: namespace of
 	// its Plugins' State Store keys.
 	Environment string
@@ -218,14 +222,9 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeTransformResponse:    response.Factory{},
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2:   upstreamoauth2.Factory{Registry: creds, Guard: o.Guard, TLS: o.TLS},
 		v1alpha1.PolicyTypeAuthUpstreamSigV4:    upstreamsigv4.Factory{Credentials: aws.For},
+		v1alpha1.PolicyTypePlugin:               pluginhost.Factory{Engine: plugins, Environment: o.Environment, CEL: o.CEL},
 	}
-	components := []filter.Component{keys, throttle, geo, limits, denials, workers, creds}
-	// The plugin type joins the table, with the Plugin host, once the
-	// release serves it (internal/config/registry).
-	if registry.New().Served(v1alpha1.PolicyTypePlugin) {
-		factories[v1alpha1.PolicyTypePlugin] = pluginhost.Factory{Engine: plugins, Environment: o.Environment}
-		components = append(components, plugins)
-	}
+	components := []filter.Component{keys, throttle, geo, limits, denials, workers, creds, plugins}
 	return filter.NewRegistry(factories, components...), nil
 }
 

@@ -212,7 +212,7 @@ func newAllocNode(tb testing.TB) *allocNode {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	pipe, err := pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: celc})
+	pipe, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc})
 	if err != nil {
 		tb.Fatal(err)
 	}

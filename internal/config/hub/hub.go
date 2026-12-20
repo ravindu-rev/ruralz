@@ -326,6 +326,36 @@ const DestinationStateStore = "state-store"
 // does) or opens a connection.
 type PolicyCheck func(r *Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic))
 
+// ConfigSchemas compiles the JSON Schema of Plugin configSchemas: stage H
+// refuses a configSchema no Node compiles and checks each plugin Policy's
+// config against its Plugin's, with RZ-CFG-021. Each binary passes
+// internal/filter/builtin/checks.ConfigSchemas(), which compiles under the
+// rules of validation.json-schema's schemas, so internal/config never
+// imports internal/filter. Implementations are safe for concurrent use.
+type ConfigSchemas interface {
+	// Compile compiles doc, a configSchema whose marked fields
+	// configschema.Waive set to true. It returns nil and the issues, at
+	// JSON Pointers into doc, when doc does not compile.
+	Compile(doc map[string]any) (ConfigSchema, []SchemaIssue)
+}
+
+// ConfigSchema is a compiled configSchema, safe for concurrent use.
+type ConfigSchema interface {
+	// Validate validates v, a decoded config with json.Number numbers. On
+	// failure it returns the JSON Pointer, into the compiled document, of
+	// the keyword of the first failing leaf, "" for the root.
+	Validate(v any) (keywordLocation string, ok bool)
+}
+
+// SchemaIssue is one reason a configSchema does not compile.
+type SchemaIssue struct {
+	// Pointer is the RFC 6901 JSON Pointer of the offending location in
+	// the document; "" is the document itself.
+	Pointer string
+	// Message is one line of operator-facing text.
+	Message string
+}
+
 // Checks maps a Policy type to its offline check; a type without one is
 // absent. Each binary passes internal/filter/builtin/checks.Table() to the
 // pipeline, so internal/config never imports internal/filter.

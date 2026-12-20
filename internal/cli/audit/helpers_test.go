@@ -25,7 +25,7 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	now := func() time.Time { return time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC) }
-	return pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: c, Workers: 2, Now: now})
+	return pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 2, Now: now})
 })
 
 // audited runs the one-file Bundle of docs through the pipeline and

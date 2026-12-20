@@ -105,14 +105,15 @@ func registryDialer(registry string, guard *egress.Guard) func(ctx context.Conte
 	}
 }
 
-// policyArtifacts builds the store of the policy artifacts of authz.opa and
-// authz.cedar Policies (internal/gateway/artifact): in file mode it pulls
-// with RURALZ_REGISTRY_AUTH_FILE's credentials, every connection through
-// the egress guard and RURALZ_FETCH_ALLOW, since a Bundle names these
+// artifactStore builds the store of the Plugin artifacts and of the
+// policy artifacts of authz.opa and authz.cedar Policies
+// (internal/gateway/artifact): in file mode it pulls with
+// RURALZ_REGISTRY_AUTH_FILE's credentials, every connection through the
+// egress guard and RURALZ_FETCH_ALLOW, since a Bundle names these
 // registries, and verifies under the trust policy file's plugins policy,
 // which without the file trusts nothing. A plugins policy of mode off
 // raises plugin_signature_off.
-func (n *node) policyArtifacts(ctx context.Context, guard *egress.Guard) (*artifact.Store, error) {
+func (n *node) artifactStore(ctx context.Context, guard *egress.Guard) (*artifact.Store, error) {
 	s, clk, rt := n.s, n.clk, n.rt
 	policy := signing.Policy{Mode: signing.ModeEnforce}
 	if s.TrustPolicy != nil {
@@ -121,7 +122,7 @@ func (n *node) policyArtifacts(ctx context.Context, guard *egress.Guard) (*artif
 	var v *signing.SigstoreVerifier
 	if policy.Mode == signing.ModeOff {
 		rt.SetDegraded(catalog.ReasonPluginSignatureOff, trustPolicySource, true)
-		n.log.WarnContext(ctx, "policy artifact signatures are not verified: the trust policy's plugins mode is off",
+		n.log.WarnContext(ctx, "Plugin and policy artifact signatures are not verified: the trust policy's plugins mode is off",
 			catalog.KeyReason, catalog.ReasonPluginSignatureOff.String())
 	} else {
 		var err error

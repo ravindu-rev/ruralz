@@ -1,0 +1,1 @@
+ruralz.yaml:23:15 error RZ-CFG-014 Plugin/geo-block spec.configSchema.x-ruralz-validations[0].rule: Plugin "geo-block" configSchema/x-ruralz-validations/0: CEL x-ruralz-validations[].rule: undeclared reference to 'request' (x-ruralz-validations[].rule has self)

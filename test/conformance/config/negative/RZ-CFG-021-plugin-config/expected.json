@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-021",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 38,
+    "column": 5,
+    "resource": {
+      "kind": "Policy",
+      "name": "geo-block-default"
+    },
+    "path": [
+      "spec",
+      "config"
+    ],
+    "message": "plugin Policy \"geo-block-default\" config does not satisfy Plugin \"geo-block\" configSchema: keyword configSchema/properties/denyCountries/items/pattern fails",
+    "hint": "change config so that Plugin \"geo-block\"'s configSchema accepts it"
+  }
+]

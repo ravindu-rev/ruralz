@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sync"
 
 	"github.com/tetratelabs/wazero"
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -236,6 +238,51 @@ func (e *Engine) drop(ctx context.Context, d *digestEntry) {
 	if last {
 		d.close(ctx)
 	}
+}
+
+// revisionCodeKey keys a snapshot's accounted compiled code in its
+// filter.Shared.
+type revisionCodeKey struct{}
+
+// revisionCode is the accounted compiled code of the distinct digests the
+// plugin Policies of one snapshot build.
+type revisionCode struct {
+	mu    sync.Mutex
+	seen  map[revision.Digest]bool
+	total int64
+}
+
+// addRevisionCode counts d's accounted code once per snapshot and fails
+// once the snapshot's Plugins pass the compiled-code limit per Node
+// (RZ-CFG-049, deterministic): the Revision's accounted code alone, over
+// the distinct digests of the Plugins its chains run, computed alike by
+// the online stage (Checker). Builds run in parallel, so the Build that
+// passes the limit fails the activation, whichever it is. Without shared
+// state, as in a test, d counts alone.
+func addRevisionCode(shared filter.Shared, d *digestEntry) error {
+	total := d.accounted
+	if shared != nil {
+		v, err := shared.Get(revisionCodeKey{}, func() (any, error) {
+			return &revisionCode{seen: map[revision.Digest]bool{}}, nil
+		})
+		if err != nil {
+			return err
+		}
+		rc, _ := v.(*revisionCode)
+		if rc != nil {
+			rc.mu.Lock()
+			if !rc.seen[d.digest] {
+				rc.seen[d.digest] = true
+				rc.total += d.accounted
+			}
+			total = rc.total
+			rc.mu.Unlock()
+		}
+	}
+	if total > compiledCodeLimit {
+		return fail(CodeCompiledLimit, "the Revision's Plugins account for %d bytes of compiled code, above the %d-byte limit per Node", total, compiledCodeLimit)
+	}
+	return nil
 }
 
 // checkCode checks the compiled-code limit for a Revision whose Plugins'

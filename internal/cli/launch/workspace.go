@@ -78,6 +78,10 @@ func (w *Workspace) DataDir() string { return filepath.Join(w.root, DataDir) }
 // SecretRoot returns the private RURALZ_SECRET_ROOT of secret overrides.
 func (w *Workspace) SecretRoot() string { return filepath.Join(w.root, SecretDir) }
 
+// TrustPolicyFile returns the path of the trust policy file a launch may
+// give the child (ruralz dev run, signing.WarnPlugins).
+func (w *Workspace) TrustPolicyFile() string { return filepath.Join(w.root, TrustPolicyFile) }
+
 // TokenFile returns the operator token file, RURALZ_ADMIN_TOKEN_FILE.
 func (w *Workspace) TokenFile() string { return filepath.Join(w.root, TokenFile) }
 

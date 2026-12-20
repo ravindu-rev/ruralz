@@ -78,7 +78,7 @@ func revisionDigest(t *testing.T) func([]byte) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: celc, Now: epoch})
+	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: epoch})
 	if err != nil {
 		t.Fatal(err)
 	}

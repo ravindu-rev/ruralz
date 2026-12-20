@@ -55,9 +55,8 @@
 // "file:line:column severity code Kind/name path: message", or with
 // --output json one JSON array of diagnostics, [] when clean. It exits 1
 // when a diagnostic is an error and 0 otherwise, warnings included.
-// --online adds the online stage, which fails each Plugin with RZ-CFG-028
-// until fetching Plugin artifacts ships, Planned (M2), and passes a Bundle
-// without Plugins.
+// --online adds the online stage, which fetches and checks each Plugin
+// artifact and policy artifact as ruralz bundle build does.
 //
 // # ruralz bundle render
 //
@@ -178,6 +177,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 )
 
 // Options are the dependencies of the bundle commands. The zero value is
@@ -202,13 +202,27 @@ type Options struct {
 	// pipelineFunc builds the configuration pipeline of one run; nil is
 	// newPipeline. Tests set it.
 	pipelineFunc func(o Options) (*pipeline.Pipeline, error)
-	// artifacts fetches policy artifacts for the online stage of a run
-	// that has one (ruralz bundle build, ruralz bundle validate --online);
-	// nil without one.
+	// artifacts and plugins fetch policy and Plugin artifacts for the
+	// online stage of a run that has one (ruralz bundle build, ruralz
+	// bundle validate --online); nil without one.
 	artifacts hub.PolicyArtifacts
+	plugins   hub.PluginArtifacts
 	// env reads the environment and home directory the registry flags
 	// use; the zero Env reads the process's. Tests set it.
 	env ociclient.Env
+	// fetchersFunc returns the online stage's artifact fetches; nil reads
+	// the registry flags (ociclient.Flags.Fetchers). Tests set it, so no
+	// test reaches a registry on the network.
+	fetchersFunc func(ctx context.Context) (ociclient.Fetchers, error)
+}
+
+// fetchers returns the online stage's artifact fetches: the test hook's,
+// or those of the registry flags fl.
+func (o Options) fetchers(ctx context.Context, fl *ociclient.Flags) (ociclient.Fetchers, error) {
+	if o.fetchersFunc != nil {
+		return o.fetchersFunc(ctx)
+	}
+	return fl.Fetchers(ctx, o.env)
 }
 
 // timer returns the configured clock, or the real one.
@@ -273,7 +287,8 @@ func newPipeline(o Options) (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	return pipeline.New(pipeline.Options{
-		Checks: checks.Table(), Engines: checks.Engines(), PolicyArtifacts: o.artifacts, CEL: c,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), PolicyArtifacts: o.artifacts,
+		PluginArtifacts: o.plugins, Plugins: pluginhost.Checker{Clock: o.timer()}, CEL: c,
 		Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
 	})
 }

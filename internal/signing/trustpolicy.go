@@ -233,3 +233,46 @@ func validEnvironment(s string) bool {
 	}
 	return true
 }
+
+// WarnPlugins returns the trust policy file ruralz dev run gives the
+// ruralzd it launches, in JSON (docs/reference/01-cli-and-api-surface.md
+// "Plugin, AI and development verbs"): the file at path, decoded and
+// checked for unknown keys as a Node decodes it, with its plugins policy's
+// mode set to warn, a plugins policy added when it has none, and its
+// trustedRoot and keys[] paths made absolute against the file's directory,
+// since the copy lives elsewhere; with an empty path, a file holding only
+// plugins: {mode: warn}. The Node reads the copy at start, so whatever
+// else the file gets wrong still refuses it there.
+func WarnPlugins(ctx context.Context, path string) ([]byte, error) {
+	doc := &trustPolicyDocument{}
+	if path != "" {
+		data, err := os.ReadFile(path) //nolint:gosec // G304: the trust policy file the developer names in RURALZ_TRUST_POLICY_FILE.
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrTrustPolicyFile, err)
+		}
+		if doc, err = decodeTrustPolicy(ctx, data, path); err != nil {
+			return nil, err
+		}
+		dir := filepath.Dir(path)
+		abs := func(p string) string {
+			if p == "" || filepath.IsAbs(p) {
+				return p
+			}
+			return filepath.Join(dir, p)
+		}
+		doc.TrustedRoot = abs(doc.TrustedRoot)
+		for _, pd := range []*policyDocument{doc.Revisions, doc.Plugins} {
+			if pd == nil {
+				continue
+			}
+			for i, k := range pd.Keys {
+				pd.Keys[i] = abs(k)
+			}
+		}
+	}
+	if doc.Plugins == nil {
+		doc.Plugins = &policyDocument{}
+	}
+	doc.Plugins.Mode = "warn"
+	return json.Marshal(doc)
+}

@@ -56,10 +56,11 @@ func (c *validateCommand) Run(ctx context.Context, sio command.IO, args []string
 	}
 	opts := c.opts
 	if c.online {
-		var err error
-		if opts.artifacts, err = c.registry.PolicyArtifacts(ctx, opts.env); err != nil {
+		f, err := opts.fetchers(ctx, &c.registry)
+		if err != nil {
 			return err
 		}
+		opts.artifacts, opts.plugins = f.Policies, f.Plugins
 	}
 	inv, err := start(sio, opts)
 	if err != nil {

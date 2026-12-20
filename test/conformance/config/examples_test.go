@@ -801,8 +801,6 @@ func TestExampleBundlesServedInM1(t *testing.T) {
 		`ai/models.yaml:2:7 error RZ-CFG-040 AIModel/support-chat kind: kind "AIModel" is not served by this release (Planned (M3))`,
 		`ai/providers.yaml:2:7 error RZ-CFG-040 AIProvider/anthropic-prod kind: kind "AIProvider" is not served by this release (Planned (M3))`,
 		`ai/providers.yaml:21:7 error RZ-CFG-040 AIProvider/openai-prod kind: kind "AIProvider" is not served by this release (Planned (M3))`,
-		`plugins/geo-block.yaml:2:7 error RZ-CFG-040 Plugin/geo-block kind: kind "Plugin" is not served by this release (Planned (M2))`,
-		`plugins/geo-block.yaml:25:9 error RZ-CFG-040 Policy/geo-block-default spec.type: Policy type "plugin" is not served by this release (Planned (M2))`,
 		`policies/common.yaml:65:9 error RZ-CFG-040 Policy/token-budget-partner spec.type: Policy type "ai.token-budget" is not served by this release (Planned (M3))`,
 		`policies/common.yaml:75:9 error RZ-CFG-040 Policy/semantic-cache-support spec.type: Policy type "ai.semantic-cache" is not served by this release (Planned (M3))`,
 		`routes/cart-grpc.yaml:9:7 error RZ-CFG-040 Route/cart-grpc spec.match.grpc: field "grpc" is not served by this release (Planned (M3))`,

@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -36,6 +37,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/identity"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -62,7 +64,7 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: c, Workers: 1})
+	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 1})
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +133,7 @@ func newHarness(tb testing.TB) *harness {
 		tb.Fatal(err)
 	}
 	clk := clocktest.New(t0)
-	filters, err := New(Options{Clock: clk, Entropy: zeros{}, Rand: mrand.NewPCG(1, 2)})
+	filters, err := New(Options{Clock: clk, Entropy: zeros{}, Rand: mrand.NewPCG(1, 2), PluginSource: harnessPlugins{}, CEL: tc.cel})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -158,6 +160,70 @@ func newHarness(tb testing.TB) *harness {
 		tb.Fatal(err)
 	}
 	return &harness{toolchain: tc, reg: registry.New(), filters: filters, clk: clk, ca: ca, crl: crl, keys: keys}
+}
+
+// pluginGuest is the guest of the harness Plugin: it exports
+// rz_on_request_headers, which continues, and accepts every config.
+func pluginGuest() []byte {
+	g := ht.NewGuest()
+	g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	return g.Encode()
+}
+
+// pluginName is the harness Plugin a plugin Policy under test names.
+const pluginName = "pl"
+
+// pluginDoc is the harness Plugin: the guest pinned by its digest, and a
+// configSchema of a mode enum and a limit its rule bounds.
+func pluginDoc() string {
+	return `---
+apiVersion: ruralz/v1alpha1
+kind: Plugin
+metadata:
+  name: ` + pluginName + `
+spec:
+  image: "registry.example/pl@` + revision.Sum(pluginGuest()).String() + `"
+  abi: ruralz.plugin.v1
+  phases: [onRequestHeaders]
+  configSchema:
+    type: object
+    additionalProperties: false
+    properties:
+      mode: {type: string, enum: [allow, deny]}
+      limit: {type: integer}
+    x-ruralz-validations:
+      - rule: "!has(self.limit) || self.limit <= 10"
+        message: "limit is at most 10"
+`
+}
+
+// pluginObject is the typed harness Plugin, for a Build without
+// validation.
+func pluginObject(tb testing.TB) *v1alpha1.Plugin {
+	tb.Helper()
+	return &v1alpha1.Plugin{
+		Metadata: v1alpha1.ObjectMeta{Name: pluginName},
+		Spec: v1alpha1.PluginSpec{
+			Image: "registry.example/pl@" + revision.Sum(pluginGuest()).String(), ABI: v1alpha1.PluginABIV1,
+			Phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders},
+			ConfigSchema: map[string]any{
+				"type": "object", "additionalProperties": false,
+				"properties": map[string]any{
+					"mode":  map[string]any{"type": "string", "enum": []any{"allow", "deny"}},
+					"limit": map[string]any{"type": "integer"},
+				},
+				"x-ruralz-validations": []any{map[string]any{"rule": "!has(self.limit) || self.limit <= 10", "message": "limit is at most 10"}},
+			},
+		},
+	}
+}
+
+// harnessPlugins is the harness's Plugin artifact source: the guest for
+// every image.
+type harnessPlugins struct{}
+
+func (harnessPlugins) Fetch(context.Context, string, revision.Digest) ([]byte, error) {
+	return pluginGuest(), nil
 }
 
 // zeros is an io.Reader of zero bytes: a fixed throttle key.
@@ -255,6 +321,11 @@ spec:
 ` + routePolicies
 	pol := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"` + policyName + `"},` +
 		`"spec":{"type":"` + string(typ) + `","config":` + config + `}}`
+	if typ == v1alpha1.PolicyTypePlugin {
+		pol = `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"` + policyName + `"},` +
+			`"spec":{"type":"plugin","plugin":"` + pluginName + `","filterClass":"authz","failureMode":"closed","config":` + config + `}}`
+		root += pluginDoc()
+	}
 	return fstest.MapFS{
 		"ruralz.yaml": {Data: []byte(root)},
 		"policy.json": {Data: []byte(pol)},
@@ -364,8 +435,18 @@ func (h *harness) buildDecoded(t *testing.T, typ v1alpha1.PolicyType, config str
 		return build{}, false
 	}
 	pol := &v1alpha1.Policy{Metadata: v1alpha1.ObjectMeta{Name: policyName}, Spec: v1alpha1.PolicySpec{Type: typ}}
+	var b *hub.Bundle
+	if typ == v1alpha1.PolicyTypePlugin {
+		class := v1alpha1.FilterClass("authz")
+		pol.Spec.Plugin, pol.Spec.FilterClass = pluginName, &class
+	}
 	h.reg.Materialize(pol)
 	r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindPolicy, Name: policyName}, Object: pol, Config: cfg}
+	if typ == v1alpha1.PolicyTypePlugin {
+		b = hub.NewBundle([]*hub.Resource{
+			{ID: hub.ID{Kind: v1alpha1.KindPlugin, Name: pluginName}, Object: pluginObject(t)}, r,
+		})
+	}
 	phases, err := h.reg.Phases(registry.Attachment{Policy: pol, Config: cfg, Scope: scope}, engineOracle{h.cel, checks.Engines()})
 	if err != nil {
 		e, _ := h.reg.Lookup(typ)
@@ -374,7 +455,7 @@ func (h *harness) buildDecoded(t *testing.T, typ v1alpha1.PolicyType, config str
 			phases = e.UpstreamPhases
 		}
 	}
-	env := h.env(r, pol, cfg, scope, phases, nil, nil, mapStore{})
+	env := h.env(r, pol, cfg, scope, phases, b, nil, mapStore{})
 	return build{scope: scope, err: h.build(t, env)}, true
 }
 

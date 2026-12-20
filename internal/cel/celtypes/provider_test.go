@@ -120,10 +120,11 @@ func TestVariables(t *testing.T) {
 		{expr.VarSteps, "steps", "map(string, ruralz.Step)"},
 		{expr.VarDuration, "duration", "google.protobuf.Duration"},
 		{expr.VarAI, "ai", TypeAI},
+		{expr.VarSelf, "self", "dyn"},
 	}
 	got := Variables(allVars | expr.VarSelf)
 	if len(got) != len(want) {
-		t.Fatalf("Variables = %d entries, want %d (self is not declared in M1)", len(got), len(want))
+		t.Fatalf("Variables = %d entries, want %d", len(got), len(want))
 	}
 	for i, w := range want {
 		g := got[i]

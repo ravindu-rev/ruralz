@@ -81,8 +81,9 @@ import (
 // alone, auth.mtls's subjects rules are the schema's (stage F), a quota
 // config is the schema's and its consumerQuota a cross-resource rule of
 // stage H (RZ-CFG-009), a cache config holds only CEL, which stage J
-// compiles, the ai.* configs register no rule yet, and the plugin
-// configSchema rule ships with the plugin Policy, Planned (M2). Each call
+// compiles, the ai.* configs register no rule yet, and a plugin config's
+// rules are its Plugin's configSchema, which stage H checks with
+// ConfigSchemas and stage J with the configSchema's CEL rules. Each call
 // returns a fresh map, so a caller may keep or change its copy.
 func Table() hub.Checks {
 	return hub.Checks{
@@ -104,6 +105,11 @@ func Table() hub.Checks {
 		v1alpha1.PolicyTypeAuthUpstreamSigV4:    sigv4check.Check,
 	}
 }
+
+// ConfigSchemas returns the compiler of Plugin configSchemas that every
+// binary passes to the pipeline beside Table (pipeline.Options.
+// ConfigSchemas): the rules of validation.json-schema's schemas.
+func ConfigSchemas() hub.ConfigSchemas { return jsonschema.ConfigSchemas{} }
 
 // Engines returns the offline side of each policy engine type, authz.opa
 // and authz.cedar, which every binary passes to the pipeline beside Table:

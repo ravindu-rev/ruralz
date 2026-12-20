@@ -107,6 +107,9 @@ const (
 	SecretDir = "secrets"
 	// TokenFile is the file RURALZ_ADMIN_TOKEN_FILE names.
 	TokenFile = "admin-token"
+	// TrustPolicyFile is the trust policy file ruralz dev run gives the
+	// child, its Plugin trust policy in mode warn.
+	TrustPolicyFile = "trust-policy.json"
 )
 
 // Options are the launcher's dependencies. The zero value is the real

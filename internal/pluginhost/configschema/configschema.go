@@ -72,65 +72,13 @@ type Field struct {
 // ErrMarker reports a marker the configSchema states wrongly.
 var ErrMarker = errors.New("malformed marker")
 
-// Fields returns the fields a configSchema marks, in path order: markers on
-// properties, array items and additionalProperties, at any depth. A
-// malformed marker fails: an x-ruralz-secret other than true, which would
-// leave a mistyped secret field unprotected, or an x-ruralz-key whose
-// algorithm is outside Algorithms or whose operations its keys do not
-// support.
+// Fields returns the fields a configSchema marks, in path order (Read).
 func Fields(schema map[string]any) ([]Field, error) {
-	var out []Field
-	if err := walk(schema, nil, &out); err != nil {
+	l, err := Read(schema)
+	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(out, func(i, j int) bool { return strings.Join(out[i].Path, ".") < strings.Join(out[j].Path, ".") })
-	return out, nil
-}
-
-func walk(schema map[string]any, path []string, out *[]Field) error {
-	if schema == nil {
-		return nil
-	}
-	if v, ok := schema[KeywordSecret]; ok {
-		if b, _ := v.(bool); !b {
-			return fmt.Errorf("%s at %s: %w: the value is not true", KeywordSecret, PathText(path), ErrMarker)
-		}
-		*out = append(*out, Field{Path: slices.Clone(path)})
-		return nil
-	}
-	if v, ok := schema[KeywordKey]; ok {
-		f, err := keyField(v)
-		if err != nil {
-			return fmt.Errorf("%s at %s: %w", KeywordKey, PathText(path), err)
-		}
-		f.Path = slices.Clone(path)
-		*out = append(*out, f)
-		return nil
-	}
-	if props, ok := schema["properties"].(map[string]any); ok {
-		names := make([]string, 0, len(props))
-		for n := range props {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		for _, n := range names {
-			sub, _ := props[n].(map[string]any)
-			if err := walk(sub, append(path, n), out); err != nil {
-				return err
-			}
-		}
-	}
-	if sub, ok := schema["items"].(map[string]any); ok {
-		if err := walk(sub, append(path, "[]"), out); err != nil {
-			return err
-		}
-	}
-	if sub, ok := schema["additionalProperties"].(map[string]any); ok {
-		if err := walk(sub, append(path, "{}"), out); err != nil {
-			return err
-		}
-	}
-	return nil
+	return l.Fields, nil
 }
 
 // keyField reads an x-ruralz-key declaration.

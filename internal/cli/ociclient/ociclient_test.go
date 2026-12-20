@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pluginartifact"
 )
 
 // env is a test environment: variables and a home directory.
@@ -38,11 +39,11 @@ func write(t *testing.T, dir, name, data string) string {
 	return p
 }
 
-// TestPolicyArtifactsSettings covers the flags and their defaults: a
+// TestFetchersSettings covers the flags and their defaults: a
 // missing standard credential file is anonymous, a missing
 // --registry-auth-file or trust policy file exits 2, and the trust policy
 // comes from --trust-policy-file, else RURALZ_TRUST_POLICY_FILE.
-func TestPolicyArtifactsSettings(t *testing.T) {
+func TestFetchersSettings(t *testing.T) {
 	dir := t.TempDir()
 	k := signingtest.NewKey(t)
 	write(t, dir, "plugins.pem", string(k.PublicKeyPEM(t)))
@@ -66,19 +67,23 @@ func TestPolicyArtifactsSettings(t *testing.T) {
 		{"plugins off", Flags{trustFile: write(t, dir, "off.yaml", "plugins: {mode: off}\n")}, nil, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			a, err := tt.fl.PolicyArtifacts(t.Context(), env(tt.vars, home))
+			fs, err := tt.fl.Fetchers(t.Context(), env(tt.vars, home))
 			if !tt.ok {
 				var ee *command.ExitError
 				if !errors.As(err, &ee) || ee.Code != command.ExitNoResult {
-					t.Fatalf("PolicyArtifacts = %v, want exit 2", err)
+					t.Fatalf("Fetchers = %v, want exit 2", err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if f := a.(*fetcher); (f.verifier != nil) != tt.hasV {
+			f := fs.Policies.(*fetcher)
+			if (f.verifier != nil) != tt.hasV {
 				t.Errorf("verifier %v, want one: %v", f.verifier, tt.hasV)
+			}
+			if pf, ok := fs.Plugins.(pluginFetcher); !ok || pf.f != f {
+				t.Errorf("Plugins = %#v, want the same fetcher", fs.Plugins)
 			}
 		})
 	}
@@ -161,5 +166,54 @@ func TestFetch(t *testing.T) {
 	}
 	if _, coded := errcode.CodeOf(err); coded {
 		t.Errorf("a registry answer is coded: %v", err)
+	}
+}
+
+// TestFetchPlugin covers the online stage's Plugin fetch: a signed
+// artifact's guest binary; RZ-CFG-033 for an unsigned one, RZ-CFG-028 for
+// another layout, content of another digest or an image not pinned by
+// digest, RZ-CFG-048 for a binary past the size limit, which is refused
+// before it is fetched; and no code for a registry that does not answer.
+func TestFetchPlugin(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	repo, err := signing.NewRepository(signing.Reference{Registry: s.Host(), Repository: "acme/plugins"}, signing.RegistryOptions{RootCAs: s.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := signingtest.NewKey(t)
+	pk, err := signing.ParsePublicKey(k.PublicKeyPEM(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := signing.NewSigstoreVerifier(signing.Policy{Keys: []*signing.PublicKey{pk}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := pluginFetcher{&fetcher{verifier: v, opts: signing.RegistryOptions{RootCAs: s.RootCAs()}}}
+	ref := func(d signing.Descriptor) string { return s.Host() + "/acme/plugins@" + d.Digest.String() }
+	bin := []byte("\x00asm\x01\x00\x00\x00")
+	got, err := f.Fetch(ctx, ref(pluginartifact.Push(ctx, t, repo, bin, pluginartifact.Options{Sign: k})))
+	if err != nil || string(got) != string(bin) {
+		t.Fatalf("Fetch = %q, %v", got, err)
+	}
+	for name, tt := range map[string]struct {
+		ref  string
+		code string
+	}{
+		"unsigned":       {ref(pluginartifact.Push(ctx, t, repo, []byte("u"), pluginartifact.Options{})), hub.CodePluginSignature},
+		"another layout": {ref(pluginartifact.Push(ctx, t, repo, []byte("l"), pluginartifact.Options{Sign: k, LayerMediaType: "application/octet-stream"})), hub.CodePluginArtifact},
+		"too large":      {ref(pluginartifact.Push(ctx, t, repo, []byte("big"), pluginartifact.Options{Sign: k, LayerSize: hub.MaxPluginBytes + 1})), hub.CodePluginStructure},
+		"not pinned":     {s.Host() + "/acme/plugins:latest", hub.CodePluginArtifact},
+		"malformed":      {"no registry", hub.CodePluginArtifact},
+	} {
+		_, err := f.Fetch(ctx, tt.ref)
+		if code, _ := errcode.CodeOf(err); code != tt.code {
+			t.Errorf("%s: Fetch = %v, want %s", name, err, tt.code)
+		}
+	}
+	_, err = f.Fetch(ctx, s.Host()+"/acme/none@sha256:"+strings.Repeat("a", 64))
+	if _, coded := errcode.CodeOf(err); err == nil || coded {
+		t.Errorf("a missing artifact: %v, want an uncoded registry answer", err)
 	}
 }

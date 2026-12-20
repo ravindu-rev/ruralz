@@ -53,6 +53,7 @@ func TestPlacesTable(t *testing.T) {
 		PlaceSemanticCacheKey:       {PlaceSemanticCacheKey, ResultString, base | VarAI, RuleCacheBypass, "M3"},
 		PlaceCandidateWhen:          {PlaceCandidateWhen, ResultBool, base | VarAI, RuleSkipCandidate, "M3"},
 		PlaceMessagingKey:           {PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
+		PlaceValidationRule:         {PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
 	places := Places()
 	if len(places) != len(want) {
@@ -75,8 +76,8 @@ func TestPlacesTable(t *testing.T) {
 		if p != w {
 			t.Errorf("place %s = %+v (vars %v), want %+v (vars %v)", p.ID, p, p.Vars.Names(), w, w.Vars.Names())
 		}
-		if p.Vars&VarSelf != 0 {
-			t.Errorf("place %s declares self, reserved for M2", p.ID)
+		if p.Vars&VarSelf != 0 && p.ID != PlaceValidationRule {
+			t.Errorf("place %s declares self, which only x-ruralz-validations rules read", p.ID)
 		}
 		got, ok := LookupPlace(p.ID)
 		if !ok || got != p {

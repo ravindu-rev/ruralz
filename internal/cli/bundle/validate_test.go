@@ -269,8 +269,8 @@ func TestDirectoryWithoutRootFile(t *testing.T) {
 	}
 }
 
-// TestValidateOnline: --online fails each Plugin with RZ-CFG-028, the
-// fetch being Planned (M2), and passes a Bundle without Plugins; without
+// TestValidateOnline: --online fails a Plugin whose artifact cannot be
+// fetched with RZ-CFG-028 and passes a Bundle without Plugins; without
 // --online the Plugin passes.
 func TestValidateOnline(t *testing.T) {
 	files := simpleBundle()
@@ -278,7 +278,7 @@ func TestValidateOnline(t *testing.T) {
 	withPlugin := writeBundle(t, files)
 	run(t, "bundle", "validate", withPlugin).want(t, "offline", command.ExitOK, "", "")
 	run(t, "bundle", "validate", "--online", withPlugin).want(t, "--online", command.ExitNegative,
-		`plugins.yaml:1:1 error RZ-CFG-028 Plugin/geo: Plugin "geo" cannot be checked online: fetching Plugin artifacts by digest is Planned (M2)`+"\n", "")
+		`plugins.yaml:6:10 error RZ-CFG-028 Plugin/geo spec.image: Plugin "geo" cannot be fetched: this run has no registry access`+"\n", "")
 	run(t, "bundle", "validate", "--online", writeBundle(t, simpleBundle())).want(t, "--online without Plugins", command.ExitOK, "", "")
 	envs := envFile(t)
 	r := run(t, "bundle", "validate", "--online", "--environments", envs, withPlugin)

@@ -69,6 +69,10 @@ const (
 	PlaceSemanticCacheKey       PlaceID = "ai.semantic-cache config.key"   // validation only until M3
 	PlaceCandidateWhen          PlaceID = "AIModel.spec.candidates[].when" // validation only until M3
 	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key"    // validation only until M4
+	// PlaceValidationRule is the rule of an x-ruralz-validations entry in a
+	// Plugin configSchema: CEL inside a schema the Bundle authors, so the
+	// one place that is no field of the Ruralz schema.
+	PlaceValidationRule PlaceID = "x-ruralz-validations[].rule"
 )
 
 // Result is the result type a place requires.
@@ -100,7 +104,7 @@ const (
 	VarSteps
 	VarDuration
 	VarAI   // declared for validation; evaluated from M3
-	VarSelf // reserved for x-ruralz-validations (M2)
+	VarSelf // the value an x-ruralz-validations rule validates
 )
 
 // VarsBase is request, source, route, consumer, auth and now.
@@ -141,9 +145,11 @@ const (
 	RuleSkipCandidate                       // M3
 	RuleBadGateway                          // M4 messaging: 502
 	// RuleRedirectFails: the Route answers 500 RZ-RT-027, a redirect
-	// without a Location, instead of a Location; the place stays unserved
-	// while it is Planned (M2) (+ruralz:planned).
+	// without a Location, instead of a Location.
 	RuleRedirectFails
+	// RuleValidationFails: the value the rule validates is refused, as
+	// when the rule yields false (RZ-CFG-021 for a Plugin configSchema).
+	RuleValidationFails
 )
 
 // Place describes one CEL place.
@@ -190,6 +196,7 @@ func Places() []Place {
 		{PlaceSemanticCacheKey, ResultString, base | VarAI, RuleCacheBypass, "M3"},
 		{PlaceCandidateWhen, ResultBool, base | VarAI, RuleSkipCandidate, "M3"},
 		{PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
+		{PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
 	slices.SortFunc(out, func(a, b Place) int { return strings.Compare(string(a.ID), string(b.ID)) })
 	return out
@@ -309,6 +316,41 @@ type Program interface {
 	EvalInt(v *Vars) (int64, error)
 	// EvalValue evaluates a dyn place (transform bodies).
 	EvalValue(v *Vars) (Value, error)
+}
+
+// Unknown stands, in a JSON tree a Rule decides, for a value validation
+// cannot see, such as a Plugin config field whose secret the Node alone
+// resolves: an outcome that depends on it is RuleWaits.
+type Unknown struct{}
+
+// RuleOutcome is what a Rule decides about a value.
+type RuleOutcome uint8
+
+// Rule outcomes.
+const (
+	// RuleHolds: the rule yields true.
+	RuleHolds RuleOutcome = iota + 1
+	// RuleFails: the rule yields false, or fails at runtime on a value
+	// without an Unknown; Rule.Decide's error says why.
+	RuleFails
+	// RuleWaits: the outcome depends on an Unknown, so whoever sees the
+	// value decides.
+	RuleWaits
+)
+
+// Rule is a compiled x-ruralz-validations rule (PlaceValidationRule):
+// bool over self, the value under validation. It is immutable and safe
+// for concurrent use, and every evaluation runs under the runtime cost
+// limit, since self has no size cap.
+type Rule interface {
+	// Source returns the rule's text.
+	Source() string
+	// Decide evaluates the rule with self bound to v, a decoded JSON tree
+	// (map[string]any, []any, string, json.Number, bool, nil) whose
+	// values may be Unknown. RuleFails carries an error for a runtime
+	// failure, such as the cost limit, on a value without an Unknown; a
+	// runtime failure on one with an Unknown is RuleWaits.
+	Decide(v any) (RuleOutcome, error)
 }
 
 // ProgramSet is the immutable program set of one snapshot, passed as the
@@ -476,6 +518,11 @@ type Compiler interface {
 	// converted CEL values in c.Prepared, once per snapshot, before any
 	// evaluation reads c, and c must not change afterwards.
 	PrepareConsumer(c *Consumer)
+	// CompileRule compiles an x-ruralz-validations rule at
+	// PlaceValidationRule: parsed, type-checked with self as dyn and
+	// cost-checked at nominal sizes. It returns nil and the findings,
+	// RZ-CFG-014 or RZ-CFG-015, when the rule does not compile.
+	CompileRule(src string) (Rule, []Issue)
 }
 
 // Default CEL sources of Upstream.spec.retries.retryOn and

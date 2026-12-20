@@ -113,6 +113,10 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 	if err != nil {
 		return err
 	}
+	if err := writeWarnTrustPolicy(ctx, sio, ws); err != nil {
+		_ = ws.Remove()
+		return err
+	}
 	notify, stopNotify := c.opts.notify()
 	sigs := make(chan os.Signal, 4)
 	errw := command.NewLineWriter(sio.Stderr)
@@ -193,7 +197,7 @@ func newPipeline(clk clock.Clock) (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	return pipeline.New(pipeline.Options{
-		Checks: checks.Table(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: clk.Now,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: clk.Now,
 	})
 }
 

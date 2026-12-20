@@ -390,7 +390,7 @@ func table() []Entry {
 		},
 		{
 			Type: v1alpha1.PolicyTypePlugin, Class: phase.ClassCustom, ClassFromSpec: true,
-			PhasesFromPlugin: true, Scopes: gru, Slot: SlotName, DefaultFailureMode: closed, Planned: m2,
+			PhasesFromPlugin: true, Scopes: gru, Slot: SlotName, DefaultFailureMode: closed, Served: true, Planned: m2,
 			NewConfig: newConfig[v1alpha1.PluginConfig](), sel: selPlugin,
 		},
 	}

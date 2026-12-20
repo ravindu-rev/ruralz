@@ -369,13 +369,17 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("cel: %w", err)
 	}
-	n.pipe, err = pipeline.New(pipeline.Options{Checks: checks.Table(), Engines: checks.Engines(), CEL: celc, Now: n.p.wall.Now})
+	n.pipe, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: n.p.wall.Now})
 	if err != nil {
 		return fail("configuration pipeline: %w", err)
 	}
+	artifacts, err := n.artifactStore(ctx, guard)
+	if err != nil {
+		return refuse("artifact store: %w", err)
+	}
 	n.filters, err = builtin.New(builtin.Options{
 		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, Guard: guard,
-		GeoIPDatabaseFile: s.GeoIPDatabaseFile, NodeID: n.nodeID.String(),
+		GeoIPDatabaseFile: s.GeoIPDatabaseFile, NodeID: n.nodeID.String(), CEL: celc, PluginSource: artifacts.Plugins(),
 	})
 	if err != nil {
 		return fail("filters: %w", err)
@@ -408,10 +412,6 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	})
 	if err != nil {
 		return fail("replay: %w", err)
-	}
-	artifacts, err := n.policyArtifacts(ctx, guard)
-	if err != nil {
-		return refuse("policy artifacts: %w", err)
 	}
 	compiler, err := compile.New(compile.Deps{
 		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: artifacts,

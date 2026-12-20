@@ -143,11 +143,11 @@ spec:
   protocol: http
   discovery: {type: dns, service: orders.internal, port: 80}
 `, nil},
-		{"plugin kind", `apiVersion: ruralz/v1alpha1
+		{"a served Plugin kind", `apiVersion: ruralz/v1alpha1
 kind: Plugin
 metadata: {name: p}
 spec: {image: "registry.example/p@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
-`, []string{`gw.yaml:2:7 error RZ-CFG-040 Plugin/p kind: kind "Plugin" is not served by this release (Planned (M2))`}},
+`, nil},
 		{"ai provider kind", `apiVersion: ruralz/v1alpha1
 kind: AIProvider
 metadata: {name: p}

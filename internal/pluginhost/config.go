@@ -14,11 +14,13 @@ import (
 
 // configured is a pool's configured state: the rz_configure input, the
 // host-held keys its handles name, and the resolved secret values guest
-// logs redact.
+// logs redact; doc is the input before encoding, which the Node's
+// configSchema check reads.
 type configured struct {
 	input   []byte
 	keys    []*hostKey
 	secrets [][]byte
+	doc     any
 }
 
 // keyOpsOf returns the operations of a key field's declaration.
@@ -78,7 +80,7 @@ func configureInput(fields []configschema.Field, cfg map[string]any, store secre
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	out.input = input
+	out.input, out.doc = input, doc
 	return out, nil
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pluginartifact"
 )
 
 // emptyConfig is the OCI empty config.
@@ -272,4 +273,97 @@ func entries(t *testing.T, dir string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// pushPlugin pushes bin as a Plugin artifact, signed by k unless k is
+// nil, and returns its pinned reference and digest.
+func (g *registry) pushPlugin(t *testing.T, bin []byte, k *signingtest.Key, o pluginartifact.Options) (string, revision.Digest) {
+	t.Helper()
+	o.Sign = k
+	md := pluginartifact.Push(t.Context(), t, g.repo, bin, o)
+	return g.s.Host() + "/acme/policies@" + md.Digest.String(), md.Digest
+}
+
+// TestPluginFetch covers the Plugin source: the guest binary, cached so a
+// restarted store reads it while the registry is down; a reference
+// pinning another digest than the Plugin host asks, another layout and a
+// signature that does not pass refused with their codes; warn passing an
+// unsigned artifact, which a later enforce store refetches instead of
+// trusting the cache.
+func TestPluginFetch(t *testing.T) {
+	g := newRegistry(t)
+	k := signingtest.NewKey(t)
+	bin := []byte("\x00asm\x01\x00\x00\x00guest")
+	ref, d := g.pushPlugin(t, bin, k, pluginartifact.Options{})
+	dir := t.TempDir()
+	src := newStore(t, dir, verifier(t, k), g).Plugins()
+	got, err := src.Fetch(t.Context(), ref, d)
+	if err != nil || string(got) != string(bin) {
+		t.Fatalf("Fetch = %q, %v", got, err)
+	}
+	g.down.Store(true)
+	if got, err := newStore(t, dir, verifier(t, k), g).Plugins().Fetch(t.Context(), ref, d); err != nil || string(got) != string(bin) {
+		t.Errorf("cached Fetch while the registry is down = %q, %v", got, err)
+	}
+	g.down.Store(false)
+	other, _ := g.pushPlugin(t, []byte("other"), k, pluginartifact.Options{})
+	layout, ld := g.pushPlugin(t, []byte("layout"), k, pluginartifact.Options{ConfigMediaType: signing.MediaTypeEmpty})
+	unsigned, ud := g.pushPlugin(t, []byte("unsigned"), nil, pluginartifact.Options{})
+	for name, tt := range map[string]struct {
+		ref  string
+		d    revision.Digest
+		code string
+	}{
+		"another digest": {other, d, hub.CodePluginArtifact},
+		"another layout": {layout, ld, hub.CodePluginArtifact},
+		"unsigned":       {unsigned, ud, hub.CodePluginSignature},
+		"a policy":       {g.push(t, hub.ArtifactTypePolicy, k, rego("a.rego", "package a")), revision.Digest{}, hub.CodePluginArtifact},
+	} {
+		dd := tt.d
+		if dd.IsZero() {
+			r, err := signing.ParseReference(tt.ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dd = r.Digest
+		}
+		_, err := src.Fetch(t.Context(), tt.ref, dd)
+		if code, _ := errcode.CodeOf(err); code != tt.code {
+			t.Errorf("%s: Fetch = %v, want %s", name, err, tt.code)
+		}
+	}
+	warnDir := t.TempDir()
+	warn, err := signing.NewSigstoreVerifier(signing.Policy{Mode: signing.ModeWarn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newStore(t, warnDir, warn, g).Plugins().Fetch(t.Context(), unsigned, ud); err != nil || string(got) != "unsigned" {
+		t.Errorf("warn Fetch = %q, %v", got, err)
+	}
+	if _, err := newStore(t, warnDir, verifier(t, k), g).Plugins().Fetch(t.Context(), unsigned, ud); err == nil {
+		t.Error("an enforce store trusted an unsigned cache entry")
+	}
+}
+
+// TestRetainKeepsPlugins: Retain keeps a retained Plugin artifact's
+// layer, signature list and bundles beside the manifest.
+func TestRetainKeepsPlugins(t *testing.T) {
+	g := newRegistry(t)
+	k := signingtest.NewKey(t)
+	ref, d := g.pushPlugin(t, []byte("guest"), k, pluginartifact.Options{})
+	dir := t.TempDir()
+	s := newStore(t, dir, verifier(t, k), g)
+	if _, err := s.Plugins().Fetch(t.Context(), ref, d); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(dir, filepath.FromSlash(CacheDir), "sha256")
+	before := entries(t, cache)
+	s.Retain(context.Background(), []string{ref})
+	if after := entries(t, cache); !slices.Equal(after, before) {
+		t.Errorf("Retain dropped %v of %v", after, before)
+	}
+	g.down.Store(true)
+	if _, err := s.Plugins().Fetch(t.Context(), ref, d); err != nil {
+		t.Errorf("the retained Plugin is gone: %v", err)
+	}
 }

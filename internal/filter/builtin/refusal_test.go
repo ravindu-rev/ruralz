@@ -57,6 +57,7 @@ const (
 	gcpSTS         = `https://sts.googleapis.com/v1/token`
 	gcpProvider    = `//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/shop/providers/edge`
 	codeCFG5       = "RZ-CFG-005"
+	codePlugin     = "RZ-CFG-021"
 	codeCEL        = "RZ-CFG-014"
 	codeEngine     = "RZ-CFG-053"
 	codeHTTPS      = "RZ-CFG-037"
@@ -116,6 +117,8 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeAuthJWTSign, name: "paths", config: `{"paths":["token","items.*.claims"],"algorithm":"ES256","keyId":"edge-1","signingKey":` + signP256Ref + `}`},
 		{typ: v1alpha1.PolicyTypeAuthJWTSign, name: "claims", config: `{"claims":"{\"sub\": consumer.name, \"status\": response.status, \"exp\": auth.claims.exp}","target":"session.token","algorithm":"EdDSA","signingKey":` + signEdRef + `}`},
 		{typ: v1alpha1.PolicyTypeAuthJWTSign, name: "RSA", config: `{"paths":["t"],"algorithm":"PS256","signingKey":` + signRSARef + `}`},
+		{typ: v1alpha1.PolicyTypePlugin, name: "an empty config", config: `{}`},
+		{typ: v1alpha1.PolicyTypePlugin, name: "a config its configSchema and rule admit", config: `{"mode":"allow","limit":10}`},
 	}
 }
 
@@ -235,6 +238,9 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeAuthJWTSign, "a target with a bad escape", `{"claims":"{\"exp\": 1}","target":"a\\b","algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthJWTSign, "claims reading request", `{"claims":"{\"m\": request.method, \"exp\": 1}","target":"t","algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCEL},
 		{v1alpha1.PolicyTypeAuthJWTSign, "HS256", `{"paths":["t"],"algorithm":"HS256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypePlugin, "a value outside the configSchema's enum", `{"mode":"other"}`, codePlugin},
+		{v1alpha1.PolicyTypePlugin, "a member the configSchema does not have", `{"other":1}`, codePlugin},
+		{v1alpha1.PolicyTypePlugin, "a value the configSchema rule refuses", `{"limit":11}`, codePlugin},
 	}
 }
 
