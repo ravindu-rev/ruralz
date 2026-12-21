@@ -51,6 +51,7 @@ func Operations() []Operation {
 		{Name: "session.delete", Method: http.MethodDelete, Path: "/api/v1/session", Placing: Leader},
 		{Name: "access.get", Method: http.MethodGet, Path: "/api/v1/access", Role: access.RoleAdmin},
 		{Name: "access.users.create", Method: http.MethodPost, Path: "/api/v1/access/users", Role: access.RoleAdmin, StepUp: true, Placing: Leader, Bootstrap: true},
+		{Name: "access.enroll", Method: http.MethodPost, Path: "/api/v1/access/enroll", Placing: Leader, Public: true},
 		{Name: "access.users.delete", Method: http.MethodDelete, Path: "/api/v1/access/users/{name}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 		{Name: "access.bindings.create", Method: http.MethodPost, Path: "/api/v1/access/bindings", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 		{Name: "access.bindings.delete", Method: http.MethodDelete, Path: "/api/v1/access/bindings/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},

@@ -629,6 +629,7 @@ Ruralz Control holds the keys to every Cluster, so it denies by default ([Contro
 Local accounts, TOTP, sessions and the seven roles follow [RBAC and SSO](04-control-plane-and-gitops.md#rbac-and-sso), Planned (M2); OIDC and SAML SSO for Ruralz Console is Planned (M5), free. Added rules:
 
 - Passwords are 12 to 128 characters, stored as PBKDF2-HMAC-SHA-256 with a 16-byte salt and 600,000 iterations (target); TOTP is RFC 6238 with HMAC-SHA-1, 6 digits and a 30-second step, one step of drift either way, each code accepted once, its secret sealed under the key-encryption key. Sessions, API tokens, step-up and sign-in throttling follow [API summary](04-control-plane-and-gitops.md#api-summary).
+- An account's creator never learns its credentials: the account enrolls with its own password through a one-time enrollment token, and an API token carries only grants its issuer holds.
 - Nobody edits their own bindings or approves their own change.
 - `auditor` reads the audit log without write roles; `viewer` gets none.
 - `ruralz bundle push` skips review, so it is off by default under `requireApproval`.

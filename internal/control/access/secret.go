@@ -115,7 +115,9 @@ const (
 	TokenPrefix = "rzapi1."
 	// BootstrapPrefix starts the bootstrap credential: rzboot1.<secret>.
 	BootstrapPrefix = "rzboot1."
-	secretBytes     = 32
+	// EnrollPrefix starts an enrollment token: rzenroll1.<secret>.
+	EnrollPrefix = "rzenroll1."
+	secretBytes  = 32
 )
 
 // newSecret returns 32 random bytes in base64url.

@@ -87,7 +87,7 @@ paths:
     post:
       operationId: access.users.create
       tags: [access]
-      summary: Create a local account; the answer carries its TOTP enrollment once.
+      summary: Create a local account; the answer carries its one-time enrollment token, which the account's person redeems.
       x-ruralz-role: admin
       x-ruralz-step-up: true
       parameters:
@@ -105,6 +105,29 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/UserCreated"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/enroll:
+    post:
+      operationId: access.enroll
+      tags: [access]
+      summary: Redeem an enrollment token with your own password; the answer carries your TOTP enrollment once.
+      security: []
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollRequest"
+      responses:
+        "200":
+          description: Enrolled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrolled"
         default:
           $ref: "#/components/responses/Problem"
   /api/v1/access/users/{name}:
@@ -519,24 +542,42 @@ components:
     UserRequest:
       type: object
       additionalProperties: false
-      required: [name, password]
+      required: [name]
       properties:
         name:
           type: string
           pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
-        password:
-          type: string
-          minLength: 12
-          maxLength: 128
         grants:
           type: array
           items:
             $ref: "#/components/schemas/Grant"
     UserCreated:
       type: object
-      required: [name, totpUri]
+      required: [name, enrollToken, expires]
       properties:
         name:
+          type: string
+        enrollToken:
+          type: string
+        expires:
+          type: string
+          format: date-time
+    EnrollRequest:
+      type: object
+      additionalProperties: false
+      required: [token, password]
+      properties:
+        token:
+          type: string
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+    Enrolled:
+      type: object
+      required: [user, totpUri]
+      properties:
+        user:
           type: string
         totpUri:
           type: string
@@ -599,13 +640,15 @@ components:
           type: array
           items:
             type: object
-            required: [name, created]
+            required: [name, created, enrolled]
             properties:
               name:
                 type: string
               created:
                 type: string
                 format: date-time
+              enrolled:
+                type: boolean
         bindings:
           type: array
           items:

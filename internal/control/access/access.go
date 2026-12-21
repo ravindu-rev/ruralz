@@ -24,6 +24,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -124,6 +125,7 @@ const (
 	bucketSessions  = "access-sessions"
 	bucketTOTP      = "access-totp"
 	bucketBootstrap = "access-bootstrap"
+	bucketEnroll    = "access-enroll"
 	keyBootstrap    = "credential"
 	purposeTOTP     = "totp"
 )
@@ -137,14 +139,22 @@ const (
 	MaxTokenDays     = 365
 	// BootstrapLifetime is the bootstrap credential's validity.
 	BootstrapLifetime = 24 * time.Hour
+	// EnrollmentLifetime is an enrollment token's validity; an account
+	// whose token expired is deleted and created again.
+	EnrollmentLifetime = time.Hour
 )
 
 // Records.
 type (
 	userRecord struct {
-		Name     string       `json:"name"`
+		Name string `json:"name"`
+		// Password is zero until the account enrolls.
 		Password passwordHash `json:"password"`
 		Created  time.Time    `json:"created"`
+	}
+	enrollRecord struct {
+		User    string    `json:"user"`
+		Expires time.Time `json:"expires"`
 	}
 	tokenRecord struct {
 		ID         string    `json:"id"`
@@ -323,57 +333,110 @@ func (d *Directory) newID() (string, error) {
 	return u.String(), nil
 }
 
-// CreateUser creates a local account with its bindings and a new TOTP
-// secret, sealed, and returns the secret's otpauth URI, which only this
-// answer carries.
-func (d *Directory) CreateUser(ctx context.Context, name, password string, grants []Grant, who Who) (string, error) {
+// CreateUser creates a local account with its bindings, not enrolled
+// yet, and returns its one-time enrollment token and the token's expiry.
+// The account has no password or TOTP secret until its person redeems the
+// token with Enroll, so its creator never knows its credentials.
+func (d *Directory) CreateUser(ctx context.Context, name string, grants []Grant, who Who) (string, time.Time, error) {
 	if !userName().MatchString(name) {
-		return "", errcode.Errorf(CodeInvalid, "user name %q is not 1 to 64 of a-z, 0-9, '.', '_' and '-', starting with a letter or digit", name)
-	}
-	if n := utf8.RuneCountInString(password); n < MinPassword || n > MaxPassword || !utf8.ValidString(password) {
-		return "", errcode.Errorf(CodeInvalid, "a password is %d to %d characters", MinPassword, MaxPassword)
+		return "", time.Time{}, errcode.Errorf(CodeInvalid, "user name %q is not 1 to 64 of a-z, 0-9, '.', '_' and '-', starting with a letter or digit", name)
 	}
 	for _, g := range grants {
 		if err := checkGrant(g); err != nil {
-			return "", err
+			return "", time.Time{}, err
 		}
 	}
-	ph, err := hashPassword(d.o.Rand, password, d.o.Iterations)
+	secret, err := newSecret(d.o.Rand)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	secret := make([]byte, totpSecretSize)
-	if _, err := io.ReadFull(d.o.Rand, secret); err != nil {
-		return "", err
-	}
-	u, err := put(bucketUsers, name, userRecord{Name: name, Password: ph, Created: d.o.Clock.Now().UTC()}, controlstore.Cond{Absent: true})
+	now := d.o.Clock.Now().UTC()
+	expires := now.Add(EnrollmentLifetime)
+	u, err := put(bucketUsers, name, userRecord{Name: name, Created: now}, controlstore.Cond{Absent: true})
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	sealed, err := d.o.Sealer.SealBytesOp(purposeTOTP, name, secret)
+	enroll, err := put(bucketEnroll, digest(secret), enrollRecord{User: name, Expires: expires}, controlstore.Cond{Absent: true})
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	ops := []controlstore.Op{u, sealed, controlstore.Delete{Bucket: bucketTOTP, Key: name}}
+	ops := []controlstore.Op{u, enroll, d.o.Sealer.DeleteSealedOp(purposeTOTP, name), controlstore.Delete{Bucket: bucketTOTP, Key: name}}
 	ue, err := d.entry(who, audit.ActionUserChanged, "user "+name+" created")
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	entries := [][]byte{ue}
 	for _, g := range grants {
 		op, e, err := d.bindingOp(name, g, who)
 		if err != nil {
-			return "", err
+			return "", time.Time{}, err
 		}
 		ops, entries = append(ops, op), append(entries, e)
 	}
 	if err := d.propose(ctx, ops, entries...); err != nil {
 		if errors.Is(err, controlstore.ErrRejected) {
-			return "", fmt.Errorf("%w: user %s", ErrExists, name)
+			return "", time.Time{}, fmt.Errorf("%w: user %s", ErrExists, name)
 		}
-		return "", err
+		return "", time.Time{}, err
 	}
-	return totpURI(name, secret), nil
+	return EnrollPrefix + secret, expires, nil
+}
+
+// Enroll redeems an enrollment token: it sets the account's password and
+// a new TOTP secret, sealed, consumes the token and audits, in one entry,
+// and returns the account and its secret's otpauth URI, which only this
+// answer carries. A token that is not valid, expired or used is
+// RZ-CP-026.
+func (d *Directory) Enroll(ctx context.Context, token, password, source string) (string, string, error) {
+	secret, ok := strings.CutPrefix(token, EnrollPrefix)
+	if !ok || !isSecret(secret) {
+		return "", "", errAuth("the enrollment token is not valid, expired or used")
+	}
+	key := digest(secret)
+	rec, recIdx, found, err := read[enrollRecord](d, bucketEnroll, key)
+	if err != nil {
+		return "", "", err
+	}
+	if !found || !d.o.Clock.Now().Before(rec.Expires) {
+		return "", "", errAuth("the enrollment token is not valid, expired or used")
+	}
+	if n := utf8.RuneCountInString(password); n < MinPassword || n > MaxPassword || !utf8.ValidString(password) {
+		return "", "", errcode.Errorf(CodeInvalid, "a password is %d to %d characters", MinPassword, MaxPassword)
+	}
+	u, userIdx, exists, err := read[userRecord](d, bucketUsers, rec.User)
+	if err != nil {
+		return "", "", err
+	}
+	if !exists {
+		return "", "", errAuth("the enrollment token is not valid, expired or used")
+	}
+	if u.Password, err = hashPassword(d.o.Rand, password, d.o.Iterations); err != nil {
+		return "", "", err
+	}
+	totp := make([]byte, totpSecretSize)
+	if _, err := io.ReadFull(d.o.Rand, totp); err != nil {
+		return "", "", err
+	}
+	userOp, err := put(bucketUsers, rec.User, u, controlstore.Cond{Index: userIdx})
+	if err != nil {
+		return "", "", err
+	}
+	sealed, err := d.o.Sealer.SealBytesOp(purposeTOTP, rec.User, totp)
+	if err != nil {
+		return "", "", err
+	}
+	e, err := d.entry(Who{Actor: audit.Actor{Kind: "user", Name: rec.User}, Source: source}, audit.ActionUserChanged, "user "+rec.User+" enrolled")
+	if err != nil {
+		return "", "", err
+	}
+	ops := []controlstore.Op{userOp, sealed, controlstore.Delete{Bucket: bucketEnroll, Key: key, Cond: controlstore.Cond{Index: recIdx}}, controlstore.Delete{Bucket: bucketTOTP, Key: rec.User}}
+	if err := d.propose(ctx, ops, e); err != nil {
+		if errors.Is(err, controlstore.ErrRejected) {
+			return "", "", errAuth("the enrollment token is not valid, expired or used")
+		}
+		return "", "", err
+	}
+	return rec.User, totpURI(rec.User, totp), nil
 }
 
 // bindingOp builds a new binding's Put and audit entry.
@@ -447,6 +510,13 @@ func (d *Directory) DeleteUser(ctx context.Context, name string, who Who) error 
 			var s sessionRecord
 			if json.Unmarshal(r.Value, &s) == nil && s.User == name {
 				ops = append(ops, controlstore.Delete{Bucket: bucketSessions, Key: r.Key})
+			}
+			return true
+		})
+		v.Records(bucketEnroll, "", func(r controlstore.Record) bool {
+			var e enrollRecord
+			if json.Unmarshal(r.Value, &e) == nil && e.User == name {
+				ops = append(ops, controlstore.Delete{Bucket: bucketEnroll, Key: r.Key})
 			}
 			return true
 		})
@@ -647,6 +717,9 @@ func (d *Directory) CreateToken(ctx context.Context, spec TokenSpec, who Who) (s
 	return TokenPrefix + id + "." + secret, rec.token(), nil
 }
 
+// enrolled reports whether the account has set its password.
+func (u userRecord) enrolled() bool { return len(u.Password.Hash) > 0 }
+
 // token returns a record's metadata.
 func (t tokenRecord) token() Token {
 	return Token{ID: t.ID, User: t.User, Grants: t.Grants, Operations: t.Operations, Created: t.Created, Expires: t.Expires}
@@ -683,8 +756,9 @@ type View struct {
 
 // UserView is an account without its password or TOTP secret.
 type UserView struct {
-	Name    string    `json:"name"`
-	Created time.Time `json:"created"`
+	Name     string    `json:"name"`
+	Created  time.Time `json:"created"`
+	Enrolled bool      `json:"enrolled"`
 }
 
 // List returns the users, bindings and API tokens.
@@ -703,7 +777,7 @@ func (d *Directory) List() (View, error) {
 	}
 	v := View{Users: []UserView{}, Bindings: bindings, Tokens: []Token{}}
 	for _, u := range users {
-		v.Users = append(v.Users, UserView{Name: u.Name, Created: u.Created})
+		v.Users = append(v.Users, UserView{Name: u.Name, Created: u.Created, Enrolled: u.enrolled()})
 	}
 	for _, t := range tokens {
 		v.Tokens = append(v.Tokens, t.token())

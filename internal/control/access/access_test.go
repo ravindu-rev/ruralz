@@ -46,6 +46,18 @@ func newRig(t *testing.T) *rig {
 	return &rig{clk: clk, store: store, d: New(Options{Store: store, Sealer: c, Clock: clk, Iterations: 1000})}
 }
 
+// newUser creates and enrolls an account with the tests' password and
+// returns its otpauth URI.
+func (r *rig) newUser(t *testing.T, name string, grants []Grant) (string, error) {
+	t.Helper()
+	token, _, err := r.d.CreateUser(t.Context(), name, grants, admin())
+	if err != nil {
+		return "", err
+	}
+	_, uri, err := r.d.Enroll(t.Context(), token, "correct horse battery", "10.0.0.3:1")
+	return uri, err
+}
+
 // admin is the acting principal of the tests.
 func admin() Who {
 	return Who{Actor: audit.Actor{Kind: "user", Name: "root"}, Role: RoleAdmin, Source: "10.0.0.1:5000"}
@@ -115,7 +127,7 @@ func TestPassword(t *testing.T) {
 // and refuses every bad credential alike.
 func TestCreateUserAndLogin(t *testing.T) {
 	r := newRig(t)
-	uri, err := r.d.CreateUser(t.Context(), "alice", "correct horse battery", []Grant{{Role: RoleOperator, Scope: Global()}}, admin())
+	uri, err := r.newUser(t, "alice", []Grant{{Role: RoleOperator, Scope: Global()}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,18 +135,13 @@ func TestCreateUserAndLogin(t *testing.T) {
 		t.Errorf("otpauth URI = %s", uri)
 	}
 	secret := secretOf(t, uri)
-	if _, err := r.d.CreateUser(t.Context(), "alice", "correct horse battery", nil, admin()); !errors.Is(err, ErrExists) {
+	if _, err := r.newUser(t, "alice", nil); !errors.Is(err, ErrExists) {
 		t.Errorf("a second alice = %v, want ErrExists", err)
 	}
-	for name, tc := range map[string]struct{ name, password string }{
-		"a bad name":       {"Alice", "correct horse battery"},
-		"a short password": {"bob", "short"},
-	} {
-		if _, err := r.d.CreateUser(t.Context(), tc.name, tc.password, nil, admin()); codeOf(err) != CodeInvalid {
-			t.Errorf("%s: CreateUser = %v, want %s", name, err, CodeInvalid)
-		}
+	if _, _, err := r.d.CreateUser(t.Context(), "Alice", nil, admin()); codeOf(err) != CodeInvalid {
+		t.Errorf("a bad name = %v, want %s", err, CodeInvalid)
 	}
-	if _, err := r.d.CreateUser(t.Context(), "carol", "correct horse battery", []Grant{{Role: "root", Scope: Global()}}, admin()); codeOf(err) != CodeInvalid {
+	if _, err := r.newUser(t, "carol", []Grant{{Role: "root", Scope: Global()}}); codeOf(err) != CodeInvalid {
 		t.Errorf("an unknown role = %v", err)
 	}
 	for name, tc := range map[string]struct{ user, password, code string }{
@@ -173,7 +180,7 @@ func TestCreateUserAndLogin(t *testing.T) {
 // TestStepUpAndLogout consumes a fresh code and ends a session.
 func TestStepUpAndLogout(t *testing.T) {
 	r := newRig(t)
-	uri, err := r.d.CreateUser(t.Context(), "alice", "correct horse battery", nil, admin())
+	uri, err := r.newUser(t, "alice", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +210,7 @@ func TestTokens(t *testing.T) {
 	r := newRig(t)
 	ops := Grant{Role: RoleOperator, Scope: Global()}
 	audGrant := Grant{Role: RoleAuditor, Scope: Global()}
-	if _, err := r.d.CreateUser(t.Context(), "ci", "correct horse battery", []Grant{ops, audGrant}, admin()); err != nil {
+	if _, err := r.newUser(t, "ci", []Grant{ops, audGrant}); err != nil {
 		t.Fatal(err)
 	}
 	tok, meta, err := r.d.CreateToken(t.Context(), TokenSpec{User: "ci", Grants: []Grant{ops}}, admin())
@@ -269,7 +276,7 @@ func TestTokens(t *testing.T) {
 // TOTP secret.
 func TestDeleteUser(t *testing.T) {
 	r := newRig(t)
-	uri, err := r.d.CreateUser(t.Context(), "alice", "correct horse battery", []Grant{{Role: RoleViewer, Scope: Global()}}, admin())
+	uri, err := r.newUser(t, "alice", []Grant{{Role: RoleViewer, Scope: Global()}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +337,7 @@ func TestBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, u := range []struct{ name, role string }{{"root", RoleAdmin}, {"sec", RoleSecurityAdmin}} {
-		if _, err := r.d.CreateUser(t.Context(), u.name, "correct horse battery", []Grant{{Role: u.role, Scope: Global()}}, admin()); err != nil {
+		if _, err := r.newUser(t, u.name, []Grant{{Role: u.role, Scope: Global()}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -388,7 +395,7 @@ func TestRoles(t *testing.T) {
 // code are the same failure, so the answer names no factor.
 func TestLoginFailuresReadAlike(t *testing.T) {
 	r := newRig(t)
-	uri, err := r.d.CreateUser(t.Context(), "alice", "correct horse battery", nil, admin())
+	uri, err := r.newUser(t, "alice", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +420,7 @@ func TestLoginFailuresReadAlike(t *testing.T) {
 // authenticates no one.
 func TestDeletedUsersPrincipalsAdmitNothing(t *testing.T) {
 	r := newRig(t)
-	uri, err := r.d.CreateUser(t.Context(), "alice", "correct horse battery", []Grant{{Role: RoleViewer, Scope: Global()}}, admin())
+	uri, err := r.newUser(t, "alice", []Grant{{Role: RoleViewer, Scope: Global()}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +447,7 @@ func TestDeletedUsersPrincipalsAdmitNothing(t *testing.T) {
 // operations may never expire.
 func TestNeverExpiringScope(t *testing.T) {
 	r := newRig(t)
-	if _, err := r.d.CreateUser(t.Context(), "job", "correct horse battery", []Grant{{Role: RoleAdmin, Scope: Global()}}, admin()); err != nil {
+	if _, err := r.newUser(t, "job", []Grant{{Role: RoleAdmin, Scope: Global()}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: []string{"replicas.delete", "access.users.create"}, Never: true}, admin()); codeOf(err) != CodeInvalid {
@@ -448,5 +455,55 @@ func TestNeverExpiringScope(t *testing.T) {
 	}
 	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: []string{"replicas.create", "replicas.delete"}, Never: true}, admin()); err != nil {
 		t.Errorf("the replacement Job's token = %v", err)
+	}
+}
+
+// TestEnroll: an account signs in only after its person redeems the
+// one-time token with their own password; a used, forged or expired token
+// is refused alike.
+func TestEnroll(t *testing.T) {
+	r := newRig(t)
+	token, expires, err := r.d.CreateUser(t.Context(), "dana", []Grant{{Role: RoleViewer, Scope: Global()}}, admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(token, EnrollPrefix) || !expires.Equal(r.clk.Now().Add(EnrollmentLifetime)) {
+		t.Errorf("token %q expires %v", token, expires)
+	}
+	if v, _ := r.d.List(); len(v.Users) != 1 || v.Users[0].Enrolled {
+		t.Errorf("a new account is enrolled: %+v", v.Users)
+	}
+	if _, _, _, err := r.d.Login(t.Context(), "dana", "correct horse battery", "000000", "s"); codeOf(err) != CodeAuthentication {
+		t.Errorf("an unenrolled sign-in = %v", err)
+	}
+	if _, _, err := r.d.Enroll(t.Context(), token, "short", "s"); codeOf(err) != CodeInvalid {
+		t.Errorf("a short password = %v, want %s", err, CodeInvalid)
+	}
+	user, uri, err := r.d.Enroll(t.Context(), token, "my own long password", "s")
+	if err != nil || user != "dana" {
+		t.Fatalf("Enroll = %s, %v", user, err)
+	}
+	if _, _, _, err := r.d.Login(t.Context(), "dana", "my own long password", r.code(secretOf(t, uri)), "s"); err != nil {
+		t.Errorf("the enrolled sign-in = %v", err)
+	}
+	if v, _ := r.d.List(); !v.Users[0].Enrolled {
+		t.Error("the account did not record its enrollment")
+	}
+	if _, _, err := r.d.Enroll(t.Context(), token, "another long password", "s"); codeOf(err) != CodeAuthentication {
+		t.Errorf("a reused token = %v", err)
+	}
+	if _, _, err := r.d.Enroll(t.Context(), EnrollPrefix+strings.Repeat("A", 43), "another long password", "s"); codeOf(err) != CodeAuthentication {
+		t.Errorf("a forged token = %v", err)
+	}
+	late, _, err := r.d.CreateUser(t.Context(), "erin", nil, admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.clk.Advance(EnrollmentLifetime)
+	if _, _, err := r.d.Enroll(t.Context(), late, "my own long password", "s"); codeOf(err) != CodeAuthentication {
+		t.Errorf("an expired token = %v", err)
+	}
+	if n, err := r.d.Sweep(t.Context()); err != nil || n == 0 {
+		t.Errorf("Sweep = %d, %v", n, err)
 	}
 }

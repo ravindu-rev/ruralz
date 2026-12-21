@@ -197,8 +197,40 @@ type bootstrapped struct {
 
 const password = "correct horse battery"
 
-// bootstrap creates root (admin) and sec (security-admin) with the
-// bootstrap credential, and an admin API token for root.
+// createUser creates an account with one global grant and returns its
+// enrollment token.
+func (c *apiClient) createUser(name, role string, headers map[string]string) string {
+	c.t.Helper()
+	rep := c.call(http.MethodPost, "/api/v1/access/users", map[string]any{
+		"name": name, "grants": []map[string]any{{"role": role, "scope": map[string]string{"kind": "global"}}},
+	}, headers)
+	if rep.status != http.StatusCreated {
+		c.t.Fatalf("create %s = %d %s", name, rep.status, rep.body)
+	}
+	var out struct {
+		EnrollToken string `json:"enrollToken"`
+	}
+	rep.json(c.t, &out)
+	return out.EnrollToken
+}
+
+// enroll redeems an enrollment token with the tests' password and returns
+// the account's otpauth URI.
+func (c *apiClient) enroll(token string) string {
+	c.t.Helper()
+	rep := c.call(http.MethodPost, "/api/v1/access/enroll", map[string]string{"token": token, "password": password}, nil)
+	if rep.status != http.StatusOK {
+		c.t.Fatalf("enroll = %d %s", rep.status, rep.body)
+	}
+	var out struct {
+		TOTPURI string `json:"totpUri"`
+	}
+	rep.json(c.t, &out)
+	return out.TOTPURI
+}
+
+// bootstrap creates and enrolls root (admin) and sec (security-admin)
+// with the bootstrap credential, and an admin API token for root.
 func (h *harness) bootstrap(t *testing.T, n *node) *bootstrapped {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(n.dir, bootstrapCredentialFile))
@@ -207,23 +239,17 @@ func (h *harness) bootstrap(t *testing.T, n *node) *bootstrapped {
 	}
 	cred := strings.TrimSpace(string(b))
 	c := n.client(t)
-	var root struct {
-		TOTPURI string `json:"totpUri"`
+	rootURI := c.enroll(c.createUser("root", access.RoleAdmin, bearer(cred)))
+	secToken := c.createUser("sec", access.RoleSecurityAdmin, bearer(cred))
+	// The credential lasts until both have enrolled.
+	if rep := c.call(http.MethodGet, "/api/v1/access", nil, bearer(cred)); rep.status != http.StatusForbidden {
+		t.Errorf("the bootstrap credential before the security-admin enrolled = %d %s", rep.status, rep.body)
 	}
-	for _, u := range []struct{ name, role string }{{"root", access.RoleAdmin}, {"sec", access.RoleSecurityAdmin}} {
-		rep := c.call(http.MethodPost, "/api/v1/access/users", map[string]any{
-			"name": u.name, "password": password, "grants": []map[string]any{{"role": u.role, "scope": map[string]string{"kind": "global"}}},
-		}, bearer(cred))
-		if rep.status != http.StatusCreated {
-			t.Fatalf("create %s with the bootstrap credential = %d %s", u.name, rep.status, rep.body)
-		}
-		if u.name == "root" {
-			rep.json(t, &root)
-		}
-	}
+	c.enroll(secToken)
 	if rep := c.call(http.MethodGet, "/api/v1/replicas", nil, bearer(cred)); rep.status != http.StatusUnauthorized {
 		t.Errorf("the bootstrap credential after its purpose = %d", rep.status)
 	}
+	root := struct{ TOTPURI string }{rootURI}
 	s, rep := c.login("root", password, h.totpFor(t, root.TOTPURI))
 	if rep.status != http.StatusCreated {
 		t.Fatalf("login = %d %s", rep.status, rep.body)
@@ -261,7 +287,7 @@ func TestRESTBootstrapAndAccess(t *testing.T) {
 		t.Errorf("the bootstrap credential reading access = %d", rep.status)
 	}
 	viewer := c.call(http.MethodPost, "/api/v1/access/users", map[string]any{
-		"name": "v", "password": password, "grants": []map[string]any{{"role": "viewer", "scope": map[string]string{"kind": "global"}}},
+		"name": "v", "grants": []map[string]any{{"role": "viewer", "scope": map[string]string{"kind": "global"}}},
 	}, bearer(strings.TrimSpace(string(cred))))
 	if viewer.status != http.StatusForbidden {
 		t.Errorf("the bootstrap credential creating a viewer = %d", viewer.status)
@@ -275,7 +301,7 @@ func TestRESTBootstrapAndAccess(t *testing.T) {
 	if rep := c.call(http.MethodGet, "/api/v1/access", nil, s.headers()); rep.status != http.StatusOK {
 		t.Errorf("GET access with a session = %d", rep.status)
 	}
-	user := map[string]any{"name": "ops", "password": password, "grants": []map[string]any{{"role": "viewer", "scope": map[string]string{"kind": "global"}}}}
+	user := map[string]any{"name": "ops", "grants": []map[string]any{{"role": "viewer", "scope": map[string]string{"kind": "global"}}}}
 	if rep := c.call(http.MethodPost, "/api/v1/access/users", user, s.headers()); rep.code() != access.CodeDenied {
 		t.Errorf("a write without the CSRF echo = %d %s", rep.status, rep.code())
 	}
@@ -287,10 +313,20 @@ func TestRESTBootstrapAndAccess(t *testing.T) {
 	if created.status != http.StatusCreated {
 		t.Fatalf("create ops = %d %s", created.status, created.body)
 	}
-	var ops struct {
-		TOTPURI string `json:"totpUri"`
+	var made struct {
+		EnrollToken string `json:"enrollToken"`
 	}
-	created.json(t, &ops)
+	created.json(t, &made)
+	if strings.Contains(string(created.body), "otpauth") {
+		t.Errorf("the creating answer carries the account's TOTP secret: %s", created.body)
+	}
+	if _, rep := c.login("ops", password, "000000"); rep.code() != access.CodeAuthentication {
+		t.Errorf("an unenrolled sign-in = %d %s", rep.status, rep.body)
+	}
+	ops := struct{ TOTPURI string }{c.enroll(made.EnrollToken)}
+	if rep := c.call(http.MethodPost, "/api/v1/access/enroll", map[string]string{"token": made.EnrollToken, "password": password}, nil); rep.code() != access.CodeAuthentication {
+		t.Errorf("a second enrollment = %d %s", rep.status, rep.body)
+	}
 	h.nextStep()
 	self := c.call(http.MethodPost, "/api/v1/access/bindings", map[string]any{"user": "root", "role": "auditor", "scope": map[string]string{"kind": "global"}},
 		with(bearer(b.adminToken), rest.HeaderTOTP, h.totpFor(t, b.adminURI)))
@@ -400,8 +436,9 @@ func TestRESTAudit(t *testing.T) {
 	}
 	var created page
 	b.c.call(http.MethodGet, "/api/v1/audit?action=user.changed", nil, auth).json(t, &created)
-	if len(created.Entries) != 2 {
-		t.Errorf("user.changed entries = %d, want 2", len(created.Entries))
+	// Two accounts, each created and enrolled.
+	if len(created.Entries) != 4 {
+		t.Errorf("user.changed entries = %d, want 4", len(created.Entries))
 	}
 	h.clk.Advance(sealAge + sealCheck)
 	waitFor(t, "a sealed segment", func() bool {
@@ -499,7 +536,7 @@ func TestRESTReplicasAndControlStore(t *testing.T) {
 		t.Errorf("removing an unknown replica = %d %s", rep.status, rep.body)
 	}
 	_, metrics := n.admin(t, "/metrics", true)
-	for _, want := range []string{`ruralz_control_api_requests_total{operation="replicas.list",status_class="2xx"}`, `ruralz_control_audit_events_total{action="user.changed",result="success"} 2`} {
+	for _, want := range []string{`ruralz_control_api_requests_total{operation="replicas.list",status_class="2xx"}`, `ruralz_control_audit_events_total{action="user.changed",result="success"} 4`} {
 		if !strings.Contains(metrics, want) {
 			t.Errorf("/metrics lacks %s", want)
 		}
@@ -658,11 +695,7 @@ func TestRESTTokenLimits(t *testing.T) {
 	b := h.bootstrap(t, n)
 	auth := bearer(b.adminToken)
 	step := func() map[string]string { h.nextStep(); return with(auth, rest.HeaderTOTP, h.totpFor(t, b.adminURI)) }
-	if rep := b.c.call(http.MethodPost, "/api/v1/access/users", map[string]any{
-		"name": "appr", "password": password, "grants": []map[string]any{{"role": "approver", "scope": map[string]string{"kind": "global"}}},
-	}, step()); rep.status != http.StatusCreated {
-		t.Fatalf("create appr = %d %s", rep.status, rep.body)
-	}
+	b.c.createUser("appr", access.RoleApprover, step())
 	if rep := b.c.call(http.MethodPost, "/api/v1/access/tokens", map[string]any{"user": "appr"}, step()); rep.status != http.StatusForbidden || rep.code() != access.CodeDenied {
 		t.Errorf("an admin minting an approver token = %d %s", rep.status, rep.body)
 	}
@@ -678,7 +711,7 @@ func TestRESTTokenLimits(t *testing.T) {
 		return out.Token
 	}
 	users := mint("access.users.create")
-	if rep := b.c.call(http.MethodPost, "/api/v1/access/users", map[string]any{"name": "x", "password": password}, bearer(users)); rep.code() != access.CodeDenied+"+stepUp" {
+	if rep := b.c.call(http.MethodPost, "/api/v1/access/users", map[string]any{"name": "x"}, bearer(users)); rep.code() != access.CodeDenied+"+stepUp" {
 		t.Errorf("a token scoped to Access skipped step-up: %d %s", rep.status, rep.body)
 	}
 	voters := mint("replicas.delete")

@@ -94,15 +94,42 @@ func (s *Server) getAccess(w http.ResponseWriter, _ *request) error {
 
 // userRequest creates an account.
 type userRequest struct {
-	Name     string         `json:"name"`
-	Password string         `json:"password"`
-	Grants   []access.Grant `json:"grants"`
+	Name   string         `json:"name"`
+	Grants []access.Grant `json:"grants"`
 }
 
-// userAnswer is a new account's TOTP enrollment, shown once.
+// userAnswer is a new account's one-time enrollment token, which its
+// person redeems; the creator never learns the account's credentials.
 type userAnswer struct {
-	Name    string `json:"name"`
+	Name        string    `json:"name"`
+	EnrollToken string    `json:"enrollToken"`
+	Expires     time.Time `json:"expires"`
+}
+
+// enrollRequest redeems an enrollment token.
+type enrollRequest struct {
+	Token    string `json:"token"`
+	Password string `json:"password"`
+}
+
+// enrollAnswer is the account's TOTP enrollment, shown once.
+type enrollAnswer struct {
+	User    string `json:"user"`
 	TOTPURI string `json:"totpUri"`
+}
+
+// enroll redeems an enrollment token with the person's own password and
+// returns their TOTP enrollment.
+func (s *Server) enroll(w http.ResponseWriter, req *request) error {
+	var in enrollRequest
+	if err := decode(req.r, &in); err != nil {
+		return err
+	}
+	user, uri, err := s.o.Access.Enroll(req.r.Context(), in.Token, in.Password, req.source)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, enrollAnswer{User: user, TOTPURI: uri})
 }
 
 // createUser creates an account; the bootstrap credential creates only
@@ -115,11 +142,11 @@ func (s *Server) createUser(w http.ResponseWriter, req *request) error {
 	if req.principal.Kind == access.KindBootstrap && !access.MayBootstrapCreate(in.Grants) {
 		return errcode.Errorf(access.CodeDenied, "the bootstrap credential creates only global admin and security-admin accounts")
 	}
-	uri, err := s.o.Access.CreateUser(req.r.Context(), in.Name, in.Password, in.Grants, req.who())
+	token, expires, err := s.o.Access.CreateUser(req.r.Context(), in.Name, in.Grants, req.who())
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusCreated, userAnswer{Name: in.Name, TOTPURI: uri})
+	return writeJSON(w, http.StatusCreated, userAnswer{Name: in.Name, EnrollToken: token, Expires: expires})
 }
 
 // notSelf refuses a principal's change to its own account or bindings.

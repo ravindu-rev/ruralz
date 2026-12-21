@@ -84,7 +84,7 @@ func (d *Directory) Login(ctx context.Context, user, password, code string, sour
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	if !ok {
+	if !ok || !rec.enrolled() {
 		dummy := passwordHash{Salt: make([]byte, saltBytes), Iterations: d.o.Iterations, Hash: make([]byte, hashBytes)}
 		dummy.verify(password)
 		return "", "", time.Time{}, errAuth("sign-in failed")
@@ -304,10 +304,21 @@ func (d *Directory) bootstrapValid(credential string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	enrolled := map[string]bool{}
+	users, err := list[userRecord](d, bucketUsers)
+	if err != nil {
+		return false, err
+	}
+	for _, u := range users {
+		enrolled[u.Name] = u.enrolled()
+	}
+	// The credential lasts until a global admin and a global
+	// security-admin have enrolled, so an unredeemed enrollment never
+	// leaves the deployment without either.
 	var admin, secAdmin bool
 	for _, b := range bindings {
-		admin = admin || (b.Role == RoleAdmin && b.Scope.Kind == ScopeGlobal)
-		secAdmin = secAdmin || (b.Role == RoleSecurityAdmin && b.Scope.Kind == ScopeGlobal)
+		admin = admin || (b.Role == RoleAdmin && b.Scope.Kind == ScopeGlobal && enrolled[b.User])
+		secAdmin = secAdmin || (b.Role == RoleSecurityAdmin && b.Scope.Kind == ScopeGlobal && enrolled[b.User])
 	}
 	if !admin || !secAdmin {
 		return true, nil
@@ -371,6 +382,13 @@ func (d *Directory) Sweep(ctx context.Context) (int, error) {
 			var t tokenRecord
 			if err := json.Unmarshal(r.Value, &t); err == nil && !t.Expires.IsZero() && !now.Before(t.Expires) {
 				ops = append(ops, controlstore.Delete{Bucket: bucketTokens, Key: r.Key, Cond: controlstore.Cond{Index: r.ModifyIndex}})
+			}
+			return true
+		})
+		v.Records(bucketEnroll, "", func(r controlstore.Record) bool {
+			var e enrollRecord
+			if err := json.Unmarshal(r.Value, &e); err == nil && !now.Before(e.Expires) {
+				ops = append(ops, controlstore.Delete{Bucket: bucketEnroll, Key: r.Key, Cond: controlstore.Cond{Index: r.ModifyIndex}})
 			}
 			return true
 		})

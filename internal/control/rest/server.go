@@ -143,7 +143,7 @@ func New(o Options) (*Server, error) {
 	}
 	s.handlers = map[string]handler{
 		"openapi.get": s.openAPI, "session.create": s.createSession, "session.delete": s.deleteSession,
-		"access.get": s.getAccess, "access.users.create": s.createUser, "access.users.delete": s.deleteUser,
+		"access.get": s.getAccess, "access.users.create": s.createUser, "access.users.delete": s.deleteUser, "access.enroll": s.enroll,
 		"access.bindings.create": s.createBinding, "access.bindings.delete": s.deleteBinding,
 		"access.tokens.create": s.createToken, "access.tokens.delete": s.deleteToken,
 		"audit.list": s.listAudit, "audit.verify": s.verifyAudit, "audit.export": s.exportAudit,
