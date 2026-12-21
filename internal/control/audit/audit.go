@@ -55,7 +55,8 @@ const (
 	// ActionTokenCreated: an API token or the bootstrap credential was
 	// issued.
 	ActionTokenCreated = "token.created"
-	// ActionUserChanged: a local account was created or deleted.
+	// ActionUserChanged: a local account was created, enrolled or
+	// deleted.
 	ActionUserChanged = "user.changed"
 	// ActionBindingChanged: a role binding was created or deleted.
 	ActionBindingChanged = "rbac.binding.changed"

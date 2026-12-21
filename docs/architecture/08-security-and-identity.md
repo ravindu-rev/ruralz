@@ -702,7 +702,7 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `session.created`, `token.created` | An operator signs in; an API token is issued |
 | `session.failed` | Sign-in failures, aggregated per minute |
 | `session.revoked` | A session or token is revoked |
-| `user.changed` | A local account is created or deleted |
+| `user.changed` | A local account is created, enrolled or deleted |
 | `rbac.binding.changed` | A role binding changes |
 | `source.changed`, `crd.changed` | A Git source, credential reference or CRD changes |
 | `revision.recorded`, `revision.pushed` | A Revision is built and signed, or pushed by `ruralz bundle push` |
