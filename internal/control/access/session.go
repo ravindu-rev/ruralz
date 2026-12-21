@@ -92,8 +92,13 @@ func (d *Directory) Login(ctx context.Context, user, password, code string, sour
 	if !rec.Password.verify(password) {
 		return "", "", time.Time{}, errAuth("sign-in failed")
 	}
+	// Every refused sign-in reads alike, the TOTP failures included, so
+	// the answer never tells which factor failed.
 	stepOp, err := d.consumeTOTP(user, code)
 	if err != nil {
+		if c, _ := errcode.CodeOf(err); c == CodeAuthentication {
+			return "", "", time.Time{}, errAuth("sign-in failed")
+		}
 		return "", "", time.Time{}, err
 	}
 	if secret, err = newSecret(d.o.Rand); err != nil {
@@ -198,6 +203,11 @@ func (d *Directory) AuthenticateSession(secret string) (Principal, error) {
 	if !ok || !d.o.Clock.Now().Before(s.Expires) {
 		return Principal{}, errAuth("the session is not valid or expired")
 	}
+	// A session created while its user was being deleted outlives the
+	// deletion's sweep; it names no user, so it admits nothing.
+	if _, _, exists, err := read[userRecord](d, bucketUsers, s.User); err != nil || !exists {
+		return Principal{}, errAuth("the session is not valid or expired")
+	}
 	grants, err := d.bindingsOf(s.User)
 	if err != nil {
 		return Principal{}, err
@@ -234,6 +244,9 @@ func (d *Directory) AuthenticateBearer(credential string) (Principal, error) {
 	}
 	if !t.Expires.IsZero() && !d.o.Clock.Now().Before(t.Expires) {
 		return Principal{}, errAuth("the API token expired")
+	}
+	if _, _, exists, err := read[userRecord](d, bucketUsers, t.User); err != nil || !exists {
+		return Principal{}, errAuth("the API token is not valid")
 	}
 	held, err := d.bindingsOf(t.User)
 	if err != nil {

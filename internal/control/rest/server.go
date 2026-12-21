@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -385,9 +386,9 @@ func (s *Server) authorize(ctx context.Context, req *request) error {
 	if !op.StepUp {
 		return nil
 	}
-	// A token whose operation scope names the operation stands in for
-	// step-up, as the replacement Job's does.
-	if p.Kind == access.KindToken && len(p.Operations) > 0 {
+	// Only for an operation that allows it, a token scoped to it stands in
+	// for step-up, as the replacement Job's does for voter removal.
+	if op.TokenStepUp && p.Kind == access.KindToken && slices.Contains(p.Operations, op.Name) {
 		return nil
 	}
 	code := req.r.Header.Get(HeaderTOTP)

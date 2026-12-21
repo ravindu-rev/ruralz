@@ -206,11 +206,25 @@ type tokenAnswer struct {
 	Expires    time.Time      `json:"expires,omitzero"`
 }
 
-// createToken issues an API token.
+// createToken issues an API token, which carries only grants its issuer
+// holds too, so no token acts with a role, approver above all, that its
+// issuer could not use.
 func (s *Server) createToken(w http.ResponseWriter, req *request) error {
 	var in tokenRequest
 	if err := decode(req.r, &in); err != nil {
 		return err
+	}
+	if len(in.Grants) == 0 {
+		held, err := s.o.Access.Grants(in.User)
+		if err != nil {
+			return err
+		}
+		in.Grants = held
+	}
+	for _, g := range in.Grants {
+		if !req.principal.Allows(g.Role, g.Scope) {
+			return errcode.Errorf(access.CodeDenied, "a token carries only grants its issuer holds; you hold no %s for %s", g.Role, g.Scope.Kind)
+		}
 	}
 	tok, meta, err := s.o.Access.CreateToken(req.r.Context(), access.TokenSpec{
 		User: in.User, Grants: in.Grants, Operations: in.Operations, Days: in.Days, Never: in.Never,

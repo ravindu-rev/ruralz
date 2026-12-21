@@ -648,3 +648,41 @@ func TestAuditExport(t *testing.T) {
 		return caughtUp()
 	})
 }
+
+// TestRESTTokenLimits: a token carries only grants its issuer holds, so
+// an admin mints no approver token; a scoped token stands in for step-up
+// only where the operation allows it.
+func TestRESTTokenLimits(t *testing.T) {
+	h := newHarness(t)
+	n := h.firstServe("")
+	b := h.bootstrap(t, n)
+	auth := bearer(b.adminToken)
+	step := func() map[string]string { h.nextStep(); return with(auth, rest.HeaderTOTP, h.totpFor(t, b.adminURI)) }
+	if rep := b.c.call(http.MethodPost, "/api/v1/access/users", map[string]any{
+		"name": "appr", "password": password, "grants": []map[string]any{{"role": "approver", "scope": map[string]string{"kind": "global"}}},
+	}, step()); rep.status != http.StatusCreated {
+		t.Fatalf("create appr = %d %s", rep.status, rep.body)
+	}
+	if rep := b.c.call(http.MethodPost, "/api/v1/access/tokens", map[string]any{"user": "appr"}, step()); rep.status != http.StatusForbidden || rep.code() != access.CodeDenied {
+		t.Errorf("an admin minting an approver token = %d %s", rep.status, rep.body)
+	}
+	mint := func(ops ...string) string {
+		var out struct {
+			Token string `json:"token"`
+		}
+		rep := b.c.call(http.MethodPost, "/api/v1/access/tokens", map[string]any{"user": "root", "days": 1, "operations": ops}, step())
+		if rep.status != http.StatusCreated {
+			t.Fatalf("mint %v = %d %s", ops, rep.status, rep.body)
+		}
+		rep.json(t, &out)
+		return out.Token
+	}
+	users := mint("access.users.create")
+	if rep := b.c.call(http.MethodPost, "/api/v1/access/users", map[string]any{"name": "x", "password": password}, bearer(users)); rep.code() != access.CodeDenied+"+stepUp" {
+		t.Errorf("a token scoped to Access skipped step-up: %d %s", rep.status, rep.body)
+	}
+	voters := mint("replicas.delete")
+	if rep := b.c.call(http.MethodDelete, "/api/v1/replicas/01JRBPNC0000000000000000AA", nil, bearer(voters)); rep.status != http.StatusNotFound {
+		t.Errorf("a token scoped to voter removal = %d %s, want past step-up to 404", rep.status, rep.body)
+	}
+}

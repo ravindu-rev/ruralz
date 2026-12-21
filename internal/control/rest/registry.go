@@ -25,6 +25,9 @@ type Operation struct {
 	Public bool
 	// Bootstrap admits the bootstrap credential.
 	Bootstrap bool
+	// TokenStepUp lets an API token scoped to the operation stand in for
+	// its step-up, as the replacement Job's token does for voter removal.
+	TokenStepUp bool
 }
 
 // Placing is where an operation runs.
@@ -58,7 +61,7 @@ func Operations() []Operation {
 		{Name: "audit.export", Method: http.MethodGet, Path: "/api/v1/audit/export", Role: access.RoleAuditor},
 		{Name: "replicas.list", Method: http.MethodGet, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader},
 		{Name: "replicas.create", Method: http.MethodPost, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader, Bootstrap: true},
-		{Name: "replicas.delete", Method: http.MethodDelete, Path: "/api/v1/replicas/{serverId}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+		{Name: "replicas.delete", Method: http.MethodDelete, Path: "/api/v1/replicas/{serverId}", Role: access.RoleAdmin, StepUp: true, Placing: Leader, TokenStepUp: true},
 		{Name: "replicas.transfer", Method: http.MethodPost, Path: "/api/v1/replicas/{serverId}/transfer", Role: access.RoleAdmin, Placing: Leader},
 		{Name: "control-store.get", Method: http.MethodGet, Path: "/api/v1/control-store", Role: access.RoleAdmin, Placing: Leader},
 		{Name: "control-store.finalize", Method: http.MethodPost, Path: "/api/v1/control-store/finalize", Role: access.RoleAdmin, StepUp: true, Placing: Leader},

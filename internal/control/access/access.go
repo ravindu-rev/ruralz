@@ -549,6 +549,16 @@ func (d *Directory) bindingsOf(user string) ([]Grant, error) {
 	return out, nil
 }
 
+// AutomationOperations are the operations a token that never expires may
+// be scoped to: the replacement Job's (docs/operations/01-deployment-topologies.md
+// "T4"), reading the trust root and replacing a voter.
+func AutomationOperations() []string {
+	return []string{"trust.get", "replicas.create", "replicas.delete"}
+}
+
+// Grants returns a user's grants.
+func (d *Directory) Grants(user string) ([]Grant, error) { return d.bindingsOf(user) }
+
 // TokenSpec is an API token to issue.
 type TokenSpec struct {
 	// User is the token's principal.
@@ -601,8 +611,8 @@ func (d *Directory) CreateToken(ctx context.Context, spec TokenSpec, who Who) (s
 	now := d.o.Clock.Now().UTC()
 	var expires time.Time
 	switch {
-	case spec.Never && len(spec.Operations) == 0:
-		return "", Token{}, errcode.Errorf(CodeInvalid, "only a token scoped to operations may never expire")
+	case spec.Never && (len(spec.Operations) == 0 || slices.ContainsFunc(spec.Operations, func(op string) bool { return !slices.Contains(AutomationOperations(), op) })):
+		return "", Token{}, errcode.Errorf(CodeInvalid, "only a token scoped to %v may never expire", AutomationOperations())
 	case spec.Never:
 	case spec.Days < 0 || spec.Days > MaxTokenDays:
 		return "", Token{}, errcode.Errorf(CodeInvalid, "a token lives 1 to %d days", MaxTokenDays)

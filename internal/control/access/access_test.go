@@ -383,3 +383,70 @@ func TestRoles(t *testing.T) {
 		t.Error("a Cluster-scoped grant covers the wrong scopes")
 	}
 }
+
+// TestLoginFailuresReadAlike: a wrong password, a wrong code and a reused
+// code are the same failure, so the answer names no factor.
+func TestLoginFailuresReadAlike(t *testing.T) {
+	r := newRig(t)
+	uri, err := r.d.CreateUser(t.Context(), "alice", "correct horse battery", nil, admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := r.code(secretOf(t, uri))
+	if _, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", code, "s"); err != nil {
+		t.Fatal(err)
+	}
+	var msgs []string
+	for _, tc := range []struct{ password, code string }{
+		{"wrong password!!", code}, {"correct horse battery", "000000"}, {"correct horse battery", code},
+	} {
+		_, _, _, err := r.d.Login(t.Context(), "alice", tc.password, tc.code, "s")
+		msgs = append(msgs, err.Error())
+	}
+	if msgs[0] != msgs[1] || msgs[1] != msgs[2] {
+		t.Errorf("sign-in failures differ: %q", msgs)
+	}
+}
+
+// TestDeletedUsersPrincipalsAdmitNothing: a session or token whose user
+// record is gone, as when it was created during the user's deletion,
+// authenticates no one.
+func TestDeletedUsersPrincipalsAdmitNothing(t *testing.T) {
+	r := newRig(t)
+	uri, err := r.d.CreateUser(t.Context(), "alice", "correct horse battery", []Grant{{Role: RoleViewer, Scope: Global()}}, admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", r.code(secretOf(t, uri)), "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "alice"}, admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.Propose(t.Context(), controlstore.Proposal{Ops: []controlstore.Op{controlstore.Delete{Bucket: bucketUsers, Key: "alice"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.AuthenticateSession(cookie); codeOf(err) != CodeAuthentication {
+		t.Errorf("a session of a deleted user = %v", err)
+	}
+	if _, err := r.d.AuthenticateBearer(tok); codeOf(err) != CodeAuthentication {
+		t.Errorf("a token of a deleted user = %v", err)
+	}
+}
+
+// TestNeverExpiringScope: only a token scoped to the replacement Job's
+// operations may never expire.
+func TestNeverExpiringScope(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.d.CreateUser(t.Context(), "job", "correct horse battery", []Grant{{Role: RoleAdmin, Scope: Global()}}, admin()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: []string{"replicas.delete", "access.users.create"}, Never: true}, admin()); codeOf(err) != CodeInvalid {
+		t.Errorf("a never-expiring token for Access = %v, want %s", err, CodeInvalid)
+	}
+	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: []string{"replicas.create", "replicas.delete"}, Never: true}, admin()); err != nil {
+		t.Errorf("the replacement Job's token = %v", err)
+	}
+}
