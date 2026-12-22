@@ -55,6 +55,13 @@ func (d *deployment) result(done <-chan error) error {
 	}
 }
 
+// sending waits until a replica sends its nth message on a stream in
+// memory, which blocks it until the test takes that message.
+func (d *deployment) sending(p *pipe, n int64) {
+	d.t.Helper()
+	waitFor(d.t, "a message to be sent", func() bool { return p.begun.Load() == n })
+}
+
 // taken returns the next message a replica sends on a stream in memory.
 func (d *deployment) taken(p *pipe) *controlv1.StreamResponse {
 	d.t.Helper()
@@ -444,7 +451,8 @@ func TestOtherMessagesPassASnapshot(t *testing.T) {
 	if m := d.taken(p); m.GetSnapshot() == nil {
 		t.Fatalf("got %T, want a Snapshot", m.GetMessage())
 	}
-	// The replica is sending the second chunk of four.
+	// The Heartbeat arrives while the second chunk of four is on its way.
+	d.sending(p, 2)
 	p.in <- request(n.heartbeat())
 	waitFor(t, "the Heartbeat to arrive", func() bool { return r.unread(n) == 1 })
 	for i, reply := range []bool{false, true, false, false} {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,9 +24,11 @@ import (
 // pipe is a Node's stream in memory: the test is the Node. A Send blocks
 // until the test takes the message, as with a full window.
 type pipe struct {
-	in   chan *controlv1.StreamRequest
-	out  chan *controlv1.StreamResponse
-	stop func()
+	in  chan *controlv1.StreamRequest
+	out chan *controlv1.StreamResponse
+	// begun counts the Sends that started, the blocked one included.
+	begun atomic.Int64
+	stop  func()
 	// stopped ends Receive, and gone the whole stream, as Abort does.
 	stopped, gone chan struct{}
 	abort         func()
@@ -43,6 +46,7 @@ func newPipe() *pipe {
 
 // Send gives a message to the test.
 func (p *pipe) Send(m *controlv1.StreamResponse) error {
+	p.begun.Add(1)
 	select {
 	case p.out <- m:
 		return nil

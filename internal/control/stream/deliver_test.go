@@ -486,16 +486,15 @@ func TestAnswerToAnotherAssignment(t *testing.T) {
 	t.Run("before the last chunk", func(t *testing.T) {
 		d := deploy(t, options{})
 		ref := d.deliver(prod, d.revision(upstream("orders", "v1", 2*controlstream.MaxChunkBytes)))
-		n, p := d.node(prod), newPipe()
-		p.in <- request(n.hello())
-		done := make(chan error, 1)
-		go func() { done <- d.replicas[0].s.Stream(t.Context(), n.peer(), p) }()
-		first := (<-p.out).GetSnapshot()
-		// The replica is sending the second chunk of three.
+		n, r := d.node(prod), d.replicas[0]
+		p, done := r.piped(n, request(n.hello()))
+		first := d.taken(p).GetSnapshot()
+		// The Ack arrives while the second chunk of three is on its way.
+		d.sending(p, 2)
 		p.in <- ackOf(first.GetNonce(), ref)
-		waitFor(t, "the Ack to arrive", func() bool { return d.replicas[0].unread(n) == 1 })
-		<-p.out
-		if err := <-done; !errors.Is(err, controlstream.ErrMalformed) {
+		waitFor(t, "the Ack to arrive", func() bool { return r.unread(n) == 1 })
+		d.taken(p)
+		if err := d.result(done); !errors.Is(err, controlstream.ErrMalformed) {
 			t.Errorf("the stream ended with %v", err)
 		}
 	})
