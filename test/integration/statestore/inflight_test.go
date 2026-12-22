@@ -56,7 +56,7 @@ func TestInFlightCeiling(t *testing.T) {
 	const over = 256
 	total := inFlightCeiling + over
 	var skipped, admitted atomic.Int64
-	var failed atomic.Value
+	var failed atomic.Pointer[error]
 	var wg sync.WaitGroup
 	start := time.Now()
 	for range total {
@@ -64,13 +64,14 @@ func TestInFlightCeiling(t *testing.T) {
 			r, err := e.send(client, http.MethodGet, "/limited", nil, "x-client", "hot")
 			switch {
 			case err != nil:
-				failed.CompareAndSwap(nil, err)
+				failed.CompareAndSwap(nil, &err)
 			case r.status == http.StatusServiceUnavailable && r.code == "RZ-STS-004":
 				skipped.Add(1)
 			case r.status == http.StatusOK:
 				admitted.Add(1)
 			default:
-				failed.CompareAndSwap(nil, statusError{r})
+				err = statusError{r}
+				failed.CompareAndSwap(nil, &err)
 			}
 			e.top.Capture("inflight-client", r.body)
 		})
@@ -84,8 +85,8 @@ func TestInFlightCeiling(t *testing.T) {
 	}
 	release()
 	wg.Wait()
-	if err, _ := failed.Load().(error); err != nil {
-		t.Fatalf("a request failed: %v", err)
+	if err := failed.Load(); err != nil {
+		t.Fatalf("a request failed: %v", *err)
 	}
 	if skipped.Load() != over || admitted.Load() != inFlightCeiling {
 		t.Errorf("%d requests skipped and %d admitted, want %d past the ceiling and %d within it", skipped.Load(), admitted.Load(), over, inFlightCeiling)
