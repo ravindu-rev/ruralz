@@ -6,6 +6,7 @@ package rest
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 
@@ -24,14 +25,17 @@ type holdView struct {
 }
 
 // adoptionView is what the connected Nodes of one Cluster run: the active
-// digests they report, the one most of them run first, and how many run no
-// Revision.
+// digests they report, the adopted one first and then the one most of them
+// run, and how many run no Revision.
 type adoptionView struct {
 	Cluster string `json:"cluster"`
 	// Environment is empty while no definition of the Cluster was applied.
-	Environment string         `json:"environment,omitempty"`
-	Reported    []reportedView `json:"reported"`
-	Idle        int            `json:"idle"`
+	Environment string `json:"environment,omitempty"`
+	// Adopted is the digest the Cluster continues with, empty while none of
+	// its connected Nodes runs a Revision.
+	Adopted  string         `json:"adopted,omitempty"`
+	Reported []reportedView `json:"reported"`
+	Idle     int            `json:"idle"`
 }
 
 // reportedView is one active digest of a Cluster's Nodes. Recorded reports
@@ -51,46 +55,69 @@ func (s *Server) holdOf(v controlstore.View, h backup.Hold) (*holdView, error) {
 	if err != nil {
 		return nil, err
 	}
-	at := map[string]int{}
-	add := func(c adoptionView) {
-		at[c.Cluster] = len(out.Clusters)
-		out.Clusters = append(out.Clusters, c)
-	}
+	environments := map[string]string{}
 	for _, d := range defs {
-		add(adoptionView{Cluster: d.Name, Environment: d.Spec.Environment, Reported: []reportedView{}})
+		environments[d.Name] = d.Spec.Environment
 	}
 	var nodes []fleet.NodeStatus
 	if s.o.Live != nil {
 		nodes = s.o.Live.Nodes("")
 	}
+	connected := map[string][]*fleet.NodeStatus{}
 	for i := range nodes {
 		n := &nodes[i]
 		if !n.Connected {
 			continue
 		}
-		if _, ok := at[n.Cluster]; !ok {
-			add(adoptionView{Cluster: n.Cluster, Reported: []reportedView{}})
+		connected[n.Cluster] = append(connected[n.Cluster], n)
+		if _, ok := environments[n.Cluster]; !ok {
+			environments[n.Cluster] = ""
 		}
-		c := &out.Clusters[at[n.Cluster]]
+	}
+	for _, name := range slices.Sorted(maps.Keys(environments)) {
+		c, err := adoptionOf(v, name, environments[name], connected[name])
+		if err != nil {
+			return nil, err
+		}
+		out.Clusters = append(out.Clusters, c)
+	}
+	return out, nil
+}
+
+// adoptionOf returns what the connected Nodes of one Cluster run.
+func adoptionOf(v controlstore.View, cluster, environment string, nodes []*fleet.NodeStatus) (adoptionView, error) {
+	out := adoptionView{Cluster: cluster, Environment: environment, Reported: []reportedView{}}
+	last, _, err := fleet.LastComplete(v, cluster)
+	if err != nil {
+		return adoptionView{}, err
+	}
+	if d, on := fleet.MostRun(slices.Values(nodes), last.Digest); on > 0 {
+		out.Adopted = d.String()
+	}
+	for _, n := range nodes {
 		if n.ActiveDigest.IsZero() {
-			c.Idle++
+			out.Idle++
 			continue
 		}
 		d := n.ActiveDigest.String()
-		j := slices.IndexFunc(c.Reported, func(r reportedView) bool { return r.Digest == d })
-		if j < 0 {
-			_, recorded := v.Revision(c.Environment, n.ActiveDigest)
-			j = len(c.Reported)
-			c.Reported = append(c.Reported, reportedView{Digest: d, Recorded: recorded})
+		i := slices.IndexFunc(out.Reported, func(r reportedView) bool { return r.Digest == d })
+		if i < 0 {
+			_, recorded := v.Revision(environment, n.ActiveDigest)
+			i = len(out.Reported)
+			out.Reported = append(out.Reported, reportedView{Digest: d, Recorded: recorded})
 		}
-		c.Reported[j].Nodes++
+		out.Reported[i].Nodes++
 	}
-	for i := range out.Clusters {
-		slices.SortFunc(out.Clusters[i].Reported, func(a, b reportedView) int {
+	slices.SortFunc(out.Reported, func(a, b reportedView) int {
+		switch out.Adopted {
+		case a.Digest:
+			return -1
+		case b.Digest:
+			return 1
+		default:
 			return cmp.Or(cmp.Compare(b.Nodes, a.Nodes), cmp.Compare(a.Digest, b.Digest))
-		})
-	}
-	slices.SortFunc(out.Clusters, func(a, b adoptionView) int { return cmp.Compare(a.Cluster, b.Cluster) })
+		}
+	})
 	return out, nil
 }
 

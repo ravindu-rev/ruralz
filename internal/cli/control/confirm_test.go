@@ -60,15 +60,17 @@ func TestConfirm(t *testing.T) {
 		{
 			name: "a restore's hold", status: http.StatusOK, prompt: totp,
 			body: `{"confirmed":true,"hold":{"since":"2027-01-04T01:02:03.5+01:00","reason":"restore","clusters":[
-				{"cluster":"edge","environment":"prod","reported":[{"digest":"` + a + `","nodes":3,"recorded":true},{"digest":"` + b + `","nodes":1,"recorded":false}],"idle":1},
+				{"cluster":"edge","environment":"prod","adopted":"` + a + `","reported":[{"digest":"` + a + `","nodes":3,"recorded":true},{"digest":"` + b + `","nodes":1,"recorded":false}],"idle":1},
 				{"cluster":"lab","reported":[],"idle":0},
-				{"cluster":"prod-eu","environment":"prod","reported":[{"digest":"` + a + `","nodes":12,"recorded":true}],"idle":0},
+				{"cluster":"prod-eu","environment":"prod","adopted":"` + a + `","reported":[{"digest":"` + a + `","nodes":12,"recorded":true}],"idle":0},
+				{"cluster":"prod-us","environment":"prod","adopted":"` + b + `","reported":[{"digest":"` + b + `","nodes":2,"recorded":false}],"idle":0},
 				{"cluster":"spare","reported":[],"idle":2}]}}`,
 			code: command.ExitOK,
 			out: "confirmed: the restore hold of 2027-01-04T00:02:03Z ended, deliveries resume\n" +
-				"edge: 3 Nodes on " + a + "; 1 Node on " + b + ", a Revision Ruralz Control does not hold; 1 Node without a Revision\n" +
+				"edge: 3 Nodes on " + a + ", adopted; 1 Node on " + b + ", a Revision Ruralz Control does not hold; 1 Node without a Revision\n" +
 				"lab: no connected Node\n" +
-				"prod-eu: 12 Nodes on " + a + "\n" +
+				"prod-eu: 12 Nodes on " + a + ", adopted\n" +
+				"prod-us: 2 Nodes on " + b + ", adopted, a Revision Ruralz Control does not hold\n" +
 				"spare: 2 Nodes without a Revision\n",
 		},
 		{

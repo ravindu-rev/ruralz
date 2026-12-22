@@ -5,6 +5,7 @@ package rollout
 
 import (
 	"context"
+	"iter"
 	"slices"
 	"time"
 
@@ -58,6 +59,17 @@ func (t *Term) nodesOf(cluster string) []Node {
 		return ns
 	}
 	return t.note(cluster, t.e.live.Nodes(cluster))
+}
+
+// statuses returns what nodes report.
+func statuses(nodes []Node) iter.Seq[*fleet.NodeStatus] {
+	return func(yield func(*fleet.NodeStatus) bool) {
+		for i := range nodes {
+			if !yield(&nodes[i].NodeStatus) {
+				return
+			}
+		}
+	}
 }
 
 // gather reads what every Node reports at once, for a sweep.

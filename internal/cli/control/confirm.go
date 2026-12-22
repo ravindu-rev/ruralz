@@ -20,8 +20,8 @@ const confirmHelp = `Ends the restore hold of a restored or rebuilt deployment t
 /api/v1/control-store/confirm, so deliveries resume; an admin action with
 step-up, for which it prompts for a TOTP code on a terminal, and audited.
 Check first that each Cluster's Nodes report one active digest. It prints
-the hold it ended with what each Cluster's Nodes run. Without a hold it
-changes nothing and exits 0.`
+the hold it ended with what each Cluster's Nodes run and which digest the
+Cluster adopted. Without a hold it changes nothing and exits 0.`
 
 // confirmCommand is ruralz control confirm.
 type confirmCommand struct {
@@ -43,9 +43,11 @@ type endedHold struct {
 	} `json:"hold"`
 }
 
-// heldOnCluster is what the connected Nodes of one Cluster ran.
+// heldOnCluster is what the connected Nodes of one Cluster ran, and the
+// digest the Cluster continues with, empty when none ran a Revision.
 type heldOnCluster struct {
 	Cluster  string `json:"cluster"`
+	Adopted  string `json:"adopted"`
 	Reported []struct {
 		Digest   string `json:"digest"`
 		Nodes    int    `json:"nodes"`
@@ -77,11 +79,14 @@ func (c *confirmCommand) Run(ctx context.Context, sio command.IO, _ []string) er
 }
 
 // print writes one line: the active digests the Cluster's Nodes reported,
-// the one most of them ran first.
+// the adopted one first and named so.
 func (c *heldOnCluster) print(w io.Writer) {
 	var parts []string
 	for _, r := range c.Reported {
 		p := nodes(r.Nodes) + " on " + command.Printable(r.Digest)
+		if r.Digest == c.Adopted {
+			p += ", adopted"
+		}
 		if !r.Recorded {
 			p += ", a Revision Ruralz Control does not hold"
 		}

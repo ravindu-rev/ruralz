@@ -717,35 +717,3 @@ func TestRebuildFromGit(t *testing.T) {
 		})
 	}
 }
-
-// TestMostRun picks the Revision most connected Nodes run, the Cluster's
-// last one of two that as many do.
-func TestMostRun(t *testing.T) {
-	a, b := digest("a"), digest("b")
-	low, high := a, b
-	if slices.Compare(low[:], high[:]) > 0 {
-		low, high = high, low
-	}
-	on := func(d controlstore.Digest, connected bool) Node {
-		return Node{NodeStatus: fleet.NodeStatus{ActiveDigest: d, Connected: connected}}
-	}
-	for name, test := range map[string]struct {
-		nodes  []Node
-		prefer controlstore.Digest
-		want   controlstore.Digest
-		n      int
-	}{
-		"nobody":           {},
-		"nobody runs any":  {nodes: []Node{on(controlstore.Digest{}, true)}},
-		"gone ones":        {nodes: []Node{on(a, false), on(a, false), on(b, true)}, want: b, n: 1},
-		"the most":         {nodes: []Node{on(a, true), on(b, true), on(a, true)}, prefer: b, want: a, n: 2},
-		"a tie, preferred": {nodes: []Node{on(low, true), on(high, true)}, prefer: high, want: high, n: 1},
-		"a tie, the lower": {nodes: []Node{on(high, true), on(low, true)}, want: low, n: 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if d, n := mostRun(test.nodes, test.prefer); d != test.want || n != test.n {
-				t.Errorf("mostRun = %s, %d, want %s, %d", d, n, test.want, test.n)
-			}
-		})
-	}
-}

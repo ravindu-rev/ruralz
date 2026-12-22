@@ -371,7 +371,13 @@ export type RestoreHoldState = RestoreHold & {
     cluster: string;
     /** Absent while no definition of the Cluster was applied. */
     environment?: string;
-    /** The active digests its Nodes report, the one most of them run first. */
+    /**
+     * The digest the Cluster continues with, the one most of its connected Nodes run, a tie going
+     * to its last complete Rollout; absent while none of them runs a Revision. One that Ruralz
+     * Control does not hold it can deliver to no other Node.
+     */
+    adopted?: string;
+    /** The active digests its Nodes report, the adopted one first, then by how many run them. */
     reported: readonly {
       digest: string;
       nodes: number;

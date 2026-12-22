@@ -4,7 +4,6 @@
 package rollout
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -167,26 +166,6 @@ func (t *Term) resign(ctx context.Context, cluster string, d *fleet.Delivery, a 
 	return c.commit(ctx)
 }
 
-// mostRun returns the Revision most connected Nodes of a Cluster run and
-// how many do, the zero digest when none runs any. Of two that as many run,
-// prefer wins, else the lower digest.
-func mostRun(nodes []Node, prefer controlstore.Digest) (controlstore.Digest, int) {
-	counts := map[controlstore.Digest]int{}
-	for i := range nodes {
-		if n := &nodes[i]; n.Connected && !n.ActiveDigest.IsZero() {
-			counts[n.ActiveDigest]++
-		}
-	}
-	var most controlstore.Digest
-	nodesOn := 0
-	for d, n := range counts {
-		if n > nodesOn || (n == nodesOn && most != prefer && (d == prefer || bytes.Compare(d[:], most[:]) < 0)) {
-			most, nodesOn = d, n
-		}
-	}
-	return most, nodesOn
-}
-
 // adopt makes a Cluster serve on the Revision its Nodes run, where
 // committed state cannot say which that is: after a restore, whose backup
 // may be older than the last Rollout, and for a Cluster without a Rollout,
@@ -207,7 +186,7 @@ func (t *Term) adopt(ctx context.Context, cluster string, last *fleet.Rollout) (
 	if last != nil {
 		known = last.Digest
 	}
-	run, on := mostRun(t.nodesOf(cluster), known)
+	run, on := fleet.MostRun(statuses(t.nodesOf(cluster)), known)
 	if on == 0 || run == known {
 		return last == nil, nil
 	}

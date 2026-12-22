@@ -4,6 +4,8 @@
 package fleet
 
 import (
+	"bytes"
+	"iter"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -30,6 +32,29 @@ type Live interface {
 	Steady() time.Time
 	// Changed returns a channel closed at the next change of any status.
 	Changed() <-chan struct{}
+}
+
+// MostRun returns the Revision most connected Nodes run and how many do, the
+// zero digest when none runs any. Of two that as many run, prefer wins, else
+// the lower digest. With the Revision of its last complete Rollout as prefer
+// it is what a Cluster adopts after a restore or a rebuild
+// (docs/architecture/04-control-plane-and-gitops.md "Rollouts after a
+// restore or a rebuild").
+func MostRun(nodes iter.Seq[*NodeStatus], prefer controlstore.Digest) (controlstore.Digest, int) {
+	counts := map[controlstore.Digest]int{}
+	for n := range nodes {
+		if n.Connected && !n.ActiveDigest.IsZero() {
+			counts[n.ActiveDigest]++
+		}
+	}
+	var most controlstore.Digest
+	on := 0
+	for d, n := range counts {
+		if n > on || (n == on && most != prefer && (d == prefer || bytes.Compare(d[:], most[:]) < 0)) {
+			most, on = d, n
+		}
+	}
+	return most, on
 }
 
 // DeliveryState is how far the assignment a Node is owed got.
