@@ -307,7 +307,7 @@ Non-home Region lost (FC-4):
    ```
 
 3. Expect up to R × each regional limit, plus one extra per open window for spend-bearing Quotas unless tenants are Region-pinned or quotas divided ([topologies](../architecture/11-scalability-and-distributed-state.md#topologies)).
-4. A running Rollout into the lost Cluster lags, then ends `rolled-back` or `paused` per `autoRollback`. A later promotion's plan for the lost Cluster stays `pending` until its Nodes return, then re-plans with them, canary first ([hold](#holding-deliveries-during-recovery)). While the Region is lost, never resume such a plan with `ruralz rollout resume`: it would complete without those Nodes, which would then activate its Revision without a canary.
+4. A running Rollout into the lost Cluster pauses, and a later promotion's plan for it stays `pending`, until its Nodes return ([Rollout plan](../architecture/04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)); a pending one re-plans with them, canary first ([hold](#holding-deliveries-during-recovery)). While the Region is lost, never resume such a plan with `ruralz rollout resume`: it would complete without those Nodes, which would then activate its Revision without a canary.
 5. Before the Region returns or its weight rises, check its Clusters with `ruralz rollout status <cluster>`, and revert any Rollout resumed during the loss (`ruralz rollout start` of the replaced Revision) unless it passed a canary elsewhere. Returning Nodes get their assigned Revision and an empty State Store; ramp weight back gradually, slow-starting 30 to 60 s (target).
 
 Home Region lost (FC-5), Planned (M4) for multi-region, or a single-Region total loss:
