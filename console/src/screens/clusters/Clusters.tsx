@@ -79,7 +79,10 @@ function ClusterList() {
                       <RevisionName digest={promoted} environment={recordedBy} />
                     ),
                 },
-                { name: "Nodes", cell: nodesText },
+                {
+                  name: "Nodes",
+                  cell: (cluster) => <span className="words">{nodesText(cluster)}</span>,
+                },
                 { name: "Strategy", cell: ({ strategy }) => strategies[strategy] },
                 {
                   name: "Newest change",

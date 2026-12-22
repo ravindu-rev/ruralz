@@ -149,12 +149,12 @@ function NodeList() {
                 },
                 {
                   name: "Readiness",
-                  cell: ({ status }) =>
-                    status === undefined ? (
-                      <span className="none">Not reported yet</span>
-                    ) : (
-                      readinessText(status)
-                    ),
+                  cell: ({ state: is, status }) =>
+                    status === undefined
+                      ? // A Node that cannot connect again reports nothing more.
+                        is !== "revoked" &&
+                        is !== "expired" && <span className="none">Not reported yet</span>
+                      : readinessText(status),
                 },
                 {
                   name: "Last seen",

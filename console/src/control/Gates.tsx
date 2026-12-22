@@ -34,7 +34,7 @@ export function valueText({ value, holds, error }: GateValue): string {
 function Externals({ values }: { values: readonly GateValue[] }) {
   return values.map((value) => (
     <p key={value.name} className="hint">
-      <code>{value.name}</code> <Identified text={valueText(value)} />
+      <code className="wraps">{value.name}</code> <Identified text={valueText(value)} />
     </p>
   ));
 }

@@ -39,9 +39,9 @@ export function Entries({ entries, states, filtered, onAdd, onRemove }: EntriesP
           name: "Credential",
           names: true,
           cell: ({ id, item }) => (
-            <>
+            <div className="credential">
               <Credential item={item} /> <Seen nodes={nodesThatSee(states, id)} />
-            </>
+            </div>
           ),
         },
         {
@@ -55,13 +55,20 @@ export function Entries({ entries, states, filtered, onAdd, onRemove }: EntriesP
             </>
           ),
         },
-        { name: "Reason", cell: ({ reason }) => <Identified text={reason} /> },
+        {
+          name: "Reason",
+          cell: ({ reason }) => (
+            <span className="wraps">
+              <Identified text={reason} />
+            </span>
+          ),
+        },
         {
           name: "Added",
           cell: ({ createdAt, createdBy }) => (
             <>
               <Time value={createdAt} />
-              <p className="hint">
+              <p className="hint wraps">
                 By <By who={createdBy} />
               </p>
             </>

@@ -101,8 +101,9 @@ function Served({ state: { keysServed } }: { state: RevocationState }) {
     <ul className="lines">
       {keysServed.map(({ entryId, kid, issuer, nodes }) => (
         <li key={entryId}>
-          <Badge tone="bad">Served</Badge> <code>{printable(kid)}</code> by{" "}
-          <code>{printable(issuer)}</code>, as {countText(nodes, "connected Node")} see
+          <Badge tone="bad">Served</Badge> <code className="wraps">{printable(kid)}</code> by{" "}
+          <code className="wraps">{printable(issuer)}</code>, as{" "}
+          {countText(nodes, "connected Node")} see
           {nodes === 1 ? "s" : ""}
         </li>
       ))}

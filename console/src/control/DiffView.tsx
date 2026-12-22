@@ -65,7 +65,7 @@ function Signed({ op, children }: { op: Operation; children: ReactNode }) {
   return (
     <span className={`change ${op}`}>
       <span aria-hidden="true">{sign}</span>
-      <span className="hidden">{word}</span> <code>{children}</code>
+      <span className="hidden">{word}</span> <code className="wraps">{children}</code>
     </span>
   );
 }

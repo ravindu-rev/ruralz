@@ -63,8 +63,15 @@ function Branches({ branches }: { branches: readonly Branch[] }) {
         empty="The process configuration names no Git repository."
         room={72}
         columns={[
-          { name: "Branch", names: true, cell: ({ branch }) => <code>{printable(branch)}</code> },
-          { name: "Repository", cell: ({ url }) => <code>{printable(url)}</code> },
+          {
+            name: "Branch",
+            names: true,
+            cell: ({ branch }) => <code className="wraps">{printable(branch)}</code>,
+          },
+          {
+            name: "Repository",
+            cell: ({ url }) => <code className="wraps">{printable(url)}</code>,
+          },
           {
             name: "Newest commit",
             cell: ({ commit }) =>
@@ -130,7 +137,8 @@ function Held({ branch: { control, bundles } }: { branch: Branch }) {
       )}
       {bundles.map(({ directory, environments }) => (
         <li key={directory}>
-          The Bundle in {directory === "." ? "the root" : <code>{printable(directory)}</code>}
+          The Bundle in{" "}
+          {directory === "." ? "the root" : <code className="wraps">{printable(directory)}</code>}
           {environments.map((name, index) => (
             <span key={name}>
               {index === 0 ? " for " : ", "}

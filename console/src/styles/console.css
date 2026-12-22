@@ -96,6 +96,11 @@ fieldset:focus {
   outline: none;
 }
 
+summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
 /* Text for assistive technology only. */
 .hidden,
 .table > caption {
@@ -530,6 +535,7 @@ main > [role="status"]:empty {
   width: 1%;
   color: var(--muted);
   text-align: end;
+  white-space: nowrap;
   user-select: none;
 }
 
@@ -802,10 +808,33 @@ main > [role="status"]:empty {
   font-weight: 400;
 }
 
-/* Identifiers, times and short names stay whole, and the text around them wraps. */
+/* Identifiers, times and short names stay whole in a column, and the text around them wraps. */
 .table code:not(.wraps),
 .table time > span {
   white-space: nowrap;
+}
+
+.table .details code {
+  white-space: normal;
+}
+
+.table .wraps code {
+  white-space: normal;
+}
+
+/* Words stay whole however hard a long name presses on their column. */
+.table .words {
+  overflow-wrap: break-word;
+}
+
+/* A block of code keeps its lines, in a table of blocks too. */
+.table pre > code:not(.wraps) {
+  white-space: pre-wrap;
+}
+
+/* An identifier that wraps still has a line's worth of room. */
+.table:not(.stacked) .credential {
+  min-width: 13rem;
 }
 
 .table time,

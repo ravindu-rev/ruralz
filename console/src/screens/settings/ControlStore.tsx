@@ -11,6 +11,7 @@ import { Led } from "../../control/Findings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Confirm } from "../../ui/Confirm";
+import { Digest } from "../../ui/Digest";
 import { Facts } from "../../ui/Facts";
 import { Section } from "../../ui/Page";
 import { Table } from "../../ui/Table";
@@ -218,7 +219,9 @@ function Restores({ store: { restore, retired = [] } }: { store: Store }) {
             { name: "Store epoch", names: true, cell: (one) => <Time value={one.storeEpoch} /> },
             {
               name: "Server CA fingerprint",
-              cell: ({ serverCaFingerprint }) => <code>{serverCaFingerprint}</code>,
+              cell: ({ serverCaFingerprint }) => (
+                <Digest value={serverCaFingerprint} what="the fingerprint of its server CA" />
+              ),
             },
           ]}
         />

@@ -9,6 +9,7 @@ import { inMinutes } from "../../test/browser";
 import { global, healthOf, replicaOf } from "../../test/data";
 import { dialogOf, giveCode, openConsole, rowsOf, textOf } from "../../test/render";
 import { FakeServer, refuse } from "../../test/server";
+import { digestText } from "../../ui/Digest";
 
 const digest = `sha256:${"ab".repeat(32)}`;
 
@@ -269,6 +270,6 @@ describe("the Control Store", () => {
     const [[, fingerprint] = []] = rowsOf(
       screen.getByRole("table", { name: "Retired deployments" }),
     );
-    expect(fingerprint).toBe(digest);
+    expect(fingerprint).toBe(`${digestText(digest)}Copy`);
   });
 });

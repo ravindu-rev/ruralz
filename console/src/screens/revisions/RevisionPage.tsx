@@ -151,7 +151,11 @@ function Artifacts({ revision }: { revision: RevisionDetail }) {
         rowKey={(artifact) => artifact}
         empty=""
         columns={[
-          { name: "Artifact", names: true, cell: (artifact) => <code>{artifact}</code> },
+          {
+            name: "Artifact",
+            names: true,
+            cell: (artifact) => <code className="wraps">{artifact}</code>,
+          },
           {
             name: "Signatures",
             cell: (artifact) => <Signers revision={revision} artifact={artifact} />,

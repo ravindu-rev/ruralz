@@ -43,6 +43,8 @@ describe("the Nodes", () => {
           },
         ),
         omit(nodeOf({ nodeId: "01J9ZK3M7Q8R2T4V6X8Y0A1N03", state: "disconnected" }), "status"),
+        omit(nodeOf({ nodeId: "01J9ZK3M7Q8R2T4V6X8Y0A1N06", state: "revoked" }), "status"),
+        omit(nodeOf({ nodeId: "01J9ZK3M7Q8R2T4V6X8Y0A1N07", state: "expired" }), "status"),
         {
           ...nodeOf({ nodeId: "01J9ZK3M7Q8R2T4V6X8Y0A1N04", state: "disconnected" }),
           status: omit(
@@ -86,6 +88,8 @@ describe("the Nodes", () => {
         "2026-12-22 14:00:00 just now",
       ],
       ["01J9ZK3M7Q8R2T4V6X8Y0A1N03", "prod-eu", "Disconnected", "", "", "Not reported yet", ""],
+      ["01J9ZK3M7Q8R2T4V6X8Y0A1N06", "prod-eu", "Revoked", "", "", "", ""],
+      ["01J9ZK3M7Q8R2T4V6X8Y0A1N07", "prod-eu", "Expired", "", "", "", ""],
       [
         "01J9ZK3M7Q8R2T4V6X8Y0A1N04",
         "prod-eu",
