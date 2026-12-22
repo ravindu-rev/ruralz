@@ -168,6 +168,16 @@ func (r *rig) skips(t *testing.T, d time.Duration) {
 	}
 }
 
+// leaps moves the clock on by d at once, for a time so long that nothing
+// under way lives through it.
+func (r *rig) leaps(t *testing.T, d time.Duration) {
+	t.Helper()
+	defer r.pace.at(held)()
+	if err := r.Advance(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // answer is what a server answered.
 type answer struct {
 	status int

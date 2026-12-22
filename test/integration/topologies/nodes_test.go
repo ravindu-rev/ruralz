@@ -72,6 +72,38 @@ func (r *rig) degrades(t *testing.T, factor time.Duration, want []string, nodes 
 	}
 }
 
+// degradedFor waits until every Node of nodes is degraded for each of
+// reasons, whatever else it is degraded for.
+func (r *rig) degradedFor(t *testing.T, factor time.Duration, reasons []string, nodes ...*topology.Node) {
+	t.Helper()
+	for _, n := range nodes {
+		r.until(t, factor, fmt.Sprintf("%s is degraded for %q", n.Name(), reasons), func() error {
+			got, err := r.degraded(t, n)
+			for _, reason := range reasons {
+				if err == nil && !slices.Contains(got, reason) {
+					err = fmt.Errorf("it is degraded for %q", got)
+				}
+			}
+			return err
+		})
+	}
+}
+
+// attached waits until every Node of nodes has a Control Stream and its
+// Cluster's revocations up to now.
+func (r *rig) attached(t *testing.T, factor time.Duration, nodes ...*topology.Node) {
+	t.Helper()
+	for _, n := range nodes {
+		r.until(t, factor, n.Name()+" is attached to Ruralz Control", func() error {
+			got, err := r.degraded(t, n)
+			if err == nil && (slices.Contains(got, detached) || slices.Contains(got, revocationGap)) {
+				err = fmt.Errorf("it is degraded for %q", got)
+			}
+			return err
+		})
+	}
+}
+
 // admits sends requests of the Consumer with key to path of the Node, one
 // after another, and returns how many it admitted. It refuses the others
 // for the limit. The clock stands meanwhile, so that no call to the State
@@ -180,6 +212,9 @@ func (r *rig) answers(t *testing.T, key, version string, nodes ...*topology.Node
 		r.refuses(t, "", "RZ-AUTH-001", n)
 	}
 }
+
+// revokedCode is the code of a request whose API key is revoked.
+const revokedCode = "RZ-AUTH-004"
 
 // refuses checks that the Node refuses a request for its orders with key, or
 // without one, by code.

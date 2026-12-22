@@ -149,8 +149,8 @@ const (
 type release struct {
 	// upstream is the address of its Upstream.
 	upstream string
-	// key is the API key of its Consumer.
-	key string
+	// key is the API key of its Consumer, and second one more, "" for none.
+	key, second string
 	// version is what the response header X-Release names.
 	version string
 	// driver is the Gateway's State Store, "" for the process setting.
@@ -182,13 +182,16 @@ func (v release) bundle() string {
 	if v.driver != "" {
 		store = "  stateStore: {driver: " + v.driver + "}\n"
 	}
-	sum := sha256.Sum256([]byte(v.key))
+	keys := `{name: primary, hash: "` + keyHash(v.key) + `"}`
+	if v.second != "" {
+		keys += `, {name: second, hash: "` + keyHash(v.second) + `"}`
+	}
 	plugin := ""
 	if v.plugin != "" {
 		plugin = strings.ReplaceAll(blocked, "IMAGE", v.plugin)
 	}
 	return strings.NewReplacer(
-		"STORE\n", store, "UPSTREAM", v.upstream, "HASH", hex.EncodeToString(sum[:]), "VERSION", v.version, "LIMIT", fmt.Sprint(sharedLimit),
+		"STORE\n", store, "UPSTREAM", v.upstream, "KEYS", keys, "VERSION", v.version, "LIMIT", fmt.Sprint(sharedLimit),
 	).Replace(`apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata: {name: edge}
@@ -212,7 +215,7 @@ kind: Consumer
 metadata: {name: alice}
 spec:
   credentials:
-    apiKeys: [{name: primary, hash: "sha256:HASH"}]
+    apiKeys: [KEYS]
 ---
 apiVersion: ruralz/v1alpha1
 kind: Policy
@@ -278,6 +281,12 @@ spec:
   policies: [{name: api-key}, {name: shared-burst}]
   upstreams: [{name: shop}]
 `) + plugin
+}
+
+// keyHash is an API key as a Bundle and a revocation name it.
+func keyHash(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // broken is the Bundle of a release whose first Route names an Upstream

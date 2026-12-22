@@ -17,7 +17,9 @@ import (
 
 // The states of a Rollout.
 const (
+	pending    = "pending"
 	canary     = "canary"
+	paused     = "paused"
 	complete   = "complete"
 	rolledBack = "rolled-back"
 )
@@ -54,8 +56,16 @@ func (d *deployment) rollouts(ctx context.Context, cluster string) ([]rollout, e
 // returns it. One that ends in another state fails the test.
 func (d *deployment) reaches(t *testing.T, factor time.Duration, cluster, digest, state string) rollout {
 	t.Helper()
+	return d.rolls(t, factor, cluster, digest, state, func(o rollout) bool { return o.State == state })
+}
+
+// rolls waits until the newest Rollout of digest to cluster is what the
+// words describe and is tells, and returns it. One that ends before fails
+// the test.
+func (d *deployment) rolls(t *testing.T, factor time.Duration, cluster, digest, what string, is func(rollout) bool) rollout {
+	t.Helper()
 	var found rollout
-	d.r.until(t, factor, fmt.Sprintf("the Rollout of %s to %s is %s", digest, cluster, state), func() error {
+	d.r.until(t, factor, fmt.Sprintf("the Rollout of %s to %s is %s", digest, cluster, what), func() error {
 		list, err := d.rollouts(t.Context(), cluster)
 		if err != nil {
 			return err
@@ -64,9 +74,9 @@ func (d *deployment) reaches(t *testing.T, factor time.Duration, cluster, digest
 		if i < 0 {
 			return fmt.Errorf("the Rollouts are %+v", list)
 		}
-		if found = list[i]; found.State != state {
+		if found = list[i]; !is(found) {
 			if found.ended() {
-				t.Fatalf("the Rollout ended as %+v, want %s", found, state)
+				t.Fatalf("the Rollout ended as %+v, want it %s", found, what)
 			}
 			return fmt.Errorf("it is %+v", found)
 		}
@@ -84,10 +94,11 @@ type promotion struct {
 	Needs  int    `json:"needs"`
 }
 
-// The states of a promotion that somebody decides on.
+// The states of a promotion that somebody acts on.
 const (
 	awaitingApproval = "awaiting-approval"
 	rejected         = "rejected"
+	stopped          = "stopped"
 )
 
 // promotions returns the promotions of the Revision digest to the
@@ -100,17 +111,17 @@ func (d *deployment) promotions(ctx context.Context, env, digest string) ([]prom
 	return slices.DeleteFunc(list.Promotions, func(p promotion) bool { return p.Digest != digest }), err
 }
 
-// awaits waits until the promotion of the Revision digest to the Environment
-// env waits for an approval, and returns it.
-func (d *deployment) awaits(t *testing.T, env, digest string) promotion {
+// promotes waits until the newest promotion of the Revision digest to the
+// Environment env is in state, and returns it.
+func (d *deployment) promotes(t *testing.T, env, digest, state string) promotion {
 	t.Helper()
 	var found promotion
-	d.r.until(t, brisk, fmt.Sprintf("the promotion of %s to %s awaits an approval", digest, env), func() error {
+	d.r.until(t, brisk, fmt.Sprintf("the promotion of %s to %s is %s", digest, env, state), func() error {
 		list, err := d.promotions(t.Context(), env, digest)
 		if err != nil {
 			return err
 		}
-		if len(list) == 0 || list[0].State != awaitingApproval {
+		if len(list) == 0 || list[0].State != state {
 			return fmt.Errorf("its promotions are %+v", list)
 		}
 		found = list[0]

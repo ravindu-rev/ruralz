@@ -124,7 +124,7 @@ spec:
 			}
 		}()
 		d.reaches(t, brisk, stagingCell, staged, complete)
-		if p := d.awaits(t, prod, next); p.Needs != 1 {
+		if p := d.promotes(t, prod, next, awaitingApproval); p.Needs != 1 {
 			t.Errorf("a signed commit waits as %+v, want for one approval", p)
 		}
 		l.stop(t)
@@ -175,7 +175,7 @@ spec:
 		r.answers(t, shop.key, "1", stage)
 
 		// Nobody signed the commit, so prod waits for two approvers.
-		if p := d.awaits(t, prod, first); p.Needs != 2 {
+		if p := d.promotes(t, prod, first, awaitingApproval); p.Needs != 2 {
 			t.Errorf("an unsigned commit waits as %+v, want for two approvals", p)
 		}
 		waits := func() error {

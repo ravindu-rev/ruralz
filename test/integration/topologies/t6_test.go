@@ -8,14 +8,20 @@ package topologies_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
+	"github.com/ravindu-rev/ruralz/internal/testkit/faultproxy"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
@@ -288,6 +294,281 @@ func TestT6Mirror(t *testing.T) {
 		}
 		r.serves(t, realTime, second.revision, pinned)
 		r.answers(t, key, "2", pinned)
+	})
+}
+
+// certificateLife is how long a Node's certificate lives.
+const certificateLife = 30 * 24 * time.Hour
+
+// TestT6Detached is an edge site in Control mode whose uplink is mostly away
+// (docs/operations/01-deployment-topologies.md "T5 and T6: VMs with systemd
+// and edge sites"): two sites of one Environment, a Cluster each, one with
+// two Nodes and a State Store and one with a single Node, reach a Ruralz
+// Control elsewhere over an uplink of their own. An uplink goes away in the
+// middle of a Rollout, and both for longer than a Node's certificate lives.
+func TestT6Detached(t *testing.T) {
+	set, ok := scenario(t, 10*time.Minute)
+	if !ok {
+		return
+	}
+	// The month that passes takes the clock past real time. The ruralz
+	// commands after it still take the certificate of the API, which was
+	// issued before.
+	r := newRig(t, set, 20*time.Hour)
+	office, err := r.AddNetwork("office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newForge(t, r, office.Addr())
+	d := newDeployment(t, r, "control", office, f.settings(t, "shop.git"))
+	repo := f.repository(d, "shop.git", "main")
+
+	// The shop runs on each gateway's own machine, where a Node dials only
+	// what its operator allows.
+	const local = "127.0.0.1:9000"
+	key, lost := r.Canary(), r.Canary()
+	files := func(version string) map[string]string {
+		return map[string]string{"bundle/ruralz.yaml": release{upstream: local, key: key, second: lost, version: version}.bundle()}
+	}
+	releases := func(t *testing.T, version string) string {
+		t.Helper()
+		return d.revision(t, edge, repo.push(t, "Release "+version, files(version)))
+	}
+	type edgeSite struct {
+		cluster string
+		uplink  *faultproxy.Proxy
+		nodes   []*topology.Node
+	}
+	join := func(t *testing.T, name string, nodes int, store string) *edgeSite {
+		t.Helper()
+		n, err := r.AddNetwork(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uplink, err := n.StartBalancer(topology.PortStream, d.replicas[0].StreamAddr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store != "" {
+			r.StartStateStore(store, topology.StateStoreOptions{})
+		}
+		s := &edgeSite{cluster: name, uplink: uplink}
+		for range nodes {
+			node := d.node(t, place{cluster: name, net: n, control: uplink.Addr(), store: store, env: []string{"RURALZ_FETCH_ALLOW=127.0.0.1"}})
+			if err := node.Host().Do(func() error {
+				_, err := r.StartMockUpstream(mockup.Config{Name: "shop-" + node.Name(), Listen: local, LogSize: 1 << 18})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			s.nodes = append(s.nodes, node)
+		}
+		return s
+	}
+	var (
+		large, small                 *edgeSite
+		nodes                        []*topology.Node
+		first, second, third, fourth string
+		operator                     *person
+	)
+	// leaves releases version as the uplink of the larger site goes silent,
+	// and returns the site's Rollout once it paused: its Nodes count as
+	// connected for three heartbeats more, so the Rollout sends them the
+	// Revision before they are gone. The site behind it waits.
+	leaves := func(t *testing.T, version string) rollout {
+		t.Helper()
+		if err := large.uplink.SetMode(faultproxy.Blackhole{}); err != nil {
+			t.Fatal(err)
+		}
+		digest := releases(t, version)
+		d.rolls(t, realTime, large.cluster, digest, "sent out", func(o rollout) bool { return o.Dispatched == 1 })
+		o := d.reaches(t, fast, large.cluster, digest, paused)
+		if !strings.Contains(o.Reason, "0 Nodes are connected, fewer than half of the 2 ") {
+			t.Errorf("the Rollout paused as %+v, want it to say that the site's Nodes are gone", o)
+		}
+		if list, err := d.rollouts(t.Context(), small.cluster); err != nil || slices.ContainsFunc(list, func(o rollout) bool { return o.Digest == digest }) {
+			t.Errorf("the site behind the one that is away has the Rollouts %+v, %v", list, err)
+		}
+		r.degradedFor(t, fast, []string{detached}, large.nodes...)
+		return o
+	}
+	// completes waits until every site runs the Revision digest.
+	completes := func(t *testing.T, digest string) {
+		t.Helper()
+		d.promotes(t, edge, digest, complete)
+		for _, s := range []*edgeSite{large, small} {
+			d.reaches(t, realTime, s.cluster, digest, complete)
+		}
+		r.serves(t, realTime, digest, nodes...)
+	}
+
+	step(t, "the sites join", func(t *testing.T) {
+		d.bootstrap(t, 1)
+		start := files("1")
+		start["control/environments.yaml"] = environment(edge, "{}")
+		start["control/clusters.yaml"] = cluster("edge-a", edge, atOnce) + cluster("edge-b", edge, atOnce)
+		first = d.revision(t, edge, repo.push(t, "The shop", start))
+		large, small = join(t, "edge-a", 2, "edge-a"), join(t, "edge-b", 1, "")
+		nodes = slices.Concat(large.nodes, small.nodes)
+		r.serves(t, realTime, first, nodes...)
+		r.answers(t, key, "1", nodes...)
+		r.answers(t, lost, "1", nodes...)
+		r.lastKnownGood(t, brisk, first, nodes...)
+		operator = d.person(t, "olivia", in(edge, access.RoleOperator))
+	})
+
+	step(t, "an uplink goes away during a Rollout", func(t *testing.T) {
+		l := startLoad(t, key, nodes...)
+		second = leaves(t, "2").Digest
+
+		// The Rollout holds however long the site is away, and goes on by
+		// itself when the Nodes return, each at its own time.
+		r.skips(t, 10*time.Minute)
+		r.serves(t, realTime, first, nodes...)
+		goes(t, false, large.uplink)
+		completes(t, second)
+		l.stop(t)
+		r.answers(t, key, "2", nodes...)
+	})
+
+	step(t, "an operator goes on while the site is away", func(t *testing.T) {
+		l := startLoad(t, key, nodes...)
+		o := leaves(t, "3")
+		third = o.Digest
+
+		// Nobody of the batch is there to acknowledge the Revision, so it
+		// fails. No Node has to return from it, and the promotion stops.
+		operator.runs(t, "rollout", "resume", o.ID)
+		d.reaches(t, fast, large.cluster, third, rolledBack)
+		p := d.promotes(t, edge, third, stopped)
+		r.serves(t, realTime, second, nodes...)
+		goes(t, false, large.uplink)
+		r.attached(t, fast, nodes...)
+		r.serves(t, realTime, second, nodes...)
+
+		// It goes on where it stopped once the operator retries it.
+		d.do(t, call{method: http.MethodPost, path: "/api/v1/promotions/" + p.ID + "/retry", as: operator}, nil)
+		completes(t, third)
+		l.stop(t)
+		r.answers(t, key, "3", nodes...)
+		r.lastKnownGood(t, brisk, third, nodes...)
+	})
+
+	step(t, "a credential is revoked", func(t *testing.T) {
+		r.answers(t, lost, "3", nodes...)
+		d.revokes(t, lost, "a till was stolen", large.cluster, small.cluster)
+		for _, n := range nodes {
+			r.until(t, realTime, n.Name()+" refuses the revoked API key", func() error {
+				a, err := r.get(t.Context(), "http://"+n.Host().Port(httpPort)+ordersPath, lost)
+				if err == nil && a.status != http.StatusUnauthorized {
+					err = fmt.Errorf("it answers %d", a.status)
+				}
+				return err
+			})
+		}
+		r.refuses(t, lost, revokedCode, nodes...)
+		r.answers(t, key, "3", nodes...)
+	})
+
+	step(t, "the uplinks go away", func(t *testing.T) {
+		l := startLoad(t, key, nodes...)
+		goes(t, true, large.uplink, small.uplink)
+		r.degradedFor(t, fast, []string{detached, revocationGap}, nodes...)
+
+		// A restarted Node keeps the Revision and the revocations it held.
+		for _, n := range []*topology.Node{large.nodes[0], small.nodes[0]} {
+			l.over(t, slices.DeleteFunc(slices.Clone(nodes), func(x *topology.Node) bool { return x == n })...)
+			ends(t, func() (int, error) { return n.Stop(t.Context()) })
+			r.bootsDetached(t, third, n)
+			r.degradedFor(t, realTime, []string{detached, lkgBoot, revocationGap}, n)
+			r.refuses(t, lost, revokedCode, n)
+			r.answers(t, key, "3", n)
+			l.over(t, nodes...)
+		}
+		l.stop(t)
+	})
+
+	step(t, "longer than a certificate lives", func(t *testing.T) {
+		r.leaps(t, certificateLife+24*time.Hour)
+		if err := d.replicas[0].WaitReady(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		r.serves(t, realTime, third, nodes...)
+		r.answers(t, key, "3", nodes...)
+		r.refuses(t, lost, revokedCode, nodes...)
+
+		// One that restarts now has no valid certificate either.
+		n := large.nodes[1]
+		ends(t, func() (int, error) { return n.Stop(t.Context()) })
+		r.bootsDetached(t, third, n)
+		r.refuses(t, lost, revokedCode, n)
+		r.answers(t, key, "3", n)
+
+		// A release waits for the first site, until an operator passes it
+		// over, and then for the second.
+		for _, p := range []*person{d.admin, d.security} {
+			d.signIn(t, p) // their sessions are over
+		}
+		fourth = releases(t, "4")
+		o := d.reaches(t, fast, large.cluster, fourth, pending)
+		contains(t, "ruralz rollout status "+large.cluster, operator.runs(t, "rollout", "status", large.cluster), "0 Nodes are connected, fewer than half of the 2 ")
+		operator.runs(t, "rollout", "resume", o.ID)
+		if o = d.reaches(t, fast, large.cluster, fourth, complete); o.Nodes != 0 {
+			t.Errorf("the site that is away was passed over with %+v, want no Node", o)
+		}
+		d.reaches(t, fast, small.cluster, fourth, pending)
+		r.serves(t, realTime, third, nodes...)
+	})
+
+	step(t, "the uplinks come back", func(t *testing.T) {
+		l := startLoad(t, key, nodes...)
+		before := map[*topology.Node]string{}
+		for _, n := range nodes {
+			before[n] = nodeID(t, n)
+		}
+		goes(t, false, large.uplink, small.uplink)
+
+		// Each Node has to enroll again, and the token it was given has
+		// enrolled it once. It says so, and serves.
+		for _, n := range nodes {
+			r.until(t, fast, n.Name()+" asks for a new Enrollment token", func() error {
+				stdout, _ := n.Process().Output()
+				if !strings.Contains(string(stdout), "the Enrollment token already enrolled this Node") {
+					return errors.New("it does not")
+				}
+				return nil
+			})
+		}
+		list := d.admin.runs(t, "node", "list")
+		for _, n := range nodes {
+			if !regexp.MustCompile(before[n] + ` .* expired `).MatchString(list) {
+				t.Errorf("ruralz node list does not show %s as expired:\n%s", before[n], list)
+			}
+		}
+		r.serves(t, realTime, third, nodes...)
+
+		for _, s := range []*edgeSite{large, small} {
+			for _, n := range s.nodes {
+				if err := n.SetEnrollmentToken(d.nodeToken(t, s.cluster)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		r.attached(t, fast, nodes...)
+		completes(t, fourth)
+		l.stop(t)
+		r.answers(t, key, "4", nodes...)
+		r.refuses(t, lost, revokedCode, nodes...)
+		list = d.admin.runs(t, "node", "list")
+		for _, n := range nodes {
+			id := nodeID(t, n)
+			if id == before[n] {
+				t.Errorf("%s enrolled again under its old node.id %s", n.Name(), id)
+			}
+			if !regexp.MustCompile(id + ` .* connected `).MatchString(list) {
+				t.Errorf("ruralz node list does not show %s as connected:\n%s", id, list)
+			}
+		}
 	})
 }
 

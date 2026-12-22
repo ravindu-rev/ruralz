@@ -268,6 +268,16 @@ func (d *deployment) invite(t *testing.T, c call, name string, grants ...access.
 	return p
 }
 
+// revokes has the security-admin revoke an API key in the Clusters.
+func (d *deployment) revokes(t *testing.T, key, reason string, clusters ...string) {
+	t.Helper()
+	for _, c := range clusters {
+		d.do(t, call{method: http.MethodPost, path: "/api/v1/revocations", as: d.security, stepUp: true, want: http.StatusCreated, in: map[string]any{
+			"cluster": c, "item": map[string]string{"type": "api-key", "hash": keyHash(key)}, "reason": reason,
+		}}, nil)
+	}
+}
+
 // signIn starts a session of p in Ruralz Console.
 func (d *deployment) signIn(t *testing.T, p *person) {
 	t.Helper()
