@@ -202,7 +202,7 @@ test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    ce
       testkit/{mockup,mockidp,mockcontrol,otlpsink,loadgen,topology,kubeapi}
       testkit/{gitserver,ociregistry,pluginartifact,pluginbuild}
       test/conformance/{config,protocol,plugin}    test/{property,t5}    test/study/{grpc,graphql}
-      test/integration/{cel,telemetry,security,statestore,plugins,control,chart}
+      test/integration/{cel,telemetry,security,statestore,plugins,control,chart,topologies}
 tool  tool/{repocheck,commitcheck,depgate,bufcheck,schemagen,telemetrygen,consolegen,pdkgen,releasekit}
 ```
 
