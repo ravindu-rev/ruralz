@@ -5,6 +5,7 @@ package raft
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -192,6 +193,105 @@ func TestHaltOnNewerControlStore(t *testing.T) {
 	var h *controlstore.HaltError
 	if !errors.As(err, &h) || h.Reason != controlstore.HaltVersion || told == nil {
 		t.Errorf("Open = %v, OnHalt %v; want a version halt", err, told)
+	}
+}
+
+// TestStopWithEntriesQueued: a store stops, and answers every proposer,
+// while committed entries wait for its state machine, which raft leaves
+// behind at a shutdown: when it is asked to, and when one of them halts it.
+func TestStopWithEntriesQueued(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		halted bool
+	}{
+		{"asked to stop", false},
+		{"halted by one of them", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newCluster(t)
+			r := c.bootstrap()
+			c.leader()
+			s := r.store
+			waitFor(t, "the Control Store version", func() bool { return versionOf(r) != (controlstore.Version{}) })
+			version := versionOf(r)
+			// The state machine applies nothing while a View reads it.
+			reading, release := make(chan struct{}), make(chan struct{})
+			go s.machine.View(func(controlstore.View) { close(reading); <-release })
+			<-reading
+			const entries = 100
+			answers := make(chan error, entries)
+			for i := range entries {
+				cmd := controlstore.Command{Version: version, At: c.clk.Now().UTC(), Ops: []controlstore.Op{controlstore.Put{Bucket: "a", Key: strconv.Itoa(i), Value: []byte("{}")}}}
+				if tt.halted && i == 1 {
+					cmd.Version.Minor += 2
+				}
+				data, err := controlstore.EncodeCommand(cmd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := s.r.CommitIndex()
+				go func() { answers <- s.wait(context.Background(), func() hraft.Future { return s.r.Apply(data, 0) }) }()
+				waitFor(t, "the entry to commit", func() bool { return s.r.CommitIndex() > before })
+			}
+			stopped := make(chan struct{})
+			stop := func() { defer close(stopped); r.stop() }
+			if tt.halted {
+				close(release)
+				waitFor(t, "the halt", func() bool { return s.Halted() != nil })
+				go stop()
+			} else {
+				go stop()
+				waitFor(t, "the store to close", func() bool { return s.check() != nil })
+				close(release)
+			}
+			bound := time.After(waitBound)
+			for i := range entries {
+				select {
+				case err := <-answers:
+					if err != nil {
+						t.Errorf("an entry was answered with %v", err)
+					}
+				case <-bound:
+					t.Fatalf("%d of %d entries were answered", i, entries)
+				}
+			}
+			select {
+			case <-stopped:
+			case <-bound:
+				t.Fatal("the store did not stop")
+			}
+		})
+	}
+}
+
+// TestStopWithoutAQuorum: a leader that lost the other voters stops too: an
+// entry that cannot commit is answered once raft's leader lease ends.
+func TestStopWithoutAQuorum(t *testing.T) {
+	c, rs := three(t)
+	l := c.leader()
+	for _, r := range others(rs, l) {
+		r.stop()
+	}
+	answer := make(chan error, 1)
+	go func() {
+		_, err := l.store.Propose(context.Background(), controlstore.Proposal{Ops: []controlstore.Op{controlstore.Put{Bucket: "a", Key: "b", Value: []byte("{}")}}})
+		answer <- err
+	}()
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); l.stop() }()
+	bound := time.After(waitBound)
+	select {
+	case <-stopped:
+	case <-bound:
+		t.Fatal("the store did not stop")
+	}
+	select {
+	case err := <-answer:
+		if err == nil {
+			t.Error("an entry committed without a quorum")
+		}
+	case <-bound:
+		t.Fatal("the proposer was not answered")
 	}
 }
 

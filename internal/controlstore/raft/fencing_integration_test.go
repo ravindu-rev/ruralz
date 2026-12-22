@@ -132,7 +132,9 @@ func TestFencingDeposedLeader(t *testing.T) {
 	}
 	// The deposed leader leads again: its stale entry still never commits
 	// as accepted.
-	if err := l2.store.wait(boundedCtx(t), l2.store.r.LeadershipTransferToServer(hraft.ServerID(l1.id), hraft.ServerAddress(l1.addr))); err != nil {
+	if err := l2.store.wait(boundedCtx(t), func() hraft.Future {
+		return l2.store.r.LeadershipTransferToServer(hraft.ServerID(l1.id), hraft.ServerAddress(l1.addr))
+	}); err != nil {
 		t.Fatalf("transfer back: %v", err)
 	}
 	if _, err := l1.store.AwaitLeadership(boundedCtx(t)); err != nil {

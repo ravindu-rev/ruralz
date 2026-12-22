@@ -59,7 +59,7 @@ func (s *Store) becomeLeader(gen uint64) {
 	if hook := s.beforeBarrier.Load(); hook != nil {
 		(*hook)()
 	}
-	if err := s.r.Barrier(0).Error(); err != nil {
+	if err := s.wait(s.ctx, func() hraft.Future { return s.r.Barrier(0) }); err != nil {
 		s.log.Info("leadership ended before its barrier", slog.String(catalog.KeyError, err.Error()))
 		return
 	}
@@ -300,7 +300,7 @@ func (s *Store) transferLeadership(ctx context.Context) error {
 			err = (*hook)()
 		}
 		if err == nil {
-			err = s.wait(ctx, s.r.LeadershipTransfer())
+			err = s.wait(ctx, s.r.LeadershipTransfer)
 		}
 		if err == nil || s.r.State() != hraft.Leader {
 			return nil
@@ -369,7 +369,7 @@ func (s *Store) RemoveVoter(ctx context.Context, id controlstore.ServerID, audit
 		}
 	}
 	if member {
-		if err := s.wait(ctx, s.r.RemoveServer(hraft.ServerID(id), 0, 0)); err != nil {
+		if err := s.wait(ctx, func() hraft.Future { return s.r.RemoveServer(hraft.ServerID(id), 0, 0) }); err != nil {
 			if errors.Is(err, hraft.ErrNotLeader) || errors.Is(err, hraft.ErrLeadershipLost) {
 				return s.notLeader()
 			}

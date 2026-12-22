@@ -127,11 +127,15 @@ func (s *Store) handleReport(ctx context.Context, from controlstore.ServerID, st
 	})
 	switch {
 	case pending && !member:
-		if err := s.wait(ctx, s.r.AddNonvoter(hraft.ServerID(st.ServerID), hraft.ServerAddress(joinAddr), 0, 0)); err != nil {
+		if err := s.wait(ctx, func() hraft.Future {
+			return s.r.AddNonvoter(hraft.ServerID(st.ServerID), hraft.ServerAddress(joinAddr), 0, 0)
+		}); err != nil {
 			s.log.WarnContext(ctx, "add a pending member as a non-voter", slog.String(catalog.KeyError, err.Error()))
 		}
 	case member && !voter && st.AppliedIndex >= s.r.CommitIndex():
-		if err := s.wait(ctx, s.r.AddVoter(hraft.ServerID(st.ServerID), hraft.ServerAddress(memberAddr), 0, 0)); err != nil {
+		if err := s.wait(ctx, func() hraft.Future {
+			return s.r.AddVoter(hraft.ServerID(st.ServerID), hraft.ServerAddress(memberAddr), 0, 0)
+		}); err != nil {
 			s.log.WarnContext(ctx, "promote a caught-up non-voter", slog.String(catalog.KeyError, err.Error()))
 		}
 	}
@@ -433,7 +437,7 @@ func (s *Store) snapshotAndTruncate() error {
 	if err := s.r.ReloadConfig(rc); err != nil {
 		return err
 	}
-	err := s.wait(s.ctx, s.r.Snapshot())
+	err := s.wait(s.ctx, func() hraft.Future { return s.r.Snapshot() })
 	rc.TrailingLogs = trailing
 	if rerr := s.r.ReloadConfig(rc); err == nil {
 		err = rerr

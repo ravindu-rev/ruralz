@@ -107,8 +107,8 @@ func (s *Store) propose(ctx context.Context, p controlstore.Proposal) (controlst
 			return controlstore.Result{}, err
 		}
 	}
-	f := s.r.Apply(data, 0)
-	if err := s.wait(ctx, f); err != nil {
+	var f hraft.ApplyFuture
+	if err := s.wait(ctx, func() hraft.Future { f = s.r.Apply(data, 0); return f }); err != nil {
 		if ctx.Err() != nil {
 			return controlstore.Result{}, ctx.Err()
 		}
