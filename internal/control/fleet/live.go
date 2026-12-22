@@ -139,6 +139,15 @@ type NodeStatus struct {
 	Counters map[string]Counters `json:"counters,omitempty"`
 }
 
+// Refused reports whether the Node answered the assignment it is owed with
+// a NACK and has not acknowledged it since. An assignment whose NACK says
+// that the failure reproduces is not sent again.
+func (s *NodeStatus) Refused() bool { return s.Nack != nil && s.Nack.Assignment == s.Owed }
+
+// Unsent reports whether the assignment the Node is owed was not sent to it
+// yet, so that it has nothing to answer.
+func (s *NodeStatus) Unsent() bool { return s.Delivery == DeliveryPending && !s.Refused() }
+
 // AssignmentRef names an assignment: its fence and Revision, zero for
 // none.
 type AssignmentRef struct {

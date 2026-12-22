@@ -444,6 +444,31 @@ func TestQuarantineHolds(t *testing.T) {
 	}
 }
 
+// TestRefusedAssignment tells an assignment a Node refused from one it was
+// not sent yet: a replica reports both as pending.
+func TestRefusedAssignment(t *testing.T) {
+	owed := AssignmentRef{Epoch: 3, Seq: 7}
+	of := func(ref AssignmentRef) *NodeNack { return &NodeNack{Assignment: ref, Code: "RZ-CFG-026"} }
+	for _, c := range []struct {
+		name            string
+		status          NodeStatus
+		refused, unsent bool
+	}{
+		{"not sent yet", NodeStatus{Delivery: DeliveryPending, Owed: owed}, false, true},
+		{"refused", NodeStatus{Delivery: DeliveryPending, Owed: owed, Nack: of(owed)}, true, false},
+		{"another one refused", NodeStatus{Delivery: DeliveryPending, Owed: owed, Nack: of(AssignmentRef{Epoch: 3, Seq: 6})}, false, true},
+		{"sent", NodeStatus{Delivery: DeliverySent, Owed: owed}, false, false},
+		{"sent again after a NACK", NodeStatus{Delivery: DeliverySent, Owed: owed, Nack: of(owed)}, true, false},
+		{"nothing owed", NodeStatus{Delivery: DeliverySettled}, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if refused, unsent := c.status.Refused(), c.status.Unsent(); refused != c.refused || unsent != c.unsent {
+				t.Errorf("Refused, Unsent = %t, %t, want %t, %t", refused, unsent, c.refused, c.unsent)
+			}
+		})
+	}
+}
+
 func TestSignaturesAndTombstones(t *testing.T) {
 	d := controlstore.Sum([]byte("revision"))
 	s := newStore(t, put(t, BucketRevisionSignatures, Key("prod", d.String()), map[string]any{"payload": []byte("{}"), "keyId": "sha256:" + strings.Repeat("a", 64), "signature": []byte{1}}),

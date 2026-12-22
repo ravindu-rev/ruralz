@@ -520,6 +520,8 @@ func TestRedeliveredNodeHasItsTimeAgain(t *testing.T) {
 		"it never answered":  {silent: true},
 		"it lost its stream": {gone: true},
 		"it answered NACKs":  {nack: "RZ-CFG-028"},
+		// The stream reports that NACK until the Node answers again.
+		"it claimed a failure": {nack: "RZ-CFG-009", claims: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, _ := servedWorld(t, 60, baked(5, 40*time.Minute))

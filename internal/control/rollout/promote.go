@@ -347,7 +347,7 @@ func (t *Term) carry(ctx context.Context, def fleet.Environment, h, newer *held[
 		if r := t.ended(name, p); r != nil {
 			return true, t.settlePromotion(ctx, h, fleet.PromotionStopped, fmt.Sprintf("rollout %s of Cluster %s is %s: %s", r.ID, name, r.State, r.Reason))
 		}
-		why, code, err := t.blocked(cl.rec, p.Digest)
+		why, code, err := t.blocked(ctx, cl.rec, p.Digest)
 		if err != nil {
 			return false, err
 		}
@@ -394,7 +394,7 @@ func (t *Term) ended(cluster string, p fleet.Promotion) *fleet.Rollout {
 // blocked returns why no Rollout of a Revision starts in a Cluster yet, and
 // the code of the reason; empty when one may. The text names no Node, so it
 // stays the same while the Nodes upgrade.
-func (t *Term) blocked(cluster fleet.Cluster, d controlstore.Digest) (why, code string, err error) {
+func (t *Term) blocked(ctx context.Context, cluster fleet.Cluster, d controlstore.Digest) (why, code string, err error) {
 	meta, ok, err := t.meta(cluster.Spec.Environment, d)
 	if err != nil {
 		return "", "", err
@@ -407,7 +407,11 @@ func (t *Term) blocked(cluster fleet.Cluster, d controlstore.Digest) (why, code 
 		return "Cluster " + cluster.Name + ": its Nodes have not all reported what they run", "", nil
 	}
 	nodes := t.nodesOf(cluster.Name)
-	if Skew(meta.Levels, nodes, Members(nodes)) != "" {
+	unserved, err := t.unserved(ctx, cluster.Name, nodes)
+	if err != nil {
+		return "", "", err
+	}
+	if Skew(meta.Levels, nodes, Members(nodes, unserved)) != "" {
 		return CodeSkew + ": Nodes of Cluster " + cluster.Name + " serve a lower schema level than the Revision needs", CodeSkew, nil
 	}
 	return "", "", nil
@@ -433,7 +437,7 @@ func (t *Term) welcome(ctx context.Context, def fleet.Environment) (bool, error)
 		if had || t.st.active(cl.key) != nil || (last != nil && last.Environment == def.Name) {
 			continue
 		}
-		why, _, err := t.blocked(cl.rec, p.Digest)
+		why, _, err := t.blocked(ctx, cl.rec, p.Digest)
 		if err != nil {
 			return false, err
 		}

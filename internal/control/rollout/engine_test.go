@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
@@ -69,6 +70,32 @@ func TestFirstRollout(t *testing.T) {
 		if n.status.LKGDigest != a {
 			t.Fatalf("Node %s keeps %s as its Last-Known-Good, want the promoted Revision", n.status.NodeID, n.status.LKGDigest)
 		}
+	}
+}
+
+// TestRolloutAfterAFailedFirst: a Cluster whose first Rollout failed serves
+// nothing, so the Nodes which that one did not reach are not late: they are
+// members of the next, whose canary set is its share of them all.
+func TestRolloutAfterAFailedFirst(t *testing.T) {
+	w := newWorld(t)
+	w.environment("prod", nil)
+	w.cluster("eu", "prod", baked(10, time.Minute))
+	w.join("eu", 40)
+	a := w.build("prod", commit("a"), "content a")
+	w.all("eu", a, fault{errors: 500})
+	w.until("failed", time.Hour, w.is("eu", a, fleet.RolloutFailed))
+	if n := w.running("eu", a); n != 4 {
+		t.Fatalf("%d Nodes run the Revision that failed, want its canary set of 4", n)
+	}
+	b := w.build("prod", commit("b"), "content b")
+	w.until("in canary", time.Minute, w.is("eu", b, fleet.RolloutCanary))
+	w.pass(10 * time.Second)
+	if n, r := w.running("eu", b), w.last("eu"); n != 4 || r.Members != 40 {
+		t.Errorf("the canary set is %d of %d Nodes, want 4 of 40", n, r.Members)
+	}
+	w.until("complete", time.Hour, w.is("eu", b, fleet.RolloutComplete))
+	if n := w.running("eu", b); n != 40 {
+		t.Errorf("%d of 40 Nodes run the Revision", n)
 	}
 }
 
@@ -232,6 +259,26 @@ func TestCheckThatFails(t *testing.T) {
 	w.until("rolled back", 5*time.Minute, w.is("eu", b, fleet.RolloutRolledBack))
 	if r := w.last("eu"); r.Code != "RZ-CFG-045" {
 		t.Errorf("the Rollout failed with %s", r.Code)
+	}
+}
+
+// TestCheckThatNeverEnds quarantines a Node whose claimed NACK stays
+// unchecked for as long as an assignment and its retries take, so the
+// lagging threshold decides.
+func TestCheckThatNeverEnds(t *testing.T) {
+	w, _ := servedWorld(t, 50, baked(10, time.Minute))
+	b := w.build("prod", commit("b"), "content b")
+	w.compiler.broken = true
+	w.all("eu", b, fault{nack: "RZ-CFG-045", claims: true})
+	w.until("canary", time.Minute, w.is("eu", b, fleet.RolloutCanary))
+	from := w.now()
+	w.until("rolled back", 10*time.Minute, w.is("eu", b, fleet.RolloutRolledBack))
+	if took := w.now().Sub(from); took < lostAfter || took > lostAfter+30*time.Second {
+		t.Errorf("the Rollout ended after %s, want %s", took, lostAfter)
+	}
+	e := w.entries(": nack, it answered the assignment with RZ-CFG-045: simulated, which could not be checked against the Revision")
+	if len(e) != 5 || e[0].Action != audit.ActionNodeQuarantined {
+		t.Errorf("%d quarantines are audited, want one for each Node of the canary set: %+v", len(e), e)
 	}
 }
 
@@ -416,6 +463,37 @@ func TestUnrevertedNodes(t *testing.T) {
 	w.pass(time.Minute)
 	if p := w.promotions("prod"); p[len(p)-1].State != fleet.PromotionStopped {
 		t.Errorf("the promotion is %s", p[len(p)-1].State)
+	}
+}
+
+// TestDataLostInQuarantine: Nodes that start again without their data while
+// a quarantine keeps the served Revision from them are members of the next
+// Rollout. They have none to acknowledge before it, so holding it until they
+// did would leave the Cluster on its Revision for good.
+func TestDataLostInQuarantine(t *testing.T) {
+	auto := false
+	w, _ := servedWorld(t, 3, &v1alpha1.ClusterRollout{AutoRollback: &auto})
+	b := w.build("prod", commit("b"), "content b")
+	w.all("eu", b, fault{nack: "RZ-CFG-026"})
+	w.until("paused", time.Hour, w.is("eu", b, fleet.RolloutPaused))
+	if _, err := w.e.ResumeRollout(t.Context(), w.last("eu").ID, operator("omar")); err != nil {
+		t.Fatal(err)
+	}
+	w.until("resumed to the end", time.Minute, w.is("eu", b, fleet.RolloutComplete))
+	if q := w.quarantined("eu"); len(q) != 3 || w.last("eu").NodeCount != 3 {
+		t.Fatalf("the Rollout ended with %d Nodes quarantined and a count of %d, want 3 of 3", len(q), w.last("eu").NodeCount)
+	}
+	for _, n := range w.of("eu")[:2] {
+		n.reset()
+	}
+	w.pass(time.Minute)
+	c := w.build("prod", commit("c"), "content c")
+	w.until("the next change is complete", time.Hour, w.is("eu", c, fleet.RolloutComplete))
+	if n, r := w.running("eu", c), w.last("eu"); n != 3 || r.Members != 3 {
+		t.Errorf("%d Nodes run the next change after a plan of %d, want 3 of 3", n, r.Members)
+	}
+	if q := w.quarantined("eu"); len(q) != 0 {
+		t.Errorf("%v is quarantined past the assignment that released it", q)
 	}
 }
 

@@ -14,24 +14,44 @@ import (
 // (docs/architecture/04-control-plane-and-gitops.md "Rollout plan, batches
 // and gates"): the connected Nodes that acknowledged any Revision, or
 // every connected Node when none has. Every other Node is late, one that
-// drains included, as it is leaving.
-func Members(nodes []Node) []string {
-	var acked, all []string
-	for i := range nodes {
-		n := &nodes[i]
-		if !n.Connected || n.Draining {
-			continue
-		}
-		all = append(all, n.NodeID)
-		if !n.ActiveDigest.IsZero() || n.Acked.Seq != 0 {
-			acked = append(acked, n.NodeID)
-		}
+// drains included, as it is leaving. Those that unserved names, which
+// acknowledged none because nothing is served to them, are not: no waiting
+// makes them catch up, as only the next Rollout brings them a Revision.
+func Members(nodes []Node, unserved map[string]bool) []string {
+	if len(present(nodes, acknowledged)) == 0 {
+		return present(nodes, func(*Node) bool { return true })
 	}
-	if len(acked) > 0 {
-		return acked
-	}
-	return all
+	return present(nodes, func(n *Node) bool { return acknowledged(n) || unserved[n.NodeID] })
 }
+
+// Remaining returns the node.ids of the members a dispatched Rollout has
+// now: beside those a plan made now would have, the connected Nodes of its
+// own plan p, which the acknowledgments of its canary set do not make late.
+func Remaining(p fleet.Plan, nodes []Node, unserved map[string]bool) []string {
+	in := make(map[string]bool, len(p.Nodes))
+	for _, id := range p.Nodes {
+		in[id] = true
+	}
+	for _, id := range Members(nodes, unserved) {
+		in[id] = true
+	}
+	return present(nodes, func(n *Node) bool { return in[n.NodeID] })
+}
+
+// present returns the node.ids of the connected Nodes that do not drain and
+// that count.
+func present(nodes []Node, counts func(*Node) bool) []string {
+	var out []string
+	for i := range nodes {
+		if n := &nodes[i]; n.Connected && !n.Draining && counts(n) {
+			out = append(out, n.NodeID)
+		}
+	}
+	return out
+}
+
+// acknowledged reports whether a Node acknowledged any Revision.
+func acknowledged(n *Node) bool { return !n.ActiveDigest.IsZero() || n.Acked.Seq != 0 }
 
 // shares are the batches after the canary set, in percent of its rest.
 func shares() []int { return []int{25, 25, 50} }

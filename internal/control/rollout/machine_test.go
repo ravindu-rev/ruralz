@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -145,10 +146,11 @@ func (s *scene) serve(c fleet.Counters, ids ...string) {
 	}
 }
 
-// refuse makes a Node answer the assignment with a NACK.
+// refuse makes a Node answer the assignment with a NACK, after which its
+// stream has it pending.
 func (s *scene) refuse(id, code string, claimed bool, class NackClass) {
 	n := s.node(id)
-	n.Owed, n.Delivery = s.target(), fleet.DeliverySent
+	n.Owed, n.Delivery = s.target(), fleet.DeliveryPending
 	n.Nack = &fleet.NodeNack{Assignment: s.target(), Code: code, Deterministic: claimed, At: s.in.Now, Count: 1}
 	n.Class = class
 }
@@ -163,6 +165,15 @@ func (s *scene) pass(d time.Duration) Decision {
 		}
 	}
 	return s.step()
+}
+
+// reset makes Nodes start again without their data: they run nothing and
+// acknowledged nothing.
+func (s *scene) reset(ids ...string) {
+	for _, id := range ids {
+		n := s.node(id)
+		n.ActiveDigest, n.LKGDigest, n.Acked, n.Counters = controlstore.Digest{}, controlstore.Digest{}, fleet.AssignmentRef{}, nil
+	}
 }
 
 // healthy is what a healthy Node of a small batch counts.
@@ -277,6 +288,9 @@ func TestPendingRolloutWaits(t *testing.T) {
 		{"for half of the Cluster's Node count", func(s *scene) {
 			s.in.Count = 41
 		}, "", "20 Nodes are connected, fewer than half of the 41"},
+		{"for Nodes on the way to their first Revision", func(s *scene) {
+			s.reset(names(11)...)
+		}, "", "9 Nodes are connected beside 11 that acknowledged no Revision yet, fewer than half of the 20"},
 		{"for every Node to serve its schema level", func(s *scene) {
 			s.in.Levels = map[string]uint32{"ruralz/v1alpha1": 2}
 			for i := range s.in.Nodes {
@@ -284,6 +298,15 @@ func TestPendingRolloutWaits(t *testing.T) {
 			}
 			s.node("node-0004").SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 1}
 		}, CodeSkew, "1 Nodes serve a lower schema level of ruralz/v1alpha1 than the Revision needs, node-0004 the first"},
+		{"for a Node that nothing is served to too", func(s *scene) {
+			s.in.Levels = map[string]uint32{"ruralz/v1alpha1": 2}
+			for i := range s.in.Nodes {
+				s.in.Nodes[i].SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 2}
+			}
+			s.reset("node-0007")
+			s.in.Unserved = map[string]bool{"node-0007": true}
+			s.node("node-0007").SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 1}
+		}, CodeSkew, "node-0007 the first"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -318,6 +341,22 @@ func TestPendingRolloutDispatches(t *testing.T) {
 		s.is(fleet.RolloutProgressing)
 		if s.in.Rollout.Batches != 1 || len(s.batch(0)) != 20 {
 			t.Errorf("the plan has %d batches, the first of %d Nodes", s.in.Rollout.Batches, len(s.batch(0)))
+		}
+	})
+	t.Run("to Nodes that nothing is served to, as members", func(t *testing.T) {
+		// They started again without their data, and a quarantine keeps what
+		// their Cluster serves from them: nothing but this Rollout brings
+		// them a Revision, so waiting for one would never end.
+		s := newScene(t, 20)
+		s.reset(names(15)...)
+		s.in.Unserved = map[string]bool{}
+		for _, id := range names(15) {
+			s.in.Unserved[id] = true
+		}
+		s.step()
+		s.is(fleet.RolloutCanary)
+		if s.in.Rollout.Members != 20 || len(s.batch(0)) != 2 {
+			t.Errorf("the plan has %d members and a canary set of %d, want 20 and 2", s.in.Rollout.Members, len(s.batch(0)))
 		}
 	})
 	t.Run("within the grace once the whole count is connected", func(t *testing.T) {
@@ -609,6 +648,13 @@ func TestUnansweredAssignment(t *testing.T) {
 		{
 			"waiting for admission",
 			Node{Asked: ref, AskedAt: asked, Returns: 3, NodeStatus: fleet.NodeStatus{Delivery: fleet.DeliveryPending}}, time.Time{},
+		},
+		{
+			"refused, so not sent again",
+			Node{Asked: ref, AskedAt: asked, NodeStatus: fleet.NodeStatus{
+				Delivery: fleet.DeliveryPending, Owed: ref, Nack: &fleet.NodeNack{Assignment: ref, Code: "RZ-CFG-028", Deterministic: true},
+			}},
+			asked.Add(4 * time.Minute),
 		},
 	}
 	for _, tt := range tests {
@@ -1057,6 +1103,22 @@ func TestRevert(t *testing.T) {
 			t.Errorf("quarantined %v, want the two connected Nodes: one that is gone receives the previous Revision once it returns", s.in.Quarantined)
 		}
 	})
+	t.Run("quarantines a Node that refuses the previous Revision", func(t *testing.T) {
+		s := failing(t, 10)
+		returned(s, names(10)[:9]...)
+		n := s.node(names(10)[9])
+		n.Owed, n.Delivery = fleet.AssignmentRef{Epoch: 7, Seq: 6, Digest: digest("a")}, fleet.DeliveryPending
+		n.Nack = &fleet.NodeNack{Assignment: n.Owed, Code: "RZ-CFG-040", Deterministic: true, Detail: "no such feature", At: s.in.Now, Count: 1}
+		n.Asked, n.AskedAt = n.Owed, s.in.Now
+		s.pass(3*time.Minute - time.Second)
+		s.is(fleet.RolloutProgressing)
+		s.pass(time.Second)
+		s.is(fleet.RolloutRolledBack)
+		want := "it did not return to the previous Revision, which it answered with RZ-CFG-040: no such feature"
+		if q := s.in.Quarantined[n.NodeID]; q.Reason != fleet.QuarantineUnreverted || q.Detail != want {
+			t.Errorf("quarantine = %+v, want unreverted for %q", q, want)
+		}
+	})
 	t.Run("waits for a Node that is not admitted yet", func(t *testing.T) {
 		s := failing(t, 10)
 		returned(s, names(10)[:9]...)
@@ -1144,6 +1206,49 @@ func TestFirstRolloutHasNothingToRevertTo(t *testing.T) {
 	})
 }
 
+// TestFirstRolloutUnderCanary: in a Cluster's first Rollout nobody but the
+// canary set acknowledged any Revision, which makes no other Node late: the
+// Cluster is not short of Nodes, and a plan made again has them all.
+func TestFirstRolloutUnderCanary(t *testing.T) {
+	first := func(t *testing.T) *scene {
+		s := newScene(t, 40)
+		s.in.Rollout.Previous, s.in.Rollout.Baseline = controlstore.Digest{}, fleet.Baseline{}
+		for i := range s.in.Nodes {
+			n := &s.in.Nodes[i]
+			n.ActiveDigest, n.Acked = controlstore.Digest{}, fleet.AssignmentRef{}
+		}
+		s.canary(healthy())
+		return s
+	}
+	t.Run("its gates go on once the canary set acknowledged", func(t *testing.T) {
+		s := first(t)
+		s.pass(15 * time.Minute)
+		s.is(fleet.RolloutProgressing)
+		if s.in.Rollout.Dispatched != 2 {
+			t.Errorf("%d batches are dispatched, want the second one", s.in.Rollout.Dispatched)
+		}
+	})
+	t.Run("a plan made again keeps the Nodes that acknowledged nothing", func(t *testing.T) {
+		s := first(t)
+		rest := slices.DeleteFunc(names(40), func(id string) bool { return slices.Contains(s.batch(0), id) })
+		for _, id := range rest[:25] {
+			s.node(id).Connected = false
+		}
+		s.in.Steady = s.in.Now
+		s.pass(5 * time.Minute)
+		s.is(fleet.RolloutPaused)
+		s.reason("", "15 Nodes are connected, fewer than half of the 40")
+		for _, id := range rest[:10] {
+			s.node(id).Connected = true
+		}
+		s.step()
+		s.is(fleet.RolloutCanary)
+		if s.in.Rollout.Members != 25 {
+			t.Errorf("the plan has %d members, want every connected Node", s.in.Rollout.Members)
+		}
+	})
+}
+
 func TestPausedRolloutDecidesNothing(t *testing.T) {
 	s := newScene(t, 40)
 	s.step()
@@ -1155,11 +1260,12 @@ func TestPausedRolloutDecidesNothing(t *testing.T) {
 	ids := s.batch(0)
 	s.ack(ids[:2]...)
 	s.refuse(ids[2], "RZ-CFG-005", true, NackReproduced)
+	s.node(ids[2]).Asked, s.node(ids[2]).AskedAt = s.target(), s.in.Now
 	s.node(ids[3]).Owed, s.node(ids[3]).Delivery = s.target(), fleet.DeliveryLagging
 	s.pass(time.Hour)
 	s.is(fleet.RolloutPaused)
 	s.reason("", "paused by omar")
-	if s.in.Acks.Acked.Len() != 2 || s.in.Quarantined[ids[3]].Reason != fleet.QuarantineLagging {
+	if s.in.Acks.Acked.Len() != 2 || len(s.in.Quarantined) != 1 || s.in.Quarantined[ids[3]].Reason != fleet.QuarantineLagging {
 		t.Errorf("%d ACKs and quarantines %v were recorded", s.in.Acks.Acked.Len(), s.in.Quarantined)
 	}
 	if r, err = Resume(s.in.Rollout, s.in.Now); err != nil {
@@ -1184,13 +1290,19 @@ func TestResumedPastARefusal(t *testing.T) {
 	s.in.Rollout.Spec.AutoRollback = &auto
 	s.step()
 	ids := s.batch(0)
-	s.ack(ids[1:]...)
-	s.serve(healthy(), ids[1:]...)
+	s.ack(ids[2:]...)
+	s.serve(healthy(), ids[2:]...)
 	s.refuse(ids[0], "RZ-CFG-005", true, NackReproduced)
 	s.step()
 	s.is(fleet.RolloutPaused)
-	if s.in.Quarantined[ids[0]].Reason != fleet.QuarantineNack {
-		t.Fatalf("quarantined %v, want the Node that refused", s.in.Quarantined)
+	// The answer of the second Node was still on its way.
+	s.refuse(ids[1], "RZ-CFG-005", true, NackReproduced)
+	s.step()
+	s.is(fleet.RolloutPaused)
+	for _, id := range ids[:2] {
+		if s.in.Quarantined[id].Reason != fleet.QuarantineNack {
+			t.Fatalf("quarantined %v, want both Nodes that refused", s.in.Quarantined)
+		}
 	}
 	r, err := Resume(s.in.Rollout, s.in.Now)
 	if err != nil {

@@ -104,10 +104,10 @@ func (t *Term) note(cluster string, statuses []fleet.NodeStatus) []Node {
 			n = &tracked{cluster: cluster, acked: s.Acked}
 			t.tracked[s.NodeID] = n
 		}
-		n.ask(&s, t.now)
 		if r := t.st.redeliveries.get(fleet.Key(cluster, s.NodeID)); r != nil {
 			n.again(&s, r.rec.At, t.now)
 		}
+		n.ask(&s, t.now)
 		since(&n.unreadyAt, !s.Ready, t.now)
 		out[i] = Node{NodeStatus: s, Asked: n.asked, AskedAt: n.askedAt, Returns: n.returns, UnreadyAt: n.unreadyAt, AckedAt: n.ackedAt}
 	}
@@ -116,9 +116,10 @@ func (t *Term) note(cluster string, statuses []fleet.NodeStatus) []Node {
 }
 
 // ask notes which assignment the Node was sent and has not acknowledged,
-// and how often it came back without doing so.
+// and how often it came back without doing so. A NACK tells of an
+// assignment that was sent and answered between two passes.
 func (n *tracked) ask(s *fleet.NodeStatus, now time.Time) {
-	sent := s.Delivery == fleet.DeliverySent || s.Delivery == fleet.DeliveryLagging
+	sent := s.Delivery == fleet.DeliverySent || s.Delivery == fleet.DeliveryLagging || s.Refused()
 	switch {
 	case sent && s.Owed != s.Acked && s.Owed != n.asked:
 		n.asked, n.askedAt, n.returns = s.Owed, now, 0
@@ -135,13 +136,19 @@ func (n *tracked) ask(s *fleet.NodeStatus, now time.Time) {
 
 // again starts a Node's time to answer over at a re-delivery ordered since
 // it was first sent the assignment. It lags no sooner than one ACK timeout
-// after it: until then the report is of before it.
+// after it: until then the report is of before it. A NACK of before it says
+// nothing about the re-delivery, and is still reported until the Node
+// answers that; it counts again once the Node had the time an assignment
+// and its retries take.
 func (n *tracked) again(s *fleet.NodeStatus, ordered, now time.Time) {
 	if !n.askedAt.IsZero() && ordered.After(n.askedAt) {
 		n.askedAt, n.returns = ordered, 0
 	}
 	if s.Delivery == fleet.DeliveryLagging && now.Before(ordered.Add(controlstream.AckTimeout)) {
 		s.Delivery = fleet.DeliverySent
+	}
+	if s.Nack != nil && s.Nack.At.Before(ordered) && now.Before(ordered.Add(lostAfter)) {
+		s.Nack = nil
 	}
 }
 

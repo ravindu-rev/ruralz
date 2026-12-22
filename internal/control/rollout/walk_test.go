@@ -88,7 +88,10 @@ func (w *walk) answer(n *Node, owed fleet.AssignmentRef, trouble int) {
 		return
 	case w.chance(trouble) && n.Nack == nil:
 		n.Nack = &fleet.NodeNack{Assignment: owed, Code: "RZ-CFG-005", Deterministic: w.chance(50), At: w.in.Now, Count: 1}
-		n.Delivery, n.Class = fleet.DeliverySent, ""
+		n.Delivery, n.Class = fleet.DeliveryPending, ""
+		if n.Asked != owed {
+			n.Asked, n.AskedAt, n.Returns = owed, w.in.Now, 0
+		}
 	case n.Nack != nil && n.Nack.Assignment == owed && n.Class == "":
 		if n.Class = NackTransient; w.chance(30) {
 			n.Class = NackReproduced

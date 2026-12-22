@@ -272,11 +272,14 @@ type simNode struct {
 	stale, behind bool
 	// rollout is the Rollout ID its counters count for.
 	rollout string
-	// sentAt is when the assignment was last sent, tries how often, answerAt
-	// when the Node answers it, and redelivered the re-delivery it acted on.
-	sentAt, answerAt time.Time
-	tries            int
-	redelivered      uint64
+	// sentAt is when the assignment was last sent and waits for its answer,
+	// zero while none does, tries how often, and firstAt since when.
+	// answerAt is when the Node answers it, retryAt when an assignment it
+	// refused for now is sent again, zero for never, and redelivered the
+	// re-delivery it acted on.
+	sentAt, firstAt, answerAt, retryAt time.Time
+	tries                              int
+	redelivered                        uint64
 }
 
 // fault is what goes wrong when a Node is served a Revision, and once it
@@ -352,13 +355,22 @@ func (n *simNode) connect(phase time.Duration) {
 	n.up, n.back, n.heard, n.status.Connected, n.status.LastSeen = true, time.Time{}, true, true, now
 	n.beat, n.served = now.Add(phase), now
 	// The new stream sends what the last one was still waiting for.
-	n.status.Owed, n.status.Delivery, n.sentAt, n.tries = fleet.AssignmentRef{}, fleet.DeliverySettled, time.Time{}, 0
+	n.status.Owed, n.status.Delivery, n.sentAt, n.retryAt, n.tries = fleet.AssignmentRef{}, fleet.DeliverySettled, time.Time{}, time.Time{}, 0
 	n.status.RehashFailures, n.status.RehashFailedAt = 0, time.Time{}
 }
 
 // drop closes the Node's stream until back, for good when it is zero.
 func (n *simNode) drop(back time.Time) {
 	n.up, n.back, n.left, n.status.Connected = false, back, n.w.now(), false
+}
+
+// reset makes the Node start again without its data: it runs nothing and
+// acknowledged nothing.
+func (n *simNode) reset() {
+	st := &n.status
+	st.Acked, st.ActiveDigest, st.LKGDigest = fleet.AssignmentRef{}, controlstore.Digest{}, controlstore.Digest{}
+	st.ActiveSigningKeyID, st.LKGSigningKeyID, st.Counters, n.rollout = "", "", nil, ""
+	n.drop(n.w.now().Add(20 * time.Second))
 }
 
 // disturb notes that the streams were disturbed now.
@@ -470,19 +482,25 @@ func (n *simNode) step(v controlstore.View, s *serving) {
 	case again || (st.Owed != ref && st.Acked != ref):
 		n.redelivered = max(n.redelivered, order)
 		w.verify(v, s, a)
-		n.tries = 0
-		st.Owed, st.Nack = ref, nil
+		// The NACK of before a re-delivery is reported until the Node answers.
+		if st.Owed != ref {
+			st.Nack = nil
+		}
+		st.Owed, n.tries, n.firstAt = ref, 0, now
 		n.send()
 	case st.Acked == ref && st.Delivery != fleet.DeliverySent:
 		st.Owed, st.Delivery, st.Nack = ref, fleet.DeliverySettled, nil
-	case st.Delivery != fleet.DeliverySent:
+	case n.sentAt.IsZero():
+		if !n.retryAt.IsZero() && !now.Before(n.retryAt) {
+			n.send()
+		}
 	case !n.answerAt.IsZero() && !now.Before(n.answerAt):
 		n.answer(v, a, ref)
 	case now.Before(n.sentAt.Add(controlstream.AckTimeout)):
 	case n.tries <= controlstream.AckRetries:
 		n.send()
 	default:
-		st.Delivery = fleet.DeliveryLagging
+		st.Delivery, n.sentAt, n.retryAt = fleet.DeliveryLagging, time.Time{}, time.Time{}
 	}
 }
 
@@ -490,7 +508,9 @@ func (n *simNode) step(v controlstore.View, s *serving) {
 func (n *simNode) send() {
 	now := n.w.now()
 	n.tries++
-	n.status.Delivery, n.sentAt = fleet.DeliverySent, now
+	if n.sentAt, n.retryAt = now, (time.Time{}); n.tries == 1 || n.status.Delivery != fleet.DeliveryLagging {
+		n.status.Delivery = fleet.DeliverySent
+	}
 	n.answerAt = now.Add(max(time.Second, n.on[n.status.Owed.Digest].delay))
 }
 
@@ -512,10 +532,19 @@ func (n *simNode) answer(v controlstore.View, a controlstore.Assignment, ref fle
 	case f.silent:
 		return
 	case f.nack != "" && (f.times == 0 || count < f.times):
+		// A failure that reproduces is not sent again, and another one after
+		// a backoff, until the Node lags and beyond.
 		st.Nack = &fleet.NodeNack{Assignment: ref, Code: f.nack, Deterministic: f.claims, Detail: "simulated", At: now, Count: count + 1}
+		n.sentAt = time.Time{}
+		if !f.claims {
+			n.retryAt = now.Add(min(controlstream.RedialCap, controlstream.RedialBase<<min(count, 10)))
+		}
+		if st.Delivery = fleet.DeliveryPending; !f.claims && now.Sub(n.firstAt) >= lostAfter {
+			st.Delivery = fleet.DeliveryLagging
+		}
 		return
 	}
-	st.Acked, st.Nack, st.Delivery = ref, nil, fleet.DeliverySettled
+	st.Acked, st.Nack, st.Delivery, n.sentAt = ref, nil, fleet.DeliverySettled, time.Time{}
 	if st.ActiveDigest != ref.Digest || n.rollout != a.RolloutID {
 		n.rollout = a.RolloutID
 		st.Counters = map[string]fleet.Counters{}

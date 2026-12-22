@@ -52,21 +52,69 @@ func TestMembers(t *testing.T) {
 	booted := node("n-acked", true, false, false)
 	booted.Acked = fleet.AssignmentRef{Epoch: 1, Seq: 2}
 	tests := []struct {
-		name  string
-		nodes []Node
-		want  []string
+		name     string
+		nodes    []Node
+		unserved map[string]bool
+		want     []string
 	}{
-		{"no Node", nil, nil},
-		{"none acknowledged a Revision", []Node{node("a", true, false, false), node("b", true, false, false)}, []string{"a", "b"}},
-		{"only those that acknowledged one", []Node{node("a", true, false, true), node("b", true, false, false), booted}, []string{"a", "n-acked"}},
-		{"a disconnected Node is late", []Node{node("a", false, false, true), node("b", true, false, true)}, []string{"b"}},
-		{"a draining Node is late", []Node{node("a", true, true, true), node("b", true, false, true)}, []string{"b"}},
-		{"a disconnected Node that acknowledged does not make the others late", []Node{node("a", false, false, true), node("b", true, false, false)}, []string{"b"}},
+		{"no Node", nil, nil, nil},
+		{"none acknowledged a Revision", []Node{node("a", true, false, false), node("b", true, false, false)}, nil, []string{"a", "b"}},
+		{"only those that acknowledged one", []Node{node("a", true, false, true), node("b", true, false, false), booted}, nil, []string{"a", "n-acked"}},
+		{"a disconnected Node is late", []Node{node("a", false, false, true), node("b", true, false, true)}, nil, []string{"b"}},
+		{"a draining Node is late", []Node{node("a", true, true, true), node("b", true, false, true)}, nil, []string{"b"}},
+		{"a disconnected Node that acknowledged does not make the others late", []Node{node("a", false, false, true), node("b", true, false, false)}, nil, []string{"b"}},
+		{
+			"a Node that nothing is served to is not late",
+			[]Node{node("a", true, false, true), node("b", true, false, false), node("c", true, false, false)}, map[string]bool{"b": true}, []string{"a", "b"},
+		},
+		{
+			"unless it is disconnected or drains",
+			[]Node{node("a", true, false, true), node("b", false, false, false), node("c", true, true, false)}, map[string]bool{"b": true, "c": true}, []string{"a"},
+		},
+		{
+			"nor does it make those late that none is while none acknowledged",
+			[]Node{node("a", true, false, false), node("b", true, false, false)}, map[string]bool{"a": true}, []string{"a", "b"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Members(tt.nodes); !slices.Equal(got, tt.want) {
+			if got := Members(tt.nodes, tt.unserved); !slices.Equal(got, tt.want) {
 				t.Errorf("Members() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRemaining: the members a dispatched Rollout has now are not those a
+// plan made now would have, since its own acknowledgments, of the canary set
+// alone at first, tell the members from the late Nodes no more.
+func TestRemaining(t *testing.T) {
+	ref := fleet.AssignmentRef{Epoch: 7, Seq: 5, Digest: digest("b")}
+	node := func(id string, acked bool) Node {
+		n := Node{NodeStatus: fleet.NodeStatus{NodeID: id, Connected: true}}
+		if acked {
+			n.Acked, n.ActiveDigest = ref, ref.Digest
+		}
+		return n
+	}
+	gone, draining := node("c", true), node("d", true)
+	gone.Connected, draining.Draining = false, true
+	nodes := []Node{node("a", true), node("b", false), gone, draining, node("e", false), node("f", true)}
+	plan := fleet.Plan{Nodes: []string{"a", "b", "c", "d"}, Batches: []fleet.Batch{{End: 1}, {End: 4}}}
+	tests := []struct {
+		name     string
+		plan     fleet.Plan
+		unserved map[string]bool
+		want     []string
+	}{
+		{"its plan's Nodes stay members before they acknowledged", plan, nil, []string{"a", "b", "f"}},
+		{"a Node that neither is planned nor acknowledged is late", fleet.Plan{}, nil, []string{"a", "f"}},
+		{"one that nothing is served to, as in a Cluster's first Rollout, is a member", plan, map[string]bool{"e": true}, []string{"a", "b", "e", "f"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Remaining(tt.plan, nodes, tt.unserved); !slices.Equal(got, tt.want) {
+				t.Errorf("Remaining() = %v, want %v", got, tt.want)
 			}
 		})
 	}

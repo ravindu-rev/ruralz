@@ -101,14 +101,15 @@ type Node struct {
 	AckedAt time.Time
 }
 
-// unanswered reports whether a Node lets an assignment go unanswered by
-// losing its stream, as one that crashes on the Revision does, so that no
-// ACK timeout of a stream ever runs out: the time an assignment and its
-// retries take passed since it was first sent, and since the Node came
-// back it had an ACK timeout, or came back as often as there are retries.
-// It returns when that may hold, zero for never.
+// unanswered reports whether a Node goes without an assignment that no ACK
+// timeout of a stream ever ends: it loses its stream instead of answering,
+// as one that crashes on the Revision does, or it refused the assignment,
+// which is then not sent again. The time an assignment and its retries take
+// passed since it was first sent, and since the Node came back it had an
+// ACK timeout, or came back as often as there are retries. It returns when
+// that may hold, zero for never.
 func (n *Node) unanswered(now time.Time) (bool, time.Time) {
-	if n.AskedAt.IsZero() || n.Delivery == fleet.DeliveryPending {
+	if n.AskedAt.IsZero() || n.Unsent() {
 		return false, time.Time{}
 	}
 	end := n.AskedAt.Add(lostAfter)
@@ -142,6 +143,10 @@ type Input struct {
 	Revoked map[string]bool
 	// Missing is how many enrolled Nodes of the Cluster are not connected.
 	Missing int
+	// Unserved are the Nodes that acknowledged no Revision and that none is
+	// served to: their Cluster serves them nothing yet, or a quarantine
+	// keeps it from them.
+	Unserved map[string]bool
 	// Count is the Cluster's Node count when its last Rollout completed, or
 	// as good a one as is known, zero for none, and Published the one Ruralz
 	// Control publishes now, zero while it withholds it.
@@ -256,9 +261,11 @@ type machine struct {
 	acks  Acks
 	plan  fleet.Plan
 	nodes map[string]*Node
-	// few reports that fewer Nodes are connected than a plan may run with.
-	few bool
-	d   Decision
+	// members are those a dispatched Rollout has now, and few reports that
+	// they are fewer than it may run with.
+	members []string
+	few     bool
+	d       Decision
 }
 
 // wait records why nothing changes.
@@ -295,7 +302,7 @@ func (m *machine) pending() {
 		m.wait(CodeHeld, "the revert waits for %d of %d approvals", m.r.Held.Needs-len(m.r.Held.Approvals), m.r.Held.Needs)
 		return
 	}
-	members := Members(m.in.Nodes)
+	members := Members(m.in.Nodes, m.in.Unserved)
 	if !m.r.AnyMembers {
 		known := m.in.Missing == 0 || (m.in.Count > 0 && len(members) >= int(m.in.Count))
 		if !known && !m.steady() {
@@ -324,9 +331,14 @@ func (m *machine) pending() {
 // count, so a plan holds until its Nodes return.
 func (m *machine) tooFew(n int) bool { return 2*n < int(m.in.Count) }
 
-// fewReason says that n members are too few.
+// fewReason says that n members are too few, and how many connected Nodes
+// are late, which would else be missed among them.
 func (m *machine) fewReason(n int) string {
-	return fmt.Sprintf("%d Nodes are connected, fewer than half of the %d the Cluster had", n, m.in.Count)
+	beside := ""
+	if late := len(present(m.in.Nodes, func(*Node) bool { return true })) - n; late > 0 {
+		beside = fmt.Sprintf(" beside %d that acknowledged no Revision yet", late)
+	}
+	return fmt.Sprintf("%d Nodes are connected%s, fewer than half of the %d the Cluster had", n, beside, m.in.Count)
 }
 
 // Skew returns why a Revision that needs levels cannot reach members: the
@@ -428,7 +440,8 @@ func (m *machine) dispatched() int {
 // While too few of the Cluster's Nodes are connected none is taken for
 // gone: they all left together, and the Rollout holds until they return.
 func (m *machine) observe() {
-	m.few = !m.r.AnyMembers && m.tooFew(len(Members(m.in.Nodes)))
+	m.members = Remaining(m.plan, m.in.Nodes, m.in.Unserved)
+	m.few = !m.r.AnyMembers && m.tooFew(len(m.members))
 	end := m.dispatched()
 	for i, id := range m.plan.Nodes[:end] {
 		if n := m.nodes[id]; n != nil && m.delivers(n.Acked) && !m.acks.Acked.Has(i) {
@@ -464,24 +477,25 @@ func (m *machine) free(id string) bool {
 	return !held && !m.in.Revoked[id] && len(m.d.Quarantine) < maxQuarantines
 }
 
-// check quarantines a dispatched member that failed its assignment.
+// check quarantines a dispatched member that failed its assignment. One
+// whose NACK reproduces fails the Rollout instead, after an operator's pause
+// once that is resumed.
 func (m *machine) check(id string, acked, absent bool) {
 	n := m.nodes[id]
-	if m.unfounded(n) || acked {
+	if m.unfounded(n) || acked || m.reproduced(n) {
 		return
 	}
 	connected := n != nil && n.Connected
 	switch {
-	case connected && n.Delivery == fleet.DeliveryLagging && m.delivers(n.Owed):
-		reason, detail := fleet.QuarantineLagging, "it acknowledged neither the assignment nor its retries"
-		if k := m.nack(n); k != nil {
-			reason, detail = fleet.QuarantineNack, "it kept answering the assignment with "+describe(k)
-		}
-		m.quarantine(id, reason, detail)
-	case (connected || !m.few) && m.evades(n):
+	case connected && n.Delivery == fleet.DeliveryLagging && m.delivers(n.Owed), (connected || !m.few) && m.evades(n):
 		reason, detail := fleet.QuarantineLagging, "it lost its stream each time it was sent the assignment"
-		if k := m.nack(n); connected && k != nil {
+		switch k := m.nack(n); {
+		case connected && k != nil && k.Deterministic:
 			reason, detail = fleet.QuarantineNack, "it answered the assignment with "+describe(k)+", which could not be checked against the Revision"
+		case connected && k != nil:
+			reason, detail = fleet.QuarantineNack, "it kept answering the assignment with "+describe(k)
+		case connected && n.Delivery == fleet.DeliveryLagging:
+			detail = "it acknowledged neither the assignment nor its retries"
 		}
 		m.quarantine(id, reason, detail)
 	case !connected && !absent && !m.few && !m.left(n) && m.lost(n):
@@ -714,10 +728,10 @@ func (m *machine) run() {
 	if m.few {
 		if m.steady() {
 			m.r.Short = true
-			m.pause("", m.fewReason(len(Members(m.in.Nodes))))
+			m.pause("", m.fewReason(len(m.members)))
 			return
 		}
-		m.wait("", "%s, and may still be reconnecting", m.fewReason(len(Members(m.in.Nodes))))
+		m.wait("", "%s, and may still be reconnecting", m.fewReason(len(m.members)))
 		return
 	}
 	last := m.r.Dispatched - 1
@@ -758,14 +772,18 @@ func (m *machine) run() {
 func (m *machine) refused() (string, *fleet.NodeNack) {
 	for i := range m.in.Nodes {
 		n := &m.in.Nodes[i]
-		if _, held := m.in.Quarantined[n.NodeID]; held || n.Class != NackReproduced {
-			continue
-		}
-		if k := m.nack(n); k != nil && k.Deterministic {
-			return n.NodeID, k
+		if _, held := m.in.Quarantined[n.NodeID]; !held && m.reproduced(n) {
+			return n.NodeID, n.Nack
 		}
 	}
 	return "", nil
+}
+
+// reproduced reports whether a Node refused the Revision with a NACK that
+// reproduces from it.
+func (m *machine) reproduced(n *Node) bool {
+	k := m.nack(n)
+	return k != nil && k.Deterministic && n.Class == NackReproduced
 }
 
 // dispatchable reports whether every member of the next batch is
@@ -954,32 +972,40 @@ func (m *machine) fail(code, why string) {
 	}
 }
 
-// pause stops the delivery until an operator resumes or rolls back, and
-// quarantines the Nodes that refused the Revision, which a resumed Rollout
-// leaves behind.
+// pause stops the delivery until an operator resumes or rolls back.
 func (m *machine) pause(code, why string) {
 	m.r.PausedFrom, m.r.State = m.r.State, fleet.RolloutPaused
 	m.r.Code, m.r.Reason = code, why
 	m.d.Changed = true
+	m.expel()
+}
+
+// expel quarantines the Nodes that refused the Revision with a NACK that
+// reproduces, which a Rollout that is resumed leaves behind.
+func (m *machine) expel() {
 	for i := range m.in.Nodes {
-		n := &m.in.Nodes[i]
-		if k := m.nack(n); k != nil && k.Deterministic && n.Class == NackReproduced && m.free(n.NodeID) {
-			m.quarantine(n.NodeID, fleet.QuarantineNack, "it refused the Revision with "+describe(k))
+		if n := &m.in.Nodes[i]; m.reproduced(n) && m.free(n.NodeID) {
+			m.quarantine(n.NodeID, fleet.QuarantineNack, "it refused the Revision with "+describe(n.Nack))
 		}
 	}
 }
 
 // paused records what the Nodes of a paused Rollout report and decides
 // nothing, except that a pause for too few Nodes ends once they returned:
-// the batches left are planned again with them.
+// the batches left are planned again with them. A Node that refuses the
+// Revision only now is left behind like those before it, unless an operator
+// paused the Rollout, which then fails once it is resumed.
 func (m *machine) paused() {
 	m.observe()
+	if !m.r.Short && m.r.PausedBy == "" {
+		m.expel()
+	}
 	if !m.r.Short || m.few {
 		m.wait(m.r.Code, "%s", m.r.Reason)
 		return
 	}
 	m.r.State, m.r.PausedFrom, m.r.Short, m.r.Reason = m.r.PausedFrom, "", false, ""
-	m.replace(Replan(m.r, m.plan, Members(m.in.Nodes)))
+	m.replace(Replan(m.r, m.plan, m.members))
 }
 
 // complete ends the Rollout with every Node that counts on its Revision.
@@ -1094,7 +1120,7 @@ func (m *machine) stay(id string, n *Node, waiting, stayed *int) {
 	}
 	from := m.r.Revert.DeliveredAt
 	connected := n != nil && n.Connected
-	if connected && n.Delivery == fleet.DeliveryPending {
+	if connected && n.Unsent() {
 		*waiting++
 		return
 	}
@@ -1119,7 +1145,11 @@ func (m *machine) stay(id string, n *Node, waiting, stayed *int) {
 	}
 	switch {
 	case connected && len(m.d.Quarantine) < maxQuarantines:
-		m.quarantine(id, fleet.QuarantineUnreverted, "it did not return to the previous Revision")
+		detail := "it did not return to the previous Revision"
+		if n.Refused() {
+			detail += ", which it answered with " + describe(n.Nack)
+		}
+		m.quarantine(id, fleet.QuarantineUnreverted, detail)
 	case !connected && !m.steady():
 		*waiting++
 	default:

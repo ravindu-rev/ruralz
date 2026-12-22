@@ -100,7 +100,7 @@ func (t *Term) revertTo(ctx context.Context, cluster string, d controlstore.Dige
 	case a != nil:
 		return fleet.Rollout{}, none, errcode.Errorf(CodeActive, "Cluster %s has the active Rollout %s", cluster, a.rec.ID)
 	}
-	if why, code, err := t.blocked(def.rec, d); err != nil {
+	if why, code, err := t.blocked(ctx, def.rec, d); err != nil {
 		return fleet.Rollout{}, none, err
 	} else if why != "" {
 		if code == "" {

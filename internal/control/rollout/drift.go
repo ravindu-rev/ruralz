@@ -167,7 +167,7 @@ func (t *Term) drift(ctx context.Context, cluster string) error {
 		}
 		if n.Connected || n.Asked != tr.served {
 			// A Node that left without answering goes on lagging.
-			off := n.Connected && n.Delivery != fleet.DeliveryPending && !o.digest.IsZero() && n.ActiveDigest != o.digest && !rolling(a, n, o)
+			off := n.Connected && !n.Unsent() && !o.digest.IsZero() && n.ActiveDigest != o.digest && !rolling(a, n, o)
 			since(&tr.laggingAt, off, t.now)
 		}
 		since(&tr.behindAt, n.Connected && !promoted.IsZero() && n.ActiveDigest == promoted && n.LKGDigest != promoted, t.now)
@@ -226,11 +226,14 @@ func (t *Term) correct(c *change, n *Node, tr *tracked, o owed) {
 		from = later(from, ordered.rec.At)
 	}
 	age := t.now.Sub(from)
+	// An assignment the Node acknowledged, or refused for good, is not sent
+	// again without an order.
+	final := n.Delivery == fleet.DeliverySettled || (n.Refused() && n.Nack.Deterministic)
 	var stubborn bool
-	switch n.Delivery {
-	case fleet.DeliveryLagging:
+	switch {
+	case n.Delivery == fleet.DeliveryLagging:
 		stubborn = age >= controlstream.AckTimeout
-	case fleet.DeliverySettled:
+	case final:
 		stubborn = age >= lostAfter
 	default:
 		stubborn = age >= 2*lostAfter
@@ -238,10 +241,13 @@ func (t *Term) correct(c *change, n *Node, tr *tracked, o owed) {
 	evades, _ := n.unanswered(t.now)
 	evades = evades && n.Asked == tr.served && (n.Connected || n.Returns >= controlstream.AckRetries)
 	why := "it runs " + running(n.ActiveDigest) + " instead of the assigned " + o.digest.String()
+	if n.Refused() {
+		why += ", which it answered with " + describe(n.Nack)
+	}
 	switch {
 	case n.Connected && stubborn, evades:
 		t.hold(c, n, o, fleet.QuarantineLaggard, why)
-	case n.Connected && age >= controlstream.AckTimeout && n.Delivery == fleet.DeliverySettled && ordered == nil:
+	case n.Connected && age >= controlstream.AckTimeout && final && ordered == nil:
 		t.redeliver(c, n, why)
 	}
 }
@@ -338,6 +344,9 @@ func (t *Term) nodeDrift(cluster string, owes func(string) owed) []Drift {
 			l := d
 			l.Kind, l.Since, l.Digest, l.Expected = DriftLaggard, tr.laggingAt, digestText(n.ActiveDigest), digestText(o.digest)
 			l.Detail = "the Node runs another Revision than the assigned one"
+			if n.Refused() {
+				l.Code, l.Detail = n.Nack.Code, l.Detail+", which it refused: "+describe(n.Nack)
+			}
 			out = append(out, l)
 		}
 		if lasted(tr.behindAt) {

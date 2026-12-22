@@ -93,6 +93,9 @@ func (t *Term) input(ctx context.Context, h *held[fleet.Rollout]) (Input, error)
 	in.Levels = meta.Levels
 	in.Nodes = t.classified(ctx, r)
 	in.Missing = t.missing(r.Cluster, in.Nodes)
+	if in.Unserved, err = t.unserved(ctx, r.Cluster, in.Nodes); err != nil {
+		return Input{}, err
+	}
 	if r.Seq != 0 {
 		for _, q := range t.st.quarantines.under(r.Cluster) {
 			if q.rec.Holds(t.st.epoch, r.Seq) {
@@ -115,6 +118,30 @@ func (t *Term) input(ctx context.Context, h *held[fleet.Rollout]) (Input, error)
 	}
 	in.Readings = t.readings(ctx, r)
 	return in, nil
+}
+
+// unserved returns the Nodes of a Cluster that acknowledged no Revision and
+// that none is served to now.
+func (t *Term) unserved(ctx context.Context, cluster string, nodes []Node) (map[string]bool, error) {
+	var owes func(string) owed
+	var out map[string]bool
+	for i := range nodes {
+		n := &nodes[i]
+		if acknowledged(n) {
+			continue
+		}
+		if owes == nil {
+			var err error
+			if owes, err = t.owes(ctx, cluster); err != nil {
+				return nil, fmt.Errorf("cluster %s: %w", cluster, err)
+			}
+			out = map[string]bool{}
+		}
+		if o := owes(n.NodeID); o.digest.IsZero() || t.isHeld(cluster, n.NodeID, o) {
+			out[n.NodeID] = true
+		}
+	}
+	return out, nil
 }
 
 // steady returns when the streams were last disturbed, at the earliest when

@@ -119,6 +119,49 @@ func TestStubbornLaggardIsQuarantined(t *testing.T) {
 	}
 }
 
+// TestLaggardThatRefuses is a Node that refuses what it is served once no
+// Rollout looks at it any more, as one that joins with a binary that lacks a
+// feature of the Revision: its assignment is delivered again once, and then
+// the Node is quarantined, whether or not it says that the failure
+// reproduces.
+func TestLaggardThatRefuses(t *testing.T) {
+	for name, f := range map[string]fault{
+		"for good": {nack: "RZ-CFG-040", claims: true},
+		"for now":  {nack: "RZ-CFG-028"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, a := servedWorld(t, 10, nil)
+			n := w.join("eu", 1)[0]
+			id := n.status.NodeID
+			n.on[a] = f
+			from := w.now()
+			w.pass(controlstream.AckTimeout + 4*w.every)
+			d := w.drifts()
+			if len(d) != 1 || d[0].Kind != DriftLaggard || d[0].NodeID != id || d[0].Code != f.nack || d[0].Digest != "" || d[0].Expected != a.String() ||
+				!strings.HasSuffix(d[0].Detail, "which it refused: "+f.nack+": simulated") {
+				t.Fatalf("beyond one ACK timeout the Drift is %+v, want the laggard and its NACK", d)
+			}
+			w.until("quarantined", 20*time.Minute, func() bool { return len(w.quarantined("eu")) == 1 })
+			if took := w.now().Sub(from); took < lostAfter || took > lostAfter+2*controlstream.AckTimeout {
+				t.Errorf("the Node was quarantined after %s, want %s after it was asked last", took, lostAfter)
+			}
+			want := "it runs no Revision instead of the assigned " + a.String() + ", which it answered with " + f.nack + ": simulated"
+			if q := w.quarantined("eu")[id]; q.Reason != fleet.QuarantineLaggard || q.Detail != want {
+				t.Errorf("the quarantine is %+v, want the detail %q", q, want)
+			}
+			again := 0
+			for _, e := range w.entries("Node " + id + " of Cluster eu: it runs") {
+				if e.Action == audit.ActionNodeRedelivered {
+					again++
+				}
+			}
+			if (again == 1) != f.claims {
+				t.Errorf("the assignment was ordered again %d times; its stream retries only one that may work later", again)
+			}
+		})
+	}
+}
+
 // TestLaggardThatKeepsClaiming quarantines a Node that acknowledges every
 // Snapshot and still runs something else.
 func TestLaggardThatKeepsClaiming(t *testing.T) {
