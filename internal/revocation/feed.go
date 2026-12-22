@@ -263,16 +263,19 @@ func (f *Feed) tick(ctx context.Context) {
 	f.judgeLocked(ctx, now)
 }
 
-// Bind names the Node's Cluster once an Enrollment tells it, and reads
-// back what the data directory holds of its feed. The entries of another
-// Cluster the Node belonged to stay enforced until the new Cluster's feed
-// is complete, and are not stored any more.
-func (f *Feed) Bind(ctx context.Context, cluster string) {
+// Bind follows the Node's identity: cluster is the Cluster its Enrollment
+// named, and keys are the online keys of the anchor set it holds. A Cluster
+// the Feed did not know reads back what the data directory holds of its
+// feed. The entries of another Cluster the Node belonged to stay enforced
+// until the new Cluster's feed is complete, and are not stored any more.
+func (f *Feed) Bind(ctx context.Context, cluster string, keys map[string]*ecdsa.PublicKey) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if cluster == f.cluster {
+		f.trustLocked(ctx, keys)
 		return
 	}
+	f.keys = maps.Clone(keys)
 	now := f.clk.Now()
 	f.carried = f.liveLocked(now)
 	f.cluster = cluster
@@ -284,6 +287,23 @@ func (f *Feed) Bind(ctx context.Context, cluster string) {
 	f.file = store{failing: f.file.failing}
 	f.holdLocked(ctx)
 	f.replace(f.liveLocked(now))
+}
+
+// trustLocked makes keys the ones that entries and marks verify with. When
+// the file has lines of a key the Feed did not trust as it read them, the
+// file is read again: the process that holds the data directory may accept
+// an anchor set, and store entries of its new key, before the process that
+// succeeds it knows that set. Callers hold mu.
+func (f *Feed) trustLocked(ctx context.Context, keys keySet) {
+	if maps.EqualFunc(f.keys, keys, func(a, b *ecdsa.PublicKey) bool { return a.Equal(b) }) {
+		return
+	}
+	f.keys = maps.Clone(keys)
+	if f.file.untrusted {
+		f.forgetLocked()
+		f.followLocked(ctx)
+	}
+	f.coverLocked()
 }
 
 // Sequence returns the last sequence of the Cluster's feed up to which the
@@ -348,7 +368,7 @@ func (f *Feed) Apply(entries []signed.Envelope, mark signed.Envelope, keys map[s
 	if f.cluster != cluster {
 		return ErrUnbound
 	}
-	f.keys = maps.Clone(keys)
+	f.trustLocked(ctx, keys)
 	f.holdLocked(ctx)
 	now := f.clk.Now()
 	adopted, err := f.adoptLocked(ctx, m, mark, now)

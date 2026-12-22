@@ -106,6 +106,9 @@ type store struct {
 	retryAt time.Time
 	// unusable is set while the file cannot be read or is not this feed's.
 	unusable bool
+	// untrusted is set when lines were passed over because the Feed did not
+	// trust the key that signed them.
+	untrusted bool
 }
 
 // pendingLine is a line on its way to the file: a mark's, or that of the
@@ -190,7 +193,7 @@ func (f *Feed) forgetLocked() {
 			r.off, r.size = 0, 0
 		}
 	}
-	f.file.header, f.file.size = nil, 0
+	f.file.header, f.file.size, f.file.untrusted = nil, 0, false
 }
 
 // placedLine is a line of the file and its place there.
@@ -283,7 +286,9 @@ func (f *Feed) readLocked(ctx context.Context, file *os.File) error {
 				rec := f.recordLocked(ctx, l.entry)
 				rec.off, rec.size = lines[i].off, lines[i].size
 				in = append(in, rec)
-			case !errors.Is(l.entry.err, errUntrusted):
+			case errors.Is(l.entry.err, errUntrusted):
+				f.file.untrusted = true
+			default:
 				damaged++
 			}
 		}
@@ -317,6 +322,10 @@ func (f *Feed) readLocked(ctx context.Context, file *os.File) error {
 func (f *Feed) readMarkLocked(ctx context.Context, lines []storedLine) {
 	for _, l := range slices.Backward(lines) {
 		if l.mark == nil {
+			continue
+		}
+		if _, ok := f.keys[l.mark.KeyID]; !ok {
+			f.file.untrusted = true
 			continue
 		}
 		if m, err := openMark(f.cluster, f.keys, *l.mark); err == nil {

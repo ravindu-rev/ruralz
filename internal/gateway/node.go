@@ -27,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
+	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -84,6 +85,10 @@ const (
 	componentMirror      = "mirror"
 	componentRevocation  = "revocation"
 	componentKube        = "kube"
+	// In Control mode only.
+	componentEnrollment    = "enrollment"
+	componentControlStream = "control_stream"
+	componentNodeCount     = "node_count"
 )
 
 // handoverSupported reports whether a process that finds a live lock
@@ -102,7 +107,9 @@ type node struct {
 	log     *slog.Logger
 	rt      *telemetry.Runtime
 	dir     *nodedir.Dir
-	nodeID  ulid.ULID
+	// nodeID is the node.id of the data directory at start; id returns the
+	// one the Node has now.
+	nodeID ulid.ULID
 
 	// successor is set for a process that found a live lock holder at
 	// start: a handover's new process.
@@ -123,8 +130,11 @@ type node struct {
 	revocations revocationList
 	feed        *revocation.Feed
 
+	// control is set in Control mode.
+	control   *controlMode
 	pipe      *pipeline.Pipeline
 	res       *resolver.Resolver
+	artifacts *artifact.Store
 	filters   *filter.Registry
 	stores    *manager.Manager
 	ups       *upstream.Manager
@@ -254,7 +264,7 @@ func (n *node) build(ctx context.Context, stdout io.Writer) *refusal {
 	n.log.InfoContext(ctx, "ruralzd starting", "version", info.Version, "commit", info.Commit, "flavor", info.Flavor,
 		catalog.KeyNodeID, n.nodeID.String(), "mode", s.Mode.String(), catalog.KeyPath, sourceName(s), "pid", n.p.pid)
 	for _, name := range s.Unused {
-		n.log.WarnContext(ctx, "process setting unused in file mode", "setting", name)
+		n.log.WarnContext(ctx, "process setting unused in this mode", "setting", name, "mode", s.Mode.String())
 	}
 	if r := n.buildIdentity(ctx); r != nil {
 		return r
@@ -407,26 +417,37 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("configuration pipeline: %w", err)
 	}
-	artifacts, err := n.artifactStore(ctx, guard)
+	if s.Mode == setting.ModeControl {
+		if r := n.buildControl(ctx); r != nil {
+			return r
+		}
+	}
+	n.artifacts, err = n.artifactStore(ctx, guard)
 	if err != nil {
 		return refuse("artifact store: %w", err)
 	}
 	if r := n.buildRevocations(ctx); r != nil {
 		return r
 	}
-	n.filters, err = builtin.New(builtin.Options{
-		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, OnCollect: meter.OnCollect, Guard: guard, Revoker: n.revoker(),
-		GeoIPDatabaseFile: s.GeoIPDatabaseFile, NodeID: n.nodeID.String(), CEL: celc, PluginSource: artifacts.Plugins(),
-	})
+	filterOpts := builtin.Options{
+		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, OnCollect: meter.OnCollect, Guard: guard,
+		Revoker: n.revoker(), GeoIPDatabaseFile: s.GeoIPDatabaseFile, CEL: celc, PluginSource: n.artifacts.Plugins(),
+		NodeID: func() string { return n.id().String() }, Environment: n.environment,
+	}
+	storeDeps := statestore.Deps{
+		Clock: clk, Metrics: &nm.State, Status: rt, NodeID: n.id().String(), MACKey: s.MACKey.Bytes(),
+		Logger: rt.Logger(componentStateStore), Zone: s.Zone,
+	}
+	if n.control != nil {
+		n.trustPlugins(ctx, n.enrolled())
+		filterOpts.NodeCount, storeDeps.NodeCount = n.control.count, n.control.count.Nodes
+	}
+	n.filters, err = builtin.New(filterOpts)
 	if err != nil {
 		return fail("filters: %w", err)
 	}
 	n.stores = manager.New(ctx, manager.Config{
-		Deps: statestore.Deps{
-			Clock: clk, Metrics: &nm.State, Status: rt, NodeID: n.nodeID.String(), MACKey: s.MACKey.Bytes(),
-			Logger: rt.Logger(componentStateStore), Zone: s.Zone,
-		},
-		Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
+		Deps: storeDeps, Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
 	})
 	n.onClose(func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
 	n.ups = n.upstreams(guard)
@@ -451,7 +472,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		return fail("replay: %w", err)
 	}
 	compiler, err := compile.New(compile.Deps{
-		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: artifacts,
+		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
 		Secrets: n.res, LookupEnv: n.p.lookupEnv,
 		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: meter, Status: rt, Clock: clk,
 		Logger: rt.Logger(componentCompile), Replayer: replayer,
@@ -551,12 +572,16 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget},
 		},
 		Meter: meter, Metrics: &meter.Node().Config, Status: rt, Notifier: n.notifier, RequestID: requestID,
-		Clock: clk, Rand: n.p.rand, Logger: rt.Logger(componentReload), FileLimit: n.p.fileLimit,
+		Control: n.reloadControl(),
+		Clock:   clk, Rand: n.p.rand, Logger: rt.Logger(componentReload), FileLimit: n.p.fileLimit,
 	})
 	if err != nil {
 		return fail("activation loader: %w", err)
 	}
 	n.loader = loader
+	if n.control != nil {
+		n.control.session.Attach(loader)
+	}
 	return nil
 }
 

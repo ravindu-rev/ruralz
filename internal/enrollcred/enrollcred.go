@@ -164,17 +164,18 @@ func read(tokenFile string, content reader) (Credential, error) {
 
 // content is the reader of a regular file.
 func content(path string, limit int64) (string, error) {
-	// A named pipe would block the open.
-	if fi, err := os.Stat(path); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrCredential, err)
-	} else if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%w: %s is not a regular file", ErrCredential, path)
-	}
-	f, err := os.Open(path) //nolint:gosec // G304: the token file the process settings name, or a file beside it
+	f, err := openFile(path)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrCredential, err)
 	}
 	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrCredential, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %s is not a regular file", ErrCredential, path)
+	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrCredential, err)

@@ -36,6 +36,10 @@ type ClientStream interface {
 	// Receive returns Ruralz Control's next message, io.EOF once it ended
 	// the stream without an error, and an RZ-CP error it ended it with.
 	Receive() (*controlv1.StreamResponse, error)
+	// CloseSend ends the Node's side after the messages sent before it,
+	// which Ruralz Control still reads; it then ends the stream, and
+	// Receive returns io.EOF. Nothing is sent after it.
+	CloseSend() error
 	// Close ends the stream and its connection.
 	Close()
 }
@@ -99,9 +103,12 @@ func (c *Client) Transport() *http.Transport {
 	return &http.Transport{DialContext: c.o.Dial, TLSClientConfig: cfg, TLSHandshakeTimeout: handshakeTimeout, Protocols: protos, HTTP2: HTTP2()}
 }
 
-// rpc returns a connect client over a transport of its own.
+// rpc returns a connect client over a transport of its own, whose
+// connection ends with its call: a transport that kept it would hold the
+// connection of every stream the Node closed.
 func (c *Client) rpc() (controlv1connect.ControlStreamClient, *http.Transport) {
 	t := c.Transport()
+	t.DisableKeepAlives = true
 	return controlv1connect.NewControlStreamClient(&http.Client{Transport: t}, "https://"+c.o.Address,
 		connect.WithGRPC(), connect.WithReadMaxBytes(MaxMessageBytes), connect.WithSendMaxBytes(MaxMessageBytes)), t
 }
@@ -124,6 +131,9 @@ func (c *Client) Open(ctx context.Context, hello *controlv1.Hello) (ClientStream
 	ctx, cancel := context.WithCancel(ctx)
 	rpc, t := c.rpc()
 	s := &clientStream{bidi: rpc.Stream(ctx), cancel: cancel, t: t}
+	// The transport waits for the Node's next message without watching
+	// ctx, so an idle stream ends with ctx only when something closes it.
+	context.AfterFunc(ctx, s.Close)
 	if err := s.Send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_Hello{Hello: hello}}); err != nil {
 		if errors.Is(err, ErrStreamEnded) {
 			if _, rerr := s.Receive(); rerr != nil {
@@ -167,6 +177,14 @@ func (s *clientStream) Receive() (*controlv1.StreamResponse, error) {
 		return nil, fromWire(err)
 	}
 	return m, nil
+}
+
+// CloseSend half-closes the call.
+func (s *clientStream) CloseSend() error {
+	if err := s.bidi.CloseRequest(); err != nil {
+		return fromWire(err)
+	}
+	return nil
 }
 
 // Close cancels the call and closes the connection.

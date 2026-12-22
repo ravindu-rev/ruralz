@@ -121,6 +121,8 @@ func m1Families() []family {
 		{NodeDegradedInfo, Gauge, BoundsNone, "1", []string{"reason=" + strings.Join(ReasonNames(), "|")}, L, false},
 		{NodeBufferedBytes, Gauge, BoundsNone, "By", nil, L, false},
 		{NodeRevocationMarkAgeSeconds, Gauge, BoundsNone, "s", nil, L, false},
+		{NodeDetachedSeconds, Gauge, BoundsNone, "s", nil, L, false},
+		{NodeControlStreamReconnectsTotal, Counter, BoundsNone, "{reconnects}", []string{"result=success|failure"}, L, false},
 		{RuntimeGoroutines, Gauge, BoundsNone, "{goroutines}", nil, L, false},
 		{RuntimeHeapBytes, Gauge, BoundsNone, "By", nil, L, false},
 		{RuntimeGCCyclesTotal, Counter, BoundsNone, "{cycles}", nil, L, false},
@@ -344,7 +346,7 @@ func TestReasons(t *testing.T) {
 	// The M1 degraded reasons plus crl_stale and
 	// cache_revalidation_saturated, then the authz.geoip database's
 	// geoip_database_stale, the Plugin host's reasons, the artifact
-	// signing reasons and the revocation list's.
+	// signing reasons, the revocation list's and those of Control mode.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
 		"state_store_breaker_open", "state_store_eviction_policy", "upstream_panic", "discovery_stale",
@@ -353,7 +355,7 @@ func TestReasons(t *testing.T) {
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
 		"oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
-		"revocation_file_stale",
+		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
 	}
 	if !slices.Equal(ReasonNames(), want) {
 		t.Fatalf("ReasonNames = %v", ReasonNames())
@@ -374,7 +376,9 @@ func TestReasons(t *testing.T) {
 	}
 	if ReasonCRLStale.String() != "crl_stale" || ReasonCleartextHop.String() != "cleartext_hop" ||
 		ReasonCacheRevalidationSaturated.String() != "cache_revalidation_saturated" ||
-		ReasonGeoIPDatabaseStale.String() != "geoip_database_stale" {
+		ReasonGeoIPDatabaseStale.String() != "geoip_database_stale" || ReasonDetached.String() != "detached" ||
+		ReasonStateStoreMemoryMultiNode.String() != "state_store_memory_multi_node" ||
+		ReasonNodeCountUnknown.String() != "node_count_unknown" {
 		t.Error("named reasons do not match their constants")
 	}
 }

@@ -98,8 +98,7 @@ func TestRead(t *testing.T) {
 	}
 }
 
-// TestReadRefusesOtherFiles never opens what is not a regular file, which
-// could block the Node.
+// TestReadRefusesOtherFiles reads nothing but regular files.
 func TestReadRefusesOtherFiles(t *testing.T) {
 	if _, err := Read(t.TempDir()); !errors.Is(err, ErrCredential) || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("Read of a directory = %v, want ErrCredential", err)

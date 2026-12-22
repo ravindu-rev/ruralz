@@ -160,7 +160,7 @@ func TestCheckExpr(t *testing.T) {
 		{"le on the count series", `ruralz_http_gateway_duration_seconds_count{le="0.001"}`, []string{`has no label "le"`}},
 		{"bound in text form", `ruralz_config_activation_duration_seconds_bucket{le="2"}`, []string{`"2" is not a value of le`}},
 		{"bound of another set", `ruralz_http_gateway_duration_seconds_bucket{le="60.0"}`, []string{`"60.0" is not a value of le`}},
-		{"bad enumeration value", `ruralz_node_degraded_info{reason="detached"}`, []string{`"detached" is not a value of reason`}},
+		{"bad enumeration value", `ruralz_node_degraded_info{reason="no_such_reason"}`, []string{`"no_such_reason" is not a value of reason`}},
 		{"bad alternation value", `ruralz_node_degraded_info{reason!~"lkg_boot|bogus|crl_stale"}`, []string{`"bogus" is not a value of reason`}},
 		{"bound alternation", `ruralz_http_gateway_duration_seconds_bucket{le=~"0.001|9"}`, []string{`"9" is not a value of le`}},
 		{"unescaped plus in a bound", `ruralz_http_request_body_bytes_bucket{le=~"1.048576e+06"}`, []string{`"1.048576e+06" matches no value of le`}},

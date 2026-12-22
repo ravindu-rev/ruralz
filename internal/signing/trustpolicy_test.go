@@ -214,6 +214,69 @@ func TestLoadTrustPolicyFile(t *testing.T) {
 	}
 }
 
+// TestParsePluginTrustPolicy covers the Control-mode Plugin trust policy
+// an anchor set carries: the plugins members of the trust policy file with
+// the keys as PEM text and the Sigstore trusted root inline, every mode, a
+// missing policy that enforces and trusts nothing, and each form a Node
+// cannot use.
+func TestParsePluginTrustPolicy(t *testing.T) {
+	key := signingtest.NewKey(t)
+	pem, err := json.Marshal(string(key.PublicKeyPEM(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const identity = `{"issuer":"https://token.actions.githubusercontent.com","subjectPattern":"https://github.com/acme/.+"}`
+	root := string(cosignFixture(t, "trusted_root.json"))
+	for _, tt := range []struct {
+		name, data string
+		mode       Mode
+		ids, keys  int
+		root       bool
+		want       string // "" parses; else a substring of the error
+	}{
+		{name: "none", data: ""},
+		{name: "an empty object", data: "{}"},
+		{name: "every member", data: `{"mode":"enforce","identities":[` + identity + `],"keys":[` + string(pem) + `],"trustedRoot":` + root + `}`, ids: 1, keys: 1, root: true},
+		{name: "keys alone", data: `{"keys":[` + string(pem) + `]}`, keys: 1},
+		{name: "warn", data: `{"mode":"warn","keys":[` + string(pem) + `]}`, mode: ModeWarn, keys: 1},
+		{name: "off", data: ` {"mode":"off"} `, mode: ModeOff},
+		{name: "not an object", data: `["enforce"]`, want: "not a JSON object"},
+		{name: "null", data: `null`, want: "not a JSON object"},
+		{name: "not JSON", data: `{"mode":`, want: "pluginTrustPolicy"},
+		{name: "a duplicate member", data: `{"mode":"enforce","mode":"off"}`, want: "duplicate"},
+		{name: "a member of a later release", data: `{"mode":"enforce","deny":[]}`, want: `unknown field "deny"`},
+		{name: "an unknown mode", data: `{"mode":"audit"}`, want: `pluginTrustPolicy.mode "audit": want enforce, warn or off`},
+		{name: "a key as a path", data: `{"keys":["plugins.pem"]}`, want: "pluginTrustPolicy.keys[0]: signing: invalid public key"},
+		{name: "an empty key", data: `{"keys":[""]}`, want: "pluginTrustPolicy.keys[0] is empty"},
+		{name: "identities without a trusted root", data: `{"identities":[` + identity + `]}`, want: "keyless identities need trustedRoot"},
+		{name: "a trusted root as a path", data: `{"trustedRoot":"root.json"}`, want: "trustedRoot: signing: invalid Sigstore trusted root"},
+		{name: "a trusted root that does not decode", data: `{"trustedRoot":{"mediaType":"x"}}`, want: "trustedRoot: signing: invalid Sigstore trusted root"},
+		{name: "an identity without an issuer", data: `{"identities":[{"subject":"s"}],"trustedRoot":` + root + `}`, want: "want exactly one of an issuer and an issuer pattern"},
+		{name: "an identity without a subject", data: `{"identities":[{"issuer":"https://issuer.example"}],"trustedRoot":` + root + `}`, want: "subject"},
+		{name: "data after the object", data: `{} {}`, want: "pluginTrustPolicy"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := ParsePluginTrustPolicy([]byte(tt.data))
+			if tt.want != "" {
+				if !errors.Is(err, ErrPolicy) || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("ParsePluginTrustPolicy = %+v, %v; want ErrPolicy containing %q", p, err, tt.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParsePluginTrustPolicy = %v", err)
+			}
+			if p.Mode != tt.mode || len(p.Identities) != tt.ids || len(p.Keys) != tt.keys || (p.Root != nil) != tt.root {
+				t.Errorf("ParsePluginTrustPolicy = mode %v, %d identities, %d keys, root %v; want %v, %d, %d, %v",
+					p.Mode, len(p.Identities), len(p.Keys), p.Root != nil, tt.mode, tt.ids, tt.keys, tt.root)
+			}
+			if _, err := NewSigstoreVerifier(p); err != nil {
+				t.Errorf("NewSigstoreVerifier = %v", err)
+			}
+		})
+	}
+}
+
 // TestWarnPlugins covers ruralz dev run's trust policy: without a file,
 // only plugins in mode warn; with one, its environment, trustedRoot,
 // identities and Revision policy kept, the plugins mode set to warn, and
@@ -266,53 +329,5 @@ func TestWarnPlugins(t *testing.T) {
 	}
 	if _, err := WarnPlugins(ctx, filepath.Join(dir, "gone.yaml")); !errors.Is(err, ErrTrustPolicyFile) {
 		t.Errorf("a missing file: %v, want ErrTrustPolicyFile", err)
-	}
-}
-
-// TestParsePluginTrustPolicy covers the self-contained Control-mode Plugin
-// trust policy: keys as PEM text, the trusted root as a nested object, the
-// three modes, the empty policy, and every form it refuses.
-func TestParsePluginTrustPolicy(t *testing.T) {
-	files := trustFiles(t)
-	quote := func(b []byte) string {
-		q, err := json.Marshal(string(b))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(q)
-	}
-	pem, tr := files["plugins.pem"], files["root.json"]
-	identity := `"identities":[{"issuer":"https://issuer.example","subject":"publisher@example.test"}]`
-	for name, tt := range map[string]struct {
-		in         string
-		mode       Mode
-		keys, idts int
-		want       string
-	}{
-		"unset":                       {in: "", mode: ModeEnforce},
-		"an empty mapping":            {in: "{}", mode: ModeEnforce},
-		"a key":                       {in: `{"keys":[` + quote(pem) + `]}`, mode: ModeEnforce, keys: 1},
-		"warn":                        {in: `{"mode":"warn"}`, mode: ModeWarn},
-		"off":                         {in: `{"mode":"off"}`, mode: ModeOff},
-		"an identity":                 {in: `{` + identity + `,"trustedRoot":` + string(tr) + `}`, mode: ModeEnforce, idts: 1},
-		"an identity without a root":  {in: `{` + identity + `}`, want: "need trustedRoot"},
-		"an identity without subject": {in: `{"identities":[{"issuer":"https://issuer.example"}],"trustedRoot":` + string(tr) + `}`, want: "subject"},
-		"a root that does not decode": {in: `{"trustedRoot":{"mediaType":"x"}}`, want: "trustedRoot"},
-		"a path in place of a key":    {in: `{"keys":["/etc/ruralz/plugins.pem"]}`, want: "keys[0]"},
-		"an unknown mode":             {in: `{"mode":"audit"}`, want: `pluginTrustPolicy.mode "audit": want enforce, warn or off`},
-		"an unknown member":           {in: `{"publishers":[]}`, want: `unknown field "publishers"`},
-		"another type":                {in: `[1]`, want: "pluginTrustPolicy"},
-		"data after the mapping":      {in: `{} {}`, want: "data after the mapping"},
-	} {
-		p, err := ParsePluginTrustPolicy([]byte(tt.in))
-		if tt.want != "" {
-			if !errors.Is(err, ErrPolicy) || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("%s: %v, want ErrPolicy naming %q", name, err, tt.want)
-			}
-			continue
-		}
-		if err != nil || p.Mode != tt.mode || len(p.Keys) != tt.keys || len(p.Identities) != tt.idts || (tt.idts > 0) != (p.Root != nil) {
-			t.Errorf("%s: %+v, %v", name, p, err)
-		}
 	}
 }

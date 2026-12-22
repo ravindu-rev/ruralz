@@ -6,6 +6,7 @@ package compile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -15,14 +16,23 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// ErrArtifactsUnavailable accompanies the findings of a compile whose
-// every finding is a policy artifact the registry did not answer for
-// (RZ-CFG-054): the activation retries such a Revision with backoff, as
-// it retries a missing secret, while a digest mismatch or a signature
-// that does not pass stays refused
-// (docs/architecture/03-data-plane.md "Sources, Last-Known-Good and
-// Drain").
-var ErrArtifactsUnavailable = errors.New("compile: a policy artifact's registry did not answer")
+// ErrTransient accompanies the findings of a compile whose every finding
+// is transient in the validation gate
+// (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "Validation
+// gate") for a reason its code alone does not tell: a Plugin artifact
+// whose registry did not answer or that needs a later ABI level, a compile
+// or an instantiation that timed out, and compiled code that older
+// snapshots hold. The Revision does not reproduce them, so the activation
+// retries it with backoff in file mode and a Nack carries class transient
+// in Control mode.
+var ErrTransient = errors.New("compile: every finding is transient")
+
+// ErrArtifactsUnavailable is the ErrTransient of a compile whose every
+// finding is a policy artifact the registry did not answer for
+// (RZ-CFG-054), while a digest mismatch or a signature that does not pass
+// stays refused (docs/architecture/03-data-plane.md "Sources,
+// Last-Known-Good and Drain").
+var ErrArtifactsUnavailable = fmt.Errorf("%w: a policy artifact's registry did not answer", ErrTransient)
 
 // Retainer is implemented by the PolicyArtifacts that cache: after an
 // activation, the Compiled snapshot keeps the entries of the policy

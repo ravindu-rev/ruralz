@@ -696,16 +696,16 @@ func TestFeedBind(t *testing.T) {
 		t.Errorf("a Node of no Cluster: raised %v, age %v", n.gapRaised(), n.MarkAge())
 	}
 	// Its data directory may still hold the feed of the Cluster it joins.
-	n.Bind(t.Context(), testCluster)
+	n.Bind(t.Context(), testCluster, n.keys)
 	n.at(2)
 	n.refusesUsers(1, 2)
-	n.Bind(t.Context(), testCluster)
+	n.Bind(t.Context(), testCluster, n.keys)
 	n.at(2)
 
 	// In another Cluster the old entries stay until the new feed is
 	// complete.
 	us := s.of("us-1")
-	n.Bind(t.Context(), "us-1")
+	n.Bind(t.Context(), "us-1", n.keys)
 	n.at(0)
 	n.refusesUsers(1, 2)
 	n.refused(ErrMark, s.mark(3, n.clk.Now()), s.entry(3, user(3)))
@@ -717,6 +717,66 @@ func TestFeedBind(t *testing.T) {
 	n.open("us-1")
 	n.at(2)
 	n.refusesUsers(4, 5)
+}
+
+// TestFeedBindBeforeTheKeys covers a Node that opened its Feed before its
+// first Enrollment, on a data directory with the Cluster's entries: the
+// anchor set of the Enrollment proves them at once.
+func TestFeedBindBeforeTheKeys(t *testing.T) {
+	s := newSigner(t)
+	n := newNode(t, s)
+	n.apply(s.mark(2, t0()), s.entry(1, user(1)), s.entry(2, user(2)))
+	trusted := n.keys
+	n.keys = nil
+	n.open("")
+	n.Bind(t.Context(), testCluster, trusted)
+	n.at(2)
+	n.refusesUsers(1, 2)
+}
+
+// TestFeedBindFollowsTheAnchorSet covers anchor sets that arrive while no
+// update does. A key the set drops proves nothing from then on, while its
+// entries stay enforced. A successor that read entries of a key it did not
+// know yet enforces them once it knows the set, though Ruralz Control is
+// away, whichever of Bind and Apply tells it first.
+func TestFeedBindFollowsTheAnchorSet(t *testing.T) {
+	old, now := newSigner(t), newSigner(t)
+	n := newNode(t, old)
+	n.apply(old.mark(1, t0()), old.entry(1, user(1)))
+	n.Bind(t.Context(), testCluster, keysOfSigners(now))
+	n.at(0)
+	n.refusesUsers(1)
+	n.Bind(t.Context(), testCluster, keysOfSigners(old, now))
+	n.at(1)
+
+	for name, tell := range map[string]func(next *testNode){
+		"Bind":  func(next *testNode) { next.Bind(t.Context(), testCluster, next.keys) },
+		"Apply": func(next *testNode) { next.apply(now.mark(2, t0().Add(1))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newNode(t, old)
+			n.apply(old.mark(1, t0()), old.entry(1, user(1)))
+			next := &testNode{t: t, clk: n.clk, dir: n.dir, keys: n.keys}
+			next.open(testCluster)
+
+			n.keys = keysOfSigners(old, now)
+			n.apply(now.mark(2, t0().Add(1)), now.entry(2, user(2)))
+			next.tick(t.Context())
+			next.at(1)
+			next.refusesUsers(1)
+
+			next.keys = n.keys
+			tell(next)
+			next.at(2)
+			next.refusesUsers(1, 2)
+			if next.MarkAge() != 0 {
+				t.Errorf("the mark is %v old, want the one signed now", next.MarkAge())
+			}
+			if strings.Contains(next.logs.String(), "level=WARN") {
+				t.Errorf("an anchor set still on its way reads as damage: %s", next.logs)
+			}
+		})
+	}
 }
 
 // TestFeedHandover covers two processes on one data directory: the

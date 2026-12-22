@@ -91,6 +91,9 @@ type Driver struct {
 	// of the connection's zone map, replaced by SetZones.
 	zone  string
 	zones atomic.Pointer[zoneTable]
+	// nodes returns the published Node count (Deps.Nodes), read at each
+	// memory reading.
+	nodes func() int64
 
 	reg      registry
 	single   *shard // standalone, sentinel: the primary
@@ -219,7 +222,7 @@ func New(ctx context.Context, cfg statestore.Config, deps statestore.Deps, opts 
 	}
 	d := &Driver{
 		cfg: cfg, topo: topo, ep: ep, clk: clk, log: logger, metrics: deps.Metrics, mac: mac, lim: lim,
-		opts: opts, gate: gate, sha: scriptSHA(), probe: probe, tlsc: tlsc, zone: deps.Zone,
+		opts: opts, gate: gate, sha: scriptSHA(), probe: probe, tlsc: tlsc, zone: deps.Zone, nodes: deps.Nodes,
 		reg:   registry{byAddr: map[string]*shard{}},
 		ready: make(chan struct{}), closing: make(chan struct{}), idle: make(chan struct{}, 1),
 		maintDone: make(chan struct{}), wake: make(chan struct{}, 1),

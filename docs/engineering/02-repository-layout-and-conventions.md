@@ -163,21 +163,21 @@ Packages form layers L0 to L8. The rule is "acyclic, never upward": a package im
 L8    cmd/ruralzd -> gateway    cmd/ruralz -> cli    cmd/ruralz-control -> control (M0 stub)
       cmd/ruralz-control-kube -> chart
 L7    gateway (Run)    cli (root)    control (M0 stub)    chart (Run)
-L6    gateway/{reload,lkg,source}    cli/{bundle,launch,dev}    control/{crd,satoken}
+L6    gateway/{reload,lkg,source,session,enrollment}    cli/{bundle,launch,dev}    control/{crd,satoken}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks    cli/node
 L4    config/{loader,validate,diff,render}    gateway/{composition,drain,replay}    gateway/upstream/forward
       cli/adminclient    cli/openapi
 L3    cel    telemetry (Runtime)    config/{profile,schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}
-      gateway/{executor,exchange,retire,router,listener,reuseport,tap,readiness,admin,upstream}
+      gateway/{executor,exchange,retire,router,listener,reuseport,tap,readiness,admin,upstream,nodecount}
       filter/auth/{jwt,jwt/jwks,jwtsign,apikey,basic,mtls,upstreamoauth2}    filter/authz/{ip,cel,geoip}    filter/cors
       filter/validation/jsonschema    filter/header    filter/transform{,/dotpath,/request,/response}
       filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}
 L2    config/{schemaidx,registry}    identity    filter/auth    filter/auth/jwt/check    filter/authz/geoip/check
       secret/resolver    cel/celtypes    kube
       telemetry/{aggregate,tracing,logsink,accesslog}    statestore/{breaker,keys}    nodedir    revocation
-      gateway/{setting,admission,body}    sdnotify    gateway/upstream/{balance,discovery,health,resilience}
-      clientaddr    egress    tlsconf    adminauth    redact    signing    cli/{command,completion,export,audit}
+      gateway/{setting,admission,body,rollout}    sdnotify    gateway/upstream/{balance,discovery,health,resilience}
+      clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    cli/{command,completion,export,audit}
       enrollcred
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/snapshot
 L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{diag,revision}    telemetry/catalog
@@ -187,7 +187,7 @@ L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{d
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
       statestore/statestoretest{,/redisserver,/respproxy}
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}
-      testkit/{mockup,mockidp,otlpsink,loadgen,topology,kubeapi}
+      testkit/{mockup,mockidp,mockcontrol,otlpsink,loadgen,topology,kubeapi}
       test/{conformance/config,conformance/protocol,property,t5}    test/integration/{cel,telemetry,security,statestore,chart}
 tool  tool/{repocheck,commitcheck,depgate,schemagen,telemetrygen,releasekit}    tool/{bufcheck,consolegen} (Planned (M2))
       tool/modpin (temporary module pins, removed within M1)

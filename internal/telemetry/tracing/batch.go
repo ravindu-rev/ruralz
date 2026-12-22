@@ -56,7 +56,7 @@ func (t *Tracer) RecordBatch(ctx context.Context, b RolloutBatch) {
 	// A parent with a trace ID and no span ID makes a root span of that
 	// trace.
 	ctx = trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{TraceID: b.Trace, TraceFlags: trace.FlagsSampled}))
-	_, span := t.tracer.Start(ctx, catalog.SpanRolloutBatch,
+	_, span := t.provider.Load().tracer.Start(ctx, catalog.SpanRolloutBatch,
 		trace.WithSpanKind(trace.SpanKindInternal), trace.WithTimestamp(b.Start), trace.WithAttributes(attrs...))
 	if b.Failed {
 		span.SetStatus(codes.Error, "")

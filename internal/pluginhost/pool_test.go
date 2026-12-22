@@ -5,8 +5,11 @@ package pluginhost
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -299,6 +302,56 @@ func TestCompilerMissing(t *testing.T) {
 	}
 	// An Engine without a status, as the CLI runs it, reports nowhere.
 	_ = NewEngine(Options{Clock: h.clk, compiler: func() bool { return false }})
+}
+
+// trustSource is a memSource whose trust policy can change.
+type trustSource struct {
+	*memSource
+	refusal error
+	asked   []string
+}
+
+func (s *trustSource) Trusted(_ context.Context, image string, _ revision.Digest) error {
+	s.asked = append(s.asked, image)
+	return s.refusal
+}
+
+// TestTrustPolicyChange: a Plugin some live snapshot already loaded must
+// pass the trust policy in force at the next activation, so a publisher it
+// no longer trusts is refused with RZ-CFG-033 while the live pool keeps
+// serving, and a registry that does not answer the question is transient.
+func TestTrustPolicyChange(t *testing.T) {
+	h := newHarness(t)
+	src := &trustSource{memSource: h.src}
+	h.e.source = src
+	o := headersPlugin(continueGuest())
+	o.name, o.policy = "p", "pol"
+	live := h.one(o, buildOpts{})
+	if len(src.asked) != 0 {
+		t.Fatalf("a first load asked about trust %v; Fetch verified it", src.asked)
+	}
+	bundle := h.bundleOf(o)
+	again, err := h.build(bundle, o.policy, buildOpts{previous: live})
+	if err != nil || len(src.asked) != 1 || !strings.Contains(src.asked[0], "@sha256:") {
+		t.Fatalf("a trusted Plugin's next activation = %v, asked about %v", err, src.asked)
+	}
+	_ = again.Close()
+
+	src.refusal = errcode.Wrap("RZ-CFG-033", errors.New("no valid signature"))
+	_, err = h.build(bundle, o.policy, buildOpts{previous: live})
+	wantCode(t, err, "RZ-CFG-033")
+	if IsTransient(err) || !strings.Contains(err.Error(), "plugin ") {
+		t.Errorf("Build = %v, want a deterministic refusal naming the Plugin", err)
+	}
+	src.refusal = errors.New("connection refused")
+	_, err = h.build(bundle, o.policy, buildOpts{previous: live})
+	wantCode(t, err, CodeArtifact)
+	if !IsTransient(err) {
+		t.Errorf("Build = %v, want a transient failure", err)
+	}
+	if live.pool.closed || h.src.fetches != 1 {
+		t.Errorf("the live pool closed = %v, fetches = %d", live.pool.closed, h.src.fetches)
+	}
 }
 
 // TestConfigRejected: rz_configure refusing the config fails activation

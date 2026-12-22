@@ -173,7 +173,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	for i := range flt.limits {
 		d := &flt.limits[i]
 		d.key = limitKey{policy: name, requests: d.requests, window: d.window}
-		d.id = f.Table.register(d.key, &flt.evictions)
+		d.id = f.Table.register(d.key, d.perNode == 0, &flt.evictions)
 	}
 	flt.status = errcode.Status(CodeLocalDeny)
 	flt.pool.New = func() any { return new(reqState) }
@@ -475,7 +475,7 @@ func (flt *Filter) Finish(_ context.Context, x filter.Exchange) {
 // a limit no live Filter holds is forgotten and its entries age out.
 func (flt *Filter) Close() error {
 	for i := range flt.limits {
-		flt.table.release(flt.limits[i].key)
+		flt.table.release(flt.limits[i].key, flt.limits[i].perNode == 0)
 	}
 	return nil
 }

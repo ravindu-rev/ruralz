@@ -53,14 +53,14 @@ The Node re-runs the [Configuration model](../architecture/02-configuration-mode
 | 1 | Encoded size within the Node's limit, never below the CLI default | RZ-CFG-001 | Deterministic |
 | 2 | Content matches the full `sha256:<64 hex>` digest, a `Delta` after patching | RZ-CFG-027 | Deterministic when reproduced, else transient |
 | 3 | Ruralz Control's signature against Enrollment anchors, or Sigstore on OCI ([ADR-0017](../adr/0017-artifact-signing.md)) | RZ-CFG-033 | Deterministic |
-| 4 | `storeEpoch` and `assignmentSeq` at or above the persisted pair; Environment and Cluster match the `EnrollResponse` | Lower pair: transient `Nack`; wrong binding: RZ-CFG-033 | Transient; deterministic |
+| 4 | `storeEpoch` and `assignmentSeq` at or above the persisted pair; Environment and Cluster match the `EnrollResponse` | RZ-CFG-033 | Transient for a lower pair, which a stale replica sends; deterministic for a wrong binding |
 | 5 | Every apiVersion served, every field at or below the Node's schema level | RZ-CFG-007, RZ-CFG-024 | Deterministic |
 | 6 | Re-validation from reference resolution onward | Any Configuration model code from that stage | Deterministic |
 | 7 | Every resource uses only features this release serves ([RZ-CFG-040](../architecture/02-configuration-model.md#error-codes)) | RZ-CFG-040 | Deterministic |
 | 8 | Plugin artifacts fetched by digest and signed; ABI and exported Phases equal `spec.abi` and `spec.phases`, requested Capabilities a subset of `spec.capabilities`, ABI level at or below the Node's ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | RZ-CFG-028, RZ-CFG-033 | Deterministic for a spec mismatch; transient for a fetch failure or a level above the Node's, not reproducible ([rule 2](../engineering/04-release-versioning-and-compatibility.md#plugin-abi-versioning)) |
 | 8 | The policy artifacts of `authz.opa` and `authz.cedar` fetched by digest and signed, their layers a policy artifact of their engine, compiled within the engine caps and the Revision-wide ceiling ([OPA and Cedar schemas](../architecture/08-security-and-identity.md#opa-and-cedar-schemas)) | RZ-CFG-054, RZ-CFG-053, RZ-CFG-046 | Transient for a registry that does not answer, not reproducible; deterministic otherwise |
 | 9 | Every `secretRef` resolves on this Node, and each resolved State Store URL passes the transport rules | RZ-CFG-026, RZ-CFG-042 | Transient, not reproducible: both depend on values only this Node resolves |
-| 10 | Compile Routers, Filter Chains, CEL and Plugins once per digest | The failing check's code | Deterministic |
+| 10 | Compile Routers, Filter Chains, CEL and Plugins once per digest | The failing check's code | Deterministic; transient for a Plugin that compiles or configures past its timeout (RZ-CFG-047, RZ-CFG-051) or finds no room beside the compiled code of older snapshots (RZ-CFG-049) |
 | 11 | Bind added or changed listeners; a reused port's CBPF program steers to the new socket before the old one closes | RZ-CFG-039 | Transient |
 | 12 | Warm new connection and Plugin pools | None: a pool that does not fit warms to 0; `RZ-PLG` under `failureMode` follows | Not applicable |
 | 1 to 12 | All within one compile deadline, 60 s (target), the Control-mode ACK timeout | RZ-CFG-044 | Transient |
@@ -101,6 +101,7 @@ A Plugin changes only through a new Revision, so its swap is this Hot Reload, Pl
 | `secretRef` values from `file`, `kubernetes` or `vault` | Rotation in place ([secretRef](../architecture/02-configuration-model.md#secretref)) |
 | `env` secrets, `RURALZ_*` settings, file-mode trust policy | Handover, or Drain and restart |
 | Gateway `spec.stateStore` | Hot Reload, as a [State Store upgrade](#state-store-upgrades) |
+| Control-mode trust, Planned (M2) | A `TrustUpdate`, without a restart: its keys verify the next delivery, its Plugin trust policy the next activation |
 | The `ruralzd` binary | Handover in place; Drain and restart on Kubernetes |
 
 ## Binary upgrades
@@ -158,7 +159,7 @@ sequenceDiagram
 ```
 
 1. **Start** with the same `RURALZ_CONFIG`, `RURALZ_DATA_DIR` and effective user ID, as `SO_REUSEPORT` requires ([source](https://man7.org/linux/man-pages/man7/socket.7.html)); a live lock holder means handover ([handover rules](../architecture/01-system-overview.md#hot-reload-rollout-and-zero-downtime-upgrade)).
-2. **Boot** the holder's active Revision from its verified candidate without the boot wait (pack 8.2), through the full gate; when the holder has no active Revision, boot by the file-mode order instead, the source, else Last-Known-Good. From `accepted` until its Drain the holder activates nothing, so a source change waits for the new process.
+2. **Boot** the holder's active Revision from its verified candidate without the boot wait (pack 8.2), through the full gate; when the holder has no active Revision, boot by the file-mode order instead, the source, else Last-Known-Good, in Control mode Last-Known-Good alone, since only the lock holder dials Ruralz Control. From `accepted` until its Drain the holder activates nothing, so a source change waits for the new process.
 3. **Bind, not listen.** Binding each `listeners` `port` and `admin.port` catches port errors; listening only once accepted queues nothing on a process that may exit. The new process skips the probe bind a starting lock holder runs ([Listeners and protocols](../architecture/03-data-plane.md#listeners-and-protocols)), since the holder's sockets listen on these ports. The holder's `SO_ATTACH_REUSEPORT_CBPF` programs, one per group with UDP 8443 included, select its own sockets until step 5.
 4. **Gate.** The [handover protocol](#handover-protocol) runs over the owner-only `${RURALZ_DATA_DIR}/handover.sock`, the peer's user checked by `SO_PEERCRED`; probes meanwhile reach only the holder, `/readyz` 200. The gate lasts 60 s (target) from the new process's start: it connects to the socket, retrying every 1 s (target) while the socket is missing or unanswered, and exits 1 when not accepted in time. If the holder exits first, the new process takes the lock, listens and, as in step 7, reads `RURALZ_CONFIG`.
 5. **Steer.** Accepted, the new process listens; the holder swaps each program to select it through `golang.org/x/sys/unix`, keeps accepting for a 3 s linger (target), covering handshakes begun before the swap and one SYN-ACK retransmission, then closes its listeners, 9901 included, before its Drain releases the lock, losing QUIC connections. Hosts SHOULD set `net.ipv4.tcp_migrate_req=1` (Linux 5.14+, per network namespace), complementing steering, so closing migrates queued children and in-progress handshakes to the new socket, by hash despite CBPF. A new process that sends no `listening` within 10 s (target) of `accepted`, or whose socket closes first, aborts the handover; one lost during the linger, its socket closed, makes the holder re-pin each group to its own sockets, skip its Drain and keep serving.
@@ -168,7 +169,7 @@ sequenceDiagram
 
 A stop signal during a handover ends it in order. A new process that does not hold the lock exits 0 at once, closing its sockets; one already listening and steered Drains like any holder. A holder signaled before `accepted` answers `refused` with `draining` and Drains; after `accepted` it finishes steering, then Drains on the handover timeline, or on the stop-signal timeline when the new process is lost during the linger and the holder keeps serving. A process already in its handover Drain counts a stop signal as its first.
 
-The handover carries no Node-local state: both processes keep full local token buckets within the one-extra-ceiling bound; until the new process's first `HeartbeatReply`, within 15 s (target), derived ceilings take the full limit under the clamp max(1, `requests` / 100) (target), reason `node_count_unknown` (OQ-zero-downtime-upgrades-and-hot-reload-5).
+Local token buckets and the rate-limit key table stay behind: both processes keep full buckets within the one-extra-ceiling bound (OQ-traffic-management-and-resilience-22). In Control mode, Planned (M2), `accepted` carries the Node count the holder uses, so the new process derives the same per-Node ceilings before it listens. Without one, until its first `HeartbeatReply`, derived ceilings take the full limit under the clamp max(1, `requests` / 100) (target), reason `node_count_unknown`.
 
 Node-wide ceilings are shared: the new process admits each ceiling minus the holder's reported `usage`, under a soft memory limit it sets with `debug.SetMemoryLimit` on each usage report ([source](https://pkg.go.dev/runtime/debug#SetMemoryLimit)): 90% of its cgroup's `memory.max` minus the holder's `rssBytes` (target), or, without a cgroup limit, `GOMEMLIMIT` minus `rssBytes`, and none with neither. It restores its own setting once the holder is gone. Hosts MUST fit two processes ([Capacity planning](03-capacity-planning.md#headroom-and-failure-capacity)), and State Store client limits MUST cover both:
 
@@ -188,7 +189,7 @@ State clients   2 pipelined + 8 dedicated per shard per process; server limit
 | New process | `ready` with `version`, `pid`, `markers` (`handover`, `lkg`, `holder`, `canonical`) and `activeDigest` | Verified, compiled, warmed and bound, not listening |
 | Holder | `refused` with `reason` `unknown_marker`, `older_candidate` (left by a failed candidate write, or no candidate on an active holder), `draining` or `busy` (another new process's handover is in progress) | The new process exits 1 holding no listening socket |
 | Holder | `reload` with `digest` | A newer holder candidate: reload it, then send `ready` again |
-| Holder | `accepted` when `activeDigest` is the holder's, or for any ready new process while the holder has no active Revision, then `usage` every 1 s (target) | `connections`, `inflightUnits`, `bufferedBytes`, `pluginMemoryBytes`, `rssBytes` for shared ceilings; on `accepted` alone, `watchdogUsec`, the holder's watchdog interval in whole microseconds, sent only while it runs a watchdog ([Handover under systemd](#handover-under-systemd)): absent, null or 0 means none, and a negative value or one no Go `time.Duration` holds makes the new process exit 1 as when refused |
+| Holder | `accepted` when `activeDigest` is the holder's, or for any ready new process while the holder has no active Revision, then `usage` every 1 s (target) | `connections`, `inflightUnits`, `bufferedBytes`, `pluginMemoryBytes`, `rssBytes` for shared ceilings; on `accepted` alone, `watchdogUsec`, the holder's watchdog interval in whole microseconds, sent only while it runs a watchdog ([Handover under systemd](#handover-under-systemd)): absent, null or 0 means none, and a negative value or one no Go `time.Duration` holds makes the new process exit 1 as when refused; in Control mode, Planned (M2), also `nodeCount`, the published Node count the holder uses, with its `count` and, while the holder received none since it started, `stale` true; absent while it has none |
 | New process | `listening` | Its sockets joined the groups; the holder steers to them |
 | Holder | `released` | Lock released at Drain start |
 
@@ -221,8 +222,9 @@ Offset from SIGTERM   Step and default
 Handover              Drain from the linger's end; deadline 20 s later, 23 s after steering (target)
 Before, Kubernetes    preStop sleep hook: 5 s                                           (target)
 0 s                   readiness failure at once: /readyz returns 503 draining;
-                      STOPPING=1 after a stop signal; lock and holder.json
-                      released; heartbeats set draining                                 (target)
+                      STOPPING=1 after a stop signal; in Control mode the last
+                      Heartbeat sets draining and the Control Stream closes,
+                      within 1 s; lock and holder.json released                         (target)
 0 to 5 s              accept window while balancers observe /readyz: 5 s                (target)
 5 s                   stop accepting: each client listener's dispatching listener
                       closes, so its server shards take no new connection               (target)
@@ -466,7 +468,6 @@ Commands and milestones: [CLI and API surface](../reference/01-cli-and-api-surfa
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-zero-downtime-upgrades-and-hot-reload-5 | Should a handover pass the published Node count (OQ-traffic-management-and-resilience-22)? | (a) Count only (proposed); (b) Count and rate-limit key table; (c) Neither (current) | zero-downtime-upgrades-and-hot-reload | No |
 | OQ-zero-downtime-upgrades-and-hot-reload-8 | Should Drain send WebSocket close 1012 Service Restart instead of 1001? | (a) 1001 everywhere (current, as Multi-protocol); (b) 1012 on Drain, 1001 on snapshot retirement | multi-protocol | No |
 | OQ-zero-downtime-upgrades-and-hot-reload-10 | Should closing-snapshot stream ends spread over the 10 s jitter window (target)? | (a) Spread (proposed); (b) At once (current) | data-plane | No |
 | OQ-zero-downtime-upgrades-and-hot-reload-11 | Should a `Hello` with the same certificate supersede a stream whose last `Heartbeat` carried `draining`, keeping the 10-minute qualification? | (a) Supersede and keep (proposed); (b) Supersede only; (c) Neither: retry `RZ-CP-002`, pace upgrades (current) | control-plane-and-gitops | No |

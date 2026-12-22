@@ -55,6 +55,10 @@ type HolderConfig struct {
 	// manager gives no interval, as systemd gives none to a child of
 	// ExecReload=, runs its watchdog with it. It is not negative.
 	Watchdog time.Duration
+	// NodeCount returns the published Node count the process uses, nil
+	// without one; the accepted message hands it to the new process as
+	// nodeCount. nil hands over none, as in file mode.
+	NodeCount func() *NodeCount
 	// Clock times the gate, the listening bound, the linger and the usage
 	// reports; nil means clock.Real().
 	Clock clock.Clock
@@ -446,9 +450,9 @@ func (s *session) gate(ctx context.Context) bool {
 }
 
 // decide answers one ready message once no activation runs: accepted,
-// with the holder's usage and watchdog interval, when its active Revision
-// is the holder's, or the holder has none; reload of the holder's
-// candidate when that is its active Revision; else refused with
+// with the holder's usage, watchdog interval and Node count, when its
+// active Revision is the holder's, or the holder has none; reload of the
+// holder's candidate when that is its active Revision; else refused with
 // older_candidate. Before accepted the holder waits until no replaced
 // socket lingers and holds its Drain.
 func (s *session) decide(ctx context.Context, r ready, deadline time.Time) decision {
@@ -477,7 +481,11 @@ func (s *session) decide(ctx context.Context, r ready, deadline time.Time) decis
 		// Both bounds count from accepted.
 		s.tick = h.clk.NewTimer(UsageInterval)
 		s.listen = h.clk.NewTimer(ListeningTimeout)
-		if err := s.p.send(ctx, acceptedMessage(h.usage(ctx), h.cfg.Watchdog)); err != nil {
+		var nodes *NodeCount
+		if h.cfg.NodeCount != nil {
+			nodes = h.cfg.NodeCount()
+		}
+		if err := s.p.send(ctx, acceptedMessage(h.usage(ctx), h.cfg.Watchdog, nodes)); err != nil {
 			h.cfg.Drain.Resume()
 			h.cfg.Activations.Release()
 			h.log.WarnContext(ctx, "handover ended: accepted not delivered", "pid", s.pid, catalog.KeyError, err.Error())

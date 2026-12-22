@@ -11,12 +11,17 @@
 //	                          bytes, never resolved secrets
 //	candidate.json, lkg.json  pointers: {"format":"ruralz.lkg.v1",
 //	                          "digest":"sha256:<64 hex>","writtenAt":
-//	                          "<RFC 3339 UTC>","version":"<ruralzd version>"}
+//	                          "<RFC 3339 UTC>","version":"<ruralzd version>"},
+//	                          in Control mode with "delivery", the Record
+//	                          of the signed objects that delivered the
+//	                          Revision
 //
 // candidate.json names the Revision the Node last wrote after activating
 // it; lkg.json names its Last-Known-Good, the Revision a Node boots when
 // it cannot obtain configuration. In file mode a candidate becomes
-// Last-Known-Good on activation, so one Write sets both pointers.
+// Last-Known-Good on activation, so one Write sets both pointers. In
+// Control mode WriteDelivered writes the candidate with its Record, and
+// lkg.json only once the Cluster's promoted digest names the Revision.
 //
 // # Writes
 //

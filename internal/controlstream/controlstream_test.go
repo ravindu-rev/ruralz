@@ -10,10 +10,14 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -252,4 +256,131 @@ func TestNewClientChecksItsOptions(t *testing.T) {
 			t.Errorf("NewClient with %s succeeded", name)
 		}
 	}
+}
+
+// TestCloseSendSaysGoodbye: what the Node sent before it closed its side
+// arrives, and Ruralz Control then ends the stream.
+func TestCloseSendSaysGoodbye(t *testing.T) {
+	got := make(chan bool, 1)
+	s := serve(t, handlerFuncs{stream: func(_ context.Context, _ Peer, ss ServerStream) error {
+		draining := false
+		for {
+			m, err := ss.Receive()
+			if errors.Is(err, io.EOF) {
+				got <- draining
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			draining = m.GetHeartbeat().GetDraining()
+		}
+	}})
+	st, err := s.client(t, s.nodeCertificate(t)).Open(t.Context(), &controlv1.Hello{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_Heartbeat{Heartbeat: &controlv1.Heartbeat{Draining: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Receive(); !errors.Is(err, io.EOF) {
+		t.Errorf("Receive after CloseSend = %v, want io.EOF", err)
+	}
+	if !<-got {
+		t.Error("the message sent before CloseSend did not arrive")
+	}
+}
+
+// TestCloseEndsTheConnection: a stream's connection ends with the stream,
+// so a Node that redials for days leaves none behind.
+func TestCloseEndsTheConnection(t *testing.T) {
+	s := serve(t, handlerFuncs{stream: func(ctx context.Context, _ Peer, ss ServerStream) error {
+		if err := ss.Send(&controlv1.StreamResponse{}); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	open := new(atomic.Int64)
+	c := s.client(t, s.nodeCertificate(t))
+	dial := c.o.Dial
+	c.o.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		open.Add(1)
+		return &countedConn{Conn: conn, closed: sync.OnceFunc(func() { open.Add(-1) })}, nil
+	}
+	for range 10 {
+		st, err := c.Open(t.Context(), &controlv1.Hello{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Receive(); err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for open.Load() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d connections of closed streams are still open", open.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestContextEndsAnIdleStream: the end of a stream's context ends the
+// stream on both sides, also while nothing is being sent or received.
+func TestContextEndsAnIdleStream(t *testing.T) {
+	ended := make(chan struct{})
+	s := serve(t, handlerFuncs{stream: func(ctx context.Context, _ Peer, ss ServerStream) error {
+		defer close(ended)
+		if err := ss.Send(&controlv1.StreamResponse{}); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	st, err := s.client(t, s.nodeCertificate(t)).Open(ctx, &controlv1.Hello{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Receive(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	late := time.NewTimer(10 * time.Second)
+	defer late.Stop()
+	select {
+	case <-ended:
+	case <-late.C:
+		t.Fatal("Ruralz Control still waits after the Node's context ended")
+	}
+	if _, err := st.Receive(); err == nil || errors.Is(err, io.EOF) {
+		t.Errorf("Receive() = %v, want an error", err)
+	}
+	if err := st.Send(&controlv1.StreamRequest{}); err == nil {
+		t.Error("a message was sent on the ended stream")
+	}
+}
+
+// countedConn reports its Close.
+type countedConn struct {
+	net.Conn
+	closed func()
+}
+
+// Close closes the connection.
+func (c *countedConn) Close() error {
+	c.closed()
+	return c.Conn.Close()
 }

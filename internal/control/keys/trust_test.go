@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"slices"
 	"strings"
@@ -501,7 +502,17 @@ func TestOversizedAnchorSetIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := json.RawMessage(`{"pad":"` + strings.Repeat("x", 900<<10) + `"}`)
+	// A PEM text may hold a comment before its block, so this policy is a
+	// valid one of 900 KiB.
+	der, err := signed.PublicKeyDER(&r.root.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("x", 900<<10) + "\n" + string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	policy, err := json.Marshal(map[string][]string{"keys": {key}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	env, err := signed.Sign(t.Context(), signed.KeySigner{Key: r.root}, signed.AnchorSet{
 		Version: at(100), StoreEpoch: at(100), OnlineKeys: []signed.OnlineKey{k1}, ServerCAFingerprint: fingerprint(), PluginTrustPolicy: policy,
 	})

@@ -152,23 +152,38 @@ type reloadWire struct {
 	Digest revision.Digest `json:"digest"`
 }
 
-// acceptedWire is the accepted message: the holder's usage at acceptance
-// and, while the holder runs a watchdog, its interval. A member the
-// accepted message gains goes here, optional, so a reader of either
-// release reads it (docs/engineering/04-release-versioning-and-compatibility.md
-// "Versioned surfaces": format changes are additive).
+// NodeCount is the Node count Ruralz Control published for the Cluster, as
+// a Control-mode holder hands it to its successor
+// (docs/_meta/foundation-pack.md section 8.8).
+type NodeCount struct {
+	// Count is the count the holder uses.
+	Count uint32 `json:"count"`
+	// Stale is set while the holder has the count from its data directory
+	// and received none since it started.
+	Stale bool `json:"stale,omitempty"`
+}
+
+// acceptedWire is the accepted message: the holder's usage at acceptance,
+// while the holder runs a watchdog its interval, and in Control mode the
+// published Node count. A member the accepted message gains goes here,
+// optional, so a reader of either release reads it
+// (docs/engineering/04-release-versioning-and-compatibility.md "Versioned
+// surfaces": format changes are additive).
 type acceptedWire struct {
 	Type string `json:"type"`
 	Usage
 	// WatchdogUsec is the holder's watchdog interval in microseconds, as
 	// WATCHDOG_USEC gives one; absent while the holder runs no watchdog.
 	WatchdogUsec int64 `json:"watchdogUsec,omitempty"`
+	// NodeCount is absent in file mode and while the holder has no count.
+	NodeCount *NodeCount `json:"nodeCount,omitempty"`
 }
 
 // acceptedMessage returns the accepted message of a holder with usage u
-// whose watchdog runs with the interval watchdog, 0 for none.
-func acceptedMessage(u Usage, watchdog time.Duration) acceptedWire {
-	return acceptedWire{Type: TypeAccepted, Usage: u, WatchdogUsec: watchdog.Microseconds()}
+// whose watchdog runs with the interval watchdog, 0 for none, and that uses
+// the Node count nodes, nil for none.
+func acceptedMessage(u Usage, watchdog time.Duration, nodes *NodeCount) acceptedWire {
+	return acceptedWire{Type: TypeAccepted, Usage: u, WatchdogUsec: watchdog.Microseconds(), NodeCount: nodes}
 }
 
 // usageWire is the usage message.
@@ -207,6 +222,9 @@ type inbound struct {
 	// WatchdogUsec is an accepted message's watchdogUsec: 0 when it is
 	// absent or null.
 	WatchdogUsec int64 `json:"watchdogUsec"`
+	// NodeCount is an accepted message's nodeCount: nil when it is absent
+	// or null.
+	NodeCount *NodeCount `json:"nodeCount"`
 }
 
 // watchdog returns the holder's watchdog interval an accepted message

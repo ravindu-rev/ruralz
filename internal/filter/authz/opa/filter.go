@@ -47,6 +47,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/topdown"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
@@ -94,6 +95,8 @@ var ErrNoEngine = errors.New("authz.opa: no compiled engine")
 type Factory struct {
 	// Deadline overrides Deadline when positive.
 	Deadline time.Duration
+	// Clock times the deadline; nil means clock.Real().
+	Clock clock.Clock
 }
 
 var _ filter.Factory = Factory{}
@@ -157,6 +160,10 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	if deadline <= 0 {
 		deadline = Deadline
 	}
+	clk := f.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
 	key := preparedKey{engine: prog.Key, query: cfg.Query}
 	var pq *rego.PreparedEvalQuery
 	if prev, ok := env.Previous.(*Filter); ok && prev != nil && prev.key == key {
@@ -177,7 +184,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	}
 	return &Filter{
 		Decider: auth.NewAuthz(env.Metrics), query: pq, key: key, decide: decide,
-		body: decide == phase.OnRequestBody, deadline: deadline,
+		body: decide == phase.OnRequestBody, deadline: deadline, clk: clk,
 	}, nil
 }
 
@@ -227,6 +234,7 @@ type Filter struct {
 	decide   phase.Phase
 	body     bool
 	deadline time.Duration
+	clk      clock.Clock
 }
 
 var _ filter.Filter = (*Filter)(nil)
@@ -250,8 +258,9 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
-	ectx, cancel := context.WithTimeout(ctx, f.deadline)
+	ectx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer f.clk.AfterFunc(f.deadline, cancel).Stop()
 	rs, err := f.query.Eval(ectx, rego.EvalParsedInput(v))
 	switch {
 	case err != nil:

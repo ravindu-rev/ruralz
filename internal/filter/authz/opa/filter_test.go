@@ -19,6 +19,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/topdown"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
@@ -243,6 +244,34 @@ func TestEvaluationErrorCannotDecide(t *testing.T) {
 	}
 	if strings.Contains(res.Err.Error(), "acme") {
 		t.Errorf("error %q quotes the input", res.Err)
+	}
+}
+
+// TestDeadlineFollowsTheClock checks that the deadline is one of the
+// Node's clock: while it stands still, an evaluation decides however long
+// the machine takes for it, and once 5 ms of it passed, one that never ends
+// cannot decide.
+func TestDeadlineFollowsTheClock(t *testing.T) {
+	clk := clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC))
+	slow := build(t, Factory{Clock: clk}, env(t, "package ruralz\nallow if count(numbers.range(1, 200000)) == 200000", nil, headersOnly, &decisions{}))
+	if res := slow.Handle(t.Context(), phase.OnRequestHeaders, exchange(vars(t), nil)); res.Outcome != filter.Continue {
+		t.Errorf("a slow evaluation = %+v, want its decision", res)
+	}
+	if n := clk.Pending(); n != 0 {
+		t.Errorf("%d timers left after the decision", n)
+	}
+
+	endless := build(t, Factory{Clock: clk}, env(t, "package ruralz\nallow if {\n\tsome x in numbers.range(1, 100000)\n\tsome y in numbers.range(1, 100000)\n\tx + y < 0\n}", nil, headersOnly, &decisions{}))
+	done := make(chan filter.Result, 1)
+	go func() { done <- endless.Handle(t.Context(), phase.OnRequestHeaders, exchange(vars(t), nil)) }()
+	for clk.Pending() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	clk.Advance(Deadline)
+	res := <-done
+	var ee *evalError
+	if res.Outcome != filter.CannotDecide || !errors.As(res.Err, &ee) || ee.ErrorType() != errTypeDeadline {
+		t.Errorf("an evaluation past the deadline = %+v, want one that cannot decide", res)
 	}
 }
 

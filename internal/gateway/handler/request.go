@@ -242,8 +242,8 @@ func (st *state) release() {
 // error, and answers 500 RZ-RT-025 with a problem document when nothing
 // was written yet, else aborts with http.ErrAbortHandler, which resets the
 // HTTP/2 stream or closes the HTTP/1.1 connection. The response counts in
-// the Route (or _unmatched), listener and Node response metrics and ends
-// the server span; onLog, the access record and /tap do not run on state a
+// the Route (or _unmatched), listener and Node response metrics and for
+// the snapshot's Rollout, and ends the server span; onLog, the access record and /tap do not run on state a
 // fault left. The deferred release and Unpin that follow free the pooled
 // state and the pin, ServeHTTP the in-flight unit. An http.ErrAbortHandler
 // panic is the handler's own abort and passes on.
@@ -280,6 +280,7 @@ func (st *state) recoverFault(ctx context.Context) {
 		}
 		rm.Requests.Inc(st.stripe, status)
 		st.lm.Requests.Inc(st.stripe, protoIndex(st.r), status, emit.OriginNode)
+		st.snap.Rollout.Observe(st.stripe, status, false)
 	}
 	h.node.NodeResponses.Inc(st.stripe, code)
 	if st.span != nil && !st.spanEnded {

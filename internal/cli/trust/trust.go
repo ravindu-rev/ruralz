@@ -215,6 +215,11 @@ func prepareAnchorSet(data []byte, now signed.Time) (any, string, error) {
 	if err := set.Validate(); err != nil {
 		return nil, "", fmt.Errorf("anchor set: %w", err)
 	}
+	// A Node that cannot use the policy of the set it accepted trusts no
+	// Plugin, so one is refused here, before every Node holds it.
+	if _, err := signing.ParsePluginTrustPolicy(set.PluginTrustPolicy); err != nil {
+		return nil, "", fmt.Errorf("anchor set: %w", err)
+	}
 	what := "carrying storeEpoch " + set.StoreEpoch.UTC().Format(time.RFC3339Nano)
 	if set.OpensEpoch() {
 		what = "opening a new storeEpoch"

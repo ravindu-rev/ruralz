@@ -146,6 +146,14 @@ type RegistryOptions struct {
 	// registry's challenge names. A request to any other host is refused
 	// before it is sent, with ErrHostRefused.
 	AllowHost func(hostport string) bool
+	// Transport, when set, carries every request instead of a transport
+	// NewRepository builds: a registry that knows its client by the
+	// certificate of the connection, as Ruralz Control's Plugin pull relay
+	// knows a Node. Credentials, RootCAs, Proxy, DialContext, NoRedirects
+	// and AllowHost do not apply then: no credential is looked up, no token
+	// service is asked and no redirect is followed, so nothing leaves that
+	// connection.
+	Transport http.RoundTripper
 	// UserAgent is sent with every request; empty sends Go's default.
 	UserAgent string
 	// Clock arms the deadlines of the calls that take a timeout; nil
@@ -161,7 +169,7 @@ type RegistryOptions struct {
 // never from https to http. Repository is safe for concurrent use.
 type Repository struct {
 	ref    Reference
-	client *auth.Client
+	client remote.Client
 	repo   *remote.Repository
 	clk    clock.Clock
 }
@@ -174,6 +182,40 @@ func NewRepository(ref Reference, o RegistryOptions) (*Repository, error) {
 	}
 	if err := checkRepository(ref.Repository); err != nil {
 		return nil, err
+	}
+	ociRef := registry.Reference{Registry: ref.Registry, Repository: ref.Repository}
+	client := registryClient(ociRef.Host(), o)
+	clk := o.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return &Repository{
+		ref:    Reference{Registry: ref.Registry, Repository: ref.Repository},
+		client: client,
+		repo: &remote.Repository{
+			Client:               client,
+			Reference:            ociRef,
+			MaxMetadataBytes:     MaxManifestBytes,
+			SkipReferrersGC:      true,
+			TagListMaxPages:      maxListPages,
+			ReferrerListMaxPages: maxListPages,
+		},
+		clk: clk,
+	}, nil
+}
+
+// registryClient returns the client of the requests to a repository on
+// host: one that answers a registry's challenge with the credential of its
+// host, or, over o.Transport, one that has nothing to answer with.
+func registryClient(host string, o RegistryOptions) remote.Client {
+	if o.Transport != nil {
+		return &certificateClient{
+			c: &http.Client{
+				Transport:     o.Transport,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			},
+			userAgent: o.UserAgent,
+		}
 	}
 	dial := o.DialContext
 	if dial == nil {
@@ -193,13 +235,12 @@ func NewRepository(ref Reference, o RegistryOptions) (*Repository, error) {
 		MaxIdleConnsPerHost:    4,
 		IdleConnTimeout:        90 * time.Second,
 	}
-	ociRef := registry.Reference{Registry: ref.Registry, Repository: ref.Repository}
 	httpClient := &http.Client{Transport: transport, CheckRedirect: checkRedirect}
 	if o.NoRedirects {
 		httpClient.CheckRedirect = refuseRedirect
 	}
 	if o.AllowHost != nil {
-		httpClient.Transport = &hostGuard{next: transport, registry: ociRef.Host(), allow: o.AllowHost}
+		httpClient.Transport = &hostGuard{next: transport, registry: host, allow: o.AllowHost}
 	}
 	creds := o.Credentials
 	client := &auth.Client{
@@ -219,23 +260,24 @@ func NewRepository(ref Reference, o RegistryOptions) (*Repository, error) {
 	if o.UserAgent != "" {
 		client.SetUserAgent(o.UserAgent)
 	}
-	clk := o.Clock
-	if clk == nil {
-		clk = clock.Real()
+	return client
+}
+
+// certificateClient sends the requests of a repository reached over
+// RegistryOptions.Transport.
+type certificateClient struct {
+	c         *http.Client
+	userAgent string
+}
+
+// Do implements remote.Client: it sends req with the user agent and
+// returns whatever the registry answers.
+func (c *certificateClient) Do(req *http.Request) (*http.Response, error) {
+	if c.userAgent != "" {
+		req = req.Clone(req.Context())
+		req.Header.Set("User-Agent", c.userAgent)
 	}
-	return &Repository{
-		ref:    Reference{Registry: ref.Registry, Repository: ref.Repository},
-		client: client,
-		repo: &remote.Repository{
-			Client:               client,
-			Reference:            ociRef,
-			MaxMetadataBytes:     MaxManifestBytes,
-			SkipReferrersGC:      true,
-			TagListMaxPages:      maxListPages,
-			ReferrerListMaxPages: maxListPages,
-		},
-		clk: clk,
-	}, nil
+	return c.c.Do(req)
 }
 
 // checkRedirect follows at most maxRedirects redirects and never one from

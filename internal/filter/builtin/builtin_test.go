@@ -6,6 +6,7 @@ package builtin
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"net/netip"
 	"os"
@@ -14,9 +15,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/basic"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
@@ -28,6 +33,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/ratelimit"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
+	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
+	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -305,4 +312,174 @@ func TestNewReadsGeoIPDatabase(t *testing.T) {
 			t.Errorf("outcome %v without the setting, want CannotDecide", got)
 		}
 	})
+}
+
+// publishedCount is the ratelimit.NodeCount of a Control-mode Node.
+type publishedCount int64
+
+func (n publishedCount) Count() (int64, bool) { return int64(n), true }
+
+func (publishedCount) Changed() <-chan struct{} { return nil }
+
+// TestNewPassesTheNodeCount: the ratelimit type's table derives its per-Node
+// ceilings from Options.NodeCount and reports to Options.Status: a
+// Control-mode Node without a count raises node_count_unknown, one with a
+// count and a file-mode Node do not.
+func TestNewPassesTheNodeCount(t *testing.T) {
+	cfg := &v1alpha1.RateLimitConfig{Limits: []v1alpha1.RateLimit{{Requests: 100, Window: v1alpha1.Duration(time.Second)}}}
+	for _, tc := range []struct {
+		name  string
+		count ratelimit.NodeCount
+		want  bool
+	}{
+		{"file mode", nil, false},
+		{"Control mode without a count", publishedCount(0), true},
+		{"Control mode with a count", publishedCount(3), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &degradedStatus{}
+			fac, ok := newTable(t, Options{NodeCount: tc.count, Status: st}).Factory(v1alpha1.PolicyTypeRateLimit)
+			if !ok {
+				t.Fatal("no ratelimit Factory")
+			}
+			f, err := fac.Build(t.Context(), filter.BuildEnv{Config: cfg, Scope: phase.ScopeRoute, Phases: phase.Of(phase.OnRequestHeaders)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.raised(catalog.ReasonNodeCountUnknown); got != tc.want {
+				t.Errorf("node_count_unknown raised = %v, want %v", got, tc.want)
+			}
+			if err := f.(filter.Closer).Close(); err != nil {
+				t.Fatal(err)
+			}
+			if st.raised(catalog.ReasonNodeCountUnknown) {
+				t.Error("node_count_unknown stays raised without a ratelimit Filter")
+			}
+		})
+	}
+}
+
+// statePlugins is an artifact source of one guest, whose
+// rz_on_request_headers reads the state key "session" and continues.
+type statePlugins struct{ bin []byte }
+
+func (s statePlugins) Fetch(context.Context, string, revision.Digest) ([]byte, error) {
+	return s.bin, nil
+}
+
+// TestPluginsKeepStateInTheCurrentEnvironment: a plugin Filter's State Store
+// keys carry the Environment the Node has when the Filter is built, so a
+// Control-mode Node's Plugins use its Environment once it enrolled, and
+// none without Options.Environment.
+func TestPluginsKeepStateInTheCurrentEnvironment(t *testing.T) {
+	g := ht.NewGuest("state_get")
+	g.Phase("rz_on_request_headers", nil, g.Call("state_get", g.Str("session"), ht.I32Const(int32(ht.Scratch)), ht.I32Const(64)), ht.Op(ht.OpDrop), ht.I32Const(0))
+	bin := g.Encode()
+	plugin := &v1alpha1.Plugin{
+		Metadata: v1alpha1.ObjectMeta{Name: pluginName},
+		Spec: v1alpha1.PluginSpec{
+			Image: "registry.example/pl@" + revision.Sum(bin).String(), ABI: v1alpha1.PluginABIV1,
+			Phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders}, Capabilities: []v1alpha1.Capability{v1alpha1.CapabilityStateRead},
+		},
+	}
+	config := v1alpha1.PluginConfig{}
+	pol := &v1alpha1.Policy{Metadata: v1alpha1.ObjectMeta{Name: policyName}, Spec: v1alpha1.PolicySpec{Type: v1alpha1.PolicyTypePlugin, Plugin: pluginName}}
+	b := hub.NewBundle([]*hub.Resource{
+		{ID: hub.ID{Kind: v1alpha1.KindGateway, Name: "edge"}, Object: &v1alpha1.Gateway{Metadata: v1alpha1.ObjectMeta{Name: "edge"}}},
+		{ID: hub.ID{Kind: v1alpha1.KindPlugin, Name: pluginName}, Object: plugin},
+		{ID: hub.ID{Kind: v1alpha1.KindPolicy, Name: policyName}, Object: pol, Config: &config},
+	})
+	// read builds the Filter, runs it and returns the key it read.
+	read := func(tab *filter.Registry) string {
+		t.Helper()
+		var key string
+		store := &filtertest.Store{ReadFn: func(calls []*statestore.Call) {
+			for _, c := range calls {
+				c.Done, key = true, c.Plugin.Key
+			}
+		}}
+		fac, ok := tab.Factory(v1alpha1.PolicyTypePlugin)
+		if !ok {
+			t.Fatal("no plugin Factory")
+		}
+		f, err := fac.Build(t.Context(), filter.BuildEnv{
+			Policy: pol, Config: &config, Scope: phase.ScopeRoute, Phases: phase.Of(phase.OnRequestHeaders), Bundle: b,
+			StateStore: store, StateStoreTimeout: 50 * time.Millisecond, Clock: clocktest.New(t0), Logger: slog.New(slog.DiscardHandler), Shared: &memo{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.(filter.Closer).Close() }()
+		budget := statestore.NewRequestBudget(time.Second, 0)
+		x := &filtertest.Exchange{ID: "0123456789abcdef0123456789abcdef", RouteV: &expr.Route{Name: "orders"}, Msg: &filtertest.Message{}, StateDeadline: &budget}
+		if r := f.Handle(t.Context(), phase.OnRequestHeaders, x); r.Outcome != filter.Continue {
+			t.Fatalf("Handle = %+v, want Continue", r)
+		}
+		return key
+	}
+	// running returns a table whose Plugin host runs until the test ends.
+	running := func(environment func() string) *filter.Registry {
+		tab := newTable(t, Options{PluginSource: statePlugins{bin}, Environment: environment})
+		ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+		var wg sync.WaitGroup
+		for _, c := range tab.Components() {
+			if c.Name() == pluginhost.ComponentName {
+				wg.Go(func() { _ = c.Run(ctx) })
+			}
+		}
+		t.Cleanup(func() { cancel(); wg.Wait() })
+		return tab
+	}
+
+	environment := ""
+	tab := running(func() string { return environment })
+	for _, environment = range []string{"", "staging", "prod"} {
+		if got, want := read(tab), "rzplg:"+environment+":1:psession"; got != want {
+			t.Errorf("in the Environment %q the Plugin read %q, want %q", environment, got, want)
+		}
+	}
+	if got, want := read(running(nil)), "rzplg::1:psession"; got != want {
+		t.Errorf("without Options.Environment the Plugin read %q, want %q", got, want)
+	}
+}
+
+// TestSigV4SessionsFollowTheNodeID: a web-identity Filter names its AWS STS
+// session after the node.id the Node has when it is built, so a re-enrolled
+// Node fetches credentials of its own under the new one, and Filters built
+// under one node.id share them.
+func TestSigV4SessionsFollowTheNodeID(t *testing.T) {
+	nodeID := "01JAB3"
+	tab := newTable(t, Options{NodeID: func() string { return nodeID }})
+	var creds *upstreamcred.Registry
+	for _, c := range tab.Components() {
+		if r, ok := c.(*upstreamcred.Registry); ok {
+			creds = r
+		}
+	}
+	fac, ok := tab.Factory(v1alpha1.PolicyTypeAuthUpstreamSigV4)
+	if creds == nil || !ok {
+		t.Fatal("the table holds no credential registry or no auth.upstream-sigv4 Factory")
+	}
+	cfg := &v1alpha1.AuthUpstreamSigV4Config{
+		Region: "eu-west-1", Service: "execute-api", Credentials: v1alpha1.SigV4CredentialsWebIdentity, RoleARN: "arn:aws:iam::123456789012:role/edge",
+	}
+	pol := &v1alpha1.Policy{Metadata: v1alpha1.ObjectMeta{Name: policyName}, Spec: v1alpha1.PolicySpec{Type: v1alpha1.PolicyTypeAuthUpstreamSigV4}}
+	for _, step := range []struct {
+		nodeID  string
+		entries int
+	}{
+		{"01JAB3", 1},
+		{"01JAB3", 1},
+		{"01JAB4", 2},
+	} {
+		nodeID = step.nodeID
+		f, err := fac.Build(t.Context(), filter.BuildEnv{Policy: pol, Config: cfg, Scope: phase.ScopeRoute, Phases: phase.Of(phase.OnUpstreamRequest), Logger: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.(filter.Closer).Close() }()
+		if got := creds.Len(); got != step.entries {
+			t.Errorf("%d credentials after a Filter of node.id %s, want %d", got, step.nodeID, step.entries)
+		}
+	}
 }

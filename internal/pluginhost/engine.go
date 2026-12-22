@@ -36,6 +36,17 @@ type Source interface {
 	Fetch(ctx context.Context, image string, digest revision.Digest) ([]byte, error)
 }
 
+// Truster is implemented by a Source whose Plugin trust policy can change
+// while the Node runs, as each anchor set changes a Control-mode Node's:
+// Trusted returns nil when the artifact Fetch returned for digest passes
+// the policy in force, and otherwise fails as Fetch does. The Engine asks
+// at each activation that uses a Plugin it already loaded, so a publisher
+// the policy no longer trusts is refused at the next activation
+// (docs/architecture/08-security-and-identity.md "Revocation").
+type Truster interface {
+	Trusted(ctx context.Context, image string, digest revision.Digest) error
+}
+
 // Options configure an Engine. Every field may be left zero.
 type Options struct {
 	// Clock times calls, waits, breakers and limiters; nil uses

@@ -212,7 +212,7 @@ func TestOpenFeed(t *testing.T) {
 	if err := n.feed.Apply([]signed.Envelope{entry}, mark, keys); err == nil {
 		t.Error("a Node of no Cluster took an update")
 	}
-	n.feed.Bind(t.Context(), "eu-1")
+	n.feed.Bind(t.Context(), "eu-1", keys)
 	if err := n.feed.Apply([]signed.Envelope{entry}, mark, keys); err != nil {
 		t.Fatal(err)
 	}

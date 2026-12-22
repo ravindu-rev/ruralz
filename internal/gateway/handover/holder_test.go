@@ -242,6 +242,35 @@ func TestHolderAcceptsWithItsWatchdog(t *testing.T) {
 	}
 }
 
+// TestHolderAcceptsWithItsNodeCount checks the published Node count on
+// accepted, read when the holder accepts: the count and its stale flag, and
+// no nodeCount member without a count or in file mode.
+func TestHolderAcceptsWithItsNodeCount(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		count func() *NodeCount
+		want  string
+	}{
+		{"a count", func() *NodeCount { return &NodeCount{Count: 40} }, `"nodeCount":{"count":40}`},
+		{"a stale count", func() *NodeCount { return &NodeCount{Count: 7, Stale: true} }, `"nodeCount":{"count":7,"stale":true}`},
+		{"no count yet", func() *NodeCount { return nil }, ""},
+		{"file mode", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newHolderRig(t, func(_ *holderRig, c *HolderConfig) { c.NodeCount = tt.count })
+			w := r.dial()
+			w.send(readyFor(digestA))
+			line := w.readLine()
+			if m, err := decode([]byte(line)); err != nil || m.Type != TypeAccepted {
+				t.Fatalf("accepted %s: %+v, %v", line, m, err)
+			}
+			if tt.want == "" && strings.Contains(line, "nodeCount") || !strings.Contains(line, tt.want) {
+				t.Errorf("accepted %s, want nodeCount as %q", line, tt.want)
+			}
+		})
+	}
+}
+
 // TestHolderReportsUsageEverySecond checks usage after accepted: one
 // report each UsageInterval with the holder's usage.
 func TestHolderReportsUsageEverySecond(t *testing.T) {

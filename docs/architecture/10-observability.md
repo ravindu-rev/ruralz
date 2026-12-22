@@ -85,7 +85,7 @@ flowchart LR
     tap -.->|"token or mTLS"| adm
 ```
 
-Resource attributes are `service.name`, `service.version`, `service.instance.id` (`node.id` or replica) and, in Control mode, Cluster and Environment, never the active Revision. Providers rebuild once after Enrollment; aggregates carry over, so counters never reset.
+Resource attributes are `service.name`, `service.version`, `service.instance.id` (`node.id` or replica) and, in Control mode, `ruralz.cluster` and `ruralz.environment`, never the active Revision. Providers rebuild once after each Enrollment, whose `node.id` a re-enrollment changes; aggregates, queues and the collector connection carry over, so counters never reset.
 
 ```yaml
 apiVersion: ruralz/v1alpha1

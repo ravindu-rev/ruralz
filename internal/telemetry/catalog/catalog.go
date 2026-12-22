@@ -168,6 +168,8 @@ const (
 	NodeDegradedInfo                    = "ruralz_node_degraded_info"
 	NodeBufferedBytes                   = "ruralz_node_buffered_bytes"
 	NodeRevocationMarkAgeSeconds        = "ruralz_node_revocation_mark_age_seconds"
+	NodeDetachedSeconds                 = "ruralz_node_detached_seconds"
+	NodeControlStreamReconnectsTotal    = "ruralz_node_control_stream_reconnects_total"
 	RuntimeGoroutines                   = "ruralz_runtime_goroutines"
 	RuntimeHeapBytes                    = "ruralz_runtime_heap_bytes"
 	RuntimeGCCyclesTotal                = "ruralz_runtime_gc_cycles_total"
@@ -343,6 +345,8 @@ func Families() []Family {
 		{NodeDegradedInfo, Gauge, BoundsNone, "1", []Label{{Name: "reason", Values: ReasonNames()}}, ClassListener, false},
 		{NodeBufferedBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
 		{NodeRevocationMarkAgeSeconds, Gauge, BoundsNone, "s", nil, ClassListener, false},
+		{NodeDetachedSeconds, Gauge, BoundsNone, "s", nil, ClassListener, false},
+		{NodeControlStreamReconnectsTotal, Counter, BoundsNone, "{reconnects}", []Label{{Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{RuntimeGoroutines, Gauge, BoundsNone, "{goroutines}", nil, ClassListener, false},
 		{RuntimeHeapBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
 		{RuntimeGCCyclesTotal, Counter, BoundsNone, "{cycles}", nil, ClassListener, false},
@@ -622,6 +626,11 @@ const (
 	ReasonRevocationSequenceGap
 	ReasonRevocationWriteFailed
 	ReasonRevocationFileStale
+	// Control mode reasons (docs/architecture/04-control-plane-and-gitops.md
+	// "Behavior during a Ruralz Control outage"; foundation pack section 8.8).
+	ReasonDetached
+	ReasonStateStoreMemoryMultiNode
+	ReasonNodeCountUnknown
 	NumReasons
 )
 
@@ -643,7 +652,7 @@ func ReasonNames() []string {
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
 		"plugin_signature_off", "oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
-		"revocation_file_stale",
+		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
 	}
 }
 
@@ -706,13 +715,16 @@ const (
 	AttrStateBatch    = "ruralz.state.batch"
 	AttrAttempt       = "ruralz.upstream.attempt"
 	AttrCompStep      = "ruralz.composition.step"
+
+	// Resource attributes of an enrolled Node, which the span of a batch of
+	// a Rollout has too.
+	AttrCluster     = "ruralz.cluster"
+	AttrEnvironment = "ruralz.environment"
 )
 
-// Span attribute keys of a batch of a Rollout, beside ruralz.revision,
-// ruralz.outcome and ruralz.code.
+// Span attribute keys of a batch of a Rollout, beside ruralz.cluster,
+// ruralz.environment, ruralz.revision, ruralz.outcome and ruralz.code.
 const (
-	AttrCluster      = "ruralz.cluster"
-	AttrEnvironment  = "ruralz.environment"
 	AttrRollout      = "ruralz.rollout"
 	AttrRolloutBatch = "ruralz.rollout.batch"
 	AttrRolloutNodes = "ruralz.rollout.nodes"

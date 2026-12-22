@@ -129,6 +129,8 @@ func TestRunRefusesStart(t *testing.T) {
 		{"admin token too short", nil, base(setting.EnvAdminTokenFile, writeToken(t, dir, "short")), []string{"admin credentials"}},
 		{"revocation file missing", nil, base(setting.EnvRevocationFile, filepath.Join(dir, "absent.json")), []string{setting.EnvRevocationFile, "unusable revocation file"}},
 		{"revocation file invalid", nil, base(setting.EnvRevocationFile, revoked), []string{setting.EnvRevocationFile, "entries[0]", "jti"}},
+		{"no identity and no Enrollment token file", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091"), []string{setting.EnvEnrollmentTokenFile, setting.ErrNoIdentity.Error()}},
+		{"trust policy file in Control mode", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091", setting.EnvTrustPolicyFile, filepath.Join(dir, "trust.yaml")), []string{setting.EnvTrustPolicyFile}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -270,6 +272,34 @@ func TestSupervisorWaitBounded(t *testing.T) {
 	close(release)
 	if err := s.wait(t.Context()); err != nil {
 		t.Errorf("wait() = %v after the goroutine ended", err)
+	}
+}
+
+// TestSupervisorStartsNothingOnceAwaited: a Drain waits for the parts while
+// the boot may still start some; one that comes after the wait began does
+// not start, so none outlives the wait.
+func TestSupervisorStartsNothingOnceAwaited(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	s := newSupervisor(ctx, slog.New(slog.DiscardHandler), func(err error) { t.Errorf("fail(%v)", err) })
+	cancel()
+	var boot sync.WaitGroup
+	boot.Go(func() {
+		for range 100 {
+			s.goRun("component", func(ctx context.Context) error { return ctx.Err() })
+		}
+	})
+	if err := s.wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	boot.Wait()
+	started := false
+	s.goRun("late", func(ctx context.Context) error { started = true; return ctx.Err() })
+	s.goFunc("late", func(context.Context) { started = true })
+	if err := s.wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if started {
+		t.Error("a part started after the wait for the others")
 	}
 }
 

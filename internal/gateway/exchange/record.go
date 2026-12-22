@@ -198,3 +198,12 @@ func (x *Request) rejectedAfter(p *snapshot.Policy) bool {
 	x.rec.mu.Unlock()
 	return rej != nil && before(p, rej)
 }
+
+// Rejected reports whether a Policy rejected the request in a request
+// Phase: a short-circuit of 400 or more, or a failure under failureMode
+// closed.
+func (x *Request) Rejected() bool {
+	x.rec.mu.Lock()
+	defer x.rec.mu.Unlock()
+	return x.rec.rej != nil
+}

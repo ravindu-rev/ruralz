@@ -116,6 +116,7 @@ type build struct {
 	upstreamConns int
 	warnings      []Warning
 	findings      diag.List
+	reproduces    bool // some finding reproduces from the Revision
 }
 
 // newBuild starts the compile of in, whose Revision must hold its

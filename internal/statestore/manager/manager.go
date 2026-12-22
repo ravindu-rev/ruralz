@@ -430,11 +430,23 @@ func (v *view) adopt() {
 	e.zoneSeq.Store(v.seq)
 }
 
-// status is the State Store status the Manager last applied.
+// status is the State Store status the Manager last applied: memory is a
+// live main connection on the memory driver, fallback one it is on for
+// lack of a State Store, and nodes the published Node count.
 type status struct {
-	fallback, breaker, eviction, unauth, shared bool
-	hops                                        int
+	memory, fallback, breaker, eviction, unauth, shared bool
+	hops                                                int
+	nodes                                               int64
 }
+
+// multiplied reports the memory driver in a Cluster of several Nodes,
+// each of which then admits every Rate Limit and Quota in full
+// (docs/_meta/foundation-pack.md section 8.8).
+func (s status) multiplied() bool { return s.memory && s.nodes > 1 }
+
+// unknown reports the memory fallback without a Node count, so the limits
+// may be multiplied.
+func (s status) unknown() bool { return s.fallback && s.nodes == 0 }
 
 // probe is one live driver read by refresh.
 type probe struct {
@@ -929,9 +941,9 @@ func (m *Manager) watch(ctx context.Context) {
 	}
 }
 
-// refresh recomputes the State Store status from the live handles and the
-// drivers serving the live connections and applies the changes; it does
-// nothing once Close began closing drivers.
+// refresh recomputes the State Store status from the live handles, the
+// drivers serving the live connections and the published Node count and
+// applies the changes; it does nothing once Close began closing drivers.
 func (m *Manager) refresh() {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
@@ -940,9 +952,10 @@ func (m *Manager) refresh() {
 		m.mu.Unlock()
 		return
 	}
-	v := status{fallback: m.fallback > 0, shared: m.shared > 0}
+	v := status{fallback: m.fallback > 0, shared: m.shared > 0, nodes: m.deps.Nodes()}
 	list := m.scratch[:0]
 	for e := range m.conns {
+		v.memory = v.memory || (e.key.driver == statestore.DriverMemory && e.key.role == statestore.RoleMain)
 		list = append(list, probe{driver: e.gen.Load().driver, limits: e.limits > 0, caches: e.caches > 0})
 	}
 	m.mu.Unlock()
@@ -971,6 +984,9 @@ func (m *Manager) apply(v status) {
 	if v.fallback && !last.fallback {
 		m.log.Warn("no State Store is configured: the memory driver multiplies every Rate Limit and Quota by the Node count")
 	}
+	if v.multiplied() && !last.multiplied() {
+		m.log.Warn("the memory driver serves a Cluster of several Nodes: every Rate Limit and Quota is multiplied by the Node count", "nodes", v.nodes)
+	}
 	if v.shared && !last.shared {
 		m.log.Warn("the Response Cache shares the State Store that holds Rate Limit and Quota keys")
 	}
@@ -981,7 +997,8 @@ func (m *Manager) apply(v status) {
 		r        catalog.Reason
 		was, now bool
 	}{
-		{catalog.ReasonStateStoreMemoryFallback, last.fallback, v.fallback},
+		{catalog.ReasonStateStoreMemoryFallback, last.unknown(), v.unknown()},
+		{catalog.ReasonStateStoreMemoryMultiNode, last.multiplied(), v.multiplied()},
 		{catalog.ReasonStateStoreBreakerOpen, last.breaker, v.breaker},
 		{catalog.ReasonStateStoreEvictionPolicy, last.eviction, v.eviction},
 		{catalog.ReasonStateStoreUnauthenticated, last.unauth, v.unauth},

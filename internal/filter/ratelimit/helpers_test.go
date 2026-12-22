@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/memory"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -86,12 +87,60 @@ type nodeCount struct {
 	mu      sync.Mutex
 	n       int64
 	control bool
+	changed chan struct{}
 }
 
 func (c *nodeCount) Count() (int64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.n, c.control
+}
+
+func (c *nodeCount) Changed() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.changed == nil {
+		c.changed = make(chan struct{})
+	}
+	return c.changed
+}
+
+// publish changes the count to n.
+func (c *nodeCount) publish(n int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n = n
+	if c.changed != nil {
+		close(c.changed)
+		c.changed = nil
+	}
+}
+
+// degraded is an emit.NodeStatus that sends every change of a reason as
+// "+reason source" or "-reason source".
+type degraded chan string
+
+func (d degraded) SetDegraded(r catalog.Reason, source string, on bool) {
+	sign := "-"
+	if on {
+		sign = "+"
+	}
+	d <- sign + r.String() + " " + source
+}
+
+func (degraded) SetCleartextHops(catalog.Hop, int) {}
+
+// changes returns the changes reported so far.
+func (d degraded) changes() []string {
+	var out []string
+	for {
+		select {
+		case s := <-d:
+			out = append(out, s)
+		default:
+			return out
+		}
+	}
 }
 
 // smallTable returns a one-shard table of 40 entries, 20 of them

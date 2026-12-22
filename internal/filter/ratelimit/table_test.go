@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Tests for the key table: its sizes, CLOCK eviction per segment, the
@@ -190,21 +192,134 @@ func TestRegistryIDs(t *testing.T) {
 	var c [emit.NumBucketSegments]emit.Counter
 	k1 := limitKey{policy: "a", requests: 10, window: time.Second}
 	k2 := limitKey{policy: "a", requests: 10, window: time.Minute}
-	id1 := tbl.register(k1, &c)
-	if tbl.register(k1, &c) != id1 || tbl.register(k2, &c) == id1 {
+	id1 := tbl.register(k1, true, &c)
+	if tbl.register(k1, true, &c) != id1 || tbl.register(k2, false, &c) == id1 {
 		t.Fatal("register gave a held limit another id, or two limits one id")
 	}
-	tbl.release(k1)
+	tbl.release(k1, true)
 	if tbl.limits() != 2 {
 		t.Fatalf("%d limits after one of two releases, want 2", tbl.limits())
 	}
-	tbl.release(k1)
-	tbl.release(k1)
+	tbl.release(k1, true)
+	tbl.release(k1, true)
 	if tbl.limits() != 1 {
 		t.Fatalf("%d limits after k1's last release, want 1", tbl.limits())
 	}
-	if id := tbl.register(k1, &c); id == id1 {
+	if id := tbl.register(k1, true, &c); id == id1 {
 		t.Fatal("a forgotten limit got its old id back")
+	}
+}
+
+// TestNodeCountUnknown checks node_count_unknown: raised in Control mode
+// while some Filter derives a per-Node ceiling and no Node count, or 0, is
+// published, and never by a declared perNodeCeiling or in file mode.
+func TestNodeCountUnknown(t *testing.T) {
+	const raised = "+node_count_unknown " + TableName
+	const cleared = "-node_count_unknown " + TableName
+	declared := limit(100, time.Second)
+	declared.PerNodeCeiling = ptr(int64(50))
+	derived := limit(100, time.Second)
+	control := func(n int64) NodeCount { return &nodeCount{n: n, control: true} }
+	for _, tc := range []struct {
+		name   string
+		count  NodeCount
+		limits []v1alpha1.RateLimit
+		want   []string
+	}{
+		{"a derived ceiling without a count", control(0), []v1alpha1.RateLimit{derived}, []string{raised, cleared}},
+		{"one of two limits derives", control(0), []v1alpha1.RateLimit{declared, limit(1000, time.Minute)}, []string{raised, cleared}},
+		{"a declared ceiling without a count", control(0), []v1alpha1.RateLimit{declared}, nil},
+		{"a derived ceiling with a count", control(3), []v1alpha1.RateLimit{derived}, nil},
+		{"file mode", FileMode{}, []v1alpha1.RateLimit{derived}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := make(degraded, 16)
+			fx := newFixture(t, tc.count)
+			fx.table.status = status
+			f, _ := fx.build(t, "rl", keyed(tc.limits...))
+			// A Hot Reload builds the next Filter before it closes the last.
+			next, _ := fx.build(t, "rl", keyed(tc.limits...))
+			for _, f := range []*Filter{f, next} {
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := status.changes(); !slices.Equal(got, tc.want) {
+				t.Errorf("reported %q, want %q", got, tc.want)
+			}
+		})
+	}
+	t.Run("a refused Build", func(t *testing.T) {
+		status := make(degraded, 16)
+		fx := newFixture(t, control(0))
+		fx.table.status = status
+		cfg := keyed(derived)
+		cfg.Cost = ptr("")
+		if _, err := (Factory{Table: fx.table}).Build(t.Context(), fx.env(policy("rl", v1alpha1.FailureModeOpen), cfg, nil)); err == nil {
+			t.Fatal("Build accepted an empty cost")
+		}
+		if got := status.changes(); got != nil {
+			t.Errorf("reported %q, want nothing", got)
+		}
+	})
+}
+
+// TestNodeCountUnknownFollowsTheCount checks that a running table clears
+// node_count_unknown with the first published count and raises it again
+// for a published 0.
+func TestNodeCountUnknownFollowsTheCount(t *testing.T) {
+	const raised = "+node_count_unknown " + TableName
+	const cleared = "-node_count_unknown " + TableName
+	status := make(degraded, 16)
+	count := &nodeCount{control: true}
+	tbl, err := NewTable(clocktest.New(testStart()), count, TableOptions{Entries: 40, LocalOnlyEntries: 20, Shards: 1, Seed: 7, Status: status})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- tbl.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	}()
+	next := func() string {
+		t.Helper()
+		select {
+		case s := <-status:
+			return s
+		case <-time.After(10 * time.Second):
+			t.Fatal("no change reported")
+			return ""
+		}
+	}
+	k := limitKey{policy: "a", requests: 10, window: time.Second}
+	var c [emit.NumBucketSegments]emit.Counter
+	tbl.register(k, true, &c)
+	if got := next(); got != raised {
+		t.Fatalf("reported %q, want %q", got, raised)
+	}
+	for _, step := range []struct {
+		n    int64
+		want string
+	}{{3, cleared}, {0, raised}, {4, cleared}} {
+		count.publish(step.n)
+		if got := next(); got != step.want {
+			t.Fatalf("a published %d reported %q, want %q", step.n, got, step.want)
+		}
+	}
+}
+
+// TestFileModeRun checks that a file-mode table's Run ends with its
+// context.
+func TestFileModeRun(t *testing.T) {
+	tbl := smallTable(t, clocktest.New(testStart()), nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := tbl.Run(ctx); err != nil {
+		t.Errorf("Run = %v", err)
 	}
 }
 

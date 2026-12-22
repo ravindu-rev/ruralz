@@ -30,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -64,6 +65,10 @@ type Snapshot struct {
 	// Activation sets it just before publication; the retirer calls Retire
 	// when the snapshot is retired and Release at zero pins.
 	Binding emit.Binding
+	// Rollout counts what the snapshot answers for the Rollout that
+	// assigned its Revision, set just before publication as Binding is;
+	// nil in file mode, which counts nothing.
+	Rollout *rollout.Handle
 	// LegChains are the upstream-leg chains by Upstream name; Route chains
 	// share these values (a leg chain depends only on its Upstream).
 	LegChains map[string]*LegChain

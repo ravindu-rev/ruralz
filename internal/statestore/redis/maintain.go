@@ -364,7 +364,7 @@ func (d *Driver) readMemory(ctx context.Context, c rueidis.Client, sh *shard, no
 		sh.mem.postpone(now, d.lim.MemoryPollFast)
 		return
 	}
-	sh.mem.observe(now, r, d.lim.MemoryPollSlow, d.lim.MemoryPollFast)
+	sh.mem.observe(now, r, d.lim.MemoryPollSlow, d.lim.MemoryPollFast, d.nodes())
 	if r.policy == "" && d.evictionWarned.CompareAndSwap(false, true) {
 		d.log.WarnContext(ctx, "state store reading lacks maxmemory_policy; eviction policy unknown", slog.String(catalog.KeyShard, sh.id))
 	}

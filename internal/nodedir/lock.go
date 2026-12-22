@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // Lock is the held data-directory lock: an exclusive BSD flock on the
@@ -178,6 +180,22 @@ func (l *Lock) RewriteFile(rel string, write func(io.Writer) error) error {
 		return ErrReleased
 	}
 	return replaceFile(filepath.Dir(path), filepath.Base(path), FilePerm, write)
+}
+
+// ReplaceNodeID atomically replaces identity/node-id with id: a
+// Control-mode Node that enrolls again takes a new node.id
+// (docs/architecture/04-control-plane-and-gitops.md "Enrollment and
+// mTLS"). Nothing else rewrites node.id.
+func (l *Lock) ReplaceNodeID(id ulid.ULID) error {
+	data, _ := id.AppendText(make([]byte, 0, ulid.EncodedLen+1))
+	data = append(data, '\n')
+	path := l.dir.NodeIDPath()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return ErrReleased
+	}
+	return WriteFileAtomic(filepath.Dir(path), filepath.Base(path), data, FilePerm)
 }
 
 // Remove deletes rel, a slash-separated path under the data directory,

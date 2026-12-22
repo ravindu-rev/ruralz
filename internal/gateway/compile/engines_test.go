@@ -228,7 +228,7 @@ func TestPolicyEngineFailures(t *testing.T) {
 			if c != nil || len(ds) == 0 {
 				t.Fatalf("Compile = %v, %v, %s", c, err, text(ds))
 			}
-			if errors.Is(err, ErrArtifactsUnavailable) != tt.retry {
+			if errors.Is(err, ErrArtifactsUnavailable) != tt.retry || errors.Is(err, ErrTransient) != tt.retry {
 				t.Errorf("err = %v, want retry %v", err, tt.retry)
 			}
 			if ds[0].Code != tt.code || !strings.Contains(ds[0].Message, tt.msg) {

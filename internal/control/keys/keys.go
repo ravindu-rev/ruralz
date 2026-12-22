@@ -43,6 +43,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -349,8 +350,9 @@ func (c *Custodian) AcceptRootLink(ctx context.Context, link signed.Envelope, au
 }
 
 // AcceptAnchorSet verifies an anchor set against the newest root, checks
-// its order against the accepted set and its server CA fingerprint, and
-// proposes it; a refused set is RZ-CP-024. When it does not list the
+// its order against the accepted set, its server CA fingerprint and its
+// Plugin trust policy's form, and proposes it; a refused set is RZ-CP-024.
+// When it does not list the
 // active key, the newest held key it lists becomes active in the same
 // entry: an emergency removal takes effect at once.
 func (c *Custodian) AcceptAnchorSet(ctx context.Context, env signed.Envelope, audit []byte) (signed.AnchorSet, error) {
@@ -368,6 +370,11 @@ func (c *Custodian) AcceptAnchorSet(ctx context.Context, env signed.Envelope, au
 	}
 	set, err := st.chain.Chain.OpenAnchorSet(env)
 	if err != nil {
+		return signed.AnchorSet{}, errcode.Wrap(CodeTrustRefused, fmt.Errorf("anchor set: %w", err))
+	}
+	// A Node that cannot use the set's Plugin trust policy trusts no
+	// Plugin, so a set with such a policy never reaches one.
+	if _, err := signing.ParsePluginTrustPolicy(set.PluginTrustPolicy); err != nil {
 		return signed.AnchorSet{}, errcode.Wrap(CodeTrustRefused, fmt.Errorf("anchor set: %w", err))
 	}
 	if c.o.ServerCA != nil {

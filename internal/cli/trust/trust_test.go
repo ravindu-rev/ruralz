@@ -160,8 +160,8 @@ func TestSignRootLink(t *testing.T) {
 }
 
 // TestSignRefuses: neither kind of object, unknown or duplicate members,
-// an invalid set, a link following another root or naming the signing
-// key, and missing flags.
+// an invalid set, one whose Plugin trust policy no Node can use, a link
+// following another root or naming the signing key, and missing flags.
 func TestSignRefuses(t *testing.T) {
 	dir := t.TempDir()
 	key := signingtest.NewKey(t)
@@ -179,6 +179,10 @@ func TestSignRefuses(t *testing.T) {
 		"no online key":                  {in: `{"onlineKeys":[],"serverCaFingerprint":"sha256:` + strings.Repeat("0", 64) + `"}`, want: "at least one online key"},
 		"a link to another root":         {in: `{"rootKey":"` + self + `","previousKeyId":"sha256:` + strings.Repeat("1", 64) + `"}`, want: "is not the signing key"},
 		"a link to the same root":        {in: `{"rootKey":"` + self + `"}`, want: "the signing key itself"},
+		"a Plugin trust policy naming a key file": {
+			in:   `{"onlineKeys":[` + onlineKeyJSON(t) + `],"serverCaFingerprint":"sha256:` + strings.Repeat("0", 64) + `","pluginTrustPolicy":{"keys":["plugins.pem"]}}`,
+			want: "pluginTrustPolicy.keys[0]: signing: invalid public key",
+		},
 	} {
 		in := write(t, dir, strings.ReplaceAll(name, " ", "-")+".json", []byte(tc.in))
 		if r := run(t, nil, "sign", in, "--root-key-file", keyFile, "--output-file", out); r.code != command.ExitNoResult || !strings.Contains(r.stderr, tc.want) {

@@ -7,14 +7,21 @@
 //	lock              empty file; flock(LOCK_EX|LOCK_NB) for the holder's lifetime
 //	holder.json       PID record ruralz.holder.v1, written after taking the lock
 //	handover.sock     owner-only Unix socket for handover readiness gating
-//	identity/node-id  node.id: 26-character ULID plus "\n", never rewritten
+//	identity/node-id  node.id: 26-character ULID plus "\n", replaced only by
+//	                  a Control-mode re-enrollment
+//	identity/identity.json
+//	                  the Enrollment identity, trust anchors and accepted
+//	                  sequences of a Control-mode Node
+//	node-count.json   the Node count Ruralz Control last published
 //	lkg/              Last-Known-Good and candidate
 //	revocations.jsonl the signed revocation feed of a Control-mode Node
-//	cache/oci/sha256/ reserved, Planned (M2)
+//	cache/oci/sha256/ verified Plugin and policy artifacts by digest, which
+//	                  internal/gateway/artifact creates and prunes
 //
 // Directories are created 0700 and files 0600. Only the process holding
-// the lock writes holder.json, revocations.jsonl and files under lkg/; the
-// write methods live on Lock so nothing can write after Release.
+// the lock writes holder.json, identity.json, node-count.json,
+// revocations.jsonl and files under lkg/, and replaces node-id; the write
+// methods live on Lock so nothing can write after Release.
 //
 // Paths, holder.json and node.id are platform-neutral. The lock uses the
 // standard library's BSD flock on Linux, macOS and the BSDs, and a stub
@@ -44,18 +51,24 @@ const (
 	HolderFile = "holder.json"
 	// HandoverSocket is the holder's handover gate socket.
 	HandoverSocket = "handover.sock"
-	// IdentityDir holds node.id and, in Control mode (M2), the Enrollment
+	// IdentityDir holds node.id and, in Control mode, the Enrollment
 	// identity.
 	IdentityDir = "identity"
 	// NodeIDFile holds node.id.
 	NodeIDFile = "identity/node-id"
+	// IdentityFile holds a Control-mode Node's Enrollment identity
+	// (internal/gateway/enrollment).
+	IdentityFile = "identity/identity.json"
+	// NodeCountFile holds the Node count Ruralz Control last published
+	// (internal/gateway/nodecount).
+	NodeCountFile = "node-count.json"
 	// LKGDir holds the Last-Known-Good and candidate files.
 	LKGDir = "lkg"
 	// RevocationFile holds the signed revocation entries and high-water
 	// mark a Control-mode Node last received, one JSON object a line
 	// (internal/revocation).
 	RevocationFile = "revocations.jsonl"
-	// OCICacheDir is reserved for verified OCI artifacts, Planned (M2);
+	// OCICacheDir holds verified OCI artifacts (internal/gateway/artifact);
 	// Open does not create it.
 	OCICacheDir = "cache/oci/sha256"
 )
@@ -247,6 +260,19 @@ func (d *Dir) NodeID(gen func() (ulid.ULID, error)) (ulid.ULID, error) {
 		return ulid.ULID{}, err
 	}
 	return id, nil
+}
+
+// ReadFile reads rel, a slash-separated path under the data directory,
+// refusing more than limit bytes, a file that is not regular and, on Unix,
+// a symbolic link or a file with a second hard link. A missing file
+// matches fs.ErrNotExist. Any process may read; only the lock holder
+// writes (Lock.WriteFile).
+func (d *Dir) ReadFile(rel string, limit int64) ([]byte, error) {
+	path, err := d.localPath(rel)
+	if err != nil {
+		return nil, err
+	}
+	return readLimited(path, limit, true)
 }
 
 // readNodeID reads a node-id file: 26 characters, optionally followed by

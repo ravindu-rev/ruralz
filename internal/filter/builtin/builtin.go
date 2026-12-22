@@ -24,6 +24,7 @@
 package builtin
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -80,9 +81,13 @@ type Options struct {
 	// database loads and unusable files); nil discards them.
 	Logger *slog.Logger
 	// Status receives the Components' degraded reasons, jwks_stale,
-	// cache_revalidation_saturated and geoip_database_stale; nil reports
-	// none.
+	// cache_revalidation_saturated, geoip_database_stale and
+	// node_count_unknown; nil reports none.
 	Status emit.NodeStatus
+	// NodeCount is the Node count Ruralz Control publishes, which derived
+	// per-Node Rate Limit ceilings and the first-seen budget read; nil is
+	// file mode, which has none.
+	NodeCount ratelimit.NodeCount
 	// Counter supplies the Node-wide handles of
 	// ruralz_auth_basic_refusals_total and
 	// ruralz_cache_revalidation_drops_total, looked up once by New; nil
@@ -122,12 +127,13 @@ type Options struct {
 	// which every plugin Policy's resolved config meets before
 	// rz_configure; nil refuses a configSchema with rules.
 	CEL expr.Compiler
-	// Environment is the Node's Environment name, the rzplg: namespace of
-	// its Plugins' State Store keys.
-	Environment string
-	// NodeID is the Node's node.id, which names the AWS STS sessions of
-	// auth.upstream-sigv4 web-identity credentials (ruralz-<node.id>).
-	NodeID string
+	// Environment returns the name of the Node's Environment, the rzplg:
+	// namespace of its Plugins' State Store keys, and NodeID its node.id,
+	// which names the AWS STS sessions of auth.upstream-sigv4 web-identity
+	// credentials (ruralz-<node.id>); nil is "". Each Filter takes what they
+	// return when it is built: a Control-mode Node learns its Environment
+	// when it enrolls, and enrolls again under another node.id.
+	Environment, NodeID func() string
 }
 
 // New returns the table of the built-in Filters: a Factory for every
@@ -174,9 +180,7 @@ func New(o Options) (*filter.Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("builtin: %w", err)
 	}
-	// M1 Nodes run in file mode, which has no published Node count
-	// (ratelimit.FileMode, the table's default).
-	limits, err := ratelimit.NewTable(o.Clock, nil, ratelimit.TableOptions{})
+	limits, err := ratelimit.NewTable(o.Clock, o.NodeCount, ratelimit.TableOptions{Status: o.Status})
 	if err != nil {
 		return nil, fmt.Errorf("builtin: %w", err)
 	}
@@ -186,7 +190,9 @@ func New(o Options) (*filter.Registry, error) {
 	}
 	workers := revalidate.New(revalidate.Options{Clock: o.Clock, Rand: src, Logger: o.Logger, Drops: drops, Status: o.Status})
 	creds := upstreamcred.NewRegistry(upstreamcred.Options{Clock: o.Clock, Logger: o.Logger})
-	aws := upstreamsigv4.Sources{Registry: creds, Guard: o.Guard, TLS: o.TLS, NodeID: o.NodeID}
+	aws := func(env filter.BuildEnv) (upstreamsigv4.CredentialSource, error) {
+		return upstreamsigv4.Sources{Registry: creds, Guard: o.Guard, TLS: o.TLS, NodeID: text(o.NodeID)}.For(env)
+	}
 	plugins := pluginhost.NewEngine(pluginhost.Options{Clock: o.Clock, Logger: o.Logger, Status: o.Status, Source: o.PluginSource})
 
 	jwtFactory, err := jwt.NewFactory(keys, revoker)
@@ -213,7 +219,7 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeAuthMTLS:             mtls.NewFactory(revoker),
 		v1alpha1.PolicyTypeAuthJWTSign:          jwtsign.Factory{},
 		v1alpha1.PolicyTypeAuthzCEL:             authzcel.Factory{},
-		v1alpha1.PolicyTypeAuthzOPA:             opa.Factory{},
+		v1alpha1.PolicyTypeAuthzOPA:             opa.Factory{Clock: o.Clock},
 		v1alpha1.PolicyTypeAuthzCedar:           cedar.Factory{},
 		v1alpha1.PolicyTypeAuthzIP:              ip.Factory{},
 		v1alpha1.PolicyTypeAuthzGeoIP:           geoip.Factory{Database: geo},
@@ -226,14 +232,35 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeTransformRequest:     request.Factory{},
 		v1alpha1.PolicyTypeTransformResponse:    response.Factory{},
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2:   upstreamoauth2.Factory{Registry: creds, Guard: o.Guard, TLS: o.TLS},
-		v1alpha1.PolicyTypeAuthUpstreamSigV4:    upstreamsigv4.Factory{Credentials: aws.For},
-		v1alpha1.PolicyTypePlugin:               pluginhost.Factory{Engine: plugins, Environment: o.Environment, CEL: o.CEL},
+		v1alpha1.PolicyTypeAuthUpstreamSigV4:    upstreamsigv4.Factory{Credentials: aws},
+		v1alpha1.PolicyTypePlugin:               pluginFactory{Factory: pluginhost.Factory{Engine: plugins, CEL: o.CEL}, environment: o.Environment},
 	}
 	if o.OnCollect != nil {
 		o.OnCollect(plugins.PublishMetrics)
 	}
 	components := []filter.Component{keys, throttle, geo, limits, denials, workers, creds, plugins}
 	return filter.NewRegistry(factories, components...), nil
+}
+
+// text returns what f does, "" without one.
+func text(f func() string) string {
+	if f == nil {
+		return ""
+	}
+	return f()
+}
+
+// pluginFactory is the plugin type's Factory in the namespace of the
+// Environment the Node has when it builds a Filter.
+type pluginFactory struct {
+	pluginhost.Factory
+	environment func() string
+}
+
+// Build implements filter.Factory.
+func (f pluginFactory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, error) {
+	f.Environment = text(f.environment)
+	return f.Factory.Build(ctx, env)
 }
 
 // lockedSource serializes the calls of a rand.Source that the cache

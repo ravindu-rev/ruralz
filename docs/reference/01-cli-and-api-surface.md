@@ -300,7 +300,7 @@ During a Zero-Downtime Upgrade the lock moves at Drain start; the CLI still awai
 
 ### Trust root verbs
 
-`ruralz trust sign FILE` signs an anchor set, a root link or a retirement record for Ruralz Control's offline trust root, on the host that holds the root's key and never through Ruralz Control ([Revision signing and verification](../architecture/04-control-plane-and-gitops.md#revision-signing-and-verification)). FILE holds the unsigned object in JSON with the members of its signed content; unknown members and duplicates are refused.
+`ruralz trust sign FILE` signs an anchor set, a root link or a retirement record for Ruralz Control's offline trust root, on the host that holds the root's key and never through Ruralz Control ([Revision signing and verification](../architecture/04-control-plane-and-gitops.md#revision-signing-and-verification)). FILE holds the unsigned object in JSON with the members of its signed content; unknown members and duplicates are refused, as is a `pluginTrustPolicy` no Node can use ([Signed Revisions and Plugin artifacts](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts)).
 
 | Object | Members of FILE | FILE comes from | The Signed form goes to |
 |---|---|---|---|

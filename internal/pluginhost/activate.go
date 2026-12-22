@@ -127,7 +127,8 @@ const fixedMemory = 512 << 20
 // checking its artifact on first use: the Source fetches and verifies by
 // digest and signature, the structure check and the Plugin.spec checks
 // run before any compile, and the digest's accounted compiled code is
-// recorded. The entry's refs count its pools; a new entry has none.
+// recorded. An entry already loaded must still pass the trust policy in
+// force (Truster). The entry's refs count its pools; a new entry has none.
 func (e *Engine) digest(ctx context.Context, name string, spec *v1alpha1.PluginSpec, pages uint32) (*digestEntry, *artifact, error) {
 	if !e.supported {
 		return nil, nil, failTransient(CodeArtifact, "Plugin %q: wazero's compiler does not run on this platform", name)
@@ -162,6 +163,11 @@ func (e *Engine) digest(ctx context.Context, name string, spec *v1alpha1.PluginS
 	if entry.err != nil {
 		return nil, nil, rename(entry.err, name)
 	}
+	if ok {
+		if err := e.trusted(ctx, d, spec.Image); err != nil {
+			return nil, nil, rename(err, name)
+		}
+	}
 	a, err := checkArtifact(entry.bin, spec, pages)
 	if err != nil {
 		return nil, nil, rename(err, name)
@@ -190,15 +196,34 @@ func (e *Engine) load(ctx context.Context, d *digestEntry, image string) error {
 	}
 	bin, err := e.source.Fetch(ctx, image, d.digest)
 	if err != nil {
-		if _, ok := errcode.CodeOf(err); ok {
-			return err
-		}
-		return failTransient(CodeArtifact, "the artifact is unavailable: %v", err)
+		return unavailable(err)
 	}
 	d.bin = bin
 	d.accounted = accountedCode(len(bin))
 	d.cache = wazero.NewCompilationCache()
 	return nil
+}
+
+// trusted asks a Source whose trust policy can change whether it still
+// trusts the loaded artifact of digest d.
+func (e *Engine) trusted(ctx context.Context, d revision.Digest, image string) error {
+	t, ok := e.source.(Truster)
+	if !ok {
+		return nil
+	}
+	if err := t.Trusted(ctx, image, d); err != nil {
+		return unavailable(err)
+	}
+	return nil
+}
+
+// unavailable classes a Source's failure: one with an RZ code is what it
+// says, and any other is a registry that did not answer, transient.
+func unavailable(err error) error {
+	if _, ok := errcode.CodeOf(err); ok {
+		return err
+	}
+	return failTransient(CodeArtifact, "the artifact is unavailable: %v", err)
 }
 
 // imageDigest returns the @sha256 digest of a Plugin image reference.

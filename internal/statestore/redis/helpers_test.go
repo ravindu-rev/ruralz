@@ -213,6 +213,8 @@ type fixtureOptions struct {
 	// zone map (Config.Zones).
 	zone  string
 	zones statestore.Zones
+	// nodeCount is the published Node count (Deps.NodeCount).
+	nodeCount func() int64
 }
 
 // hostAt returns the loopback address of the i-th server of o.
@@ -293,7 +295,7 @@ func newFixture(t *testing.T, o fixtureOptions) *fixture {
 		Zones: o.zones,
 	}, statestore.Deps{
 		Clock: f.clk, Metrics: f.m.handles(), Logger: slog.New(f.logs), Limits: lim, MACKey: o.mac, InFlight: f.gate,
-		Zone: o.zone,
+		Zone: o.zone, NodeCount: o.nodeCount,
 	}, o.opts)
 	if err != nil {
 		t.Fatal(err)

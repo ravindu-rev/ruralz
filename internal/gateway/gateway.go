@@ -22,7 +22,8 @@
 // directory (identity/ and lkg/ created 0700) and the Node's node.id, and
 // starts the telemetry runtime, whose process logs go to standard output
 // as JSON lines. An admin token file, admin TLS directory or secret root
-// it cannot use refuses start too, exit 2.
+// it cannot use refuses start too, exit 2, as does a Control-mode Node that
+// holds no identity and has no Enrollment token file to get one with.
 //
 // # Parts
 //
@@ -38,10 +39,21 @@
 // handler with the Response Cache replayer, the client listeners, the
 // readiness tracker, the admin server and its sockets, the /tap hub,
 // Last-Known-Good, the source watcher, the activation loader, sd_notify
-// with its watchdog, and the Drain. Socket deadlines the Go runtime
-// enforces (connection, response-controller and pre-routing write
-// deadlines) are dated on the real clock in every build; every timer,
-// TTL, backoff and timeline runs on the process clock
+// with its watchdog, and the Drain. A Control-mode Node
+// (docs/architecture/04-control-plane-and-gitops.md "Control Stream") has
+// the Control Stream session (internal/gateway/session) as its source, and
+// beside it its identity and trust (internal/gateway/enrollment), the
+// published Node count (internal/gateway/nodecount), from which the Rate
+// Limits and the State Store manager derive their per-Node bounds, and the
+// per-Rollout request counters its Heartbeats report
+// (internal/gateway/rollout); its Plugin artifacts come through Ruralz
+// Control's pull relay under the Plugin trust policy of its anchor set. An
+// Enrollment renames the Node for all of them: telemetry, holder.json, the
+// Plugins' Environment namespace and the AWS STS session names follow the
+// identity it returns. Socket deadlines the Go runtime enforces
+// (connection, response-controller and pre-routing write deadlines) are
+// dated on the real clock in every build; every timer, TTL, backoff and
+// timeline runs on the process clock
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope"). With RURALZ_BIND_LOOPBACK=true every client listener and the
 // admin port bind 127.0.0.1 and, where the host has IPv6, ::1, one socket
@@ -50,40 +62,46 @@
 // # Boot
 //
 // The Drain runs before the Node boots, so a stop signal during the boot
-// drains at once: SIGTERM and SIGINT go to it (drain.Notify), SIGHUP to
-// the source (source.NotifySIGHUP), and SIGPIPE is ignored. The process
-// then tries the data-directory lock. The lock holder writes holder.json,
-// serves the handover socket, binds the admin port of the Bundle it boots
-// when that Bundle's Gateway parses, else Last-Known-Good's, else 9901
+// drains at once: SIGTERM and SIGINT go to it (drain.Notify), SIGHUP to the
+// source (source.NotifySIGHUP), and SIGPIPE is ignored. The process then
+// tries the data-directory lock. The lock holder writes holder.json, serves
+// the handover socket, binds the admin port of the Bundle it boots when
+// that Bundle's Gateway parses, else Last-Known-Good's, else 9901
 // (probe-bound, listening and pinned at once, so /healthz and /readyz
 // answer during the boot), boots by the file-mode order (the source, else
 // Last-Known-Good, else not ready), starts its watchdog when its
 // environment enables one and sends READY=1 after its first boot attempt,
-// ready or not. A process that finds a live lock holder is a handover
+// ready or not. In Control mode the source is the first Revision the
+// Control Stream delivers, awaited for session.BootWait at most: the admin
+// port is bound once that wait ended, and a Drain that starts during it
+// ends the boot. A process that finds a live lock holder is a handover
 // successor (Linux): it binds the admin port of the holder's candidate
 // without listening, boots that candidate with its sockets bound and not
 // listening, then runs the handover gate (internal/gateway/handover). Once
-// it has taken the lock and sent MAINPID=, it starts its watchdog, with
-// its own interval when its environment enables one, else with the
-// interval its holder's accepted message carried, since systemd gives the
-// ExecReload= helper's child none; it then watches the source and serves
-// the handover socket in its turn, passing that interval on. A refused or
-// lost handover ends the process with exit 1. A boot that cannot bind its
-// admin port exits 1.
+// it has taken the lock and sent MAINPID=, it starts its watchdog, with its
+// own interval when its environment enables one, else with the interval its
+// holder's accepted message carried, since systemd gives the ExecReload=
+// helper's child none; it then watches the source and serves the handover
+// socket in its turn, passing that interval on. In Control mode the
+// successor also takes the published Node count from its holder before it
+// listens, and dials Ruralz Control only once it holds the lock, with the
+// identity its holder left. A refused or lost handover ends the process
+// with exit 1. A boot that cannot bind its admin port exits 1.
 //
 // # Supervision
 //
-// Every background part runs on a goroutine the Node owns: the retirer,
-// the Upstream manager, the secret resolver's poller, the revocation list,
-// each Filter Component, the activation loop and the watchdog. One that returns, or
-// panics, before the Node stops it, like an admin server whose Serve fails
-// outside shutdown, is logged at error and starts a Drain on the
-// stop-signal timeline that ends with exit 1, so the process manager
+// Every background part runs on a goroutine the Node owns: the retirer, the
+// Upstream manager, the secret resolver's poller, the revocation list, each
+// Filter Component, the Control Stream session, the activation loop and the
+// watchdog. One that returns, or panics, before the Node stops it, like an
+// admin server whose Serve fails outside shutdown, is logged at error and
+// starts a Drain on the stop-signal timeline that ends with exit 1, so the
+// process manager
 // restarts the Node (docs/architecture/03-data-plane.md "Process and
 // concurrency model"). The watchdog sends WATCHDOG=1 as soon as the admin
-// server, the retirer and the activation loop each answered its probe,
-// then every half interval while each answered within the interval: the
-// admin server's probe is a GET /healthz over the admin socket.
+// server, the retirer and the activation loop each answered its probe, then
+// every half interval while each answered within the interval: the admin
+// server's probe is a GET /healthz over the admin socket.
 //
 // # Stop
 //

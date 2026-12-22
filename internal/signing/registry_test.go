@@ -498,6 +498,105 @@ func TestAllowHost(t *testing.T) {
 	}
 }
 
+// TestTransport covers a repository reached over the caller's transport,
+// as Ruralz Control's Plugin pull relay is: every call goes through it with
+// the user agent, a challenge is answered with no credential and no token
+// request, and a redirect is the registry's failed answer, never followed.
+func TestTransport(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	md, ld := artifact(ctx, t, newRepo(t, s, nil), "prod", []byte("content"))
+	var mu sync.Mutex
+	var auths, agents, hosts []string
+	base := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: s.RootCAs(), MinVersion: tls.VersionTLS12}}
+	t.Cleanup(base.CloseIdleConnections)
+	r, err := NewRepository(Reference{Registry: s.Host(), Repository: "acme/config"}, RegistryOptions{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			auths = append(auths, req.Header.Get("Authorization"))
+			agents = append(agents, req.UserAgent())
+			hosts = append(hosts, req.URL.Host)
+			mu.Unlock()
+			return base.RoundTrip(req)
+		}),
+		Credentials: credsFor(t, s.Host(), Credential{Username: "ci", Password: "s3cret"}),
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("the dialer of the client's own transport was used")
+			return nil, errors.New("unused")
+		},
+		UserAgent: "ruralzd/test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.FetchManifest(ctx, md); err != nil {
+		t.Fatalf("FetchManifest = %v", err)
+	}
+	if b, err := r.FetchBlob(ctx, ld, MaxArtifactBytes); err != nil || string(b) != "content" {
+		t.Fatalf("FetchBlob = %q, %v", b, err)
+	}
+	if _, err := r.Referrers(ctx, md, MediaTypeSigstoreBundle, 4); err != nil {
+		t.Fatalf("Referrers = %v", err)
+	}
+
+	elsewhere := startRecorder(t, s, []byte("content"))
+	for _, tt := range []struct {
+		name   string
+		answer func(w http.ResponseWriter, req *http.Request)
+		want   error // nil means an error of no other class
+	}{
+		{
+			name: "a basic challenge", want: ErrDenied,
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="relay"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			},
+		},
+		{
+			name: "a token challenge", want: ErrDenied,
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="`+elsewhere.srv.URL+`/token",service="relay"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			},
+		},
+		{
+			name: "a redirect",
+			answer: func(w http.ResponseWriter, req *http.Request) {
+				http.Redirect(w, req, elsewhere.srv.URL+"/object", http.StatusTemporaryRedirect)
+			},
+		},
+	} {
+		s.Intercept(func(w http.ResponseWriter, req *http.Request) bool { tt.answer(w, req); return true })
+		_, err := r.FetchBlob(ctx, ld, MaxArtifactBytes)
+		switch {
+		case err == nil:
+			t.Errorf("%s: FetchBlob passed", tt.name)
+		case tt.want != nil && !errors.Is(err, tt.want):
+			t.Errorf("%s: FetchBlob = %v, want %v", tt.name, err, tt.want)
+		case tt.want == nil && !strings.Contains(err.Error(), "status 307"):
+			t.Errorf("%s: FetchBlob = %v, want the redirect's status", tt.name, err)
+		}
+	}
+	elsewhere.mu.Lock()
+	defer elsewhere.mu.Unlock()
+	if n := len(elsewhere.auth); n != 0 {
+		t.Errorf("another host got %d requests", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i := range hosts {
+		if hosts[i] != s.Host() || auths[i] != "" || agents[i] != "ruralzd/test" {
+			t.Errorf("request %d to %s with Authorization %q by %q", i, hosts[i], auths[i], agents[i])
+		}
+	}
+}
+
+// roundTripFunc is a function as a transport.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+// RoundTrip implements http.RoundTripper.
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestUnavailable(t *testing.T) {
 	s := ociregistry.Start(t, ociregistry.Options{})
 	ctx := t.Context()

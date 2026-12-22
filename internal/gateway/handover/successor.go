@@ -61,6 +61,11 @@ type SuccessorConfig struct {
 	Notifier Notifier
 	// Ceilings are lowered by the holder's usage until the holder is gone.
 	Ceilings Ceilings
+	// NodeCount receives the published Node count the holder's accepted
+	// carries, before the process listens, so its first request already
+	// derives per-Node ceilings from it; it is not called for an accepted
+	// without one. nil ignores it, as in file mode.
+	NodeCount func(NodeCount)
 	// Clock times the gate and the retries; nil means clock.Real().
 	Clock clock.Clock
 	// Logger receives the handover's records; nil discards them.
@@ -147,11 +152,12 @@ func NewSuccessor(cfg SuccessorConfig) (*Successor, error) {
 // ends, GateTimeout after the process's start, it takes the lock if the
 // holder exited, else connects to the holder's socket and sends ready,
 // answering reload with Reload and ready again. Accepted, it records the
-// holder's watchdog interval (HolderWatchdog), lowers its ceilings by the
-// holder's usage, listens and sends listening; once the holder released
-// the lock it takes it. A follower then applies the holder's usage reports
-// until the holder is gone, when the ceilings are restored; Close or the
-// end of ctx stops it.
+// holder's watchdog interval (HolderWatchdog), passes its Node count on
+// (SuccessorConfig.NodeCount), lowers its ceilings by the holder's usage,
+// listens and sends listening; once the holder released the lock it takes
+// it. A follower then applies the holder's usage reports until the holder
+// is gone, when the ceilings are restored; Close or the end of ctx stops
+// it.
 func (s *Successor) Run(ctx context.Context) (Outcome, error) {
 	if s.ran.Swap(true) {
 		return 0, fmt.Errorf("%w: Run runs once", ErrConfig)
@@ -318,6 +324,9 @@ func (s *Successor) gate(ctx context.Context, p *peer, deadline time.Time) (Outc
 				s.mu.Lock()
 				s.watchdog = watchdog
 				s.mu.Unlock()
+				if m.NodeCount != nil && s.cfg.NodeCount != nil {
+					s.cfg.NodeCount(*m.NodeCount)
+				}
 				out, err := s.accepted(ctx, p, m.Usage, deadline)
 				return out, true, err
 			default:

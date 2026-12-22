@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // openLocked opens a fresh data directory and takes its lock, skipping
@@ -143,6 +145,58 @@ func TestLockWriteFile(t *testing.T) {
 	}
 	if err := lk.Remove("lkg/sub"); err == nil {
 		t.Error("Remove of a non-empty directory succeeded")
+	}
+}
+
+// TestReplaceNodeID: a re-enrollment replaces node.id atomically through
+// the held lock, and nothing replaces it once the lock is released.
+func TestReplaceNodeID(t *testing.T) {
+	d, lk := openLocked(t)
+	gen := func(b byte) func() (ulid.ULID, error) {
+		return func() (ulid.ULID, error) { return ulid.ULID{15: b}, nil }
+	}
+	first, err := d.NodeID(gen(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := ulid.ULID{15: 2}
+	if err := lk.ReplaceNodeID(next); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.NodeID(gen(3))
+	if err != nil || got != next || got == first {
+		t.Fatalf("NodeID() = %v, %v after ReplaceNodeID(%v)", got, err, next)
+	}
+	assertPerm(t, d.NodeIDPath(), 0o600)
+	if err := lk.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lk.ReplaceNodeID(first); !errors.Is(err, ErrReleased) {
+		t.Errorf("ReplaceNodeID err = %v after Release, want ErrReleased", err)
+	}
+	if got, err := d.NodeID(gen(3)); err != nil || got != next {
+		t.Errorf("NodeID() = %v, %v, want %v kept", got, err, next)
+	}
+}
+
+// TestDirReadFile covers the bounded reads of files under the data
+// directory.
+func TestDirReadFile(t *testing.T) {
+	d, lk := openLocked(t)
+	if err := lk.WriteFile(IdentityFile, []byte("0123456789")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.ReadFile(IdentityFile, 10); err != nil || string(got) != "0123456789" {
+		t.Errorf("ReadFile = %q, %v", got, err)
+	}
+	if _, err := d.ReadFile(IdentityFile, 9); err == nil {
+		t.Error("ReadFile read a file over its limit")
+	}
+	if _, err := d.ReadFile(NodeCountFile, 10); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadFile of a missing file: %v, want fs.ErrNotExist", err)
+	}
+	if _, err := d.ReadFile("../escape", 10); !errors.Is(err, ErrBadName) {
+		t.Errorf("ReadFile outside the data directory: %v, want ErrBadName", err)
 	}
 }
 

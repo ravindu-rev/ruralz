@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/router"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -106,6 +107,8 @@ type Spec struct {
 	Legs snapshot.LegRunner
 	// MirrorLegs sends the Routes' mirror legs; nil has none.
 	MirrorLegs snapshot.MirrorLegs
+	// Rollout counts what the snapshot answers; nil counts nothing.
+	Rollout *rollout.Handle
 }
 
 // DefaultLimits returns the limits of a Spec that sets none.
@@ -162,7 +165,7 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 	if s.StateStore != nil {
 		snap.StateStore = s.StateStore
 	}
-	snap.Validated, snap.Legs, snap.MirrorLegs = s.Validated, s.Legs, s.MirrorLegs
+	snap.Validated, snap.Legs, snap.MirrorLegs, snap.Rollout = s.Validated, s.Legs, s.MirrorLegs, s.Rollout
 	bound := map[string][]router.Route{}
 	for i := range s.Routes {
 		r := &s.Routes[i]

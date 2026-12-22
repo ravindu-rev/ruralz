@@ -116,8 +116,8 @@ func TestContentsAreNotInterchangeable(t *testing.T) {
 		"Revision":        Revision{Digest: digest("a"), Environment: "prod", KeyID: digest("b"), Time: at(100)},
 		"Assignment":      Assignment{Cluster: "eu", Environment: "prod", Digest: digest("a"), RolloutID: "r", StoreEpoch: at(100), AssignmentSeq: 1},
 		"Promotion":       Promotion{Cluster: "eu", PromotedDigest: digest("a"), StoreEpoch: at(100), PromotionSeq: 1},
-		"RevocationEntry": RevocationEntry{Sequence: 1, Item: json.RawMessage(`{"type":"kid"}`)},
-		"HighWaterMark":   HighWaterMark{Sequence: 1, Cluster: "eu", IssueTime: at(100)},
+		"RevocationEntry": RevocationEntry{Cluster: "eu", StoreEpoch: at(100), Sequence: 1, Item: json.RawMessage(`{"type":"kid"}`)},
+		"HighWaterMark":   HighWaterMark{Sequence: 1, Cluster: "eu", StoreEpoch: at(100), IssueTime: at(100)},
 		"BackupManifest":  manifest(),
 		"RevocationList":  revocations(),
 	}

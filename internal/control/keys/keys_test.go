@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -205,12 +206,9 @@ func TestFirstAnchorSet(t *testing.T) {
 	}
 }
 
-// TestAnchorSetRefusals: a set the root did not sign, one not above the
-// accepted version, one carrying an older epoch, one naming another
-// server CA and any set before a root is pinned are RZ-CP-024, and the
-// accepted set stays.
-// TestAcceptedAnchorSet returns the accepted anchor set, with the Plugin
-// trust policy Nodes verify under, and none before one is accepted.
+// TestAcceptedAnchorSet: AcceptedAnchorSet returns the accepted anchor set,
+// with the Plugin trust policy Nodes verify under, and none before one is
+// accepted.
 func TestAcceptedAnchorSet(t *testing.T) {
 	r := newRig(t, Options{ServerCA: func() (string, bool) { return fingerprint(), true }})
 	if _, ok, err := r.c.AcceptedAnchorSet(); ok || err != nil {
@@ -236,6 +234,10 @@ func TestAcceptedAnchorSet(t *testing.T) {
 	}
 }
 
+// TestAnchorSetRefusals: a set the root did not sign, one not above the
+// accepted version, one carrying an older epoch, one naming another
+// server CA, one whose Plugin trust policy no Node can use and any set
+// before a root is pinned are RZ-CP-024, and the accepted set stays.
 func TestAnchorSetRefusals(t *testing.T) {
 	r := newRig(t, Options{ServerCA: func() (string, bool) { return fingerprint(), true }})
 	k1, err := r.c.EnsureOnlineKey(t.Context(), nil)
@@ -250,11 +252,19 @@ func TestAnchorSetRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	policy, err := signed.Sign(t.Context(), signed.KeySigner{Key: r.root}, signed.AnchorSet{
+		Version: at(300), StoreEpoch: at(100), OnlineKeys: []signed.OnlineKey{k1}, ServerCAFingerprint: fingerprint(),
+		PluginTrustPolicy: json.RawMessage(`{"mode":"enforce","keys":["plugins.pem"]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, env := range map[string]signed.Envelope{
-		"signed by another key":    set(t, newKey(t), 300, 100, k1),
-		"not above the accepted":   set(t, r.root, 100, 100, k1),
-		"carrying an older epoch":  set(t, r.root, 300, 50, k1),
-		"naming another server CA": otherCA,
+		"signed by another key":                 set(t, newKey(t), 300, 100, k1),
+		"not above the accepted":                set(t, r.root, 100, 100, k1),
+		"carrying an older epoch":               set(t, r.root, 300, 50, k1),
+		"naming another server CA":              otherCA,
+		"a Plugin trust policy no Node can use": policy,
 	} {
 		if _, err := r.c.AcceptAnchorSet(t.Context(), env, nil); code(err) != CodeTrustRefused {
 			t.Errorf("%s: AcceptAnchorSet = %v, want RZ-CP-024", name, err)

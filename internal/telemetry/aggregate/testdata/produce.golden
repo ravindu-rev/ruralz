@@ -603,10 +603,18 @@ ruralz_node_degraded_info{reason="oci_sequence_mark_invalid"} 0 start=0s
 ruralz_node_degraded_info{reason="revocation_sequence_gap"} 0 start=0s
 ruralz_node_degraded_info{reason="revocation_write_failed"} 0 start=0s
 ruralz_node_degraded_info{reason="revocation_file_stale"} 0 start=0s
+ruralz_node_degraded_info{reason="detached"} 0 start=0s
+ruralz_node_degraded_info{reason="state_store_memory_multi_node"} 0 start=0s
+ruralz_node_degraded_info{reason="node_count_unknown"} 0 start=0s
 # ruralz_node_buffered_bytes gauge By
 ruralz_node_buffered_bytes{} 0 start=0s
 # ruralz_node_revocation_mark_age_seconds gauge s
 ruralz_node_revocation_mark_age_seconds{} 0 start=0s
+# ruralz_node_detached_seconds gauge s
+ruralz_node_detached_seconds{} 0 start=0s
+# ruralz_node_control_stream_reconnects_total counter {reconnects} monotonic=true cumulative=true
+ruralz_node_control_stream_reconnects_total{result="success"} 0 start=0s
+ruralz_node_control_stream_reconnects_total{result="failure"} 0 start=0s
 # ruralz_telemetry_spans_total counter {spans} monotonic=true cumulative=true
 ruralz_telemetry_spans_total{} 0 start=0s
 # ruralz_telemetry_spans_dropped_total counter {spans} monotonic=true cumulative=true
@@ -666,7 +674,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_memory_reserved_byt
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_events_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_logs_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 2079 start=0s
+ruralz_telemetry_series{state="live"} 2085 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

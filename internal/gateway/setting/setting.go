@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package setting reads and validates the RURALZ_* process settings of
-// ruralzd once at start (pack section 2). A change needs a handover or a Drain and restart, and no
+// ruralzd once at start (pack section 2 and
+// docs/architecture/04-control-plane-and-gitops.md "Node process
+// configuration"). A change needs a handover or a Drain and restart, and no
 // setting ever changes a Revision.
 //
 // Every invalid setting is a usage error: Load reports all of them at once
@@ -18,8 +20,10 @@
 // fetch allow-list (whose syntax Load already checked, so both reject the
 // same values), internal/filter/authz/geoip the GeoIP database file and
 // internal/revocation the revocation file, which each reads again when the
-// file changes, and internal/secret/resolver RURALZ_STATE_STORE_URL
-// through its env provider, which is why Settings never holds that URL.
+// file changes, internal/enrollcred the Enrollment token file, which it
+// reads again for every Enrollment, and internal/secret/resolver
+// RURALZ_STATE_STORE_URL through its env provider, which is why Settings
+// never holds that URL.
 package setting
 
 import (
@@ -27,9 +31,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,7 +83,8 @@ const (
 	// EnvTrustPolicyFile is the file holding a file-mode Node's Environment
 	// and its OCI Revision and Plugin trust policies: an absolute path.
 	EnvTrustPolicyFile = "RURALZ_TRUST_POLICY_FILE"
-	// EnvEnrollmentTokenFile is Planned (M2); unused in M1.
+	// EnvEnrollmentTokenFile is the file holding the credential a
+	// Control-mode Node redeems in Enroll: an absolute path.
 	EnvEnrollmentTokenFile = "RURALZ_ENROLLMENT_TOKEN_FILE"
 	// EnvRegistryAuthFile is the file holding the registry credentials of
 	// the Node's OCI pulls: an absolute path.
@@ -119,7 +126,9 @@ once at start:
   RURALZ_CONFIG                    rendered Bundle directory, or
                                    oci://REGISTRY/REPOSITORY:TAG or
                                    oci://REGISTRY/REPOSITORY@sha256:DIGEST
-                                   for a signed OCI Revision (required)
+                                   for a signed OCI Revision, or
+                                   ruralz-control://HOST:8091 for Control
+                                   mode (required)
   RURALZ_DATA_DIR                  data directory (default /var/lib/ruralz)
   RURALZ_LOG_LEVEL                 debug, info, warn or error (default info)
   RURALZ_SECRET_ROOT               root of file secrets (default /etc/ruralz)
@@ -149,12 +158,17 @@ once at start:
   RURALZ_TRUST_POLICY_FILE         the Node's Environment and its OCI Revision
                                    and Plugin trust policies, an absolute
                                    path read at start (default an empty
-                                   policy, which refuses every signed pull)
+                                   policy, which refuses every signed pull);
+                                   refused in Control mode
   RURALZ_REGISTRY_AUTH_FILE        registry credentials of OCI pulls, in the
                                    container credential file format, an
                                    absolute path (default anonymous)
   RURALZ_OCI_POLL_INTERVAL         poll interval of an oci:// tag, a duration
                                    from 10s to 1h (default 60s)
+  RURALZ_ENROLLMENT_TOKEN_FILE     Enrollment token of a Control-mode Node, an
+                                   absolute path outside RURALZ_SECRET_ROOT,
+                                   read until the data directory holds a valid
+                                   identity and when Ruralz Control refuses it
 `
 
 // Errors of Load, each wrapped in an *Error naming the setting.
@@ -163,8 +177,13 @@ var (
 	ErrUsage = errors.New("ruralzd accepts no arguments or flags")
 	// ErrRequired reports an unset required setting.
 	ErrRequired = errors.New("required setting is not set")
-	// ErrPlanned reports a configuration mode that is Planned (M2).
-	ErrPlanned = errors.New("configuration mode is Planned (M2)")
+	// ErrControlAddress reports a ruralz-control:// RURALZ_CONFIG that
+	// names no HOST:PORT.
+	ErrControlAddress = errors.New("not a ruralz-control://HOST:PORT address")
+	// ErrNoIdentity reports a Control-mode Node that can neither use an
+	// identity nor get one: identity/ holds none that is valid and
+	// RURALZ_ENROLLMENT_TOKEN_FILE is unset.
+	ErrNoIdentity = errors.New("required while the data directory holds no valid identity")
 	// ErrTrustPolicyControlMode reports RURALZ_TRUST_POLICY_FILE set for a
 	// Control-mode Node, whose trust policies arrive in root-signed anchor
 	// sets.
@@ -247,7 +266,7 @@ func ExitCode(err error) int {
 }
 
 // Mode is the configuration mode chosen at boot from RURALZ_CONFIG:
-// ModeFile and ModeOCI are file mode, ModeControl is Planned (M2).
+// ModeFile and ModeOCI are file mode, ModeControl is Control mode.
 type Mode uint8
 
 // Configuration modes.
@@ -257,8 +276,7 @@ const (
 	// ModeOCI pulls signed Revisions from an OCI registry (oci://): OCI
 	// file mode.
 	ModeOCI
-	// ModeControl follows the Control Stream (ruralz-control://), Planned
-	// (M2).
+	// ModeControl follows the Control Stream (ruralz-control://).
 	ModeControl
 )
 
@@ -304,11 +322,15 @@ func (l LogLevel) Slog() slog.Level {
 // Settings are the validated process settings. Paths are absolute and
 // cleaned; an empty optional path is unset.
 type Settings struct {
-	// Mode is ModeFile.
+	// Mode is the configuration mode RURALZ_CONFIG selects.
 	Mode Mode
 	// Config is the rendered Bundle directory (RURALZ_CONFIG, made
-	// absolute). It need not exist yet: the watcher keeps polling.
+	// absolute) in ModeFile. It need not exist yet: the watcher keeps
+	// polling.
 	Config string
+	// ControlAddress is the HOST:PORT a ModeControl Node dials, a replica
+	// or relay of Ruralz Control.
+	ControlAddress string
 	// DataDir is RURALZ_DATA_DIR (made absolute) or DefaultDataDir.
 	DataDir string
 	// LogLevel is RURALZ_LOG_LEVEL or DefaultLogLevel.
@@ -371,14 +393,14 @@ type Settings struct {
 	// Plugin artifacts"); nil without the setting, which is the empty
 	// policy: every signed pull is refused.
 	TrustPolicy *signing.TrustPolicyFile
-	// EnrollmentTokenFile is RURALZ_ENROLLMENT_TOKEN_FILE (M2, unused);
-	// kept for the secret root rule.
+	// EnrollmentTokenFile is RURALZ_ENROLLMENT_TOKEN_FILE, "" without the
+	// setting. File mode only keeps it for the secret root rule.
 	EnrollmentTokenFile string
 	// Vault is the Node's Vault client settings, RURALZ_VAULT_*; nil
 	// without RURALZ_VAULT_ADDR, and the Node then has no vault provider.
 	Vault *VaultSettings
-	// Unused names the set Planned (M2) settings, which the Node logs at
-	// warn as unused in file mode without OCI.
+	// Unused names the set settings the configuration mode does not use,
+	// which the Node logs at warn.
 	Unused []string
 }
 
@@ -438,9 +460,12 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		LogLevel:   DefaultLogLevel,
 		SecretRoot: DefaultSecretRoot,
 	}
-	s.Config, s.OCI = l.config(get(EnvConfig))
-	if !s.OCI.Digest.IsZero() || s.OCI.Tag != "" {
+	s.Config, s.OCI, s.ControlAddress = l.config(get(EnvConfig))
+	switch {
+	case !s.OCI.Digest.IsZero() || s.OCI.Tag != "":
 		s.Mode = ModeOCI
+	case s.ControlAddress != "":
+		s.Mode = ModeControl
 	}
 	if v := get(EnvDataDir); v != "" {
 		s.DataDir = l.makeAbs(EnvDataDir, v)
@@ -488,16 +513,18 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		unused = []string{EnvEnrollmentTokenFile}
 	case ModeControl:
 		// A Control-mode Node pulls through Ruralz Control's relay.
-		unused = []string{EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvOCIPollInterval}
+		unused = []string{EnvRegistryAuthFile, EnvOCIPollInterval}
 	}
 	for _, name := range unused {
 		if get(name) != "" {
 			s.Unused = append(s.Unused, name)
 		}
 	}
-	if v := get(EnvEnrollmentTokenFile); v != "" {
-		// Unused in M1, but still never inside the secret root; its
-		// syntax is not checked until M2.
+	if v := get(EnvEnrollmentTokenFile); s.Mode == ModeControl {
+		s.EnrollmentTokenFile = l.absolute(EnvEnrollmentTokenFile, v)
+	} else if v != "" {
+		// File mode reads no token file, but still refuses one inside the
+		// secret root, where a secretRef could name it.
 		s.EnrollmentTokenFile = l.makeAbs(EnvEnrollmentTokenFile, v)
 	}
 	s.Vault = l.vault(get)
@@ -534,12 +561,13 @@ func (l *loader) fail(setting string, err error) {
 
 // config parses RURALZ_CONFIG: a path selects file mode and returns the
 // path; oci:// selects OCI file mode and returns its reference, a tag
-// polled or a digest pinned; ruralz-control:// is Planned (M2); any other
-// URL is refused. Only the scheme is echoed in errors.
-func (l *loader) config(v string) (string, signing.Reference) {
+// polled or a digest pinned; ruralz-control:// selects Control mode and
+// returns the address to dial; any other URL is refused. Only the scheme
+// is echoed in errors.
+func (l *loader) config(v string) (path string, ref signing.Reference, control string) {
 	if v == "" {
-		l.fail(EnvConfig, fmt.Errorf("%w; set it to a rendered Bundle directory or an oci:// reference", ErrRequired))
-		return "", signing.Reference{}
+		l.fail(EnvConfig, fmt.Errorf("%w; set it to a rendered Bundle directory, an oci:// reference or a ruralz-control:// address", ErrRequired))
+		return "", signing.Reference{}, ""
 	}
 	if scheme, ok := urlScheme(v); ok {
 		switch strings.ToLower(scheme) {
@@ -547,17 +575,43 @@ func (l *loader) config(v string) (string, signing.Reference) {
 			ref, err := signing.ParseReference(v[len(scheme)+len("://"):])
 			if err != nil {
 				l.fail(EnvConfig, fmt.Errorf("%w: %w", ErrOCIReference, err))
-				return "", signing.Reference{}
+				return "", signing.Reference{}, ""
 			}
-			return "", ref
-		case "ruralz-control":
-			l.fail(EnvConfig, fmt.Errorf("%w: ruralz-control:// selects Control mode; this release serves file mode only", ErrPlanned))
+			return "", ref, ""
+		case schemeControl:
+			addr, err := controlAddress(v[len(scheme)+len("://"):])
+			if err != nil {
+				l.fail(EnvConfig, fmt.Errorf("%w: %w", ErrControlAddress, err))
+				return "", signing.Reference{}, ""
+			}
+			return "", signing.Reference{}, addr
 		default:
 			l.fail(EnvConfig, fmt.Errorf("%w: scheme %q", ErrSource, scheme))
 		}
-		return "", signing.Reference{}
+		return "", signing.Reference{}, ""
 	}
-	return l.makeAbs(EnvConfig, v), signing.Reference{}
+	return l.makeAbs(EnvConfig, v), signing.Reference{}, ""
+}
+
+// schemeControl is the scheme of Control mode.
+const schemeControl = "ruralz-control"
+
+// controlAddress checks the HOST:PORT of a ruralz-control:// address: a
+// host name or IP address, an IPv6 one in brackets, and a port from 1 to
+// 65535, with no path, query or user.
+func controlAddress(v string) (string, error) {
+	host, port, err := net.SplitHostPort(v)
+	if err != nil {
+		return "", errors.New("it needs a host and a port, an IPv6 address in brackets")
+	}
+	if host == "" || strings.ContainsFunc(host, func(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune("/?#@[]\\", r) }) {
+		return "", errors.New("its host is not a host name or IP address")
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return "", errors.New("its port is not a number from 1 to 65535")
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(n, 10)), nil
 }
 
 // ociPollInterval parses RURALZ_OCI_POLL_INTERVAL: a Go duration from
@@ -627,7 +681,7 @@ func (l *loader) trustPolicy(ctx context.Context, path, config string) *signing.
 // ruralz-control:// scheme.
 func controlMode(config string) bool {
 	scheme, ok := urlScheme(config)
-	return ok && strings.EqualFold(scheme, "ruralz-control")
+	return ok && strings.EqualFold(scheme, schemeControl)
 }
 
 // revocationFile checks RURALZ_REVOCATION_FILE, an absolute path, which a

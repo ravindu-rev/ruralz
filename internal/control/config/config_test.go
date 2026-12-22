@@ -114,6 +114,7 @@ func TestParseRefuses(t *testing.T) {
 		"a CA without its key":           {in: "keyEncryptionKeyFile: /k\nca:\n  node:\n    certFile: /c\n", want: "ca.node needs"},
 		"a trust policy not a mapping":   {in: "keyEncryptionKeyFile: /k\npluginTrustPolicy: [1]\n", want: "not a mapping"},
 		"a trust policy that is invalid": {in: "keyEncryptionKeyFile: /k\npluginTrustPolicy:\n  mode: audit\n", want: `pluginTrustPolicy.mode "audit"`},
+		"a trust policy no Node can use": {in: "keyEncryptionKeyFile: /k\npluginTrustPolicy:\n  keys: [plugins.pem]\n", want: "pluginTrustPolicy.keys[0]"},
 		"a cleartext OTLP endpoint":      {in: "keyEncryptionKeyFile: /k\ntelemetry:\n  otlp:\n    endpoint: http://otel:4317\n", want: "telemetry.otlp.endpoint"},
 		"a cleartext audit sink":         {in: "keyEncryptionKeyFile: /k\naudit:\n  otlp:\n    endpoint: grpc://sink:4317\n", want: "audit.otlp.endpoint"},
 		"a bad OTLP endpoint":            {in: "keyEncryptionKeyFile: /k\ntelemetry:\n  otlp:\n    endpoint: otel:4317\n", want: "telemetry.otlp.endpoint"},

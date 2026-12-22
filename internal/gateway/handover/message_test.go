@@ -41,8 +41,8 @@ func TestMarkers(t *testing.T) {
 // TestEncodeMessages checks each message's wire form: one JSON object on
 // its own line with the members of "Handover protocol", a null
 // activeDigest for a new process without an active Revision, the usage
-// members on accepted and usage, and watchdogUsec on accepted only while
-// the holder runs a watchdog.
+// members on accepted and usage, watchdogUsec on accepted only while the
+// holder runs a watchdog, and nodeCount only while it has a Node count.
 func TestEncodeMessages(t *testing.T) {
 	u := Usage{Connections: 3, InflightUnits: 4, BufferedBytes: 5, PluginMemoryBytes: 6, RSSBytes: 7}
 	usage := `"connections":3,"inflightUnits":4,"bufferedBytes":5,"pluginMemoryBytes":6,"rssBytes":7`
@@ -64,11 +64,21 @@ func TestEncodeMessages(t *testing.T) {
 		},
 		{name: "refused", v: refusedWire{Type: TypeRefused, Reason: ReasonBusy}, want: `{"type":"refused","reason":"busy"}`},
 		{name: "reload", v: reloadWire{Type: TypeReload, Digest: digestB}, want: `{"type":"reload","digest":"` + digestB.String() + `"}`},
-		{name: "accepted", v: acceptedMessage(u, 0), want: `{"type":"accepted",` + usage + `}`},
+		{name: "accepted", v: acceptedMessage(u, 0, nil), want: `{"type":"accepted",` + usage + `}`},
 		{
 			name: "accepted with the holder's watchdog interval",
-			v:    acceptedMessage(u, 30*time.Second),
+			v:    acceptedMessage(u, 30*time.Second, nil),
 			want: `{"type":"accepted",` + usage + `,"watchdogUsec":30000000}`,
+		},
+		{
+			name: "accepted with the published Node count",
+			v:    acceptedMessage(u, 0, &NodeCount{Count: 3}),
+			want: `{"type":"accepted",` + usage + `,"nodeCount":{"count":3}}`,
+		},
+		{
+			name: "accepted with a stale Node count of 0",
+			v:    acceptedMessage(u, 30*time.Second, &NodeCount{Stale: true}),
+			want: `{"type":"accepted",` + usage + `,"watchdogUsec":30000000,"nodeCount":{"count":0,"stale":true}}`,
 		},
 		{name: "usage", v: usageWire{Type: TypeUsage, Usage: u}, want: `{"type":"usage",` + usage + `}`},
 		{name: "listening", v: bareWire{Type: TypeListening}, want: `{"type":"listening"}`},
@@ -107,7 +117,7 @@ func TestAcceptedWatchdogRoundTrip(t *testing.T) {
 	u := Usage{Connections: 3, InflightUnits: 4, BufferedBytes: 5, PluginMemoryBytes: 6, RSSBytes: 7}
 	for _, iv := range []time.Duration{0, time.Microsecond, 30 * time.Second, time.Duration(maxWatchdogUsec) * time.Microsecond} {
 		t.Run(iv.String(), func(t *testing.T) {
-			b, err := encode(acceptedMessage(u, iv))
+			b, err := encode(acceptedMessage(u, iv, nil))
 			if err != nil {
 				t.Fatalf("encode: %v", err)
 			}
@@ -263,5 +273,37 @@ func TestRefusedError(t *testing.T) {
 		if got := o.String(); got != want {
 			t.Errorf("Outcome(%d).String() = %q, want %q", o, got, want)
 		}
+	}
+}
+
+// TestDecodeAcceptedNodeCount checks how a successor reads nodeCount: an
+// accepted without it, as a file-mode or older holder sends, or with null
+// hands over none; a published 0 is a count; and a value that is no Node
+// count breaks the protocol.
+func TestDecodeAcceptedNodeCount(t *testing.T) {
+	for _, tt := range []struct {
+		name, line string
+		want       *NodeCount
+		wantErr    error
+	}{
+		{name: "absent", line: `{"type":"accepted"}`},
+		{name: "null", line: `{"type":"accepted","nodeCount":null}`},
+		{name: "a count", line: `{"type":"accepted","connections":3,"nodeCount":{"count":40}}`, want: &NodeCount{Count: 40}},
+		{name: "a stale count", line: `{"type":"accepted","nodeCount":{"count":40,"stale":true}}`, want: &NodeCount{Count: 40, Stale: true}},
+		{name: "a published 0", line: `{"type":"accepted","nodeCount":{"count":0}}`, want: &NodeCount{}},
+		{name: "a later member", line: `{"type":"accepted","nodeCount":{"count":2,"since":"2026-12-01T12:00:00Z"}}`, want: &NodeCount{Count: 2}},
+		{name: "negative", line: `{"type":"accepted","nodeCount":{"count":-1}}`, wantErr: ErrProtocol},
+		{name: "over 32 bits", line: `{"type":"accepted","nodeCount":{"count":4294967296}}`, wantErr: ErrProtocol},
+		{name: "a number", line: `{"type":"accepted","nodeCount":40}`, wantErr: ErrProtocol},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := decode([]byte(tt.line))
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("decode = %v, want %v", err, tt.wantErr)
+			}
+			if got := m.NodeCount; err == nil && (got == nil) != (tt.want == nil) || got != nil && tt.want != nil && *got != *tt.want {
+				t.Errorf("nodeCount = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
