@@ -8,11 +8,14 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -269,19 +272,36 @@ func (r *Repository) FetchBlob(ctx context.Context, d Descriptor, limit int64) (
 	return r.fetch(ctx, "blobs", d, "", limit)
 }
 
-// fetch GETs /v2/<repository>/<kind>/<digest> through the auth client,
-// which follows redirects such as a blob store's, and reads the body
-// through SHA-256 within limit.
+// WriteBlob is FetchBlob that writes the blob to w as it arrives instead of
+// holding it in memory. The digest is known only once w has every byte, so
+// w's content counts only when WriteBlob returns nil; an error of w's is
+// ErrSink.
+func (r *Repository) WriteBlob(ctx context.Context, d Descriptor, limit int64, w io.Writer) error {
+	return r.copyTo(ctx, "blobs", d, "", limit, w)
+}
+
+// fetch is copyTo into memory.
 func (r *Repository) fetch(ctx context.Context, kind string, d Descriptor, accept string, limit int64) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := r.copyTo(ctx, kind, d, accept, limit, &buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// copyTo GETs /v2/<repository>/<kind>/<digest> through the auth client,
+// which follows redirects such as a blob store's, and copies the body to w
+// through SHA-256 within limit.
+func (r *Repository) copyTo(ctx context.Context, kind string, d Descriptor, accept string, limit int64, w io.Writer) error {
 	if limit <= 0 {
-		return nil, ErrLimit
+		return ErrLimit
 	}
 	what := kind[:len(kind)-1] + " " + d.Digest.Short()
 	if d.Digest.IsZero() {
-		return nil, fmt.Errorf("%w: %s", ErrNoDigest, kind)
+		return fmt.Errorf("%w: %s", ErrNoDigest, kind)
 	}
 	if d.Size > limit {
-		return nil, fmt.Errorf("%w: %s holds %d bytes, more than %d", ErrTooLarge, what, d.Size, limit)
+		return fmt.Errorf("%w: %s holds %d bytes, more than %d", ErrTooLarge, what, d.Size, limit)
 	}
 	ref := r.repo.Reference
 	ref.Reference = d.Digest.String()
@@ -289,54 +309,131 @@ func (r *Repository) fetch(ctx context.Context, kind string, d Descriptor, accep
 	u := (&url.URL{Scheme: "https", Host: ref.Host(), Path: "/v2/" + ref.Repository + "/" + kind + "/" + d.Digest.String()}).String()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, fmt.Errorf("signing: fetch %s: %w", what, err)
+		return fmt.Errorf("signing: fetch %s: %w", what, err)
 	}
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return nil, r.classify("fetch "+what, err)
+		return r.classify("fetch "+what, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if err := statusError(resp, "fetch "+what); err != nil {
-		return nil, err
+		return err
 	}
 	if resp.ContentLength > limit {
-		return nil, fmt.Errorf("%w: %s is %d bytes long, more than %d", ErrTooLarge, what, resp.ContentLength, limit)
+		return fmt.Errorf("%w: %s is %d bytes long, more than %d", ErrTooLarge, what, resp.ContentLength, limit)
 	}
-	var buf bytes.Buffer
-	if err := streamPlain(ctx, resp.Body, d.Digest, limit, &buf); err != nil {
+	n := &counter{w: w}
+	if err := streamPlain(ctx, resp.Body, d.Digest, limit, n); err != nil {
 		switch {
-		case errors.Is(err, ErrMismatch), errors.Is(err, ErrTooLarge):
-			return nil, fmt.Errorf("%w: %s", err, what)
+		case errors.Is(err, ErrMismatch), errors.Is(err, ErrTooLarge), errors.Is(err, ErrSink):
+			return fmt.Errorf("%w: %s", err, what)
 		case ctx.Err() != nil:
-			return nil, fmt.Errorf("signing: fetch %s: %w", what, ctx.Err())
+			return fmt.Errorf("signing: fetch %s: %w", what, ctx.Err())
 		default:
-			return nil, fmt.Errorf("%w: fetch %s: %w", ErrUnavailable, what, err)
+			return fmt.Errorf("%w: fetch %s: %w", ErrUnavailable, what, err)
 		}
 	}
-	if d.Size > 0 && int64(buf.Len()) != d.Size {
-		return nil, fmt.Errorf("%w: %s holds %d bytes, its descriptor says %d", ErrMismatch, what, buf.Len(), d.Size)
+	if d.Size > 0 && n.bytes != d.Size {
+		return fmt.Errorf("%w: %s holds %d bytes, its descriptor says %d", ErrMismatch, what, n.bytes, d.Size)
 	}
-	return buf.Bytes(), nil
+	return nil
 }
 
-// statusError maps a response that is not 200 to ErrNotFound, ErrDenied,
-// ErrUnavailable or a plain error, naming op.
+// counter counts the bytes w took.
+type counter struct {
+	w     io.Writer
+	bytes int64
+}
+
+// Write writes to w.
+func (c *counter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.bytes += int64(n)
+	return n, err
+}
+
+// Bounds of the reason a registry's error answer gives: the part of its
+// body that is read, and the part of the message that is kept.
+const (
+	maxErrorBody    = 16 << 10
+	maxErrorMessage = 256
+)
+
+// Codes of the OCI error format by which a registry that checks what it
+// serves, such as Ruralz Control's Plugin pull relay, reports content that
+// is not what its digest names or is past its limit.
+const (
+	registryDigestInvalid = "DIGEST_INVALID"
+	registrySizeInvalid   = "SIZE_INVALID"
+)
+
+// statusError maps a response that is not 200 to ErrMismatch or
+// ErrTooLarge when its OCI error code says so, else by its status to
+// ErrNotFound, ErrDenied, ErrUnavailable or a plain error, naming op and
+// the code and message of the answer's first OCI error.
 func statusError(resp *http.Response, op string) error {
-	switch code := resp.StatusCode; {
-	case code == http.StatusOK:
+	status := resp.StatusCode
+	if status == http.StatusOK {
 		return nil
-	case code == http.StatusNotFound:
-		return fmt.Errorf("%w: %s: response status %d", ErrNotFound, op, code)
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return fmt.Errorf("%w: %s: response status %d", ErrDenied, op, code)
-	case code == http.StatusTooManyRequests || code >= 500:
-		return fmt.Errorf("%w: %s: response status %d", ErrUnavailable, op, code)
-	default:
-		return fmt.Errorf("signing: %s: unexpected response status %d", op, code)
 	}
+	code, reason := errorReason(resp.Body)
+	detail := fmt.Sprintf("%s: response status %d", op, status)
+	if reason != "" {
+		detail += ": " + reason
+	}
+	switch {
+	case code == registryDigestInvalid:
+		return fmt.Errorf("%w: %s", ErrMismatch, detail)
+	case code == registrySizeInvalid:
+		return fmt.Errorf("%w: %s", ErrTooLarge, detail)
+	case status == http.StatusNotFound:
+		return fmt.Errorf("%w: %s", ErrNotFound, detail)
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return fmt.Errorf("%w: %s", ErrDenied, detail)
+	case status == http.StatusTooManyRequests || status >= 500:
+		return fmt.Errorf("%w: %s", ErrUnavailable, detail)
+	default:
+		return fmt.Errorf("signing: %s", detail)
+	}
+}
+
+// errorReason reads the first error of an OCI error answer: its code, and
+// "CODE: message" with everything but printable ASCII dropped; empty for a
+// body of any other form.
+func errorReason(body io.Reader) (code, reason string) {
+	b, err := io.ReadAll(io.LimitReader(body, maxErrorBody))
+	if err != nil {
+		return "", ""
+	}
+	var answer struct {
+		Errors []struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(b, &answer) != nil || len(answer.Errors) == 0 {
+		return "", ""
+	}
+	printable := func(s string) string {
+		s = strings.Map(func(r rune) rune {
+			if r < ' ' || r > '~' {
+				return -1
+			}
+			return r
+		}, s)
+		return strings.TrimSpace(s[:min(len(s), maxErrorMessage)])
+	}
+	code = printable(answer.Errors[0].Code)
+	reason = code
+	if m := printable(answer.Errors[0].Message); m != "" && code != "" {
+		reason += ": " + m
+	} else {
+		reason += m
+	}
+	return code, reason
 }
 
 // Referrers returns up to limit descriptors of the manifests whose
@@ -471,9 +568,9 @@ func (r *Repository) classify(op string, err error) error {
 	}
 }
 
-// within runs fn under a deadline of d on the repository's clock; the
+// Within runs fn under a deadline of d on the repository's clock; the
 // context's cause is ErrTimeout once it passes.
-func (r *Repository) within(ctx context.Context, d time.Duration, fn func(ctx context.Context) error) error {
+func (r *Repository) Within(ctx context.Context, d time.Duration, fn func(ctx context.Context) error) error {
 	cctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	t := r.clk.AfterFunc(d, func() { cancel(ErrTimeout) })

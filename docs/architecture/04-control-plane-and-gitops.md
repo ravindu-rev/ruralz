@@ -149,13 +149,33 @@ The scheme of `ruralzd`'s `RURALZ_CONFIG` selects the mode: `ruralz-control://` 
 | `RURALZ_CONFIG` as a path | A source Bundle directory, rendered with the process environment and no overlay, or a rendered one-file Bundle ([Rendered Bundle](02-configuration-model.md#rendered-bundle)) | File |
 | `RURALZ_ENROLLMENT_TOKEN_FILE` | The `ruralz node token` output, or in Kubernetes the pod's projected service account token, which an `enrollment.serviceAccounts[]` entry admits ([Enrollment and mTLS](#enrollment-and-mtls)); used until `${RURALZ_DATA_DIR}/identity/` holds a valid identity, and again when Ruralz Control refuses that identity with `RZ-CP-003` | Control |
 | `RURALZ_TRUST_POLICY_FILE` | The Node's Environment and its OCI Revision and Plugin trust policies, in a YAML file read through the restricted YAML profile, JSON accepted, whose unknown key or invalid content refuses start ([Signed Revisions and Plugin artifacts](08-security-and-identity.md#signed-revisions-and-plugin-artifacts)); unset means an empty policy, so `enforce` rejects every signed pull | File |
-| `RURALZ_REGISTRY_AUTH_FILE` | Registry credentials in the container credential file format, each sent only to its host; in Control mode Nodes pull Plugins through Ruralz Control's [Plugin pull relay](#plugin-pull-relay) instead, so each artifact leaves the registry once per deployment ([OCI artifact](05-wasm-plugin-system.md#oci-artifact)) | File |
+| `RURALZ_REGISTRY_AUTH_FILE` | Registry credentials in the container credential file format, each sent only to its host; in Control mode Nodes pull Plugins through Ruralz Control's [Plugin pull relay](#plugin-pull-relay) instead, so each artifact leaves the registry once per replica ([OCI artifact](05-wasm-plugin-system.md#oci-artifact)) | File |
 
 In Control mode, Plugin trust arrives only in anchor sets, and a set `RURALZ_TRUST_POLICY_FILE` is refused at start.
 
 ### Plugin pull relay
 
-In Control mode, Nodes pull Plugin artifacts from Ruralz Control: a read-only OCI distribution pull API on 8091 serves enrolled Nodes manifests, blobs and referrers by digest, and `oras-go` reads it like any registry. Ruralz Control fetches each artifact and its signature referrers only from a registry of the `registries[]` allowlist, with the credentials bound to that host ([process configuration](#process-configuration)), and keeps them in a disk cache under `${RURALZ_DATA_DIR}`, keyed by digest, that evicts digests no retained Revision references; the cache counts in the Control Store volume ([Capacity planning](../operations/03-capacity-planning.md)). Nodes verify every relayed artifact's digest and signature as they verify a registry pull.
+In Control mode, Nodes pull Plugin and policy artifacts from Ruralz Control. Every replica serves a read-only OCI distribution pull API under `/v2/` on 8091, which `oras-go` reads like any registry: `GET` and `HEAD` of manifests, of blobs and of an artifact's referrers, each by digest and never by tag. A request needs a Node certificate that passes the Control Stream's own admission check, else it ends with 401 and `RZ-CP-003`, and reaches only the artifacts that recorded Revisions of the Node's Environment name, with their signatures. The relay checks the digest and size of every object and no signature: Nodes verify every relayed artifact's digest and signature as they verify a registry pull, so a faulty relay can fail a pull and never change what a Node runs.
+
+A Node asks for the repository named by the artifact's registry, then its repository. The registry is one path component, its port after an underscore, since a repository name holds no colon: `registry.example.com:5000/team/geo` is `registry.example.com_5000/team/geo`. An IPv6 address is written as its eight groups of four hexadecimal digits, joined by hyphens after `ipv6__`.
+
+- **Fetches.** A replica fetches an object at the first request for it, only from a registry of the `registries[]` allowlist with the credentials bound to that host ([process configuration](#process-configuration)), under the size and time limits of a Node's own pull ([OCI artifact](05-wasm-plugin-system.md#oci-artifact)). Requests for one object share one fetch, which outlives the request that started it, so an artifact leaves the registry once per replica, however many Nodes pull it. A replica has at most 8 registry requests in flight (target), and a failed fetch answers every request for its object for 5 s (target) before the registry is asked again.
+- **Signatures.** A signature attached after its Revision was recorded still reaches Nodes: a listing of an artifact's signature referrers older than 1 minute (target) is asked for again, and the last one answers while the registry does not.
+- **Cache.** `${RURALZ_DATA_DIR}/relay/` holds each object in a file named by its digest, and the last listing of each artifact's signatures. A replica hashes a file an earlier process wrote before serving it, and fetches one that does not match again. After each change of the artifacts recorded Revisions name, and every hour (target), it evicts whatever none of them leads to, and it evicts nothing while a Revision's record cannot be read. The cache counts in the Control Store volume ([Capacity planning](../operations/03-capacity-planning.md)) and in no backup: an empty replica fills it from the registry.
+
+Failures use the OCI error format and keep the meaning they have in a pull from the registry itself, so the Node's pull ends with the same error:
+
+| Condition | Status | OCI error code |
+|---|---|---|
+| No Node certificate, or one the Control Stream refuses | 401 | `UNAUTHORIZED`, its message naming `RZ-CP-003` |
+| A repository, manifest or blob no recorded Revision of the Environment names, or the registry no longer holds | 404 | `NAME_UNKNOWN`, `MANIFEST_UNKNOWN`, `BLOB_UNKNOWN` |
+| A registry outside the allowlist, or one that refuses the credentials | 403 | `DENIED` |
+| Content that does not hash to its digest | 502 | `DIGEST_INVALID` |
+| Content above its size limit | 502 | `SIZE_INVALID` |
+| The registry or the replica's Control Store does not answer; referrers of an artifact this replica does not know | 503 | `UNAVAILABLE` |
+| Another method, or a path outside the pull API, such as a tag listing | 405, 404 | `UNSUPPORTED` |
+
+Referrers of an unknown artifact are unavailable, never an empty list: a client reads an empty list, and a 404, as an unsigned artifact, while another replica may already hold the Revision. `ruralz_control_relay_requests_total`, `ruralz_control_relay_fetches_total` and `ruralz_control_relay_cache_bytes` measure the relay ([Observability](10-observability.md#control-plane-observability)).
 
 ## GitOps model
 

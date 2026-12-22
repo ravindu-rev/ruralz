@@ -551,6 +551,9 @@ Ruralz Control (Planned (M2)) exports signals like a Node, with the same aggrega
 | `ruralz_control_auth_failures_total` | Counter | events | none | R | Sign-in failures over the cap |
 | `ruralz_control_leader_info` | Gauge | info | none | R | Raft leader or `postgres` lease holder |
 | `ruralz_control_leader_contact_age_seconds` | Gauge | seconds | none | R | Staleness: stale above one election timeout ([fencing](04-control-plane-and-gitops.md#fencing-stale-replicas)) |
+| `ruralz_control_relay_requests_total` | Counter | requests | `kind`, `result` | R | manifest, blob, referrers; served, refused, failed: Nodes' requests to the [Plugin pull relay](04-control-plane-and-gitops.md#plugin-pull-relay) |
+| `ruralz_control_relay_fetches_total` | Counter | fetches | `kind`, `result` | R | fetched, not_found, denied, unavailable, invalid: the relay's registry requests |
+| `ruralz_control_relay_cache_bytes` | Gauge | bytes | none | R | The relay's disk cache, s_relay of [Capacity planning](../operations/03-capacity-planning.md) |
 | `ruralz_control_retired_info` | Gauge | info | none | R | 1 while this replica or relay holds a retirement record naming its own deployment and has stopped serving ([Backup, restore and `postgres`](04-control-plane-and-gitops.md#backup-restore-and-postgres)) |
 | `ruralz_control_raft_commit_duration_seconds` | Histogram, request | seconds | none | R | Raft commit time |
 | `ruralz_control_config_reloads_total` | Counter | reloads | `result` | R | applied, refused: [process configuration](04-control-plane-and-gitops.md#process-configuration) reloads, a refused file keeping the previous settings |

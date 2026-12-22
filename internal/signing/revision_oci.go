@@ -109,7 +109,7 @@ func PullRevision(ctx context.Context, repo *Repository, m Descriptor, o PullOpt
 		m.MediaType = MediaTypeImageManifest
 	}
 	var out *PulledRevision
-	err := repo.within(ctx, FetchTimeout, func(ctx context.Context) error {
+	err := repo.Within(ctx, FetchTimeout, func(ctx context.Context) error {
 		raw, err := repo.FetchManifest(ctx, m)
 		if err != nil {
 			return contentFailure(err)

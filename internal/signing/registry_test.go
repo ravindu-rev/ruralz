@@ -4,6 +4,7 @@
 package signing
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -588,7 +589,7 @@ func TestWithinTimesOut(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		done <- r.within(t.Context(), 10*time.Second, func(ctx context.Context) error {
+		done <- r.Within(t.Context(), 10*time.Second, func(ctx context.Context) error {
 			_, err := r.Resolve(ctx, "prod")
 			return err
 		})
@@ -599,12 +600,95 @@ func TestWithinTimesOut(t *testing.T) {
 	clk.Advance(10 * time.Second)
 	err = <-done
 	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("within = %v, want ErrTimeout", err)
+		t.Fatalf("Within = %v, want ErrTimeout", err)
 	}
 	// A call that ends in time keeps its own result.
 	s.Intercept(nil)
-	err = r.within(t.Context(), 10*time.Second, func(context.Context) error { return io.EOF })
+	err = r.Within(t.Context(), 10*time.Second, func(context.Context) error { return io.EOF })
 	if !errors.Is(err, io.EOF) || errors.Is(err, ErrTimeout) {
-		t.Fatalf("within = %v, want io.EOF", err)
+		t.Fatalf("Within = %v, want io.EOF", err)
+	}
+}
+
+// failingWriter takes room bytes, then fails, as a full disk does.
+type failingWriter struct{ room int }
+
+// Write takes p while there is room.
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if len(p) > w.room {
+		return 0, io.ErrShortWrite
+	}
+	w.room -= len(p)
+	return len(p), nil
+}
+
+func TestWriteBlob(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	r := newRepo(t, s, nil)
+	ctx := t.Context()
+	content := []byte(strings.Repeat("w", 100<<10))
+	_, ld := artifact(ctx, t, r, "prod", content)
+
+	var got bytes.Buffer
+	if err := r.WriteBlob(ctx, ld, MaxArtifactBytes, &got); err != nil || !bytes.Equal(got.Bytes(), content) {
+		t.Fatalf("WriteBlob wrote %d bytes, %v, want the %d of the blob", got.Len(), err, len(content))
+	}
+	if err := r.WriteBlob(ctx, ld, int64(len(content))-1, io.Discard); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("over the limit: %v, want ErrTooLarge", err)
+	}
+	// A destination that fails is neither the registry's nor the blob's
+	// fault.
+	if err := r.WriteBlob(ctx, ld, MaxArtifactBytes, &failingWriter{room: 40 << 10}); !errors.Is(err, ErrSink) || errors.Is(err, ErrUnavailable) {
+		t.Errorf("a destination that fails: %v, want ErrSink", err)
+	}
+	s.Tamper(ld.Digest.String(), []byte(strings.Repeat("W", 100<<10)))
+	if err := r.WriteBlob(ctx, ld, MaxArtifactBytes, io.Discard); !errors.Is(err, ErrMismatch) {
+		t.Errorf("tampered blob: %v, want ErrMismatch", err)
+	}
+}
+
+// TestErrorAnswersNameTheirReason reads the OCI error format: a registry
+// that found its content wrong or too large says so by code, whatever the
+// status, and every error carries the registry's first code and message.
+func TestErrorAnswersNameTheirReason(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	r := newRepo(t, s, nil)
+	d := Descriptor{MediaType: MediaTypeImageManifest, Digest: revision.Sum([]byte("x")), Size: 1}
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       error
+		text       string
+	}{
+		{"digest", `{"errors":[{"code":"DIGEST_INVALID","message":"other content"}]}`, http.StatusBadGateway, ErrMismatch, "DIGEST_INVALID: other content"},
+		{"size", `{"errors":[{"code":"SIZE_INVALID","message":"too long"}]}`, http.StatusBadGateway, ErrTooLarge, "SIZE_INVALID: too long"},
+		{"denied", `{"errors":[{"code":"DENIED","message":"ghcr.io is not in registries[]"},{"code":"X"}]}`, http.StatusForbidden, ErrDenied, "DENIED: ghcr.io is not in registries[]"},
+		{"unknown", `{"errors":[{"code":"MANIFEST_UNKNOWN"}]}`, http.StatusNotFound, ErrNotFound, "MANIFEST_UNKNOWN"},
+		{"message alone", `{"errors":[{"message":"busy"}]}`, http.StatusServiceUnavailable, ErrUnavailable, "503: busy"},
+		{"control characters", `{"errors":[{"code":"DENIED","message":"a\u001b[31m\nb\u00e9"}]}`, http.StatusForbidden, ErrDenied, "DENIED: a[31mb"},
+		{"no error format", `{"error":"no"}`, http.StatusBadGateway, ErrUnavailable, "response status 502"},
+		{"no JSON", `<html>`, http.StatusNotFound, ErrNotFound, "response status 404"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+				return true
+			})
+			_, err := r.FetchManifest(t.Context(), d)
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.text) {
+				t.Errorf("FetchManifest = %v, want %v with %q", err, tc.want, tc.text)
+			}
+		})
+	}
+	// A long message is cut.
+	s.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"errors":[{"code":"DENIED","message":"`+strings.Repeat("m", 5000)+`"}]}`)
+		return true
+	})
+	if _, err := r.FetchManifest(t.Context(), d); !errors.Is(err, ErrDenied) || strings.Count(err.Error(), "m") > maxErrorMessage+20 {
+		t.Errorf("a long message: %v", err)
 	}
 }

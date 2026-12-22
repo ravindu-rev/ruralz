@@ -4,15 +4,16 @@
 // Package replicadir is the data directory of a Ruralz Control replica,
 // RURALZ_DATA_DIR (docs/architecture/04-control-plane-and-gitops.md
 // "Certificates and replica join"). Beside the Control Store, which
-// internal/controlstore/raft keeps in raft/, snapshots/ and content/, it
-// holds the replica's server ID, its advertised peer address, the peer a
-// joined replica reports to until it knows the leader, and the replica's
-// local keys and certificates: the 8092 peer credential with the peer CA,
-// the 8091 server credential and, unless process configuration supplies
-// one, the 8090 credential. Keys are ECDSA P-256 PKCS #8 files readable
-// only by their user, and never leave the host; ruralz control serve and
-// ruralz control join write it, the latter only while it holds no peer
-// certificate.
+// internal/controlstore/raft keeps in raft/, snapshots/ and content/, and
+// the Plugin pull relay's cache, which internal/control/relay keeps in
+// relay/, it holds the replica's server ID, its advertised peer address,
+// the peer a joined replica reports to until it knows the leader, and the
+// replica's local keys and certificates: the 8092 peer credential with the
+// peer CA, the 8091 server credential and, unless process configuration
+// supplies one, the 8090 credential. Keys are ECDSA P-256 PKCS #8 files
+// readable only by their user, and never leave the host; ruralz control
+// serve and ruralz control join write it, the latter only while it holds no
+// peer certificate.
 package replicadir
 
 import (

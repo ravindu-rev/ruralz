@@ -337,7 +337,31 @@ const (
 	ControlAuthFailuresTotal         = "ruralz_control_auth_failures_total"
 	ControlAuditEventsTotal          = "ruralz_control_audit_events_total"
 	ControlAuditExportLagEntries     = "ruralz_control_audit_export_lag_entries"
+	ControlRelayRequestsTotal        = "ruralz_control_relay_requests_total"
+	ControlRelayFetchesTotal         = "ruralz_control_relay_fetches_total"
+	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
 )
+
+// RelayKinds returns the kind values of the ruralz_control_relay_*
+// counters in label order: the objects the Plugin pull relay serves and
+// fetches (docs/architecture/04-control-plane-and-gitops.md "Plugin pull
+// relay").
+func RelayKinds() []string { return []string{"manifest", "blob", "referrers"} }
+
+// RelayRequestResults returns the result values of
+// ruralz_control_relay_requests_total in label order: the object was sent;
+// the Node, the name or the digest was refused; or the relay could not get
+// the object.
+func RelayRequestResults() []string { return []string{"served", "refused", "failed"} }
+
+// RelayFetchResults returns the result values of
+// ruralz_control_relay_fetches_total in label order: the registry sent the
+// object; holds none; refused the relay's credentials or is not in the
+// allowlist; could not answer; or sent content that is not what its digest
+// names or is past its limit.
+func RelayFetchResults() []string {
+	return []string{"fetched", "not_found", "denied", "unavailable", "invalid"}
+}
 
 // ControlOperations returns the operation registry of the REST API
 // (docs/architecture/04-control-plane-and-gitops.md "API summary"), the
@@ -388,6 +412,9 @@ func ControlFamilies() []Family {
 		{ControlAuthFailuresTotal, Counter, BoundsNone, "{events}", nil, ClassListener, false},
 		{ControlAuditEventsTotal, Counter, BoundsNone, "{events}", []Label{{Name: "action", Values: ControlAuditActions()}, {Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{ControlAuditExportLagEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
+		{ControlRelayRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayRequestResults()}}, ClassListener, false},
+		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
+		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
 	}
 }
 

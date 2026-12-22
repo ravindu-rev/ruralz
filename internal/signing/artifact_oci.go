@@ -191,7 +191,7 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 	signature := func(err error) error { return errcode.Wrap(cmp.Or(o.SignatureCode, o.Code), err) }
 	size := func(err error) error { return errcode.Wrap(cmp.Or(o.SizeCode, o.Code), err) }
 	var out *PulledArtifact
-	err := repo.within(ctx, FetchTimeout, func(ctx context.Context) error {
+	err := repo.Within(ctx, FetchTimeout, func(ctx context.Context) error {
 		raw, err := repo.FetchManifest(ctx, m)
 		if err != nil {
 			if errors.Is(err, ErrMismatch) || errors.Is(err, ErrTooLarge) {
