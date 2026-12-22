@@ -82,7 +82,7 @@ Deadlines the Go runtime enforces on sockets stay on real time in that build: `h
 
 ### Required properties
 
-Each property is a `testing.F` target, with no property library, whose seeds the `unit` job runs. `test/property` holds one target per row, each landing with the work it covers and due by its milestone's exit, driving the real packages end to end: the loader through `internal/config/pipeline` to the Revision; the CLI commands in process wherever a property names an exit code; the `ratelimit` Filter on N simulated Nodes over one shared State Store; and `internal/gateway/source`, `reload` and `lkg` together. The per-package targets stay as unit-level properties.
+Each property is a `testing.F` target, with no property library, whose seeds the `unit` job runs. `test/property` holds one target per row, each landing with the work it covers and due by its milestone's exit, driving the real packages end to end: the loader through `internal/config/pipeline` to the Revision; the CLI commands in process wherever a property names an exit code; the `ratelimit` Filter on N simulated Nodes over one shared State Store; the Rollout engine of `internal/control/rollout` over a Control Store in memory, with Clusters of simulated Nodes; and `internal/gateway/source`, `reload` and `lkg` together. The per-package targets stay as unit-level properties.
 
 | Area | Property | Source | Milestone |
 |---|---|---|---|
@@ -100,6 +100,21 @@ Each property is a `testing.F` target, with no property library, whose seeds the
 | Last-Known-Good, file mode | Under random renders, failures at every gate step, failed or interrupted candidate writes, restarts and handovers: a Revision becomes the candidate and Last-Known-Good only by activation, only the lock holder writes, and boot takes a valid Bundle, else a verified Last-Known-Good, else stays not ready | Pack section 8.2, [Last-Known-Good files](../architecture/03-data-plane.md#last-known-good-files), [Validation gate](../operations/02-zero-downtime-upgrades-and-hot-reload.md#validation-gate) | M1 |
 
 A registry in `test/property` maps each row's Area to its target. A row's Milestone cell is `Planned (Mn)` until milestone Mn exits, then `Mn`. `TestRequiredProperties` reads the current milestone from the first milestone section of the [Roadmap](../roadmap/01-roadmap-and-milestones.md), and fails when a row of an exited milestone, one before the current, has no registered target, in either form; when a bare `Mn` names a milestone that has not exited; when a registered target does not exist; or when a registered Area names no row. A milestone therefore cannot exit, which removes its roadmap section, until every one of its rows has a target.
+
+The Rollout target reads the state table from the documents themselves, pack section 8.3 and Figure 3 of [Rollout states](../architecture/04-control-plane-and-gitops.md#rollout-states), so it also fails when these two disagree. Each input is a history: one Cluster or two, each of up to 40 Nodes at the start, their `spec.rollout`, and a script of what Nodes, operators, builds, gates and leaders do. The target judges every commit of the engine as it happens, by the records, by what the Nodes reported and by what the simulation knows, never by the engine's own tables:
+
+| Judged | Rule |
+|---|---|
+| Transitions | Each one is in the table and happens for the reason its arrow gives, and the record of a terminal Rollout never changes |
+| Active Rollouts | A Cluster has at most one |
+| Plans | A Rollout dispatches with its approvals, to the members there are, in the order of the stable hash, its canary set first |
+| Batches | One goes out, and a Rollout completes, once every Node of those before acknowledged the Revision, is quarantined or left, and their gate windows ended |
+| Deliveries | Only `canary` and `progressing` deliver the Revision, in `canary` to the canary set alone, and only a revert delivers the previous one |
+| Failed canaries | A Rollout that failed in `canary` goes on only when an operator resumes it |
+| Promoted digest | It is the Revision of the Rollout that completed last, so it changes only as a Rollout completes |
+| The end | Once every Node answers, each Rollout ends in a terminal state or pauses for an operator, and the next sound change reaches every Node |
+
+Its seeds are named histories. The target fails when one of them no longer takes the arrows it names, and `TestRolloutTableReached` when together they do not name every arrow of the table. `TestRolloutWatchCatches` commits each violation by hand and fails when the target does not catch it.
 
 The Token Budget target's seeds include the scenario of SM-10 ([Success metrics](../vision/01-vision-and-positioning.md#success-metrics)), on which it also checks that overshoot stays at or below 1% of B (hypothesis).
 
