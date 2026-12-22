@@ -296,6 +296,46 @@ func TestDialVerifiesPeer(t *testing.T) {
 	}
 }
 
+// TestConfigDial: a replica opens every connection to another through
+// Config.Dial, those of raft and those of the other classes, so a test that
+// refuses them cuts the replica off.
+func TestConfigDial(t *testing.T) {
+	c := newCluster(t)
+	refused := errors.New("the test cut the replica off")
+	var mu sync.Mutex
+	var cut bool
+	dialed := map[string]bool{}
+	c.tweak = func(cfg *Config) {
+		from := cfg.Address
+		cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if cut {
+				return nil, refused
+			}
+			dialed[from+" to "+address] = true
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		}
+	}
+	r1 := c.bootstrap()
+	r2 := c.join("r2")
+	mu.Lock()
+	for _, want := range []string{r1.addr + " to " + r2.addr, r2.addr + " to " + r1.addr} {
+		if !dialed[want] {
+			t.Errorf("no connection of %s went through Config.Dial: %v", want, dialed)
+		}
+	}
+	cut = true
+	mu.Unlock()
+	follower := others([]*replica{r1, r2}, c.leader())[0]
+	if conn, err := follower.store.DialLeader(waitCtx(t)); !errors.Is(err, refused) {
+		if err == nil {
+			_ = conn.Close()
+		}
+		t.Errorf("DialLeader of a replica cut off = %v, want %v", err, refused)
+	}
+}
+
 // waitCtx bounds a test step.
 func waitCtx(t *testing.T) context.Context {
 	t.Helper()

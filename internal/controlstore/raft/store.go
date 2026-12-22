@@ -67,6 +67,10 @@ type Config struct {
 	Address string
 	// Listener is the bound 8092 listener; the store closes it.
 	Listener net.Listener
+	// Dial opens the TCP connections to other replicas' 8092, of every
+	// class; nil is a net.Dialer. A test that cuts a replica off from the
+	// others replaces it.
+	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// TLS supplies the peer certificate and peer CA pool.
 	TLS TLSSource
 	// Bootstrap starts a single-voter cluster on an empty Control Store:
@@ -296,6 +300,9 @@ func (s *Store) open() error {
 		controlstore.ClassForward: s.cfg.ForwardHandler,
 		controlstore.ClassJoin:    s.cfg.JoinHandler,
 	})
+	if s.cfg.Dial != nil {
+		s.trans.connect = s.cfg.Dial
+	}
 	s.nt = hraft.NewNetworkTransportWithConfig(&hraft.NetworkTransportConfig{Stream: newStreamLayer(s.trans), MaxPool: 3, MaxRPCsInFlight: maxRPCsInFlight, Timeout: ioTimeout, Logger: rlog})
 	existing, err := hraft.HasExistingState(s.logs, s.logs, s.snaps)
 	if err != nil {
