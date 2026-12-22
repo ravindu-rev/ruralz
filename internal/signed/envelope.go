@@ -11,7 +11,8 @@
 // assignments, promotions, revocation entries, high-water marks, backup
 // manifests and Node revocation lists; only the offline trust root signs
 // anchor sets, the root links that extend its chain and retirement
-// records. Ruralz Control signs, Nodes and the CLI verify, and
+// records; and a Node signs its answers to revocation updates with its
+// enrollment key. Ruralz Control signs, Nodes and the CLI verify, and
 // ruralz trust sign signs for the root offline.
 package signed
 

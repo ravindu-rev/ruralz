@@ -1,0 +1,255 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package controlstream
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"connectrpc.com/connect"
+
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
+	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
+)
+
+// refuseStream is a stream handler no test expects to run.
+func refuseStream(context.Context, Peer, ServerStream) error {
+	return errors.New("the stream handler ran")
+}
+
+func TestEnroll(t *testing.T) {
+	var source string
+	s := serve(t, handlerFuncs{stream: refuseStream, enroll: func(_ context.Context, from string, req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
+		source = from
+		if req.GetToken() != "good" {
+			return nil, errcode.Errorf(CodeToken, "the token is not valid")
+		}
+		return &controlv1.EnrollResponse{Cluster: "prod", CertificateChain: [][]byte{[]byte("leaf")}}, nil
+	}})
+	c := s.client(t, nil)
+	resp, err := c.Enroll(t.Context(), &controlv1.EnrollRequest{Token: "good", NodeId: testNode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetCluster() != "prod" || len(resp.GetCertificateChain()) != 1 {
+		t.Errorf("Enroll = %v, want the handler's response", resp)
+	}
+	if !strings.HasPrefix(source, "127.0.0.1:") {
+		t.Errorf("source = %q, want the caller's address", source)
+	}
+	_, err = c.Enroll(t.Context(), &controlv1.EnrollRequest{Token: "used"})
+	if code, _ := errcode.CodeOf(err); code != CodeToken {
+		t.Errorf("Enroll with a refused token = %v, want %s", err, CodeToken)
+	}
+}
+
+func TestEnrollRequestIsCapped(t *testing.T) {
+	called := false
+	s := serve(t, handlerFuncs{stream: refuseStream, enroll: func(context.Context, string, *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
+		called = true
+		return &controlv1.EnrollResponse{}, nil
+	}})
+	_, err := s.client(t, nil).Enroll(t.Context(), &controlv1.EnrollRequest{Csr: make([]byte, MaxEnrollBytes)})
+	if err == nil || called {
+		t.Errorf("Enroll of more than %d bytes = %v, handler ran %t; want a refusal before the handler", MaxEnrollBytes, err, called)
+	}
+}
+
+func TestStreamCarriesMessagesBothWays(t *testing.T) {
+	var peer Peer
+	s := serve(t, handlerFuncs{stream: func(_ context.Context, p Peer, ss ServerStream) error {
+		peer = p
+		for {
+			m, err := ss.Receive()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			switch m.GetMessage().(type) {
+			case *controlv1.StreamRequest_Hello:
+				err = ss.Send(&controlv1.StreamResponse{Message: &controlv1.StreamResponse_Snapshot{Snapshot: &controlv1.Snapshot{Chunk: make([]byte, MaxChunkBytes)}}})
+			default:
+				err = ss.Send(&controlv1.StreamResponse{Message: &controlv1.StreamResponse_HeartbeatReply{HeartbeatReply: &controlv1.HeartbeatReply{}}})
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}})
+	st, err := s.client(t, s.nodeCertificate(t)).Open(t.Context(), &controlv1.Hello{BinaryVersion: "0.2.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m, err := st.Receive()
+	if err != nil || len(m.GetSnapshot().GetChunk()) != MaxChunkBytes {
+		t.Fatalf("the first message = %v, want a full Snapshot chunk", err)
+	}
+	if err := st.Send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_Heartbeat{Heartbeat: &controlv1.Heartbeat{Ready: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := st.Receive(); err != nil || m.GetHeartbeatReply() == nil {
+		t.Fatalf("the second message = %v, %v, want a HeartbeatReply", m, err)
+	}
+	if peer.Cluster != "prod" || peer.NodeID != testNode || peer.Certificate == nil {
+		t.Errorf("peer = %+v, want the certificate's Node", peer)
+	}
+}
+
+func TestStreamErrorReachesTheNode(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"node.id taken", errcode.Errorf(CodeNodeTaken, "another stream holds it"), CodeNodeTaken},
+		{"revoked", errcode.Errorf(CodeIdentity, "the Node is revoked"), CodeIdentity},
+		{"no leader", errcode.Errorf(CodeNoLeader, "no leader"), CodeNoLeader},
+		{"shed", errcode.Errorf(CodeShed, "retry later"), CodeShed},
+		{"without a code", errors.New("secret detail"), ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := serve(t, handlerFuncs{stream: func(context.Context, Peer, ServerStream) error { return c.err }})
+			st, err := s.client(t, s.nodeCertificate(t)).Open(t.Context(), &controlv1.Hello{})
+			if err == nil {
+				defer st.Close()
+				_, err = st.Receive()
+			}
+			if code, _ := errcode.CodeOf(err); err == nil || code != c.want {
+				t.Errorf("the stream ended with %v, want code %q", err, c.want)
+			}
+			if c.want == "" && strings.Contains(err.Error(), "secret detail") {
+				t.Errorf("an error without a code reached the Node: %v", err)
+			}
+		})
+	}
+}
+
+func TestStreamEnds(t *testing.T) {
+	s := serve(t, handlerFuncs{stream: func(context.Context, Peer, ServerStream) error { return nil }})
+	st, err := s.client(t, s.nodeCertificate(t)).Open(t.Context(), &controlv1.Hello{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Receive(); !errors.Is(err, io.EOF) {
+		t.Errorf("Receive after the handler returned = %v, want io.EOF", err)
+	}
+	for range 100 {
+		if err = st.Send(&controlv1.StreamRequest{}); err != nil {
+			break
+		}
+	}
+	if !errors.Is(err, ErrStreamEnded) {
+		t.Errorf("Send after the stream ended = %v, want ErrStreamEnded", err)
+	}
+}
+
+func TestStreamNeedsANodeCertificate(t *testing.T) {
+	s := serve(t, handlerFuncs{stream: refuseStream})
+	replica, err := url.Parse("urn:ruralz:replica:" + testNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cert := range map[string]*tls.Certificate{
+		"no certificate": nil, "a certificate naming no Node": s.node.issue(t, x509.ExtKeyUsageClientAuth, replica),
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, err := s.client(t, cert).Open(t.Context(), &controlv1.Hello{})
+			if err == nil {
+				defer st.Close()
+				_, err = st.Receive()
+			}
+			if code, _ := errcode.CodeOf(err); code != CodeIdentity {
+				t.Errorf("Stream = %v, want %s", err, CodeIdentity)
+			}
+		})
+	}
+}
+
+func TestClientRefusesAnotherServerCA(t *testing.T) {
+	s := serve(t, handlerFuncs{enroll: func(context.Context, string, *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
+		return &controlv1.EnrollResponse{}, nil
+	}})
+	other := newAuthority(t, "another CA")
+	pins := []string{other.pin()}
+	c, err := NewClient(ClientOptions{Address: s.addr, ServerCAs: func() []string { return pins }, Clock: clocktest.New(testTime())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Enroll(t.Context(), &controlv1.EnrollRequest{}); err == nil {
+		t.Error("Enroll reached a server whose CA is not pinned")
+	}
+	pins = append(pins, s.serverCA.pin())
+	if _, err := c.Enroll(t.Context(), &controlv1.EnrollRequest{}); err != nil {
+		t.Errorf("Enroll after the pin was added = %v", err)
+	}
+}
+
+func TestOnlyGRPCIsServed(t *testing.T) {
+	_, h := NewHandler(handlerFuncs{})
+	for _, contentType := range []string{"application/json", "application/proto", "application/grpc-web", ""} {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, controlv1connect.ControlStreamEnrollProcedure, bytes.NewReader(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", contentType)
+		w := &recorder{h: http.Header{}}
+		h.ServeHTTP(w, r)
+		if w.status != http.StatusUnsupportedMediaType {
+			t.Errorf("Content-Type %q = status %d, want 415", contentType, w.status)
+		}
+	}
+}
+
+// recorder keeps a response's status.
+type recorder struct {
+	h      http.Header
+	status int
+}
+
+func (r *recorder) Header() http.Header         { return r.h }
+func (r *recorder) Write(b []byte) (int, error) { return len(b), nil }
+func (r *recorder) WriteHeader(status int)      { r.status = status }
+
+func TestOneGRPCCodePerCode(t *testing.T) {
+	want := map[string]connect.Code{
+		CodeToken: connect.CodeUnauthenticated, CodeNodeTaken: connect.CodeAlreadyExists, CodeIdentity: connect.CodePermissionDenied,
+		CodeNoLeader: connect.CodeUnavailable, CodeShed: connect.CodeUnavailable, "RZ-CP-013": connect.CodeInternal,
+	}
+	for code, grpc := range want {
+		if got := connect.CodeOf(toWire(errcode.Errorf(code, "detail"))); got != grpc {
+			t.Errorf("gRPC code of %s = %v, want %v", code, got, grpc)
+		}
+	}
+	if toWire(nil) != nil {
+		t.Error("no error became one")
+	}
+	canceled := connect.NewError(connect.CodeCanceled, errors.New("gone"))
+	if got := connect.CodeOf(toWire(canceled)); got != connect.CodeCanceled {
+		t.Errorf("a connect error became %v, want it unchanged", got)
+	}
+}
+
+func TestNewClientChecksItsOptions(t *testing.T) {
+	pins := func() []string { return nil }
+	for name, o := range map[string]ClientOptions{"no port": {Address: "control.example", ServerCAs: pins}, "no pins": {Address: "control.example:8091"}} {
+		if _, err := NewClient(o); err == nil {
+			t.Errorf("NewClient with %s succeeded", name)
+		}
+	}
+}

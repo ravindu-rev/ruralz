@@ -1,0 +1,406 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package fleet
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// testTime is the time of every test record.
+func testTime() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+
+// newStore returns a store holding ops.
+func newStore(t *testing.T, ops ...controlstore.Op) *controlstoretest.Store {
+	t.Helper()
+	s := controlstoretest.New(clocktest.New(testTime()))
+	if len(ops) > 0 {
+		if _, err := s.Propose(t.Context(), controlstore.Proposal{Ops: ops}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+// put returns the op of a record that always encodes.
+func put(t *testing.T, bucket, key string, rec any) controlstore.Op {
+	t.Helper()
+	op, err := Put(bucket, key, rec, controlstore.Cond{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
+// view runs fn on the store's state.
+func view(t *testing.T, s *controlstoretest.Store, fn func(controlstore.View)) {
+	t.Helper()
+	if err := s.View(fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecords(t *testing.T) {
+	s := newStore(t, put(t, BucketNodeCounts, "b", NodeCount{Cluster: "b", Count: 2}), put(t, BucketNodeCounts, "a", NodeCount{Cluster: "a", Count: 1}),
+		controlstore.Put{Bucket: BucketNodes, Key: "bad", Value: []byte("{")})
+	view(t, s, func(v controlstore.View) {
+		if got, index, ok, err := Get[NodeCount](v, BucketNodeCounts, "a"); err != nil || !ok || index == 0 || got.Count != 1 {
+			t.Errorf("Get = %+v at %d, %t, %v, want a's count", got, index, ok, err)
+		}
+		if _, index, ok, err := Get[NodeCount](v, BucketNodeCounts, "c"); err != nil || ok || index != 0 {
+			t.Errorf("Get of no record = index %d, %t, %v, want none", index, ok, err)
+		}
+		if got, err := List[NodeCount](v, BucketNodeCounts, ""); err != nil || len(got) != 2 || got[0].Cluster != "a" {
+			t.Errorf("List = %+v, %v, want a then b", got, err)
+		}
+		if _, _, _, err := Get[Node](v, BucketNodes, "bad"); err == nil {
+			t.Error("Get decoded a malformed record")
+		}
+		if _, err := List[Node](v, BucketNodes, ""); err == nil {
+			t.Error("List decoded a malformed record")
+		}
+	})
+	if _, err := Put(BucketNodes, "x", func() {}, controlstore.Cond{}); err == nil {
+		t.Error("Put encoded a function")
+	}
+	if Unchanged(0) != (controlstore.Cond{Absent: true}) || Unchanged(7) != (controlstore.Cond{Index: 7}) {
+		t.Errorf("Unchanged = %+v and %+v, want absent and index 7", Unchanged(0), Unchanged(7))
+	}
+}
+
+func TestClusterDefaults(t *testing.T) {
+	c := Cluster{}
+	if c.Strategy() != v1alpha1.RolloutStrategyAllAtOnce || c.CanaryPercent() != 10 || c.CanaryBake() != 15*time.Minute || !c.AutoRollback() {
+		t.Errorf("defaults = %s, %d%%, %s, %t", c.Strategy(), c.CanaryPercent(), c.CanaryBake(), c.AutoRollback())
+	}
+	canary, percent, bake, off := v1alpha1.RolloutStrategyCanary, int32(25), v1alpha1.Duration(time.Minute), false
+	c.Spec.Rollout = &v1alpha1.ClusterRollout{Strategy: &canary, Canary: &v1alpha1.Canary{Percent: &percent, Bake: &bake}, AutoRollback: &off}
+	if c.Strategy() != canary || c.CanaryPercent() != 25 || c.CanaryBake() != time.Minute || c.AutoRollback() {
+		t.Errorf("set = %s, %d%%, %s, %t", c.Strategy(), c.CanaryPercent(), c.CanaryBake(), c.AutoRollback())
+	}
+}
+
+func TestEnvironmentPromotion(t *testing.T) {
+	yes, no := true, false
+	cases := []struct {
+		name      string
+		promotion *v1alpha1.Promotion
+		from      string
+		approval  bool
+	}{
+		{"none", nil, "", false},
+		{"from only", &v1alpha1.Promotion{From: "staging"}, "staging", false},
+		{"approval", &v1alpha1.Promotion{From: "staging", RequireApproval: &yes}, "staging", true},
+		{"approval off", &v1alpha1.Promotion{From: "staging", RequireApproval: &no}, "staging", false},
+	}
+	for _, c := range cases {
+		e := Environment{Spec: v1alpha1.EnvironmentSpec{Promotion: c.promotion}}
+		if e.From() != c.from || e.RequiresApproval() != c.approval {
+			t.Errorf("%s: From = %q, RequiresApproval = %t, want %q, %t", c.name, e.From(), e.RequiresApproval(), c.from, c.approval)
+		}
+	}
+}
+
+func TestDefinitionOps(t *testing.T) {
+	s := newStore(t, put(t, BucketEnvironments, "old", Environment{Name: "old"}), put(t, BucketClusters, "gone", Cluster{Name: "gone"}))
+	src := Source{Kind: SourceGit, Ref: "c0ffee"}
+	ops, err := DefinitionOps([]DefinitionChange{
+		{Kind: v1alpha1.KindEnvironment, Name: "old"}, {Kind: v1alpha1.KindCluster, Name: "gone"},
+		{Kind: v1alpha1.KindEnvironment, Name: "prod", Environment: &v1alpha1.EnvironmentSpec{Overlay: "p"}},
+		{Kind: v1alpha1.KindCluster, Name: "prod-b", Cluster: &v1alpha1.ClusterSpec{Environment: "prod"}},
+		{Kind: v1alpha1.KindCluster, Name: "prod-a", Cluster: &v1alpha1.ClusterSpec{Environment: "prod"}},
+		{Kind: v1alpha1.KindCluster, Name: "dev", Cluster: &v1alpha1.ClusterSpec{Environment: "staging"}},
+	}, src, testTime())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Propose(t.Context(), controlstore.Proposal{Ops: ops}); err != nil {
+		t.Fatal(err)
+	}
+	view(t, s, func(v controlstore.View) {
+		envs, err := List[Environment](v, BucketEnvironments, "")
+		if err != nil || len(envs) != 1 || envs[0].Name != "prod" || envs[0].Spec.Overlay != "p" || envs[0].Source.Ref != "c0ffee" || !envs[0].At.Equal(testTime()) {
+			t.Errorf("Environments = %+v, %v, want prod alone", envs, err)
+		}
+		cs, err := ClustersOf(v, "prod")
+		if err != nil || len(cs) != 2 || cs[0].Name != "prod-a" || cs[1].Name != "prod-b" {
+			t.Errorf("ClustersOf(prod) = %+v, %v, want prod-a then prod-b", cs, err)
+		}
+	})
+	for name, c := range map[string]DefinitionChange{
+		"another kind":            {Kind: v1alpha1.KindRoute, Name: "r"},
+		"a Cluster's Environment": {Kind: v1alpha1.KindCluster, Name: "c", Environment: &v1alpha1.EnvironmentSpec{}},
+	} {
+		if _, err := DefinitionOps([]DefinitionChange{c}, src, testTime()); err == nil {
+			t.Errorf("DefinitionOps accepted %s", name)
+		}
+	}
+}
+
+func TestSourceAuthors(t *testing.T) {
+	ana, bo := Author{User: "ana", Verified: true}, Author{Name: "Bo", Email: "bo@example.com"}
+	cases := []struct {
+		name    string
+		authors []Author
+		needs   int
+	}{
+		{"none", nil, 2},
+		{"verified", []Author{ana}, 1},
+		{"unverified", []Author{bo}, 2},
+		{"one of two verified", []Author{ana, bo}, 2},
+	}
+	for _, c := range cases {
+		if got := (Source{Authors: c.authors}).ApprovalsNeeded(); got != c.needs {
+			t.Errorf("%s: ApprovalsNeeded = %d, want %d", c.name, got, c.needs)
+		}
+	}
+	s := Source{Authors: []Author{ana, bo}}
+	if !s.Authored("ana") || s.Authored("Bo") || s.Authored("") {
+		t.Errorf("Authored = %t, %t, %t, want only ana", s.Authored("ana"), s.Authored("Bo"), s.Authored(""))
+	}
+}
+
+func TestBuildsAreNewestFirst(t *testing.T) {
+	good := controlstore.Sum([]byte("content"))
+	s := newStore(t, put(t, BucketBuilds, Key("prod", "01A"), Build{ID: "01A", Digest: good}), put(t, BucketBuilds, Key("prod", "01B"), Build{ID: "01B", Code: "RZ-CFG-001"}),
+		put(t, BucketBuilds, Key("prod-2", "01C"), Build{ID: "01C"}))
+	view(t, s, func(v controlstore.View) {
+		got, err := Builds(v, "prod")
+		if err != nil || len(got) != 2 || got[0].ID != "01B" || got[0].Succeeded() || !got[1].Succeeded() {
+			t.Errorf("Builds(prod) = %+v, %v, want 01B failed, then 01A", got, err)
+		}
+	})
+}
+
+func TestRevisionMetaRoundTrips(t *testing.T) {
+	want := RevisionMeta{Source: Source{Kind: SourcePush, Name: "ana", Ref: "sha256:x"}, Levels: map[string]uint32{"ruralz/v1alpha1": 2}, Impacts: []string{"security"}, Bytes: 9}
+	b, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := MetaOf(controlstore.RevisionRecord{Meta: b})
+	if err != nil || got.Source.Ref != want.Source.Ref || got.Levels["ruralz/v1alpha1"] != 2 || !slices.Equal(got.Impacts, want.Impacts) || got.Bytes != 9 {
+		t.Errorf("MetaOf = %+v, %v, want %+v", got, err, want)
+	}
+	if _, err := MetaOf(controlstore.RevisionRecord{Meta: []byte("x")}); err == nil {
+		t.Error("MetaOf decoded malformed metadata")
+	}
+}
+
+func TestPromotionStates(t *testing.T) {
+	for _, s := range []PromotionState{PromotionAwaitingApproval, PromotionQueued, PromotionRunning} {
+		if s.Terminal() {
+			t.Errorf("%s is terminal", s)
+		}
+	}
+	for _, s := range []PromotionState{PromotionComplete, PromotionStopped, PromotionRejected, PromotionReplaced} {
+		if !s.Terminal() {
+			t.Errorf("%s is not terminal", s)
+		}
+	}
+	p := Promotion{Needs: 2, Approvals: []Approval{{User: "ana"}}}
+	if p.Approved() {
+		t.Error("one approval of two approved the promotion")
+	}
+	if p.Approvals = append(p.Approvals, Approval{User: "bo"}); !p.Approved() {
+		t.Error("two approvals of two did not approve the promotion")
+	}
+	st := newStore(t, put(t, BucketPromotions, "1", Promotion{ID: "1", Environment: "prod"}), put(t, BucketPromotions, "2", Promotion{ID: "2", Environment: "dev"}),
+		put(t, BucketPromotions, "3", Promotion{ID: "3", Environment: "prod"}))
+	view(t, st, func(v controlstore.View) {
+		got, err := Promotions(v, func(p Promotion) bool { return p.Environment == "prod" })
+		if err != nil || len(got) != 2 || got[0].ID != "1" || got[1].ID != "3" {
+			t.Errorf("Promotions(prod) = %+v, %v, want 1 then 3", got, err)
+		}
+	})
+}
+
+func TestRolloutHistory(t *testing.T) {
+	digest := func(i int) controlstore.Digest { return controlstore.Sum([]byte{byte(i)}) }
+	var ops []controlstore.Op
+	add := func(id, cluster string, d controlstore.Digest, st RolloutState) {
+		ops = append(ops, put(t, BucketRollouts, Key(cluster, id), Rollout{ID: id, Cluster: cluster, Digest: d, State: st}))
+	}
+	for i := range TargetsKept + 2 {
+		add(fmt.Sprintf("%02d", i), "prod", digest(i), RolloutComplete)
+	}
+	add("20", "prod", digest(20), RolloutRolledBack)
+	add("21", "prod", digest(5), RolloutComplete)
+	add("22", "prod", digest(22), RolloutPaused)
+	add("23", "prod-2", digest(23), RolloutFailed)
+	s := newStore(t, ops...)
+	view(t, s, func(v controlstore.View) {
+		if r, ok, err := ActiveRollout(v, "prod"); err != nil || !ok || r.ID != "22" {
+			t.Errorf("ActiveRollout(prod) = %+v, %t, %v, want 22", r, ok, err)
+		}
+		if r, ok, err := ActiveRollout(v, "prod-2"); err != nil || ok {
+			t.Errorf("ActiveRollout(prod-2) = %+v, %t, %v, want none", r, ok, err)
+		}
+		if r, ok, err := LastComplete(v, "prod"); err != nil || !ok || r.ID != "21" {
+			t.Errorf("LastComplete(prod) = %+v, %t, %v, want 21", r, ok, err)
+		}
+		if _, ok, err := LastComplete(v, "prod-2"); err != nil || ok {
+			t.Errorf("LastComplete(prod-2) = %t, %v, want none", ok, err)
+		}
+		got, err := RollbackTargets(v, "prod")
+		want := []controlstore.Digest{digest(5)}
+		for i := TargetsKept + 1; len(want) < TargetsKept; i-- {
+			if i != 5 {
+				want = append(want, digest(i))
+			}
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("RollbackTargets = %v, %v, want %v", got, err, want)
+		}
+	})
+	for _, st := range []RolloutState{RolloutPending, RolloutCanary, RolloutProgressing, RolloutPaused} {
+		if st.Terminal() {
+			t.Errorf("%s is terminal", st)
+		}
+	}
+}
+
+func TestOrderIsStablePerRollout(t *testing.T) {
+	nodes := make([]string, 200)
+	for i := range nodes {
+		nodes[i] = fmt.Sprintf("node-%03d", i)
+	}
+	a := Order("r1", nodes)
+	reversed := slices.Clone(nodes)
+	slices.Reverse(reversed)
+	if !slices.Equal(a, Order("r1", reversed)) {
+		t.Error("the order depends on the order of the input")
+	}
+	if slices.Equal(a, Order("r2", nodes)) {
+		t.Error("two Rollouts order Nodes alike")
+	}
+	sorted := slices.Sorted(slices.Values(a))
+	if !slices.Equal(sorted, nodes) {
+		t.Error("Order lost or repeated a Node")
+	}
+}
+
+func TestPlanObject(t *testing.T) {
+	d := controlstore.Sum([]byte("revision"))
+	p := Plan{Rollout: "r1", Nodes: []string{"a", "b", "c"}, Batches: []Batch{{End: 1, Digest: d}, {End: 3, Digest: d}}}
+	o, err := p.Object()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParsePlan(o)
+	if err != nil || got.Rollout != "r1" || !slices.Equal(got.Nodes, p.Nodes) || !slices.Equal(got.Batches, p.Batches) {
+		t.Errorf("ParsePlan = %+v, %v, want %+v", got, err, p)
+	}
+	empty := Plan{Rollout: "r1", Batches: []Batch{{Digest: d}}}
+	if _, err := empty.Object(); err != nil {
+		t.Errorf("a plan without members = %v, want it accepted", err)
+	}
+	for name, bad := range map[string]Plan{
+		"no batch":         {Nodes: []string{"a"}},
+		"an open end":      {Nodes: []string{"a", "b"}, Batches: []Batch{{End: 1, Digest: d}}},
+		"a backward batch": {Nodes: []string{"a", "b"}, Batches: []Batch{{End: 2, Digest: d}, {End: 1, Digest: d}, {End: 2, Digest: d}}},
+		"no digest":        {Nodes: []string{"a"}, Batches: []Batch{{End: 1}}},
+	} {
+		if _, err := bad.Object(); err == nil {
+			t.Errorf("a plan with %s was encoded", name)
+		}
+	}
+	for name, bad := range map[string]controlstore.Object{
+		"another kind": {Kind: controlstore.KindDiff, Format: PlanFormat, Data: o.Data}, "another format": {Kind: controlstore.KindPlan, Format: "x", Data: o.Data},
+		"no JSON": {Kind: controlstore.KindPlan, Format: PlanFormat, Data: []byte("{")},
+	} {
+		if _, err := ParsePlan(bad); err == nil {
+			t.Errorf("ParsePlan accepted %s", name)
+		}
+	}
+}
+
+func TestServed(t *testing.T) {
+	d := controlstore.Sum([]byte("revision"))
+	ix := Plan{Rollout: "r1", Nodes: []string{"a", "b", "c"}, Batches: []Batch{{End: 1, Digest: d}, {End: 2, Digest: d}, {End: 3, Digest: d}}}.Index()
+	planned := Delivery{Target: 9, Base: 8, Plan: d, Batches: 3}
+	cases := []struct {
+		name       string
+		dispatched int
+		want       map[string]uint64
+	}{
+		{"nothing dispatched", 0, map[string]uint64{"a": 8, "b": 8, "c": 8, "late": 8}},
+		{"the canary", 1, map[string]uint64{"a": 9, "b": 8, "c": 8, "late": 8}},
+		{"two batches", 2, map[string]uint64{"a": 9, "b": 9, "c": 8, "late": 8}},
+		{"the final batch", 3, map[string]uint64{"a": 9, "b": 9, "c": 9, "late": 9}},
+	}
+	for _, c := range cases {
+		dl := planned
+		dl.Dispatched = c.dispatched
+		for node, want := range c.want {
+			if got := dl.Served(ix, node); got != want {
+				t.Errorf("%s: Served(%s) = %d, want %d", c.name, node, got, want)
+			}
+		}
+	}
+	if got := (Delivery{Target: 4}).Served(nil, "a"); got != 4 {
+		t.Errorf("Served without a plan = %d, want the target 4", got)
+	}
+	if got := (Delivery{Target: 1, Plan: d, Batches: 3, Dispatched: 1}).Served(ix, "b"); got != 0 {
+		t.Errorf("Served of a Cluster's first Rollout before the Node's batch = %d, want none", got)
+	}
+}
+
+func TestDeliveryOfAnotherEpochServesNothing(t *testing.T) {
+	s := newStore(t, put(t, BucketDeliveries, "prod", Delivery{Cluster: "prod", Epoch: 7, Target: 3}))
+	view(t, s, func(v controlstore.View) {
+		if d, index, ok, err := DeliveryOf(v, "prod"); err != nil || ok || index == 0 || d.Target != 3 {
+			t.Errorf("DeliveryOf without that epoch = %+v at %d, %t, %v, want it not served", d, index, ok, err)
+		}
+		if _, index, ok, err := DeliveryOf(v, "dev"); err != nil || ok || index != 0 {
+			t.Errorf("DeliveryOf of no Cluster = %d, %t, %v, want none", index, ok, err)
+		}
+	})
+	if _, err := s.Propose(t.Context(), controlstore.Proposal{Ops: []controlstore.Op{controlstore.AcceptAnchorSet{AnchorSet: controlstore.AnchorSet{Version: 7, Epoch: 7, Signed: []byte("{}")}}}}); err != nil {
+		t.Fatal(err)
+	}
+	view(t, s, func(v controlstore.View) {
+		if _, _, ok, err := DeliveryOf(v, "prod"); err != nil || !ok {
+			t.Errorf("DeliveryOf in its epoch = %t, %v, want it served", ok, err)
+		}
+	})
+}
+
+func TestQuarantineHolds(t *testing.T) {
+	q := Quarantine{Epoch: 5, Seq: 9}
+	for _, c := range []struct {
+		epoch, seq uint64
+		want       bool
+	}{{5, 8, true}, {5, 9, true}, {5, 10, false}, {6, 1, false}} {
+		if got := q.Holds(c.epoch, c.seq); got != c.want {
+			t.Errorf("Holds(%d, %d) = %t, want %t", c.epoch, c.seq, got, c.want)
+		}
+	}
+}
+
+func TestSignaturesAndTombstones(t *testing.T) {
+	d := controlstore.Sum([]byte("revision"))
+	s := newStore(t, put(t, BucketRevisionSignatures, Key("prod", d.String()), map[string]any{"payload": []byte("{}"), "keyId": "sha256:" + strings.Repeat("a", 64), "signature": []byte{1}}),
+		put(t, BucketTombstones, Key("prod", d.String()), Tombstone{Environment: "prod", Digest: d}))
+	view(t, s, func(v controlstore.View) {
+		if env, ok, err := SignatureOf(v, "prod", d); err != nil || !ok || string(env.Payload) != "{}" {
+			t.Errorf("SignatureOf = %+v, %t, %v, want the signature", env, ok, err)
+		}
+		if _, ok, err := SignatureOf(v, "dev", d); err != nil || ok {
+			t.Errorf("SignatureOf in another Environment = %t, %v, want none", ok, err)
+		}
+		if !Tombstoned(v, "prod", d) || Tombstoned(v, "dev", d) {
+			t.Errorf("Tombstoned = %t in prod, %t in dev, want only prod", Tombstoned(v, "prod", d), Tombstoned(v, "dev", d))
+		}
+	})
+}

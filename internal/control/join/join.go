@@ -33,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/capin"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
@@ -143,12 +144,6 @@ func hash(secret []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// fingerprint returns sha256: and the hex SHA-256 of DER bytes.
-func fingerprint(der []byte) string {
-	sum := sha256.Sum256(der)
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
 // Store is what joining needs of the Control Store.
 type Store interface {
 	Propose(ctx context.Context, p controlstore.Proposal) (controlstore.Result, error)
@@ -214,7 +209,7 @@ func (j *Joiner) Mint(ctx context.Context, o MintOptions) (Token, error) {
 	if _, err := rand.Read(secret); err != nil {
 		return Token{}, err
 	}
-	t := Token{ID: id.String(), Secret: secret, Peer: o.Peer, PeerCA: fingerprint(ca.Raw), Expires: j.clk.Now().UTC().Add(TokenLifetime)}
+	t := Token{ID: id.String(), Secret: secret, Peer: o.Peer, PeerCA: capin.Fingerprint(ca.Raw), Expires: j.clk.Now().UTC().Add(TokenLifetime)}
 	rec, err := json.Marshal(tokenRecord{Hash: hash(secret), Expires: t.Expires})
 	if err != nil {
 		return Token{}, err
@@ -445,7 +440,7 @@ func (c Client) Join(ctx context.Context, token, peer string, csrDER []byte, adv
 			return Result{}, errcode.Errorf(a.Code, "join refused: %s", a.Detail)
 		}
 		ca, err := x509.ParseCertificate(a.PeerCA)
-		if err != nil || fingerprint(ca.Raw) != t.PeerCA || len(a.CertificateChain) == 0 || a.ServerID == "" {
+		if err != nil || capin.Fingerprint(ca.Raw) != t.PeerCA || len(a.CertificateChain) == 0 || a.ServerID == "" {
 			return Result{}, errors.New("join: the answer does not hold the pinned peer CA and a certificate")
 		}
 		return Result{ServerID: a.ServerID, CertificateChain: a.CertificateChain, PeerCA: ca, Peer: peer}, nil
@@ -507,14 +502,7 @@ func exchange(ctx context.Context, dial Dialer, clk clock.Clock, peer, pin strin
 	if err != nil {
 		return answer{}, fmt.Errorf("join: dial %s: %w", peer, err)
 	}
-	conn := tls.Client(raw, &tls.Config{
-		MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN},
-		// The pin stands in for name verification, never an unverified
-		// dial: VerifyConnection requires the pinned peer CA in the
-		// peer's chain and its signature on the peer's certificate.
-		InsecureSkipVerify: true, //nolint:gosec // G402: VerifyConnection verifies the chain against the pinned peer CA.
-		VerifyConnection:   func(cs tls.ConnectionState) error { return verifyPinned(cs, pin, clk.Now()) },
-	})
+	conn := tls.Client(raw, capin.Client(func() []string { return []string{pin} }, clk.Now, ALPN))
 	defer func() { _ = conn.Close() }()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
@@ -530,28 +518,4 @@ func exchange(ctx context.Context, dial Dialer, clk clock.Clock, peer, pin strin
 		return answer{}, fmt.Errorf("join: %s: %w", peer, err)
 	}
 	return a, nil
-}
-
-// verifyPinned checks that the presented chain holds the pinned CA and
-// that the CA signed the leaf for server authentication at now.
-func verifyPinned(cs tls.ConnectionState, pin string, now time.Time) error {
-	if len(cs.PeerCertificates) == 0 {
-		return errors.New("join: the peer presented no certificate")
-	}
-	roots := x509.NewCertPool()
-	pinned := false
-	for _, c := range cs.PeerCertificates[1:] {
-		if fingerprint(c.Raw) == pin {
-			roots.AddCert(c)
-			pinned = true
-		}
-	}
-	if !pinned {
-		return errors.New("join: the peer's chain does not hold the pinned peer CA")
-	}
-	opts := x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, CurrentTime: now}
-	if _, err := cs.PeerCertificates[0].Verify(opts); err != nil {
-		return fmt.Errorf("join: the peer's certificate: %w", err)
-	}
-	return nil
 }

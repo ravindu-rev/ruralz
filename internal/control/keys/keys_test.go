@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,6 +287,78 @@ func TestRotationAndEmergencyRemoval(t *testing.T) {
 	}
 	if s := signerID(t, r.c); s != k2.KeyID {
 		t.Errorf("after the emergency removal the active key is %s, want %s", s, k2.KeyID)
+	}
+}
+
+// TestPlannedRotation: a key an accepted anchor set adds is pending until
+// it is activated, and the old key is retired after it; neither the active
+// key nor one no set lists can be activated or retired out of turn.
+func TestPlannedRotation(t *testing.T) {
+	r := newRig(t, Options{})
+	if got, err := r.c.Pending(); err != nil || got != "" {
+		t.Errorf("Pending without an anchor set = %q, %v, want none", got, err)
+	}
+	k1, err := r.c.EnsureOnlineKey(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.AcceptAnchorSet(t.Context(), set(t, r.root, 100, 100, k1), nil); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.Advance(time.Hour)
+	k2, err := r.c.Rotate(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.c.Pending(); err != nil || got != "" {
+		t.Errorf("Pending before a set lists the new key = %q, %v, want none", got, err)
+	}
+	if err := r.c.Activate(t.Context(), k2.KeyID, nil); code(err) != CodeKeyUnavailable {
+		t.Errorf("Activate of a key no set lists = %v, want %s", err, CodeKeyUnavailable)
+	}
+	if _, err := r.c.AcceptAnchorSet(t.Context(), set(t, r.root, 200, 100, k1, k2), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.c.Pending(); err != nil || got != k2.KeyID {
+		t.Errorf("Pending = %q, %v, want %s", got, err, k2.KeyID)
+	}
+	if got, err := r.c.Retired(); err != nil || len(got) != 0 {
+		t.Errorf("Retired before the switch = %v, %v, want none", got, err)
+	}
+	if err := r.c.Activate(t.Context(), k2.KeyID, []byte(`{"action":"key.rotated"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.Activate(t.Context(), k2.KeyID, []byte(`{"action":"again"}`)); err != nil {
+		t.Errorf("Activate of the active key = %v, want nothing changed", err)
+	}
+	if s := signerID(t, r.c); s != k2.KeyID {
+		t.Errorf("after Activate the signer is %s, want %s", s, k2.KeyID)
+	}
+	if got, err := r.c.Pending(); err != nil || got != "" {
+		t.Errorf("Pending after the switch = %q, %v, want none", got, err)
+	}
+	if got, err := r.c.Retired(); err != nil || !slices.Equal(got, []string{k1.KeyID}) {
+		t.Errorf("Retired = %v, %v, want %s", got, err, k1.KeyID)
+	}
+	if err := r.c.Retire(t.Context(), k2.KeyID, nil); code(err) != CodeKeyUnavailable {
+		t.Errorf("Retire of the active key = %v, want %s", err, CodeKeyUnavailable)
+	}
+	for range 2 {
+		if err := r.c.Retire(t.Context(), k1.KeyID, []byte(`{"action":"key.rotated"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys, active, err := r.c.OnlineKeys()
+	if err != nil || len(keys) != 1 || keys[0].KeyID != k2.KeyID || active != k2.KeyID {
+		t.Errorf("OnlineKeys after Retire = %+v %s, %v, want %s alone", keys, active, err, k2.KeyID)
+	}
+	if got, err := r.c.Pending(); err != nil || got != "" {
+		t.Errorf("Pending while the set still lists the retired key = %q, %v, want none", got, err)
+	}
+	var audited int
+	_ = r.store.View(func(v controlstore.View) { audited = len(v.AuditEntries()) })
+	if audited != 2 {
+		t.Errorf("%d audit entries, want one for the switch and one for the retirement", audited)
 	}
 }
 

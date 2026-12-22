@@ -12,6 +12,50 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
+// documentResource is the API's own description.
+func documentResource() resource {
+	return resource{
+		operations: []Operation{{Name: "openapi.get", Method: http.MethodGet, Path: "/api/v1/openapi.yaml", Role: access.RoleViewer, Scoped: true}},
+		handlers:   func(s *Server) map[string]handler { return map[string]handler{"openapi.get": s.openAPI} },
+	}
+}
+
+// sessionResource is signing in and out.
+func sessionResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "session.create", Method: http.MethodPost, Path: "/api/v1/session", Placing: Leader, Public: true},
+			{Name: "session.delete", Method: http.MethodDelete, Path: "/api/v1/session", Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{"session.create": s.createSession, "session.delete": s.deleteSession}
+		},
+	}
+}
+
+// accessResource is the users, role bindings and API tokens.
+func accessResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "access.get", Method: http.MethodGet, Path: "/api/v1/access", Role: access.RoleAdmin},
+			{Name: "access.users.create", Method: http.MethodPost, Path: "/api/v1/access/users", Role: access.RoleAdmin, StepUp: true, Placing: Leader, Bootstrap: true},
+			{Name: "access.enroll", Method: http.MethodPost, Path: "/api/v1/access/enroll", Placing: Leader, Public: true},
+			{Name: "access.users.delete", Method: http.MethodDelete, Path: "/api/v1/access/users/{name}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.bindings.create", Method: http.MethodPost, Path: "/api/v1/access/bindings", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.bindings.delete", Method: http.MethodDelete, Path: "/api/v1/access/bindings/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.tokens.create", Method: http.MethodPost, Path: "/api/v1/access/tokens", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.tokens.delete", Method: http.MethodDelete, Path: "/api/v1/access/tokens/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{
+				"access.get": s.getAccess, "access.users.create": s.createUser, "access.users.delete": s.deleteUser, "access.enroll": s.enroll,
+				"access.bindings.create": s.createBinding, "access.bindings.delete": s.deleteBinding,
+				"access.tokens.create": s.createToken, "access.tokens.delete": s.deleteToken,
+			}
+		},
+	}
+}
+
 // openAPI serves the OpenAPI document.
 func (s *Server) openAPI(w http.ResponseWriter, _ *request) error {
 	w.Header().Set("Content-Type", "application/yaml")

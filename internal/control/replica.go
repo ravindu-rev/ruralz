@@ -84,6 +84,7 @@ type replica struct {
 	auth     *adminauth.Authenticator
 	creds    *credentials
 	met      metrics
+	services []service
 	// first marks the first serve of an empty data directory.
 	first bool
 
@@ -207,6 +208,9 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Store: r.store, Signer: r.keys.Signer, Clock: r.clk,
 		Recipients: func() ([]backup.Recipient, error) { return backup.LoadRecipients(r.cfg.Load().Backup.RecipientFiles) },
 	})
+	if r.services, err = r.buildServices(); err != nil {
+		return nil, err
+	}
 	if r.rest, err = rest.New(rest.Options{
 		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
@@ -222,6 +226,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	r.wg.Go(func() { r.leaderLoop(r.ctx) })
 	r.wg.Go(func() { r.renewLoop(r.ctx) })
 	r.wg.Go(func() { r.reloadLoop(r.ctx) })
+	r.startServices()
 	r.log.InfoContext(ctx, "replica started",
 		slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise), slog.Bool(catalog.KeyFirstServe, first))
 	started = true

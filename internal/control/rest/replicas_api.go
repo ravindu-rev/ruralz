@@ -18,6 +18,38 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/signed"
 )
 
+// replicasResource is the replicas of the Control Store.
+func replicasResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "replicas.list", Method: http.MethodGet, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader},
+			{Name: "replicas.create", Method: http.MethodPost, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader, Bootstrap: true},
+			{Name: "replicas.delete", Method: http.MethodDelete, Path: "/api/v1/replicas/{serverId}", Role: access.RoleAdmin, StepUp: true, Placing: Leader, TokenStepUp: true},
+			{Name: "replicas.transfer", Method: http.MethodPost, Path: "/api/v1/replicas/{serverId}/transfer", Role: access.RoleAdmin, Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{
+				"replicas.list": s.listReplicas, "replicas.create": s.createJoinToken, "replicas.delete": s.removeReplica,
+				"replicas.transfer": s.transferLeadership,
+			}
+		},
+	}
+}
+
+// controlStoreResource is the Control Store's version, upgrade state and
+// restore hold.
+func controlStoreResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "control-store.get", Method: http.MethodGet, Path: "/api/v1/control-store", Role: access.RoleAdmin, Placing: Leader},
+			{Name: "control-store.finalize", Method: http.MethodPost, Path: "/api/v1/control-store/finalize", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{"control-store.get": s.getControlStore, "control-store.finalize": s.finalize}
+		},
+	}
+}
+
 // Membership states of a replica.
 const (
 	membershipVoter    = "voter"

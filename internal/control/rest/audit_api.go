@@ -18,11 +18,19 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
-// Audit listing bounds (targets).
-const (
-	defaultAuditLimit = 100
-	maxAuditLimit     = 1000
-)
+// auditResource is the audit log.
+func auditResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "audit.list", Method: http.MethodGet, Path: "/api/v1/audit", Role: access.RoleAuditor},
+			{Name: "audit.verify", Method: http.MethodGet, Path: "/api/v1/audit/verify", Role: access.RoleAuditor},
+			{Name: "audit.export", Method: http.MethodGet, Path: "/api/v1/audit/export", Role: access.RoleAuditor},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{"audit.list": s.listAudit, "audit.verify": s.verifyAudit, "audit.export": s.exportAudit}
+		},
+	}
+}
 
 // entryView is one committed audit entry: its sequence number, the Raft
 // index and time it committed at, whether it is sealed, and the entry.
@@ -111,15 +119,12 @@ func (s *Server) listAudit(w http.ResponseWriter, req *request) error {
 	if err != nil {
 		return err
 	}
-	q := req.r.URL.Query()
-	limit := defaultAuditLimit
-	if v := q.Get("limit"); v != "" {
-		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > maxAuditLimit {
-			return errcode.Errorf(access.CodeInvalid, "limit is 1 to %d", maxAuditLimit)
-		}
+	limit, err := limitOf(req.r)
+	if err != nil {
+		return err
 	}
 	below := uint64(0)
-	if v := q.Get("cursor"); v != "" {
+	if v := req.r.URL.Query().Get("cursor"); v != "" {
 		if below, err = strconv.ParseUint(v, 10, 64); err != nil || below == 0 {
 			return errcode.Errorf(access.CodeInvalid, "the cursor is a sequence number")
 		}

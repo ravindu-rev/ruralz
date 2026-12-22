@@ -10,12 +10,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
@@ -76,6 +78,12 @@ func TestProblem(t *testing.T) {
 		"too large":      {&http.MaxBytesError{Limit: MaxBody}, http.StatusRequestEntityTooLarge, access.CodeInvalid, false},
 		"invalid":        {fmt.Errorf("%w: x", controlstore.ErrInvalid), http.StatusBadRequest, access.CodeInvalid, false},
 		"anything else":  {errors.New("boom"), http.StatusInternalServerError, controlstore.CodeNoLeader, false},
+		"a gate":         {errcode.Errorf("RZ-CP-005", "x"), http.StatusConflict, "RZ-CP-005", false},
+		"refused trust":  {errcode.Errorf("RZ-CP-024", "x"), http.StatusUnprocessableEntity, "RZ-CP-024", false},
+		"a failed fetch": {errcode.Errorf("RZ-CP-011", "x"), http.StatusBadGateway, "RZ-CP-011", false},
+		"a bad Bundle":   {errcode.Errorf("RZ-CFG-006", "x"), http.StatusUnprocessableEntity, "RZ-CFG-006", false},
+		"a bad webhook":  {errcode.Errorf("RZ-CP-018", "x"), http.StatusUnauthorized, "RZ-CP-018", false},
+		"shed":           {errcode.Errorf(controlstream.CodeShed, "x"), http.StatusServiceUnavailable, controlstream.CodeShed, false},
 	} {
 		rec := httptest.NewRecorder()
 		s.problem(rec, "rid", 0, tc.err)
@@ -88,6 +96,104 @@ func TestProblem(t *testing.T) {
 		}
 		if tc.status == http.StatusUnauthorized && rec.Header().Get("WWW-Authenticate") != challenge {
 			t.Errorf("%s: no challenge", name)
+		}
+		if got := rec.Header().Get("Retry-After") != ""; got != (tc.code == controlstream.CodeShed) {
+			t.Errorf("%s: Retry-After set is %v", name, got)
+		}
+	}
+}
+
+// refusedBundle is an error with diagnostics.
+type refusedBundle struct{ error }
+
+func (refusedBundle) Diagnostics() json.RawMessage { return json.RawMessage(`[{"code":"RZ-CFG-006"}]`) }
+
+func (r refusedBundle) Unwrap() error { return r.error }
+
+// TestProblemCarriesDiagnostics: a refused Bundle's problem document
+// carries its diagnostics.
+func TestProblemCarriesDiagnostics(t *testing.T) {
+	s := &Server{o: Options{Logger: discard()}}
+	rec := httptest.NewRecorder()
+	s.problem(rec, "rid", 0, fmt.Errorf("push: %w", refusedBundle{errcode.Errorf("RZ-CFG-006", "unknown field")}))
+	var doc problemDoc
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Code != "RZ-CFG-006" || string(doc.Diagnostics) != `[{"code":"RZ-CFG-006"}]` {
+		t.Errorf("problem = %+v, want the diagnostics", doc)
+	}
+}
+
+// TestAuthorizeScopes: a scoped operation admits its role in any scope,
+// and any other needs it globally; its handler then checks the scope the
+// request names.
+func TestAuthorizeScopes(t *testing.T) {
+	s := &Server{o: Options{Logger: discard()}}
+	eu := access.Principal{Kind: access.KindSession, User: "ana", Grants: []access.Grant{
+		{Role: access.RoleOperator, Scope: access.Scope{Kind: access.ScopeCluster, Name: "prod-eu"}},
+	}}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	for _, tc := range []struct {
+		name  string
+		op    Operation
+		admit bool
+	}{
+		{"scoped", Operation{Name: "rollouts.list", Role: access.RoleViewer, Scoped: true}, true},
+		{"scoped, another role", Operation{Name: "rollouts.list", Role: access.RoleApprover, Scoped: true}, false},
+		{"global", Operation{Name: "replicas.list", Role: access.RoleViewer}, false},
+		{"no role", Operation{Name: "session.delete"}, true},
+	} {
+		err := s.authorize(t.Context(), &request{r: r, op: tc.op, principal: eu})
+		if got, _ := errcode.CodeOf(err); (err == nil) != tc.admit || (!tc.admit && got != access.CodeDenied) {
+			t.Errorf("%s: authorize = %v, want admitted %v", tc.name, err, tc.admit)
+		}
+	}
+	q := &request{r: r, op: Operation{Name: "rollouts.pause", Role: access.RoleOperator, Scoped: true}, principal: eu}
+	if err := q.allow(access.RoleOperator, "prod", "prod-eu"); err != nil {
+		t.Errorf("allow in its own Cluster = %v", err)
+	}
+	for _, scope := range [][2]string{{"prod", "prod-us"}, {"prod", ""}} {
+		if got, _ := errcode.CodeOf(q.allow(access.RoleOperator, scope[0], scope[1])); got != access.CodeDenied {
+			t.Errorf("allow in %v = %q, want %s", scope, got, access.CodeDenied)
+		}
+	}
+	if !q.covers("prod", "prod-eu") || q.covers("prod", "prod-us") {
+		t.Error("covers does not follow the principal's scope")
+	}
+}
+
+// TestPaged cuts pages in both orders, goes on after a cursor whose item
+// is gone, and refuses a bad limit.
+func TestPaged(t *testing.T) {
+	desc, asc := []string{"05", "04", "03", "02", "01"}, []string{"a", "b", "d"}
+	self := func(s string) string { return s }
+	for _, tc := range []struct {
+		name, query string
+		items       []string
+		descending  bool
+		want        []string
+		next        string
+	}{
+		{"all", "", desc, true, desc, ""},
+		{"first page", "?limit=2", desc, true, []string{"05", "04"}, "04"},
+		{"second page", "?limit=2&cursor=04", desc, true, []string{"03", "02"}, "02"},
+		{"last page", "?limit=2&cursor=02", desc, true, []string{"01"}, ""},
+		{"a full last page", "?limit=2&cursor=03", desc, true, []string{"02", "01"}, ""},
+		{"after the end", "?cursor=01", desc, true, []string{}, ""},
+		{"by name", "?limit=1&cursor=a", asc, false, []string{"b"}, "b"},
+		{"after a deleted item", "?cursor=c", asc, false, []string{"d"}, ""},
+		{"nothing", "", nil, true, []string{}, ""},
+	} {
+		page, next, err := paged(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/"+tc.query, nil), tc.items, tc.descending, self)
+		if err != nil || page == nil || !slices.Equal(page, tc.want) || next != tc.next {
+			t.Errorf("%s: paged = %v, %q, %v, want %v, %q", tc.name, page, next, err, tc.want, tc.next)
+		}
+	}
+	for _, limit := range []string{"0", "1001", "x"} {
+		_, _, err := paged(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?limit="+limit, nil), desc, true, self)
+		if got, _ := errcode.CodeOf(err); got != access.CodeInvalid {
+			t.Errorf("limit %s = %v, want %s", limit, err, access.CodeInvalid)
 		}
 	}
 }

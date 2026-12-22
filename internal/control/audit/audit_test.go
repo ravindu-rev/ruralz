@@ -75,7 +75,11 @@ func TestActionRegistry(t *testing.T) {
 	for _, a := range []string{
 		ActionConfigApplied, ActionCACreated, ActionReplicaJoined, ActionTrustPolicyChanged, ActionFinalized, ActionJoinTokenIssued,
 		ActionReplicaRemoved, ActionLeadershipTransferred, ActionSessionCreated, ActionSessionFailed, ActionSessionRevoked,
-		ActionTokenCreated, ActionUserChanged, ActionBindingChanged,
+		ActionTokenCreated, ActionUserChanged, ActionBindingChanged, ActionBackupCreated, ActionRestored, ActionConfirmed,
+		ActionSourceChanged, ActionCRDChanged, ActionDefinitionChanged, ActionRevisionRecorded, ActionRevisionPushed,
+		ActionRevisionRejected, ActionRevisionTombstoned, ActionWritebackSubmitted, ActionRolloutChanged, ActionNodeTokenIssued,
+		ActionNodeEnrolled, ActionNodeRevoked, ActionNodeQuarantined, ActionNodeRedelivered, ActionCredentialRevoked,
+		ActionSignatureFailed,
 	} {
 		if !slices.Contains(registry, a) {
 			t.Errorf("action %s is not in the registry", a)

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -16,6 +17,20 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
+
+// backupResource is the backups and Node revocation lists.
+func backupResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "backup.list", Method: http.MethodGet, Path: "/api/v1/backup", Role: access.RoleAdmin},
+			{Name: "backup.create", Method: http.MethodPost, Path: "/api/v1/backup", Role: access.RoleAdmin, Placing: Leader},
+			{Name: "backup.revocation-list", Method: http.MethodGet, Path: "/api/v1/backup/revocation-list", Role: access.RoleAdmin, Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{"backup.list": s.listBackups, "backup.create": s.createBackup, "backup.revocation-list": s.getRevocationList}
+		},
+	}
+}
 
 // HeaderBackupID names a streamed backup.
 const HeaderBackupID = "X-Ruralz-Backup-Id"

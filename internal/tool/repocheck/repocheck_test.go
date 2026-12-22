@@ -4,6 +4,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,6 +125,28 @@ func TestRepositoryIsClean(t *testing.T) {
 	}
 	for _, f := range findings {
 		t.Error(f)
+	}
+}
+
+// TestInstalledToolsAreNoPackages: a tool installed in bin/ with Go sources
+// of its own, as TinyGo's release tree has, is another module, so ./... of
+// the go command, vet and golangci-lint never enters it.
+func TestInstalledToolsAreNoPackages(t *testing.T) {
+	bin := filepath.Join("..", "..", "..", "bin")
+	tools, err := os.ReadDir(bin)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("no tools installed")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range tools {
+		if !d.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(bin, d.Name(), "go.mod")); err != nil {
+			t.Errorf("bin/%s has no go.mod: %v; scripts/install-tools.sh writes one", d.Name(), err)
+		}
 	}
 }
 

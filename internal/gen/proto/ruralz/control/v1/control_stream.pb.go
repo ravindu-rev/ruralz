@@ -145,6 +145,131 @@ func (ReconnectReason) EnumDescriptor() ([]byte, []int) {
 	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{1}
 }
 
+// Signed carries one signed object: a Revision record, an assignment, a
+// promotion, an anchor set, a root link, a retirement record, a revocation
+// entry, a high-water mark or a Node's answer to a RevocationUpdate. A
+// receiver verifies payload's bytes before it parses them, so a field a
+// newer leader adds never breaks an older Node's verification.
+type Signed struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The RFC 8785 canonical JSON of the object's signed content.
+	Payload []byte `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
+	// The signing key's ID: sha256: and the 64 lower-case hex digits of the
+	// SHA-256 of its DER SubjectPublicKeyInfo.
+	KeyId string `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	// The ASN.1 DER ECDSA P-256 signature over the SHA-256 of payload.
+	Signature     []byte `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Signed) Reset() {
+	*x = Signed{}
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Signed) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Signed) ProtoMessage() {}
+
+func (x *Signed) ProtoReflect() protoreflect.Message {
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Signed.ProtoReflect.Descriptor instead.
+func (*Signed) Descriptor() ([]byte, []int) {
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *Signed) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *Signed) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *Signed) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+// ErrorDetail is the error detail of every Enroll and Stream error, and
+// the reason of a refused renewal.
+type ErrorDetail struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The registered RZ code, such as RZ-CP-003.
+	Code string `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
+	// Human-readable detail.
+	Detail        string `protobuf:"bytes,2,opt,name=detail,proto3" json:"detail,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ErrorDetail) Reset() {
+	*x = ErrorDetail{}
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ErrorDetail) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ErrorDetail) ProtoMessage() {}
+
+func (x *ErrorDetail) ProtoReflect() protoreflect.Message {
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ErrorDetail.ProtoReflect.Descriptor instead.
+func (*ErrorDetail) Descriptor() ([]byte, []int) {
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ErrorDetail) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *ErrorDetail) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
 // EnrollRequest is the request of Enroll.
 type EnrollRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -158,14 +283,17 @@ type EnrollRequest struct {
 	Version string `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
 	// The highest schema level the Node serves for each apiVersion, keyed by
 	// apiVersion, such as ruralz/v1alpha1.
-	SchemaLevels  map[string]uint32 `protobuf:"bytes,4,rep,name=schema_levels,json=schemaLevels,proto3" json:"schema_levels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	SchemaLevels map[string]uint32 `protobuf:"bytes,4,rep,name=schema_levels,json=schemaLevels,proto3" json:"schema_levels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// The PKCS #10 certificate request, DER, for the key pair the Node
+	// generated and keeps.
+	Csr           []byte `protobuf:"bytes,5,opt,name=csr,proto3" json:"csr,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EnrollRequest) Reset() {
 	*x = EnrollRequest{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[0]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -177,7 +305,7 @@ func (x *EnrollRequest) String() string {
 func (*EnrollRequest) ProtoMessage() {}
 
 func (x *EnrollRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[0]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -190,7 +318,7 @@ func (x *EnrollRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollRequest.ProtoReflect.Descriptor instead.
 func (*EnrollRequest) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{0}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *EnrollRequest) GetToken() string {
@@ -221,6 +349,13 @@ func (x *EnrollRequest) GetSchemaLevels() map[string]uint32 {
 	return nil
 }
 
+func (x *EnrollRequest) GetCsr() []byte {
+	if x != nil {
+		return x.Csr
+	}
+	return nil
+}
+
 // EnrollResponse is the response of Enroll: the Node's identity, which it
 // persists under ${RURALZ_DATA_DIR}/identity/.
 type EnrollResponse struct {
@@ -230,14 +365,32 @@ type EnrollResponse struct {
 	Cluster string `protobuf:"bytes,1,opt,name=cluster,proto3" json:"cluster,omitempty"`
 	// The name of the Environment of that Cluster, which its Revisions'
 	// signatures must name.
-	Environment   string `protobuf:"bytes,2,opt,name=environment,proto3" json:"environment,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Environment string `protobuf:"bytes,2,opt,name=environment,proto3" json:"environment,omitempty"`
+	// The Node's certificate chain, DER, leaf first.
+	CertificateChain [][]byte `protobuf:"bytes,3,rep,name=certificate_chain,json=certificateChain,proto3" json:"certificate_chain,omitempty"`
+	// The 8091 server CA certificate, DER, whose SHA-256 is the token's
+	// server CA fingerprint.
+	ServerCa []byte `protobuf:"bytes,4,opt,name=server_ca,json=serverCa,proto3" json:"server_ca,omitempty"`
+	// The first key of the offline trust root's chain, a DER
+	// SubjectPublicKeyInfo. The Node finds the key its token pins there or
+	// in root_links, and trusts only what follows from that key.
+	TrustRoot []byte `protobuf:"bytes,5,opt,name=trust_root,json=trustRoot,proto3" json:"trust_root,omitempty"`
+	// Every root link after trust_root, oldest first, each signed by the
+	// root before it; the last names the newest root, which signs
+	// anchor_set.
+	RootLinks []*Signed `protobuf:"bytes,6,rep,name=root_links,json=rootLinks,proto3" json:"root_links,omitempty"`
+	// The newest anchor set, signed by the newest root.
+	AnchorSet *Signed `protobuf:"bytes,7,opt,name=anchor_set,json=anchorSet,proto3" json:"anchor_set,omitempty"`
+	// Every retirement record the deployment holds, oldest first, signed by
+	// a root of the chain.
+	RetirementRecords []*Signed `protobuf:"bytes,8,rep,name=retirement_records,json=retirementRecords,proto3" json:"retirement_records,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *EnrollResponse) Reset() {
 	*x = EnrollResponse{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[1]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -249,7 +402,7 @@ func (x *EnrollResponse) String() string {
 func (*EnrollResponse) ProtoMessage() {}
 
 func (x *EnrollResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[1]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -262,7 +415,7 @@ func (x *EnrollResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollResponse.ProtoReflect.Descriptor instead.
 func (*EnrollResponse) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{1}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *EnrollResponse) GetCluster() string {
@@ -277,6 +430,48 @@ func (x *EnrollResponse) GetEnvironment() string {
 		return x.Environment
 	}
 	return ""
+}
+
+func (x *EnrollResponse) GetCertificateChain() [][]byte {
+	if x != nil {
+		return x.CertificateChain
+	}
+	return nil
+}
+
+func (x *EnrollResponse) GetServerCa() []byte {
+	if x != nil {
+		return x.ServerCa
+	}
+	return nil
+}
+
+func (x *EnrollResponse) GetTrustRoot() []byte {
+	if x != nil {
+		return x.TrustRoot
+	}
+	return nil
+}
+
+func (x *EnrollResponse) GetRootLinks() []*Signed {
+	if x != nil {
+		return x.RootLinks
+	}
+	return nil
+}
+
+func (x *EnrollResponse) GetAnchorSet() *Signed {
+	if x != nil {
+		return x.AnchorSet
+	}
+	return nil
+}
+
+func (x *EnrollResponse) GetRetirementRecords() []*Signed {
+	if x != nil {
+		return x.RetirementRecords
+	}
+	return nil
 }
 
 // StreamRequest is one message a Node sends on Stream.
@@ -298,7 +493,7 @@ type StreamRequest struct {
 
 func (x *StreamRequest) Reset() {
 	*x = StreamRequest{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[2]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -310,7 +505,7 @@ func (x *StreamRequest) String() string {
 func (*StreamRequest) ProtoMessage() {}
 
 func (x *StreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[2]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -323,7 +518,7 @@ func (x *StreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamRequest.ProtoReflect.Descriptor instead.
 func (*StreamRequest) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{2}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *StreamRequest) GetMessage() isStreamRequest_Message {
@@ -439,7 +634,7 @@ type StreamResponse struct {
 
 func (x *StreamResponse) Reset() {
 	*x = StreamResponse{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[3]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -451,7 +646,7 @@ func (x *StreamResponse) String() string {
 func (*StreamResponse) ProtoMessage() {}
 
 func (x *StreamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[3]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -464,7 +659,7 @@ func (x *StreamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamResponse.ProtoReflect.Descriptor instead.
 func (*StreamResponse) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{3}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *StreamResponse) GetMessage() isStreamResponse_Message {
@@ -624,13 +819,16 @@ type Hello struct {
 	// The highest revocation sequence the Node holds; Ruralz Control sends
 	// the entries after it.
 	RevocationSeq uint64 `protobuf:"varint,9,opt,name=revocation_seq,json=revocationSeq,proto3" json:"revocation_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// The retirement records the Node holds, oldest first. A replica or relay
+	// given one that names its own deployment stops serving.
+	RetirementRecords []*Signed `protobuf:"bytes,10,rep,name=retirement_records,json=retirementRecords,proto3" json:"retirement_records,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
 	*x = Hello{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[4]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -642,7 +840,7 @@ func (x *Hello) String() string {
 func (*Hello) ProtoMessage() {}
 
 func (x *Hello) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[4]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -655,7 +853,7 @@ func (x *Hello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hello.ProtoReflect.Descriptor instead.
 func (*Hello) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{4}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Hello) GetActiveDigest() string {
@@ -721,6 +919,13 @@ func (x *Hello) GetRevocationSeq() uint64 {
 	return 0
 }
 
+func (x *Hello) GetRetirementRecords() []*Signed {
+	if x != nil {
+		return x.RetirementRecords
+	}
+	return nil
+}
+
 // Snapshot delivers the assigned Revision's ruralz.canonical.v1 content in
 // chunks. A chunked Snapshot is one configuration message: every chunk
 // carries its nonce, and the Node verifies, compiles and swaps once the last
@@ -735,14 +940,22 @@ type Snapshot struct {
 	// The length of the whole content in bytes.
 	TotalBytes uint64 `protobuf:"varint,3,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
 	// The content's bytes from offset, at most 1 MiB (target).
-	Chunk         []byte `protobuf:"bytes,4,opt,name=chunk,proto3" json:"chunk,omitempty"`
+	Chunk []byte `protobuf:"bytes,4,opt,name=chunk,proto3" json:"chunk,omitempty"`
+	// The signed assignment. The chunk at offset 0 carries it, signature and
+	// promotion for the whole configuration message; later chunks leave them
+	// unset.
+	Assignment *Signed `protobuf:"bytes,5,opt,name=assignment,proto3" json:"assignment,omitempty"`
+	// The signed Revision record.
+	Signature *Signed `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
+	// The Cluster's signed promotion; unset while the Cluster has none.
+	Promotion     *Signed `protobuf:"bytes,7,opt,name=promotion,proto3" json:"promotion,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Snapshot) Reset() {
 	*x = Snapshot{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[5]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -754,7 +967,7 @@ func (x *Snapshot) String() string {
 func (*Snapshot) ProtoMessage() {}
 
 func (x *Snapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[5]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -767,7 +980,7 @@ func (x *Snapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Snapshot.ProtoReflect.Descriptor instead.
 func (*Snapshot) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{5}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Snapshot) GetNonce() []byte {
@@ -798,6 +1011,27 @@ func (x *Snapshot) GetChunk() []byte {
 	return nil
 }
 
+func (x *Snapshot) GetAssignment() *Signed {
+	if x != nil {
+		return x.Assignment
+	}
+	return nil
+}
+
+func (x *Snapshot) GetSignature() *Signed {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *Snapshot) GetPromotion() *Signed {
+	if x != nil {
+		return x.Promotion
+	}
+	return nil
+}
+
 // Delta delivers the assigned Revision as changes to the Node's active
 // Revision, when the change encodes within 1 MiB (target). The Node applies
 // every op to base_digest's content; a result that does not hash to the
@@ -811,14 +1045,20 @@ type Delta struct {
 	// Node's active Revision.
 	BaseDigest string `protobuf:"bytes,2,opt,name=base_digest,json=baseDigest,proto3" json:"base_digest,omitempty"`
 	// The resource changes, in order.
-	Ops           []*DeltaOp `protobuf:"bytes,3,rep,name=ops,proto3" json:"ops,omitempty"`
+	Ops []*DeltaOp `protobuf:"bytes,3,rep,name=ops,proto3" json:"ops,omitempty"`
+	// The signed assignment.
+	Assignment *Signed `protobuf:"bytes,4,opt,name=assignment,proto3" json:"assignment,omitempty"`
+	// The signed Revision record.
+	Signature *Signed `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"`
+	// The Cluster's signed promotion; unset while the Cluster has none.
+	Promotion     *Signed `protobuf:"bytes,6,opt,name=promotion,proto3" json:"promotion,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Delta) Reset() {
 	*x = Delta{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[6]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -830,7 +1070,7 @@ func (x *Delta) String() string {
 func (*Delta) ProtoMessage() {}
 
 func (x *Delta) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[6]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -843,7 +1083,7 @@ func (x *Delta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Delta.ProtoReflect.Descriptor instead.
 func (*Delta) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{6}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Delta) GetNonce() []byte {
@@ -863,6 +1103,27 @@ func (x *Delta) GetBaseDigest() string {
 func (x *Delta) GetOps() []*DeltaOp {
 	if x != nil {
 		return x.Ops
+	}
+	return nil
+}
+
+func (x *Delta) GetAssignment() *Signed {
+	if x != nil {
+		return x.Assignment
+	}
+	return nil
+}
+
+func (x *Delta) GetSignature() *Signed {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *Delta) GetPromotion() *Signed {
+	if x != nil {
+		return x.Promotion
 	}
 	return nil
 }
@@ -888,7 +1149,7 @@ type DeltaOp struct {
 
 func (x *DeltaOp) Reset() {
 	*x = DeltaOp{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[7]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -900,7 +1161,7 @@ func (x *DeltaOp) String() string {
 func (*DeltaOp) ProtoMessage() {}
 
 func (x *DeltaOp) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[7]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -913,7 +1174,7 @@ func (x *DeltaOp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeltaOp.ProtoReflect.Descriptor instead.
 func (*DeltaOp) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{7}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *DeltaOp) GetKind() string {
@@ -989,13 +1250,17 @@ type Ack struct {
 	StoreEpoch *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=store_epoch,json=storeEpoch,proto3" json:"store_epoch,omitempty"`
 	// The assignment_seq of the assignment the Node activated.
 	AssignmentSeq uint64 `protobuf:"varint,4,opt,name=assignment_seq,json=assignmentSeq,proto3" json:"assignment_seq,omitempty"`
+	// For a RevocationUpdate, the Node's signature with its enrollment key
+	// over the update's nonce and its high-water mark's sequence, so no relay
+	// or replica can forge the answer; unset otherwise.
+	Signature     *Signed `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Ack) Reset() {
 	*x = Ack{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[8]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1007,7 +1272,7 @@ func (x *Ack) String() string {
 func (*Ack) ProtoMessage() {}
 
 func (x *Ack) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[8]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1020,7 +1285,7 @@ func (x *Ack) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ack.ProtoReflect.Descriptor instead.
 func (*Ack) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{8}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Ack) GetNonce() []byte {
@@ -1051,11 +1316,21 @@ func (x *Ack) GetAssignmentSeq() uint64 {
 	return 0
 }
 
+func (x *Ack) GetSignature() *Signed {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
 // Nack answers a configuration message or TrustUpdate the Node rejected
-// before any swap; the Node keeps its active Revision.
+// before any swap; the Node keeps its active Revision. One with RZ-CFG-027
+// and no nonce reports that the Node's own hourly (target) re-hash of its
+// active or Last-Known-Good form mismatched, and the next delivery is a
+// Snapshot.
 type Nack struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The nonce of the message it answers.
+	// The nonce of the message it answers; empty for a failed re-hash.
 	Nonce []byte `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
 	// The digest of the Revision the Node rejected, sha256:<64 hex>.
 	Digest string `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
@@ -1071,7 +1346,7 @@ type Nack struct {
 
 func (x *Nack) Reset() {
 	*x = Nack{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[9]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1083,7 +1358,7 @@ func (x *Nack) String() string {
 func (*Nack) ProtoMessage() {}
 
 func (x *Nack) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[9]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1096,7 +1371,7 @@ func (x *Nack) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Nack.ProtoReflect.Descriptor instead.
 func (*Nack) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{9}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Nack) GetNonce() []byte {
@@ -1154,13 +1429,26 @@ type Heartbeat struct {
 	Draining bool `protobuf:"varint,5,opt,name=draining,proto3" json:"draining,omitempty"`
 	// The highest revocation sequence the Node holds.
 	RevocationSeq uint64 `protobuf:"varint,6,opt,name=revocation_seq,json=revocationSeq,proto3" json:"revocation_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// The ID of the key that signed the Node's active Revision; empty when
+	// it has none.
+	ActiveSigningKeyId string `protobuf:"bytes,7,opt,name=active_signing_key_id,json=activeSigningKeyId,proto3" json:"active_signing_key_id,omitempty"`
+	// The ID of the key that signed the Node's Last-Known-Good Revision;
+	// empty when it has none.
+	LkgSigningKeyId string `protobuf:"bytes,8,opt,name=lkg_signing_key_id,json=lkgSigningKeyId,proto3" json:"lkg_signing_key_id,omitempty"`
+	// The counts since the Node activated each Rollout's Revision, keyed by
+	// rolloutId, cumulative, so a lost heartbeat loses no count. A Node
+	// reports the Rollouts of its active Revision and the one before it.
+	RolloutCounters map[string]*RolloutCounters `protobuf:"bytes,9,rep,name=rollout_counters,json=rolloutCounters,proto3" json:"rollout_counters,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// The IdP keys that a revocation entry the Node holds refuses and that
+	// their issuer's JWKS still served at the Node's last fetch.
+	RevokedKeysServed []*ServedKey `protobuf:"bytes,10,rep,name=revoked_keys_served,json=revokedKeysServed,proto3" json:"revoked_keys_served,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[10]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1172,7 +1460,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[10]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1185,7 +1473,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{10}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Heartbeat) GetActiveDigest() string {
@@ -1230,6 +1518,154 @@ func (x *Heartbeat) GetRevocationSeq() uint64 {
 	return 0
 }
 
+func (x *Heartbeat) GetActiveSigningKeyId() string {
+	if x != nil {
+		return x.ActiveSigningKeyId
+	}
+	return ""
+}
+
+func (x *Heartbeat) GetLkgSigningKeyId() string {
+	if x != nil {
+		return x.LkgSigningKeyId
+	}
+	return ""
+}
+
+func (x *Heartbeat) GetRolloutCounters() map[string]*RolloutCounters {
+	if x != nil {
+		return x.RolloutCounters
+	}
+	return nil
+}
+
+func (x *Heartbeat) GetRevokedKeysServed() []*ServedKey {
+	if x != nil {
+		return x.RevokedKeysServed
+	}
+	return nil
+}
+
+// RolloutCounters are a Node's request counts since it activated a
+// Rollout's Revision; Rollout gates read them.
+type RolloutCounters struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Requests answered.
+	Requests uint64 `protobuf:"varint,1,opt,name=requests,proto3" json:"requests,omitempty"`
+	// Answers with a 5xx status.
+	ServerErrors uint64 `protobuf:"varint,2,opt,name=server_errors,json=serverErrors,proto3" json:"server_errors,omitempty"`
+	// Requests a Policy rejected.
+	Rejections    uint64 `protobuf:"varint,3,opt,name=rejections,proto3" json:"rejections,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RolloutCounters) Reset() {
+	*x = RolloutCounters{}
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RolloutCounters) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RolloutCounters) ProtoMessage() {}
+
+func (x *RolloutCounters) ProtoReflect() protoreflect.Message {
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RolloutCounters.ProtoReflect.Descriptor instead.
+func (*RolloutCounters) Descriptor() ([]byte, []int) {
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *RolloutCounters) GetRequests() uint64 {
+	if x != nil {
+		return x.Requests
+	}
+	return 0
+}
+
+func (x *RolloutCounters) GetServerErrors() uint64 {
+	if x != nil {
+		return x.ServerErrors
+	}
+	return 0
+}
+
+func (x *RolloutCounters) GetRejections() uint64 {
+	if x != nil {
+		return x.Rejections
+	}
+	return 0
+}
+
+// ServedKey names one IdP signing key.
+type ServedKey struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The issuer whose JWKS serves the key.
+	Issuer string `protobuf:"bytes,1,opt,name=issuer,proto3" json:"issuer,omitempty"`
+	// The key's kid.
+	Kid           string `protobuf:"bytes,2,opt,name=kid,proto3" json:"kid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServedKey) Reset() {
+	*x = ServedKey{}
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServedKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServedKey) ProtoMessage() {}
+
+func (x *ServedKey) ProtoReflect() protoreflect.Message {
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServedKey.ProtoReflect.Descriptor instead.
+func (*ServedKey) Descriptor() ([]byte, []int) {
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ServedKey) GetIssuer() string {
+	if x != nil {
+		return x.Issuer
+	}
+	return ""
+}
+
+func (x *ServedKey) GetKid() string {
+	if x != nil {
+		return x.Kid
+	}
+	return ""
+}
+
 // HeartbeatReply answers a Heartbeat. A Node promotes its candidate to
 // Last-Known-Good whenever its active digest equals the Cluster's promoted
 // digest.
@@ -1242,13 +1678,15 @@ type HeartbeatReply struct {
 	// How often the Node sends a Heartbeat: 15 s (target), which Ruralz
 	// Control MAY raise under load, never for active-set Nodes.
 	HeartbeatInterval *durationpb.Duration `protobuf:"bytes,2,opt,name=heartbeat_interval,json=heartbeatInterval,proto3" json:"heartbeat_interval,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// The Cluster's signed promotion; unset while the Cluster has none.
+	Promotion     *Signed `protobuf:"bytes,3,opt,name=promotion,proto3" json:"promotion,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HeartbeatReply) Reset() {
 	*x = HeartbeatReply{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[11]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1260,7 +1698,7 @@ func (x *HeartbeatReply) String() string {
 func (*HeartbeatReply) ProtoMessage() {}
 
 func (x *HeartbeatReply) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[11]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1273,7 +1711,7 @@ func (x *HeartbeatReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatReply.ProtoReflect.Descriptor instead.
 func (*HeartbeatReply) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{11}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *HeartbeatReply) GetClusterNodeCount() uint32 {
@@ -1290,20 +1728,35 @@ func (x *HeartbeatReply) GetHeartbeatInterval() *durationpb.Duration {
 	return nil
 }
 
+func (x *HeartbeatReply) GetPromotion() *Signed {
+	if x != nil {
+		return x.Promotion
+	}
+	return nil
+}
+
 // TrustUpdate delivers a root-signed anchor set, fenced only by its version;
 // it counts toward the one unacknowledged configuration message per Node,
 // and the Node answers with Ack or Nack.
 type TrustUpdate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The message's 128-bit random nonce, 16 bytes.
-	Nonce         []byte `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Nonce []byte `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	// The newest anchor set, signed by the newest root.
+	AnchorSet *Signed `protobuf:"bytes,2,opt,name=anchor_set,json=anchorSet,proto3" json:"anchor_set,omitempty"`
+	// Every root link the deployment retains, oldest first. The Node applies
+	// those after its own newest root; one whose root is not in the chain
+	// re-enrolls.
+	RootLinks []*Signed `protobuf:"bytes,3,rep,name=root_links,json=rootLinks,proto3" json:"root_links,omitempty"`
+	// Every retirement record the deployment holds, oldest first.
+	RetirementRecords []*Signed `protobuf:"bytes,4,rep,name=retirement_records,json=retirementRecords,proto3" json:"retirement_records,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *TrustUpdate) Reset() {
 	*x = TrustUpdate{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[12]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1315,7 +1768,7 @@ func (x *TrustUpdate) String() string {
 func (*TrustUpdate) ProtoMessage() {}
 
 func (x *TrustUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[12]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1328,12 +1781,33 @@ func (x *TrustUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustUpdate.ProtoReflect.Descriptor instead.
 func (*TrustUpdate) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{12}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *TrustUpdate) GetNonce() []byte {
 	if x != nil {
 		return x.Nonce
+	}
+	return nil
+}
+
+func (x *TrustUpdate) GetAnchorSet() *Signed {
+	if x != nil {
+		return x.AnchorSet
+	}
+	return nil
+}
+
+func (x *TrustUpdate) GetRootLinks() []*Signed {
+	if x != nil {
+		return x.RootLinks
+	}
+	return nil
+}
+
+func (x *TrustUpdate) GetRetirementRecords() []*Signed {
+	if x != nil {
+		return x.RetirementRecords
 	}
 	return nil
 }
@@ -1346,14 +1820,22 @@ func (x *TrustUpdate) GetNonce() []byte {
 type RevocationUpdate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The message's 128-bit random nonce, 16 bytes.
-	Nonce         []byte `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	Nonce []byte `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	// The revocation entries after the Node's highest sequence, in order,
+	// each signed with its sequence and its revoked item in the REST API's
+	// form, or an item that says which entries the leader removed or
+	// collected, so no sequence is ever missing without the leader's word. An
+	// update that does not fit the message cap continues in the next.
+	Entries []*Signed `protobuf:"bytes,2,rep,name=entries,proto3" json:"entries,omitempty"`
+	// The Cluster's high-water mark: its sequence, Cluster and issue time.
+	HighWaterMark *Signed `protobuf:"bytes,3,opt,name=high_water_mark,json=highWaterMark,proto3" json:"high_water_mark,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RevocationUpdate) Reset() {
 	*x = RevocationUpdate{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[13]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1365,7 +1847,7 @@ func (x *RevocationUpdate) String() string {
 func (*RevocationUpdate) ProtoMessage() {}
 
 func (x *RevocationUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[13]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1378,7 +1860,7 @@ func (x *RevocationUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevocationUpdate.ProtoReflect.Descriptor instead.
 func (*RevocationUpdate) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{13}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *RevocationUpdate) GetNonce() []byte {
@@ -1388,18 +1870,34 @@ func (x *RevocationUpdate) GetNonce() []byte {
 	return nil
 }
 
+func (x *RevocationUpdate) GetEntries() []*Signed {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *RevocationUpdate) GetHighWaterMark() *Signed {
+	if x != nil {
+		return x.HighWaterMark
+	}
+	return nil
+}
+
 // RenewRequest asks for a renewed Node certificate keeping node.id and the
 // Cluster, at two thirds of its lifetime; a replica forwards it to the
 // leader, which refuses a revoked identity with RZ-CP-003.
 type RenewRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The PKCS #10 certificate request, DER, for the Node's next key pair.
+	Csr           []byte `protobuf:"bytes,1,opt,name=csr,proto3" json:"csr,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RenewRequest) Reset() {
 	*x = RenewRequest{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[14]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1411,7 +1909,7 @@ func (x *RenewRequest) String() string {
 func (*RenewRequest) ProtoMessage() {}
 
 func (x *RenewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[14]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1424,19 +1922,33 @@ func (x *RenewRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewRequest.ProtoReflect.Descriptor instead.
 func (*RenewRequest) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{14}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{18}
 }
 
-// RenewResponse answers a RenewRequest with the renewed certificate.
+func (x *RenewRequest) GetCsr() []byte {
+	if x != nil {
+		return x.Csr
+	}
+	return nil
+}
+
+// RenewResponse answers a RenewRequest with the renewed certificate, or
+// says why there is none.
 type RenewResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The renewed certificate chain, DER, leaf first; empty when refused.
+	CertificateChain [][]byte `protobuf:"bytes,1,rep,name=certificate_chain,json=certificateChain,proto3" json:"certificate_chain,omitempty"`
+	// Why the leader issued none, such as RZ-CP-004 while there is no leader,
+	// after which the Node asks again with backoff. A revoked identity also
+	// ends the stream with RZ-CP-003.
+	Error         *ErrorDetail `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RenewResponse) Reset() {
 	*x = RenewResponse{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[15]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1448,7 +1960,7 @@ func (x *RenewResponse) String() string {
 func (*RenewResponse) ProtoMessage() {}
 
 func (x *RenewResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[15]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1461,7 +1973,21 @@ func (x *RenewResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewResponse.ProtoReflect.Descriptor instead.
 func (*RenewResponse) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{15}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *RenewResponse) GetCertificateChain() [][]byte {
+	if x != nil {
+		return x.CertificateChain
+	}
+	return nil
+}
+
+func (x *RenewResponse) GetError() *ErrorDetail {
+	if x != nil {
+		return x.Error
+	}
+	return nil
 }
 
 // Reconnect asks the Node to close the stream and dial again after
@@ -1478,7 +2004,7 @@ type Reconnect struct {
 
 func (x *Reconnect) Reset() {
 	*x = Reconnect{}
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[16]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1490,7 +2016,7 @@ func (x *Reconnect) String() string {
 func (*Reconnect) ProtoMessage() {}
 
 func (x *Reconnect) ProtoReflect() protoreflect.Message {
-	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[16]
+	mi := &file_ruralz_control_v1_control_stream_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1503,7 +2029,7 @@ func (x *Reconnect) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reconnect.ProtoReflect.Descriptor instead.
 func (*Reconnect) Descriptor() ([]byte, []int) {
-	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{16}
+	return file_ruralz_control_v1_control_stream_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Reconnect) GetRetryAfter() *durationpb.Duration {
@@ -1524,18 +2050,35 @@ var File_ruralz_control_v1_control_stream_proto protoreflect.FileDescriptor
 
 const file_ruralz_control_v1_control_stream_proto_rawDesc = "" +
 	"\n" +
-	"&ruralz/control/v1/control_stream.proto\x12\x11ruralz.control.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf2\x01\n" +
+	"&ruralz/control/v1/control_stream.proto\x12\x11ruralz.control.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"W\n" +
+	"\x06Signed\x12\x18\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\x12\x15\n" +
+	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x1c\n" +
+	"\tsignature\x18\x03 \x01(\fR\tsignature\"9\n" +
+	"\vErrorDetail\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\tR\x04code\x12\x16\n" +
+	"\x06detail\x18\x02 \x01(\tR\x06detail\"\x84\x02\n" +
 	"\rEnrollRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x17\n" +
 	"\anode_id\x18\x02 \x01(\tR\x06nodeId\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12W\n" +
-	"\rschema_levels\x18\x04 \x03(\v22.ruralz.control.v1.EnrollRequest.SchemaLevelsEntryR\fschemaLevels\x1a?\n" +
+	"\rschema_levels\x18\x04 \x03(\v22.ruralz.control.v1.EnrollRequest.SchemaLevelsEntryR\fschemaLevels\x12\x10\n" +
+	"\x03csr\x18\x05 \x01(\fR\x03csr\x1a?\n" +
 	"\x11SchemaLevelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"L\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\xf3\x02\n" +
 	"\x0eEnrollResponse\x12\x18\n" +
 	"\acluster\x18\x01 \x01(\tR\acluster\x12 \n" +
-	"\venvironment\x18\x02 \x01(\tR\venvironment\"\xad\x02\n" +
+	"\venvironment\x18\x02 \x01(\tR\venvironment\x12+\n" +
+	"\x11certificate_chain\x18\x03 \x03(\fR\x10certificateChain\x12\x1b\n" +
+	"\tserver_ca\x18\x04 \x01(\fR\bserverCa\x12\x1d\n" +
+	"\n" +
+	"trust_root\x18\x05 \x01(\fR\ttrustRoot\x128\n" +
+	"\n" +
+	"root_links\x18\x06 \x03(\v2\x19.ruralz.control.v1.SignedR\trootLinks\x128\n" +
+	"\n" +
+	"anchor_set\x18\a \x01(\v2\x19.ruralz.control.v1.SignedR\tanchorSet\x12H\n" +
+	"\x12retirement_records\x18\b \x03(\v2\x19.ruralz.control.v1.SignedR\x11retirementRecords\"\xad\x02\n" +
 	"\rStreamRequest\x120\n" +
 	"\x05hello\x18\x01 \x01(\v2\x18.ruralz.control.v1.HelloH\x00R\x05hello\x12*\n" +
 	"\x03ack\x18\x02 \x01(\v2\x16.ruralz.control.v1.AckH\x00R\x03ack\x12-\n" +
@@ -1551,7 +2094,7 @@ const file_ruralz_control_v1_control_stream_proto_rawDesc = "" +
 	"\x11revocation_update\x18\x05 \x01(\v2#.ruralz.control.v1.RevocationUpdateH\x00R\x10revocationUpdate\x12I\n" +
 	"\x0erenew_response\x18\x06 \x01(\v2 .ruralz.control.v1.RenewResponseH\x00R\rrenewResponse\x12<\n" +
 	"\treconnect\x18\a \x01(\v2\x1c.ruralz.control.v1.ReconnectH\x00R\treconnectB\t\n" +
-	"\amessage\"\xf8\x03\n" +
+	"\amessage\"\xc2\x04\n" +
 	"\x05Hello\x12#\n" +
 	"\ractive_digest\x18\x01 \x01(\tR\factiveDigest\x12\x1d\n" +
 	"\n" +
@@ -1564,39 +2107,52 @@ const file_ruralz_control_v1_control_stream_proto_rawDesc = "" +
 	"storeEpoch\x12%\n" +
 	"\x0eassignment_seq\x18\a \x01(\x04R\rassignmentSeq\x12H\n" +
 	"\x12anchor_set_version\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\x10anchorSetVersion\x12%\n" +
-	"\x0erevocation_seq\x18\t \x01(\x04R\rrevocationSeq\x1a?\n" +
+	"\x0erevocation_seq\x18\t \x01(\x04R\rrevocationSeq\x12H\n" +
+	"\x12retirement_records\x18\n" +
+	" \x03(\v2\x19.ruralz.control.v1.SignedR\x11retirementRecords\x1a?\n" +
 	"\x11SchemaLevelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"o\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\x9c\x02\n" +
 	"\bSnapshot\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x04R\x06offset\x12\x1f\n" +
 	"\vtotal_bytes\x18\x03 \x01(\x04R\n" +
 	"totalBytes\x12\x14\n" +
-	"\x05chunk\x18\x04 \x01(\fR\x05chunk\"l\n" +
+	"\x05chunk\x18\x04 \x01(\fR\x05chunk\x129\n" +
+	"\n" +
+	"assignment\x18\x05 \x01(\v2\x19.ruralz.control.v1.SignedR\n" +
+	"assignment\x127\n" +
+	"\tsignature\x18\x06 \x01(\v2\x19.ruralz.control.v1.SignedR\tsignature\x127\n" +
+	"\tpromotion\x18\a \x01(\v2\x19.ruralz.control.v1.SignedR\tpromotion\"\x99\x02\n" +
 	"\x05Delta\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12\x1f\n" +
 	"\vbase_digest\x18\x02 \x01(\tR\n" +
 	"baseDigest\x12,\n" +
-	"\x03ops\x18\x03 \x03(\v2\x1a.ruralz.control.v1.DeltaOpR\x03ops\"\x89\x01\n" +
+	"\x03ops\x18\x03 \x03(\v2\x1a.ruralz.control.v1.DeltaOpR\x03ops\x129\n" +
+	"\n" +
+	"assignment\x18\x04 \x01(\v2\x19.ruralz.control.v1.SignedR\n" +
+	"assignment\x127\n" +
+	"\tsignature\x18\x05 \x01(\v2\x19.ruralz.control.v1.SignedR\tsignature\x127\n" +
+	"\tpromotion\x18\x06 \x01(\v2\x19.ruralz.control.v1.SignedR\tpromotion\"\x89\x01\n" +
 	"\aDeltaOp\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1a\n" +
 	"\areplace\x18\x03 \x01(\fH\x00R\areplace\x120\n" +
 	"\x06delete\x18\x04 \x01(\v2\x16.google.protobuf.EmptyH\x00R\x06deleteB\b\n" +
-	"\x06change\"\x97\x01\n" +
+	"\x06change\"\xd0\x01\n" +
 	"\x03Ack\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12\x16\n" +
 	"\x06digest\x18\x02 \x01(\tR\x06digest\x12;\n" +
 	"\vstore_epoch\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"storeEpoch\x12%\n" +
-	"\x0eassignment_seq\x18\x04 \x01(\x04R\rassignmentSeq\"\x94\x01\n" +
+	"\x0eassignment_seq\x18\x04 \x01(\x04R\rassignmentSeq\x127\n" +
+	"\tsignature\x18\x05 \x01(\v2\x19.ruralz.control.v1.SignedR\tsignature\"\x94\x01\n" +
 	"\x04Nack\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12\x16\n" +
 	"\x06digest\x18\x02 \x01(\tR\x06digest\x12\x12\n" +
 	"\x04code\x18\x03 \x01(\tR\x04code\x122\n" +
 	"\x05class\x18\x04 \x01(\x0e2\x1c.ruralz.control.v1.NackClassR\x05class\x12\x16\n" +
-	"\x06detail\x18\x05 \x01(\tR\x06detail\"\xbe\x02\n" +
+	"\x06detail\x18\x05 \x01(\tR\x06detail\"\xb2\x05\n" +
 	"\tHeartbeat\x12#\n" +
 	"\ractive_digest\x18\x01 \x01(\tR\factiveDigest\x12\x1d\n" +
 	"\n" +
@@ -1604,20 +2160,48 @@ const file_ruralz_control_v1_control_stream_proto_rawDesc = "" +
 	"\rschema_levels\x18\x03 \x03(\v2..ruralz.control.v1.Heartbeat.SchemaLevelsEntryR\fschemaLevels\x12\x14\n" +
 	"\x05ready\x18\x04 \x01(\bR\x05ready\x12\x1a\n" +
 	"\bdraining\x18\x05 \x01(\bR\bdraining\x12%\n" +
-	"\x0erevocation_seq\x18\x06 \x01(\x04R\rrevocationSeq\x1a?\n" +
+	"\x0erevocation_seq\x18\x06 \x01(\x04R\rrevocationSeq\x121\n" +
+	"\x15active_signing_key_id\x18\a \x01(\tR\x12activeSigningKeyId\x12+\n" +
+	"\x12lkg_signing_key_id\x18\b \x01(\tR\x0flkgSigningKeyId\x12\\\n" +
+	"\x10rollout_counters\x18\t \x03(\v21.ruralz.control.v1.Heartbeat.RolloutCountersEntryR\x0frolloutCounters\x12L\n" +
+	"\x13revoked_keys_served\x18\n" +
+	" \x03(\v2\x1c.ruralz.control.v1.ServedKeyR\x11revokedKeysServed\x1a?\n" +
 	"\x11SchemaLevelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\xa4\x01\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\x1af\n" +
+	"\x14RolloutCountersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x128\n" +
+	"\x05value\x18\x02 \x01(\v2\".ruralz.control.v1.RolloutCountersR\x05value:\x028\x01\"r\n" +
+	"\x0fRolloutCounters\x12\x1a\n" +
+	"\brequests\x18\x01 \x01(\x04R\brequests\x12#\n" +
+	"\rserver_errors\x18\x02 \x01(\x04R\fserverErrors\x12\x1e\n" +
+	"\n" +
+	"rejections\x18\x03 \x01(\x04R\n" +
+	"rejections\"5\n" +
+	"\tServedKey\x12\x16\n" +
+	"\x06issuer\x18\x01 \x01(\tR\x06issuer\x12\x10\n" +
+	"\x03kid\x18\x02 \x01(\tR\x03kid\"\xdd\x01\n" +
 	"\x0eHeartbeatReply\x121\n" +
 	"\x12cluster_node_count\x18\x01 \x01(\rH\x00R\x10clusterNodeCount\x88\x01\x01\x12H\n" +
-	"\x12heartbeat_interval\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x11heartbeatIntervalB\x15\n" +
-	"\x13_cluster_node_count\"#\n" +
+	"\x12heartbeat_interval\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x11heartbeatInterval\x127\n" +
+	"\tpromotion\x18\x03 \x01(\v2\x19.ruralz.control.v1.SignedR\tpromotionB\x15\n" +
+	"\x13_cluster_node_count\"\xe1\x01\n" +
 	"\vTrustUpdate\x12\x14\n" +
-	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"(\n" +
+	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x128\n" +
+	"\n" +
+	"anchor_set\x18\x02 \x01(\v2\x19.ruralz.control.v1.SignedR\tanchorSet\x128\n" +
+	"\n" +
+	"root_links\x18\x03 \x03(\v2\x19.ruralz.control.v1.SignedR\trootLinks\x12H\n" +
+	"\x12retirement_records\x18\x04 \x03(\v2\x19.ruralz.control.v1.SignedR\x11retirementRecords\"\xa0\x01\n" +
 	"\x10RevocationUpdate\x12\x14\n" +
-	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x0e\n" +
-	"\fRenewRequest\"\x0f\n" +
-	"\rRenewResponse\"\x83\x01\n" +
+	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x123\n" +
+	"\aentries\x18\x02 \x03(\v2\x19.ruralz.control.v1.SignedR\aentries\x12A\n" +
+	"\x0fhigh_water_mark\x18\x03 \x01(\v2\x19.ruralz.control.v1.SignedR\rhighWaterMark\" \n" +
+	"\fRenewRequest\x12\x10\n" +
+	"\x03csr\x18\x01 \x01(\fR\x03csr\"r\n" +
+	"\rRenewResponse\x12+\n" +
+	"\x11certificate_chain\x18\x01 \x03(\fR\x10certificateChain\x124\n" +
+	"\x05error\x18\x02 \x01(\v2\x1e.ruralz.control.v1.ErrorDetailR\x05error\"\x83\x01\n" +
 	"\tReconnect\x12:\n" +
 	"\vretry_after\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\n" +
 	"retryAfter\x12:\n" +
@@ -1648,68 +2232,94 @@ func file_ruralz_control_v1_control_stream_proto_rawDescGZIP() []byte {
 }
 
 var file_ruralz_control_v1_control_stream_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_ruralz_control_v1_control_stream_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_ruralz_control_v1_control_stream_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_ruralz_control_v1_control_stream_proto_goTypes = []any{
 	(NackClass)(0),                // 0: ruralz.control.v1.NackClass
 	(ReconnectReason)(0),          // 1: ruralz.control.v1.ReconnectReason
-	(*EnrollRequest)(nil),         // 2: ruralz.control.v1.EnrollRequest
-	(*EnrollResponse)(nil),        // 3: ruralz.control.v1.EnrollResponse
-	(*StreamRequest)(nil),         // 4: ruralz.control.v1.StreamRequest
-	(*StreamResponse)(nil),        // 5: ruralz.control.v1.StreamResponse
-	(*Hello)(nil),                 // 6: ruralz.control.v1.Hello
-	(*Snapshot)(nil),              // 7: ruralz.control.v1.Snapshot
-	(*Delta)(nil),                 // 8: ruralz.control.v1.Delta
-	(*DeltaOp)(nil),               // 9: ruralz.control.v1.DeltaOp
-	(*Ack)(nil),                   // 10: ruralz.control.v1.Ack
-	(*Nack)(nil),                  // 11: ruralz.control.v1.Nack
-	(*Heartbeat)(nil),             // 12: ruralz.control.v1.Heartbeat
-	(*HeartbeatReply)(nil),        // 13: ruralz.control.v1.HeartbeatReply
-	(*TrustUpdate)(nil),           // 14: ruralz.control.v1.TrustUpdate
-	(*RevocationUpdate)(nil),      // 15: ruralz.control.v1.RevocationUpdate
-	(*RenewRequest)(nil),          // 16: ruralz.control.v1.RenewRequest
-	(*RenewResponse)(nil),         // 17: ruralz.control.v1.RenewResponse
-	(*Reconnect)(nil),             // 18: ruralz.control.v1.Reconnect
-	nil,                           // 19: ruralz.control.v1.EnrollRequest.SchemaLevelsEntry
-	nil,                           // 20: ruralz.control.v1.Hello.SchemaLevelsEntry
-	nil,                           // 21: ruralz.control.v1.Heartbeat.SchemaLevelsEntry
-	(*timestamppb.Timestamp)(nil), // 22: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),         // 23: google.protobuf.Empty
-	(*durationpb.Duration)(nil),   // 24: google.protobuf.Duration
+	(*Signed)(nil),                // 2: ruralz.control.v1.Signed
+	(*ErrorDetail)(nil),           // 3: ruralz.control.v1.ErrorDetail
+	(*EnrollRequest)(nil),         // 4: ruralz.control.v1.EnrollRequest
+	(*EnrollResponse)(nil),        // 5: ruralz.control.v1.EnrollResponse
+	(*StreamRequest)(nil),         // 6: ruralz.control.v1.StreamRequest
+	(*StreamResponse)(nil),        // 7: ruralz.control.v1.StreamResponse
+	(*Hello)(nil),                 // 8: ruralz.control.v1.Hello
+	(*Snapshot)(nil),              // 9: ruralz.control.v1.Snapshot
+	(*Delta)(nil),                 // 10: ruralz.control.v1.Delta
+	(*DeltaOp)(nil),               // 11: ruralz.control.v1.DeltaOp
+	(*Ack)(nil),                   // 12: ruralz.control.v1.Ack
+	(*Nack)(nil),                  // 13: ruralz.control.v1.Nack
+	(*Heartbeat)(nil),             // 14: ruralz.control.v1.Heartbeat
+	(*RolloutCounters)(nil),       // 15: ruralz.control.v1.RolloutCounters
+	(*ServedKey)(nil),             // 16: ruralz.control.v1.ServedKey
+	(*HeartbeatReply)(nil),        // 17: ruralz.control.v1.HeartbeatReply
+	(*TrustUpdate)(nil),           // 18: ruralz.control.v1.TrustUpdate
+	(*RevocationUpdate)(nil),      // 19: ruralz.control.v1.RevocationUpdate
+	(*RenewRequest)(nil),          // 20: ruralz.control.v1.RenewRequest
+	(*RenewResponse)(nil),         // 21: ruralz.control.v1.RenewResponse
+	(*Reconnect)(nil),             // 22: ruralz.control.v1.Reconnect
+	nil,                           // 23: ruralz.control.v1.EnrollRequest.SchemaLevelsEntry
+	nil,                           // 24: ruralz.control.v1.Hello.SchemaLevelsEntry
+	nil,                           // 25: ruralz.control.v1.Heartbeat.SchemaLevelsEntry
+	nil,                           // 26: ruralz.control.v1.Heartbeat.RolloutCountersEntry
+	(*timestamppb.Timestamp)(nil), // 27: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),         // 28: google.protobuf.Empty
+	(*durationpb.Duration)(nil),   // 29: google.protobuf.Duration
 }
 var file_ruralz_control_v1_control_stream_proto_depIdxs = []int32{
-	19, // 0: ruralz.control.v1.EnrollRequest.schema_levels:type_name -> ruralz.control.v1.EnrollRequest.SchemaLevelsEntry
-	6,  // 1: ruralz.control.v1.StreamRequest.hello:type_name -> ruralz.control.v1.Hello
-	10, // 2: ruralz.control.v1.StreamRequest.ack:type_name -> ruralz.control.v1.Ack
-	11, // 3: ruralz.control.v1.StreamRequest.nack:type_name -> ruralz.control.v1.Nack
-	12, // 4: ruralz.control.v1.StreamRequest.heartbeat:type_name -> ruralz.control.v1.Heartbeat
-	16, // 5: ruralz.control.v1.StreamRequest.renew_request:type_name -> ruralz.control.v1.RenewRequest
-	7,  // 6: ruralz.control.v1.StreamResponse.snapshot:type_name -> ruralz.control.v1.Snapshot
-	8,  // 7: ruralz.control.v1.StreamResponse.delta:type_name -> ruralz.control.v1.Delta
-	13, // 8: ruralz.control.v1.StreamResponse.heartbeat_reply:type_name -> ruralz.control.v1.HeartbeatReply
-	14, // 9: ruralz.control.v1.StreamResponse.trust_update:type_name -> ruralz.control.v1.TrustUpdate
-	15, // 10: ruralz.control.v1.StreamResponse.revocation_update:type_name -> ruralz.control.v1.RevocationUpdate
-	17, // 11: ruralz.control.v1.StreamResponse.renew_response:type_name -> ruralz.control.v1.RenewResponse
-	18, // 12: ruralz.control.v1.StreamResponse.reconnect:type_name -> ruralz.control.v1.Reconnect
-	20, // 13: ruralz.control.v1.Hello.schema_levels:type_name -> ruralz.control.v1.Hello.SchemaLevelsEntry
-	22, // 14: ruralz.control.v1.Hello.store_epoch:type_name -> google.protobuf.Timestamp
-	22, // 15: ruralz.control.v1.Hello.anchor_set_version:type_name -> google.protobuf.Timestamp
-	9,  // 16: ruralz.control.v1.Delta.ops:type_name -> ruralz.control.v1.DeltaOp
-	23, // 17: ruralz.control.v1.DeltaOp.delete:type_name -> google.protobuf.Empty
-	22, // 18: ruralz.control.v1.Ack.store_epoch:type_name -> google.protobuf.Timestamp
-	0,  // 19: ruralz.control.v1.Nack.class:type_name -> ruralz.control.v1.NackClass
-	21, // 20: ruralz.control.v1.Heartbeat.schema_levels:type_name -> ruralz.control.v1.Heartbeat.SchemaLevelsEntry
-	24, // 21: ruralz.control.v1.HeartbeatReply.heartbeat_interval:type_name -> google.protobuf.Duration
-	24, // 22: ruralz.control.v1.Reconnect.retry_after:type_name -> google.protobuf.Duration
-	1,  // 23: ruralz.control.v1.Reconnect.reason:type_name -> ruralz.control.v1.ReconnectReason
-	2,  // 24: ruralz.control.v1.ControlStream.Enroll:input_type -> ruralz.control.v1.EnrollRequest
-	4,  // 25: ruralz.control.v1.ControlStream.Stream:input_type -> ruralz.control.v1.StreamRequest
-	3,  // 26: ruralz.control.v1.ControlStream.Enroll:output_type -> ruralz.control.v1.EnrollResponse
-	5,  // 27: ruralz.control.v1.ControlStream.Stream:output_type -> ruralz.control.v1.StreamResponse
-	26, // [26:28] is the sub-list for method output_type
-	24, // [24:26] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	23, // 0: ruralz.control.v1.EnrollRequest.schema_levels:type_name -> ruralz.control.v1.EnrollRequest.SchemaLevelsEntry
+	2,  // 1: ruralz.control.v1.EnrollResponse.root_links:type_name -> ruralz.control.v1.Signed
+	2,  // 2: ruralz.control.v1.EnrollResponse.anchor_set:type_name -> ruralz.control.v1.Signed
+	2,  // 3: ruralz.control.v1.EnrollResponse.retirement_records:type_name -> ruralz.control.v1.Signed
+	8,  // 4: ruralz.control.v1.StreamRequest.hello:type_name -> ruralz.control.v1.Hello
+	12, // 5: ruralz.control.v1.StreamRequest.ack:type_name -> ruralz.control.v1.Ack
+	13, // 6: ruralz.control.v1.StreamRequest.nack:type_name -> ruralz.control.v1.Nack
+	14, // 7: ruralz.control.v1.StreamRequest.heartbeat:type_name -> ruralz.control.v1.Heartbeat
+	20, // 8: ruralz.control.v1.StreamRequest.renew_request:type_name -> ruralz.control.v1.RenewRequest
+	9,  // 9: ruralz.control.v1.StreamResponse.snapshot:type_name -> ruralz.control.v1.Snapshot
+	10, // 10: ruralz.control.v1.StreamResponse.delta:type_name -> ruralz.control.v1.Delta
+	17, // 11: ruralz.control.v1.StreamResponse.heartbeat_reply:type_name -> ruralz.control.v1.HeartbeatReply
+	18, // 12: ruralz.control.v1.StreamResponse.trust_update:type_name -> ruralz.control.v1.TrustUpdate
+	19, // 13: ruralz.control.v1.StreamResponse.revocation_update:type_name -> ruralz.control.v1.RevocationUpdate
+	21, // 14: ruralz.control.v1.StreamResponse.renew_response:type_name -> ruralz.control.v1.RenewResponse
+	22, // 15: ruralz.control.v1.StreamResponse.reconnect:type_name -> ruralz.control.v1.Reconnect
+	24, // 16: ruralz.control.v1.Hello.schema_levels:type_name -> ruralz.control.v1.Hello.SchemaLevelsEntry
+	27, // 17: ruralz.control.v1.Hello.store_epoch:type_name -> google.protobuf.Timestamp
+	27, // 18: ruralz.control.v1.Hello.anchor_set_version:type_name -> google.protobuf.Timestamp
+	2,  // 19: ruralz.control.v1.Hello.retirement_records:type_name -> ruralz.control.v1.Signed
+	2,  // 20: ruralz.control.v1.Snapshot.assignment:type_name -> ruralz.control.v1.Signed
+	2,  // 21: ruralz.control.v1.Snapshot.signature:type_name -> ruralz.control.v1.Signed
+	2,  // 22: ruralz.control.v1.Snapshot.promotion:type_name -> ruralz.control.v1.Signed
+	11, // 23: ruralz.control.v1.Delta.ops:type_name -> ruralz.control.v1.DeltaOp
+	2,  // 24: ruralz.control.v1.Delta.assignment:type_name -> ruralz.control.v1.Signed
+	2,  // 25: ruralz.control.v1.Delta.signature:type_name -> ruralz.control.v1.Signed
+	2,  // 26: ruralz.control.v1.Delta.promotion:type_name -> ruralz.control.v1.Signed
+	28, // 27: ruralz.control.v1.DeltaOp.delete:type_name -> google.protobuf.Empty
+	27, // 28: ruralz.control.v1.Ack.store_epoch:type_name -> google.protobuf.Timestamp
+	2,  // 29: ruralz.control.v1.Ack.signature:type_name -> ruralz.control.v1.Signed
+	0,  // 30: ruralz.control.v1.Nack.class:type_name -> ruralz.control.v1.NackClass
+	25, // 31: ruralz.control.v1.Heartbeat.schema_levels:type_name -> ruralz.control.v1.Heartbeat.SchemaLevelsEntry
+	26, // 32: ruralz.control.v1.Heartbeat.rollout_counters:type_name -> ruralz.control.v1.Heartbeat.RolloutCountersEntry
+	16, // 33: ruralz.control.v1.Heartbeat.revoked_keys_served:type_name -> ruralz.control.v1.ServedKey
+	29, // 34: ruralz.control.v1.HeartbeatReply.heartbeat_interval:type_name -> google.protobuf.Duration
+	2,  // 35: ruralz.control.v1.HeartbeatReply.promotion:type_name -> ruralz.control.v1.Signed
+	2,  // 36: ruralz.control.v1.TrustUpdate.anchor_set:type_name -> ruralz.control.v1.Signed
+	2,  // 37: ruralz.control.v1.TrustUpdate.root_links:type_name -> ruralz.control.v1.Signed
+	2,  // 38: ruralz.control.v1.TrustUpdate.retirement_records:type_name -> ruralz.control.v1.Signed
+	2,  // 39: ruralz.control.v1.RevocationUpdate.entries:type_name -> ruralz.control.v1.Signed
+	2,  // 40: ruralz.control.v1.RevocationUpdate.high_water_mark:type_name -> ruralz.control.v1.Signed
+	3,  // 41: ruralz.control.v1.RenewResponse.error:type_name -> ruralz.control.v1.ErrorDetail
+	29, // 42: ruralz.control.v1.Reconnect.retry_after:type_name -> google.protobuf.Duration
+	1,  // 43: ruralz.control.v1.Reconnect.reason:type_name -> ruralz.control.v1.ReconnectReason
+	15, // 44: ruralz.control.v1.Heartbeat.RolloutCountersEntry.value:type_name -> ruralz.control.v1.RolloutCounters
+	4,  // 45: ruralz.control.v1.ControlStream.Enroll:input_type -> ruralz.control.v1.EnrollRequest
+	6,  // 46: ruralz.control.v1.ControlStream.Stream:input_type -> ruralz.control.v1.StreamRequest
+	5,  // 47: ruralz.control.v1.ControlStream.Enroll:output_type -> ruralz.control.v1.EnrollResponse
+	7,  // 48: ruralz.control.v1.ControlStream.Stream:output_type -> ruralz.control.v1.StreamResponse
+	47, // [47:49] is the sub-list for method output_type
+	45, // [45:47] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_ruralz_control_v1_control_stream_proto_init() }
@@ -1717,14 +2327,14 @@ func file_ruralz_control_v1_control_stream_proto_init() {
 	if File_ruralz_control_v1_control_stream_proto != nil {
 		return
 	}
-	file_ruralz_control_v1_control_stream_proto_msgTypes[2].OneofWrappers = []any{
+	file_ruralz_control_v1_control_stream_proto_msgTypes[4].OneofWrappers = []any{
 		(*StreamRequest_Hello)(nil),
 		(*StreamRequest_Ack)(nil),
 		(*StreamRequest_Nack)(nil),
 		(*StreamRequest_Heartbeat)(nil),
 		(*StreamRequest_RenewRequest)(nil),
 	}
-	file_ruralz_control_v1_control_stream_proto_msgTypes[3].OneofWrappers = []any{
+	file_ruralz_control_v1_control_stream_proto_msgTypes[5].OneofWrappers = []any{
 		(*StreamResponse_Snapshot)(nil),
 		(*StreamResponse_Delta)(nil),
 		(*StreamResponse_HeartbeatReply)(nil),
@@ -1733,18 +2343,18 @@ func file_ruralz_control_v1_control_stream_proto_init() {
 		(*StreamResponse_RenewResponse)(nil),
 		(*StreamResponse_Reconnect)(nil),
 	}
-	file_ruralz_control_v1_control_stream_proto_msgTypes[7].OneofWrappers = []any{
+	file_ruralz_control_v1_control_stream_proto_msgTypes[9].OneofWrappers = []any{
 		(*DeltaOp_Replace)(nil),
 		(*DeltaOp_Delete)(nil),
 	}
-	file_ruralz_control_v1_control_stream_proto_msgTypes[11].OneofWrappers = []any{}
+	file_ruralz_control_v1_control_stream_proto_msgTypes[15].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ruralz_control_v1_control_stream_proto_rawDesc), len(file_ruralz_control_v1_control_stream_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   20,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

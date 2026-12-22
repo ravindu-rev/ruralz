@@ -361,7 +361,8 @@ func ControlAuditActions() []string {
 	return []string{
 		"session.created", "token.created", "session.failed", "session.revoked", "user.changed", "rbac.binding.changed",
 		"source.changed", "crd.changed", "revision.recorded", "revision.pushed", "revision.rejected", "revision.tombstoned",
-		"writeback.submitted", "rollout.changed", "node.token.issued", "node.enrolled", "node.revoked", "credential.revoked",
+		"writeback.submitted", "rollout.changed", "node.token.issued", "node.enrolled", "node.revoked", "node.quarantined",
+		"node.redelivered", "definition.changed", "credential.revoked", "control.confirmed",
 		"trust-policy.changed", "signature.failed", "control.backup.created", "control.restored", "control.config.applied",
 		"control.ca.created", "control.join-token.issued", "control.replica.joined", "control.replica.removed",
 		"control.leadership.transferred", "control.finalized", "sso.config.changed",

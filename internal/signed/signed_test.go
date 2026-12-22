@@ -4,6 +4,7 @@
 package signed
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -254,6 +255,27 @@ func TestAnchorSetValidate(t *testing.T) {
 		if err := a.Validate(); err == nil {
 			t.Errorf("%s: Validate passed", name)
 		}
+	}
+}
+
+// TestRevocationAck: a Node signs the nonce and sequence it answers, and
+// Validate refuses a nonce of another size.
+func TestRevocationAck(t *testing.T) {
+	k := newKey(t)
+	want := RevocationAck{Nonce: bytes.Repeat([]byte{7}, 16), Sequence: 42}
+	env, err := Sign(t.Context(), KeySigner{Key: k}, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got RevocationAck
+	if err := Open(env, map[string]*ecdsa.PublicKey{env.KeyID: &k.PublicKey}, &got); err != nil || !bytes.Equal(got.Nonce, want.Nonce) || got.Sequence != 42 {
+		t.Errorf("Open = %+v, %v, want %+v", got, err, want)
+	}
+	if err := got.Validate(); err != nil {
+		t.Errorf("Validate = %v", err)
+	}
+	if err := (RevocationAck{Nonce: []byte{1}, Sequence: 42}).Validate(); !errors.Is(err, ErrContent) {
+		t.Errorf("Validate with a nonce of one byte = %v, want ErrContent", err)
 	}
 }
 

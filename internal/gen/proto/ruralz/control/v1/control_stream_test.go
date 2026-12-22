@@ -36,17 +36,32 @@ func documentedFields() []field {
 		dur    = "google.protobuf.Duration"
 		levels = "map<string, uint32>"
 		pkg    = "ruralz.control.v1."
+		signed = pkg + "Signed"
 		// The oneof of StreamRequest and StreamResponse.
 		up, down = "message", "message"
 	)
 	return []field{
+		{"Signed", "payload", 1, "bytes", "payload", ""},
+		{"Signed", "key_id", 2, "string", "keyId", ""},
+		{"Signed", "signature", 3, "bytes", "signature", ""},
+
+		{"ErrorDetail", "code", 1, "string", "code", ""},
+		{"ErrorDetail", "detail", 2, "string", "detail", ""},
+
 		{"EnrollRequest", "token", 1, "string", "token", ""},
 		{"EnrollRequest", "node_id", 2, "string", "nodeId", ""},
 		{"EnrollRequest", "version", 3, "string", "version", ""},
 		{"EnrollRequest", "schema_levels", 4, levels, "schemaLevels", ""},
+		{"EnrollRequest", "csr", 5, "bytes", "csr", ""},
 
 		{"EnrollResponse", "cluster", 1, "string", "cluster", ""},
 		{"EnrollResponse", "environment", 2, "string", "environment", ""},
+		{"EnrollResponse", "certificate_chain", 3, "repeated bytes", "certificateChain", ""},
+		{"EnrollResponse", "server_ca", 4, "bytes", "serverCa", ""},
+		{"EnrollResponse", "trust_root", 5, "bytes", "trustRoot", ""},
+		{"EnrollResponse", "root_links", 6, "repeated " + signed, "rootLinks", ""},
+		{"EnrollResponse", "anchor_set", 7, signed, "anchorSet", ""},
+		{"EnrollResponse", "retirement_records", 8, "repeated " + signed, "retirementRecords", ""},
 
 		{"StreamRequest", "hello", 1, pkg + "Hello", "hello", up},
 		{"StreamRequest", "ack", 2, pkg + "Ack", "ack", up},
@@ -71,15 +86,22 @@ func documentedFields() []field {
 		{"Hello", "assignment_seq", 7, "uint64", "assignmentSeq", ""},
 		{"Hello", "anchor_set_version", 8, ts, "anchorSetVersion", ""},
 		{"Hello", "revocation_seq", 9, "uint64", "revocationSeq", ""},
+		{"Hello", "retirement_records", 10, "repeated " + signed, "retirementRecords", ""},
 
 		{"Snapshot", "nonce", 1, "bytes", "nonce", ""},
 		{"Snapshot", "offset", 2, "uint64", "offset", ""},
 		{"Snapshot", "total_bytes", 3, "uint64", "totalBytes", ""},
 		{"Snapshot", "chunk", 4, "bytes", "chunk", ""},
+		{"Snapshot", "assignment", 5, signed, "assignment", ""},
+		{"Snapshot", "signature", 6, signed, "signature", ""},
+		{"Snapshot", "promotion", 7, signed, "promotion", ""},
 
 		{"Delta", "nonce", 1, "bytes", "nonce", ""},
 		{"Delta", "base_digest", 2, "string", "baseDigest", ""},
 		{"Delta", "ops", 3, "repeated " + pkg + "DeltaOp", "ops", ""},
+		{"Delta", "assignment", 4, signed, "assignment", ""},
+		{"Delta", "signature", 5, signed, "signature", ""},
+		{"Delta", "promotion", 6, signed, "promotion", ""},
 
 		{"DeltaOp", "kind", 1, "string", "kind", ""},
 		{"DeltaOp", "name", 2, "string", "name", ""},
@@ -90,6 +112,7 @@ func documentedFields() []field {
 		{"Ack", "digest", 2, "string", "digest", ""},
 		{"Ack", "store_epoch", 3, ts, "storeEpoch", ""},
 		{"Ack", "assignment_seq", 4, "uint64", "assignmentSeq", ""},
+		{"Ack", "signature", 5, signed, "signature", ""},
 
 		{"Nack", "nonce", 1, "bytes", "nonce", ""},
 		{"Nack", "digest", 2, "string", "digest", ""},
@@ -103,13 +126,35 @@ func documentedFields() []field {
 		{"Heartbeat", "ready", 4, "bool", "ready", ""},
 		{"Heartbeat", "draining", 5, "bool", "draining", ""},
 		{"Heartbeat", "revocation_seq", 6, "uint64", "revocationSeq", ""},
+		{"Heartbeat", "active_signing_key_id", 7, "string", "activeSigningKeyId", ""},
+		{"Heartbeat", "lkg_signing_key_id", 8, "string", "lkgSigningKeyId", ""},
+		{"Heartbeat", "rollout_counters", 9, "map<string, " + pkg + "RolloutCounters>", "rolloutCounters", ""},
+		{"Heartbeat", "revoked_keys_served", 10, "repeated " + pkg + "ServedKey", "revokedKeysServed", ""},
+
+		{"RolloutCounters", "requests", 1, "uint64", "requests", ""},
+		{"RolloutCounters", "server_errors", 2, "uint64", "serverErrors", ""},
+		{"RolloutCounters", "rejections", 3, "uint64", "rejections", ""},
+
+		{"ServedKey", "issuer", 1, "string", "issuer", ""},
+		{"ServedKey", "kid", 2, "string", "kid", ""},
 
 		{"HeartbeatReply", "cluster_node_count", 1, "optional uint32", "clusterNodeCount", ""},
 		{"HeartbeatReply", "heartbeat_interval", 2, dur, "heartbeatInterval", ""},
+		{"HeartbeatReply", "promotion", 3, signed, "promotion", ""},
 
 		{"TrustUpdate", "nonce", 1, "bytes", "nonce", ""},
+		{"TrustUpdate", "anchor_set", 2, signed, "anchorSet", ""},
+		{"TrustUpdate", "root_links", 3, "repeated " + signed, "rootLinks", ""},
+		{"TrustUpdate", "retirement_records", 4, "repeated " + signed, "retirementRecords", ""},
 
 		{"RevocationUpdate", "nonce", 1, "bytes", "nonce", ""},
+		{"RevocationUpdate", "entries", 2, "repeated " + signed, "entries", ""},
+		{"RevocationUpdate", "high_water_mark", 3, signed, "highWaterMark", ""},
+
+		{"RenewRequest", "csr", 1, "bytes", "csr", ""},
+
+		{"RenewResponse", "certificate_chain", 1, "repeated bytes", "certificateChain", ""},
+		{"RenewResponse", "error", 2, pkg + "ErrorDetail", "error", ""},
 
 		{"Reconnect", "retry_after", 1, dur, "retryAfter", ""},
 		{"Reconnect", "reason", 2, "enum " + pkg + "ReconnectReason", "reason", ""},
@@ -120,8 +165,8 @@ func documentedFields() []field {
 // fields included.
 func documentedMessages() []string {
 	return []string{
-		"EnrollRequest", "EnrollResponse", "StreamRequest", "StreamResponse", "Hello", "Snapshot", "Delta",
-		"DeltaOp", "Ack", "Nack", "Heartbeat", "HeartbeatReply", "TrustUpdate", "RevocationUpdate",
+		"Signed", "ErrorDetail", "EnrollRequest", "EnrollResponse", "StreamRequest", "StreamResponse", "Hello", "Snapshot", "Delta",
+		"DeltaOp", "Ack", "Nack", "Heartbeat", "RolloutCounters", "ServedKey", "HeartbeatReply", "TrustUpdate", "RevocationUpdate",
 		"RenewRequest", "RenewResponse", "Reconnect",
 	}
 }
@@ -260,8 +305,16 @@ func populate(t *testing.T, m protoreflect.Message, choice int) {
 		switch {
 		case fd.IsMap():
 			mp := m.Mutable(fd).Map()
-			mp.Set(scalarValue(t, fd.MapKey(), 0).MapKey(), scalarValue(t, fd.MapValue(), 0))
-			mp.Set(scalarValue(t, fd.MapKey(), 1).MapKey(), scalarValue(t, fd.MapValue(), 1))
+			for n := range 2 {
+				key := scalarValue(t, fd.MapKey(), n).MapKey()
+				if fd.MapValue().Message() == nil {
+					mp.Set(key, scalarValue(t, fd.MapValue(), n))
+					continue
+				}
+				elem := mp.NewValue()
+				populate(t, elem.Message(), n)
+				mp.Set(key, elem)
+			}
 		case fd.IsList():
 			list := m.Mutable(fd).List()
 			for n := range 2 {

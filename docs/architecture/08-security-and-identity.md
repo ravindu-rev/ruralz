@@ -705,18 +705,21 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `user.changed` | A local account is created, enrolled or deleted |
 | `rbac.binding.changed` | A role binding changes |
 | `source.changed`, `crd.changed` | A Git source, credential reference or CRD changes |
+| `definition.changed` | An Environment or Cluster definition is applied or deleted |
 | `revision.recorded`, `revision.pushed` | A Revision is built and signed, or pushed by `ruralz bundle push` |
 | `revision.rejected` | Validation or a digest check fails |
 | `revision.tombstoned` | A Revision stops being a rollback target |
 | `writeback.submitted` | A Ruralz Console write-back is submitted |
-| `rollout.changed` | A Rollout changes state or is approved |
+| `rollout.changed` | A promotion or Rollout changes state or is approved |
 | `node.token.issued` | An Enrollment token is issued |
 | `node.enrolled` | A Node enrolls |
 | `node.revoked` | `ruralz node revoke` runs |
+| `node.quarantined`, `node.redelivered` | A Node is quarantined; its assignment is ordered sent again |
 | `credential.revoked` | A revocation entry is added, collected, removed by an operator or refused |
 | `trust-policy.changed` | A trust policy, anchor set or signing key changes |
 | `signature.failed` | A signature fails at ingest or on a Node |
 | `control.backup.created`, `control.restored` | A backup completes or is downloaded; a restore completes |
+| `control.confirmed` | An operator confirms a restored Control Store, which ends its restore hold |
 | `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |
 | `control.ca.created` | The first serve of an empty Control Store creates or loads a CA |
 | `control.join-token.issued` | A join token is minted |

@@ -391,6 +391,42 @@ func TestRoles(t *testing.T) {
 	}
 }
 
+// TestAllowsIn: a global grant covers every Environment and Cluster, an
+// Environment's its Clusters, and a Cluster's neither its Environment nor
+// another Cluster.
+func TestAllowsIn(t *testing.T) {
+	global := Grant{Role: RoleViewer, Scope: Global()}
+	prod := Grant{Role: RoleOperator, Scope: Scope{Kind: ScopeEnvironment, Name: "prod"}}
+	eu := Grant{Role: RoleOperator, Scope: Scope{Kind: ScopeCluster, Name: "prod-eu"}}
+	for _, tc := range []struct {
+		name                       string
+		grant                      Grant
+		need, environment, cluster string
+		want                       bool
+	}{
+		{"global, a Cluster", global, RoleViewer, "prod", "prod-eu", true},
+		{"global, an Environment", global, RoleViewer, "prod", "", true},
+		{"global, another role", global, RoleOperator, "prod", "prod-eu", false},
+		{"an Environment's Cluster", prod, RoleOperator, "prod", "prod-eu", true},
+		{"the Environment", prod, RoleOperator, "prod", "", true},
+		{"an included role", prod, RoleViewer, "prod", "prod-us", true},
+		{"another Environment's Cluster", prod, RoleOperator, "staging", "staging-eu", false},
+		{"nothing named", prod, RoleOperator, "", "", false},
+		{"the Cluster", eu, RoleOperator, "prod", "prod-eu", true},
+		{"another Cluster", eu, RoleOperator, "prod", "prod-us", false},
+		{"the Cluster's Environment", eu, RoleOperator, "prod", "", false},
+	} {
+		p := Principal{Grants: []Grant{tc.grant}}
+		if got := p.AllowsIn(tc.need, tc.environment, tc.cluster); got != tc.want {
+			t.Errorf("%s: AllowsIn(%s, %q, %q) = %v, want %v", tc.name, tc.need, tc.environment, tc.cluster, got, tc.want)
+		}
+	}
+	p := Principal{Grants: []Grant{eu}}
+	if !p.AllowsAnywhere(RoleViewer) || p.AllowsAnywhere(RoleApprover) || (Principal{}).AllowsAnywhere(RoleViewer) {
+		t.Error("AllowsAnywhere does not follow the principal's grants")
+	}
+}
+
 // TestLoginFailuresReadAlike: a wrong password, a wrong code and a reused
 // code are the same failure, so the answer names no factor.
 func TestLoginFailuresReadAlike(t *testing.T) {

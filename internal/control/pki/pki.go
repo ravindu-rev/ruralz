@@ -19,10 +19,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -35,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/capin"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -269,10 +268,7 @@ func CAOf(v controlstore.View, kind string) (*x509.Certificate, error) {
 
 // Fingerprint returns sha256: and the hex SHA-256 of a certificate's DER
 // bytes, as tokens and anchor sets pin CAs.
-func Fingerprint(cert *x509.Certificate) string {
-	sum := sha256.Sum256(cert.Raw)
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
+func Fingerprint(cert *x509.Certificate) string { return capin.Fingerprint(cert.Raw) }
 
 // Pool returns a pool holding one CA.
 func (a *Authority) Pool(kind string) (*x509.CertPool, error) {

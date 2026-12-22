@@ -14,7 +14,9 @@
 // key, an emergency removal, makes the newest held key it lists active at
 // once; switching to a new key that an anchor set adds beside the active
 // one waits for the Nodes' acknowledgments, which the Control Stream
-// carries.
+// carries: the leader reads Pending, calls Activate once every connected
+// Node acknowledged the set, signs again what the old key signed, and
+// calls Retire once nothing names the old key.
 //
 // Every method that changes the Control Store takes the change's audit
 // entry, committed in the same Raft entry, as every state change is
@@ -33,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -335,11 +338,7 @@ func (c *Custodian) AcceptAnchorSet(ctx context.Context, env signed.Envelope, au
 	keys, _ := set.Keys()
 	if _, listed := keys[st.active]; !listed {
 		if next := newestHeld(set, st.online); next != "" {
-			cond := controlstore.Cond{Absent: true}
-			if st.activeIndex != 0 {
-				cond = controlstore.Cond{Index: st.activeIndex}
-			}
-			p, err := put(bucketKeys, keyActive, activeRecord{KeyID: next}, cond)
+			p, err := put(bucketKeys, keyActive, activeRecord{KeyID: next}, unchanged(st.activeIndex))
 			if err != nil {
 				return signed.AnchorSet{}, err
 			}
@@ -462,6 +461,120 @@ func (c *Custodian) OnlineKeys() ([]signed.OnlineKey, string, error) {
 		out[i] = signed.OnlineKey{KeyID: r.KeyID, PublicKey: r.PublicKey}
 	}
 	return out, st.active, nil
+}
+
+// Pending returns the online key a rotation switches to: the newest held
+// key the accepted anchor set lists, when it is newer than the active key;
+// empty when no rotation waits. The leader activates it once every
+// connected Node acknowledged the accepted anchor set.
+func (c *Custodian) Pending() (string, error) {
+	st, err := c.read()
+	if err != nil || st.set == nil {
+		return "", err
+	}
+	next, ok := st.online[newestHeld(*st.set, st.online)]
+	if !ok || next.KeyID == st.active {
+		return "", nil
+	}
+	if active, held := st.online[st.active]; held && !less(active, next) {
+		return "", nil
+	}
+	return next.KeyID, nil
+}
+
+// Activate makes a held key the accepted anchor set lists the active one,
+// which signs from then on; activating the active key changes nothing.
+func (c *Custodian) Activate(ctx context.Context, keyID string, audit []byte) error {
+	st, err := c.read()
+	if err != nil {
+		return err
+	}
+	if st.active == keyID {
+		return nil
+	}
+	if _, held := st.online[keyID]; !held || st.set == nil || !lists(*st.set, keyID) {
+		return errcode.Errorf(CodeKeyUnavailable, "online key %s is not both held and listed in the accepted anchor set", keyID)
+	}
+	p, err := put(bucketKeys, keyActive, activeRecord{KeyID: keyID}, unchanged(st.activeIndex))
+	if err != nil {
+		return err
+	}
+	if err := c.propose(ctx, audit, p); err != nil {
+		return fmt.Errorf("keys: activate online key %s: %w", keyID, err)
+	}
+	c.log.InfoContext(ctx, "online key activated", slog.String(catalog.KeyKeyID, keyID), slog.String(catalog.KeyPreviousKeyID, st.active))
+	return nil
+}
+
+// Retired returns the held online keys older than the active one, oldest
+// first, which a rotation left behind. The leader deletes each once no
+// Node reports a Revision it signed and no committed signature names it.
+func (c *Custodian) Retired() ([]string, error) {
+	st, err := c.read()
+	if err != nil {
+		return nil, err
+	}
+	active, held := st.online[st.active]
+	if !held {
+		return nil, nil
+	}
+	var recs []onlineRecord
+	for _, r := range st.online {
+		if less(r, active) {
+			recs = append(recs, r)
+		}
+	}
+	sortByCreated(recs)
+	out := make([]string, len(recs))
+	for i, r := range recs {
+		out[i] = r.KeyID
+	}
+	return out, nil
+}
+
+// Retire deletes the record of an online key that is not the active one,
+// after which no replica can sign with it again; retiring a key the
+// Control Store no longer holds changes nothing. The accepted anchor set
+// goes on listing the key until the offline root signs one that drops it.
+func (c *Custodian) Retire(ctx context.Context, keyID string, audit []byte) error {
+	st, err := c.read()
+	if err != nil {
+		return err
+	}
+	if st.active == keyID {
+		return errcode.Errorf(CodeKeyUnavailable, "online key %s is the active one", keyID)
+	}
+	if _, held := st.online[keyID]; !held {
+		return nil
+	}
+	// Putting the active record back unchanged, under its modify index,
+	// refuses the deletion when the active key moved meanwhile.
+	keep, err := put(bucketKeys, keyActive, activeRecord{KeyID: st.active}, unchanged(st.activeIndex))
+	if err != nil {
+		return err
+	}
+	if err := c.propose(ctx, audit, keep, controlstore.Delete{Bucket: bucketKeys, Key: prefixOnline + keyID}); err != nil {
+		return fmt.Errorf("keys: retire online key %s: %w", keyID, err)
+	}
+	c.mu.Lock()
+	delete(c.cache, keyID)
+	c.mu.Unlock()
+	c.log.InfoContext(ctx, "online key retired", slog.String(catalog.KeyKeyID, keyID))
+	return nil
+}
+
+// lists reports whether an anchor set lists a key.
+func lists(set signed.AnchorSet, keyID string) bool {
+	return slices.ContainsFunc(set.OnlineKeys, func(k signed.OnlineKey) bool { return k.KeyID == keyID })
+}
+
+// unchanged is the precondition that a record is still at the modify index
+// it was read at, zero for none.
+func unchanged(index uint64) controlstore.Cond {
+	if index == 0 {
+		return controlstore.Cond{Absent: true}
+	}
+	return controlstore.Cond{Index: index}
 }
 
 // sortByCreated sorts records oldest first, then by key ID.

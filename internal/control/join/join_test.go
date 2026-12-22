@@ -333,11 +333,11 @@ func TestJoinPinsThePeerCA(t *testing.T) {
 	wrong := r.mint(addr)
 	otherCA, _ := other.ca.CA(pki.KindPeer)
 	wrong.PeerCA = pki.Fingerprint(otherCA)
-	if _, err := r.client().Join(t.Context(), wrong.String(), "", csr(t), "10.0.0.9:8092"); err == nil || !strings.Contains(err.Error(), "pinned peer CA") {
+	if _, err := r.client().Join(t.Context(), wrong.String(), "", csr(t), "10.0.0.9:8092"); err == nil || !strings.Contains(err.Error(), "pinned CA") {
 		t.Errorf("Join pinned to another CA = %v", err)
 	}
 	leafOnly := r.serve(r.joiner, true)
-	if _, err := r.client().Join(t.Context(), r.mint(leafOnly).String(), "", csr(t), "10.0.0.9:8092"); err == nil || !strings.Contains(err.Error(), "pinned peer CA") {
+	if _, err := r.client().Join(t.Context(), r.mint(leafOnly).String(), "", csr(t), "10.0.0.9:8092"); err == nil || !strings.Contains(err.Error(), "pinned CA") {
 		t.Errorf("Join to a peer hiding its CA = %v", err)
 	}
 	_ = r.store.View(func(v controlstore.View) {

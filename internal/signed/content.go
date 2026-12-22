@@ -253,6 +253,23 @@ func (h HighWaterMark) Validate() error {
 	return nil
 }
 
+// RevocationAck is the signed content of a Node's answer to a
+// RevocationUpdate, which the Node signs with its enrollment key: the
+// update's nonce and the sequence of its high-water mark, so no relay or
+// replica can forge the answer.
+type RevocationAck struct {
+	Nonce    []byte `json:"nonce"`
+	Sequence uint64 `json:"sequence"`
+}
+
+// Validate checks the content.
+func (a RevocationAck) Validate() error {
+	if len(a.Nonce) != 16 {
+		return fmt.Errorf("%w: a revocation acknowledgment signs a nonce of 16 bytes", ErrContent)
+	}
+	return nil
+}
+
 // BackupManifest is the signed content of a backup's trailer, which the
 // leader's online key signs: the SHA-256 digests of the backup's header
 // and of its plaintext stream, its index and its storeEpoch

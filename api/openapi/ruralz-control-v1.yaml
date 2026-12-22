@@ -3,6 +3,7 @@ info:
   title: Ruralz Control REST API
   version: v1
   summary: The REST API of Ruralz Control on port 8090, additive within v1.
+  description: "Each operation names the role it needs in x-ruralz-role, empty for none; x-ruralz-scoped marks one the role may be granted for in an Environment or a Cluster rather than globally, and x-ruralz-step-up one that needs a fresh TOTP code."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -23,6 +24,7 @@ paths:
       operationId: openapi.get
       summary: This document.
       x-ruralz-role: viewer
+      x-ruralz-scoped: true
       x-ruralz-step-up: false
       responses:
         "200":

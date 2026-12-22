@@ -66,6 +66,45 @@ const (
 	ActionUserChanged = "user.changed"
 	// ActionBindingChanged: a role binding was created or deleted.
 	ActionBindingChanged = "rbac.binding.changed"
+	// ActionSourceChanged and ActionCRDChanged: a Git source, credential
+	// reference or CRD changed.
+	ActionSourceChanged = "source.changed"
+	ActionCRDChanged    = "crd.changed"
+	// ActionDefinitionChanged: an Environment or Cluster definition was
+	// applied or deleted.
+	ActionDefinitionChanged = "definition.changed"
+	// ActionRevisionRecorded, ActionRevisionPushed: a Revision was built
+	// and signed, or pushed by ruralz bundle push.
+	ActionRevisionRecorded = "revision.recorded"
+	ActionRevisionPushed   = "revision.pushed"
+	// ActionRevisionRejected: validation or a digest check failed.
+	ActionRevisionRejected = "revision.rejected"
+	// ActionRevisionTombstoned: a Revision stopped being a rollback
+	// target.
+	ActionRevisionTombstoned = "revision.tombstoned"
+	// ActionWritebackSubmitted: a Ruralz Console write-back was submitted.
+	ActionWritebackSubmitted = "writeback.submitted"
+	// ActionRolloutChanged: a promotion or Rollout changed state or was
+	// approved.
+	ActionRolloutChanged = "rollout.changed"
+	// ActionNodeTokenIssued: an Enrollment token was issued.
+	ActionNodeTokenIssued = "node.token.issued"
+	// ActionNodeEnrolled and ActionNodeRevoked: a Node enrolled, or
+	// ruralz node revoke ran.
+	ActionNodeEnrolled = "node.enrolled"
+	ActionNodeRevoked  = "node.revoked"
+	// ActionNodeQuarantined and ActionNodeRedelivered: a Node was
+	// quarantined, or its assignment was ordered sent again.
+	ActionNodeQuarantined = "node.quarantined"
+	ActionNodeRedelivered = "node.redelivered"
+	// ActionCredentialRevoked: a revocation entry was added, collected,
+	// removed by an operator or refused.
+	ActionCredentialRevoked = "credential.revoked"
+	// ActionSignatureFailed: a signature failed at ingest or on a Node.
+	ActionSignatureFailed = "signature.failed"
+	// ActionConfirmed: a restored Control Store was confirmed, which ends
+	// its restore hold.
+	ActionConfirmed = "control.confirmed"
 )
 
 // Actor kinds.
@@ -77,6 +116,14 @@ const (
 	ActorReplica = "replica"
 	// ActorJoinToken is a join token's redeemer, by token ID.
 	ActorJoinToken = "join-token"
+	// ActorNode is a Node, by node.id.
+	ActorNode = "node"
+	// ActorGit is a Git source, by the repository's URL without
+	// credentials.
+	ActorGit = "git"
+	// ActorKubernetes is a Kubernetes user, by the name the Kubernetes API
+	// recorded.
+	ActorKubernetes = "kubernetes"
 )
 
 // Results.

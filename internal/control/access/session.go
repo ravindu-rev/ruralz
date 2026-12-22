@@ -55,6 +55,25 @@ func (p Principal) Allows(need string, s Scope) bool {
 	return false
 }
 
+// AllowsIn reports whether the principal holds need for a Cluster of an
+// Environment, or for the Environment itself with an empty cluster: a
+// global grant covers every Environment, an Environment's grant its
+// Clusters, and a Cluster's grant that Cluster only.
+func (p Principal) AllowsIn(need, environment, cluster string) bool {
+	if environment != "" && p.Allows(need, Scope{Kind: ScopeEnvironment, Name: environment}) {
+		return true
+	}
+	if cluster != "" {
+		return p.Allows(need, Scope{Kind: ScopeCluster, Name: cluster})
+	}
+	return p.Allows(need, Global())
+}
+
+// AllowsAnywhere reports whether the principal holds need in any scope.
+func (p Principal) AllowsAnywhere(need string) bool {
+	return slices.ContainsFunc(p.Grants, func(g Grant) bool { return Includes(g.Role, need) })
+}
+
 // Admits reports whether a token's operation scope admits op; a principal
 // without one admits every operation its grants allow.
 func (p Principal) Admits(op string) bool {

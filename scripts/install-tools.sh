@@ -240,17 +240,23 @@ install_buf() {
 # install_tinygo installs the TinyGo release tree as bin/tinygo-<version>/
 # and bin/tinygo, a wrapper that runs its binary: TinyGo locates its
 # standard library and targets from the path of the binary that runs, which
-# a symlink would not give on every OS.
+# a symlink would not give on every OS. The tree gets a go.mod of its own,
+# so its standard library is no package of this module and ./... of the go
+# command and golangci-lint never enters it.
 install_tinygo() {
   local plat want tmp root
-  current tinygo "$TINYGO_VERSION" && return
+  root="$bin/tinygo-$TINYGO_VERSION"
+  if current tinygo "$TINYGO_VERSION"; then
+    [[ -f "$root/go.mod" ]] || printf 'module tinygo\n' >"$root/go.mod"
+    return
+  fi
   plat=$(platform)
   want=$(pin tinygo "$plat")
   tmp="$work/tinygo"
   mkdir -p "$tmp"
   fetch "https://github.com/tinygo-org/tinygo/releases/download/v$TINYGO_VERSION/tinygo$TINYGO_VERSION.$plat.tar.gz" "$want" "$tmp/archive.tar.gz"
   tar -xzf "$tmp/archive.tar.gz" -C "$tmp" tinygo
-  root="$bin/tinygo-$TINYGO_VERSION"
+  printf 'module tinygo\n' >"$tmp/tinygo/go.mod"
   rm -rf "$bin"/tinygo-*/
   mv "$tmp/tinygo" "$root"
   printf '#!/bin/sh\nexec "$(dirname "$0")/tinygo-%s/bin/tinygo" "$@"\n' "$TINYGO_VERSION" >"$tmp/wrapper"

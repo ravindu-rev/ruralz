@@ -56,10 +56,10 @@ func (r *replica) serveHTTP() error {
 		MinVersion:     tls.VersionTLS13,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.api.get() },
 	}
-	// 8091: the Control Stream arrives with its row; until then every RPC
-	// is UNIMPLEMENTED, over TLS 1.3 with the server CA's certificate and
-	// the Node CA verifying a client certificate when one is given.
-	r.stream = newServer(http.HandlerFunc(unimplemented), "stream")
+	// 8091: the services' paths over TLS 1.3 with the server CA's
+	// certificate and the Node CA verifying a client certificate when one
+	// is given; any other call is UNIMPLEMENTED.
+	r.stream = newServer(r.streamMux(), "stream")
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
 	r.stream.Protocols = protos
@@ -115,7 +115,7 @@ func (r *replica) serveHTTP() error {
 func unimplemented(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/grpc")
 	w.Header().Set("Grpc-Status", grpcUnimplemented)
-	w.Header().Set("Grpc-Message", "the Control Stream is not in this build")
+	w.Header().Set("Grpc-Message", "unknown service")
 	w.WriteHeader(http.StatusOK)
 }
 

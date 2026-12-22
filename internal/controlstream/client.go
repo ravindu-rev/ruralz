@@ -1,0 +1,180 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package controlstream
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect"
+
+	"github.com/ravindu-rev/ruralz/internal/capin"
+	"github.com/ravindu-rev/ruralz/internal/clock"
+	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
+	"github.com/ravindu-rev/ruralz/internal/tlsconf"
+)
+
+// ErrStreamEnded is a Send on a stream Ruralz Control ended: its Receive
+// returns why.
+var ErrStreamEnded = errors.New("controlstream: the stream ended")
+
+// ClientStream is a Node's end of a stream. One goroutine may send while
+// another receives.
+type ClientStream interface {
+	// Send writes a message and returns once the transport took its bytes,
+	// or ErrStreamEnded.
+	Send(m *controlv1.StreamRequest) error
+	// Receive returns Ruralz Control's next message, io.EOF once it ended
+	// the stream without an error, and an RZ-CP error it ended it with.
+	Receive() (*controlv1.StreamResponse, error)
+	// Close ends the stream and its connection.
+	Close()
+}
+
+// ClientOptions configure a Client.
+type ClientOptions struct {
+	// Address is the HOST:PORT of RURALZ_CONFIG=ruralz-control://HOST:8091.
+	Address string
+	// ServerCAs returns the fingerprints of the 8091 server CAs trusted
+	// now: the Enrollment token's, then the anchor set's.
+	ServerCAs func() []string
+	// Certificate returns the Node's client certificate; nil during Enroll.
+	Certificate func() (*tls.Certificate, error)
+	// Dial opens TCP connections; nil uses a net.Dialer.
+	Dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// Clock checks the server certificate's validity; nil is clock.Real().
+	Clock clock.Clock
+}
+
+// Client dials the Control Stream. Every call and every stream has a
+// connection of its own.
+type Client struct {
+	o ClientOptions
+}
+
+// NewClient checks o and returns a Client.
+func NewClient(o ClientOptions) (*Client, error) {
+	if _, _, err := net.SplitHostPort(o.Address); err != nil {
+		return nil, fmt.Errorf("controlstream: address %q: %w", o.Address, err)
+	}
+	if o.ServerCAs == nil {
+		return nil, errors.New("controlstream: a client needs the pinned server CAs")
+	}
+	if o.Dial == nil {
+		d := &net.Dialer{Timeout: dialTimeout}
+		o.Dial = d.DialContext
+	}
+	if o.Clock == nil {
+		o.Clock = clock.Real()
+	}
+	return &Client{o: o}, nil
+}
+
+// Dial bounds (target).
+const (
+	dialTimeout      = 10 * time.Second
+	handshakeTimeout = 10 * time.Second
+)
+
+// Transport returns a new transport to the address: TLS 1.3 under the
+// pinned server CAs, the Node certificate when there is one, HTTP/2 only
+// with pings, and never a proxy. The Plugin pull relay's client uses one
+// too. The caller closes its idle connections.
+func (c *Client) Transport() *http.Transport {
+	cfg := capin.Client(c.o.ServerCAs, c.o.Clock.Now, tlsconf.ProtoH2)
+	if c.o.Certificate != nil {
+		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return c.o.Certificate() }
+	}
+	protos := new(http.Protocols)
+	protos.SetHTTP2(true)
+	return &http.Transport{DialContext: c.o.Dial, TLSClientConfig: cfg, TLSHandshakeTimeout: handshakeTimeout, Protocols: protos, HTTP2: HTTP2()}
+}
+
+// rpc returns a connect client over a transport of its own.
+func (c *Client) rpc() (controlv1connect.ControlStreamClient, *http.Transport) {
+	t := c.Transport()
+	return controlv1connect.NewControlStreamClient(&http.Client{Transport: t}, "https://"+c.o.Address,
+		connect.WithGRPC(), connect.WithReadMaxBytes(MaxMessageBytes), connect.WithSendMaxBytes(MaxMessageBytes)), t
+}
+
+// Enroll redeems a token.
+func (c *Client) Enroll(ctx context.Context, req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
+	rpc, t := c.rpc()
+	defer t.CloseIdleConnections()
+	resp, err := rpc.Enroll(ctx, connect.NewRequest(req))
+	if err != nil {
+		return nil, fromWire(err)
+	}
+	return resp.Msg, nil
+}
+
+// Open opens a stream and sends hello, its first message. The stream ends
+// when ctx is done or Close is called, and its error, such as RZ-CP-003,
+// is Receive's.
+func (c *Client) Open(ctx context.Context, hello *controlv1.Hello) (ClientStream, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	rpc, t := c.rpc()
+	s := &clientStream{bidi: rpc.Stream(ctx), cancel: cancel, t: t}
+	if err := s.Send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_Hello{Hello: hello}}); err != nil {
+		if errors.Is(err, ErrStreamEnded) {
+			if _, rerr := s.Receive(); rerr != nil {
+				err = rerr
+			}
+		}
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// clientStream is a stream over its own transport.
+type clientStream struct {
+	bidi   *connect.BidiStreamForClient[controlv1.StreamRequest, controlv1.StreamResponse]
+	cancel context.CancelFunc
+	t      *http.Transport
+	once   sync.Once
+}
+
+// Send writes a message. connect answers a send on a stream the server
+// ended with io.EOF and keeps the server's error for Receive.
+func (s *clientStream) Send(m *controlv1.StreamRequest) error {
+	err := s.bidi.Send(m)
+	if errors.Is(err, io.EOF) {
+		return ErrStreamEnded
+	}
+	if err != nil {
+		return fromWire(err)
+	}
+	return nil
+}
+
+// Receive returns the next message.
+func (s *clientStream) Receive() (*controlv1.StreamResponse, error) {
+	m, err := s.bidi.Receive()
+	if errors.Is(err, io.EOF) {
+		return nil, io.EOF
+	}
+	if err != nil {
+		return nil, fromWire(err)
+	}
+	return m, nil
+}
+
+// Close cancels the call and closes the connection.
+func (s *clientStream) Close() {
+	s.once.Do(func() {
+		s.cancel()
+		_ = s.bidi.CloseRequest()
+		_ = s.bidi.CloseResponse()
+		s.t.CloseIdleConnections()
+	})
+}
