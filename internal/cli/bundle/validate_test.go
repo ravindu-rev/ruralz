@@ -333,6 +333,26 @@ func TestSourceLimit(t *testing.T) {
 	}
 }
 
+// TestSharedPipeline: every run without an online stage uses the pipeline
+// the options hold; one with an online stage, whose fetches are the run's
+// own, still builds its pipeline.
+func TestSharedPipeline(t *testing.T) {
+	o := testOptions()
+	var err error
+	if o.Pipeline, err = newPipelineWithLimits(loader.Limits{MaxSourceBytes: 64}); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeBundle(t, simpleBundle())
+	for _, args := range [][]string{{"bundle", "validate", dir}, {"bundle", "build", "--offline", dir}} {
+		r := execute(t, o, nil, args...)
+		r.wantCode(t, strings.Join(args[:2], " ")+" past the limit of the shared pipeline", command.ExitNegative)
+		if !strings.Contains(r.stdout+r.stderr, "passes the limit of 64 bytes") {
+			t.Errorf("%v prints %q and %q, want the finding of the shared pipeline", args[:2], r.stdout, r.stderr)
+		}
+	}
+	execute(t, o, nil, "bundle", "validate", "--online", dir).want(t, "--online", command.ExitOK, "", "")
+}
+
 // newPipelineWithLimits builds a test pipeline under limits.
 func newPipelineWithLimits(l loader.Limits) (*pipeline.Pipeline, error) {
 	return newTestPipeline(pipeline.Options{Limits: l})

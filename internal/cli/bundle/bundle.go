@@ -229,12 +229,16 @@ type Options struct {
 	Version string
 	// Stdin is what a source "-" reads; nil is os.Stdin.
 	Stdin io.Reader
+	// Pipeline is the configuration pipeline of every run without an online
+	// stage, for a process that runs many commands: compiling one takes
+	// longer than most runs. Nil compiles one per run, as NewPipeline does.
+	Pipeline *pipeline.Pipeline
 
 	// terminal reports whether a stream is a terminal that takes ANSI
 	// color; nil is isTerminal. Tests set it.
 	terminal func(w io.Writer) bool
 	// pipelineFunc builds the configuration pipeline of one run; nil is
-	// newPipeline. Tests set it.
+	// NewPipeline. Tests set it.
 	pipelineFunc func(o Options) (*pipeline.Pipeline, error)
 	// artifacts and plugins fetch policy and Plugin artifacts for the
 	// online stage of a run that has one (ruralz bundle build, ruralz
@@ -323,10 +327,10 @@ func dirArg() command.Arg {
 	}
 }
 
-// newPipeline builds the configuration pipeline every binary builds: the
+// NewPipeline builds the configuration pipeline every binary builds: the
 // offline Policy checks of checks.Table() and the CEL compiler, with
 // GOMAXPROCS workers per stage, as the CLI runs it.
-func newPipeline(o Options) (*pipeline.Pipeline, error) {
+func NewPipeline(o Options) (*pipeline.Pipeline, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
@@ -346,11 +350,15 @@ type invocation struct {
 	p    *pipeline.Pipeline
 }
 
-// start builds the pipeline of one run; a failure exits 2.
+// start builds the pipeline of one run, unless the options hold one for it;
+// a failure exits 2.
 func start(sio command.IO, o Options) (*invocation, error) {
+	if o.Pipeline != nil && o.artifacts == nil && o.plugins == nil {
+		return &invocation{sio: sio, opts: o, p: o.Pipeline}, nil
+	}
 	build := o.pipelineFunc
 	if build == nil {
-		build = newPipeline
+		build = NewPipeline
 	}
 	p, err := build(o)
 	if err != nil {

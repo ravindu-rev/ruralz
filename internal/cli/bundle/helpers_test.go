@@ -37,7 +37,7 @@ const examplesDir = "../../../examples"
 // its construction: every binary's checks and CEL compiler on a fake clock.
 // Compiling the embedded schema views takes a while, so the tests share it.
 var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
-	return newPipeline(Options{Clock: clocktest.New(epoch())})
+	return NewPipeline(Options{Clock: clocktest.New(epoch())})
 })
 
 // newTestPipeline builds a pipeline with o, every binary's checks and a

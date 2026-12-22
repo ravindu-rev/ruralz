@@ -240,7 +240,7 @@ func TestBuildOnlineStage(t *testing.T) {
 // Plugin and checks it on the Plugin host, without a registry.
 func withPlugin(bin []byte) Options {
 	o := testOptions()
-	o.pipelineFunc = newPipeline
+	o.pipelineFunc = NewPipeline
 	o.fetchersFunc = func(context.Context) (ociclient.Fetchers, error) {
 		return ociclient.Fetchers{Plugins: staticPlugin(bin)}, nil
 	}
