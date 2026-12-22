@@ -1,14 +1,16 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package gitserver serves Git repositories to tests over HTTPS and SSH on
-// the loopback interface, as a forge does: shallow fetches, credentials,
-// host keys and pushes that create a branch. A repository lives in memory,
-// and tests write its commits, signed or not.
+// Package gitserver serves Git repositories to tests over HTTPS and SSH, on
+// the loopback interface unless Options.Address says otherwise, as a forge
+// does: shallow fetches, credentials, host keys and pushes that create a
+// branch. A repository lives in memory, and tests write its commits, signed
+// or not.
 package gitserver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -25,8 +27,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
 // Options configure a Server.
@@ -36,12 +41,16 @@ type Options struct {
 	User, Token, Bearer string
 	// NoShallow serves no shallow fetches.
 	NoShallow bool
+	// Address is the IP address both servers listen on, such as one that
+	// the hosts of a test's network reach; empty is 127.0.0.1.
+	Address string
 }
 
 // Server serves the repositories tests create on it.
 type Server struct {
 	o     Options
 	https *httptest.Server
+	ca    *pki.CA
 	ssh   net.Listener
 	host  ssh.Signer
 	key   ssh.Signer
@@ -71,6 +80,7 @@ func Start(t testing.TB, o Options) *Server {
 // New starts a server for more than one test, which Close stops. dir holds
 // the files its clients need.
 func New(ctx context.Context, dir string, o Options) (*Server, error) {
+	o.Address = cmp.Or(o.Address, "127.0.0.1")
 	s := &Server{o: o, files: dir, repos: map[string]*Repo{}, conns: map[net.Conn]bool{}}
 	var err error
 	if s.host, err = newSigner(filepath.Join(dir, "host")); err != nil {
@@ -79,11 +89,19 @@ func New(ctx context.Context, dir string, o Options) (*Server, error) {
 	if s.key, err = newSigner(filepath.Join(dir, "key")); err != nil {
 		return nil, err
 	}
-	var lc net.ListenConfig
-	if s.ssh, err = lc.Listen(ctx, "tcp", "127.0.0.1:0"); err != nil {
+	// Valid whatever date a test's fake clock starts at.
+	always := pki.CAOptions{CommonName: "gitserver test CA", NotBefore: time.Unix(0, 0), NotAfter: time.Date(2084, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if s.ca, err = pki.NewCA(always); err != nil {
 		return nil, err
 	}
-	s.https = httptest.NewTLSServer(http.HandlerFunc(s.serveHTTP))
+	if s.https, err = s.ca.NewServer(ctx, o.Address, http.HandlerFunc(s.serveHTTP)); err != nil {
+		return nil, err
+	}
+	var lc net.ListenConfig
+	if s.ssh, err = lc.Listen(ctx, "tcp", net.JoinHostPort(o.Address, "0")); err != nil {
+		s.https.Close()
+		return nil, err
+	}
 	s.wg.Go(s.serveSSH)
 	return s, nil
 }
@@ -134,11 +152,11 @@ func (s *Server) SSHURL(name string) string { return "ssh://git@" + s.ssh.Addr()
 // SSHAddress returns the host:port of the SSH server.
 func (s *Server) SSHAddress() string { return s.ssh.Addr().String() }
 
-// CAFile returns a file with the certificate that verifies the HTTPS
+// CAFile returns a file with the CA certificate that verifies the HTTPS
 // server.
 func (s *Server) CAFile(t testing.TB) string {
 	t.Helper()
-	return s.write(t, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.https.Certificate().Raw})))
+	return s.write(t, "ca.pem", string(s.ca.CertPEM))
 }
 
 // CredentialsFile returns a file with the HTTPS credentials.
@@ -188,7 +206,7 @@ func (s *Server) repo(name string) (*Repo, bool) {
 
 // allowed checks a request's credentials.
 func (s *Server) allowed(r *http.Request) bool {
-	if s.o == (Options{NoShallow: s.o.NoShallow}) {
+	if s.o.User == "" && s.o.Token == "" && s.o.Bearer == "" {
 		return true
 	}
 	if s.o.Bearer != "" && r.Header.Get("Authorization") == "Bearer "+s.o.Bearer {

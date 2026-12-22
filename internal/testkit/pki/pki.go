@@ -12,6 +12,7 @@ package pki
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -21,19 +22,24 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"time"
 )
 
-// Default validity: from one hour ago (tolerating clock skew between
-// processes) for 30 days.
+// Default validity: from one day ago, so a certificate is valid on a
+// controllable clock that starts behind real time, for 120 days, past a walk
+// of that clock over the lifetime of every certificate that Ruralz issues but
+// its CAs'.
 const (
-	DefaultBackdate = time.Hour
-	DefaultValidity = 30 * 24 * time.Hour
+	DefaultBackdate = 24 * time.Hour
+	DefaultValidity = 120 * 24 * time.Hour
 )
 
 // CAOptions configures NewCA and CA.Intermediate.
@@ -198,11 +204,14 @@ func (ca *CA) Issue(o LeafOptions) (*Leaf, error) {
 
 // Server issues a server certificate for hosts, each a DNS name or an IP
 // address; no hosts means "localhost", 127.0.0.1 and ::1.
-func (ca *CA) Server(hosts ...string) (*Leaf, error) {
+func (ca *CA) Server(hosts ...string) (*Leaf, error) { return ca.server(LeafOptions{}, hosts...) }
+
+// server is Server with the validity of o.
+func (ca *CA) server(o LeafOptions, hosts ...string) (*Leaf, error) {
 	if len(hosts) == 0 {
 		hosts = []string{"localhost", "127.0.0.1", "::1"}
 	}
-	o := LeafOptions{CommonName: hosts[0], Server: true}
+	o.CommonName, o.Server = hosts[0], true
 	for _, h := range hosts {
 		if ip := net.ParseIP(h); ip != nil {
 			o.IPAddresses = append(o.IPAddresses, ip)
@@ -228,13 +237,13 @@ func (ca *CA) Pool() *x509.CertPool {
 
 // CRL returns a PEM certificate revocation list signed by ca revoking
 // certs, valid from thisUpdate to nextUpdate (zero values mean now minus
-// DefaultBackdate and one day later).
+// DefaultBackdate and one day from now).
 func (ca *CA) CRL(revoked []*x509.Certificate, thisUpdate, nextUpdate time.Time) ([]byte, error) {
 	if thisUpdate.IsZero() {
 		thisUpdate = time.Now().Add(-DefaultBackdate)
 	}
 	if nextUpdate.IsZero() {
-		nextUpdate = thisUpdate.Add(24 * time.Hour)
+		nextUpdate = time.Now().Add(24 * time.Hour)
 	}
 	num, err := newSerial()
 	if err != nil {
@@ -251,6 +260,37 @@ func (ca *CA) CRL(revoked []*x509.Certificate, thisUpdate, nextUpdate time.Time)
 		return nil, fmt.Errorf("pki: create CRL: %w", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der}), nil
+}
+
+// NewServer serves h over TLS on a free port of address, an IP address, with
+// a certificate from ca that is valid as long as ca is; the caller closes the
+// server. An address other than
+// a loopback one is what the hosts of a test's network reach, and the server's
+// URL then names it.
+func (ca *CA) NewServer(ctx context.Context, address string, h http.Handler) (*httptest.Server, error) {
+	hosts := []string{address}
+	if ip := net.ParseIP(address); ip == nil || ip.IsLoopback() {
+		hosts = append(hosts, "localhost")
+	}
+	leaf, err := ca.server(LeafOptions{NotBefore: ca.Cert.NotBefore, NotAfter: ca.Cert.NotAfter}, hosts...)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := leaf.ServerTLS(nil)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort(address, "0"))
+	if err != nil {
+		return nil, fmt.Errorf("pki: serve on %s: %w", address, err)
+	}
+	s := httptest.NewUnstartedServer(h)
+	_ = s.Listener.Close()
+	s.Listener, s.TLS = ln, cfg
+	// Handshakes that tests make fail on purpose are not log noise.
+	s.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+	s.StartTLS()
+	return s, nil
 }
 
 // TLSCertificate returns the leaf and its chain as a tls.Certificate.

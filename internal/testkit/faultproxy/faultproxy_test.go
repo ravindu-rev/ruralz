@@ -593,6 +593,34 @@ func TestSetUpstream(t *testing.T) { // Upstream switch (scripted failover)
 	}
 }
 
+// TestSetUpstreams: connections take the upstreams in turn, pass one that
+// refuses them, and are reset once none is left; Conns names where each came
+// from and goes to.
+func TestSetUpstreams(t *testing.T) {
+	a, b := startEcho(t, false), startEcho(t, true)
+	gone := startEcho(t, false)
+	gone.close()
+	p := start(t, Config{Upstream: a.addr()})
+	p.SetUpstreams(a.addr(), gone.addr(), b.addr())
+	conns := make([]*net.TCPConn, 6)
+	for i, want := range []string{"abc", "ABC", "ABC", "abc", "ABC", "ABC"} {
+		conns[i] = dial(t, p.Addr())
+		mustEcho(t, conns[i], "abc", want)
+	}
+	infos := p.Conns()
+	if len(infos) != len(conns) {
+		t.Fatalf("Conns lists %d connections, want %d", len(infos), len(conns))
+	}
+	for i, to := range []string{a.addr(), b.addr(), b.addr(), a.addr(), b.addr(), b.addr()} {
+		if want := (ConnInfo{ID: uint64(i + 1), Client: conns[i].LocalAddr().String(), Upstream: to}); infos[i] != want { //nolint:gosec // G115: a small index.
+			t.Errorf("Conns()[%d] = %+v, want %+v", i, infos[i], want)
+		}
+	}
+	p.SetUpstreams(gone.addr(), gone.addr())
+	expectReset(t, p.Addr(), "no upstream left")
+	mustEcho(t, conns[0], "def", "def") // live connections keep their upstream
+}
+
 func TestMaxConnsOverflowResets(t *testing.T) { // MaxConns overflow resets
 	e := startEcho(t, false)
 	p := start(t, Config{Upstream: e.addr(), MaxConns: 2})

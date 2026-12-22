@@ -13,7 +13,8 @@
 //   - Reset sends RST (SO_LINGER 0) on existing and new connections.
 //
 // SetUpstream switches new connections to another upstream (scripted State
-// Store failover). A connection's hooks (Config.ConnTap) see every byte
+// Store failover), and SetUpstreams spreads them over several, as an L4
+// balancer does. A connection's hooks (Config.ConnTap) see every byte
 // it forwards synchronously, as the State Store's RESP counting proxy
 // does, and its Hold may hold the chunks it reads, as the counting proxy
 // holds the replies to named commands: reading continues while chunks are
@@ -140,6 +141,9 @@ type ConnHooks struct {
 type ConnInfo struct {
 	// ID numbers connections from 1 in accept order.
 	ID uint64
+	// Client is the address the connection came from, and Upstream the one
+	// it was forwarded to, empty before it is dialed.
+	Client, Upstream string
 }
 
 // Config configures a Proxy.
@@ -152,7 +156,8 @@ type Config struct {
 	// are reset. Default DefaultMaxConns.
 	MaxConns int
 	// DialTimeout bounds each upstream dial; default DefaultDialTimeout. A
-	// failed dial resets the client connection.
+	// failed dial, of the last upstream with SetUpstreams, resets the
+	// client connection.
 	DialTimeout time.Duration
 	// MaxQueuedBytes bounds the bytes each direction holds queued behind a
 	// held chunk; reading from that side pauses while it is full. Default
@@ -188,8 +193,8 @@ type Proxy struct {
 	closing   chan struct{} // closed by Close
 	stopAfter func() bool
 
-	mode     atomic.Pointer[modeBox]
-	upstream atomic.Pointer[string]
+	mode      atomic.Pointer[modeBox]
+	upstreams atomic.Pointer[[]string]
 
 	mu     sync.Mutex // guards ln, conns, nextID, closed and mode changes
 	ln     net.Listener
@@ -240,7 +245,7 @@ func Start(ctx context.Context, c Config) (*Proxy, error) {
 		conns:   map[uint64]*conn{},
 		closing: make(chan struct{}),
 	}
-	p.upstream.Store(&c.Upstream)
+	p.upstreams.Store(&[]string{c.Upstream})
 	p.mode.Store(&modeBox{c.Mode})
 	p.wg.Add(1)
 	// Connections outlive neither Close nor ctx (the AfterFunc below
@@ -257,12 +262,21 @@ func Start(ctx context.Context, c Config) (*Proxy, error) {
 // Addr returns the listen address.
 func (p *Proxy) Addr() string { return p.addr }
 
-// Upstream returns the address new connections dial.
-func (p *Proxy) Upstream() string { return *p.upstream.Load() }
+// Upstream returns the address new connections dial, the first of several.
+func (p *Proxy) Upstream() string { return (*p.upstreams.Load())[0] }
 
 // SetUpstream makes new connections dial addr; live connections keep
 // their upstream (scripted failover).
-func (p *Proxy) SetUpstream(addr string) { p.upstream.Store(&addr) }
+func (p *Proxy) SetUpstream(addr string) { p.SetUpstreams(addr) }
+
+// SetUpstreams makes each new connection dial the next of the addresses in
+// turn, first and then further ones, and the ones after it while a dial
+// fails, as an L4 balancer does without health checks; live connections keep
+// their upstream.
+func (p *Proxy) SetUpstreams(first string, further ...string) {
+	all := append([]string{first}, further...)
+	p.upstreams.Store(&all)
+}
 
 // SetMode switches the mode for live and new connections; Reset resets
 // every live connection.
@@ -292,7 +306,7 @@ func (p *Proxy) Conns() []ConnInfo {
 	p.mu.Lock()
 	out := make([]ConnInfo, 0, len(p.conns))
 	for _, c := range p.conns {
-		out = append(out, ConnInfo{ID: c.id})
+		out = append(out, c.info())
 	}
 	p.mu.Unlock()
 	slices.SortFunc(out, func(a, b ConnInfo) int { return cmp.Compare(a.ID, b.ID) })
@@ -422,6 +436,38 @@ func newConn(p *Proxy, id uint64, client *net.TCPConn) *conn {
 	return c
 }
 
+// info describes the connection.
+func (c *conn) info() ConnInfo {
+	i := ConnInfo{ID: c.id, Client: c.client.RemoteAddr().String()}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.upstream != nil {
+		i.Upstream = c.upstream.RemoteAddr().String()
+	}
+	return i
+}
+
+// dial connects to the upstream whose turn it is, or to the first one after
+// it that takes the connection, each within the dial timeout.
+func (c *conn) dial(ctx context.Context) (net.Conn, error) {
+	addrs := *c.p.upstreams.Load()
+	var failed error
+	for i := range addrs {
+		addr := addrs[(int(c.id-1)+i)%len(addrs)] //nolint:gosec // G115: a count of connections.
+		dctx, cancel := context.WithTimeout(ctx, c.p.cfg.DialTimeout)
+		nc, err := (&net.Dialer{}).DialContext(dctx, "tcp", addr)
+		cancel()
+		if err == nil {
+			return nc, nil
+		}
+		failed = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, failed
+}
+
 // mode is the proxy's mode.
 func (c *conn) mode() Mode { return c.p.mode.Load().m }
 
@@ -481,8 +527,7 @@ func (c *conn) run(ctx context.Context) {
 	if !c.hold() {
 		return
 	}
-	addr := c.p.Upstream()
-	dctx, cancel := context.WithTimeout(ctx, c.p.cfg.DialTimeout)
+	dctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c.mu.Lock()
 	if c.aborted {
@@ -491,7 +536,7 @@ func (c *conn) run(ctx context.Context) {
 	}
 	c.cancelDial = cancel
 	c.mu.Unlock()
-	nc, err := (&net.Dialer{}).DialContext(dctx, "tcp", addr)
+	nc, err := c.dial(dctx)
 	if err != nil {
 		c.reset()
 		return
@@ -515,7 +560,7 @@ func (c *conn) run(ctx context.Context) {
 	c.mu.Unlock()
 	var hooks ConnHooks
 	if c.p.cfg.ConnTap != nil {
-		hooks = c.p.cfg.ConnTap(ConnInfo{ID: c.id})
+		hooks = c.p.cfg.ConnTap(c.info())
 	}
 	c.up.tap, c.down.tap = hooks.Tap, hooks.Tap
 	c.up.holdFn, c.down.holdFn = hooks.Hold, hooks.Hold

@@ -32,6 +32,8 @@ type HTTPConfig struct {
 	// Connections bounds the keep-alive connections; default
 	// DefaultConnections.
 	Connections int
+	// Header is what each request carries, such as a Consumer's credential.
+	Header http.Header
 }
 
 // HTTPTarget sends GET requests over HTTP/1.1, on at most Connections
@@ -40,6 +42,7 @@ type HTTPConfig struct {
 // the one the server sent.
 type HTTPTarget struct {
 	url    string
+	header http.Header
 	tr     *http.Transport
 	client *http.Client
 }
@@ -69,8 +72,9 @@ func NewHTTP(c HTTPConfig) (*HTTPTarget, error) {
 		Protocols:           &protocols,
 	}
 	return &HTTPTarget{
-		url: c.URL,
-		tr:  tr,
+		url:    c.URL,
+		header: c.Header.Clone(),
+		tr:     tr,
 		client: &http.Client{
 			Transport:     tr,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -91,6 +95,9 @@ func (t *HTTPTarget) Do(ctx context.Context) Response {
 	if err != nil {
 		resp.Err, resp.Outcome = fmt.Errorf("loadgen: %w", err), Other
 		return resp
+	}
+	if t.header != nil {
+		req.Header = t.header.Clone()
 	}
 	res, err := t.client.Do(req)
 	if err != nil {

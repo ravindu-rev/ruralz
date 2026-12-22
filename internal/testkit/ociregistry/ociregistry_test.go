@@ -8,7 +8,9 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -73,6 +75,21 @@ func do(t *testing.T, c *http.Client, method, url string, body []byte, header ma
 		t.Fatal(err)
 	}
 	return answer{StatusCode: resp.StatusCode, Header: resp.Header}, b
+}
+
+// TestAddress: Options.Address is where the registry listens, and its
+// certificate names it.
+func TestAddress(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has every 127.0.0.0/8 address on its loopback interface")
+	}
+	s := Start(t, Options{Address: "127.0.0.7"})
+	if host, _, err := net.SplitHostPort(s.Host()); err != nil || host != "127.0.0.7" {
+		t.Fatalf("Host() = %q, want the address", s.Host())
+	}
+	if resp, _ := do(t, client(s), http.MethodGet, s.URL()+"/v2/", nil, nil); resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /v2/ = %d", resp.StatusCode)
+	}
 }
 
 func TestUploadAndManifest(t *testing.T) {
