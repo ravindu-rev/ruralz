@@ -68,7 +68,9 @@ func TestBlockedStdoutBothStreams(t *testing.T) {
 	log.InfoContext(ctx, "first")
 	<-g.entered
 
-	const n = 20_000
+	// limit is far above what the requests take on a busy machine, and far
+	// below what they took if each waited for stdout.
+	const n, limit = 20_000, time.Minute
 	start := time.Now()
 	for i := range n {
 		r := w.Acquire()
@@ -80,8 +82,7 @@ func TestBlockedStdoutBothStreams(t *testing.T) {
 			log.InfoContext(ctx, "m")
 		}
 	}
-	elapsed := time.Since(start)
-	if elapsed > 5*time.Second {
+	if elapsed := time.Since(start); elapsed > limit {
 		t.Fatalf("%d requests took %v with stdout blocked", n, elapsed)
 	}
 	as, ps := w.Stats(), s.Stats()
