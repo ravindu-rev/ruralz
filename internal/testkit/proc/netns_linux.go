@@ -49,13 +49,17 @@ func RunInNetNS(ctx context.Context, o NetNSOptions) (int, error) {
 		}
 	}
 	cmd := exec.CommandContext(ctx, exe, args...) //nolint:gosec // G204: re-executing this test binary
-	// EnvNetNSUser is always set, empty without User, so the child never
-	// takes it from the environment it inherits.
-	user := ""
+	// EnvNetNSUser and EnvNetNSPID are always set, empty without the
+	// option, so the child never takes them from the environment it
+	// inherits.
+	user, pid := "", ""
 	if o.User {
 		user = "1"
 	}
-	cmd.Env = append(os.Environ(), EnvInNetNS+"=1", EnvNetNSUser+"="+user)
+	if o.PID {
+		pid = "1"
+	}
+	cmd.Env = append(os.Environ(), EnvInNetNS+"=1", EnvNetNSUser+"="+user, EnvNetNSPID+"="+pid)
 	cmd.Env = append(cmd.Env, o.Env...)
 	tail := newRing(64 << 10)
 	res := newTestResult(o.TestName)
@@ -64,6 +68,9 @@ func RunInNetNS(ctx context.Context, o NetNSOptions) (int, error) {
 	out := io.MultiWriter(tail, res)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET, Pdeathsig: syscall.SIGKILL}
+	if o.PID {
+		cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWPID | syscall.CLONE_NEWNS
+	}
 	if o.User {
 		cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWUSER
 		cmd.SysProcAttr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
@@ -106,6 +113,19 @@ func isVerboseFlag(a string) bool {
 	name = strings.TrimPrefix(name, "-")
 	name, _, _ = strings.Cut(name, "=")
 	return name == "test.v"
+}
+
+// setupPIDNS mounts a /proc that shows the processes of the caller's PID
+// namespace, in the mount namespace it was started with, whose mounts no
+// other process sees. It is meant for a fresh namespace.
+func setupPIDNS() error {
+	if err := unix.Mount("none", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		return fmt.Errorf("proc: a private mount namespace: %w", err)
+	}
+	if err := unix.Mount("proc", "/proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+		return fmt.Errorf("proc: mount /proc: %w", err)
+	}
+	return nil
 }
 
 // SetupNetNS brings the loopback interface up, setting IFF_UP on "lo"

@@ -42,11 +42,31 @@ type Mount struct {
 	ReadOnly bool
 }
 
-// NetNS is a network namespace with an address of its own, as a pod has
-// one; NewNetNS creates it on Linux.
+// NetNS is a network namespace with an address of its own, as a pod or a
+// host has one; NewNetNS creates it on Linux.
 type NetNS struct {
 	// fd is a descriptor of the namespace, which keeps it.
 	fd int
+}
+
+// Do runs f in the namespace, on an OS thread of its own that ends with it,
+// and returns f's error. A socket that f opens belongs to the namespace for
+// as long as it lives, so a test dials or listens there as a process on
+// that host would, and /proc/sys/net holds the namespace's settings. f does
+// its work on the goroutine it is called on: another one runs elsewhere.
+func (n *NetNS) Do(f func() error) error {
+	done := make(chan error, 1)
+	onSpareThread(func() {
+		err := n.enter()
+		if err == nil {
+			err = f()
+		}
+		done <- err
+	})
+	if err := <-done; err != nil {
+		return fmt.Errorf("proc: in the network namespace: %w", err)
+	}
+	return nil
 }
 
 // check refuses a container Start cannot set up as it is described.

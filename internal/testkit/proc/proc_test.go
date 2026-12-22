@@ -118,6 +118,8 @@ func TestHelperProcess(t *testing.T) {
 		_, _ = fmt.Fprintf(os.Stdout, "grandchild %d\n", gc.Process.Pid)
 		time.Sleep(time.Hour)
 		os.Exit(0)
+	default:
+		linuxHelper(t.Context(), mode)
 	}
 	os.Exit(99)
 }

@@ -11,10 +11,14 @@
 //
 // On Linux, RunInNetNS re-executes a test inside a fresh network namespace
 // holding only a loopback interface, and AddDevice gives such a namespace
-// a non-loopback address. There, AddBridge and NewNetNS give the pods of a
-// test a network, and Spec.Container runs a process as a container runtime
-// runs a container's. FreePort gives a test a loopback port for its
-// processes, which on Linux no other socket takes until the test ends.
+// a non-loopback address. There, AddBridge and NewNetNS give the pods or
+// hosts of a test a network, Spec.NetNS runs a process on one of them and
+// Spec.Container as a container runtime runs a container's. With
+// NetNSOptions.PID every process such a test leaves behind ends with it,
+// and Adopt takes over one that a script left. FreePort gives a test a
+// loopback port for its processes, which on Linux no other socket takes
+// until the test ends. NewTerminal gives a process a standard input that a
+// person types at.
 package proc
 
 import (
@@ -63,6 +67,18 @@ type Spec struct {
 	Dir string
 	// Container, when set, runs the process in a container of its own.
 	Container *Container
+	// NetNS, when set, is the network namespace the process runs in, with
+	// the files and the user of the caller; a Container names its own.
+	NetNS *NetNS
+	// Stdin is the process's standard input, such as a Terminal's; nil is
+	// the null device. The caller closes its copy once Start returned.
+	Stdin *os.File
+	// Output, when set, takes standard output and standard error from the
+	// process and from whatever it starts, as a service manager's journal
+	// does: the rings and the log files stay empty, and a child that
+	// outlives the process keeps writing there. The caller keeps the file
+	// open while any of them runs.
+	Output *os.File
 	// LogDir, when set, receives <Name>.out and <Name>.err (appended, so
 	// a restarted process keeps its earlier output).
 	LogDir string
@@ -78,17 +94,22 @@ type Spec struct {
 	ExtraFiles []*os.File
 }
 
-// Process is a started process.
+// Process is a started or adopted process.
 type Process struct {
-	name           string
-	cmd            *exec.Cmd
-	container      *Container
+	name string
+	// cmd started the process, nil for one that Adopt took over; proc is
+	// the process itself, set before Start or Adopt returns.
+	cmd  *exec.Cmd
+	proc *os.Process
+	// enter moves the thread that forks the process into its namespaces,
+	// nil without any.
+	enter          func() error
 	stdout, stderr *ring
 	// out is the read end of the stdout pipe, which copyOut reads into
-	// stdout until outDone closes. The Process reads stdout itself rather
-	// than through exec.Cmd, whose Wait waits for its copying goroutines:
-	// a held stdout (BlockStdout) would keep Wait, and so the release on
-	// exit, from ever returning.
+	// stdout until outDone closes; nil with Spec.Output. The Process reads
+	// stdout itself rather than through exec.Cmd, whose Wait waits for its
+	// copying goroutines: a held stdout (BlockStdout) would keep Wait, and
+	// so the release on exit, from ever returning.
 	out     *os.File
 	outDone chan struct{}
 	done    chan struct{}
@@ -122,16 +143,15 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 	if name == "" {
 		name = filepath.Base(s.Path)
 	}
-	if s.Container != nil {
-		if err := s.Container.check(); err != nil {
-			return nil, fmt.Errorf("proc: start %s: %w", name, err)
-		}
+	enter, err := s.namespaces()
+	if err != nil {
+		return nil, fmt.Errorf("proc: start %s: %w", name, err)
 	}
 	size := s.RingBytes
 	if size <= 0 {
 		size = DefaultRingBytes
 	}
-	p := &Process{name: name, container: s.Container, done: make(chan struct{}), stdout: newRing(size), stderr: newRing(size)}
+	p := &Process{name: name, enter: enter, done: make(chan struct{}), stdout: newRing(size), stderr: newRing(size)}
 	if s.LogDir != "" {
 		outPath := filepath.Join(s.LogDir, name+".out")
 		errPath := filepath.Join(s.LogDir, name+".err")
@@ -153,15 +173,23 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 	}
 	cmd.Dir = s.Dir
 	cmd.ExtraFiles = s.ExtraFiles
-	out, outW, err := os.Pipe()
-	if err != nil {
-		p.stdout.closeFile()
-		p.stderr.closeFile()
-		return nil, fmt.Errorf("proc: start %s: %w", name, err)
+	if s.Stdin != nil {
+		cmd.Stdin = s.Stdin
 	}
-	p.out, p.outDone = out, make(chan struct{})
-	cmd.Stdout = outW
-	cmd.Stderr = p.stderr
+	p.outDone = make(chan struct{})
+	var outW *os.File
+	if s.Output != nil {
+		cmd.Stdout, cmd.Stderr = s.Output, s.Output
+		close(p.outDone)
+	} else {
+		if p.out, outW, err = os.Pipe(); err != nil {
+			p.stdout.closeFile()
+			p.stderr.closeFile()
+			return nil, fmt.Errorf("proc: start %s: %w", name, err)
+		}
+		cmd.Stdout = outW
+		cmd.Stderr = p.stderr
+	}
 	cmd.SysProcAttr = sysProcAttr()
 	if s.Container != nil {
 		s.Container.attr(cmd.SysProcAttr)
@@ -172,13 +200,15 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 	cmd.WaitDelay = WaitDelay
 	p.cmd = cmd
 	started := make(chan error, 1)
-	if s.Container != nil {
+	if enter != nil {
 		onSpareThread(func() { p.run(started, outW) })
 	} else {
 		go p.run(started, outW)
 	}
 	if err := <-started; err != nil {
-		_ = out.Close()
+		if p.out != nil {
+			_ = p.out.Close()
+		}
 		p.stdout.closeFile()
 		p.stderr.closeFile()
 		return nil, fmt.Errorf("proc: start %s: %w", name, err)
@@ -186,28 +216,49 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 	return p, nil
 }
 
+// namespaces returns what moves a thread into the namespaces the process
+// starts in, nil for the caller's.
+func (s Spec) namespaces() (func() error, error) {
+	switch {
+	case s.Container != nil && s.NetNS != nil:
+		return nil, errors.New("Spec.NetNS beside Spec.Container, which names its own")
+	case s.Container != nil:
+		return s.Container.enter, s.Container.check()
+	case s.NetNS != nil:
+		return s.NetNS.enter, nil
+	default:
+		return nil, nil
+	}
+}
+
 // run is the goroutine a Process owns: it starts the process, reports the
 // start on started, starts copyOut and reaps the process, holding its OS
 // thread from the fork until the exit (see Start). It ends when the
-// process exits or fails to start. outW, the stdout pipe's write end,
-// belongs to the child once it started. For a container the thread, which
-// onSpareThread gave the goroutine, moves into its namespaces first.
+// process exits or fails to start. outW, the stdout pipe's write end, nil
+// with Spec.Output, belongs to the child once it started. For a process
+// with namespaces of its own the thread, which onSpareThread gave the
+// goroutine, moves into them first.
 func (p *Process) run(started chan<- error, outW *os.File) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var err error
-	if p.container != nil {
-		err = p.container.enter()
+	if p.enter != nil {
+		err = p.enter()
 	}
 	if err == nil {
 		err = p.cmd.Start()
 	}
-	_ = outW.Close()
+	if outW != nil {
+		_ = outW.Close()
+	}
 	if err != nil {
 		started <- err
 		return
 	}
-	go p.copyOut()
+	p.proc = p.cmd.Process
+	if p.out != nil {
+		go p.copyOut()
+	}
 	started <- nil
 	p.reap()
 }
@@ -249,15 +300,22 @@ func (p *Process) reap() {
 		_ = p.out.Close()
 		<-p.outDone
 	}
-	_ = p.out.Close()
+	if p.out != nil {
+		_ = p.out.Close()
+	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) || errors.Is(err, exec.ErrWaitDelay) ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		err = nil // the exit state says how it ended
 	}
+	p.finish(p.cmd.ProcessState, err)
+}
+
+// finish records how the process ended and wakes everyone who waits.
+func (p *Process) finish(state *os.ProcessState, err error) {
 	p.mu.Lock()
 	p.exited = true
-	p.state = p.cmd.ProcessState
+	p.state = state
 	p.waitErr = err
 	p.mu.Unlock()
 	p.stdout.finish()
@@ -265,11 +323,35 @@ func (p *Process) reap() {
 	close(p.done)
 }
 
+// Adopt returns the Process of pid, a running child of this process that it
+// did not start itself: an orphan, such as the successor that a handover
+// script leaves behind, which becomes the child of the test in a RunInNetNS
+// child with NetNSOptions.PID. It fails for a process that is no child. Its
+// output is wherever the process that started it sent it, so Output returns
+// nothing. When ctx ends it is killed.
+func Adopt(ctx context.Context, name string, pid int) (*Process, error) {
+	if err := checkChild(pid); err != nil {
+		return nil, fmt.Errorf("proc: adopt %s: process %d: %w", name, pid, err)
+	}
+	osp, err := os.FindProcess(pid)
+	if err != nil {
+		return nil, fmt.Errorf("proc: adopt %s: %w", name, err)
+	}
+	p := &Process{name: name, proc: osp, done: make(chan struct{}), stdout: newRing(0), stderr: newRing(0)}
+	stop := context.AfterFunc(ctx, func() { _ = p.Kill() })
+	go func() {
+		state, err := osp.Wait()
+		stop()
+		p.finish(state, err)
+	}()
+	return p, nil
+}
+
 // Name returns the process name.
 func (p *Process) Name() string { return p.name }
 
 // PID returns the process ID.
-func (p *Process) PID() int { return p.cmd.Process.Pid }
+func (p *Process) PID() int { return p.proc.Pid }
 
 // Signal sends sig to the process; after exit it returns
 // os.ErrProcessDone.
@@ -279,22 +361,24 @@ func (p *Process) Signal(sig os.Signal) error {
 	if p.exited {
 		return os.ErrProcessDone
 	}
-	if err := p.cmd.Process.Signal(sig); err != nil {
+	if err := p.proc.Signal(sig); err != nil {
 		return fmt.Errorf("proc: signal %s: %w", p.name, err)
 	}
 	return nil
 }
 
 // Kill sends SIGKILL to the process and, on Linux, to its whole process
-// group. Killing an exited process is not an error.
+// group and to every process that descends from it, such as the
+// ruralz-control that ruralz control serve runs in a group of its own.
+// Killing an exited process is not an error.
 func (p *Process) Kill() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.exited {
 		return nil
 	}
-	killGroup(p.cmd.Process.Pid)
-	if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	killTree(p.proc.Pid)
+	if err := p.proc.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("proc: kill %s: %w", p.name, err)
 	}
 	return nil
