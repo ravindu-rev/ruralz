@@ -4,6 +4,7 @@
 package fleet
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -77,6 +78,25 @@ func TestRecords(t *testing.T) {
 	if Unchanged(0) != (controlstore.Cond{Absent: true}) || Unchanged(7) != (controlstore.Cond{Index: 7}) {
 		t.Errorf("Unchanged = %+v and %+v, want absent and index 7", Unchanged(0), Unchanged(7))
 	}
+}
+
+// TestRecordsKeepText stores what a record says with <, > and & as they are,
+// so diagnostics come back as the bytes ruralz prints, and take no more of
+// the record than they were counted for.
+func TestRecordsKeepText(t *testing.T) {
+	want := Build{Environment: "prod", Diagnostics: json.RawMessage(`[{"message":"write a <name> & nothing > it"}]`)}
+	op, err := Put(BucketBuilds, "prod/1", want, controlstore.Cond{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(op.Value, want.Diagnostics) || bytes.HasSuffix(op.Value, []byte("\n")) {
+		t.Errorf("the record is %q, want the diagnostics in it as they are, on one line", op.Value)
+	}
+	view(t, newStore(t, op), func(v controlstore.View) {
+		if got, _, ok, err := Get[Build](v, BucketBuilds, "prod/1"); err != nil || !ok || !bytes.Equal(got.Diagnostics, want.Diagnostics) {
+			t.Errorf("Get = %s, %t, %v, want %s", got.Diagnostics, ok, err, want.Diagnostics)
+		}
+	})
 }
 
 func TestClusterDefaults(t *testing.T) {
@@ -177,11 +197,44 @@ func TestDefinitionAuthors(t *testing.T) {
 	if n := len(e.Authors); n != 1+maxDefinitionAuthors+1 || e.Authors[0] != ana || e.Authors[n-1].Name != "and 3 more" {
 		t.Errorf("many authors are kept as %+v", e.Authors)
 	}
-	if got := (Environment{Name: "prod", Spec: v1alpha1.EnvironmentSpec{Variables: map[string]string{"A": "1"}, Promotion: &v1alpha1.Promotion{From: "staging"}}}).Inputs(); got.Overlay != "prod" || got.Variables["A"] != "1" || got.Promotion != nil {
-		t.Errorf("Inputs = %+v, want the overlay by name and the variables", got)
+}
+
+// TestInputs are what a render reads of an Environment: its variables, and
+// whether and how it names an overlay, since a Bundle must have one that is
+// named while the one of the Environment's name may be missing.
+func TestInputs(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		env  Environment
+		want string
+	}{
+		{"nothing", Environment{}, `{}`},
+		{"variables, no gate", Environment{Spec: v1alpha1.EnvironmentSpec{Variables: map[string]string{"A": "1"}, Promotion: &v1alpha1.Promotion{From: "staging"}}}, `{"variables":{"A":"1"}}`},
+		{"an overlay", Environment{Spec: v1alpha1.EnvironmentSpec{Overlay: "p"}}, `{"overlay":"p"}`},
+		{"the overlay of its own name", Environment{Spec: v1alpha1.EnvironmentSpec{Overlay: "prod"}}, `{"overlay":"prod"}`},
+		{"an overlay, not where", Environment{Spec: v1alpha1.EnvironmentSpec{Overlay: "p"}, OverlayAt: &Position{File: "control/a.yaml", Line: 6, Column: 12}}, `{"overlay":"p"}`},
+		{"an empty overlay", Environment{OverlayAt: &Position{File: "control/a.yaml", Line: 6, Column: 12}}, `{"overlay":""}`},
+	} {
+		c.env.Name = "prod"
+		if b, err := json.Marshal(c.env.Inputs()); err != nil || string(b) != c.want {
+			t.Errorf("%s: Inputs = %s, %v, want %s", c.name, b, err, c.want)
+		}
+		if d, err := c.env.Inputs().Digest(); err != nil || d != controlstore.Sum([]byte(c.want)) {
+			t.Errorf("%s: the digest of the inputs is %s, %v, want that of %s", c.name, d, err, c.want)
+		}
 	}
-	if got := (Environment{Name: "prod", Spec: v1alpha1.EnvironmentSpec{Overlay: "p"}}).Inputs(); got.Overlay != "p" {
-		t.Errorf("Inputs = %+v, want the overlay it names", got)
+}
+
+// TestDefinitionPosition keeps where a change names the overlay on the
+// Environment's record.
+func TestDefinitionPosition(t *testing.T) {
+	at := Position{File: "control/environments.yaml", Line: 6, Column: 12}
+	c := DefinitionChange{Kind: v1alpha1.KindEnvironment, Name: "prod", Environment: &v1alpha1.EnvironmentSpec{Overlay: "production"}, OverlayAt: &at}
+	if e := applied(t, c, Source{Kind: SourceGit, Ref: "c0ffee"}); e.OverlayAt == nil || *e.OverlayAt != at {
+		t.Errorf("the overlay is named at %+v, want %+v", e.OverlayAt, at)
+	}
+	if c.OverlayAt = nil; applied(t, c, Source{Kind: SourceCRD}).OverlayAt != nil {
+		t.Error("a definition of no file names a position")
 	}
 }
 
@@ -223,6 +276,42 @@ func TestSourceAuthors(t *testing.T) {
 	s := Source{Authors: []Author{ana, bo}}
 	if !s.Authored("ana") || s.Authored("Bo") || s.Authored("") {
 		t.Errorf("Authored = %t, %t, %t, want only ana", s.Authored("ana"), s.Authored("Bo"), s.Authored(""))
+	}
+}
+
+// TestChange identifies a change by its kind and ref: where it was read and
+// who sent it say nothing of what it is.
+func TestChange(t *testing.T) {
+	change := Source{Kind: SourceGit, Name: "https://git.example/shop", Path: "bundle", Ref: "c0ffee", Subject: "a change"}
+	for _, c := range []struct {
+		name  string
+		other Source
+		same  bool
+	}{
+		{"another repository, directory and time", Source{Kind: SourceGit, Name: "https://mirror.example/shop", Path: ".", Ref: "c0ffee", Time: testTime()}, true},
+		{"another commit", Source{Kind: SourceGit, Name: change.Name, Path: change.Path, Ref: "facade"}, false},
+		{"another kind of source", Source{Kind: SourcePush, Name: change.Name, Ref: "c0ffee"}, false},
+	} {
+		if got := change.Change() == c.other.Change(); got != c.same {
+			t.Errorf("%s: the same change is %t, want %t", c.name, got, c.same)
+		}
+	}
+}
+
+// TestDescribe names a change and where it came from.
+func TestDescribe(t *testing.T) {
+	for _, c := range []struct {
+		source       Source
+		text, origin string
+	}{
+		{Source{Kind: SourceGit, Name: "https://git.example/shop", Ref: "c0ffee"}, "commit c0ffee", "https://git.example/shop"},
+		{Source{Kind: SourcePush, Name: "user ana", Ref: "sha256:aa"}, "pushed source tree sha256:aa", "user ana"},
+		{Source{Kind: SourceCRD, Name: "shop", Ref: "sha256:bb"}, "object set sha256:bb of namespace shop", "namespace shop"},
+		{Source{Kind: SourceCRD, Ref: "sha256:cc"}, "object set sha256:cc of the Environment and Cluster objects", "the Environment and Cluster objects"},
+	} {
+		if text, origin := c.source.Describe(), c.source.Origin(); text != c.text || origin != c.origin {
+			t.Errorf("%+v is %q of %q, want %q of %q", c.source, text, origin, c.text, c.origin)
+		}
 	}
 }
 

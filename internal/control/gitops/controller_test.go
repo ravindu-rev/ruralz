@@ -35,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/testkit/gitserver"
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // The definitions and files the tests commit.
@@ -410,6 +411,52 @@ func TestNewLeader(t *testing.T) {
 	}
 }
 
+// TestAnotherSourceSince builds the branch's commit again once a CRD source
+// built the Environment since, as when its binding was taken back, so that
+// the newest build is of what the Environment has. A pushed Bundle stands
+// beside the commit, which is not built again for it.
+func TestAnotherSourceSince(t *testing.T) {
+	r := newRig(t)
+	first := r.commit(t, "first", shop(nil))
+	r.lead(t)
+	dev := r.built(t, "dev", first)
+	r.halt()
+	for _, tt := range []struct {
+		kind  fleet.SourceKind
+		again bool
+	}{{fleet.SourcePush, false}, {fleet.SourceCRD, true}} {
+		last, err := ulid.Parse(r.builds(t, "dev")[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := ulid.After(last, r.clk.Now(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := fleet.Build{ID: id.String(), Environment: "dev", Source: fleet.Source{Kind: tt.kind, Name: "shop", Ref: "sha256:aa"}, Digest: dev.Digest}
+		op, err := fleet.Put(fleet.BucketBuilds, fleet.Key("dev", other.ID), other, controlstore.Cond{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.store.Propose(t.Context(), controlstore.Proposal{Ops: []controlstore.Op{op}}); err != nil {
+			t.Fatal(err)
+		}
+		before := len(r.builds(t, "dev"))
+		r.lead(t)
+		if tt.again {
+			if b := r.built(t, "dev", first); b.ID <= other.ID || b.Digest != dev.Digest {
+				t.Errorf("after a %s build the commit is %+v, want a newer build of the same Revision", tt.kind, b)
+			}
+			before++
+		}
+		r.due(t, PollInterval)
+		r.halt()
+		if got := r.builds(t, "dev"); len(got) != before {
+			t.Errorf("after a %s build dev has %d builds, want %d", tt.kind, len(got), before)
+		}
+	}
+}
+
 // TestBundleSources builds Environments bound to a directory of another
 // repository from there, whatever becomes of the git.url repository.
 func TestBundleSources(t *testing.T) {
@@ -440,6 +487,57 @@ func TestBundleSources(t *testing.T) {
 	if b := r.builds(t, "payments"); len(b) != 2 {
 		t.Errorf("payments has %d builds, want one per commit of its own repository", len(b))
 	}
+}
+
+// TestMissingOverlay points the finding about an overlay the Bundle does not
+// have to where the Environment names it in control/, at the commit in
+// force, and builds again once the Environment names none, though its Bundle
+// is of another repository and did not change.
+func TestMissingOverlay(t *testing.T) {
+	r := newRig(t)
+	payments := r.server.Create("payments")
+	other := commitText(t, payments, "payments", map[string]string{"ruralz.yaml": gatewayDoc})
+	r.cfg.Git.Bundles = []config.GitBundle{{Repository: r.repository(t, "payments"), Directory: ".", Environments: []string{"payments"}}}
+	doc := func(overlay string) string {
+		return "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: payments\nspec:\n" + overlay + "  variables: {ORDERS_ADDR: \"orders.pay:80\"}\n"
+	}
+	finding := func(line int, name string) string {
+		return fmt.Sprintf(`[{"code":"RZ-CFG-009","severity":"error","file":"control/environments.yaml","line":%d,"column":12,"resource":{"kind":"Environment","name":"payments"},`+
+			`"path":["spec","overlay"],"message":"overlay directory \"overlays/%s/\" does not exist"}]`, line, name)
+	}
+	recorded := func(what string, n int, want string) {
+		t.Helper()
+		var last fleet.Build
+		r.await(t, what, func(v controlstore.View) bool {
+			builds, err := fleet.Builds(v, "payments")
+			if err != nil || len(builds) != n {
+				return false
+			}
+			last = builds[0]
+			return true
+		})
+		if last.Source.Ref != other || string(last.Diagnostics) != want || last.Succeeded() != (want == "") {
+			t.Errorf("%s: %+v with %s, want %s", what, last, last.Diagnostics, want)
+		}
+	}
+	r.commit(t, "name an overlay", map[string]string{environments: devDoc + "---\n" + doc("  overlay: production\n")})
+	r.lead(t)
+	recorded("an overlay that is not there", 1, finding(11, "production"))
+	// The lines move, and the finding of the next build with them.
+	r.commit(t, "comment", map[string]string{environments: "# The Environments.\n" + devDoc + "---\n" + doc("  overlay: production\n")})
+	r.advance(t, PollInterval)
+	r.await(t, "the overlay's new place", func(v controlstore.View) bool {
+		e, _, _, err := fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, "payments")
+		return err == nil && e.OverlayAt != nil && e.OverlayAt.Line == 12
+	})
+	r.commit(t, "its own name", map[string]string{environments: "# The Environments.\n" + devDoc + "---\n" + doc("  overlay: payments\n")})
+	r.due(t, PollInterval)
+	r.advance(t, PollInterval)
+	recorded("the overlay of its own name", 2, finding(12, "payments"))
+	r.commit(t, "name none", map[string]string{environments: devDoc + "---\n" + doc("")})
+	r.due(t, PollInterval)
+	r.advance(t, PollInterval)
+	recorded("no overlay named", 3, "")
 }
 
 // TestPassSeesOneCommit builds no commit under the definitions of the one

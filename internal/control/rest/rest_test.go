@@ -4,6 +4,7 @@
 package rest
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,12 +109,14 @@ func TestProblem(t *testing.T) {
 // refusedBundle is an error with diagnostics.
 type refusedBundle struct{ error }
 
-func (refusedBundle) Diagnostics() json.RawMessage { return json.RawMessage(`[{"code":"RZ-CFG-006"}]`) }
+func (refusedBundle) Diagnostics() json.RawMessage {
+	return json.RawMessage(`[{"code":"RZ-CFG-006","message":"a <name> & no more"}]`)
+}
 
 func (r refusedBundle) Unwrap() error { return r.error }
 
 // TestProblemCarriesDiagnostics: a refused Bundle's problem document
-// carries its diagnostics.
+// carries its diagnostics, in the bytes ruralz prints.
 func TestProblemCarriesDiagnostics(t *testing.T) {
 	s := &Server{o: Options{Logger: discard()}}
 	rec := httptest.NewRecorder()
@@ -122,8 +125,24 @@ func TestProblemCarriesDiagnostics(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.Code != "RZ-CFG-006" || string(doc.Diagnostics) != `[{"code":"RZ-CFG-006"}]` {
-		t.Errorf("problem = %+v, want the diagnostics", doc)
+	if doc.Code != "RZ-CFG-006" || !bytes.Equal(doc.Diagnostics, refusedBundle{}.Diagnostics()) {
+		t.Errorf("problem = %+v with %s, want the diagnostics", doc, doc.Diagnostics)
+	}
+}
+
+// TestAnswersKeepText: an answer holds <, > and & as they are, so the
+// diagnostics in it are the bytes ruralz prints.
+func TestAnswersKeepText(t *testing.T) {
+	rec := httptest.NewRecorder()
+	want := checkedChange{Diagnostics: refusedBundle{}.Diagnostics()}
+	if err := writeJSON(rec, http.StatusOK, want); err != nil {
+		t.Fatal(err)
+	}
+	if body := rec.Body.Bytes(); !bytes.Contains(body, want.Diagnostics) || !bytes.HasSuffix(body, []byte("}\n")) || bytes.Count(body, []byte("\n")) != 1 {
+		t.Errorf("the answer is %q, want %s in it, on one line", body, want.Diagnostics)
+	}
+	if err := writeJSON(httptest.NewRecorder(), http.StatusOK, func() {}); err == nil {
+		t.Error("writeJSON wrote a function")
 	}
 }
 

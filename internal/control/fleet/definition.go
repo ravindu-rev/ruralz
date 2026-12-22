@@ -4,13 +4,13 @@
 package fleet
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -21,16 +21,49 @@ type Environment struct {
 	Spec   v1alpha1.EnvironmentSpec `json:"spec"`
 	Source Source                   `json:"source"`
 	At     time.Time                `json:"at"`
+	// OverlayAt is where the newest change of the source that applied
+	// writes spec.overlay, for the finding about an overlay the Bundle does
+	// not have; nil when the definition names none or no file holds it.
+	OverlayAt *Position `json:"overlayAt,omitempty"`
 	// Authors are everyone who changed the Inputs since a Revision was last
 	// recorded for the Environment. They count among the authors of the
 	// first Revision that is built with them.
 	Authors []Author `json:"authors,omitempty"`
 }
 
-// Inputs returns the part of the spec a render reads beside the Bundle: the
-// overlay, by default the one of the Environment's name, and the variables.
-func (e Environment) Inputs() v1alpha1.EnvironmentSpec {
-	return v1alpha1.EnvironmentSpec{Overlay: cmp.Or(e.Spec.Overlay, e.Name), Variables: e.Spec.Variables}
+// Position is a place in a file of a source, as findings name it: lines and
+// columns count from 1.
+type Position struct {
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+}
+
+// Inputs are what a render reads of an Environment beside the Bundle.
+type Inputs struct {
+	// Overlay is the overlay the definition names, nil when it names none:
+	// the one of the Environment's name then applies if the Bundle has it,
+	// while the Bundle must have one that is named.
+	Overlay   *string           `json:"overlay,omitempty"`
+	Variables map[string]string `json:"variables,omitempty"`
+}
+
+// Inputs returns what a render reads of e.
+func (e Environment) Inputs() Inputs {
+	in := Inputs{Variables: e.Spec.Variables}
+	if e.Spec.Overlay != "" || e.OverlayAt != nil {
+		in.Overlay = &e.Spec.Overlay
+	}
+	return in
+}
+
+// Digest returns the digest of in, which a Build keeps.
+func (in Inputs) Digest() (controlstore.Digest, error) {
+	b, err := signed.Canonical(in)
+	if err != nil {
+		return controlstore.Digest{}, fmt.Errorf("fleet: the overlay and variables of an Environment: %w", err)
+	}
+	return controlstore.Sum(b), nil
 }
 
 // From returns the Environment a commit completes first, empty for none.
@@ -112,7 +145,9 @@ type DefinitionChange struct {
 	Name        string                    `json:"name"`
 	Environment *v1alpha1.EnvironmentSpec `json:"environment,omitempty"`
 	Cluster     *v1alpha1.ClusterSpec     `json:"cluster,omitempty"`
-	Relaxes     []string                  `json:"relaxes,omitempty"`
+	// OverlayAt is the Environment's.
+	OverlayAt *Position `json:"overlayAt,omitempty"`
+	Relaxes   []string  `json:"relaxes,omitempty"`
 	// Rebuilds reports a change of an Environment's Inputs, and Authors are
 	// those who changed them before without a Revision since: with the
 	// authors of the change, they are the Authors of the Environment.
@@ -175,7 +210,7 @@ func DefinitionOps(changes []DefinitionChange, source Source, at time.Time) ([]c
 		case c.Kind == v1alpha1.KindCluster && c.Cluster == nil && c.Environment == nil:
 			op = controlstore.Delete{Bucket: BucketClusters, Key: c.Name}
 		case c.Kind == v1alpha1.KindEnvironment && c.Environment != nil && c.Cluster == nil:
-			e := Environment{Name: c.Name, Spec: *c.Environment, Source: source, At: at.UTC(), Authors: c.Authors}
+			e := Environment{Name: c.Name, Spec: *c.Environment, Source: source, At: at.UTC(), OverlayAt: c.OverlayAt, Authors: c.Authors}
 			if c.Rebuilds {
 				e.Authors = slices.Concat(authors, c.Authors)
 			}

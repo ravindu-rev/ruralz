@@ -27,10 +27,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -97,6 +100,13 @@ type Options struct {
 	// Workers bounds the goroutines of one render; less than 1 is
 	// GOMAXPROCS.
 	Workers int
+	// Schemas, Views and Converters are pipeline.Options' of the same names:
+	// nil, as in ruralz-control, is what this release serves. The
+	// configuration conformance suite sets others to reach the codes that no
+	// release raises yet.
+	Schemas    *schemaidx.Set
+	Views      *schemaview.Set
+	Converters *convert.Registry
 }
 
 // Builder builds and records Revisions. It is safe for concurrent use.
@@ -136,7 +146,7 @@ func New(o Options) (*Builder, error) {
 	p, err := pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(),
 		PolicyArtifacts: o.PolicyArtifacts, PluginArtifacts: o.PluginArtifacts, Plugins: pluginhost.Checker{Clock: o.Clock},
-		CEL: c, Workers: o.Workers, Now: o.Clock.Now,
+		CEL: c, Workers: o.Workers, Now: o.Clock.Now, Schemas: o.Schemas, Views: o.Views, Converters: o.Converters,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("builder: %w", err)

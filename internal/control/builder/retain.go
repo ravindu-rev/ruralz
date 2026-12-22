@@ -98,31 +98,20 @@ func (b *Builder) Prune(ctx context.Context) error {
 	return nil
 }
 
-// changeRef identifies a change wherever it is built: the commit, pushed
-// Bundle or object set that promotion moves from one Environment to the
-// next.
-type changeRef struct {
-	kind      fleet.SourceKind
-	name, ref string
-}
-
-// changeOf returns the change a source names.
-func changeOf(s fleet.Source) changeRef { return changeRef{s.Kind, s.Name, s.Ref} }
-
 // inFlight returns, by Environment, the changes an Environment that promotes
 // from it takes next: those of its promotions that did not end, of a stopped
 // one an operator may retry, and of the last complete one. That is at most
 // one change per promotion record. It adds the Revisions of these promotions
 // to keep: they are what the Environment runs, or may run.
-func inFlight(v controlstore.View, keep map[controlstore.Digest]bool) (map[string][]changeRef, error) {
+func inFlight(v controlstore.View, keep map[controlstore.Digest]bool) (map[string][]fleet.ChangeRef, error) {
 	promotions, err := fleet.Promotions(v, func(p fleet.Promotion) bool { return p.Kind == fleet.PromotionRevision })
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]changeRef{}
+	out := map[string][]fleet.ChangeRef{}
 	add := func(p *fleet.Promotion) {
 		keep[p.Digest] = true
-		out[p.Environment] = append(out[p.Environment], changeOf(p.Source))
+		out[p.Environment] = append(out[p.Environment], p.Source.Change())
 	}
 	// The records are sorted by ID, the newest last. A stopped promotion may
 	// be retried until a later one starts.
@@ -156,14 +145,14 @@ func inFlight(v controlstore.View, keep map[controlstore.Digest]bool) (map[strin
 // builtFor names what one Environment builds of a change.
 type builtFor struct {
 	environment string
-	change      changeRef
+	change      fleet.ChangeRef
 }
 
 // awaited returns what an Environment with promotion.from promotes once the
 // Environments before it, all the way up, completed the changes in flight
 // there: it takes a change with the build it made of it, however many newer
 // builds it has by then.
-func awaited(environments []fleet.Environment, flying map[string][]changeRef) map[builtFor]bool {
+func awaited(environments []fleet.Environment, flying map[string][]fleet.ChangeRef) map[builtFor]bool {
 	after := map[string][]string{}
 	for i := range environments {
 		if from := environments[i].From(); from != "" {
@@ -190,7 +179,7 @@ func awaited(environments []fleet.Environment, flying map[string][]changeRef) ma
 // what the source last gave, and the newest successful one of each change in
 // flight in an Environment before it, flying by Environment. It adds the
 // Revisions of the successful ones to keep.
-func staleBuilds(v controlstore.View, flying map[string][]changeRef, keep map[controlstore.Digest]bool) ([]controlstore.Op, error) {
+func staleBuilds(v controlstore.View, flying map[string][]fleet.ChangeRef, keep map[controlstore.Digest]bool) ([]controlstore.Op, error) {
 	environments, err := fleet.List[fleet.Environment](v, fleet.BucketEnvironments, "")
 	if err != nil {
 		return nil, err
@@ -209,7 +198,7 @@ func staleBuilds(v controlstore.View, flying map[string][]changeRef, keep map[co
 	for _, r := range slices.Backward(all) {
 		if first[r.Environment] && r.Succeeded() {
 			first[r.Environment] = false
-			flying[r.Environment] = append(flying[r.Environment], changeOf(r.Source))
+			flying[r.Environment] = append(flying[r.Environment], r.Source.Change())
 		}
 	}
 	waits := awaited(environments, flying)
@@ -226,7 +215,7 @@ func staleBuilds(v controlstore.View, flying map[string][]changeRef, keep map[co
 		seen[newest] = true
 		if r.Succeeded() {
 			newest.succeeded = true
-			of := builtFor{r.Environment, changeOf(r.Source)}
+			of := builtFor{r.Environment, r.Source.Change()}
 			if !seen[newest] || waits[of] {
 				needed, keep[r.Digest] = true, true
 			}

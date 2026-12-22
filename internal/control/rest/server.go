@@ -540,7 +540,7 @@ func (s *Server) problem(w http.ResponseWriter, id string, status int, err error
 		h.Set("Retry-After", retryAfterOf(err))
 	}
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(doc)
+	_ = encoder(w).Encode(doc)
 }
 
 // statusOf maps an RZ-CP or RZ-CFG code to its HTTP status
@@ -597,12 +597,20 @@ func decode(r *http.Request, v any) error {
 
 // writeJSON writes a JSON body.
 func writeJSON(w http.ResponseWriter, status int, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
+	var b bytes.Buffer
+	if err := encoder(&b).Encode(v); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_, err = w.Write(append(b, '\n'))
+	_, err := w.Write(b.Bytes())
 	return err
+}
+
+// encoder returns an encoder of bodies, which keeps <, > and & as they are:
+// the diagnostics of an answer are the JSON that ruralz prints.
+func encoder(w io.Writer) *json.Encoder {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc
 }

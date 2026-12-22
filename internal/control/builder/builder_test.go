@@ -242,7 +242,7 @@ func TestBuild(t *testing.T) {
 		t.Errorf("the Revision is %s, ruralz bundle build gives %s", got.Digest, want.Validated.Revision.Digest)
 	}
 
-	inputs, err := Inputs(prod())
+	inputs, err := prod().Inputs().Digest()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,9 +373,11 @@ func TestInputAuthors(t *testing.T) {
 	}
 	one := prod()
 	one.Authors = []fleet.Author{{User: "carol", Verified: true}}
-	if b := r.mustBuild(t, one, "c1", shop(nil)); users(b) != "alice carol" {
-		t.Errorf("the first Revision is by %q", users(b))
+	first := r.mustBuild(t, one, "c1", shop(nil))
+	if users(first) != "alice carol" {
+		t.Errorf("the first Revision is by %q", users(first))
 	}
+	r.complete(t, "prod", first.Digest, []string{"eu"}, "eu")
 	if b := r.mustBuild(t, one, "c2", shop(map[string]string{"README.md": "x"})); users(b) != "alice" {
 		t.Errorf("a Revision with the same variables is by %q", users(b))
 	}

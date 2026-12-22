@@ -304,7 +304,7 @@ func (e *Engine) ApproveRollout(ctx context.Context, id string, d controlstore.D
 			return errcode.Errorf(CodeTransition, "rollout %s is %s and awaits no approval", id, r.State)
 		case r.Digest != d:
 			return errcode.Errorf(CodeTransition, "rollout %s delivers Revision %s, not %s", id, r.Digest, d)
-		case by.User == "" || by.User == r.StartedBy || r.Source.Authored(by.User):
+		case by.User == "" || by.User == r.StartedBy || t.st.authored(r.Source, by.User):
 			return t.deny(ctx, by, subject(r)+": approval refused", r.Digest, "you started this Rollout or authored its change")
 		}
 		held := *r.Held
@@ -322,6 +322,24 @@ func (e *Engine) ApproveRollout(ctx context.Context, id string, d controlstore.D
 		return c.commit(ctx)
 	})
 	return out, err
+}
+
+// authored reports whether a user is an author of the change s is of. A
+// pushed source tree is one change in every Environment, so whoever pushed
+// it to another one, which only that build says, pushed this one too.
+func (s *committed) authored(src fleet.Source, user string) bool {
+	if src.Authored(user) {
+		return true
+	}
+	if src.Kind != fleet.SourcePush {
+		return false
+	}
+	for _, h := range s.builds.recs {
+		if h.rec.Source.Change() == src.Change() && h.rec.Source.Authored(user) {
+			return true
+		}
+	}
+	return false
 }
 
 // approvedBy reports whether a user approved already.
@@ -410,7 +428,7 @@ func (e *Engine) ApprovePromotion(ctx context.Context, id string, d controlstore
 		if err := shown(p, d); err != nil {
 			return err
 		}
-		if by.User == "" || by.User == p.RequestedBy || p.Source.Authored(by.User) {
+		if by.User == "" || by.User == p.RequestedBy || t.st.authored(p.Source, by.User) {
 			return t.deny(ctx, by, promotionSubject(p)+": approval refused", p.Digest, "you retried this promotion or authored its change")
 		}
 		out = p

@@ -192,6 +192,68 @@ func TestRequiredApproval(t *testing.T) {
 	}
 }
 
+// TestChangeWhereverItIsRead takes a change that completed promotion.from
+// for the same change in the next Environment by its kind and ref alone: a
+// commit read from another repository, a source tree another user pushed and
+// equal objects of another namespace each promote. Whoever pushed the tree
+// to either Environment is its author in both.
+func TestChangeWhereverItIsRead(t *testing.T) {
+	of := func(kind fleet.SourceKind, name, ref, user string) fleet.Source {
+		return fleet.Source{Kind: kind, Name: name, Ref: ref, Time: start(), Authors: []fleet.Author{{User: user, Verified: true}}}
+	}
+	for name, test := range map[string]struct {
+		staging, prod fleet.Source
+		promotes      bool
+		// authors may not approve the change in prod.
+		authors []string
+	}{
+		"commit of a mirror": {
+			of(fleet.SourceGit, "https://git.example/config", "a", "alice"), of(fleet.SourceGit, "https://mirror.example/config", "a", "alice"), true, []string{"alice"},
+		},
+		"tree two users pushed": {
+			of(fleet.SourcePush, "user alice", "sha256:a", "alice"), of(fleet.SourcePush, "user bob", "sha256:a", "bob"), true, []string{"alice", "bob"},
+		},
+		"equal objects of two namespaces": {
+			of(fleet.SourceCRD, "shop-staging", "sha256:a", ""), of(fleet.SourceCRD, "shop-prod", "sha256:a", ""), true, nil,
+		},
+		"another commit": {
+			of(fleet.SourceGit, "https://git.example/config", "a", "alice"), of(fleet.SourceGit, "https://git.example/config", "b", "alice"), false, nil,
+		},
+		"another kind of source": {
+			of(fleet.SourceCRD, "shop", "sha256:a", ""), of(fleet.SourcePush, "shop", "sha256:a", "alice"), false, nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := chain(t, true, "eu")
+			w.build("staging", test.staging, "staging a")
+			d := w.build("prod", test.prod, "prod a")
+			if !test.promotes {
+				w.until("complete in staging", 5*time.Minute, w.moved("staging", fleet.PromotionComplete))
+				w.pass(time.Minute)
+				if ps := w.promotions("prod"); len(ps) != 0 {
+					t.Errorf("another change than the one that completed staging promotes: %+v", ps)
+				}
+				return
+			}
+			w.until("awaiting approval", 5*time.Minute, w.moved("prod", fleet.PromotionAwaitingApproval))
+			p := w.newest("prod")
+			for _, user := range test.authors {
+				if _, err := w.e.ApprovePromotion(t.Context(), p.ID, d, operator(user)); codeOf(err) != access.CodeDenied {
+					t.Errorf("%s, an author, approves: %v", user, err)
+				}
+			}
+			for _, user := range []string{"carol", "dave"} {
+				if w.newest("prod").State == fleet.PromotionAwaitingApproval {
+					if _, err := w.e.ApprovePromotion(t.Context(), p.ID, d, operator(user)); err != nil {
+						t.Fatalf("%s, no author, may not approve: %v", user, err)
+					}
+				}
+			}
+			w.until("complete", 5*time.Minute, w.is("eu", d, fleet.RolloutComplete))
+		})
+	}
+}
+
 // TestNewerChangeReplacesAnUnapprovedOne replaces a promotion that did not
 // start, so an approval of the older one is refused.
 func TestNewerChangeReplacesAnUnapprovedOne(t *testing.T) {

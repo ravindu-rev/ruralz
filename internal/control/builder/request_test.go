@@ -4,14 +4,21 @@
 package builder
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -243,19 +250,174 @@ func TestTooLarge(t *testing.T) {
 	}
 }
 
-// TestFindingAboutEnvironment drops positions in the environments file no
-// user wrote.
+// TestFindingAboutEnvironment points a finding about the overlay an
+// Environment names to where its definition does so, and to nowhere when no
+// file holds the definition. The Environment is one the pipeline renders
+// for, so nothing of it is found in the Bundle.
 func TestFindingAboutEnvironment(t *testing.T) {
-	// An overlay that is not in the Bundle is a finding about the
-	// Environment, whose definition lies in no file of the Bundle.
+	r := newRig(t)
+	at := &fleet.Position{File: "control/environments.yaml", Line: 6, Column: 12}
+	missing := func(name string) string {
+		return `error RZ-CFG-009 Environment/prod spec.overlay: overlay directory "overlays/` + name + `" does not exist`
+	}
+	for _, tt := range []struct {
+		name    string
+		overlay string
+		at      *fleet.Position
+		want    string
+	}{
+		{"named in a file", "nowhere", at, "control/environments.yaml:6:12 " + missing("nowhere/")},
+		{"named in no file", "nowhere", nil, "- " + missing("nowhere/")},
+		{"an empty name in a file", "", at, "control/environments.yaml:6:12 error RZ-CFG-009 Environment/prod spec.overlay:"},
+		{"no name", "", nil, ""},
+	} {
+		env := prod()
+		env.Spec.Overlay, env.OverlayAt = tt.overlay, tt.at
+		got, err := r.Render(t.Context(), env, tree(t, shop(nil)), false)
+		if err != nil {
+			t.Fatalf("%s: Render: %v", tt.name, err)
+		}
+		var text strings.Builder
+		if err := diag.WriteText(&text, got.Findings); err != nil {
+			t.Fatal(err)
+		}
+		if tt.want == "" && len(got.Findings) > 0 || !strings.HasPrefix(text.String(), tt.want) || tt.want != "" && len(got.Findings) != 1 {
+			t.Errorf("%s: the findings are %q, want %q", tt.name, text.String(), tt.want)
+		}
+		for _, d := range got.Findings {
+			if len(d.Related) != 0 {
+				t.Errorf("%s: the finding names other places: %+v", tt.name, d.Related)
+			}
+		}
+	}
+}
+
+// secretive is a file of n warnings: an Upstream whose annotations each
+// name a variable that looks like a secret.
+func secretive(n int) string {
+	var b strings.Builder
+	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: noted\n  annotations:\n")
+	for i := range n {
+		fmt.Fprintf(&b, "    note-%d: ${API_TOKEN}\n", i)
+	}
+	return b.String() + "spec: {protocol: http, endpoints: [{address: \"noted:80\"}]}\n"
+}
+
+// TestAnswersAreComplete keeps in a build's record as many findings as it
+// holds and says how many it leaves out, while an answer carries all of
+// them, as ruralz bundle validate prints them.
+func TestAnswersAreComplete(t *testing.T) {
+	const n = 1500
 	r := newRig(t)
 	env := prod()
-	env.Spec.Overlay = "nowhere"
-	got, err := r.Render(t.Context(), env, tree(t, shop(nil)), false)
-	if err != nil || got.Code() != "RZ-CFG-009" || len(got.Findings) != 1 {
-		t.Fatalf("Render = %+v, %v, want RZ-CFG-009", got, err)
+	env.Spec.Variables["API_TOKEN"] = "none"
+	warned := shop(map[string]string{"noted.yaml": secretive(n)})
+	broken := shop(map[string]string{"noted.yaml": secretive(n), "upstreams.yaml": ""})
+	whole := func(name string, encoded json.RawMessage, want int) {
+		t.Helper()
+		var list diag.List
+		if err := json.Unmarshal(encoded, &list); err != nil || len(list) != want || len(encoded) <= MaxDiagnosticsBytes {
+			t.Errorf("%s: %d findings of %d bytes, %v, want all %d", name, len(list), len(encoded), err, want)
+		}
 	}
-	if d := got.Findings[0]; d.File != "" || d.Line != 0 || d.Resource == nil || d.Resource.Name != "prod" || len(d.Related) != 0 {
-		t.Errorf("a finding about the Environment is %+v", d)
+	cut := func(name string, encoded json.RawMessage, of int) {
+		t.Helper()
+		var list diag.List
+		if err := json.Unmarshal(encoded, &list); err != nil || len(encoded) > MaxDiagnosticsBytes+1000 || len(list) == 0 {
+			t.Fatalf("%s: %d findings of %d bytes, %v", name, len(list), len(encoded), err)
+		}
+		last := list[len(list)-1]
+		if want := fmt.Sprintf("%d of %d are left out", of-(len(list)-1), of); last.Code != "RZ-CFG-001" || !strings.HasSuffix(last.Message, want) {
+			t.Errorf("%s: the record ends with %+v, want %q", name, last, want)
+		}
 	}
+	p, err := r.Preview(t.Context(), env, tree(t, warned), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := p.Diagnostics()
+	if err != nil || !p.Succeeded() {
+		t.Fatalf("Preview = %+v, %v", p.Findings[:min(len(p.Findings), 3)], err)
+	}
+	whole("Preview", encoded, n)
+	var printed, compact bytes.Buffer
+	if err := errors.Join(diag.WriteJSON(&printed, p.Findings), json.Compact(&compact, printed.Bytes())); err != nil || !bytes.Equal(encoded, compact.Bytes()) {
+		t.Errorf("Preview answers other bytes than the JSON form of its findings, %v", err)
+	}
+
+	b, err := r.Push(t.Context(), env, pushed(t, warned), p.Digest())
+	if err != nil || !b.Succeeded() {
+		t.Fatalf("Push = %+v, %v", b.Digest, err)
+	}
+	whole("Push", b.Diagnostics, n)
+	cut("the pushed build", r.builds(t, "prod")[0].Diagnostics, n)
+
+	_, err = r.Push(t.Context(), env, pushed(t, broken), p.Digest())
+	var with interface{ Diagnostics() json.RawMessage }
+	if !errors.As(err, &with) {
+		t.Fatalf("Push of a Bundle with an error = %v", err)
+	}
+	whole("a refused Push", with.Diagnostics(), n+1)
+
+	failed, err := r.Build(t.Context(), env, Change{Files: tree(t, broken), Source: commit("c1")})
+	if err != nil || failed.Succeeded() {
+		t.Fatalf("Build = %+v, %v", failed.Digest, err)
+	}
+	cut("the failed build", failed.Diagnostics, n+1)
+}
+
+// TestFileOverLimit records the finding about a file that is larger than a
+// Bundle may be, as ruralz bundle validate reports it, and asks for no other
+// try: the source files are kept only with a Revision.
+func TestFileOverLimit(t *testing.T) {
+	r := newRig(t)
+	files := fstest.MapFS{"ruralz.yaml": {Data: []byte(gatewayDoc)}, "big.yaml": {Data: bytes.Repeat([]byte("#"), int(loader.DefaultMaxSourceBytes)+1)}}
+	env := fleet.Environment{Name: "dev"}
+	b, err := r.Build(t.Context(), env, Change{Files: files, Source: commit("c1")})
+	if err != nil || b.Code != "RZ-CFG-001" || b.Retry || !strings.Contains(string(b.Diagnostics), `"file":"big.yaml","line":1,"column":67108865`) {
+		t.Errorf("Build = %s %t %s, %v, want RZ-CFG-001 at the first byte past the limit", b.Code, b.Retry, b.Diagnostics, err)
+	}
+}
+
+// opens counts the times each file of a tree is opened.
+type opens struct {
+	fs.FS
+	n map[string]int
+}
+
+func (o opens) Open(name string) (fs.File, error) {
+	o.n[name]++
+	return o.FS.Open(name)
+}
+
+// TestRendersReadOnce keeps the source files with a Revision that is
+// recorded for the first time and with nothing else: a render that records
+// none opens the files as often as the pipeline does.
+func TestRendersReadOnce(t *testing.T) {
+	r := newRig(t)
+	files := opens{tree(t, shop(nil)), map[string]int{}}
+	if _, err := r.p.Run(t.Context(), pipeline.Request{Source: loader.Source{FS: files, Path: "."}, Selected: selected(prod())}); err != nil {
+		t.Fatal(err)
+	}
+	pipelined := maps.Clone(files.n)
+	same := func(name string, err error) {
+		t.Helper()
+		if err != nil || !maps.Equal(files.n, pipelined) {
+			t.Errorf("%s opened %v, %v, want %v", name, files.n, err, pipelined)
+		}
+		clear(files.n)
+	}
+	clear(files.n)
+	_, err := r.Preview(t.Context(), prod(), files, false)
+	same("Preview", err)
+	if _, err := r.Build(t.Context(), prod(), Change{Files: files, Source: commit("c1")}); err != nil {
+		t.Fatal(err)
+	}
+	clear(files.n)
+	_, err = r.Build(t.Context(), prod(), Change{Files: files, Source: commit("c2")})
+	same("Build of a recorded Revision", err)
+	files.FS = tree(t, shop(map[string]string{"upstreams.yaml": ""}))
+	_, err = r.Build(t.Context(), prod(), Change{Files: files, Source: commit("c3")})
+	delete(pipelined, "upstreams.yaml")
+	same("Build of a Bundle with an error", err)
 }

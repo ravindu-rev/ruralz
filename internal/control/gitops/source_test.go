@@ -50,7 +50,10 @@ func TestSources(t *testing.T) {
 	r.cfg.CRD.Bindings = []config.CRDBinding{{Namespace: "shop", Environment: "dev"}}
 	r.lead(t)
 	r.built(t, "prod", first)
-	r.due(t, fetchBackoff)
+	r.until(t, "the record of the failed fetch", func() bool {
+		g, _ := r.source(t, none.URL)
+		return g.Code != ""
+	})
 	if got, want := show(), "shop#main control apps/pay=payments bundle=prod at "+first+"; none#main .=lab,qa RZ-CP-011"; got != want {
 		t.Errorf("Sources = %s, want %s", got, want)
 	}

@@ -67,6 +67,19 @@ type Author struct {
 	Verified bool `json:"verified,omitempty"`
 }
 
+// ChangeRef identifies a change wherever it is built: the commit, pushed
+// source tree or object set that promotion moves from one Environment to
+// the next. It says nothing of where the change was read: a commit is one
+// change in every repository that has it, as is a source tree whoever
+// pushes it, and as are equal objects in two namespaces.
+type ChangeRef struct {
+	Kind SourceKind
+	Ref  string
+}
+
+// Change returns the change s is of.
+func (s Source) Change() ChangeRef { return ChangeRef{Kind: s.Kind, Ref: s.Ref} }
+
 // Describe names the change in audit entries, logs and messages.
 func (s Source) Describe() string {
 	switch s.Kind {
@@ -75,7 +88,20 @@ func (s Source) Describe() string {
 	case SourcePush:
 		return "pushed source tree " + s.Ref
 	default:
-		return string(s.Kind) + " " + s.Name + " " + s.Ref
+		return "object set " + s.Ref + " of " + s.Origin()
+	}
+}
+
+// Origin names where the change was read or who sent it: the repository's
+// URL, the pushing principal, or the Kubernetes objects of a CRD source.
+func (s Source) Origin() string {
+	switch {
+	case s.Kind != SourceCRD:
+		return s.Name
+	case s.Name == "":
+		return "the Environment and Cluster objects"
+	default:
+		return "namespace " + s.Name
 	}
 }
 

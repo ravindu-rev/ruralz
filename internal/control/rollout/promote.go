@@ -15,16 +15,6 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// changeRef identifies a change wherever it is built: what promotion moves
-// from one Environment to the next.
-type changeRef struct {
-	kind      fleet.SourceKind
-	name, ref string
-}
-
-// refOf returns the change a source names.
-func refOf(s fleet.Source) changeRef { return changeRef{kind: s.Kind, name: s.Name, ref: s.Ref} }
-
 // naming names a change in an audit entry or a reason.
 func naming(s fleet.Source) string {
 	what := "commit "
@@ -35,7 +25,7 @@ func naming(s fleet.Source) string {
 		what = "object set "
 	case fleet.SourceGit:
 	}
-	return what + s.Ref + " of " + s.Name
+	return what + s.Ref + " of " + s.Origin()
 }
 
 // promoting returns every Environment a promotion may move in, sorted.
@@ -125,7 +115,7 @@ func (t *Term) abandon(ctx context.Context, env string) (bool, error) {
 // under the ones before it.
 func (t *Term) gatesOf(def fleet.Environment, s fleet.Source) fleet.Environment {
 	for _, h := range t.st.promotions.under("") {
-		if h.rec.Kind != fleet.PromotionDefinitions || h.rec.State != fleet.PromotionComplete || refOf(h.rec.Source) != refOf(s) {
+		if h.rec.Kind != fleet.PromotionDefinitions || h.rec.State != fleet.PromotionComplete || h.rec.Source.Change() != s.Change() {
 			continue
 		}
 		for _, c := range h.rec.Changes {
@@ -160,7 +150,7 @@ func (t *Term) candidate(def fleet.Environment) (*fleet.Build, error) {
 			continue
 		}
 		if from := t.gatesOf(def, b.Source).From(); from != "" {
-			if done := t.promoted(from); done == nil || refOf(done.Source) != refOf(b.Source) {
+			if done := t.promoted(from); done == nil || done.Source.Change() != b.Source.Change() {
 				continue
 			}
 		}
@@ -183,7 +173,7 @@ func covered(promotions []*held[fleet.Promotion], b *fleet.Build) bool {
 		if p.Kind != fleet.PromotionRevision {
 			continue
 		}
-		if refOf(p.Source) == refOf(b.Source) && p.Digest == b.Digest && (newest || !p.At.Before(b.At)) {
+		if p.Source.Change() == b.Source.Change() && p.Digest == b.Digest && (newest || !p.At.Before(b.At)) {
 			return true
 		}
 		newest = false
@@ -324,7 +314,7 @@ func (t *Term) commence(ctx context.Context, def fleet.Environment, h *held[flee
 // Environment.
 func (t *Term) completedIn(env string, s fleet.Source) bool {
 	return slices.ContainsFunc(t.st.promotions.under(env), func(h *held[fleet.Promotion]) bool {
-		return h.rec.Kind == fleet.PromotionRevision && h.rec.State == fleet.PromotionComplete && refOf(h.rec.Source) == refOf(s)
+		return h.rec.Kind == fleet.PromotionRevision && h.rec.State == fleet.PromotionComplete && h.rec.Source.Change() == s.Change()
 	})
 }
 

@@ -251,7 +251,7 @@ func (s *Server) exportAudit(w http.ResponseWriter, req *request) error {
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
-	enc := json.NewEncoder(w)
+	enc := encoder(w)
 	write := func(e entryView) error {
 		if !f.match(e) {
 			return nil

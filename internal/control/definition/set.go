@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -20,6 +21,9 @@ import (
 type Set struct {
 	Environments map[string]v1alpha1.EnvironmentSpec
 	Clusters     map[string]v1alpha1.ClusterSpec
+	// OverlaysAt is where each Environment that names its overlay does so,
+	// for a source of files.
+	OverlaysAt map[string]fleet.Position
 }
 
 // SetOf returns the Set of definitions the loader checked.
@@ -29,6 +33,9 @@ func SetOf(defs []loader.Definition) (Set, error) {
 		var err error
 		if d.Kind == v1alpha1.KindEnvironment {
 			s.Environments[d.Name], err = specOf[v1alpha1.EnvironmentSpec](d)
+			if at := d.Overlay; at != nil {
+				s.OverlaysAt[d.Name] = fleet.Position{File: at.File, Line: at.Line, Column: at.Column}
+			}
 		} else {
 			s.Clusters[d.Name], err = specOf[v1alpha1.ClusterSpec](d)
 		}
@@ -51,7 +58,9 @@ func specOf[T any](d loader.Definition) (T, error) {
 }
 
 func newSet() Set {
-	return Set{Environments: map[string]v1alpha1.EnvironmentSpec{}, Clusters: map[string]v1alpha1.ClusterSpec{}}
+	return Set{
+		Environments: map[string]v1alpha1.EnvironmentSpec{}, Clusters: map[string]v1alpha1.ClusterSpec{}, OverlaysAt: map[string]fleet.Position{},
+	}
 }
 
 // clone returns a copy of s that shares only the specs.
@@ -59,18 +68,59 @@ func (s Set) clone() Set {
 	out := newSet()
 	maps.Copy(out.Environments, s.Environments)
 	maps.Copy(out.Clusters, s.Clusters)
+	maps.Copy(out.OverlaysAt, s.OverlaysAt)
 	return out
+}
+
+// has reports whether s defines a resource.
+func (s Set) has(id resource) bool {
+	if id.kind == v1alpha1.KindEnvironment {
+		_, ok := s.Environments[id.name]
+		return ok
+	}
+	_, ok := s.Clusters[id.name]
+	return ok
+}
+
+// copy adds from's definition of a resource to s.
+func (s Set) copy(from Set, id resource) {
+	if id.kind == v1alpha1.KindEnvironment {
+		e, _ := from.environment(id.name)
+		s.set(e)
+		return
+	}
+	s.Clusters[id.name] = from.Clusters[id.name]
+}
+
+// set adds the Environment of a record to s.
+func (s Set) set(e fleet.Environment) {
+	s.Environments[e.Name] = e.Spec
+	if delete(s.OverlaysAt, e.Name); e.OverlayAt != nil {
+		s.OverlaysAt[e.Name] = *e.OverlayAt
+	}
+}
+
+// environment returns the Environment name as its record holds the
+// definition, and whether s has it.
+func (s Set) environment(name string) (fleet.Environment, bool) {
+	spec, ok := s.Environments[name]
+	e := fleet.Environment{Name: name, Spec: spec}
+	if at, named := s.OverlaysAt[name]; named {
+		e.OverlayAt = &at
+	}
+	return e, ok
 }
 
 // apply makes a change to s.
 func (s Set) apply(c fleet.DefinitionChange) {
 	switch {
 	case c.Environment != nil:
-		s.Environments[c.Name] = *c.Environment
+		s.set(fleet.Environment{Name: c.Name, Spec: *c.Environment, OverlayAt: c.OverlayAt})
 	case c.Cluster != nil:
 		s.Clusters[c.Name] = *c.Cluster
 	case c.Kind == v1alpha1.KindEnvironment:
 		delete(s.Environments, c.Name)
+		delete(s.OverlaysAt, c.Name)
 	default:
 		delete(s.Clusters, c.Name)
 	}
@@ -82,18 +132,14 @@ func from(e v1alpha1.EnvironmentSpec) string { return fleet.Environment{Spec: e}
 // approval reports whether promotions into e wait for an approver.
 func approval(e v1alpha1.EnvironmentSpec) bool { return fleet.Environment{Spec: e}.RequiresApproval() }
 
-// inputs returns what a build reads of an Environment.
-func inputs(name string, e v1alpha1.EnvironmentSpec) v1alpha1.EnvironmentSpec {
-	return fleet.Environment{Name: name, Spec: e}.Inputs()
-}
-
 // broken is a reference of a Set that does not hold: the resource names an
-// Environment the Set lacks, or is an Environment on a promotion cycle.
+// Environment the Set lacks, or is an Environment on a promotion cycle,
+// which cycle tells.
 type broken struct {
 	kind  v1alpha1.Kind
 	name  string
 	to    string
-	cycle bool
+	cycle *diag.Diagnostic
 }
 
 // broken returns every reference that does not hold, Environments first and
@@ -108,18 +154,14 @@ func (s Set) broken() []broken {
 			}
 		}
 	}
-	// Every Environment has at most one promotion.from, so a walk along them
-	// ends, or comes back to where it started when that lies on a cycle.
+	promotes := make(map[string]string, len(names))
 	for _, name := range names {
-		at := from(s.Environments[name])
-		for range names {
-			if at == "" || at == name {
-				break
-			}
-			at = from(s.Environments[at])
-		}
-		if at == name {
-			out = append(out, broken{kind: v1alpha1.KindEnvironment, name: name, to: from(s.Environments[name]), cycle: true})
+		promotes[name] = from(s.Environments[name])
+	}
+	cycles := loader.PromotionCycles(promotes)
+	for _, name := range names {
+		if d, ok := cycles[name]; ok {
+			out = append(out, broken{kind: v1alpha1.KindEnvironment, name: name, to: promotes[name], cycle: &d})
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.Clusters)) {
@@ -133,20 +175,24 @@ func (s Set) broken() []broken {
 
 // changes returns what turns the definitions was into is: new and changed
 // Environments, then Clusters, then deleted Clusters and Environments, each
-// by name, with the gates each relaxes in the Set in force.
-func changes(was, is, inForce Set) ([]fleet.DefinitionChange, error) {
+// by name, with the gates each relaxes in the Set in force. One that is
+// taken over from another source is a change of whose it is, even when it
+// stays as it was.
+func changes(was, is, inForce Set, taken map[resource]bool) ([]fleet.DefinitionChange, error) {
 	var out []fleet.DefinitionChange
 	for _, name := range slices.Sorted(maps.Keys(is.Environments)) {
-		spec := is.Environments[name]
-		old, ok := was.Environments[name]
-		if same, err := equal(ok, old, spec); err != nil {
+		e, _ := is.environment(name)
+		old, ok := was.environment(name)
+		same, err := equal(ok, old.Spec, e.Spec)
+		if err != nil {
 			return nil, err
-		} else if !same {
-			reads, err := equal(ok, inputs(name, old), inputs(name, spec))
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, fleet.DefinitionChange{Kind: v1alpha1.KindEnvironment, Name: name, Environment: &spec, Rebuilds: !reads})
+		}
+		reads, err := equal(ok, old.Inputs(), e.Inputs())
+		if err != nil {
+			return nil, err
+		}
+		if !same || !reads || taken[resource{v1alpha1.KindEnvironment, name}] {
+			out = append(out, fleet.DefinitionChange{Kind: v1alpha1.KindEnvironment, Name: name, Environment: &e.Spec, OverlayAt: e.OverlayAt, Rebuilds: !reads})
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(is.Clusters)) {
@@ -154,7 +200,7 @@ func changes(was, is, inForce Set) ([]fleet.DefinitionChange, error) {
 		old, ok := was.Clusters[name]
 		if same, err := equal(ok, old, spec); err != nil {
 			return nil, err
-		} else if !same {
+		} else if !same || taken[resource{v1alpha1.KindCluster, name}] {
 			out = append(out, fleet.DefinitionChange{Kind: v1alpha1.KindCluster, Name: name, Cluster: &spec})
 		}
 	}
@@ -277,7 +323,7 @@ func split(inForce Set, all []fleet.DefinitionChange) (now, held []fleet.Definit
 			}
 		}
 		for _, b := range next.broken() {
-			if !b.cycle && hold(v1alpha1.KindEnvironment, b.to, true) || hold(b.kind, b.name, false) {
+			if b.cycle == nil && hold(v1alpha1.KindEnvironment, b.to, true) || hold(b.kind, b.name, false) {
 				more = true
 			}
 		}

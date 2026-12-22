@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -37,7 +38,7 @@ type (
 )
 
 // fleetOf is the definitions most cases start from: dev alone, staging, and
-// prod behind both gates.
+// prod behind both gates. No Environment names its overlay.
 func fleetOf() Set {
 	return Set{
 		Environments: envs{"dev": env("", false), "staging": env("", false), "prod": env("staging", true)},
@@ -124,7 +125,7 @@ func TestSplit(t *testing.T) {
 			if b := next.broken(); len(b) > 0 {
 				t.Fatalf("the case itself is broken: %+v", b)
 			}
-			all, err := changes(s, next, s)
+			all, err := changes(s, next, s, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -141,7 +142,7 @@ func TestSplit(t *testing.T) {
 			for _, c := range held {
 				s.apply(c)
 			}
-			if left, err := changes(s, next, s); err != nil || len(left) > 0 {
+			if left, err := changes(s, next, s, nil); err != nil || len(left) > 0 {
 				t.Errorf("after the approval, %q is left, %v", text(left), err)
 			}
 		})
@@ -153,24 +154,34 @@ func TestBroken(t *testing.T) {
 		Environments: envs{"a": env("b", false), "b": env("c", false), "c": env("b", false), "d": env("nowhere", false), "e": env("e", false)},
 		Clusters:     clusters{"x": in("a"), "y": in("gone")},
 	}
-	want := []broken{
-		{v1alpha1.KindEnvironment, "d", "nowhere", false},
-		{v1alpha1.KindEnvironment, "b", "c", true}, {v1alpha1.KindEnvironment, "c", "b", true}, {v1alpha1.KindEnvironment, "e", "e", true},
-		{v1alpha1.KindCluster, "y", "gone", false},
+	want := []string{
+		"Environment/d names nowhere",
+		"Environment/b names c: RZ-CFG-022 promotion cycle: b -> c -> b", "Environment/c names b: RZ-CFG-022 promotion cycle: c -> b -> c",
+		"Environment/e names e: RZ-CFG-022 promotion cycle: e -> e",
+		"Cluster/y names gone",
 	}
-	if got := s.broken(); !slices.Equal(got, want) {
-		t.Errorf("broken = %+v, want %+v", got, want)
+	var got []string
+	for _, b := range s.broken() {
+		text := string(b.kind) + "/" + b.name + " names " + b.to
+		if b.cycle != nil {
+			text += ": " + b.cycle.Code + " " + b.cycle.Message
+		}
+		got = append(got, text)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("broken = %q, want %q", got, want)
 	}
 }
 
 func TestSetOf(t *testing.T) {
 	s, err := SetOf([]loader.Definition{
-		{Kind: v1alpha1.KindEnvironment, Name: "prod", Spec: json.RawMessage(`{"overlay":"p","promotion":{"from":"staging","requireApproval":true}}`)},
+		{Kind: v1alpha1.KindEnvironment, Name: "prod", Spec: json.RawMessage(`{"overlay":"p","promotion":{"from":"staging","requireApproval":true}}`), Overlay: &diag.Location{File: "control/a.yaml", Line: 6, Column: 12}},
 		{Kind: v1alpha1.KindEnvironment, Name: "staging", Spec: json.RawMessage(`{}`)},
 		{Kind: v1alpha1.KindCluster, Name: "eu", Spec: json.RawMessage(`{"environment":"prod","rollout":{"strategy":"canary"}}`)},
 	})
 	if err != nil || s.Environments["prod"].Overlay != "p" || !approval(s.Environments["prod"]) || from(s.Environments["prod"]) != "staging" || len(s.Environments) != 2 ||
-		s.Clusters["eu"].Environment != "prod" || *s.Clusters["eu"].Rollout.Strategy != v1alpha1.RolloutStrategyCanary {
+		s.Clusters["eu"].Environment != "prod" || *s.Clusters["eu"].Rollout.Strategy != v1alpha1.RolloutStrategyCanary ||
+		len(s.OverlaysAt) != 1 || s.OverlaysAt["prod"] != (fleet.Position{File: "control/a.yaml", Line: 6, Column: 12}) {
 		t.Errorf("SetOf = %+v, %v", s, err)
 	}
 	if _, err := SetOf([]loader.Definition{{Kind: v1alpha1.KindCluster, Name: "eu", Spec: json.RawMessage(`{"environments":"prod"}`)}}); err == nil {

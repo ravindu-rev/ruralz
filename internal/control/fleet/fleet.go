@@ -21,6 +21,7 @@
 package fleet
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 
@@ -119,11 +120,24 @@ func List[T any](v controlstore.View, bucket, prefix string) ([]T, error) {
 // Put returns the op that writes rec at key of bucket under cond, naming
 // the content objects rec references.
 func Put(bucket, key string, rec any, cond controlstore.Cond, refs ...controlstore.Digest) (controlstore.Put, error) {
-	b, err := json.Marshal(rec)
+	b, err := Encode(rec)
 	if err != nil {
 		return controlstore.Put{}, fmt.Errorf("fleet: encode %s/%s: %w", bucket, key, err)
 	}
 	return controlstore.Put{Bucket: bucket, Key: key, Value: b, Refs: refs, Cond: cond}, nil
+}
+
+// Encode returns the JSON of a record, which keeps <, > and & where
+// json.Marshal writes six bytes for each: diagnostics stay as ruralz prints
+// them, and text cut to a length stays within it.
+func Encode(rec any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rec); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 // Unchanged is the precondition that a record is still as Get returned it:

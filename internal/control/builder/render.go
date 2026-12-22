@@ -22,7 +22,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -31,36 +30,19 @@ import (
 // record stays well within one entry of the Control Store.
 const MaxDiagnosticsBytes = 256 << 10
 
-// environmentFile is the environments file a render reads: the one
-// Environment it renders for, as the Control Store holds it.
-const environmentFile = "environment.json"
+// maxAnswerBytes bounds the diagnostics of an answer (target), which holds
+// what a record leaves out: the pipeline reports at most 10,000, and a
+// client of the REST API reads 16 MiB.
+const maxAnswerBytes = 8 << 20
 
-// Inputs returns the digest of what a render for env reads beside the
-// Bundle: the overlay it applies and the variables it substitutes.
-func Inputs(env fleet.Environment) (controlstore.Digest, error) {
-	b, err := signed.Canonical(env.Inputs())
-	if err != nil {
-		return controlstore.Digest{}, fmt.Errorf("builder: the inputs of Environment %s: %w", env.Name, err)
+// selected returns env as the pipeline renders for it: a finding about the
+// overlay it names points to where its source does so.
+func selected(env fleet.Environment) *loader.Environment {
+	var at *diag.Location
+	if p := env.OverlayAt; p != nil {
+		at = &diag.Location{File: p.File, Line: p.Line, Column: p.Column}
 	}
-	return controlstore.Sum(b), nil
-}
-
-// environmentSource returns the environments file that declares env. It
-// leaves the promotion path out: that names other Environments, and a
-// render reads none of it.
-func environmentSource(env fleet.Environment) (loader.Source, error) {
-	doc, err := json.Marshal(v1alpha1.Environment{
-		TypeMeta: v1alpha1.TypeMeta{APIVersion: v1alpha1.APIVersion, Kind: v1alpha1.KindEnvironment},
-		Metadata: v1alpha1.ObjectMeta{Name: env.Name}, Spec: v1alpha1.EnvironmentSpec{Overlay: env.Spec.Overlay, Variables: env.Spec.Variables},
-	})
-	if err != nil {
-		return loader.Source{}, fmt.Errorf("builder: Environment %s: %w", env.Name, err)
-	}
-	t, err := sourcetree.New([]sourcetree.File{{Path: environmentFile, Data: doc}})
-	if err != nil {
-		return loader.Source{}, fmt.Errorf("builder: Environment %s: %w", env.Name, err)
-	}
-	return loader.Source{FS: t, Path: environmentFile}, nil
+	return loader.AppliedEnvironment(env.Name, env.Spec, at)
 }
 
 // Rendered is one Bundle rendered for one Environment.
@@ -80,8 +62,8 @@ type Rendered struct {
 	// unanswered reports an error of the online check, which, unlike an
 	// offline one, another render may not repeat: a registry may answer.
 	unanswered bool
-	// source holds the files the render read.
-	source *sourcetree.Tree
+	// read holds the files the render read.
+	read *sourcetree.Recorder
 }
 
 // Succeeded reports a render without an error.
@@ -99,10 +81,10 @@ func (r *Rendered) Digest() controlstore.Digest {
 // Code returns the RZ code of the first error, empty without one.
 func (r *Rendered) Code() string { return r.Findings.FirstErrorCode() }
 
-// Diagnostics returns the findings as ruralz bundle validate --output json
-// prints them, less its whitespace.
+// Diagnostics returns the findings for an answer, as ruralz bundle validate
+// --output json prints them, less its whitespace.
 func (r *Rendered) Diagnostics() (json.RawMessage, error) {
-	return r.Findings.Compact(MaxDiagnosticsBytes)
+	return r.Findings.Compact(maxAnswerBytes)
 }
 
 // Render renders files, a Bundle's directory rooted at ruralz.yaml, for env
@@ -110,11 +92,7 @@ func (r *Rendered) Diagnostics() (json.RawMessage, error) {
 // artifacts when online is set. The error is the store's, loader.ErrSource
 // for files that cannot be read, or ctx's; findings are in the result.
 func (b *Builder) Render(ctx context.Context, env fleet.Environment, files fs.FS, online bool) (*Rendered, error) {
-	inputs, err := Inputs(env)
-	if err != nil {
-		return nil, err
-	}
-	envs, err := environmentSource(env)
+	inputs, err := env.Inputs().Digest()
 	if err != nil {
 		return nil, err
 	}
@@ -123,19 +101,13 @@ func (b *Builder) Render(ctx context.Context, env fleet.Environment, files fs.FS
 		return nil, err
 	}
 	read := sourcetree.Record(files)
-	res, err := b.p.Run(ctx, pipeline.Request{
-		Source: loader.Source{FS: read, Path: "."}, Environments: envs, Environment: env.Name, Online: online, Levels: levels,
-	})
+	res, err := b.p.Run(ctx, pipeline.Request{Source: loader.Source{FS: read, Path: "."}, Selected: selected(env), Online: online, Levels: levels})
 	if err != nil {
 		return nil, fmt.Errorf("builder: render for Environment %s: %w", env.Name, err)
 	}
-	source, err := read.Tree()
-	if err != nil {
-		return nil, fmt.Errorf("builder: the source files of Environment %s: %w", env.Name, err)
-	}
 	return &Rendered{
-		Environment: env.Name, Inputs: inputs, Levels: unsigned(levels), Findings: located(res.Diagnostics), authors: env.Authors,
-		state: res.Validated, unanswered: res.Validated != nil && res.HasErrors(), source: source,
+		Environment: env.Name, Inputs: inputs, Levels: unsigned(levels), Findings: res.Diagnostics, authors: env.Authors,
+		state: res.Validated, unanswered: res.Validated != nil && res.HasErrors(), read: read,
 	}, nil
 }
 
@@ -173,19 +145,6 @@ func unsigned(levels map[string]int) map[string]uint32 {
 		out[v] = uint32(max(l, 0)) //nolint:gosec // G115: a schema level is a small count.
 	}
 	return out
-}
-
-// located returns findings without the positions that lie in the
-// environments file of the render, which no user wrote: a finding about the
-// Environment's definition names the Environment alone.
-func located(l diag.List) diag.List {
-	for i := range l {
-		if l[i].File == environmentFile {
-			l[i].Location = diag.Location{}
-		}
-		l[i].Related = slices.DeleteFunc(slices.Clone(l[i].Related), func(r diag.Related) bool { return r.File == environmentFile })
-	}
-	return l
 }
 
 // artifacts returns the references of every Plugin and policy artifact the

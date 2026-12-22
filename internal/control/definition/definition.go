@@ -3,12 +3,18 @@
 
 // Package definition applies the Environments and Clusters a source defines
 // (docs/architecture/04-control-plane-and-gitops.md "Applying
-// definitions"), such as the control/ directory of the Git source. A change
-// that relaxes a gate waits for approval as a promotion of kind
-// definitions, which the Rollout engine applies once it is approved; every
-// other change applies at once, in the entry that audits it. Apply derives
-// what to do from the definitions in force and the promotions that wait, so
-// it may run at any time and a new leader continues.
+// definitions"): the control/ directory of the Git source, or the
+// cluster-scoped Kubernetes objects of the CRD source. A change that relaxes
+// a gate waits for approval as a promotion of kind definitions, which the
+// Rollout engine applies once it is approved; every other change applies at
+// once, in the entry that audits it. Apply and Define derive what to do from
+// the definitions in force and the promotions that wait, so they may run at
+// any time and a new leader continues.
+//
+// A definition belongs to the kind of source that made it. While two run,
+// neither takes over nor deletes what the other defines. The definitions of
+// one that no longer runs stay in force, and the one that runs takes over
+// those it defines too.
 package definition
 
 import (
@@ -18,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -37,7 +44,6 @@ const (
 	codeLimit     = "RZ-CFG-001"
 	codeDuplicate = "RZ-CFG-008"
 	codeMissing   = "RZ-CFG-009"
-	codeCycle     = "RZ-CFG-022"
 )
 
 const (
@@ -65,8 +71,8 @@ type Store interface {
 type Options struct {
 	Store Store
 	// Active reports whether a kind of source defines Environments and
-	// Clusters at present. The definitions of one that does not belong to
-	// whichever source does; nil is every kind.
+	// Clusters at present: a source that applies takes over a definition of
+	// one that does not, and never one of one that does. Nil is every kind.
 	Active func(fleet.SourceKind) bool
 	// Clock times what Apply records; nil is clock.Real().
 	Clock clock.Clock
@@ -113,10 +119,44 @@ type Change struct {
 // findings applies nothing and leaves what waits as it is. When the Control
 // Store takes no write, Apply fails and is to be called again.
 func (a *Applier) Apply(ctx context.Context, c Change) (fleet.Definitions, error) {
+	return a.attempt(ctx, c.Source.Kind, func(*inForce) Change { return c })
+}
+
+// Define is Apply for the Kubernetes objects, whose reader compares them
+// with the definitions in force itself: a name another source defines, and a
+// definition another source still names, are matters of one object there and
+// not of the whole. changes are all that turns the source's definitions in
+// force into what the objects define, those that wait for approval or were
+// rejected included, as specs alone. findings are what keeps all of them
+// from applying. The authors of source are those since the change before it,
+// so those of one that is not in force whole count too.
+func (a *Applier) Define(ctx context.Context, source fleet.Source, changes []fleet.DefinitionChange, findings diag.List) error {
+	_, err := a.attempt(ctx, source.Kind, func(s *inForce) Change {
+		c := Change{Set: s.own.clone(), Findings: findings, Source: source, Actor: audit.Actor{Kind: audit.ActorKubernetes, Name: source.Origin()}}
+		for _, d := range changes {
+			c.Set.apply(d)
+		}
+		if s.again(source) {
+			c.Source = s.record.Source
+		} else if s.record.InForce != s.record.Source.Ref {
+			c.Source.Authors = slices.Concat(source.Authors, s.record.Source.Authors)
+		}
+		return c
+	})
+	return err
+}
+
+// attempt applies the change that of returns for what is in force, anew
+// when that changed meanwhile.
+func (a *Applier) attempt(ctx context.Context, kind fleet.SourceKind, of func(*inForce) Change) (fleet.Definitions, error) {
 	var err error
 	for range applyAttempts {
+		var s *inForce
+		if s, err = a.read(kind); err != nil {
+			return fleet.Definitions{}, err
+		}
 		var d fleet.Definitions
-		if d, err = a.apply(ctx, c); !errors.Is(err, controlstore.ErrRejected) {
+		if d, err = a.apply(ctx, s, of(s)); !errors.Is(err, controlstore.ErrRejected) {
 			return d, err
 		}
 	}
@@ -125,20 +165,24 @@ func (a *Applier) Apply(ctx context.Context, c Change) (fleet.Definitions, error
 
 // inForce is what the Control Store holds of definitions.
 type inForce struct {
-	// all is every definition, and own those of the source that applies,
-	// with the modify index of each record and the kind of source of the
-	// others.
+	// all is every definition, and own those of the kind of source that
+	// applies, with the modify index of each record and the kind of source
+	// of the others, of which active says whether it runs.
 	all, own Set
 	index    map[resource]uint64
 	others   map[resource]fleet.SourceKind
-	// unbuilt are, per Environment, the authors of its record when no
-	// Revision was recorded since: a change to it keeps them.
+	active   func(fleet.SourceKind) bool
+	// environments are the records of own.
+	environments map[string]fleet.Environment
+	// unbuilt are, per Environment, the authors of its record when its
+	// source recorded no Revision of it since: a change to it keeps them.
 	unbuilt map[string][]fleet.Author
 	record  fleet.Definitions
 	// recordIndex is the record's modify index.
 	recordIndex uint64
-	// waiting are the source's promotions that wait for approval, with
-	// their modify indexes, and last is the newest promotion's ID.
+	// waiting are the promotions that wait for approval of the source and
+	// of those that no longer run, with their modify indexes, and last is
+	// the newest promotion's ID.
 	waiting []waiting
 	last    string
 }
@@ -155,11 +199,12 @@ type waiting struct {
 
 // read returns what is in force, as a source of kind sees it.
 func (a *Applier) read(kind fleet.SourceKind) (*inForce, error) {
-	s := &inForce{all: newSet(), own: newSet(), index: map[resource]uint64{}, others: map[resource]fleet.SourceKind{}, unbuilt: map[string][]fleet.Author{}}
+	s := &inForce{
+		all: newSet(), own: newSet(), index: map[resource]uint64{}, others: map[resource]fleet.SourceKind{}, active: a.o.Active,
+		environments: map[string]fleet.Environment{}, unbuilt: map[string][]fleet.Author{},
+	}
 	var failed error
-	err := a.o.Store.View(func(v controlstore.View) {
-		failed = s.load(v, func(k fleet.SourceKind) bool { return k == kind || !a.o.Active(k) }, kind)
-	})
+	err := a.o.Store.View(func(v controlstore.View) { failed = s.load(v, kind) })
 	if err == nil {
 		err = failed
 	}
@@ -169,26 +214,33 @@ func (a *Applier) read(kind fleet.SourceKind) (*inForce, error) {
 	return s, nil
 }
 
-// load fills s from the committed state.
-func (s *inForce) load(v controlstore.View, own func(fleet.SourceKind) bool, kind fleet.SourceKind) error {
+// load fills s from the committed state, for a source of kind.
+func (s *inForce) load(v controlstore.View, kind fleet.SourceKind) error {
+	// What a build read of each Environment with authors: only a Revision of
+	// that has their changes, not one that began to build before them.
+	reads := map[string]controlstore.Digest{}
+	var failed error
 	if err := each(v, fleet.BucketEnvironments, "", func(e fleet.Environment, index uint64) {
-		s.all.Environments[e.Name] = e.Spec
+		s.all.set(e)
 		id := resource{v1alpha1.KindEnvironment, e.Name}
-		if s.index[id] = index; own(e.Source.Kind) {
-			s.own.Environments[e.Name] = e.Spec
+		if s.index[id] = index; e.Source.Kind == kind {
+			s.own.set(e)
+			s.environments[e.Name] = e
 		} else {
 			s.others[id] = e.Source.Kind
 		}
-		if len(e.Authors) > 0 {
+		if len(e.Authors) > 0 && failed == nil {
 			s.unbuilt[e.Name] = e.Authors
+			reads[e.Name], failed = e.Inputs().Digest()
 		}
-	}); err != nil {
-		return err
+	}); err != nil || failed != nil {
+		return errors.Join(err, failed)
 	}
-	for name := range s.unbuilt {
+	for name, inputs := range reads {
 		since := s.index[resource{v1alpha1.KindEnvironment, name}]
 		if err := each(v, fleet.BucketBuilds, fleet.Under(name), func(b fleet.Build, index uint64) {
-			if index > since && b.Succeeded() {
+			// What a push recorded stands beside what the source gives next.
+			if index > since && b.Succeeded() && b.Source.Kind != fleet.SourcePush && b.Inputs == inputs {
 				delete(s.unbuilt, name)
 			}
 		}); err != nil {
@@ -198,7 +250,7 @@ func (s *inForce) load(v controlstore.View, own func(fleet.SourceKind) bool, kin
 	if err := each(v, fleet.BucketClusters, "", func(c fleet.Cluster, index uint64) {
 		s.all.Clusters[c.Name] = c.Spec
 		id := resource{v1alpha1.KindCluster, c.Name}
-		if s.index[id] = index; own(c.Source.Kind) {
+		if s.index[id] = index; c.Source.Kind == kind {
 			s.own.Clusters[c.Name] = c.Spec
 		} else {
 			s.others[id] = c.Source.Kind
@@ -208,7 +260,7 @@ func (s *inForce) load(v controlstore.View, own func(fleet.SourceKind) bool, kin
 	}
 	if err := each(v, fleet.BucketPromotions, "", func(p fleet.Promotion, index uint64) {
 		s.last = p.ID
-		if p.Kind == fleet.PromotionDefinitions && p.State == fleet.PromotionAwaitingApproval && own(p.Source.Kind) {
+		if p.Kind == fleet.PromotionDefinitions && p.State == fleet.PromotionAwaitingApproval && (p.Source.Kind == kind || !s.active(p.Source.Kind)) {
 			s.waiting = append(s.waiting, waiting{p, index})
 		}
 	}); err != nil {
@@ -235,16 +287,17 @@ func each[T any](v controlstore.View, bucket, prefix string, fn func(rec T, inde
 	return failed
 }
 
-// apply is one attempt of Apply.
-func (a *Applier) apply(ctx context.Context, c Change) (fleet.Definitions, error) {
-	s, err := a.read(c.Source.Kind)
-	if err != nil {
-		return fleet.Definitions{}, err
-	}
+// again reports whether source is the change the record is of.
+func (s *inForce) again(source fleet.Source) bool {
+	return s.recordIndex != 0 && s.record.Source.Name == source.Name && s.record.Source.Ref == source.Ref
+}
+
+// apply applies c to what is in force.
+func (a *Applier) apply(ctx context.Context, s *inForce, c Change) (fleet.Definitions, error) {
 	c.Source = c.Source.Bounded()
 	now := a.o.Clock.Now().UTC()
 	next := fleet.Definitions{Source: c.Source, At: now, InForce: s.record.InForce}
-	again := s.recordIndex != 0 && s.record.Source.Name == c.Source.Name && s.record.Source.Ref == c.Source.Ref
+	again := s.again(c.Source)
 	if again {
 		next.Source, next.At = s.record.Source, s.record.At
 	}
@@ -269,6 +322,9 @@ func (a *Applier) apply(ctx context.Context, c Change) (fleet.Definitions, error
 	if err := b.definitions(ctx, s, apply); err != nil {
 		return fleet.Definitions{}, err
 	}
+	if err := b.positions(ctx, s, append(slices.Clone(apply), held...)); err != nil {
+		return fleet.Definitions{}, err
+	}
 	if next.Diagnostics, err = findings.Compact(maxDiagnosticsBytes); err != nil {
 		return fleet.Definitions{}, fmt.Errorf("definition: %w", err)
 	}
@@ -290,7 +346,8 @@ func (s *inForce) plan(c Change) (findings diag.List, apply, held []fleet.Defini
 	if findings.HasErrors() {
 		return findings, nil, nil, nil
 	}
-	all, err := changes(s.own, c.Set, s.all)
+	was, taken := s.replaced(c.Set)
+	all, err := changes(was, c.Set, s.all, taken)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -316,7 +373,7 @@ func (s *inForce) plan(c Change) (findings diag.List, apply, held []fleet.Defini
 	if size > maxRecordBytes && !findings.HasErrors() {
 		findings = append(findings, diag.Diagnostic{
 			Code: codeLimit, Severity: diag.SeverityError,
-			Message: "the " + strconv.Itoa(len(held)) + " changes that wait for approval hold more than " + limitText + " of JSON: make them in several commits",
+			Message: "the " + strconv.Itoa(len(held)) + " changes that wait for approval hold more than " + limitText + " of JSON: make fewer of them at a time",
 		})
 	}
 	return findings, apply, held, nil
@@ -325,38 +382,47 @@ func (s *inForce) plan(c Change) (findings diag.List, apply, held []fleet.Defini
 // limitText is maxRecordBytes in messages.
 const limitText = "256 KiB"
 
-// sizeOf returns the size of v as JSON.
+// sizeOf returns the size of v in a record.
 func sizeOf(v any) (int, error) {
-	b, err := json.Marshal(v)
+	b, err := fleet.Encode(v)
 	if err != nil {
 		return 0, fmt.Errorf("definition: %w", err)
 	}
 	return len(b), nil
 }
 
+// replaced returns the definitions in force that set stands in place of: the
+// source's own, and those it takes over from a source that no longer runs,
+// which taken names.
+func (s *inForce) replaced(set Set) (was Set, taken map[resource]bool) {
+	was, taken = s.own.clone(), map[resource]bool{}
+	for id, kind := range s.others {
+		if s.active(kind) || !set.has(id) {
+			continue
+		}
+		taken[id] = true
+		was.copy(s.all, id)
+	}
+	return was, taken
+}
+
 // conflicts returns the findings about definitions of another source: a
-// name it defines too, RZ-CFG-008, and a reference of its that set breaks.
+// name it defines too while it runs, RZ-CFG-008, and a reference of its that
+// set breaks, whether it runs or not.
 func (s *inForce) conflicts(set Set) diag.List {
 	var out diag.List
 	whole := set.clone()
 	for id, kind := range s.others {
-		switch id.kind {
-		case v1alpha1.KindEnvironment:
-			if _, ok := set.Environments[id.name]; ok {
-				out = append(out, finding(codeDuplicate, id.kind, id.name, "Environment "+strconv.Quote(id.name)+" is defined by the "+string(kind)+" source too"))
-			}
-			whole.Environments[id.name] = s.all.Environments[id.name]
-		default:
-			if _, ok := set.Clusters[id.name]; ok {
-				out = append(out, finding(codeDuplicate, id.kind, id.name, "Cluster "+strconv.Quote(id.name)+" is defined by the "+string(kind)+" source too"))
-			}
-			whole.Clusters[id.name] = s.all.Clusters[id.name]
+		if !set.has(id) {
+			whole.copy(s.all, id)
+		} else if s.active(kind) {
+			out = append(out, finding(codeDuplicate, id.kind, id.name, string(id.kind)+" "+strconv.Quote(id.name)+" is defined by the "+string(kind)+" source too"))
 		}
 	}
 	if len(out) == 0 && len(s.others) > 0 {
 		for _, b := range whole.broken() {
-			if b.cycle {
-				out = append(out, finding(codeCycle, b.kind, b.name, "promotion.from of Environment "+strconv.Quote(b.name)+" is on a cycle with Environments of another source"))
+			if b.cycle != nil {
+				out = append(out, *b.cycle)
 			} else {
 				out = append(out, finding(codeMissing, b.kind, b.name, string(b.kind)+" "+strconv.Quote(b.name)+" of another source names Environment "+strconv.Quote(b.to)+", which this one no longer defines"))
 			}
@@ -428,6 +494,36 @@ func (b *batch) definitions(ctx context.Context, s *inForce, changes []fleet.Def
 			return err
 		}
 		b.audit(audit.ActionDefinitionChanged, audit.ResultSuccess, string(changes[i].Kind)+" "+changes[i].Name+verb+" at "+b.c.Source.Describe())
+	}
+	return nil
+}
+
+// positions writes where the Environments the source leaves as they are name
+// their overlays now, as lines above them came or went: a finding about one
+// then points into the change that is in force. Their definitions, and who
+// changed those last, stay as they are, so no audit entry says it.
+func (b *batch) positions(ctx context.Context, s *inForce, changed []fleet.DefinitionChange) error {
+	for _, name := range slices.Sorted(maps.Keys(s.environments)) {
+		if slices.ContainsFunc(changed, func(c fleet.DefinitionChange) bool { return c.Kind == v1alpha1.KindEnvironment && c.Name == name }) {
+			continue
+		}
+		e := s.environments[name]
+		at, ok := b.c.Set.OverlaysAt[name]
+		if was := s.own.OverlaysAt[name]; was == at {
+			continue
+		}
+		if e.OverlayAt = nil; ok {
+			e.OverlayAt = &at
+		}
+		// The record's index moves on, and its authors count from there.
+		e.Authors = s.unbuilt[name]
+		op, err := fleet.Put(fleet.BucketEnvironments, name, e, fleet.Unchanged(s.index[resource{v1alpha1.KindEnvironment, name}]))
+		if err != nil {
+			return err
+		}
+		if err := b.add(ctx, op, len(op.Value)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

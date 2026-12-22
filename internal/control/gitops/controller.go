@@ -350,14 +350,17 @@ func view(s Store, fn func(controlstore.View) error) error {
 	return failed
 }
 
-// lastOf are the newest builds of an Environment from a Git source.
+// lastOf are the newest builds of an Environment, each the zero Build when
+// there is none.
 type lastOf struct {
-	// any is the newest build and good the newest one that recorded a
-	// Revision; each is the zero Build when there is none.
+	// any is the newest one that no push made, and good the newest one of a
+	// Git source that recorded a Revision.
 	any, good fleet.Build
 }
 
-// lastBuilds returns an Environment's newest builds from a Git source.
+// lastBuilds returns an Environment's newest builds, as a Git source needs
+// them: what a CRD source built since is what the Environment has, while
+// its next commit follows the one a Git source recorded last.
 func lastBuilds(v controlstore.View, environment string) (lastOf, error) {
 	builds, err := fleet.Builds(v, environment)
 	if err != nil {
@@ -365,13 +368,10 @@ func lastBuilds(v controlstore.View, environment string) (lastOf, error) {
 	}
 	var out lastOf
 	for _, b := range builds {
-		if b.Source.Kind != fleet.SourceGit {
-			continue
-		}
-		if out.any.ID == "" {
+		if out.any.ID == "" && b.Source.Kind != fleet.SourcePush {
 			out.any = b
 		}
-		if b.Succeeded() {
+		if b.Source.Kind == fleet.SourceGit && b.Succeeded() {
 			out.good = b
 			break
 		}

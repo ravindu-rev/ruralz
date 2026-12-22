@@ -159,8 +159,8 @@ func TestPruneBuilds(t *testing.T) {
 
 // TestPruneKeepsWhatPromotes keeps the build and the Revision that an
 // Environment with promotion.from made of a change until the Environments
-// before it are done with the change, however many newer builds follow, and
-// no other old ones.
+// before it are done with the change, wherever each of them reads it and
+// however many newer builds follow, and no other old ones.
 func TestPruneKeepsWhatPromotes(t *testing.T) {
 	const newer = fleet.BuildsKept + 5
 	type promotion struct {
@@ -224,12 +224,14 @@ func TestPruneKeepsWhatPromotes(t *testing.T) {
 				r.put(t, fleet.BucketEnvironments, environment, e)
 				for i := range newer {
 					change := fmt.Sprint("c", i)
+					source := commit(change)
+					source.Name = "https://git.example/" + environment
 					d := r.recordText(t, environment, environment+" "+change)
 					digests[environment+" "+change] = d
 					// The first build of each change is of older variables.
 					for n := range 2 {
 						id := ulid.ULID{0, 0, 0, 0, byte(i), byte(n)}.String()
-						r.put(t, fleet.BucketBuilds, fleet.Key(environment, id), fleet.Build{ID: id, Environment: environment, Source: commit(change), Digest: d, Inputs: controlstore.Sum([]byte{byte(n)})})
+						r.put(t, fleet.BucketBuilds, fleet.Key(environment, id), fleet.Build{ID: id, Environment: environment, Source: source, Digest: d, Inputs: controlstore.Sum([]byte{byte(n)})})
 					}
 				}
 			}

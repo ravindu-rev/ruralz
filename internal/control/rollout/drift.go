@@ -465,7 +465,7 @@ func (t *Term) originOf(cluster, env string) origin {
 // departs reports whether a complete Rollout delivered another change than
 // the one promoted last: a push, or a revert.
 func (o origin) departs(r *fleet.Rollout) bool {
-	return r.Source.Kind == fleet.SourcePush || (o.known && r.Digest != o.digest && refOf(r.Source) != refOf(o.source))
+	return r.Source.Kind == fleet.SourcePush || (o.known && r.Digest != o.digest && r.Source.Change() != o.source.Change())
 }
 
 // departure says how a Rollout that completes departs from the change its

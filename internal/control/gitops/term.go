@@ -532,26 +532,17 @@ func (t *term) build(ctx context.Context, name string, r config.Repository, repo
 	c := t.c
 	var env fleet.Environment
 	var last lastOf
-	var carry []fleet.Author
 	found := false
 	if err := view(c.o.Store, func(v controlstore.View) (err error) {
 		if env, _, found, err = fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, name); err != nil || !found {
 			return err
 		}
-		if last, err = lastBuilds(v, name); err != nil || !last.good.Succeeded() {
-			return err
-		}
-		// Who changed what never ran everywhere is an author of what runs
-		// it first.
-		done, err := completeEverywhere(v, name, last.good.Digest)
-		if !done {
-			carry = last.good.Source.Authors
-		}
+		last, err = lastBuilds(v, name)
 		return err
 	}); err != nil || !found {
 		return err
 	}
-	if need, err := t.needs(env, last.any, r.URL, directory, tip); err != nil || !need {
+	if need, err := t.needs(env, last.any, fleet.Source{Kind: fleet.SourceGit, Name: r.URL, Path: directory, Ref: tip}); err != nil || !need {
 		return err
 	}
 	// Of another directory nothing was recorded, so all of its history is
@@ -566,9 +557,8 @@ func (t *term) build(ctx context.Context, name string, r config.Repository, repo
 	}
 	if base == tip {
 		// The commit is recorded already, with who made it.
-		carry = last.good.Source.Authors
+		source.Authors = last.good.Source.Authors
 	}
-	source.Authors = slices.Concat(source.Authors, carry)
 	change := builder.Change{Source: source}
 	files, err := repo.Tree(tip, directory)
 	if in, ok := inPlace(err); ok {
@@ -599,29 +589,12 @@ func (t *term) build(ctx context.Context, name string, r config.Repository, repo
 	return nil
 }
 
-// needs reports whether an Environment builds at the commit tip, given its
-// newest build from a Git source: when that is of another commit, directory,
-// overlay or variables; or when it failed and the schema levels have
-// changed since, or its online check is due again. A recorded Revision is
-// never rendered again.
-func (t *term) needs(env fleet.Environment, last fleet.Build, url, directory, tip string) (bool, error) {
-	inputs, err := builder.Inputs(env)
-	if err != nil {
-		return false, err
-	}
-	if last.ID == "" || last.Source.Name != url || last.Source.Path != directory || last.Source.Ref != tip || last.Inputs != inputs {
-		return true, nil
-	}
-	if last.Succeeded() {
-		delete(t.retries, env.Name)
-		return false, nil
-	}
-	levels, err := t.c.o.Builder.Levels()
-	if err != nil {
-		return false, err
-	}
-	if !maps.Equal(last.Levels, levels) {
-		return true, nil
+// needs reports whether an Environment builds the commit source names, given
+// the newest build its sources made: when that one does not stand for the
+// commit, or its online check failed and is due again.
+func (t *term) needs(env fleet.Environment, last fleet.Build, source fleet.Source) (bool, error) {
+	if stands, err := t.c.o.Builder.Stands(env, last, source); err != nil || !stands {
+		return err == nil, err
 	}
 	if !last.Retry {
 		delete(t.retries, env.Name)
@@ -635,25 +608,6 @@ func (t *term) needs(env fleet.Environment, last fleet.Build, url, directory, ti
 		t.retries[env.Name] = again
 	}
 	return again.round != t.round || !t.at.Before(again.at), nil
-}
-
-// completeEverywhere reports whether a Revision reached complete in every
-// Cluster of an Environment, which has at least one.
-func completeEverywhere(v controlstore.View, environment string, d controlstore.Digest) (bool, error) {
-	clusters, err := fleet.ClustersOf(v, environment)
-	if err != nil || len(clusters) == 0 {
-		return false, err
-	}
-	for _, c := range clusters {
-		rollouts, err := fleet.Rollouts(v, c.Name)
-		if err != nil {
-			return false, err
-		}
-		if !slices.ContainsFunc(rollouts, func(r fleet.Rollout) bool { return r.Digest == d && r.State == fleet.RolloutComplete }) {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 // source returns the change that the commit tip of r is to what was built
