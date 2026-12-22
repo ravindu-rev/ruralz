@@ -112,6 +112,13 @@
 // the last snapshot retired), the State Store manager with its post-commit
 // queue, and the telemetry runtime with its final flush; Run then stops
 // every remaining goroutine before it returns.
+//
+// # Several Nodes in one process
+//
+// Run is RunWith on the process ruralzd runs in, so
+// test/integration/control, which runs several Nodes in one process with a
+// clock, an environment and addresses of their own (Options), runs what
+// the binary runs.
 package gateway
 
 import (
@@ -151,11 +158,66 @@ const (
 // errors before the telemetry runtime starts to stderr. The end of ctx
 // starts a Drain as a stop signal does.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, osProcess())
+	return RunWith(ctx, args, stdout, stderr, Options{})
 }
 
-// process is what a Node takes from the operating system process; tests
-// replace each part, so several Nodes run in one test binary.
+// RunWith is Run with what the Node takes from its process replaced, for a
+// process that runs several Nodes.
+func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
+	return run(ctx, args, stdout, stderr, o.process())
+}
+
+// Options are what a Node takes from its process; the zero value is the
+// process of the ruralzd binary, with one Node in it.
+type Options struct {
+	// Clock is the process clock; nil is clock.Process's.
+	Clock clock.Clock
+	// LookupEnv reads the environment: the process settings, the ${VAR}
+	// values of a file-mode Node, its secrets and the service manager's
+	// variables; nil is the process's own.
+	LookupEnv func(string) (string, bool)
+	// Hosts are the addresses every client listener and the admin port
+	// bind, in place of those RURALZ_BIND_LOOPBACK decides. The Nodes of a
+	// Cluster serve one Revision, hence the same ports, so on one machine
+	// each needs an address of its own.
+	Hosts []string
+	// Embedded marks a Node that shares its process with others: it
+	// registers no process signal, so the end of its context is what stops
+	// it, and leaves the OpenTelemetry SDK's error handler, a library
+	// global, alone.
+	Embedded bool
+}
+
+// lookup is a function that reads variables, as a subst.Source.
+type lookup func(string) (string, bool)
+
+// Lookup returns the value of name and whether it is set.
+func (l lookup) Lookup(name string) (string, bool) { return l(name) }
+
+// process returns the process o describes.
+func (o Options) process() process {
+	p := osProcess()
+	if o.Clock != nil {
+		p.clock = func() (clock.Clock, error) { return o.Clock, nil }
+	}
+	if o.LookupEnv != nil {
+		p.lookupEnv = o.LookupEnv
+		p.variables = func() subst.Source {
+			// The OpenTelemetry constructors read the real environment
+			// whatever the Node's settings come from.
+			telemetry.ScrubOTELEnvironment()
+			return lookup(o.LookupEnv)
+		}
+	}
+	if o.Embedded {
+		p.signals, p.libraryErrors = false, false
+	}
+	p.hosts = o.Hosts
+	return p
+}
+
+// process is what a Node takes from the operating system process, every
+// part decided; the tests of this package replace each.
 type process struct {
 	// clock returns the process clock (clock.Process).
 	clock func() (clock.Clock, error)
@@ -175,6 +237,9 @@ type process struct {
 	// libraryErrors routes the OpenTelemetry SDK's errors to the process
 	// log, a library global set once per process.
 	libraryErrors bool
+	// hosts are the addresses the listeners and the admin port bind; none
+	// are those RURALZ_BIND_LOOPBACK decides.
+	hosts []string
 	// fileLimit returns the soft RLIMIT_NOFILE; nil reads the process's.
 	fileLimit func() (uint64, bool)
 	// rand draws the Drain jitter, the retry backoffs and the sampling of

@@ -299,6 +299,82 @@ func TestRunRouteDeadlineOnTheProcessClock(t *testing.T) {
 	}
 }
 
+// TestRunWithSharesTheProcess checks two Nodes of one source Bundle, hence
+// of the same ports, in one process: each binds its listeners and its admin
+// port on the addresses of its own Options, serves on them alone, and stops
+// with its context.
+func TestRunWithSharesTheProcess(t *testing.T) {
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	clk := clocktest.New(epoch())
+	ctx := t.Context()
+	type embedded struct {
+		host   string
+		logs   *syncBuffer
+		cancel context.CancelFunc
+		exited chan int
+	}
+	var nodes []*embedded
+	for _, host := range []string{"127.0.0.2", "127.0.0.3"} {
+		env := f.env(map[string]string{setting.EnvDataDir: filepath.Join(t.TempDir(), "data")})
+		nctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		n := &embedded{host: host, logs: &syncBuffer{}, cancel: cancel, exited: make(chan int, 1)}
+		nodes = append(nodes, n)
+		go func() {
+			n.exited <- RunWith(nctx, nil, n.logs, n.logs, Options{
+				Clock: clk, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }, Hosts: []string{host}, Embedded: true,
+			})
+		}()
+	}
+	stop := func(n *embedded) int {
+		n.cancel()
+		deadline := time.Now().Add(realBound)
+		for time.Now().Before(deadline) {
+			select {
+			case code := <-n.exited:
+				return code
+			case <-time.After(5 * time.Millisecond):
+				clk.Advance(250 * time.Millisecond)
+			}
+		}
+		t.Errorf("the Node of %s did not stop:\n%s", n.host, n.logs.String())
+		return -1
+	}
+	t.Cleanup(func() {
+		for _, n := range nodes {
+			n.cancel()
+		}
+	})
+	for _, n := range nodes {
+		deadline := time.Now().Add(realBound)
+		for {
+			if code, _, body := get(ctx, "http://"+net.JoinHostPort(n.host, strconv.Itoa(f.webPort))+"/a", false); code == http.StatusOK && body == "orders:/a" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the Node of %s does not serve its Route there:\n%s", n.host, n.logs.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+			clk.Advance(100 * time.Millisecond)
+		}
+		if code, _, _ := get(ctx, "http://"+net.JoinHostPort(n.host, strconv.Itoa(f.adminPort))+admin.PathReadyz, false); code != http.StatusOK {
+			t.Errorf("GET /readyz of the Node of %s = %d, want 200", n.host, code)
+		}
+	}
+	if code, _, _ := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/a", false); code != 0 {
+		t.Errorf("GET on 127.0.0.1 = %d; want no Node there, since the Hosts of each replace the addresses of %s", code, setting.EnvBindLoopback)
+	}
+	if code := stop(nodes[0]); code != ExitOK {
+		t.Errorf("the Node of %s stopped with %d, want %d:\n%s", nodes[0].host, code, ExitOK, nodes[0].logs.String())
+	}
+	if code, _, body := get(ctx, "http://"+net.JoinHostPort(nodes[1].host, strconv.Itoa(f.webPort))+"/a", false); code != http.StatusOK {
+		t.Errorf("GET of the other Node once one stopped = %d %q, want 200", code, body)
+	}
+	if code := stop(nodes[1]); code != ExitOK {
+		t.Errorf("the Node of %s stopped with %d, want %d:\n%s", nodes[1].host, code, ExitOK, nodes[1].logs.String())
+	}
+}
+
 func TestRunServesReloadsAndDrains(t *testing.T) {
 	up := upstreamServer(t)
 	f := newFixture(t, up.Listener.Addr().String())

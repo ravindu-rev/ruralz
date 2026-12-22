@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -154,6 +155,49 @@ func writeToken(t *testing.T, dir, tok string) string {
 	p := filepath.Join(dir, "token-"+tok)
 	writeFile(t, p, tok+"\n")
 	return p
+}
+
+// TestOptionsProcess: the zero Options are the process of the ruralzd
+// binary, and each field replaces its own part of it.
+func TestOptionsProcess(t *testing.T) {
+	p := Options{}.process()
+	if !p.signals || !p.libraryErrors || p.pid != os.Getpid() || p.hosts != nil {
+		t.Errorf("the process of the zero Options: signals %v, library errors %v, pid %d, hosts %v; want true, true, %d and none", p.signals, p.libraryErrors, p.pid, p.hosts, os.Getpid())
+	}
+	t.Setenv("RURALZ_TEST_OPTIONS", "the process's")
+	if v, ok := p.lookupEnv("RURALZ_TEST_OPTIONS"); !ok || v != "the process's" {
+		t.Errorf("lookupEnv of the zero Options = %q, %v; want the process environment's value", v, ok)
+	}
+
+	t.Setenv("OTEL_SERVICE_NAME", "from-the-environment")
+	fake := clocktest.New(epoch())
+	p = Options{
+		Clock:     fake,
+		LookupEnv: func(name string) (string, bool) { return "of " + name, name == "ORDERS_ADDR" },
+		Hosts:     []string{"127.0.0.7"},
+		Embedded:  true,
+	}.process()
+	if clk, err := p.clock(); err != nil || clk != clock.Clock(fake) {
+		t.Errorf("clock = %v, %v; want the one of Options", clk, err)
+	}
+	if p.signals || p.libraryErrors {
+		t.Errorf("an embedded Node registers signals %v and library errors %v, want neither", p.signals, p.libraryErrors)
+	}
+	if !slices.Equal(p.hosts, []string{"127.0.0.7"}) {
+		t.Errorf("hosts = %v, want 127.0.0.7", p.hosts)
+	}
+	vars := p.variables()
+	for name, want := range map[string]bool{"ORDERS_ADDR": true, "RURALZ_TEST_OPTIONS": false} {
+		if v, ok := p.lookupEnv(name); ok != want || (want && v != "of "+name) {
+			t.Errorf("lookupEnv(%s) = %q, %v; want set %v", name, v, ok, want)
+		}
+		if v, ok := vars.Lookup(name); ok != want || (want && v != "of "+name) {
+			t.Errorf("the ${VAR} value of %s = %q, %v; want set %v", name, v, ok, want)
+		}
+	}
+	if v, ok := os.LookupEnv("OTEL_SERVICE_NAME"); ok {
+		t.Errorf("OTEL_SERVICE_NAME = %q is still in the process environment, where the OpenTelemetry constructors read it", v)
+	}
 }
 
 func TestRunClockErrors(t *testing.T) {

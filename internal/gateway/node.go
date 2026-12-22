@@ -117,7 +117,8 @@ type node struct {
 	// lock is the data-directory lock as the Drain releases it.
 	lock *handover.Lock
 	// hosts are the hosts every listener and the admin port bind: none
-	// for every interface, LoopbackHosts under RURALZ_BIND_LOOPBACK.
+	// for every interface, LoopbackHosts under RURALZ_BIND_LOOPBACK, else
+	// the process's own.
 	hosts []string
 	// kube is the API client of the Pod the Node runs in, which kubernetes
 	// secretRefs and discovery share; without one, noKube says why.
@@ -310,7 +311,10 @@ func (n *node) buildIdentity(ctx context.Context) *refusal {
 	if err != nil {
 		return refuse("%s: %w", setting.EnvSecretRoot, err)
 	}
-	if s.BindLoopback {
+	switch {
+	case len(n.p.hosts) > 0:
+		n.hosts = n.p.hosts
+	case s.BindLoopback:
 		n.hosts = listener.LoopbackHosts(ctx)
 	}
 	return nil
