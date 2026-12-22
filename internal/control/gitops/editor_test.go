@@ -267,6 +267,28 @@ func TestSubmit(t *testing.T) {
 	}
 }
 
+// TestSubmitConflict fetches the branch at once when an edit conflicts with a
+// commit no poll and no webhook told of, so the editor can take it in.
+func TestSubmitConflict(t *testing.T) {
+	r := newRig(t)
+	first := r.commit(t, "first", shop(nil))
+	r.lead(t)
+	r.built(t, "prod", first)
+	r.due(t, PollInterval)
+	second := r.commit(t, "second", map[string]string{"bundle/routes.yaml": strings.Replace(routeDoc, "/orders", "/v2", 1)})
+	if _, err := r.Submit(t.Context(), Submission{
+		Environment: "prod", Base: first, Files: []EditedFile{{Path: "routes.yaml", Data: []byte(strings.Replace(routeDoc, "/orders", "/v3", 1))}},
+		Message: "Version 3", User: "alice", By: builder.By{Actor: audit.Actor{Kind: "user", Name: "alice"}},
+	}); codeOf(err) != CodeWriteBack {
+		t.Fatalf("a conflicting edit = %v, want RZ-CP-012", err)
+	}
+	r.advance(t, kickGap)
+	r.built(t, "prod", second)
+	if b, err := r.Bundle("prod", "", nil); err != nil || b.Tip != second {
+		t.Errorf("Bundle after the conflict = %+v, %v, want one at %s", b, err, second)
+	}
+}
+
 // TestSubmitIdentity gives a user known by an email address that address.
 func TestSubmitIdentity(t *testing.T) {
 	r := newRig(t)

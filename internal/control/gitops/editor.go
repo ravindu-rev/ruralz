@@ -195,7 +195,8 @@ type Submission struct {
 // whoever merges it, its author is known by then.
 //
 // The error is as Bundle's; a file that changed since Base and a push that
-// failed are RZ-CP-012, which is audited too.
+// failed are RZ-CP-012, which is audited too. After such a change the branch
+// is fetched at once.
 func (c *Controller) Submit(ctx context.Context, s Submission) (fleet.WriteBack, error) {
 	_, r, repo, at, err := c.bundleOf(s.Environment)
 	if err != nil {
@@ -232,6 +233,11 @@ func (c *Controller) Submit(ctx context.Context, s Submission) (fleet.WriteBack,
 	code, _ := errcode.CodeOf(err)
 	if !recorded && code != CodeWriteBack && code != CodeFetch {
 		return fleet.WriteBack{}, err
+	}
+	if !recorded && code == CodeWriteBack {
+		// The branch has moved, which its next poll would find late: the
+		// editor reads the commit the edit conflicts with.
+		c.kick(r.URL)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
