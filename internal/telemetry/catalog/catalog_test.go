@@ -524,7 +524,8 @@ func TestControlFamilies(t *testing.T) {
 		gateway[f.Name] = true
 	}
 	for _, f := range ControlFamilies() {
-		if gateway[f.Name] || !strings.HasPrefix(f.Name, "ruralz_control_") || f.Class != ClassListener {
+		named := len(f.Labels) > 0 && (f.Labels[0].Name == "cluster" || f.Labels[0].Name == "environment")
+		if gateway[f.Name] || !strings.HasPrefix(f.Name, "ruralz_control_") || (f.Class == ClassNamed) != named || !named && f.Class != ClassListener {
 			t.Errorf("control family %s overlaps the Gateway's or is misclassed", f.Name)
 		}
 		if got, ok := Lookup(f.Name); !ok || got.Name != f.Name {

@@ -201,7 +201,7 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 			table: newCodeTable(f.cat.Name, r.codes, r.nodeCodeCapacity(), r.validCode, r.logger),
 			base:  base,
 		}
-	case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed:
+	case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 	}
 	g.sets = g.n
 	if f.layout == layoutResultCode {
@@ -250,7 +250,7 @@ func (f *family) setLabels(i int) []attribute.KeyValue {
 			attribute.String(labelResult, f.result[0]),
 			attribute.String(labelCode, ""),
 		}
-	case layoutValues, layoutStatus, layoutListenerRequests, layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed:
+	case layoutValues, layoutStatus, layoutListenerRequests, layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 	}
 	vals := f.labelValues(i)
 	kv := make([]attribute.KeyValue, len(vals))

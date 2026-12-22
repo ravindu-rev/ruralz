@@ -56,6 +56,9 @@ const (
 	// layoutComputed: values computed at collection (runtime metrics,
 	// folded label sets, series counts).
 	layoutComputed
+	// layoutNamed: label sets that come and go with the resource their
+	// first label names, recorded through Named.
+	layoutNamed
 )
 
 // Label names the aggregates treat specially.
@@ -164,7 +167,13 @@ type family struct {
 	dirty     bool
 	// hidden marks a leader-only family outside a leadership term, which
 	// exports nothing (guarded by Registry.mu).
-	hidden        bool
+	hidden bool
+	// named are the label sets of a layoutNamed family by their joined
+	// values, read passes them at each collection instead, and dropped
+	// reports that one was refused and logged (guarded by Registry.mu).
+	named         map[string]*namedSet
+	read          GaugeReader
+	dropped       bool
 	activeFolded  int
 	ceilingFolded int
 }
@@ -235,6 +244,8 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 		if len(c.Labels) > 0 && c.Labels[0].Name == labelListener {
 			f.role, f.resLabel = roleListener, labelListener
 		}
+	case catalog.ClassNamed:
+		f.role, f.layout = roleNode, layoutNamed
 	default:
 		return nil, fmt.Errorf("%w: %s has admission class %d", errCatalog, c.Name, c.Class)
 	}
@@ -247,6 +258,9 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 			return nil, fmt.Errorf("%s: %w", c.Name, err)
 		}
 		f.bounds = b
+	}
+	if f.layout == layoutNamed {
+		return f, f.checkNamed()
 	}
 	special, isSpecial := specialLayout(c.Name)
 	for i, l := range c.Labels {
@@ -316,7 +330,7 @@ func (f *family) checkLayout() error {
 			return bad("[] on a gauge with free labels")
 		}
 		f.n = 0
-	case layoutRevisionInfo, layoutComputed:
+	case layoutRevisionInfo, layoutComputed, layoutNamed:
 		f.n = 0
 	case layoutValues:
 	}
@@ -404,7 +418,7 @@ func (f *family) hasUnmatched() bool {
 		return true
 	case layoutValues:
 		return f.hist
-	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed:
+	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 	}
 	return false
 }

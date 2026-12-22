@@ -196,6 +196,10 @@ type famSnap struct {
 	retiring []bool
 	folded   int
 	hidden   bool
+	// named are the stored label sets of a named family, and read passes
+	// them instead when it is set.
+	named []namedSet
+	read  GaugeReader
 }
 
 // snapshot copies, under the registry mutex, what the collection reads.
@@ -230,7 +234,7 @@ func (r *Registry) snapshot() ([]famSnap, map[funcKey]func() int64, [2]revisionI
 		for _, g := range f.sorted {
 			buf = append(buf, g.state == stRetiring)
 		}
-		out[f.idx] = famSnap{groups: f.sorted, retiring: buf[at:len(buf):len(buf)], folded: f.activeFolded + f.ceilingFolded, hidden: f.hidden}
+		out[f.idx] = famSnap{groups: f.sorted, retiring: buf[at:len(buf):len(buf)], folded: f.activeFolded + f.ceilingFolded, hidden: f.hidden, named: f.namedSets(), read: f.read}
 	}
 	r.retiringBuf = buf
 	infos := make(map[int]infoSeries, len(r.infos))
@@ -288,6 +292,8 @@ func (r *Registry) collect(c *collection, now time.Time) {
 				continue
 			}
 			r.collectComputed(f, fd, snaps, now, &sc)
+		case layoutNamed:
+			r.collectNamed(c, f, fd, snaps[f.idx], now, &sc)
 		case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode:
 			fs := snaps[f.idx]
 			for i, g := range fs.groups {

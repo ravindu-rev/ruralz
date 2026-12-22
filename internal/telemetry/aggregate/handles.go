@@ -172,7 +172,7 @@ func newHandleSet(g *group) handleSet {
 				hs[i] = &counterH{i: i}
 			}
 		}
-	case layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed:
+	case layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 	}
 	hs.retarget(g)
 	return hs

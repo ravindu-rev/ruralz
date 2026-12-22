@@ -65,6 +65,10 @@ const (
 	ClassUpstream
 	// ClassPolicy families fold per Policy.
 	ClassPolicy
+	// ClassNamed families of Ruralz Control start with a label that names
+	// one of its resources, a Cluster or an Environment: their label sets
+	// come and go with it and never fold.
+	ClassNamed
 )
 
 // Label is one label of a family.
@@ -340,6 +344,22 @@ const (
 	ControlRelayRequestsTotal        = "ruralz_control_relay_requests_total"
 	ControlRelayFetchesTotal         = "ruralz_control_relay_fetches_total"
 	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
+	// GitOps and Rollouts.
+	ControlBuildFailuresTotal     = "ruralz_control_build_failures_total"
+	ControlGitDivergenceSeconds   = "ruralz_control_git_divergence_seconds"
+	ControlRolloutsTotal          = "ruralz_control_rollouts_total"
+	ControlRolloutStateInfo       = "ruralz_control_rollout_state_info"
+	ControlRolloutDurationSeconds = "ruralz_control_rollout_duration_seconds"
+	ControlDriftNodes             = "ruralz_control_drift_nodes"
+	ControlQuarantinedNodes       = "ruralz_control_quarantined_nodes"
+	ControlClusterNodes           = "ruralz_control_cluster_nodes"
+	ControlSchemaSkewNodes        = "ruralz_control_schema_skew_nodes"
+	// The Control Stream.
+	ControlNacksTotal                      = "ruralz_control_nacks_total"
+	ControlEnrollmentsTotal                = "ruralz_control_enrollments_total"
+	ControlConnectedNodes                  = "ruralz_control_connected_nodes"
+	ControlStreamReconnectsTotal           = "ruralz_control_stream_reconnects_total"
+	ControlHeartbeatAggregatesDroppedTotal = "ruralz_control_heartbeat_aggregates_dropped_total"
 )
 
 // RelayKinds returns the kind values of the ruralz_control_relay_*
@@ -362,6 +382,46 @@ func RelayRequestResults() []string { return []string{"served", "refused", "fail
 func RelayFetchResults() []string {
 	return []string{"fetched", "not_found", "denied", "unavailable", "invalid"}
 }
+
+// RolloutStates returns the state values of
+// ruralz_control_rollout_state_info in label order, the Rollout states of
+// foundation pack section 8.3. The last three are the states a Rollout
+// ends in, which ruralz_control_rollouts_total counts.
+func RolloutStates() []string {
+	return []string{"pending", "canary", "progressing", "paused", "complete", "rolled-back", "failed"}
+}
+
+// rolloutEndStates returns the states of RolloutStates a Rollout ends in.
+func rolloutEndStates() []string { return RolloutStates()[4:] }
+
+// RolloutStrategies returns the strategy values of
+// ruralz_control_rollout_duration_seconds in label order, those of
+// Cluster.spec.rollout.strategy.
+func RolloutStrategies() []string { return []string{"all-at-once", "canary"} }
+
+// RolloutSizeClasses returns the size_class values of
+// ruralz_control_rollout_duration_seconds in label order: a Rollout to at
+// most 100 Nodes, to at most 1,000 and to more.
+func RolloutSizeClasses() []string { return []string{"le100", "le1000", "gt1000"} }
+
+// NackKinds returns the kind values of ruralz_control_nacks_total in label
+// order: a NACK that reproduces from its Revision, and one that is retried.
+func NackKinds() []string { return []string{"deterministic", "transient"} }
+
+// DriftKinds returns the kind values of ruralz_control_drift_nodes in label
+// order (docs/architecture/04-control-plane-and-gitops.md "Drift
+// detection").
+func DriftKinds() []string { return []string{"laggard", "lkg", "tampering"} }
+
+// EnrollmentResults returns the result values of
+// ruralz_control_enrollments_total in label order: a certificate was
+// issued, an Enrollment was rejected, and a Node's identity was revoked.
+func EnrollmentResults() []string { return []string{"issued", "rejected", "revoked"} }
+
+// StreamAdmissions returns the result values of
+// ruralz_control_stream_reconnects_total in label order: a Control Stream
+// was accepted, or shed with a time to come back.
+func StreamAdmissions() []string { return []string{"accepted", "shed"} }
 
 // ControlOperations returns the operation registry of the REST API
 // (docs/architecture/04-control-plane-and-gitops.md "API summary"), the
@@ -396,12 +456,18 @@ func ControlAuditActions() []string {
 // ControlLeaderFamilies returns the leader series (L) of ControlFamilies:
 // only the leader exports them, each term anew.
 func ControlLeaderFamilies() []string {
-	return []string{ControlAuditEventsTotal, ControlAuditExportLagEntries}
+	return []string{
+		ControlAuditEventsTotal, ControlAuditExportLagEntries, ControlBuildFailuresTotal, ControlGitDivergenceSeconds,
+		ControlRolloutsTotal, ControlRolloutStateInfo, ControlRolloutDurationSeconds, ControlDriftNodes,
+		ControlQuarantinedNodes, ControlClusterNodes, ControlSchemaSkewNodes, ControlNacksTotal, ControlEnrollmentsTotal,
+	}
 }
 
 // ControlFamilies returns the families only ruralz-control exports, beside
 // ProcessFamilies.
 func ControlFamilies() []Family {
+	cluster := Label{Name: "cluster"}
+	code := Label{Name: "code", Code: true}
 	return []Family{
 		{ControlLeaderInfo, Gauge, BoundsNone, "1", nil, ClassListener, false},
 		{ControlLeaderContactAgeSeconds, Gauge, BoundsNone, "s", nil, ClassListener, false},
@@ -415,6 +481,20 @@ func ControlFamilies() []Family {
 		{ControlRelayRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayRequestResults()}}, ClassListener, false},
 		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
 		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
+		{ControlBuildFailuresTotal, Counter, BoundsNone, "{failures}", []Label{{Name: "environment"}, code}, ClassNamed, false},
+		{ControlGitDivergenceSeconds, Gauge, BoundsNone, "s", []Label{cluster}, ClassNamed, false},
+		{ControlRolloutsTotal, Counter, BoundsNone, "{rollouts}", []Label{cluster, {Name: "state", Values: rolloutEndStates()}}, ClassNamed, false},
+		{ControlRolloutStateInfo, Gauge, BoundsNone, "1", []Label{cluster, {Name: "state", Values: RolloutStates()}}, ClassNamed, false},
+		{ControlRolloutDurationSeconds, Histogram, BoundsControl, "s", []Label{cluster, {Name: "strategy", Values: RolloutStrategies()}, {Name: "size_class", Values: RolloutSizeClasses()}}, ClassNamed, false},
+		{ControlDriftNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster, {Name: "kind", Values: DriftKinds()}}, ClassNamed, false},
+		{ControlQuarantinedNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
+		{ControlClusterNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
+		{ControlSchemaSkewNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
+		{ControlNacksTotal, Counter, BoundsNone, "{nacks}", []Label{cluster, {Name: "kind", Values: NackKinds()}, code}, ClassNamed, false},
+		{ControlEnrollmentsTotal, Counter, BoundsNone, "{enrollments}", []Label{{Name: "result", Values: EnrollmentResults()}}, ClassListener, false},
+		{ControlConnectedNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
+		{ControlStreamReconnectsTotal, Counter, BoundsNone, "{reconnects}", []Label{{Name: "result", Values: StreamAdmissions()}}, ClassListener, false},
+		{ControlHeartbeatAggregatesDroppedTotal, Counter, BoundsNone, "{aggregates}", nil, ClassListener, false},
 	}
 }
 

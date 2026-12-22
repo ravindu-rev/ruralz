@@ -283,7 +283,7 @@ func New(o Options) (*Registry, error) {
 	}
 	for _, name := range o.LeaderOnly {
 		f := r.byName[name]
-		if f == nil || f.role != roleNode || len(f.fixed) != 1 {
+		if f == nil || (f.layout != layoutNamed && (f.role != roleNode || len(f.fixed) != 1)) {
 			return nil, fmt.Errorf("%w: leader-only %s is not a Node-wide family", errCatalog, name)
 		}
 		f.hidden = true
@@ -348,7 +348,7 @@ func (r *Registry) buildNode() error {
 			continue
 		}
 		switch f.layout {
-		case layoutRevisionInfo, layoutInfo, layoutComputed:
+		case layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 			continue
 		case layoutValues, layoutResultCode, layoutCode:
 		case layoutStatus, layoutListenerRequests, layoutAttempts:
@@ -547,7 +547,8 @@ func (r *Registry) Gauge(name string, values ...string) (emit.Gauge, error) {
 // Lead starts a leadership term of the leader-only families names
 // (docs/architecture/10-observability.md "Control plane observability"):
 // each is exported again, its series anew at 0 with the term's start
-// time, and the handles already returned record into them.
+// time, and the handles already returned record into them. A named family
+// starts the term without a label set.
 func (r *Registry) Lead(names ...string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -556,6 +557,10 @@ func (r *Registry) Lead(names ...string) error {
 		f, err := r.leaderFamily(name)
 		if err != nil {
 			return err
+		}
+		if f.layout == layoutNamed {
+			f.named, f.hidden = nil, false
+			continue
 		}
 		old := f.fixed[0]
 		g := r.newGroup(f, groupSpec{key: old.key, striped: old.striped, start: now})
@@ -584,14 +589,14 @@ func (r *Registry) Unlead(names ...string) error {
 	return nil
 }
 
-// leaderFamily resolves a Node-wide family for Lead and Unlead; r.mu is
-// held.
+// leaderFamily resolves a Node-wide or a named family for Lead and Unlead;
+// r.mu is held.
 func (r *Registry) leaderFamily(name string) (*family, error) {
 	f := r.byName[name]
 	if f == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownFamily, name)
 	}
-	if f.role != roleNode || len(f.fixed) != 1 || f.layout != layoutValues {
+	if f.layout != layoutNamed && (f.role != roleNode || len(f.fixed) != 1 || f.layout != layoutValues) {
 		return nil, fmt.Errorf("%w: %s", ErrNotNodeFamily, name)
 	}
 	return f, nil
