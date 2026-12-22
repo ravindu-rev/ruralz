@@ -411,6 +411,30 @@ describe("a stolen key", () => {
     await dialogOf("Upload an anchor set");
   });
 
+  test.each([
+    [
+      "Ruralz Control no longer holds",
+      "sha256:222222222222… not held anymore, and still trusted by Nodes",
+    ],
+    ["an earlier set dropped", "A key that an earlier anchor set dropped"],
+  ])("that %s is refused from its theft on", async (_, label) => {
+    const { user } = keys(trustOf({ anchorSet: anchorSetOf("21") }));
+    await user.click(await screen.findByRole("button", { name: "Remove a stolen key" }));
+    const dialog = await dialogOf("Remove a stolen key");
+    await user.click(dialog.getByLabelText(label));
+    fireEvent.change(dialog.getByLabelText("Stolen since"), {
+      target: { value: "2026-12-20T08:30" },
+    });
+    await user.click(dialog.getByRole("button", { name: "Download the set to sign" }));
+    expect((await savedFiles()).map(({ value }) => value)).toEqual([
+      {
+        onlineKeys: [keyOf("1")],
+        serverCaFingerprint: serverCa,
+        compromisedSince: new Date("2026-12-20T08:30").toISOString(),
+      },
+    ]);
+  });
+
   test("cannot be every key, nor stolen in the time to come", async () => {
     const { user } = keys();
     await user.click(await screen.findByRole("button", { name: "Remove a stolen key" }));

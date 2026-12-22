@@ -11,7 +11,10 @@ import { Choices, Form, TextField } from "../../ui/Form";
 import { fromLocalInput, localText } from "../../ui/timeText";
 import { SignAnchorSet, saveAnchorSet } from "./AnchorSets";
 import { keyStates } from "./keyStates";
-import { withoutKeys } from "./trust";
+import { keysOf, withoutKeys } from "./trust";
+
+/** The choice of a key that no anchor set names anymore. */
+const dropped = "dropped";
 
 interface RemovalProps {
   readonly trust: Trust;
@@ -29,9 +32,25 @@ export function Removal({ trust, next, onUpload, onClose }: RemovalProps) {
   const [since, setSince] = useState("");
   const [saved, setSaved] = useState(false);
   const at = fromLocalInput(since);
-  const held = trust.onlineKeys.filter((key) =>
-    next.onlineKeys.some(({ keyId }) => keyId === key.keyId),
-  );
+  const stay = keysOf(next);
+  const choices = [
+    ...trust.onlineKeys
+      .filter(({ keyId }) => stay.has(keyId))
+      .toReversed()
+      .map(({ keyId, state, created }) => ({
+        value: keyId,
+        text: `${digestText(keyId)} ${keyStates[state].text.toLowerCase()}, created ${localText(Date.parse(created))}`,
+      })),
+    // Nodes trust a key that retired until the next anchor set, which leaves it out in any case.
+    ...[...keysOf(trust.anchorSet)]
+      .filter((keyId) => !stay.has(keyId))
+      .map((keyId) => ({
+        value: keyId,
+        text: `${digestText(keyId)} not held anymore, and still trusted by Nodes`,
+      })),
+    // Since when it was stolen counts for every key that the set does not list.
+    { value: dropped, text: "A key that an earlier anchor set dropped" },
+  ];
   if (saved) {
     return (
       <Dialog title="Remove a stolen key" onClose={onClose} wide>
@@ -56,7 +75,7 @@ export function Removal({ trust, next, onUpload, onClose }: RemovalProps) {
           keys:
             stolen.size === 0
               ? "Choose the stolen key."
-              : stolen.size === held.length
+              : [...stay].every((keyId) => stolen.has(keyId))
                 ? "One key has to stay, to sign with. Rotate the key first."
                 : undefined,
           since:
@@ -80,11 +99,7 @@ export function Removal({ trust, next, onUpload, onClose }: RemovalProps) {
           name="keys"
           label="Stolen keys"
           empty="No key is held."
-          choices={held.toReversed().map(({ keyId, state, created }) => ({
-            value: keyId,
-            text: `${digestText(keyId)} ${keyStates[state].text.toLowerCase()}, created ${localText(Date.parse(created))}`,
-            refusal: undefined,
-          }))}
+          choices={choices.map((choice) => ({ ...choice, refusal: undefined }))}
           chosen={stolen}
           onChange={setStolen}
         />
