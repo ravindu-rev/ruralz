@@ -1,0 +1,104 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration && linux
+
+package topologies_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync/atomic"
+	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/loadgen"
+	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
+)
+
+// loadRate is how many requests a second the clients of a Cluster send,
+// enough for every gate of a Rollout, whose window passes brisk, to count
+// the 200 requests it needs on one Node of three.
+const loadRate = 180
+
+// load is what the clients of a Cluster send while a scenario changes it:
+// each request to the next Node in turn, as a balancer in front of them
+// spreads their connections.
+type load struct {
+	cancel context.CancelFunc
+	gen    *loadgen.Generator
+	key    string
+	nodes  atomic.Pointer[[]loadgen.Target]
+	next   atomic.Uint64
+	// made are the targets to close, one for each Node it was sent to.
+	made map[*topology.Node]*loadgen.HTTPTarget
+}
+
+// startLoad sends requests for the orders of the Consumer with key to the
+// nodes until the load is stopped.
+func startLoad(t *testing.T, key string, nodes ...*topology.Node) *load {
+	t.Helper()
+	l := &load{key: key, made: map[*topology.Node]*loadgen.HTTPTarget{}}
+	l.over(t, nodes...)
+	ctx, cancel := context.WithCancel(context.Background())
+	gen, err := loadgen.Start(ctx, l, loadgen.Config{Rate: loadRate})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	l.cancel, l.gen = cancel, gen
+	t.Cleanup(func() { // after a failure; stop has done it otherwise
+		cancel()
+		_, _ = gen.Wait()
+	})
+	return l
+}
+
+// Do sends one request.
+func (l *load) Do(ctx context.Context) loadgen.Response {
+	nodes := *l.nodes.Load()
+	return nodes[l.next.Add(1)%uint64(len(nodes))].Do(ctx)
+}
+
+// over changes the Nodes that the balancer sends to, as its health checks
+// do before a Node stops and after it is ready.
+func (l *load) over(t *testing.T, nodes ...*topology.Node) {
+	t.Helper()
+	list := make([]loadgen.Target, 0, len(nodes))
+	for _, n := range nodes {
+		target := l.made[n]
+		if target == nil {
+			var err error
+			target, err = loadgen.NewHTTP(loadgen.HTTPConfig{
+				URL: "http://" + n.Host().Port(httpPort) + ordersPath, Header: http.Header{"X-Api-Key": {l.key}}, Connections: 32,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.made[n] = target
+		}
+		list = append(list, target)
+	}
+	l.nodes.Store(&list)
+}
+
+// stop ends the load and fails the test unless every request succeeded.
+func (l *load) stop(t *testing.T) {
+	t.Helper()
+	l.cancel()
+	stats, err := l.gen.Wait()
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("the load ended with %v", err)
+	}
+	for _, target := range l.made {
+		_ = target.Close()
+	}
+	if stats.Outcomes[loadgen.Success] == 0 {
+		t.Error("the load sent no request")
+	}
+	for o, n := range stats.Outcomes {
+		if o := loadgen.Outcome(o); n > 0 && o != loadgen.Success && o != loadgen.Canceled { //nolint:gosec // G115: an index of the outcomes.
+			t.Errorf("%d of %d requests ended with %s: statuses %v, codes %v", n, stats.Offered, o, stats.Statuses, stats.Codes)
+		}
+	}
+}

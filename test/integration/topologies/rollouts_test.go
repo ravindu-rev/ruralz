@@ -1,0 +1,152 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration && linux
+
+package topologies_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"testing"
+	"time"
+)
+
+// The states of a Rollout.
+const (
+	canary     = "canary"
+	complete   = "complete"
+	rolledBack = "rolled-back"
+)
+
+// rollout is a Rollout as GET /api/v1/rollouts lists it.
+type rollout struct {
+	ID         string `json:"id"`
+	Cluster    string `json:"cluster"`
+	Digest     string `json:"digest"`
+	Previous   string `json:"previous"`
+	State      string `json:"state"`
+	Nodes      int    `json:"nodes"`
+	Batches    int    `json:"batches"`
+	Dispatched int    `json:"dispatched"`
+	Code       string `json:"code"`
+	Reason     string `json:"reason"`
+}
+
+// ended reports whether the Rollout changes no more.
+func (o rollout) ended() bool {
+	return slices.Contains([]string{complete, rolledBack, "failed"}, o.State)
+}
+
+// rollouts returns the Rollouts of cluster, newest first.
+func (d *deployment) rollouts(ctx context.Context, cluster string) ([]rollout, error) {
+	var list struct {
+		Rollouts []rollout `json:"rollouts"`
+	}
+	_, err := d.ask(ctx, call{method: http.MethodGet, path: "/api/v1/rollouts?cluster=" + url.QueryEscape(cluster), as: d.admin}, &list)
+	return list.Rollouts, err
+}
+
+// reaches waits until the Rollout of digest to cluster is in state, and
+// returns it. One that ends in another state fails the test.
+func (d *deployment) reaches(t *testing.T, factor time.Duration, cluster, digest, state string) rollout {
+	t.Helper()
+	var found rollout
+	d.r.until(t, factor, fmt.Sprintf("the Rollout of %s to %s is %s", digest, cluster, state), func() error {
+		list, err := d.rollouts(t.Context(), cluster)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(list, func(o rollout) bool { return o.Digest == digest })
+		if i < 0 {
+			return fmt.Errorf("the Rollouts are %+v", list)
+		}
+		if found = list[i]; found.State != state {
+			if found.ended() {
+				t.Fatalf("the Rollout ended as %+v, want %s", found, state)
+			}
+			return fmt.Errorf("it is %+v", found)
+		}
+		return nil
+	})
+	return found
+}
+
+// publishes waits until Ruralz Control publishes a Node count of n for
+// cluster, and every Node had a heartbeat answered with it.
+func (d *deployment) publishes(t *testing.T, cluster string, n int) {
+	t.Helper()
+	d.r.until(t, fast, fmt.Sprintf("the Node count of %s is %d", cluster, n), func() error {
+		var c struct {
+			Count *int `json:"nodeCount"`
+		}
+		if _, err := d.ask(t.Context(), call{method: http.MethodGet, path: "/api/v1/clusters/" + cluster, as: d.admin}, &c); err != nil {
+			return err
+		}
+		if c.Count == nil || *c.Count != n {
+			return fmt.Errorf("it is %v", c.Count)
+		}
+		return nil
+	})
+	d.r.passes(t, 2*heartbeat)
+}
+
+// heartbeat is the time between two heartbeats of a Node.
+const heartbeat = 15 * time.Second
+
+// built is one build of an Environment.
+type built struct {
+	Source struct {
+		Ref string `json:"ref"`
+	} `json:"source"`
+	Digest string `json:"digest"`
+	Code   string `json:"code"`
+	// Retry is set while the build of the same commit is tried again.
+	Retry bool `json:"retry"`
+}
+
+// builds returns the builds of the Environment env, newest first.
+func (d *deployment) builds(ctx context.Context, env string) ([]built, error) {
+	var e struct {
+		Builds []built `json:"builds"`
+	}
+	_, err := d.ask(ctx, call{method: http.MethodGet, path: "/api/v1/environments/" + env, as: d.admin}, &e)
+	return e.Builds, err
+}
+
+// revision waits until the deployment has built commit for the Environment
+// env, and returns the digest of the Revision.
+func (d *deployment) revision(t *testing.T, env, commit string) string {
+	t.Helper()
+	b := d.build(t, env, commit)
+	if b.Digest == "" {
+		t.Fatalf("the build of %s for %s failed with %s", commit, env, b.Code)
+	}
+	return b.Digest
+}
+
+// build waits until the deployment has built commit for the Environment
+// env, or refused it for good, and returns the build. Time runs as it does
+// meanwhile: the build runs the Plugins of a Bundle, which has a limit.
+func (d *deployment) build(t *testing.T, env, commit string) built {
+	t.Helper()
+	var found built
+	d.r.until(t, realTime, fmt.Sprintf("%s has a build of %s", env, commit), func() error {
+		list, err := d.builds(t.Context(), env)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(list, func(b built) bool {
+			return b.Source.Ref == commit && (b.Digest != "" || b.Code != "" && !b.Retry)
+		})
+		if i < 0 {
+			return fmt.Errorf("the builds are %+v", list)
+		}
+		found = list[i]
+		return nil
+	})
+	return found
+}
