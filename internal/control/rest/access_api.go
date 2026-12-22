@@ -20,15 +20,16 @@ func documentResource() resource {
 	}
 }
 
-// sessionResource is signing in and out.
+// sessionResource is signing in and out, and who a request acts as.
 func sessionResource() resource {
 	return resource{
 		operations: []Operation{
 			{Name: "session.create", Method: http.MethodPost, Path: "/api/v1/session", Placing: Leader, Public: true},
 			{Name: "session.delete", Method: http.MethodDelete, Path: "/api/v1/session", Placing: Leader},
+			{Name: "session.get", Method: http.MethodGet, Path: "/api/v1/session"},
 		},
 		handlers: func(s *Server) map[string]handler {
-			return map[string]handler{"session.create": s.createSession, "session.delete": s.deleteSession}
+			return map[string]handler{"session.create": s.createSession, "session.delete": s.deleteSession, "session.get": s.getSession}
 		},
 	}
 }
@@ -125,6 +126,29 @@ func (s *Server) deleteSession(w http.ResponseWriter, req *request) error {
 	http.SetCookie(w, &http.Cookie{Name: CookieCSRF, Value: "", Path: "/", MaxAge: -1, Secure: true, SameSite: http.SameSiteStrictMode}) //nolint:gosec // G124: clears the double-submit CSRF cookie.
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// principalView is who a request acts as: the kind of its credential,
+// the user, the grants in effect, the operations an API token is limited
+// to, and when the credential ends.
+type principalView struct {
+	Kind       string         `json:"kind"`
+	User       string         `json:"user"`
+	Grants     []access.Grant `json:"grants"`
+	Operations []string       `json:"operations,omitempty"`
+	Expires    time.Time      `json:"expires,omitzero"`
+}
+
+// getSession answers any session or API token with its own user and
+// grants, which need no role: Ruralz Console offers what they allow,
+// while every operation still checks its own role.
+func (s *Server) getSession(w http.ResponseWriter, req *request) error {
+	p := req.principal
+	v := principalView{Kind: p.Kind, User: p.User, Grants: p.Grants, Operations: p.Operations, Expires: p.Expires}
+	if v.Grants == nil {
+		v.Grants = []access.Grant{}
+	}
+	return writeJSON(w, http.StatusOK, v)
 }
 
 // getAccess lists users, bindings and API tokens.

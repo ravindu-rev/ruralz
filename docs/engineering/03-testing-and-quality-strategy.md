@@ -6,7 +6,7 @@ This document fixes how Ruralz proves code matches design: unit tests, property 
 
 ## Scope and non-goals
 
-In scope: tests for `ruralzd` (Ruralz Gateway), `ruralz-control` (Ruralz Control), the `ruralz` CLI, the Plugin Development Kits (PDKs) and the Bundle schema, and the pipeline jobs that run them, under the [foundation pack](../_meta/foundation-pack.md) and P10 ([Vision](../vision/01-vision-and-positioning.md#principles)).
+In scope: tests for `ruralzd` (Ruralz Gateway), `ruralz-control` (Ruralz Control), Ruralz Console, the `ruralz` CLI, the Plugin Development Kits (PDKs) and the Bundle schema, and the pipeline jobs that run them, under the [foundation pack](../_meta/foundation-pack.md) and P10 ([Vision](../vision/01-vision-and-positioning.md#principles)).
 
 Non-goals, owned elsewhere: limit values (their owning documents, such as [Bounded resources](../architecture/03-data-plane.md#bounded-resources)); signing and skew ([Release, versioning and compatibility](04-release-versioning-and-compatibility.md)); the CI jobs' make targets and the Ruralz Console toolchain ([Repository layout](02-repository-layout-and-conventions.md#ci-stages)); the threat model ([Security and identity](../architecture/08-security-and-identity.md)); the `ruralz test run` case format ([CLI and API surface](../reference/01-cli-and-api-surface.md)).
 
@@ -23,11 +23,12 @@ A defect found in a higher layer MUST add a regression test at the lowest layer 
 | Integration | Local `redis-server`; testcontainers-go v0.44.x; built binaries on the [process harness](#process-harness) | Every State Store Policy type and messaging protocol: 100% (target) | `integration` | M1 |
 | Conformance | The three [suites](#conformance-suites) | 100% of cases (target) | `unit` for untagged cases; `integration` | M1; the rest Planned (M2) to Planned (M4) |
 | Study | `test/study`: a library's behavior the design relies on, measured as tests, such as the gRPC and GraphQL study (R-1); binary growth from size probes under `integration` | Every measurement a design document states: 100% (target) | `unit`; `integration` for size | Planned (M2) |
+| Ruralz Console | Vitest with Testing Library in jsdom, against a [fake Ruralz Control](#ruralz-console-tests) | 90% statement coverage; every screen (target) | `console` | Planned (M2) |
 | Security scanning | `govulncheck`, depgate, golangci-lint, the no-license-check scan, `buf breaking` | Zero reachable vulnerabilities (target) | `ci`; the no-license-check scan in `unit` | M0; `buf breaking` Planned (M2) |
 
 ### PR pipeline
 
-One workflow, the PR pipeline, runs on every pull request to `main`, with no path filter. Its jobs run in order, each once the one before passed: `ci` runs golangci-lint with the repository's `.golangci.yml`, also on the Go PDK and the Go example Plugins, `cargo fmt` and `cargo clippy` on the Rust workspaces, actionlint on the workflows, the [buf rules](02-repository-layout-and-conventions.md#buf-rules) checks (format, lint, breaking changes and the generated protobuf code), Planned (M2), the DCO sign-off check of the pull request's own non-merge commits, Dependabot's exempt, `go mod verify`, govulncheck and depgate, also over the crates the Rust PDK ships; `unit` runs `go test -race -shuffle=on ./...` with cgo, then `CGO_ENABLED=0 go test -shuffle=on ./...`, on the module and the Go PDK, then the Rust PDK's `cargo test`; `integration` runs `go test -race -tags integration ./...` on Ubuntu with a local `redis-server`, the runner's Docker for the testcontainers cases, and TinyGo and Rust for the Plugin ABI suite. A fourth job, `console`, Planned (M2), runs `make console`, the [Ruralz Console toolchain](02-repository-layout-and-conventions.md#ruralz-console-toolchain). A last job, `pr`, needs every other job and is the one required status check. [CI stages](02-repository-layout-and-conventions.md#ci-stages) owns the workflow and its make targets.
+One workflow, the PR pipeline, runs on every pull request to `main`, with no path filter. Its jobs run in order, each once the one before passed: `ci` runs golangci-lint with the repository's `.golangci.yml`, also on the Go PDK and the Go example Plugins, `cargo fmt` and `cargo clippy` on the Rust workspaces, actionlint on the workflows, the [buf rules](02-repository-layout-and-conventions.md#buf-rules) checks (format, lint, breaking changes and the generated protobuf code), Planned (M2), the DCO sign-off check of the pull request's own non-merge commits, Dependabot's exempt, `go mod verify`, govulncheck and depgate, also over the crates the Rust PDK ships; `unit` runs `go test -race -shuffle=on ./...` with cgo, then `CGO_ENABLED=0 go test -shuffle=on ./...`, on the module and the Go PDK, then the Rust PDK's `cargo test`; `integration` runs `go test -race -tags integration ./...` on Ubuntu with a local `redis-server`, the runner's Docker for the testcontainers cases, and TinyGo and Rust for the Plugin ABI suite. A fourth job, `console`, Planned (M2), starts beside `unit` and runs `make console`, the [Ruralz Console toolchain](02-repository-layout-and-conventions.md#ruralz-console-toolchain). A last job, `pr`, needs every other job and is the one required status check. [CI stages](02-repository-layout-and-conventions.md#ci-stages) owns the workflow and its make targets.
 
 Every push to `main` runs the same pipeline again on the merged commit, through `workflow_call`, and the release flow tags, builds and publishes that commit only after it passed and only when its commits call for a release ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)).
 
@@ -39,6 +40,8 @@ flowchart LR
     ci --> unit["unit: race tests with cgo, then CGO_ENABLED=0"]
     unit --> integ["integration: tag integration, redis-server, Docker, PDK toolchains"]
     integ --> req["pr: the one required check"]
+    ci --> cons["console: Ruralz Console toolchain, Planned (M2)"]
+    cons --> req
     req --> merge["Merge to main"]
     merge --> again["Release: the PR pipeline on the main commit"]
     again --> pub["Tag, build, sign and publish when the commits call for a release"]
@@ -139,6 +142,15 @@ The golden corpus, under `test/conformance/config/`, pins what the configuration
 Each entry renders `-` and every Environment of its `environments.yaml`, and pins every output above for each render: every Route's `--effective` table, and the diff between consecutive renders, `-` to the first Environment, then each Environment to the next in file order. A diff entry pins the diff from `from/` to `to/`. The Configuration model's [diff example](../architecture/02-configuration-model.md#diff-semantics) is such an entry, its `to/` the example Bundle and its `from/` the earlier state that example describes, both rendered for `prod`, and a test holds the example's text block equal to its text output and its JSON block, compacted, to its compacted JSON output.
 
 Entries are append-only, and an entry's inputs never change: a changed example Bundle becomes a new entry, `<example>-<k>` with `k` counting from 1, and a test holds the highest-numbered entry of each example equal to its Bundle's files under `examples/`, its configuration and `.ruralzignore` files, so no other file beside them is an input. Outputs are kept per schema level ([Versioned surfaces](04-release-versioning-and-compatibility.md#versioned-surfaces)): a change that alters an output ships as a new level, whose `level-<n>/` directories are added beside the earlier levels' unchanged bytes, and the tests run every entry at every level inside the skew window. Only `go test ./test/conformance/config -run Golden -update` regenerates the corpus; it adds entries and levels, and refuses to rewrite or delete a file that the newest release tag holds; before the first release no file is held.
+
+### Ruralz Console tests
+
+Ruralz Console's tests, Planned (M2), run in Vitest beside the code they test, in `make console` ([Ruralz Console toolchain](02-repository-layout-and-conventions.md#ruralz-console-toolchain)), and keep the [test conventions](#test-conventions): shuffled, hermetic, and a named case for every requirement and every bug.
+
+- **A fake Ruralz Control.** The API client and the screens run against a fake `fetch` that reads the operation table generated from the OpenAPI document. It refuses, as Ruralz Control does, a request without the session, the CSRF header, the role on its scope or an unused step-up code, and the type checker holds its answers to the document, so a screen that asks for more than its user may do, or expects another answer, fails.
+- **A controlled browser.** Tests set the time, the window's width and whether the tab is hidden; polling, backoff and the idle sign-out run on fake timers.
+- **Accessibility.** Tests find each control by its role and name, as assistive technology does, check where the focus goes, and compute the contrast of the theme's color pairs, light and dark, against WCAG 2.2 AA ([source](https://www.w3.org/TR/WCAG22/#contrast-minimum)).
+- **The build as served.** The Go tests of `internal/console` read the files of the Vite build through the handler, with its [headers](../architecture/04-control-plane-and-gitops.md#serving-ruralz-console).
 
 ## Integration tests
 
@@ -340,4 +352,3 @@ Fixtures follow provider documentation; unconfirmed placements and live checks a
 |---|---|---|---|---|
 | OQ-testing-and-quality-strategy-6 | Which external frame-level HTTP/2 and HTTP/3 suites join the protocol suite beside its Ruralz-written frame cases? | (a) Research, then adoption; (b) None: Ruralz frame cases only | multi-protocol | Yes, for the M3 protocol suite |
 | OQ-testing-and-quality-strategy-7 | Where does `usage` sit in `mistral` stream chunks, is `gemini` `usageMetadata` on every chunk, and should a job check the mock against live providers? | (a) Documentation fixtures only (current); (b) a scheduled job with Revington-funded keys; (c) community reports | ai-llm-gateway | Yes, for the M3 `mistral` and `gemini` fixtures |
-| OQ-testing-and-quality-strategy-9 | Which tools and coverage target apply to Ruralz Console? | (a) Chosen with its toolchain; (b) browser end-to-end tests only | repository-layout-and-conventions | No |

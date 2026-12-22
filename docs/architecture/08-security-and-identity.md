@@ -600,7 +600,7 @@ Ruralz Control delivers one signed revocation list to every Node of a Cluster ov
 - **Expiry.** A `jti` entry MUST carry the token's `exp`, capped at the maximum lifetime, and expires then; a cut-off expires after that lifetime and meanwhile refuses the subject's tokens without `iat`.
 - **Keys.** A `kid` entry never expires on its own, because a leaked key keeps minting fresh tokens. Nodes refuse to load a revoked (issuer, `kid`) from any JWKS fetch and report whether the issuer still serves it; while any Node sees it served, the Cluster is degraded and alerts. An operator MAY remove the entry; Ruralz Control collects it only after no Node has seen the key in that issuer's JWKS for the 6-hour key clamp plus the maximum lifetime, 30 hours (target). Both emit `credential.revoked`.
 - **Cap.** 100,000 entries per Cluster (target), 1,000 of them reserved for `kid` entries (target), alerting at 80% (target); at the cap a new entry is refused with RZ-CP-022 and audited. Tombstoning relieves API-key entries; replacing a subject's `jti` entries with one cut-off relieves the rest.
-- **Quorum loss.** A revoked session keeps reading until it expires, at most 12 hours (target).
+- **Quorum loss.** A revoked session keeps reading until it expires, at most 8 hours (target).
 - **Persistence.** A Control-mode Node persists the signed entries and high-water mark it holds under `${RURALZ_DATA_DIR}` (pack 8.11) and verifies them again when it reads them back at boot, so a restart while detached keeps enforcing them; until the Control Stream returns, the read-back mark ages into `revocation_sequence_gap`. A file-mode Node reads `RURALZ_REVOCATION_FILE` at boot.
 
 ## Plugin sandbox

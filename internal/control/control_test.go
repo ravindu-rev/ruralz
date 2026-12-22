@@ -221,6 +221,13 @@ func (n *node) issued() bool {
 // leads reports whether the replica leads past its Barrier.
 func (n *node) leads() bool { return n.r.store.LeaderInfo() == 1 }
 
+// credentialed reports whether the first serve recorded the bootstrap
+// credential, whose file it writes before.
+func (n *node) credentialed() bool {
+	has, err := n.r.access.HasBootstrap()
+	return err == nil && has
+}
+
 // auditActions returns the committed audit entries' actions and digests.
 func (n *node) audits() []audit.Entry {
 	var out []audit.Entry
@@ -277,7 +284,9 @@ func (h *harness) firstServe(extra string) *node {
 			h.t.Logf("replica log:\n%s", n.out.String())
 		}
 	})
-	waitFor(h.t, "the first replica to lead with its certificates", func() bool { return n.leads() && n.issued() })
+	waitFor(h.t, "the first replica to lead with its certificates and its bootstrap credential", func() bool {
+		return n.leads() && n.issued() && n.credentialed()
+	})
 	return n
 }
 

@@ -5,7 +5,7 @@
 # docs/engineering/02-repository-layout-and-conventions.md, "CI stages")
 # runs these targets, and `make help` lists them. Before opening a pull
 # request run what it runs:
-#   make lint dco supply-chain test integration
+#   make lint dco supply-chain test integration console
 # make integration needs a local redis-server, and Docker for the State
 # Store container kinds. make lint, test, supply-chain and integration, and
 # make generate and the release targets, also need rustup, which installs
@@ -32,6 +32,8 @@ PROMTOOL := $(BIN)/promtool
 COSIGN := $(BIN)/cosign
 SYFT := $(BIN)/syft
 TINYGO := $(BIN)/tinygo
+NODE := $(BIN)/node
+PNPM := $(BIN)/pnpm
 
 # The Go PDK, a module of its own.
 GO_PDK := sdk/go
@@ -138,13 +140,13 @@ export NOTES_FROM NOTES_TO
 TEST_FLAGS ?=
 
 .PHONY: help tools lint fmt dco generate build test supply-chain integration \
-	release-dry-run release release-binaries release-image release-package \
+	console release-dry-run release release-binaries release-image release-package \
 	release-pdk clean
 
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) ## Install the pinned, checksum-verified developer tools into bin/
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) ## Install the pinned, checksum-verified developer tools into bin/
 
 $(GOLANGCI_LINT): scripts/install-tools.sh
 	bash scripts/install-tools.sh golangci-lint
@@ -184,6 +186,12 @@ $(COSIGN): scripts/install-tools.sh
 $(TINYGO): scripts/install-tools.sh
 	bash scripts/install-tools.sh tinygo
 
+$(NODE): scripts/install-tools.sh
+	bash scripts/install-tools.sh node
+
+$(PNPM): scripts/install-tools.sh
+	bash scripts/install-tools.sh pnpm
+
 lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate
 	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) fmt --diff ./...
@@ -214,16 +222,17 @@ dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main
 	go run ./internal/tool/commitcheck dco -range "$$DCO_RANGE"
 
 # Generated trees: the JSON Schema and the served-feature table
-# (schemagen), and the alert rules and dashboards generated from the
-# telemetry catalog (telemetrygen), whose stale copies the unit tests fail
-# on; the protobuf code, whose stale copy make lint fails on; and the legal
+# (schemagen), the alert rules and dashboards generated from the telemetry
+# catalog (telemetrygen), and the REST API's types and operations in Ruralz
+# Console (consolegen), whose stale copies the unit tests fail on; the
+# protobuf code, whose stale copy make lint fails on; and the legal
 # files each Plugin PDK publishes, the repository's LICENSE and depgate's
 # NOTICE and THIRD_PARTY_LICENSES, whose stale copies the unit tests and
 # make supply-chain fail on.
 PDK_LEGAL := $(foreach pdk,$(GO_PDK) $(RUST_PDK),$(addprefix $(pdk)/,LICENSE NOTICE THIRD_PARTY_LICENSES))
-GENERATED := api/schema/ruralz internal/config/registry/planned_gen.go deploy/grafana $(PROTO_GENERATED) $(PDK_LEGAL)
+GENERATED := api/schema/ruralz internal/config/registry/planned_gen.go deploy/grafana console/src/api/schema.gen.ts $(PROTO_GENERATED) $(PDK_LEGAL)
 
-generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
+generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, Ruralz Console's REST types, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
 	go generate ./...
 	go run ./internal/tool/bufcheck generate -write -buf $(BUF) $(addprefix -out ,$(PROTO_OUT))
 	rm -rf $(DIST)/pdk-notices
@@ -277,6 +286,23 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 integration: $(PROMTOOL) $(COSIGN) $(TINYGO) ## Integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests and the cosign interoperability test
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
+# Ruralz Console (docs/engineering/02-repository-layout-and-conventions.md,
+# "Ruralz Console toolchain"). The pinned Node.js of bin/ comes first on
+# PATH, where pnpm finds it for the tools it runs. The build overwrites the
+# committed placeholder page in internal/console/dist, which make clean
+# puts back.
+RUN_PNPM := PATH="$(BIN):$$PATH" $(PNPM) --dir console
+
+console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the licenses of the npm packages it ships (G2), tsc, ESLint, the Prettier check, Vitest, the Vite build into internal/console/dist/ and the test of its Go handler over that build
+	$(RUN_PNPM) install --frozen-lockfile
+	$(RUN_PNPM) licenses list --prod --json | go run ./internal/tool/depgate -pnpm -
+	$(RUN_PNPM) exec tsc --noEmit
+	$(RUN_PNPM) exec eslint --max-warnings 0 .
+	$(RUN_PNPM) exec prettier --check .
+	$(RUN_PNPM) exec vitest run
+	$(RUN_PNPM) exec vite build
+	go test ./internal/console
+
 # The release (docs/engineering/04-release-versioning-and-compatibility.md,
 # "Packaging and audit"), in three parts that release-dry-run and release
 # run in order, or one of them with RELEASE_PART:
@@ -323,8 +349,9 @@ release: ## The release build of release-build.yml: the dry run's steps with the
 
 # The binaries of step 1. Once Ruralz Console exists, ruralz-control embeds
 # its production build and lists its npm packages in its notices, so a
-# Console without pnpm fails here instead of shipping without them. make
-# console writes the build over the committed placeholder CONSOLE_INDEX, so
+# Console that does not build, or whose packages the pinned pnpm cannot
+# list, fails here instead of shipping without either. make console writes
+# the build over the committed placeholder CONSOLE_INDEX, so
 # Go would stamp every binary as built from a modified checkout, which
 # releasekit package refuses for a release: the build runs with a copy of
 # the Git index that skips that one file, any other change still showing,
@@ -332,13 +359,11 @@ release: ## The release build of release-build.yml: the dry run's steps with the
 release-binaries:
 	rm -rf $(DIST)/console-build $(CONSOLE_LICENSES)
 	if [[ -f console/package.json ]]; then \
-		export PATH="$(BIN):$$PATH"; \
 		mkdir -p $(DIST)/console-build; \
 		cp -p $(CONSOLE_INDEX) $(DIST)/console-build/index.html; \
 		trap 'cp -p $(DIST)/console-build/index.html $(CONSOLE_INDEX)' EXIT; \
 		$(MAKE) --no-print-directory console; \
-		if ! command -v pnpm >/dev/null; then echo "release: console/ exists and pnpm is not on PATH: the notices of ruralz-control list the packages of Ruralz Console" >&2; exit 1; fi; \
-		pnpm --dir console licenses list --prod --json >$(CONSOLE_LICENSES); \
+		$(RUN_PNPM) licenses list --prod --json >$(CONSOLE_LICENSES); \
 		cp "$$(git rev-parse --git-path index)" $(DIST)/console-build/index; \
 		export GIT_INDEX_FILE=$(DIST)/console-build/index; \
 		git update-index --skip-worktree $(CONSOLE_INDEX); \
@@ -445,5 +470,6 @@ release-pdk:
 		go run ./internal/tool/releasekit publish-crate -check -crate "$${crates[0]}"; \
 	fi
 
-clean: ## Remove build output
-	rm -rf $(DIST)
+clean: ## Remove build output, Ruralz Console's included, whose placeholder page it puts back
+	rm -rf $(DIST) internal/console/dist/assets
+	git checkout --quiet -- internal/console/dist/index.html

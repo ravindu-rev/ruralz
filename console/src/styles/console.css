@@ -1,0 +1,943 @@
+/*
+ * Copyright 2026 Revington
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The one sheet of Ruralz Console, dense and plain: every color, font and
+ * distance comes from tokens.css.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  /* Keeps a focused control clear of the message at the top. */
+  scroll-padding-top: 4rem;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 0.875rem/1.45 var(--font);
+  text-size-adjust: 100%;
+}
+
+h1,
+h2,
+p,
+ul,
+dl,
+dd,
+fieldset {
+  margin: 0;
+  padding: 0;
+}
+
+h1 {
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+h2 {
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+ul {
+  padding-inline-start: 1.25rem;
+}
+
+code,
+.code {
+  font-family: var(--code);
+  font-size: 0.8125rem;
+}
+
+code {
+  overflow-wrap: anywhere;
+}
+
+a {
+  color: var(--accent);
+}
+
+a:hover {
+  color: var(--accent-strong);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+h1:focus,
+main:focus,
+fieldset:focus {
+  outline: none;
+}
+
+/* Text for assistive technology only. */
+.hidden,
+.table > caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The frame: a header, the navigation and the screen. */
+
+.skip {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 2;
+  padding: calc(2 * var(--step)) calc(3 * var(--step));
+  background: var(--surface);
+  transform: translateY(-120%);
+}
+
+.skip:focus {
+  transform: none;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--step));
+  min-height: 2.75rem;
+  padding: var(--step) calc(4 * var(--step));
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.brand {
+  font-weight: 600;
+}
+
+.header .menu {
+  display: none;
+}
+
+.header .user {
+  margin-inline-start: auto;
+}
+
+.popover {
+  inset: 2.75rem calc(4 * var(--step)) auto auto;
+  width: min(22rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 4rem);
+  margin: 0;
+  padding: calc(3 * var(--step));
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.popover .facts {
+  margin-bottom: calc(3 * var(--step));
+}
+
+.body {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  align-items: start;
+  max-width: 100rem;
+}
+
+.screens {
+  padding: calc(4 * var(--step)) calc(2 * var(--step));
+}
+
+.screens h2 {
+  padding: calc(4 * var(--step)) calc(2 * var(--step)) var(--step);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.screens ul {
+  padding: 0;
+  list-style: none;
+}
+
+.screens a {
+  display: block;
+  padding: calc(1.5 * var(--step)) calc(2 * var(--step));
+  border-radius: var(--corner);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.screens a:hover {
+  background: var(--raised);
+}
+
+.screens a[aria-current] {
+  background: var(--raised);
+  box-shadow: inset 3px 0 0 var(--accent);
+  font-weight: 600;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4 * var(--step));
+  min-width: 0;
+  padding: calc(4 * var(--step)) calc(4 * var(--step)) calc(12 * var(--step));
+}
+
+/* An empty live region takes no room. */
+main > [role="status"]:empty {
+  display: none;
+}
+
+.told {
+  position: sticky;
+  top: calc(2 * var(--step));
+  z-index: 1;
+}
+
+.entry {
+  max-width: 30rem;
+  margin: 0 auto;
+  padding-top: 10vh;
+}
+
+/* A screen and its parts. */
+
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--step)) calc(4 * var(--step));
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--step));
+}
+
+.section + .section {
+  padding-top: calc(4 * var(--step));
+  border-top: 1px solid var(--line);
+}
+
+.tabs {
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 calc(4 * var(--step));
+  padding: 0;
+  list-style: none;
+}
+
+.tabs a {
+  display: block;
+  padding: calc(1.5 * var(--step)) 0;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.tabs a:hover {
+  color: var(--accent);
+}
+
+.tabs a[aria-current] {
+  box-shadow: inset 0 -2px 0 var(--accent);
+  font-weight: 600;
+}
+
+.toolbar,
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(2 * var(--step));
+}
+
+/* Buttons. */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.875rem;
+  padding: var(--step) calc(3 * var(--step));
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.button.primary:hover {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+}
+
+.button.danger {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.button.danger:hover {
+  background: var(--bad-back);
+}
+
+.button.quiet {
+  min-height: 1.5rem;
+  padding: 0 var(--step);
+  border-color: transparent;
+  background: none;
+  color: var(--accent);
+}
+
+.button.quiet:hover {
+  background: var(--raised);
+  color: var(--accent-strong);
+}
+
+.button[aria-disabled="true"],
+.button[aria-disabled="true"]:hover {
+  border-color: var(--line);
+  background: var(--raised);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.button.quiet[aria-disabled="true"],
+.button.quiet[aria-disabled="true"]:hover {
+  border-color: transparent;
+  background: none;
+}
+
+.button[aria-busy="true"],
+.button[aria-busy="true"]:hover {
+  cursor: progress;
+}
+
+/* Why a button is off, over what follows it, on focus and under the pointer. */
+.refused {
+  position: relative;
+  display: inline-flex;
+}
+
+.refused .reason {
+  position: absolute;
+  inset: 100% auto auto 0;
+  z-index: 3;
+  display: none;
+  width: max-content;
+  max-width: 16rem;
+  padding: calc(1.5 * var(--step)) calc(2 * var(--step));
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--surface);
+  color: var(--text);
+  text-align: start;
+  white-space: normal;
+}
+
+/* Where buttons stand at the right, it grows to the left. */
+.title .reason,
+.actions .reason {
+  inset: 100% 0 auto auto;
+}
+
+.refused:hover .reason,
+.refused:focus-within .reason {
+  display: block;
+}
+
+.refused[data-dismissed] .reason {
+  display: none;
+}
+
+/* Messages and states. */
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--step) calc(3 * var(--step));
+  padding: calc(2 * var(--step)) calc(3 * var(--step));
+  border: 1px solid;
+  border-inline-start-width: 4px;
+  border-radius: var(--corner);
+  overflow-wrap: anywhere;
+}
+
+.notice > div,
+.notice > span {
+  flex: 1 1 20rem;
+}
+
+.notice.ok {
+  border-color: var(--ok);
+  background: var(--ok-back);
+}
+
+.notice.warn {
+  border-color: var(--warn);
+  background: var(--warn-back);
+}
+
+.notice.bad {
+  border-color: var(--bad);
+  background: var(--bad-back);
+}
+
+.notice.info {
+  border-color: var(--info);
+  background: var(--info-back);
+}
+
+.notice .button {
+  flex: none;
+}
+
+.origin,
+.hint,
+.relative,
+.none,
+.empty,
+.loading {
+  color: var(--muted);
+}
+
+.notice .origin,
+.notice .hint {
+  color: inherit;
+}
+
+.findings,
+.diagnostics,
+.lines {
+  padding: 0;
+  list-style: none;
+}
+
+.findings {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--step));
+}
+
+.relative {
+  white-space: nowrap;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(1.5 * var(--step));
+  white-space: nowrap;
+}
+
+.badge::before {
+  content: "";
+  align-self: center;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+.badge.ok {
+  color: var(--ok);
+}
+
+.badge.warn {
+  color: var(--warn);
+}
+
+.badge.bad {
+  color: var(--bad);
+}
+
+.badge.info {
+  color: var(--info);
+}
+
+.badge.neutral {
+  color: var(--muted);
+}
+
+.loading {
+  animation: appear 0s 0.3s both;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
+
+/* The properties of one thing. */
+
+.facts {
+  display: grid;
+  gap: var(--step);
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: calc(3 * var(--step));
+}
+
+.popover .facts > div {
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  overflow-wrap: anywhere;
+}
+
+.facts dd ul {
+  padding: 0;
+  list-style: none;
+}
+
+/* Tables. */
+
+.table {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-collapse: collapse;
+  background: var(--surface);
+}
+
+.table th,
+.table td {
+  padding: calc(1.5 * var(--step)) calc(2 * var(--step));
+  border-top: 1px solid var(--line);
+  text-align: start;
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
+
+.table thead th {
+  border-top: 0;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.table tbody th {
+  font-weight: 600;
+}
+
+/* Identifiers and times stay whole, and the text around them wraps. */
+.table code,
+.table time > span {
+  white-space: nowrap;
+}
+
+.table time,
+.table .numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.table .numeric {
+  text-align: end;
+}
+
+.table tbody tr:hover {
+  background: var(--page);
+}
+
+.table .actions {
+  width: 1%;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.table .details,
+.table .details:hover,
+.table .open {
+  background: var(--page);
+}
+
+.table .details > td {
+  padding-block: calc(2 * var(--step)) calc(3 * var(--step));
+  border-top: 0;
+}
+
+/* Each row as a block, with the names of the columns before the values. */
+.table.stacked,
+.stacked tbody,
+.stacked tr,
+.stacked tbody th,
+.stacked td {
+  display: block;
+}
+
+.table.stacked {
+  border: 0;
+  background: none;
+}
+
+.stacked thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.stacked tr {
+  position: relative;
+  margin-bottom: calc(2 * var(--step));
+  padding-block: calc(2 * var(--step));
+  border: 1px solid var(--line);
+  border-radius: var(--corner);
+  background: var(--surface);
+}
+
+.stacked tbody th,
+.stacked td[data-name] {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: calc(2 * var(--step));
+  padding-block: calc(0.5 * var(--step));
+  border: 0;
+}
+
+.stacked tbody th::before,
+.stacked td[data-name]::before {
+  content: attr(data-name);
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.table.stacked .numeric {
+  text-align: start;
+}
+
+.table.stacked .actions {
+  display: inline-block;
+  width: auto;
+  padding-block: calc(0.5 * var(--step));
+  border: 0;
+  text-align: start;
+  white-space: normal;
+}
+
+/* A button without a frame lines up with the text above it. */
+.stacked .actions > .button:first-child,
+.stacked .actions > .refused:first-child {
+  margin-inline-start: calc(-1 * var(--step));
+}
+
+/* The reason a button is off goes under the whole block. */
+.stacked .refused {
+  position: static;
+}
+
+.stacked .actions .reason {
+  inset: 100% auto auto 0;
+}
+
+.stacked code,
+.stacked time > span:first-child {
+  white-space: normal;
+}
+
+.stacked tr.open {
+  margin-bottom: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.stacked tr.details {
+  border-top: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+.more {
+  color: var(--muted);
+}
+
+.digest,
+.copy {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0 var(--step);
+}
+
+/* Forms. */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--step));
+}
+
+.field,
+.check {
+  display: flex;
+  flex-direction: column;
+  gap: var(--step);
+}
+
+.field > label,
+legend {
+  font-weight: 600;
+}
+
+input:not([type="checkbox"]),
+select {
+  width: 100%;
+  height: 1.875rem;
+  padding: var(--step) calc(2 * var(--step));
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+input.code {
+  font-family: var(--code);
+}
+
+input[aria-invalid="true"],
+select[aria-invalid="true"] {
+  border-color: var(--bad);
+  box-shadow: inset 0 0 0 1px var(--bad);
+}
+
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  margin: 0.15rem 0 0;
+  accent-color: var(--accent);
+}
+
+.check label {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(2 * var(--step));
+  min-height: 1.5rem;
+}
+
+.check .hint {
+  padding-inline-start: 1.5rem;
+}
+
+.field-error {
+  color: var(--bad);
+}
+
+.search {
+  max-width: 24rem;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: calc(3 * var(--step));
+}
+
+/* Buttons beside fields stand next to the controls, a line of label below the top. */
+.row > .buttons {
+  margin-block-start: calc(1lh + var(--step));
+}
+
+.row > .field {
+  flex: 1 1 11rem;
+  max-width: 24rem;
+}
+
+/* The last field of a line and the buttons after it, which wrap together. */
+.row > .row {
+  flex: 2 1 22rem;
+}
+
+fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--step));
+  min-width: 0;
+  padding: calc(3 * var(--step));
+  border: 1px solid var(--line);
+  border-radius: var(--corner);
+}
+
+legend {
+  padding: 0 var(--step);
+}
+
+.scroll {
+  display: grid;
+  gap: var(--step);
+  max-height: 14rem;
+  overflow: auto;
+}
+
+/* Dialogs. */
+
+.dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: calc(5 * var(--step));
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: calc(2 * var(--corner));
+  background: var(--surface);
+  color: var(--text);
+}
+
+.dialog.wide {
+  width: min(46rem, calc(100vw - 2rem));
+}
+
+.dialog::backdrop {
+  background: var(--shade);
+}
+
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4 * var(--step));
+}
+
+.dialog .buttons {
+  justify-content: flex-end;
+}
+
+.secret {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--step) calc(3 * var(--step));
+  padding: calc(2 * var(--step)) calc(3 * var(--step));
+  border: 1px solid var(--line);
+  border-radius: var(--corner);
+  background: var(--page);
+}
+
+.secret-label {
+  color: var(--muted);
+}
+
+.secret .copy {
+  justify-self: end;
+}
+
+.secret code {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  user-select: all;
+}
+
+.qr {
+  width: 13rem;
+  height: 13rem;
+}
+
+/*
+ * A narrow window: the navigation behind a button, names over their values, and the reason that a
+ * button is off under the whole line of buttons.
+ */
+
+@media (width < 52rem) {
+  .header .menu {
+    display: inline-flex;
+  }
+
+  .body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .screens {
+    display: none;
+    padding-block: calc(2 * var(--step));
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .screens.open {
+    display: block;
+  }
+
+  .facts > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .title,
+  .buttons,
+  .toolbar {
+    position: relative;
+  }
+
+  .title .buttons,
+  .refused {
+    position: static;
+  }
+
+  .title .reason {
+    inset: 100% auto auto 0;
+  }
+}
+
+/* A window for one field a line. */
+@media (width < 40rem) {
+  .row > .field {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .row > .buttons {
+    margin-block-start: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}

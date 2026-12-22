@@ -4,7 +4,8 @@
 # pr: the one pipeline of every pull request to main
 # (docs/engineering/02-repository-layout-and-conventions.md, "CI stages").
 # release.yml runs it again on the main commit it releases, through
-# workflow_call. Its jobs run in order, each after the one before passed:
+# workflow_call. Its jobs run in order, each after the one before passed,
+# with console beside unit:
 #   ci           make lint (golangci-lint with .golangci.yml, gofumpt and
 #                goimports, on the module, the Go PDK and the Go example
 #                Plugins, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned
@@ -17,12 +18,16 @@
 #                PDK ships)
 #   unit         make test: the race tests with cgo, then CGO_ENABLED=0,
 #                of the module and the Go PDK, then the Rust PDK's tests
+#   console      make console: Ruralz Console's frozen pnpm install, its npm
+#                license gate, tsc, ESLint, Prettier, Vitest, its Vite
+#                build and the Go handler's test over that build, with the
+#                pinned Node.js and pnpm it installs
 #   integration  make integration: the integration-tagged tests, with a
 #                local redis-server, the runner's Docker, and both PDKs'
 #                toolchains, which the Plugin ABI suite requires
-# Every job installs the Rust toolchain sdk/rust/rust-toolchain.toml pins
-# with the runner's rustup.
-#   pr           passes only when the three passed; the one required status
+# Every job but console installs the Rust toolchain
+# sdk/rust/rust-toolchain.toml pins with the runner's rustup.
+#   pr           passes only when the four passed; the one required status
 #                check
 # A caller grants contents: read; the pipeline needs no other permission
 # and no secret.
@@ -110,6 +115,20 @@ jobs:
         run: rustup toolchain install
       - run: make test
 
+  console:
+    name: console
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: make console
+
   integration:
     name: integration
     needs: unit
@@ -159,11 +178,11 @@ jobs:
     # never leaves the required check skipped, which GitHub counts as
     # passed.
     if: always()
-    needs: [ci, unit, integration]
+    needs: [ci, unit, console, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: ci, unit and integration passed
+      - name: ci, unit, console and integration passed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

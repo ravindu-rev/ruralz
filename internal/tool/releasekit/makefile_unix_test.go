@@ -17,7 +17,7 @@ import (
 
 // makeFixture is a small repository with the real Makefile, whose recipes
 // run stand-ins for go, cargo, docker, cosign, syft and pnpm that log their
-// command lines.
+// command lines. One whose command line holds the variable FAIL fails.
 type makeFixture struct {
 	t *testing.T
 	// root is the repository, at commit, and bin the stand-ins' directory;
@@ -26,22 +26,17 @@ type makeFixture struct {
 }
 
 // newMakeFixture creates the repository. The recipes find the stand-ins
-// before the machine's tools, and never a pnpm of the machine.
-func newMakeFixture(t *testing.T, standIns ...string) *makeFixture {
+// before the machine's tools.
+func newMakeFixture(t *testing.T) *makeFixture {
 	t.Helper()
 	f := &makeFixture{t: t, root: filepath.Join(t.TempDir(), "repo"), bin: t.TempDir()}
-	dirs := slices.DeleteFunc(filepath.SplitList(os.Getenv("PATH")), func(dir string) bool {
-		_, err := os.Stat(filepath.Join(dir, "pnpm"))
-		return err == nil
-	})
-	f.path = strings.Join(append([]string{f.bin}, dirs...), string(os.PathListSeparator))
-	t.Setenv("PATH", f.path)
+	f.path = f.bin + string(os.PathListSeparator) + os.Getenv("PATH")
 	for _, tool := range []string{"awk", "bash", "git", "make", "sha256sum"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not installed, or only beside a pnpm", tool)
+			t.Skipf("%s not installed", tool)
 		}
 	}
-	for _, tool := range append([]string{"go", "cargo", "docker"}, standIns...) {
+	for _, tool := range []string{"go", "cargo", "docker"} {
 		f.standIn(tool)
 	}
 	writeFile(t, filepath.Join(f.root, "Makefile"), readRepo(t, "Makefile")+f.console())
@@ -60,9 +55,10 @@ func newMakeFixture(t *testing.T, standIns ...string) *makeFixture {
 }
 
 // console is a make console that stands in for the build of Ruralz
-// Console: the last recipe of a target is the one make runs.
+// Console, after which it fails when FAIL says so: the last recipe of a
+// target is the one make runs, with the prerequisites of all.
 func (*makeFixture) console() string {
-	return "\n.PHONY: console\nconsole:\n\techo 'make console' >>log\n\techo built >internal/console/dist/index.html\n"
+	return "\n.PHONY: console\nconsole:\n\techo 'make console' >>log\n\techo built >internal/console/dist/index.html\n\t[[ \"$${FAIL:-}\" != 'make console' ]]\n"
 }
 
 // commitAll commits the repository's files.
@@ -110,6 +106,7 @@ case "$line" in
 esac
 [[ -z "$last" ]] || echo '{}' >"$last"
 echo "$line" >>"$ROOT/log"
+[[ -z "${FAIL:-}" || "$line" != *"$FAIL"* ]]
 `)
 	if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec // The stand-in must be executable.
 		f.t.Fatal(err)
@@ -236,12 +233,13 @@ func TestMakeReleaseImage(t *testing.T) {
 }
 
 // TestMakeReleaseConsole: once Ruralz Console exists, the release builds it
-// before ruralz-control and gives depgate the packages pnpm reports, and
-// without pnpm it fails. The build Ruralz Console leaves in the checkout
-// does not mark the binaries as modified, while any other change does, and
-// the placeholder is back afterwards.
+// before ruralz-control and gives depgate the packages the pinned pnpm of
+// bin/ reports. It fails before the binaries when the Console does not
+// build or pnpm cannot list its packages. The build Ruralz Console leaves
+// in the checkout does not mark the binaries as modified, while any other
+// change does, and the placeholder is back afterwards.
 func TestMakeReleaseConsole(t *testing.T) {
-	f := newMakeFixture(t, "pnpm")
+	f := newMakeFixture(t)
 	index := filepath.Join(f.root, "internal", "console", "dist", "index.html")
 	image := []string{"release-dry-run", "RELEASE_PART=image"}
 	docker := []string{"NO_DOCKER=1"}
@@ -276,16 +274,20 @@ func TestMakeReleaseConsole(t *testing.T) {
 		t.Errorf("the build sees %q, want the changed file alone", status)
 	}
 
-	if err := os.Remove(filepath.Join(f.bin, "pnpm")); err != nil {
-		t.Fatal(err)
-	}
-	got, out := f.make(false, docker, image...)
-	if want := "release: console/ exists and pnpm is not on PATH"; !strings.Contains(out, want) {
-		t.Errorf("without pnpm: %s; want %q", out, want)
-	}
-	wantCommands(t, got, []string{"make console"})
-	if text := string(readBack(t, index)); text != "placeholder\n" {
-		t.Errorf("index.html is %q after a failed build", text)
+	for _, tt := range []struct {
+		name, fail string
+		want       []string
+	}{
+		{"a Console that does not build", "make console", []string{"make console"}},
+		{"packages pnpm cannot list", "pnpm", []string{"make console", "pnpm --dir console licenses list --prod --json"}},
+	} {
+		got, _ := f.make(false, append([]string{"FAIL=" + tt.fail}, docker...), image...)
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: commands %q, want %q", tt.name, got, tt.want)
+		}
+		if text := string(readBack(t, index)); text != "placeholder\n" {
+			t.Errorf("%s: index.html is %q afterwards", tt.name, text)
+		}
 	}
 }
 

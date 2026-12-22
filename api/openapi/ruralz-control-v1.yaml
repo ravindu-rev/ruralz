@@ -71,6 +71,21 @@ paths:
           description: Signed out.
         default:
           $ref: "#/components/responses/Problem"
+    get:
+      operationId: session.get
+      tags: [session]
+      summary: Who the request acts as, a session's user or an API token's, with the grants in effect.
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The principal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Principal"
+        default:
+          $ref: "#/components/responses/Problem"
   /api/v1/access:
     get:
       operationId: access.get
@@ -369,16 +384,32 @@ paths:
           description: Transferred, or a no-op.
         default:
           $ref: "#/components/responses/Problem"
+  /api/v1/replicas/health:
+    get:
+      operationId: replicas.health
+      tags: [replicas]
+      summary: The replicas' health without peer addresses, log indexes or configuration digests; RZ-CP-004 when no replica leads.
+      x-ruralz-role: viewer
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The health.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplicaHealth"
+        default:
+          $ref: "#/components/responses/Problem"
   /api/v1/control-store:
     get:
       operationId: control-store.get
       tags: [control-store]
-      summary: The Control Store version, each reported binary version and snapshot, the soak and a timed finalize, and after a restore its hold, the restore and the retired deployments.
+      summary: The Control Store version, each reported binary version and snapshot, the soak and a timed finalize, the restore hold, the restore and the retired deployments.
       x-ruralz-role: admin
       x-ruralz-step-up: false
       responses:
         "200":
-          description: The finalize status and the recovery state.
+          description: The Control Store's state.
           content:
             application/json:
               schema:
@@ -428,7 +459,7 @@ paths:
                   confirmed:
                     type: boolean
                   hold:
-                    $ref: "#/components/schemas/RestoreHold"
+                    $ref: "#/components/schemas/RestoreHoldState"
         default:
           $ref: "#/components/responses/Problem"
   /api/v1/backup:
@@ -662,6 +693,60 @@ components:
         stepUp:
           type: boolean
           description: True when the operation needs a fresh TOTP code in X-Ruralz-TOTP.
+        diagnostics:
+          type: array
+          description: The diagnostics of a refused Bundle or definition, as ruralz bundle validate --format json prints them.
+          items:
+            $ref: "#/components/schemas/Diagnostic"
+    Diagnostic:
+      type: object
+      description: One configuration finding.
+      required: [code, severity, message]
+      properties:
+        code:
+          type: string
+          pattern: "^RZ-CFG-[0-9]{3}$"
+        severity:
+          type: string
+          enum: [error, warning]
+        file:
+          type: string
+        line:
+          type: integer
+        column:
+          type: integer
+        resource:
+          type: object
+          required: [kind, name]
+          properties:
+            kind:
+              type: string
+            name:
+              type: string
+        path:
+          type: array
+          description: The key-aware path inside the resource, a member name, a list index or a one-member object that names a keyed entry each.
+          items: {}
+        message:
+          type: string
+        hint:
+          type: string
+        related:
+          type: array
+          description: Secondary locations, such as the first of two duplicates.
+          items:
+            type: object
+            properties:
+              file:
+                type: string
+              line:
+                type: integer
+              column:
+                type: integer
+              message:
+                type: string
+        environment:
+          type: string
     SessionRequest:
       type: object
       additionalProperties: false
@@ -673,6 +758,7 @@ components:
           type: string
         totp:
           type: string
+          pattern: "^[0-9]{6}$"
     Session:
       type: object
       required: [user, expires]
@@ -682,6 +768,30 @@ components:
         expires:
           type: string
           format: date-time
+    Principal:
+      type: object
+      required: [kind, user, grants]
+      properties:
+        kind:
+          type: string
+          description: The credential, a session or an API token.
+          enum: [session, token]
+        user:
+          type: string
+        grants:
+          type: array
+          description: The grants in effect; for an API token, only those it carries that its user still holds.
+          items:
+            $ref: "#/components/schemas/Grant"
+        operations:
+          type: array
+          description: The only operations an API token limited to some admits.
+          items:
+            type: string
+        expires:
+          type: string
+          format: date-time
+          description: When the credential ends; absent for an API token that never does.
     Scope:
       type: object
       additionalProperties: false
@@ -692,14 +802,23 @@ components:
           enum: [global, environment, cluster]
         name:
           type: string
+          maxLength: 253
+    Role:
+      type: string
+      description: A built-in role; x-ruralz-includes lists the roles each one includes besides itself.
+      enum: [viewer, operator, editor, approver, security-admin, admin, auditor]
+      x-ruralz-includes:
+        operator: [viewer]
+        editor: [viewer]
+        security-admin: [viewer]
+        admin: [viewer, operator, editor, security-admin, auditor]
     Grant:
       type: object
       additionalProperties: false
       required: [role, scope]
       properties:
         role:
-          type: string
-          enum: [viewer, operator, editor, approver, security-admin, admin, auditor]
+          $ref: "#/components/schemas/Role"
         scope:
           $ref: "#/components/schemas/Scope"
     Binding:
@@ -711,7 +830,7 @@ components:
         user:
           type: string
         role:
-          type: string
+          $ref: "#/components/schemas/Role"
         scope:
           $ref: "#/components/schemas/Scope"
     BindingRequest:
@@ -722,7 +841,7 @@ components:
         user:
           type: string
         role:
-          type: string
+          $ref: "#/components/schemas/Role"
         scope:
           $ref: "#/components/schemas/Scope"
     UserRequest:
@@ -808,8 +927,11 @@ components:
           type: integer
           minimum: 1
           maximum: 365
+          default: 90
         never:
           type: boolean
+          description: Issues a token without an end, limited to operations that x-ruralz-operations lists.
+          x-ruralz-operations: [trust.get, replicas.create, replicas.delete]
     TokenIssued:
       allOf:
         - $ref: "#/components/schemas/Token"
@@ -857,8 +979,78 @@ components:
         sealed:
           type: boolean
         entry:
+          $ref: "#/components/schemas/AuditRecord"
+    AuditRecord:
+      type: object
+      description: The audit entry as it was committed, its canonical JSON.
+      required: [time, actor, action, result]
+      properties:
+        time:
+          type: string
+          format: date-time
+        actor:
           type: object
-          description: The audit entry, its canonical JSON.
+          description: Who acted, such as a user, an API token, a Node or a replica.
+          required: [kind, name]
+          properties:
+            kind:
+              type: string
+            name:
+              type: string
+        role:
+          type: string
+        action:
+          $ref: "#/components/schemas/AuditAction"
+        target:
+          type: string
+        digests:
+          type: array
+          items:
+            type: string
+        source:
+          type: string
+          description: The client address.
+        result:
+          type: string
+          enum: [success, failure]
+    AuditAction:
+      type: string
+      description: An action of the audit log.
+      enum:
+        - session.created
+        - token.created
+        - session.failed
+        - session.revoked
+        - user.changed
+        - rbac.binding.changed
+        - source.changed
+        - crd.changed
+        - revision.recorded
+        - revision.pushed
+        - revision.rejected
+        - revision.tombstoned
+        - writeback.submitted
+        - rollout.changed
+        - node.token.issued
+        - node.enrolled
+        - node.revoked
+        - node.quarantined
+        - node.redelivered
+        - definition.changed
+        - credential.revoked
+        - control.confirmed
+        - trust-policy.changed
+        - signature.failed
+        - control.backup.created
+        - control.restored
+        - control.config.applied
+        - control.ca.created
+        - control.join-token.issued
+        - control.replica.joined
+        - control.replica.removed
+        - control.leadership.transferred
+        - control.finalized
+        - sso.config.changed
     AuditPage:
       type: object
       required: [entries]
@@ -932,10 +1124,51 @@ components:
         expires:
           type: string
           format: date-time
+    ReplicaHealth:
+      type: object
+      required: [version, voters, majority, reporting, replicas]
+      properties:
+        version:
+          type: string
+          description: The Control Store version, MAJOR.MINOR.
+        voters:
+          type: integer
+        majority:
+          type: integer
+          description: How many voters a write needs.
+        reporting:
+          type: integer
+          description: How many voters reported to the leader within 15 s.
+        hold:
+          $ref: "#/components/schemas/RestoreHold"
+        replicas:
+          type: array
+          items:
+            type: object
+            required: [serverId, membership, leader, reporting, configMatches]
+            properties:
+              serverId:
+                type: string
+              membership:
+                type: string
+                enum: [voter, non-voter, pending]
+              leader:
+                type: boolean
+              reporting:
+                type: boolean
+                description: Whether the newest report is no older than 15 s.
+              binaryVersion:
+                type: string
+              configMatches:
+                type: boolean
+                description: Whether the replica's process configuration is the leader's.
+              lastReport:
+                type: string
+                format: date-time
     RestoreHold:
       type: object
       description: The restore hold, in which nothing new reaches a Node until an admin confirms it.
-      required: [since, reason, clusters]
+      required: [since, reason]
       properties:
         since:
           type: string
@@ -943,95 +1176,106 @@ components:
         reason:
           type: string
           enum: [restore, rebuild]
-        clusters:
-          type: array
-          description: What the connected Nodes of each Cluster run, by Cluster name.
-          items:
-            type: object
-            required: [cluster, reported, idle]
-            properties:
-              cluster:
-                type: string
-              environment:
-                type: string
-                description: Absent while no definition of the Cluster was applied.
-              reported:
-                type: array
-                description: The active digests its Nodes report, the one most of them run first.
-                items:
-                  type: object
-                  required: [digest, nodes, recorded]
-                  properties:
-                    digest:
-                      type: string
-                    nodes:
-                      type: integer
-                    recorded:
-                      type: boolean
-                      description: Whether Ruralz Control holds the Revision.
-              idle:
-                type: integer
-                description: The Nodes that run no Revision.
+    RestoreHoldState:
+      description: The restore hold with what the connected Nodes of each Cluster run.
+      allOf:
+        - $ref: "#/components/schemas/RestoreHold"
+        - type: object
+          required: [clusters]
+          properties:
+            clusters:
+              type: array
+              description: What the connected Nodes of each Cluster run, by Cluster name.
+              items:
+                type: object
+                required: [cluster, reported, idle]
+                properties:
+                  cluster:
+                    type: string
+                  environment:
+                    type: string
+                    description: Absent while no definition of the Cluster was applied.
+                  reported:
+                    type: array
+                    description: The active digests its Nodes report, the one most of them run first.
+                    items:
+                      type: object
+                      required: [digest, nodes, recorded]
+                      properties:
+                        digest:
+                          type: string
+                        nodes:
+                          type: integer
+                        recorded:
+                          type: boolean
+                          description: Whether Ruralz Control holds the Revision.
+                  idle:
+                    type: integer
+                    description: The Nodes that run no Revision.
     ControlStore:
       type: object
-      required: [version, target, replicas, soakStart, soakEnds, heldSince, finalizesAt, ready]
+      required: [version, replicas, ready, blockers]
       properties:
         version:
-          $ref: "#/components/schemas/ControlStoreVersion"
+          type: string
+          description: The Control Store version, MAJOR.MINOR.
         target:
-          description: The version a finalize would advance to, 0.0 for none.
-          $ref: "#/components/schemas/ControlStoreVersion"
+          type: string
+          description: The version a finalize would advance to; absent while no replica reports the release after version.
         lastAdvance:
           type: object
+          description: The last version advance.
           required: [index, from, to, at]
           properties:
             index:
               type: integer
             from:
-              $ref: "#/components/schemas/ControlStoreVersion"
+              type: string
             to:
-              $ref: "#/components/schemas/ControlStoreVersion"
+              type: string
             at:
               type: string
               format: date-time
         replicas:
           type: array
+          description: Each member's newest committed report.
           items:
             type: object
-            required: [serverId, binaryVersion, snapshotIndex, reported]
+            required: [serverId, reported]
             properties:
               serverId:
                 type: string
+              reported:
+                type: boolean
               binaryVersion:
                 type: string
               snapshotIndex:
                 type: integer
-              reported:
-                type: boolean
-                description: False for a member with no committed report.
         soakStart:
           type: string
           format: date-time
-          description: When the last replica began reporting the target, 0001-01-01T00:00:00Z until every one does.
+          description: When the last replica began to report target; absent until every replica does.
         soakEnds:
           type: string
           format: date-time
         heldSince:
           type: string
           format: date-time
-          description: Since when every condition has held, 0001-01-01T00:00:00Z while one fails.
+          description: Since when every condition holds without a break.
         finalizesAt:
           type: string
           format: date-time
-          description: When a timed soak finalizes, 0001-01-01T00:00:00Z without one or while a condition fails.
+          description: When a timed soak finalizes; absent without one.
         ready:
           type: boolean
+          description: Whether a finalize commits now.
         blockers:
           type: array
+          description: The conditions that fail.
           items:
             type: string
         hold:
-          $ref: "#/components/schemas/RestoreHold"
+          $ref: "#/components/schemas/RestoreHoldState"
         restore:
           type: object
           description: The restore that started this deployment.
@@ -1065,14 +1309,6 @@ components:
                 format: date-time
               serverCaFingerprint:
                 $ref: "#/components/schemas/Fingerprint"
-    ControlStoreVersion:
-      type: object
-      required: [major, minor]
-      properties:
-        major:
-          type: integer
-        minor:
-          type: integer
     BackupPage:
       type: object
       required: [backups]

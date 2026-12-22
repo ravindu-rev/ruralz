@@ -134,7 +134,7 @@ func TestCreateUserAndLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(uri, "otpauth://totp/Ruralz%20Control:alice?") || !strings.Contains(uri, "issuer=Ruralz+Control") {
+	if !strings.HasPrefix(uri, "otpauth://totp/Ruralz%20Control:alice?") || !strings.Contains(uri, "issuer=Ruralz%20Control&") {
 		t.Errorf("otpauth URI = %s", uri)
 	}
 	secret := secretOf(t, uri)
@@ -265,6 +265,7 @@ func TestTokens(t *testing.T) {
 		"an unknown operation":     {User: "ci", Operations: []string{"nodes.erase"}},
 		"never without operations": {User: "ci", Never: true},
 		"too long":                 {User: "ci", Days: MaxTokenDays + 1},
+		"a negative lifetime":      {User: "ci", Days: -1},
 		"the unmatched pseudo-op":  {User: "ci", Operations: []string{"_unmatched"}},
 	} {
 		if _, _, err := r.d.CreateToken(t.Context(), spec, admin()); codeOf(err) != CodeInvalid {
@@ -305,6 +306,63 @@ func TestTokens(t *testing.T) {
 	}
 	if _, err := r.d.AuthenticateBearer(scoped); codeOf(err) != CodeAuthentication {
 		t.Errorf("a revoked token = %v", err)
+	}
+}
+
+// TestPrincipalExpires: a principal carries when its session or API token
+// ends, and nothing for a token that never does.
+func TestPrincipalExpires(t *testing.T) {
+	r := newRig(t)
+	uri, err := r.newUser(t, "ci", []Grant{{Role: RoleViewer, Scope: Global()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, _, ends, err := r.d.Login(t.Context(), "ci", "correct horse battery", r.code(secretOf(t, uri)), "10.0.0.3:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := r.d.AuthenticateSession(secret); err != nil || !p.Expires.Equal(ends) || !ends.Equal(r.clk.Now().Add(SessionLifetime)) {
+		t.Errorf("a session's principal ends at %s, %v, want %s", p.Expires, err, ends)
+	}
+	for name, tc := range map[string]struct {
+		spec TokenSpec
+		want time.Time
+	}{
+		"no lifetime given": {TokenSpec{User: "ci"}, r.clk.Now().Add(DefaultTokenDays * 24 * time.Hour)},
+		"the shortest":      {TokenSpec{User: "ci", Days: MinTokenDays}, r.clk.Now().Add(MinTokenDays * 24 * time.Hour)},
+		"the longest":       {TokenSpec{User: "ci", Days: MaxTokenDays}, r.clk.Now().Add(MaxTokenDays * 24 * time.Hour)},
+		"never, automation": {TokenSpec{User: "ci", Operations: []string{"replicas.delete"}, Never: true}, time.Time{}},
+	} {
+		tok, _, err := r.d.CreateToken(t.Context(), tc.spec, admin())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := r.d.AuthenticateBearer(tok); err != nil || !p.Expires.Equal(tc.want) {
+			t.Errorf("%s: the principal ends at %s, %v, want %s", name, p.Expires, err, tc.want)
+		}
+	}
+}
+
+// TestTokenWithoutGrants: the token of a user without bindings lists no
+// grants, as an empty array rather than null.
+func TestTokenWithoutGrants(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.newUser(t, "idle", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "idle"}, admin()); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.d.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"grants":[]`) || strings.Contains(string(b), "null") {
+		t.Errorf("the access state = %s", b)
 	}
 }
 

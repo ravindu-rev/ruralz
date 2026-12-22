@@ -561,13 +561,46 @@ Ruralz Console, at `/console` on 8090, calls only the public REST API, so RBAC i
 | Access | Users, role bindings, API tokens | Create, bind, revoke | admin | admin |
 | Settings | Git source, anchor sets, keys, replicas, Control Store version, restore hold, backups | Rotate key, upload anchor set, join token, transfer leadership, remove voter, finalize, confirm the restore hold, backup | viewer | admin; remove voter, finalize, confirm: step-up; anchor set: security-admin |
 
+A user's navigation holds the screens their roles may read, and an address beyond them says which role it needs. An action that their roles do not grant is left out or disabled with its reason, and so is one that the current state would refuse, such as removing the leader, so nobody learns it from a failure. The rules are the [operation registry's](#api-summary), through the OpenAPI document, and Ruralz Control enforces them on every request all the same.
+
+Of the replicas and the Control Store, a `viewer` sees in Overview and Settings what `replicas.health` answers. Settings shows an `admin` also what only that role reads: peer addresses, log indexes, configuration digests, the conditions of a finalize and the restore a deployment came from. Overview sums up what other screens show in full, in parts that each read one operation, and shows a user the parts whose operation their roles grant.
+
+### Using Ruralz Console
+
+These rules hold on every screen, Planned (M2):
+
+| Subject | Rule |
+|---|---|
+| Enrollment | At `/console/enroll` an account's person redeems the enrollment token with a password of their own and sees the TOTP enrollment once, as a QR code, a key to type and a URI, before they sign in |
+| Sign-in | With user, password and TOTP code, at the address that was asked for. A refusal names no failed factor and tells the lock that ten of them bring |
+| Step-up | An operation that needs step-up names what it does and asks for a fresh TOTP code before it runs, and asks again when Ruralz Control refuses the code, since each works once, the one of the sign-in included |
+| Idle sign-out | 30 minutes without input in any of the browser's tabs (target) sign the user out and revoke the session; the last 2 minutes are announced (target), and a browser opened again later finds the session over. The last 10 minutes of the session itself are announced too (target) |
+| Confirmation | An action that cannot be undone takes the typed name of what it acts on: deleting a user, revoking an API token, removing a replica, finalizing an upgrade. Rolling back takes the Cluster's name ([Rolling back in three steps](#rolling-back-in-three-steps)) |
+| Secrets | An enrollment token, an API token, a join token and a TOTP secret appear once, where they were created, and the browser's storage holds none of them; the session cookie is out of scripts' reach |
+| Fresh data | What changes by itself, as the replicas' health, is read again every 10 s (target), and any list after a change made to it. A read that fails in a way that may pass is tried again after 2 s, doubling to 60 s (target), or later when `Retry-After` says so, with the last answer still in view. A hidden tab reads nothing |
+| Times | In the browser's time zone, with UTC as a hint, and as the distance from now on the server's clock, which each answer's `Date` header gives, since a browser's clock may be wrong |
+| Digests | In their display form, `rev-<12 hex>` for a Revision, with the full digest to copy |
+| Display | The system's light or dark theme and its reduced motion, windows down to 320 pixels wide, every control by keyboard, and WCAG 2.2 AA contrast ([source](https://www.w3.org/TR/WCAG22/)) |
+
+### Serving Ruralz Console
+
+Every replica serves the files that `internal/console` embeds ([Ruralz Console assets](../engineering/02-repository-layout-and-conventions.md#ruralz-console-assets)) under `/console/` on 8090, Planned (M2). It serves them without credentials, since they hold nothing of the deployment, and only to GET and HEAD. `/console` redirects to `/console/`. An address that names no file is a screen's, so the page answers it, unless its first segment is `assets` or a file name, which is a 404. Files under `assets/` have their content's hash in their names and are cached for a year as immutable, while the page is never stored, so a browser takes a new release at its next load.
+
+| Header | Value | Refuses |
+|---|---|---|
+| `Content-Security-Policy` | `default-src`, `base-uri`, `form-action` and `frame-ancestors` `'none'`; `script-src`, `style-src`, `img-src` and `connect-src` `'self'`; `require-trusted-types-for 'script'` with `trusted-types 'none'` | Inline and foreign code, a request to another origin, a frame around the page and markup made from a string ([source](https://www.w3.org/TR/CSP3/)) ([source](https://www.w3.org/TR/trusted-types/)) |
+| `X-Frame-Options` | `DENY` | The frame, in a browser without `frame-ancestors` |
+| `X-Content-Type-Options` | `nosniff` | A file taken for another type |
+| `Referrer-Policy` | `no-referrer` | An address of Ruralz Console sent to another site |
+| `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` | `same-origin` | Another site's hold on the window or its use of the files |
+
 ### RBAC and SSO
 
 Roles are built in and bound globally, per Environment or per Cluster; anything not granted is denied, and the Act column assigns actions. `operator`, `editor` and `security-admin` include `viewer`; `admin` includes those and `auditor`; no role includes `approver`. Names follow [Security and identity](08-security-and-identity.md), which keeps the audit log from `viewer`.
 
 Approvers cannot approve a change they authored, committed, wrote back, pushed, started or requested (`RZ-CP-007`, audited); nobody edits their own bindings. Under `requireApproval`, commit authorship comes only from a verified commit signature whose key is registered to a Ruralz Console user, or from forge adapter merge metadata (OQ-control-plane-and-gitops-7). A commit without a verified signature needs two distinct approvers, so a spoofed email can neither grant nor block an approval.
 
-Planned (M2): local accounts with PBKDF2-HMAC-SHA-256 at 600,000 iterations (target), passing gate G3 ([Tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)), lockout and TOTP, mandatory for `admin`, `security-admin` and `approver` (OQ-control-plane-and-gitops-21), with step-up for approvals, reverts, trust uploads, revocation entries, voter removal and Access changes. CI uses scoped, expiring API tokens. Sessions are same-site cookies with CSRF protection, lasting 12 hours or 30 idle minutes (target). Replicas read roles and revocations from replicated state per request, applying revocations within 1 s (target). OIDC and SAML SSO is Planned (M5), per TB-6 (OQ-tech-stack-and-libraries-19), in the one build (P1).
+Planned (M2): local accounts with PBKDF2-HMAC-SHA-256 at 600,000 iterations (target), passing gate G3 ([Tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)), lockout and TOTP, mandatory for `admin`, `security-admin` and `approver` (OQ-control-plane-and-gitops-21), with step-up for approvals, reverts, trust uploads, revocation entries, voter removal and Access changes. CI uses scoped, expiring API tokens. Sessions are same-site cookies with CSRF protection, lasting 8 hours (target), and Ruralz Console ends one after 30 idle minutes (target) ([Using Ruralz Console](#using-ruralz-console)). Replicas read roles and revocations from replicated state per request, applying revocations within 1 s (target). OIDC and SAML SSO is Planned (M5), per TB-6 (OQ-tech-stack-and-libraries-19), in the one build (P1).
 
 ## Control Store and high availability
 
@@ -674,7 +707,7 @@ The conditions read committed state: each status report carries the replica's bi
 
 The REST API on 8090 is versioned under `/api/v1/` and published as OpenAPI; Ruralz Console, the CLI, CI and provisioning use it. Requests carry a session cookie or API token; errors carry `RZ-CP` or `RZ-CFG` codes. Reads need `viewer`.
 
-Resources are `environments` and `clusters` (read only), `promotions`, `revisions` (content, diff, the Bundle resources inside a Revision by kind and name, a `digestPrefix` lookup returning at most 2 matches, push by `editor`), `rollouts`, `nodes`, `enrollment-tokens`, `trust`, `revocations`, `drift`, `audit`, `changes` (write-back), `replicas`, `control-store`, `access`, `backup` and `hooks/git` (HMAC). Write roles match the Ruralz Console Act column; `audit`, `access`, `backup` and `revocations` also need that role for reads. Operations the sections above add:
+Resources are `environments` and `clusters` (read only), `promotions`, `revisions` (content, diff, the Bundle resources inside a Revision by kind and name, a `digestPrefix` lookup returning at most 2 matches, push by `editor`), `rollouts`, `nodes`, `enrollment-tokens`, `trust`, `revocations`, `drift`, `audit`, `changes` (write-back), `replicas`, `control-store`, `access`, `backup` and `hooks/git` (HMAC). Write roles match the Ruralz Console Act column; `audit`, `access`, `backup`, `revocations`, `control-store` and `replicas`, its health excepted, also need that role for reads. Operations the sections above add:
 
 | Operation | Effect | Role |
 |---|---|---|
@@ -686,6 +719,7 @@ Resources are `environments` and `clusters` (read only), `promotions`, `revision
 | `DELETE /api/v1/replicas/{serverId}` | Removes a voter ([Removing a voter](#removing-a-voter)) | `admin` with step-up, or the replacement Job's scoped API token; audited |
 | `POST /api/v1/replicas/{serverId}/transfer` | Moves leadership off that replica ([Leadership transfer](#leadership-transfer)) | `admin`; audited |
 | `GET /api/v1/control-store` | Control Store version, reported binary versions and snapshots, soak start, timed finalize; the restore hold with each Cluster's adopted digests; the [restore](#backup-restore-and-postgres) and the retired deployments | `admin` |
+| `GET /api/v1/replicas/health` | The replicas' health without what only an `admin` reads (peer addresses, log indexes, configuration digests): the Control Store version, the voters against the majority a write needs, the restore hold and, for each replica, its server ID, membership, leadership and binary version, whether its configuration matches the leader's, and whether it is reporting, its newest report at most 15 s old (target); `RZ-CP-004` while no replica leads | `viewer` |
 | `POST /api/v1/control-store/finalize` | Commits the version-advance entry ([Finalizing an upgrade](#finalizing-an-upgrade)) | `admin` with step-up; audited |
 | `POST /api/v1/control-store/confirm` | Confirms the [restore hold](#backup-restore-and-postgres), so deliveries resume | `admin` with step-up; audited |
 | `POST /api/v1/backup` | Streams a new backup, its ID in `X-Ruralz-Backup-Id` ([Backup, restore and `postgres`](#backup-restore-and-postgres)) | `admin`; audited |
@@ -718,6 +752,8 @@ The operation registry names every operation `<resource>.<verb>`: the `operation
 | `trust.get` | `GET /api/v1/trust` | `viewer` | No | Leader |
 | `trust.rotate` | `POST /api/v1/trust/rotate` | `admin` | No | Leader |
 | `trust.anchor-sets.create`, `trust.root-links.create` | `POST /api/v1/trust/anchor-sets`, `POST /api/v1/trust/root-links` | `security-admin` | Yes | Leader |
+| `session.get` | `GET /api/v1/session`: who the request acts as, with the grants in effect, an API token's operation scope and the credential's end | Any session or API token | No | Local |
+| `replicas.health` | `GET /api/v1/replicas/health` | `viewer` | No | Leader |
 
 An operation on an Environment, a Cluster or what belongs to one is scoped: a role bound to that Environment, to that Cluster or globally grants it, an Environment's binding covers its Clusters, and a list answers only what the caller's roles cover. Every other operation needs its role globally. A problem document's status follows its code: 400 for `RZ-CP-025`, or 404 when what the request names does not exist and 409 when what it creates exists or has no room; 401 for `RZ-CP-026` and `RZ-CP-018`; 403 for `RZ-CP-007`; 409 when the current state refuses the request (`RZ-CP-005`, `RZ-CP-006`, `RZ-CP-008`, `RZ-CP-009`, `RZ-CP-012`, `RZ-CP-016`, `RZ-CP-017`, `RZ-CP-019`, `RZ-CP-021`, `RZ-CP-022` and `RZ-CP-023`); 422 for refused content, `RZ-CP-024` and `RZ-CFG` codes, with the `diagnostics` of `ruralz bundle validate --format json`; 502 for `RZ-CP-011`; 503 for `RZ-CP-004`, `RZ-CP-010` with `Retry-After`, `RZ-CP-013`, `RZ-CP-014` and `RZ-CP-020`; and 500 otherwise.
 
@@ -772,6 +808,7 @@ Every state change is audited, including logins, REST API writes, Enrollment, ap
 | Stolen enrollment token | Enrolls only its one account, once, within 1 hour (target); the account's person then cannot enroll, and an `admin` deletes the account; audited |
 | Stolen or altered backup | Encrypted to keys held offline, its CA and online keys wrapped once more under the key-encryption key; signed by the online key, so a restore refuses any change |
 | Stale restore | Root-signed epoch; revocation list required |
+| Script injected into Ruralz Console, or a page that frames it | The [headers](#serving-ruralz-console) admit only its own files and no frame; answers are rendered as text; the session cookie is `HttpOnly`; step-up for what changes access, voters or trust |
 | Compromised Ruralz Control | Limited to what the online key signs; anchor sets need the offline root |
 
 New crossings, none unauthenticated, map to [System overview](01-system-overview.md#trust-boundaries) boundaries: token `Enroll` (TB-5), replica join (TB-11), webhooks, registry and Kubernetes clients, and the relay (TB-13).

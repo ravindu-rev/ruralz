@@ -134,8 +134,10 @@ const (
 const (
 	// SessionLifetime is a session's absolute lifetime.
 	SessionLifetime = 8 * time.Hour
-	// DefaultTokenDays and MaxTokenDays bound an API token's lifetime.
+	// DefaultTokenDays is the lifetime of an API token that asks for none;
+	// MinTokenDays and MaxTokenDays bound one that does.
 	DefaultTokenDays = 90
+	MinTokenDays     = 1
 	MaxTokenDays     = 365
 	// BootstrapLifetime is the bootstrap credential's validity.
 	BootstrapLifetime = 24 * time.Hour
@@ -301,8 +303,16 @@ func list[T any](d *Directory, bucket string) ([]T, error) {
 	return out, decodeErr
 }
 
+// Forms of the names that requests carry.
+const (
+	// UserNamePattern is a user name's form.
+	UserNamePattern = `^[a-z0-9][a-z0-9._-]{0,63}$`
+	// MaxScopeName bounds the name of a scope's Environment or Cluster.
+	MaxScopeName = 253
+)
+
 // userName is a user name's form.
-func userName() *regexp.Regexp { return regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`) }
+func userName() *regexp.Regexp { return regexp.MustCompile(UserNamePattern) }
 
 // checkGrant validates a grant's role and scope.
 func checkGrant(g Grant) error {
@@ -315,7 +325,7 @@ func checkGrant(g Grant) error {
 			return errcode.Errorf(CodeInvalid, "a global scope names nothing")
 		}
 	case ScopeEnvironment, ScopeCluster:
-		if g.Scope.Name == "" || len(g.Scope.Name) > 253 {
+		if g.Scope.Name == "" || len(g.Scope.Name) > MaxScopeName {
 			return errcode.Errorf(CodeInvalid, "a %s scope names one %s", g.Scope.Kind, g.Scope.Kind)
 		}
 	default:
@@ -643,7 +653,8 @@ type TokenSpec struct {
 	Grants []Grant
 	// Operations, when set, are the only operations the token admits.
 	Operations []string
-	// Days is the lifetime, 1 to MaxTokenDays; zero is DefaultTokenDays.
+	// Days is the lifetime, MinTokenDays to MaxTokenDays; zero is
+	// DefaultTokenDays.
 	Days int
 	// Never issues a token without expiry, which needs Operations.
 	Never bool
@@ -690,10 +701,10 @@ func (d *Directory) CreateToken(ctx context.Context, spec TokenSpec, who Who) (s
 	case spec.Never && (len(spec.Operations) == 0 || slices.ContainsFunc(spec.Operations, func(op string) bool { return !slices.Contains(AutomationOperations(), op) })):
 		return "", Token{}, errcode.Errorf(CodeInvalid, "only a token scoped to %v may never expire", AutomationOperations())
 	case spec.Never:
-	case spec.Days < 0 || spec.Days > MaxTokenDays:
-		return "", Token{}, errcode.Errorf(CodeInvalid, "a token lives 1 to %d days", MaxTokenDays)
 	case spec.Days == 0:
 		expires = now.Add(DefaultTokenDays * 24 * time.Hour)
+	case spec.Days < MinTokenDays || spec.Days > MaxTokenDays:
+		return "", Token{}, errcode.Errorf(CodeInvalid, "a token lives %d to %d days", MinTokenDays, MaxTokenDays)
 	default:
 		expires = now.Add(time.Duration(spec.Days) * 24 * time.Hour)
 	}
@@ -726,9 +737,14 @@ func (d *Directory) CreateToken(ctx context.Context, spec TokenSpec, who Who) (s
 // enrolled reports whether the account has set its password.
 func (u userRecord) enrolled() bool { return len(u.Password.Hash) > 0 }
 
-// token returns a record's metadata.
+// token returns a record's metadata; a token without grants, one of a
+// user without bindings, lists none rather than null.
 func (t tokenRecord) token() Token {
-	return Token{ID: t.ID, User: t.User, Grants: t.Grants, Operations: t.Operations, Created: t.Created, Expires: t.Expires}
+	grants := t.Grants
+	if grants == nil {
+		grants = []Grant{}
+	}
+	return Token{ID: t.ID, User: t.User, Grants: grants, Operations: t.Operations, Created: t.Created, Expires: t.Expires}
 }
 
 // DeleteToken revokes an API token.

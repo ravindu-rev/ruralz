@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/console"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -49,9 +50,13 @@ func (r *replica) serveHTTP() error {
 			ErrorLog: slog.NewLogLogger(r.rt.ErrorLog(component), slog.LevelDebug),
 		}
 	}
-	// 8090: the REST API over TLS 1.3 (TB-6) with the server CA's
-	// certificate or the operator's.
-	r.api = newServer(r.rest, componentAPI)
+	// 8090: the REST API and Ruralz Console over TLS 1.3 (TB-6) with the
+	// server CA's certificate or the operator's.
+	api, err := withConsole(r.rest)
+	if err != nil {
+		return err
+	}
+	r.api = newServer(api, componentAPI)
 	r.api.TLSConfig = &tls.Config{
 		MinVersion:     tls.VersionTLS13,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.api.get() },
@@ -108,6 +113,22 @@ func (r *replica) serveHTTP() error {
 	}
 	r.bound.Store(true)
 	return nil
+}
+
+// withConsole serves Ruralz Console's files under /console, which anyone
+// may read, and api, which authorizes every request, on every other path.
+func withConsole(api http.Handler) (http.Handler, error) {
+	files, err := console.New()
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if console.Serves(r.URL.Path) {
+			files.ServeHTTP(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}), nil
 }
 
 // unimplemented answers every gRPC call with UNIMPLEMENTED, trailers

@@ -84,8 +84,9 @@ func (c change) String() string {
 // a dependency update (build(deps), Dependabot's included), each of which
 // changes what ships. Every other commit changes nothing: docs, test, ci
 // (Dependabot's ci(deps) action updates included), build of any other
-// scope, chore, refactor, revert, and a title that is no Conventional
-// Commits title.
+// scope (Dependabot's build(deps-dev) updates of Ruralz Console's
+// toolchain included), chore, refactor, revert, and a title that is no
+// Conventional Commits title.
 func commitChange(c commit) change {
 	t, ok := parseTitle(c.Subject)
 	switch {

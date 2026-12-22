@@ -564,12 +564,13 @@ The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v
 | `/api/v1/drift` | GET, POST | Drift records; re-deliver, quarantine | `operator` |
 | `/api/v1/audit` with `/verify`, `/export` | GET | Entries newest first, `limit` (1 to 1,000, default 100) at a time from the `cursor` the previous page's `next` gives, filtered by `action`, `actor`, `since` and `until`; chain verification; NDJSON export oldest first | `auditor`, also for reads |
 | `/api/v1/changes` | POST | Ruralz Console write-back to Git | `editor` |
-| `/api/v1/replicas`, `/api/v1/replicas/{serverId}` with `/transfer` | GET, POST, DELETE | Replica health; one-time join token; voter removal; leadership transfer | `admin`; DELETE: step-up |
+| `/api/v1/replicas`, `/api/v1/replicas/{serverId}` with `/transfer` | GET, POST, DELETE | Replicas with their peer addresses, versions, log indexes and configuration digests; one-time join token; voter removal; leadership transfer | `admin`, also for reads; DELETE: step-up |
+| `/api/v1/replicas/health` | GET | Replica health: membership, leadership, version, whether each reports, the majority, the restore hold | Read only |
 | `/api/v1/control-store` with `/finalize`, `/confirm` | GET, POST | Control Store version, reported binary versions and snapshots, soak start, timed finalize, the restore and the deployments it retired, the restore hold with each Cluster's adopted digests; finalize; confirm the restore hold | `admin`, also for reads; finalize and confirm: step-up |
 | `/api/v1/revocations`, `/api/v1/revocations/{entryId}` | GET, POST, DELETE | Revocation entries of the signed revocation feed; POST refused at the Cluster's entry cap with `RZ-CP-022` | `security-admin`, also for reads; writes: step-up |
 | `/api/v1/access`, `/api/v1/access/users`, `/api/v1/access/users/{name}`, `/api/v1/access/bindings`, `/api/v1/access/bindings/{id}`, `/api/v1/access/tokens`, `/api/v1/access/tokens/{id}` | GET, POST, DELETE | Users, role bindings, API tokens; a new user's enrollment token and a new API token appear once, in the creating answer | `admin`, also for reads; writes: step-up |
 | `/api/v1/access/enroll` | POST | Redeem an enrollment token with your own password; the answer carries your TOTP enrollment URI once | None: the enrollment token |
-| `/api/v1/session` | POST, DELETE | Sign in with user, password and TOTP code, or out | None to sign in |
+| `/api/v1/session` | GET, POST, DELETE | Who the request acts as and its grants; sign in with user, password and TOTP code, or out | None to sign in |
 | `/api/v1/openapi.yaml` | GET | This API's OpenAPI document | Read only |
 | `/api/v1/backup` with `/revocation-list` | GET, POST | The recorded backups; stream a new encrypted, signed backup; the signed Node revocation list; downloads audited | `admin`, also for reads |
 | `/api/v1/hooks/git` | POST | Forge webhook; triggers an authenticated fetch only | Per-source HMAC |

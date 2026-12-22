@@ -42,6 +42,9 @@ type Principal struct {
 	Operations []string
 	// CSRF is the value a session's writes must echo in X-Ruralz-CSRF.
 	CSRF string
+	// Expires is when the session or API token ends, zero for a token that
+	// never does.
+	Expires time.Time
 }
 
 // Allows reports whether the principal holds need in a scope covering s:
@@ -231,7 +234,7 @@ func (d *Directory) AuthenticateSession(secret string) (Principal, error) {
 	if err != nil {
 		return Principal{}, err
 	}
-	return Principal{Kind: KindSession, User: s.User, Grants: grants, CSRF: csrfValue(secret)}, nil
+	return Principal{Kind: KindSession, User: s.User, Grants: grants, CSRF: csrfValue(secret), Expires: s.Expires}, nil
 }
 
 // AuthenticateBearer resolves a bearer credential: an API token or the
@@ -277,7 +280,7 @@ func (d *Directory) AuthenticateBearer(credential string) (Principal, error) {
 			grants = append(grants, g)
 		}
 	}
-	return Principal{Kind: KindToken, User: t.User, TokenID: t.ID, Grants: grants, Operations: t.Operations}, nil
+	return Principal{Kind: KindToken, User: t.User, TokenID: t.ID, Grants: grants, Operations: t.Operations, Expires: t.Expires}, nil
 }
 
 // CreateBootstrap stores the bootstrap credential's hash, valid

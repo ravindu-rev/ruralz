@@ -1,0 +1,23 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+
+# The pnpm settings of Ruralz Console
+# (docs/engineering/02-repository-layout-and-conventions.md, "Ruralz
+# Console toolchain"). The pins are in package.json and pnpm-lock.yaml.
+
+# No package runs an install script: the toolchain needs none, and one that
+# asks for it fails the install until someone reads it.
+allowBuilds: {}
+strictDepBuilds: true
+
+# A version enters the lockfile once it is 7 days old, in minutes, the
+# cooldown Dependabot keeps too, and never from outside the registry.
+minimumReleaseAge: 10080
+blockExoticSubdeps: true
+
+# A missing or unmet peer, or an older Node.js, fails the install.
+strictPeerDependencies: true
+engineStrict: true
+
+# pnpm add writes exact versions.
+saveExact: true

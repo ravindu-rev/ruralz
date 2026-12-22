@@ -29,12 +29,17 @@
 #                  (the whole release tree in bin/tinygo-<version>/, run
 #                  through the bin/tinygo wrapper, since TinyGo finds its
 #                  root from its own path)
+#   node, pnpm     make console: Node.js runs Ruralz Console's toolchain,
+#                  which pnpm installs from console/pnpm-lock.yaml; only
+#                  the node binary of the release archive is installed, and
+#                  pnpm is its native executable, which needs no Node.js
 #
 # Pins cover linux and darwin on amd64 and arm64. The SHA-256 values come
 # from each release's checksums file; shellcheck and TinyGo publish none,
 # so their values are the digests GitHub records for the release assets,
-# read when the version was pinned. TOOLS_BIN overrides the install
-# directory (default bin/).
+# read when the version was pinned, and pnpm's are those of the packages
+# that matched the SHA-512 integrity the npm registry signs then.
+# TOOLS_BIN overrides the install directory (default bin/).
 set -euo pipefail
 
 GOLANGCI_LINT_VERSION=2.15.0
@@ -46,6 +51,8 @@ PROMETHEUS_VERSION=3.15.0
 COSIGN_VERSION=3.1.3
 SYFT_VERSION=1.52.0
 TINYGO_VERSION=0.45.0
+NODE_VERSION=26.15.1
+PNPM_VERSION=12.18.0
 
 # pin <tool> <os>-<arch> prints the SHA-256 of that tool's release asset.
 pin() {
@@ -82,6 +89,14 @@ pin() {
     "tinygo linux-arm64") echo 20884c786bd891a6dc7f195d9fd71ddf2a9554039a039d9d5b986667cfb81576 ;;
     "tinygo darwin-amd64") echo 75b73c69374a6a71b2e21dedd5d244bb3a8c2fd680c3df2fa5c2576319501979 ;;
     "tinygo darwin-arm64") echo 3feb25a3f5c0a9f95351724bd587611ff80fba29a6e26100d777ff8fe5c513a7 ;;
+    "node linux-amd64") echo 1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd ;;
+    "node linux-arm64") echo 445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5 ;;
+    "node darwin-amd64") echo e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32 ;;
+    "node darwin-arm64") echo 61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515 ;;
+    "pnpm linux-amd64") echo 679df2eedf158f639db6d1f00e713d766d0d7afc6a931bc51497a625d1e1bdf7 ;;
+    "pnpm linux-arm64") echo 2e326930b9b670712df1c93849d725c85f6b897cdf9239ee724b587c50ddd5bc ;;
+    "pnpm darwin-amd64") echo 0c27f789778383d617abec146293db8ad871de119d1747c6177c06363d9bc8fe ;;
+    "pnpm darwin-arm64") echo 755615cb521051e182a8c1eb80478466b72d0652b2baa36515c99089daabc82e ;;
     *) echo "install-tools: no pinned $1 for $2" >&2; return 1 ;;
   esac
 }
@@ -134,6 +149,8 @@ current() {
     cosign) "$bin/$1" version 2>&1 | grep -q "GitVersion: *v$2\$" ;;
     promtool) "$bin/$1" --version 2>&1 | grep -q "version $2 " ;;
     tinygo) "$bin/$1" version 2>&1 | grep -q "^tinygo version $2 " ;;
+    node) "$bin/$1" --version 2>&1 | grep -qx "v$2" ;;
+    pnpm) "$bin/$1" --version 2>&1 | grep -qx "$2" ;;
     *) return 1 ;;
   esac
 }
@@ -264,6 +281,30 @@ install_tinygo() {
   echo "installed tinygo $TINYGO_VERSION"
 }
 
+# node_platform prints the host platform as Node.js and pnpm name it,
+# <os>-x64 or <os>-arm64.
+node_platform() {
+  local plat
+  plat=$(platform)
+  echo "${plat/-amd64/-x64}"
+}
+
+install_node() {
+  local plat
+  plat=$(node_platform)
+  install_archive node "$NODE_VERSION" \
+    "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-$plat.tar.gz" \
+    "node-v$NODE_VERSION-$plat/bin/node"
+}
+
+install_pnpm() {
+  local plat
+  plat=$(node_platform)
+  install_archive pnpm "$PNPM_VERSION" \
+    "https://registry.npmjs.org/@pnpm/exe.$plat/-/exe.$plat-$PNPM_VERSION.tgz" \
+    package/pnpm
+}
+
 # install_protoc_plugin <tool> <module> <package> builds a protoc plugin from
 # the module at its go.mod version, which a dependency update moves, so the
 # check compares the installed binary's version with go.mod each time.
@@ -296,9 +337,9 @@ install_govulncheck() {
 }
 
 # With no arguments install the tools of `make tools` (make lint, generate,
-# supply-chain and integration); otherwise only the named ones.
+# supply-chain, integration and console); otherwise only the named ones.
 tools=("$@")
-(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo)
+(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo node pnpm)
 for tool in "${tools[@]}"; do
   case "$tool" in
     golangci-lint) install_golangci_lint ;;
@@ -312,6 +353,8 @@ for tool in "${tools[@]}"; do
     cosign) install_cosign ;;
     syft) install_syft ;;
     tinygo) install_tinygo ;;
+    node) install_node ;;
+    pnpm) install_pnpm ;;
     *) echo "install-tools: unknown tool $tool" >&2; exit 2 ;;
   esac
 done
