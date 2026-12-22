@@ -99,9 +99,14 @@ func env(tb testing.TB, module string, data map[string]any, phases phase.Set, re
 	return e
 }
 
-// build builds the Filter of env, or stops the test.
+// build builds the Filter of env, or stops the test. A Factory without a
+// clock gets one that stands still, so that no evaluation passes its
+// deadline on a busy machine.
 func build(tb testing.TB, f Factory, e filter.BuildEnv) *Filter {
 	tb.Helper()
+	if f.Clock == nil {
+		f.Clock = clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC))
+	}
 	flt, err := f.Build(context.Background(), e)
 	if err != nil {
 		tb.Fatalf("Build: %v", err)
