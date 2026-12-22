@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
@@ -34,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // testStart is the store clock's start in these tests; certificates are
@@ -464,6 +467,62 @@ func TestStartRefuses(t *testing.T) {
 	if code := RunWith(context.Background(), []string{"--flag"}, io.Discard, &stderr, Options{}); code != ExitRefused || !strings.Contains(stderr.String(), "no flags or arguments") {
 		t.Errorf("RunWith with an argument = %d, %s", code, stderr.String())
 	}
+}
+
+// TestRunTakesTheProcessClock: ruralz-control takes its process clock
+// before it reads a setting, ends with the documented exit code when there
+// is none, and runs on the one it gets: the server ID a first serve
+// generates carries that clock's time.
+func TestRunTakesTheProcessClock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+		want string
+	}{
+		{"test build without clock commands", clock.ErrNoCommandDescriptor, ExitRefused, "runs only under the test harness"},
+		{"wrapped missing descriptor", fmt.Errorf("start: %w", clock.ErrNoCommandDescriptor), ExitRefused, "runs only under the test harness"},
+		{"stream without start", clock.ErrNoStart, ExitFailure, "process clock: " + clock.ErrNoStart.Error()},
+		{"other clock failure", errors.New("clock socket closed"), ExitFailure, "process clock: clock socket closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "data")
+			t.Setenv(EnvDataDir, dir)
+			var stdout, stderr bytes.Buffer
+			code := runOnClock(t.Context(), nil, &stdout, &stderr, func() (clock.Clock, error) { return nil, tc.err })
+			if code != tc.code || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("runOnClock = %d, %q; want %d naming %q", code, stderr.String(), tc.code, tc.want)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the replica touched its data directory without a clock: %v", err)
+			}
+		})
+	}
+	t.Run("the clock it gets", func(t *testing.T) {
+		h := newHarness(t)
+		h.kek = filepath.Join(t.TempDir(), "absent") // the start is refused after the server ID is written
+		n := h.newNode("")
+		_ = n.peerLn.Close()
+		n.env[EnvAdvertise] = n.advertise()
+		for k, v := range n.env {
+			t.Setenv(k, v)
+		}
+		var stderr bytes.Buffer
+		if code := runOnClock(t.Context(), nil, io.Discard, &stderr, func() (clock.Clock, error) { return h.clk, nil }); code != ExitRefused || !strings.Contains(stderr.String(), "keyEncryptionKeyFile") {
+			t.Fatalf("runOnClock without a key-encryption key = %d, %q", code, stderr.String())
+		}
+		id, ok, err := replicadir.Dir{Root: n.dir}.ServerID()
+		if err != nil || !ok {
+			t.Fatalf("server ID: %v, %v", ok, err)
+		}
+		u, err := ulid.Parse(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !u.Time().Equal(testStart) {
+			t.Errorf("the server ID was generated at %v, want the process clock's %v", u.Time(), testStart)
+		}
+	})
 }
 
 // TestServeRefusesAnUnfinishedRestore: a directory that holds the online

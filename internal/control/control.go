@@ -220,8 +220,29 @@ func (o Options) stream(h http.Handler) http.Handler {
 // once it stops: ExitOK after SIGTERM or SIGINT, ExitRefused when it
 // refuses to start, ExitFailure when it fails while serving. The end of
 // ctx stops it as SIGTERM does.
+//
+// It takes the process clock first (clock.Process), before anything opens a
+// descriptor or reads the time. A controllable-clock test build started
+// without the harness's command socket ends with ExitRefused, and one whose
+// command stream ends before its start with ExitFailure
+// (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
+// scope").
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return RunWith(ctx, args, stdout, stderr, Options{})
+	return runOnClock(ctx, args, stdout, stderr, clock.Process)
+}
+
+// runOnClock is Run on the clock that process returns.
+func runOnClock(ctx context.Context, args []string, stdout, stderr io.Writer, process func() (clock.Clock, error)) int {
+	clk, err := process()
+	if err != nil {
+		if errors.Is(err, clock.ErrNoCommandDescriptor) {
+			_, _ = fmt.Fprintf(stderr, "ruralz-control: %v: this controllable-clock test build runs only under the test harness\n", err)
+			return ExitRefused
+		}
+		_, _ = fmt.Fprintf(stderr, "ruralz-control: process clock: %v\n", err)
+		return ExitFailure
+	}
+	return RunWith(ctx, args, stdout, stderr, Options{Clock: clk})
 }
 
 // RunWith is Run with the process's dependencies replaced, for a process
