@@ -34,7 +34,8 @@
 #                  the node binary of the release archive is installed, and
 #                  pnpm is its native executable, which needs no Node.js
 #   helm           make lint and make integration: the lint and the render
-#                  tests of the chart in deploy/helm/
+#                  tests of the chart in deploy/helm/; the release: the audit
+#                  of the packaged chart
 #
 # Pins cover linux and darwin on amd64 and arm64. The SHA-256 values come
 # from each release's checksums file; shellcheck and TinyGo publish none,

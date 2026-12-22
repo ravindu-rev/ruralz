@@ -30,6 +30,26 @@ func TestArtifacts(t *testing.T) {
 	}
 }
 
+// TestImageArtifacts: the chart's helper ruralz-control-kube is released for
+// linux/amd64 and linux/arm64 alone; an image holds each such binary and no
+// archive carries one.
+func TestImageArtifacts(t *testing.T) {
+	var got []string
+	for _, a := range imageArtifacts() {
+		got = append(got, a.target()+" "+a.Support)
+		if !slices.ContainsFunc(imageSpecs(), func(s imageSpec) bool { return slices.Contains(s.Binaries, a.Binary) }) {
+			t.Errorf("no image holds %s", a.Binary)
+		}
+		if slices.ContainsFunc(artifacts(), func(b artifact) bool { return b.Binary == a.Binary }) {
+			t.Errorf("an archive carries %s, which only an image holds", a.Binary)
+		}
+	}
+	want := []string{"ruralz-control-kube_linux_amd64 production", "ruralz-control-kube_linux_arm64 production"}
+	if !slices.Equal(got, want) {
+		t.Errorf("imageArtifacts() = %v\nwant %v", got, want)
+	}
+}
+
 func TestArtifactNames(t *testing.T) {
 	cases := []struct {
 		a                         artifact
@@ -106,13 +126,14 @@ func TestImageTags(t *testing.T) {
 // TestImages: the ruralzd and ruralz-control images for linux/amd64 and
 // linux/arm64, each built from its final stage of
 // deploy/container/Dockerfile and holding released binaries, the
-// ruralz-control image the ruralz CLI beside its entrypoint.
+// ruralz-control image the ruralz CLI and the chart's helper beside its
+// entrypoint.
 func TestImages(t *testing.T) {
 	got := images("0.1.0")
 	want := []struct {
 		name     string
 		binaries []string
-	}{{"ruralzd", []string{"ruralzd"}}, {"ruralz-control", []string{"ruralz-control", "ruralz"}}}
+	}{{"ruralzd", []string{"ruralzd"}}, {"ruralz-control", []string{"ruralz-control", "ruralz", "ruralz-control-kube"}}}
 	if len(got) != len(want) {
 		t.Fatalf("images = %+v", got)
 	}
@@ -131,17 +152,18 @@ func TestImages(t *testing.T) {
 		for _, binary := range spec.Binaries {
 			for _, p := range imagePlatforms() {
 				osName, arch, _ := strings.Cut(p, "/")
-				if !slices.Contains(artifacts(), artifact{binary, osName, arch, supportProduction}) {
-					t.Errorf("the image %s holds %s for %s, which is no archive of the release", spec.Name, binary, p)
+				if !slices.Contains(slices.Concat(artifacts(), imageArtifacts()), artifact{binary, osName, arch, supportProduction}) {
+					t.Errorf("the image %s holds %s for %s, which the release does not build", spec.Name, binary, p)
 				}
 			}
 		}
 	}
 }
 
-// TestFileAssets: the OpenAPI description of /api/v1/ ships under a name of
-// its own, from a file of the repository; no asset takes the name of
-// another file of the release directory.
+// TestFileAssets: the OpenAPI description of /api/v1/ and the
+// CustomResourceDefinitions ship, each under a name of its own, from a file
+// of the repository, in name order; no asset takes the name of another file
+// of the release directory.
 func TestFileAssets(t *testing.T) {
 	var got []string
 	names := map[string]bool{manifestName: true, checksumsName: true, signatureName: true, notesName: true}
@@ -155,8 +177,16 @@ func TestFileAssets(t *testing.T) {
 			t.Errorf("%s is empty", f.Source)
 		}
 	}
-	if want := []string{"ruralz-control-v1.openapi.yaml api/openapi/ruralz-control-v1.yaml"}; !slices.Equal(got, want) {
+	if want := []string{
+		"ruralz-control-v1.openapi.yaml api/openapi/ruralz-control-v1.yaml",
+		"ruralz-crds.yaml deploy/crds/ruralz-crds.yaml",
+	}; !slices.Equal(got, want) || !slices.IsSorted(got) {
 		t.Errorf("fileAssets() = %v, want %v", got, want)
+	}
+	// One CustomResourceDefinition per kind, as the release document says.
+	crds := readRepo(t, "deploy/crds/ruralz-crds.yaml")
+	if n := strings.Count(crds, "\nkind: CustomResourceDefinition\n"); n != 10 || n != strings.Count(crds, "\n---\n") {
+		t.Errorf("ruralz-crds.yaml holds %d CustomResourceDefinitions in %d documents, want one per kind, 10", n, strings.Count(crds, "\n---\n"))
 	}
 }
 

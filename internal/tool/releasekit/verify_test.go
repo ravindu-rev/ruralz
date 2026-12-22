@@ -182,6 +182,23 @@ func TestVerifyFindings(t *testing.T) {
 				f.Info.Deps = append(f.Info.Deps, &debug.Module{Path: "example.com/cli", Version: "v0.3.0"})
 			}
 		}, "image SBOM ruralz-control_0.1.0_image.cdx.json: the linux/arm64 image lacks example.com/cli v0.3.0, which its ruralz links"},
+		// The helper is read from the build output, since no archive
+		// carries it.
+		{"image SBOM without the helper's modules", func(_ *testing.T, fx *fixture) {
+			fx.tweak["ruralz-control-kube_linux_amd64"] = func(f *buildFacts) {
+				f.Info.Deps = append(f.Info.Deps, &debug.Module{Path: "example.com/kube", Version: "v0.36.0"})
+			}
+		}, "image SBOM ruralz-control_0.1.0_image.cdx.json: the linux/amd64 image lacks example.com/kube v0.36.0, which its ruralz-control-kube links"},
+		{"helper's build", func(_ *testing.T, fx *fixture) {
+			fx.tweak["ruralz-control-kube_linux_arm64"] = func(f *buildFacts) { withSetting(f, "CGO_ENABLED", "1") }
+		}, `ruralz-control-kube_linux_arm64: build setting CGO_ENABLED="1", want "0"`},
+		{"helper's build with other notices", func(t *testing.T, fx *fixture) {
+			fx.tweak["ruralz-control-kube_linux_amd64"] = func(f *buildFacts) { withSetting(f, "CGO_ENABLED", "1") }
+			writeFile(t, filepath.Join(fx.notices, "ruralz-control-kube_linux_amd64", noticeMember), "Something else\n")
+		}, "ruralz-control-kube_linux_amd64: NOTICE does not start with the repository NOTICE"},
+		{"helper's notices", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.notices, "ruralz-control-kube_linux_amd64", thirdPartyMember), thirdPartyText("go1.27.3", nil))
+		}, "ruralz-control-kube_linux_amd64: THIRD_PARTY_LICENSES has no section for example.com/Upper/mod v1.2.3+incompatible, which the binary links"},
 		{"image SBOM of another image", func(t *testing.T, fx *fixture) {
 			rewriteJSON(t, filepath.Join(fx.out, "ruralzd_0.1.0_image.cdx.json"), func(doc map[string]any) {
 				doc["metadata"].(map[string]any)["component"].(map[string]any)["version"] = "sha256:" + strings.Repeat("f", 64)
@@ -221,7 +238,16 @@ func TestVerifyFindings(t *testing.T) {
 		}, "file ruralz-control-v1.openapi.yaml is not a byte copy of api/openapi/ruralz-control-v1.yaml"},
 		{"file asset list", func(t *testing.T, fx *fixture) {
 			rewriteManifest(t, fx, func(m *manifest) { m.Files = nil })
-		}, "manifest files [], want [ruralz-control-v1.openapi.yaml api/openapi/ruralz-control-v1.yaml]"},
+		}, "manifest files [], want [ruralz-control-v1.openapi.yaml api/openapi/ruralz-control-v1.yaml ruralz-crds.yaml deploy/crds/ruralz-crds.yaml]"},
+		{"CRD file", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.out, "ruralz-crds.yaml"), "apiVersion: apiextensions.k8s.io/v1beta1\n")
+		}, "file ruralz-crds.yaml does not match its manifest size and SHA-256"},
+		{"CRD file missing", func(_ *testing.T, fx *fixture) {
+			_ = os.Remove(filepath.Join(fx.out, "ruralz-crds.yaml"))
+		}, "ruralz-crds.yaml is missing"},
+		{"CRD source", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.root, "deploy", "crds", "ruralz-crds.yaml"), "kind: CustomResourceDefinition\n")
+		}, "file ruralz-crds.yaml is not a byte copy of deploy/crds/ruralz-crds.yaml"},
 		{"go.mod toolchain", func(t *testing.T, fx *fixture) {
 			writeFile(t, filepath.Join(fx.root, "go.mod"), "module m\n\ngo 1.26.0\n\ntoolchain go1.27.4\n")
 		}, `manifest toolchain "go1.27.3", want go.mod's "go1.27.4"`},
@@ -285,7 +311,7 @@ func entryNamed(s *platformFixture, name string) int {
 }
 
 // TestVerifyImage: each way a platform image of either image can differ
-// from the one the Dockerfile builds from the release's linux archives is a
+// from the one the Dockerfile builds from the release's linux binaries is a
 // finding naming the image digest and platform.
 func TestVerifyImage(t *testing.T) {
 	setEntry := func(name string, change func(*layerEntry)) func(*platformFixture) {
@@ -390,7 +416,8 @@ func TestVerifyImage(t *testing.T) {
 			}
 		}, "linux/arm64: configuration is for linux/amd64"},
 	}
-	// The ruralz-control image holds the ruralz CLI beside its entrypoint.
+	// The ruralz-control image holds the ruralz CLI and the chart's helper
+	// beside its entrypoint; the helper is compared with the build output.
 	control := []imageCase{
 		{
 			"entrypoint bytes", setEntry("usr/local/bin/ruralz-control", func(e *layerEntry) { e.Data = []byte("another build") }),
@@ -411,6 +438,27 @@ func TestVerifyImage(t *testing.T) {
 		{"CLI's THIRD_PARTY_LICENSES with the CA bundle", setEntry("usr/share/doc/ruralz/THIRD_PARTY_LICENSES", func(e *layerEntry) {
 			e.Data = append(e.Data, caSection(fixtureCAVersion)...)
 		}), "/usr/share/doc/ruralz/THIRD_PARTY_LICENSES differs from the linux ruralz archive's THIRD_PARTY_LICENSES"},
+		{
+			"helper bytes", setEntry("usr/local/bin/ruralz-control-kube", func(e *layerEntry) { e.Data = []byte("another build") }),
+			"linux/amd64: /usr/local/bin/ruralz-control-kube differs from the linux ruralz-control-kube build's binary",
+		},
+		{
+			"helper mode", setEntry("usr/local/bin/ruralz-control-kube", func(e *layerEntry) { e.Mode = 0o644 }),
+			"/usr/local/bin/ruralz-control-kube is a file of mode 0644 owned by 0:0, want a file of mode 0755 owned by 0:0",
+		},
+		{"helper missing", func(s *platformFixture) {
+			i := entryNamed(s, "usr/local/bin/ruralz-control-kube")
+			s.Entries = slices.Delete(s.Entries, i, i+1)
+		}, "missing /usr/local/bin/ruralz-control-kube"},
+		{
+			"helper's NOTICE", setEntry("usr/share/doc/ruralz-control-kube/NOTICE", func(e *layerEntry) { e.Data = []byte("another\n") }),
+			"/usr/share/doc/ruralz-control-kube/NOTICE differs from the linux ruralz-control-kube build's NOTICE",
+		},
+		{
+			"helper's THIRD_PARTY_LICENSES", setEntry("usr/share/doc/ruralz-control-kube/THIRD_PARTY_LICENSES", func(e *layerEntry) {
+				e.Data = []byte(thirdPartyText("go1.27.3", nil))
+			}), "/usr/share/doc/ruralz-control-kube/THIRD_PARTY_LICENSES differs from the linux ruralz-control-kube build's THIRD_PARTY_LICENSES",
+		},
 		{"entrypoint's THIRD_PARTY_LICENSES without the CA bundle", setEntry("usr/share/doc/ruralz-control/THIRD_PARTY_LICENSES", func(e *layerEntry) {
 			e.Data = bytes.TrimSuffix(e.Data, []byte(caSection(fixtureCAVersion)))
 		}), "/usr/share/doc/ruralz-control/THIRD_PARTY_LICENSES does not end with the CA bundle's MPL-2.0 notice and source address"},
@@ -575,11 +623,13 @@ func TestVerifyInputErrors(t *testing.T) {
 		"not JSON":       `format: ruralz.release.v1`,
 	} {
 		writeFile(t, p, content)
-		if _, err := runVerify(verifyOptions{root: fx.root, manifest: p}, verifyDeps{facts: fx.facts()}); err == nil {
+		if _, err := runVerify(t.Context(), fx.verifyOptions(), fx.verifyDeps()); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
-	if _, err := runVerify(verifyOptions{root: fx.root, manifest: filepath.Join(fx.out, "absent.json")}, verifyDeps{facts: fx.facts()}); err == nil {
+	absent := fx.verifyOptions()
+	absent.manifest = filepath.Join(fx.out, "absent.json")
+	if _, err := runVerify(t.Context(), absent, fx.verifyDeps()); err == nil {
 		t.Error("missing manifest: no error")
 	}
 }

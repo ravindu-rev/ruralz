@@ -8,11 +8,13 @@
 //
 //	releasekit next          [-C DIR] [-to REF] [-outputs FILE]
 //	releasekit image         -dir DIR [-metadata FILE]
-//	releasekit package       [-C DIR] -dist DIR -notices DIR -out DIR -version V -commit C [-image DIR]
+//	releasekit chart         [-C DIR] -version V -commit C -out DIR
+//	releasekit push-chart    -chart DIR [-registry URL]
+//	releasekit package       [-C DIR] -dist DIR -notices DIR -chart DIR -out DIR -version V -commit C [-image DIR]
 //	releasekit sbom          -manifest FILE -scans DIR
 //	releasekit notes         [-C DIR] -version V [-from REF] -to REF [-manifest FILE] -out FILE
 //	releasekit checksums     -dir DIR
-//	releasekit verify        [-C DIR] -manifest FILE [-image DIR]
+//	releasekit verify        [-C DIR] -manifest FILE -dist DIR -notices DIR -helm FILE [-image DIR]
 //	releasekit latest        -version V [-api URL] [-repo OWNER/NAME]
 //	releasekit tag-image     -manifest FILE [-check] [-registry URL] [-api URL] [-repo OWNER/NAME]
 //	releasekit pdk-next      [-C DIR] [-to REF] [-outputs FILE]
@@ -43,20 +45,34 @@
 // the build's metadata file (docker buildx --metadata-file) must name the
 // same index digest as pushed, so the pushed image is the audited one.
 //
+// chart packages the Helm chart, deploy/helm, into an absent or empty -out
+// as an OCI image layout: one manifest of a Helm chart that names the
+// chart's configuration and its archive, ruralz-<version>.tgz. The archive
+// holds the files Git holds below deploy/helm, with the product version as
+// the version and appVersion of Chart.yaml, and the repository's LICENSE and
+// NOTICE, deterministically as every archive; the manifest is dated the
+// commit time, so the same commit and version give the same digest. A
+// release takes only what its commit holds. It prints the manifest's digest.
+//
+// push-chart pushes that layout to the chart's repository by its digest,
+// without a tag, and prints <repository>@<digest>, the reference to sign;
+// tag-image tags it once the release is published.
+//
 // package writes, into an absent or empty -out, one deterministic archive
 // per artifact (sorted members, each dated the commit time, owner 0 without
 // names; tar.gz, or zip on Windows) named <binary>_<version>_<os>_<arch>,
 // holding the binary from -dist/<os>_<arch>/, the repository's LICENSE
 // and README.md, NOTICE and THIRD_PARTY_LICENSES from depgate's -notices
 // directory and, for linux ruralzd and ruralz-control, the binary's files
-// of deploy/systemd/; then a byte copy of each
-// api/schema/ruralz/<apiVersion>/<view>.schema.json as
+// of deploy/systemd/; then the archive of the chart's layout -chart, a byte
+// copy of each api/schema/ruralz/<apiVersion>/<view>.schema.json as
 // ruralz-<apiVersion>-<view>.schema.json and of each other file asset, such
 // as ruralz-control-v1.openapi.yaml, and release-manifest.json with the
-// digests of each image's layout, -image/<image name>/. It refuses a
-// binary not built with the release flags: the pinned toolchain without
-// GOEXPERIMENT, CGO_ENABLED=0, -trimpath, no build tags, -s -w, from the
-// commit (and, for a release, from a clean checkout of its tag); and a
+// digests of the chart and of each image's layout, -image/<image name>/. It
+// refuses a binary not built with the release flags, one that only an image
+// holds included: the pinned toolchain without GOEXPERIMENT, CGO_ENABLED=0,
+// -trimpath, no build tags, -s -w, from the commit (and, for a release, from
+// a clean checkout of its tag); a chart of another version or commit; and a
 // release without its images.
 //
 // sbom merges the CycloneDX 1.7 scans of each platform image,
@@ -76,9 +92,9 @@
 //
 // checksums writes SHA256SUMS (`sha256sum` format) over every other file
 // of the release directory (the archives and their SBOMs, the image SBOMs,
-// the schema files and other file assets, release-manifest.json and
-// NOTES.md), once each file the manifest records matches its SHA-256 and
-// no other file is present.
+// the chart's archive, the schema files and other file assets,
+// release-manifest.json and NOTES.md), once each file the manifest records
+// matches its SHA-256 and no other file is present.
 //
 // verify audits the release directory of -manifest against the manifest
 // and the repository (the ADR-0002 release audit of every archive): sizes
@@ -89,15 +105,21 @@
 // the schema files and other file assets, SHA256SUMS, the notes, the image
 // plan with the image digests and, per platform, each image of the -image
 // layouts and its SBOM, a Sigstore bundle when present, and no stray file.
+// It reads a binary that only an image holds from the build output -dist and
+// its legal files from -notices. It opens the chart's archive: every file
+// equal to deploy/helm, Chart.yaml at the version, the legal files, the
+// manifest's digest; and runs the Helm binary -helm over it, which lints it
+// strictly and renders it with the chart's own values, naming exactly the
+// release's images at its version.
 //
 // latest prints whether the release V is at or above every published
 // release, the only case in which the publish job marks it latest.
 // tag-image tags the digest of each image that -manifest records in the
 // registry X.Y.Z and, when the manifest's version is the newest published
-// release of its line, X.Y, copying the index unchanged; each immutable
-// X.Y.Z tag must be absent or already name the image's digest, so it is
-// never pushed again, and every image is checked before the first is
-// tagged. -check only checks that.
+// release of its line, X.Y, and the chart's digest X.Y.Z alone, copying each
+// manifest unchanged; each immutable X.Y.Z tag must be absent or already
+// name the artifact's digest, so it is never pushed again, and every
+// artifact is checked before the first is tagged. -check only checks that.
 //
 // pdk-next decides which Plugin PDKs the release of the commit -to
 // publishes, from the repository alone, so make supply-chain runs it on
@@ -130,8 +152,8 @@
 //
 // The GitHub API root and repository come from GITHUB_API_URL and
 // GITHUB_REPOSITORY (-api and -repo override them), the token from GH_TOKEN
-// or GITHUB_TOKEN; tag-image signs in to the registry with that token as
-// GITHUB_ACTOR.
+// or GITHUB_TOKEN; push-chart and tag-image sign in to the registry with
+// that token as GITHUB_ACTOR.
 //
 // Exit status: 0 success, 1 findings, 2 usage, API or I/O error.
 package main
@@ -186,7 +208,7 @@ func (e environ) github(api, repo string) (*github, error) {
 	return newGitHub(api, repo, e.token(), e.client)
 }
 
-const usage = "usage: releasekit next|image|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate [flags]"
+const usage = "usage: releasekit next|image|chart|push-chart|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate [flags]"
 
 // run dispatches a subcommand and returns the exit status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environ) int {
@@ -203,12 +225,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	var no notesOptions
 	var vo verifyOptions
 	var imo imageOptions
+	var cho chartOptions
+	var pho pushChartOptions
 	var so sbomOptions
 	var to tagImageOptions
 	var pno pdkNextOptions
 	var ppo pdkPackageOptions
 	var pco publishCrateOptions
-	var dir, version, api, repo string
+	var dir, version, api, repo, helm string
 	// required flags, in the order a missing one is reported.
 	type flagRef struct {
 		name, usage string
@@ -233,10 +257,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	case "image":
 		need(flagRef{"dir", "OCI image layout of the image build", &imo.dir})
 		fs.StringVar(&imo.metadata, "metadata", "", "docker buildx --metadata-file of the push; its index digest must be the layout's")
+	case "chart":
+		fs.StringVar(&root, "C", ".", "repository root")
+		need(flagRef{"version", "product version without the leading v", &cho.version},
+			flagRef{"commit", "full commit the chart is packaged at", &cho.commit},
+			flagRef{"out", "directory to create for the chart's OCI layout; absent or empty", &cho.out})
+	case "push-chart":
+		need(flagRef{"chart", "OCI layout of the chart", &pho.chart})
+		fs.StringVar(&pho.registry, "registry", "", "registry API root; default https:// and the chart repository's host")
 	case "package":
 		fs.StringVar(&root, "C", ".", "repository root")
 		need(flagRef{"dist", "build output: <os>_<arch>/<binary>", &po.dist},
 			flagRef{"notices", "depgate -notices output: <binary>_<os>_<arch>/", &po.notices},
+			flagRef{"chart", "OCI layout of the chart", &po.chart},
 			flagRef{"out", "release directory to create; absent or empty", &po.out},
 			flagRef{"version", "product version without the leading v", &po.version},
 			flagRef{"commit", "full commit the binaries were built from", &po.commit})
@@ -255,14 +288,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		fs.StringVar(&no.manifest, "manifest", "", "release-manifest.json, whose image digests the notes name; empty names none")
 	case "verify":
 		fs.StringVar(&root, "C", ".", "repository root")
-		need(flagRef{"manifest", "release-manifest.json of the release directory", &vo.manifest})
+		need(flagRef{"manifest", "release-manifest.json of the release directory", &vo.manifest},
+			flagRef{"dist", "build output, which holds the binaries that only an image carries: <os>_<arch>/<binary>", &vo.dist},
+			flagRef{"notices", "depgate -notices output: <binary>_<os>_<arch>/", &vo.notices},
+			flagRef{"helm", "Helm binary that lints and renders the chart", &helm})
 		fs.StringVar(&vo.image, "image", "", "OCI layouts of the images the manifest records: <image name>/")
 	case "latest":
 		need(flagRef{"version", "the release, X.Y.Z", &version})
 		apiFlags()
 	case "tag-image":
-		need(flagRef{"manifest", "release-manifest.json of the release directory, which records the verified image digests", &to.manifest})
-		fs.BoolVar(&to.check, "check", false, "only check that each immutable X.Y.Z tag is absent or names its image's digest")
+		need(flagRef{"manifest", "release-manifest.json of the release directory, which records the verified digests of the images and the chart", &to.manifest})
+		fs.BoolVar(&to.check, "check", false, "only check that each immutable X.Y.Z tag is absent or names its artifact's digest")
 		fs.StringVar(&to.registry, "registry", "", "registry API root; default https:// and each repository's host")
 		apiFlags()
 	case "pdk-next":
@@ -323,6 +359,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 			_, _ = fmt.Fprintln(stdout, digest)
 		}
 		asFindings()
+	case "chart":
+		cho.root = root
+		var c *chartArtifact
+		if c, err = runChart(ctx, cho, runGit); err == nil {
+			_, _ = fmt.Fprintln(stdout, c.digest)
+		}
+		asFindings()
+	case "push-chart":
+		pho.user, pho.token = env.getenv("GITHUB_ACTOR"), env.token()
+		var ref string
+		if ref, err = runPushChart(ctx, pho, env.client); err == nil {
+			_, _ = fmt.Fprintln(stdout, ref)
+		}
 	case "package":
 		po.root = root
 		var m *manifest
@@ -337,8 +386,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 				}
 				recorded = "the images " + strings.Join(digests, " and ")
 			}
-			_, _ = fmt.Fprintf(stdout, "releasekit: packaged %d archives, %d schema files and %d other files of %s with %s into %s\n",
-				len(m.Archives), len(m.Schemas), len(m.Files), po.version, recorded, po.out)
+			_, _ = fmt.Fprintf(stdout, "releasekit: packaged %d archives, %d schema files, %d other files and the chart %s@%s of %s with %s into %s\n",
+				len(m.Archives), len(m.Schemas), len(m.Files), m.Chart.Repository, m.Chart.Digest, po.version, recorded, po.out)
 		}
 	case "sbom":
 		var names []string
@@ -357,7 +406,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		}
 	case "verify":
 		vo.root = root
-		if findings, err = runVerify(vo, verifyDeps{facts: readBuildFacts}); err == nil && len(findings) == 0 {
+		if findings, err = runVerify(ctx, vo, verifyDeps{facts: readBuildFacts, git: runGit, helm: newHelm(helm)}); err == nil && len(findings) == 0 {
 			_, _ = fmt.Fprintf(stdout, "releasekit: %s verified\n", vo.manifest)
 		}
 	case "latest":

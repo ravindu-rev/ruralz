@@ -799,6 +799,7 @@ func TestDockerignore(t *testing.T) {
 	for _, p := range []string{
 		"go.mod", "bin/golangci-lint", "dist/darwin_arm64/ruralz-control", "dist/windows_amd64/ruralz.exe", "dist/linux_amd64/ruralzd-debug",
 		"dist/notices/ruralz_darwin_arm64/NOTICE", ".git/config", "dist/release/SHA256SUMS",
+		"dist/darwin_arm64/ruralz-control-kube", "dist/chart/index.json", "deploy/helm/Chart.yaml",
 	} {
 		if !ignored(patterns, p) {
 			t.Errorf("%s enters the build context", p)

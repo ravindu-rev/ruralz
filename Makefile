@@ -116,19 +116,21 @@ INTEGRATION_TIMEOUT ?= 25m
 # The release. NOTICES_DIR receives depgate's per-artifact NOTICE and
 # THIRD_PARTY_LICENSES, which the archives and the images ship; IMAGE_DIR
 # each image build's OCI layout, SBOM_DIR Syft's scan of each platform
-# image, both in a directory of the image's name, and PDK_DIR the packages
-# of the Plugin PDKs. RELEASE_PART=image runs steps 1 and 2 (binaries,
-# notices, images), RELEASE_PART=package steps 3 to 5 on what an image part
-# left in dist/ and RELEASE_PART=pdk step 6, as the image, package and pdk
-# jobs of release-build.yml do; empty runs every step. An empty NOTES_FROM
-# starts the notes at the previous release of NOTES_TO, the highest vX.Y.Z
-# tag it contains besides its own, or at the repository root for the first
-# release (root names it too). These inputs can come from workflow inputs,
-# so recipes read them from the environment.
+# image, both in a directory of the image's name, CHART_DIR the OCI layout
+# of the Helm chart and PDK_DIR the packages of the Plugin PDKs.
+# RELEASE_PART=image runs steps 1 and 2 (binaries, notices, images),
+# RELEASE_PART=chart step 3, RELEASE_PART=package steps 4 to 6 on what the
+# image and chart parts left in dist/ and RELEASE_PART=pdk step 7, as the
+# image, chart, package and pdk jobs of release-build.yml do; empty runs
+# every step. An empty NOTES_FROM starts the notes at the previous release
+# of NOTES_TO, the highest vX.Y.Z tag it contains besides its own, or at the
+# repository root for the first release (root names it too). These inputs
+# can come from workflow inputs, so recipes read them from the environment.
 RELEASE_DIR ?= $(DIST)/release
 NOTICES_DIR ?= $(DIST)/notices
 IMAGE_DIR ?= $(DIST)/image
 SBOM_DIR ?= $(DIST)/sbom
+CHART_DIR ?= $(DIST)/chart
 PDK_DIR ?= $(DIST)/pdk
 # The container images, each a final stage of deploy/container/Dockerfile
 # and an entry of releasekit's imageSpecs, which its tests hold equal.
@@ -149,8 +151,8 @@ export NOTES_FROM NOTES_TO
 TEST_FLAGS ?=
 
 .PHONY: help tools lint fmt dco generate build test supply-chain integration \
-	console release-dry-run release release-binaries release-image release-package \
-	release-pdk clean
+	console release-dry-run release release-binaries release-image release-chart \
+	release-package release-pdk clean
 
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -320,7 +322,7 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 	go test ./internal/console
 
 # The release (docs/engineering/04-release-versioning-and-compatibility.md,
-# "Packaging and audit"), in three parts that release-dry-run and release
+# "Packaging and audit"), in four parts that release-dry-run and release
 # run in order, or one of them with RELEASE_PART:
 #   image    the binaries of every release platform (the servers also for
 #            darwin, development only), ruralz-control with Ruralz Console
@@ -336,13 +338,20 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 #            each layout's index digest and signs those digests with cosign
 #            (keyless, the OIDC identity of release-build.yml). Without
 #            Docker the dry run records no image.
-#   package  releasekit package (archives, schema files and other file
-#            assets, release-manifest.json with the image digests); Syft's
-#            SBOM of each archive and scan of each platform image, which
-#            releasekit sbom merges into the SBOM of each image; releasekit
-#            notes, releasekit checksums, releasekit verify of the
-#            directory and the images, and sha256sum -c. release then signs
-#            SHA256SUMS with cosign and audits again.
+#   chart    releasekit chart, which packages deploy/helm with the product
+#            version in its Chart.yaml as an OCI artifact in the layout
+#            CHART_DIR. release takes only committed files, pushes the
+#            chart untagged by digest with releasekit push-chart, as the
+#            user and with the token of GITHUB_ACTOR and GH_TOKEN, since
+#            Helm pushes only under a tag, and signs the digest with cosign.
+#   package  releasekit package (archives, the chart, schema files and
+#            other file assets, release-manifest.json with the digests of
+#            the images and the chart); Syft's SBOM of each archive and
+#            scan of each platform image, which releasekit sbom merges into
+#            the SBOM of each image; releasekit notes, releasekit
+#            checksums, releasekit verify of the directory, the images and,
+#            with the pinned Helm, the chart, and sha256sum -c. release
+#            then signs SHA256SUMS with cosign and audits again.
 #   pdk      depgate over what each Plugin PDK ships, against the legal
 #            files it publishes; cargo package of the Rust PDK, which
 #            builds the crate from the package alone; releasekit
@@ -352,15 +361,16 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 #            publish the crate; neither publishes anything.
 # Before package, $(DIST)/<os>_<arch>/ holds ruralzd and ruralz-control for
 # linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64 (development
-# only), and ruralz for those and windows/amd64 (ruralz.exe).
-release_parts = $(if $(RELEASE_PART),release-$(RELEASE_PART),release-image release-package release-pdk)
+# only), ruralz for those and windows/amd64 (ruralz.exe), and for linux
+# ruralz-control-kube, which only the ruralz-control image carries.
+release_parts = $(if $(RELEASE_PART),release-$(RELEASE_PART),release-image release-chart release-package release-pdk)
 
-release-dry-run: ## The release without publishing or signing: binaries, notices, images (with Docker), archives, SBOMs, notes, checksums, audit, and the packages of the Plugin PDKs; RELEASE_PART=image|package|pdk runs one part
-	case "$(RELEASE_PART)" in "" | image | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, package or pdk" >&2; exit 2 ;; esac
+release-dry-run: ## The release without publishing or signing: binaries, notices, images (with Docker), the Helm chart, archives, SBOMs, notes, checksums, audit, and the packages of the Plugin PDKs; RELEASE_PART=image|chart|package|pdk runs one part
+	case "$(RELEASE_PART)" in "" | image | chart | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=dry-run
 
-release: ## The release build of release-build.yml: the dry run's steps with the images pushed untagged by digest, cosign signing the image digests and SHA256SUMS, a second audit and crates.io's answer on the crate; RELEASE_PART as for release-dry-run
-	case "$(RELEASE_PART)" in "" | image | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, package or pdk" >&2; exit 2 ;; esac
+release: ## The release build of release-build.yml: the dry run's steps with the images and the Helm chart pushed untagged by digest, cosign signing their digests and SHA256SUMS, a second audit and crates.io's answer on the crate; RELEASE_PART as for release-dry-run
+	case "$(RELEASE_PART)" in "" | image | chart | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=release
 
 # The binaries of step 1. Once Ruralz Console exists, ruralz-control embeds
@@ -435,12 +445,26 @@ release-image: release-binaries
 		for ref in "$${pushed[@]}"; do $(COSIGN) sign --yes "$$ref"; done; \
 	fi
 
-# Steps 3 to 5 of the release; run through release-dry-run or release.
+# Step 3 of the release; run through release-dry-run or release. A dry run
+# packages the chart as the checkout holds it, a release only what its
+# commit holds.
+release-chart:
+	rm -rf $(CHART_DIR)
+	digest=$$(go run ./internal/tool/releasekit chart -version $(VERSION) -commit $(COMMIT) -out $(CHART_DIR)); \
+	echo "chart: packaged $(CHART) $(VERSION) as $$digest"
+	if [[ "$(RELEASE_MODE)" == release ]]; then \
+		bash scripts/install-tools.sh cosign; \
+		ref=$$(go run ./internal/tool/releasekit push-chart -chart $(CHART_DIR)); \
+		echo "chart: pushed $$ref untagged"; \
+		$(COSIGN) sign --yes "$$ref"; \
+	fi
+
+# Steps 4 to 6 of the release; run through release-dry-run or release.
 release-package:
-	bash scripts/install-tools.sh syft
+	bash scripts/install-tools.sh syft helm
 	rm -rf $(RELEASE_DIR) $(SBOM_DIR)
 	images=; if [[ -d $(IMAGE_DIR) ]]; then images=$(IMAGE_DIR); fi; \
-	go run ./internal/tool/releasekit package -dist $(DIST) -notices $(NOTICES_DIR) -out $(RELEASE_DIR) \
+	go run ./internal/tool/releasekit package -dist $(DIST) -notices $(NOTICES_DIR) -chart $(CHART_DIR) -out $(RELEASE_DIR) \
 		-version $(VERSION) -commit $(COMMIT) $${images:+-image "$$images"}
 	export SYFT_CHECK_FOR_APP_UPDATE=false; \
 	for a in $(RELEASE_DIR)/*.tar.gz $(RELEASE_DIR)/*.zip; do \
@@ -460,16 +484,18 @@ release-package:
 		-manifest $(RELEASE_DIR)/release-manifest.json -out $(RELEASE_DIR)/NOTES.md
 	go run ./internal/tool/releasekit checksums -dir $(RELEASE_DIR)
 	images=; if [[ -d $(IMAGE_DIR) ]]; then images=$(IMAGE_DIR); fi; \
-	go run ./internal/tool/releasekit verify -manifest $(RELEASE_DIR)/release-manifest.json $${images:+-image "$$images"}
+	go run ./internal/tool/releasekit verify -manifest $(RELEASE_DIR)/release-manifest.json \
+		-dist $(DIST) -notices $(NOTICES_DIR) -helm $(HELM) $${images:+-image "$$images"}
 	cd $(RELEASE_DIR) && sha256sum -c --quiet SHA256SUMS
 	if [[ "$(RELEASE_MODE)" == release ]]; then \
 		bash scripts/install-tools.sh cosign; \
 		$(COSIGN) sign-blob --yes --bundle $(RELEASE_DIR)/SHA256SUMS.sigstore.json $(RELEASE_DIR)/SHA256SUMS; \
 		images=; if [[ -d $(IMAGE_DIR) ]]; then images=$(IMAGE_DIR); fi; \
-		go run ./internal/tool/releasekit verify -manifest $(RELEASE_DIR)/release-manifest.json $${images:+-image "$$images"}; \
+		go run ./internal/tool/releasekit verify -manifest $(RELEASE_DIR)/release-manifest.json \
+			-dist $(DIST) -notices $(NOTICES_DIR) -helm $(HELM) $${images:+-image "$$images"}; \
 	fi
 
-# Step 6 of the release; run through release-dry-run or release. A dry run
+# Step 7 of the release; run through release-dry-run or release. A dry run
 # packages the PDKs as the checkout holds them, a release only what its
 # commit holds. The Go PDK's package is a module proxy: GOPROXY can name
 # file://$(PDK_DIR)/go.

@@ -95,8 +95,8 @@ func (fx *pdkFixture) pack(version string) (string, pdkPackages, error) {
 	return out, p, err
 }
 
-// tree lists the files below dir, sorted.
-func tree(t *testing.T, dir string) []string {
+// filesBelow lists the files below dir, sorted.
+func filesBelow(t *testing.T, dir string) []string {
 	t.Helper()
 	var out []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -124,7 +124,7 @@ func TestPDKPackage(t *testing.T) {
 	}
 	const module = "go/github.com/ravindu-rev/ruralz/sdk/go/@v/"
 	want := []string{module + "list", module + "v1.0.0.info", module + "v1.0.0.mod", module + "v1.0.0.zip", "ruralz-pdk-1.0.0.crate"}
-	if got := tree(t, out); !slices.Equal(got, want) {
+	if got := filesBelow(t, out); !slices.Equal(got, want) {
 		t.Errorf("packages %q, want %q", got, want)
 	}
 	if got := string(readBack(t, filepath.Join(out, module+"v1.0.0.info"))); got != `{"Version":"v1.0.0","Time":"2026-10-01T12:00:00Z"}`+"\n" {
@@ -157,7 +157,7 @@ func TestPDKPackage(t *testing.T) {
 // that pdk-package prints, which go.sum pins.
 func TestPDKPackageServesTheGoCommand(t *testing.T) {
 	root := repoRoot()
-	goTree, err := readPDKTree(t.Context(), runGit, root, goPDKDir)
+	goTree, err := readRepoTree(t.Context(), runGit, root, goPDKDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestPDKPackageAuditsTheModule(t *testing.T) {
 			fx.crate[crateVCSInfo] = `{"git":{"sha1":"` + fx.commit + `"},"path_in_vcs":"sdk/rust"}`
 			out, _, err := fx.pack("0.2.0")
 			wantPDKFinding(t, err, "github.com/ravindu-rev/ruralz/sdk/go: "+c.want)
-			if got := tree(t, out); len(got) != 0 {
+			if got := filesBelow(t, out); len(got) != 0 {
 				t.Errorf("a refused run packaged %q", got)
 			}
 		})
@@ -244,7 +244,7 @@ func wantPDKFinding(t *testing.T, err error, want string) {
 // TestModuleProblems: a packaged module that holds, lacks or changes a
 // file of sdk/go, or carries another version, never passes the audit.
 func TestModuleProblems(t *testing.T) {
-	good := pdkTree{
+	good := repoTree{
 		"LICENSE": []byte(pdkLicenseText), "NOTICE": []byte(pdkNoticeText), "THIRD_PARTY_LICENSES": []byte("THIRD_PARTY_LICENSES for " + goPDKModule + "\n"),
 		"go.mod": []byte("module " + goPDKModule + "\n\ngo 1.26\n"), "pdk/version.go": []byte("package pdk\n\nconst Version = \"1.0.0\"\n"),
 	}

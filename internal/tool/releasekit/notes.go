@@ -45,7 +45,7 @@ func notesTitle(version string) string { return "# Ruralz " + version }
 type notesOptions struct {
 	root, version, from, to, out string
 	// manifest is the release directory's release-manifest.json, whose
-	// image digests the verification steps name; empty lists the
+	// image and chart digests the verification steps name; empty lists the
 	// artifacts without digests.
 	manifest string
 }
@@ -167,6 +167,7 @@ type notesInput struct {
 	Archives []artifact
 	Files    []fileAsset
 	Images   []imagePlan
+	Chart    chartInfo
 	// PDKs are the Plugin PDKs the release's CLI pins, such as "Rust
 	// `ruralz-pdk` 1.0.0".
 	PDKs []string
@@ -294,25 +295,38 @@ func renderNotes(in notesInput) string {
 	b.WriteString("\nEach archive holds the binary, `LICENSE`, `NOTICE`, `README.md` and its own `THIRD_PARTY_LICENSES`; " +
 		"linux `ruralzd` and `ruralz-control` archives add their files of `deploy/systemd/`. Each archive's CycloneDX 1.7 SBOM is `<archive>.cdx.json`. " +
 		"`SHA256SUMS`, signed as `" + signatureName + "`, covers every other file of the release: the archives and their SBOMs, the image SBOMs, " +
+		"the Helm chart `" + in.Chart.Name + "`, " +
 		"the JSON Schema files `ruralz-<apiVersion>-authoring.schema.json` and `ruralz-<apiVersion>-rendered.schema.json`, " +
-		files + "`" + manifestName + "`, which lists every archive's members and digests and the image digests, and `" + notesName + "`.\n\n")
+		files + "`" + manifestName + "`, which lists every archive's members and digests and the digests of the images and the chart, and `" + notesName + "`.\n\n")
 	for _, img := range in.Images {
 		digest := ""
 		if img.recorded() {
 			digest = fmt.Sprintf(" The image index is %s; its SBOM is %s.", codeSpan(img.Repository+"@"+img.Digest), codeSpan(img.SBOM))
 		}
+		holds := " with " + joinAnd(quoted(img.Binaries))
 		if len(img.Tags) == 0 {
-			fmt.Fprintf(&b, "- Image `%s`: no tag is published for a development build.%s\n", img.Repository, digest)
+			fmt.Fprintf(&b, "- Image `%s`%s: no tag is published for a development build.%s\n", img.Repository, holds, digest)
 			continue
 		}
 		var tags []string
 		for _, t := range img.Tags {
 			tags = append(tags, "`"+img.Repository+":"+t+"`")
 		}
-		fmt.Fprintf(&b, "- Image %s for %s; deployments should pin it by digest.%s\n", strings.Join(tags, " and "), strings.Join(img.Platforms, " and "), digest)
+		fmt.Fprintf(&b, "- Image %s%s for %s; deployments should pin it by digest.%s\n", joinAnd(tags), holds, joinAnd(img.Platforms), digest)
+	}
+	digest := ""
+	if in.Chart.recorded() {
+		digest = fmt.Sprintf(" The chart is %s.", codeSpan(in.Chart.Repository+"@"+in.Chart.Digest))
+	}
+	if len(in.Chart.Tags) == 0 {
+		fmt.Fprintf(&b, "- Helm chart `oci://%s`, whose image tags default to %s: no tag is published for a development build.%s\n",
+			in.Chart.Repository, codeSpan(in.Version), digest)
+	} else {
+		fmt.Fprintf(&b, "- Helm chart `oci://%s` at version %s, whose image tags default to the same version; deployments should pin it by digest.%s\n",
+			in.Chart.Repository, joinAnd(quoted(in.Chart.Tags)), digest)
 	}
 	if len(in.PDKs) > 0 {
-		fmt.Fprintf(&b, "\nPlugin PDKs, which `ruralz plugin init` of this release pins: %s.\n", strings.Join(in.PDKs, " and "))
+		fmt.Fprintf(&b, "\nPlugin PDKs, which `ruralz plugin init` of this release pins: %s.\n", joinAnd(in.PDKs))
 	}
 
 	for _, s := range []struct {
@@ -348,9 +362,9 @@ const signerWorkflow = "ravindu-rev/ruralz/.github/workflows/release-build.yml"
 const sbomPredicate = "https://cyclonedx.org/bom"
 
 // cosign2Flag is the flag cosign 2.x needs to read the Sigstore bundles
-// cosign 3 writes, for SHA256SUMS and for the image's OCI referrers: each
-// cosign command of the Verification section is printed for cosign 3.x,
-// then again with this flag as its 2.x variant.
+// cosign 3 writes, for SHA256SUMS and for the OCI referrers of the images
+// and the chart: each cosign command of the Verification section is printed
+// for cosign 3.x, then again with this flag as its 2.x variant.
 const cosign2Flag = "--new-bundle-format"
 
 // writeVerification renders how to verify the signatures, checksums,
@@ -371,7 +385,8 @@ func writeVerification(b *strings.Builder, in notesInput) {
 		b.WriteString("\n")
 	}
 	b.WriteString("Every artifact is signed keylessly with Sigstore by the reusable workflow `release-build.yml` of the release run on `refs/heads/main`" +
-		" and logged in Rekor; its SLSA Build Level 3 provenance and CycloneDX SBOMs are GitHub artifact attestations of the same workflow. " +
+		" and logged in Rekor; the SLSA Build Level 3 provenance of the archives, the images and the Helm chart" +
+		" and the CycloneDX SBOMs of the archives and the images are GitHub artifact attestations of the same workflow. " +
 		"Verify with the GitHub CLI and cosign 3.1.3 or newer on 3.x, or 2.6.5 or newer on 2.x, which fix a verification bypass (GHSA-fx35-mq7g-6g98).\n\n")
 	b.WriteString("1. Check the signature of `SHA256SUMS`, then the files you downloaded (on macOS, `shasum -a 256 --ignore-missing -c SHA256SUMS`):\n\n")
 	b.WriteString("   ```sh\n")
@@ -387,25 +402,37 @@ func writeVerification(b *strings.Builder, in notesInput) {
 	attest(archive, sbomPredicate)
 	b.WriteString("   ```\n\n")
 	step := 3
-	for _, img := range in.Images {
-		if !img.recorded() {
-			continue
-		}
-		ref := img.Repository + "@" + img.Digest
-		fmt.Fprintf(b, "%d. Check the image `%s` by digest: its signature, then its provenance and SBOM attestations:\n\n", step, img.Repository)
+	// ociStep renders the next step, the checks of an OCI artifact by its
+	// digest: the signature and the attestations of the given predicate
+	// types, the empty one being the provenance.
+	ociStep := func(kind, repository, digest, checks string, predicates ...string) {
+		ref := repository + "@" + digest
+		fmt.Fprintf(b, "%d. Check the %s `%s` by digest: its signature, then its %s:\n\n", step, kind, repository, checks)
 		step++
 		b.WriteString("   ```sh\n")
 		b.WriteString("   cosign verify " + ref + signer)
-		attest("oci://"+ref, "")
-		attest("oci://"+ref, sbomPredicate)
+		for _, p := range predicates {
+			attest("oci://"+ref, p)
+		}
 		b.WriteString("   ```\n\n")
-		b.WriteString("   cosign 2.x reads the image's signature only with `" + cosign2Flag + "`:\n\n")
+		b.WriteString("   cosign 2.x reads the " + kind + "'s signature only with `" + cosign2Flag + "`:\n\n")
 		b.WriteString("   ```sh\n")
 		b.WriteString("   cosign verify " + ref + " " + cosign2Flag + signer)
 		b.WriteString("   ```\n\n")
 	}
+	for _, img := range in.Images {
+		if img.recorded() {
+			ociStep("image", img.Repository, img.Digest, "provenance and SBOM attestations", "", sbomPredicate)
+		}
+	}
 	if step == 3 {
 		b.WriteString("3. This build recorded no images.\n\n")
+		step++
+	}
+	if in.Chart.recorded() {
+		ociStep("Helm chart", in.Chart.Repository, in.Chart.Digest, "provenance attestation", "")
+		fmt.Fprintf(b, "   Install the checked chart by the same digest, `helm install <release> oci://%s@%s`. "+
+			"The file `%s`, which `SHA256SUMS` covers, is the archive of that chart.\n\n", in.Chart.Repository, in.Chart.Digest, in.Chart.Name)
 	}
 	b.WriteString("macOS sets a quarantine flag on a file a browser downloads, which stops an unnotarized binary; " +
 		"Sigstore signs the release instead of Apple notarization. After the checks above, clear the flag from the unpacked binary with " +
@@ -505,6 +532,14 @@ func schemaNotes(ctx context.Context, git gitRunner, dir, from, to string) ([]st
 	return out, nil
 }
 
+// joinAnd lists the strings in prose: "a", "a and b" or "a, b and c".
+func joinAnd(ss []string) string {
+	if len(ss) < 2 {
+		return strings.Join(ss, "")
+	}
+	return strings.Join(ss[:len(ss)-1], ", ") + " and " + ss[len(ss)-1]
+}
+
 // quoted wraps each string in backticks.
 func quoted(ss []string) []string {
 	out := make([]string, len(ss))
@@ -557,7 +592,10 @@ func runNotes(ctx context.Context, o notesOptions, git gitRunner) error {
 	if err != nil {
 		return err
 	}
-	in := notesInput{Version: o.version, Commit: toCommit, Archives: artifacts(), Files: fileAssets(), Images: images(o.version)}
+	in := notesInput{
+		Version: o.version, Commit: toCommit,
+		Archives: artifacts(), Files: fileAssets(), Images: images(o.version), Chart: chartPlan(o.version),
+	}
 	if o.manifest != "" {
 		m, err := readManifest(o.manifest)
 		if err != nil {
@@ -566,7 +604,7 @@ func runNotes(ctx context.Context, o notesOptions, git gitRunner) error {
 		if m.Version != o.version || m.Commit != toCommit {
 			return fmt.Errorf("%s describes %s at %s, not %s at %s", o.manifest, m.Version, m.Commit, o.version, toCommit)
 		}
-		in.Images = m.Images
+		in.Images, in.Chart = m.Images, m.Chart
 	}
 	if fromCommit != "" {
 		in.From = o.from

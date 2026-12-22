@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -47,66 +46,6 @@ type pdkPackages struct {
 	// Crate is the crate's file name and CrateSHA256 its digest, the
 	// checksum of crates.io's index; both are empty without a crate.
 	Crate, CrateSHA256 string
-}
-
-// pdkTree is a PDK's directory: its files by slash-separated path below it.
-type pdkTree map[string][]byte
-
-// names lists the tree's paths, sorted.
-func (t pdkTree) names() []string { return slices.Sorted(maps.Keys(t)) }
-
-// readPDKTree reads the files Git would commit below a PDK's directory:
-// tracked ones and new ones no ignore rule names, as the working tree holds
-// them. A Go module and a crate hold regular files only, so anything else
-// is an error.
-func readPDKTree(ctx context.Context, git gitRunner, root, dir string) (pdkTree, error) {
-	out, err := git(ctx, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", dir)
-	if err != nil {
-		return nil, err
-	}
-	t := pdkTree{}
-	for _, file := range strings.Split(string(out), "\x00") {
-		rel, ok := strings.CutPrefix(file, dir+"/")
-		if !ok {
-			continue
-		}
-		name := filepath.Join(root, filepath.FromSlash(file))
-		info, err := os.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			// Deleted, not yet committed.
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("%s is not a regular file, so no package holds it", file)
-		}
-		if t[rel], err = os.ReadFile(name); err != nil { //nolint:gosec // A file Git lists below the repository root given on the command line.
-			return nil, err
-		}
-	}
-	if len(t) == 0 {
-		return nil, fmt.Errorf("no files below %s", dir)
-	}
-	return t, nil
-}
-
-// uncommitted lists the files below the PDK directories that differ from
-// the commit, new ones included.
-func uncommitted(ctx context.Context, git gitRunner, root, commit string) ([]string, error) {
-	var files []string
-	for _, args := range [][]string{
-		{"diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", commit, "--"},
-		{"ls-files", "-z", "--others", "--exclude-standard", "--"},
-	} {
-		out, err := git(ctx, root, append(args, goPDKDir, rustPDKDir)...)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 })...)
-	}
-	return files, nil
 }
 
 // hash1 is Go's "h1:" checksum of named files, which go.sum lists: the
@@ -152,7 +91,7 @@ func legalFileProblems(files map[string][]byte, repo repoFiles, title string) []
 // module path of the version's major and no replace directive, which only
 // the main module's build honors, so the PDK's tests would cover other code
 // than a Plugin links.
-func moduleProblems(data []byte, module, version string, tree pdkTree, repo repoFiles) (files map[string][]byte, problems []string, err error) {
+func moduleProblems(data []byte, module, version string, tree repoTree, repo repoFiles) (files map[string][]byte, problems []string, err error) {
 	stored, err := readZip(data)
 	if err != nil {
 		return nil, nil, err
@@ -203,7 +142,7 @@ func moduleProblems(data []byte, module, version string, tree pdkTree, repo repo
 // writeGoModule packages the Go PDK, the module the tag sdk/go/vX.Y.Z
 // publishes, as a file tree the go command reads as a module proxy
 // (GOPROXY=file://<out>/go), and audits what it wrote.
-func writeGoModule(out string, tree pdkTree, repo repoFiles, mtime time.Time) (p pdkPackages, problems []string, err error) {
+func writeGoModule(out string, tree repoTree, repo repoFiles, mtime time.Time) (p pdkPackages, problems []string, err error) {
 	declared, err := goPDKVersion(tree["pdk/version.go"])
 	if err != nil {
 		return p, nil, err
@@ -297,7 +236,7 @@ func crateFiles(data []byte) (version string, files map[string][]byte, err error
 // manifest dependents read; no dependency outside crates.io, in the
 // manifest or the lock file; the legal files of the package; and the commit
 // cargo recorded, which a release needs from a clean checkout.
-func crateProblems(version string, files map[string][]byte, tree pdkTree, repo repoFiles, o pdkPackageOptions) []string {
+func crateProblems(version string, files map[string][]byte, tree repoTree, repo repoFiles, o pdkPackageOptions) []string {
 	var a audit
 	want := map[string][]byte{crateManifestOrig: tree[crateManifest]}
 	for name, data := range tree {
@@ -444,7 +383,7 @@ func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdk
 		return p, err
 	}
 	if versionKind(o.version) == kindRelease {
-		files, err := uncommitted(ctx, git, o.root, o.commit)
+		files, err := uncommitted(ctx, git, o.root, o.commit, goPDKDir, rustPDKDir)
 		if err != nil {
 			return p, err
 		}
@@ -452,7 +391,7 @@ func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdk
 			return p, &findingsError{[]string{fmt.Sprintf("the release %s packages PDKs that %s does not hold: %s", o.version, short(o.commit), someFiles(files))}}
 		}
 	}
-	goTree, err := readPDKTree(ctx, git, o.root, goPDKDir)
+	goTree, err := readRepoTree(ctx, git, o.root, goPDKDir)
 	if err != nil {
 		return p, err
 	}
@@ -498,7 +437,7 @@ func packageCrate(ctx context.Context, o pdkPackageOptions, git gitRunner, repo 
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("%s: %w", o.crate, err)
 	}
-	rustTree, err := readPDKTree(ctx, git, o.root, rustPDKDir)
+	rustTree, err := readRepoTree(ctx, git, o.root, rustPDKDir)
 	if err != nil {
 		return nil, "", nil, err
 	}

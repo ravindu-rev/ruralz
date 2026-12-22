@@ -5,7 +5,7 @@ package main
 
 import (
 	"bytes"
-	"debug/buildinfo"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,13 +27,23 @@ type verifyOptions struct {
 	// image holds the OCI layout of each image the manifest records,
 	// <image name>/.
 	image string
+	// dist and notices are package's build output and legal files, of
+	// which the audit reads the binaries that only an image holds.
+	dist, notices string
 }
 
-// verifyDeps replace what verify reads besides files in tests.
+// verifyDeps are what verify reads and runs besides files; tests replace
+// them.
 type verifyDeps struct {
-	facts     func(data []byte) (buildFacts, error)
-	toolchain string
-	artifacts []artifact
+	facts func(data []byte) (buildFacts, error)
+	// git lists the files of deploy/helm, and helm lints and renders the
+	// chart.
+	git  gitRunner
+	helm helmRunner
+	// toolchain, artifacts and imageOnly, when set, replace go.mod's
+	// toolchain line, artifacts() and imageArtifacts().
+	toolchain            string
+	artifacts, imageOnly []artifact
 }
 
 // sigstoreBundleType prefixes the media type of a Sigstore bundle.
@@ -46,23 +56,16 @@ func (a *audit) add(format string, args ...any) {
 	a.findings = append(a.findings, fmt.Sprintf(format, args...))
 }
 
-// archived is what the audit read from one linux archive, which every image
-// holding its binary must carry for the same platform: the binary, its
-// build information and the archive's NOTICE and THIRD_PARTY_LICENSES.
-type archived struct {
-	binary, notice, thirdParty []byte
-	info                       *buildinfo.BuildInfo
-}
+// linuxBinaries are the linux binaries of the release that the audit read,
+// from the archives or, for one that only an image holds, from the build
+// output, by platform, such as linux/amd64, then by binary.
+type linuxBinaries map[string]map[string]releasedBinary
 
-// linuxArchives are the linux archives the audit read, by platform, such as
-// linux/amd64, then by binary.
-type linuxArchives map[string]map[string]archived
-
-// add records the archive of a linux artifact.
-func (l linuxArchives) add(art artifact, got archived) {
+// add records the binary of a linux artifact.
+func (l linuxBinaries) add(art artifact, got releasedBinary) {
 	platform := art.OS + "/" + art.Arch
 	if l[platform] == nil {
-		l[platform] = map[string]archived{}
+		l[platform] = map[string]releasedBinary{}
 	}
 	l[platform][art.Binary] = got
 }
@@ -71,11 +74,12 @@ func (l linuxArchives) add(art artifact, got archived) {
 // repository (the ADR-0002 release audit of archives,
 // docs/engineering/04-release-versioning-and-compatibility.md, "Packaging
 // and audit"): the manifest's fields, every archive's bytes, members,
-// timestamps, legal files and binary build, every SBOM, the schema files
-// and the other file assets, the image plan with its digests and, per
-// platform, the images themselves, SHA256SUMS, the notes, the signature
-// when present, and no stray file. It returns the findings.
-func runVerify(o verifyOptions, d verifyDeps) ([]string, error) {
+// timestamps, legal files and binary build, the build of every binary that
+// only an image holds, every SBOM, the chart, the schema files and the other
+// file assets, the image plan with its digests and, per platform, the images
+// themselves, SHA256SUMS, the notes, the signature when present, and no
+// stray file. It returns the findings.
+func runVerify(ctx context.Context, o verifyOptions, d verifyDeps) ([]string, error) {
 	m, manifestData, err := loadManifest(o.manifest)
 	if err != nil {
 		return nil, err
@@ -91,9 +95,12 @@ func runVerify(o verifyOptions, d verifyDeps) ([]string, error) {
 			return nil, err
 		}
 	}
-	arts := d.artifacts
+	arts, imageOnly := d.artifacts, d.imageOnly
 	if arts == nil {
 		arts = artifacts()
+	}
+	if imageOnly == nil {
+		imageOnly = imageArtifacts()
 	}
 	var a audit
 
@@ -119,6 +126,7 @@ func runVerify(o verifyOptions, d verifyDeps) ([]string, error) {
 			m.Checksums, m.Signature, m.Notes, checksumsName, signatureName, notesName)
 	}
 	planOK := verifyImagePlan(&a, m)
+	chartOK := verifyChartPlan(&a, m)
 
 	// Every archive the release must have, and no other.
 	var wantNames, gotNames []string
@@ -131,7 +139,7 @@ func runVerify(o verifyOptions, d verifyDeps) ([]string, error) {
 	if !slices.Equal(gotNames, wantNames) {
 		a.add("manifest archives %v, want %v", gotNames, wantNames)
 	}
-	linux := linuxArchives{}
+	linux := linuxBinaries{}
 	for _, info := range m.Archives {
 		i := slices.Index(wantNames, info.Name)
 		if i < 0 {
@@ -143,6 +151,32 @@ func runVerify(o verifyOptions, d verifyDeps) ([]string, error) {
 		}
 		if got != nil && arts[i].OS == "linux" {
 			linux.add(arts[i], *got)
+		}
+	}
+
+	// The binaries that only an image holds, as the build made them.
+	builds := buildReader{
+		dist: o.dist, notices: o.notices, version: m.Version, commit: m.Commit, toolchain: toolchain, repo: repo, facts: d.facts,
+	}
+	for _, art := range imageOnly {
+		got, problems, err := builds.read(art)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range problems {
+			a.add("%s: %s", art.target(), p)
+		}
+		linux.add(art, got)
+	}
+
+	// The chart, unless its manifest entry names another one.
+	if chartOK {
+		source, err := readRepoTree(ctx, d.git, o.root, chartSource)
+		if err != nil {
+			return nil, err
+		}
+		if err := verifyChart(ctx, &a, dir, m, mtime, repo, source, d.helm); err != nil {
+			return nil, err
 		}
 	}
 
@@ -343,7 +377,7 @@ func verifyLayout(a *audit, name string, members []stored, mtime time.Time) []st
 // verifyArchive audits one archive against its manifest entry, the
 // artifact registry and the repository. It returns what an image holding
 // the archive's binary must carry, or nil when the archive is unreadable.
-func verifyArchive(a *audit, dir string, info archiveInfo, art artifact, m *manifest, mtime time.Time, toolchain string, repo repoFiles, d verifyDeps) (*archived, error) {
+func verifyArchive(a *audit, dir string, info archiveInfo, art artifact, m *manifest, mtime time.Time, toolchain string, repo repoFiles, d verifyDeps) (*releasedBinary, error) {
 	name := info.Name
 	if info.Binary != art.Binary || info.OS != art.OS || info.Arch != art.Arch || info.Support != art.Support || info.SBOM != name+sbomSuffix {
 		a.add("%s: manifest says %s %s/%s %s with SBOM %s, want %s %s/%s %s with SBOM %s", name,
@@ -417,15 +451,19 @@ func verifyArchive(a *audit, dir string, info archiveInfo, art artifact, m *mani
 	if !ok {
 		return nil, nil
 	}
+	out := &releasedBinary{
+		binary: bin.Data, notice: byPath[noticeMember].Data, thirdParty: byPath[thirdPartyMember].Data, source: sourceArchive,
+	}
 	facts, err := d.facts(bin.Data)
 	if err != nil {
 		a.add("%s: %s: %v", name, art.executable(), err)
-		return &archived{binary: bin.Data, notice: byPath[noticeMember].Data, thirdParty: byPath[thirdPartyMember].Data}, nil
+		return out, nil
 	}
+	out.info = facts.Info
 	for _, p := range buildProblems(facts, art, m.Version, m.Commit, toolchain) {
 		a.add("%s: %s", name, p)
 	}
-	for _, p := range legalProblems(byPath[noticeMember].Data, byPath[thirdPartyMember].Data, repo.notice, facts.Info) {
+	for _, p := range legalProblems(out.notice, out.thirdParty, repo.notice, facts.Info) {
 		a.add("%s: %s", name, p)
 	}
 	problems, err := sbomProblems(filepath.Join(dir, name+sbomSuffix), facts.Info)
@@ -435,7 +473,7 @@ func verifyArchive(a *audit, dir string, info archiveInfo, art artifact, m *mani
 	for _, p := range problems {
 		a.add("%s: %s", name, p)
 	}
-	return &archived{binary: bin.Data, notice: byPath[noticeMember].Data, thirdParty: byPath[thirdPartyMember].Data, info: facts.Info}, nil
+	return out, nil
 }
 
 // jsonText renders v as compact JSON for a finding.

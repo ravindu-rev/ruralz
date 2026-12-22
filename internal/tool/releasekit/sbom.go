@@ -161,7 +161,7 @@ func readScan(dir string, m platformManifest) (platformScan, []string, error) {
 // CycloneDX 1.7 document whose subject is the image index and whose
 // components are each platform image, holding the packages its scan found
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Packaging
-// and audit", step 4). Every bom-ref of a scan gains its platform as a
+// and audit", step 5). Every bom-ref of a scan gains its platform as a
 // prefix, and the scan's own subject becomes the platform component.
 func mergeImageSBOM(plan imagePlan, commitTime string, scans []platformScan) map[string]any {
 	var platforms, deps, tools []any

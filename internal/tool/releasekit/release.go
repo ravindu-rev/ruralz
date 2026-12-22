@@ -72,7 +72,8 @@ func systemdFiles(binary string) []string {
 // serviceBinaries are the binaries systemdFiles names files for.
 func serviceBinaries() []string { return []string{"ruralz-control", "ruralzd"} }
 
-// artifact is one release archive: a binary built for one platform.
+// artifact is a binary of a release built for one platform: one archive, or
+// for imageArtifacts() a binary that only an image holds.
 type artifact struct {
 	Binary, OS, Arch, Support string
 }
@@ -97,6 +98,20 @@ func artifacts() []artifact {
 		{"ruralz", "darwin", "arm64", supportProduction},
 		{"ruralz", "darwin", "amd64", supportProduction},
 		{"ruralz", "windows", "amd64", supportProduction},
+	}
+}
+
+// imageArtifacts lists the binaries a release ships in a container image
+// alone, one per platform of the images, which no archive carries:
+// ruralz-control-kube, the Helm chart's helper, which runs only in the pods
+// of Ruralz Control (docs/operations/01-deployment-topologies.md, "Install
+// and replacement of replicas"). It is admitted by the same build and legal
+// rules as an archive's binary, and the audit compares the images with the
+// build output.
+func imageArtifacts() []artifact {
+	return []artifact{
+		{"ruralz-control-kube", "linux", "amd64", supportProduction},
+		{"ruralz-control-kube", "linux", "arm64", supportProduction},
 	}
 }
 
@@ -146,6 +161,7 @@ type fileAsset struct {
 func fileAssets() []fileAsset {
 	return []fileAsset{
 		{Name: "ruralz-control-v1.openapi.yaml", Source: "api/openapi/ruralz-control-v1.yaml", Title: "the OpenAPI 3.1 description of `/api/v1/`"},
+		{Name: "ruralz-crds.yaml", Source: "deploy/crds/ruralz-crds.yaml", Title: "the Kubernetes CustomResourceDefinitions of `ruralz.io`"},
 	}
 }
 
@@ -158,8 +174,8 @@ type imageSpec struct {
 	Name string
 	// Description is the OCI description.
 	Description string
-	// Binaries are the released linux binaries the image holds; the first
-	// is its entrypoint.
+	// Binaries are the released linux binaries the image holds, each of
+	// artifacts() or imageArtifacts(); the first is its entrypoint.
 	Binaries []string
 	// Ports are the ports the image exposes, sorted.
 	Ports []string
@@ -178,8 +194,9 @@ func imageSpecs() []imageSpec {
 		},
 		{
 			// `ruralz control serve` and `ruralz control join` run in the
-			// pods of Ruralz Control, so its image holds the CLI too.
-			Name: "ruralz-control", Description: "Ruralz Control", Binaries: []string{"ruralz-control", "ruralz"},
+			// pods of Ruralz Control, as the Helm chart's helper does, so
+			// its image holds both too.
+			Name: "ruralz-control", Description: "Ruralz Control", Binaries: []string{"ruralz-control", "ruralz", "ruralz-control-kube"},
 			// The API with Ruralz Console, the Control Stream, the replicas'
 			// Raft and the admin API.
 			Ports: []string{"8090/tcp", "8091/tcp", "8092/tcp", "9902/tcp"},

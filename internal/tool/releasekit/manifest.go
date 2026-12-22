@@ -46,6 +46,9 @@ type manifest struct {
 	// Images is the container image plan the release workflow pushes, in
 	// imageSpecs() order, with the digests the image build recorded.
 	Images []imagePlan `json:"images"`
+	// Chart is the Helm chart: its archive, a file of the directory, and
+	// the OCI artifact the release workflow pushes.
+	Chart chartInfo `json:"chart"`
 	// Checksums, Signature and Notes name the other files of the
 	// directory.
 	Checksums string `json:"checksums"`

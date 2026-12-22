@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -28,14 +29,58 @@ func fixtureTime() time.Time { return time.Date(2026, 10, 1, 12, 30, 45, 0, time
 // fixtureNotice is the fixture repository's NOTICE.
 const fixtureNotice = "Ruralz\nCopyright 2026 Revington\n"
 
-// fixture is a repository root, build output, notices and the image layouts
-// for package, with a stub git and stub build facts.
+// fixtureChart is the Chart.yaml of the fixture repository, and
+// fixtureTemplate one of its templates, which names an image of a release at
+// the chart's appVersion.
+const (
+	fixtureChart = `# Packaging sets both to the product version.
+apiVersion: v2
+name: ruralz
+description: Ruralz on Kubernetes
+type: application
+version: 0.0.0-dev
+appVersion: 0.0.0-dev
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/ravindu-rev/ruralz
+sources:
+  - https://github.com/ravindu-rev/ruralz
+keywords: [gateway]
+maintainers:
+  - name: Revington
+    email: chart@example.com
+  - name: Contributors
+annotations:
+  artifacthub.io/license: Apache-2.0
+`
+	fixtureTemplate = `apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-%[1]s
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: volume
+          image: ghcr.io/ravindu-rev/%[2]s:{{ .Chart.AppVersion }}
+      containers:
+        - name: %[1]s
+          image: "ghcr.io/ravindu-rev/%[2]s:{{ .Chart.AppVersion }}"
+`
+)
+
+// fixture is a repository root, build output, notices, the chart's and the
+// images' layouts for package, with a stub git, a stub Helm and stub build
+// facts.
 type fixture struct {
 	root, dist, notices, out string
+	// chart is the OCI layout of the chart.
+	chart string
 	// image holds the OCI layout of each fixture image, <image name>/;
 	// empty packages none.
 	image   string
 	version string
+	// helm stands in for Helm.
+	helm helmRunner
 	// deps are the modules every fake binary links.
 	deps []*debug.Module
 	// tweak changes the facts of one target, such as "ruralz_linux_amd64".
@@ -81,16 +126,17 @@ func thirdPartyText(goVersion string, deps []*debug.Module) string {
 }
 
 // newFixture lays out a repository, every artifact's fake binary and its
-// notices for version.
+// notices for version, those that only an image holds included, and the
+// layouts of its chart and images.
 func newFixture(t *testing.T, version string) *fixture {
 	t.Helper()
 	base := t.TempDir()
 	fx := &fixture{
 		root: filepath.Join(base, "repo"), dist: filepath.Join(base, "dist"),
 		notices: filepath.Join(base, "dist", "notices"), out: filepath.Join(base, "release"),
-		version: version,
-		deps:    []*debug.Module{{Path: "example.com/Upper/mod", Version: "v1.2.3+incompatible"}},
-		tweak:   map[string]func(*buildFacts){},
+		version: version, helm: stubHelm,
+		deps:  []*debug.Module{{Path: "example.com/Upper/mod", Version: "v1.2.3+incompatible"}},
+		tweak: map[string]func(*buildFacts){},
 	}
 	files := map[string]string{
 		"LICENSE":                                          "Apache License\nVersion 2.0, January 2004\n",
@@ -108,28 +154,98 @@ func newFixture(t *testing.T, version string) *fixture {
 		"api/schema/ruralz/v1alpha1/authoring.schema.json": `{"title":"authoring"}` + "\n",
 		"api/schema/ruralz/v1alpha1/rendered.schema.json":  `{"title":"rendered"}` + "\n",
 		"api/openapi/ruralz-control-v1.yaml":               "openapi: 3.1.0\n",
+		"deploy/crds/ruralz-crds.yaml":                     "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n",
+		"deploy/helm/.helmignore":                          "*.tgz\n",
+		"deploy/helm/Chart.yaml":                           fixtureChart,
+		"deploy/helm/values.yaml":                          "nodes: {}\n",
+		"deploy/helm/templates/control.yaml":               fmt.Sprintf(fixtureTemplate, "control", "ruralz-control"),
+		"deploy/helm/templates/nodes.yaml":                 fmt.Sprintf(fixtureTemplate, "nodes", "ruralzd"),
 	}
 	for name, content := range files {
 		writeFile(t, filepath.Join(fx.root, filepath.FromSlash(name)), content)
 	}
-	for _, a := range artifacts() {
+	for _, a := range slices.Concat(artifacts(), imageArtifacts()) {
 		writeFile(t, filepath.Join(fx.dist, a.distDir(), a.executable()), "fake:"+a.Binary+":"+a.OS+":"+a.Arch)
 		writeFile(t, filepath.Join(fx.notices, a.target(), noticeMember), fixtureNotice+"\nThird-party notices\n")
 		writeFile(t, filepath.Join(fx.notices, a.target(), thirdPartyMember), thirdPartyText("go1.27.3", fx.deps))
 	}
+	fx.writeChart(t)
 	fx.writeImages(t, "", nil)
 	return fx
+}
+
+// writeChart packages the fixture's chart into a fresh layout.
+func (fx *fixture) writeChart(t *testing.T) {
+	t.Helper()
+	fx.chart = filepath.Join(t.TempDir(), "chart")
+	if _, err := runChart(t.Context(), chartOptions{root: fx.root, version: fx.version, commit: fixtureCommit, out: fx.chart}, stubGit); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // layout is the OCI layout of the fixture image name.
 func (fx *fixture) layout(name string) string { return filepath.Join(fx.image, name) }
 
-// stubGit answers the commit time of fixtureCommit and fails otherwise.
-func stubGit(_ context.Context, _ string, args ...string) ([]byte, error) {
-	if len(args) > 0 && args[0] == "show" && slices.Contains(args, fixtureCommit) {
+// stubGit answers the commit time of fixtureCommit, lists every file below a
+// directory as tracked at that commit and none as changed since, and fails
+// otherwise.
+func stubGit(_ context.Context, root string, args ...string) ([]byte, error) {
+	switch {
+	case len(args) > 0 && args[0] == "show" && slices.Contains(args, fixtureCommit):
 		return []byte(strconv.FormatInt(fixtureTime().Unix(), 10) + "\n"), nil
+	case len(args) > 0 && args[0] == "diff" && slices.Contains(args, fixtureCommit):
+		return nil, nil
+	case len(args) > 0 && args[0] == "ls-files" && !slices.Contains(args, "--cached"):
+		return nil, nil
+	case len(args) > 0 && args[0] == "ls-files":
+		var out []byte
+		err := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(args[len(args)-1])), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			out = append(out, filepath.ToSlash(rel)+"\x00"...)
+			return err
+		})
+		return out, err
 	}
 	return nil, fmt.Errorf("stub git: unexpected %q", args)
+}
+
+// stubHelm stands in for Helm over the archive its last argument names: it
+// refuses a chart whose templates call fail, and renders the others with the
+// release's name and the appVersion of the archive's Chart.yaml.
+func stubHelm(ctx context.Context, args ...string) ([]byte, error) {
+	data, err := os.ReadFile(args[len(args)-1])
+	if err != nil {
+		return nil, err
+	}
+	members, _, err := readTarGz(data)
+	if err != nil {
+		return nil, &helmRefusal{args: args, output: err.Error()}
+	}
+	var md chartMetadata
+	templates := ""
+	for _, m := range members {
+		switch {
+		case m.Path == "ruralz/Chart.yaml":
+			if md, err = readChartMetadata(ctx, m.Data); err != nil {
+				return nil, err
+			}
+		case strings.HasPrefix(m.Path, "ruralz/templates/"):
+			templates += "---\n# Source: " + m.Path + "\n" + string(m.Data)
+		}
+	}
+	if strings.Contains(templates, "{{ fail") {
+		return nil, &helmRefusal{args: args, output: "Error: execution error\n  at (ruralz/templates):\n"}
+	}
+	switch strings.Join(args[:len(args)-1], " ") {
+	case "lint --strict":
+		return []byte("==> Linting\n"), nil
+	case "template ruralz":
+		return []byte(strings.NewReplacer("{{ .Release.Name }}", "ruralz", "{{ .Chart.AppVersion }}", md.AppVersion).Replace(templates)), nil
+	}
+	return nil, fmt.Errorf("stub helm: unexpected %q", args)
 }
 
 // facts returns stub build facts: a fake binary "fake:<binary>:<os>:<arch>"
@@ -170,7 +286,7 @@ func (fx *fixture) facts() func([]byte) (buildFacts, error) {
 func (fx *fixture) options() packageOptions {
 	return packageOptions{
 		root: fx.root, dist: fx.dist, notices: fx.notices, out: fx.out, version: fx.version, commit: fixtureCommit,
-		image: fx.image,
+		chart: fx.chart, image: fx.image,
 	}
 }
 
@@ -213,10 +329,22 @@ func (fx *fixture) release(t *testing.T) *manifest {
 	return m
 }
 
+// verifyOptions are the verify flags of the fixture, and verifyDeps its
+// stand-ins.
+func (fx *fixture) verifyOptions() verifyOptions {
+	return verifyOptions{
+		root: fx.root, manifest: filepath.Join(fx.out, manifestName), image: fx.image, dist: fx.dist, notices: fx.notices,
+	}
+}
+
+func (fx *fixture) verifyDeps() verifyDeps {
+	return verifyDeps{facts: fx.facts(), git: stubGit, helm: fx.helm}
+}
+
 // verify audits the fixture's release directory and images.
 func (fx *fixture) verify(t *testing.T) []string {
 	t.Helper()
-	findings, err := runVerify(verifyOptions{root: fx.root, manifest: filepath.Join(fx.out, manifestName), image: fx.image}, verifyDeps{facts: fx.facts()})
+	findings, err := runVerify(t.Context(), fx.verifyOptions(), fx.verifyDeps())
 	if err != nil {
 		t.Fatal(err)
 	}

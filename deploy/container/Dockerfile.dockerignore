@@ -9,9 +9,11 @@
 !dist/linux_amd64/ruralzd
 !dist/linux_amd64/ruralz-control
 !dist/linux_amd64/ruralz
+!dist/linux_amd64/ruralz-control-kube
 !dist/linux_arm64/ruralzd
 !dist/linux_arm64/ruralz-control
 !dist/linux_arm64/ruralz
+!dist/linux_arm64/ruralz-control-kube
 !dist/notices/ruralzd_linux_amd64/NOTICE
 !dist/notices/ruralzd_linux_amd64/THIRD_PARTY_LICENSES
 !dist/notices/ruralzd_linux_arm64/NOTICE
@@ -24,3 +26,7 @@
 !dist/notices/ruralz_linux_amd64/THIRD_PARTY_LICENSES
 !dist/notices/ruralz_linux_arm64/NOTICE
 !dist/notices/ruralz_linux_arm64/THIRD_PARTY_LICENSES
+!dist/notices/ruralz-control-kube_linux_amd64/NOTICE
+!dist/notices/ruralz-control-kube_linux_amd64/THIRD_PARTY_LICENSES
+!dist/notices/ruralz-control-kube_linux_arm64/NOTICE
+!dist/notices/ruralz-control-kube_linux_arm64/THIRD_PARTY_LICENSES

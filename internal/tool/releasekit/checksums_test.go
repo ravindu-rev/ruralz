@@ -13,9 +13,9 @@ import (
 
 // TestChecksums: SHA256SUMS lists every other file of the release
 // directory, so its one signature covers every asset: the archives and
-// their SBOMs, the image SBOMs, the schema files, the other file assets,
-// release-manifest.json and NOTES.md, as sorted "<sha256>  <name>" lines
-// that sha256sum -c reads.
+// their SBOMs, the image SBOMs, the chart's archive, the schema files, the
+// other file assets, release-manifest.json and NOTES.md, as sorted
+// "<sha256>  <name>" lines that sha256sum -c reads.
 func TestChecksums(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
 	m := fx.release(t)
@@ -36,7 +36,10 @@ func TestChecksums(t *testing.T) {
 		}
 		names = append(names, name)
 	}
-	want := []string{manifestName, notesName, "ruralzd_0.1.0_image.cdx.json", "ruralz-control_0.1.0_image.cdx.json", "ruralz-control-v1.openapi.yaml"}
+	want := []string{
+		manifestName, notesName, "ruralzd_0.1.0_image.cdx.json", "ruralz-control_0.1.0_image.cdx.json",
+		"ruralz-0.1.0.tgz", "ruralz-control-v1.openapi.yaml", "ruralz-crds.yaml",
+	}
 	for _, a := range m.Archives {
 		want = append(want, a.Name, a.SBOM)
 	}
@@ -91,6 +94,15 @@ func TestChecksumsFindings(t *testing.T) {
 		{"missing file asset", func(_ *testing.T, fx *fixture, m *manifest) {
 			_ = os.Remove(filepath.Join(fx.out, m.Files[0].Name))
 		}, "ruralz-control-v1.openapi.yaml is missing"},
+		{"changed CRD file", func(t *testing.T, fx *fixture, _ *manifest) {
+			writeFile(t, filepath.Join(fx.out, "ruralz-crds.yaml"), "tampered")
+		}, "ruralz-crds.yaml does not match its manifest SHA-256"},
+		{"changed chart", func(t *testing.T, fx *fixture, _ *manifest) {
+			writeFile(t, filepath.Join(fx.out, "ruralz-0.1.0.tgz"), "tampered")
+		}, "ruralz-0.1.0.tgz does not match its manifest SHA-256"},
+		{"missing chart", func(_ *testing.T, fx *fixture, _ *manifest) {
+			_ = os.Remove(filepath.Join(fx.out, "ruralz-0.1.0.tgz"))
+		}, "ruralz-0.1.0.tgz is missing"},
 		{"missing archive SBOM", func(_ *testing.T, fx *fixture, m *manifest) {
 			_ = os.Remove(filepath.Join(fx.out, m.Archives[3].SBOM))
 		}, "ruralzd_0.1.0_darwin_amd64.tar.gz.cdx.json is missing"},

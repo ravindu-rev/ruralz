@@ -55,9 +55,11 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 		},
 		releaseBuildWorkflow: {
 			"image":           {"", "contents: read, id-token: write, packages: write"},
-			"package":         {"image", "contents: read, id-token: write"},
+			"chart":           {"", "contents: read, id-token: write, packages: write"},
+			"package":         {"[image, chart]", "contents: read, id-token: write"},
 			"attest-archives": {"package", "contents: read, id-token: write, attestations: write"},
 			"attest-images":   {"package", "contents: read, id-token: write, attestations: write, packages: write"},
+			"attest-chart":    {"package", "contents: read, id-token: write, attestations: write, packages: write"},
 			"pdk":             {},
 		},
 	} {

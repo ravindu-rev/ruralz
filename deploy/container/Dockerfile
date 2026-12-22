@@ -26,7 +26,8 @@
 # time, which differs between its platform variants. rewrite-timestamp
 # clamps each to SOURCE_DATE_EPOCH, so a rebuild of the commit on either
 # build platform gives the same image digests. Each image holds, for its
-# binaries, ruralzd in the one and ruralz-control and ruralz in the other,
+# binaries, ruralzd in the one and ruralz-control, ruralz and
+# ruralz-control-kube in the other,
 #
 #   /usr/local/bin/<binary>                        the released binary
 #   /usr/share/doc/<binary>/LICENSE                the repository LICENSE
@@ -42,7 +43,8 @@
 # RURALZ_CONFIG; give a ruralzd container a stop grace period above the
 # 30 s Drain exit bound (target). The ruralz-control image carries the
 # ruralz CLI because `ruralz control join` and `ruralz control serve` run
-# in the pods of Ruralz Control.
+# in the pods of Ruralz Control, and ruralz-control-kube, the helper of
+# deploy/helm, because it runs only there: no archive holds it.
 
 # The CA bundle, its notice, the directories and the data directory are the
 # same on every platform, so this stage runs on the build platform.
@@ -76,6 +78,7 @@ RUN set -eu; \
       /work/dirs/ruralz-control/usr/local/bin \
       /work/dirs/ruralz-control/usr/share/doc/ruralz-control \
       /work/dirs/ruralz-control/usr/share/doc/ruralz \
+      /work/dirs/ruralz-control/usr/share/doc/ruralz-control-kube \
       /work/dirs/ruralz-control/var/lib; \
     chmod -R 0755 /work/dirs; \
     install -d -m 0700 /work/varlib/ruralz
@@ -121,6 +124,10 @@ COPY --chmod=0755 dist/linux_${TARGETARCH}/ruralz /usr/local/bin/ruralz
 COPY --chmod=0644 LICENSE /usr/share/doc/ruralz/LICENSE
 COPY --chmod=0644 dist/notices/ruralz_linux_${TARGETARCH}/NOTICE /usr/share/doc/ruralz/NOTICE
 COPY --chmod=0644 dist/notices/ruralz_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /usr/share/doc/ruralz/THIRD_PARTY_LICENSES
+COPY --chmod=0755 dist/linux_${TARGETARCH}/ruralz-control-kube /usr/local/bin/ruralz-control-kube
+COPY --chmod=0644 LICENSE /usr/share/doc/ruralz-control-kube/LICENSE
+COPY --chmod=0644 dist/notices/ruralz-control-kube_linux_${TARGETARCH}/NOTICE /usr/share/doc/ruralz-control-kube/NOTICE
+COPY --chmod=0644 dist/notices/ruralz-control-kube_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /usr/share/doc/ruralz-control-kube/THIRD_PARTY_LICENSES
 COPY --from=certs --chown=65532:65532 /work/varlib/ /var/lib/
 LABEL org.opencontainers.image.title="ruralz-control" \
       org.opencontainers.image.description="Ruralz Control" \

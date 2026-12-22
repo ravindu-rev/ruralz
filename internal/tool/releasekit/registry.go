@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -22,9 +23,17 @@ import (
 // manifests above 4 MiB.
 const maxManifestBytes = 4 << 20
 
+// registryAccess is how a command reaches and signs in to a registry.
+type registryAccess struct {
+	// registry overrides the API root of every repository's host (tests).
+	registry string
+	// user and token sign in to the registry's token service.
+	user, token string
+}
+
 // manifestTypes are the manifest media types the tags may copy: an image
 // index, or the manifest of one image or of any other OCI artifact, such as
-// a chart.
+// the chart.
 func manifestTypes() []string {
 	return []string{
 		ociIndexType,
@@ -36,15 +45,13 @@ func manifestTypes() []string {
 
 // tagImageOptions are the flags of `releasekit tag-image`.
 type tagImageOptions struct {
+	registryAccess
 	// manifest is the release directory's release-manifest.json, which
-	// names the release and the verified digest of each image.
+	// names the release and the verified digest of each image and of the
+	// chart.
 	manifest string
 	// check only checks the immutable X.Y.Z tags.
 	check bool
-	// registry overrides the API root of every repository's host (tests).
-	registry string
-	// user and token sign in to the registry's token service.
-	user, token string
 }
 
 // registryArtifact is one artifact of a release in an OCI registry, which
@@ -59,19 +66,19 @@ type registryArtifact struct {
 }
 
 // registryArtifacts lists the artifacts of a release that tag-image tags:
-// every image of the manifest. Another registry artifact, such as an OCI
-// chart, which has the tag X.Y.Z alone, is one more entry here.
+// every image of the manifest, then the chart, which has the tag X.Y.Z
+// alone. Another registry artifact is one more entry here.
 func (m *manifest) registryArtifacts() []registryArtifact {
 	var out []registryArtifact
 	for _, img := range m.Images {
 		out = append(out, registryArtifact{repository: img.Repository, digest: img.Digest, line: true})
 	}
-	return out
+	return append(out, registryArtifact{repository: m.Chart.Repository, digest: m.Chart.Digest})
 }
 
 // registry is a minimal OCI distribution client: manifests by tag or
-// digest, with the bearer token flow of the registry's WWW-Authenticate
-// challenge.
+// digest and blob uploads, with the bearer token flow of the registry's
+// WWW-Authenticate challenge.
 type registry struct {
 	base, name  string
 	user, token string
@@ -82,7 +89,7 @@ type registry struct {
 
 // newRegistry returns the client of one repository, after validating its
 // reference.
-func newRegistry(o tagImageOptions, repository string, client *http.Client) (*registry, error) {
+func newRegistry(o registryAccess, repository string, client *http.Client) (*registry, error) {
 	m := regexp.MustCompile(`^([a-z0-9.-]+(?::[0-9]+)?)/([a-z0-9]+(?:[._/-][a-z0-9]+)*)$`).FindStringSubmatch(repository)
 	if m == nil {
 		return nil, fmt.Errorf("repository %q is not host/name", repository)
@@ -117,10 +124,18 @@ type manifestBlob struct {
 	digest    string
 }
 
-// do sends a request, answering a bearer challenge once with a token for
-// scope from the realm the challenge names.
+// do sends a request for the manifest ref, a tag or a digest.
 func (r *registry) do(ctx context.Context, method, ref, scope string, body []byte, contentType string) (*http.Response, error) {
-	target := r.base + "/v2/" + r.name + "/manifests/" + ref
+	header := http.Header{"Accept": {strings.Join(manifestTypes(), ", ")}}
+	if contentType != "" {
+		header.Set("Content-Type", contentType)
+	}
+	return r.send(ctx, method, r.base+"/v2/"+r.name+"/manifests/"+ref, scope, body, header)
+}
+
+// send sends a request to the registry, answering a bearer challenge once
+// with a token for scope from the realm the challenge names.
+func (r *registry) send(ctx context.Context, method, target, scope string, body []byte, header http.Header) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		var rd io.Reader
 		if body != nil {
@@ -130,10 +145,7 @@ func (r *registry) do(ctx context.Context, method, ref, scope string, body []byt
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Accept", strings.Join(manifestTypes(), ", "))
-		if contentType != "" {
-			req.Header.Set("Content-Type", contentType)
-		}
+		maps.Copy(req.Header, header)
 		if r.bearer != "" && r.scope == scope {
 			req.Header.Set("Authorization", "Bearer "+r.bearer)
 		}
@@ -145,8 +157,7 @@ func (r *registry) do(ctx context.Context, method, ref, scope string, body []byt
 			return resp, nil
 		}
 		challenge := resp.Header.Get("WWW-Authenticate")
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxManifestBytes))
-		_ = resp.Body.Close()
+		discard(resp)
 		if err := r.authorize(ctx, challenge, scope); err != nil {
 			return nil, err
 		}
@@ -262,20 +273,73 @@ func (r *registry) get(ctx context.Context, ref, scope string) (manifestBlob, er
 	return manifestBlob{data: data, mediaType: mt, digest: "sha256:" + sha256Hex(data)}, nil
 }
 
-// put stores the manifest under tag, byte for byte, so the tag names the
-// same digest.
-func (r *registry) put(ctx context.Context, tag string, m manifestBlob) error {
-	resp, err := r.do(ctx, http.MethodPut, tag, r.pushScope(), m.data, m.mediaType)
+// put stores the manifest byte for byte under ref: a tag, which then names
+// the manifest's digest, or that digest, which leaves it untagged.
+func (r *registry) put(ctx context.Context, ref string, m manifestBlob) error {
+	resp, err := r.do(ctx, http.MethodPut, ref, r.pushScope(), m.data, m.mediaType)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxManifestBytes))
+	discard(resp)
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("PUT manifest %s: %d %s", tag, resp.StatusCode, http.StatusText(resp.StatusCode))
+		return fmt.Errorf("PUT manifest %s: %d %s", ref, resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	if d := resp.Header.Get("Docker-Content-Digest"); d != "" && d != m.digest {
-		return fmt.Errorf("PUT manifest %s: the registry stored %s, not %s", tag, d, m.digest)
+		return fmt.Errorf("PUT manifest %s: the registry stored %s, not %s", ref, d, m.digest)
+	}
+	return nil
+}
+
+// discard reads the rest of an answer that nothing needs, up to a bound, and
+// closes it, so the connection serves the next request.
+func discard(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxManifestBytes))
+	_ = resp.Body.Close()
+}
+
+// pushBlob uploads a blob that the repository does not hold yet: a POST
+// opens the upload, and a PUT of the blob to the location the registry names
+// completes it. The location must be the registry's own, since the PUT
+// carries its token.
+func (r *registry) pushBlob(ctx context.Context, d ociDescriptor, data []byte) error {
+	blobs := r.base + "/v2/" + r.name + "/blobs/"
+	resp, err := r.send(ctx, http.MethodHead, blobs+d.Digest, r.pushScope(), nil, nil)
+	if err != nil {
+		return err
+	}
+	discard(resp)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+	default:
+		return fmt.Errorf("HEAD blob %s: %d %s", d.Digest, resp.StatusCode, http.StatusText(resp.StatusCode))
+	}
+	resp, err = r.send(ctx, http.MethodPost, blobs+"uploads/", r.pushScope(), nil, nil)
+	if err != nil {
+		return err
+	}
+	discard(resp)
+	if resp.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("POST upload of blob %s: %d %s", d.Digest, resp.StatusCode, http.StatusText(resp.StatusCode))
+	}
+	location, err := resp.Location()
+	if err != nil {
+		return fmt.Errorf("POST upload of blob %s: %w", d.Digest, err)
+	}
+	if own, err := url.Parse(r.base); err != nil || location.Scheme != own.Scheme || location.Host != own.Host {
+		return fmt.Errorf("the registry %s names the upload of blob %s at another host, %s://%s", r.base, d.Digest, location.Scheme, location.Host)
+	}
+	q := location.Query()
+	q.Set("digest", d.Digest)
+	location.RawQuery = q.Encode()
+	resp, err = r.send(ctx, http.MethodPut, location.String(), r.pushScope(), data, http.Header{"Content-Type": {"application/octet-stream"}})
+	if err != nil {
+		return err
+	}
+	discard(resp)
+	if resp.StatusCode != http.StatusCreated {
+		return fmt.Errorf("PUT blob %s: %d %s", d.Digest, resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	return nil
 }
@@ -336,14 +400,14 @@ func (v verifiedArtifact) tag(ctx context.Context, tags []string, scope string, 
 }
 
 // runTagImage checks and, unless o.check, sets the tags of a published
-// release's registry artifacts, its images
+// release's registry artifacts, its images and its chart
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Release
 // pipeline"): each immutable X.Y.Z tag must be absent or name the
 // artifact's digest already (a re-run of the publish job), so it is never
-// pushed again; X.Y moves to the digest only when the release is the newest
-// published release of its line. Every artifact is checked before the
-// first is tagged, so a refused one leaves none tagged. published lists the
-// published releases, which a check does not read.
+// pushed again; an image's X.Y moves to the digest only when the release is
+// the newest published release of its line. Every artifact is checked before
+// the first is tagged, so a refused one leaves none tagged. published lists
+// the published releases, which a check does not read.
 func runTagImage(ctx context.Context, o tagImageOptions, client *http.Client, published []releaseVersion, stdout io.Writer) ([]string, error) {
 	m, err := readManifest(o.manifest)
 	if err != nil {
@@ -353,16 +417,18 @@ func runTagImage(ctx context.Context, o tagImageOptions, client *http.Client, pu
 	if !ok {
 		return nil, fmt.Errorf("%s: version %q is not a release X.Y.Z", o.manifest, m.Version)
 	}
-	// The token signs in only to the registry of the release's own images,
-	// whatever repository the manifest names.
+	// The token signs in only to the registry of the release's own images
+	// and chart, whatever repository the manifest names.
 	var plan audit
-	if !verifyImagePlan(&plan, m) || len(plan.findings) > 0 {
+	verifyImagePlan(&plan, m)
+	verifyChartPlan(&plan, m)
+	if len(plan.findings) > 0 {
 		return plan.findings, nil
 	}
 	var findings []string
 	var verified []verifiedArtifact
 	for _, art := range m.registryArtifacts() {
-		r, err := newRegistry(o, art.repository, client)
+		r, err := newRegistry(o.registryAccess, art.repository, client)
 		if err != nil {
 			return nil, err
 		}

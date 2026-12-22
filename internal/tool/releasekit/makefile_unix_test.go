@@ -46,8 +46,13 @@ func newMakeFixture(t *testing.T) *makeFixture {
 	writeFile(t, filepath.Join(f.root, "go.sum"), "")
 	writeFile(t, filepath.Join(f.root, "sdk", "go", "go.mod"), "module m\n")
 	writeFile(t, filepath.Join(f.root, "sdk", "rust", "Cargo.toml"), "[package]\n")
+	// deploy/grafana, and its committed copy in the Helm chart.
+	for _, dir := range []string{"deploy/grafana", chartSource + "/files/grafana"} {
+		writeFile(t, filepath.Join(f.root, filepath.FromSlash(dir), "dashboards", "nodes.json"), "{}\n")
+		writeFile(t, filepath.Join(f.root, filepath.FromSlash(dir), "rules", "nodes.rules.yaml"), "groups: []\n")
+	}
 	// make installs the pinned tools of bin/ through this script.
-	writeFile(t, filepath.Join(f.root, "scripts", "install-tools.sh"), "mkdir -p bin && cp \""+filepath.Join(f.bin, "go")+"\" \"bin/$1\"\n")
+	writeFile(t, filepath.Join(f.root, "scripts", "install-tools.sh"), "mkdir -p bin && for tool; do cp \""+filepath.Join(f.bin, "go")+"\" \"bin/$tool\"; done\n")
 	writeFile(t, filepath.Join(f.root, "internal", "console", "dist", "index.html"), "placeholder\n")
 	gitIn(t, f.root, "init", "--quiet")
 	f.commitAll()
@@ -94,6 +99,8 @@ case "$line" in
 "docker info"* | "docker buildx version"* | "docker buildx inspect"*) exit "${NO_DOCKER:-0}" ;;
 "go build "*) mkdir -p "$(dirname "$out")"; echo "$(git status --porcelain)" >"$out"; line="go build ${GOOS:-}/${GOARCH:-} ${args[$# - 1]} -o ${out#"$ROOT"/}" ;;
 "go run ./internal/tool/releasekit image "*) echo "sha256:$(basename "$dir")" ;;
+"go run ./internal/tool/releasekit chart "*) mkdir -p "$out"; echo layout >"$out/index.json"; echo sha256:chart ;;
+"go run ./internal/tool/releasekit push-chart "*) echo ghcr.io/ravindu-rev/charts/ruralz@sha256:chart ;;
 "go run ./internal/tool/releasekit package "*) mkdir -p "$out"; echo a >"$out/a.tar.gz"; echo z >"$out/z.zip" ;;
 "go run ./internal/tool/releasekit checksums "*) cd "$dir" && sha256sum a.tar.gz z.zip >SHA256SUMS ;;
 "go run ./internal/tool/releasekit pdk-package "*) mkdir -p "$out"; echo c >"$out/ruralz-pdk-1.0.0.crate" ;;
@@ -147,8 +154,8 @@ func wantCommands(t *testing.T, got, want []string) {
 	}
 }
 
-// TestMakefileNamesTheArtifacts holds the Makefile's images and platforms
-// to the artifact tables.
+// TestMakefileNamesTheArtifacts holds the Makefile's images, platforms,
+// chart and PDKs to the artifact tables.
 func TestMakefileNamesTheArtifacts(t *testing.T) {
 	makefile := readRepo(t, "Makefile")
 	var images []string
@@ -157,7 +164,7 @@ func TestMakefileNamesTheArtifacts(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"IMAGES": strings.Join(images, " "), "IMAGE_REGISTRY": imageRegistry, "IMAGE_PLATFORMS": strings.Join(imagePlatforms(), " "),
-		"GO_PDK": goPDKDir, "RUST_PDK": rustPDKDir,
+		"CHART": chartSource, "GO_PDK": goPDKDir, "RUST_PDK": rustPDKDir,
 	} {
 		m := regexp.MustCompile(`(?m)^` + name + ` := (.*)$`).FindStringSubmatch(makefile)
 		if m == nil || m[1] != want {
@@ -167,8 +174,8 @@ func TestMakefileNamesTheArtifacts(t *testing.T) {
 }
 
 // TestMakeReleaseImage: the image part builds the binary of every artifact,
-// writes the notices once the gates pass and builds each image into its
-// layout. A release also pushes each by digest, reads it back and signs it,
+// those that only an image carries included, writes the notices once the
+// gates pass and builds each image into its layout. A release also pushes each by digest, reads it back and signs it,
 // once every image is pushed; without Docker a dry run records no image and
 // a release fails.
 func TestMakeReleaseImage(t *testing.T) {
@@ -199,7 +206,7 @@ func TestMakeReleaseImage(t *testing.T) {
 				built = append(built, strings.TrimPrefix(c, "go build "))
 			}
 		}
-		for _, a := range artifacts() {
+		for _, a := range slices.Concat(artifacts(), imageArtifacts()) {
 			want = append(want, a.OS+"/"+a.Arch+" ./cmd/"+a.Binary+" -o dist/"+a.distDir()+"/"+a.executable())
 		}
 		slices.Sort(built)
@@ -291,17 +298,61 @@ func TestMakeReleaseConsole(t *testing.T) {
 	}
 }
 
+// TestMakeReleaseChart: the chart part packages the chart into its layout. A
+// release also pushes it by digest and signs that digest, which it does not
+// when the push fails.
+func TestMakeReleaseChart(t *testing.T) {
+	f := newMakeFixture(t)
+	pack := "go run ./internal/tool/releasekit chart -version 0.2.0 -commit " + f.commit + " -out dist/chart"
+	const push = "go run ./internal/tool/releasekit push-chart -chart dist/chart"
+	stale := filepath.Join(f.root, "dist", "chart", "stale")
+	writeFile(t, stale, "an earlier build\n")
+	got, out := f.make(true, nil, "release-dry-run", "RELEASE_PART=chart")
+	wantCommands(t, got, []string{pack})
+	if !strings.Contains(out, "chart: packaged deploy/helm 0.2.0 as sha256:chart\n") {
+		t.Errorf("output %s", out)
+	}
+	if _, err := os.Stat(stale); err == nil {
+		t.Error("the chart is packaged into the layout of an earlier build")
+	}
+	got, out = f.make(true, nil, "release", "RELEASE_PART=chart")
+	wantCommands(t, got, []string{pack, push, "cosign sign --yes ghcr.io/ravindu-rev/charts/ruralz@sha256:chart"})
+	if !strings.Contains(out, "chart: pushed ghcr.io/ravindu-rev/charts/ruralz@sha256:chart untagged\n") {
+		t.Errorf("output %s", out)
+	}
+	got, _ = f.make(false, []string{"FAIL=push-chart"}, "release", "RELEASE_PART=chart")
+	wantCommands(t, got, []string{pack, push})
+	got, _ = f.make(false, []string{"FAIL=releasekit chart"}, "release", "RELEASE_PART=chart")
+	wantCommands(t, got, []string{pack})
+}
+
+// TestMakeReleaseParts: without a part every one runs, in the order in
+// which each finds what the others wrote.
+func TestMakeReleaseParts(t *testing.T) {
+	f := newMakeFixture(t)
+	got, _ := f.make(true, []string{"NO_DOCKER=1"}, "release-dry-run")
+	var steps []string
+	for _, c := range got {
+		if command, ok := strings.CutPrefix(c, "go run ./internal/tool/"); ok && !strings.Contains(c, "depgate -gomod") && !strings.Contains(c, "depgate -cargo") {
+			steps = append(steps, strings.Join(strings.Fields(command)[:2], " "))
+		}
+	}
+	wantCommands(t, steps, []string{
+		"depgate -notices", "releasekit chart", "releasekit package", "releasekit notes", "releasekit checksums", "releasekit verify", "releasekit pdk-package",
+	})
+}
+
 // TestMakeReleasePackage: the package part packages, scans every archive
 // and each platform of every image, writes the notes and checksums and
-// audits; a release signs SHA256SUMS and audits again. Without image
-// layouts nothing is said of images.
+// audits with the pinned Helm; a release signs SHA256SUMS and audits again.
+// Without image layouts nothing is said of images.
 func TestMakeReleasePackage(t *testing.T) {
 	f := newMakeFixture(t)
 	const (
 		kit      = "go run ./internal/tool/releasekit "
 		manifest = "dist/release/release-manifest.json"
 	)
-	pack := kit + "package -dist dist -notices dist/notices -out dist/release -version 0.2.0 -commit " + f.commit
+	pack := kit + "package -dist dist -notices dist/notices -chart dist/chart -out dist/release -version 0.2.0 -commit " + f.commit
 	archives := []string{
 		"syft scan file:dist/release/a.tar.gz -q -o cyclonedx-json@1.7=dist/release/a.tar.gz.cdx.json",
 		"syft scan file:dist/release/z.zip -q -o cyclonedx-json@1.7=dist/release/z.zip.cdx.json",
@@ -310,9 +361,13 @@ func TestMakeReleasePackage(t *testing.T) {
 		kit + "notes -version 0.2.0 -from v0.1.0 -to v0.2.0 -manifest " + manifest + " -out dist/release/NOTES.md",
 		kit + "checksums -dir dist/release",
 	}
+	const audit = kit + "verify -manifest " + manifest + " -dist dist -notices dist/notices -helm bin/helm"
 	env := []string{"NOTES_FROM=v0.1.0", "NOTES_TO=v0.2.0"}
 	got, _ := f.make(true, env, "release-dry-run", "RELEASE_PART=package")
-	wantCommands(t, got, slices.Concat([]string{pack}, archives, rest, []string{kit + "verify -manifest " + manifest}))
+	wantCommands(t, got, slices.Concat([]string{pack}, archives, rest, []string{audit}))
+	if _, err := os.Stat(filepath.Join(f.root, "bin", "helm")); err != nil {
+		t.Errorf("the audit runs before its Helm is installed: %v", err)
+	}
 
 	var scans []string
 	for _, image := range []string{"ruralzd", "ruralz-control"} {
@@ -323,7 +378,7 @@ func TestMakeReleasePackage(t *testing.T) {
 			scans = append(scans, "syft scan oci-dir:dist/image/"+image+" --platform linux/"+arch+" -q -o cyclonedx-json@1.7=dist/sbom/"+image+"/linux_"+arch+".cdx.json")
 		}
 	}
-	verify := kit + "verify -manifest " + manifest + " -image dist/image"
+	const verify = audit + " -image dist/image"
 	got, _ = f.make(true, env, "release", "RELEASE_PART=package")
 	wantCommands(t, got, slices.Concat([]string{pack + " -image dist/image"}, archives, scans,
 		[]string{kit + "sbom -manifest " + manifest + " -scans dist/sbom"}, rest, []string{
@@ -370,7 +425,8 @@ func TestMakeSupplyChain(t *testing.T) {
 }
 
 // TestMakeGenerate: make generate writes the legal files each Plugin PDK
-// publishes, and fails until they are committed.
+// publishes and the Helm chart's copy of deploy/grafana, and fails until
+// they are committed.
 func TestMakeGenerate(t *testing.T) {
 	f := newMakeFixture(t)
 	if _, out := f.make(false, nil, "generate"); !strings.Contains(out, "untracked generated files: sdk/go/LICENSE") {
@@ -396,6 +452,24 @@ func TestMakeGenerate(t *testing.T) {
 	if _, out := f.make(false, nil, "generate"); !strings.Contains(out, "generated files are stale") {
 		t.Errorf("a stale NOTICE passes: %s", out)
 	}
+	f.commitAll()
+
+	// The copy follows deploy/grafana, a file it loses included.
+	grafana := filepath.Join(f.root, "deploy", "grafana")
+	writeFile(t, filepath.Join(grafana, "dashboards", "plugins.json"), "{}\n")
+	if err := os.Remove(filepath.Join(grafana, "rules", "nodes.rules.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	f.commitAll()
+	if _, out := f.make(false, nil, "generate"); !strings.Contains(out, "generated files are stale") {
+		t.Errorf("a chart without the current deploy/grafana passes: %s", out)
+	}
+	got, want := filesBelow(t, filepath.Join(f.root, filepath.FromSlash(chartSource), "files", "grafana")), []string{"dashboards/nodes.json", "dashboards/plugins.json"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the chart holds %v of deploy/grafana, want %v", got, want)
+	}
+	f.commitAll()
+	f.make(true, nil, "generate")
 }
 
 // TestMakeReleasePDK: the pdk part gates what each PDK ships against its
@@ -418,7 +492,7 @@ func TestMakeReleasePDK(t *testing.T) {
 	wantCommands(t, inPipeOrder(got), append(steps(""), "go run ./internal/tool/releasekit publish-crate -check -crate dist/pdk/ruralz-pdk-1.0.0.crate"))
 
 	for _, target := range []string{"release", "release-dry-run"} {
-		if got, out := f.make(false, nil, target, "RELEASE_PART=chart"); len(got) != 0 || !strings.Contains(out, "RELEASE_PART=chart is not image, package or pdk") {
+		if got, out := f.make(false, nil, target, "RELEASE_PART=crate"); len(got) != 0 || !strings.Contains(out, "RELEASE_PART=crate is not image, chart, package or pdk") {
 			t.Errorf("%s with an unknown part ran %q: %s", target, got, out)
 		}
 	}

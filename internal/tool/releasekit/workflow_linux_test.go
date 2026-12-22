@@ -15,10 +15,11 @@ import (
 // The steps below run on the release workflow's Linux runners alone, and
 // only while a release runs, so their scripts are tested here as they are.
 
-// workflowStep returns the script of a workflow's step, by the step's name.
+// workflowStep returns the script of a workflow's step, by the step's name,
+// which follows its id when it has one.
 func workflowStep(t *testing.T, file, name string) string {
 	t.Helper()
-	_, text, ok := strings.Cut(readRepo(t, file), "- name: "+name+"\n")
+	_, text, ok := strings.Cut(readRepo(t, file), " name: "+name+"\n")
 	_, text, script := strings.Cut(text, "        run: |\n")
 	if !ok || !script {
 		t.Fatalf("%s has no step %q with a script", file, name)
@@ -96,9 +97,45 @@ func TestTagStep(t *testing.T) {
 	}
 }
 
+// TestArtifactsStep: the package job hands the attest jobs every archive,
+// each image with its digest and SBOM, and the chart with its archive and
+// digest, as release-manifest.json records them.
+func TestArtifactsStep(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not installed")
+	}
+	fx := newFixture(t, "0.2.0")
+	m := fx.release(t)
+	dir, output := t.TempDir(), filepath.Join(t.TempDir(), "output")
+	writeFile(t, filepath.Join(dir, "dist", "release", manifestName), string(readBack(t, filepath.Join(fx.out, manifestName))))
+	writeFile(t, output, "")
+	if out, ok := runStep(t, dir, workflowStep(t, releaseBuildWorkflow, "The archives, the images and the chart to attest"), "GITHUB_OUTPUT="+output); !ok {
+		t.Fatalf("the step fails:\n%s", out)
+	}
+	type subject struct {
+		Name       string `json:"name,omitempty"`
+		Repository string `json:"repository"`
+		Digest     string `json:"digest"`
+		SBOM       string `json:"sbom,omitempty"`
+	}
+	var archives []string
+	for _, a := range m.Archives {
+		archives = append(archives, a.Name)
+	}
+	var images []subject
+	for _, img := range m.Images {
+		images = append(images, subject{Repository: img.Repository, Digest: img.Digest, SBOM: img.SBOM})
+	}
+	want := "archives=" + string(mustJSON(t, archives)) + "\nimages=" + string(mustJSON(t, images)) +
+		"\nchart=" + string(mustJSON(t, subject{Name: "ruralz-0.2.0.tgz", Repository: chartRepository, Digest: m.Chart.Digest})) + "\n"
+	if got := string(readBack(t, output)); got != want {
+		t.Errorf("outputs\n%swant\n%s", got, want)
+	}
+}
+
 // TestDraftStep: the publish job drafts the release with every file, starts
 // a failed attempt's draft again, and leaves a published release alone,
-// provided this run built the images it records.
+// provided this run built the images and the chart it records.
 func TestDraftStep(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed")
@@ -106,10 +143,10 @@ func TestDraftStep(t *testing.T) {
 	script := workflowStep(t, releaseWorkflow, "Draft release with every file of the release directory")
 	manifest := func(digests ...string) string {
 		var images []string
-		for i, name := range []string{"ruralzd", "ruralz-control"} {
+		for i, name := range []string{"ruralzd", "ruralz-control", "charts/ruralz"} {
 			images = append(images, `{"repository":"ghcr.io/ravindu-rev/`+name+`","digest":"`+digests[i]+`","tags":[]}`)
 		}
-		return `{"images":[` + strings.Join(images, ",") + "]}\n"
+		return `{"images":[` + strings.Join(images[:2], ",") + `],"chart":` + images[2] + "}\n"
 	}
 	create := []string{
 		"release create v0.2.0 --draft --verify-tag --latest=false --title Ruralz 0.2.0 --notes-file RELEASE/NOTES.md",
@@ -124,15 +161,22 @@ func TestDraftStep(t *testing.T) {
 	}{
 		"no release": {"", "", append([]string{view}, create...), true, false, ""},
 		"a draft":    {"draft", "", append([]string{view, "release delete v0.2.0 --yes"}, create...), true, false, ""},
-		"published":  {"published", manifest("sha256:a", "sha256:b"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"}, true, true, "v0.2.0 is published already: a re-run only tags the images"},
+		"published": {
+			"published", manifest("sha256:a", "sha256:b", "sha256:d"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
+			true, true, "v0.2.0 is published already: a re-run only tags the images and the chart",
+		},
 		"published with another image": {
-			"published", manifest("sha256:a", "sha256:c"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
-			false, false, "::error title=Images differ::v0.2.0 is published with the images ",
+			"published", manifest("sha256:a", "sha256:c", "sha256:d"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
+			false, false, "::error title=Artifacts differ::v0.2.0 is published with ",
+		},
+		"published with another chart": {
+			"published", manifest("sha256:a", "sha256:b", "sha256:c"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
+			false, false, `{"repository":"ghcr.io/ravindu-rev/charts/ruralz","digest":"sha256:c"}] in the registry, but this run built `,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			temp, bin := t.TempDir(), t.TempDir()
-			writeFile(t, filepath.Join(temp, "release", "release-manifest.json"), manifest("sha256:a", "sha256:b"))
+			writeFile(t, filepath.Join(temp, "release", "release-manifest.json"), manifest("sha256:a", "sha256:b", "sha256:d"))
 			writeFile(t, filepath.Join(temp, "release", "NOTES.md"), "notes\n")
 			gh := filepath.Join(bin, "gh")
 			writeFile(t, gh, `#!/usr/bin/env bash

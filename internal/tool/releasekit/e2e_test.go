@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -31,10 +32,12 @@ func goIn(t *testing.T, dir string, env []string, args ...string) string {
 // TestReleaseFromRepository runs the release tooling on this repository
 // in the order of make release-dry-run without Docker: release-flag
 // binaries of four artifacts, one of each binary and of each executable
-// format, depgate's notices, package, an SBOM per archive as Syft writes
-// one, notes, checksums and the audit, which finds nothing. It proves
-// depgate and releasekit agree on the notices and that the real
-// deploy/systemd/ files ship, each with its own binary.
+// format, and of the chart's helper, which only an image holds, depgate's
+// notices, the chart, package, an SBOM per archive as Syft writes one,
+// notes, checksums and the audit, which finds nothing. It proves depgate and
+// releasekit agree on the notices and that the real deploy/systemd/ files
+// ship, each with its own binary. A stand-in renders the chart, whose
+// rendering by Helm the integration tests cover.
 func TestReleaseFromRepository(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds release binaries")
@@ -62,10 +65,11 @@ func TestReleaseFromRepository(t *testing.T) {
 		{"ruralz-control", "darwin", "arm64", supportDevelopment},
 		{"ruralz", "windows", "amd64", supportProduction},
 	}
+	imageOnly := []artifact{{"ruralz-control-kube", "linux", "amd64", supportProduction}}
 	ldflags := "-s -w -X " + modulePath + "/internal/buildinfo.version=" + version +
 		" -X " + modulePath + "/internal/buildinfo.commit=" + commit +
 		" -X " + modulePath + "/internal/buildinfo.flavor=default"
-	for _, a := range arts {
+	for _, a := range slices.Concat(arts, imageOnly) {
 		goIn(t, root, []string{"CGO_ENABLED=0", "GOOS=" + a.OS, "GOARCH=" + a.Arch},
 			"build", "-trimpath", "-ldflags", ldflags, "-o", filepath.Join(dist, a.distDir(), a.executable()), "./cmd/"+a.Binary)
 	}
@@ -73,8 +77,12 @@ func TestReleaseFromRepository(t *testing.T) {
 	toolchain := goIn(t, root, nil, "env", "GOVERSION")
 
 	// A development dry run without Docker records no image.
-	m, err := runPackage(t.Context(), packageOptions{root: root, dist: dist, notices: notices, out: out, version: version, commit: commit},
-		packageDeps{git: runGit, facts: readBuildFacts, toolchain: toolchain, artifacts: arts})
+	chart := filepath.Join(dist, "chart")
+	if _, err := runChart(t.Context(), chartOptions{root: root, version: version, commit: commit, out: chart}, runGit); err != nil {
+		t.Fatal(err)
+	}
+	m, err := runPackage(t.Context(), packageOptions{root: root, dist: dist, notices: notices, chart: chart, out: out, version: version, commit: commit},
+		packageDeps{git: runGit, facts: readBuildFacts, toolchain: toolchain, artifacts: arts, imageOnly: imageOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,8 +99,9 @@ func TestReleaseFromRepository(t *testing.T) {
 	if findings, err := runChecksums(out); err != nil || len(findings) > 0 {
 		t.Fatalf("checksums: %q %v", findings, err)
 	}
-	findings, err := runVerify(verifyOptions{root: root, manifest: filepath.Join(out, manifestName)},
-		verifyDeps{facts: readBuildFacts, toolchain: toolchain, artifacts: arts})
+	rendered := "image: ghcr.io/ravindu-rev/ruralz-control:" + version + "\nsidecar: {image: ghcr.io/ravindu-rev/ruralzd:" + version + "}\n"
+	findings, err := runVerify(t.Context(), verifyOptions{root: root, manifest: filepath.Join(out, manifestName), dist: dist, notices: notices},
+		verifyDeps{facts: readBuildFacts, git: runGit, helm: helmPrinting(rendered), toolchain: toolchain, artifacts: arts, imageOnly: imageOnly})
 	if err != nil {
 		t.Fatal(err)
 	}

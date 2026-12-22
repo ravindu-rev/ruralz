@@ -15,9 +15,9 @@
 #               included), other build, chore, refactor and revert
 #               commits, the run ends here, successfully.
 #   2. PR       the PR pipeline, pr.yml, on the pushed commit.
-#   3. Build    release-build.yml: archives, images, SBOMs, notes,
-#               checksums, keyless Sigstore signatures and attestations,
-#               and the packages of the Plugin PDKs, audited.
+#   3. Build    release-build.yml: archives, images, the Helm chart, SBOMs,
+#               notes, checksums, keyless Sigstore signatures and
+#               attestations, and the packages of the Plugin PDKs, audited.
 #   4. Tag      the annotated, unsigned tag vX.Y.Z on the commit, pushed as
 #               GitHub Actions once the build passed, so a commit whose
 #               build fails leaves no tag behind; then, when no tag
@@ -31,7 +31,8 @@
 #   6. Publish  the GitHub Release of the release directory, whose uploaded
 #               digests match SHA256SUMS, marked latest only when it is the
 #               highest published release; then each image's digest tagged
-#               X.Y.Z and, for the newest release of its line, X.Y.
+#               X.Y.Z and, for the newest release of its line, X.Y, and the
+#               Helm chart's X.Y.Z alone.
 # One release runs at a time and none is cancelled: a push while a release
 # runs waits, and a newer push replaces a waiting one, whose commits the
 # newer run releases with its own. Only the tag and publish jobs hold
@@ -212,23 +213,24 @@ jobs:
         with:
           name: ${{ needs.build.outputs.release-artifact }}
           path: ${{ runner.temp }}/release
-      - name: Each image's version tag is absent or names its digest
+      - name: The version tag of each image and of the chart is absent or names its digest
         run: go run ./internal/tool/releasekit tag-image -check -manifest "$RUNNER_TEMP/release/release-manifest.json"
       - name: Draft release with every file of the release directory
         run: |
           state=$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo absent)
           case "$state" in
             published)
-              # Immutable: a re-run only tags the images, which must be the
-              # ones the published release records.
+              # Immutable: a re-run only tags the images and the chart,
+              # which must be the ones the published release records.
               gh release download "$TAG" --pattern release-manifest.json --dir "$RUNNER_TEMP/published"
-              recorded=$(jq -c '[.images[] | {repository, digest}]' "$RUNNER_TEMP/published/release-manifest.json")
-              built=$(jq -c '[.images[] | {repository, digest}]' "$RUNNER_TEMP/release/release-manifest.json")
+              digests='[(.images[], .chart) | {repository, digest}]'
+              recorded=$(jq -c "$digests" "$RUNNER_TEMP/published/release-manifest.json")
+              built=$(jq -c "$digests" "$RUNNER_TEMP/release/release-manifest.json")
               if [[ "$recorded" != "$built" ]]; then
-                echo "::error title=Images differ::$TAG is published with the images $recorded, but this run built $built"
+                echo "::error title=Artifacts differ::$TAG is published with $recorded in the registry, but this run built $built"
                 exit 1
               fi
-              echo "$TAG is published already: a re-run only tags the images"
+              echo "$TAG is published already: a re-run only tags the images and the chart"
               echo "PUBLISHED=true" >>"$GITHUB_ENV"
               exit 0 ;;
             draft)
@@ -254,5 +256,5 @@ jobs:
           latest=$(go run ./internal/tool/releasekit latest -version "$VERSION")
           gh release edit "$TAG" --draft=false --latest="$latest"
           echo "published $TAG (latest: $latest)"
-      - name: Tag the verified images
+      - name: Tag the verified images and the chart
         run: go run ./internal/tool/releasekit tag-image -manifest "$RUNNER_TEMP/release/release-manifest.json"

@@ -105,8 +105,8 @@ func TestPackageDeterministic(t *testing.T) {
 }
 
 // TestPackageManifest: the manifest records the version, commit, commit
-// time, toolchain, every member, the schema files, the other file assets
-// and the image plan, and nothing else.
+// time, toolchain, every member, the schema files, the other file assets,
+// the image plan and the chart, and nothing else.
 func TestPackageManifest(t *testing.T) {
 	fx := newFixture(t, "0.2.1")
 	if _, err := runPackage(t.Context(), fx.options(), fx.pkgDeps()); err != nil {
@@ -133,15 +133,15 @@ func TestPackageManifest(t *testing.T) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	if want := []string{"archives", "checksums", "commit", "commitTime", "files", "format", "images", "notes", "schemas", "signature", "toolchain", "version"}; !slices.Equal(keys, want) {
+	if want := []string{"archives", "chart", "checksums", "commit", "commitTime", "files", "format", "images", "notes", "schemas", "signature", "toolchain", "version"}; !slices.Equal(keys, want) {
 		t.Errorf("manifest members %v, want %v", keys, want)
 	}
 	entries, err := os.ReadDir(fx.out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := len(m.Archives) + len(m.Schemas) + len(m.Files) + 1; len(entries) != want {
-		t.Errorf("package wrote %d files, want the %d archives, schema files and other file assets and the manifest", len(entries), want-1)
+	if want := len(m.Archives) + len(m.Schemas) + len(m.Files) + 2; len(entries) != want {
+		t.Errorf("package wrote %d files, want the %d archives, schema files and other file assets, the chart and the manifest", len(entries), want-2)
 	}
 	copies := func(assets []assetInfo) []string {
 		var out []string
@@ -161,7 +161,9 @@ func TestPackageManifest(t *testing.T) {
 	}; !slices.Equal(got, want) {
 		t.Errorf("schemas = %v, want %v", got, want)
 	}
-	if got, want := copies(m.Files), []string{"ruralz-control-v1.openapi.yaml api/openapi/ruralz-control-v1.yaml"}; !slices.Equal(got, want) {
+	if got, want := copies(m.Files), []string{
+		"ruralz-control-v1.openapi.yaml api/openapi/ruralz-control-v1.yaml", "ruralz-crds.yaml deploy/crds/ruralz-crds.yaml",
+	}; !slices.Equal(got, want) {
 		t.Errorf("files = %v, want %v", got, want)
 	}
 	e := m.Archives[0].Entries
@@ -171,17 +173,20 @@ func TestPackageManifest(t *testing.T) {
 }
 
 // TestPackageRefusesBadBuilds: a binary that breaks the release build
-// rules is a finding naming its artifact, and no manifest is written.
+// rules is a finding naming its artifact, one that only an image holds
+// included, and no manifest is written.
 func TestPackageRefusesBadBuilds(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
 	fx.tweak["ruralz_darwin_arm64"] = func(f *buildFacts) { f.Stripped = false }
 	fx.tweak["ruralzd_linux_arm64"] = func(f *buildFacts) { withSetting(f, "CGO_ENABLED", "1") }
+	fx.tweak["ruralz-control-kube_linux_amd64"] = func(f *buildFacts) { withSetting(f, "-tags", "late") }
 	_, err := runPackage(t.Context(), fx.options(), fx.pkgDeps())
 	var fe *findingsError
 	if !errors.As(err, &fe) {
 		t.Fatalf("err = %v, want findings", err)
 	}
-	if !hasFinding(fe.findings, "ruralz_darwin_arm64: symbol table or DWARF present") || !hasFinding(fe.findings, "ruralzd_linux_arm64: build setting CGO_ENABLED") || len(fe.findings) != 2 {
+	if !hasFinding(fe.findings, "ruralz_darwin_arm64: symbol table or DWARF present") || !hasFinding(fe.findings, "ruralzd_linux_arm64: build setting CGO_ENABLED") ||
+		!hasFinding(fe.findings, `ruralz-control-kube_linux_amd64: build setting -tags="late", want none`) || len(fe.findings) != 3 {
 		t.Errorf("findings = %q", fe.findings)
 	}
 	if _, err := os.Stat(filepath.Join(fx.out, manifestName)); !os.IsNotExist(err) {
@@ -202,12 +207,14 @@ func TestPackageAuditsNotices(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
 	writeFile(t, filepath.Join(fx.notices, "ruralzd_linux_amd64", thirdPartyMember), thirdPartyText("go1.27.3", nil))
 	writeFile(t, filepath.Join(fx.notices, "ruralz_windows_amd64", noticeMember), "Something else\n")
+	writeFile(t, filepath.Join(fx.notices, "ruralz-control-kube_linux_arm64", thirdPartyMember), thirdPartyText("go1.27.3", nil))
 	_, err := runPackage(t.Context(), fx.options(), fx.pkgDeps())
 	var fe *findingsError
 	if !errors.As(err, &fe) {
 		t.Fatalf("err = %v, want findings", err)
 	}
 	if !hasFinding(fe.findings, "ruralzd_linux_amd64: THIRD_PARTY_LICENSES has no section for example.com/Upper/mod") ||
+		!hasFinding(fe.findings, "ruralz-control-kube_linux_arm64: THIRD_PARTY_LICENSES has no section for example.com/Upper/mod") ||
 		!hasFinding(fe.findings, "ruralz_windows_amd64: NOTICE does not start with the repository NOTICE") {
 		t.Errorf("findings = %q", fe.findings)
 	}
@@ -229,13 +236,22 @@ func TestPackageInputErrors(t *testing.T) {
 		{"notices", func(_ *testing.T, fx *fixture, _ *packageOptions) {
 			_ = os.RemoveAll(filepath.Join(fx.notices, "ruralz_linux_arm64"))
 		}, "run depgate -notices first"},
+		{"binary that only an image holds", func(_ *testing.T, fx *fixture, _ *packageOptions) {
+			_ = os.Remove(filepath.Join(fx.dist, "linux_arm64", "ruralz-control-kube"))
+		}, "ruralz-control-kube_linux_arm64: open "},
+		{"notices of a binary that only an image holds", func(_ *testing.T, fx *fixture, _ *packageOptions) {
+			_ = os.RemoveAll(filepath.Join(fx.notices, "ruralz-control-kube_linux_amd64"))
+		}, "ruralz-control-kube_linux_amd64: open "},
+		{"chart layout", func(t *testing.T, _ *fixture, o *packageOptions) { o.chart = t.TempDir() }, "run releasekit chart first"},
 		{"out not empty", func(t *testing.T, fx *fixture, _ *packageOptions) {
 			writeFile(t, filepath.Join(fx.out, "stale.tar.gz"), "x")
 		}, "is not empty"},
 		{"toolchain", func(t *testing.T, fx *fixture, _ *packageOptions) {
 			writeFile(t, filepath.Join(fx.root, "go.mod"), "module m\n\ngo 1.26.0\n")
 		}, "no toolchain line"},
-		{"systemd", func(_ *testing.T, fx *fixture, _ *packageOptions) { _ = os.RemoveAll(filepath.Join(fx.root, "deploy")) }, "deploy"},
+		{"systemd", func(_ *testing.T, fx *fixture, _ *packageOptions) {
+			_ = os.RemoveAll(filepath.Join(fx.root, "deploy", "systemd"))
+		}, "systemd"},
 		{"sysusers missing", func(_ *testing.T, fx *fixture, _ *packageOptions) {
 			_ = os.Remove(filepath.Join(fx.root, "deploy", "systemd", "ruralzd.sysusers"))
 		}, "ruralzd.sysusers"},
@@ -251,6 +267,9 @@ func TestPackageInputErrors(t *testing.T) {
 		{"OpenAPI description", func(_ *testing.T, fx *fixture, _ *packageOptions) {
 			_ = os.Remove(filepath.Join(fx.root, "api", "openapi", "ruralz-control-v1.yaml"))
 		}, "ruralz-control-v1.yaml"},
+		{"CRD file", func(_ *testing.T, fx *fixture, _ *packageOptions) {
+			_ = os.RemoveAll(filepath.Join(fx.root, "deploy", "crds"))
+		}, "ruralz-crds.yaml"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

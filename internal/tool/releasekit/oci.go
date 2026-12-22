@@ -58,12 +58,14 @@ type ociIndexDoc struct {
 	Manifests     []ociDescriptor `json:"manifests"`
 }
 
-// ociManifestDoc is an image manifest.
+// ociManifestDoc is an image manifest, or that of another OCI artifact,
+// such as the chart, which names itself in the annotations.
 type ociManifestDoc struct {
-	SchemaVersion int             `json:"schemaVersion"`
-	MediaType     string          `json:"mediaType"`
-	Config        ociDescriptor   `json:"config"`
-	Layers        []ociDescriptor `json:"layers"`
+	SchemaVersion int               `json:"schemaVersion"`
+	MediaType     string            `json:"mediaType"`
+	Config        ociDescriptor     `json:"config"`
+	Layers        []ociDescriptor   `json:"layers"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
 }
 
 // imageConfig is the part of an image configuration the audit reads.

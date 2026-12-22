@@ -72,21 +72,21 @@ type imageFile struct {
 }
 
 // wantedImageFiles are the regular files of an image for one platform, from
-// that platform's linux archives by binary: each binary with its legal
+// that platform's linux binaries: each binary of the image with its legal
 // files. The content of the CA bundle and of the entrypoint's
 // THIRD_PARTY_LICENSES, which ends with the CA bundle's notice, is checked
 // apart: the build takes them from the pinned base image.
-func wantedImageFiles(spec imageSpec, license []byte, archives map[string]archived) map[string]imageFile {
+func wantedImageFiles(spec imageSpec, license []byte, binaries map[string]releasedBinary) map[string]imageFile {
 	out := map[string]imageFile{imageCABundle: {mode: modeFile}}
 	for i, binary := range spec.Binaries {
-		arch := archives[binary]
-		archive := "the linux " + binary + " archive's "
-		out[imageBinary(binary)] = imageFile{mode: modeExec, data: arch.binary, source: archive + "binary"}
+		released := binaries[binary]
+		from := "the linux " + binary + " " + released.source + "'s "
+		out[imageBinary(binary)] = imageFile{mode: modeExec, data: released.binary, source: from + "binary"}
 		out[imageDoc(binary, licenseMember)] = imageFile{mode: modeFile, data: license, source: "the repository's " + licenseMember}
-		out[imageDoc(binary, noticeMember)] = imageFile{mode: modeFile, data: arch.notice, source: archive + noticeMember}
+		out[imageDoc(binary, noticeMember)] = imageFile{mode: modeFile, data: released.notice, source: from + noticeMember}
 		third := imageFile{mode: modeFile}
 		if i > 0 {
-			third.data, third.source = arch.thirdParty, archive+thirdPartyMember
+			third.data, third.source = released.thirdParty, from+thirdPartyMember
 		}
 		out[imageDoc(binary, thirdPartyMember)] = third
 	}
@@ -106,7 +106,7 @@ func ancestors(paths []string) map[string]bool {
 
 // verifyImages audits every image the manifest records from its OCI layout
 // layouts/<image name>.
-func verifyImages(a *audit, dir, layouts string, m *manifest, repo repoFiles, linux linuxArchives) error {
+func verifyImages(a *audit, dir, layouts string, m *manifest, repo repoFiles, linux linuxBinaries) error {
 	for i, spec := range imageSpecs() {
 		if !m.Images[i].recorded() {
 			continue
@@ -125,8 +125,8 @@ func verifyImages(a *audit, dir, layouts string, m *manifest, repo repoFiles, li
 // verifyImage audits one image the manifest records: the layout's image
 // index and platform manifests are the manifest's digests, every platform
 // image is the one the Dockerfile builds from that platform's linux
-// archives, and the image SBOM covers every platform image.
-func verifyImage(a *audit, dir, layout string, spec imageSpec, m *manifest, plan imagePlan, repo repoFiles, linux linuxArchives) error {
+// binaries, and the image SBOM covers every platform image.
+func verifyImage(a *audit, dir, layout string, spec imageSpec, m *manifest, plan imagePlan, repo repoFiles, linux linuxBinaries) error {
 	if layout == "" {
 		a.add("the manifest records the image %s@%s: give the image layouts with -image to audit it", plan.Repository, plan.Digest)
 	} else {
@@ -149,8 +149,8 @@ func verifyImage(a *audit, dir, layout string, spec imageSpec, m *manifest, plan
 					a.add("image %s, %s: %v", plan.Digest, pm.Platform, err)
 					continue
 				}
-				if missing := missingArchives(spec, linux[pm.Platform]); len(missing) > 0 {
-					a.add("image %s, %s: the release has no linux archive of %s to compare it with", plan.Digest, pm.Platform, strings.Join(missing, " and "))
+				if missing := missingBinaries(spec, linux[pm.Platform]); len(missing) > 0 {
+					a.add("image %s, %s: the audit read no %s of the release to compare it with", plan.Digest, pm.Platform, strings.Join(missing, " and "))
 					continue
 				}
 				for _, f := range platformProblems(p, pm.Platform, spec, m, repo, linux[pm.Platform]) {
@@ -160,9 +160,9 @@ func verifyImage(a *audit, dir, layout string, spec imageSpec, m *manifest, plan
 		}
 	}
 	linked := map[string][]linkedBinary{}
-	for platform, archives := range linux {
+	for platform, binaries := range linux {
 		for _, binary := range spec.Binaries {
-			linked[platform] = append(linked[platform], linkedBinary{name: binary, info: archives[binary].info})
+			linked[platform] = append(linked[platform], linkedBinary{name: binary, info: binaries[binary].info})
 		}
 	}
 	problems, err := imageSBOMProblems(filepath.Join(dir, plan.SBOM), plan, linked)
@@ -173,12 +173,12 @@ func verifyImage(a *audit, dir, layout string, spec imageSpec, m *manifest, plan
 	return nil
 }
 
-// missingArchives lists the image's binaries without a readable linux
-// archive among a platform's archives.
-func missingArchives(spec imageSpec, archives map[string]archived) []string {
+// missingBinaries lists the image's binaries that the audit could not read
+// among a platform's binaries.
+func missingBinaries(spec imageSpec, binaries map[string]releasedBinary) []string {
 	var out []string
 	for _, binary := range spec.Binaries {
-		if _, ok := archives[binary]; !ok {
+		if _, ok := binaries[binary]; !ok {
 			out = append(out, binary)
 		}
 	}
@@ -188,11 +188,12 @@ func missingArchives(spec imageSpec, archives map[string]archived) []string {
 // platformProblems audits one platform image: its configuration (the
 // platform, USER 65532:65532, the exposed ports, the entrypoint, the OCI
 // labels) and its exported file system (each binary byte-equal to its linux
-// archive's, the CA bundle, LICENSE, NOTICE and THIRD_PARTY_LICENSES as
-// built, the data directory owner-only for 65532, every directory above
-// them 0755 and owned by root, so user 65532 reaches the files and writes
-// none of the directories, and no other file).
-func platformProblems(p *imagePlatform, platform string, spec imageSpec, m *manifest, repo repoFiles, archives map[string]archived) []string {
+// archive's or, for one that no archive carries, to the build's, the CA
+// bundle, LICENSE, NOTICE and THIRD_PARTY_LICENSES as built, the data
+// directory owner-only for 65532, every directory above them 0755 and
+// owned by root, so user 65532 reaches the files and writes none of the
+// directories, and no other file).
+func platformProblems(p *imagePlatform, platform string, spec imageSpec, m *manifest, repo repoFiles, binaries map[string]releasedBinary) []string {
 	var out []string
 	c := p.Config
 	if got := c.OS + "/" + c.Architecture; got != platform {
@@ -212,7 +213,7 @@ func platformProblems(p *imagePlatform, platform string, spec imageSpec, m *mani
 		out = append(out, fmt.Sprintf("labels %s, want %s", jsonText(c.Config.Labels), jsonText(want)))
 	}
 
-	files := wantedImageFiles(spec, repo.license, archives)
+	files := wantedImageFiles(spec, repo.license, binaries)
 	dirs := ancestors(append(slices.Collect(maps.Keys(files)), imageDataDir))
 	for _, name := range slices.Sorted(maps.Keys(p.Files)) {
 		e := p.Files[name]
@@ -252,9 +253,9 @@ func platformProblems(p *imagePlatform, platform string, spec imageSpec, m *mani
 	}
 	third := imageDoc(spec.Binaries[0], thirdPartyMember)
 	if e, ok := p.Files[third]; ok && e.Regular {
-		archive := archives[spec.Binaries[0]].thirdParty
-		rest, found := bytes.CutPrefix(e.Data, archive)
-		if !found || len(archive) == 0 {
+		built := binaries[spec.Binaries[0]].thirdParty
+		rest, found := bytes.CutPrefix(e.Data, built)
+		if !found || len(built) == 0 {
 			out = append(out, fmt.Sprintf("%s does not start with the archive's %s", third, thirdPartyMember))
 		} else if mm := caNotice().FindSubmatch(rest); mm == nil || !bytes.Equal(mm[1], mm[2]) {
 			out = append(out, fmt.Sprintf("%s does not end with the CA bundle's MPL-2.0 notice and source address", third))
