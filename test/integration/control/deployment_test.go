@@ -407,9 +407,10 @@ func (d *deployment) leader(t *testing.T) *replica {
 	return leader
 }
 
-// counter returns a counter of the deployment, the sum over its replicas:
-// what a leader counted stays with it when another one takes over.
+// counter returns a counter of the deployment as it is now, the sum over its
+// replicas: what a leader counted stays with it when another one takes over.
 func (d *deployment) counter(name string, match promtext.Labels) float64 {
+	d.clk.fresh()
 	sum := 0.0
 	for _, r := range d.replicas {
 		if r.running.Load() {

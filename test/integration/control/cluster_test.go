@@ -280,18 +280,26 @@ func (n *node) pin(to ...*replica) {
 // moveTo ends the Node's stream and has it open its next one on a replica.
 func (n *node) moveTo(t *testing.T, r *replica) {
 	t.Helper()
-	x, id := n.s.tap, n.id()
-	had := len(x.streamsOf(id))
+	had := n.streams()
 	n.pin(r)
 	n.front.hangUp()
 	n.s.clk.until(t, "Node "+n.name+" to hold a stream on "+r.name, 0, func() bool {
-		all := x.streamsOf(id)
-		if len(all) == had {
-			return false
-		}
-		s := last(all)
-		return s.replica == r.name && s.ended.IsZero() && len(x.since(0, func(m message) bool { return m.stream == s.number && isReply(m) })) > 0
+		return n.attached(had) && last(n.s.tap.streamsOf(n.id())).replica == r.name
 	})
+}
+
+// streams returns how many streams the Node opened so far.
+func (n *node) streams() int { return len(n.s.tap.streamsOf(n.id())) }
+
+// attached reports whether the Node holds a stream that a replica answered
+// on and that is none of the first had it opened.
+func (n *node) attached(had int) bool {
+	all := n.s.tap.streamsOf(n.id())
+	if len(all) <= had {
+		return false
+	}
+	s := last(all)
+	return s.ended.IsZero() && len(n.s.tap.since(0, func(m message) bool { return m.stream == s.number && isReply(m) })) > 0
 }
 
 // last returns the last of a list, which holds one.

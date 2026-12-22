@@ -206,7 +206,7 @@ func signedWhileAway(t *testing.T, d *deployment) {
 	n := c.start(t, 1)[0]
 	id := n.id()
 	d.clk.until(t, "the Last-Known-Good", 0, func() bool { return n.lastKnownGood() == digest })
-	activations := n.metrics().Sum(catalog.ConfigActivationsTotal, nil)
+	activations := n.activations("")
 	old := d.trust(t).ActiveKeyID
 	if v := d.view(t, id); v.Status.ActiveSigningKeyID != old {
 		t.Fatalf("the Node runs what %s signed, want %s", v.Status.ActiveSigningKeyID, old)
@@ -217,8 +217,12 @@ func signedWhileAway(t *testing.T, d *deployment) {
 	d.anchor(t)
 	d.clk.until(t, "the new key to sign", 0, func() bool { return d.trust(t).ActiveKeyID != old })
 	signing := d.trust(t).ActiveKeyID
-	if !n.degraded("detached") || n.metrics().Sum(catalog.NodeDetachedSeconds, nil) <= 0 || !n.ready() || !serve(c.nodes, "r1") {
-		t.Error("a Node cut off from Ruralz Control does not say so, or does not go on serving")
+	d.clk.fresh()
+	if v, err := n.metrics().Value(catalog.NodeDetachedSeconds, nil); err != nil || v <= 0 || !n.degraded("detached") {
+		t.Errorf("a Node cut off from Ruralz Control does not say that it is detached: for %v s, %v", v, err)
+	}
+	if !n.ready() || !serve(c.nodes, "r1") {
+		t.Error("a Node cut off from Ruralz Control does not go on serving")
 	}
 
 	mark := d.tap.mark()
@@ -234,7 +238,7 @@ func signedWhileAway(t *testing.T, d *deployment) {
 	if delta := sent[1].down.GetDelta(); len(delta.GetOps()) != 0 || delta.GetBaseDigest() != digest {
 		t.Errorf("the Delta patches %s with %v, want %s with nothing", delta.GetBaseDigest(), delta.GetOps(), digest)
 	}
-	if got := n.metrics().Sum(catalog.ConfigActivationsTotal, nil); got != activations {
+	if got := n.activations(""); got != activations {
 		t.Errorf("%s went from %v to %v for a new signature", catalog.ConfigActivationsTotal, activations, got)
 	}
 	d.retires(t, old)

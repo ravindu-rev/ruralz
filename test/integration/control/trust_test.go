@@ -68,11 +68,9 @@ func (c *cluster) undisturbed(t *testing.T) func() {
 		}
 		return out
 	}
-	activations := func() float64 {
-		c.d.clk.fresh()
-		sum := 0.0
+	activations := func() (sum float64) {
 		for _, n := range c.nodes {
-			sum += n.metrics().Sum(catalog.ConfigActivationsTotal, nil)
+			sum += n.activations("")
 		}
 		return sum
 	}

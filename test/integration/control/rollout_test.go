@@ -286,11 +286,9 @@ func joined(t *testing.T, d *deployment) {
 	// One after the other: a Rollout whose Nodes all left pauses, and plans
 	// again with those that are there once one returned.
 	for _, n := range c.nodes {
-		mark := d.tap.mark()
+		had := n.streams()
 		n.front.hangUp()
-		d.clk.until(t, "Node "+n.name+" to be back", 0, func() bool {
-			return len(d.tap.since(mark, of(n.id(), isHello))) > 0 && !n.degraded("detached")
-		})
+		d.clk.until(t, "Node "+n.name+" to be back", 0, func() bool { return n.attached(had) })
 	}
 	assigned[c.start(t, 1)[0]] = first
 	planned := func() bool {

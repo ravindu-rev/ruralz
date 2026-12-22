@@ -436,10 +436,9 @@ func (r *recovery) confirm(t *testing.T) {
 // a Cluster without one gets the new signatures of what it runs and
 // activates nothing. What the operator added again stays revoked.
 func (r *recovery) confirmed(t *testing.T, next string) {
-	r.clk.fresh()
 	activated := func() (sum float64) {
 		for _, n := range r.us.nodes {
-			sum += n.metrics().Sum(catalog.ConfigActivationsTotal, nil)
+			sum += n.activations("")
 		}
 		return sum
 	}
@@ -456,7 +455,6 @@ func (r *recovery) confirmed(t *testing.T, next string) {
 		return !slices.ContainsFunc(r.us.nodes, func(n *node) bool { return !r.view(t, n.id()).Status.Acked.StoreEpoch.Equal(epoch) })
 	})
 	r.us.resigned(t, r.mark, r.trust(t).ActiveKeyID)
-	r.clk.fresh()
 	if now := activated(); now != before || !serve(r.us.nodes, "r1") || !serve(r.eu.nodes, "r3") {
 		t.Errorf("%s of the Cluster that kept its Revision went from %v to %v", catalog.ConfigActivationsTotal, before, now)
 	}

@@ -522,9 +522,9 @@ func renewed(t *testing.T, d *deployment) {
 			t.Errorf("a stream with the certificate %s ended with %s, want both certificates admitted until the Node changed over", serial(certificate), code)
 		}
 	}
-	had := len(d.tap.streamsOf(id))
+	had := n.streams()
 	n.back(d)
-	d.clk.until(t, "the Node to hold a stream again", 0, func() bool { return len(d.tap.streamsOf(id)) > had && !n.degraded("detached") })
+	d.clk.until(t, "the Node to hold a stream again", 0, func() bool { return n.attached(had) })
 	if s := last(d.tap.streamsOf(id)); s.serial != serial(second) {
 		t.Errorf("the next stream presents the certificate %s, want the renewed %s", s.serial, serial(second))
 	}

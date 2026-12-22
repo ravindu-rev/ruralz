@@ -255,7 +255,9 @@ func (r *replica) admin(path string) (int, string) {
 	return get("http://"+r.address(control.PortAdmin)+path, operatorToken)
 }
 
-// metrics returns the replica's /metrics, none when it does not answer.
+// metrics returns the replica's /metrics, none when it does not answer. The
+// page may be from before what a case just did (driver.fresh): that serves a
+// condition that is looked at again, and counter collects a new one.
 func (r *replica) metrics() promtext.Set {
 	_, body := r.admin("/metrics")
 	set, err := promtext.ParseBytes([]byte(body))
@@ -379,7 +381,9 @@ func (n *node) ready() bool {
 	return code == http.StatusOK
 }
 
-// metrics returns the Node's /metrics, none when it does not answer.
+// metrics returns the Node's /metrics, none when it does not answer. The
+// page may be from before what a case just did (driver.fresh): that serves a
+// condition that is looked at again, and activations collects a new one.
 func (n *node) metrics() promtext.Set {
 	_, body := n.admin(admin.PathMetrics)
 	set, err := promtext.ParseBytes([]byte(body))
@@ -387,6 +391,17 @@ func (n *node) metrics() promtext.Set {
 		return promtext.Set{}
 	}
 	return set
+}
+
+// activations returns how many Revisions the Node activated so far, whatever
+// became of them for "".
+func (n *node) activations(result string) float64 {
+	n.s.clk.fresh()
+	var match promtext.Labels
+	if result != "" {
+		match = promtext.L("result", result)
+	}
+	return n.metrics().Sum(catalog.ConfigActivationsTotal, match)
 }
 
 // degraded reports whether the Node shows itself degraded for a reason.

@@ -193,7 +193,7 @@ func staleNonce(t *testing.T, d *deployment) {
 	id := n.id()
 	d.clk.until(t, "the Last-Known-Good", 0, func() bool { return n.lastKnownGood() == first })
 	old := d.tap.since(0, of(id, isAnswer))[0].up.GetAck().GetNonce()
-	activations := n.metrics().Sum(catalog.ConfigActivationsTotal, promtext.L("result", "activated"))
+	activations := n.activations("activated")
 	var changed atomic.Bool
 	mark := d.tap.mark()
 	d.tap.inject(func(m message) ([]proto.Message, bool) {
@@ -217,7 +217,7 @@ func staleNonce(t *testing.T, d *deployment) {
 	if len(sent) != 2 || sent[1].at.Sub(sent[0].at) < ackTimeout {
 		t.Errorf("the Node was sent %v, want its assignment again %s later", sent, ackTimeout)
 	}
-	if got := n.metrics().Sum(catalog.ConfigActivationsTotal, promtext.L("result", "activated")); got != activations+1 {
+	if got := n.activations("activated"); got != activations+1 {
 		t.Errorf("%s went from %v to %v, want one more", catalog.ConfigActivationsTotal, activations, got)
 	}
 	c.stop(t)
@@ -289,9 +289,6 @@ func lostAck(t *testing.T, d *deployment) {
 	c.release(t, "r1")
 	n := c.start(t, 1)[0]
 	id := n.id()
-	activated := func() float64 {
-		return n.metrics().Sum(catalog.ConfigActivationsTotal, promtext.L("result", "activated"))
-	}
 	for _, tt := range []struct {
 		name, release string
 		pick          func(*testing.T) *replica
@@ -303,7 +300,7 @@ func lostAck(t *testing.T, d *deployment) {
 			dying := tt.pick(t)
 			n.moveTo(t, dying)
 			n.back(d)
-			before, activations := c.rollouts(t), activated()
+			before, activations := c.rollouts(t), n.activations("activated")
 			mark := d.tap.mark()
 			var cut atomic.Bool
 			d.tap.inject(func(m message) ([]proto.Message, bool) {
@@ -323,7 +320,7 @@ func lostAck(t *testing.T, d *deployment) {
 			if len(sent) != 1 || sent[0].replica != dying.name {
 				t.Errorf("the Node was sent %v, want its assignment once, by %s", sent, dying.name)
 			}
-			if got := activated(); got != activations+1 {
+			if got := n.activations("activated"); got != activations+1 {
 				t.Errorf("%s went from %v to %v, want one more", catalog.ConfigActivationsTotal, activations, got)
 			}
 			if after := c.rollouts(t); len(after) != len(before)+1 || after[1].ID != before[0].ID || after[0].ID != r.ID {

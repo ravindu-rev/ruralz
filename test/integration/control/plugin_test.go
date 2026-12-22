@@ -345,7 +345,6 @@ func vanished(t *testing.T, d *deployment, reg *registry) {
 		}
 	}
 	c.returned(t, first, "r1")
-	d.clk.fresh()
 	for kind, want := range map[string]int{"transient": len(nacks), "deterministic": 0} {
 		if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", kind)); got != float64(want) {
 			t.Errorf("%s = %v %s, want %d", catalog.ControlNacksTotal, got, kind, want)
@@ -383,7 +382,6 @@ func registryOutage(t *testing.T, d *deployment, reg *registry) {
 			t.Errorf("the Node answered %s, want a transient refusal of %s", m, digest)
 		}
 	}
-	d.clk.fresh()
 	if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "transient")); got != float64(len(nacks())) {
 		t.Errorf("%s = %v transient, want %d", catalog.ControlNacksTotal, got, len(nacks()))
 	}

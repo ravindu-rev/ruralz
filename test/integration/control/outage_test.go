@@ -115,6 +115,7 @@ func nobody(t *testing.T, c *cluster, restarted *node, others []*node, fresh *no
 	if took := d.clk.Now().Sub(began); took < 5*time.Second || took > 10*time.Second {
 		t.Errorf("the restarted Node served after %s, want its Last-Known-Good once it waited 5s for a delivery", took)
 	}
+	d.clk.fresh()
 	if !restarted.degraded("detached") || !restarted.degraded("lkg_boot") {
 		t.Error("the Node on its Last-Known-Good does not say that it is detached and booted it")
 	}
@@ -147,6 +148,7 @@ func returned(t *testing.T, c *cluster, others []*node) {
 	d.clk.until(t, "every Node to be attached and ready", 0, func() bool {
 		return ready(c.nodes) && !slices.ContainsFunc(c.nodes, func(n *node) bool { return n.degraded("detached") })
 	})
+	d.clk.fresh()
 	for _, n := range c.nodes {
 		if v, err := n.metrics().Value(catalog.NodeDetachedSeconds, nil); err != nil || v != 0 {
 			t.Errorf("%s of the attached Node %s = %v, %v, want 0", catalog.NodeDetachedSeconds, n.name, v, err)
