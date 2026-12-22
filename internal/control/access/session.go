@@ -281,9 +281,10 @@ func (d *Directory) AuthenticateBearer(credential string) (Principal, error) {
 }
 
 // CreateBootstrap stores the bootstrap credential's hash, valid
-// BootstrapLifetime from now, with its audit entry; a stored credential
-// stays.
-func (d *Directory) CreateBootstrap(ctx context.Context, credential string, who Who) error {
+// BootstrapLifetime from now, with its audit entry and with whatever else a
+// first serve commits, all in one entry; a stored credential stays, and with
+// it none of the others is written again.
+func (d *Directory) CreateBootstrap(ctx context.Context, credential string, who Who, with ...controlstore.Op) error {
 	if !IsBootstrapCredential(credential) {
 		return fmt.Errorf("access: the bootstrap credential is %s and the base64url of 32 bytes", BootstrapPrefix)
 	}
@@ -295,7 +296,7 @@ func (d *Directory) CreateBootstrap(ctx context.Context, credential string, who 
 	if err != nil {
 		return err
 	}
-	if err := d.propose(ctx, []controlstore.Op{op}, e); err != nil && !errors.Is(err, controlstore.ErrRejected) {
+	if err := d.propose(ctx, append([]controlstore.Op{op}, with...), e); err != nil && !errors.Is(err, controlstore.ErrRejected) {
 		return err
 	}
 	return nil

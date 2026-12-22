@@ -15,8 +15,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
@@ -126,8 +128,9 @@ func (r *replica) pinRoot(ctx context.Context) error {
 // bootstrapCredential stores, on the first serve of an empty Control
 // Store, the bootstrap credential's hash: the one
 // bootstrap.adminCredentialFile holds, else a new one written readable
-// only by its user to ${RURALZ_DATA_DIR}/bootstrap-credential. A restore
-// or a later serve never creates one.
+// only by its user to ${RURALZ_DATA_DIR}/bootstrap-credential. Under
+// bootstrap.restoreHold the same entry starts the restore hold. A restore
+// or a later serve never creates either.
 func (r *replica) bootstrapCredential(ctx context.Context) error {
 	if !r.first {
 		return nil
@@ -149,7 +152,15 @@ func (r *replica) bootstrapCredential(ctx context.Context) error {
 			return err
 		}
 	}
-	return r.access.CreateBootstrap(ctx, cred, access.Who{Actor: audit.Actor{Kind: audit.ActorReplica, Name: r.id}})
+	var with []controlstore.Op
+	if r.start.Bootstrap.RestoreHold {
+		hold, err := backup.RebuildHoldOp(r.clk.Now())
+		if err != nil {
+			return err
+		}
+		with = append(with, hold)
+	}
+	return r.access.CreateBootstrap(ctx, cred, access.Who{Actor: audit.Actor{Kind: audit.ActorReplica, Name: r.id}}, with...)
 }
 
 // bootstrapCredentialFile is where the first serve writes the bootstrap

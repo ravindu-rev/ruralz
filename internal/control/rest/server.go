@@ -35,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
@@ -100,6 +101,8 @@ type Options struct {
 	OpenAPI []byte
 	// Backups takes backups and Node revocation lists; nil serves none.
 	Backups *backup.Service
+	// Live is what Nodes report to the leader; nil reports no Node.
+	Live fleet.Live
 }
 
 // Server serves the REST API.

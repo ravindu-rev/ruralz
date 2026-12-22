@@ -43,9 +43,12 @@ func controlStoreResource() resource {
 		operations: []Operation{
 			{Name: "control-store.get", Method: http.MethodGet, Path: "/api/v1/control-store", Role: access.RoleAdmin, Placing: Leader},
 			{Name: "control-store.finalize", Method: http.MethodPost, Path: "/api/v1/control-store/finalize", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "control-store.confirm", Method: http.MethodPost, Path: "/api/v1/control-store/confirm", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 		},
 		handlers: func(s *Server) map[string]handler {
-			return map[string]handler{"control-store.get": s.getControlStore, "control-store.finalize": s.finalize}
+			return map[string]handler{
+				"control-store.get": s.getControlStore, "control-store.finalize": s.finalize, "control-store.confirm": s.confirmHold,
+			}
 		},
 	}
 }
@@ -219,13 +222,16 @@ func (s *Server) getControlStore(w http.ResponseWriter, _ *request) error {
 	out := controlStoreView{FinalizeStatus: st}
 	var rec backup.Recovery
 	var recErr error
-	if err := s.o.Store.View(func(v controlstore.View) { rec, recErr = backup.RecoveryOf(v) }); err != nil {
+	if err := s.o.Store.View(func(v controlstore.View) {
+		if rec, recErr = backup.RecoveryOf(v); recErr == nil && rec.Hold != nil {
+			out.Hold, recErr = s.holdOf(v, *rec.Hold)
+		}
+	}); err != nil {
 		return err
 	}
 	if recErr != nil {
 		return recErr
 	}
-	out.Hold = rec.Hold
 	if r := rec.Restore; r != nil {
 		out.Restore = &restoreView{
 			At: r.At, Backup: r.Backup, BackupIndex: r.BackupIndex, RetiredStoreEpoch: r.RetiredStoreEpoch, StoreEpoch: r.StoreEpoch,
@@ -242,7 +248,7 @@ func (s *Server) getControlStore(w http.ResponseWriter, _ *request) error {
 // the restore hold, the restore and the retired deployments.
 type controlStoreView struct {
 	controlstore.FinalizeStatus
-	Hold    *backup.Hold  `json:"hold,omitempty"`
+	Hold    *holdView     `json:"hold,omitempty"`
 	Restore *restoreView  `json:"restore,omitempty"`
 	Retired []retiredView `json:"retired,omitempty"`
 }

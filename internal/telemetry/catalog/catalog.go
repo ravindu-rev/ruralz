@@ -373,7 +373,7 @@ func ControlOperations() []string {
 		"_unmatched", "openapi.get", "session.create", "session.delete",
 		"access.get", "access.users.create", "access.users.delete", "access.enroll", "access.bindings.create", "access.bindings.delete",
 		"access.tokens.create", "access.tokens.delete", "audit.list", "audit.verify", "audit.export",
-		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize",
+		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize", "control-store.confirm",
 		"backup.list", "backup.create", "backup.revocation-list",
 	}
 }

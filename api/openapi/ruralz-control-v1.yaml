@@ -405,6 +405,30 @@ paths:
                     type: string
         default:
           $ref: "#/components/responses/Problem"
+  /api/v1/control-store/confirm:
+    post:
+      operationId: control-store.confirm
+      tags: [control-store]
+      summary: End the restore hold, so deliveries resume; without a hold it changes nothing.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "200":
+          description: The hold that ended, as it was then, or confirmed false.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [confirmed]
+                properties:
+                  confirmed:
+                    type: boolean
+                  hold:
+                    $ref: "#/components/schemas/RestoreHold"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     session:
@@ -748,3 +772,43 @@ components:
         expires:
           type: string
           format: date-time
+    RestoreHold:
+      type: object
+      description: The restore hold, in which nothing new reaches a Node until an admin confirms it.
+      required: [since, reason, clusters]
+      properties:
+        since:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          enum: [restore, rebuild]
+        clusters:
+          type: array
+          description: What the connected Nodes of each Cluster run, by Cluster name.
+          items:
+            type: object
+            required: [cluster, reported, idle]
+            properties:
+              cluster:
+                type: string
+              environment:
+                type: string
+                description: Absent while no definition of the Cluster was applied.
+              reported:
+                type: array
+                description: The active digests its Nodes report, the one most of them run first.
+                items:
+                  type: object
+                  required: [digest, nodes, recorded]
+                  properties:
+                    digest:
+                      type: string
+                    nodes:
+                      type: integer
+                    recorded:
+                      type: boolean
+                      description: Whether Ruralz Control holds the Revision.
+              idle:
+                type: integer
+                description: The Nodes that run no Revision.
