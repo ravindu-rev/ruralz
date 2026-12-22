@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 )
@@ -144,6 +145,28 @@ func TestNotifyServiceManager(t *testing.T) {
 	n.stop()
 	if got := m.queued(); len(got) != 1 || got[0] != "STOPPING=1\nSTATUS=draining" {
 		t.Errorf("notifications of a stop = %q, want STOPPING=1 with STATUS=draining", got)
+	}
+}
+
+// TestNotifyRetired: a replica whose deployment is retired tells the service
+// manager why it is not ready, and goes on running.
+func TestNotifyRetired(t *testing.T) {
+	h, m := newHarness(t), newManager(t)
+	n := h.managed(m)
+	n.start()
+	// STATUS=ready comes with READY=1 or once the Control Store loaded, and
+	// the one WATCHDOG=1 on a clock that stands still before or after it.
+	for ready, pinged := false, false; !ready || !pinged; {
+		s := m.next()
+		ready, pinged = ready || strings.HasSuffix(s, "STATUS=ready"), pinged || s == "WATCHDOG=1"
+	}
+	close(n.r.retirement.told)
+	if got := m.next(); got != "STATUS=not ready: "+adminapi.ReasonListenersUnbound+" "+detailRetired {
+		t.Errorf("a retired replica sent %q", got)
+	}
+	n.stop()
+	if got := m.queued(); len(got) != 1 || got[0] != "STOPPING=1\nSTATUS=draining" {
+		t.Errorf("notifications of a retired replica's stop = %q", got)
 	}
 }
 

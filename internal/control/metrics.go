@@ -5,6 +5,7 @@ package control
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -54,6 +55,20 @@ func (m metrics) watchStore(s *raft.Store) error {
 		return fmt.Errorf("control: %w", err)
 	}
 	if err := m.reg.GaugeFunc(catalog.ControlLeaderContactAgeSeconds, nil, s.LeaderContactAgeSeconds); err != nil {
+		return fmt.Errorf("control: %w", err)
+	}
+	return nil
+}
+
+// watchRetirement sets ruralz_control_retired_info to 1 once the replica
+// stopped serving because its deployment is retired.
+func (m metrics) watchRetirement(over *atomic.Bool) error {
+	if err := m.reg.GaugeFunc(catalog.ControlRetiredInfo, nil, func() int64 {
+		if over.Load() {
+			return 1
+		}
+		return 0
+	}); err != nil {
 		return fmt.Errorf("control: %w", err)
 	}
 	return nil

@@ -42,7 +42,7 @@ func (r *replica) leaderLoop(ctx context.Context) {
 		var wg sync.WaitGroup
 		wg.Go(func() { r.leaderWork(term) })
 		wg.Go(func() { r.auditServices(term) })
-		wg.Go(func() { r.leadServices(term) })
+		wg.Go(func() { r.leadUntilRetired(term) })
 		select {
 		case <-lead.Lost():
 		case <-ctx.Done():

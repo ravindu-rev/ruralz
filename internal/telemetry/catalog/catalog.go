@@ -377,6 +377,7 @@ const (
 	ControlAuthFailuresTotal         = "ruralz_control_auth_failures_total"
 	ControlAuditEventsTotal          = "ruralz_control_audit_events_total"
 	ControlAuditExportLagEntries     = "ruralz_control_audit_export_lag_entries"
+	ControlRetiredInfo               = "ruralz_control_retired_info"
 	ControlRelayRequestsTotal        = "ruralz_control_relay_requests_total"
 	ControlRelayFetchesTotal         = "ruralz_control_relay_fetches_total"
 	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
@@ -530,6 +531,7 @@ func ControlFamilies() []Family {
 		{ControlAuthFailuresTotal, Counter, BoundsNone, "{events}", nil, ClassListener, false},
 		{ControlAuditEventsTotal, Counter, BoundsNone, "{events}", []Label{{Name: "action", Values: ControlAuditActions()}, {Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{ControlAuditExportLagEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
+		{ControlRetiredInfo, Gauge, BoundsNone, "1", nil, ClassListener, false},
 		{ControlRelayRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayRequestResults()}}, ClassListener, false},
 		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
 		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},

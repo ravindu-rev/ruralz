@@ -608,7 +608,7 @@ Every stream, and every request to the [Plugin pull relay](#plugin-pull-relay), 
 
 The handshake tells a Node no code, so one whose certificate expired leaves it out and learns from `RZ-CP-003` that it has to enroll again. A replica verifies Node certificates with the Node CA its Control Store holds, which a joined replica takes as soon as it received it.
 
-A Node that presents a retirement record of this very deployment ends every stream of the replica it dialed. The leader then commits the record once, audited as `trust-policy.changed`, and with that every replica stops serving Nodes.
+A Node that presents a retirement record of this very deployment [retires](#a-retired-deployment) the replica it dialed.
 
 A `node.id` has one stream across all replicas, and the newest wins. The older stream ends with `RZ-CP-002`: at once on the same replica, and within one report to the leader, 5 s (target), on another. A Node that lost its stream unnoticed, or that hands over to a new `ruralzd` in a [Zero-Downtime Upgrade](../operations/02-zero-downtime-upgrades-and-hot-reload.md), thus never waits for its old one, and it stays connected throughout when it dials again within three heartbeats. Two hosts that share a copied identity would end each other's streams forever, so after 3 takeovers within 10 minutes (target) of streams that were alive and not draining, newer ones get `RZ-CP-002` while the held one lives.
 
@@ -986,7 +986,7 @@ On Kubernetes the chart's replacement Job makes both calls ([T4](../operations/0
 
 ### Readiness on port 9902
 
-Per pack 8.5, `/healthz` means the process responds; `/readyz` returns 200 with `{"status":"ready"}` once the Control Store loaded, 8090 and 8091 are bound and the replica is not draining, never failing on quorum loss or staleness, and otherwise 503 with `{"status":"not_ready","reasons":[…]}`, each reason `control_store_loading`, `halted`, `listeners_unbound` or `draining`. Loaded means the newest readable local snapshot restored and the committed entries after it applied, up to the commit index the replica persisted after its last log write or clean shutdown, so a replica serves its committed state before any leader contact; a replica that halted under the [upgrade rules](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) never loads. `/metrics` and `/debug/*`, whose `/debug/pprof/` serves the Go profiles, require authentication as on 9901 (TB-9).
+Per pack 8.5, `/healthz` means the process responds; `/readyz` returns 200 with `{"status":"ready"}` once the Control Store loaded, 8090 and 8091 are bound and the replica is not draining, never failing on quorum loss or staleness, and otherwise 503 with `{"status":"not_ready","reasons":[…]}`, each reason `control_store_loading`, `halted`, `listeners_unbound`, which a [retired](#a-retired-deployment) replica stays in and explains in the reason's `detail`, or `draining`. Loaded means the newest readable local snapshot restored and the committed entries after it applied, up to the commit index the replica persisted after its last log write or clean shutdown, so a replica serves its committed state before any leader contact; a replica that halted under the [upgrade rules](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) never loads. `/metrics` and `/debug/*`, whose `/debug/pprof/` serves the Go profiles, require authentication as on 9901 (TB-9).
 
 Under systemd ([T5](../operations/01-deployment-topologies.md#t5-and-t6-vms-with-systemd-and-edge-sites)) a replica reports the same state to the service manager through `sd_notify(3)`. It sends `READY=1` once its four ports serve, whether or not the Control Store loaded, so a start never waits for a quorum, with `STATUS=` naming the readiness, `ready`, `not ready: <reasons>` or `draining`; `STATUS=` follows once the Control Store loaded and whenever the replica fails. A stop that SIGTERM or SIGINT starts sends `STOPPING=1`; a replica that failed sends none, keeps its `STATUS=` and exits 1, and the service manager restarts it. When the unit sets a watchdog, the replica sends `WATCHDOG=1` as soon as its admin server and its Control Store have each answered, then every half interval while each has answered within the interval: `/healthz` on 9902, and a read of the committed state, which waits while the application of an entry hangs. A replica that is loading or lost its quorum answers both.
 
@@ -1017,13 +1017,27 @@ A restore runs twice. `ruralz control restore --prepare` verifies the backup wit
 
 A data directory that holds `restore-online-key` is an unfinished restore: `ruralz control serve` and `ruralz control join` refuse it, so neither starts another deployment or replica where the restored one goes. A restore that was killed also leaves what it had written, which the next restore refuses until the operator removes everything but that file.
 
-A retirement record names a pre-restore deployment by its `storeEpoch` and 8091 server CA fingerprint. `--prepare` reads both from the backup, the offline root signs the record with the anchor set, and `ruralz control restore --retirement-record PATH` stores it, refusing one another root signed or that names another deployment. The restored deployment sends it to every Node with the anchor set; Nodes refuse the named deployment and present the record in `Hello`. A replica or relay given a record naming its own deployment stops serving and sets the gauge `ruralz_control_retired_info` to 1.
+A retirement record names a pre-restore deployment by its `storeEpoch` and 8091 server CA fingerprint. `--prepare` reads both from the backup, the offline root signs the record with the anchor set, and `ruralz control restore --retirement-record PATH` stores it, refusing one another root signed or that names another deployment. The restored deployment sends it to every Node with the anchor set; Nodes refuse the named deployment and present the record in `Hello`. A replica or relay given a record naming its own deployment [is retired](#a-retired-deployment).
 
 In the Control Store a restore refuses, with `RZ-CP-015` and leaving no Control Store behind, a non-empty data directory, a truncated or recounted stream, a backup in a Control Store version above the restoring binary's, a backup missing a referenced object, and an anchor set that opens no epoch above the backup's. It revokes every member and pending member of the backup, so the predecessor's replicas reach none of the restored ones; empties the records of sessions, API tokens, unredeemed enrollment and join tokens and the bootstrap credential, while accounts, their role bindings, passwords and TOTP enrollments stay; appends the audit fork record `control.restored`; accepts the anchor set, which resets every Cluster's sequences and makes the prepared key active; and writes the result as the newest snapshot with this one voter at term 1, so serving the directory elects it. The replica's peer certificate and its chain come from the restored peer CA, which the key-encryption key must open, so other replicas join from the first `serve`. The predecessor's assignments, at a lower `storeEpoch`, are never accepted or served there.
 
 `GET /api/v1/control-store` shows the restore: the backup and its index, both `storeEpoch`s, whether a revocation list came with it, and each deployment a stored retirement record names.
 
 The `postgres` implementation, Planned (M4), keeps everything in PostgreSQL, with leadership as a fenced lease row renewed every 2 s and expiring after 10 s (target). Sequences keep their compare-and-swap in a transaction; moving between Raft and `postgres` opens a new `storeEpoch`. Status forwarding and content placement are OQ-control-plane-and-gitops-22; the driver is OQ-tech-stack-and-libraries-20.
+
+### A retired deployment
+
+A retirement record that the trust root signed and that names a deployment retires it for good: a restored deployment took its place, and the two must not both deliver to a Node. A replica learns of the record from a Node, whose `Hello` presents it, or from its own Control Store.
+
+| Part | On a retired replica |
+|---|---|
+| 8090 and 8091 | Closed. Every Control Stream ends with `RZ-CP-004`, and the requests in flight have 10 s (target) to end |
+| The other replicas | The replica sends the record to the leader, again every 5 s (target) until the Control Store holds it. The leader commits it once, audited as `trust-policy.changed`, and with that every other replica is retired too |
+| The data directory | Keeps the record as `retirement-record.json`, so a replica that stops before a leader committed it, as in a minority, starts retired and sends it again |
+| 8092 and 9902 | Serve on, but the replica takes no forwarded request and lets no replica join. `/readyz` answers 503 with `listeners_unbound`, whose `detail` names the retirement, and the gauge `ruralz_control_retired_info` is 1 |
+| The leader | Once the Control Store holds the record, it polls no Git source, builds no Revision, moves no Rollout and writes no CRD status: the restored deployment does |
+
+Nothing undoes a retirement. What is left of the deployment can be removed once nobody needs its Control Store any more.
 
 ### Finalizing an upgrade
 

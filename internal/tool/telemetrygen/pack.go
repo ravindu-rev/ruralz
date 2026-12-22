@@ -453,6 +453,9 @@ func controlDashboard() dashboardDef {
 				q(`max by (instance, digest) (ruralz_control_config_info) > 0`, "{{instance}} {{digest}}"),
 				q(`sum by (instance, result) (increase(ruralz_control_config_reloads_total`+rateWindow+`))`, "reload {{result}} {{instance}}")).
 				withDescription("The digest of the file each replica applies, which differs between replicas until all have reloaded, and the reloads."),
+			ts("Retired replicas", unitShort,
+				q(`max by (instance) (ruralz_control_retired_info)`, "{{instance}}")).
+				withDescription("1 on a replica that serves no more because a restored deployment replaced its own."),
 		},
 	}
 }

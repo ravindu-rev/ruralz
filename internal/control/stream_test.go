@@ -202,6 +202,8 @@ type gateway struct {
 	// mark.
 	revoked []string
 	mark    signed.HighWaterMark
+	// retired are the retirement records it holds, which its Hello names.
+	retired []signed.Envelope
 }
 
 // client returns the Node's client of a replica's 8091, which pins the
@@ -283,6 +285,7 @@ func (g *gateway) open(n *node) controlstream.ClientStream {
 	hello := &controlv1.Hello{
 		BinaryVersion: "0.2.0", SchemaLevels: map[string]uint32{"ruralz/v1alpha1": 1}, AnchorSetVersion: controlstream.Timestamp(version),
 		StoreEpoch: controlstream.Timestamp(g.fence.Epoch), AssignmentSeq: g.fence.Seq, RevocationSeq: g.mark.Sequence,
+		RetirementRecords: controlstream.SignedList(g.retired),
 	}
 	if !g.active.IsZero() {
 		hello.ActiveDigest, hello.LkgDigest = g.active.String(), g.active.String()

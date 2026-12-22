@@ -115,6 +115,8 @@ type replica struct {
 	// adminTLS is 9902's TLS configuration, nil for cleartext.
 	adminTLS *tls.Config
 
+	// retirement ends the deployment once a restored one replaced it.
+	retirement *retirement
 	// up is set once start finished: the 8092 handlers, which raft may
 	// call while the store opens, refuse until then.
 	up       atomic.Bool
@@ -157,7 +159,8 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	}
 	r := &replica{
 		o: o, s: s, clk: o.clock(), dir: replicadir.Dir{Root: s.dataDir}, start: cfg,
-		failed: make(chan error, 1), reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
+		retirement: newRetirement(),
+		failed:     make(chan error, 1), reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
 	}
 	r.cfg.Store(cfg)
 	r.ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
@@ -191,6 +194,9 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, err
 	}
 	if err := r.met.setDigest(cfg.Digest); err != nil {
+		return nil, err
+	}
+	if err := r.met.watchRetirement(&r.retirement.over); err != nil {
 		return nil, err
 	}
 	kek, err := keys.LoadKEK(cfg.KeyEncryptionKeyFile)
@@ -236,6 +242,10 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Store: r.store, Signer: r.keys.Signer, Clock: r.clk,
 		Recipients: func() ([]backup.Recipient, error) { return backup.LoadRecipients(r.cfg.Load().Backup.RecipientFiles) },
 	})
+	retired, err := r.retiredAtStart()
+	if err != nil {
+		return nil, refuse("%w", err)
+	}
 	if r.services, err = r.buildServices(); err != nil {
 		return nil, err
 	}
@@ -248,7 +258,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, err
 	}
 	r.creds.refreshPools(r.ca)
-	if err := r.serveHTTP(); err != nil {
+	if err := r.serveHTTP(retired); err != nil {
 		return nil, err
 	}
 	r.queueConfigAudit(cfg.Digest)
@@ -256,6 +266,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	r.wg.Go(func() { r.leaderLoop(r.ctx) })
 	r.wg.Go(func() { r.renewLoop(r.ctx) })
 	r.wg.Go(func() { r.reloadLoop(r.ctx) })
+	r.wg.Go(func() { r.watchRetirement(r.ctx) })
 	r.startServices()
 	if err := r.notifyReady(ctx, watchdog); err != nil { //nolint:contextcheck // the watchdog runs on the replica's context, past the start.
 		return nil, err
@@ -388,12 +399,12 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 		TimedFinalizeAudit: r.finalizeAudit,
 		ConfigDigest:       func() string { return r.cfg.Load().Digest },
 		JoinHandler: func(ctx context.Context, c *raft.PeerConn) {
-			if r.up.Load() {
+			if r.up.Load() && !r.retirement.over.Load() {
 				r.joiner.Serve(ctx, c, c.RemoteAddr().String())
 			}
 		},
 		ForwardHandler: func(ctx context.Context, c *raft.PeerConn) {
-			if r.up.Load() {
+			if r.up.Load() && !r.retirement.over.Load() {
 				r.rest.ForwardHandler()(ctx, c)
 			}
 		},

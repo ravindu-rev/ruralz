@@ -7,8 +7,9 @@
 // internal/controlstore/raft keeps in raft/, snapshots/ and content/, and
 // the Plugin pull relay's cache, which internal/control/relay keeps in
 // relay/, it holds the replica's server ID, its advertised peer address,
-// the peer a joined replica reports to until it knows the leader, and the
-// replica's local keys and certificates: the 8092 peer credential with the
+// the peer a joined replica reports to until it knows the leader, the
+// record that retired its deployment, if one did, and the replica's local
+// keys and certificates: the 8092 peer credential with the
 // peer CA, the 8091 server credential and, unless process configuration
 // supplies one, the 8090 credential. Keys are ECDSA P-256 PKCS #8 files
 // readable only by their user, and never leave the host; ruralz control
@@ -50,6 +51,9 @@ const (
 	// --prepare generated, wrapped under the key-encryption key, which the
 	// restore installs and removes last.
 	PreparedKeyFile = "restore-online-key"
+	// RetirementFile holds the retirement record a Node presented that names
+	// this replica's deployment, a signed object in JSON.
+	RetirementFile = "retirement-record.json"
 )
 
 // Kind is a local credential, a directory of the data directory.
@@ -253,6 +257,18 @@ func (d Dir) ResetJoin() error {
 
 // SetJoinPeer records the peer a joined replica reports to first.
 func (d Dir) SetJoinPeer(peer string) error { return write(d.Root, JoinPeerFile, []byte(peer+"\n")) }
+
+// Retirement returns the retirement record that names this replica's
+// deployment, as SetRetirement kept it; false when absent.
+func (d Dir) Retirement() ([]byte, bool, error) { return read(filepath.Join(d.Root, RetirementFile)) }
+
+// SetRetirement keeps a retirement record.
+func (d Dir) SetRetirement(record []byte) error {
+	if len(record) > maxFile {
+		return fmt.Errorf("replicadir: a retirement record of %d bytes", len(record))
+	}
+	return write(d.Root, RetirementFile, record)
+}
 
 // path returns a credential file's path.
 func (d Dir) path(k Kind, name string) string { return filepath.Join(d.Root, string(k), name) }

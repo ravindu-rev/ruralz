@@ -43,8 +43,9 @@ const (
 // grpcUnimplemented is the gRPC status code UNIMPLEMENTED.
 const grpcUnimplemented = "12"
 
-// serveHTTP serves 8090, 8091 and 9902 on their bound listeners.
-func (r *replica) serveHTTP() error {
+// serveHTTP serves 8090, 8091 and 9902 on their bound listeners, and 9902
+// alone on a replica whose deployment is retired.
+func (r *replica) serveHTTP(retired bool) error {
 	newServer := func(h http.Handler, component string) *http.Server {
 		return &http.Server{
 			Handler: h, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
@@ -104,8 +105,14 @@ func (r *replica) serveHTTP() error {
 			}
 		})
 	}
-	serve(r.api, apiLn, true)
-	serve(r.stream, streamLn, true)
+	if retired {
+		// Shutdown closes a listener only once Serve took it.
+		_, _ = apiLn.Close(), streamLn.Close()
+		r.endService(r.ctx)
+	} else {
+		serve(r.api, apiLn, true)
+		serve(r.stream, streamLn, true)
+	}
 	if r.adminTLS != nil {
 		// Serving completes the server's configuration, so it gets its own.
 		r.admin.TLSConfig = r.adminTLS.Clone()
@@ -113,7 +120,7 @@ func (r *replica) serveHTTP() error {
 	} else {
 		serve(r.admin, adminLn, false)
 	}
-	r.bound.Store(true)
+	r.bound.Store(!retired)
 	return nil
 }
 
@@ -172,7 +179,11 @@ func (r *replica) readiness() adminapi.Readyz {
 		reasons = append(reasons, adminapi.ReadyReason{Reason: reasonHalted, Detail: err.Error()})
 	}
 	if !r.bound.Load() {
-		reasons = append(reasons, adminapi.ReadyReason{Reason: adminapi.ReasonListenersUnbound})
+		unbound := adminapi.ReadyReason{Reason: adminapi.ReasonListenersUnbound}
+		if r.retirement.over.Load() {
+			unbound.Detail = detailRetired
+		}
+		reasons = append(reasons, unbound)
 	}
 	if r.draining.Load() {
 		reasons = append(reasons, adminapi.ReadyReason{Reason: adminapi.ReasonDraining})
