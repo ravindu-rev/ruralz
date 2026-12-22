@@ -495,6 +495,39 @@ func WriteJSON(w io.Writer, l List) error {
 // reads it back.
 func (d Diagnostic) MarshalJSON() ([]byte, error) { return marshal(d.jsonForm()) }
 
+// codeLimit is RZ-CFG-001, the code of every limit a run passes.
+const codeLimit = "RZ-CFG-001"
+
+// Compact returns l as WriteJSON's array on one line, for a record of
+// Ruralz Control: nil for an empty list. Findings past maxBytes are left
+// out, and a last RZ-CFG-001 says how many, an error when any of l is one.
+func (l List) Compact(maxBytes int) (json.RawMessage, error) {
+	if len(l) == 0 {
+		return nil, nil
+	}
+	out := []byte{'['}
+	for i, d := range l {
+		b, err := d.MarshalJSON()
+		if err != nil {
+			return nil, err
+		}
+		if len(out)+len(b) > maxBytes {
+			last := Diagnostic{Code: codeLimit, Message: fmt.Sprintf("too many diagnostics to record: %d of %d are left out", len(l)-i, len(l))}
+			if last.Severity = SeverityWarning; l.HasErrors() {
+				last.Severity = SeverityError
+			}
+			if b, err = last.MarshalJSON(); err != nil {
+				return nil, err
+			}
+			return append(append(out, b...), ']'), nil
+		}
+		if out = append(out, b...); i < len(l)-1 {
+			out = append(out, ',')
+		}
+	}
+	return append(out, ']'), nil
+}
+
 // UnmarshalJSON reads one member of the JSON form, as WriteJSON and
 // MarshalJSON write it. A member the form never holds, a severity other
 // than error or warning, or a path element of no form Path.MarshalJSON

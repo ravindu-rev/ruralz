@@ -409,6 +409,9 @@ func controlDashboard() dashboardDef {
 				withThresholds(gitDivergenceSeconds),
 			ts("Revision build failures", unitShort,
 				q(`max by (environment, code) (increase(ruralz_control_build_failures_total`+rateWindow+`)) > 0`, "{{environment}} {{code}}")),
+			ts("Git fetches", unitShort,
+				q(`max by (result) (increase(ruralz_control_git_fetches_total`+rateWindow+`))`, "{{result}}")).
+				withDescription("Fetches of the tracked branches, by a poll or a webhook."),
 			ts("Audit entries waiting for export", unitShort,
 				q(`max(ruralz_control_audit_export_lag_entries)`, "waiting")).
 				withDescription("Committed audit entries the audit sink has not acknowledged. The line is where RuralzAuditExportLagging tickets after 15 minutes.").

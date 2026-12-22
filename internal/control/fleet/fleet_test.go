@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,61 @@ func TestDefinitionOps(t *testing.T) {
 			t.Errorf("DefinitionOps accepted %s", name)
 		}
 	}
+}
+
+// TestDefinitionAuthors keeps, on an Environment, who changed what a build
+// reads of it, and no authors on any record's source.
+func TestDefinitionAuthors(t *testing.T) {
+	ana, bo := Author{User: "ana", Verified: true}, Author{Name: "Bo", Email: "bo@example.com"}
+	src := Source{Kind: SourceGit, Ref: "c0ffee", Authors: []Author{ana}}
+	many := src
+	for i := range maxDefinitionAuthors + 3 {
+		many.Authors = append(many.Authors, Author{Name: "Bo " + strconv.Itoa(i)})
+	}
+	for _, c := range []struct {
+		name   string
+		change DefinitionChange
+		source Source
+		want   []Author
+	}{
+		{"what a build reads changed", DefinitionChange{Rebuilds: true, Authors: []Author{bo}}, src, []Author{ana, bo}},
+		{"something else changed", DefinitionChange{Authors: []Author{bo}}, src, []Author{bo}},
+		{"something else changed, all built", DefinitionChange{}, src, nil},
+		{"an author twice", DefinitionChange{Rebuilds: true, Authors: []Author{{User: "ana"}, bo}}, src, []Author{ana, bo}},
+	} {
+		c.change.Kind, c.change.Name, c.change.Environment = v1alpha1.KindEnvironment, "prod", &v1alpha1.EnvironmentSpec{}
+		if e := applied(t, c.change, c.source); !slices.Equal(e.Authors, c.want) || e.Source.Authors != nil {
+			t.Errorf("%s: the record's authors are %+v and its source's %+v, want %+v and none", c.name, e.Authors, e.Source.Authors, c.want)
+		}
+	}
+	e := applied(t, DefinitionChange{Kind: v1alpha1.KindEnvironment, Name: "prod", Environment: &v1alpha1.EnvironmentSpec{}, Rebuilds: true}, many)
+	if n := len(e.Authors); n != 1+maxDefinitionAuthors+1 || e.Authors[0] != ana || e.Authors[n-1].Name != "and 3 more" {
+		t.Errorf("many authors are kept as %+v", e.Authors)
+	}
+	if got := (Environment{Name: "prod", Spec: v1alpha1.EnvironmentSpec{Variables: map[string]string{"A": "1"}, Promotion: &v1alpha1.Promotion{From: "staging"}}}).Inputs(); got.Overlay != "prod" || got.Variables["A"] != "1" || got.Promotion != nil {
+		t.Errorf("Inputs = %+v, want the overlay by name and the variables", got)
+	}
+	if got := (Environment{Name: "prod", Spec: v1alpha1.EnvironmentSpec{Overlay: "p"}}).Inputs(); got.Overlay != "p" {
+		t.Errorf("Inputs = %+v, want the overlay it names", got)
+	}
+}
+
+// applied returns the Environment record a change leaves.
+func applied(t *testing.T, c DefinitionChange, source Source) Environment {
+	t.Helper()
+	ops, err := DefinitionOps([]DefinitionChange{c}, source, testTime())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e Environment
+	s := newStore(t, ops...)
+	view(t, s, func(v controlstore.View) {
+		var ok bool
+		if e, _, ok, err = Get[Environment](v, BucketEnvironments, c.Name); err != nil || !ok {
+			t.Fatalf("the record of %s: %t, %v", c.Name, ok, err)
+		}
+	})
+	return e
 }
 
 func TestSourceAuthors(t *testing.T) {

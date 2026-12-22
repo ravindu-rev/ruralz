@@ -80,6 +80,12 @@ var (
 	ErrInvalidManifest = errors.New("signing: not a valid manifest")
 	// ErrTimeout reports a call that ran past its deadline: transient.
 	ErrTimeout = errors.New("signing: deadline passed")
+	// ErrRedirect reports a redirect answered to a client that follows
+	// none (RegistryOptions.NoRedirects).
+	ErrRedirect = errors.New("signing: the registry answered with a redirect, and none is followed")
+	// ErrHostRefused reports a request to a host RegistryOptions.AllowHost
+	// does not admit, such as a token service: it was not sent.
+	ErrHostRefused = errors.New("signing: the host is not allowed")
 	// errStopListing ends a listing once it has what it needs.
 	errStopListing = errors.New("signing: listing complete")
 )
@@ -132,6 +138,14 @@ type RegistryOptions struct {
 	// DialContext dials connections, such as an egress guard's dialer;
 	// nil uses a net.Dialer with a 10 s connect timeout.
 	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	// NoRedirects refuses every redirect a registry answers with
+	// ErrRedirect, in place of following it.
+	NoRedirects bool
+	// AllowHost, when set, admits each host and port other than the
+	// repository's registry a request goes to, such as the token service a
+	// registry's challenge names. A request to any other host is refused
+	// before it is sent, with ErrHostRefused.
+	AllowHost func(hostport string) bool
 	// UserAgent is sent with every request; empty sends Go's default.
 	UserAgent string
 	// Clock arms the deadlines of the calls that take a timeout; nil
@@ -143,8 +157,8 @@ type RegistryOptions struct {
 // or newer with the server certificate verified; there is no cleartext
 // registry connection. A credential is sent only to its registry host:
 // the client drops Authorization once a redirect leaves the registry's
-// origin, follows at most 10 redirects and never from https to http.
-// Repository is safe for concurrent use.
+// origin, follows at most 10 redirects, or none under NoRedirects, and
+// never from https to http. Repository is safe for concurrent use.
 type Repository struct {
 	ref    Reference
 	client *auth.Client
@@ -155,7 +169,7 @@ type Repository struct {
 // NewRepository returns the repository ref names; ref's tag and digest
 // are ignored.
 func NewRepository(ref Reference, o RegistryOptions) (*Repository, error) {
-	if err := checkRegistry(ref.Registry); err != nil {
+	if err := CheckRegistry(ref.Registry); err != nil {
 		return nil, err
 	}
 	if err := checkRepository(ref.Repository); err != nil {
@@ -179,7 +193,14 @@ func NewRepository(ref Reference, o RegistryOptions) (*Repository, error) {
 		MaxIdleConnsPerHost:    4,
 		IdleConnTimeout:        90 * time.Second,
 	}
+	ociRef := registry.Reference{Registry: ref.Registry, Repository: ref.Repository}
 	httpClient := &http.Client{Transport: transport, CheckRedirect: checkRedirect}
+	if o.NoRedirects {
+		httpClient.CheckRedirect = refuseRedirect
+	}
+	if o.AllowHost != nil {
+		httpClient.Transport = &hostGuard{next: transport, registry: ociRef.Host(), allow: o.AllowHost}
+	}
 	creds := o.Credentials
 	client := &auth.Client{
 		Client: httpClient,
@@ -207,7 +228,7 @@ func NewRepository(ref Reference, o RegistryOptions) (*Repository, error) {
 		client: client,
 		repo: &remote.Repository{
 			Client:               client,
-			Reference:            registry.Reference{Registry: ref.Registry, Repository: ref.Repository},
+			Reference:            ociRef,
 			MaxMetadataBytes:     MaxManifestBytes,
 			SkipReferrersGC:      true,
 			TagListMaxPages:      maxListPages,
@@ -228,6 +249,31 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("signing: refusing a redirect to %s, which is not https", req.URL.Redacted())
 	}
 	return nil
+}
+
+// refuseRedirect refuses every redirect, naming only its host, since a
+// blob store's URL can carry a signature that grants access.
+func refuseRedirect(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("%w: to %s", ErrRedirect, req.URL.Host)
+}
+
+// hostGuard refuses, before it is sent, a request to a host that is
+// neither the repository's registry nor admitted by allow.
+type hostGuard struct {
+	next     http.RoundTripper
+	registry string
+	allow    func(hostport string) bool
+}
+
+// RoundTrip implements http.RoundTripper.
+func (g *hostGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if host := req.URL.Host; !strings.EqualFold(host, g.registry) && !g.allow(host) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, fmt.Errorf("%w: %s", ErrHostRefused, host)
+	}
+	return g.next.RoundTrip(req)
 }
 
 // Reference returns the repository's registry and repository.
@@ -534,7 +580,8 @@ func (r *Repository) PushManifest(ctx context.Context, mediaType string, content
 }
 
 // classify wraps a registry error in ErrNotFound, ErrDenied or
-// ErrUnavailable; the context's own errors pass unwrapped.
+// ErrUnavailable; the context's own errors, a refused redirect and a
+// refused host pass unwrapped.
 func (r *Repository) classify(op string, err error) error {
 	if err == nil {
 		return nil
@@ -543,7 +590,14 @@ func (r *Repository) classify(op string, err error) error {
 		return fmt.Errorf("signing: %s: %w", op, err)
 	}
 	var resp *errcode.ErrorResponse
+	var ue *url.Error
 	switch {
+	case errors.Is(err, ErrRedirect), errors.Is(err, ErrHostRefused):
+		// The URL error around the refusal holds the whole address.
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("signing: %s: %w", op, err)
 	case errors.As(err, &resp):
 		switch {
 		case resp.StatusCode == http.StatusNotFound:

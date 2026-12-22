@@ -661,8 +661,8 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "Audit entries waiting for export",
-      "description": "Committed audit entries the audit sink has not acknowledged. The line is where RuralzAuditExportLagging tickets after 15 minutes.",
+      "title": "Git fetches",
+      "description": "Fetches of the tracked branches, by a poll or a webhook.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -672,6 +672,61 @@
         "w": 12,
         "x": 12,
         "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "exemplar": false,
+          "expr": "max by (result) (increase(ruralz_control_git_fetches_total[$__rate_interval]))",
+          "legendFormat": "{{result}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Audit entries waiting for export",
+      "description": "Committed audit entries the audit sink has not acknowledged. The line is where RuralzAuditExportLagging tickets after 15 minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -723,7 +778,7 @@
       ]
     },
     {
-      "id": 13,
+      "id": 14,
       "type": "timeseries",
       "title": "Revocation entries",
       "description": "Those in force of the Cluster nearest its cap of 100,000. The line is where RuralzRevocationFeedFilling tickets.",
@@ -734,7 +789,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 48
       },
       "fieldConfig": {
@@ -787,7 +842,7 @@
       ]
     },
     {
-      "id": 14,
+      "id": 15,
       "type": "timeseries",
       "title": "Revoked keys still served",
       "description": "Revoked IdP keys that a connected Node still sees in their issuer's JWKS. The first one tickets (RuralzRevokedKeyServed).",
@@ -798,8 +853,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 48
+        "x": 0,
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -842,7 +897,7 @@
       ]
     },
     {
-      "id": 15,
+      "id": 16,
       "type": "timeseries",
       "title": "Audited actions",
       "datasource": {
@@ -852,7 +907,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 56
       },
       "fieldConfig": {
@@ -896,7 +951,7 @@
       ]
     },
     {
-      "id": 16,
+      "id": 17,
       "type": "timeseries",
       "title": "Enrollments",
       "datasource": {
@@ -906,8 +961,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 56
+        "x": 0,
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {
@@ -950,7 +1005,7 @@
       ]
     },
     {
-      "id": 17,
+      "id": 18,
       "type": "timeseries",
       "title": "REST API requests by status class",
       "datasource": {
@@ -960,7 +1015,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 64
       },
       "fieldConfig": {
@@ -1004,7 +1059,7 @@
       ]
     },
     {
-      "id": 18,
+      "id": 19,
       "type": "timeseries",
       "title": "REST API 5xx responses by operation",
       "description": "Their share of every request is the SLI of SLO-CP-2.",
@@ -1015,8 +1070,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 64
+        "x": 0,
+        "y": 72
       },
       "fieldConfig": {
         "defaults": {
@@ -1059,7 +1114,7 @@
       ]
     },
     {
-      "id": 19,
+      "id": 20,
       "type": "timeseries",
       "title": "Sign-in failures over the cap",
       "datasource": {
@@ -1069,7 +1124,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 72
       },
       "fieldConfig": {
@@ -1113,7 +1168,7 @@
       ]
     },
     {
-      "id": 20,
+      "id": 21,
       "type": "timeseries",
       "title": "Control Streams accepted and shed",
       "description": "A shed stream is told when to come back.",
@@ -1124,8 +1179,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 72
+        "x": 0,
+        "y": 80
       },
       "fieldConfig": {
         "defaults": {
@@ -1168,7 +1223,7 @@
       ]
     },
     {
-      "id": 21,
+      "id": 22,
       "type": "timeseries",
       "title": "Heartbeat aggregates dropped",
       "description": "Aggregates a replica dropped before it could forward them to the leader.",
@@ -1179,7 +1234,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 80
       },
       "fieldConfig": {
@@ -1223,7 +1278,7 @@
       ]
     },
     {
-      "id": 22,
+      "id": 23,
       "type": "timeseries",
       "title": "Raft commit time p99",
       "datasource": {
@@ -1233,8 +1288,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 80
+        "x": 0,
+        "y": 88
       },
       "fieldConfig": {
         "defaults": {
@@ -1277,7 +1332,7 @@
       ]
     },
     {
-      "id": 23,
+      "id": 24,
       "type": "timeseries",
       "title": "Plugin pull relay requests",
       "description": "Nodes' requests for manifests, blobs and referrers.",
@@ -1288,7 +1343,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 88
       },
       "fieldConfig": {
@@ -1332,7 +1387,7 @@
       ]
     },
     {
-      "id": 24,
+      "id": 25,
       "type": "timeseries",
       "title": "Relay fetches from registries",
       "datasource": {
@@ -1342,8 +1397,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 88
+        "x": 0,
+        "y": 96
       },
       "fieldConfig": {
         "defaults": {
@@ -1386,7 +1441,7 @@
       ]
     },
     {
-      "id": 25,
+      "id": 26,
       "type": "timeseries",
       "title": "Relay disk cache",
       "datasource": {
@@ -1396,7 +1451,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 96
       },
       "fieldConfig": {
@@ -1440,7 +1495,7 @@
       ]
     },
     {
-      "id": 26,
+      "id": 27,
       "type": "timeseries",
       "title": "Process configuration",
       "description": "The digest of the file each replica applies, which differs between replicas until all have reloaded, and the reloads.",
@@ -1451,8 +1506,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 96
+        "x": 0,
+        "y": 104
       },
       "fieldConfig": {
         "defaults": {

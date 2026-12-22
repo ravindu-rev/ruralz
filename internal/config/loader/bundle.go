@@ -224,13 +224,17 @@ func lfsFinding(path string) diag.Diagnostic {
 }
 
 // sizeLimit is the RZ-CFG-001 of source text past the limit, at the first
-// byte past it: offset off of data, the file at path.
+// byte past it: offset off of data, the file at path. A file that was not
+// read for its size has no data, and the diagnostic no position.
 func sizeLimit(path string, data []byte, off, limit int64) diag.Diagnostic {
-	at := jsonval.PositionOf(data, int(off))
+	loc := diag.Location{File: path}
+	if data != nil {
+		at := jsonval.PositionOf(data, int(off))
+		loc.Line, loc.Column = at.Line, at.Column
+	}
 	return diag.Diagnostic{
-		Code: CodeLimit, Severity: diag.SeverityError,
-		Location: diag.Location{File: path, Line: at.Line, Column: at.Column},
-		Message:  "the source text passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
+		Code: CodeLimit, Severity: diag.SeverityError, Location: loc,
+		Message: "the source text passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
 	}
 }
 

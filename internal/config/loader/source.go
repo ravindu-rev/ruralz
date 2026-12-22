@@ -108,8 +108,15 @@ func (o *opened) close() {
 // the directory listing and its read.
 var errNotRegular = errors.New("not a regular file")
 
+// ErrTooLarge is what a Source's file system returns from reading a file of
+// more than DefaultMaxSourceBytes that it does not load, such as a Git
+// object: the load then reports RZ-CFG-001 at the file, without the
+// position of the first byte past the limit.
+var ErrTooLarge = errors.New("the file is too large to read")
+
 // readFile reads name from fsys, at most limit bytes: over is true, with
-// the first limit+1 bytes, when the file holds more.
+// the first limit+1 bytes, when the file holds more. Of a file the file
+// system calls too large it returns no byte.
 func readFile(fsys fs.FS, name string, limit int64) (data []byte, over bool, err error) {
 	f, err := fsys.Open(name)
 	if err != nil {
@@ -130,6 +137,9 @@ func readFile(fsys fs.FS, name string, limit int64) (data []byte, over bool, err
 	// One byte past the limit tells that the file passes it; a limit of
 	// math.MaxInt64 reads everything.
 	n, err := buf.ReadFrom(io.LimitReader(f, min(limit, math.MaxInt64-1)+1))
+	if errors.Is(err, ErrTooLarge) {
+		return nil, true, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}

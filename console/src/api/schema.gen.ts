@@ -14,11 +14,7 @@ export interface Problem {
   detail?: string;
   /** True when the operation needs a fresh TOTP code in X-Ruralz-TOTP. */
   stepUp?: boolean;
-  /**
-   * The diagnostics of a refused Bundle or definition, as ruralz bundle validate --format json
-   * prints them.
-   */
-  diagnostics?: readonly Diagnostic[];
+  diagnostics?: Diagnostics;
 }
 
 /** One configuration finding. */
@@ -170,6 +166,27 @@ export type TokenIssued = Token & {
   token: string;
 };
 
+export interface SigningKeyRequest {
+  /**
+   * An SSH public key, TYPE BASE64 with an optional comment, or an ASCII-armored OpenPGP public key
+   * block.
+   */
+  publicKey: string;
+}
+
+export interface SigningKey {
+  id: string;
+  user: string;
+  kind: "ssh" | "openpgp";
+  /**
+   * SHA256 and the base64 of an SSH key's hash, or an OpenPGP primary key's fingerprint in
+   * upper-case hexadecimal.
+   */
+  fingerprint: string;
+  publicKey: string;
+  created: DateTime;
+}
+
 export interface Access {
   users: readonly {
     name: string;
@@ -178,6 +195,7 @@ export interface Access {
   }[];
   bindings: readonly Binding[];
   tokens: readonly Token[];
+  signingKeys: readonly SigningKey[];
 }
 
 export interface AuditEntry {
@@ -673,6 +691,185 @@ export interface Revocations {
   next?: string;
 }
 
+export type Digest = string;
+
+export type CommitID = string;
+
+/**
+ * The findings about a Bundle or a definition, as ruralz bundle validate --output json prints them.
+ */
+export type Diagnostics = readonly Diagnostic[];
+
+/**
+ * An author of a change, a Ruralz Console user or, where nothing ties the change to one, who the
+ * source names.
+ */
+export interface Author {
+  user?: string;
+  name?: string;
+  email?: string;
+  /** True when the source proves the authorship. */
+  verified?: boolean;
+}
+
+/** The change a Revision or a definition came from. */
+export interface Source {
+  kind: "git" | "push" | "crd";
+  /** The repository's URL, the pushing principal, or the namespace. */
+  name: string;
+  /** The Bundle's directory in the repository. */
+  path?: string;
+  /** The commit ID, or the sha256 digest of a pushed source tree or an object set. */
+  ref: string;
+  /** The commit's title. */
+  subject?: string;
+  time: DateTime;
+  authors?: readonly Author[];
+}
+
+/** A file with its content, exactly one of text and base64. */
+export type SourceFile = {
+  /** Slash-separated and relative to the Bundle's directory. */
+  path: string;
+  text: string;
+} | {
+  /** Slash-separated and relative to the Bundle's directory. */
+  path: string;
+  base64: string;
+};
+
+/**
+ * A file an edit creates or changes, with its new content as exactly one of text and base64, or one
+ * it deletes.
+ */
+export type EditedFile = {
+  /** Slash-separated and relative to the Bundle's directory. */
+  path: string;
+  text: string;
+} | {
+  /** Slash-separated and relative to the Bundle's directory. */
+  path: string;
+  base64: string;
+} | {
+  /** Slash-separated and relative to the Bundle's directory. */
+  path: string;
+  delete: true;
+};
+
+export interface PushRequest {
+  environment: string;
+  digest: Digest;
+  files: readonly SourceFile[];
+}
+
+export interface PushedRevision {
+  environment: string;
+  digest: Digest;
+  source: Source;
+  at: DateTime;
+  diagnostics?: Diagnostics;
+}
+
+export interface ChangeRequest {
+  environment: string;
+  /** The commit the edit was made on. */
+  base: CommitID;
+  files: readonly EditedFile[];
+  /** The commit message, at most 16 KiB. */
+  message: string;
+}
+
+export interface WriteBack {
+  commit: CommitID;
+  /** The commit of the tracked branch it was made on. */
+  base: CommitID;
+  url: string;
+  /** The branch it was pushed to, ruralz/ENVIRONMENT/ULID. */
+  branch: string;
+  environment: string;
+  user: string;
+  at: DateTime;
+}
+
+export interface BundleAt {
+  environment: string;
+  url: string;
+  branch: string;
+  directory: string;
+  /** The tracked branch's newest fetched commit. */
+  tip: CommitID;
+  /** The commit the files are of. */
+  commit: CommitID;
+}
+
+export type BundleFiles = BundleAt & {
+  files: readonly {
+    path: string;
+    bytes: number;
+  }[];
+  /** True when the Bundle's directory holds more than the 20,000 files listed. */
+  truncated?: boolean;
+};
+
+export interface ValidateRequest {
+  environment: string;
+  /** The commit the edit was made on; the tracked branch's newest one by default. */
+  base?: CommitID;
+  files?: readonly EditedFile[];
+  /** Also fetch and check the Plugins and policy artifacts. */
+  online?: boolean;
+}
+
+export type CheckedChange = BundleAt & {
+  /** True when a Revision would be recorded. */
+  valid: boolean;
+  /** The digest the edited Bundle renders to, missing when an offline check failed. */
+  digest?: Digest;
+  /** The first error's code. */
+  code?: string;
+  diagnostics: Diagnostics;
+  /** The ruralz.diff.v1 diff from the Environment's newest Revision, missing with digest. */
+  diff?: Readonly<Record<string, unknown>>;
+};
+
+export interface Sources {
+  /** The tracked branches, that of git.url first. */
+  git: readonly {
+    url: string;
+    branch: string;
+    /** True for the branch whose control/ defines the Environments and Clusters. */
+    control: boolean;
+    /** The directories Environments build from. */
+    bundles: readonly {
+      directory: string;
+      environments: readonly string[];
+    }[];
+    /** The newest commit, missing before the first fetch. */
+    commit?: CommitID;
+    /** When the commit was found. */
+    at?: DateTime;
+    /** RZ-CP-011 while fetches fail. */
+    code?: string;
+    error?: string;
+    /** When the first of the failures in a row happened. */
+    since?: DateTime;
+  }[];
+  /** The state of the Environment and Cluster definitions, per kind of source. */
+  definitions: readonly {
+    kind: "git" | "crd";
+    /** The newest change that was read. */
+    source: Source;
+    at: DateTime;
+    /** The ref of the newest change that applies whole. */
+    inForce?: string;
+    /** The promotion that holds what waits for approval. */
+    promotion?: string;
+    /** The first error's code of a change that applies nothing. */
+    code?: string;
+    diagnostics?: Diagnostics;
+  }[];
+}
+
 /** The bounds of what a request sends, by schema and member. */
 export const limits = {
   SessionRequest: {
@@ -690,6 +887,9 @@ export const limits = {
   TokenRequest: {
     days: { minimum: 1, maximum: 365, default: 90 },
     never: { operations: ["trust.get", "replicas.create", "replicas.delete"] },
+  },
+  SigningKeyRequest: {
+    publicKey: { maxLength: 65536 },
   },
   RevokedToken: {
     issuer: { minLength: 1, maxLength: 1024 },
@@ -716,6 +916,17 @@ export const limits = {
   },
   RevocationRequest: {
     reason: { minLength: 1, maxLength: 1024 },
+  },
+  PushRequest: {
+    files: { maxItems: 20000 },
+  },
+  ChangeRequest: {
+    files: { minItems: 1, maxItems: 20000 },
+    message: { minLength: 1 },
+  },
+  ValidateRequest: {
+    files: { maxItems: 20000 },
+    online: { default: false },
   },
 } as const;
 
@@ -775,10 +986,29 @@ export interface OperationTypes {
     body: EnrollRequest;
     answer: Enrolled;
   };
-  /** Delete an account with its bindings, API tokens and sessions. */
+  /** Delete an account with its bindings, API tokens, signing keys and sessions. */
   "access.users.delete": {
     path: {
       name: string;
+    };
+    answer?: never;
+  };
+  /**
+   * Register a public key that signs a user's Git commits, which makes them the author of what it
+   * signed.
+   */
+  "access.signing-keys.create": {
+    path: {
+      name: string;
+    };
+    body: SigningKeyRequest;
+    answer: SigningKey;
+  };
+  /** Delete a user's commit signing key. */
+  "access.signing-keys.delete": {
+    path: {
+      name: string;
+      id: string;
     };
     answer?: never;
   };
@@ -970,6 +1200,75 @@ export interface OperationTypes {
     };
     answer?: never;
   };
+  /**
+   * Push a source Bundle, which Ruralz Control renders for the Environment and records as a
+   * Revision.
+   */
+  "revisions.push": {
+    body: PushRequest;
+    answer: PushedRevision;
+  };
+  /**
+   * Commit an edit of an Environment's Bundle, its user as the author, and push it to a branch of
+   * its own.
+   */
+  "changes.create": {
+    body: ChangeRequest;
+    answer: WriteBack;
+  };
+  /**
+   * The files of the Bundle an Environment is built from, at the tracked branch's newest commit or
+   * an earlier one.
+   */
+  "changes.files": {
+    query: {
+      /** The Environment whose Bundle is read. */
+      environment: string;
+      /** A commit of the tracked branch; its newest one by default. */
+      commit?: CommitID;
+    };
+    answer: BundleFiles;
+  };
+  /** One file of the Bundle an Environment is built from. */
+  "changes.file": {
+    query: {
+      /** The Environment whose Bundle is read. */
+      environment: string;
+      /** A commit of the tracked branch; its newest one by default. */
+      commit?: CommitID;
+      /** The file's path below the Bundle's directory, as changes.files lists it. */
+      path: string;
+    };
+    answer: {
+      commit: CommitID;
+      path: string;
+      text?: string;
+      base64?: string;
+    };
+  };
+  /**
+   * Check an edit of an Environment's Bundle as the build of its commit would, and compare it with
+   * the newest Revision.
+   */
+  "changes.validate": {
+    body: ValidateRequest;
+    answer: CheckedChange;
+  };
+  /**
+   * A forge's webhook, signed with the secret of a webhooks[] entry, which has that repository
+   * fetched at once.
+   */
+  "hooks.git": {
+    body: Blob;
+    answer?: never;
+  };
+  /**
+   * The Git branches Ruralz Control follows with the state of their last fetch, and how the
+   * Environment and Cluster definitions stand.
+   */
+  "sources.list": {
+    answer: Sources;
+  };
 }
 
 /** The name of an operation. */
@@ -1036,6 +1335,22 @@ export const operations: Readonly<Record<OperationName, Operation>> = {
   "access.users.delete": {
     method: "DELETE",
     path: "/api/v1/access/users/{name}",
+    role: "admin",
+    scoped: false,
+    stepUp: true,
+    public: false,
+  },
+  "access.signing-keys.create": {
+    method: "POST",
+    path: "/api/v1/access/users/{name}/signing-keys",
+    role: "admin",
+    scoped: false,
+    stepUp: true,
+    public: false,
+  },
+  "access.signing-keys.delete": {
+    method: "DELETE",
+    path: "/api/v1/access/users/{name}/signing-keys/{id}",
     role: "admin",
     scoped: false,
     stepUp: true,
@@ -1247,6 +1562,63 @@ export const operations: Readonly<Record<OperationName, Operation>> = {
     role: "security-admin",
     scoped: true,
     stepUp: true,
+    public: false,
+  },
+  "revisions.push": {
+    method: "POST",
+    path: "/api/v1/revisions",
+    role: "editor",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "changes.create": {
+    method: "POST",
+    path: "/api/v1/changes",
+    role: "editor",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "changes.files": {
+    method: "GET",
+    path: "/api/v1/changes/files",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "changes.file": {
+    method: "GET",
+    path: "/api/v1/changes/file",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "changes.validate": {
+    method: "POST",
+    path: "/api/v1/changes/validate",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "hooks.git": {
+    method: "POST",
+    path: "/api/v1/hooks/git",
+    role: "",
+    scoped: false,
+    stepUp: false,
+    public: true,
+    bodyMedia: "*/*",
+  },
+  "sources.list": {
+    method: "GET",
+    path: "/api/v1/sources",
+    role: "viewer",
+    scoped: false,
+    stepUp: false,
     public: false,
   },
 };

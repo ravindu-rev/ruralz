@@ -21,6 +21,9 @@ tags:
   - name: backup
   - name: trust
   - name: revocations
+  - name: revisions
+  - name: changes
+  - name: sources
 paths:
   /api/v1/openapi.yaml:
     get:
@@ -154,11 +157,64 @@ paths:
     delete:
       operationId: access.users.delete
       tags: [access]
-      summary: Delete an account with its bindings, API tokens and sessions.
+      summary: Delete an account with its bindings, API tokens, signing keys and sessions.
       x-ruralz-role: admin
       x-ruralz-step-up: true
       parameters:
         - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Deleted.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/users/{name}/signing-keys:
+    post:
+      operationId: access.signing-keys.create
+      tags: [access]
+      summary: Register a public key that signs a user's Git commits, which makes them the author of what it signed.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SigningKeyRequest"
+      responses:
+        "201":
+          description: Registered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SigningKey"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/users/{name}/signing-keys/{id}:
+    delete:
+      operationId: access.signing-keys.delete
+      tags: [access]
+      summary: Delete a user's commit signing key.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
           in: path
           required: true
           schema:
@@ -728,6 +784,174 @@ paths:
           description: Removed.
         default:
           $ref: "#/components/responses/Problem"
+  /api/v1/revisions:
+    post:
+      operationId: revisions.push
+      tags: [revisions]
+      summary: Push a source Bundle, which Ruralz Control renders for the Environment and records as a Revision.
+      description: "The files are those of the Bundle's directory, all of them, so that the digest of the source tree, which stands where a commit would, is the same for every Environment they are pushed to. RZ-CP-005 refuses an Environment that requires approval unless sources.allowUngated[] of the process configuration names it, RZ-CFG-027 a Bundle that renders to another digest than the request names, and the code of its first error any other, with the diagnostics. Pushing the same files again answers the recorded build and records nothing."
+      x-ruralz-role: editor
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        description: At most 96 MiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushRequest"
+      responses:
+        "201":
+          description: The build that recorded the Revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushedRevision"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/changes:
+    post:
+      operationId: changes.create
+      tags: [changes]
+      summary: Commit an edit of an Environment's Bundle, its user as the author, and push it to a branch of its own.
+      description: "The commit is made on the tracked branch's newest commit and reaches Nodes only once it is merged there. RZ-CP-012 when a file of the edit changed on the branch since base, or when the push fails."
+      x-ruralz-role: editor
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        description: At most 8 MiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeRequest"
+      responses:
+        "201":
+          description: The pushed commit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WriteBack"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/changes/files:
+    get:
+      operationId: changes.files
+      tags: [changes]
+      summary: The files of the Bundle an Environment is built from, at the tracked branch's newest commit or an earlier one.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Environment"
+        - $ref: "#/components/parameters/Commit"
+      responses:
+        "200":
+          description: The files, by path.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleFiles"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/changes/file:
+    get:
+      operationId: changes.file
+      tags: [changes]
+      summary: One file of the Bundle an Environment is built from.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Environment"
+        - $ref: "#/components/parameters/Commit"
+        - name: path
+          in: query
+          required: true
+          description: The file's path below the Bundle's directory, as changes.files lists it.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The file's content, as text when that is UTF-8, else in base64.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [commit, path]
+                properties:
+                  commit:
+                    $ref: "#/components/schemas/CommitID"
+                  path:
+                    type: string
+                  text:
+                    type: string
+                  base64:
+                    type: string
+                    contentEncoding: base64
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/changes/validate:
+    post:
+      operationId: changes.validate
+      tags: [changes]
+      summary: Check an edit of an Environment's Bundle as the build of its commit would, and compare it with the newest Revision.
+      description: "Nothing is recorded. The online check, which fetches Plugins and policy artifacts, needs the editor role."
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        description: At most 8 MiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ValidateRequest"
+      responses:
+        "200":
+          description: The findings and the diff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckedChange"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/hooks/git:
+    post:
+      operationId: hooks.git
+      tags: [sources]
+      summary: A forge's webhook, signed with the secret of a webhooks[] entry, which has that repository fetched at once.
+      description: "The signature is an HMAC-SHA256 of the body under the secret in X-Hub-Signature-256 or X-Hub-Signature as sha256= and hexadecimal, or in X-Gitea-Signature in hexadecimal, or of the message ID, the timestamp and the body as Standard Webhooks defines it in webhook-signature, for a secret that starts with whsec_. Nothing in the body is read. RZ-CP-018 refuses a request no secret signed and one past the rate limit."
+      security: []
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        description: The event as the forge sends it, at most 25 MiB.
+        content:
+          "*/*":
+            schema: {}
+      responses:
+        "202":
+          description: The repository will be fetched.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/sources:
+    get:
+      operationId: sources.list
+      tags: [sources]
+      summary: The Git branches Ruralz Control follows with the state of their last fetch, and how the Environment and Cluster definitions stand.
+      x-ruralz-role: viewer
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The sources.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sources"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     session:
@@ -782,9 +1006,22 @@ components:
       schema:
         type: string
         format: date-time
+    Environment:
+      name: environment
+      in: query
+      required: true
+      description: The Environment whose Bundle is read.
+      schema:
+        type: string
+    Commit:
+      name: commit
+      in: query
+      description: A commit of the tracked branch; its newest one by default.
+      schema:
+        $ref: "#/components/schemas/CommitID"
   responses:
     Problem:
-      description: An RFC 9457 problem document with an RZ-CP code.
+      description: An RFC 9457 problem document with an RZ-CP or RZ-CFG code.
       content:
         application/problem+json:
           schema:
@@ -809,10 +1046,7 @@ components:
           type: boolean
           description: True when the operation needs a fresh TOTP code in X-Ruralz-TOTP.
         diagnostics:
-          type: array
-          description: The diagnostics of a refused Bundle or definition, as ruralz bundle validate --format json prints them.
-          items:
-            $ref: "#/components/schemas/Diagnostic"
+          $ref: "#/components/schemas/Diagnostics"
     Diagnostic:
       type: object
       description: One configuration finding.
@@ -1055,9 +1289,38 @@ components:
           properties:
             token:
               type: string
+    SigningKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [publicKey]
+      properties:
+        publicKey:
+          type: string
+          maxLength: 65536
+          description: An SSH public key, TYPE BASE64 with an optional comment, or an ASCII-armored OpenPGP public key block.
+    SigningKey:
+      type: object
+      required: [id, user, kind, fingerprint, publicKey, created]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        user:
+          type: string
+        kind:
+          type: string
+          enum: [ssh, openpgp]
+        fingerprint:
+          type: string
+          description: SHA256 and the base64 of an SSH key's hash, or an OpenPGP primary key's fingerprint in upper-case hexadecimal.
+        publicKey:
+          type: string
+        created:
+          type: string
+          format: date-time
     Access:
       type: object
-      required: [users, bindings, tokens]
+      required: [users, bindings, tokens, signingKeys]
       properties:
         users:
           type: array
@@ -1080,6 +1343,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Token"
+        signingKeys:
+          type: array
+          items:
+            $ref: "#/components/schemas/SigningKey"
     AuditEntry:
       type: object
       required: [seq, index, at, sealed, entry]
@@ -1879,3 +2146,327 @@ components:
         next:
           description: The cursor of the next page; absent on the last one.
           type: string
+    Digest:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+    CommitID:
+      type: string
+      pattern: "^[0-9a-f]{40}$"
+    Diagnostics:
+      type: array
+      description: The findings about a Bundle or a definition, as ruralz bundle validate --output json prints them.
+      items:
+        $ref: "#/components/schemas/Diagnostic"
+    Author:
+      type: object
+      description: An author of a change, a Ruralz Console user or, where nothing ties the change to one, who the source names.
+      properties:
+        user:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+        verified:
+          type: boolean
+          description: True when the source proves the authorship.
+    Source:
+      type: object
+      description: The change a Revision or a definition came from.
+      required: [kind, name, ref, time]
+      properties:
+        kind:
+          type: string
+          enum: [git, push, crd]
+        name:
+          type: string
+          description: The repository's URL, the pushing principal, or the namespace.
+        path:
+          type: string
+          description: The Bundle's directory in the repository.
+        ref:
+          type: string
+          description: The commit ID, or the sha256 digest of a pushed source tree or an object set.
+        subject:
+          type: string
+          description: The commit's title.
+        time:
+          type: string
+          format: date-time
+        authors:
+          type: array
+          items:
+            $ref: "#/components/schemas/Author"
+    SourceFile:
+      description: A file with its content, exactly one of text and base64.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [path, text]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            text:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [path, base64]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            base64:
+              type: string
+              contentEncoding: base64
+    EditedFile:
+      description: A file an edit creates or changes, with its new content as exactly one of text and base64, or one it deletes.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [path, text]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            text:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [path, base64]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            base64:
+              type: string
+              contentEncoding: base64
+        - type: object
+          additionalProperties: false
+          required: [path, delete]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            delete:
+              const: true
+    PushRequest:
+      type: object
+      additionalProperties: false
+      required: [environment, digest, files]
+      properties:
+        environment:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+        files:
+          type: array
+          maxItems: 20000
+          items:
+            $ref: "#/components/schemas/SourceFile"
+    PushedRevision:
+      type: object
+      required: [environment, digest, source, at]
+      properties:
+        environment:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+        source:
+          $ref: "#/components/schemas/Source"
+        at:
+          type: string
+          format: date-time
+        diagnostics:
+          $ref: "#/components/schemas/Diagnostics"
+    ChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [environment, base, files, message]
+      properties:
+        environment:
+          type: string
+        base:
+          description: The commit the edit was made on.
+          $ref: "#/components/schemas/CommitID"
+        files:
+          type: array
+          minItems: 1
+          maxItems: 20000
+          items:
+            $ref: "#/components/schemas/EditedFile"
+        message:
+          type: string
+          minLength: 1
+          description: The commit message, at most 16 KiB.
+    WriteBack:
+      type: object
+      required: [commit, base, url, branch, environment, user, at]
+      properties:
+        commit:
+          $ref: "#/components/schemas/CommitID"
+        base:
+          description: The commit of the tracked branch it was made on.
+          $ref: "#/components/schemas/CommitID"
+        url:
+          type: string
+        branch:
+          type: string
+          description: The branch it was pushed to, ruralz/ENVIRONMENT/ULID.
+        environment:
+          type: string
+        user:
+          type: string
+        at:
+          type: string
+          format: date-time
+    BundleAt:
+      type: object
+      required: [environment, url, branch, directory, tip, commit]
+      properties:
+        environment:
+          type: string
+        url:
+          type: string
+        branch:
+          type: string
+        directory:
+          type: string
+        tip:
+          description: The tracked branch's newest fetched commit.
+          $ref: "#/components/schemas/CommitID"
+        commit:
+          description: The commit the files are of.
+          $ref: "#/components/schemas/CommitID"
+    BundleFiles:
+      allOf:
+        - $ref: "#/components/schemas/BundleAt"
+        - type: object
+          required: [files]
+          properties:
+            files:
+              type: array
+              items:
+                type: object
+                required: [path, bytes]
+                properties:
+                  path:
+                    type: string
+                  bytes:
+                    type: integer
+            truncated:
+              type: boolean
+              description: True when the Bundle's directory holds more than the 20,000 files listed.
+    ValidateRequest:
+      type: object
+      additionalProperties: false
+      required: [environment]
+      properties:
+        environment:
+          type: string
+        base:
+          description: The commit the edit was made on; the tracked branch's newest one by default.
+          $ref: "#/components/schemas/CommitID"
+        files:
+          type: array
+          maxItems: 20000
+          items:
+            $ref: "#/components/schemas/EditedFile"
+        online:
+          type: boolean
+          default: false
+          description: Also fetch and check the Plugins and policy artifacts.
+    CheckedChange:
+      allOf:
+        - $ref: "#/components/schemas/BundleAt"
+        - type: object
+          required: [valid, diagnostics]
+          properties:
+            valid:
+              type: boolean
+              description: True when a Revision would be recorded.
+            digest:
+              description: The digest the edited Bundle renders to, missing when an offline check failed.
+              $ref: "#/components/schemas/Digest"
+            code:
+              type: string
+              description: The first error's code.
+            diagnostics:
+              $ref: "#/components/schemas/Diagnostics"
+            diff:
+              type: object
+              description: The ruralz.diff.v1 diff from the Environment's newest Revision, missing with digest.
+    Sources:
+      type: object
+      required: [git, definitions]
+      properties:
+        git:
+          type: array
+          description: The tracked branches, that of git.url first.
+          items:
+            type: object
+            required: [url, branch, control, bundles]
+            properties:
+              url:
+                type: string
+              branch:
+                type: string
+              control:
+                type: boolean
+                description: True for the branch whose control/ defines the Environments and Clusters.
+              bundles:
+                type: array
+                description: The directories Environments build from.
+                items:
+                  type: object
+                  required: [directory, environments]
+                  properties:
+                    directory:
+                      type: string
+                    environments:
+                      type: array
+                      items:
+                        type: string
+              commit:
+                description: The newest commit, missing before the first fetch.
+                $ref: "#/components/schemas/CommitID"
+              at:
+                type: string
+                format: date-time
+                description: When the commit was found.
+              code:
+                type: string
+                description: RZ-CP-011 while fetches fail.
+              error:
+                type: string
+              since:
+                type: string
+                format: date-time
+                description: When the first of the failures in a row happened.
+        definitions:
+          type: array
+          description: The state of the Environment and Cluster definitions, per kind of source.
+          items:
+            type: object
+            required: [kind, source, at]
+            properties:
+              kind:
+                type: string
+                enum: [git, crd]
+              source:
+                description: The newest change that was read.
+                $ref: "#/components/schemas/Source"
+              at:
+                type: string
+                format: date-time
+              inForce:
+                type: string
+                description: The ref of the newest change that applies whole.
+              promotion:
+                type: string
+                description: The promotion that holds what waits for approval.
+              code:
+                type: string
+                description: The first error's code of a change that applies nothing.
+              diagnostics:
+                $ref: "#/components/schemas/Diagnostics"

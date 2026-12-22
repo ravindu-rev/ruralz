@@ -881,3 +881,42 @@ func FuzzHumanPath(f *testing.F) {
 		}
 	})
 }
+
+// TestCompact bounds the findings a record keeps and says what it leaves
+// out.
+func TestCompact(t *testing.T) {
+	var l List
+	for i := range 5000 {
+		l = append(l, Diagnostic{Code: "RZ-CFG-013", Severity: SeverityWarning, Location: Location{File: "a.yaml", Line: i + 1, Column: 1}, Message: strings.Repeat("x", 80)})
+	}
+	const limit = 256 << 10
+	for _, tc := range []struct {
+		name string
+		last Severity
+		l    List
+	}{
+		{"warnings", SeverityWarning, l},
+		{"an error among them", SeverityError, append(slices.Clone(l), Diagnostic{Code: "RZ-CFG-009", Severity: SeverityError, Message: "missing"})},
+	} {
+		b, err := tc.l.Compact(limit)
+		var got List
+		if err != nil || len(b) > limit+300 || bytes.ContainsRune(b, '\n') {
+			t.Fatalf("%s: %d bytes, %v", tc.name, len(b), err)
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		last := got[len(got)-1]
+		if want := fmt.Sprintf("too many diagnostics to record: %d of %d are left out", len(tc.l)-len(got)+1, len(tc.l)); last.Code != "RZ-CFG-001" || last.Severity != tc.last || last.Message != want {
+			t.Errorf("%s end with %+v, want %q", tc.name, last, want)
+		}
+	}
+	b, err := l[:3].Compact(limit)
+	var got List
+	if err != nil || json.Unmarshal(b, &got) != nil || !slices.EqualFunc(got, l[:3], func(a, b Diagnostic) bool { return a.Line == b.Line && a.Message == b.Message }) {
+		t.Errorf("Compact within the limit = %s, %v", b, err)
+	}
+	if b, err := (List)(nil).Compact(limit); b != nil || err != nil {
+		t.Errorf("no findings encode as %s, %v", b, err)
+	}
+}

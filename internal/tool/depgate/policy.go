@@ -86,6 +86,10 @@ func licenseOverrides() map[string]string {
 		// LICENSE is Apache-2.0; license.go is the Go source of the
 		// OpenAPI License object, not a license text.
 		"github.com/go-openapi/spec": "Apache-2.0",
+		// COPYING.md licenses the module by file: go-git links the root and
+		// internal/consts packages, whose files are BSD-3-Clause, and none
+		// of the MPL-2.0 ones.
+		"github.com/cyphar/filepath-securejoin": "BSD-3-Clause",
 		// LICENSE is Apache-2.0 and covers the code; LICENSE.docs, the
 		// CC-BY-SA-4.0 of the documentation, covers nothing a binary links.
 		"github.com/opencontainers/go-digest": "Apache-2.0",
@@ -113,6 +117,14 @@ func cryptoExceptions() map[string]string {
 		// The SigV4a key derivation of OPA's providers.aws.sign_req, a
 		// built-in outside the authz.opa allowlist (ADR-0019).
 		"github.com/open-policy-agent/opa": "accepted outside FIPS builds",
+		// go-git's SSH transport and its commit signatures link these into
+		// ruralz-control alone, which verifies OpenPGP commit signatures
+		// with go-crypto itself.
+		"github.com/go-git/go-git/v5":     "accepted outside FIPS builds",
+		"github.com/ProtonMail/go-crypto": "accepted outside FIPS builds",
+		"github.com/cloudflare/circl":     "accepted outside FIPS builds",
+		"github.com/skeema/knownhosts":    "accepted outside FIPS builds",
+		"github.com/xanzy/ssh-agent":      "accepted outside FIPS builds",
 		// azidentity's client certificate credential reads PKCS #12 files;
 		// the azure-key-vault signer links it into ruralz-control alone.
 		"github.com/Azure/azure-sdk-for-go/sdk/azidentity": "accepted outside FIPS builds",

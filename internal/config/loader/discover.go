@@ -67,6 +67,9 @@ type walker struct {
 	stop *diag.Diagnostic
 	// rootIgnored reports that a .ruralzignore excludes ruralz.yaml.
 	rootIgnored bool
+	// plain walks a directory that is not a Bundle: overlays/ is a
+	// directory like any other.
+	plain bool
 }
 
 // isConfig reports whether a file name has a configuration extension.
@@ -278,7 +281,7 @@ func (w *walker) walk(dir, owner string) error {
 			}
 			continue
 		}
-		if dir == "" && name == OverlayDir && t.IsDir() {
+		if dir == "" && name == OverlayDir && t.IsDir() && !w.plain {
 			if err := w.walkOverlays(); err != nil {
 				return err
 			}

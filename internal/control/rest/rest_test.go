@@ -200,5 +200,11 @@ func TestPaged(t *testing.T) {
 	}
 }
 
+// codeOf returns err's RZ code.
+func codeOf(err error) string {
+	code, _ := errcode.CodeOf(err)
+	return code
+}
+
 // discard returns a logger that drops everything.
 func discard() *slog.Logger { return slog.New(slog.DiscardHandler) }

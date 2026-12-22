@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
+	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
 // MaxFileBytes bounds the configuration file.
@@ -67,21 +68,32 @@ type Config struct {
 	Digest string `json:"-"`
 }
 
-// Git is the git settings.
+// Git is the git settings: the repository holding control/ and the
+// default Bundle, and the Bundles bound to Environments by name.
 type Git struct {
-	URL             string      `json:"url"`
-	Branch          string      `json:"branch"`
-	CredentialsFile string      `json:"credentialsFile"`
-	Bundles         []GitBundle `json:"bundles"`
+	Repository
+	Bundles []GitBundle `json:"bundles"`
+}
+
+// Repository is one tracked branch of a Git repository and what reaching
+// it takes.
+type Repository struct {
+	URL    string `json:"url"`
+	Branch string `json:"branch"`
+	// CredentialsFile holds an HTTPS token or an SSH private key.
+	CredentialsFile string `json:"credentialsFile"`
+	// KnownHostsFile holds the SSH server's host keys, in the OpenSSH
+	// known_hosts format.
+	KnownHostsFile string `json:"knownHostsFile"`
+	// CAFile verifies an HTTPS server in place of the system roots.
+	CAFile string `json:"caFile"`
 }
 
 // GitBundle binds Environments to a Bundle directory of a repository.
 type GitBundle struct {
-	URL             string   `json:"url"`
-	Branch          string   `json:"branch"`
-	Directory       string   `json:"directory"`
-	CredentialsFile string   `json:"credentialsFile"`
-	Environments    []string `json:"environments"`
+	Repository
+	Directory    string   `json:"directory"`
+	Environments []string `json:"environments"`
 }
 
 // Webhook is one forge's HMAC secret.
@@ -370,6 +382,12 @@ func (c *Config) validate() error {
 	if len(c.PluginTrustPolicy) > 0 && !bytes.HasPrefix(bytes.TrimSpace(c.PluginTrustPolicy), []byte("{")) {
 		return errors.New("pluginTrustPolicy is not a mapping")
 	}
+	if _, err := signing.ParsePluginTrustPolicy(c.PluginTrustPolicy); err != nil {
+		return err
+	}
+	if err := c.sources(); err != nil {
+		return err
+	}
 	for name, ca := range map[string]*CAFiles{"ca.node": c.CA.Node, "ca.server": c.CA.Server, "ca.peer": c.CA.Peer} {
 		if ca != nil && (ca.CertFile == "" || ca.KeyFile == "") {
 			return fmt.Errorf("%s needs certFile and keyFile", name)
@@ -387,8 +405,9 @@ func (c *Config) validate() error {
 // files returns every file path setting by name.
 func (c *Config) files() map[string]string {
 	f := map[string]string{
-		"git.credentialsFile": c.Git.CredentialsFile, "controlStore.postgres.urlFile": c.ControlStore.Postgres.URLFile,
-		"api.tlsCertFile": c.API.TLSCertFile, "api.tlsKeyFile": c.API.TLSKeyFile,
+		"git.credentialsFile": c.Git.CredentialsFile, "git.knownHostsFile": c.Git.KnownHostsFile, "git.caFile": c.Git.CAFile,
+		"controlStore.postgres.urlFile": c.ControlStore.Postgres.URLFile,
+		"api.tlsCertFile":               c.API.TLSCertFile, "api.tlsKeyFile": c.API.TLSKeyFile,
 		"telemetry.otlp.caFile": c.Telemetry.OTLP.CAFile, "audit.otlp.caFile": c.Audit.OTLP.CAFile,
 		"bootstrap.adminCredentialFile": c.Bootstrap.AdminCredentialFile,
 		"keyEncryptionKeyFile":          c.KeyEncryptionKeyFile, "previousKeyEncryptionKeyFile": c.PreviousKeyEncryptionKeyFile,
@@ -398,6 +417,8 @@ func (c *Config) files() map[string]string {
 	}
 	for i, b := range c.Git.Bundles {
 		f[fmt.Sprintf("git.bundles[%d].credentialsFile", i)] = b.CredentialsFile
+		f[fmt.Sprintf("git.bundles[%d].knownHostsFile", i)] = b.KnownHostsFile
+		f[fmt.Sprintf("git.bundles[%d].caFile", i)] = b.CAFile
 	}
 	for i, w := range c.Webhooks {
 		f[fmt.Sprintf("webhooks[%d].secretFile", i)] = w.SecretFile

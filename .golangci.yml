@@ -68,6 +68,13 @@ linters:
             - github.com/sigstore/sigstore-go
             - github.com/sigstore/sigstore/pkg/cryptoutils
             - github.com/sigstore/sigstore/pkg/signature
+            # Ruralz Control's Git source (catalog row "Git client"): the
+            # client, the OpenPGP half of its commit signature checks, and
+            # the SSH server of the tests' Git server; the gitclient,
+            # openpgp and sshserver rules below confine them.
+            - github.com/ProtonMail/go-crypto/openpgp
+            - github.com/go-git/go-git/v5
+            - golang.org/x/crypto/ssh
             # Ruralz Control's external signers (catalog "Revision signer
             # clients"), each confined to its driver package below.
             - cloud.google.com/go/kms
@@ -132,6 +139,21 @@ linters:
           deny:
             - pkg: k8s.io/
               desc: client-go is wrapped by internal/kube
+        gitclient:
+          files: ["$all", "!**/internal/control/gitops/**", "!**/internal/testkit/gitserver/**"]
+          deny:
+            - pkg: github.com/go-git
+              desc: go-git is wrapped by internal/control/gitops, and serves the tests' repositories in internal/testkit/gitserver
+        openpgp:
+          files: ["$all", "!**/internal/control/gitsig/**"]
+          deny:
+            - pkg: github.com/ProtonMail/go-crypto
+              desc: OpenPGP serves only the commit signature checks of internal/control/gitsig
+        sshserver:
+          files: ["$all", "!**/internal/testkit/gitserver/**", "!**/internal/control/gitsig/*_test.go"]
+          deny:
+            - pkg: golang.org/x/crypto
+              desc: no binary imports x/crypto itself (gate G3); the tests' Git server and signature tests speak SSH with it
         connect:
           files: ["$all", "!**/internal/gen/proto/**", "!**/internal/controlstream/**", "!**/test/study/grpc/**"]
           deny:

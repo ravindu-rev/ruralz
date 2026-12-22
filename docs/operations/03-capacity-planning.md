@@ -41,7 +41,7 @@ Collect one row per Route class: Routes sharing protocol, Filter Chain (`ruralz 
 | Nodes planned, at maxReplicas, serving; largest Rollout batch | N; N_max; N_serving; n_batch | This model; autoscaler; `ruralz_control_cluster_nodes`; [Rollout plan](../architecture/04-control-plane-and-gitops.md#rollout-plan-batches-and-gates): N under `all-at-once`, half the non-canary Nodes under `canary` (target) |
 | Nodes of one Ruralz Control deployment | N_all | Σ `ruralz_control_connected_nodes` over replicas and Clusters |
 | Environments; Revision, diff and source sizes | E; s_rev, s_diff, s_src | Ruralz Control; s_diff ≈ 0.1 × s_rev, s_src ≈ s_rev (hypothesis) |
-| Revisions kept per Environment; older referenced ones | n_keep; n_ref | 50 (target), a [Control plane](../architecture/04-control-plane-and-gitops.md#building-and-recording-a-revision) policy; older referenced ones (active, Last-Known-Good, promoted), measured per deployment, 3 until measured (hypothesis) |
+| Revisions kept per Environment; older referenced ones | n_keep; n_ref | 50 (target), a [Control plane](../architecture/04-control-plane-and-gitops.md#build-and-revision-retention) policy; older referenced ones (active, Last-Known-Good, promoted), measured per deployment, 3 until measured (hypothesis) |
 | Audit per day and days kept; Raft log; backups kept | d_audit; L_raft; n_bk | 10 MiB, 1 GiB, 14 until measured (hypothesis); days kept is the [audit retention](../architecture/04-control-plane-and-gitops.md#audit-and-security), the integer `audit.retentionDays` of Ruralz Control's process configuration, 365 by default (target) and applied on reload, a segment past it pruned only once a backup holds it |
 | Growth and outage headroom | h | 30% (target), [Ruralz Control availability](../architecture/11-scalability-and-distributed-state.md#ruralz-control-availability) |
 
@@ -200,10 +200,12 @@ Ruralz Control deployment
              + L_raft + two Raft snapshots + s_relay
   s_relay  = the Plugin artifacts and signature referrers retained Revisions reference,
              each digest once: the Plugin pull relay cache under ${RURALZ_DATA_DIR}
+  s_git    = 256 MiB per tracked Git branch, twice that while one is fetched:
+             ${RURALZ_DATA_DIR}/git, on every replica that led                         (target)
   days kept = audit.retentionDays, 365 by default (target); a segment past it is pruned
              only once a backup holds it, so while backups fail the audit grows d_audit per day:
-             days to 70% = (0.7 × volume − D_store) / d_audit
-  volume   ≥ D_store / 0.7                                                              (target)
+             days to 70% = (0.7 × volume − D_store − s_git) / d_audit
+  volume   ≥ (D_store + s_git) / 0.7                                                    (target)
 ```
 
 Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or pumps, undercounting units by (1 + q_r) on composition Routes and by u_s on streams.
@@ -452,9 +454,10 @@ Ruralz Control, Planned (M2), is off the request path, so its size follows Node 
 | Control Store content, n_keep = 50 (target), n_ref = 3 | 159 Revisions × 17.6 MiB ≈ 2.7 GiB (target) [H] |
 | Audit, Raft log, two Raft snapshots | 3.6 + 1 + 0.2 GiB (target) [H] |
 | Plugin pull relay cache s_relay | The Plugin artifacts retained Revisions reference, each digest once; add it to D_store when Revisions carry Plugins (target) |
-| Volume per replica | D_store 7.5 GiB / 0.7, so 20 GiB (target) [H] |
-| Audit at the 365-day default retention (target) | Bounded at the 3.6 GiB above; while backups fail, pruning stops and 10 MiB per day fills 70% of the volume after about 665 days (target) [H] |
-| Replica container | 2 vCPU, 4 GiB (target) [H] |
+| Tracked Git branches s_git | 0.5 GiB for one branch while it is fetched (target) |
+| Volume per replica | (D_store 7.5 GiB + s_git) / 0.7, so 20 GiB (target) [H] |
+| Audit at the 365-day default retention (target) | Bounded at the 3.6 GiB above; while backups fail, pruning stops and 10 MiB per day fills 70% of the volume after about 614 days (target) [H] |
+| Replica container | 2 vCPU, 4 GiB (target) [H]; the leader renders one Bundle for the Git source and two for requests at a time, and holds at most 192 MiB of pushed and edited files (target) |
 | Enrollment of a 90-Node step | 4.5 s (target) [H] |
 | `${RURALZ_DATA_DIR}` per Node | 2 × (s_rev + s_src) = 34 MiB, within 1 GiB (target) [H] |
 

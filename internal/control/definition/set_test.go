@@ -1,0 +1,179 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package definition
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// env returns an Environment's spec: from, with an approval when approve.
+func env(from string, approve bool) v1alpha1.EnvironmentSpec {
+	e := v1alpha1.EnvironmentSpec{Variables: map[string]string{"A": "1"}}
+	if from != "" || approve {
+		e.Promotion = &v1alpha1.Promotion{From: from}
+	}
+	if approve {
+		e.Promotion.RequireApproval = &approve
+	}
+	return e
+}
+
+func in(environment string) v1alpha1.ClusterSpec {
+	return v1alpha1.ClusterSpec{Environment: environment}
+}
+
+type (
+	envs     = map[string]v1alpha1.EnvironmentSpec
+	clusters = map[string]v1alpha1.ClusterSpec
+)
+
+// fleetOf is the definitions most cases start from: dev alone, staging, and
+// prod behind both gates.
+func fleetOf() Set {
+	return Set{
+		Environments: envs{"dev": env("", false), "staging": env("", false), "prod": env("staging", true)},
+		Clusters:     clusters{"dev-1": in("dev"), "staging-1": in("staging"), "prod-1": in("prod")},
+	}
+}
+
+// with returns s with changes: a nil spec deletes.
+func with(s Set, change func(Set)) Set {
+	out := s.clone()
+	change(out)
+	return out
+}
+
+// text writes changes as "+Kind/name", "-Kind/name" for a deletion, and the
+// gates each relaxes.
+func text(cs []fleet.DefinitionChange) string {
+	var out []string
+	for _, c := range cs {
+		sign := "+"
+		if c.Environment == nil && c.Cluster == nil {
+			sign = "-"
+		}
+		t := sign + c.Name
+		if len(c.Relaxes) > 0 {
+			t += fmt.Sprint(c.Relaxes)
+		}
+		out = append(out, t)
+	}
+	return strings.Join(out, " ")
+}
+
+// TestSplit names what applies at once and what waits for approval: what
+// relaxes a gate, in one change or by deleting, and what would not hold
+// without it.
+func TestSplit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		change    func(Set)
+		now, held string
+	}{
+		{"nothing", func(Set) {}, "", ""},
+		{"a new Environment and Cluster", func(s Set) { s.Environments["qa"], s.Clusters["qa-1"] = env("dev", false), in("qa") }, "+qa +qa-1", ""},
+		{"variables", func(s Set) {
+			e := env("staging", true)
+			e.Variables["A"] = "2"
+			s.Environments["prod"] = e
+		}, "+prod", ""},
+		{"a gate added", func(s Set) { s.Environments["staging"] = env("dev", true) }, "+staging", ""},
+		{"approval dropped", func(s Set) { s.Environments["prod"] = env("staging", false) }, "", "+prod[spec.promotion.requireApproval]"},
+		{"approval written false", func(s Set) {
+			e, no := env("staging", true), false
+			e.Promotion.RequireApproval = &no
+			s.Environments["prod"] = e
+		}, "", "+prod[spec.promotion.requireApproval]"},
+		{"from changed", func(s Set) { s.Environments["prod"] = env("dev", true) }, "", "+prod[spec.promotion.from]"},
+		{"promotion dropped", func(s Set) { s.Environments["prod"] = env("", false) }, "", "+prod[spec.promotion.requireApproval spec.promotion.from]"},
+		{"a Cluster moved out of prod", func(s Set) { s.Clusters["prod-1"] = in("dev") }, "", "+prod-1[spec.environment]"},
+		{"a Cluster moved into prod", func(s Set) { s.Clusters["dev-1"] = in("prod") }, "", "+dev-1[spec.environment]"},
+		{"a Cluster's Rollout changed", func(s Set) { s.Clusters["prod-1"] = v1alpha1.ClusterSpec{Environment: "prod", Region: "eu"} }, "+prod-1", ""},
+		{"a Cluster of a gated Environment deleted", func(s Set) { delete(s.Clusters, "prod-1") }, "", "-prod-1[spec.environment]"},
+		{"a Cluster of a promotion.from deleted", func(s Set) { delete(s.Clusters, "staging-1") }, "", "-staging-1[spec.environment]"},
+		{"a Cluster no gate depends on deleted", func(s Set) { delete(s.Clusters, "dev-1") }, "-dev-1", ""},
+		{"an Environment without gates deleted", func(s Set) { delete(s.Clusters, "dev-1"); delete(s.Environments, "dev") }, "-dev-1 -dev", ""},
+		{"prod deleted", func(s Set) { delete(s.Clusters, "prod-1"); delete(s.Environments, "prod") }, "",
+			"-prod-1[spec.environment] -prod[spec.promotion.requireApproval spec.promotion.from]"},
+		{"a deletion waits for the Cluster to leave", func(s Set) {
+			s.Clusters["dev-1"] = in("staging")
+			delete(s.Environments, "dev")
+		}, "", "+dev-1[spec.environment] -dev"},
+		{"a new Environment does not wait for the Cluster it takes", func(s Set) { s.Environments["qa"], s.Clusters["prod-1"] = env("", false), in("qa") }, "+qa", "+prod-1[spec.environment]"},
+		{"a cycle until the approval", func(s Set) {
+			s.Environments["prod"], s.Environments["staging"] = env("", true), env("prod", false)
+			s.Clusters["qa-1"] = in("dev")
+		}, "+qa-1", "+prod[spec.promotion.from] +staging"},
+		{"what names an Environment that waits, waits", func(s Set) {
+			s.Environments["prod"], s.Environments["qa"], s.Environments["staging"] = env("", true), env("prod", false), env("qa", false)
+			s.Clusters["qa-1"] = in("qa")
+		}, "", "+prod[spec.promotion.from] +qa +staging +qa-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fleetOf()
+			next := with(s, tc.change)
+			if b := next.broken(); len(b) > 0 {
+				t.Fatalf("the case itself is broken: %+v", b)
+			}
+			all, err := changes(s, next, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now, held := split(s, all)
+			if text(now) != tc.now || text(held) != tc.held {
+				t.Errorf("applies %q and holds %q, want %q and %q", text(now), text(held), tc.now, tc.held)
+			}
+			for _, c := range now {
+				s.apply(c)
+			}
+			if b := s.broken(); len(b) > 0 {
+				t.Errorf("until the approval, %+v is broken", b)
+			}
+			for _, c := range held {
+				s.apply(c)
+			}
+			if left, err := changes(s, next, s); err != nil || len(left) > 0 {
+				t.Errorf("after the approval, %q is left, %v", text(left), err)
+			}
+		})
+	}
+}
+
+func TestBroken(t *testing.T) {
+	s := Set{
+		Environments: envs{"a": env("b", false), "b": env("c", false), "c": env("b", false), "d": env("nowhere", false), "e": env("e", false)},
+		Clusters:     clusters{"x": in("a"), "y": in("gone")},
+	}
+	want := []broken{
+		{v1alpha1.KindEnvironment, "d", "nowhere", false},
+		{v1alpha1.KindEnvironment, "b", "c", true}, {v1alpha1.KindEnvironment, "c", "b", true}, {v1alpha1.KindEnvironment, "e", "e", true},
+		{v1alpha1.KindCluster, "y", "gone", false},
+	}
+	if got := s.broken(); !slices.Equal(got, want) {
+		t.Errorf("broken = %+v, want %+v", got, want)
+	}
+}
+
+func TestSetOf(t *testing.T) {
+	s, err := SetOf([]loader.Definition{
+		{Kind: v1alpha1.KindEnvironment, Name: "prod", Spec: json.RawMessage(`{"overlay":"p","promotion":{"from":"staging","requireApproval":true}}`)},
+		{Kind: v1alpha1.KindEnvironment, Name: "staging", Spec: json.RawMessage(`{}`)},
+		{Kind: v1alpha1.KindCluster, Name: "eu", Spec: json.RawMessage(`{"environment":"prod","rollout":{"strategy":"canary"}}`)},
+	})
+	if err != nil || s.Environments["prod"].Overlay != "p" || !approval(s.Environments["prod"]) || from(s.Environments["prod"]) != "staging" || len(s.Environments) != 2 ||
+		s.Clusters["eu"].Environment != "prod" || *s.Clusters["eu"].Rollout.Strategy != v1alpha1.RolloutStrategyCanary {
+		t.Errorf("SetOf = %+v, %v", s, err)
+	}
+	if _, err := SetOf([]loader.Definition{{Kind: v1alpha1.KindCluster, Name: "eu", Spec: json.RawMessage(`{"environments":"prod"}`)}}); err == nil {
+		t.Error("SetOf took a field the type does not have")
+	}
+}

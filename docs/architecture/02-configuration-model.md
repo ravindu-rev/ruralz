@@ -622,6 +622,8 @@ Every `Environment.spec` field is optional. CLI renders read only `overlay` and 
 
 The CLI reads Environments from an `--environments` file, stage C: each is validated with the rendered schema view (RZ-CFG-005, RZ-CFG-006), a name declared twice is RZ-CFG-008, and every Environment on a promotion cycle is RZ-CFG-022 at its `promotion.from`. A `Cluster` in the file is skipped, so one `control/` file may hold both kinds; any other kind is RZ-CFG-007. `--env` naming an Environment the file does not declare is RZ-CFG-009, with the nearest name as the hint.
 
+Ruralz Control reads every configuration file below `control/`, found and read as a Bundle's are, under the same rules, and checks each `Cluster` as it does each Environment. Beyond the file's rules, the Environment a `Cluster` or a `promotion.from` names must be declared in `control/` (RZ-CFG-009).
+
 ### Cluster
 
 A Rollout target: enrolled Nodes sharing one configuration; control plane only.
@@ -1192,7 +1194,7 @@ Every served version converts to and from one internal hub type per kind, with r
 
 ### Version skew
 
-Each field added within an apiVersion carries `x-ruralz-since`, an integer schema level, and Nodes advertise their highest schema level per apiVersion on the Control Stream. The fields of `0.1.0` are level 0. A field's level is the level of the first release that ships it: every release that adds fields raises the level by one, so the fields added before a release share the level after the last released one, and a Node never accepts a field first shipped in a later release than its own. Existing defaults never change within `v1alpha1` through such a level. Ruralz Control refuses to start a Rollout whose Revision uses a field newer than the oldest Node in the target Cluster serves (RZ-CFG-024); a Node that receives one anyway NACKs. Skew checks are `Planned (M2)`; a file-mode Node rejects an unserved field at load with RZ-CFG-024. On Kubernetes, CRDs serve all versions with one storage version and Ruralz Control serves the conversion webhook.
+Each field added within an apiVersion carries `x-ruralz-since`, an integer schema level, and Nodes advertise their highest schema level per apiVersion on the Control Stream. The fields of `0.1.0` are level 0. A field's level is the level of the first release that ships it: every release that adds fields raises the level by one, so the fields added before a release share the level after the last released one, and a Node never accepts a field first shipped in a later release than its own. Existing defaults never change within `v1alpha1` through such a level. Ruralz Control refuses to start a Rollout whose Revision uses a field newer than the oldest Node in the target Cluster serves (RZ-CFG-024); a Node that receives one anyway NACKs. Skew checks are `Planned (M2)`; a file-mode Node rejects an unserved field at load with RZ-CFG-024. Ruralz Control renders at the schema levels of its Control Store version, so a build of a Bundle that sets a field above them, even to its default, fails with RZ-CFG-024 until that version advances ([Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades)). On Kubernetes, CRDs serve all versions with one storage version and Ruralz Control serves the conversion webhook.
 
 ## Complete annotated example Bundle
 

@@ -209,6 +209,33 @@ func TestFirstAnchorSet(t *testing.T) {
 // accepted version, one carrying an older epoch, one naming another
 // server CA and any set before a root is pinned are RZ-CP-024, and the
 // accepted set stays.
+// TestAcceptedAnchorSet returns the accepted anchor set, with the Plugin
+// trust policy Nodes verify under, and none before one is accepted.
+func TestAcceptedAnchorSet(t *testing.T) {
+	r := newRig(t, Options{ServerCA: func() (string, bool) { return fingerprint(), true }})
+	if _, ok, err := r.c.AcceptedAnchorSet(); ok || err != nil {
+		t.Fatalf("AcceptedAnchorSet before one is accepted = %v, %v", ok, err)
+	}
+	k1, err := r.c.EnsureOnlineKey(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := signed.Sign(t.Context(), signed.KeySigner{Key: r.root}, signed.AnchorSet{
+		Version: at(100), StoreEpoch: at(100), OnlineKeys: []signed.OnlineKey{k1}, ServerCAFingerprint: fingerprint(),
+		PluginTrustPolicy: []byte(`{"mode":"warn"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.AcceptAnchorSet(t.Context(), env, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := r.c.AcceptedAnchorSet()
+	if err != nil || !ok || string(got.PluginTrustPolicy) != `{"mode":"warn"}` || !got.Version.Equal(at(100).Time) {
+		t.Errorf("AcceptedAnchorSet = %+v, %v, %v", got, ok, err)
+	}
+}
+
 func TestAnchorSetRefusals(t *testing.T) {
 	r := newRig(t, Options{ServerCA: func() (string, bool) { return fingerprint(), true }})
 	k1, err := r.c.EnsureOnlineKey(t.Context(), nil)

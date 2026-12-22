@@ -555,6 +555,7 @@ Ruralz Control (Planned (M2)) exports signals like a Node, with the same aggrega
 | `ruralz_control_git_divergence_seconds` | Gauge | seconds | `cluster` | L | Git divergence age |
 | `ruralz_control_schema_skew_nodes` | Gauge | nodes | `cluster` | L | RZ-CFG-024, not Drift |
 | `ruralz_control_build_failures_total` | Counter | failures | `environment`, `code` | L | Failed branch heads |
+| `ruralz_control_git_fetches_total` | Counter | fetches | `result` | L | Fetches of tracked branches: success, failure |
 | `ruralz_control_enrollments_total` | Counter | enrollments | `result` | L | issued, rejected, revoked |
 | `ruralz_control_audit_events_total` | Counter | events | `action`, `result` | L | Action registry; success, failure |
 | `ruralz_control_audit_export_lag_entries` | Gauge | entries | none | L | Committed, not exported |

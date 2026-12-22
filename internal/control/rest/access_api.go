@@ -34,7 +34,8 @@ func sessionResource() resource {
 	}
 }
 
-// accessResource is the users, role bindings and API tokens.
+// accessResource is the users, role bindings, API tokens and commit
+// signing keys.
 func accessResource() resource {
 	return resource{
 		operations: []Operation{
@@ -46,12 +47,15 @@ func accessResource() resource {
 			{Name: "access.bindings.delete", Method: http.MethodDelete, Path: "/api/v1/access/bindings/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 			{Name: "access.tokens.create", Method: http.MethodPost, Path: "/api/v1/access/tokens", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 			{Name: "access.tokens.delete", Method: http.MethodDelete, Path: "/api/v1/access/tokens/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.signing-keys.create", Method: http.MethodPost, Path: "/api/v1/access/users/{name}/signing-keys", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.signing-keys.delete", Method: http.MethodDelete, Path: "/api/v1/access/users/{name}/signing-keys/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 		},
 		handlers: func(s *Server) map[string]handler {
 			return map[string]handler{
 				"access.get": s.getAccess, "access.users.create": s.createUser, "access.users.delete": s.deleteUser, "access.enroll": s.enroll,
 				"access.bindings.create": s.createBinding, "access.bindings.delete": s.deleteBinding,
 				"access.tokens.create": s.createToken, "access.tokens.delete": s.deleteToken,
+				"access.signing-keys.create": s.createSigningKey, "access.signing-keys.delete": s.deleteSigningKey,
 			}
 		},
 	}
@@ -151,7 +155,7 @@ func (s *Server) getSession(w http.ResponseWriter, req *request) error {
 	return writeJSON(w, http.StatusOK, v)
 }
 
-// getAccess lists users, bindings and API tokens.
+// getAccess lists users, bindings, API tokens and signing keys.
 func (s *Server) getAccess(w http.ResponseWriter, _ *request) error {
 	v, err := s.o.Access.List()
 	if err != nil {
@@ -335,6 +339,33 @@ func (s *Server) createToken(w http.ResponseWriter, req *request) error {
 // deleteToken revokes an API token.
 func (s *Server) deleteToken(w http.ResponseWriter, req *request) error {
 	if err := s.o.Access.DeleteToken(req.r.Context(), req.r.PathValue("id"), req.who()); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// signingKeyRequest registers a commit signing key.
+type signingKeyRequest struct {
+	PublicKey string `json:"publicKey"`
+}
+
+// createSigningKey registers a public key that signs a user's commits.
+func (s *Server) createSigningKey(w http.ResponseWriter, req *request) error {
+	var in signingKeyRequest
+	if err := decode(req.r, &in); err != nil {
+		return err
+	}
+	k, err := s.o.Access.CreateSigningKey(req.r.Context(), req.r.PathValue("name"), in.PublicKey, req.who())
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, k)
+}
+
+// deleteSigningKey deletes a user's commit signing key.
+func (s *Server) deleteSigningKey(w http.ResponseWriter, req *request) error {
+	if err := s.o.Access.DeleteSigningKey(req.r.Context(), req.r.PathValue("name"), req.r.PathValue("id"), req.who()); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

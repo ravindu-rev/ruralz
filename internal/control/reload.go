@@ -90,6 +90,7 @@ func (r *replica) apply(ctx context.Context, next *config.Config) {
 		r.log.ErrorContext(ctx, "audit.retentionDays", slog.String(catalog.KeyError, err.Error()))
 	}
 	r.cfg.Store(next)
+	r.sources.git.Reload()
 	if err := r.met.setDigest(next.Digest); err != nil {
 		r.log.ErrorContext(ctx, "process configuration digest", slog.String(catalog.KeyError, err.Error()))
 	}

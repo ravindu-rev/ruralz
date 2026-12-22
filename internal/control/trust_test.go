@@ -518,7 +518,7 @@ func TestNextAnchorSetCarriesTheLeadersPolicy(t *testing.T) {
 	policy := func(mode string) string { return root.config() + "pluginTrustPolicy:\n  mode: " + mode + "\n" }
 	n1 := h.firstServe(policy("enforce"))
 	b := h.bootstrap(t, n1)
-	c2 := h.joined(t, n1, policy("other")).client(t)
+	c2 := h.joined(t, n1, policy("off")).client(t)
 	if got := c2.getTrust(bearer(b.adminToken)); got.next == nil || string(got.next.PluginTrustPolicy) != `{"mode":"enforce"}` {
 		t.Errorf("through the follower, the next set = %s, want the leader's policy", got.NextAnchorSet)
 	}

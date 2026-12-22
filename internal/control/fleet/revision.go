@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/signed"
@@ -34,6 +37,9 @@ type Source struct {
 	// Name names the source: the repository's URL without credentials, the
 	// pushing principal, or the namespace.
 	Name string `json:"name"`
+	// Path is the Bundle's directory in the repository, empty for other
+	// kinds and for a definition.
+	Path string `json:"path,omitempty"`
 	// Ref is a commit ID, or sha256: and 64 hex digits.
 	Ref string `json:"ref"`
 	// Subject is the commit's title, empty for other kinds.
@@ -60,6 +66,18 @@ type Author struct {
 	Verified bool `json:"verified,omitempty"`
 }
 
+// Describe names the change in audit entries, logs and messages.
+func (s Source) Describe() string {
+	switch s.Kind {
+	case SourceGit:
+		return "commit " + s.Ref
+	case SourcePush:
+		return "pushed source tree " + s.Ref
+	default:
+		return string(s.Kind) + " " + s.Name + " " + s.Ref
+	}
+}
+
 // Authored reports whether user authored any part of the change.
 func (s Source) Authored(user string) bool {
 	return user != "" && slices.ContainsFunc(s.Authors, func(a Author) bool { return a.User == user })
@@ -73,6 +91,67 @@ func (s Source) ApprovalsNeeded() int {
 		return 2
 	}
 	return 1
+}
+
+// Bounds of a Source, so the records that hold it stay well within one
+// entry of the Control Store.
+const (
+	// MaxAuthors is how many authors without a user a Source names. Authors
+	// with one are always kept, as they decide who may approve.
+	MaxAuthors = 64
+	// maxSubject and maxAuthorText bound a title, and an author's name and
+	// email address, in bytes.
+	maxSubject    = 200
+	maxAuthorText = 256
+)
+
+// Bounded returns s within its bounds: each author once, a user's authorship
+// verified when any of theirs is, authors without a user past MaxAuthors
+// counted by one more unverified author, and longer texts cut.
+func (s Source) Bounded() Source {
+	s.Subject = clip(s.Subject, maxSubject)
+	s.Authors = bounded(s.Authors, MaxAuthors)
+	return s
+}
+
+// bounded returns authors as Bounded says, with at most limit of them
+// without a user.
+func bounded(authors []Author, limit int) []Author {
+	var users, others []Author
+	left := 0
+	for _, a := range authors {
+		a.Name, a.Email = clip(a.Name, maxAuthorText), clip(a.Email, maxAuthorText)
+		switch {
+		case a.User != "":
+			i := slices.IndexFunc(users, func(o Author) bool { return o.User == a.User })
+			if i < 0 {
+				users = append(users, a)
+			} else if a.Verified && !users[i].Verified {
+				users[i] = a
+			}
+		case slices.Contains(others, a):
+		case len(others) == limit:
+			left++
+		default:
+			others = append(others, a)
+		}
+	}
+	if left > 0 {
+		others = append(others, Author{Name: "and " + strconv.Itoa(left) + " more"})
+	}
+	return slices.Concat(users, others)
+}
+
+// clip cuts s to at most n bytes of valid UTF-8, at a character's end.
+func clip(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // RevisionMeta is the builder's metadata of a recorded Revision, the Meta
@@ -95,6 +174,22 @@ type RevisionMeta struct {
 	// case, sorted and once each: the Plugin pull relay serves and keeps
 	// them while the Revision is recorded.
 	Artifacts []string `json:"artifacts,omitempty"`
+	// Signatures are what the online check found of the signatures of the
+	// Artifacts, in their order; those it checked none of, under a Plugin
+	// trust policy of mode off, are missing.
+	Signatures []ArtifactSignature `json:"signatures,omitempty"`
+}
+
+// ArtifactSignature is who signed an artifact, as the online check found
+// under the Plugin trust policy.
+type ArtifactSignature struct {
+	// Artifact is as RevisionMeta.Artifacts names it.
+	Artifact string `json:"artifact"`
+	// Signers name who made each signature that verified: "<issuer>
+	// <subject>" for a keyless one, "key sha256:<64 hex>" for a key.
+	Signers []string `json:"signers,omitempty"`
+	// Unverified is why no signature verified under mode warn.
+	Unverified string `json:"unverified,omitempty"`
 }
 
 // MetaOf decodes a Revision record's metadata.
@@ -114,12 +209,27 @@ type Build struct {
 	Environment string    `json:"environment"`
 	Source      Source    `json:"source"`
 	At          time.Time `json:"at"`
+	// Inputs is the digest of what the build read beside the source, the
+	// Environment's overlay and variables: the same source builds again
+	// when they change.
+	Inputs controlstore.Digest `json:"inputs"`
+	// Levels is the schema level per apiVersion the build rendered at. A
+	// failed build of the same source is made again when they change, which
+	// a finalized upgrade does; a recorded Revision is never rendered again
+	// (docs/engineering/04-release-versioning-and-compatibility.md "Ruralz
+	// Control upgrades").
+	Levels map[string]uint32 `json:"levels"`
 	// Digest is the recorded Revision's, zero for a failed build.
 	Digest controlstore.Digest `json:"digest"`
-	// Code is the first error's RZ code and Diagnostics the diagnostics of
-	// a failed build, as ruralz bundle validate --format json prints them.
+	// Code is the first error's RZ code of a failed build. Diagnostics are
+	// the findings of the build, as ruralz bundle validate --output json
+	// prints them: a failed one's errors, and the warnings of either.
 	Code        string          `json:"code,omitempty"`
 	Diagnostics json.RawMessage `json:"diagnostics,omitempty"`
+	// Retry reports a failure another build of the same source may not
+	// repeat, such as a registry that did not answer: the builder tries
+	// again.
+	Retry bool `json:"retry,omitempty"`
 }
 
 // Succeeded reports whether the build recorded a Revision.

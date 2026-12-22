@@ -108,6 +108,8 @@ type Options struct {
 	Trust Trust
 	// Revocations keeps the revocation feeds; nil serves none.
 	Revocations *revocation.Service
+	// GitOps serves the sources of Revisions; nil serves none.
+	GitOps *GitOps
 }
 
 // Server serves the REST API.
@@ -119,6 +121,8 @@ type Server struct {
 	requests map[string][]emit.Counter
 	authFail emit.Counter
 	throttle *throttle
+	// held counts the bodies with source files that requests hold.
+	held budget
 
 	fwdLn  *connListener
 	fwdSrv *http.Server
@@ -271,6 +275,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+// Unwrap returns the writer of the connection, for http.ResponseController.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // Flush flushes a streamed response.
 func (w *statusWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
@@ -306,7 +313,17 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
 			source = v
 		}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, cmp.Or(op.MaxBody, MaxBody))
+	limit := cmp.Or(op.MaxBody, MaxBody)
+	if r.ContentLength > limit {
+		s.problem(w, st.id, 0, &http.MaxBytesError{Limit: limit})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	if r.ContentLength != 0 {
+		body, stop := s.receiveWithin(w, r)
+		defer stop()
+		r.Body = body
+	}
 	if op.Placing == Leader && s.o.Store.LeaderInfo() != 1 {
 		if st.forwarded {
 			s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "this replica no longer leads"))
@@ -447,7 +464,7 @@ type problemDoc struct {
 	Detail    string `json:"detail,omitempty"`
 	StepUp    bool   `json:"stepUp,omitempty"`
 	// Diagnostics are those of a refused Bundle or definition, as
-	// ruralz bundle validate --format json prints them.
+	// ruralz bundle validate --output json prints them.
 	Diagnostics json.RawMessage `json:"diagnostics,omitempty"`
 }
 

@@ -252,20 +252,19 @@ func TestDepthLimit(t *testing.T) {
 	}
 }
 
-// TestLevel: the encoder renders only the index's own schema level.
+// TestLevel: the encoder renders at every level up to the index's own.
 func TestLevel(t *testing.T) {
 	b := bundleOf(t, routeDoc)
 	served := level(t)
-	if _, err := NewEncoder(hubIndex(t)).Encode(context.Background(), b, Options{Level: served}); err != nil {
-		t.Errorf("Level %d on the hub schema of level %d: error = %v", served, served, err)
+	for l := range served + 1 {
+		if _, err := NewEncoder(hubIndex(t)).Encode(context.Background(), b, Options{Level: l}); err != nil {
+			t.Errorf("Level %d on the hub schema of level %d: error = %v", l, served, err)
+		}
 	}
-	for _, other := range []int{served - 1, served + 1} {
+	for _, other := range []int{-1, served + 1} {
 		if _, err := NewEncoder(hubIndex(t)).Encode(context.Background(), b, Options{Level: other}); !errors.Is(err, ErrEncode) {
 			t.Errorf("Level %d on the hub schema of level %d: error = %v, want ErrEncode", other, served, err)
 		}
-	}
-	if _, err := NewEncoder(syntheticIndex(t)).Encode(context.Background(), hub.NewBundle(nil), Options{}); !errors.Is(err, ErrEncode) {
-		t.Errorf("Level 0 on a level-2 schema: error = %v, want ErrEncode", err)
 	}
 	if _, err := NewEncoder(nil).Encode(context.Background(), b, Options{}); err != nil {
 		t.Errorf("nil index: error = %v", err)

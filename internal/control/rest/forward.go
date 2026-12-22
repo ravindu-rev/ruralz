@@ -38,6 +38,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id, source stri
 	}
 	out.Header.Set(headerForwardedFor, source)
 	resp, err := tr.RoundTrip(out)
+	if clientFailed(err) {
+		s.problem(w, id, 0, err)
+		return
+	}
 	if err != nil {
 		s.problem(w, id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "forward to the leader: %v", err))
 		return

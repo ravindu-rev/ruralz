@@ -173,22 +173,11 @@ func policyOf(d *policyDocument, member string, warnAllowed bool, tr *TrustedRoo
 	if d == nil {
 		return p, nil
 	}
-	switch d.Mode {
-	case "", "enforce":
-	case "off":
-		p.Mode = ModeOff
-	case "warn":
-		if !warnAllowed {
-			return Policy{}, fmt.Errorf("%w: %s.mode warn is a mode of plugins only; want enforce or off", ErrTrustPolicyFile, member)
-		}
-		p.Mode = ModeWarn
-	default:
-		want := "enforce or off"
-		if warnAllowed {
-			want = "enforce, warn or off"
-		}
-		return Policy{}, fmt.Errorf("%w: %s.mode %q: want %s", ErrTrustPolicyFile, member, d.Mode, want)
+	mode, err := policyMode(d.Mode, member, warnAllowed)
+	if err != nil {
+		return Policy{}, fmt.Errorf("%w: %w", ErrTrustPolicyFile, err)
 	}
+	p.Mode = mode
 	for _, id := range d.Identities {
 		p.Identities = append(p.Identities, Identity(id))
 	}
@@ -211,6 +200,94 @@ func policyOf(d *policyDocument, member string, warnAllowed bool, tr *TrustedRoo
 	}
 	if _, err := NewSigstoreVerifier(p); err != nil {
 		return Policy{}, fmt.Errorf("%w: %s: %w", ErrTrustPolicyFile, member, err)
+	}
+	return p, nil
+}
+
+// policyMode returns the mode a trust policy's member names, enforce when
+// it names none.
+func policyMode(mode, member string, warnAllowed bool) (Mode, error) {
+	switch mode {
+	case "", "enforce":
+		return ModeEnforce, nil
+	case "off":
+		return ModeOff, nil
+	case "warn":
+		if !warnAllowed {
+			return ModeEnforce, fmt.Errorf("%s.mode warn is a mode of plugins only; want enforce or off", member)
+		}
+		return ModeWarn, nil
+	default:
+		want := "enforce or off"
+		if warnAllowed {
+			want = "enforce, warn or off"
+		}
+		return ModeEnforce, fmt.Errorf("%s.mode %q: want %s", member, mode, want)
+	}
+}
+
+// controlPolicyDocument is the form of the Control-mode Plugin trust
+// policy, decoded strictly.
+type controlPolicyDocument struct {
+	Mode        string             `json:"mode"`
+	TrustedRoot json.RawMessage    `json:"trustedRoot"`
+	Identities  []identityDocument `json:"identities"`
+	Keys        []string           `json:"keys"`
+}
+
+// ParsePluginTrustPolicy decodes the Control-mode Plugin trust policy
+// (docs/architecture/08-security-and-identity.md "Signed Revisions and
+// Plugin artifacts"): the JSON object that Ruralz Control's process
+// configuration and each anchor set hold as pluginTrustPolicy. It has the
+// members of the plugins policy of a trust policy file, but travels whole,
+// so keys holds the PEM public keys themselves and trustedRoot the
+// Sigstore trusted root's JSON object. Empty data is the empty policy,
+// which enforces and trusts nothing. Every error matches ErrPolicy.
+func ParsePluginTrustPolicy(data []byte) (Policy, error) {
+	p := Policy{Mode: ModeEnforce}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return p, nil
+	}
+	fail := func(err error) (Policy, error) {
+		return Policy{}, fmt.Errorf("%w: pluginTrustPolicy: %w", ErrPolicy, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var doc controlPolicyDocument
+	if err := dec.Decode(&doc); err != nil {
+		return fail(err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return fail(errors.New("data after the mapping"))
+	}
+	mode, err := policyMode(doc.Mode, "pluginTrustPolicy", true)
+	if err != nil {
+		return Policy{}, fmt.Errorf("%w: %w", ErrPolicy, err)
+	}
+	p.Mode = mode
+	for _, id := range doc.Identities {
+		p.Identities = append(p.Identities, Identity(id))
+	}
+	for i, k := range doc.Keys {
+		key, err := ParsePublicKey([]byte(k))
+		if err != nil {
+			return fail(fmt.Errorf("keys[%d]: %w", i, err))
+		}
+		p.Keys = append(p.Keys, key)
+	}
+	if len(doc.TrustedRoot) > 0 && !bytes.Equal(doc.TrustedRoot, []byte("null")) {
+		tr, err := ParseTrustedRoot(doc.TrustedRoot)
+		if err != nil {
+			return fail(fmt.Errorf("trustedRoot: %w", err))
+		}
+		if len(p.Identities) > 0 {
+			p.Root = tr
+		}
+	} else if len(p.Identities) > 0 {
+		return fail(errors.New("keyless identities need trustedRoot, the Sigstore trusted root's JSON object"))
+	}
+	if _, err := NewSigstoreVerifier(p); err != nil {
+		return fail(err)
 	}
 	return p, nil
 }

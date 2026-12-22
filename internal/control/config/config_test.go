@@ -18,11 +18,13 @@ const valid = `git:
   url: https://git.example/platform.git
   branch: main
   credentialsFile: /etc/ruralz/git-token
+  caFile: /etc/ruralz/git-ca.crt
   bundles:
-    - url: https://git.example/payments.git
+    - url: git@git.example:payments.git
       branch: main
       directory: bundle
-      credentialsFile: /etc/ruralz/payments-token
+      credentialsFile: /etc/ruralz/payments-key
+      knownHostsFile: /etc/ruralz/known_hosts
       environments: [payments-prod]
 webhooks:
   - source: https://git.example/platform.git
@@ -34,8 +36,8 @@ pluginTrustPolicy:
   mode: enforce
 crd:
   bindings:
-    - namespace: payments
-      environment: payments-prod
+    - namespace: checkout
+      environment: checkout-prod
 sources:
   allowUngated: [dev]
 enrollment:
@@ -111,6 +113,7 @@ func TestParseRefuses(t *testing.T) {
 		"an unknown signer":              {in: "keyEncryptionKeyFile: /k\nsigner:\n  driver: hsm\n", want: "signer.driver"},
 		"a CA without its key":           {in: "keyEncryptionKeyFile: /k\nca:\n  node:\n    certFile: /c\n", want: "ca.node needs"},
 		"a trust policy not a mapping":   {in: "keyEncryptionKeyFile: /k\npluginTrustPolicy: [1]\n", want: "not a mapping"},
+		"a trust policy that is invalid": {in: "keyEncryptionKeyFile: /k\npluginTrustPolicy:\n  mode: audit\n", want: `pluginTrustPolicy.mode "audit"`},
 		"a cleartext OTLP endpoint":      {in: "keyEncryptionKeyFile: /k\ntelemetry:\n  otlp:\n    endpoint: http://otel:4317\n", want: "telemetry.otlp.endpoint"},
 		"a cleartext audit sink":         {in: "keyEncryptionKeyFile: /k\naudit:\n  otlp:\n    endpoint: grpc://sink:4317\n", want: "audit.otlp.endpoint"},
 		"a bad OTLP endpoint":            {in: "keyEncryptionKeyFile: /k\ntelemetry:\n  otlp:\n    endpoint: otel:4317\n", want: "telemetry.otlp.endpoint"},

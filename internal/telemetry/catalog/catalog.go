@@ -380,6 +380,7 @@ const (
 	ControlRevokedKeysServed         = "ruralz_control_revoked_keys_served"
 	// GitOps and Rollouts.
 	ControlBuildFailuresTotal     = "ruralz_control_build_failures_total"
+	ControlGitFetchesTotal        = "ruralz_control_git_fetches_total"
 	ControlGitDivergenceSeconds   = "ruralz_control_git_divergence_seconds"
 	ControlRolloutsTotal          = "ruralz_control_rollouts_total"
 	ControlRolloutStateInfo       = "ruralz_control_rollout_state_info"
@@ -472,6 +473,8 @@ func ControlOperations() []string {
 		"trust.get", "trust.rotate", "trust.anchor-sets.create", "trust.root-links.create",
 		"session.get", "replicas.health",
 		"revocations.list", "revocations.get", "revocations.create", "revocations.delete",
+		"access.signing-keys.create", "access.signing-keys.delete",
+		"revisions.push", "changes.files", "changes.file", "changes.validate", "changes.create", "hooks.git", "sources.list",
 	}
 }
 
@@ -495,6 +498,7 @@ func ControlAuditActions() []string {
 func ControlLeaderFamilies() []string {
 	return []string{
 		ControlAuditEventsTotal, ControlAuditExportLagEntries, ControlBuildFailuresTotal, ControlGitDivergenceSeconds,
+		ControlGitFetchesTotal,
 		ControlRolloutsTotal, ControlRolloutStateInfo, ControlRolloutDurationSeconds, ControlDriftNodes,
 		ControlQuarantinedNodes, ControlClusterNodes, ControlSchemaSkewNodes, ControlNacksTotal, ControlEnrollmentsTotal,
 		ControlRevocationEntries, ControlRevokedKeysServed,
@@ -520,6 +524,7 @@ func ControlFamilies() []Family {
 		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
 		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
 		{ControlBuildFailuresTotal, Counter, BoundsNone, "{failures}", []Label{{Name: "environment"}, code}, ClassNamed, false},
+		{ControlGitFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{ControlGitDivergenceSeconds, Gauge, BoundsNone, "s", []Label{cluster}, ClassNamed, false},
 		{ControlRolloutsTotal, Counter, BoundsNone, "{rollouts}", []Label{cluster, {Name: "state", Values: rolloutEndStates()}}, ClassNamed, false},
 		{ControlRolloutStateInfo, Gauge, BoundsNone, "1", []Label{cluster, {Name: "state", Values: RolloutStates()}}, ClassNamed, false},
@@ -749,4 +754,10 @@ const (
 	KeySettings   = "settings"
 	KeyCredential = "credential"
 	KeyNotAfter   = "not_after"
+	// Git sources and Revision builds of Ruralz Control: an Environment, a
+	// repository's URL without credentials, a branch and a commit.
+	KeyEnvironment = "environment"
+	KeyRepository  = "repository"
+	KeyBranch      = "branch"
+	KeyCommit      = "commit"
 )

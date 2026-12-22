@@ -6,8 +6,8 @@
 // docs/architecture/08-security-and-identity.md "Operator identity, SSO
 // and RBAC"): local accounts with PBKDF2 passwords and RFC 6238 TOTP,
 // role bindings global or per Environment or Cluster, scoped expiring API
-// tokens, same-site sessions, and the one-time bootstrap credential of
-// the first serve. Every record lives in the Control Store; secrets are
+// tokens, same-site sessions, the public keys that sign users' commits,
+// and the one-time bootstrap credential of the first serve. Every record lives in the Control Store; secrets are
 // stored as hashes, and TOTP secrets sealed under the key-encryption key.
 // Each change commits with its audit entry in one entry.
 package access
@@ -471,8 +471,8 @@ func scopeText(s Scope) string {
 	return s.Kind + " " + s.Name
 }
 
-// DeleteUser deletes an account with its bindings, API tokens, sessions
-// and TOTP secret.
+// DeleteUser deletes an account with its bindings, API tokens, signing
+// keys, sessions and TOTP secret.
 func (d *Directory) DeleteUser(ctx context.Context, name string, who Who) error {
 	_, idx, ok, err := read[userRecord](d, bucketUsers, name)
 	if err != nil {
@@ -514,6 +514,21 @@ func (d *Directory) DeleteUser(ctx context.Context, name string, who Who) error 
 		if t.User == name {
 			ops = append(ops, controlstore.Delete{Bucket: bucketTokens, Key: t.ID})
 		}
+	}
+	signingKeys, err := d.SigningKeys()
+	if err != nil {
+		return err
+	}
+	for _, k := range signingKeys {
+		if k.User != name {
+			continue
+		}
+		ops = append(ops, controlstore.Delete{Bucket: bucketSigningKeys, Key: k.ID})
+		e, err := d.entry(who, audit.ActionUserChanged, signingKeyDeleted(k))
+		if err != nil {
+			return err
+		}
+		entries = append(entries, e)
 	}
 	_ = d.o.Store.View(func(v controlstore.View) {
 		v.Records(bucketSessions, "", func(r controlstore.Record) bool {
@@ -771,9 +786,10 @@ func (d *Directory) DeleteToken(ctx context.Context, id string, who Who) error {
 
 // View is the access state the Access resource shows, without secrets.
 type View struct {
-	Users    []UserView `json:"users"`
-	Bindings []Binding  `json:"bindings"`
-	Tokens   []Token    `json:"tokens"`
+	Users       []UserView   `json:"users"`
+	Bindings    []Binding    `json:"bindings"`
+	Tokens      []Token      `json:"tokens"`
+	SigningKeys []SigningKey `json:"signingKeys"`
 }
 
 // UserView is an account without its password or TOTP secret.
@@ -783,7 +799,7 @@ type UserView struct {
 	Enrolled bool      `json:"enrolled"`
 }
 
-// List returns the users, bindings and API tokens.
+// List returns the users, bindings, API tokens and signing keys.
 func (d *Directory) List() (View, error) {
 	users, err := list[userRecord](d, bucketUsers)
 	if err != nil {
@@ -797,7 +813,11 @@ func (d *Directory) List() (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	v := View{Users: []UserView{}, Bindings: bindings, Tokens: []Token{}}
+	signingKeys, err := d.SigningKeys()
+	if err != nil {
+		return View{}, err
+	}
+	v := View{Users: []UserView{}, Bindings: bindings, Tokens: []Token{}, SigningKeys: append([]SigningKey{}, signingKeys...)}
 	for _, u := range users {
 		v.Users = append(v.Users, UserView{Name: u.Name, Created: u.Created, Enrolled: u.enrolled()})
 	}

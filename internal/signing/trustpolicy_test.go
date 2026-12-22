@@ -4,6 +4,7 @@
 package signing
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -265,5 +266,53 @@ func TestWarnPlugins(t *testing.T) {
 	}
 	if _, err := WarnPlugins(ctx, filepath.Join(dir, "gone.yaml")); !errors.Is(err, ErrTrustPolicyFile) {
 		t.Errorf("a missing file: %v, want ErrTrustPolicyFile", err)
+	}
+}
+
+// TestParsePluginTrustPolicy covers the self-contained Control-mode Plugin
+// trust policy: keys as PEM text, the trusted root as a nested object, the
+// three modes, the empty policy, and every form it refuses.
+func TestParsePluginTrustPolicy(t *testing.T) {
+	files := trustFiles(t)
+	quote := func(b []byte) string {
+		q, err := json.Marshal(string(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(q)
+	}
+	pem, tr := files["plugins.pem"], files["root.json"]
+	identity := `"identities":[{"issuer":"https://issuer.example","subject":"publisher@example.test"}]`
+	for name, tt := range map[string]struct {
+		in         string
+		mode       Mode
+		keys, idts int
+		want       string
+	}{
+		"unset":                       {in: "", mode: ModeEnforce},
+		"an empty mapping":            {in: "{}", mode: ModeEnforce},
+		"a key":                       {in: `{"keys":[` + quote(pem) + `]}`, mode: ModeEnforce, keys: 1},
+		"warn":                        {in: `{"mode":"warn"}`, mode: ModeWarn},
+		"off":                         {in: `{"mode":"off"}`, mode: ModeOff},
+		"an identity":                 {in: `{` + identity + `,"trustedRoot":` + string(tr) + `}`, mode: ModeEnforce, idts: 1},
+		"an identity without a root":  {in: `{` + identity + `}`, want: "need trustedRoot"},
+		"an identity without subject": {in: `{"identities":[{"issuer":"https://issuer.example"}],"trustedRoot":` + string(tr) + `}`, want: "subject"},
+		"a root that does not decode": {in: `{"trustedRoot":{"mediaType":"x"}}`, want: "trustedRoot"},
+		"a path in place of a key":    {in: `{"keys":["/etc/ruralz/plugins.pem"]}`, want: "keys[0]"},
+		"an unknown mode":             {in: `{"mode":"audit"}`, want: `pluginTrustPolicy.mode "audit": want enforce, warn or off`},
+		"an unknown member":           {in: `{"publishers":[]}`, want: `unknown field "publishers"`},
+		"another type":                {in: `[1]`, want: "pluginTrustPolicy"},
+		"data after the mapping":      {in: `{} {}`, want: "data after the mapping"},
+	} {
+		p, err := ParsePluginTrustPolicy([]byte(tt.in))
+		if tt.want != "" {
+			if !errors.Is(err, ErrPolicy) || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("%s: %v, want ErrPolicy naming %q", name, err, tt.want)
+			}
+			continue
+		}
+		if err != nil || p.Mode != tt.mode || len(p.Keys) != tt.keys || len(p.Identities) != tt.idts || (tt.idts > 0) != (p.Root != nil) {
+			t.Errorf("%s: %+v, %v", name, p, err)
+		}
 	}
 }

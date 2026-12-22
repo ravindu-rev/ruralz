@@ -94,10 +94,12 @@ type replica struct {
 	notifier *sdnotify.Notifier
 	met      metrics
 	services []service
-	// revocations are the revocation feeds, and live is what Nodes report,
-	// nil in a build without Control Stream servers.
+	// revocations are the revocation feeds, live is what Nodes report, nil
+	// in a build without Control Stream servers, and sources is what turns
+	// Git and the other sources into Revisions.
 	revocations *revocation.Service
 	live        fleet.Live
+	sources     sources
 	// first marks the first serve of an empty data directory.
 	first bool
 
@@ -232,6 +234,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
 		Trust:       rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
 		Revocations: r.revocations,
+		GitOps:      r.gitOps(),
 	}); err != nil {
 		return nil, err
 	}

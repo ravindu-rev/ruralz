@@ -41,7 +41,10 @@
 // only to the registry host it is keyed by: lookups are by exact host and
 // port, and the client drops Authorization once a redirect leaves the
 // registry's origin, as to a blob store, follows at most 10 redirects and
-// none from https to http.
+// none from https to http. A caller can refuse every redirect
+// (RegistryOptions.NoRedirects, ErrRedirect) and every host but the
+// registry's own and those it admits, a token service's included
+// (RegistryOptions.AllowHost, ErrHostRefused): neither is transient.
 //
 // # Signatures
 //

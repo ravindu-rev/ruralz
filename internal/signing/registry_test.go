@@ -412,6 +412,92 @@ func TestRedirectRules(t *testing.T) {
 	}
 }
 
+// TestNoRedirects covers a client that follows no redirect: the blob
+// store a registry redirects to is never asked, and the refusal is
+// ErrRedirect, not unavailability, naming the store's host without the
+// rest of its signed URL.
+func TestNoRedirects(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	_, ld := artifact(ctx, t, newRepo(t, s, nil), "prod", []byte("x"))
+	store := startRecorder(t, s, []byte("x"))
+	s.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.Path, "/blobs/") || strings.Contains(req.URL.Path, "/manifests/") {
+			http.Redirect(w, req, store.srv.URL+"/object?signature=s3cret", http.StatusTemporaryRedirect)
+			return true
+		}
+		return false
+	})
+	r, err := NewRepository(Reference{Registry: s.Host(), Repository: "acme/config"}, RegistryOptions{RootCAs: s.RootCAs(), NoRedirects: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, blob := r.FetchBlob(ctx, ld, MaxArtifactBytes)
+	_, resolve := r.Resolve(ctx, "prod")
+	for name, err := range map[string]error{"a blob": blob, "a tag": resolve} {
+		if !errors.Is(err, ErrRedirect) || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), strings.TrimPrefix(store.srv.URL, "https://")) {
+			t.Errorf("%s: %v, want ErrRedirect naming the store", name, err)
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: the error holds the store's signed URL: %v", name, err)
+		}
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.auth) != 0 {
+		t.Errorf("the store got %d requests, want none", len(store.auth))
+	}
+}
+
+// TestAllowHost covers the host admission: a token service on another host
+// is asked, with the registry's credential, only when AllowHost admits it;
+// else the request is refused before it is sent, as ErrHostRefused and not
+// as unavailability. The registry itself needs no admission.
+func TestAllowHost(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	md, _ := artifact(ctx, t, newRepo(t, s, nil), "prod", []byte("x"))
+	tokens := startRecorder(t, s, []byte(`{"token":"from-the-token-service"}`))
+	s.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Header.Get("Authorization") == "Bearer from-the-token-service" {
+			return false
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="`+tokens.srv.URL+`/token",service="s"`)
+		w.WriteHeader(http.StatusUnauthorized)
+		return true
+	})
+	for name, tt := range map[string]struct {
+		allow bool
+		want  error
+	}{"admitted": {true, nil}, "not admitted": {false, ErrHostRefused}} {
+		tokens.mu.Lock()
+		tokens.auth = nil
+		tokens.mu.Unlock()
+		var asked []string
+		r, err := NewRepository(Reference{Registry: s.Host(), Repository: "acme/config"}, RegistryOptions{
+			RootCAs: s.RootCAs(), Credentials: credsFor(t, s.Host(), Credential{Username: "ci", Password: "s3cret"}),
+			AllowHost: func(host string) bool { asked = append(asked, host); return tt.allow },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.Resolve(ctx, "prod")
+		if !errors.Is(err, tt.want) || errors.Is(err, ErrUnavailable) || (tt.want == nil && got.Digest != md.Digest) {
+			t.Errorf("%s: Resolve = %+v, %v, want %v", name, got, err, tt.want)
+		}
+		for _, h := range asked {
+			if h != strings.TrimPrefix(tokens.srv.URL, "https://") {
+				t.Errorf("%s: AllowHost was asked about %s, want only the token service", name, h)
+			}
+		}
+		tokens.mu.Lock()
+		if n := len(tokens.auth); (n > 0) != tt.allow {
+			t.Errorf("%s: the token service got %d requests", name, n)
+		}
+		tokens.mu.Unlock()
+	}
+}
+
 func TestUnavailable(t *testing.T) {
 	s := ociregistry.Start(t, ociregistry.Options{})
 	ctx := t.Context()

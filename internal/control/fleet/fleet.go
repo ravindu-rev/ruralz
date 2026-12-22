@@ -31,8 +31,16 @@ const (
 	// an Environment and a Cluster, by name.
 	BucketEnvironments = "environments"
 	BucketClusters     = "clusters"
+	// BucketDefinitions holds a Definitions record per kind of source that
+	// defines Environments and Clusters, by the SourceKind.
+	BucketDefinitions = "definitions"
 	// BucketBuilds holds a Build per attempt, by Key(Environment, ID).
 	BucketBuilds = "builds"
+	// BucketGitSources holds a GitSource per tracked branch, and
+	// BucketWriteBacks a WriteBack per commit the Bundle editor made, by
+	// commit ID.
+	BucketGitSources = "git-sources"
+	BucketWriteBacks = "write-backs"
 	// BucketRevisionSignatures holds the signed Revision record of each
 	// recorded Revision, a signed.Envelope, by Key(Environment, digest).
 	BucketRevisionSignatures = "revision-signatures"

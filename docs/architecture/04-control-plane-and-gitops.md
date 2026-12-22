@@ -108,12 +108,12 @@ Ruralz Control's own settings are process configuration, never a kind or field, 
 
 | Setting | Holds | Applies |
 |---|---|---|
-| `git.url`, `git.branch`, `git.credentialsFile`, `git.bundles[]` | The repository holding `control/` and, in `bundle/`, the default Bundle; its tracked branch; the SSH key or token file for fetch and write-back. Each `git.bundles[]` entry binds the Environments its `environments[]` lists to the Bundle in `directory` of the repository at `url`, tracked on `branch` with `credentialsFile`. Without `git.url`, no Git source runs | Reload |
-| `webhooks[].source`, `webhooks[].secretFile` | Per-source HMAC secret for `/api/v1/hooks/git`; a source names the `git.url` repository or a `git.bundles[]` one | Reload |
-| `registries[].host`, `registries[].credentialsFile` | The allowlist the online Plugin check and the [Plugin pull relay](#plugin-pull-relay) dial, credentials bound to one host; empty means every online check and relay fetch fails | Reload |
-| `pluginTrustPolicy` | Control-mode Plugin trust policy (pack 8.14); it reaches Nodes only in the next root-signed anchor set | Next anchor set |
+| `git.url`, `git.branch`, `git.credentialsFile`, `git.knownHostsFile`, `git.caFile`, `git.bundles[]` | The repository holding `control/` and, in `bundle/`, the default Bundle; its tracked branch, `main` by default; and the files Ruralz Control [reaches it with](#repositories-and-credentials) for fetch and write-back. Each `git.bundles[]` entry binds the Environments its `environments[]` lists to the Bundle in `directory`, `bundle` by default and `.` for the root, of the repository at `url`, with its own `branch`, `credentialsFile`, `knownHostsFile` and `caFile`. Every other Environment renders the default Bundle, and none is bound twice, here or in `crd.bindings[]`. Entries that track the same branch of the same `url` name the same files. Without `git.url`, no Git source runs | Reload |
+| `webhooks[].source`, `webhooks[].secretFile` | The secret that signs the [webhooks](#change-detection-and-pull-request-validation) of one repository, read for each request; `source` is its `url` as `git.url` or a `git.bundles[]` entry writes it. Several entries may name one source, as while its secret changes | Reload |
+| `registries[].host`, `registries[].credentialsFile` | The allowlist the online Plugin check and the [Plugin pull relay](#plugin-pull-relay) dial: a registry as `HOST[:PORT]` and a container credential file, of which only that host's credentials are used, and for that host alone; without the file, pulls are anonymous. No redirect is followed, so a registry that sends blob downloads to another host cannot serve them, and a token service on another host needs an entry of its own. Empty means every online check and relay fetch fails | Reload |
+| `pluginTrustPolicy` | Control-mode Plugin trust policy (pack 8.14), with the members `mode`, `trustedRoot`, `identities[]` and `keys[]` ([Signed Revisions and Plugin artifacts](08-security-and-identity.md#signed-revisions-and-plugin-artifacts)). It reaches Nodes only in the next root-signed anchor set; the online Plugin check verifies under the accepted set's policy, and under this one until a set is accepted | Next anchor set |
 | `crd.bindings[].namespace`, `crd.bindings[].environment`, `crd.controlKinds` | CRD source per Environment, off when empty; `controlKinds` also reads `Environment` and `Cluster` CRDs | Reload |
-| `sources.allowUngated[]` | Environments whose `requireApproval` still admits `ruralz bundle push`; each use is audited | Reload |
+| `sources.allowUngated[]` | Environments whose `requireApproval` still admits `ruralz bundle push`; the audit entry of each such push says so | Reload |
 | `enrollment.nodeCap`, `enrollment.mintingQuota` | Per-Cluster Node cap and token minting quota (OQ-control-plane-and-gitops-23) | Reload |
 | `enrollment.serviceAccounts[]` | Kubernetes service accounts whose projected tokens [enroll](#enrollment-and-mtls) Nodes without a minted token, each entry with `cluster`, `issuer` (the OIDC issuer URL), `audience`, `subjects[]` (`NAMESPACE/NAME`) and an optional `caFile` | Reload |
 | `controlStore.driver`, `controlStore.postgres.urlFile` | `raft` (default) or [`postgres`](#backup-restore-and-postgres) once it exists; a change is a Control Store move that opens a new `storeEpoch` | Restart |
@@ -197,11 +197,22 @@ platform-gateway/
   tests/                      ruralz test run cases
 ```
 
-Ruralz Control reads Git objects, never a working tree; it and the CLI reject symlinks, gitlinks and LFS pointers as RZ-CFG-001, as the loader does any entry that is neither a regular file nor a directory ([Configuration model](02-configuration-model.md#discovery-and-base-merge)). `Environment` and `Cluster` stay outside the Bundle (RZ-CFG-017), so adding a Cluster never changes a digest. The Git source and credentials come from [process configuration](#process-configuration) (TB-7).
+Ruralz Control reads Git objects, never a working tree; it and the CLI reject symlinks, gitlinks and LFS pointers as RZ-CFG-001, as the loader does any entry that is neither a regular file nor a directory ([Configuration model](02-configuration-model.md#discovery-and-base-merge)). One in place of `control/` or of a Bundle's directory is rejected alike, and a repository without `control/` defines nothing. `Environment` and `Cluster` stay outside the Bundle (RZ-CFG-017), so adding a Cluster never changes a digest.
+
+### Repositories and credentials
+
+The Git source and its credentials come from [process configuration](#process-configuration) (TB-7). A repository's URL reads `https://HOST[:PORT]/PATH`, `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH`, the SSH user `git` unless named. It never holds a credential, so logs, audit entries and the REST API show it as written, and no Git connection is cleartext.
+
+| Transport | `credentialsFile` | How the server is verified |
+|---|---|---|
+| HTTPS over TLS 1.2 or later | One line: `TOKEN`, sent as the password of the user `git`, `USER:TOKEN` or `Bearer TOKEN`; without the file, requests are anonymous | Its certificate chains to `caFile`, else to the system roots; a redirect is followed only on the URL's own host and port |
+| SSH | A private key without a passphrase, required | It proves a host key that `knownHostsFile`, required and in the OpenSSH `known_hosts` format, lists for the URL's host and port; a SHA-1 signature proves none |
+
+These files are read for each connection, so a rotated token, key or host key needs no reload. HTTPS connections to Git and to registries go through the proxy `HTTPS_PROXY` names, less the hosts of `NO_PROXY`; SSH ones are direct. A server that requires the `multi_ack` capability, as Azure DevOps does, cannot be a source, since go-git does not implement it ([source](https://github.com/go-git/go-git/blob/v5.19.5/_examples/azure_devops/main.go)).
 
 ### Branch-to-Environment mapping
 
-The mapping is trunk-based (OQ-system-overview-11): one tracked branch feeds every Environment, each rendering the same commit with its overlay and variables.
+The mapping is trunk-based (OQ-system-overview-11): one tracked branch feeds every Environment, each rendering the same commit with its overlay and variables. An Environment that a `git.bundles[]` entry binds renders that entry's branch and directory instead.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -229,19 +240,65 @@ spec:
 
 Promotion moves a commit, never a digest (pack 8.1). Once a commit's Revision reached `complete` in every Cluster of `promotion.from`, the target Environment queues a promotion record (source, Environment, digest), which replaces an older unapproved one.
 
-With `requireApproval`, an `approver` runs `ruralz rollout approve` once per record, for every Cluster; Reject in Ruralz Console, the REST API or `ruralz rollout reject --env NAME --digest sha256:DIGEST` discards it. A change to an `Environment` or `Cluster`, in `control/` or a CRD, that relaxes a gate (dropping `requireApproval` or `promotion.from`, moving a Cluster) is flagged `security` and applies only after approval, never to its own commit.
+With `requireApproval`, an `approver` runs `ruralz rollout approve` once per record, for every Cluster; Reject in Ruralz Console, the REST API or `ruralz rollout reject --env NAME --digest sha256:DIGEST` discards it. A change to an `Environment` or `Cluster`, in `control/` or a CRD, that relaxes a gate is flagged `security` and applies only after approval, never to its own commit ([Applying definitions](#applying-definitions)).
+
+### Applying definitions
+
+At each new commit, the leader applies what `control/` defines before it builds any Environment, each change audited as `definition.changed`. A definition the commit no longer holds is deleted.
+
+| Change | Applies |
+|---|---|
+| One that relaxes no gate, such as a new Environment or Cluster, an overlay, variables or a Rollout plan | At once |
+| Dropping `promotion.requireApproval`; dropping or changing `promotion.from`; moving a Cluster to another Environment; deleting an Environment that has either gate; deleting a Cluster whose Environment has one or is another's `promotion.from` | After approval |
+| One that, without a change that waits, would leave a reference to a missing Environment or a promotion cycle | With the change that waits |
+| Any, at a commit where `control/` has an error such as RZ-CFG-006 or RZ-CFG-009 | Not at all: the definitions in force stay, and the errors are recorded and audited |
+
+What waits is one promotion of kind `definitions`, approved or rejected as a Revision's is, by approvers who did not author the change. A newer commit's replaces it, one with nothing left to change is withdrawn, and a rejected one is asked for again only by a newer commit. The commit itself still builds, and promotes under the definitions in force.
+
+One source defines an Environment or Cluster: a name another kind of source defines is RZ-CFG-008, and the definitions of a source that no longer runs pass to the one that does. A definition, and the changes that wait together, hold at most 256 KiB as JSON (target), else RZ-CFG-001.
 
 ### Change detection and pull request validation
 
-Forge webhooks at `/api/v1/hooks/git` need a per-source HMAC, are rate-limited (`RZ-CP-018`) and only trigger an authenticated fetch; otherwise Ruralz Control polls every 60 s (target). The Git client is go-git, pure Go under Apache-2.0 ([source](https://github.com/go-git/go-git/blob/main/README.md)) ([source](https://github.com/go-git/go-git/blob/main/LICENSE)): it authenticates with an HTTPS token or an SSH key from `git.credentialsFile` and fetches each tracked branch shallowly.
+The leader polls each tracked branch every 60 s (target), and a forge webhook at `/api/v1/hooks/git` has its repository fetched at once. The Git client is go-git, pure Go under Apache-2.0 ([source](https://github.com/go-git/go-git/blob/main/README.md)) ([source](https://github.com/go-git/go-git/blob/main/LICENSE)). It fetches each tracked branch shallowly into `${RURALZ_DATA_DIR}/git`, a cache that any leader fetches anew: 50 commits deep, and 1,000 when an Environment's last recorded commit lies further back (target).
+
+One fetch takes at most 5 minutes, 256 MiB, 500,000 objects and 1 GiB unpacked (target). A fetch that fails, its authentication included, is `RZ-CP-011`: `GET /api/v1/sources` shows it, `ruralz_control_git_fetches_total` counts it, and it is repeated after 10 s, doubling to 5 minutes (target). Until one succeeds, the last fetched commit stays the branch's newest.
+
+A webhook carries an HMAC-SHA256 under a `webhooks[]` secret, in any form of the table, which Ruralz Control compares in constant time. It is answered 202 and only triggers a fetch of the repository's tracked branches, at most one of each every 2 s (target): nothing in its body is read, so a replayed one costs a fetch and no more. A request that no secret signed is refused with `RZ-CP-018`, and so is one over the rate: an address may send 30 at once and one per second after that, and all addresses ten times as many (target).
+
+| Header | Value | Sent by |
+|---|---|---|
+| `X-Hub-Signature-256` | `sha256=` and the HMAC of the body in hexadecimal | GitHub ([source](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)), Gitea |
+| `X-Hub-Signature` | The same; its older SHA-1 form is no signature | Bitbucket ([source](https://support.atlassian.com/bitbucket-cloud/docs/manage-webhooks/)) |
+| `X-Gitea-Signature` | The HMAC of the body in hexadecimal | Gitea ([source](https://docs.gitea.com/usage/webhooks)) |
+| `webhook-signature`, with `webhook-id` and `webhook-timestamp` | `v1,` and the base64 HMAC of ID, timestamp and body, keyed with the base64 that follows `whsec_` in the secret | GitLab signing tokens ([source](https://docs.gitlab.com/user/project/integrations/webhooks/)) and any sender of Standard Webhooks ([source](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)) |
+
+A shared token sent as it is, such as `X-Gitlab-Token`, says nothing about the body and is refused.
 
 Forge CI renders each pull request per Environment exactly as Ruralz Control does ([Configuration model](02-configuration-model.md#environment-substitution)): `ruralz bundle validate --environments control/environments.yaml` and `ruralz bundle build`; `ruralz bundle diff` against the Environment's Revision, Planned (M2); and `ruralz test run`. Ruralz Control re-validates every commit; commit status needs forge adapters (OQ-control-plane-and-gitops-7).
 
+### Commit authorship
+
+A Revision's authors are the authors and committers of every commit its Environment gained: those the tracked branch has and the Environment's last recorded commit has not, across merges. They decide who may approve the Revision and how many approvers it needs ([RBAC and SSO](#rbac-and-sso)).
+
+| Commit | Counts as |
+|---|---|
+| Its signature verifies against a key registered to a Ruralz Console user | That user, verified, whatever names and email addresses the commit carries |
+| Ruralz Control wrote it back for a user | That user, verified |
+| Any other, unsigned or signed with a key no user registered, such as a forge's own key on a merge commit | Its author and its committer by name and email address, unverified |
+| History Ruralz Control cannot read whole: an Environment's first Revision, a rewritten branch, or more than 1,000 commits between the two (target) | One more unverified author beside those it can read |
+| A change of the Environment's `overlay` or `variables` in `control/`, which renders the same commit to another Revision | Its authors, among those of the first Revision built with it |
+
+Any unverified author means two distinct approvers. A Revision's record names every user among its authors and up to 64 others (target), then how many more there are. The authors of a Revision that never reached `complete` in every Cluster of its Environment carry over to the next one, so a later commit of someone else never frees an author to approve their own.
+
+An `admin` with step-up registers the keys at `/api/v1/access/users/{name}/signing-keys`, at most 16 per user (target), and a key belongs to one user. Ruralz Control verifies both kinds of signature Git makes. An SSH key, in `authorized_keys` form, is Ed25519, ECDSA on P-256, P-384 or P-521, RSA of at least 2,048 bits, or a FIDO security key's Ed25519 or ECDSA P-256 key; its signature is in the `git` namespace over SHA-256 or SHA-512. An OpenPGP key is an ASCII-armored public key block, whose expired or revoked keys and subkeys verify nothing. Removing a key or its user ends what it proves for later builds; recorded Revisions keep their authors.
+
 ### Ruralz Console write-back and other sources
 
-The Bundle editor validates edits with the same pipeline; submit commits an audited branch (author: the user) that reaches Nodes only after merge, or fails with `RZ-CP-012`.
+The Bundle editor reads an Environment's Bundle at the tracked branch's newest commit and validates an edit with the pipeline of a build, recording nothing: it answers the diagnostics, the digest and the diff from the Environment's newest Revision. The online checks, which fetch artifacts, need `editor`.
 
-`ruralz bundle push` sends a Bundle and expected digest; Ruralz Control re-renders it (mismatch: RZ-CFG-027) and records the source tree digest in place of a commit, which passes `promotion.from` and `requireApproval` exactly like one and shows as Drift; the pusher is the author. It is refused for an Environment with `requireApproval` unless process configuration overrides it, which is audited.
+Submit commits the edit on the branch's newest commit and pushes it to a branch of its own, `ruralz/<environment>/<ulid>`, that reaches Nodes only after merge. The commit's author is the user, as `<user>@ruralz.invalid` unless the user's name is an email address, and its committer `Ruralz Control <control@ruralz.invalid>`. Ruralz Control records the commit and its user before it pushes, so a commit it did not push for a user is never taken for one; it remembers the 1,000 newest (target). An edit with errors may be submitted, since forge CI judges it as it does any pull request. Submit fails with `RZ-CP-012` when a file of the edit changed on the branch since the commit the editor read, or when the push fails, and `writeback.submitted` audits each with what became of it.
+
+`ruralz bundle push` sends the files that make up the Bundle, every overlay included, and the expected digest. Ruralz Control re-renders them (mismatch: RZ-CFG-027) and records the digest of the source tree in place of a commit: the same for every Environment the files are pushed to, so it passes `promotion.from` and `requireApproval` exactly like one. The Revision shows as Drift, and the pusher is its author. For an Environment with `requireApproval` a push is refused with `RZ-CP-005`, audited as `revision.rejected`, unless `sources.allowUngated[]` names it, which the `revision.pushed` entry then records.
 
 A CRD source, off unless process configuration binds a namespace to an Environment, is that Environment's primary source: it records its object set's digest where a commit would be, promotes through `promotion.from` and `requireApproval` with the same gates and audit as Git, and shows no Drift; every Kubernetes user who changed the set is an author. An Environment has one primary source, a Git path or one bound namespace, never both; Ruralz Control, the only CRD watcher, converts and assembles the namespace's objects into a Bundle through the same Revision pipeline ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). `Environment` and `Cluster` CRDs are read only if process configuration enables them.
 
@@ -288,9 +345,26 @@ sequenceDiagram
 
 ### Building and recording a Revision
 
-Per Environment the builder renders the Bundle with its overlay and `spec.variables`, runs every check ([Configuration model](02-configuration-model.md#validation-and-diff-semantics)), validation-only engines and GraphQL supergraph planning included, their size accepted ([Tech stack](../engineering/01-tech-stack-and-libraries.md#dependency-graph)), computes the `ruralz.canonical.v1` digest ([ADR-0003](../adr/0003-configuration-format.md)) and applies the [Snapshot size check](#heartbeat-and-backpressure), or records a failed build. Content, source tree and `ruralz.diff.v1` diff reach a content-store quorum before a Raft entry records their digests; recording a recorded Revision again changes nothing. Unreferenced Revisions beyond the latest 50 per Environment (target) are deleted, one Raft entry each, which the state machine refuses while the Revision is among those 50 or an accepted assignment or promotion names it; the leader also keeps the digests Nodes report as active or Last-Known-Good and its rollback targets. A deletion releases the content no other Revision shares.
+Per Environment the builder renders the Bundle with its overlay and `spec.variables`, runs every check ([Configuration model](02-configuration-model.md#validation-and-diff-semantics)), validation-only engines and GraphQL supergraph planning included, their size accepted ([Tech stack](../engineering/01-tech-stack-and-libraries.md#dependency-graph)), computes the `ruralz.canonical.v1` digest ([ADR-0003](../adr/0003-configuration-format.md)) and applies the [Snapshot size check](#heartbeat-and-backpressure), or records a failed build. Content, source tree and `ruralz.diff.v1` diff reach a content-store quorum before a Raft entry records their digests; recording a recorded Revision again changes nothing. Without an online key (`RZ-CP-014`) nothing is built until there is one.
 
-The online Plugin check dials only allowlisted registries, binds credentials to one host, follows no redirects and stops at 64 MiB or 30 s (target); a registry outside the allowlist is RZ-CFG-028, as every other online check failure is.
+An Environment builds a commit once. It builds again when its `overlay` or `variables` changed, and a failed build also when the [Control Store version](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) renders at higher schema levels, or when an online check failed: after 1 minute, doubling to 1 hour (target), and at once when the process configuration or the trust policy changed. Renders for requests, a push or the Bundle editor's validation, run at most two at a time beside the source's own (target).
+
+A Revision's record names its source and authors, the schema level it needs per apiVersion, the impact classes of its diff and whether it grants a Capability. It also names every Plugin image and every `authz.opa` or `authz.cedar` policy artifact the Revision runs, as `REGISTRY/REPOSITORY@sha256:DIGEST`, with at most 4 signers of each (target). A build's record keeps up to 256 KiB of diagnostics (target) and says how many it leaves out.
+
+The online Plugin check fetches these artifacts. It dials only allowlisted registries, binds credentials to one host, follows no redirects and stops at 64 MiB or 30 s (target); a registry outside the allowlist is RZ-CFG-028, as every other online check failure is.
+
+### Build and Revision retention
+
+An Environment keeps its newest 50 builds and its newest 50 Revisions (target). After each build and every 10 minutes (target), the leader deletes the older ones that nothing in the table needs, each Revision in a Raft entry of its own, which the state machine refuses while the Revision is among the newest 50 or an accepted assignment or promotion names it. A deletion releases the content no other Revision shares.
+
+| Kept beyond the newest 50 | Why |
+|---|---|
+| The newest build and the newest successful one of each kind of source, with its Revision | They say what the source last gave |
+| The newest successful build of a change in flight in an Environment before it, all the way up the `promotion.from` chain, with its Revision. In flight are a promotion that has not ended, one that stopped and may be retried, the last complete one, and what the first Environment of the chain built last | An Environment promotes the build it made of a change once those before it completed the change, however many newer builds it has by then |
+| The Revisions of the Environment's own promotions in these states, those an unfinished Rollout moves between, and the rollback targets | A Rollout, a retry, a rollback or a Cluster the Environment gains may deliver them |
+| The digests Nodes report as active or Last-Known-Good | Nodes run them |
+
+What Nodes report is whole only once the [reconnect grace](#replica-roles) of 5 minutes (target) after a replica loss or a new leader passed, so no Revision is deleted before that.
 
 ### Revision signing and verification
 
@@ -558,7 +632,7 @@ Ruralz Console, at `/console` on 8090, calls only the public REST API, so RBAC i
 | Bundle editor | Files, live diagnostics, diff | Submit write-back | viewer | editor |
 | Plugins | Digest, ABI, Phases, Capabilities, signatures | None | viewer | None |
 | Audit log | Entries, chain verification | Export | auditor | auditor |
-| Access | Users, role bindings, API tokens | Create, bind, revoke | admin | admin |
+| Access | Users with their commit signing keys, role bindings, API tokens | Create, bind, register or remove a signing key, revoke | admin | admin |
 | Settings | Git source, anchor sets, keys, replicas, Control Store version, restore hold, backups | Rotate key, upload anchor set, join token, transfer leadership, remove voter, finalize, confirm the restore hold, backup | viewer | admin; remove voter, finalize, confirm: step-up; anchor set: security-admin |
 
 A user's navigation holds the screens their roles may read, and an address beyond them says which role it needs. An action that their roles do not grant is left out or disabled with its reason, and so is one that the current state would refuse, such as removing the leader, so nobody learns it from a failure. The rules are the [operation registry's](#api-summary), through the OpenAPI document, and Ruralz Control enforces them on every request all the same.
@@ -598,7 +672,7 @@ Every replica serves the files that `internal/console` embeds ([Ruralz Console a
 
 Roles are built in and bound globally, per Environment or per Cluster; anything not granted is denied, and the Act column assigns actions. `operator`, `editor` and `security-admin` include `viewer`; `admin` includes those and `auditor`; no role includes `approver`. Names follow [Security and identity](08-security-and-identity.md), which keeps the audit log from `viewer`.
 
-Approvers cannot approve a change they authored, committed, wrote back, pushed, started or requested (`RZ-CP-007`, audited); nobody edits their own bindings. Under `requireApproval`, commit authorship comes only from a verified commit signature whose key is registered to a Ruralz Console user, or from forge adapter merge metadata (OQ-control-plane-and-gitops-7). A commit without a verified signature needs two distinct approvers, so a spoofed email can neither grant nor block an approval.
+Approvers cannot approve a change they authored, committed, wrote back, pushed, started or requested (`RZ-CP-007`, audited); nobody edits their own bindings. Under `requireApproval`, [commit authorship](#commit-authorship) comes only from a verified commit signature whose key is registered to a Ruralz Console user, or from forge adapter merge metadata (OQ-control-plane-and-gitops-7). A commit without a verified signature needs two distinct approvers, so a spoofed email can neither grant nor block an approval.
 
 Planned (M2): local accounts with PBKDF2-HMAC-SHA-256 at 600,000 iterations (target), passing gate G3 ([Tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)), lockout and TOTP, mandatory for `admin`, `security-admin` and `approver` (OQ-control-plane-and-gitops-21), with step-up for approvals, reverts, trust uploads, revocation entries, voter removal and Access changes. CI uses scoped, expiring API tokens. Sessions are same-site cookies with CSRF protection, lasting 8 hours (target), and Ruralz Console ends one after 30 idle minutes (target) ([Using Ruralz Console](#using-ruralz-console)). Replicas read roles and revocations from replicated state per request, applying revocations within 1 s (target). OIDC and SAML SSO is Planned (M5), per TB-6 (OQ-tech-stack-and-libraries-19), in the one build (P1).
 
@@ -640,7 +714,7 @@ Production runs three voters, or five to survive two failures (target); etcd rec
 
 8092 rejects Node CA certificates, and 8091 peer certificates. A peer certificate names its role and server ID in one URI SAN, `urn:ruralz:replica:<server ID>`, or `urn:ruralz:relay:<server ID>` for a relay, Planned (M4), beside its advertised host; a certificate without exactly one such SAN opens no class. CA keys are encrypted in the Control Store under the key-encryption key, whichever `signer.driver` holds the online key. `ruralz control serve` on an empty Control Store generates the CAs or loads supplied ones; `ruralz control join` redeems a one-time `admin` token in `Join`, and the leader signs the replica's certificate and records a pending member. The leader adds it as a non-voter on its first 8092 connection, its first status report, and promotes it to voter once a report's applied index reaches the leader's commit index, so quorum never counts a stopped replica. Every replica reports to the leader over the status-forwarding class every 5 s (target), at start, when the leader changes and after a forced snapshot. Every replica refuses a revoked server ID on 8092; once it knows the membership, it also refuses one that is neither a member nor pending, while a replica that joined admits any unrevoked replica certificate until the leader's state reaches it.
 
-Every certificate here is ECDSA P-256, the CAs valid 10 years (target). A replica's data directory, `RURALZ_DATA_DIR`, holds beside the Control Store its server ID, a ULID, in `server-id`; its advertised peer address in `advertise`; the peer a joined replica reports to until it knows the leader in `join-peer`; and its local keys and certificates in `peer/`, with the peer CA, `server/` and `api/`, each key a PKCS #8 file readable only by its user that never leaves the host. The first `serve` of an empty data directory needs `RURALZ_ADVERTISE`, generates its server ID and, as the first leader, generates the three CAs or loads those `ca.*` names, each committed with its audit entry `control.ca.created`, then issues its own certificates; later serves read the server ID and the address from the data directory, whose peer certificate must name them.
+Every certificate here is ECDSA P-256, the CAs valid 10 years (target). A replica's data directory, `RURALZ_DATA_DIR`, holds beside the Control Store its server ID, a ULID, in `server-id`; its advertised peer address in `advertise`; the peer a joined replica reports to until it knows the leader in `join-peer`; its local keys and certificates in `peer/`, with the peer CA, `server/` and `api/`, each key a PKCS #8 file readable only by its user that never leaves the host; and in `git/` the tracked branches a leader fetched, which any leader fetches anew. The first `serve` of an empty data directory needs `RURALZ_ADVERTISE`, generates its server ID and, as the first leader, generates the three CAs or loads those `ca.*` names, each committed with its audit entry `control.ca.created`, then issues its own certificates; later serves read the server ID and the address from the data directory, whose peer certificate must name them.
 
 The leader issues each replica's 8092 peer certificate, its 8091 server certificate and, without `api.tlsCertFile`, its 8090 certificate, for keys the replica generated, naming the address the membership records for it, never one the replica asks for. A replica renews each at two thirds of its validity over the status-forwarding class, the leader its own directly.
 
@@ -707,7 +781,7 @@ The conditions read committed state: each status report carries the replica's bi
 
 The REST API on 8090 is versioned under `/api/v1/` and published as OpenAPI; Ruralz Console, the CLI, CI and provisioning use it. Requests carry a session cookie or API token; errors carry `RZ-CP` or `RZ-CFG` codes. Reads need `viewer`.
 
-Resources are `environments` and `clusters` (read only), `promotions`, `revisions` (content, diff, the Bundle resources inside a Revision by kind and name, a `digestPrefix` lookup returning at most 2 matches, push by `editor`), `rollouts`, `nodes`, `enrollment-tokens`, `trust`, `revocations`, `drift`, `audit`, `changes` (write-back), `replicas`, `control-store`, `access`, `backup` and `hooks/git` (HMAC). Write roles match the Ruralz Console Act column; `audit`, `access`, `backup`, `revocations`, `control-store` and `replicas`, its health excepted, also need that role for reads. Operations the sections above add:
+Resources are `environments` and `clusters` (read only), `sources` (read only: the tracked branches with the state of their last fetch, and how the Environment and Cluster definitions stand), `promotions`, `revisions` (content, diff, the Bundle resources inside a Revision by kind and name, a `digestPrefix` lookup returning at most 2 matches, push by `editor`), `rollouts`, `nodes`, `enrollment-tokens`, `trust`, `revocations`, `drift`, `audit`, `changes` (a Bundle's files, validation of an edit, write-back), `replicas`, `control-store`, `access`, `backup` and `hooks/git` (HMAC). Write roles match the Ruralz Console Act column; `audit`, `access`, `backup`, `revocations`, `control-store` and `replicas`, its health excepted, also need that role for reads. Operations the sections above add:
 
 | Operation | Effect | Role |
 |---|---|---|
@@ -740,6 +814,7 @@ The operation registry names every operation `<resource>.<verb>`: the `operation
 | `access.get` | `GET /api/v1/access` | `admin` | No | Local |
 | `access.users.create`, `access.users.delete` | `POST /api/v1/access/users`, `DELETE /api/v1/access/users/{name}` | `admin`; create also the bootstrap credential | Yes | Leader |
 | `access.enroll` | `POST /api/v1/access/enroll` | None: the enrollment token | No | Leader |
+| `access.signing-keys.create`, `access.signing-keys.delete` | `POST /api/v1/access/users/{name}/signing-keys`, `DELETE /api/v1/access/users/{name}/signing-keys/{id}` | `admin` | Yes | Leader |
 | `access.bindings.create`, `access.bindings.delete` | `POST /api/v1/access/bindings`, `DELETE /api/v1/access/bindings/{id}` | `admin` | Yes | Leader |
 | `access.tokens.create`, `access.tokens.delete` | `POST /api/v1/access/tokens`, `DELETE /api/v1/access/tokens/{id}` | `admin` | Yes | Leader |
 | `audit.list`, `audit.verify`, `audit.export` | `GET /api/v1/audit`, `/api/v1/audit/verify`, `/api/v1/audit/export` | `auditor` | No | Local |
@@ -757,8 +832,16 @@ The operation registry names every operation `<resource>.<verb>`: the `operation
 | `trust.anchor-sets.create`, `trust.root-links.create` | `POST /api/v1/trust/anchor-sets`, `POST /api/v1/trust/root-links` | `security-admin` | Yes | Leader |
 | `session.get` | `GET /api/v1/session`: who the request acts as, with the grants in effect, an API token's operation scope and the credential's end | Any session or API token | No | Local |
 | `replicas.health` | `GET /api/v1/replicas/health` | `viewer` | No | Leader |
+| `sources.list` | `GET /api/v1/sources` | `viewer` | No | Leader |
+| `hooks.git` | `POST /api/v1/hooks/git` | None: the webhook's HMAC | No | Leader |
+| `changes.files`, `changes.file` | `GET /api/v1/changes/files`, `GET /api/v1/changes/file` | `viewer` | No | Leader |
+| `changes.validate` | `POST /api/v1/changes/validate` | `viewer`; its online checks `editor` | No | Leader |
+| `changes.create` | `POST /api/v1/changes` | `editor` | No | Leader |
+| `revisions.push` | `POST /api/v1/revisions` | `editor` | No | Leader |
 
 An operation on an Environment, a Cluster or what belongs to one is scoped: a role bound to that Environment, to that Cluster or globally grants it, an Environment's binding covers its Clusters, and a list answers only what the caller's roles cover. Every other operation needs its role globally. Naming a Cluster that does not exist in an operation on `revocations` is 404 for a role bound globally; every other role gets the `RZ-CP-007` of a Cluster it does not cover. A problem document's status follows its code: 400 for `RZ-CP-025`, or 404 when what the request names does not exist and 409 when what it creates exists or has no room; 401 for `RZ-CP-026` and `RZ-CP-018`; 403 for `RZ-CP-007`; 409 when the current state refuses the request (`RZ-CP-005`, `RZ-CP-006`, `RZ-CP-008`, `RZ-CP-009`, `RZ-CP-012`, `RZ-CP-016`, `RZ-CP-017`, `RZ-CP-019`, `RZ-CP-021`, `RZ-CP-022` and `RZ-CP-023`); 422 for refused content, `RZ-CP-024` and `RZ-CFG` codes, with the `diagnostics` of `ruralz bundle validate --format json`; 502 for `RZ-CP-011`; 503 for `RZ-CP-004`, `RZ-CP-010` with `Retry-After`, `RZ-CP-013`, `RZ-CP-014` and `RZ-CP-020`; and 500 otherwise.
+
+A request's body holds at most 1 MiB, 96 MiB for `revisions.push`, 8 MiB for `changes.*` and 25 MiB for `hooks.git`, the most GitHub sends (target) ([source](https://docs.github.com/en/webhooks/webhook-events-and-payloads#payload-cap)), and arrives within 2 minutes (target); a longer one is 413 and a later one 400, both `RZ-CP-025`. The leader holds at most 192 MiB of bodies with source files at a time (target) and answers one that does not fit `RZ-CP-010`.
 
 Requests authenticate with a session cookie, an API token or the bootstrap credential as a bearer token. Creating an account answers with its enrollment token, `rzenroll1.` followed by the base64url of 32 random bytes, stored as its hash and valid 1 hour (target), and the account's person redeems it once at `POST /api/v1/access/enroll` with a password of their own, receiving the TOTP enrollment URI in that answer only, so an account's creator never knows its credentials; an account that has not enrolled cannot sign in, and one whose token expired is deleted and created again. A session starts at `POST /api/v1/session` with the user, password and a TOTP code: its cookie `ruralz-session`, 32 random bytes stored as a SHA-256 hash, is `HttpOnly`, `Secure` and `SameSite=Strict` and lasts 8 hours (target), and every write the session makes echoes the `ruralz-csrf` cookie, derived from the session, in `X-Ruralz-CSRF`, else `RZ-CP-007`. Ten sign-in failures within 10 minutes (target) for one user or one source address lock that key for 10 minutes (target), and every refused sign-in reads alike, naming no failed factor; an attempt refused while locked counts `ruralz_control_auth_failures_total`, and the leader audits each minute's failures in one `session.failed` entry. An API token is `rzapi1.<id>.<secret>`, stored as the secret's hash, issued by an `admin` for one user with a subset of that user's bindings that the issuer holds too, so no token carries `approver` for an issuer without it, which shrink with the user's, and optionally an operation scope; it lives 1 to 365 days, 90 by default (target), and only a token scoped to the replacement Job's operations, reading the trust root, minting a join token and removing a voter, may never expire. A session or token whose user no longer exists admits nothing. An operation that needs step-up takes a fresh TOTP code of the acting user, each code accepted once, in `X-Ruralz-TOTP`; without a valid one the answer is `RZ-CP-007` with `stepUp: true`, and a token scoped to voter removal stands in for that operation's step-up, as the replacement Job's does, while every other step-up holds for tokens too. Errors are problem documents whose `requestId` the `X-Request-Id` header also carries; a missing or failed credential is 401 `RZ-CP-026` and an invalid request 400 `RZ-CP-025`, 404 for an unknown resource, 409 for one that exists.
 

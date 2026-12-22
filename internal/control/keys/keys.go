@@ -301,6 +301,18 @@ func (c *Custodian) RootChain() (signed.RootChain, []signed.Envelope, bool, erro
 	return st.chain.Chain, st.chain.Links, st.hasChain, nil
 }
 
+// AcceptedAnchorSet returns the accepted anchor set's content, and false
+// before one is accepted. Its Plugin trust policy is the one Nodes verify
+// under (docs/architecture/04-control-plane-and-gitops.md "Revision signing
+// and verification").
+func (c *Custodian) AcceptedAnchorSet() (signed.AnchorSet, bool, error) {
+	st, err := c.read()
+	if err != nil || st.set == nil {
+		return signed.AnchorSet{}, false, err
+	}
+	return *st.set, true, nil
+}
+
 // AcceptRootLink verifies a root link against the chain and stores the
 // chain it extends; a refused link is RZ-CP-024.
 func (c *Custodian) AcceptRootLink(ctx context.Context, link signed.Envelope, audit []byte) error {

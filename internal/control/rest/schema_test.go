@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
@@ -22,8 +24,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
+	"github.com/ravindu-rev/ruralz/internal/control/gitops"
+	"github.com/ravindu-rev/ruralz/internal/control/gitsig"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	revocations "github.com/ravindu-rev/ruralz/internal/control/revocation"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -46,6 +52,27 @@ type schemaType struct {
 	read    func(body []byte) error
 }
 
+// readPush decodes a push as revisions.push does.
+func readPush(body []byte) error {
+	_, done, err := (&Server{}).receivePush(&request{r: httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)), op: Operation{MaxBody: maxPushBody}})
+	if err == nil {
+		done()
+	}
+	return err
+}
+
+// readChange returns the decoder of an edit for the operation that knows
+// one more member.
+func readChange(known string) func(body []byte) error {
+	return func(body []byte) error {
+		_, done, err := (&Server{}).receiveChange(&request{r: httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)), op: Operation{MaxBody: maxEditBody}}, known)
+		if err == nil {
+			done()
+		}
+		return err
+	}
+}
+
 // readItem decodes what a revocation entry revokes, as revocations.create
 // does.
 func readItem(body []byte) error {
@@ -65,18 +92,27 @@ func schemaTypes() map[string]schemaType {
 	full.Hint, full.Environment = "did you mean match?", "prod"
 	full.Related = []diag.Related{{Location: full.Location, Message: "declared in"}, {}}
 	type object = map[string]any
+	digest, commit := controlstore.Sum(nil).String(), strings.Repeat("0", 40)
+	files := []any{object{"path": "a.yaml", "text": "a: 1"}, object{"path": "b.wasm", "base64": "AGFzbQ=="}}
+	edits := append(slices.Clone(files), object{"path": "c.yaml", "delete": true})
 	const issuer, instant, hash = "https://idp.example", "2026-12-01T12:00:00Z", "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	return map[string]schemaType{
-		"Access":             {value: access.View{}},
-		"AnchorSet":          {value: signed.AnchorSet{}},
-		"AuditEntry":         {value: entryView{}},
-		"AuditRecord":        {value: audit.Entry{}},
-		"Backup":             {value: backup.Record{}},
-		"BackupPage":         {value: backupPage{}},
-		"Binding":            {value: access.Binding{}},
-		"BindingRequest":     {value: bindingRequest{}, request: true},
+		"Access":         {value: access.View{}},
+		"AnchorSet":      {value: signed.AnchorSet{}},
+		"AuditEntry":     {value: entryView{}},
+		"AuditRecord":    {value: audit.Entry{}},
+		"Backup":         {value: backup.Record{}},
+		"BackupPage":     {value: backupPage{}},
+		"Binding":        {value: access.Binding{}},
+		"BindingRequest": {value: bindingRequest{}, request: true},
+		"BundleFiles":    {value: bundleFiles{}},
+		"ChangeRequest": {request: true, read: readChange("message"), forms: []any{
+			object{"environment": "prod", "base": commit, "files": edits, "message": "raise the limit"},
+		}},
+		"CheckedChange":      {value: checkedChange{}},
 		"ControlStore":       {value: controlStoreView{}},
 		"Diagnostic":         {forms: []any{least, full}},
+		"Diagnostics":        {forms: []any{[]diag.Diagnostic{}, []diag.Diagnostic{least, full}}},
 		"Enrolled":           {value: enrollAnswer{}},
 		"EnrollRequest":      {value: enrollRequest{}, request: true},
 		"Grant":              {value: access.Grant{}},
@@ -86,6 +122,8 @@ func schemaTypes() map[string]schemaType {
 		"OnlineKey":          {value: signed.OnlineKey{}},
 		"Principal":          {value: principalView{}},
 		"Problem":            {value: problemDoc{}},
+		"PushRequest":        {request: true, read: readPush, forms: []any{object{"environment": "prod", "digest": digest, "files": files}}},
+		"PushedRevision":     {value: pushedRevision{}},
 		"ReplicaHealth":      {value: healthView{}},
 		"RestoreHold":        {value: backup.Hold{}},
 		"RestoreHoldState":   {value: holdView{}},
@@ -102,6 +140,8 @@ func schemaTypes() map[string]schemaType {
 		"Session":           {value: sessionAnswer{}},
 		"SessionRequest":    {value: sessionRequest{}, request: true},
 		"Signed":            {value: signed.Envelope{}, request: true},
+		"SigningKeyRequest": {value: signingKeyRequest{}, request: true},
+		"Sources":           {value: sourceList{}},
 		"Token":             {value: access.Token{}},
 		"TokenIssued":       {value: tokenAnswer{}},
 		"TokenRequest":      {value: tokenRequest{}, request: true},
@@ -110,7 +150,11 @@ func schemaTypes() map[string]schemaType {
 		"UnsignedAnchorSet": {value: signed.UnsignedAnchorSet{}},
 		"UserCreated":       {value: userAnswer{}},
 		"UserRequest":       {value: userRequest{}, request: true},
-		"Verification":      {value: verification{}},
+		"ValidateRequest": {request: true, read: readChange("online"), forms: []any{
+			object{"environment": "prod", "base": commit, "files": edits, "online": true}, object{"environment": "prod"},
+		}},
+		"Verification": {value: verification{}},
+		"WriteBack":    {value: fleet.WriteBack{}},
 		"AuditPage": {value: struct {
 			Entries []entryView `json:"entries"`
 			Next    string      `json:"next,omitempty"`
@@ -118,6 +162,7 @@ func schemaTypes() map[string]schemaType {
 		"Replicas": {value: struct {
 			Replicas []replicaView `json:"replicas"`
 		}{}},
+		"changes.file 200":           {value: fileContent{}},
 		"control-store.confirm 200":  {value: confirmAnswer{}},
 		"control-store.finalize 200": {value: finalizeAnswer{}},
 	}
@@ -854,9 +899,15 @@ func TestOpenAPIRoleIncludes(t *testing.T) {
 func TestOpenAPILimits(t *testing.T) {
 	bounds := found(requested(document(t)), "minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "default", "x-ruralz-operations")
 	for _, d := range valueDiffs(bounds, map[string]any{
+		"ChangeRequest/properties/files/maxItems":           gitops.MaxFiles,
+		"ChangeRequest/properties/files/minItems":           1,
+		"ChangeRequest/properties/message/minLength":        1,
+		"CommitID/pattern":                                  "^[0-9a-f]{40}$",
+		"Digest/pattern":                                    "^sha256:[0-9a-f]{64}$",
 		"EnrollRequest/properties/password/maxLength":       access.MaxPassword,
 		"EnrollRequest/properties/password/minLength":       access.MinPassword,
 		"Fingerprint/pattern":                               "^sha256:[0-9a-f]{64}$",
+		"PushRequest/properties/files/maxItems":             gitops.MaxFiles,
 		"RevocationRequest/properties/reason/maxLength":     revocations.MaxReason,
 		"RevocationRequest/properties/reason/minLength":     1,
 		"RevokedAPIKey/properties/hash/pattern":             "^[sS][hH][aA]256:[0-9a-fA-F]{64}$",
@@ -881,11 +932,13 @@ func TestOpenAPILimits(t *testing.T) {
 		"RevokedUser/properties/username/minLength":         1,
 		"Scope/properties/name/maxLength":                   access.MaxScopeName,
 		"SessionRequest/properties/totp/pattern":            fmt.Sprintf("^[0-9]{%d}$", access.TOTPDigits),
+		"SigningKeyRequest/properties/publicKey/maxLength":  gitsig.MaxKeyBytes,
 		"TokenRequest/properties/days/default":              access.DefaultTokenDays,
 		"TokenRequest/properties/days/maximum":              access.MaxTokenDays,
 		"TokenRequest/properties/days/minimum":              access.MinTokenDays,
 		"TokenRequest/properties/never/x-ruralz-operations": access.AutomationOperations(),
-		"UserRequest/properties/name/pattern":               access.UserNamePattern,
+		"UserRequest/properties/name/pattern":               access.UserNamePattern, "ValidateRequest/properties/files/maxItems": gitops.MaxFiles,
+		"ValidateRequest/properties/online/default": false,
 	}) {
 		t.Error(d)
 	}
@@ -906,7 +959,9 @@ func TestOpenAPIEnums(t *testing.T) {
 		"components/schemas/RestoreHold/properties/reason/enum":                                 []string{backup.HoldReasonRestore, backup.HoldReasonRebuild},
 		"components/schemas/RevocationType/enum":                                                []revocation.Type{revocation.TypeJWT, revocation.TypeSubject, revocation.TypeKey, revocation.TypeAPIKey, revocation.TypeBasic, revocation.TypeCertificate},
 		"components/schemas/Role/enum":                                                          access.Roles(),
-		"components/schemas/Scope/properties/kind/enum":                                         []string{access.ScopeGlobal, access.ScopeEnvironment, access.ScopeCluster},
+		"components/schemas/Scope/properties/kind/enum":                                         []string{access.ScopeGlobal, access.ScopeEnvironment, access.ScopeCluster}, "components/schemas/SigningKey/properties/kind/enum": []string{gitsig.KindSSH, gitsig.KindOpenPGP},
+		"components/schemas/Source/properties/kind/enum":                               []fleet.SourceKind{fleet.SourceGit, fleet.SourcePush, fleet.SourceCRD},
+		"components/schemas/Sources/properties/definitions/items/properties/kind/enum": []fleet.SourceKind{fleet.SourceGit, fleet.SourceCRD},
 	}) {
 		t.Error(d)
 	}

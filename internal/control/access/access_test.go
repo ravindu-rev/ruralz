@@ -382,11 +382,14 @@ func TestDeleteUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := r.d.CreateSigningKey(t.Context(), "alice", sshKey(t), admin()); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.d.DeleteUser(t.Context(), "alice", admin()); err != nil {
 		t.Fatal(err)
 	}
 	v, _ := r.d.List()
-	if len(v.Users) != 0 || len(v.Bindings) != 0 || len(v.Tokens) != 0 {
+	if len(v.Users) != 0 || len(v.Bindings) != 0 || len(v.Tokens) != 0 || len(v.SigningKeys) != 0 {
 		t.Errorf("left behind %+v", v)
 	}
 	if _, err := r.d.AuthenticateSession(cookie); err == nil {

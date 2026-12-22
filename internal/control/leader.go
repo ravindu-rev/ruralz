@@ -26,6 +26,7 @@ import (
 )
 
 // leaderLoop runs the leader's own work for each term this replica leads.
+// The leader series restart with a term and stop with it.
 func (r *replica) leaderLoop(ctx context.Context) {
 	for {
 		lead, err := r.store.AwaitLeadership(ctx)
@@ -33,6 +34,10 @@ func (r *replica) leaderLoop(ctx context.Context) {
 			return
 		}
 		term, cancel := context.WithCancel(ctx)
+		// They restart before the work that records into them.
+		if err := r.rt.Meter().Lead(catalog.ControlLeaderFamilies()...); err != nil {
+			r.log.ErrorContext(ctx, "leader series", slog.String(catalog.KeyError, err.Error()))
+		}
 		var wg sync.WaitGroup
 		wg.Go(func() { r.leaderWork(term) })
 		wg.Go(func() { r.auditServices(term) })
@@ -43,6 +48,7 @@ func (r *replica) leaderLoop(ctx context.Context) {
 		}
 		cancel()
 		wg.Wait()
+		_ = r.rt.Meter().Unlead(catalog.ControlLeaderFamilies()...)
 	}
 }
 

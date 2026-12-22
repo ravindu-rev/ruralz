@@ -61,6 +61,7 @@ func resources() []resource {
 		documentResource(), sessionResource(), accessResource(), auditResource(), replicasResource(), controlStoreResource(), backupResource(),
 		trustResource(),
 		revocationsResource(),
+		revisionsPushResource(), changesResource(), hooksResource(), sourcesResource(),
 	}
 }
 

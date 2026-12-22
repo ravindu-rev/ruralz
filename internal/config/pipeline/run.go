@@ -6,6 +6,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -39,6 +40,13 @@ type Request struct {
 	// Online runs the online stage after the digest (Online): ruralz
 	// bundle build unless --offline, ruralz bundle validate --online.
 	Online bool
+	// Levels is the schema level to render at per apiVersion, for Ruralz
+	// Control, which renders at the levels of its Control Store version
+	// (docs/engineering/04-release-versioning-and-compatibility.md "Ruralz
+	// Control upgrades"). A field above its level is RZ-CFG-024, set to its
+	// default or not. An apiVersion it leaves out renders at the binary's
+	// own level.
+	Levels map[string]int
 }
 
 // Result is one run of the pipeline.
@@ -96,7 +104,7 @@ func (p *Pipeline) Run(ctx context.Context, req Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.afterLoad(ctx, lres, nil, input{render: req.Render, online: req.Online})
+	return p.afterLoad(ctx, lres, nil, input{render: req.Render, online: req.Online, levels: req.Levels})
 }
 
 // input is what the stages after the load need beside the resources.
@@ -108,6 +116,7 @@ type input struct {
 	text      func(tree.FileID) ([]byte, bool)
 	render    bool
 	online    bool
+	levels    map[string]int
 	// loadFailed holds the resources an error of stages A to E names,
 	// which stage F does not validate.
 	loadFailed map[tree.ID]bool
@@ -185,6 +194,9 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 			return
 		}
 		found[i], served[i] = p.views.ValidateWith(rs[i], in.files, schemaview.Options{MaxDiagnostics: p.limits.MaxDiagnostics, Yield: w.yield})
+		if served[i] && !found[i].HasErrors() && in.levels != nil {
+			found[i] = append(found[i], p.newerFields(rs[i], in.files, in.levels)...)
+		}
 	}); err != nil {
 		return err
 	}
@@ -298,9 +310,19 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	}
 
 	// Stages L and M: the ruralz.canonical.v1 content and its digest.
-	rev, err := p.encoder.Encode(ctx, b, canonical.Options{Level: p.hub.Level(), Workers: p.workers, Now: p.now, YieldAfter: p.yieldAfter})
+	rev, level, err := p.encoder.EncodeLevel(ctx, b, canonical.Options{Level: levelOf(in.levels, p.hub), Workers: p.workers, Now: p.now, YieldAfter: p.yieldAfter})
 	if err != nil {
 		return fmt.Errorf("pipeline: stage L: %w", err)
+	}
+	if limit := p.limits.MaxSourceBytes; int64(len(rev.Content)) > limit {
+		// A Node accepts no larger Snapshot, and no larger content again
+		// from its Last-Known-Good.
+		keep.add(stageL, 0, diag.List{{
+			Code: CodeLimit, Severity: diag.SeverityError,
+			Message: "the canonical encoding of the Bundle has " + strconv.Itoa(len(rev.Content)) + " bytes, which passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
+		}})
+		res.Diagnostics = keep.result()
+		return nil
 	}
 	if in.isCanonical {
 		if d, differs := recomputed(rev.Content, in.canonical, in.canonicalText, rs, in.files); differs {
@@ -309,7 +331,7 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 			return nil
 		}
 	}
-	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Secrets: vres.Secrets, CEL: uses, Engines: engines}
+	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Level: level, Secrets: vres.Secrets, CEL: uses, Engines: engines}
 	res.Rendered = rendered
 	if in.online {
 		ds, err := p.Online(ctx, res.Validated)

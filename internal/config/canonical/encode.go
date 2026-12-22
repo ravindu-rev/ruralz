@@ -40,10 +40,12 @@ const maxEncodeDepth = jsonval.MaxDepthLimit
 
 // Options configures Encoder.Encode.
 type Options struct {
-	// Level is the schema level to render at. It must equal the index's
-	// level (schemaidx.Index.Level, 0 for every M1 schema), the only level
-	// this release renders; other levels are the extension point for
-	// rendering at a pinned level.
+	// Level is the schema level to render at, from 0 to the index's
+	// (schemaidx.Index.Level). A lower level gives the content a release of
+	// that level gives: a field above it holds its default and is left out
+	// (docs/engineering/04-release-versioning-and-compatibility.md "Ruralz
+	// Control upgrades"). The pipeline refuses a Bundle that sets one, so a
+	// tree that still does is ErrEncode.
 	Level int
 	// Workers is the number of goroutines that encode resources; less than
 	// 1 means 1 and more than 256 means 256, and an encode never runs more
@@ -95,8 +97,16 @@ type item struct {
 // ctx's or wraps ErrEncode: the trees hold a value with no canonical
 // form, which stage F and G never hand over.
 func (e *Encoder) Encode(ctx context.Context, b *hub.Bundle, opt Options) (revision.Revision, error) {
+	rev, _, err := e.EncodeLevel(ctx, b, opt)
+	return rev, err
+}
+
+// EncodeLevel is Encode that also returns the lowest schema level that
+// serves the content: the highest x-ruralz-since of a field it writes, 0
+// when it writes none.
+func (e *Encoder) EncodeLevel(ctx context.Context, b *hub.Bundle, opt Options) (revision.Revision, int, error) {
 	if b == nil {
-		return revision.Revision{}, fmt.Errorf("%w: no Bundle", ErrEncode)
+		return revision.Revision{}, 0, fmt.Errorf("%w: no Bundle", ErrEncode)
 	}
 	y := e.newYielder(opt)
 	defer e.done(y)
@@ -119,7 +129,8 @@ func (e *Encoder) EncodeResources(ctx context.Context, rs []tree.Resource, opt O
 		y.charge(siteItem, 1)
 		items[i] = item{id: rs[i].ID, root: rs[i].Root}
 	}
-	return e.encode(ctx, items, opt, y)
+	rev, _, err := e.encode(ctx, items, opt, y)
+	return rev, err
 }
 
 // newYielder returns the yield timer of one goroutine of an encode.
@@ -167,16 +178,17 @@ func (e *Encoder) resourceSchema(kind string) *schemaidx.Node {
 
 // encode writes items on the goroutines of the call: the calling one,
 // whose yield timer is y, and, when the work is split, one per writer,
-// each with its own timer.
-func (e *Encoder) encode(ctx context.Context, items []item, opt Options, y *yielder) (revision.Revision, error) {
+// each with its own timer. It returns the content and the level that
+// serves it.
+func (e *Encoder) encode(ctx context.Context, items []item, opt Options, y *yielder) (revision.Revision, int, error) {
 	if err := ctx.Err(); err != nil {
-		return revision.Revision{}, err
+		return revision.Revision{}, 0, err
 	}
-	if opt.Level != e.level() {
-		return revision.Revision{}, fmt.Errorf("%w: schema level %d is not served; this release renders level %d", ErrEncode, opt.Level, e.level())
+	if opt.Level < 0 || opt.Level > e.level() {
+		return revision.Revision{}, 0, fmt.Errorf("%w: schema level %d is not served; this release renders levels 0 to %d", ErrEncode, opt.Level, e.level())
 	}
 	if err := e.order(items, y); err != nil {
-		return revision.Revision{}, err
+		return revision.Revision{}, 0, err
 	}
 	workers := workerCount(opt.Workers)
 	chunks := chunkCount(len(items), workers)
@@ -221,7 +233,14 @@ func (e *Encoder) encode(ctx context.Context, items []item, opt Options, y *yiel
 		}
 	}
 	if err != nil {
-		return revision.Revision{}, err
+		return revision.Revision{}, 0, err
+	}
+	needs := 0
+	for wk := range ws {
+		needs = max(needs, ws[wk].needs)
+	}
+	if needs > opt.Level {
+		return revision.Revision{}, 0, fmt.Errorf("%w: a field of schema level %d is set in a Bundle rendered at level %d", ErrEncode, needs, opt.Level)
 	}
 	var content []byte
 	if chunks == 1 {
@@ -244,7 +263,7 @@ func (e *Encoder) encode(ctx context.Context, items []item, opt Options, y *yiel
 		}
 		content = append(content, trailer...)
 	}
-	return revision.Revision{Digest: sum(content, y), Content: content}, nil
+	return revision.Revision{Digest: sum(content, y), Content: content}, needs, nil
 }
 
 // compareItems orders resources by kind (hub.KindOrder), then by name
@@ -347,13 +366,15 @@ func encodeError(id string, err error) error {
 
 // writer is the RFC 8785 writer over value trees. One writer is owned by
 // one goroutine; order is the stack of member sort scratch, y the
-// goroutine's yield timer (nil for none), and defaults the canonical
-// bytes of the default of each since position met, encoded once per
-// writer (schema nodes are immutable).
+// goroutine's yield timer (nil for none), defaults the canonical bytes of
+// the default of each since position met, encoded once per writer (schema
+// nodes are immutable), and needs the highest x-ruralz-since of a member
+// it wrote.
 type writer struct {
 	order    []int
 	y        *yielder
 	defaults map[*schemaidx.Node][]byte
+	needs    int
 }
 
 // resource appends one resource object: kind, metadata without the
@@ -541,7 +562,7 @@ func (w *writer) object(dst []byte, n *tree.Node, s *schemaidx.Node, depth int) 
 			return dst, &nodeError{rev: diag.Path{diag.Field(m.Key)}, msg: "member name is not valid UTF-8", err: err}
 		}
 		dst = append(dst, ':')
-		at := len(dst)
+		at, needed := len(dst), w.needs
 		if dst, err = w.value(dst, m.Value, cs, depth+1); err != nil {
 			w.order = w.order[:start]
 			return dst, within(err, diag.Field(m.Key))
@@ -553,7 +574,9 @@ func (w *writer) object(dst []byte, n *tree.Node, s *schemaidx.Node, depth int) 
 				return dst, within(err, diag.Field(m.Key))
 			}
 			if def != nil && bytes.Equal(dst[at:], def) {
-				dst, wrote = dst[:mark], wroteBefore
+				dst, wrote, w.needs = dst[:mark], wroteBefore, needed
+			} else {
+				w.needs = max(w.needs, cs.Since())
 			}
 		}
 	}
@@ -586,10 +609,12 @@ func (w *writer) defaultOf(s *schemaidx.Node, depth int) ([]byte, error) {
 	}
 	var b []byte
 	if def := s.DefaultNode(); def != nil {
+		needed := w.needs
 		var err error
 		if b, err = w.value(nil, def, s, depth); err != nil {
 			return nil, err
 		}
+		w.needs = needed
 	}
 	if w.defaults == nil {
 		w.defaults = make(map[*schemaidx.Node][]byte)
