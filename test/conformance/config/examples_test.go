@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -117,14 +118,45 @@ func TestExamplesMatchDocument(t *testing.T) {
 			t.Errorf("%q in %s shows no file", src.heading, src.doc)
 		}
 	}
-	err := fs.WalkDir(os.DirFS(s.path(examplesDir)), ".", func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && isExampleFile(p) && shown[p] == "" {
-			t.Errorf("examples/%s is in no document section", p)
-		}
-		return err
-	})
+	files, err := shownFiles(os.DirFS(s.path(examplesDir)))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, p := range files {
+		if shown[p] == "" {
+			t.Errorf("examples/%s is in no document section", p)
+		}
+	}
+}
+
+// shownFiles returns the files below examples/ that a document shows
+// (isExampleFile), without what cargo builds into target/, which Git
+// ignores.
+func shownFiles(fsys fs.FS) ([]string, error) {
+	var out []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && d.Name() == "target":
+			return fs.SkipDir
+		case !d.IsDir() && isExampleFile(p):
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// TestShownFiles leaves out what a build of the example Plugins leaves in
+// the checkout, as make lint does before make test.
+func TestShownFiles(t *testing.T) {
+	got, err := shownFiles(fstest.MapFS{
+		"shop/ruralz.yaml": {}, "shop/.ruralzignore": {}, "shop/README.md": {}, "plugins/hmac-auth/plugin.yaml": {},
+		"plugins/target/.rustc_info.json": {}, "plugins/target/release/build/a.json": {},
+	})
+	if want := []string{"plugins/hmac-auth/plugin.yaml", "shop/.ruralzignore", "shop/ruralz.yaml"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("shownFiles = %q, %v, want %q", got, err, want)
 	}
 }
 
