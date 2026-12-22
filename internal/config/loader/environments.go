@@ -4,6 +4,7 @@
 package loader
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -22,9 +23,9 @@ import (
 // lists before "...", so a message stays one short line.
 const maxCycleShown = 4
 
-// Environment is one Environment of an environments file, as a CLI render
-// reads it: the overlay it selects and its variables. Treat it as
-// read-only.
+// Environment is one Environment as a render reads it, of an environments
+// file or, as Ruralz Control applies it, of AppliedEnvironment: the overlay
+// it selects and its variables. Treat it as read-only.
 type Environment struct {
 	// Name is metadata.name.
 	Name string
@@ -34,7 +35,8 @@ type Environment struct {
 	// OverlayExplicit reports that spec.overlay is written, so a missing
 	// directory is RZ-CFG-009 rather than an empty overlay.
 	OverlayExplicit bool
-	// OverlayLocation is where spec.overlay is written.
+	// OverlayLocation is where spec.overlay is written, the zero Location
+	// when no file holds it.
 	OverlayLocation diag.Location
 	// Variables are spec.variables: the only values a render for the
 	// Environment substitutes.
@@ -46,6 +48,22 @@ type Environment struct {
 	Location diag.Location
 
 	fromLocation diag.Location
+}
+
+// AppliedEnvironment returns the Environment name of a spec that passed its
+// checks when it was read, for Request.Selected. overlay is where
+// spec.overlay is written, nil when it is not; a spec that names an overlay
+// but comes from no file has a zero Location there.
+func AppliedEnvironment(name string, spec v1alpha1.EnvironmentSpec, overlay *diag.Location) *Environment {
+	env := &Environment{Name: name, Overlay: cmp.Or(spec.Overlay, name), OverlayExplicit: spec.Overlay != "", Variables: subst.Map{}}
+	if overlay != nil {
+		env.Overlay, env.OverlayExplicit, env.OverlayLocation = spec.Overlay, true, *overlay
+	}
+	maps.Copy(env.Variables, spec.Variables)
+	if spec.Promotion != nil {
+		env.From = spec.Promotion.From
+	}
+	return env
 }
 
 // variableNames returns the names an RZ-CFG-010 hint may suggest.
@@ -255,48 +273,55 @@ func environmentOf(r *tree.Resource, files *tree.FileTable) *Environment {
 	return env
 }
 
-// cycles reports every Environment on a promotion cycle as RZ-CFG-022 at
-// its spec.promotion.from. A chain that only leads into a cycle, or names
-// an Environment the file does not hold, is not a cycle.
+// cycles reports every Environment of the file on a promotion cycle at its
+// spec.promotion.from (PromotionCycles).
 func (e *Environments) cycles(keep *keeper) {
-	const (
-		unseen = iota
-		walking
-		done
-	)
-	state := map[string]int{}
-	for _, start := range e.names {
-		var path []string
-		for cur := start; ; {
-			if state[cur] == done {
-				break
-			}
-			if state[cur] == walking {
-				cycle := path[slices.Index(path, cur):]
-				for i, name := range cycle {
-					env := e.byName[name]
-					keep.add(stepCycles, i, diag.List{{
-						Code: CodeCycle, Severity: diag.SeverityError, Location: env.fromLocation,
-						Resource: &diag.ResourceID{Kind: string(v1alpha1.KindEnvironment), Name: shown(name)},
-						Path:     diag.Path{diag.Field("spec"), diag.Field("promotion"), diag.Field("from")},
-						Message:  "promotion cycle: " + cycleText(cycle, i),
-						Hint:     "promotion.from chains must end at an Environment without a promotion",
-					}})
-				}
-				break
-			}
-			env, ok := e.byName[cur]
-			if !ok || env.From == "" {
-				break
-			}
-			state[cur] = walking
-			path = append(path, cur)
-			cur = env.From
-		}
-		for _, name := range path {
-			state[name] = done
+	from := make(map[string]string, len(e.names))
+	for _, name := range e.names {
+		from[name] = e.byName[name].From
+	}
+	found := PromotionCycles(from)
+	for i, name := range e.names {
+		if d, ok := found[name]; ok {
+			d.Location = e.byName[name].fromLocation
+			keep.add(stepCycles, i, diag.List{d})
 		}
 	}
+}
+
+// PromotionCycles returns the finding about each Environment on a promotion
+// cycle, RZ-CFG-022 without a location, by its name. from holds every
+// Environment with the one it promotes from, "" for none. A chain that only
+// leads into a cycle, or that names an Environment from does not hold, is
+// not a cycle. Whatever defines Environments, a file, a commit or Kubernetes
+// objects, reports a cycle in these words.
+func PromotionCycles(from map[string]string) map[string]diag.Diagnostic {
+	out := map[string]diag.Diagnostic{}
+	walked := make(map[string]string, len(from)) // each Environment, with where its walk began
+	for start := range from {
+		var path []string
+		at := start
+		for ; at != "" && walked[at] == ""; at = from[at] {
+			walked[at] = start
+			path = append(path, at)
+		}
+		// A walk that met itself went around: what it walked since is the
+		// cycle.
+		if at == "" || walked[at] != start {
+			continue
+		}
+		cycle := path[slices.Index(path, at):]
+		for i, name := range cycle {
+			out[name] = diag.Diagnostic{
+				Code: CodeCycle, Severity: diag.SeverityError,
+				Resource: &diag.ResourceID{Kind: string(v1alpha1.KindEnvironment), Name: shown(name)},
+				Path:     diag.Path{diag.Field("spec"), diag.Field("promotion"), diag.Field("from")},
+				Message:  "promotion cycle: " + cycleText(cycle, i),
+				Hint:     "promotion.from chains must end at an Environment without a promotion",
+			}
+		}
+	}
+	return out
 }
 
 // cycleText writes a promotion cycle from member i back to it, listing at

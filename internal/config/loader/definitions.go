@@ -31,6 +31,9 @@ type Definition struct {
 	Spec json.RawMessage
 	// Location is where metadata.name is written.
 	Location diag.Location
+	// Overlay is where an Environment writes spec.overlay, nil when it does
+	// not.
+	Overlay *diag.Location
 }
 
 // Definitions is a checked control/ directory: the Environments and
@@ -109,10 +112,13 @@ func (l *Loader) ReadDefinitions(ctx context.Context, src Source) (*Definitions,
 			}
 			def.Spec = compact.Bytes()
 		}
-		out.list = append(out.list, def)
 		if res.ID.Kind == v1alpha1.KindEnvironment {
-			envs.byName[res.ID.Name] = environmentOf(res, r.files)
+			env := environmentOf(res, r.files)
+			if envs.byName[env.Name] = env; env.OverlayExplicit {
+				def.Overlay = &env.OverlayLocation
+			}
 		}
+		out.list = append(out.list, def)
 	}
 	envs.names = slices.Sorted(maps.Keys(envs.byName))
 	envs.cycles(r.keep)

@@ -6,8 +6,9 @@ package loader
 import (
 	"context"
 	"errors"
-	"io/fs"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -59,6 +60,32 @@ func TestReadDefinitions(t *testing.T) {
 	}
 	if empty := readDefs(t, newLoader(t, Options{}), mapFS(map[string]string{"control/README.md": "none"})); len(empty.All()) != 0 || len(empty.Diagnostics()) != 0 {
 		t.Errorf("a directory without definitions: %+v, %q", empty.All(), texts(empty.Diagnostics()))
+	}
+}
+
+// TestDefinitionsOverlay says where each Environment names its overlay, an
+// empty name included, so that a render for it can point there later.
+func TestDefinitionsOverlay(t *testing.T) {
+	d := readDefs(t, newLoader(t, Options{}), mapFS(map[string]string{
+		"control/environments.yaml": docs(environment("staging", " {}"), environment("prod", "\n  overlay: production"), environment("qa", "\n  overlay: \"\"")),
+		"control/eu.json":           `{"apiVersion": "ruralz/v1alpha1", "kind": "Environment", "metadata": {"name": "eu"}, "spec": {"overlay": "eu"}}`,
+		"control/clusters.yaml":     cluster("eu-1", "eu"),
+	}))
+	wantClean(t, "definitions", d.Diagnostics())
+	got := map[string]string{}
+	for _, def := range d.All() {
+		at := "nowhere"
+		if def.Overlay != nil {
+			at = def.Overlay.File + ":" + strconv.Itoa(def.Overlay.Line) + ":" + strconv.Itoa(def.Overlay.Column)
+		}
+		got[string(def.Kind)+"/"+def.Name] = at
+	}
+	want := map[string]string{
+		"Environment/staging": "nowhere", "Environment/prod": "control/environments.yaml:12:12", "Environment/qa": "control/environments.yaml:19:12",
+		"Environment/eu": "control/eu.json:1:106", "Cluster/eu-1": "nowhere",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the overlays are named at %v, want %v", got, want)
 	}
 }
 
@@ -177,42 +204,4 @@ func TestDefinitionsSourceErrors(t *testing.T) {
 	if _, err := l.ReadDefinitions(ctx, Source{FS: mapFS(map[string]string{"control/a.yaml": "x"}), Path: "control"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: error %v", err)
 	}
-}
-
-// tooLarge is a file system that calls one file too large to read.
-type tooLarge struct {
-	files fstest.MapFS
-	name  string
-}
-
-// tooLargeFile is an open file of tooLarge.
-type tooLargeFile struct{ fs.File }
-
-// Open opens name.
-func (f tooLarge) Open(name string) (fs.File, error) {
-	file, err := f.files.Open(name)
-	if err != nil || name != f.name {
-		return file, err
-	}
-	return tooLargeFile{file}, nil
-}
-
-// Read refuses to read.
-func (tooLargeFile) Read([]byte) (int, error) { return 0, ErrTooLarge }
-
-// TestTooLargeFile reports a file its file system does not load for its
-// size as the limit of the source text, at the file, for a Bundle and for
-// control/.
-func TestTooLargeFile(t *testing.T) {
-	files := minimal()
-	files["routes.yaml"] = "x"
-	files["control/a.yaml"] = "x"
-	l := newLoader(t, Options{})
-	r := load(t, l, tooLarge{mapFS(files), "routes.yaml"})
-	wantTexts(t, "Bundle", r.Diagnostics, "routes.yaml error RZ-CFG-001: the source text passes the limit of 67108864 bytes")
-	d, err := l.ReadDefinitions(t.Context(), Source{FS: tooLarge{mapFS(files), "control/a.yaml"}, Path: "control"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantTexts(t, "control", d.Diagnostics(), "control/a.yaml error RZ-CFG-001: the source text passes the limit of 67108864 bytes")
 }

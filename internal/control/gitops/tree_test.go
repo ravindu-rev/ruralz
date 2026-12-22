@@ -133,9 +133,12 @@ func TestTreeLoads(t *testing.T) {
 		{"a Git LFS pointer", gitserver.Commit{
 			Files: gitserver.Text(map[string]string{"bundle/ruralz.yaml": gatewayDoc, "bundle/routes/big.yaml": pointer}),
 		}, "RZ-CFG-001", "routes/big.yaml"},
+		{"a name that is not UTF-8", gitserver.Commit{
+			Files: gitserver.Text(map[string]string{"bundle/ruralz.yaml": gatewayDoc, "bundle/routes/caf\xe9.yaml": gatewayDoc}),
+		}, "RZ-CFG-001", "routes/caf\uFFFD.yaml"},
 		{"a file over the source limit", gitserver.Commit{
 			Files: map[string][]byte{"bundle/ruralz.yaml": []byte(gatewayDoc), "bundle/big.yaml": bytes.Repeat([]byte("#"), int(loader.DefaultMaxSourceBytes)+1)},
-		}, "RZ-CFG-001", "limit"},
+		}, "RZ-CFG-001", "big.yaml 1 67108865"},
 		{"an Environment", gitserver.Commit{
 			Files: gitserver.Text(map[string]string{"bundle/ruralz.yaml": gatewayDoc, "bundle/env.yaml": "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {}\n"}),
 		}, "RZ-CFG-017", "env.yaml"},

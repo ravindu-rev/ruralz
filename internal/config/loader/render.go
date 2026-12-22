@@ -68,9 +68,14 @@ type Request struct {
 	// Environments is the --environments file; the zero Source is none.
 	Environments Source
 	// Environment is the Environment to render (--env); it needs
-	// Environments. "" renders without an overlay, with Variables.
+	// Environments. "" renders without an overlay, with Variables, unless
+	// Selected is set.
 	Environment string
-	// Variables supplies ${VAR} values when Environment is "": the process
+	// Selected is the Environment to render when it was read before, in
+	// place of Environments and Environment: the definition Ruralz Control
+	// applied (AppliedEnvironment).
+	Selected *Environment
+	// Variables supplies ${VAR} values without an Environment: the process
 	// environment (subst.Environ) of the CLI or of file-mode ruralzd. It is
 	// never read for an Environment. Nil defines no variable.
 	Variables subst.Source
@@ -82,16 +87,19 @@ type Request struct {
 // findings too. An Environment that cannot be used (RZ-CFG-009, or one
 // that failed its checks) stops the load after the Bundle's stages A to C.
 // The error is ErrOptions for an Environment without an environments file
-// or the reverse, ErrSource for a source that cannot be read, or ctx's.
+// or the reverse, and for a selected one beside either, ErrSource for a
+// source that cannot be read, or ctx's.
 func (l *Loader) Load(ctx context.Context, req Request) (*Result, error) {
 	switch {
+	case req.Selected != nil && (req.Environment != "" || !req.Environments.IsZero()):
+		return nil, fmt.Errorf("%w: Environment %s was selected before: it needs no environments file and no name", ErrOptions, strconv.Quote(req.Selected.Name))
 	case req.Environment != "" && req.Environments.IsZero():
-		return nil, fmt.Errorf("%w: Environment %s needs an environments file; reading Environments from Ruralz Control is Planned (M2)", ErrOptions, strconv.Quote(req.Environment))
+		return nil, fmt.Errorf("%w: Environment %s needs an environments file", ErrOptions, strconv.Quote(req.Environment))
 	case req.Environment == "" && !req.Environments.IsZero():
 		return nil, fmt.Errorf("%w: an environments file needs an Environment name: load once per Environment", ErrOptions)
 	}
 	var (
-		env   *Environment
+		env   = req.Selected
 		extra *keeper
 	)
 	if req.Environment != "" {

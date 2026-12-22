@@ -262,10 +262,9 @@ func (t *Tree) Open(name string) (fs.File, error) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}
 	return sourcetree.OpenFile(infoOf(e, size), func() ([]byte, error) {
-		b, err := t.object(plumbing.BlobObject, e.hash, loader.DefaultMaxSourceBytes)
-		if isTooLarge(err) {
-			err = loader.ErrTooLarge
-		}
+		// A fetch took no larger object. One over the loader's limit is read
+		// too: the finding about it names the first byte past the limit.
+		b, err := t.object(plumbing.BlobObject, e.hash, t.repo.limits.object)
 		if err != nil {
 			return nil, &fs.PathError{Op: "read", Path: name, Err: err}
 		}

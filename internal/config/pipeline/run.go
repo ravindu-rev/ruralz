@@ -27,9 +27,13 @@ type Request struct {
 	Environments loader.Source
 	// Environment is the Environment to render (--env): its spec.overlay
 	// and spec.variables, never Variables. It needs Environments. ""
-	// renders without an overlay, with Variables.
+	// renders without an overlay, with Variables, unless Selected is set.
 	Environment string
-	// Variables supplies ${VAR} values when Environment is "": the process
+	// Selected is the Environment to render when it was read before, in
+	// place of Environments and Environment: Ruralz Control renders for the
+	// definition it applied (loader.AppliedEnvironment).
+	Selected *loader.Environment
+	// Variables supplies ${VAR} values without an Environment: the process
 	// environment of the CLI or of file-mode ruralzd, read by the binary's
 	// entry point (subst.Environ). Nil defines no variable.
 	Variables subst.Source
@@ -93,13 +97,14 @@ func (r *Result) HasErrors() bool { return r.Diagnostics.HasErrors() }
 // error, so every error of the Bundle comes back in one run.
 //
 // The error is loader.ErrOptions for an Environment without an
-// environments file or the reverse, loader.ErrSource for a source that
-// cannot be read (the CLI exits 2), ctx's, or a fault of the release such
-// as ErrPlace; a panic in a stage reaches the caller on its goroutine,
-// once every goroutine of the run has stopped.
+// environments file or the reverse, or a selected one beside either,
+// loader.ErrSource for a source that cannot be read (the CLI exits 2),
+// ctx's, or a fault of the release such as ErrPlace; a panic in a stage
+// reaches the caller on its goroutine, once every goroutine of the run has
+// stopped.
 func (p *Pipeline) Run(ctx context.Context, req Request) (*Result, error) {
 	lres, err := p.loader.Load(ctx, loader.Request{
-		Source: req.Source, Environments: req.Environments, Environment: req.Environment, Variables: req.Variables,
+		Source: req.Source, Environments: req.Environments, Environment: req.Environment, Selected: req.Selected, Variables: req.Variables,
 	})
 	if err != nil {
 		return nil, err

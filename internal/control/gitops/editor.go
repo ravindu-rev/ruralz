@@ -158,17 +158,17 @@ func (b *Bundle) File(name string) ([]byte, error) {
 		return nil, err
 	}
 	info, err := fs.Stat(b.Files, name)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular():
 		return nil, fmt.Errorf("commit %s holds no file %s in %s/: %w", b.Commit, name, b.Directory, access.ErrNotFound)
+	case err == nil && info.Size() > loader.DefaultMaxSourceBytes:
+		return nil, refused("%s holds more than %d bytes", name, loader.DefaultMaxSourceBytes)
 	}
 	var data []byte
 	if err == nil {
 		data, err = fs.ReadFile(b.Files, name)
 	}
-	switch {
-	case errors.Is(err, loader.ErrTooLarge):
-		return nil, refused("%s holds more than %d bytes", name, loader.DefaultMaxSourceBytes)
-	case err != nil:
+	if err != nil {
 		return nil, errcode.Errorf(CodeFetch, "read commit %s of %s: %w", b.Commit, b.URL, err)
 	}
 	return data, nil

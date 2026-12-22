@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -325,15 +326,47 @@ func TestRunVariables(t *testing.T) {
 	}
 }
 
+// TestRunSelected runs for an Environment that was read before: its overlay
+// applies and its variables substitute, never those of the process, and a
+// finding about the overlay it names points to where that was written.
+func TestRunSelected(t *testing.T) {
+	files := bundle(map[string]string{
+		"ruralz.yaml":                     gatewayDoc,
+		"orders.yaml":                     strings.Replace(upstreamDoc("orders"), "orders.internal", "${HOST}", 1),
+		"overlays/production/orders.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
+	})
+	p := newPipeline(t, Options{})
+	at := diag.Location{File: "control/environments.yaml", Line: 6, Column: 12}
+	spec := v1alpha1.EnvironmentSpec{Overlay: "production", Variables: map[string]string{"HOST": "prod.internal"}}
+	res := run(t, p, files, Request{Selected: loader.AppliedEnvironment("prod", spec, &at), Variables: subst.Map{"HOST": "process.internal"}})
+	wantClean(t, "prod", res.Diagnostics)
+	u, _ := res.Validated.Bundle.Upstream("orders")
+	if u == nil || !strings.HasPrefix(u.Spec.Endpoints[0].Address, "prod.internal") || res.Environment != "prod" {
+		t.Fatalf("Upstream %+v of Environment %q, want its variable", u, res.Environment)
+	}
+	if got := time.Duration(*u.Spec.Timeout); got != 9*time.Second {
+		t.Errorf("timeout %s, want the overlay's", got)
+	}
+	spec.Overlay = "productoin"
+	res = run(t, p, files, Request{Selected: loader.AppliedEnvironment("prod", spec, &at)})
+	want := `control/environments.yaml:6:12 error RZ-CFG-009 Environment/prod spec.overlay: overlay directory "overlays/productoin/" does not exist (did you mean "production"?)`
+	if got := texts(res.Diagnostics); !slices.Equal(got, []string{want}) {
+		t.Errorf("a missing overlay: %q, want %q", got, want)
+	}
+}
+
 // TestRunRequestErrors covers the errors of Run that are not findings: an
-// Environment without an environments file, a source that cannot be read,
-// and a canceled context; and an Environment that cannot be used, which
-// stops the run with RZ-CFG-009.
+// Environment without an environments file, or read before and named again,
+// a source that cannot be read, and a canceled context; and an Environment
+// that cannot be used, which stops the run with RZ-CFG-009.
 func TestRunRequestErrors(t *testing.T) {
 	p := newPipeline(t, Options{})
 	m := bundle(validBundle())
 	if _, err := p.Run(t.Context(), Request{Source: loader.Source{FS: m, Path: "."}, Environment: "prod"}); !errors.Is(err, loader.ErrOptions) {
 		t.Errorf("Environment without a file: %v, want loader.ErrOptions", err)
+	}
+	if _, err := p.Run(t.Context(), Request{Source: loader.Source{FS: m, Path: "."}, Environment: "prod", Selected: &loader.Environment{Name: "prod"}}); !errors.Is(err, loader.ErrOptions) {
+		t.Errorf("an Environment read before and a name: %v, want loader.ErrOptions", err)
 	}
 	if _, err := p.Run(t.Context(), Request{Source: loader.Source{FS: m, Path: "missing"}}); !errors.Is(err, loader.ErrSource) {
 		t.Errorf("missing source: %v, want loader.ErrSource", err)
