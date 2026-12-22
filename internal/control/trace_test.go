@@ -4,6 +4,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -34,7 +35,9 @@ func collector(t *testing.T) (sink *otlpsink.Sink, telemetry string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink, err = otlpsink.Start(t.Context(), otlpsink.Config{TLS: serverTLS})
+	// A replica exports once more as it stops, which is after the test's
+	// context ended.
+	sink, err = otlpsink.Start(context.WithoutCancel(t.Context()), otlpsink.Config{TLS: serverTLS})
 	if err != nil {
 		t.Fatal(err)
 	}

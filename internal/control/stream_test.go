@@ -15,8 +15,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -37,7 +35,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
-	pkiTest "github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -591,29 +588,9 @@ func TestNodeLifecycle(t *testing.T) {
 // span for each RPC of the Control Stream, and the log records of the RPC
 // name it.
 func TestStreamSpans(t *testing.T) {
-	ca, err := pkiTest.NewCA(pkiTest.CAOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := ca.Server("127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverTLS, err := leaf.ServerTLS(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sink, err := otlpsink.Start(t.Context(), otlpsink.Config{TLS: serverTLS})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sink.Close() })
-	caFile := filepath.Join(t.TempDir(), "sink-ca.crt")
-	if err := os.WriteFile(caFile, ca.CertPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	sink, telemetry := collector(t)
 	h := newHarness(t)
-	n := h.firstServe("telemetry:\n  otlp:\n    endpoint: https://" + sink.Addr() + "\n    caFile: " + caFile + "\n")
+	n := h.firstServe(telemetry)
 	b := h.bootstrap(t, n)
 	n.defineShop(t)
 	n.openEpoch(t)
