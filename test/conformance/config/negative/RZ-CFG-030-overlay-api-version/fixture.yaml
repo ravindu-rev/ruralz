@@ -1,4 +1,4 @@
 code: RZ-CFG-030
 stage: D
-binaries: [ruralz-in-process]
+binaries: [ruralz-in-process, ruralz-control-in-process]
 source: overlay

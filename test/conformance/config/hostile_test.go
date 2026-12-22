@@ -5,6 +5,8 @@ package config
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/metrics"
 	"strconv"
@@ -180,32 +182,27 @@ func skipHeavy(t *testing.T) {
 	}
 }
 
-// TestHostileLoads checks the whole loads of the hostile-input set,
-// stages A to E with the CLI's limits and workers: a load at the 64 MiB
-// source limit, at the 20,000-resource limit, at the 4,000,000-node budget
-// and at all three together loads without a finding and grows the heap by
-// at most heapTarget, and one byte, resource or node past a limit stops
-// the load with RZ-CFG-001.
-func TestHostileLoads(t *testing.T) {
-	skipHeavy(t)
-	s := mustSuite(t)
-	l, err := loader.New(loader.Options{Schemas: s.cli.Schemas(), Converters: s.cli.Converters(), Limits: s.cli.Limits(), Workers: s.cli.Workers()})
-	if err != nil {
-		t.Fatal(err)
-	}
+// hostileCase is a generated load at a limit or just past it.
+type hostileCase struct {
+	name             string
+	resources, nodes int
+	size             int64
+	// past names the limit the load passes, "" for a load at the limits.
+	past string
+}
+
+// hostileCases returns the whole loads of the hostile-input set: at the 64
+// MiB source limit, at the 20,000-resource limit, at the 4,000,000-node
+// budget and at all three together, and one byte, resource or node past
+// each. They are the CLI's limits, which every binary has.
+func hostileCases(t *testing.T, s *suite) []hostileCase {
+	t.Helper()
 	limits := s.cli.Limits()
 	size, resources, nodes := limits.MaxSourceBytes, limits.MaxResources, limits.MaxNodes()
 	if size != loader.DefaultMaxSourceBytes || resources != loader.DefaultMaxResources || nodes != 4_000_000 {
 		t.Fatalf("the CLI's limits are %d bytes, %d resources and %d nodes, not the defaults", size, resources, nodes)
 	}
-	for _, tc := range []struct {
-		name             string
-		resources, nodes int
-		size             int64
-		// past names the limit the load passes, "" for a load at the
-		// limits.
-		past string
-	}{
+	return []hostileCase{
 		{"source limit", 1, 0, size, ""},
 		{"one byte past the source limit", 1, 0, size + 1, "byte"},
 		{"resource limit", resources, 0, 0, ""},
@@ -213,7 +210,26 @@ func TestHostileLoads(t *testing.T) {
 		{"node budget", 1000, nodes, 0, ""},
 		{"one node past the node budget", 1000, nodes + 1, 0, "node"},
 		{"all three limits", resources, nodes, size, ""},
-	} {
+	}
+}
+
+// TestHostileLoads checks the whole loads of the hostile-input set,
+// stages A to E with the CLI's limits and workers: a load at a limit loads
+// without a finding and grows the heap by at most heapTarget, and one byte,
+// resource or node past a limit stops the load with RZ-CFG-001. Ruralz
+// Control reports for each load what ruralz does, from a commit and from a
+// push. The path of a namespace joins for none: the largest loads hold an
+// object no API server takes, and the limits of a namespace are the CRD
+// source's own. ruralz runs through the facade, which its commands follow
+// in every other case, in a third of their time.
+func TestHostileLoads(t *testing.T) {
+	skipHeavy(t)
+	s := mustSuite(t)
+	l, err := loader.New(loader.Options{Schemas: s.cli.Schemas(), Converters: s.cli.Converters(), Limits: s.cli.Limits(), Workers: s.cli.Workers()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range hostileCases(t, s) {
 		t.Run(tc.name, func(t *testing.T) {
 			fsys := hostileLoad(t, tc.resources, tc.nodes, tc.size)
 			var res *loader.Result
@@ -229,16 +245,40 @@ func TestHostileLoads(t *testing.T) {
 				if !res.Stopped || i < 0 || res.Diagnostics[i].Code != loader.CodeLimit || !strings.Contains(res.Diagnostics[i].Message, tc.past) {
 					t.Errorf("one %s past the limit: stopped %v, diagnostics\n%s\nwant a stop at RZ-CFG-001", tc.past, res.Stopped, texts(res.Diagnostics))
 				}
-				return
-			}
-			if res.Stopped || len(res.Diagnostics) > 0 || len(res.Resources) != tc.resources {
+			} else if res.Stopped || len(res.Diagnostics) > 0 || len(res.Resources) != tc.resources {
 				t.Fatalf("stopped %v with %d resources, want %d:\n%s", res.Stopped, len(res.Resources), tc.resources, texts(firstFive(res.Diagnostics)))
-			}
-			if grew > heapTarget {
+			} else if grew > heapTarget {
 				t.Errorf("the heap grew by %d MiB, above the %d MiB target", grew/mib, heapTarget/mib)
+			}
+			res = nil // the runs below load it again.
+			r := run{bundle: writeLoad(t, fsys)}
+			want, err := facadeOutcome(t.Context(), s.cli, r)
+			if err != nil {
+				t.Fatalf("ruralz: %v", err)
+			}
+			for _, p := range s.control.paths(t) {
+				if p.(*controlPath).holds == nil {
+					s.agree(t, p, r, want)
+				}
 			}
 		})
 	}
+}
+
+// writeLoad writes a generated load to a directory and returns that.
+func writeLoad(t *testing.T, fsys fstest.MapFS) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, f := range fsys {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, f.Data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 // firstFive returns the first five diagnostics of ds, enough to show why a

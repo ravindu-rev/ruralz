@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -19,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/api/schema"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
@@ -26,6 +28,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -226,9 +230,9 @@ func bundleRoots(t testing.TB, dir string) []string {
 //     authoring view, and so does every ruralz/ document of another file
 //     that parses (checkDocuments);
 //   - control/environments.yaml has no finding;
-//   - every Bundle renders through the CLI's pipeline without --env and
-//     for each Environment with no diagnostic, each problem
-//     "<Bundle root>: <diagnostic>";
+//   - every Bundle renders without --env and for each Environment with no
+//     diagnostic, each problem "<Bundle root>: <diagnostic>", and every
+//     runner reports what ruralz does (agreeAll);
 //   - every overlays/<name>/ directory is selected by an Environment, so
 //     some render checks it.
 func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, documents, renders int) {
@@ -300,10 +304,7 @@ func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, do
 		}
 		for _, r := range append([]string{noEnv}, envs...) {
 			renders++
-			o, err := cliPath{s}.validate(context.Background(), renderRun(bundle, envFile, r))
-			if err != nil {
-				t.Fatalf("%s [environment=%s]: %v", root, r, err)
-			}
+			o := s.agreeAll(t, renderRun(bundle, envFile, r))
 			for _, line := range strings.Split(strings.TrimSuffix(string(o.text), "\n"), "\n") {
 				if line != "" {
 					suffix := ""
@@ -328,6 +329,41 @@ func TestExampleTree(t *testing.T) {
 	}
 	for _, p := range problems {
 		t.Errorf("examples/: %s", p)
+	}
+}
+
+// TestExampleDefinitions has Ruralz Control apply examples/control/ as a
+// commit that holds it does: without a finding, and with the Environments and
+// Clusters of the document in force.
+func TestExampleDefinitions(t *testing.T) {
+	s := mustSuite(t)
+	clk := clocktest.New(cliEpoch())
+	store, b := s.control.open(controlCase{}, clk)
+	files := map[string][]byte{}
+	for name, data := range readTree(t, s.path(examplesDir+"/"+controlDir)) {
+		files[controlDir+"/"+name] = data
+	}
+	stand, err := defineFrom(t.Context(), b, store, clk, files)
+	if err != nil || stand.Code != "" || len(stand.Diagnostics) > 0 || stand.InForce != stand.Source.Ref || stand.Promotion != "" {
+		t.Fatalf("examples/control/ stands as %+v, %v", stand, err)
+	}
+	var got []string
+	var failed error
+	if err := store.View(func(v controlstore.View) {
+		environments, err := fleet.List[fleet.Environment](v, fleet.BucketEnvironments, "")
+		clusters, errClusters := fleet.List[fleet.Cluster](v, fleet.BucketClusters, "")
+		failed = errors.Join(err, errClusters)
+		for _, e := range environments {
+			got = append(got, "Environment/"+e.Name)
+		}
+		for _, c := range clusters {
+			got = append(got, "Cluster/"+c.Name+" in "+c.Spec.Environment)
+		}
+	}); err != nil || failed != nil {
+		t.Fatal(err, failed)
+	}
+	if want := []string{"Environment/prod", "Environment/staging", "Cluster/prod-eu-west in prod", "Cluster/staging-eu-west in staging"}; !slices.Equal(got, want) {
+		t.Errorf("examples/control/ defines %q, want %q", got, want)
 	}
 }
 
@@ -742,6 +778,9 @@ func TestShopBundleIgnoreFile(t *testing.T) {
 		if !slices.ContainsFunc(res.Diagnostics, func(d diag.Diagnostic) bool { return d.File == tc.file && d.Severity == diag.SeverityError }) {
 			t.Errorf("without %q, no error at %s; diagnostics:\n%s", tc.pattern, tc.file, texts(res.Diagnostics))
 		}
+		if o := s.agreeAll(t, run{bundle: dir}); string(o.text) != texts(res.Diagnostics) {
+			t.Errorf("without %q, ruralz reports\n%s\nits pipeline\n%s", tc.pattern, o.text, texts(res.Diagnostics))
+		}
 	}
 }
 
@@ -845,11 +884,7 @@ func TestShopBundleDiagnostics(t *testing.T) {
 		t.Fatalf("the section has %d text lines and JSON %q, want %d lines and one JSON object", len(lines), jsonForm, len(mistakes))
 	}
 	for i, m := range mistakes {
-		dir := filepath.Join(examplesWith(t, s, m), shopBundle)
-		o, err := cliPath{s}.validate(context.Background(), run{bundle: dir})
-		if err != nil {
-			t.Fatal(err)
-		}
+		o := s.agreeAll(t, run{bundle: filepath.Join(examplesWith(t, s, m), shopBundle)})
 		if got := strings.TrimSpace(string(o.text)); got != lines[i] {
 			t.Errorf("with %s in %s, diagnostics =\n%s\nwant the document's\n%s", m[2], m[0], got, lines[i])
 		}

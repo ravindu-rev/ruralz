@@ -9,6 +9,7 @@ package gitserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -59,48 +60,60 @@ type Server struct {
 // Start starts a server that the end of the test stops.
 func Start(t testing.TB, o Options) *Server {
 	t.Helper()
-	s := &Server{o: o, files: t.TempDir(), repos: map[string]*Repo{}, conns: map[net.Conn]bool{}}
-	s.host, s.key = newSigner(t, filepath.Join(s.files, "host")), newSigner(t, filepath.Join(s.files, "key"))
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	s, err := New(t.Context(), t.TempDir(), o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.ssh = ln
-	s.https = httptest.NewTLSServer(http.HandlerFunc(s.serveHTTP))
-	s.wg.Go(s.serveSSH)
-	t.Cleanup(func() {
-		s.https.Close()
-		_ = ln.Close()
-		s.mu.Lock()
-		for c := range s.conns {
-			_ = c.Close()
-		}
-		s.mu.Unlock()
-		s.wg.Wait()
-	})
+	t.Cleanup(s.Close)
 	return s
 }
 
+// New starts a server for more than one test, which Close stops. dir holds
+// the files its clients need.
+func New(ctx context.Context, dir string, o Options) (*Server, error) {
+	s := &Server{o: o, files: dir, repos: map[string]*Repo{}, conns: map[net.Conn]bool{}}
+	var err error
+	if s.host, err = newSigner(filepath.Join(dir, "host")); err != nil {
+		return nil, err
+	}
+	if s.key, err = newSigner(filepath.Join(dir, "key")); err != nil {
+		return nil, err
+	}
+	var lc net.ListenConfig
+	if s.ssh, err = lc.Listen(ctx, "tcp", "127.0.0.1:0"); err != nil {
+		return nil, err
+	}
+	s.https = httptest.NewTLSServer(http.HandlerFunc(s.serveHTTP))
+	s.wg.Go(s.serveSSH)
+	return s, nil
+}
+
+// Close ends the connections and stops the server.
+func (s *Server) Close() {
+	s.https.Close()
+	_ = s.ssh.Close()
+	s.mu.Lock()
+	for c := range s.conns {
+		_ = c.Close()
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
 // newSigner makes an Ed25519 key and writes it to path in the OpenSSH form.
-func newSigner(t testing.TB, path string) ssh.Signer {
-	t.Helper()
+func newSigner(path string) (ssh.Signer, error) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	block, err := ssh.MarshalPrivateKey(priv, "")
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	signer, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return signer
+	return ssh.NewSignerFromKey(priv)
 }
 
 // Create creates the empty repository name.

@@ -1,4 +1,4 @@
 code: RZ-CFG-005
 stage: F
-binaries: [ruralz, ruralzd]
+binaries: [ruralz, ruralz-control, ruralzd]
 source: base
