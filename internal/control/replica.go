@@ -36,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/control/revocation"
+	"github.com/ravindu-rev/ruralz/internal/control/rollout"
 	"github.com/ravindu-rev/ruralz/internal/control/signer"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
@@ -95,11 +96,13 @@ type replica struct {
 	met      metrics
 	services []service
 	// revocations are the revocation feeds, live is what Nodes report, nil
-	// in a build without Control Stream servers, and sources is what turns
-	// Git and the other sources into Revisions.
+	// in a build without Control Stream servers, sources is what turns Git
+	// and the other sources into Revisions, and rollouts is the engine that
+	// runs Rollouts while this replica leads.
 	revocations *revocation.Service
 	live        fleet.Live
 	sources     sources
+	rollouts    *rollout.Engine
 	// first marks the first serve of an empty data directory.
 	first bool
 

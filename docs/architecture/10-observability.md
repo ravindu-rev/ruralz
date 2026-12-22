@@ -328,7 +328,9 @@ flowchart TD
     up2 --> hdr2
 ```
 
-gRPC, WebSocket and SSE sessions (Planned (M3)) produce one server span per call or session, never per message. Ruralz Control emits server spans for REST API requests and Control Stream RPCs and an INTERNAL `rollout batch` span per batch, with no `ruralz.*` names.
+gRPC, WebSocket and SSE sessions (Planned (M3)) produce one server span per call or session, never per message. Ruralz Control emits server spans for REST API requests and Control Stream RPCs and an INTERNAL `rollout batch` span per batch, none of them under a `ruralz.*` name.
+
+The batches of a Rollout share one trace, whose ID is the Rollout's ID, a ULID, whichever leaders recorded them, and none is sampled away. A `rollout batch` span runs from the batch's dispatch until the next batch dispatches, the Rollout completes or its revert is decided; the leader that commits that change records it, from committed times. It carries `ruralz.cluster`, `ruralz.environment`, `ruralz.rollout`, `ruralz.revision`, `ruralz.rollout.batch` (0 for the first), `ruralz.rollout.nodes` and `ruralz.outcome`: `passed`, `rolled-back` after `ruralz rollout rollback`, or `failed`. A failed batch's span has the status Error and, where a NACK failed it, the NACK's code as `ruralz.code`.
 
 ## Logging and access logs
 
@@ -547,12 +549,12 @@ Ruralz Control (Planned (M2)) exports signals like a Node, with the same aggrega
 | Metric | Type | Unit | Labels | From | Meaning or values |
 |---|---|---|---|---|---|
 | `ruralz_control_rollouts_total` | Counter | rollouts | `cluster`, `state` | L | complete, rolled-back, failed |
-| `ruralz_control_rollout_state_info` | Gauge | info | `cluster`, `state` | L | Current Rollout state |
-| `ruralz_control_rollout_duration_seconds` | Histogram, control | seconds | `cluster`, `strategy`, `size_class` | L | all-at-once, canary; le100, le1000, gt1000 Nodes |
+| `ruralz_control_rollout_state_info` | Gauge | info | `cluster`, `state` | L | The state of the Cluster's active Rollout, else of its newest one |
+| `ruralz_control_rollout_duration_seconds` | Histogram, control | seconds | `cluster`, `strategy`, `size_class` | L | all-at-once, canary; le100, le1000, gt1000 Nodes: a `complete` Rollout from its first batch on |
 | `ruralz_control_nacks_total` | Counter | nacks | `cluster`, `kind`, `code` | L | deterministic, transient |
-| `ruralz_control_drift_nodes` | Gauge | nodes | `cluster`, `kind` | L | laggard, lkg, tampering |
-| `ruralz_control_quarantined_nodes`, `ruralz_control_cluster_nodes` | Gauge | nodes | `cluster` | L | Quarantined; published `clusterNodeCount` |
-| `ruralz_control_git_divergence_seconds` | Gauge | seconds | `cluster` | L | Git divergence age |
+| `ruralz_control_drift_nodes` | Gauge | nodes | `cluster`, `kind` | L | laggard, lkg, tampering: [Drift](04-control-plane-and-gitops.md#drift-detection) beyond one ACK timeout, a failed re-hash until it is mended |
+| `ruralz_control_quarantined_nodes`, `ruralz_control_cluster_nodes` | Gauge | nodes | `cluster` | L | Quarantined; published `clusterNodeCount`, no series while it is withheld |
+| `ruralz_control_git_divergence_seconds` | Gauge | seconds | `cluster` | L | Git divergence age, 0 without one |
 | `ruralz_control_schema_skew_nodes` | Gauge | nodes | `cluster` | L | RZ-CFG-024, not Drift |
 | `ruralz_control_build_failures_total` | Counter | failures | `environment`, `code` | L | Failed branch heads |
 | `ruralz_control_git_fetches_total` | Counter | fetches | `result` | L | Fetches of tracked branches: success, failure |

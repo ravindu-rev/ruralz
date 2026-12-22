@@ -51,6 +51,9 @@ const (
 	BucketPromotions = "promotions"
 	// BucketRollouts holds a Rollout by Key(Cluster, ID).
 	BucketRollouts = "rollouts"
+	// BucketRolloutAcks holds the ACK bitmaps of a Rollout by Key(Cluster,
+	// Rollout ID).
+	BucketRolloutAcks = "rollout-acks"
 	// BucketDeliveries holds a Delivery by Cluster.
 	BucketDeliveries = "deliveries"
 	// BucketQuarantine holds a Quarantine by Key(Cluster, node.id).
@@ -59,6 +62,12 @@ const (
 	BucketRedeliveries = "redeliveries"
 	// BucketNodeCounts holds a Cluster's published NodeCount by name.
 	BucketNodeCounts = "node-counts"
+	// BucketQualifications holds what qualified a Node for its Cluster's
+	// Node count by Key(Cluster, node.id).
+	BucketQualifications = "node-qualifications"
+	// BucketTampering holds the last re-hash failure the Rollout engine
+	// acted on for a Node, by Key(Cluster, node.id).
+	BucketTampering = "tampering"
 	// BucketNodes holds an enrolled Node by node.id, revoked ones
 	// included.
 	BucketNodes = "nodes"

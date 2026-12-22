@@ -673,6 +673,10 @@ const (
 	SpanUpstreamPrefix = "ruralz.upstream."
 )
 
+// SpanRolloutBatch names the span of one batch of a Rollout: the spans of
+// Ruralz Control are outside the registered names.
+const SpanRolloutBatch = "rollout batch"
+
 // FilterSpanName returns "ruralz.filter.<policy>"; call it at snapshot
 // compile time only.
 func FilterSpanName(policy string) string { return SpanFilterPrefix + policy }
@@ -697,6 +701,16 @@ const (
 	AttrStateBatch    = "ruralz.state.batch"
 	AttrAttempt       = "ruralz.upstream.attempt"
 	AttrCompStep      = "ruralz.composition.step"
+)
+
+// Span attribute keys of a batch of a Rollout, beside ruralz.revision,
+// ruralz.outcome and ruralz.code.
+const (
+	AttrCluster      = "ruralz.cluster"
+	AttrEnvironment  = "ruralz.environment"
+	AttrRollout      = "ruralz.rollout"
+	AttrRolloutBatch = "ruralz.rollout.batch"
+	AttrRolloutNodes = "ruralz.rollout.nodes"
 )
 
 // Process log keys (snake_case; sloglint no-raw-keys).

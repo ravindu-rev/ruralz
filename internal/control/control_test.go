@@ -69,6 +69,9 @@ type harness struct {
 	clk   *clocktest.Fake
 	kek   string
 	token string
+	// binary is the product version of the replicas that start next, that
+	// of the test's build when empty.
+	binary string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -129,6 +132,7 @@ func (n *node) advertise() string { return "127.0.0.1:" + n.peerPort }
 // options are the replica's dependencies: its settings, the harness's
 // clock, loopback ports with 8092 fixed, and fast raft timing.
 func (n *node) options() Options {
+	binary := n.h.binary
 	return Options{
 		Getenv: func(k string) string { return n.env[k] },
 		Clock:  n.h.clk,
@@ -144,6 +148,9 @@ func (n *node) options() Options {
 		},
 		Raft: func(c *raft.Config) {
 			c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout, c.CommitTimeout = 100*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond, 5*time.Millisecond
+			if binary != "" {
+				c.BinaryVersion = binary
+			}
 		},
 	}
 }

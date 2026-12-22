@@ -118,6 +118,10 @@ type DefinitionChange struct {
 	// authors of the change, they are the Authors of the Environment.
 	Rebuilds bool     `json:"rebuilds,omitempty"`
 	Authors  []Author `json:"authors,omitempty"`
+	// Before is the spec an applied change to an Environment replaced,
+	// nil before it applied: the commit that made the change promotes
+	// under it, never under the gates it relaxed.
+	Before *v1alpha1.EnvironmentSpec `json:"before,omitempty"`
 }
 
 // Definitions is how the Environments and Clusters of one kind of source

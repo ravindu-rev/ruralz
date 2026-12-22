@@ -41,6 +41,7 @@ func (r *replica) buildServices() ([]service, error) {
 	for _, build := range []func() (service, error){
 		r.revocationService,
 		r.gitService,
+		r.rolloutService,
 	} {
 		s, err := build()
 		if err != nil {

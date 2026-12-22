@@ -97,7 +97,7 @@ flowchart LR
 | T21 | Residency violation in generation, caches or telemetry | TB-3, TB-4, TB-12 | [Compliance](#compliance) fail-closed rule; client steering residual |
 | T22 | Authentication skipped by `when` | TB-1 | [Authentication](#authentication) rule 1 |
 
-IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, and the leader's audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
+IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
 
 ## Transport security
 
@@ -113,6 +113,7 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | OCI registry (TB-8) | TLS 1.2 or newer, never cleartext | Server verified against the system roots, which `SSL_CERT_FILE` and `SSL_CERT_DIR` extend on Linux; registry credentials, each sent only to its registry ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)) | Planned (M2) |
 | Git repository (TB-7) | HTTPS over TLS 1.2 or newer, or SSH, never cleartext ([Repositories and credentials](04-control-plane-and-gitops.md#repositories-and-credentials)) | Server verified against `caFile` or the system roots, or by a host key its `knownHostsFile` lists; a token or an SSH key, sent only to that server | Planned (M2) |
 | IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl` MUST be `https` (RZ-CFG-037) | Server verified | |
+| Metrics store of external Rollout gates (TB-12) | TLS 1.2 or newer; cleartext only to a loopback address | Server verified against `metrics.prometheus.caFile` or the system roots; optional bearer token ([Process configuration](04-control-plane-and-gitops.md#process-configuration)) | Planned (M2) |
 | Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server` and `auth.upstream-sigv4` `instance-metadata` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | Planned (M2) |
 | Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | 9902 Planned (M2) |
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | Planned (M2) |

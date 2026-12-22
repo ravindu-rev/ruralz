@@ -84,6 +84,12 @@ type Promotion struct {
 	Approvals []Approval `json:"approvals,omitempty"`
 	At        time.Time  `json:"at"`
 	UpdatedAt time.Time  `json:"updatedAt"`
+	// StartedAt is when the promotion last started running, again after a
+	// retry: a Rollout recorded before it stops nothing.
+	StartedAt time.Time `json:"startedAt,omitzero"`
+	// RequestedBy is the operator who retried a stopped promotion last, who
+	// may not approve it, empty for none.
+	RequestedBy string `json:"requestedBy,omitempty"`
 }
 
 // Approved reports whether the promotion has every approval it needs.

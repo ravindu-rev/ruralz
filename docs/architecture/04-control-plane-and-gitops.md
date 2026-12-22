@@ -100,7 +100,7 @@ flowchart LR
 3. `clusterNodeCount` counts qualified Nodes: ready Nodes that ACKed a Revision and stayed connected 10 minutes (target), each qualification recorded per `node.id` in committed state. Only a qualified Node missing three heartbeats (target) lowers it, and only once the replica holding its aggregates has been up and fresh for a 5-minute reconnect grace (target), which a replica loss or leader failover restarts, so Ruralz Control restarts, failovers and lost streams never collapse it ([Ruralz Control availability](11-scalability-and-distributed-state.md#ruralz-control-availability)). Large decreases publish at once, and increases rise at most 10% per minute, with an alert (target); each published value is committed through Raft.
 4. 8092 authorizes classes by certificate role, at most 64 MiB/s per peer (target), with Raft writes ahead of the other classes: Raft and write forwarding for Raft members; status forwarding and content replication for replicas; status forwarding, content fetch and the [relay feed](#relay-feed) for relays; and a token `Join` (OQ-control-plane-and-gitops-15). Each connection names exactly one class by ALPN, over TLS 1.3: `ruralz-raft`, `ruralz-forward`, `ruralz-status`, `ruralz-content` and `ruralz-join`; the relay classes are Planned (M4), so no class admits a relay certificate yet. The leader re-authorizes forwarded writes as their original principal.
 
-A new leader restarts open gate windows and evaluates no gate until canary Nodes report or one ACK timeout passes.
+A new leader continues every Rollout from committed state, its timers included: an open gate window keeps its start and its end. It evaluates no gate until every Node the gate counts reported to it, or one ACK timeout passed since the election or the last loss of a replica, and it queries external gates anew at once. What only reports say, such as since when a Node is not ready, starts over.
 
 ### Process configuration
 
@@ -133,6 +133,8 @@ Reload means on SIGHUP or a change of the file, which each replica checks every 
 `ruralz-control` takes no flags or arguments: its settings are the `RURALZ_*` process settings of pack section 2 and this file. It exits 0 after a stop, 2 when it refuses to start, as for an invalid file or setting, an argument, a missing `RURALZ_ADVERTISE` on a first serve, a data directory that names another address, or a port another process holds, and 1 when it fails or halts while serving.
 
 This file also names the [audit sink](10-observability.md#control-plane-observability) with `audit.otlp.endpoint`, an `https` endpoint, and `audit.otlp.caFile`, which default to the `telemetry.otlp` values when unset; and names in `backup.recipientFiles[]` the PEM files of the public keys every [backup](#backup-restore-and-postgres) is encrypted to; and names in `metrics.prometheus.url`, `metrics.prometheus.caFile` and `metrics.prometheus.tokenFile` the Prometheus store that [external Rollout gates](#rollout-plan-batches-and-gates) query, so Git never holds the store's credentials.
+
+`metrics.prometheus.url` is the base URL of the store's HTTP API, which the leader queries at `/api/v1/query` below it. It is an `https` URL, its server verified against the PEM certificates of `caFile` or else the system roots, or an `http` one to a loopback address, such as a proxy beside the replica, since whoever can alter an answer on its way decides a gate. It holds no user information, query or fragment: a store that needs authentication takes the bearer token in `tokenFile`. Neither file is set without a URL, nor `caFile` with an `http` one. The settings apply on reload, and the leader reads both files at every query, so a renewed token or certificate needs none.
 
 #### Bootstrap credential
 
@@ -238,7 +240,7 @@ spec:
     autoRollback: true
 ```
 
-Promotion moves a commit, never a digest (pack 8.1). Once a commit's Revision reached `complete` in every Cluster of `promotion.from`, the target Environment queues a promotion record (source, Environment, digest), which replaces an older unapproved one.
+Promotion moves a commit, never a digest (pack 8.1). Once a commit's Revision reached `complete` in every Cluster of `promotion.from`, the target Environment queues a promotion record (source, Environment, digest) of its own build of that commit; without `promotion.from` its newest successful build queues. The record replaces an older one that did not start. Under `promotion.from`, a commit whose build failed in the target Environment queues nothing there, nor does, in any Environment, a build whose Revision was deleted since; no older commit takes the place of either.
 
 With `requireApproval`, an `approver` runs `ruralz rollout approve` once per record, for every Cluster; Reject in Ruralz Console, the REST API or `ruralz rollout reject --env NAME --digest sha256:DIGEST` discards it. A change to an `Environment` or `Cluster`, in `control/` or a CRD, that relaxes a gate is flagged `security` and applies only after approval, never to its own commit ([Applying definitions](#applying-definitions)).
 
@@ -256,6 +258,8 @@ At each new commit, the leader applies what `control/` defines before it builds 
 What waits is one promotion of kind `definitions`, approved or rejected as a Revision's is, by approvers who did not author the change. A newer commit's replaces it, one with nothing left to change is withdrawn, and a rejected one is asked for again only by a newer commit. The commit itself still builds, and promotes under the definitions in force.
 
 One source defines an Environment or Cluster: a name another kind of source defines is RZ-CFG-008, and the definitions of a source that no longer runs pass to the one that does. A definition, and the changes that wait together, hold at most 256 KiB as JSON (target), else RZ-CFG-001.
+
+A record completes at once, without approval or a Rollout, when every Cluster of the Environment serves its Revision already, as after a commit that changed only another Environment's overlay. Both gates are checked again when a promotion starts, against the definitions in force then; only the commit that relaxed a gate still meets the gates as they were before it. Definition changes that await their approval are replaced by newer ones of the same source.
 
 ### Change detection and pull request validation
 
@@ -400,31 +404,52 @@ Its `nextAnchorSet` is the file `ruralz trust sign` takes next: the held keys th
 
 `POST /api/v1/trust/rotate` creates a key on every call, since a key still waiting for its set may be compromised too; once 8 created keys (target) wait unlisted it refuses another with 409 until a set lists the newest. With an external signer it records the key the signer names, and answers that key again while no set lists it; a key the deployment uses or used is refused with 409, as the operator first creates the next key in the signer and restarts Ruralz Control. `POST /api/v1/trust/anchor-sets` and `POST /api/v1/trust/root-links` take the file `ruralz trust sign --output-file` wrote. Each change is audited as `trust-policy.changed`, an upload with its payload's digest, and an upload whose signature does not verify as `signature.failed`.
 
+Steps (2) and (3) of a rotation move by themselves, each derived from committed state and what Nodes report. The leader signs with the pending key once every connected Node reports the accepted anchor set, and every enrolled Node is connected or the 5-minute reconnect grace passed (target), so no Node on its way to another replica is missed. It then signs again every recorded Revision, 20 of them per pass since an external signer answers each over the network (target), and each Cluster's assignments and promotion at the next sequences; a Rollout under way keeps its state and timers. An old key retires once no connected Node reports it and no signature that is still served names it: that of a recorded Revision, of a Cluster's assignments or promotion, or of a revocation entry.
+
+After an emergency removal the key that is left signs at once, and after a new `storeEpoch`, which forgets every assignment, each Cluster's follow from its Rollout under way, else from its last `complete` one. A Revision signed again names the new `keyId` and the time of the new signature. No key changes during the [restore hold](#backup-restore-and-postgres).
+
 ### Rollout plan, batches and gates
 
 `Cluster.spec.rollout` has `strategy`, `canary.percent`, `canary.bake`, `autoRollback` and the external gates `gates[]`; the other pack 8.3 batches and gates are fixed defaults (OQ-control-plane-and-gitops-3). A plan is a content object of format `ruralz.plan.v1`: its members' `node.id`s sorted by the stable hash of `node.id` and Rollout ID, the batch boundaries in that order, the canary set first, and one digest per batch. The Cluster's delivery record names the plan, how many batches are dispatched, the assignment they receive and the one every other Node keeps, so any replica derives a Node's assignment from committed state alone.
 
 | Plan element | Default |
 |---|---|
-| Members | Connected Nodes that ACKed any Revision, or all connected Nodes if none has; others are late. ACKs commit as bitmaps every 250 ms (target) |
-| `all-at-once` | One batch, no gate window |
+| Members | Connected Nodes that ACKed any Revision, or all connected Nodes if none has, without those that drain; others are late. ACKs commit as bitmaps every 250 ms (target) |
+| `all-at-once` | One batch, no gate window; it fails too when Nodes lag and none ACKed |
 | Canary set | `canary.percent` of members rounded up, at least one, by stable hash of `node.id` and Rollout ID |
 | Canary gate | For `canary.bake`: no deterministic NACK, every canary Node ACKed and ready, 5xx ratio at most 1 percentage point above baseline (target) |
 | Batches | 25%, 25%, then 50% of the rest (target); under `canary`, each gated for max(30 s, 3 × `heartbeatInterval`) (target) |
 | Minimum sample | 200 requests per gate (target); a thin canary gate pauses; a thin batch passes with a warning |
-| Baseline | Nodes on the previous Revision, else the Cluster's prior 15 minutes (target), stored at creation |
+| Baseline | The counters of Nodes on the previous Revision; where they hold fewer than 200 requests, the larger of that sample and the Cluster's prior 15 minutes as far as the leader saw them (target). Stored at creation |
 | ACK timeout | 60 s from the last byte sent, then 3 retries before the Node lags and is quarantined (target); Nodes awaiting admission or behind a stale replica are pending |
-| Quarantine | The Node receives no assignment up to the one it failed and counts toward no gate; the Cluster's next assignment, a new `storeEpoch` or an `operator`'s re-delivery releases it |
-| Lagging threshold | More than max(1, 5% of the batch) lagging Nodes fails the batch (target) |
-| Late or zero Nodes | Late Nodes join the final batch and never lag. A plan whose members, even none, number below half the `clusterNodeCount` committed when the Cluster's last Rollout reached `complete` (target) stays `pending`, or `paused` once dispatched, re-planning as Nodes return, until members reach that share or an `operator` resumes it with `ruralz rollout resume`, so a Cluster whose Nodes all left holds its plan until they return; only without such a count does an empty plan complete at once |
+| Nodes that leave | A batch waits up to the reconnect grace for its members; one still not connected counts toward nothing until it ACKs, like a late Node. A Node that is gone without an ACK, or that loses its stream each time it is sent the assignment, lags and is quarantined after 4 ACK timeouts; one gone for as long after its ACK lags too, without a quarantine (target). One that drained before it left, or whose identity is refused, counts toward nothing |
+| Quarantine | The Node receives no assignment up to the one it failed and counts toward no gate; the Cluster's next assignment, one signed again included, a new `storeEpoch` or an `operator`'s re-delivery releases it |
+| Lagging threshold | More than max(1, 5% of the batch) lagging Nodes, quarantined ones included, fails the batch (target). In a batch after the canary set, a Node that is not ready for one ACK timeout lags too |
+| Late or zero Nodes | Late Nodes join the final batch and never lag. A plan whose members, even none, number below half the `clusterNodeCount` committed when the Cluster's last Rollout reached `complete` (target) stays `pending`, or `paused` once dispatched, re-planning as Nodes return, until members reach that share or an `operator` resumes it with `ruralz rollout resume`, so a Cluster whose Nodes all left holds its plan until they return. Where no Rollout completed with a count, the size of the plan, and before it the count published now, stands in; only without any does an empty plan complete at once |
 
-Gates read the per-Revision request, 5xx and rejection counters Nodes report in heartbeats, cumulative per `rolloutId` ([Control Stream](#control-stream)); no single Node's counters decide a multi-Node gate. Each entry of `Cluster.spec.rollout.gates[]`, named by `name`, adds an external gate, evaluated with the canary and batch gates: every `interval`, Ruralz Control runs its `prometheus.query`, PromQL that returns one value, against the store of `metrics.prometheus.url`, and the gate holds while that value stays at most `threshold.max` or at least `threshold.min`. Ruralz Control reproduces a claimed deterministic NACK; one that does not reproduce counts as transient and quarantines the Node.
+Gates read the per-Revision request, 5xx and rejection counters Nodes report in heartbeats, cumulative per `rolloutId` ([Control Stream](#control-stream)); no single Node's counters decide a multi-Node gate, so a ratio that leaving out one of several Nodes would turn is thin. A gate window opens once no Node of the batch owes an ACK, and stays open past its end while a Node it counts is disconnected or not ready. The Rollout records how each gate ended, with its counters and values:
 
-With `autoRollback: true`, a deterministic NACK, failed gate or lagging threshold re-delivers the previous Revision wherever the new one activated; with `false`, the Rollout pauses. A revert allows three ACK timeouts per Node (target); unreverted Nodes are quarantined, and more than the lagging threshold means `failed`.
+| Outcome | When | Then |
+|---|---|---|
+| `passed` | At the window's end, every Node the gate counts is connected, ready and heard since the window opened, the 5xx ratio is within its limit, and every external gate held | The next batch dispatches, or the Rollout completes |
+| `failed` | At once: the 5xx ratio is above its limit, an external gate returned a value that does not hold, or a canary Node is not ready for one ACK timeout. Without a window: canary Nodes lag and none ACKed | The Rollout reverts, or pauses with `autoRollback: false` |
+| `thin` | At the window's end the sample is below the minimum or one Node alone decides it, or every Node of the batch left | A canary pauses; a later batch passes with a warning |
+| `no-value` | No query of an external gate returned a value since the window ended, for the longer of 5 minutes and three intervals (target) | The Rollout pauses |
+| `waived` | An `operator` resumed the Rollout, which Ruralz Control had paused for a gate, lagging Nodes or a NACK | The batches dispatched by then pass |
+
+Each entry of `Cluster.spec.rollout.gates[]`, named by `name`, adds an external gate, evaluated with the canary and batch gates: every `interval`, Ruralz Control runs its `prometheus.query`, PromQL that returns one value, against the store of `metrics.prometheus.url`, and the gate holds while that value stays at most `threshold.max` or at least `threshold.min`. The leader runs it as an instant query when the window opens, every `interval` and once after the window's end, and one value that does not hold fails the gate, whatever a later one says. External gates only add checks: none passes a batch that another gate fails. `all-at-once` has no gate window, so it runs no query.
+
+No answer is no value: an unreachable store, an error, an empty result, several values, a histogram, and NaN, which a ratio without requests gives. It neither holds nor fails, since it says nothing about the Revision, so the window waits for a value and the Rollout then pauses for an operator to decide, with `autoRollback: true` too. A query takes at most 10 s, reads at most 1 MiB and follows no redirect, and at most 8 run at once (target).
+
+Ruralz Control reproduces a claimed deterministic NACK by compiling the Revision as a Node does, its Plugin and policy artifacts included; one that does not fail with the code the Node gave counts as transient and quarantines the Node. What depends on the Node never fails a Rollout alone, such as a `secretRef` it cannot resolve (RZ-CFG-026), a signature it refuses (RZ-CFG-033) or a feature its release lacks (RZ-CFG-040): there the lagging threshold decides. While a registry does not answer, the check runs again every 5 s, and a Node whose NACK stays unchecked for 4 ACK timeouts is quarantined (target). The record of a Rollout that a NACK failed carries the NACK's code.
+
+With `autoRollback: true`, a deterministic NACK, failed gate or lagging threshold re-delivers the previous Revision wherever the new one activated. With `false` the Rollout pauses, and the Nodes whose NACK reproduced are quarantined, so a resumed Rollout goes on without them.
+
+A revert assigns the previous Revision to the whole Cluster at the next sequence. Until it ended the Rollout keeps its state, and its record's `revert` says since when it reverts and who asked for it. A revert allows three ACK timeouts per Node (target); connected Nodes that did not return are quarantined, and more than max(1, 5%) of the dispatched Nodes not returning, disconnected ones included, means `failed` (target). The first Rollout of a Cluster has no Revision to return to: it ends `rolled-back` if no Node activated its Revision, else `failed`. A previous Revision that is tombstoned is not delivered again: the Rollout pauses with `RZ-CP-023`, and `ruralz rollout rollback` is refused with it.
 
 ### Rollout states
 
-The states match pack 8.3 exactly: `pending`, `canary`, `progressing`, `paused`, `complete`, `rolled-back` and `failed`, which means only that the revert could not finish and pages an operator. A promotion's Rollout exists only after approval, a revert's once it starts; either stays `pending`, the pack's queued state, until its plan dispatches, and a [held revert](#rolling-back-in-three-steps) also until an `approver` releases it. Pack 8.3 lacks the transitions to `failed` (OQ-control-plane-and-gitops-15).
+The states match pack 8.3 exactly: `pending`, `canary`, `progressing`, `paused`, `complete`, `rolled-back` and `failed`, which means only that the revert could not finish and pages an operator. A promotion's Rollout exists only after approval, a revert's once it starts; either stays `pending`, the pack's queued state, until its plan dispatches, and a [held revert](#rolling-back-in-three-steps) also until an `approver` releases it. Dispatch waits until every enrolled Node is connected or the reconnect grace passed, unless as many members are connected as the Cluster had, and until every member serves the schema levels the Revision needs (RZ-CFG-024); `ruralz rollout status` names what a Rollout waits for. Pack 8.3 lacks the transitions to `failed` (OQ-control-plane-and-gitops-15).
 
 *Figure 3: Rollout states; failures follow `autoRollback`.*
 
@@ -454,6 +479,10 @@ stateDiagram-v2
 
 On `complete` the promoted digest advances and matching Nodes promote their candidate to Last-Known-Good (pack 8.2). A reconnecting Node receives the Revision its persisted plan assigns, so reconnects cannot bypass a canary.
 
+`ruralz rollout resume` continues the persisted plan in the state it was paused from. After an operator's pause an open gate window goes on with its times. After a pause for a gate, lagging Nodes or a NACK, the gates and lagging Nodes of the batches dispatched are waived, and those of the rest are not. A pause for too few Nodes ends by itself once they returned, and the batches left are then planned again with the Nodes connected.
+
+Every change of a Rollout or a promotion is audited as `rollout.changed` in the entry that commits it, and so is an approval that separation of duties refuses, as a failure. Ruralz Control keeps the newest 50 Rollouts of a Cluster and the newest 100 promotions of an Environment (target), and beyond them those under way, a Cluster's last Rollout of each rollback target and of a promotion, and an Environment's last complete promotion. It deletes older records, whose history stays in the audit log.
+
 ### Rolling back in three steps
 
 During `canary`, `progressing` or `paused`:
@@ -467,7 +496,21 @@ ruralz rollout status $CONTROL 01J9ZK3M7Q8R2T4V6X8Y0A1B2C      # 3. confirm the 
 
 In Ruralz Console: (1) select the Rollout, (2) choose Roll back, (3) confirm by typing the Cluster name.
 
-A `complete` Rollout is terminal. To revert it, an `operator` passes step-up TOTP and starts a Rollout of the replaced Revision, or chooses Revert in Ruralz Console. The revert skips `promotion.from` and approval but follows `spec.rollout` (OQ-control-plane-and-gitops-18). An older target, or a diff with `security` impact or a Capability grant, gets `RZ-CP-006` until another `approver` approves: the held revert waits as a `pending` Rollout, the Cluster's active Rollout for `RZ-CP-009`, until `POST /api/v1/rollouts/{id}/approve` releases it or `/reject` discards it. A revert never delivers a revoked hash: one to a tombstoned Revision gets `RZ-CP-023`, and a Node is served a Revision that holds a revoked hash or `auth.basic` username only once it reported the entry's sequence. A Revision never `complete` in the Cluster gets `RZ-CP-017`; one for another Environment, `RZ-CP-016`.
+A `complete` Rollout is terminal. To revert it, an `operator` passes step-up TOTP and starts a Rollout of the replaced Revision, or chooses Revert in Ruralz Console. The revert skips `promotion.from` and approval but follows `spec.rollout` (OQ-control-plane-and-gitops-18). An older target, a diff with `security` impact or a Capability grant, or one that cannot be told because a Revision fails the validation of this release, gets `RZ-CP-006` until another `approver` approves: the held revert waits as a `pending` Rollout, the Cluster's active Rollout for `RZ-CP-009`, until `POST /api/v1/rollouts/{id}/approve` releases it or `/reject` discards it.
+
+A revert never delivers a revoked hash: one to a tombstoned Revision gets `RZ-CP-023`, and a pending one whose target is tombstoned meanwhile is discarded. A Revision that is not among the last 10 `complete` in the Cluster (target) gets `RZ-CP-017`; one for another Environment, `RZ-CP-016`.
+
+### Rollouts after a restore or a rebuild
+
+A restored Control Store may be older than what Nodes run, and one rebuilt from Git knows no Rollout. Once no [restore hold](#backup-restore-and-postgres) is in force, and every enrolled Node is connected or the reconnect grace passed, each Cluster without a Rollout under way continues with the active digest that most of its connected Nodes report, a tie going to its last `complete` Rollout:
+
+| Most Nodes run | Ruralz Control |
+|---|---|
+| The Revision of the Cluster's last `complete` Rollout, or none | Signs its assignment and promotion for the current `storeEpoch`, an empty `Delta` for each Node that runs it |
+| Another recorded Revision | Records it as a `complete` Rollout, adopted, and assigns and promotes it the same way; a pending Rollout then reverts to it |
+| A Revision that is not recorded | Assigns nothing, so each Node keeps what it runs, until the Revision is recorded or another Rollout starts |
+
+No Rollout starts in a Cluster before this is settled. A Rollout that the backup holds as `canary` or `progressing` goes on with its plan, and one an `operator` paused during the hold delivers nothing until it is resumed or rolled back. A Node whose identity the restore refuses counts as gone, since it returns under another `node.id`.
 
 ## Control Stream
 
@@ -560,6 +603,10 @@ A promotion converges every Cluster of an Environment on one Revision. Values ne
 
 A Rollout ending `rolled-back` or `failed` stops its promotion, leaving a mixed Environment, not Drift; an `operator` may retry it, with new approval under `requireApproval`.
 
+A retry goes on with the Clusters that lack the Revision, whoever retried may not approve it, and one that a newer change followed is refused with `RZ-CP-008`. A Cluster that serves the Revision already takes no Rollout. A promotion that waits says why in its record: a gate that is not satisfied (`RZ-CP-005`), another active Rollout in its next Cluster (`RZ-CP-009`), or Nodes there that serve a lower schema level than the Revision needs (RZ-CFG-024). The last of these stops it once a newer change is ready to promote.
+
+A Cluster that an Environment gains takes the Revision of its last complete promotion, one Cluster at a time. When an Environment is deleted, its promotion under way stops, and one that waits never starts.
+
 *Figure 5: Environments, Regions and Cells (one Cluster and its State Store).*
 
 ```mermaid
@@ -613,7 +660,11 @@ Drift is any difference between the digest or `/config/dump` a Node reports and 
 | Git divergence | The promoted Revision is not from the commit of the Cluster's last `complete` promotion: a revert or push | Drift screen with age, audit event, metric | Alert only, never reverted; severity rises after one hour (target) |
 | Local tampering | A Node's hourly (target) re-hash of its active or Last-Known-Good form mismatches | `Nack` RZ-CFG-027, audit event | `Snapshot`; repeats quarantine |
 
-The re-hash replaces a `/config/dump` comparison; operators inspect a Node with `ruralz node dump`. [Observability](10-observability.md) names metrics. The Drift screen also shows failed builds and schema skew (RZ-CFG-024).
+The re-hash replaces a `/config/dump` comparison; operators inspect a Node with `ruralz node dump`. [Observability](10-observability.md) names metrics. The Drift screen also shows failed builds, schema skew (RZ-CFG-024), Nodes whose binary is outside the [version skew policy](../engineering/04-release-versioning-and-compatibility.md#control-plane-and-data-plane-version-skew), and replicas that apply another process configuration than the leader.
+
+Drift leaves the Nodes that the Rollout under way delivers to, or reverts, to that Rollout. A laggard's assignment is delivered again once, one ACK timeout after the Node was seen on another Revision. The Node is quarantined when it still runs another one 4 ACK timeouts later, or 8 while the delivery goes unanswered, when it exhausts the retries of its assignment, or when it loses its stream each time it is sent (target). A failed re-hash is answered with one `Snapshot`, and another failure within 24 hours quarantines the Node (target). Each re-delivery and quarantine is audited, and during the [restore hold](#backup-restore-and-postgres) Drift is only reported.
+
+Git divergence compares changes, not only digests: a revert to a Revision with the digest promoted last is none, while a push always is one. It lasts from the completion of the first Rollout that departed from the source, whose audit entry says so, until the change that the source promoted last is delivered again.
 
 ## Ruralz Console
 
@@ -889,6 +940,7 @@ Every state change is audited, including logins, REST API writes, Enrollment, ap
 | Stolen key-encryption key | Emergency removal as above, then new Node and server CAs, each opening a root-signed epoch |
 | Compromised Git account or spoofed commit email | Branch protection; authorship from verified signatures, else two approvers |
 | Malicious Bundle author or CRD writer | Registry allowlist; CRD Revisions namespace-bound, gated by promotion and approval, audited |
+| Compromised metrics store | Answers external gates only: it can pause a Rollout or fail it into its revert, never pass a batch that Ruralz Control's own gates fail; its server certificate is verified |
 | Compromised relay | No signing key; role-limited 8092 classes; reports and names limited to its Clusters; revocable |
 | Stolen bootstrap credential | Creates only the first `admin` and `security-admin` and join tokens; expires within 24 hours (target); audited |
 | Stolen enrollment token | Enrolls only its one account, once, within 1 hour (target); the account's person then cannot enroll, and an `admin` deletes the account; audited |
@@ -897,7 +949,7 @@ Every state change is audited, including logins, REST API writes, Enrollment, ap
 | Script injected into Ruralz Console, or a page that frames it | The [headers](#serving-ruralz-console) admit only its own files and no frame; answers are rendered as text; the session cookie is `HttpOnly`; step-up for what changes access, voters or trust |
 | Compromised Ruralz Control | Limited to what the online key signs; anchor sets need the offline root |
 
-New crossings, none unauthenticated, map to [System overview](01-system-overview.md#trust-boundaries) boundaries: token `Enroll` (TB-5), replica join (TB-11), webhooks, registry and Kubernetes clients, and the relay (TB-13).
+New crossings, none unauthenticated, map to [System overview](01-system-overview.md#trust-boundaries) boundaries: token `Enroll` (TB-5), replica join (TB-11), webhooks, registry and Kubernetes clients, the metrics store of external Rollout gates (TB-12), and the relay (TB-13).
 
 ## Open questions
 

@@ -476,7 +476,7 @@ flowchart LR
 | TB-9 | Operators to admin ports 9901 and 9902 | 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopback only under `RURALZ_BIND_LOOPBACK`; only `/healthz` and `/readyz` MAY be unauthenticated, and the rest MUST require a token or mTLS on every interface, loopback included ([Admin ports](08-security-and-identity.md#admin-ports)); `/tap` redacts credentials; `/config/dump` omits resolved secrets | Deny by default |
 | TB-10 | Node to IdP and JWKS | TLS with server verification; pinned issuer | Cached keys until expiry, then fail closed |
 | TB-11 | Ruralz Control to Control Store | mTLS between Raft replicas on 8092, Node certificates rejected; a replica without a peer certificate redeems a one-time `admin` join token in `Join` over server-authenticated TLS with the peer CA the token pins; TLS for `postgres` | Quorum loss stops writes only |
-| TB-12 | Nodes and Ruralz Control to OpenTelemetry collector | TLS; no secrets in telemetry | Drop on failure |
+| TB-12 | Nodes and Ruralz Control to OpenTelemetry collector; Ruralz Control to the metrics store of external Rollout gates | TLS; no secrets in telemetry; the metrics store's bearer token from process configuration | Drop on failure; a gate without a value pauses its Rollout |
 | TB-13 | Regional Ruralz Control to Ruralz Control | Mutual TLS; role: OQ-system-overview-16 | Region keeps serving |
 | TB-14 | Ruralz Control leader to the audit sink (audit export) | Committed, hash-chained audit entries through the leader's dedicated OTLP log exporter, apart from TB-12's telemetry; durable and at least once, retried from the Control Store ([Observability](10-observability.md#control-plane-observability)) | Lags on failure, never drops |
 

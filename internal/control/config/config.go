@@ -379,6 +379,9 @@ func (c *Config) validate() error {
 	if c.PreviousKeyEncryptionKeyFile != "" && c.PreviousKeyEncryptionKeyFile == c.KeyEncryptionKeyFile {
 		return errors.New("previousKeyEncryptionKeyFile names keyEncryptionKeyFile")
 	}
+	if err := c.checkPrometheus(); err != nil {
+		return err
+	}
 	if len(c.PluginTrustPolicy) > 0 && !bytes.HasPrefix(bytes.TrimSpace(c.PluginTrustPolicy), []byte("{")) {
 		return errors.New("pluginTrustPolicy is not a mapping")
 	}
