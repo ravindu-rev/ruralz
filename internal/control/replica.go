@@ -98,11 +98,12 @@ type replica struct {
 	notifier *sdnotify.Notifier
 	met      metrics
 	services []service
-	// revocations are the revocation feeds, live is what Nodes report, nil
-	// in a build without Control Stream servers, sources is what turns Git
-	// and the other sources into Revisions, and rollouts is the engine that
-	// runs Rollouts while this replica leads.
+	// revocations are the revocation feeds, nodes enrolls and revokes the
+	// Nodes and live is what they report, both the Control Stream's,
+	// sources is what turns Git and the other sources into Revisions, and
+	// rollouts is the engine that runs Rollouts while this replica leads.
 	revocations *revocation.Service
+	nodes       rest.Nodes
 	live        fleet.Live
 	sources     sources
 	rollouts    *rollout.Engine
@@ -242,7 +243,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
 		Trust:       rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
-		Revocations: r.revocations, GitOps: r.gitOps(), Rollouts: r.rollouts, Live: r.live,
+		Revocations: r.revocations, GitOps: r.gitOps(), Rollouts: r.rollouts, Nodes: r.nodes, Live: r.live,
 	}); err != nil {
 		return nil, err
 	}
@@ -514,6 +515,8 @@ func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
 // its STATUS=, and the service manager restarts it.
 func (r *replica) stop(parent context.Context, sigs <-chan os.Signal, code int) int {
 	r.draining.Store(true)
+	// The Nodes go to other replicas at once, not after the transfer.
+	r.drainServices()
 	r.log.InfoContext(parent, "replica stopping")
 	if code == ExitOK {
 		r.deliver(parent, "STOPPING=1", r.notifier.Stopping)

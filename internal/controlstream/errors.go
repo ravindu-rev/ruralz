@@ -4,8 +4,10 @@
 package controlstream
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"connectrpc.com/connect"
 
@@ -18,8 +20,8 @@ const (
 	// CodeToken is RZ-CP-001: the Enrollment token is rejected, for any
 	// reason.
 	CodeToken = "RZ-CP-001"
-	// CodeNodeTaken is RZ-CP-002: node.id taken, or a Hello that does not
-	// match the certificate.
+	// CodeNodeTaken is RZ-CP-002: node.id taken, since it is enrolled
+	// already or a newer stream of it superseded this one.
 	CodeNodeTaken = "RZ-CP-002"
 	// CodeIdentity is RZ-CP-003: the Node identity is unknown, revoked or
 	// expired; the Node enrolls again.
@@ -45,10 +47,26 @@ func grpcCode(code string) connect.Code {
 	return connect.CodeInternal
 }
 
+// StatusOf returns the name of the gRPC status code that a Handler's error
+// reaches the Node with, OK for none.
+func StatusOf(err error) string {
+	if err == nil {
+		return "OK"
+	}
+	code := connect.CodeOf(toWire(err))
+	if code == connect.CodeCanceled {
+		// gRPC spells it with two letters l.
+		return "CANCELLED"
+	}
+	return strings.ToUpper(code.String())
+}
+
 // toWire returns the connect error of a Handler's error: its RZ code's gRPC
-// code with an ErrorDetail. An error without a code keeps its text on this
-// side and reads as an internal error; one that is a connect error already
-// passes unchanged.
+// code with an ErrorDetail, or InvalidArgument for ErrMalformed, a message
+// that does not have its documented form. Any other error without a code
+// keeps its text on this side: that of a context that ended, as when the
+// Node went away, reads as canceled or as a deadline exceeded, the rest as
+// an internal error. One that is a connect error already passes unchanged.
 func toWire(err error) error {
 	if err == nil {
 		return nil
@@ -59,6 +77,14 @@ func toWire(err error) error {
 	}
 	code, ok := errcode.CodeOf(err)
 	if !ok {
+		switch {
+		case errors.Is(err, ErrMalformed):
+			return connect.NewError(connect.CodeInvalidArgument, err)
+		case errors.Is(err, context.Canceled):
+			return connect.NewError(connect.CodeCanceled, context.Canceled)
+		case errors.Is(err, context.DeadlineExceeded):
+			return connect.NewError(connect.CodeDeadlineExceeded, context.DeadlineExceeded)
+		}
 		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
 	ce = connect.NewError(grpcCode(code), err)

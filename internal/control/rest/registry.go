@@ -58,6 +58,7 @@ type resource struct {
 // resources returns the resources this build serves.
 func resources() []resource {
 	return []resource{
+		nodesResource(),
 		documentResource(), sessionResource(), accessResource(), auditResource(), replicasResource(), controlStoreResource(), backupResource(),
 		trustResource(),
 		revocationsResource(),

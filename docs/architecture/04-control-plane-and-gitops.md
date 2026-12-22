@@ -96,7 +96,7 @@ flowchart LR
 ### Replica roles
 
 1. Replicas serve their Nodes from committed assignments, subject to [fencing](#fencing-stale-replicas); Enrollment and renewal go to the leader, or fail with `RZ-CP-004`.
-2. Followers forward `Ack` and `Nack` at once and heartbeat aggregates every 5 s (target) through a bounded queue that drops the oldest.
+2. Every replica keeps the latest status of its own Nodes in memory and reports it to the leader: an `Ack`, a `Nack` and a connect or disconnect at once, heartbeats as one aggregate every 5 s (target), through a bounded queue that drops the oldest ([Node status](#node-status)).
 3. `clusterNodeCount` counts qualified Nodes: ready Nodes that ACKed a Revision and stayed connected 10 minutes (target), each qualification recorded per `node.id` in committed state. Only a qualified Node missing three heartbeats (target) lowers it, and only once the replica holding its aggregates has been up and fresh for a 5-minute reconnect grace (target), which a replica loss or leader failover restarts, so Ruralz Control restarts, failovers and lost streams never collapse it ([Ruralz Control availability](11-scalability-and-distributed-state.md#ruralz-control-availability)). Large decreases publish at once, and increases rise at most 10% per minute, with an alert (target); each published value is committed through Raft.
 4. 8092 authorizes classes by certificate role, at most 64 MiB/s per peer (target), with Raft writes ahead of the other classes: Raft and write forwarding for Raft members; status forwarding and content replication for replicas; status forwarding, content fetch and the [relay feed](#relay-feed) for relays; and a token `Join` (OQ-control-plane-and-gitops-15). Each connection names exactly one class by ALPN, over TLS 1.3: `ruralz-raft`, `ruralz-forward`, `ruralz-status`, `ruralz-content` and `ruralz-join`; the relay classes are Planned (M4), so no class admits a relay certificate yet. The leader re-authorizes forwarded writes as their original principal.
 
@@ -131,6 +131,17 @@ Ruralz Control's own settings are process configuration, never a kind or field, 
 Reload means on SIGHUP or a change of the file, which each replica checks every second (target), validated first: an invalid or unreadable file keeps the previous settings, logs the error and counts `ruralz_control_config_reloads_total{result="refused"}` once until the file changes again; an applied file counts `result="applied"`, and a changed setting that applies only at restart is logged until then. Each replica exports its applied file's digest as `ruralz_control_config_info{digest}` and in its status reports, and audits every file it applies, at start too, as `control.config.applied` with the digest, through the leader, which builds the entry from its own clock and the membership, taking only the digest from the replica. OTLP settings live in this file, the log level in `RURALZ_LOG_LEVEL` (OQ-observability-11, option (b)).
 
 `ruralz-control` takes no flags or arguments: its settings are the `RURALZ_*` process settings of pack section 2 and this file. It exits 0 after a stop, 2 when it refuses to start, as for an invalid file or setting, an argument, a missing `RURALZ_ADVERTISE` on a first serve, a data directory that names another address, or a port another process holds, and 1 when it fails or halts while serving.
+
+`enrollment.nodeCap` is how many Nodes with a valid certificate a Cluster may hold, 10,000 by default (target), and `enrollment.mintingQuota` how many Enrollment tokens may be minted for it within an hour, 1,000 by default (target). Each is a whole number of at least 1 that holds for every Cluster, or a mapping of `default`, such a number, and `clusters`, such numbers by Cluster name; either member may be left out:
+
+```yaml
+enrollment:
+  nodeCap: 5000
+  mintingQuota:
+    default: 500
+    clusters:
+      prod-eu-west: 2000
+```
 
 This file also names the [audit sink](10-observability.md#control-plane-observability) with `audit.otlp.endpoint`, an `https` endpoint, and `audit.otlp.caFile`, which default to the `telemetry.otlp` values when unset; and names in `backup.recipientFiles[]` the PEM files of the public keys every [backup](#backup-restore-and-postgres) is encrypted to; and names in `metrics.prometheus.url`, `metrics.prometheus.caFile` and `metrics.prometheus.tokenFile` the Prometheus store that [external Rollout gates](#rollout-plan-batches-and-gates) query, so Git never holds the store's credentials.
 
@@ -541,11 +552,11 @@ On 8091, `Enroll` needs a valid token and every other RPC a valid, unrevoked Nod
 
 | Message | Direction | Key fields | ACK/NACK semantics |
 |---|---|---|---|
-| `EnrollRequest` (RPC `Enroll`) | Node to Ruralz Control | `token`, `nodeId`, `csr`, `version`, `schemaLevels` | `EnrollResponse`, `RZ-CP-001` or `RZ-CP-002`; token consumed |
+| `EnrollRequest` (RPC `Enroll`) | Node to Ruralz Control | `token`, `nodeId`, `csr`, `version`, `schemaLevels` | `EnrollResponse`, which consumes the token, or `RZ-CP-001`, `RZ-CP-002`, `RZ-CP-004` or `RZ-CP-010` ([Enrollment and mTLS](#enrollment-and-mtls)) |
 | `EnrollResponse` | Ruralz Control to Node | `certificateChain`, `serverCa`, `trustRoot`, `rootLinks`, `anchorSet`, `cluster`, `environment`, and any `retirementRecords` | No ACK; the Node finds the token's trust root fingerprint in `trustRoot` or a root link and verifies the links after it, then the anchor set against the newest root |
 | `StreamRequest` (RPC `Stream`) | Node to Ruralz Control | One of `hello`, `ack`, `nack`, `heartbeat`, `renewRequest` | The envelope of the messages below that a Node sends |
 | `StreamResponse` | Ruralz Control to Node | One of `snapshot`, `delta`, `heartbeatReply`, `trustUpdate`, `revocationUpdate`, `renewResponse`, `reconnect` | The envelope of the messages below that Ruralz Control sends |
-| `Hello` | Node to Ruralz Control, first on `Stream` | `activeDigest`, `lkgDigest`, `binaryVersion`, `schemaLevels`, `lastNonce`, `storeEpoch`, `assignmentSeq`, anchor-set `version` (`anchorSetVersion`), `revocationSeq`, and any `retirementRecords` it holds | `RZ-CP-002`, `RZ-CP-003`, or anchor updates, then `Delta` or `Snapshot` if needed, and revocation entries after `revocationSeq` |
+| `Hello` | Node to Ruralz Control, first on `Stream` | `activeDigest`, `lkgDigest`, `binaryVersion`, `schemaLevels`, `lastNonce`, `storeEpoch`, `assignmentSeq`, anchor-set `version` (`anchorSetVersion`), `revocationSeq`, and any `retirementRecords` it holds | `RZ-CP-002`, `RZ-CP-003` or `RZ-CP-004` ([Admission on 8091](#admission-on-8091)), or anchor updates, then `Delta` or `Snapshot` if needed, and revocation entries after `revocationSeq` |
 | `Snapshot` | Ruralz Control to Node, chunked | `nonce`, `offset`, `totalBytes`, `chunk`, and on the first chunk `assignment`, `signature`, `promotion` | Verify, compile, swap, `Ack`; else `Nack`, keeping the active Revision |
 | `Delta` | Ruralz Control to Node | `nonce`, `assignment`, `baseDigest`, `ops`, `signature`, `promotion` | Each op, a `DeltaOp` of `kind`, `name` and either `replace` or `delete`, replaces one resource of the `ruralz.canonical.v1` content, named by kind and name, with its new canonical form, adding it when absent, or deletes one by kind and name; empty `ops` carries only new signatures; a wrong patched digest is `Nack` RZ-CFG-027 |
 | `Ack` | Node to Ruralz Control | `nonce`, `digest`, `storeEpoch`, `assignmentSeq`; for a `RevocationUpdate`, the Node's signature | Means active, not durable; stale nonces are ignored; counts per (`node.id`, `storeEpoch`, `assignmentSeq`), so a `Hello` matching the pending assignment's digest, `storeEpoch` and `assignmentSeq` is its `Ack` ([ADR-0007](../adr/0007-control-stream-protocol.md)) |
@@ -571,6 +582,36 @@ A `Heartbeat` names the keys that signed the Node's active and Last-Known-Good R
 
 An `Enroll` or `Stream` error is a connect error with one gRPC code per `RZ-CP` code: `Unauthenticated` for `RZ-CP-001`, `AlreadyExists` for `RZ-CP-002`, `PermissionDenied` for `RZ-CP-003`, and `Unavailable` for `RZ-CP-004` and `RZ-CP-010`. Its error detail message `ErrorDetail` holds `code`, the `RZ-CP` code, and `detail`.
 
+A `Stream` message that lacks the forms above or exceeds a limit below is malformed: Ruralz Control ends the stream with `InvalidArgument` and no `RZ-CP` code. No replica therefore holds more of a Node, or forwards more to the leader, than these limits allow. Fields and messages a replica does not know are ignored, as a newer Node sends them, and a stream's end logs how many such messages it brought.
+
+| Part | Limit |
+|---|---|
+| `Hello` | The first message, within 10 s of the stream's start (target), and the only `Hello`; `assignmentSeq` only with a `storeEpoch`; at most 64 `retirementRecords` (target) |
+| `binaryVersion` | 64 bytes (target); a missing, longer or invalid one is not malformed and counts as the first release with `ruralz.control.v1` ([version skew](../engineering/04-release-versioning-and-compatibility.md#control-plane-and-data-plane-version-skew)) |
+| `schemaLevels` | 16 apiVersions of at most 128 bytes each (target) |
+| `Ack`, `Nack` | At most 16 that wait for the replica (target); in an `Ack`, 4 KiB of signed `payload` (target); in a `Nack`, a `code` of the `RZ-<AREA>-<NNN>` form, with only RZ-CFG-027 lacking a `nonce` |
+| `Heartbeat` | Counters of at most 8 Rollouts, each ID at most 64 bytes (target); `revokedKeysServed` keeps its first 16 KiB (target), and the Node's status says that more was cut |
+| `csr` | A PKCS #10 request of at most 16 KiB (target), signed by the ECDSA P-256 key it holds |
+
+### Admission on 8091
+
+Every stream, and every request to the [Plugin pull relay](#plugin-pull-relay), passes one check of its Node certificate against the replica's committed state. A stream passes it again whenever the Node's record, its Cluster or a restore changes, so a revoked Node loses its stream on every replica within 1 s (target), also one that reads nothing.
+
+| The Node certificate | Answer |
+|---|---|
+| None | `RZ-CP-003` |
+| Expired, or not issued by the Node CA | The TLS handshake fails, without a code. One that expires on an open connection is refused with `RZ-CP-003`; a stream then ends with a `Reconnect` instead when the Node holds a renewed certificate |
+| Names a revoked Node, another Cluster than the Node's record, or a Cluster whose `spec.environment` changed since the Node enrolled | `RZ-CP-003` |
+| Names a Node without a record, or has a serial number the record does not list | `RZ-CP-003`. A replica that has applied no audit entry from at least 1 minute (target) after the certificate was issued may only lag behind: there a stream waits up to 5 s (target) for the record and then gets `RZ-CP-004` |
+| Was issued before a [restore](#backup-restore-and-postgres) | `RZ-CP-003`; with an operator-supplied revocation list only for the Nodes and serial numbers it names |
+| Any, in a deployment that a [retirement record](#backup-restore-and-postgres) names | `RZ-CP-004` |
+
+The handshake tells a Node no code, so one whose certificate expired leaves it out and learns from `RZ-CP-003` that it has to enroll again. A replica verifies Node certificates with the Node CA its Control Store holds, which a joined replica takes as soon as it received it.
+
+A Node that presents a retirement record of this very deployment ends every stream of the replica it dialed. The leader then commits the record once, audited as `trust-policy.changed`, and with that every replica stops serving Nodes.
+
+A `node.id` has one stream across all replicas, and the newest wins. The older stream ends with `RZ-CP-002`: at once on the same replica, and within one report to the leader, 5 s (target), on another. A Node that lost its stream unnoticed, or that hands over to a new `ruralzd` in a [Zero-Downtime Upgrade](../operations/02-zero-downtime-upgrades-and-hot-reload.md), thus never waits for its old one, and it stays connected throughout when it dials again within three heartbeats. Two hosts that share a copied identity would end each other's streams forever, so after 3 takeovers within 10 minutes (target) of streams that were alive and not draining, newer ones get `RZ-CP-002` while the held one lives.
+
 ### Enrollment and mTLS
 
 *Figure 4: Enrollment and first delivery.*
@@ -594,7 +635,7 @@ sequenceDiagram
     N-->>CT: Ack, Node becomes ready
 ```
 
-`ruralz node token` issues a one-time token for one Cluster, stored hashed, valid 1 hour (target), embedding SHA-256 fingerprints of the 8091 server CA and trust root, so the first dial is pinned. The token is a secret, never in a Bundle; the Node reads it from `RURALZ_ENROLLMENT_TOKEN_FILE` and dials the `RURALZ_CONFIG` address ([Node process configuration](#node-process-configuration)), until `${RURALZ_DATA_DIR}/identity/` holds a valid identity; when Ruralz Control refuses that identity with `RZ-CP-003`, the Node re-enrolls in the background while it keeps serving. Private keys never leave the Node.
+`ruralz node token` issues a one-time token for one Cluster, valid 1 hour (target), of which Ruralz Control stores only a hash, embedding SHA-256 fingerprints of the 8091 server CA and trust root, so the first dial is pinned. The token is a secret, never in a Bundle; the Node reads it from `RURALZ_ENROLLMENT_TOKEN_FILE` and dials the `RURALZ_CONFIG` address ([Node process configuration](#node-process-configuration)), until `${RURALZ_DATA_DIR}/identity/` holds a valid identity; when Ruralz Control refuses that identity with `RZ-CP-003`, the Node re-enrolls in the background while it keeps serving. Private keys never leave the Node.
 
 A minted token is `rznode1.` followed by the unpadded base64url of the RFC 8785 canonical JSON of these members, at most 4 KiB (target):
 
@@ -609,7 +650,25 @@ A minted token is `rznode1.` followed by the unpadded base64url of the RFC 8785 
 
 A reader accepts only this one text of a token, apart from white space around it. Ruralz Control stores the SHA-256 of the whole text under the `id`, and a follower forwards only these two, so only the replica that minted a token and the one a Node presents it to ever see it.
 
+`POST /api/v1/enrollment-tokens` mints a token for the request's `cluster` and answers it once, with its `id`, `expires` and both fingerprints. Before the deployment accepted its first anchor set it answers `RZ-CP-014`, as a Node could verify nothing. Once the Cluster used its `enrollment.mintingQuota`, which counts the tokens of the last hour, used or not, or holds as many Nodes as its `enrollment.nodeCap`, it answers `RZ-CP-010` with `Retry-After`.
+
 An enrolled `node.id` is rejected (`RZ-CP-002`). `Enroll` has a rate limit and a lockout after 10 failures in 10 minutes (target), both keyed by the source address together with the token's Cluster, so Nodes of one Cluster sharing an egress address never lock out another Cluster's, and a 16 KiB message cap. Certificates live 30 days (target) and renew at two thirds. `ruralz node revoke` closes the stream and refuses renewal, and the signed revocation feed carries it to every Node of the Cluster, as an entry for each unexpired certificate the Node was issued. For scale-out (P4), provisioning jobs mint tokens with a Cluster-scoped API token, under a minting quota and Node cap (OQ-control-plane-and-gitops-23).
+
+Any replica takes an `Enroll`, and the leader decides it. The leader consumes the token, records the Node with its Cluster, Environment and certificate serial number, and audits `node.enrolled`, all in one Raft entry. The replica answers once its own Control Store holds that entry, for which it waits up to 5 s (target), so the Node's first `Hello` to it finds the Node enrolled.
+
+| `Enroll` with | Answer |
+|---|---|
+| A token that is not valid, expired or used | `RZ-CP-001`, with one text for all of them; it counts toward the lockout |
+| A token this `node.id` used with this key | The certificate it was issued, again, so an answer lost on the way costs no token |
+| A `nodeId` that is no ULID, or an unusable `csr` | `RZ-CP-001`, outside the lockout |
+| A Cluster at its `enrollment.nodeCap` | `RZ-CP-001` that names the cap; the token stays usable, outside the lockout |
+| An enrolled `node.id`, a revoked one included | `RZ-CP-002`; the token stays usable |
+| More than 20 requests a second after a burst of 100 (target) from one source address for one Cluster, or during the lockout | `RZ-CP-010`; the lockout is kept on the leader and on each replica |
+| No leader, no accepted anchor set, or a retired deployment | `RZ-CP-004` |
+
+A Node counts toward `enrollment.nodeCap` while [admission](#admission-on-8091) would still take its newest certificate: one that is gone leaves the count when that expires, and one that has to enroll again under a new `node.id`, as after a restore, at once. The leader deletes the record 30 days (target) after the certificate expired, and tokens once they expired. `ruralz_control_enrollments_total` counts the Nodes it enrolled as `issued`, the `Enroll` requests refused anywhere as `rejected`, and those `ruralz node revoke` ended as `revoked`.
+
+A renewal goes to the leader as an `Enroll` does: the leader checks the presented certificate as admission does, and lists the new serial number beside it, so both are good until the Node has changed over. It audits each renewal as `node.enrolled` and answers those of one stream at least 10 s apart (target).
 
 A Kubernetes Node pod enrolls with its projected, audience-bound, short-lived service account token instead of a minted token, verified against its cluster's OIDC issuer, so no standing enrollment secret sits in the cluster ([Enrollment per topology](../operations/01-deployment-topologies.md#enrollment-per-topology)). Each `enrollment.serviceAccounts[]` entry of [process configuration](#process-configuration) admits such tokens into one Cluster: `cluster`, `issuer` (the OIDC issuer URL), `audience`, `subjects[]` (`NAMESPACE/NAME`) and an optional `caFile`. The pod's `RURALZ_ENROLLMENT_TOKEN_FILE` names its projected token, and the same projected volume carries a ConfigMap, written by the bootstrap Job, with the fingerprints of the 8091 server CA and the trust root, which pin the first dial as a minted token's do.
 
@@ -634,17 +693,68 @@ A fetch takes at most 5 s, both requests included, and reads at most 1 MiB per d
 
 Ruralz Control sends a `Delta` when the change encodes within 1 MiB (target), else a chunked `Snapshot`. No Rollout starts with a field newer than the oldest Node serves (RZ-CFG-024, [Configuration model](02-configuration-model.md#version-skew)).
 
+The base of a `Delta` is the Revision the Node reports as active, when this deployment recorded it; a `Delta` onto the same Revision has empty `ops` and carries new signatures only. A Node without an active Revision, or with one this deployment does not know, gets a `Snapshot`. So does one whose last `Delta` did not patch to the assigned digest, whose re-hash failed, or whose assignment an `operator` delivers again. Each replica computes a change once per pair of Revisions and shares it among its Nodes.
+
+### Delivery and acknowledgment
+
+A replica derives what a Node is owed from committed state alone, so every replica owes it the same: its Cluster's assignment, or the one its place in the [Rollout's plan](#rollout-plan-batches-and-gates) gives it, and none while a quarantine or the [restore hold](#backup-restore-and-postgres) lasts. An owed assignment goes out only when all of these hold:
+
+1. The Node answered the `TrustUpdate` of a newer anchor set, which goes first and may bring the key that signed the rest. A Node that refuses it for good, or leaves it unanswered after 3 retries (target), gets configuration under the set it has.
+2. The accepted anchor set lists the keys that signed the assignment and the Revision, when the Node holds that set. After an emergency removal, whatever the leader has not signed anew waits, promotions and revocations included.
+3. The assignment is not below the highest one the Node reported or was sent.
+4. The Node acknowledged the revocations of every credential the Revision holds.
+5. [Fencing](#fencing-stale-replicas) lets the replica serve it.
+
+An `Ack` or `Nack` answers the last configuration message by its `nonce`, also after the ACK timeout; one with another nonce is stale and changes nothing. An `Ack` that names another assignment than that message, or that precedes a Snapshot's last chunk, is malformed.
+
+| The Node | Ruralz Control |
+|---|---|
+| Sends no answer within 60 s of the last byte (target) | Sends the then owed assignment under a new nonce. After 3 retries (target) the Node lags and is sent nothing until its next assignment or a re-delivery, but a late `Ack` still counts |
+| Sends a transient `Nack`, or one without a class | Retries with backoff, without a limit; the Node lags once 4 minutes (target) passed since the assignment first went out |
+| Sends a deterministic `Nack` | Sends that assignment no more; the Rollout decides ([gates](#rollout-plan-batches-and-gates)) |
+| Refuses a `Delta` with RZ-CFG-027 | Sends a `Snapshot` at once; the `Nack` counts as transient, as the patch went wrong and not the Revision |
+| Reports a failed re-hash | Sends a `Snapshot` of the owed assignment, although the Node acknowledged it |
+
+The `RevocationUpdate`s have their own window of one. A stream's first one carries every entry after the Node's `revocationSeq`, and all updates of one reading of the feed go out under the mark it was read with before the feed is read again. An `Ack` counts when the key of the certificate the stream was opened with, or of one renewed on it, signed it. When it names a sequence below both the mark's and the last entry's, Ruralz Control sends what is missing again 10 s later (target), and without an `Ack` everything after 60 s (target). In the [restore hold](#backup-restore-and-postgres) neither entries nor marks go out: the feed may lack entries made after the backup, and a Node goes on enforcing what it holds, reporting `revocation_sequence_gap` as its mark ages.
+
+### Node status
+
+Each replica holds the status of the Nodes on its streams in memory: what the Node runs and reported, the assignment it is owed and how far that got, and its last `Nack`. It reports them to the leader over the status class. The leader merges the reports of all replicas, its own included, into one view that is never committed, which gates, Drift, `ruralz node list` and Ruralz Console read.
+
+- What the leader acts on goes at once: a stream that opens or ends, an answer of the Node together with how far its assignment then got, a Node that lags, and a `Hello` that settled the assignment. That an assignment was sent and waits for its answer goes with the next aggregate, as do Heartbeats and acknowledged revocations.
+- A report holds at most 56 KiB (target), and times travel as ages, so the replicas' clocks need not agree. Only the times of a `Nack` and of a failed re-hash are the ones that the reporting replica noted: they tell one failure from the next, so every later report and every new leader gives the same.
+- A report that did not reach a leader is sent again after 1 s (target).
+- A new leader starts with an empty view, and each replica sends it every status once more.
+- A replica the leader has not heard from for 15 s (target) is lost: its Nodes are disconnected once they missed three heartbeats, unless another replica reports their streams.
+- The view knows since when it is whole: since the term's start, or since a replica that holds streams was last lost, came back, restarted or became fresh again. Gates and the reconnect grace of `clusterNodeCount` ([Replica roles](#replica-roles)) count from there.
+- A replica remembers up to 1,024 events and 20,000 ended streams for a leader (target) and drops the oldest; aggregates that a leader never got count in `ruralz_control_heartbeat_aggregates_dropped_total`.
+
+The leader audits what did not verify: a deterministic `Nack` of RZ-CFG-033, and an `Ack` of revocations whose signature does not verify, as `signature.failed`; a `Nack` of RZ-CFG-027, a failed re-hash included, as `revision.rejected`. A transient RZ-CFG-033 only means that a stale replica sent something older than the Node accepted. It gathers them for 10 s (target) into one entry for each Cluster, code and Revision, which counts them and names the first 5 Nodes (target), so a whole Cluster that refuses a Revision never floods the audit log. In `ruralz_control_nacks_total` it counts every `Nack`, a failed re-hash as a transient RZ-CFG-027.
+
+`GET /api/v1/nodes` answers the enrolled Nodes, newest first, and narrows them to one `cluster` or one `state`. Each holds what its Enrollment recorded, the quarantine that keeps an assignment from it, and its status, which is missing until the Node was reported to the current leader. Its `state` is the first of these that applies:
+
+| `state` | The Node |
+|---|---|
+| `revoked` | Was revoked |
+| `expired` | Has to enroll again: its certificate expired unrenewed, a restore refuses it, or its Cluster moved to another Environment |
+| `quarantined` | Is in quarantine ([Rollout plan, batches and gates](#rollout-plan-batches-and-gates)) |
+| `disconnected` | Has no stream, or has not been reported to a new leader yet |
+| `lagging` | Has not acknowledged its assignment within the ACK timeout and its retries |
+| `connected` | Has a stream |
+
 ### Heartbeat and backpressure
 
-Nodes heartbeat every 15 s (target); Ruralz Control MAY raise `heartbeatInterval` under load, never for active-set Nodes. Bounds:
+Nodes heartbeat every 15 s (target); Ruralz Control MAY raise `heartbeatInterval` under load, never for active-set Nodes. A replica raises it in proportion to its streams above 5,000 (hypothesis), up to 60 s (target), except for the Nodes of a Cluster with an active Rollout. Any message counts as contact, and a stream without one for three intervals (target) ends with `RZ-CP-010`. Bounds:
 
 1. One unacknowledged configuration message per Node, `TrustUpdate` included; a newer assignment replaces an unsent one. `RevocationUpdate` has its own window of one, so a pending Snapshot never delays a revocation.
 2. Snapshot chunks of at most 1 MiB (target) and Deltas are encoded once and shared.
-3. At most 32 concurrent Snapshots and 256 MiB in flight per replica (target); a Snapshot larger than that budget is admitted alone, never refused.
+3. At most 32 concurrent Snapshots and 256 MiB in flight per replica (target); a Snapshot larger than that budget is admitted alone, never refused. Deltas have a budget of their own, 256 MiB (target), so they never wait for Snapshots. Nodes are admitted in the order they came, and give their place back with the last byte sent.
 4. Messages cap at 2 MiB (target). Snapshot size check: the encoded Snapshot limit has no setting of its own; a Node's `totalBytes` limit derives from its configurable source size limit, never below the CLI default ([Restricted YAML profile](02-configuration-model.md#restricted-yaml-profile)), and `ruralz bundle build` and the builder reject a larger encoding with RZ-CFG-001, so no Revision that Nodes would refuse passes CI or is recorded.
-5. A per-stream send queue of 4 messages (target) keeps only the latest state.
-6. A per-replica token bucket on new streams answers excess with `Reconnect` or `RZ-CP-010`.
+5. A per-stream send queue of 4 messages (target) keeps only the latest state: one each of revocations, `HeartbeatReply`, `RenewResponse` and configuration, sent in that order, a Snapshot one chunk at a time. A Node that takes no message within 60 s (target) loses its stream.
+6. A per-replica token bucket on new streams, 200 a second after a burst of 500 (target), answers excess with `Reconnect` (`shed`), or `RZ-CP-010` once its `retryAfter` would pass 60 s (target).
 7. Backoff with full jitter, base 1 s, cap 60 s (target).
+
+A `Reconnect` names in `retryAfter` the least time to wait, to which the Node adds up to as much again. With `shed` it is 1 s (target) plus the time that the Nodes shed before take at the token bucket's rate. With `drain` and `rebalance` it is the time that the replica's own streams take at that rate, between 1 s and 60 s (target). A replica that stops sends every Node `drain` at once, before it hands over leadership, and does not wait for them.
 
 A deployment targets 10,000 Nodes (target), a replica 5,000 streams and 20 Snapshots/s (hypothesis); paced to that capacity, a 10,000-Node Cluster's largest batch takes at most 5 minutes (target).
 
@@ -838,7 +948,7 @@ Assignments carry (`storeEpoch`, `assignmentSeq`) and promotions (`storeEpoch`, 
 
 A rejected entry still commits and changes nothing; its proposer gets the stream's current pair back and re-signs at the next sequence. A new leader proposes nothing, and refuses writes with `RZ-CP-004`, until its `raft.Barrier()` applied every entry committed before its election.
 
-A replica without word from a leader for one election timeout (hypothesis) is stale: it sends its last committed assignment only to Nodes with no active digest, answers others with nothing and `HeartbeatReply` with its last promotion, and exports a metric (`ruralz_control_leader_contact_age_seconds`). A leader counts as fresh, and a replica's leader contact is the latest of raft's last contact from a leader, the end of its own leadership and its start. After 30 s stale (target) it sends `Reconnect` (`rebalance`). Relays follow the same rule.
+A replica without word from a leader for one election timeout (hypothesis) is stale: it sends its last committed assignment only to Nodes with no active digest, answers others with nothing and `HeartbeatReply` with its last promotion, and exports a metric (`ruralz_control_leader_contact_age_seconds`). A leader counts as fresh, and a replica's leader contact is the latest of raft's last contact from a leader, the end of its own leadership and its start. After 30 s stale (target) it sends `Reconnect` (`rebalance`), to a Node without an active digest once that Node has its assignment or cannot get one here. Relays follow the same rule.
 
 ### Sizing and failover
 
@@ -866,7 +976,7 @@ A join token is `rzjoin1.` followed by the base64url of a JSON object holding it
 
 ### Leadership transfer
 
-SIGTERM or SIGINT first fails `/readyz` on 9902; then a leader calls Raft `LeadershipTransfer` to the most caught-up voter and waits up to 10 s (target), a second SIGTERM or SIGINT skipping the wait, before the listeners close and `ruralz-control` exits 0; raft picks the voter whose replication is furthest along and catches it up before handing over. Raft gives up an attempt after one election timeout, so the leader repeats a failed attempt, one heartbeat timeout later, until another voter leads or the 10 s pass. A `postgres` leader releases its lease row. `POST /api/v1/replicas/{serverId}/transfer`, or Transfer leadership in Ruralz Console Settings, does the same without stopping the named replica, a no-op unless it leads: `admin`, audited, refused with `RZ-CP-004` when there is no other voter or none took over within the 10 s. Upgrades, rollbacks and voter removal move leadership this way.
+SIGTERM or SIGINT first fails `/readyz` on 9902 and sends the replica's Nodes to the others with `Reconnect` ([Heartbeat and backpressure](#heartbeat-and-backpressure)); then a leader calls Raft `LeadershipTransfer` to the most caught-up voter and waits up to 10 s (target), a second SIGTERM or SIGINT skipping the wait, before the listeners close and `ruralz-control` exits 0; raft picks the voter whose replication is furthest along and catches it up before handing over. Raft gives up an attempt after one election timeout, so the leader repeats a failed attempt, one heartbeat timeout later, until another voter leads or the 10 s pass. A `postgres` leader releases its lease row. `POST /api/v1/replicas/{serverId}/transfer`, or Transfer leadership in Ruralz Console Settings, does the same without stopping the named replica, a no-op unless it leads: `admin`, audited, refused with `RZ-CP-004` when there is no other voter or none took over within the 10 s. Upgrades, rollbacks and voter removal move leadership this way.
 
 ### Removing a voter
 
@@ -962,6 +1072,9 @@ The operation registry names every operation `<resource>.<verb>`: the `operation
 | `access.bindings.create`, `access.bindings.delete` | `POST /api/v1/access/bindings`, `DELETE /api/v1/access/bindings/{id}` | `admin` | Yes | Leader |
 | `access.tokens.create`, `access.tokens.delete` | `POST /api/v1/access/tokens`, `DELETE /api/v1/access/tokens/{id}` | `admin` | Yes | Leader |
 | `audit.list`, `audit.verify`, `audit.export` | `GET /api/v1/audit`, `/api/v1/audit/verify`, `/api/v1/audit/export` | `auditor` | No | Local |
+| `nodes.list`, `nodes.get` | `GET /api/v1/nodes`, `GET /api/v1/nodes/{nodeId}` | `viewer` | No | Leader |
+| `nodes.revoke` | `POST /api/v1/nodes/{nodeId}/revoke` | `security-admin` | No | Leader |
+| `enrollment-tokens.create` | `POST /api/v1/enrollment-tokens` | `security-admin` | No | Leader |
 | `replicas.list`, `replicas.create` | `GET /api/v1/replicas`, `POST /api/v1/replicas` | `admin`; create also the bootstrap credential | No | Leader |
 | `replicas.delete` | `DELETE /api/v1/replicas/{serverId}` | `admin` | Yes | Leader |
 | `replicas.transfer` | `POST /api/v1/replicas/{serverId}/transfer` | `admin` | No | Leader |
@@ -1010,7 +1123,7 @@ Ports: 8090 REST API, Ruralz Console and webhooks; 8091 Control Stream and [Plug
 | Code | Meaning |
 |---|---|
 | RZ-CP-001 | Enrollment token rejected, for any reason |
-| RZ-CP-002 | `node.id` taken, or `Hello` mismatches the certificate |
+| RZ-CP-002 | `node.id` taken: enrolled already, or on a newer stream |
 | RZ-CP-003 | Node identity revoked or expired |
 | RZ-CP-004 | No quorum, leader or lease |
 | RZ-CP-005 | Promotion gate not satisfied |

@@ -254,7 +254,7 @@ func All() []Code {
 		{ID: "RZ-AI-013", Area: AreaAI, Status: 502, Meaning: "Non-streamed provider response exceeds `maxResponseBodyBytes`"},
 		{ID: "RZ-AI-014", Area: AreaAI, StatusNote: "503 before commit; 502 in `onResponse`; error event in `onChunk`", Meaning: "An AI Policy could not decide (CEL error, failed declared remote call) under `failureMode: closed`"},
 		{ID: "RZ-CP-001", Area: AreaCP, Meaning: "Enrollment token rejected, for any reason"},
-		{ID: "RZ-CP-002", Area: AreaCP, Meaning: "`node.id` taken, or `Hello` mismatches the certificate"},
+		{ID: "RZ-CP-002", Area: AreaCP, Meaning: "`node.id` taken: enrolled already, or on a newer stream"},
 		{ID: "RZ-CP-003", Area: AreaCP, Meaning: "Node identity revoked or expired"},
 		{ID: "RZ-CP-004", Area: AreaCP, Meaning: "No quorum, leader or lease"},
 		{ID: "RZ-CP-005", Area: AreaCP, Meaning: "Promotion gate not satisfied"},

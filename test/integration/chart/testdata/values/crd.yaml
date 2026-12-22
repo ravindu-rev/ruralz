@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Two namespaces whose objects are Environments' Bundles, the control kinds
-# read as objects too, and Nodes admitted by their service account.
+# read as objects too, and Nodes admitted by their service account, of which
+# one Cluster may hold more than the others.
 control:
   config:
     crd:
@@ -13,6 +14,11 @@ control:
           environment: prod
       controlKinds: true
     enrollment:
+      nodeCap:
+        default: 200
+        clusters:
+          prod-eu-west: 5000
+      mintingQuota: 50
       serviceAccounts:
         - cluster: prod-eu-west
           issuer: https://kubernetes.default.svc

@@ -584,6 +584,8 @@ The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v
 | `/api/v1/backup` with `/revocation-list` | GET, POST | The recorded backups; stream a new encrypted, signed backup; the signed Node revocation list; downloads audited | `admin`, also for reads |
 | `/api/v1/hooks/git` | POST | Forge webhook, signed in one of the [forms forges send](../architecture/04-control-plane-and-gitops.md#change-detection-and-pull-request-validation); triggers an authenticated fetch only | Per-source HMAC |
 
+`/api/v1/nodes` lists every enrolled Node, or with `?cluster=NAME&state=STATE` those of one Cluster or in one [state](../architecture/04-control-plane-and-gitops.md#node-status), each with its quarantine, owed assignment and last NACK. `/api/v1/enrollment-tokens` answers a token once, and `RZ-CP-010` with `Retry-After` for a Cluster at its minting quota or Node cap ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)).
+
 The ten [Configuration model](../architecture/02-configuration-model.md#kind-catalog) kinds map onto these resources; Git stays the source of truth (P5): no path edits Bundle resources.
 
 | Resource | REST representation | Write path |

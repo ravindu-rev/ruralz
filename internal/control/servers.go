@@ -17,6 +17,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/console"
+	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -63,18 +64,19 @@ func (r *replica) serveHTTP() error {
 	}
 	// 8091: the services' paths over TLS 1.3 with the server CA's
 	// certificate and the Node CA verifying a client certificate when one
-	// is given; any other call is UNIMPLEMENTED.
-	r.stream = newServer(r.streamMux(), "stream")
+	// is given, which a connection must not outlast; any other call is
+	// UNIMPLEMENTED.
+	r.stream = newServer(controlstream.RequireUnexpired(r.clk.Now, r.streamMux()), componentStream)
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
-	r.stream.Protocols = protos
+	r.stream.Protocols, r.stream.HTTP2 = protos, controlstream.HTTP2()
 	r.stream.TLSConfig = &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
 			return &tls.Config{
 				MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2},
 				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.server.get() },
-				ClientAuth:     tls.VerifyClientCertIfGiven, ClientCAs: pool(&r.creds.nodePool), Time: r.clk.Now,
+				ClientAuth:     tls.VerifyClientCertIfGiven, ClientCAs: r.nodeCAs(), Time: r.clk.Now,
 			}, nil
 		},
 	}

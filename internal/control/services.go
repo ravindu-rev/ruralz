@@ -27,6 +27,9 @@ type service struct {
 	status map[string]statusHandler
 	// stream serves path prefixes on 8091.
 	stream map[string]http.Handler
+	// drain ends what the service serves as the replica stops, without
+	// waiting for it; nil does nothing.
+	drain func()
 }
 
 // statusHandler answers one status-forwarding message of a replica.
@@ -40,6 +43,7 @@ func (r *replica) buildServices() ([]service, error) {
 	var out []service
 	for _, build := range []func() (service, error){
 		r.revocationService,
+		r.streamService,
 		r.gitService,
 		r.rolloutService,
 	} {
@@ -71,6 +75,15 @@ func (r *replica) leadServices(term context.Context) {
 		}
 	}
 	wg.Wait()
+}
+
+// drainServices ends what the services serve, as the replica stops.
+func (r *replica) drainServices() {
+	for _, s := range r.services {
+		if s.drain != nil {
+			s.drain()
+		}
+	}
 }
 
 // serviceStatus returns the service handler of a status kind, nil for

@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
@@ -365,7 +366,7 @@ func planOf(opened *Opened, pk keys.PreparedKey, o RestoreOptions) (controlstore
 			return controlstore.RestorePlan{}, RestoreRecord{}, err
 		}
 		retired, _ := r.RetiredStoreEpoch.Nanos()
-		records = append(records, controlstore.Put{Bucket: BucketRecovery, Key: fmt.Sprintf("%s%020d", PrefixRetired, retired), Value: raw})
+		records = append(records, controlstore.Put{Bucket: BucketRecovery, Key: RetiredKey(retired), Value: raw})
 	}
 	keyRecords, err := pk.RestoreRecords()
 	if err != nil {
@@ -399,7 +400,7 @@ func planOf(opened *Opened, pk keys.PreparedKey, o RestoreOptions) (controlstore
 	return controlstore.RestorePlan{
 		ServerID: controlstore.ServerID(id.String()), Address: o.Advertise,
 		AnchorSet:   controlstore.AnchorSet{Version: version, Epoch: opens, Signed: raw},
-		DropBuckets: append(access.CredentialBuckets(), join.TokenBucket()),
+		DropBuckets: append(access.CredentialBuckets(), join.TokenBucket(), fleet.BucketEnrollmentTokens),
 		Fork:        fork, At: at, Records: records,
 	}, rec, nil
 }

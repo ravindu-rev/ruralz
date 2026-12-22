@@ -18,6 +18,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/capin"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -124,9 +125,11 @@ func (c *Client) Enroll(ctx context.Context, req *controlv1.EnrollRequest) (*con
 	return resp.Msg, nil
 }
 
-// Open opens a stream and sends hello, its first message. The stream ends
-// when ctx is done or Close is called, and its error, such as RZ-CP-003,
-// is Receive's.
+// Open opens a stream and sends hello, its first message. It fails when the
+// connection does. The stream ends when ctx is done or Close is called, and
+// its error, such as RZ-CP-003, is Receive's. Ruralz Control may end a
+// stream before it reads the Hello, as with a Reconnect while it sheds: that
+// is no error here, and Receive returns what it sent.
 func (c *Client) Open(ctx context.Context, hello *controlv1.Hello) (ClientStream, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	rpc, t := c.rpc()
@@ -136,8 +139,12 @@ func (c *Client) Open(ctx context.Context, hello *controlv1.Hello) (ClientStream
 	context.AfterFunc(ctx, s.Close)
 	if err := s.Send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_Hello{Hello: hello}}); err != nil {
 		if errors.Is(err, ErrStreamEnded) {
-			if _, rerr := s.Receive(); rerr != nil {
-				err = rerr
+			// connect says as much of a connection that failed, and keeps
+			// what came of the call for Receive.
+			s.early = new(received)
+			s.early.m, s.early.err = s.receive()
+			if err = s.early.err; answered(err) {
+				return s, nil
 			}
 		}
 		s.Close()
@@ -146,12 +153,27 @@ func (c *Client) Open(ctx context.Context, hello *controlv1.Hello) (ClientStream
 	return s, nil
 }
 
+// answered reports whether what a stream's Receive returned came from
+// Ruralz Control: a message, the end of the stream or a coded error.
+func answered(err error) bool {
+	_, coded := errcode.CodeOf(err)
+	return err == nil || coded || errors.Is(err, io.EOF)
+}
+
 // clientStream is a stream over its own transport.
 type clientStream struct {
 	bidi   *connect.BidiStreamForClient[controlv1.StreamRequest, controlv1.StreamResponse]
 	cancel context.CancelFunc
 	t      *http.Transport
 	once   sync.Once
+	// early is what Open received already, which the first Receive returns.
+	early *received
+}
+
+// received is what one Receive returned.
+type received struct {
+	m   *controlv1.StreamResponse
+	err error
 }
 
 // Send writes a message. connect answers a send on a stream the server
@@ -169,6 +191,15 @@ func (s *clientStream) Send(m *controlv1.StreamRequest) error {
 
 // Receive returns the next message.
 func (s *clientStream) Receive() (*controlv1.StreamResponse, error) {
+	if e := s.early; e != nil {
+		s.early = nil
+		return e.m, e.err
+	}
+	return s.receive()
+}
+
+// receive waits for the next message.
+func (s *clientStream) receive() (*controlv1.StreamResponse, error) {
 	m, err := s.bidi.Receive()
 	if errors.Is(err, io.EOF) {
 		return nil, io.EOF

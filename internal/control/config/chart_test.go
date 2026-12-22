@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -91,6 +92,12 @@ func TestChartSchemaHoldsEverySetting(t *testing.T) {
 		switch {
 		case typ == reflect.TypeFor[json.RawMessage]():
 			// Its shape is another reader's to check.
+			return
+		case typ == reflect.TypeFor[PerCluster]():
+			// It has two forms, which TestChartSchemaPerCluster compares.
+			if !reflect.DeepEqual(node["type"], []any{"integer", "object"}) {
+				t.Errorf("%s: the schema's type is %v, want a number or a mapping", name, node["type"])
+			}
 			return
 		case typ == reflect.TypeFor[Duration](), typ.Kind() == reflect.String:
 			want = "string"
@@ -339,6 +346,77 @@ func TestChartSchemaForms(t *testing.T) {
 					}
 					if got := admits(t, node, v); got != want {
 						t.Errorf("the schema admits %q: %t, want %t", v, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// meets reports whether a value meets a schema node by the rules the forms
+// of a limit per Cluster use.
+func meets(t *testing.T, root, node map[string]any, v any) bool {
+	t.Helper()
+	node = at(root, node)
+	switch v := v.(type) {
+	case float64:
+		least, bounded := node["minimum"].(float64)
+		return typed(node, "integer") && v == math.Trunc(v) && (!bounded || v >= least)
+	case map[string]any:
+		props, _ := node["properties"].(map[string]any)
+		patterns, _ := node["patternProperties"].(map[string]any)
+		for key, value := range v {
+			p, ok := props[key].(map[string]any)
+			for pattern, of := range patterns {
+				if admits(t, map[string]any{"pattern": pattern}, key) {
+					p, ok = of.(map[string]any)
+				}
+			}
+			if !ok || !meets(t, root, p, value) {
+				return false
+			}
+		}
+		return typed(node, "object") && node["additionalProperties"] == false
+	default:
+		return false
+	}
+}
+
+// typed reports whether a schema node takes values of a type.
+func typed(node map[string]any, name string) bool {
+	if list, ok := node["type"].([]any); ok {
+		return slices.Contains(list, any(name))
+	}
+	return node["type"] == name
+}
+
+// TestChartSchemaPerCluster holds both forms of a limit per Cluster in the
+// schema to the ones Parse reads.
+func TestChartSchemaPerCluster(t *testing.T) {
+	root := chartSchema(t)
+	taken := []string{
+		`40`, `{}`, `{"default":10}`, `{"clusters":{}}`, `{"clusters":{"prod-eu":5000}}`, `{"default":10,"clusters":{"b":200,"1c":1}}`,
+		`{"clusters":{"` + strings.Repeat("a", 63) + `":4}}`,
+	}
+	refused := []string{
+		`0`, `-3`, `1.5`, `"many"`, `"40"`, `true`, `[1]`, `{"default":3,"prod-eu":4}`, `{"default":0}`, `{"default":null}`, `{"clusters":{"prod-eu":null}}`,
+		`{"clusters":{"prod-eu":0}}`, `{"clusters":{"Prod_EU":4}}`, `{"clusters":{"prod.eu":4}}`, `{"clusters":{"-a":4}}`, `{"clusters":{"":4}}`,
+		`{"clusters":{"` + strings.Repeat("a", 64) + `":4}}`, `{"clusters":4}`,
+	}
+	for _, setting := range []string{"nodeCap", "mintingQuota"} {
+		t.Run(setting, func(t *testing.T) {
+			node := at(root, chartConfig(root), "properties", "enrollment", "properties", setting)
+			for want, values := range map[bool][]string{true: taken, false: refused} {
+				for _, text := range values {
+					var v any
+					if err := json.Unmarshal([]byte(text), &v); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := Parse(t.Context(), []byte("keyEncryptionKeyFile: /kek\nenrollment: {"+setting+": "+text+"}\n"), "c.yaml"); (err == nil) != want {
+						t.Errorf("Parse takes %s: %v, want %t", text, err, want)
+					}
+					if got := meets(t, root, node, v); got != want {
+						t.Errorf("the schema admits %s: %t, want %t", text, got, want)
 					}
 				}
 			}

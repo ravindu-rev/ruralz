@@ -821,7 +821,7 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `writeback.submitted` | A Ruralz Console write-back is pushed or fails |
 | `rollout.changed` | A promotion or Rollout changes state or is approved |
 | `node.token.issued` | An Enrollment token is issued |
-| `node.enrolled` | A Node enrolls |
+| `node.enrolled` | A Node enrolls, or its certificate is renewed |
 | `node.revoked` | `ruralz node revoke` runs |
 | `node.quarantined`, `node.redelivered` | A Node is quarantined; its assignment is ordered sent again |
 | `credential.revoked` | A revocation entry is added, collected, removed by an operator or refused |

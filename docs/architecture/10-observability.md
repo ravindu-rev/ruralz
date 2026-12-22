@@ -332,6 +332,8 @@ gRPC, WebSocket and SSE sessions (Planned (M3)) produce one server span per call
 
 The batches of a Rollout share one trace, whose ID is the Rollout's ID, a ULID, whichever leaders recorded them, and none is sampled away. A `rollout batch` span runs from the batch's dispatch until the next batch dispatches, the Rollout completes or its revert is decided; the leader that commits that change records it, from committed times. It carries `ruralz.cluster`, `ruralz.environment`, `ruralz.rollout`, `ruralz.revision`, `ruralz.rollout.batch` (0 for the first), `ruralz.rollout.nodes` and `ruralz.outcome`: `passed`, `rolled-back` after `ruralz rollout rollback`, or `failed`. A failed batch's span has the status Error and, where a NACK failed it, the NACK's code as `ruralz.code`.
 
+A Control Stream RPC has one span, `ControlStream/Enroll` or `ControlStream/Stream`, from its start to its end, however many messages a stream carries. It is the root of a trace of its own, since a Node sends no trace context, and is always sampled within the root cap of 1,000 per second (target). It carries `rpc.system.name` `grpc`, the full `rpc.method`, `client.address`, `client.port`, and once the Node proved its identity `ruralz.cluster` and `ruralz.node`. `rpc.response.status_code` names the gRPC status the RPC ended with, and `ruralz.code` the `RZ-CP` code of a refusal. The span's status is Error, with `error.type`, only when Ruralz Control could not serve the RPC, as for `UNAVAILABLE` and `INTERNAL`, so neither a refused Node nor one that went away counts as a failure.
+
 ## Logging and access logs
 
 ### Process logs

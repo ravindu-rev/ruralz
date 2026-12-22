@@ -27,6 +27,9 @@
 // semantic conventions v1.43 minus url.full, url.query and every header
 // attribute.
 //
+// Ruralz Control starts one root SERVER span for each RPC of the Control
+// Stream (Tracer.StartRPC), within the root cap.
+//
 // Ended spans pass a bounded Processor (8,192 spans) that never blocks the
 // request goroutine: a full queue drops and counts queue_full; one worker
 // exports batches of up to 512 spans or every second and counts failed

@@ -28,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/revocation"
+	"github.com/ravindu-rev/ruralz/internal/control/stream"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
@@ -98,6 +100,8 @@ type Options struct {
 	// Advertise is this replica's peer address, which join tokens the
 	// leader mints name.
 	Advertise string
+	// Nodes enrolls and revokes Nodes; nil does neither.
+	Nodes Nodes
 	// OpenAPI is the API's OpenAPI document.
 	OpenAPI []byte
 	// Backups takes backups and Node revocation lists; nil serves none.
@@ -478,8 +482,19 @@ type problemDoc struct {
 type diagnosed interface{ Diagnostics() json.RawMessage }
 
 // retryAfter is the Retry-After of an answer that asks to try again
-// (RZ-CP-010), in seconds (target).
-const retryAfter = "5"
+// (RZ-CP-010) without saying when (target).
+const retryAfter = 5 * time.Second
+
+// retryAfterOf returns the Retry-After of an answer that asks to try again,
+// in whole seconds.
+func retryAfterOf(err error) string {
+	after := retryAfter
+	var re *stream.RetryError
+	if errors.As(err, &re) {
+		after = re.After
+	}
+	return strconv.FormatInt(int64((after+time.Second-1)/time.Second), 10)
+}
 
 // problem writes err as a problem document; status zero derives it.
 func (s *Server) problem(w http.ResponseWriter, id string, status int, err error) {
@@ -528,7 +543,7 @@ func (s *Server) problem(w http.ResponseWriter, id string, status int, err error
 	case status == http.StatusUnauthorized:
 		h.Set("WWW-Authenticate", challenge)
 	case code == controlstream.CodeShed:
-		h.Set("Retry-After", retryAfter)
+		h.Set("Retry-After", retryAfterOf(err))
 	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(doc)

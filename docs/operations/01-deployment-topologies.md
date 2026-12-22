@@ -585,6 +585,8 @@ Ruralz Control reads the keys of the cluster it runs in from that cluster's API 
 
 `Enroll` rate limits and lockouts are keyed by source address plus the token's Cluster: 10 failures in 10 minutes (target) lock out only that pair, so behind NAT (T10, many T4 clusters) one Cluster's Nodes share a limit and lockout while other Clusters behind the address keep theirs. Each Cluster's rate MUST cover its largest scale-out step per egress address, such as growing from 10 to 100 Nodes in 2 minutes, 90 Enrolls (target); mint tokens just in time and alert on RZ-CP-001 bursts. A serving Node refused with `RZ-CP-003`, after an expiry, restore or rebuild, re-enrolls in the background without leaving service ([HA and DR](04-high-availability-and-disaster-recovery.md#re-enrollment-after-a-restore-or-rebuild)).
 
+One source address may send 20 `Enroll` requests a second for a Cluster after a burst of 100 (target), so that step passes at once and a larger one at the leader's pace ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)). A Node refused for the rate tries again by itself. A job that mints more than 1,000 tokens an hour for one Cluster (target) needs a higher `enrollment.mintingQuota`, and a Cluster of more than 10,000 Nodes (target) a higher `enrollment.nodeCap` ([process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration)).
+
 ## Configuration delivery per topology
 
 | Topology | Source of truth | Path to Nodes | Canary and rollback | Verification |

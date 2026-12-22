@@ -66,12 +66,15 @@ const (
 	// none.
 	DeliverySettled DeliveryState = "settled"
 	// DeliveryPending: the assignment waits for admission, its content, the
-	// Node's revocation sequence or a replica that is fresh again; no ACK
+	// Node's revocation sequence, a replica that is fresh again or the
+	// retry of a transient NACK, or a deterministic NACK refused it; no ACK
 	// timeout runs.
 	DeliveryPending DeliveryState = "pending"
 	// DeliverySent: the ACK timeout runs since the last byte sent.
 	DeliverySent DeliveryState = "sent"
-	// DeliveryLagging: the assignment and every retry timed out.
+	// DeliveryLagging: the assignment and every retry timed out, or the
+	// Node still answers it with transient NACKs as long after it was first
+	// sent as that would have taken.
 	DeliveryLagging DeliveryState = "lagging"
 )
 
@@ -106,8 +109,10 @@ type NodeStatus struct {
 	// acknowledged with a signature this replica verified.
 	RevocationSeq uint64 `json:"revocationSeq"`
 	// RevokedKeysServed are the revoked IdP keys the Node still saw in
-	// their issuer's JWKS.
+	// their issuer's JWKS. RevokedKeysCut is true when it reported more than
+	// a replica keeps, so a key missing here may still be served.
 	RevokedKeysServed []ServedKey `json:"revokedKeysServed,omitempty"`
+	RevokedKeysCut    bool        `json:"revokedKeysCut,omitempty"`
 
 	// Delivery is the state of the assignment (Epoch, Seq) the Node is
 	// owed.
@@ -119,8 +124,13 @@ type NodeStatus struct {
 	// Nack is the Node's last NACK of the assignment it is owed, nil once
 	// it acknowledged one.
 	Nack *NodeNack `json:"nack,omitempty"`
+	// RedeliveredAt is the At of the last Redelivery whose Snapshot the
+	// Node acknowledged on its stream, zero for none: the record is done.
+	RedeliveredAt time.Time `json:"redeliveredAt,omitzero"`
 	// RehashFailures counts the re-hashes of the Node's configuration that
-	// mismatched since it connected, the last at RehashFailedAt.
+	// mismatched since it connected, the last at RehashFailedAt: the time
+	// the replica that held the stream noted, which every later report and
+	// every leader repeats, so a later time means another failure.
 	RehashFailures int       `json:"rehashFailures,omitempty"`
 	RehashFailedAt time.Time `json:"rehashFailedAt,omitzero"`
 
@@ -170,11 +180,15 @@ type ServedKey struct {
 type Revocations interface {
 	// Since returns what a Node of a Cluster lacks that holds every entry
 	// up to seq: the signed entries after it, in sequence order, and the
-	// newest signed high-water mark; false before the Cluster has a mark.
+	// newest signed high-water mark; false before the Cluster has a mark. An
+	// entry may stand for a run of sequences that were collected, so the
+	// first may lie at or before seq, and a Node that may have missed what
+	// was collected is given the whole feed. The caller does not change the
+	// entries.
 	Since(cluster string, seq uint64) (entries []signed.Envelope, mark signed.Envelope, ok bool)
 	// Covering returns the revocation sequence a Node acknowledges before
-	// it is served a Revision: the last one that revokes an API key hash
-	// the Revision holds, zero for none.
+	// it is served a Revision: the last one that revokes an API key hash or
+	// an auth.basic username the Revision holds, zero for none.
 	Covering(cluster string, d controlstore.Digest) uint64
 	// Changed returns a channel closed at the next entry or mark.
 	Changed() <-chan struct{}

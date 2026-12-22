@@ -358,7 +358,7 @@ func TestFirstServe(t *testing.T) {
 	client := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, Time: h.clk.Now}, ForceAttemptHTTP2: true,
 	}}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[1].Addr().String()+"/ruralz.control.v1.ControlStream/Enroll", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[1].Addr().String()+"/ruralz.control.v1.Unknown/Call", nil)
 	req.Header.Set("Content-Type", "application/grpc")
 	resp, err := client.Do(req)
 	if err != nil {

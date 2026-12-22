@@ -50,13 +50,16 @@ const (
 type ControlStreamClient interface {
 	// Enroll redeems a one-time Enrollment token for the Node's identity in
 	// its Cluster, consuming the token. Ruralz Control refuses a rejected
-	// token with RZ-CP-001, a taken node.id with RZ-CP-002, and any Enroll
-	// with RZ-CP-004 while it has no leader.
+	// token with RZ-CP-001, an enrolled node.id with RZ-CP-002, any Enroll
+	// with RZ-CP-004 while it has no leader, and one over the rate of its
+	// source and Cluster with RZ-CP-010.
 	Enroll(context.Context, *connect.Request[v1.EnrollRequest]) (*connect.Response[v1.EnrollResponse], error)
 	// Stream is the Node's one bidirectional stream: configuration, the
 	// promoted digest, trust anchors and revocations down; Hello, ACK, NACK and
-	// heartbeats up. Ruralz Control refuses it with RZ-CP-002 or RZ-CP-003, or
-	// sheds it with Reconnect or RZ-CP-010.
+	// heartbeats up. Ruralz Control refuses one without a valid, unrevoked
+	// Node certificate with RZ-CP-003, ends one that a newer stream of the
+	// same node.id supersedes with RZ-CP-002, and sheds excess ones with
+	// Reconnect or RZ-CP-010.
 	Stream(context.Context) *connect.BidiStreamForClient[v1.StreamRequest, v1.StreamResponse]
 }
 
@@ -106,13 +109,16 @@ func (c *controlStreamClient) Stream(ctx context.Context) *connect.BidiStreamFor
 type ControlStreamHandler interface {
 	// Enroll redeems a one-time Enrollment token for the Node's identity in
 	// its Cluster, consuming the token. Ruralz Control refuses a rejected
-	// token with RZ-CP-001, a taken node.id with RZ-CP-002, and any Enroll
-	// with RZ-CP-004 while it has no leader.
+	// token with RZ-CP-001, an enrolled node.id with RZ-CP-002, any Enroll
+	// with RZ-CP-004 while it has no leader, and one over the rate of its
+	// source and Cluster with RZ-CP-010.
 	Enroll(context.Context, *connect.Request[v1.EnrollRequest]) (*connect.Response[v1.EnrollResponse], error)
 	// Stream is the Node's one bidirectional stream: configuration, the
 	// promoted digest, trust anchors and revocations down; Hello, ACK, NACK and
-	// heartbeats up. Ruralz Control refuses it with RZ-CP-002 or RZ-CP-003, or
-	// sheds it with Reconnect or RZ-CP-010.
+	// heartbeats up. Ruralz Control refuses one without a valid, unrevoked
+	// Node certificate with RZ-CP-003, ends one that a newer stream of the
+	// same node.id supersedes with RZ-CP-002, and sheds excess ones with
+	// Reconnect or RZ-CP-010.
 	Stream(context.Context, *connect.BidiStream[v1.StreamRequest, v1.StreamResponse]) error
 }
 

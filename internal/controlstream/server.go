@@ -7,8 +7,10 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -51,6 +53,27 @@ type ServerStream interface {
 	Receive() (*controlv1.StreamRequest, error)
 }
 
+// StreamEnder is what the ServerStream of a Handler NewHandler serves also
+// is: the means to end a call blocked on the Node. Both methods may be
+// called from any goroutine, and more than once.
+type StreamEnder interface {
+	// StopReceiving fails the Receive under way and every later one. The
+	// stream stays open to send, so a Handler can wait for the goroutine
+	// that receives before it returns, and its error still reaches the
+	// Node.
+	StopReceiving()
+	// Abort resets the stream: the Send under way, blocked on a Node that
+	// takes no bytes, and every later call fail at once, and the Node reads
+	// a reset stream instead of an error.
+	Abort()
+}
+
+// The full names of the two RPCs.
+const (
+	MethodEnroll = controlv1connect.ControlStreamName + "/Enroll"
+	MethodStream = controlv1connect.ControlStreamName + "/Stream"
+)
+
 // procedurePrefix is the path of the service's procedures.
 const procedurePrefix = "/" + controlv1connect.ControlStreamName + "/"
 
@@ -79,7 +102,36 @@ func NewHandler(h Handler) (string, http.Handler) {
 			_ = refuse.Write(w, r, toWire(err))
 			return
 		}
-		stream.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), peerKey{}, p)))
+		c := &call{peer: p, body: r.Body, ctl: http.NewResponseController(w)}
+		defer c.end()
+		stream.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callKey{}, c)))
+	})
+}
+
+// RequireUnexpired returns next behind the check TLS makes only at the
+// handshake: a request on a connection whose client certificate has expired
+// since, by now, is refused with RZ-CP-003, and the connection closes, so
+// the Node dials again with a renewed certificate. A request that is not
+// gRPC is refused with the status 403 and the code in its body.
+func RequireUnexpired(now func() time.Time, next http.Handler) http.Handler {
+	refuse := connect.NewErrorWriter()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		leaf := r.TLS.VerifiedChains[0][0]
+		if !now().After(leaf.NotAfter) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		err := errcode.Errorf(CodeIdentity, "the Node certificate expired at %s", leaf.NotAfter.UTC().Format(time.RFC3339))
+		w.Header().Set("Connection", "close")
+		if refuse.IsSupported(r) {
+			_ = refuse.Write(w, r, toWire(err))
+			return
+		}
+		http.Error(w, err.Error(), http.StatusForbidden)
 	})
 }
 
@@ -98,8 +150,49 @@ func PeerOf(r *http.Request) (Peer, error) {
 	return Peer{Identity: id, Certificate: leaf, Source: r.RemoteAddr}, nil
 }
 
-// peerKey keys the Peer in a stream's context.
-type peerKey struct{}
+// callKey keys the call in a stream's context.
+type callKey struct{}
+
+// call is what a stream's handler needs of its request beside the messages.
+type call struct {
+	peer Peer
+
+	// mu guards body and ctl, which belong to the HTTP server again once
+	// the handler returned, ended.
+	mu    sync.Mutex
+	ended bool
+	body  io.Closer
+	ctl   *http.ResponseController
+}
+
+// end marks the handler as returned.
+func (c *call) end() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ended = true
+}
+
+// use runs fn unless the handler returned.
+func (c *call) use(fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.ended {
+		fn()
+	}
+}
+
+// serverStream is a stream and the means to end it.
+type serverStream struct {
+	*connect.BidiStream[controlv1.StreamRequest, controlv1.StreamResponse]
+	c *call
+}
+
+// StopReceiving closes the request body, which fails a blocked read.
+func (s serverStream) StopReceiving() { s.c.use(func() { _ = s.c.body.Close() }) }
+
+// Abort sets a write deadline that has passed, on which the HTTP/2 server
+// resets the stream.
+func (s serverStream) Abort() { s.c.use(func() { _ = s.c.ctl.SetWriteDeadline(time.Unix(1, 0)) }) }
 
 // service adapts a Handler to connect.
 type service struct{ h Handler }
@@ -115,11 +208,11 @@ func (s service) Enroll(ctx context.Context, req *connect.Request[controlv1.Enro
 
 // Stream serves the bidirectional RPC.
 func (s service) Stream(ctx context.Context, bidi *connect.BidiStream[controlv1.StreamRequest, controlv1.StreamResponse]) error {
-	p, ok := ctx.Value(peerKey{}).(Peer)
+	c, ok := ctx.Value(callKey{}).(*call)
 	if !ok {
 		return toWire(errcode.Wrap(CodeIdentity, errors.New("a Node certificate is required")))
 	}
-	return toWire(s.h.Stream(ctx, p, bidi))
+	return toWire(s.h.Stream(ctx, c.peer, serverStream{BidiStream: bidi, c: c}))
 }
 
 // HTTP2 returns the HTTP/2 settings of the 8091 server and of a Node's

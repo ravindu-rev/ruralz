@@ -788,8 +788,8 @@ func (*StreamResponse_Reconnect) isStreamResponse_Message() {}
 // Hello is the first message of every stream. Ruralz Control compares it
 // with the committed assignment for the Node and answers with nothing, a
 // Delta or a Snapshot; a Hello matching the pending assignment's digest,
-// store_epoch and assignment_seq is that assignment's Ack. A Hello that
-// mismatches the Node certificate is refused with RZ-CP-002.
+// store_epoch and assignment_seq is that assignment's Ack. It names neither
+// node.id nor Cluster, which the Node certificate alone does.
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The digest of the Node's active Revision, sha256:<64 hex>; empty when

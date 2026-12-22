@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -455,6 +456,59 @@ func TestRootLink(t *testing.T) {
 	}
 	if _, err := r.c.AcceptAnchorSet(t.Context(), set(t, root2, 100, 100, k1), nil); err != nil {
 		t.Errorf("an anchor set by the new root = %v", err)
+	}
+}
+
+// TestRootLinksOf: a view gives the root links oldest first, as Nodes
+// receive them, and the index of the chain moves with each of them and with
+// nothing else.
+func TestRootLinksOf(t *testing.T) {
+	read := func(store *controlstoretest.Store) (links []signed.Envelope, index uint64) {
+		t.Helper()
+		var err error
+		if verr := store.View(func(v controlstore.View) { links, err = RootLinksOf(v); index = RootChainIndex(v) }); verr != nil || err != nil {
+			t.Fatal(verr, err)
+		}
+		return links, index
+	}
+	r := newRig(t, Options{})
+	links, pinned := read(r.store)
+	if len(links) != 0 || pinned == 0 {
+		t.Errorf("before a rotation there are %d links at index %d", len(links), pinned)
+	}
+	previous, want := r.root, []signed.Envelope{}
+	for i := range int64(3) {
+		next := newKey(t)
+		der, err := signed.PublicKeyDER(&next.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := signed.KeyID(&previous.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := signed.Sign(t.Context(), signed.KeySigner{Key: previous}, signed.RootLink{Version: at(50 + i), PreviousKeyID: id, RootKey: der})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.c.AcceptRootLink(t.Context(), link, nil); err != nil {
+			t.Fatal(err)
+		}
+		previous, want = next, append(want, link)
+		got, index := read(r.store)
+		if !reflect.DeepEqual(got, want) || index <= pinned {
+			t.Errorf("after link %d there are %d links at index %d, want %d after %d", i+1, len(got), index, len(want), pinned)
+		}
+		pinned = index
+	}
+	if _, err := r.c.EnsureOnlineKey(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, index := read(r.store); index != pinned {
+		t.Error("a new online key moved the chain's index")
+	}
+	if links, index := read(controlstoretest.New(r.clk)); len(links) != 0 || index != 0 {
+		t.Errorf("without a root there are %d links at index %d", len(links), index)
 	}
 }
 

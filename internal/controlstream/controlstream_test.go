@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -143,6 +144,102 @@ func TestStreamErrorReachesTheNode(t *testing.T) {
 	}
 }
 
+// TestStreamEndsBeforeItsHello: what Ruralz Control sent before it ended a
+// stream reaches the Node although its Hello was never read.
+func TestStreamEndsBeforeItsHello(t *testing.T) {
+	refusal := errcode.Errorf(CodeShed, "retry later")
+	cases := map[string]struct {
+		handler func(ServerStream) error
+		want    string
+	}{
+		"with a Reconnect": {func(ss ServerStream) error {
+			return ss.Send(&controlv1.StreamResponse{Message: &controlv1.StreamResponse_Reconnect{Reconnect: &controlv1.Reconnect{
+				Reason: controlv1.ReconnectReason_RECONNECT_REASON_SHED,
+			}}})
+		}, ""},
+		"with an error": {func(ServerStream) error { return refusal }, CodeShed},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := serve(t, handlerFuncs{stream: func(_ context.Context, _ Peer, ss ServerStream) error { return c.handler(ss) }})
+			// A Hello past the flow-control window is still being sent when
+			// the stream ends.
+			st, err := s.client(t, s.nodeCertificate(t)).Open(t.Context(), &controlv1.Hello{BinaryVersion: strings.Repeat("a", MaxMessageBytes-1024)})
+			if err != nil {
+				t.Fatalf("Open = %v, want the stream", err)
+			}
+			defer st.Close()
+			m, err := st.Receive()
+			if c.want != "" {
+				if code, _ := errcode.CodeOf(err); code != c.want {
+					t.Errorf("Receive = %v, want %s", err, c.want)
+				}
+				return
+			}
+			if err != nil || m.GetReconnect().GetReason() != controlv1.ReconnectReason_RECONNECT_REASON_SHED {
+				t.Errorf("Receive = %v, %v, want the Reconnect", m, err)
+			}
+			if _, err := st.Receive(); !errors.Is(err, io.EOF) {
+				t.Errorf("Receive after it = %v, want io.EOF", err)
+			}
+		})
+	}
+}
+
+// TestOpenFailsWithItsConnection: Open tells a Ruralz Control that cannot
+// be reached, or is another one, from one that ended the stream.
+func TestOpenFailsWithItsConnection(t *testing.T) {
+	s := serve(t, handlerFuncs{stream: refuseStream})
+	listen := func() net.Listener {
+		t.Helper()
+		ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ln
+	}
+	closed := listen()
+	_ = closed.Close()
+	// An address that takes connections and drops them, as a load balancer
+	// without a replica behind it does.
+	dropping := listen()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := dropping.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = dropping.Close(); <-done })
+	stranger := newAuthority(t, "another CA")
+	for name, o := range map[string]ClientOptions{
+		"nobody listens":         {Address: closed.Addr().String(), ServerCAs: func() []string { return []string{s.serverCA.pin()} }},
+		"connections are closed": {Address: dropping.Addr().String(), ServerCAs: func() []string { return []string{s.serverCA.pin()} }},
+		"another server CA":      {Address: s.addr, ServerCAs: func() []string { return []string{stranger.pin()} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o.Clock = clocktest.New(testTime())
+			c, err := NewClient(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := c.Open(t.Context(), &controlv1.Hello{})
+			if err == nil {
+				_, rerr := st.Receive()
+				st.Close()
+				t.Fatalf("Open returned a stream, whose Receive returns %v", rerr)
+			}
+			if code, coded := errcode.CodeOf(err); coded || errors.Is(err, ErrStreamEnded) || errors.Is(err, io.EOF) {
+				t.Errorf("Open = %v (%s), want what failed the connection", err, code)
+			}
+		})
+	}
+}
+
 func TestStreamEnds(t *testing.T) {
 	s := serve(t, handlerFuncs{stream: func(context.Context, Peer, ServerStream) error { return nil }})
 	st, err := s.client(t, s.nodeCertificate(t)).Open(t.Context(), &controlv1.Hello{})
@@ -246,6 +343,31 @@ func TestOneGRPCCodePerCode(t *testing.T) {
 	canceled := connect.NewError(connect.CodeCanceled, errors.New("gone"))
 	if got := connect.CodeOf(toWire(canceled)); got != connect.CodeCanceled {
 		t.Errorf("a connect error became %v, want it unchanged", got)
+	}
+}
+
+// TestStatusOf: an error is named by the gRPC status the Node reads, as
+// gRPC spells it.
+func TestStatusOf(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"none", nil, "OK"},
+		{"a refused token", errcode.Errorf(CodeToken, "detail"), "UNAUTHENTICATED"},
+		{"a taken node.id", errcode.Errorf(CodeNodeTaken, "detail"), "ALREADY_EXISTS"},
+		{"a revoked certificate", errcode.Errorf(CodeIdentity, "detail"), "PERMISSION_DENIED"},
+		{"no leader", errcode.Errorf(CodeNoLeader, "detail"), "UNAVAILABLE"},
+		{"a wrapped code", fmt.Errorf("enroll: %w", errcode.Errorf(CodeShed, "detail")), "UNAVAILABLE"},
+		{"a malformed message", fmt.Errorf("%w: a nonce of 3 bytes", ErrMalformed), "INVALID_ARGUMENT"},
+		{"no code", errors.New("disk full"), "INTERNAL"},
+		{"a Node that went away", context.Canceled, "CANCELLED"},
+		{"a deadline", context.DeadlineExceeded, "DEADLINE_EXCEEDED"},
+	} {
+		if got := StatusOf(tc.err); got != tc.want {
+			t.Errorf("%s: StatusOf = %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }
 

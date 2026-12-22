@@ -180,7 +180,7 @@ Drain and restart   Z × (t_drain + (N / Z) / min(20 per s per leader, L_src × 
                     10,000 Nodes, 3 zones: 3 × (30 s + 167 s + 60 s) ≈ 13 minutes           (hypothesis)
 ```
 
-`Enroll` limits are keyed by source address plus the token's Cluster ([Enrollment per topology](01-deployment-topologies.md#enrollment-per-topology)); behind shared egress, each Cluster's limit MUST let L_src × A reach 20 per second (hypothesis).
+`Enroll` limits are keyed by source address plus the token's Cluster ([Enrollment per topology](01-deployment-topologies.md#enrollment-per-topology)): 20 requests a second after a burst of 100 (target), so behind shared egress one address already lets a Cluster re-enroll at the leader's rate. Every other limit in the way, such as a firewall's, MUST let L_src × A reach 20 per second (hypothesis) too.
 
 ## Backups
 
@@ -361,8 +361,8 @@ For when every backup is lost or unusable. Git keeps configuration; Rollout hist
 
 A Node refused with `RZ-CP-003` keeps serving its active Revision, detached, and re-enrolls in the background. That covers every Node after a rebuild or list-less restore, Nodes enrolled after the restored backup, and Nodes back from beyond their certificate lifetime. The Node reads `RURALZ_ENROLLMENT_TOKEN_FILE` again and enrolls under a new `node.id` and key pair, as `Enroll` refuses an enrolled `node.id` (`RZ-CP-002`); it then switches to the new identity, keeping Last-Known-Good and its Node count.
 
-1. In T4 each pod presents its projected service account token, so nothing is minted. Elsewhere a `security-admin`, or a provisioning job with a Cluster-scoped API token, mints one-time tokens per Cluster with `ruralz node token`, under the minting quota and Node cap, and writes one into each Node's token file, in batches small enough to redeem within a token's 1-hour life (target).
-2. `Enroll` limits are keyed by source address plus the token's Cluster, so each Cluster's batch behind shared egress gets its own limit; the leader enrolls about 20 Nodes per second (hypothesis) ([RPO and RTO](#rpo-and-rto)).
+1. In T4 each pod presents its projected service account token, so nothing is minted. Elsewhere a `security-admin`, or a provisioning job with a Cluster-scoped API token, mints one-time tokens per Cluster with `ruralz node token`, under the minting quota and Node cap, and writes one into each Node's token file, in batches small enough to redeem within a token's 1-hour life (target). A Cluster of more Nodes than its quota allows an hour, 1,000 by default (target), needs a higher `enrollment.mintingQuota` meanwhile, which a reload applies. The identities the deployment refuses hold no place under the Node cap.
+2. `Enroll` limits are keyed by source address plus the token's Cluster, so each Cluster's batch behind shared egress gets its own limit; the leader enrolls about 20 Nodes per second (hypothesis) ([RPO and RTO](#rpo-and-rto)). A Node refused with `RZ-CP-010` tries again by itself.
 3. Follow progress with `ruralz node list --cluster NAME`: each Node appears under its new `node.id` with its active digest unchanged.
 
 A kept identity that pins a replaced 8091 server CA, after a rebuild without escrowed CAs, never reaches the rebuilt deployment to be refused (OQ-high-availability-and-disaster-recovery-12). Re-enroll those Nodes by Drain and restart, Cluster by Cluster and one zone at a time; traffic changes by the draining zone's capacity (target):

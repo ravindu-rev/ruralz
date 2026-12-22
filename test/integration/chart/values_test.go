@@ -97,6 +97,9 @@ func TestRefusedValues(t *testing.T) {
 		{"a CA for a cleartext metrics store", []string{"--set", "control.config.metrics.prometheus.url=http://127.0.0.1:9090,control.config.metrics.prometheus.caFile=/etc/ruralz/files/ca.pem"}, "at '/control/config/metrics/prometheus/caFile': false schema"},
 		{"half a certificate", []string{"--set", "control.config.api.tlsCertFile=/etc/ruralz/files/tls.crt"}, "at '/control/config/api': properties 'tlsKeyFile' required, if 'tlsCertFile' exists"},
 		{"a driver no release serves", []string{"--set", "control.config.controlStore.driver=postgres"}, "at '/control/config/controlStore/driver': value must be 'raft'"},
+		{"a Node cap of none", []string{"--set", "control.config.enrollment.nodeCap=0"}, "at '/control/config/enrollment/nodeCap': minimum: got 0, want 1"},
+		{"a Cluster beside default", []string{"--set", "control.config.enrollment.nodeCap.prod=40"}, "at '/control/config/enrollment/nodeCap': additional properties 'prod' not allowed"},
+		{"a minting quota of no Cluster", []string{"--set", "control.config.enrollment.mintingQuota.clusters.Prod=40"}, "at '/control/config/enrollment/mintingQuota/clusters': additional properties 'Prod' not allowed"},
 		{"a cleartext telemetry endpoint", []string{"--set", "control.config.telemetry.otlp.endpoint=http://otel:4317"}, "at '/control/config/telemetry/otlp/endpoint': 'http://otel:4317' does not match pattern '^https://'"},
 		{"no key-encryption key", []string{"--set", "control.config.keyEncryptionKeyFile=null"}, "at '/control/config': missing property 'keyEncryptionKeyFile'"},
 		{"no memory limit", []string{"--set", "nodes.resources.limits.memory=null"}, "at '/nodes/resources/limits': missing property 'memory'"},
@@ -350,6 +353,8 @@ func TestControlConfig(t *testing.T) {
 		Cluster: "prod-eu-west", Issuer: "https://kubernetes.default.svc", Audience: "ruralz-control", Subjects: []string{"edge/shop-nodes"},
 		CAFile: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
 	}})
+	equal(t, "enrollment.nodeCap", []int{c.NodeCap("prod-eu-west"), c.NodeCap("staging")}, []int{5000, 200})
+	equal(t, "enrollment.mintingQuota", []int{c.MintingQuota("prod-eu-west"), c.MintingQuota("staging")}, []int{50, 50})
 }
 
 // TestDocumentedValues installs what the "Chart values" section of

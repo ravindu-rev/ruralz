@@ -424,10 +424,12 @@
               "additionalProperties": false,
               "properties": {
                 "nodeCap": {
-                  "description": "Node cap of a Cluster."
+                  "description": "Nodes with a valid certificate a Cluster may hold, 10,000 by default.",
+                  "$ref": "#/$defs/perCluster"
                 },
                 "mintingQuota": {
-                  "description": "Token minting quota of a Cluster."
+                  "description": "Enrollment tokens that may be minted for a Cluster within an hour, 1,000 by default.",
+                  "$ref": "#/$defs/perCluster"
                 },
                 "serviceAccounts": {
                   "description": "Kubernetes service accounts whose projected tokens enroll Nodes.",
@@ -1173,6 +1175,33 @@
     "path": {
       "type": "string",
       "pattern": "^/"
+    },
+    "perCluster": {
+      "description": "A limit every Cluster gets, or a mapping of default and clusters.",
+      "type": [
+        "integer",
+        "object"
+      ],
+      "minimum": 1,
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "description": "The limit of each Cluster that clusters does not name.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "clusters": {
+          "description": "Limits by Cluster name.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
     },
     "persistence": {
       "description": "The volume of each pod.",

@@ -125,11 +125,11 @@ type Sources struct {
 	AllowUngated []string `json:"allowUngated"`
 }
 
-// Enrollment is the enrollment settings. NodeCap and MintingQuota stay
-// raw until OQ-control-plane-and-gitops-23 fixes their form.
+// Enrollment is the enrollment settings: each Cluster's Node cap and
+// Enrollment tokens minted per hour, and the service accounts admitted.
 type Enrollment struct {
-	NodeCap         json.RawMessage  `json:"nodeCap"`
-	MintingQuota    json.RawMessage  `json:"mintingQuota"`
+	NodeCap         PerCluster       `json:"nodeCap"`
+	MintingQuota    PerCluster       `json:"mintingQuota"`
 	ServiceAccounts []ServiceAccount `json:"serviceAccounts"`
 }
 

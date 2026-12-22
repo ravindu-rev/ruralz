@@ -315,6 +315,160 @@ export interface Verification {
   problems: readonly string[];
 }
 
+/**
+ * The first of these that applies: revoked; expired, its certificate admits it no more, since it
+ * ended before the Node renewed it, a restore refuses it or its Cluster moved to another
+ * Environment, so it has to enroll again; quarantined, a quarantine keeps what its Cluster is
+ * served from it; disconnected, no replica holds its stream, or none has reported it to a leader
+ * that has just begun to lead; lagging, it answered neither its assignment nor the retries;
+ * connected.
+ */
+export type NodeState =
+  | "revoked"
+  | "expired"
+  | "quarantined"
+  | "disconnected"
+  | "lagging"
+  | "connected";
+
+/** The values of NodeState. */
+export const nodeStateValues: readonly NodeState[] = [
+  "revoked",
+  "expired",
+  "quarantined",
+  "disconnected",
+  "lagging",
+  "connected",
+];
+
+export interface NodePage {
+  nodes: readonly Node[];
+  next?: string;
+}
+
+/** An enrolled Node. */
+export interface Node {
+  /** Its node.id, a ULID. */
+  nodeId: string;
+  cluster: string;
+  environment: string;
+  state: NodeState;
+  /** What admitted it, the ID of an Enrollment token or a Kubernetes service account. */
+  admission: string;
+  enrolledAt: DateTime;
+  /** When its newest certificate expires. */
+  certificateNotAfter: DateTime;
+  /** Absent for a Node that is not revoked. */
+  revokedAt?: DateTime;
+  /** The quarantine that keeps what its Cluster is served from the Node; absent without one. */
+  quarantine?: {
+    reason: "lagging" | "nack" | "unreverted" | "laggard" | "tampering" | "operator";
+    detail?: string;
+    at: DateTime;
+    /** The operator who quarantined the Node; absent when Ruralz Control did. */
+    by?: string;
+  };
+  /** What the Node last reported; absent until it reported to the current leader. */
+  status?: NodeStatus;
+}
+
+export interface NodeStatus {
+  /** The server ID of the replica that holds, or last held, its stream. */
+  replica: string;
+  /** False after three missed heartbeats, or once its stream ended and it opened no other. */
+  connected: boolean;
+  /** When it last connected after being disconnected. */
+  connectedAt: DateTime;
+  lastSeen: DateTime;
+  /** Its product version, empty for one that names none. */
+  binaryVersion: string;
+  /** The highest schema level it serves for each apiVersion. */
+  schemaLevels: Readonly<Record<string, number>>;
+  ready: boolean;
+  draining: boolean;
+  /** The digest of its active Revision; absent while it runs none. */
+  activeDigest?: string;
+  activeSigningKeyId?: string;
+  /** The digest of its Last-Known-Good Revision; absent while it keeps none. */
+  lkgDigest?: string;
+  lkgSigningKeyId?: string;
+  /** The version of the anchor set it accepted; absent for none. */
+  anchorSetVersion?: DateTime;
+  /** The highest revocation sequence it acknowledged with its signature. */
+  revocationSeq: number;
+  /** The revoked IdP keys it still saw in their issuer's JWKS. */
+  revokedKeysServed?: readonly {
+    issuer: string;
+    kid: string;
+  }[];
+  /** True when it reported more keys than revokedKeysServed holds; absent otherwise. */
+  revokedKeysCut?: boolean;
+  /**
+   * How far the assignment it is owed got: settled, it acknowledged it or is owed none; pending, it
+   * waits for the assignment or to be sent it again; sent, its time to answer runs; lagging, it
+   * answered neither the assignment nor the retries.
+   */
+  delivery: "settled" | "pending" | "sent" | "lagging";
+  /** The assignment it is owed; absent for none. */
+  owed?: NodeAssignment;
+  /** The last assignment it acknowledged; absent for none. */
+  acked?: NodeAssignment;
+  /** Its last NACK of the assignment it is owed; absent once it acknowledged one. */
+  nack?: {
+    assignment: NodeAssignment;
+    /** An RZ code. */
+    code: string;
+    /** The Node's claim that the failure reproduces from the Revision. */
+    deterministic: boolean;
+    detail?: string;
+    at: DateTime;
+    /** How many NACKs of the assignment it sent. */
+    count: number;
+  };
+  /** When the last re-delivery it acknowledged was ordered; absent for none. */
+  redeliveredAt?: DateTime;
+  /** How often its configuration failed the re-hash since it connected; absent for never. */
+  rehashFailures?: number;
+  rehashFailedAt?: DateTime;
+  /**
+   * Its request counts by rolloutId, each since it activated that Rollout's Revision; absent for
+   * none.
+   */
+  counters?: Readonly<Record<string, {
+    requests: number;
+    serverErrors: number;
+    rejections: number;
+  }>>;
+}
+
+export interface NodeAssignment {
+  storeEpoch: DateTime;
+  assignmentSeq: number;
+  /** The Revision it assigns. */
+  digest: string;
+}
+
+export interface EnrollmentTokenRequest {
+  cluster: string;
+}
+
+/** A one-time Enrollment token with the fingerprints it pins. */
+export interface EnrollmentToken {
+  /** Names the token in the audit log. */
+  id: string;
+  cluster: string;
+  /**
+   * The token, rznode1. and the base64url of its content; ruralzd takes it from
+   * RURALZ_ENROLLMENT_TOKEN_FILE.
+   */
+  token: string;
+  expires: DateTime;
+  /** The fingerprint of the 8091 server CA, which the Node's first dial pins. */
+  serverCaFingerprint: string;
+  /** The fingerprint of the newest trust root, which the Node's first dial pins. */
+  trustRootFingerprint: string;
+}
+
 export interface Replicas {
   replicas: readonly {
     serverId: string;
@@ -1626,6 +1780,49 @@ export interface OperationTypes {
     };
     download: "application/x-ndjson";
   };
+  /**
+   * The enrolled Nodes of the Clusters you may read, newest first, with what each last reported.
+   */
+  "nodes.list": {
+    query: {
+      /** Answers this Cluster's Nodes only. */
+      cluster?: string;
+      /** Answers the Nodes in this state only. */
+      state?: NodeState;
+      /** The node.id below which the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+    };
+    answer: NodePage;
+  };
+  /** One enrolled Node with what it last reported. */
+  "nodes.get": {
+    path: {
+      /** The Node's node.id. */
+      nodeId: string;
+    };
+    answer: Node;
+  };
+  /**
+   * Revoke a Node for good; its streams end within a second on every replica, and its certificates
+   * are never renewed. A Node revoked before stays as it is.
+   */
+  "nodes.revoke": {
+    path: {
+      /** The Node's node.id. */
+      nodeId: string;
+    };
+    answer: Node;
+  };
+  /**
+   * Mint a one-time Enrollment token that admits one Node into a Cluster; the answer carries the
+   * token once. RZ-CP-010 with Retry-After when the Cluster has no place or minted its quota,
+   * RZ-CP-014 before the first anchor set.
+   */
+  "enrollment-tokens.create": {
+    body: EnrollmentTokenRequest;
+    answer: EnrollmentToken;
+  };
   /** Members and pending members with the leader's newest report of each. */
   "replicas.list": {
     answer: Replicas;
@@ -2232,6 +2429,38 @@ export const operations: Readonly<Record<OperationName, Operation>> = {
     path: "/api/v1/audit/export",
     role: "auditor",
     scoped: false,
+    stepUp: false,
+    public: false,
+  },
+  "nodes.list": {
+    method: "GET",
+    path: "/api/v1/nodes",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "nodes.get": {
+    method: "GET",
+    path: "/api/v1/nodes/{nodeId}",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "nodes.revoke": {
+    method: "POST",
+    path: "/api/v1/nodes/{nodeId}/revoke",
+    role: "security-admin",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "enrollment-tokens.create": {
+    method: "POST",
+    path: "/api/v1/enrollment-tokens",
+    role: "security-admin",
+    scoped: true,
     stepUp: false,
     public: false,
   },

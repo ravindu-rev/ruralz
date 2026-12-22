@@ -7,10 +7,9 @@
 // configuration file RURALZ_CONFIG names, which it reloads on SIGHUP or
 // when the file changes; it runs the Control Store over Raft on 8092,
 // with the CAs the first serve of an empty Control Store creates or
-// loads, replica join and certificate renewal over 8092, and port 9902.
-// The REST API on 8090 and the Control Stream on 8091 bind with their
-// certificates and answer 404 and UNIMPLEMENTED until their rows add
-// them. SIGTERM fails /readyz, transfers leadership and stops.
+// loads, replica join and certificate renewal over 8092, the REST API on
+// 8090, the Control Stream on 8091 and port 9902. SIGTERM fails /readyz,
+// sends the Nodes to other replicas, transfers leadership and stops.
 package control
 
 import (

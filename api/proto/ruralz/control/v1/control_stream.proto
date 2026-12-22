@@ -24,14 +24,17 @@ option go_package = "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/con
 service ControlStream {
   // Enroll redeems a one-time Enrollment token for the Node's identity in
   // its Cluster, consuming the token. Ruralz Control refuses a rejected
-  // token with RZ-CP-001, a taken node.id with RZ-CP-002, and any Enroll
-  // with RZ-CP-004 while it has no leader.
+  // token with RZ-CP-001, an enrolled node.id with RZ-CP-002, any Enroll
+  // with RZ-CP-004 while it has no leader, and one over the rate of its
+  // source and Cluster with RZ-CP-010.
   rpc Enroll(EnrollRequest) returns (EnrollResponse);
 
   // Stream is the Node's one bidirectional stream: configuration, the
   // promoted digest, trust anchors and revocations down; Hello, ACK, NACK and
-  // heartbeats up. Ruralz Control refuses it with RZ-CP-002 or RZ-CP-003, or
-  // sheds it with Reconnect or RZ-CP-010.
+  // heartbeats up. Ruralz Control refuses one without a valid, unrevoked
+  // Node certificate with RZ-CP-003, ends one that a newer stream of the
+  // same node.id supersedes with RZ-CP-002, and sheds excess ones with
+  // Reconnect or RZ-CP-010.
   rpc Stream(stream StreamRequest) returns (stream StreamResponse);
 }
 
@@ -172,8 +175,8 @@ message StreamResponse {
 // Hello is the first message of every stream. Ruralz Control compares it
 // with the committed assignment for the Node and answers with nothing, a
 // Delta or a Snapshot; a Hello matching the pending assignment's digest,
-// store_epoch and assignment_seq is that assignment's Ack. A Hello that
-// mismatches the Node certificate is refused with RZ-CP-002.
+// store_epoch and assignment_seq is that assignment's Ack. It names neither
+// node.id nor Cluster, which the Node certificate alone does.
 message Hello {
   // The digest of the Node's active Revision, sha256:<64 hex>; empty when
   // the Node has none.

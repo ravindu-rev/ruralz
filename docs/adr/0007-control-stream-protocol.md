@@ -44,6 +44,7 @@ Chosen option: "own `ruralz.control.v1.ControlStream` on connect in gRPC mode at
 | Flow control | One unacknowledged configuration message per Node, a chunked Snapshot counting as one; a newer assignment replaces an unsent one; messages cap at 2 MiB (target) |
 | Reconnect | `Hello` presents active and Last-Known-Good digests, `lastNonce`, `storeEpoch` and `assignmentSeq`; the answer is nothing, a `Delta` or a `Snapshot`; full-jitter redials, base 1 s, cap 60 s (target); excess streams get `Reconnect` or `RZ-CP-010`; a Node ends a stream that brought nothing for three heartbeat intervals, never before 60 s (target) |
 | Errors | An `Enroll` or `Stream` error is a connect error with one gRPC code per `RZ-CP` code, `Unauthenticated` for `RZ-CP-001`, `AlreadyExists` for `RZ-CP-002`, `PermissionDenied` for `RZ-CP-003` and `Unavailable` for `RZ-CP-004` and `RZ-CP-010`, and an `ErrorDetail` error detail with `code` and `detail` |
+| One stream per Node | The newest stream of a `node.id` wins on every replica and ends the older one with `RZ-CP-002`, so a Node never waits for a stream it lost, and a Zero-Downtime Upgrade hands the Node's place over at once. Only a `node.id` that two hosts keep taking from each other is refused with that code instead ([Admission on 8091](../architecture/04-control-plane-and-gitops.md#admission-on-8091)) |
 | Heartbeat | Every 15 s (target) up with digests, the IDs of the keys that signed them, readiness and, per `rolloutId`, cumulative request, 5xx and rejection counts since the Node activated that Rollout's Revision, so a lost heartbeat loses no count; `HeartbeatReply` down with the signed promotion and `clusterNodeCount` |
 | Trust | mTLS authenticates the peer; content trust comes from signatures fenced by `storeEpoch` and sequences ([ADR-0017](0017-artifact-signing.md), [Fencing stale replicas](../architecture/04-control-plane-and-gitops.md#fencing-stale-replicas)). Each signed object travels as a `Signed` message: `payload`, the RFC 8785 canonical JSON of its signed content, `keyId`, and `signature`, an ASN.1 DER ECDSA P-256 signature over the SHA-256 of `payload`, which a receiver verifies before it parses `payload`, so a field a newer leader adds never breaks an older Node's verification; relays Planned (M4) |
 | Evolution | Additive changes stay in `ruralz.control.v1`; a breaking change needs `ruralz.control.v2` on distinct gRPC paths, served beside v1 for 4 minor releases (target) |
@@ -89,8 +90,10 @@ flowchart TD
     bucket{"Per-replica token bucket has room?"}
     shed["Reconnect with retryAfter, or RZ-CP-010"]
     hello["Hello arrives"]
-    ident{"Certificate valid, unrevoked, matching Hello, and node.id on no other stream?"}
-    refuse["RZ-CP-002 or RZ-CP-003, stream closed; the Node redials with full jitter"]
+    ident{"Certificate valid, unrevoked and in the Node's record?"}
+    refuse["RZ-CP-003, stream closed; the Node enrolls again"]
+    older{"An older stream of this node.id on any replica?"}
+    supersede["The older stream ends with RZ-CP-002"]
     anchor{"Node anchor-set version older?"}
     trust["TrustUpdate first"]
     stale{"Replica stale?"}
@@ -105,7 +108,9 @@ flowchart TD
     bucket -- no --> shed
     bucket -- yes --> hello --> ident
     ident -- no --> refuse
-    ident -- yes --> anchor
+    ident -- yes --> older
+    older -- yes --> supersede --> anchor
+    older -- no --> anchor
     anchor -- yes --> trust --> stale
     anchor -- no --> stale
     stale -- yes --> staleans
@@ -134,7 +139,7 @@ flowchart TD
 - **`buf lint` and `buf breaking`**, Planned (M2) for `ruralz.control.v1`: `buf breaking` runs against `main` and the newest release tag of N-1 and of N, the minors of the skew window ([buf rules](../engineering/02-repository-layout-and-conventions.md#buf-rules)).
 - **Generated code**, Planned (M2): CI regenerates the committed code with the pinned buf CLI and the version-pinned local generators, offline, and fails when the output differs.
 - **Dependency admission**: go-control-plane has no catalog row ([Alternatives not chosen](../engineering/01-tech-stack-and-libraries.md#alternatives-not-chosen)), so [banned imports](../engineering/02-repository-layout-and-conventions.md#banned-imports) rejects it.
-- **Container-free integration tests**, Planned (M2): snapshot and delta delivery, ACK and NACK classification, promoted digests ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)), a stale-nonce `Ack` changing nothing, a mismatching `Delta` NACKed with RZ-CFG-027 then a `Snapshot` ACKed, a Node that missed an empty-`ops` re-sign `Delta` receiving it after reconnecting, and a Node still ACKed after the replica holding its forwarded `Ack` dies before the bitmap commit.
+- **Container-free integration tests**, Planned (M2): snapshot and delta delivery, ACK and NACK classification, promoted digests ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)), a stale-nonce `Ack` changing nothing, a mismatching `Delta` NACKed with RZ-CFG-027 then a `Snapshot` ACKed, a Node that missed an empty-`ops` re-sign `Delta` receiving it after reconnecting, a newer stream of a `node.id` ending the older one on the same and on another replica, and a Node still ACKed after the replica holding its forwarded `Ack` dies before the bitmap commit.
 - **Fuzzing**, Planned (M2): one fuzz target per message type ([Fuzzing](../engineering/03-testing-and-quality-strategy.md#fuzzing)).
 - **Amendment trigger**: a new message, field or RPC MUST update the owning document's message table; a grpc-go server or second channel to Nodes MUST amend this ADR.
 
@@ -167,4 +172,3 @@ flowchart TD
 
 - Owning document: [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#control-stream), with [Heartbeat and backpressure](../architecture/04-control-plane-and-gitops.md#heartbeat-and-backpressure); Node side in [Compile before swap](../architecture/01-system-overview.md#compile-before-swap).
 - Related decisions: [ADR-0003](0003-configuration-format.md) (canonical digest), [ADR-0006](0006-control-store-raft-boltdb.md) (committed assignments) and [ADR-0017](0017-artifact-signing.md) (signing).
-- Open questions: OQ-zero-downtime-upgrades-and-hot-reload-11 (stream supersession).

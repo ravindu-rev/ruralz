@@ -225,7 +225,8 @@ func (q Quarantine) Holds(epoch, seq uint64) bool { return q.Epoch == epoch && s
 // Redelivery orders a Node's assignment sent again as a Snapshot, by an
 // operator or because the Node reports another Revision than the assigned
 // one. The Rollout engine deletes it once the Node acknowledged the
-// Snapshot; a stream acts once per record, by its modify index.
+// Snapshot, which NodeStatus.RedeliveredAt says; a stream acts once per
+// record, by its modify index.
 type Redelivery struct {
 	NodeID  string    `json:"nodeId"`
 	Cluster string    `json:"cluster"`
