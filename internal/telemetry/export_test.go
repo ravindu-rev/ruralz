@@ -141,6 +141,30 @@ func TestExportOverTLS(t *testing.T) {
 	}
 }
 
+// TestInvalidUTF8KeepsTheLogs: an access record of such a client, and a
+// process log record that holds such bytes, reach the collector, and so do
+// the others of their batch.
+func TestInvalidUTF8KeepsTheLogs(t *testing.T) {
+	sink := startSink(t, otlpsink.Config{})
+	r, _ := newRuntime(t, nil)
+	applyEndpoint(t, r, cleartext(sink), nil)
+	if err := r.pipe.lp.ForceFlush(waitCtx(t)); err != nil {
+		t.Fatalf("log flush: %v", err)
+	}
+	before := len(sink.Logs())
+	submitAccess(r, "orders")
+	rec := r.AccessLog().Acquire()
+	rec.Start, rec.Method, rec.Path, rec.Status, rec.Host, rec.UserAgent = r.clk.Now(), "GET", "/\xff", http.StatusNotFound, "shop\xff", "\xff\xfe\xfd"
+	r.AccessLog().Submit(rec)
+	r.Logger("upstream").Info("an Upstream answered \xff", "error", "\xff\xfe")
+	if err := r.pipe.lp.ForceFlush(waitCtx(t)); err != nil {
+		t.Fatalf("log flush: %v", err)
+	}
+	if got := len(sink.Logs()) - before; got != 3 {
+		t.Errorf("%d records arrived, want 3", got)
+	}
+}
+
 // TestInvalidUTF8KeepsTheSpans: a client whose headers hold bytes that are
 // not UTF-8, which no OTLP string may, keeps neither its own span nor the
 // others of its batch from the collector.
