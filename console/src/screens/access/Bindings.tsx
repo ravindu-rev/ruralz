@@ -13,9 +13,9 @@ import { Dialog } from "../../ui/Dialog";
 import { Failure } from "../../ui/Failure";
 import { Form, TextField } from "../../ui/Form";
 import { Loaded } from "../../ui/Loaded";
-import { Search } from "../../ui/Search";
+import { Search, matches } from "../../ui/Search";
 import { Table, useMore } from "../../ui/Table";
-import { GrantFields, grantErrors, grantOf, matches, newGrant } from "./grants";
+import { GrantFields, grantErrors, grantOf, newGrant } from "./grants";
 
 /** The role bindings, with adding and deleting them. */
 export function Bindings() {

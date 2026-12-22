@@ -44,14 +44,20 @@ function optionsOf(
   ];
 }
 
+/** Says why there is nothing to choose from, once that is known. */
+function noneOf(kind: string, data: readonly unknown[] | undefined) {
+  return data?.length === 0 ? { hint: `There is no ${kind}, or your roles cover none.` } : {};
+}
+
 /** A choice of one of the Environments that the user's roles cover. */
 export function EnvironmentField({ value, onChange, none }: NamesProps) {
-  const { data = [] } = useAll("environments.list", {}, environmentsOf);
-  const names = data.map(({ name }) => name);
+  const { data } = useAll("environments.list", {}, environmentsOf);
+  const names = (data ?? []).map(({ name }) => name);
   return (
     <SelectField
       name="environment"
       label="Environment"
+      {...noneOf("Environment", data)}
       value={value}
       onChange={onChange}
       options={optionsOf(names, value, none)}
@@ -66,14 +72,15 @@ export function ClusterField({
   none,
   environment = "",
 }: NamesProps & { readonly environment?: string }) {
-  const { data = [] } = useAll("clusters.list", {}, clustersOf);
-  const names = data
+  const { data } = useAll("clusters.list", {}, clustersOf);
+  const names = (data ?? [])
     .filter((cluster) => environment === "" || cluster.environment === environment)
     .map(({ name }) => name);
   return (
     <SelectField
       name="cluster"
       label="Cluster"
+      {...noneOf("Cluster", data)}
       value={value}
       onChange={onChange}
       options={optionsOf(names, value, none)}

@@ -44,13 +44,17 @@ function detailOf({ code, title, detail = title }: Problem): string {
   return sentence(detail.replaceAll(`${code}: `, ""));
 }
 
-/** Returns a message with a capital first letter and a final period. */
+/** A first word that is no name, as a file's or a Cluster's would be. */
+const word = /^\p{L}[\p{L}']*(?![^\s,;:.!?]|[.:]\S)/u;
+
+/** Returns a message with a capital first letter, unless a name begins it, and a final period. */
 export function sentence(message: string): string {
   const text = message.trim();
   if (text === "") {
     return "";
   }
-  return text.charAt(0).toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".");
+  const first = word.test(text) ? text.charAt(0).toUpperCase() : text.charAt(0);
+  return first + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".");
 }
 
 /** Reports whether a value is a problem document. */

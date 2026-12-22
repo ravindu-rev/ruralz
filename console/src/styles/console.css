@@ -629,6 +629,96 @@ main > [role="status"]:empty {
   list-style: none;
 }
 
+/* The Bundle editor: the files beside the one that is open. */
+
+.editor {
+  display: grid;
+  grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+  gap: calc(6 * var(--step));
+  margin-block: calc(4 * var(--step));
+}
+
+.files {
+  display: grid;
+  align-content: start;
+  gap: calc(2 * var(--step));
+}
+
+.files > ul {
+  max-height: 70vh;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.files li {
+  padding: calc(0.5 * var(--step)) var(--step);
+  overflow-wrap: anywhere;
+}
+
+.files li:has(> a[aria-current]) {
+  background: var(--raised);
+}
+
+.files a[aria-current] {
+  font-weight: 600;
+}
+
+.edited {
+  display: grid;
+  gap: calc(2 * var(--step));
+  margin-block: calc(3 * var(--step));
+}
+
+/* A text with its line numbers. The box scrolls; the field in it is as large as its text. */
+
+.text-editor .text {
+  display: flex;
+  max-height: 70vh;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--surface);
+  overflow: auto;
+}
+
+.text-editor .text:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.text-editor pre,
+.text-editor textarea {
+  margin: 0;
+  padding: var(--step) calc(2 * var(--step));
+  border: 0;
+  font: 0.8125rem/1.5 var(--code);
+  tab-size: 4;
+}
+
+.text-editor pre {
+  position: sticky;
+  left: 0;
+  flex: none;
+  background: var(--raised);
+  color: var(--muted);
+  text-align: end;
+  user-select: none;
+}
+
+.text-editor pre > strong {
+  color: var(--text);
+}
+
+.text-editor textarea {
+  flex: 1 0 auto;
+  width: auto;
+  background: transparent;
+  color: inherit;
+  outline: none;
+  resize: none;
+  white-space: pre;
+}
+
 /* The place of an Environment in the promotion chain, under the one that it takes changes from. */
 
 .link {
@@ -1056,6 +1146,14 @@ legend {
   .facts > div {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
+  }
+
+  .editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .files > ul {
+    max-height: 30vh;
   }
 
   .title,

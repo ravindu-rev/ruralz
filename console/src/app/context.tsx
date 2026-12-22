@@ -6,6 +6,7 @@ import { Client, type ClientOptions } from "../api/client";
 import type { OperationName, Principal } from "../api/schema.gen";
 import { Activity } from "./activity";
 import { Clock } from "./clock";
+import { Drafts } from "./drafts";
 import { Notices } from "./notices";
 import { refusal, type Target } from "./permissions";
 import { Router, type Location } from "./router";
@@ -21,6 +22,7 @@ export interface Services {
   readonly session: Session;
   readonly stepUp: StepUp;
   readonly notices: Notices;
+  readonly drafts: Drafts;
   readonly clock: Clock;
 }
 
@@ -36,6 +38,7 @@ export function createServices(options: ClientOptions = {}): Services {
     router: new Router(),
     stepUp: new StepUp(),
     notices: new Notices(),
+    drafts: new Drafts(),
     clock,
   };
 }

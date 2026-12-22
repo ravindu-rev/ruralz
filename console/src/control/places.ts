@@ -56,6 +56,11 @@ export function toRevisions(environment: string): string {
   return pathOf(["revisions"], { environment });
 }
 
+/** The address of the Plugins of a Revision that an Environment recorded. */
+export function toPlugins(digest: string, environment: string): string {
+  return pathOf(["plugins"], { environment, digest });
+}
+
 /** What a comparison of two Revisions compares, each as an Environment recorded it. */
 export interface Compared {
   readonly from: string;
@@ -69,7 +74,7 @@ export function toComparison(compared: Compared): string {
   return pathOf(["revisions", "compare"], { ...compared });
 }
 
-/** The address of the Bundle of an Environment in the editor. */
-export function toEditor(environment: string): string {
-  return pathOf(["editor", environment]);
+/** The address of the Bundle of an Environment in the editor, or of one of its files. */
+export function toEditor(environment: string, file = ""): string {
+  return pathOf(["editor", environment], { file });
 }

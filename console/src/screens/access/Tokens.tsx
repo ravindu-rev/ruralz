@@ -23,11 +23,11 @@ import { Dialog } from "../../ui/Dialog";
 import { Failure } from "../../ui/Failure";
 import { Choices, Form, SelectField, TextField, type Choice } from "../../ui/Form";
 import { Loaded } from "../../ui/Loaded";
-import { Search } from "../../ui/Search";
+import { Search, matches } from "../../ui/Search";
 import { Secret } from "../../ui/Secret";
 import { Table, useMore } from "../../ui/Table";
 import { Time } from "../../ui/Time";
-import { Grants, matches } from "./grants";
+import { Grants } from "./grants";
 
 /** The bounds of an API token's lifetime. */
 const { days: lifetime, never: endless } = limits.TokenRequest;

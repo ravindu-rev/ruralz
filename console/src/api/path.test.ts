@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "vitest";
-import { pathText, printable, printableLines, valueText } from "./path";
+import { hiddenIn, pathText, printable, printableLines, valueText } from "./path";
 
 test.each<[string, readonly unknown[], string]>([
   ["fields", ["spec", "timeout"], "spec.timeout"],
@@ -49,4 +49,13 @@ test.each([
 
 test("printableLines keeps the lines and shows a tab as spaces", () => {
   expect(printableLines("a:\n\tb\u202e\n")).toEqual(["a:", "    b\\u202e", ""]);
+});
+
+test.each<[string, string, ReturnType<typeof hiddenIn>]>([
+  ["none", "a:\t1\r\nb: 2\n", undefined],
+  ["the first of several", "a: 1\r\nb: \u200b\u202e", { line: 2, code: "\\u200b" }],
+  ["a space that is not the usual one", "a:\u00a01", { line: 1, code: "\\u00a0" }],
+  ["a byte order mark", "\ufeffa: 1", { line: 1, code: "\\ufeff" }],
+])("a text hides %s", (_, text, want) => {
+  expect(hiddenIn(text)).toEqual(want);
 });

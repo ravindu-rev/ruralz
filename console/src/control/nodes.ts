@@ -77,9 +77,10 @@ interface Quarantine {
 }
 
 /** Returns why a Node is quarantined: what Ruralz Control found, or what the operator said. */
-export function quarantineText({ reason, detail, by = "an operator" }: Quarantine): string {
+export function quarantineText({ reason, detail, by }: Quarantine): string {
   if (reason === "operator") {
-    return `${by} quarantined it${detail === undefined ? "" : `: ${detail}`}`;
+    const who = by === undefined ? "an operator" : `operator ${by}`;
+    return `${who} quarantined it${detail === undefined ? "" : `: ${detail}`}`;
   }
   return detail ?? found[reason];
 }

@@ -11,11 +11,11 @@ test.each<[string, Parameters<typeof quarantineText>[0], string]>([
     "it refused the Revision with RZ-CFG-010",
   ],
   ["its reason alone", { reason: "tampering" }, "its configuration does not match its digest"],
-  ["who did it", { reason: "operator", by: "bo" }, "bo quarantined it"],
+  ["who did it", { reason: "operator", by: "bo" }, "operator bo quarantined it"],
   [
     "what the operator said",
     { reason: "operator", detail: "disk full", by: "bo" },
-    "bo quarantined it: disk full",
+    "operator bo quarantined it: disk full",
   ],
   [
     "that an operator did it where nobody names them",

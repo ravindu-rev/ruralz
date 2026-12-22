@@ -99,6 +99,7 @@ test("addresses keep what selects a list", () => {
   expect(toPromotions({ state: "queued" })).toBe("/environments/promotions?state=queued");
   expect(toRevisions("prod")).toBe("/revisions?environment=prod");
   expect(toEditor("prod")).toBe("/editor/prod");
+  expect(toEditor("prod", "routes/a b.yaml")).toBe("/editor/prod?file=routes%2Fa+b.yaml");
   expect(
     toComparison({
       from: "sha256:1",

@@ -109,9 +109,3 @@ export function Grants({ grants }: { grants: readonly Grant[] }) {
     </ul>
   );
 }
-
-/** Reports whether any of a row's words holds what the user filters by. */
-export function matches(filter: string, ...words: readonly string[]): boolean {
-  const text = filter.trim().toLowerCase();
-  return words.some((word) => word.toLowerCase().includes(text));
-}

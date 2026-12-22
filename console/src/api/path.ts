@@ -27,6 +27,25 @@ export function printable(text: string): string {
   });
 }
 
+/** Where a text holds its first invisible character, and the character as its code. */
+export interface Hidden {
+  /** Counted from 1. */
+  readonly line: number;
+  readonly code: string;
+}
+
+/** Returns the first invisible character of a text but tabs and the ends of its lines. */
+export function hiddenIn(text: string): Hidden | undefined {
+  const lines = text.split(/\r\n?|\n/);
+  for (const [index, line] of lines.entries()) {
+    const [found] = line.replaceAll("\t", "").match(invisible) ?? [];
+    if (found !== undefined) {
+      return { line: index + 1, code: printable(found) };
+    }
+  }
+  return undefined;
+}
+
 /** Returns the lines of a text, each with its invisible characters written as their codes. */
 export function printableLines(text: string): string[] {
   return text.split("\n").map((line) => printable(line.replaceAll("\t", "    ")));

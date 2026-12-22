@@ -54,6 +54,11 @@ test.each([
   ["  not found ", "Not found."],
   ["Is it?", "Is it?"],
   ["Stop!", "Stop!"],
+  ["it leads: wait", "It leads: wait."],
+  ["routes/orders.yaml changed", "routes/orders.yaml changed."],
+  ["ruralz.yaml: no Gateway", "ruralz.yaml: no Gateway."],
+  ["prod-eu is paused", "prod-eu is paused."],
+  ["orders", "Orders."],
 ])("sentence(%j) is %j", (text, want) => {
   expect(sentence(text)).toBe(want);
 });

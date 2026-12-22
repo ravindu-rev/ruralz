@@ -9,7 +9,7 @@ import { liveEvery, useAPI } from "../../app/resource";
 import { Conditions } from "../../control/Conditions";
 import { DiffView } from "../../control/DiffView";
 import { EnvironmentName } from "../../control/names";
-import { toComparison, toRevision } from "../../control/places";
+import { toComparison, toPlugins, toRevision } from "../../control/places";
 import { bundleKinds, resourcesOf } from "../../control/resource";
 import { Signers } from "../../control/Signers";
 import { SchemaLevels } from "../../control/SchemaLevels";
@@ -138,7 +138,12 @@ function Changes({ revision }: { revision: RevisionDetail }) {
 
 function Artifacts({ revision }: { revision: RevisionDetail }) {
   return (
-    <Section title="Plugin and policy artifacts">
+    <Section
+      title="Plugin and policy artifacts"
+      actions={
+        <Link to={toPlugins(revision.digest, revision.environment)}>What the Plugins may do</Link>
+      }
+    >
       <Table
         caption="Plugin and policy artifacts"
         rows={revision.artifacts}

@@ -7,6 +7,12 @@ interface SearchProps {
   readonly onChange: (value: string) => void;
 }
 
+/** Reports whether any of a row's words holds what the user filters by. */
+export function matches(filter: string, ...words: readonly string[]): boolean {
+  const text = filter.trim().toLowerCase();
+  return words.some((word) => word.toLowerCase().includes(text));
+}
+
 /** A line of text that filters the list under it while the user types. */
 export function Search({ label, value, onChange }: SearchProps) {
   return (

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { asError } from "../api/errors";
 import type { Principal } from "../api/schema.gen";
 import { Button } from "../ui/Button";
+import { Confirm } from "../ui/Confirm";
 import { Dialog } from "../ui/Dialog";
 import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { Facts } from "../ui/Facts";
@@ -30,6 +31,7 @@ export function Shell({
   principal: Principal;
   screens: readonly Screen[];
 }) {
+  const { drafts } = useServices();
   const { segments } = useLocation();
   const [path = "", ...rest] = segments;
   const place = segments.join("/");
@@ -43,6 +45,10 @@ export function Shell({
       main.current?.querySelector("h1")?.focus();
     }
   }, [place]);
+  const { user } = principal;
+  useEffect(() => {
+    drafts.open(user);
+  }, [drafts, user]);
   return (
     <PrincipalProvider principal={principal}>
       <a className="skip" href="#main">
@@ -155,12 +161,15 @@ function Shown({ principal, screen, rest }: ShownProps) {
 
 /** Who is signed in, with their roles and the way out. */
 function User({ principal }: { principal: Principal }) {
-  const { session, notices } = useServices();
+  const { session, notices, drafts } = useServices();
+  const unsubmitted = [...useStore(drafts).drafts.keys()];
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
   const signOut = async (): Promise<void> => {
     setBusy(true);
     try {
       await session.signOut();
+      drafts.clear();
     } catch (thrown) {
       notices.failed(`You are still signed in. ${asError(thrown).message}`);
       setBusy(false);
@@ -197,12 +206,37 @@ function User({ principal }: { principal: Principal }) {
         <Button
           busy={busy}
           onClick={() => {
-            void signOut();
+            if (unsubmitted.length > 0) {
+              setAsking(true);
+            } else {
+              void signOut();
+            }
           }}
         >
           Sign out
         </Button>
       </div>
+      {asking && (
+        <Confirm
+          title="Sign out"
+          action="Sign out"
+          danger
+          busy={false}
+          error={undefined}
+          onConfirm={() => {
+            setAsking(false);
+            void signOut();
+          }}
+          onClose={() => {
+            setAsking(false);
+          }}
+        >
+          <p>
+            You have not submitted your edit of the Bundle of {unsubmitted.join(", ")}. Signing out
+            drops it.
+          </p>
+        </Confirm>
+      )}
     </>
   );
 }

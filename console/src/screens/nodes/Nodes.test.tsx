@@ -67,7 +67,7 @@ describe("the Nodes", () => {
       [
         "01J9ZK3M7Q8R2T4V6X8Y0A1N02",
         "prod-eu",
-        "QuarantinedBo quarantined it: disk full.",
+        "QuarantinedOperator bo quarantined it: disk full.",
         "rev-ccccccccccccCopyLast-Known-Good rev-bbbbbbbbbbbbCopy",
         "Unknownruralz/v1alpha1 2",
         "Connected, not ready",

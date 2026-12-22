@@ -15,19 +15,11 @@ import { Dialog } from "../../ui/Dialog";
 import { Failure } from "../../ui/Failure";
 import { Form, TextField, type FieldErrors } from "../../ui/Form";
 import { Loaded } from "../../ui/Loaded";
-import { Search } from "../../ui/Search";
+import { Search, matches } from "../../ui/Search";
 import { Secret } from "../../ui/Secret";
 import { Table, useMore } from "../../ui/Table";
 import { Time } from "../../ui/Time";
-import {
-  GrantFields,
-  Grants,
-  grantErrors,
-  grantOf,
-  matches,
-  newGrant,
-  type GrantDraft,
-} from "./grants";
+import { GrantFields, Grants, grantErrors, grantOf, newGrant, type GrantDraft } from "./grants";
 
 type User = Access["users"][number];
 
