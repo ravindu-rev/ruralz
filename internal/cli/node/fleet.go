@@ -29,8 +29,8 @@ const (
 GET /api/v1/nodes: the Cluster, the state, the active and the
 Last-Known-Good Revision, the version and when Ruralz Control last heard
 from the Node. The state is connected, lagging, disconnected,
-quarantined, expired once its certificate has, or revoked. What a Node
-reports is missing until it reported to the current leader.`
+quarantined, expired once it has to enroll again, or revoked. What a
+Node reports is missing until it reported to the current leader.`
 	// tokenHelp is the paragraph of ruralz node token --help.
 	tokenHelp = `Mints an Enrollment token that admits one Node into the Cluster, once and
 for a limited time, through POST /api/v1/enrollment-tokens, a
