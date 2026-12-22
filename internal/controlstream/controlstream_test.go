@@ -59,6 +59,57 @@ func TestEnroll(t *testing.T) {
 	}
 }
 
+// headed is a client's transport that adds a field to the header of each
+// RPC, as an instrumented client does.
+type headed struct {
+	next       http.RoundTripper
+	key, value string
+}
+
+// RoundTrip sends the RPC with the field.
+func (h headed) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(h.key, h.value)
+	return h.next.RoundTrip(r)
+}
+
+// TestRequestHeader: a Handler reads the header that each of the two RPCs
+// came with in its context, and nothing outside one.
+func TestRequestHeader(t *testing.T) {
+	const caller = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	told := make(chan string, 2)
+	s := serve(t, handlerFuncs{
+		enroll: func(ctx context.Context, _ string, _ *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
+			told <- "Enroll " + RequestHeader(ctx).Get("Traceparent")
+			return &controlv1.EnrollResponse{}, nil
+		},
+		stream: func(ctx context.Context, _ Peer, _ ServerStream) error {
+			told <- "Stream " + RequestHeader(ctx).Get("Traceparent")
+			return nil
+		},
+	})
+	_, tr := s.client(t, s.nodeCertificate(t)).rpc()
+	rpc := controlv1connect.NewControlStreamClient(&http.Client{Transport: headed{tr, "Traceparent", caller}}, "https://"+s.addr, connect.WithGRPC())
+	if _, err := rpc.Enroll(t.Context(), connect.NewRequest(&controlv1.EnrollRequest{})); err != nil {
+		t.Fatal(err)
+	}
+	bidi := rpc.Stream(t.Context())
+	if err := bidi.Send(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bidi.Receive(); !errors.Is(err, io.EOF) {
+		t.Fatalf("the stream ends with %v", err)
+	}
+	for _, want := range []string{"Enroll " + caller, "Stream " + caller} {
+		if got := <-told; got != want {
+			t.Errorf("the handler is told %q, want %q", got, want)
+		}
+	}
+	if h := RequestHeader(t.Context()); h != nil {
+		t.Errorf("outside an RPC the header is %v", h)
+	}
+}
+
 func TestEnrollRequestIsCapped(t *testing.T) {
 	called := false
 	s := serve(t, handlerFuncs{stream: refuseStream, enroll: func(context.Context, string, *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {

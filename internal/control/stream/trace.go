@@ -28,7 +28,7 @@ type traced struct {
 
 // Enroll serves the unary RPC.
 func (h traced) Enroll(ctx context.Context, source string, req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
-	rctx, end := h.t.StartRPC(ctx, tracing.RPC{Method: controlstream.MethodEnroll, Client: source})
+	rctx, end := h.t.StartRPC(ctx, tracing.RPC{Header: controlstream.RequestHeader(ctx), Method: controlstream.MethodEnroll, Client: source})
 	resp, err := h.s.Enroll(rctx, source, req)
 	e := rpcEnd(err)
 	if err == nil {
@@ -40,7 +40,7 @@ func (h traced) Enroll(ctx context.Context, source string, req *controlv1.Enroll
 
 // Stream serves one Node's stream, whose span lasts as long as it.
 func (h traced) Stream(ctx context.Context, p controlstream.Peer, conn controlstream.ServerStream) error {
-	rctx, end := h.t.StartRPC(ctx, tracing.RPC{Method: controlstream.MethodStream, Client: p.Source})
+	rctx, end := h.t.StartRPC(ctx, tracing.RPC{Header: controlstream.RequestHeader(ctx), Method: controlstream.MethodStream, Client: p.Source})
 	err := h.s.Stream(rctx, p, conn)
 	e := rpcEnd(err)
 	e.Cluster, e.Node = p.Cluster, p.NodeID

@@ -5,6 +5,7 @@ package tracing
 
 import (
 	"maps"
+	"net/http"
 	"testing"
 	"time"
 
@@ -94,8 +95,11 @@ func TestStartRPC(t *testing.T) {
 		tr := newTracer(t, Options{})
 		ctx, end := tr.StartRPC(t.Context(), enrollRPC())
 		end(RPCEnd{Status: "OK"})
-		if trace.SpanContextFromContext(ctx).IsValid() {
+		if trace.SpanFromContext(ctx).IsRecording() {
 			t.Error("an RPC has a span nothing exports")
+		}
+		if !trace.SpanContextFromContext(ctx).IsValid() {
+			t.Error("the log records of an RPC name no trace")
 		}
 	})
 
@@ -111,6 +115,47 @@ func TestStartRPC(t *testing.T) {
 			t.Errorf("%d spans and %d left out, want 2 and 3", got, c.root.Load())
 		}
 	})
+}
+
+// TestRPCsJoinTheirCallersTrace: a valid traceparent parents the span of an
+// RPC and decides whether it is sampled, within the parent cap, and the
+// context of an RPC names its trace either way.
+func TestRPCsJoinTheirCallersTrace(t *testing.T) {
+	const caller = "4bf92f3577b34da6a3ce929d0e0e4736"
+	for _, tc := range []struct {
+		name, traceparent string
+		cap               int
+		joins             bool
+		spans, over       int
+	}{
+		{name: "a sampled caller", traceparent: "00-" + caller + "-00f067aa0ba902b7-01", joins: true, spans: 3},
+		{name: "a caller that is not sampled", traceparent: "00-" + caller + "-00f067aa0ba902b7-00", joins: true},
+		{name: "sampled callers over the parent cap", traceparent: "00-" + caller + "-00f067aa0ba902b7-01", cap: 2, joins: true, spans: 2, over: 1},
+		{name: "a caller with a malformed traceparent", traceparent: "00-" + caller + "-01", spans: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c testCounters
+			tr, mem := newMemTracer(t, Options{Clock: clocktest.New(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)), Counters: c.wire(), ParentPerSecond: tc.cap})
+			for range 3 {
+				rpc := enrollRPC()
+				rpc.Header = http.Header{HeaderTraceparent: {tc.traceparent}}
+				ctx, end := tr.StartRPC(t.Context(), rpc)
+				end(RPCEnd{Status: "OK"})
+				if in := trace.SpanContextFromContext(ctx); !in.IsValid() || in.TraceID().String() == caller != tc.joins {
+					t.Errorf("the RPC runs in the trace %s", in.TraceID())
+				}
+			}
+			spans := flushed(t.Context(), t, tr, mem)
+			if len(spans) != tc.spans || int(c.parent.Load()) != tc.over || c.root.Load() != 0 {
+				t.Errorf("%d spans, %d and %d left out by the parent and the root cap, want %d, %d and 0", len(spans), c.parent.Load(), c.root.Load(), tc.spans, tc.over)
+			}
+			for _, s := range spans {
+				if s.Parent.IsRemote() != tc.joins || tc.joins && s.Parent.SpanID().String() != "00f067aa0ba902b7" {
+					t.Errorf("the span is under %s, remote %t", s.Parent.SpanID(), s.Parent.IsRemote())
+				}
+			}
+		})
+	}
 }
 
 // TestServerFailed: the gRPC statuses that say the server could not serve

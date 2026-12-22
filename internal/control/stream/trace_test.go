@@ -80,6 +80,9 @@ func TestRPCSpans(t *testing.T) {
 		if rpc.Method != "ruralz.control.v1.ControlStream/"+method || !strings.HasPrefix(rpc.Client, "127.0.0.1:") {
 			t.Errorf("%s: the span is of %+v", what, rpc)
 		}
+		if !strings.HasPrefix(rpc.Header.Get("Content-Type"), "application/grpc") {
+			t.Errorf("%s: the span is not told the header, which holds the trace context: %v", what, rpc.Header)
+		}
 		if end != want {
 			t.Errorf("%s: the span ended with %+v, want %+v", what, end, want)
 		}

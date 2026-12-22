@@ -93,8 +93,9 @@ func NewHandler(h Handler) (string, http.Handler) {
 			http.Error(w, "the Control Stream speaks gRPC", http.StatusUnsupportedMediaType)
 			return
 		}
+		ctx := context.WithValue(r.Context(), headerKey{}, r.Header)
 		if r.URL.Path == controlv1connect.ControlStreamEnrollProcedure {
-			enroll.ServeHTTP(w, r)
+			enroll.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		p, err := PeerOf(r)
@@ -104,8 +105,19 @@ func NewHandler(h Handler) (string, http.Handler) {
 		}
 		c := &call{peer: p, body: r.Body, ctl: http.NewResponseController(w)}
 		defer c.end()
-		stream.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callKey{}, c)))
+		stream.ServeHTTP(w, r.WithContext(context.WithValue(ctx, callKey{}, c)))
 	})
+}
+
+// headerKey keys the header of an RPC in its context.
+type headerKey struct{}
+
+// RequestHeader returns the header that the RPC served in ctx came with, nil
+// outside an RPC. Its trace context is what a Handler reads of it: who calls
+// is told by the connection alone.
+func RequestHeader(ctx context.Context) http.Header {
+	h, _ := ctx.Value(headerKey{}).(http.Header)
+	return h
 }
 
 // RequireUnexpired returns next behind the check TLS makes only at the

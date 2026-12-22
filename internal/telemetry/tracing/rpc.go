@@ -5,24 +5,22 @@ package tracing
 
 import (
 	"context"
+	"net/http"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
-)
-
-// Attribute keys of the Node an RPC served.
-const (
-	attrCluster = "ruralz.cluster"
-	attrNode    = "ruralz.node"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // RPC is a gRPC call or session that Ruralz Control serves.
 type RPC struct {
+	// Header holds the trace context the RPC came with; nothing else of it
+	// is read.
+	Header http.Header
 	// Method is its full name, "<package>.<Service>/<Method>".
 	Method string
 	// Client is the caller's address and port.
@@ -40,21 +38,20 @@ type RPCEnd struct {
 	Cluster, Node string
 }
 
-// StartRPC starts the SERVER span of an RPC, while spans are enabled
-// (docs/architecture/10-observability.md "Span model"): one for a call or a
-// session, never one for a message. It returns the context the RPC runs in,
-// whose log records name the span, and what ends the span, to be called
-// once. A Node sends no trace context, so every RPC starts a trace, and RPCs
-// are few, so only the root cap leaves any out.
+// StartRPC starts the SERVER span of an RPC, when its trace is sampled and
+// while spans are enabled (docs/architecture/10-observability.md "Span
+// model"): one for a call or a session, never one for a message. It returns
+// the context the RPC runs in, whose log records name the trace, sampled or
+// not, and what ends the span, to be called once. The trace is decided on as
+// a request's of the REST API is: a Node sends no trace context, so its RPCs
+// start traces, and RPCs are few, so only the root cap leaves any out.
 func (t *Tracer) StartRPC(ctx context.Context, r RPC) (context.Context, func(RPCEnd)) {
-	if !t.enabled.Load() {
-		return ctx, func(RPCEnd) {}
+	d := &emit.Decision{}
+	t.accept(r.Header, false, d)
+	sctx, s := t.startAccepted(ctx, d, rpcSpanName(r.Method), kindRPC)
+	if s == nil {
+		return sctx, func(RPCEnd) {}
 	}
-	if !t.root.Allow(t.since()) {
-		t.unsampledRoot.Add(0, 1)
-		return ctx, func(RPCEnd) {}
-	}
-	sctx, s := t.start(ctx, rpcSpanName(r.Method), kindRPC, []trace.SpanStartOption{trace.WithNewRoot(), trace.WithSpanKind(trace.SpanKindServer)})
 	s.rpcStart(&r)
 	return sctx, s.endRPC
 }
@@ -82,7 +79,7 @@ func (s *span) rpcStart(r *RPC) {
 // endRPC sets the end attributes and status of an RPC's span and ends it.
 func (s *span) endRPC(e RPCEnd) {
 	s.put(semconv.RPCResponseStatusCodeKey.String(e.Status))
-	for _, kv := range []struct{ key, value string }{{catalog.AttrCode, e.Code}, {attrCluster, e.Cluster}, {attrNode, e.Node}} {
+	for _, kv := range []struct{ key, value string }{{catalog.AttrCode, e.Code}, {catalog.AttrCluster, e.Cluster}, {catalog.AttrNode, e.Node}} {
 		if kv.value != "" {
 			s.put(attribute.String(kv.key, kv.value))
 		}

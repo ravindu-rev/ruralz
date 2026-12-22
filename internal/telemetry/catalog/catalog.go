@@ -725,6 +725,10 @@ const (
 	AttrEnvironment = "ruralz.environment"
 )
 
+// AttrNode is the span attribute key of a Control Stream RPC, beside
+// ruralz.cluster and ruralz.code: the node.id of the Node it served.
+const AttrNode = "ruralz.node"
+
 // AttrOperation is the span attribute key of a REST API request to Ruralz
 // Control: the name of its operation, of ControlOperations.
 const AttrOperation = "ruralz.operation"
