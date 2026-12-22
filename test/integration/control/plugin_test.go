@@ -244,7 +244,7 @@ func expired(t *testing.T, d *deployment, reg *registry) {
 	first := c.release(t, "r1")
 	c.reaches(t, first, "complete")
 	c.start(t, 3)
-	l := d.load(t, 10, c.nodes...)
+	l := d.load(t, gateRate, c.nodes...)
 	defer l.stop()
 	mark := d.tap.mark()
 	second := c.addPlugin(t, reg.push(t, "expired", d.clk.Now().Add(time.Minute)), "r2")
@@ -276,11 +276,10 @@ func expired(t *testing.T, d *deployment, reg *registry) {
 			t.Errorf("Node %s failed %d requests: %v", n.name, bad, l.of(n))
 		}
 	}
-	leader := d.leader(t).metrics()
-	if got := leader.Sum(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "deterministic", "code", codeRejected)); got != 1 {
+	if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "deterministic", "code", codeRejected)); got != 1 {
 		t.Errorf("%s = %v deterministic %s, want 1", catalog.ControlNacksTotal, got, codeRejected)
 	}
-	if got := leader.Sum(catalog.ControlRolloutsTotal, promtext.L("cluster", c.name, "state", "rolled-back")); got != 1 {
+	if got := d.counter(catalog.ControlRolloutsTotal, promtext.L("cluster", c.name, "state", "rolled-back")); got != 1 {
 		t.Errorf("%s = %v rolled back, want 1", catalog.ControlRolloutsTotal, got)
 	}
 	c.stop(t)
@@ -347,9 +346,8 @@ func vanished(t *testing.T, d *deployment, reg *registry) {
 	}
 	c.returned(t, first, "r1")
 	d.clk.fresh()
-	leader := d.leader(t).metrics()
 	for kind, want := range map[string]int{"transient": len(nacks), "deterministic": 0} {
-		if got := leader.Sum(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", kind)); got != float64(want) {
+		if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", kind)); got != float64(want) {
 			t.Errorf("%s = %v %s, want %d", catalog.ControlNacksTotal, got, kind, want)
 		}
 	}
@@ -386,11 +384,10 @@ func registryOutage(t *testing.T, d *deployment, reg *registry) {
 		}
 	}
 	d.clk.fresh()
-	leader := d.leader(t).metrics()
-	if got := leader.Sum(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "transient")); got != float64(len(nacks())) {
+	if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "transient")); got != float64(len(nacks())) {
 		t.Errorf("%s = %v transient, want %d", catalog.ControlNacksTotal, got, len(nacks()))
 	}
-	if got := leader.Sum(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "deterministic")); got != 0 {
+	if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "deterministic")); got != 0 {
 		t.Errorf("%s = %v deterministic, want 0", catalog.ControlNacksTotal, got)
 	}
 	c.stop(t)

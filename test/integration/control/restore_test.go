@@ -56,7 +56,7 @@ func TestRestore(t *testing.T) {
 	ousted := us.nodes[1]
 	first.revoke(t, eu.name, apiKey(leakedKey))
 	s.clk.until(t, "the Nodes to know how many they are", 20*time.Minute, func() bool { return eu.counts(t, 3) && us.counts(t, 2) })
-	backup, _ := first.backup(t)
+	backup := first.backup(t)
 
 	// What the backup does not know: a release, a Node, a revoked Node and a
 	// revoked key.
@@ -71,7 +71,7 @@ func TestRestore(t *testing.T) {
 	eu.nodes[2].stop(t)
 	ousted.stop(t)
 	eu.nodes, us.nodes = eu.nodes[:2], []*node{us.nodes[0], late}
-	l := s.load(t, 2, slices.Concat(eu.nodes, us.nodes)...)
+	l := s.load(t, trickle, slices.Concat(eu.nodes, us.nodes)...)
 
 	second := s.restore(t, "second", first, private, backup, list)
 	r := &recovery{deployment: second, reason: "restore", eu: eu, us: us, ran: ran, mark: s.tap.mark()}
@@ -156,13 +156,12 @@ func escrowed(t *testing.T) string {
 	return "ca: {" + strings.Join(cas, ", ") + "}"
 }
 
-// backup has an admin take a backup and the Node revocation list with it.
-func (d *deployment) backup(t *testing.T) (file, list string) {
+// backup has an admin take a backup.
+func (d *deployment) backup(t *testing.T) string {
 	t.Helper()
-	dir := d.owner.TempDir()
-	file, list = filepath.Join(dir, "control.bak"), filepath.Join(dir, "control.revoked")
-	d.must(t, nil, nil, append([]string{"control", "backup", "--output-file", file, "--revocation-list-file", list}, d.staff.root.as(t)...)...)
-	return file, list
+	file := filepath.Join(d.owner.TempDir(), "control.bak")
+	d.must(t, nil, nil, append([]string{"control", "backup", "--output-file", file}, d.staff.root.as(t)...)...)
+	return file
 }
 
 // revocationList has an admin download the Node revocation list as it is
@@ -543,7 +542,7 @@ func (r *recovery) outlives(t *testing.T, lost *deployment) {
 func (r *recovery) listless(t *testing.T, backupKey string) *recovery {
 	r.ran[r.eu] = r.eu.rollouts(t)[0].Digest
 	keys := r.trust(t).OnlineKeys
-	backup, _ := r.backup(t)
+	backup := r.backup(t)
 	r.lose()
 	restored := r.restore(t, "third", r.deployment, backupKey, backup, "", func(set *signed.UnsignedAnchorSet) {
 		for _, k := range keys {

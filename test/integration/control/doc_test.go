@@ -13,6 +13,6 @@
 // the first replica on an empty Control Store to the first delivery, and
 // drives it through its REST API, the ruralz CLI, commits to a Git server
 // and requests to the Nodes' listeners. All instances share one fake clock,
-// which moves once the process is idle; hashicorp/raft runs on the real one
-// with shortened timing.
+// which moves once the process is idle and no deployment waits for a leader;
+// hashicorp/raft runs on the real one.
 package control

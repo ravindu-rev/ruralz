@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
+	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 )
 
 // site is what a deployment of Ruralz Control finds and what outlives it:
@@ -91,6 +92,7 @@ func newSite(t *testing.T) *site {
 		orders: upstream(t, "orders", http.StatusOK), broken: upstream(t, "broken", http.StatusServiceUnavailable),
 	}
 	s.tap = &tap{clk: s.clk}
+	s.clk.led = s.led
 	s.repo = s.forge.Create("shop")
 	writeFile(t, s.webhookSecretFile, s.webhookSecret+"\n")
 	writeFile(t, s.adminToken, operatorToken+"\n")
@@ -151,6 +153,24 @@ func (s *site) close(t *testing.T) {
 	}
 }
 
+// led reports whether every deployment has a leader that can have one, with
+// more than half of its members running.
+func (s *site) led() bool {
+	return !slices.ContainsFunc(s.deployments, func(d *deployment) bool {
+		members, running, elected := 0, 0, false
+		for _, r := range d.replicas {
+			if r.member {
+				members++
+			}
+			if r.running.Load() {
+				running++
+				elected = elected || r.elected.Load()
+			}
+		}
+		return running > members/2 && !elected
+	})
+}
+
 // loopback is the address the replicas serve on.
 func loopback() []net.IP { return []net.IP{net.IPv4(127, 0, 0, 1)} }
 
@@ -198,7 +218,7 @@ func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding
 			log: &logBuffer{}, link: newLink(), ports: map[int]int{},
 		}
 		for _, p := range []int{control.PortAPI, control.PortStream, control.PortPeer, control.PortAdmin} {
-			r.ports[p] = proc.FreePort(t)
+			r.ports[p] = proc.FreePort(s.owner)
 		}
 		r.env = map[string]string{control.EnvConfig: r.config, control.EnvDataDir: r.dir, "RURALZ_ADMIN_TOKEN_FILE": s.adminToken}
 		d.replicas = append(d.replicas, r)
@@ -385,6 +405,18 @@ func (d *deployment) leader(t *testing.T) *replica {
 		return leader != nil
 	})
 	return leader
+}
+
+// counter returns a counter of the deployment, the sum over its replicas:
+// what a leader counted stays with it when another one takes over.
+func (d *deployment) counter(name string, match promtext.Labels) float64 {
+	sum := 0.0
+	for _, r := range d.replicas {
+		if r.running.Load() {
+			sum += r.metrics().Sum(name, match)
+		}
+	}
+	return sum
 }
 
 // follower returns a running replica that does not lead.

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -101,9 +102,12 @@ type replica struct {
 	// nil without a process.
 	sigs chan<- os.Signal
 	exit chan int
-	// running is whether the replica serves: it was started, and neither
-	// stopped nor killed since.
-	running atomic.Bool
+	// member is whether the replica was ever started, which it only is with a
+	// place in the membership, and running whether it serves: it was started,
+	// and neither stopped nor killed since. elected is whether raft made it
+	// the leader.
+	member           bool
+	running, elected atomic.Bool
 }
 
 // address is the replica's address in place of the one with its own port.
@@ -119,6 +123,7 @@ func (r *replica) start(t *testing.T) {
 	}
 	r.ended(t)
 	r.link.mend()
+	r.elected.Store(false)
 	registered := make(chan chan<- os.Signal, 1)
 	exit := make(chan int, 1)
 	o := control.Options{
@@ -135,23 +140,60 @@ func (r *replica) start(t *testing.T) {
 		Notify:     func(c chan<- os.Signal, _ ...os.Signal) { registered <- c },
 		StopNotify: func(chan<- os.Signal) {},
 		Raft: func(c *raft.Config) {
-			c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout = electionTimeout, electionTimeout, electionTimeout*3/4
+			c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout = electionTimeout, electionTimeout, electionTimeout
 			c.CommitTimeout = 5 * time.Millisecond
 			c.Dial = r.link.dial
+			c.Logger = slog.New(elections{Handler: c.Logger.Handler(), elected: &r.elected})
 		},
-		Stream:      r.d.tap.wrap(r),
-		Embedded:    true,
-		RegistryCAs: r.d.registryCAs,
+		Stream:             r.d.tap.wrap(r),
+		Embedded:           true,
+		PasswordIterations: passwordIterations,
+		RegistryCAs:        r.d.registryCAs,
 	}
 	go func() { exit <- control.RunWith(context.Background(), nil, r.log, r.log, o) }()
-	r.sigs, r.exit = <-registered, exit
+	r.sigs, r.exit, r.member = <-registered, exit, true
 	r.running.Store(true)
 }
 
-// electionTimeout is hashicorp/raft's heartbeat and election timeout,
-// shortened: a lost leader is replaced within a second or two, and a replica
-// that a busy machine holds up for a moment keeps its place.
-const electionTimeout = 600 * time.Millisecond
+// electionTimeout is hashicorp/raft's heartbeat, election and lease timeout:
+// a lost leader is replaced within a second or two, and one that a busy
+// machine holds up for less stays.
+const electionTimeout = time.Second
+
+// passwordIterations is the PBKDF2 cost of the suite's passwords. Every
+// deployment signs its people in, and under the race detector one hash of
+// the cost Ruralz Control asks of a password takes seconds.
+const passwordIterations = 1000
+
+// elections is the slog.Handler of a replica's Control Store. It notes when
+// the replica begins and ceases to lead as raft says so:
+// ruralz_control_leader_info tells it with the next page of /metrics, and
+// while the clock stands still there is none.
+type elections struct {
+	slog.Handler
+	elected *atomic.Bool
+}
+
+// Handle passes a record on.
+func (h elections) Handle(ctx context.Context, r slog.Record) error {
+	switch r.Message {
+	case "entering leader state":
+		h.elected.Store(true)
+	case "entering follower state", "entering candidate state":
+		h.elected.Store(false)
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+// WithAttrs returns the handler with attributes.
+func (h elections) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return elections{Handler: h.Handler.WithAttrs(attrs), elected: h.elected}
+}
+
+// WithGroup returns the handler with a group.
+func (h elections) WithGroup(name string) slog.Handler {
+	return elections{Handler: h.Handler.WithGroup(name), elected: h.elected}
+}
 
 // ended waits for the end of the process, moving the clock meanwhile.
 func (r *replica) ended(t *testing.T) {

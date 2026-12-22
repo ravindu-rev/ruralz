@@ -320,9 +320,8 @@ func revokedCredentials(t *testing.T, d *deployment, x *clients) {
 			t.Errorf("the revocation of %v went out with %v, want one update to the Node of its Cluster", c.item, sent)
 		}
 	}
-	leader := d.leader(t)
 	d.clk.until(t, "the leader to count the entries of the Cluster that has the most", 0, func() bool {
-		return leader.metrics().Sum(catalog.ControlRevocationEntries, nil) == float64(len(leaked))
+		return d.leader(t).metrics().Sum(catalog.ControlRevocationEntries, nil) == float64(len(leaked))
 	})
 
 	for _, r := range d.replicas {
@@ -428,7 +427,7 @@ func revokedNode(t *testing.T, d *deployment) {
 	d.clk.until(t, "both Nodes to be ready", 0, func() bool { return ready(c.nodes) })
 	id, certificate := ousted.id(), ousted.certificate(t)
 	held, kept := last(d.tap.streamsOf(id)), last(d.tap.streamsOf(stays.id()))
-	l := d.load(t, 2, c.nodes...)
+	l := d.load(t, trickle, c.nodes...)
 	defer l.stop()
 	mark, before := d.tap.mark(), d.clk.Now()
 	var said struct {
@@ -460,7 +459,7 @@ func revokedNode(t *testing.T, d *deployment) {
 	d.clk.until(t, "the other Node to be told of the certificate", 0, func() bool {
 		return len(d.tap.since(mark, of(stays.id(), brings(serial(certificate), "")))) > 0
 	})
-	if got := d.leader(t).metrics().Sum(catalog.ControlEnrollmentsTotal, promtext.L("result", "revoked")); got != 1 {
+	if got := d.counter(catalog.ControlEnrollmentsTotal, promtext.L("result", "revoked")); got != 1 {
 		t.Errorf("%s = %v revoked, want 1", catalog.ControlEnrollmentsTotal, got)
 	}
 	d.clk.holds(t, "both Nodes to serve, one of them detached", time.Minute, func() bool {
@@ -500,7 +499,7 @@ func renewed(t *testing.T, d *deployment) {
 	n.back(d)
 	d.clk.until(t, "the Node to hold a stream again", 0, func() bool { return !n.degraded("detached") && last(d.tap.streamsOf(id)).ended.IsZero() })
 	held, mark := last(d.tap.streamsOf(id)), d.tap.mark()
-	l := d.load(t, 2, n)
+	l := d.load(t, trickle, n)
 	defer l.stop()
 	d.clk.until(t, "the Node to hold another certificate", 0, func() bool { return serial(n.certificate(t)) != serial(first) })
 	second := n.certificate(t)
@@ -547,7 +546,7 @@ func lapsed(t *testing.T, d *deployment) {
 	n.leave()
 	d.clk.until(t, "the Node to be detached", 0, func() bool { return n.degraded("detached") })
 	d.clk.skip(n.certificate(t).Leaf.NotAfter.Sub(d.clk.Now()) + time.Minute)
-	l := d.load(t, 2, n)
+	l := d.load(t, trickle, n)
 	defer l.stop()
 	had := len(d.tap.streamsOf(""))
 	n.back(d)
@@ -581,7 +580,7 @@ func moved(t *testing.T, d *deployment) {
 	c.release(t, "r1")
 	n := c.start(t, 1)[0]
 	id, held := n.id(), last(d.tap.streamsOf(n.id()))
-	l := d.load(t, 2, n)
+	l := d.load(t, trickle, n)
 	defer l.stop()
 	c.environment = other.name
 	path, definition := c.definition()

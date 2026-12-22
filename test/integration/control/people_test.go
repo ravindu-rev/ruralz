@@ -300,9 +300,9 @@ func (p *person) bearer(t *testing.T) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + strings.TrimSpace(string(readFile(t, p.tokenFile)))}
 }
 
-// try calls the REST API with the person's token, with a TOTP code when it
+// once calls the REST API with the person's token, with a TOTP code when it
 // asks for one, and decodes a success into out. It returns the refusal.
-func (p *person) try(t *testing.T, method, path string, in, out any) *problem {
+func (p *person) once(t *testing.T, method, path string, in, out any) *problem {
 	t.Helper()
 	got, refused := p.d.send(t, method, path, p.bearer(t), in)
 	if refused != nil && refused.StepUp {
@@ -316,17 +316,30 @@ func (p *person) try(t *testing.T, method, path string, in, out any) *problem {
 	return refused
 }
 
-// call is try for a call that must succeed. One that finds no leader is
-// sent again until there is one.
+// codeNoLeader refuses what only a leader does while no replica leads.
+const codeNoLeader = "RZ-CP-004"
+
+// pending reports whether a request found no leader, or no replica that
+// answers, and is to be sent again.
+func (p *problem) pending() bool { return p != nil && (p.Status == 0 || p.Code == codeNoLeader) }
+
+// try is once for a call that is sent again until a leader answers it.
+func (p *person) try(t *testing.T, method, path string, in, out any) *problem {
+	t.Helper()
+	var refused *problem
+	p.d.clk.until(t, method+" "+path, 0, func() bool {
+		refused = p.once(t, method, path, in, out)
+		return !refused.pending()
+	})
+	return refused
+}
+
+// call is try for a call that must succeed.
 func (p *person) call(t *testing.T, method, path string, in, out any) {
 	t.Helper()
-	p.d.clk.until(t, method+" "+path, 0, func() bool {
-		refused := p.try(t, method, path, in, out)
-		if refused != nil && refused.Status != 0 && refused.Code != "RZ-CP-004" {
-			t.Fatalf("%s %s as %s: %s", method, path, p.name, refused)
-		}
-		return refused == nil
-	})
+	if refused := p.try(t, method, path, in, out); refused != nil {
+		t.Fatalf("%s %s as %s: %s", method, path, p.name, refused)
+	}
 }
 
 // ruralz runs a command of the ruralz CLI in this process for a person, who
@@ -349,13 +362,20 @@ func (d *deployment) ruralz(t *testing.T, p *person, environment []string, args 
 	return code, out.String(), errs.String()
 }
 
-// must is ruralz for a command that must succeed: its standard output.
+// must is ruralz for a command that must succeed: its standard output. One
+// that finds no leader is run again until there is one.
 func (d *deployment) must(t *testing.T, p *person, environment []string, args ...string) string {
 	t.Helper()
-	code, stdout, stderr := d.ruralz(t, p, environment, args...)
-	if code != command.ExitOK {
-		t.Fatalf("ruralz %s = %d: %s", strings.Join(args, " "), code, stderr)
-	}
+	var stdout string
+	line := "ruralz " + strings.Join(args, " ")
+	d.clk.until(t, line, 0, func() bool {
+		code, out, stderr := d.ruralz(t, p, environment, args...)
+		if code != command.ExitOK && !strings.Contains(stderr, codeNoLeader) {
+			t.Fatalf("%s = %d: %s", line, code, stderr)
+		}
+		stdout = out
+		return code == command.ExitOK
+	})
 	return stdout
 }
 

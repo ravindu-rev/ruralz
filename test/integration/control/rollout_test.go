@@ -52,27 +52,40 @@ type traffic struct {
 	last    map[*node]string
 }
 
-// load sends every Node each requests at once at every step of the clock
-// until it is stopped. A Node that still owes answers gets the next ones
-// once it gave them: a retry waits for the clock.
-func (s *site) load(t *testing.T, each int, nodes ...*node) *traffic {
+// The rates of a load, in requests per second of the clock to each Node: a
+// trickle shows whether a Node serves throughout, and at gateRate one Node
+// alone gives the gate of its batch the sample it needs.
+const (
+	trickle  = 1
+	gateRate = 10
+)
+
+// load sends every Node rate requests per second of the clock until it is
+// stopped: at every step at once those of the time since the one before, and
+// one at least. A Node that still owes answers gets the next ones once it
+// gave them: a retry waits for the clock.
+func (s *site) load(t *testing.T, rate int, nodes ...*node) *traffic {
 	t.Helper()
 	l := &traffic{
-		t: t, client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: each}, Timeout: realBound},
+		t: t, client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: rate}, Timeout: realBound},
 		waiting: map[*node]int{}, answers: map[*node]map[int]int{}, last: map[*node]string{},
 	}
 	for _, n := range nodes {
 		l.answers[n] = map[int]int{}
 	}
+	before := s.clk.Now()
 	stop := s.clk.during(func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		now := s.clk.Now()
+		step := min(maxStep, now.Sub(before))
+		before = now
 		for _, n := range nodes {
 			if l.waiting[n] > 0 {
 				continue
 			}
-			l.waiting[n] = each
-			for range each {
+			l.waiting[n] = max(1, int(time.Duration(rate)*step/time.Second))
+			for range l.waiting[n] {
 				l.wg.Go(func() { l.send(n) })
 			}
 		}
@@ -182,7 +195,7 @@ func batches(t *testing.T, d *deployment) {
 	c := d.newCluster("fleet", "{strategy: canary, canary: {percent: 25, bake: 1m}}")
 	c.reaches(t, c.release(t, "r1"), "complete")
 	c.start(t, nodes)
-	l := d.load(t, 10, c.nodes...)
+	l := d.load(t, gateRate, c.nodes...)
 	defer l.stop()
 
 	second := c.release(t, "r2")
@@ -240,9 +253,8 @@ func batches(t *testing.T, d *deployment) {
 	if hit != canaries {
 		t.Errorf("%d Nodes failed requests, want the %d of the canary set", hit, canaries)
 	}
-	leader := d.leader(t).metrics()
 	for state, want := range map[string]float64{"complete": 2, "rolled-back": 1, "failed": 0} {
-		if got := leader.Sum(catalog.ControlRolloutsTotal, promtext.L("cluster", c.name, "state", state)); got != want {
+		if got := d.counter(catalog.ControlRolloutsTotal, promtext.L("cluster", c.name, "state", state)); got != want {
 			t.Errorf("%s = %v in state %s, want %v", catalog.ControlRolloutsTotal, got, state, want)
 		}
 	}
@@ -259,7 +271,7 @@ func joined(t *testing.T, d *deployment) {
 	first := c.release(t, "r1")
 	c.reaches(t, first, "complete")
 	c.start(t, 2)
-	l := d.load(t, 10, c.nodes...)
+	l := d.load(t, gateRate, c.nodes...)
 	defer l.stop()
 	second := c.release(t, "r2")
 	c.reaches(t, second, "canary")
@@ -271,17 +283,21 @@ func joined(t *testing.T, d *deployment) {
 			assigned[n] = second
 		}
 	}
-	mark := d.tap.mark()
+	// One after the other: a Rollout whose Nodes all left pauses, and plans
+	// again with those that are there once one returned.
 	for _, n := range c.nodes {
+		mark := d.tap.mark()
 		n.front.hangUp()
+		d.clk.until(t, "Node "+n.name+" to be back", 0, func() bool {
+			return len(d.tap.since(mark, of(n.id(), isHello))) > 0 && !n.degraded("detached")
+		})
 	}
 	assigned[c.start(t, 1)[0]] = first
-	d.clk.until(t, "the Nodes to be back", 0, func() bool {
-		return !slices.ContainsFunc(c.nodes, func(n *node) bool { return len(d.tap.since(mark, of(n.id(), isHello))) == 0 || n.degraded("detached") })
-	})
-	d.clk.holds(t, "every Node to run what the plan gave it", time.Minute, func() bool {
+	planned := func() bool {
 		return !slices.ContainsFunc(c.nodes, func(n *node) bool { return d.view(t, n.id()).Status.ActiveDigest != assigned[n] })
-	})
+	}
+	d.clk.until(t, "every Node to run what the plan gives it", 0, planned)
+	d.clk.holds(t, "every Node to run what the plan gives it", time.Minute, planned)
 	if v := c.reaches(t, second, "complete"); v.Nodes != 2 || !serve(c.nodes, "r2") {
 		t.Errorf("the Rollout planned with %d Nodes, want 2 and in the end every Node on its Revision", v.Nodes)
 	}

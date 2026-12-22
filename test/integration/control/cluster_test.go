@@ -81,7 +81,7 @@ func (d *deployment) announce(t *testing.T) {
 	header := map[string]string{"X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil))}
 	d.clk.until(t, "the webhook to be taken", 0, func() bool {
 		_, refused := d.send(t, http.MethodPost, "/api/v1/hooks/git", header, body)
-		if refused != nil && refused.Status != 0 && refused.Code != "RZ-CP-004" {
+		if refused != nil && !refused.pending() {
 			t.Fatalf("the webhook is refused: %s", refused)
 		}
 		return refused == nil
@@ -237,8 +237,7 @@ func (c *cluster) newNode(t *testing.T) *node {
 		s: s, name: fmt.Sprintf("%s-%d", c.name, len(c.nodes)+1), host: fmt.Sprintf("127.%d.%d.%d", 16+pid/250%200, 1+pid%250, i),
 		dir: filepath.Join(dir, "data"), cluster: c.name, tokenFile: filepath.Join(dir, "enrollment-token"), log: &logBuffer{},
 	}
-	n.front = newFront(s.owner, c.d.streams)
-	n.front.next = len(c.nodes)
+	n.front = newFront(s.owner, len(c.nodes), c.d.streams)
 	n.env = nodeEnv(n.dir, n.front.address(), s.adminToken, n.tokenFile)
 	maps.Copy(n.env, s.nodeEnv)
 	c.mint(t, n.tokenFile)

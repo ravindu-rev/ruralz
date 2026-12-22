@@ -132,15 +132,16 @@ type front struct {
 }
 
 // newFront starts a front whose connections go to what targets returns, in
-// turn.
-func newFront(t *testing.T, targets func() []string) *front {
+// turn from the one at first on. It takes connections from here on, those of
+// a stranger that knew the port before as well.
+func newFront(t *testing.T, first int, targets func() []string) *front {
 	t.Helper()
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &front{ln: ln, targets: targets, conns: map[net.Conn]struct{}{}}
+	f := &front{ln: ln, targets: targets, next: first, conns: map[net.Conn]struct{}{}}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	f.wg.Go(func() { f.serve(ctx) })
 	t.Cleanup(func() {

@@ -76,7 +76,7 @@ func (c *cluster) undisturbed(t *testing.T) func() {
 		}
 		return sum
 	}
-	held, activated, l := streams(), activations(), c.d.load(t, 2, c.nodes...)
+	held, activated, l := streams(), activations(), c.d.load(t, trickle, c.nodes...)
 	return func() {
 		t.Helper()
 		l.stop()
@@ -232,7 +232,7 @@ func keyLeftOut(t *testing.T, c *cluster) {
 		return d.leader(t).metrics().Sum(catalog.ControlQuarantinedNodes, promtext.L("cluster", c.name)) == want && (d.view(t, id).State == "quarantined") == (want == 1)
 	}
 	d.clk.until(t, "the Node to be quarantined", 10*time.Second, func() bool { return quarantined(1) })
-	if got := d.leader(t).metrics().Sum(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "deterministic", "code", "RZ-CFG-033")); got != 1 {
+	if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "deterministic", "code", "RZ-CFG-033")); got != 1 {
 		t.Errorf("%s = %v deterministic RZ-CFG-033, want 1", catalog.ControlNacksTotal, got)
 	}
 

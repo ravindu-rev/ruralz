@@ -33,7 +33,7 @@ func TestOutage(t *testing.T) {
 		return !slices.ContainsFunc(nodes, func(n *node) bool { return n.lastKnownGood() != first })
 	})
 	fresh := c.newNode(t)
-	l := d.load(t, 2, others...)
+	l := d.load(t, trickle, others...)
 	defer l.stop()
 
 	t.Run("one of three replicas is left", func(t *testing.T) { minority(t, c, nodes, fresh) })
@@ -63,12 +63,12 @@ func minority(t *testing.T, c *cluster, nodes []*node, fresh *node) {
 	}
 	mark := d.tap.mark()
 	died := d.clk.Now()
-	refused := d.staff.sec.try(t, http.MethodPost, "/api/v1/enrollment-tokens", map[string]string{"cluster": c.name}, nil)
-	for ; refused == nil; refused = d.staff.sec.try(t, http.MethodPost, "/api/v1/enrollment-tokens", map[string]string{"cluster": c.name}, nil) {
+	refused := d.staff.sec.once(t, http.MethodPost, "/api/v1/enrollment-tokens", map[string]string{"cluster": c.name}, nil)
+	for ; refused == nil; refused = d.staff.sec.once(t, http.MethodPost, "/api/v1/enrollment-tokens", map[string]string{"cluster": c.name}, nil) {
 		// A write that reached the leader before it died.
 		d.clk.walk(minStep)
 	}
-	if refused.Code != "RZ-CP-004" {
+	if refused.Code != codeNoLeader {
 		t.Errorf("a write without %s and its quorum: %s, want RZ-CP-004", leader.name, refused)
 	}
 	if all := c.rollouts(t); len(all) != 1 || all[0].State != "complete" {

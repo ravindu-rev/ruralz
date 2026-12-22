@@ -75,7 +75,7 @@ func firstRevision(t *testing.T, d *deployment) {
 	if got := n.metrics().Sum(catalog.ConfigRevisionInfo, promtext.L("revision", revisionLabel(t, digest), "role", "active")); got != 1 {
 		t.Errorf("%s of the Revision = %v, want 1", catalog.ConfigRevisionInfo, got)
 	}
-	if got := d.leader(t).metrics().Sum(catalog.ControlRolloutsTotal, promtext.L("cluster", c.name, "state", "complete")); got != 1 {
+	if got := d.counter(catalog.ControlRolloutsTotal, promtext.L("cluster", c.name, "state", "complete")); got != 1 {
 		t.Errorf("%s = %v complete Rollouts, want 1", catalog.ControlRolloutsTotal, got)
 	}
 	c.stop(t)
@@ -189,7 +189,7 @@ func spoiledDelta(t *testing.T, d *deployment) {
 		!bytes.Equal(nack.GetNonce(), sent[0].down.GetDelta().GetNonce()) || nack.GetDigest() != digest {
 		t.Errorf("the Node refused the Delta with %v, want a transient RZ-CFG-027 of %s", nack, digest)
 	}
-	if got := d.leader(t).metrics().Sum(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "transient", "code", "RZ-CFG-027")); got != 1 {
+	if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name, "kind", "transient", "code", "RZ-CFG-027")); got != 1 {
 		t.Errorf("%s = %v transient RZ-CFG-027, want 1", catalog.ControlNacksTotal, got)
 	}
 	c.stop(t)

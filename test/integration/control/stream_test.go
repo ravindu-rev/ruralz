@@ -238,7 +238,7 @@ func drainedReplica(t *testing.T, d *deployment) {
 		n.start(t)
 	}
 	d.clk.until(t, "the Nodes to be ready", 0, func() bool { return ready(c.nodes) })
-	l := d.load(t, 2, c.nodes...)
+	l := d.load(t, trickle, c.nodes...)
 	defer l.stop()
 	d.clk.walk(controlstream.HeartbeatInterval)
 	for _, n := range c.nodes {
@@ -350,7 +350,7 @@ func deposedLeader(t *testing.T, d *deployment) {
 	earlier := d.tap.since(0, of(n.id(), isSnapshot))[0]
 	deposed := d.leader(t)
 	deposed.stop(t)
-	next := d.leader(t)
+	d.leader(t)
 	digest := c.release(t, "r2")
 	c.reaches(t, digest, "complete")
 	d.refuses(t, n, earlier, controlv1.NackClass_NACK_CLASS_TRANSIENT)
@@ -358,8 +358,8 @@ func deposedLeader(t *testing.T, d *deployment) {
 		v := d.view(t, n.id())
 		return serve(c.nodes, "r2") && v.Status.Acked.Digest == digest && v.Status.Nack == nil && v.State != "quarantined"
 	})
-	if got := next.metrics().Sum(catalog.ControlNacksTotal, promtext.L("cluster", c.name)); got != 0 {
-		t.Errorf("%s = %v for a message %s never sent, want 0", catalog.ControlNacksTotal, got, next.name)
+	if got := d.counter(catalog.ControlNacksTotal, promtext.L("cluster", c.name)); got != 0 {
+		t.Errorf("%s = %v for a message no replica sent, want 0", catalog.ControlNacksTotal, got)
 	}
 	deposed.start(t)
 	d.clk.until(t, deposed.name+" to be back", 0, deposed.ready)

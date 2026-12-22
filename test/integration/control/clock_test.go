@@ -27,13 +27,15 @@ const (
 	calm = 4
 	look = 100 * time.Microsecond
 	// settleBound ends the wait for an idle process, so one that never is
-	// slows the clock and does not stop it.
-	settleBound = 2 * time.Second
-	// The clock moves by a sixteenth of the time a wait took so far, from
+	// slows the clock and does not stop it, and electionBound the one for a
+	// leader.
+	settleBound   = 2 * time.Second
+	electionBound = 10 * electionTimeout
+	// The clock moves by an eighth of the time a wait took so far, from
 	// minStep to maxStep: what follows from the last event is seen in fine
 	// steps, and a wait of minutes takes no longer than it must.
 	minStep = 250 * time.Millisecond
-	maxStep = time.Second
+	maxStep = 3 * time.Second
 	// patience is how long a call may take before the clock moves for it.
 	patience = 50 * time.Millisecond
 )
@@ -51,12 +53,14 @@ type driver struct {
 	// each runs as the clock moves, on the goroutine that moves it: what a
 	// case does all the while, such as sending requests.
 	each []func()
+	// led reports whether every deployment that can have a leader has one.
+	led func() bool
 }
 
 // newDriver returns a driver at epoch.
 func newDriver(t *testing.T) *driver {
 	t.Helper()
-	d := &driver{Fake: clocktest.New(epoch()), samples: []metrics.Sample{
+	d := &driver{Fake: clocktest.New(epoch()), led: func() bool { return true }, samples: []metrics.Sample{
 		{Name: "/sched/goroutines/running:goroutines"}, {Name: "/sched/goroutines/runnable:goroutines"}, {Name: "/sched/goroutines/not-in-go:goroutines"},
 	}}
 	metrics.Read(d.samples)
@@ -75,10 +79,20 @@ func pause(d time.Duration) {
 	<-t.C
 }
 
-// settle waits until the process is idle: this goroutine is the only one
-// that runs, none is ready to and none is in a system call, such as the
-// fsync of a raft entry, on several looks in a row.
+// settle waits until the process is idle and no deployment is without the
+// leader it can have. So an election takes no time of the clock, neither one
+// that a case brings about nor one that a busy machine does.
 func (d *driver) settle() {
+	d.idle()
+	for deadline := time.Now().Add(electionBound); !d.led() && time.Now().Before(deadline); d.idle() {
+		pause(time.Millisecond)
+	}
+}
+
+// idle waits until the process is idle: this goroutine is the only one that
+// runs, none is ready to and none is in a system call, such as the fsync of a
+// raft entry, on several looks in a row.
+func (d *driver) idle() {
 	deadline := time.Now().Add(settleBound)
 	least := ^uint64(0)
 	for n := 0; n < calm; {
@@ -170,7 +184,7 @@ func (d *driver) until(t *testing.T, what string, limit time.Duration, cond func
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: not within %s of real time, %s of the clock's", what, realBound, took)
 		}
-		d.step(max(minStep, min(maxStep, took/16)))
+		d.step(max(minStep, min(maxStep, took/8)))
 	}
 }
 
