@@ -350,18 +350,19 @@ func TestRunWithSharesTheProcess(t *testing.T) {
 	})
 	for _, n := range nodes {
 		deadline := time.Now().Add(realBound)
+		// A Node serves its Routes a moment before it is ready.
 		for {
-			if code, _, body := get(ctx, "http://"+net.JoinHostPort(n.host, strconv.Itoa(f.webPort))+"/a", false); code == http.StatusOK && body == "orders:/a" {
+			if code, _, _ := get(ctx, "http://"+net.JoinHostPort(n.host, strconv.Itoa(f.adminPort))+admin.PathReadyz, false); code == http.StatusOK {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("the Node of %s does not serve its Route there:\n%s", n.host, n.logs.String())
+				t.Fatalf("the Node of %s does not get ready there:\n%s", n.host, n.logs.String())
 			}
 			time.Sleep(10 * time.Millisecond)
 			clk.Advance(100 * time.Millisecond)
 		}
-		if code, _, _ := get(ctx, "http://"+net.JoinHostPort(n.host, strconv.Itoa(f.adminPort))+admin.PathReadyz, false); code != http.StatusOK {
-			t.Errorf("GET /readyz of the Node of %s = %d, want 200", n.host, code)
+		if code, _, body := get(ctx, "http://"+net.JoinHostPort(n.host, strconv.Itoa(f.webPort))+"/a", false); code != http.StatusOK || body != "orders:/a" {
+			t.Errorf("GET /a of the ready Node of %s = %d %q, want 200 %q", n.host, code, body, "orders:/a")
 		}
 	}
 	if code, _, _ := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/a", false); code != 0 {
