@@ -149,20 +149,25 @@ func (d *deployment) replica(t *testing.T, first bool) *topology.Replica {
 	return r
 }
 
-// serve starts a replica and waits until it is ready, and has the
-// certificate that a leader issues it for its REST API.
-func (d *deployment) serve(t *testing.T, r *topology.Replica) {
+// serve starts replicas and waits until each is ready, and has the
+// certificate that a leader issues it for its REST API. Those of a
+// deployment that all stopped start together, since one alone has no leader.
+func (d *deployment) serve(t *testing.T, replicas ...*topology.Replica) {
 	t.Helper()
-	if err := r.Start(t.Context()); err != nil {
-		t.Fatal(err)
+	for _, r := range replicas {
+		if err := r.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := r.WaitReady(t.Context()); err != nil {
-		t.Fatal(err)
+	for _, r := range replicas {
+		if err := r.WaitReady(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		d.r.until(t, realTime, r.Name()+" serves its REST API", func() error {
+			_, err := d.ask(t.Context(), call{method: http.MethodGet, path: "/api/v1/nodes", want: http.StatusUnauthorized, from: r}, nil)
+			return err
+		})
 	}
-	d.r.until(t, realTime, r.Name()+" serves its REST API", func() error {
-		_, err := d.ask(t.Context(), call{method: http.MethodGet, path: "/api/v1/nodes", want: http.StatusUnauthorized, from: r}, nil)
-		return err
-	})
 }
 
 // reconfigure gives the deployment another process configuration, which each

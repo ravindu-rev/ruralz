@@ -301,9 +301,7 @@ func TestT3(t *testing.T) {
 		})
 
 		// The replicas return, and everyone catches up.
-		for _, c := range d.replicas {
-			d.serve(t, c)
-		}
+		d.serve(t, d.replicas...)
 		d.voters(t, 3)
 		d.security.runs(t, "node", "revoke", nodeID(t, gone)) // or a Rollout waits for it
 		nodes = append(nodes, added)
