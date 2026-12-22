@@ -165,8 +165,9 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 		}
 	}
 	cmd := exec.CommandContext(ctx, s.Path, s.Args...) //nolint:gosec // G204: the harness runs binaries it built
-	// Kill does nothing once the reaper has recorded the exit.
-	cmd.Cancel = p.Kill
+	// ctx can end while run still records the process that cmd started.
+	// kill does nothing once the reaper has recorded the exit.
+	cmd.Cancel = func() error { return p.kill(cmd.Process) }
 	cmd.Env = s.Env
 	if cmd.Env == nil {
 		cmd.Env = []string{}
@@ -371,14 +372,17 @@ func (p *Process) Signal(sig os.Signal) error {
 // group and to every process that descends from it, such as the
 // ruralz-control that ruralz control serve runs in a group of its own.
 // Killing an exited process is not an error.
-func (p *Process) Kill() error {
+func (p *Process) Kill() error { return p.kill(p.proc) }
+
+// kill is Kill for the process as its starter knows it.
+func (p *Process) kill(process *os.Process) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.exited {
 		return nil
 	}
-	killTree(p.proc.Pid)
-	if err := p.proc.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	killTree(process.Pid)
+	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("proc: kill %s: %w", p.name, err)
 	}
 	return nil

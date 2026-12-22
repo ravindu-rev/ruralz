@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -44,8 +45,10 @@ import (
 // ports, serves /healthz, /readyz, /metrics and /debug/snapshots with the
 // real admin authentication, takes the data-directory lock, Hot Reloads on
 // a file swap or SIGHUP, Drains on SIGTERM, hands over to a successor over
-// handover.sock, and follows the clock commands on descriptor 3. So every
-// part of the harness is tested before ruralzd serves.
+// handover.sock, and follows the clock commands on descriptor 3. With a
+// source in RURALZ_CONFIG, in place of a file, it serves port 8080 and the
+// admin port on every interface. So every part of the harness is tested
+// before ruralzd serves.
 
 // Environment of the stand-in, set through Config.Env or NodeOptions.Env.
 const (
@@ -78,7 +81,12 @@ const (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv(standinEnv) == "1" {
+	switch {
+	case os.Getenv(standinEnv) == standinControl:
+		os.Exit(runControlStandIn())
+	case os.Getenv(standinEnv) == "1" && len(os.Args) > 1:
+		os.Exit(runCLIStandIn(os.Args[1:]))
+	case os.Getenv(standinEnv) == "1":
 		os.Exit(runStandIn())
 	}
 	os.Exit(m.Run())
@@ -157,9 +165,12 @@ func runStandIn() int {
 	s.start = s.clk.Now()
 	s.cfgPath, s.secretRoot = os.Getenv(envConfig), os.Getenv(envSecretRoot)
 	dataDir := os.Getenv(envDataDir)
-	if s.cfgPath == "" || s.secretRoot == "" || dataDir == "" || os.Getenv(envBindLoopback) != "true" {
-		s.logf("RURALZ_CONFIG, RURALZ_SECRET_ROOT, RURALZ_DATA_DIR and RURALZ_BIND_LOOPBACK=true are required")
+	if s.cfgPath == "" || s.secretRoot == "" || dataDir == "" || (os.Getenv(envBindLoopback) == "true") == s.sourced() {
+		s.logf("RURALZ_CONFIG, RURALZ_SECRET_ROOT, RURALZ_DATA_DIR and, with a file, RURALZ_BIND_LOOPBACK=true are required")
 		return 2
+	}
+	if s.sourced() {
+		s.logf("source %s token file %s", s.cfgPath, os.Getenv(envEnrollmentToken))
 	}
 	s.logf("env GOMAXPROCS=%s procs=%d %s=%s %s=%s SSL_CERT_FILE=%s HOME=%s",
 		os.Getenv("GOMAXPROCS"), runtime.GOMAXPROCS(0), envBindLoopback, os.Getenv(envBindLoopback),
@@ -275,8 +286,23 @@ func (s *standIn) boot(lock *nodedir.Lock) int {
 	return 0
 }
 
+// sourced reports whether RURALZ_CONFIG names Ruralz Control or a registry.
+func (s *standIn) sourced() bool { return strings.Contains(s.cfgPath, "://") }
+
+// address is where the stand-in binds port.
+func (s *standIn) address(port int) string {
+	if s.sourced() {
+		return ":" + strconv.Itoa(port)
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+}
+
 // load reads and parses RURALZ_CONFIG and resolves its secrets.
 func (s *standIn) load() (*standinConfig, error) {
+	if s.sourced() {
+		digest, err := standinDigest([]byte(s.cfgPath))
+		return &standinConfig{digest: digest, adminPort: DefaultAdminPort, listeners: []standinListener{{name: "http", protocol: "http", port: 8080}}}, err
+	}
 	data, err := os.ReadFile(s.cfgPath)
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
@@ -438,7 +464,7 @@ func (s *standIn) bindAll() error {
 }
 
 func (s *standIn) bindAdmin(port int) error {
-	ln, err := reuseport.Listen(context.Background(), net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	ln, err := reuseport.Listen(context.Background(), s.address(port))
 	if err != nil {
 		return fmt.Errorf("admin port %d: %w", port, err)
 	}
@@ -489,7 +515,7 @@ func (s *standIn) bindAdmin(port int) error {
 }
 
 func (s *standIn) bindListener(l standinListener) error {
-	tcp, err := reuseport.Listen(context.Background(), net.JoinHostPort("127.0.0.1", strconv.Itoa(l.port)))
+	tcp, err := reuseport.Listen(context.Background(), s.address(l.port))
 	if err != nil {
 		return fmt.Errorf("listener %s port %d: %w", l.name, l.port, err)
 	}

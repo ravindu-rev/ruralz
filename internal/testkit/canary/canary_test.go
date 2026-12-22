@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -244,6 +245,7 @@ func TestNoFalsePositives(t *testing.T) { // 10,000 random cases
 
 func TestScanDir(t *testing.T) {
 	c := Canary{Value: fixedValue}
+	other := Canary{Value: "another-secret", Name: "the token"}
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o750); err != nil {
 		t.Fatal(err)
@@ -258,18 +260,26 @@ func TestScanDir(t *testing.T) {
 	if err := os.Symlink(leak, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.ScanDir(dir)
+	if err := os.WriteFile(filepath.Join(dir, "token.log"), []byte("got another-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ScanDir(dir, []Canary{c, other})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Finding{Source: "sub/node.err", Encoding: EncodingHex, Offset: 2}
-	if len(got) != 1 || got[0] != want {
-		t.Fatalf("ScanDir = %v, want [%v] (symbolic links are not followed)", got, want)
+	want := []Finding{
+		{Source: "sub/node.err", Encoding: EncodingHex, Offset: 2},
+		{Name: "the token", Source: "token.log", Encoding: EncodingRaw, Offset: 4},
 	}
-	if !strings.Contains(got[0].String(), "sub/node.err: canary (hex) at byte 2") || strings.Contains(got[0].String(), c.Value) {
-		t.Fatalf("String() = %q", got[0].String())
+	if !slices.Equal(got, want) {
+		t.Fatalf("ScanDir = %v, want %v (symbolic links are not followed)", got, want)
 	}
-	if _, err := c.ScanDir(filepath.Join(dir, "missing")); err == nil {
+	for i, want := range []string{"sub/node.err: canary (hex) at byte 2", "token.log: canary the token (raw) at byte 4"} {
+		if s := got[i].String(); s != want {
+			t.Errorf("String() = %q, want %q", s, want)
+		}
+	}
+	if _, err := ScanDir(filepath.Join(dir, "missing"), []Canary{c}); err == nil {
 		t.Fatal("ScanDir on a missing directory: want error")
 	}
 }

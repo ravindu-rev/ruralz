@@ -17,11 +17,15 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -55,6 +59,9 @@ type Canary struct {
 	// Value is the canary, "rzcanary-" followed by 32 lowercase hex digits
 	// when made by New.
 	Value string
+	// Name says which secret the value is, never the value, for a report
+	// that has many to tell apart.
+	Name string
 }
 
 // New returns a canary made of Prefix and 32 hex digits from crypto/rand.
@@ -68,6 +75,8 @@ func New() (Canary, error) {
 
 // Finding is one occurrence of the canary.
 type Finding struct {
+	// Name is the canary's.
+	Name string
 	// Source names where the bytes came from (a log file, an endpoint).
 	Source string
 	// Encoding is one of the Encoding* names.
@@ -80,7 +89,11 @@ type Finding struct {
 
 // String formats the finding without the canary value.
 func (f Finding) String() string {
-	return fmt.Sprintf("%s: canary (%s) at byte %d", f.Source, f.Encoding, f.Offset)
+	name := ""
+	if f.Name != "" {
+		name = f.Name + " "
+	}
+	return fmt.Sprintf("%s: canary %s(%s) at byte %d", f.Source, name, f.Encoding, f.Offset)
 }
 
 // Scan returns every occurrence of the canary in data, ordered by offset
@@ -92,7 +105,7 @@ func (c Canary) Scan(source string, data []byte) []Finding {
 	}
 	var out []Finding
 	add := func(enc string, off int) {
-		out = append(out, Finding{Source: source, Encoding: enc, Offset: off})
+		out = append(out, Finding{Name: c.Name, Source: source, Encoding: enc, Offset: off})
 	}
 	for _, off := range indexAll(data, v) {
 		add(EncodingRaw, off)
@@ -135,30 +148,50 @@ func (c Canary) Scan(source string, data []byte) []Finding {
 }
 
 // ScanDir scans every regular file under root (symbolic links are not
-// followed); the Source of each finding is the slash-separated path
-// relative to root.
-func (c Canary) ScanDir(root string) ([]Finding, error) {
-	var out []Finding
+// followed) for each of cs and returns the findings, a file's together, with
+// its slash path relative to root as the Source. It reads a file once, several
+// files at a time.
+func ScanDir(root string, cs []Canary) ([]Finding, error) {
+	var paths []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+		if err == nil && d.Type().IsRegular() {
+			paths = append(paths, p)
 		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		data, err := os.ReadFile(p) //nolint:gosec // G304: walking a directory the caller names
-		if err != nil {
-			return err
-		}
-		out = append(out, c.Scan(filepath.ToSlash(rel), data)...)
-		return nil
+		return err
 	})
 	if err != nil {
-		return out, fmt.Errorf("canary: scan %s: %w", root, err)
+		return nil, fmt.Errorf("canary: scan %s: %w", root, err)
+	}
+	found, errs := make([][]Finding, len(paths)), make([]error, len(paths))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(len(paths), runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := next.Add(1) - 1; i < int64(len(paths)); i = next.Add(1) - 1 {
+				found[i], errs[i] = scanFile(root, paths[i], cs)
+			}
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return slices.Concat(found...), fmt.Errorf("canary: scan %s: %w", root, err)
+	}
+	return slices.Concat(found...), nil
+}
+
+// scanFile scans the file path under root for each of cs.
+func scanFile(root, path string, cs []Canary) ([]Finding, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // G304: walking a directory the caller names
+	if err != nil {
+		return nil, err
+	}
+	var out []Finding
+	for _, c := range cs {
+		out = append(out, c.Scan(filepath.ToSlash(rel), data)...)
 	}
 	return out, nil
 }

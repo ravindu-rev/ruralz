@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -302,6 +303,25 @@ func TestKillAndContext(t *testing.T) {
 	_ = r.Kill()
 	if _, err := r.WaitOutput(ctx(t), regexp.MustCompile("never")); err == nil || !strings.Contains(err.Error(), "exited") {
 		t.Fatalf("WaitOutput after exit = %v", err)
+	}
+}
+
+// A context that ends while Start still records the process it started
+// kills it all the same.
+func TestContextEndsAtStart(t *testing.T) {
+	for range 20 {
+		ctx, cancel := context.WithCancel(ctx(t))
+		var wg sync.WaitGroup
+		wg.Go(cancel)
+		p, err := Start(ctx, helper("sleep"))
+		wg.Wait()
+		if err != nil {
+			continue // it ended before the fork
+		}
+		<-p.Done()
+		if p.State().Success() {
+			t.Fatalf("the process ended by itself: %v", p.State())
+		}
 	}
 }
 

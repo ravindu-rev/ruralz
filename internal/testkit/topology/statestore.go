@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"slices"
@@ -73,10 +74,11 @@ type storeLink struct {
 
 // StartStateStore starts the State Store name for t's test, with TLS and
 // an ACL user whose password is a canary unless Config.Transport says
-// otherwise. Like redisserver.Start, it skips the test when the kind cannot run here and
-// its flavor is not selected, and fails it on a broken setup. Start State
-// Stores before the Nodes that use them: a Node trusts the CAs the harness
-// knew when it started.
+// otherwise. Like redisserver.Start, it skips the test when the kind cannot
+// run here and its flavor is not selected, and fails it on a broken setup.
+// Start State Stores before the Nodes that use them, since a Node trusts the
+// CAs the harness knew when it started, and after the networks of those
+// Nodes, since its certificate names the harness's address in each.
 func (t *Topology) StartStateStore(name string, o StateStoreOptions) *StateStore {
 	t.t.Helper()
 	if o.Kind == "" {
@@ -92,6 +94,9 @@ func (t *Topology) StartStateStore(name string, o StateStoreOptions) *StateStore
 	var ro redisserver.Options
 	if o.Kind.Flavor() == redisserver.FlavorProcess {
 		ro.TLS = !o.RESPProxy
+		if ro.TLS {
+			ro.Hosts = t.networkAddrs()
+		}
 		if !t.cfg.Transport.NoStateStoreUser {
 			ro.Users = []redisserver.User{{Name: StateStoreUser, Password: t.Canary()}}
 		}
@@ -120,6 +125,17 @@ func (t *Topology) StartStateStore(name string, o StateStoreOptions) *StateStore
 		t.t.Fatalf("%v", err)
 	}
 	return s
+}
+
+// networkAddrs returns the harness's address in each network.
+func (t *Topology) networkAddrs() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []string
+	for _, n := range t.networks {
+		out = append(out, n.Addr())
+	}
+	return out
 }
 
 // stateStore returns the State Store name.
@@ -190,11 +206,15 @@ func (s *StateStore) CAPEM() []byte {
 // link starts n's proxies in front of every endpoint of the State Store
 // URL: the server, a cluster's seeds or the sentinels. A cluster's
 // redirects and a sentinel's primary name the servers themselves, so a
-// proxy covers the seed or sentinel connections there.
+// proxy covers the seed or sentinel connections there. The proxies of a Node
+// on a host of a Network listen at the harness's address in it.
 func (s *StateStore) link(_ context.Context, n *Node) (*storeLink, error) {
 	l := &storeLink{}
 	proxy := func(addr string) (string, error) {
 		fc := faultproxy.Config{Upstream: addr}
+		if n.host != nil {
+			fc.Listen = net.JoinHostPort(n.host.network.Addr(), "0")
+		}
 		if s.opts.RESPProxy {
 			p, err := respproxy.Start(s.t.ctx, respproxy.Config{Fault: fc})
 			if err != nil {
