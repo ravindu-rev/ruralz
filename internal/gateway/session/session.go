@@ -215,8 +215,9 @@ type Session struct {
 	// was last attached, or began to dial, zero while attached.
 	attached bool
 	since    time.Time
-	// waiting is set during the boot wait, whose end bootTimer times and
-	// waited reports: detached is no degraded state yet.
+	// waiting is set during the boot wait, which a first delivery or
+	// bootTimer ends and whose end waited reports: detached is no degraded
+	// state yet.
 	waiting   bool
 	waited    chan struct{}
 	bootTimer clock.Timer
@@ -228,7 +229,6 @@ type Session struct {
 	// until then the first delivery waits in first.
 	bootOver bool
 	first    *source.Load
-	arrived  chan struct{} // closed once a first delivery came
 	// trust and config are the messages waiting for the worker, the latest
 	// of each.
 	trust, config *message
@@ -260,7 +260,7 @@ func New(cfg Config) (*Session, error) {
 		started: make(chan struct{}), stopped: make(chan struct{}), ended: make(chan struct{}),
 		redial: make(chan struct{}, 1), enrollNow: make(chan struct{}, 1), work: make(chan struct{}, 1),
 		revoked: make(chan *revocation, updates),
-		waited:  make(chan struct{}), arrived: make(chan struct{}),
+		waited:  make(chan struct{}),
 	}
 	if s.clk == nil {
 		s.clk = clock.Real()
@@ -327,11 +327,16 @@ func (s *Session) Start() {
 	})
 }
 
-// endBoot ends the boot wait: a Node without a stream is detached from now
-// on.
+// endBoot ends the boot wait of a Node no delivery came for.
 func (s *Session) endBoot() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.endBootLocked()
+}
+
+// endBootLocked ends the boot wait, if it runs: a Node without a stream is
+// detached from now on. The caller holds mu.
+func (s *Session) endBootLocked() {
 	if s.endWaitLocked() && !s.attached && !s.stopping() {
 		s.degradedLocked(true)
 	}
@@ -440,7 +445,6 @@ func (s *Session) awaitFirst(ctx context.Context) error {
 		return errors.New("the process does not hold the data directory lock")
 	}
 	select {
-	case <-s.arrived:
 	case <-s.waited:
 	case <-s.stopped:
 		return errors.New("the Node drains")
@@ -466,19 +470,18 @@ func (s *Session) AdminPort(ctx context.Context) (int, bool) {
 }
 
 // offer hands a verified delivery to the loader, or keeps it for the boot
-// that waits for one.
+// that waits for one. The first ends the boot wait.
 func (s *Session) offer(ld source.Load) {
 	s.mu.Lock()
-	if !s.bootOver {
+	boots := !s.bootOver
+	if boots {
 		s.first = &ld
-		if !closed(s.arrived) {
-			close(s.arrived)
-		}
-		s.mu.Unlock()
-		return
 	}
+	s.endBootLocked()
 	s.mu.Unlock()
-	s.loader.Offer(ld)
+	if !boots {
+		s.loader.Offer(ld)
+	}
 }
 
 // Reload dials at once when the Node is detached, and offers its

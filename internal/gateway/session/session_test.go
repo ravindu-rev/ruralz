@@ -237,6 +237,69 @@ func TestBootWaitEnds(t *testing.T) {
 	}
 }
 
+// TestFirstDeliveryEndsTheBootWait: a starting Node waits for a first
+// delivery, so from the moment it takes one it is detached whenever it has
+// no stream, also when that ended while the delivery was being verified. A
+// Node that took none has the whole wait.
+func TestFirstDeliveryEndsTheBootWait(t *testing.T) {
+	content := document("1", "orders")
+	d := revision.Sum(content)
+	cases := []struct {
+		name string
+		// run brings the Node, within its boot wait, to the end of its
+		// first stream.
+		run  func(t *testing.T, r *rig)
+		want bool
+	}{
+		{"it booted the delivery", func(t *testing.T, r *rig) {
+			r.enroll()
+			_, loads := r.boot()
+			st := r.attach()
+			st.Snapshot(t, content, r.srv.Deliver(t, d, "", nil))
+			r.loader.answer(get(r, "the boot load", loads), source.Outcome{Active: true})
+			st.Ack(t)
+			st.End(nil)
+		}, true},
+		{"a successor took the delivery", func(t *testing.T, r *rig) {
+			r.enroll()
+			r.serve()
+			r.run()
+			st := r.attach()
+			st.Snapshot(t, content, r.srv.Deliver(t, d, "", nil))
+			r.offer()
+			st.Ack(t)
+			st.End(nil)
+		}, true},
+		{"the stream ended before the delivery was verified", func(_ *testing.T, r *rig) {
+			r.start()
+			r.attach().End(nil)
+			r.due(500 * time.Millisecond)
+			r.s.offer(source.Load{Delivery: &source.Delivery{Digest: d, Content: content, Done: func(source.Outcome) {}}})
+		}, true},
+		{"it refused the delivery", func(t *testing.T, r *rig) {
+			r.start()
+			st := r.attach()
+			st.Snapshot(t, document("2", "orders"), r.srv.Deliver(t, d, "", nil))
+			st.Nack(t)
+			st.End(nil)
+		}, false},
+		{"it was sent no delivery", func(_ *testing.T, r *rig) {
+			r.start()
+			r.attach().End(nil)
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			tc.run(t, r)
+			r.due(500 * time.Millisecond)
+			if got := r.status.detached(); got != tc.want {
+				t.Errorf("detached is %t once the stream ended, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestSuccessorBoot: a handover successor dials nothing before it holds the
 // lock, and then does so under the identity the process before it left.
 func TestSuccessorBoot(t *testing.T) {

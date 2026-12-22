@@ -46,5 +46,6 @@
 //
 // The Node is attached from the first message Ruralz Control sends on a
 // stream until that stream ends, and detached otherwise: a degraded state,
-// raised once the boot wait of a starting Node passed.
+// raised once the boot wait of a starting Node ended, with its first
+// delivery or without one.
 package session
