@@ -84,6 +84,15 @@ test("digests in a text are short, and its times are the browser's", () => {
   screen.getByRole("button", { name: "Copy the digest" });
 });
 
+test.each<[string, string]>([
+  ["SHA-1", "954253a922f3dbc8e5b5960aff2572091674afad"],
+  ["SHA-256", "954253a922f3dbc8e5b5960aff2572091674afad0123456789abcdef01234567"],
+])("commits by %s in a text are short, and digits of another length are not", (_, id) => {
+  const { container } = render(<Identified text={`building commit ${id} of ${"a".repeat(41)}`} />);
+  expect(textOf(container)).toBe(`building commit 954253a922f3 of ${"a".repeat(41)}`);
+  expect(screen.getByText("954253a922f3").title).toBe(id);
+});
+
 describe("a failure", () => {
   test("names the code and the request", () => {
     render(<Failure error={new ProblemError(problem)} title="Removing failed" />);

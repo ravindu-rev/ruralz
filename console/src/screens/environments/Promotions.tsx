@@ -39,6 +39,7 @@ export function Promotions() {
             change({ environment: value });
           }}
           none="Any Environment"
+          filters
         />
         <SelectField
           name="state"

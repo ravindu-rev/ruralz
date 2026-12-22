@@ -280,9 +280,9 @@ describe("revoking a credential", () => {
     dialog.getByText("2026-12-22 15:00:00");
     await user.type(dialog.getByLabelText("Reason"), "Leaked in a ticket");
     await user.click(dialog.getByRole("button", { name: "Revoke" }));
-    await screen.findByText("Revoke Token 8f14e45f in Cluster prod-eu", { exact: false });
+    await screen.findByText("Revoke token 8f14e45f in Cluster prod-eu", { exact: false });
     await giveCode(rendered);
-    await screen.findByText("Cluster prod-eu refuses Token 8f14e45f.");
+    await screen.findByText("Cluster prod-eu refuses token 8f14e45f.");
     expect(server.inputs("revocations.create").at(-1)?.body).toEqual({
       cluster: "prod-eu",
       item: { type: "jwt", issuer: idp, jti: "8f14e45f", exp: "2026-12-22T15:00:00.000Z" },
@@ -333,7 +333,7 @@ describe("revoking a credential", () => {
     await user.click(dialog.getByRole("button", { name: "Revoke" }));
     await giveCode(rendered);
     await screen.findByText(
-      "Cluster prod-eu refuses Basic user partner-a for as long already, by an entry of ana.",
+      "Cluster prod-eu refuses basic user partner-a for as long already, by an entry of ana.",
     );
   });
 
@@ -356,7 +356,7 @@ describe("revoking a credential", () => {
     server.on("revocations.create", () => refused);
     await user.click(
       await screen.findByRole("button", {
-        name: "Revoke in another Cluster too: IdP key 2026-09",
+        name: "Revoke elsewhere: IdP key 2026-09",
       }),
     );
     const dialog = await dialogOf("Revoke a credential");
@@ -376,7 +376,7 @@ describe("revoking a credential", () => {
     );
     await user.click(
       await screen.findByRole("button", {
-        name: "Revoke in another Cluster too: IdP key 2026-09",
+        name: "Revoke elsewhere: IdP key 2026-09",
       }),
     );
     const dialog = await dialogOf("Revoke a credential");

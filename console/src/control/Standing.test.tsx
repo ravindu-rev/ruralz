@@ -66,7 +66,7 @@ test.each<[string, Rollout, string]>([
         approvals: [{ user: "bo", at: inMinutes(-1) }],
       },
     }),
-    "Held for approval1 of 2 approvals, by bo. It needs them for an older target than the Revision replaced last, security impact, a Capability grant, an impact that cannot be told.",
+    "Held for approval1 of 2 approvals, by bo, needed for an older target than the Revision replaced last, security impact, a Capability grant and an impact that cannot be told.",
   ],
 ])("a Rollout says about itself: %s", (_, rollout, want) => {
   const { container } = render(<RolloutStanding rollout={rollout} />);

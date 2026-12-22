@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { RoomContext } from "./room";
+
+/** The room for a table in a dialog and in a wide one, as RoomContext measures it. */
+const dialogRoom = 43;
+const wideRoom = 57;
 
 interface DialogProps {
   readonly title: string;
@@ -47,7 +52,7 @@ export function Dialog({ title, children, onClose, busy = false, wide = false }:
       }}
     >
       <h2 id={heading}>{title}</h2>
-      {children}
+      <RoomContext value={wide ? wideRoom : dialogRoom}>{children}</RoomContext>
     </dialog>
   );
 }

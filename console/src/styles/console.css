@@ -23,6 +23,7 @@ body {
   color: var(--text);
   font: 0.875rem/1.45 var(--font);
   text-size-adjust: 100%;
+  overflow-wrap: break-word;
 }
 
 h1,
@@ -795,6 +796,12 @@ main > [role="status"]:empty {
   font-weight: 600;
 }
 
+/* What stands with a name is no part of it. */
+.table tbody th .hint,
+.table tbody th .button {
+  font-weight: 400;
+}
+
 /* Identifiers, times and short names stay whole, and the text around them wraps. */
 .table code:not(.wraps),
 .table time > span {
@@ -879,6 +886,11 @@ main > [role="status"]:empty {
   margin-inline-start: calc(-7rem - 2 * var(--step));
   color: var(--muted);
   font-weight: 400;
+}
+
+/* Nothing is said of a column that has nothing to say of a row. */
+.table.stacked td:empty {
+  display: none;
 }
 
 .table.stacked .numeric {
@@ -1051,6 +1063,11 @@ input[type="checkbox"] {
   gap: calc(3 * var(--step));
 }
 
+/* A line of filters none of which has anything to choose. */
+.row:empty {
+  display: none;
+}
+
 /* Buttons beside fields stand next to the controls, a line of label below the top. */
 .row > .buttons {
   margin-block-start: calc(1lh + var(--step));
@@ -1207,6 +1224,16 @@ legend {
 
 /* A window for one field a line. */
 @media (width < 40rem) {
+  /* A short digest stays whole beside the name of its column. */
+  .header,
+  main {
+    padding-inline: calc(3 * var(--step));
+  }
+
+  .popover {
+    inset-inline-end: calc(3 * var(--step));
+  }
+
   .row > .field {
     flex-basis: 100%;
     max-width: none;

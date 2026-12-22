@@ -104,6 +104,24 @@ describe("the Rollouts", () => {
     expect(window.location.search).toBe("?environment=dev&state=rolled-back");
   });
 
+  test("have no filter that has nothing to choose, unless the address names one", async () => {
+    const server = fleetServer(inCluster("viewer", "prod-eu"))
+      .on("rollouts.list", () => ({ rollouts: [] }))
+      .on("environments.list", () => ({ environments: [] }))
+      .on("clusters.list", () => ({ clusters: [clusterOf("prod-eu")] }));
+    const { services } = openConsole("/rollouts", server);
+    await screen.findByRole("option", { name: "prod-eu" });
+    await vi.waitFor(() => {
+      expect(screen.queryByLabelText("Environment")).toBeNull();
+    });
+    act(() => {
+      services.router.navigate("/rollouts?environment=prod");
+    });
+    // It is there to be taken back.
+    await screen.findByRole("option", { name: "Any Environment" });
+    screen.getByText("There is no Environment, or your roles cover none.");
+  });
+
   test("come page by page and are read again every ten seconds", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const older = rolloutOf({ id: "01J9ZK3M7Q8R2T4V6X8Y0A1B2A", state: "complete" });
@@ -599,7 +617,7 @@ describe("a revert that is held", () => {
     await screen.findByRole("heading", { name: "Approval of the revert" });
     expect(factsOf()).toMatchObject({
       State:
-        "Held for approval1 of 2 approvals, by bo. It needs them for an older target than the Revision replaced last, security impact.",
+        "Held for approval1 of 2 approvals, by bo, needed for an older target than the Revision replaced last and security impact.",
       "Needed for": "an older target than the Revision replaced lastsecurity impact",
       Approvals: "1 of 2 approvalsbo, 2026-12-22 13:55:00 5 min ago",
       Impact: "security traffic",

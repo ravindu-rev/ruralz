@@ -99,7 +99,8 @@ describe("the Clusters", () => {
       .on("environments.list", () => ({ environments: [] }));
     const { user } = openConsole("/clusters", server);
     await screen.findByText("No Cluster is defined, or your roles cover none.");
-    expect(screen.getAllByRole("option").map(textOf)).toEqual(["Any Environment"]);
+    // Nothing is left to filter them by.
+    expect(screen.queryByRole("combobox")).toBeNull();
     await user.click(screen.getByRole("link", { name: "Overview" }));
     window.history.replaceState(null, "", "/console/clusters?environment=dev");
     act(() => {

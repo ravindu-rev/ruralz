@@ -134,7 +134,7 @@ describe("a Revision", () => {
     await screen.findByRole("heading", { level: 1, name: "Revision rev-aaaaaaaaaaaa" });
     await tableOf("Resources by kind and name");
     expect(factsOf()).toMatchObject({
-      Digest: `${digestOf("a")} Copy`,
+      Digest: `${digestOf("a")}Copy`,
       Use: "In use",
       Environment: "prod",
       "Recorded by others": "staging",
@@ -142,7 +142,7 @@ describe("a Revision", () => {
       Repository: "https://git.shop.example/bundle.git",
       Authors: "ana Verified",
       "Signing key": "sha256:555555555555…Copy",
-      "Schema levels": "ruralz/v1alpha1 level 2",
+      "Needs of a Node": "ruralz/v1alpha1 level 2",
       Content: "20 KiB, download",
     });
     const content = screen.getByRole("link", { name: "download" });

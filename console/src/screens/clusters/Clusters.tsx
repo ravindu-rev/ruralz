@@ -44,6 +44,7 @@ function ClusterList() {
             change({ environment: value });
           }}
           none="Any Environment"
+          filters
         />
       </div>
       <Led what="the Clusters" live={live}>

@@ -77,9 +77,10 @@ function About({ revision }: { revision: RevisionDetail }) {
         {
           name: "Digest",
           value: (
-            <>
-              <code>{digest}</code> <CopyButton text={digest} what="the digest" />
-            </>
+            <span className="digest">
+              <code>{digest}</code>
+              <CopyButton text={digest} what="the digest" />
+            </span>
           ),
         },
         { name: "Use", value: (inUse || tombstoned) && <Use revision={revision} /> },
@@ -100,7 +101,7 @@ function About({ revision }: { revision: RevisionDetail }) {
         { name: "Signing key", value: <SigningKey id={signingKeyId} /> },
         { name: "Recorded", value: <Time value={recordedAt} /> },
         {
-          name: "Schema levels",
+          name: "Needs of a Node",
           value: <SchemaLevels levels={schemaLevels} />,
         },
         {

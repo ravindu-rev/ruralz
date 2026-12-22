@@ -8,6 +8,11 @@ const sha256 = "sha256:";
 /** The length of the hexadecimal prefix a digest is shown by. */
 const shown = 12;
 
+/** Returns the display form of a Git commit's ID, its first digits, which Git takes too. */
+export function commitText(id: string): string {
+  return id.slice(0, shown);
+}
+
 /** Returns the display form of a Revision's digest, rev-<12 hex>. */
 export function revisionText(digest: string): string {
   return digest.startsWith(sha256)

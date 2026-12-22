@@ -5,17 +5,15 @@ import { printable } from "../api/path";
 import type { Author, Source } from "../api/schema.gen";
 import { Badge } from "../ui/Badge";
 import { CopyButton } from "../ui/Copy";
+import { commitText } from "../ui/Digest";
 import type { Fact } from "../ui/Facts";
 import { Time } from "../ui/Time";
 
 const sha256 = "sha256:";
 
-/** The length of the prefix that a commit ID or a digest is shown by. */
-const shown = 12;
-
 /** Returns the first digits of a commit ID, or of the digest that stands in place of one. */
 export function refText(ref: string): string {
-  return (ref.startsWith(sha256) ? ref.slice(sha256.length) : ref).slice(0, shown);
+  return commitText(ref.startsWith(sha256) ? ref.slice(sha256.length) : ref);
 }
 
 /** What a change is, by the kind of its source. */

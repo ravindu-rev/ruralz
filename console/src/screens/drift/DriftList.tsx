@@ -1,7 +1,7 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { Answer } from "../../api/client";
 import type { Drift } from "../../api/schema.gen";
 import { useServices } from "../../app/context";
@@ -53,7 +53,7 @@ export function DriftList() {
               rows={items}
               rowKey={keyOf}
               empty="Nothing differs from what its sources say."
-              room={88}
+              room={76}
               columns={[
                 {
                   name: "What",
@@ -124,26 +124,37 @@ function Where({ drift }: { drift: Drift }) {
   return (
     <>
       {nodeId !== undefined && (
-        <p>
-          Node <NodeName id={nodeId} environment={environment} cluster={cluster} />
-        </p>
+        <Place kind="Node">
+          <NodeName id={nodeId} environment={environment} cluster={cluster} />
+        </Place>
       )}
       {cluster !== "" && (
-        <p>
-          Cluster <ClusterName name={cluster} environment={environment} />
-        </p>
+        <Place kind="Cluster">
+          <ClusterName name={cluster} environment={environment} />
+        </Place>
       )}
       {cluster === "" && environment !== "" && (
-        <p>
-          Environment <EnvironmentName name={environment} />
-        </p>
+        <Place kind="Environment">
+          <EnvironmentName name={environment} />
+        </Place>
       )}
       {serverId !== undefined && (
-        <p>
-          Replica <Link to="/settings/replicas">{serverId}</Link>
-        </p>
+        <Place kind="Replica">
+          <Link to="/settings/replicas">
+            <code>{serverId}</code>
+          </Link>
+        </Place>
       )}
     </>
+  );
+}
+
+/** What something is, in one piece however narrow its column is, and its name. */
+function Place({ kind, children }: { kind: string; children: ReactNode }) {
+  return (
+    <p>
+      <span className="whole">{kind}</span> {children}
+    </p>
   );
 }
 

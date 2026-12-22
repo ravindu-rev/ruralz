@@ -33,7 +33,7 @@ export function Entries({ entries, states, filtered, onAdd, onRemove }: EntriesP
       rows={entries}
       rowKey={({ id }) => id}
       empty={filtered ? "No entry is of this type." : "No credential is revoked."}
-      room={88}
+      room={76}
       columns={[
         {
           name: "Credential",
@@ -49,7 +49,9 @@ export function Entries({ entries, states, filtered, onAdd, onRemove }: EntriesP
           cell: ({ cluster, sequence }) => (
             <>
               <Link to={toCluster(cluster)}>{cluster}</Link>
-              <p className="hint">Sequence {numberText(sequence)}</p>
+              <p className="hint">
+                Sequence <span className="whole">{numberText(sequence)}</span>
+              </p>
             </>
           ),
         },
@@ -72,12 +74,12 @@ export function Entries({ entries, states, filtered, onAdd, onRemove }: EntriesP
           {states.some(({ cluster }) => cluster !== entry.cluster) && (
             <Button
               look="quiet"
-              label={`Revoke in another Cluster too: ${nameOf(entry.item)}`}
+              label={`Revoke elsewhere: ${nameOf(entry.item)}`}
               onClick={() => {
                 onAdd(entry);
               }}
             >
-              Revoke in another Cluster too
+              Revoke elsewhere
             </Button>
           )}
           {entry.item.type === "key" && (
@@ -109,9 +111,9 @@ function Seen({ nodes }: { nodes: number }) {
   return nodes > 0 && <Badge tone="bad">Still served to {countText(nodes, "Node")}</Badge>;
 }
 
-/** Names what an item revokes in a few words, for a button or a message. */
+/** Names what an item revokes in a few words, within the sentence of a button or a message. */
 export function nameOf(item: RevocationItem): string {
-  const { name } = kinds[item.type];
+  const [name] = kinds[item.type].nouns;
   switch (item.type) {
     case "jwt":
       return `${name} ${printable(item.jti)}`;
@@ -131,7 +133,7 @@ export function nameOf(item: RevocationItem): string {
 /** What an item revokes. */
 export function Credential({ item }: { item: RevocationItem }) {
   const { name } = kinds[item.type];
-  const code = (text: string) => <code>{printable(text)}</code>;
+  const code = (text: string) => <code className="wraps">{printable(text)}</code>;
   switch (item.type) {
     case "jwt":
       return (

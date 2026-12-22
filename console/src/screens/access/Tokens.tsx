@@ -22,6 +22,7 @@ import { Confirm } from "../../ui/Confirm";
 import { Dialog } from "../../ui/Dialog";
 import { Failure } from "../../ui/Failure";
 import { Choices, Form, SelectField, TextField, type Choice } from "../../ui/Form";
+import { listText } from "../../ui/list";
 import { Loaded } from "../../ui/Loaded";
 import { Search, matches } from "../../ui/Search";
 import { Secret } from "../../ui/Secret";
@@ -194,11 +195,6 @@ function RevokeToken({ token, onRevoked, onClose }: RevokeTokenProps) {
       </p>
     </Confirm>
   );
-}
-
-/** Returns names as a list in a sentence, such as "a, b and c". */
-function listText(names: readonly string[]): string {
-  return new Intl.ListFormat("en-GB").format(names);
 }
 
 /** Returns the operations that a token's grants allow it to call, by name. */

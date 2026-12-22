@@ -4,6 +4,7 @@
 import type { Promotion, Rollout } from "../api/schema.gen";
 import { StateBadge } from "../ui/Badge";
 import { revisionText } from "../ui/Digest";
+import { listText } from "../ui/list";
 import { approvalsText } from "./approval";
 import { promotionStates } from "./promotions";
 import { holdReasons, isHeld, isReverting, reasonOf, rolloutStates, standingOf } from "./rollouts";
@@ -20,8 +21,8 @@ export function standingText(rollout: Rollout): string {
     return `${to}${revert?.by === undefined ? "" : `, for ${revert.by}`}.`;
   }
   if (isHeld(rollout) && held !== undefined) {
-    const reasons = held.reasons.map((reason) => holdReasons[reason]).join(", ");
-    return `${approvalsText(held.approvals ?? [], held.needs)}. It needs them for ${reasons}.`;
+    const reasons = listText(held.reasons.map((reason) => holdReasons[reason]));
+    return `${approvalsText(held.approvals ?? [], held.needs)}, needed for ${reasons}.`;
   }
   if (state === "paused") {
     const from =

@@ -67,6 +67,7 @@ function NodeList() {
             change({ cluster: value });
           }}
           none="Any Cluster"
+          filters
         />
         <SelectField
           name="state"

@@ -1,9 +1,10 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-import { Fragment, useId, useState, type ReactNode } from "react";
+import { Fragment, use, useId, useState, type ReactNode } from "react";
 import { Button } from "./Button";
 import { useMedia } from "./media";
+import { RoomContext } from "./room";
 
 /** One column of a table. */
 export interface Column<T> {
@@ -34,8 +35,9 @@ interface TableProps<T> {
 }
 
 /**
- * A table of rows. A window too narrow for its columns shows each row as a block with the column
- * names before the values, which the explicit roles keep a table for assistive technology.
+ * A table of rows. A window or a dialog too narrow for its columns shows each row as a block with
+ * the column names before the values, which the explicit roles keep a table for assistive
+ * technology.
  */
 export function Table<T>({
   caption,
@@ -50,7 +52,8 @@ export function Table<T>({
 }: TableProps<T>) {
   const id = useId();
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const stacked = useMedia(`(width < ${room}rem)`);
+  const narrow = useMedia(`(width < ${room}rem)`);
+  const stacked = use(RoomContext) < room || narrow;
   if (rows.length === 0) {
     return <p className="empty">{empty}</p>;
   }

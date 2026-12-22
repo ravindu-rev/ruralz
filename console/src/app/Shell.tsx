@@ -10,6 +10,7 @@ import { Dialog } from "../ui/Dialog";
 import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { Facts } from "../ui/Facts";
 import { Link } from "../ui/Link";
+import { listText } from "../ui/list";
 import { Page } from "../ui/Page";
 import { Time } from "../ui/Time";
 import { durationText, localText } from "../ui/timeText";
@@ -233,7 +234,7 @@ function User({ principal }: { principal: Principal }) {
           }}
         >
           <p>
-            You have not submitted your edit of the Bundle of {unsubmitted.join(", ")}. Signing out
+            You have not submitted your edit of the Bundle of {listText(unsubmitted)}. Signing out
             drops it.
           </p>
         </Confirm>

@@ -188,7 +188,7 @@ function Builds({ environment: { name, builds } }: { environment: EnvironmentDet
             },
           },
           {
-            name: "Schema levels",
+            name: "Rendered at",
             cell: ({ schemaLevels }) => <SchemaLevels levels={schemaLevels} />,
           },
         ]}

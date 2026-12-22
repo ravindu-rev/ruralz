@@ -6,6 +6,7 @@ import { userEvent } from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 import { setWidth } from "../test/browser";
 import { rowsOf } from "../test/render";
+import { Dialog } from "./Dialog";
 import { More, Table, rowsAtOnce, useMore } from "./Table";
 
 interface Pet {
@@ -109,6 +110,21 @@ describe("a table", () => {
       setWidth(60);
     });
     expect(table.className).toBe("table");
+  });
+
+  test.each([
+    ["a dialog", false, 44],
+    ["a wide dialog", true, 58],
+  ])("names each value in %s too narrow for the columns, in any window", (_, wide, room) => {
+    setWidth(200);
+    render(
+      <Dialog title="Choose a pet" wide={wide} onClose={vi.fn()}>
+        <Table {...props} rows={pets} caption="Too wide" room={room} />
+        <Table {...props} rows={pets} caption="Fits" room={room - 1} />
+      </Dialog>,
+    );
+    expect(screen.getByRole("table", { name: "Too wide" }).className).toBe("table stacked");
+    expect(screen.getByRole("table", { name: "Fits" }).className).toBe("table");
   });
 });
 

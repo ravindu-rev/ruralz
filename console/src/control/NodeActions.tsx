@@ -3,7 +3,7 @@
 
 import { useAction } from "../app/action";
 import { useRefusal } from "../app/context";
-import { Button } from "../ui/Button";
+import { Button, type Look } from "../ui/Button";
 import { Confirm } from "../ui/Confirm";
 import { useHoldRefusal } from "./hold";
 import { Reasoned } from "./Reasoned";
@@ -22,18 +22,20 @@ export type NodeAction = "redeliver" | "quarantine";
 
 interface NodeButtonsProps {
   readonly node: ActedNode;
+  /** How they look: within a row, unless they act on the whole screen. */
+  readonly look?: Look;
   readonly onAsk: (action: NodeAction) => void;
 }
 
 /** Offers to send a Node its assignment again, which the restore hold refuses, or to hold it back. */
-export function NodeButtons({ node, onAsk }: NodeButtonsProps) {
+export function NodeButtons({ node, look = "quiet", onAsk }: NodeButtonsProps) {
   const { nodeId, cluster, environment, quarantined } = node;
   const role = useRefusal("drift.act", { cluster, environment });
   const hold = useHoldRefusal();
   return (
     <>
       <Button
-        look="quiet"
+        look={look}
         label={`Re-deliver to ${nodeId}`}
         refusal={role ?? hold}
         onClick={() => {
@@ -43,7 +45,7 @@ export function NodeButtons({ node, onAsk }: NodeButtonsProps) {
         Re-deliver
       </Button>
       <Button
-        look="quiet"
+        look={look}
         label={`Quarantine ${nodeId}`}
         refusal={role ?? (quarantined ? "The Node is quarantined already." : undefined)}
         onClick={() => {

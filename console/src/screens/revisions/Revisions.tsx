@@ -61,6 +61,7 @@ function RevisionList() {
             change({ environment: value });
           }}
           none="Any Environment"
+          filters
         />
         <TextField
           name="name"

@@ -100,7 +100,7 @@ function Actions({ node, onAsk }: ActionsProps) {
   }
   return (
     <>
-      {state !== "expired" && <NodeButtons node={actedOn(node)} onAsk={onAsk} />}
+      {state !== "expired" && <NodeButtons node={actedOn(node)} look="plain" onAsk={onAsk} />}
       <Button
         look="danger"
         refusal={refused}

@@ -32,6 +32,8 @@ interface NamesProps {
   readonly onChange: (value: string) => void;
   /** What to call no choice, such as "Any Environment"; without it a name is always chosen. */
   readonly none?: string;
+  /** Whether it only narrows a list, which it is left out of while there is nothing to choose. */
+  readonly filters?: boolean;
 }
 
 /** Returns what to choose from, the chosen one among it even while that is read. */
@@ -54,8 +56,11 @@ function noneOf(kind: string, data: readonly unknown[] | undefined) {
 }
 
 /** A choice of one of the Environments that the user's roles cover. */
-export function EnvironmentField({ value, onChange, none }: NamesProps) {
+export function EnvironmentField({ value, onChange, none, filters = false }: NamesProps) {
   const { data } = useAll("environments.list", {}, environmentsOf);
+  if (filters && value === "" && data?.length === 0) {
+    return null;
+  }
   const names = (data ?? []).map(({ name }) => name);
   return (
     <SelectField
@@ -74,9 +79,13 @@ export function ClusterField({
   value,
   onChange,
   none,
+  filters = false,
   environment = "",
 }: NamesProps & { readonly environment?: string }) {
   const { data } = useAll("clusters.list", {}, clustersOf);
+  if (filters && value === "" && data?.length === 0) {
+    return null;
+  }
   const names = (data ?? [])
     .filter((cluster) => environment === "" || cluster.environment === environment)
     .map(({ name }) => name);

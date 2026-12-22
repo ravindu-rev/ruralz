@@ -88,6 +88,7 @@ export function Revocations() {
             change({ cluster: value });
           }}
           none="Any Cluster"
+          filters
         />
         <SelectField
           name="type"

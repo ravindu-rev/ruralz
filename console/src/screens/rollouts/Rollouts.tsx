@@ -63,6 +63,7 @@ function RolloutList() {
             change({ environment: value, cluster: "" });
           }}
           none="Any Environment"
+          filters
         />
         <ClusterField
           value={cluster}
@@ -70,6 +71,7 @@ function RolloutList() {
             change({ cluster: value });
           }}
           none="Any Cluster"
+          filters
           environment={environment}
         />
         <SelectField
