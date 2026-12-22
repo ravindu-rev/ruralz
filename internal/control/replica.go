@@ -234,7 +234,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	}
 	r.ca = pki.New(r.store, r.keys, r.clk, r.id)
 	r.joiner = join.New(r.store, leadership{r.store}, r.ca, r.clk)
-	r.access = access.New(access.Options{Store: r.store, Sealer: r.keys, Clock: r.clk})
+	r.access = access.New(access.Options{Store: r.store, Sealer: r.keys, Clock: r.clk, Iterations: o.PasswordIterations})
 	if r.exporter, err = auditExporter(cfg, r.id); err != nil {
 		return nil, refuse("%w", err)
 	}

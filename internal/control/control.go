@@ -150,6 +150,9 @@ type Options struct {
 	// RegistryCAs verify the certificates of registries[]; nil uses the
 	// system roots.
 	RegistryCAs *x509.CertPool
+	// PasswordIterations is the PBKDF2 iteration count of new passwords
+	// (tests); zero is access.DefaultIterations.
+	PasswordIterations int
 }
 
 // getenv returns the configured settings reader.

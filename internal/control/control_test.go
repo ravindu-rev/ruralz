@@ -165,6 +165,8 @@ func (n *node) options() Options {
 			}
 		},
 		ServiceAccountDir: n.pod, RegistryCAs: n.h.registryCAs,
+		// The race detector makes the hashes of a real count take seconds.
+		PasswordIterations: 1000,
 	}
 }
 
