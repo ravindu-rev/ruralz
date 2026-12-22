@@ -1210,6 +1210,8 @@ export interface Cluster {
     digest?: Digest;
     nodes: number;
   }[];
+  /** The conditions of its Environment's newest change, Programmed as of this Cluster alone. */
+  conditions: readonly Condition[];
   /** The Rollout under way. */
   rollout?: Rollout;
 }
@@ -1431,6 +1433,13 @@ export interface Rollout {
   pausedFrom?: RolloutState;
   /** The operator who paused it, missing when Ruralz Control did. */
   pausedBy?: string;
+  /**
+   * True for a pause because too few of the Cluster's Nodes are connected, which ends once enough
+   * of them returned.
+   */
+  short?: boolean;
+  /** True once an operator resumed it with fewer Nodes connected than it waits for. */
+  anyMembers?: boolean;
   /** The code of what paused, reverted or failed it. */
   code?: string;
   reason?: string;

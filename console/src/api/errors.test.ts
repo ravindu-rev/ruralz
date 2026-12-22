@@ -28,6 +28,12 @@ describe("ProblemError", () => {
     });
   });
 
+  test("names the Rollout that waits for an approval", () => {
+    const held = { ...problem, code: "RZ-CP-006", rollout: "01JZXV5E2W8Q4N7M3K6T9R0PAB" };
+    expect(new ProblemError(held).rollout).toBe("01JZXV5E2W8Q4N7M3K6T9R0PAB");
+    expect(new ProblemError(problem).rollout).toBeUndefined();
+  });
+
   test("has neither step-up nor diagnostics by default", () => {
     expect(new ProblemError(problem)).toMatchObject({ stepUp: false, diagnostics: [] });
   });

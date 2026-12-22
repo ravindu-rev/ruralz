@@ -212,3 +212,99 @@ func TestConditions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestConditionsIn tells of one Cluster's Rollout whatever the others of
+// its Environment do, and of the change's findings in each alike.
+func TestConditionsIn(t *testing.T) {
+	store := controlstoretest.New(clocktest.New(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)))
+	d := controlstore.Sum([]byte("a"))
+	var ops []controlstore.Op
+	for i, c := range []struct {
+		name  string
+		state RolloutState
+	}{{"eu", RolloutComplete}, {"us", RolloutPaused}} {
+		id := fmt.Sprintf("01J%023d", i)
+		for bucket, rec := range map[string]any{
+			BucketClusters: Cluster{Name: c.name, Spec: v1alpha1.ClusterSpec{Environment: "prod"}},
+			BucketRollouts: Rollout{ID: id, Cluster: c.name, Environment: "prod", Digest: d, State: c.state},
+		} {
+			key := c.name
+			if bucket == BucketRollouts {
+				key = Key(c.name, id)
+			}
+			op, err := Put(bucket, key, rec, controlstore.Cond{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ops = append(ops, op)
+		}
+	}
+	if _, err := store.Propose(t.Context(), controlstore.Proposal{Ops: ops}); err != nil {
+		t.Fatal(err)
+	}
+	built := Build{Environment: "prod", Source: Source{Kind: SourceGit, Ref: "c1"}, Digest: d}
+	failed := Build{Environment: "prod", Source: Source{Kind: SourceGit, Ref: "c2"}, Code: "RZ-CFG-009", Diagnostics: json.RawMessage(`[{"code":"RZ-CFG-009","severity":"error","message":"no Upstream orders"}]`)}
+	if err := store.View(func(v controlstore.View) {
+		p, err := NewProgramming(v, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct {
+			name, cluster string
+			build         Build
+			want          string
+		}{
+			{"where it is complete", "eu", built, "Accepted=Accepted ResolvedRefs=ResolvedRefs Programmed=Programmed"},
+			{"where it is paused", "us", built, "Accepted=Accepted ResolvedRefs=ResolvedRefs Programmed=RolloutPaused(the Rollout to Cluster us is paused)"},
+			{"of a failed build", "eu", failed, "Accepted=Accepted ResolvedRefs=RefNotFound(RZ-CFG-009: no Upstream orders) Programmed=RolloutPending(commit c2 has no Revision)"},
+		} {
+			if got, err := p.ConditionsIn(tt.cluster, tt.build); err != nil || describe(got) != tt.want {
+				t.Errorf("%s: %s, %v, want %s", tt.name, describe(got), err, tt.want)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestProgrammingRollouts reads a Cluster's Rollouts once, newest first,
+// for every condition told from them and for who else asks.
+func TestProgrammingRollouts(t *testing.T) {
+	store := controlstoretest.New(clocktest.New(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)))
+	d := controlstore.Sum([]byte("a"))
+	var ops []controlstore.Op
+	for i, cluster := range []string{"eu", "us", "eu"} {
+		id := fmt.Sprintf("01J%023d", i)
+		op, err := Put(BucketRollouts, Key(cluster, id), Rollout{ID: id, Cluster: cluster, Environment: "prod", Digest: d, State: RolloutComplete}, controlstore.Cond{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops = append(ops, op)
+	}
+	if _, err := store.Propose(t.Context(), controlstore.Proposal{Ops: ops}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.View(func(v controlstore.View) {
+		p, err := NewProgramming(v, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := p.Rollouts("eu")
+		if err != nil || len(first) != 2 || first[0].ID < first[1].ID {
+			t.Fatalf("the Rollouts of eu are %+v, %v", first, err)
+		}
+		// A condition is told from the very records that were read.
+		first[0].State, first[1].State = RolloutFailed, RolloutFailed
+		if c, err := p.In("prod", "eu", d); err != nil || c.Reason != ReasonRolloutFailed {
+			t.Errorf("the Revision is %+v, %v", c, err)
+		}
+		if again, err := p.Rollouts("eu"); err != nil || &again[0] != &first[0] {
+			t.Errorf("the Rollouts of eu were read again, %v", err)
+		}
+		if got, err := p.Rollouts("lab"); err != nil || len(got) != 0 {
+			t.Errorf("a Cluster without Rollouts has %+v, %v", got, err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

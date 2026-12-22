@@ -46,12 +46,14 @@ func TestClusters(t *testing.T) {
 		node(1, "prod-eu", true, a), node(2, "prod-eu", true, a), node(3, "prod-eu", true, b), node(4, "prod-eu", false, b), node(5, "prod-eu", true, controlstore.Digest{}),
 		node(6, "prod-us", true, c), node(7, "dev-1", true, c),
 	}
+	const unbuilt = `"conditions":[{"type":"Accepted","status":"True","reason":"Accepted"},{"type":"ResolvedRefs","status":"True","reason":"ResolvedRefs"},
+			{"type":"Programmed","status":"False","reason":"RolloutPending","message":"no Revision was built yet"}]`
 	eu := `"name":"prod-eu","environment":"prod","spec":{"environment":"prod","region":"eu-west-1","rollout":{"strategy":"canary"}},"source":` + sourceJSON("defs") + `,"at":"2026-12-01T12:00:00Z",
-		"strategy":"canary","promoted":"<a>","assigned":"<b>","base":"<a>","nodeCount":4,"connected":4,"running":[{"digest":"<a>","nodes":2},{"nodes":1},{"digest":"<b>","nodes":1}],
+		"strategy":"canary","promoted":"<a>","assigned":"<b>","base":"<a>","nodeCount":4,"connected":4,"running":[{"digest":"<a>","nodes":2},{"nodes":1},{"digest":"<b>","nodes":1}],` + unbuilt + `,
 		"rollout":{"id":"` + ulid(2) + `","cluster":"prod-eu","environment":"prod","digest":"<b>","previous":"<a>","promotion":"` + ulid(9) + `","source":` + sourceJSON("c2") + `,
 			"state":"canary","strategy":"canary","at":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z","startedAt":"2026-12-01T12:00:00Z","nodes":4,"batches":3,"dispatched":1}`
 	us := `"name":"prod-us","environment":"prod","spec":{"environment":"prod"},"source":` + sourceJSON("defs") + `,"at":"2026-12-01T12:00:00Z",
-		"strategy":"all-at-once","connected":1,"running":[{"digest":"<c>","nodes":1}]`
+		"strategy":"all-at-once","connected":1,"running":[{"digest":"<c>","nodes":1}],` + unbuilt
 	r.get(t, "/api/v1/clusters?environment=prod", viewer).is(t, "the Clusters of prod", http.StatusOK, `{"clusters":[{`+eu+`},{`+us+`}]}`)
 	r.get(t, "/api/v1/clusters?environment=prod&limit=1", viewer).is(t, "the first page", http.StatusOK, `{"clusters":[{`+eu+`}],"next":"prod-eu"}`)
 	r.get(t, "/api/v1/clusters?environment=prod&limit=1&cursor=prod-eu", viewer).is(t, "the last page", http.StatusOK, `{"clusters":[{`+us+`}]}`)
@@ -80,6 +82,51 @@ func TestClusters(t *testing.T) {
 		{name: "a Cluster they may not know of", method: http.MethodGet, path: "/api/v1/clusters/lab", token: prod, status: http.StatusForbidden, code: access.CodeDenied},
 		{name: "the other Cluster", method: http.MethodGet, path: "/api/v1/clusters/prod-us", token: cluster, status: http.StatusForbidden, code: access.CodeDenied},
 	})
+}
+
+// TestClusterConditions shows the conditions of the newest change of a
+// Cluster's Environment, each Cluster with those of its own Rollout.
+func TestClusterConditions(t *testing.T) {
+	r := newFleetRig(t)
+	viewer := r.scoped(t, "vic", access.RoleViewer, access.Global())
+	a := digestOf("a")
+	r.record(t, "prod", a, fleet.RevisionMeta{Source: commitOf("c1")})
+	r.put(t, fleet.BucketBuilds, fleet.Key("prod", ulid(1)), fleet.Build{ID: ulid(1), Environment: "prod", Source: commitOf("c1"), Digest: a})
+	r.put(t, fleet.BucketRollouts, fleet.Key("prod-eu", ulid(1)), fleet.Rollout{ID: ulid(1), Cluster: "prod-eu", Environment: "prod", Digest: a, State: fleet.RolloutComplete})
+	r.put(t, fleet.BucketRollouts, fleet.Key("prod-us", ulid(2)), fleet.Rollout{ID: ulid(2), Cluster: "prod-us", Environment: "prod", Digest: a, State: fleet.RolloutFailed})
+	programmed := func(name string) fleet.Condition {
+		t.Helper()
+		var got clusterDetail
+		r.get(t, "/api/v1/clusters/"+name, viewer).into(t, http.StatusOK, &got)
+		if len(got.Conditions) != 3 || got.Conditions[2].Type != fleet.ConditionProgrammed {
+			t.Fatalf("%s has the conditions %+v", name, got.Conditions)
+		}
+		return got.Conditions[2]
+	}
+	if c := programmed("prod-eu"); c.Status != fleet.ConditionTrue {
+		t.Errorf("where its Rollout is complete the Revision is %+v", c)
+	}
+	if c := programmed("prod-us"); c.Reason != fleet.ReasonRolloutFailed || c.Message != "the Rollout to Cluster prod-us is failed" {
+		t.Errorf("where its Rollout failed the Revision is %+v", c)
+	}
+	if c := programmed("dev-1"); c.Message != "no Revision was built yet" {
+		t.Errorf("before a build of its Environment a Cluster's Revision is %+v", c)
+	}
+	// A connected Node that refuses the Revision says so while it is rolled
+	// out, in its own Cluster only.
+	r.put(t, fleet.BucketRollouts, fleet.Key("prod-us", ulid(3)), fleet.Rollout{ID: ulid(3), Cluster: "prod-us", Environment: "prod", Digest: a, State: fleet.RolloutCanary})
+	r.o.Live = liveNodes{{NodeID: ulid(1), Cluster: "prod-us", Connected: true, Nack: &fleet.NodeNack{Code: "RZ-PLG-004", Assignment: fleet.AssignmentRef{Digest: a}}}}
+	if c := programmed("prod-us"); c.Reason != fleet.ReasonNodeNack || c.Message != "the Rollout to Cluster prod-us is canary: a Node refuses the Revision with RZ-PLG-004" {
+		t.Errorf("while a Node refuses it the Revision is %+v", c)
+	}
+	if c := programmed("prod-eu"); c.Status != fleet.ConditionTrue {
+		t.Errorf("beside the Cluster of a Node that refuses it the Revision is %+v", c)
+	}
+	var page clusterPage
+	r.get(t, "/api/v1/clusters?environment=prod", viewer).into(t, http.StatusOK, &page)
+	if len(page.Clusters) != 2 || page.Clusters[0].Conditions[2].Status != fleet.ConditionTrue || page.Clusters[1].Conditions[2].Status != fleet.ConditionFalse {
+		t.Errorf("the list has the Clusters %+v", page.Clusters)
+	}
 }
 
 // TestClusterTargets lists the last ten distinct Revisions complete in a

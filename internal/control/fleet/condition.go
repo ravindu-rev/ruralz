@@ -277,13 +277,9 @@ func (p *Programming) Of(environment string, d controlstore.Digest) (Condition, 
 // Cluster did not go back to an earlier Revision since.
 func (p *Programming) In(environment, cluster string, d controlstore.Digest) (Condition, error) {
 	c := holds(ConditionProgrammed)
-	all, read := p.rollouts[cluster]
-	if !read {
-		var err error
-		if all, err = Rollouts(p.v, cluster); err != nil {
-			return c, err
-		}
-		p.rollouts[cluster] = all
+	all, err := p.Rollouts(cluster)
+	if err != nil {
+		return c, err
 	}
 	newest := Rollout{State: RolloutPending}
 	if i := slices.IndexFunc(all, func(r Rollout) bool { return r.Digest == d }); i >= 0 {
@@ -309,6 +305,20 @@ func (p *Programming) In(environment, cluster string, d controlstore.Digest) (Co
 	return c, nil
 }
 
+// Rollouts returns a Cluster's Rollouts, newest first, as the conditions
+// are told from: the Cluster's records are read once.
+func (p *Programming) Rollouts(cluster string) ([]Rollout, error) {
+	if all, read := p.rollouts[cluster]; read {
+		return all, nil
+	}
+	all, err := Rollouts(p.v, cluster)
+	if err != nil {
+		return nil, err
+	}
+	p.rollouts[cluster] = all
+	return all, nil
+}
+
 // before reports whether an Environment recorded one Revision before
 // another.
 func (p *Programming) before(environment string, a, b controlstore.Digest) bool {
@@ -324,12 +334,25 @@ func DisplayID(d controlstore.Digest) string { return fmt.Sprintf("rev-%x", d[:6
 // and ResolvedRefs from its findings, and Programmed, which a failed build
 // has no Revision for.
 func (p *Programming) Conditions(b Build) ([]Condition, error) {
+	return conditions(b, func() (Condition, error) { return p.Of(b.Environment, b.Digest) })
+}
+
+// ConditionsIn returns the conditions of the change a build is of as they
+// are in one Cluster of its Environment: Programmed tells of the Cluster's
+// own Rollout alone.
+func (p *Programming) ConditionsIn(cluster string, b Build) ([]Condition, error) {
+	return conditions(b, func() (Condition, error) { return p.In(b.Environment, cluster, b.Digest) })
+}
+
+// conditions returns the conditions of the change a build is of, whose
+// Programmed condition programmed answers once there is a Revision.
+func conditions(b Build, programmed func() (Condition, error)) ([]Condition, error) {
 	out, err := SpecConditions(b.Diagnostics)
 	if err != nil {
 		return nil, err
 	}
 	if b.Succeeded() {
-		c, err := p.Of(b.Environment, b.Digest)
+		c, err := programmed()
 		return append(out, c), err
 	}
 	c := holds(ConditionProgrammed)

@@ -1,14 +1,22 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { UnreachableError } from "../api/errors";
-import { Pages, type Page } from "./pages";
+import { now, settled } from "../test/browser";
+import { global } from "../test/data";
+import { FakeServer } from "../test/server";
+import { createServices } from "./context";
+import { Pages, readAll, type Page } from "./pages";
+import { retryAfterFailure } from "./resource";
 
 const gone = new UnreachableError("gone");
 
-/** Returns a list whose page at a cursor a map holds, and what it asked for. */
-function pages(at: Map<string | undefined, Page<number> | Error>) {
+/** What a list answers for the page after a cursor. */
+type Answers = Map<string | undefined, Page<number> | Error>;
+
+/** Shows a list whose page at a cursor a map holds, until the test ends. */
+function pages(at: Answers, every?: number) {
   const load = vi.fn<(cursor: string | undefined, signal: AbortSignal) => Promise<Page<number>>>(
     (cursor) => {
       const page = at.get(cursor);
@@ -17,87 +25,113 @@ function pages(at: Map<string | undefined, Page<number> | Error>) {
         : Promise.resolve(page);
     },
   );
-  return { load, list: new Pages(load) };
+  const list = new Pages(load, every);
+  onTestFinished(list.resource.subscribe(vi.fn()));
+  return { list, load, cursors: () => load.mock.calls.map(([cursor]) => cursor) };
 }
 
-const first: Page<number> = { items: [9, 8], next: "8" };
-const second: Page<number> = { items: [7], next: undefined };
-
-/** Returns a list of two pages. */
-function twoPages() {
-  return new Map<string | undefined, Page<number> | Error>([
-    [undefined, first],
-    ["8", second],
+/** Returns the answers of a list of three pages. */
+function threePages(): Answers {
+  return new Map([
+    [undefined, { items: [9, 8], next: "8" }],
+    ["8", { items: [7, 6], next: "6" }],
+    ["6", { items: [5], next: undefined }],
   ]);
 }
 
+const shown = ({ list }: ReturnType<typeof pages>) => list.resource.getSnapshot();
+
+beforeEach(() => {
+  vi.useFakeTimers({ now });
+});
+
 test("reads the first page, and each next one on request", async () => {
-  const { list } = pages(twoPages());
-  expect(list.getSnapshot()).toMatchObject({ items: [], busy: true, loaded: false });
-  list.subscribe(vi.fn());
-  await vi.waitFor(() => {
-    expect(list.getSnapshot()).toMatchObject({ ...first, busy: false, loaded: true });
-  });
-  list.more();
-  expect(list.getSnapshot()).toMatchObject({ ...first, busy: true });
-  await vi.waitFor(() => {
-    expect(list.getSnapshot()).toMatchObject({ items: [9, 8, 7], next: undefined, busy: false });
-  });
+  const read = pages(threePages());
+  await settled();
+  expect(shown(read)).toMatchObject({ data: { items: [9, 8], next: "8", pages: 1 }, busy: false });
+  read.list.more();
+  expect(read.list.wanted).toBe(2);
+  expect(shown(read)).toMatchObject({ data: { items: [9, 8] }, busy: true });
+  await settled();
+  expect(shown(read).data).toEqual({ items: [9, 8, 7, 6], next: "6", pages: 2 });
+  read.list.more();
+  await settled();
+  expect(shown(read).data).toEqual({ items: [9, 8, 7, 6, 5], next: undefined, pages: 3 });
+  expect(read.cursors()).toEqual([undefined, "8", "6"]);
+});
+
+test("a read again covers every page that is shown, at once", async () => {
+  const at = threePages();
+  const read = pages(at, 10_000);
+  await settled();
+  read.list.more();
+  await settled();
+  at.set(undefined, { items: [10, 9], next: "9" });
+  at.set("9", { items: [8, 7], next: "7" });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(shown(read).data).toEqual({ items: [10, 9, 8, 7], next: "7", pages: 2 });
+  expect(read.cursors()).toEqual([undefined, "8", undefined, "9"]);
+});
+
+test("a list that got shorter ends where it ends now", async () => {
+  const at = threePages();
+  const read = pages(at);
+  await settled();
+  read.list.more();
+  await settled();
+  at.set(undefined, { items: [9], next: undefined });
+  read.list.resource.refresh();
+  await settled();
+  expect(shown(read).data).toEqual({ items: [9], next: undefined, pages: 1 });
 });
 
 test("keeps the pages before one that failed, and tries that again", async () => {
-  const at = new Map<string | undefined, Page<number> | Error>([
-    [undefined, first],
-    ["8", gone],
-  ]);
-  const { list } = pages(at);
-  list.subscribe(vi.fn());
-  await vi.waitFor(() => {
-    expect(list.getSnapshot().loaded).toBe(true);
-  });
-  list.more();
-  await vi.waitFor(() => {
-    expect(list.getSnapshot()).toMatchObject({ ...first, error: gone, busy: false });
-  });
-  at.set("8", second);
-  list.more();
-  await vi.waitFor(() => {
-    expect(list.getSnapshot()).toMatchObject({ items: [9, 8, 7], error: undefined });
-  });
+  const at = threePages();
+  at.set("8", gone);
+  const read = pages(at);
+  await settled();
+  read.list.more();
+  await settled();
+  expect(shown(read)).toMatchObject({ data: { items: [9, 8] }, error: gone, busy: false });
+  at.set("8", { items: [7], next: undefined });
+  await vi.advanceTimersByTimeAsync(retryAfterFailure);
+  expect(shown(read)).toMatchObject({ data: { items: [9, 8, 7] }, error: undefined });
 });
 
 test("tries a first page that failed again", async () => {
-  const at = new Map<string | undefined, Page<number> | Error>([[undefined, gone]]);
-  const { list } = pages(at);
-  list.subscribe(vi.fn());
-  await vi.waitFor(() => {
-    expect(list.getSnapshot()).toMatchObject({ error: gone, loaded: false, busy: false });
-  });
-  at.set(undefined, first);
-  list.more();
-  await vi.waitFor(() => {
-    expect(list.getSnapshot()).toMatchObject({ ...first, error: undefined, loaded: true });
-  });
+  const read = pages(new Map([[undefined, gone]]));
+  await settled();
+  expect(shown(read)).toMatchObject({ data: undefined, error: gone, busy: false });
+  read.list.more();
+  await settled();
+  expect(read.list.wanted).toBe(1);
+  expect(read.cursors()).toEqual([undefined, undefined]);
 });
 
-test("starts over from the first page on a refresh", async () => {
-  const at = twoPages();
-  const { list } = pages(at);
-  list.subscribe(vi.fn());
-  await vi.waitFor(() => {
-    expect(list.getSnapshot().loaded).toBe(true);
-  });
-  list.more();
-  at.set(undefined, { items: [10, 9], next: "9" });
-  list.refresh();
-  await vi.waitFor(() => {
-    expect(list.getSnapshot()).toMatchObject({ items: [10, 9], next: "9", busy: false });
-  });
+test("a change that is read again while the next page is read loses none of both", async () => {
+  const read = pages(threePages());
+  await settled();
+  read.list.more();
+  read.list.resource.refresh();
+  await settled();
+  expect(shown(read).data).toEqual({ items: [9, 8, 7, 6], next: "6", pages: 2 });
 });
 
-test("cancels its request with the last subscriber", () => {
-  const { list, load } = pages(twoPages());
-  const leave = list.subscribe(vi.fn());
-  leave();
-  expect(load.mock.calls[0]?.[1].aborted).toBe(true);
+test("readAll reads a list to its end, in the largest pages", async () => {
+  const server = new FakeServer().signIn("ann", [global("admin")]);
+  server.on("backup.list", ({ query }) => ({
+    backups: [],
+    ...(query?.cursor === undefined && { next: "b" }),
+  }));
+  const { client } = createServices({ fetch: server.fetch, cookies: () => server.cookies });
+  const read = vi
+    .fn<() => readonly string[]>()
+    .mockReturnValueOnce(["a", "b"])
+    .mockReturnValueOnce(["c"]);
+  const all = await readAll(client, "backup.list", {}, read, new AbortController().signal);
+  expect(all).toEqual(["a", "b", "c"]);
+  expect(server.inputs("backup.list").map(({ query }) => query)).toEqual([
+    { limit: "1000" },
+    { cursor: "b", limit: "1000" },
+  ]);
 });

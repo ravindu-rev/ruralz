@@ -14,6 +14,8 @@ export class ProblemError extends Error {
   readonly stepUp: boolean;
   /** The findings of a refused Bundle or definition. */
   readonly diagnostics: readonly Diagnostic[];
+  /** The Rollout that was recorded and waits for an approval, which RZ-CP-006 names. */
+  readonly rollout: string | undefined;
   /** How long the answer asks to wait before the next try, in milliseconds. */
   readonly retryAfter: number | undefined;
 
@@ -24,6 +26,7 @@ export class ProblemError extends Error {
     this.requestId = problem.requestId;
     this.stepUp = problem.stepUp ?? false;
     this.diagnostics = problem.diagnostics ?? [];
+    this.rollout = problem.rollout;
     this.retryAfter = retryAfter;
   }
 }

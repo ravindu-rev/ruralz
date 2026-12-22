@@ -117,6 +117,11 @@ type rolloutView struct {
 	// operator who paused it, missing when Ruralz Control did.
 	PausedFrom fleet.RolloutState `json:"pausedFrom,omitempty"`
 	PausedBy   string             `json:"pausedBy,omitempty"`
+	// Short reports a pause because too few of the Cluster's Nodes are
+	// connected, which ends once enough returned, and AnyMembers a Rollout
+	// that an operator resumed with fewer Nodes than that.
+	Short      bool `json:"short,omitempty"`
+	AnyMembers bool `json:"anyMembers,omitempty"`
 	// Code and Reason say what paused, reverted or failed it.
 	Code   string `json:"code,omitempty"`
 	Reason string `json:"reason,omitempty"`
@@ -133,7 +138,8 @@ func viewRollout(r fleet.Rollout) rolloutView {
 		ID: r.ID, Cluster: r.Cluster, Environment: r.Environment, Digest: r.Digest, Previous: r.Previous,
 		Promotion: r.Promotion, StartedBy: r.StartedBy, Source: r.Source, State: r.State, Strategy: r.Strategy,
 		At: r.At, UpdatedAt: r.UpdatedAt, StartedAt: r.StartedAt, Nodes: r.Members, Batches: r.Batches, Dispatched: r.Dispatched,
-		PausedFrom: r.PausedFrom, PausedBy: r.PausedBy, Code: r.Code, Reason: r.Reason, Revert: r.Revert, Held: r.Held,
+		PausedFrom: r.PausedFrom, PausedBy: r.PausedBy, Short: r.Short, AnyMembers: r.AnyMembers,
+		Code: r.Code, Reason: r.Reason, Revert: r.Revert, Held: r.Held,
 	}
 }
 

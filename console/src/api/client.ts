@@ -22,10 +22,17 @@ export type Answer<O extends OperationName> = OperationTypes[O] extends { answer
   ? A
   : undefined;
 
-/** The operations that answer a file, which the browser downloads from urlOf. */
+/** The operations that answer a file: the browser fetches one of a GET from urlOf. */
 export type DownloadName = {
   [O in OperationName]: OperationTypes[O] extends { download: string } ? O : never;
 }[OperationName];
+
+/** A file an operation answered. */
+export interface Download {
+  readonly content: Blob;
+  /** The name the answer gives it, empty for none. */
+  readonly name: string;
+}
 
 /** The options of one call. */
 export interface CallOptions {
@@ -110,8 +117,33 @@ export class Client {
     input: Input<O>,
     options: CallOptions = {},
   ): Promise<Answer<O>> {
+    const { value } = await this.#request(name, input, options, "application/json", textOf);
+    return value as Answer<O>;
+  }
+
+  /**
+   * Calls an operation that answers a file and returns the file once it arrived whole, for one that
+   * is a write, which no link of the page can ask for.
+   */
+  async download<O extends DownloadName>(
+    name: O,
+    input: Input<O>,
+    options: CallOptions = {},
+  ): Promise<Download> {
+    const { content, disposition } = await this.#request(name, input, options, "*/*", blobOf);
+    return { content: content ?? new Blob(), name: fileNameOf(disposition) };
+  }
+
+  /** Sends an operation's request and returns the answer, or throws why there is none. */
+  async #request<O extends OperationName>(
+    name: O,
+    input: Input<O>,
+    options: CallOptions,
+    accept: string,
+    read: Read,
+  ): Promise<Reply> {
     const { method, public: open, bodyMedia } = operations[name];
-    const headers = new Headers({ Accept: "application/json" });
+    const headers = new Headers({ Accept: accept });
     const init: RequestInit = {
       method,
       headers,
@@ -129,9 +161,10 @@ export class Client {
     if (options.totp !== undefined) {
       headers.set(totpHeader, options.totp);
     }
-    const { status, retryAfter, value } = await this.#send(urlOf(name, input), init, options);
+    const reply = await this.#send(urlOf(name, input), init, options, read);
+    const { status, retryAfter, value } = reply;
     if (status >= 200 && status < 300) {
-      return value as Answer<O>;
+      return reply;
     }
     if (!isProblem(value)) {
       throw new UnreachableError(
@@ -146,8 +179,8 @@ export class Client {
     throw new ProblemError(value, retryAfter);
   }
 
-  /** Sends a request and reads its JSON before the timeout. */
-  async #send(url: string, init: RequestInit, options: CallOptions): Promise<Reply> {
+  /** Sends a request and reads its answer before the timeout. */
+  async #send(url: string, init: RequestInit, options: CallOptions, read: Read): Promise<Reply> {
     const { signal, timeout = callTimeout } = options;
     const abort = new AbortController();
     const cancel = () => {
@@ -164,18 +197,19 @@ export class Client {
       if (!Number.isNaN(time)) {
         this.#onTime?.(time);
       }
-      const text = await response.text();
       return {
         status: response.status,
         retryAfter: retryAfterOf(response.headers.get("Retry-After")),
-        value: text === "" ? undefined : parse(text),
+        disposition: response.headers.get("Content-Disposition") ?? "",
+        // A refusal is a problem document whatever the operation answers.
+        ...(await (response.ok ? read : textOf)(response)),
       };
     } catch (thrown) {
       signal?.throwIfAborted();
-      const read = init.method === "GET";
+      const write = init.method !== "GET";
       if (abort.signal.aborted) {
         throw new UnreachableError(
-          `Ruralz Control did not answer within ${timeout / 1000} s.${read ? "" : " The change may have been made: look before you repeat it."}`,
+          `Ruralz Control did not answer within ${timeout / 1000} s.${write ? " The change may have been made: look before you repeat it." : ""}`,
           { cause: thrown },
         );
       }
@@ -198,11 +232,36 @@ export class Client {
   }
 }
 
-/** What call reads of a response. */
-interface Reply {
+/** What a response holds: a JSON value, or a file. */
+interface Content {
+  value?: unknown;
+  content?: Blob;
+}
+
+/** What the client reads of a response. */
+interface Reply extends Content {
   status: number;
   retryAfter: number | undefined;
-  value: unknown;
+  disposition: string;
+}
+
+/** Reads the body of a response. */
+type Read = (response: Response) => Promise<Content>;
+
+/** Reads a JSON value, undefined for an empty body. */
+async function textOf(response: Response): Promise<Content> {
+  const text = await response.text();
+  return { value: text === "" ? undefined : parse(text) };
+}
+
+/** Reads a file. */
+async function blobOf(response: Response): Promise<Content> {
+  return { content: await response.blob() };
+}
+
+/** Returns the file name of a Content-Disposition header, empty for none. */
+function fileNameOf(disposition: string): string {
+  return /(?:^|;)\s*filename="?([^";]+)"?/i.exec(disposition)?.[1]?.trim() ?? "";
 }
 
 /** Returns the JSON value of a text, or undefined for a text that is none. */

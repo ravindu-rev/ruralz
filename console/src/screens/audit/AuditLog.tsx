@@ -16,9 +16,9 @@ import { Facts } from "../../ui/Facts";
 import { Failure } from "../../ui/Failure";
 import { Form, SelectField, TextField } from "../../ui/Form";
 import { Identified } from "../../ui/Identified";
-import { Loading } from "../../ui/Loaded";
+import { Listed } from "../../ui/Loaded";
 import { Page } from "../../ui/Page";
-import { More, Table } from "../../ui/Table";
+import { Table } from "../../ui/Table";
 import { ExactTime, Time } from "../../ui/Time";
 import { fromLocalInput, toLocalInput, utcText } from "../../ui/timeText";
 
@@ -60,7 +60,7 @@ export function AuditLog() {
   const { search } = useLocation();
   const selected = selectedOf(search);
   const query = queryOf(selected);
-  const list = usePages("audit.list", query, entriesOf);
+  const list = usePages("audit.list", { query }, entriesOf);
   const [verified, setVerified] = useState<Verification>();
   const verify = useAction("audit.verify", setVerified, { timeout: verifyTimeout });
   return (
@@ -92,41 +92,34 @@ export function AuditLog() {
       </div>
       {verify.error !== undefined && <Failure error={verify.error} title="Verifying failed" />}
       <Filter key={search} selected={selected} />
-      {list.loaded && (
-        <Table
-          caption="Audit entries, newest first"
-          rows={list.items}
-          rowKey={({ seq }) => String(seq)}
-          rowName={({ seq }) => `entry ${seq}`}
-          empty="No entry matches."
-          room={78}
-          columns={[
-            { name: "Time", cell: ({ at }) => <ExactTime value={at} /> },
-            { name: "Action", names: true, cell: ({ entry }) => <code>{entry.action}</code> },
-            { name: "Actor", cell: ({ entry }) => <Identified text={entry.actor.name} /> },
-            { name: "Target", cell: ({ entry }) => <Identified text={entry.target ?? ""} /> },
-            {
-              name: "Result",
-              cell: ({ entry }) =>
-                entry.result === "success" ? (
-                  <Badge tone="ok">Success</Badge>
-                ) : (
-                  <Badge tone="bad">Failure</Badge>
-                ),
-            },
-          ]}
-          details={(entry) => <Details entry={entry} />}
-        />
-      )}
-      {list.error !== undefined && (
-        <Failure error={list.error} title="Reading the audit log failed">
-          <Button onClick={list.more}>Try again</Button>
-        </Failure>
-      )}
-      {!list.loaded && list.busy && <Loading what="the audit log" />}
-      {list.next !== undefined && list.error === undefined && (
-        <More text="There are older entries." busy={list.busy} onMore={list.more} />
-      )}
+      <Listed what="the audit log" live={list} more="There are older entries.">
+        {(entries) => (
+          <Table
+            caption="Audit entries, newest first"
+            rows={entries}
+            rowKey={({ seq }) => String(seq)}
+            rowName={({ seq }) => `entry ${seq}`}
+            empty="No entry matches."
+            room={78}
+            columns={[
+              { name: "Time", cell: ({ at }) => <ExactTime value={at} /> },
+              { name: "Action", names: true, cell: ({ entry }) => <code>{entry.action}</code> },
+              { name: "Actor", cell: ({ entry }) => <Identified text={entry.actor.name} /> },
+              { name: "Target", cell: ({ entry }) => <Identified text={entry.target ?? ""} /> },
+              {
+                name: "Result",
+                cell: ({ entry }) =>
+                  entry.result === "success" ? (
+                    <Badge tone="ok">Success</Badge>
+                  ) : (
+                    <Badge tone="bad">Failure</Badge>
+                  ),
+              },
+            ]}
+            details={(entry) => <Details entry={entry} />}
+          />
+        )}
+      </Listed>
     </Page>
   );
 }

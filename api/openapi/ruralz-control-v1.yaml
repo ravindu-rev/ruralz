@@ -3660,7 +3660,7 @@ components:
     Cluster:
       type: object
       description: A Cluster as it is defined and what its Nodes run.
-      required: [name, environment, spec, source, at, strategy, connected, running]
+      required: [name, environment, spec, source, at, strategy, connected, running, conditions]
       properties:
         name:
           type: string
@@ -3705,6 +3705,11 @@ components:
                 $ref: "#/components/schemas/Digest"
               nodes:
                 type: integer
+        conditions:
+          type: array
+          description: The conditions of its Environment's newest change, Programmed as of this Cluster alone.
+          items:
+            $ref: "#/components/schemas/Condition"
         rollout:
           description: The Rollout under way.
           $ref: "#/components/schemas/Rollout"
@@ -4030,6 +4035,12 @@ components:
         pausedBy:
           type: string
           description: The operator who paused it, missing when Ruralz Control did.
+        short:
+          type: boolean
+          description: True for a pause because too few of the Cluster's Nodes are connected, which ends once enough of them returned.
+        anyMembers:
+          type: boolean
+          description: True once an operator resumed it with fewer Nodes connected than it waits for.
         code:
           type: string
           description: The code of what paused, reverted or failed it.

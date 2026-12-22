@@ -127,7 +127,7 @@ func (r *environmentReader) view(e fleet.Environment, builds []fleet.Build) (env
 		out.Mixed = out.Mixed || p.PromotedDigest != out.Clusters[0].Promoted
 	}
 	var err error
-	if out.Conditions, err = r.conditions(builds); err != nil {
+	if out.Conditions, err = conditionsOf(builds, r.programming.Conditions); err != nil {
 		return out, err
 	}
 	last := true
@@ -143,12 +143,12 @@ func (r *environmentReader) view(e fleet.Environment, builds []fleet.Build) (env
 	return out, nil
 }
 
-// conditions returns the conditions of the newest build. An Environment is
-// defined before its first one, so its spec holds then and nothing is
-// programmed.
-func (r *environmentReader) conditions(builds []fleet.Build) ([]fleet.Condition, error) {
+// conditionsOf returns the conditions of the newest of an Environment's
+// builds, as of answers them for one. An Environment is defined before its
+// first one, so its spec holds then and nothing is programmed.
+func conditionsOf(builds []fleet.Build, of func(fleet.Build) ([]fleet.Condition, error)) ([]fleet.Condition, error) {
 	if len(builds) > 0 {
-		return r.programming.Conditions(builds[0])
+		return of(builds[0])
 	}
 	out, err := fleet.SpecConditions(nil)
 	return append(out, fleet.Condition{

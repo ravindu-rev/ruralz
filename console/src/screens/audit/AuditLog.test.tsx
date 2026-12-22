@@ -110,17 +110,23 @@ describe("the audit log", () => {
     await table();
     server.on("audit.list", () => refuse(503, "RZ-CP-010", "this replica restores its state"));
     await user.click(screen.getByRole("button", { name: "Show more" }));
-    expect(textOf(await screen.findByRole("alert"))).toContain(
-      "Reading the audit log failed. This replica restores its state.",
+    expect(textOf(await screen.findByRole("alert"))).toMatch(
+      /^Reading the audit log failed, this is from .*\. This replica restores its state\./,
     );
-    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-    server.on("audit.list", () => ({ entries: [entry(98)] }));
+    screen.getByText("The last read failed, as said above.");
+    server.on("audit.list", ({ query }) =>
+      query?.cursor === undefined
+        ? { entries: [entry(100), entry(99)], next: "99" }
+        : { entries: [entry(98)] },
+    );
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByRole("button", { name: "Details of entry 98" });
     expect(screen.getAllByRole("rowheader")).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
     expect(server.inputs("audit.list").map(({ query }) => query)).toEqual([
       { action: "user.changed" },
       { action: "user.changed", cursor: "99" },
+      { action: "user.changed" },
       { action: "user.changed", cursor: "99" },
     ]);
   });

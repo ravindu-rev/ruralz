@@ -145,6 +145,54 @@ describe("an answer", () => {
   });
 });
 
+describe("a download", () => {
+  const file = (disposition?: string) =>
+    new Response("bytes", {
+      status: 200,
+      headers: disposition === undefined ? {} : { "Content-Disposition": disposition },
+    });
+
+  test("of a write answers the file with its name", async () => {
+    const { api, fetch } = client(() => file('attachment; filename="ruralz-control-1.bak"'));
+    const { content, name } = await api.download("backup.create", {});
+    expect(await content.text()).toBe("bytes");
+    expect(name).toBe("ruralz-control-1.bak");
+    const [url, init] = fetch.mock.calls[0] ?? [];
+    expect(url).toBe("/api/v1/backup");
+    expect(init?.method).toBe("POST");
+    expect(Object.fromEntries(new Headers(init?.headers))).toEqual({
+      accept: "*/*",
+      "x-ruralz-csrf": "c-1",
+    });
+  });
+
+  test.each([
+    ["without a name", undefined, ""],
+    ["with a name of no quotes", "attachment; filename=a.bak", "a.bak"],
+    ["with another parameter", 'attachment; size=5; filename="a.bak"', "a.bak"],
+    ["shown in place", "inline", ""],
+  ])("%s", async (_, disposition, want) => {
+    const { api } = client(() => file(disposition));
+    expect((await api.download("backup.create", {})).name).toBe(want);
+  });
+
+  test("that is refused is a ProblemError", async () => {
+    const { api } = client(() => refuse(503, "RZ-CP-014", "no signing key"));
+    const error = await failure(api.download("backup.create", {}));
+    expect(error).toMatchObject({ code: "RZ-CP-014", message: "No signing key." });
+  });
+
+  test("that breaks off is no file", async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.error(new TypeError("network error"));
+      },
+    });
+    const { api } = client(() => new Response(body, { status: 200 }));
+    expect(await failure(api.download("backup.create", {}))).toBeInstanceOf(UnreachableError);
+  });
+});
+
 describe("a refused session", () => {
   const refused = () => refuse(401, "RZ-CP-026", "no session");
 

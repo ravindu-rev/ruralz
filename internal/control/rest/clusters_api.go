@@ -60,6 +60,9 @@ type clusterView struct {
 	// many of those run each Revision, the most first.
 	Connected int           `json:"connected"`
 	Running   []runningView `json:"running"`
+	// Conditions are those of its Environment's newest change, Programmed
+	// as of this Cluster alone.
+	Conditions []fleet.Condition `json:"conditions"`
 	// Rollout is the one under way.
 	Rollout *rolloutView `json:"rollout,omitempty"`
 }
@@ -99,31 +102,65 @@ func (s *Server) nodes(cluster string) []fleet.NodeStatus {
 	return s.o.Live.Nodes(cluster)
 }
 
-// viewCluster returns the view of a Cluster whose Nodes report nodes and
-// whose Rollouts, newest first, are given.
-func viewCluster(v controlstore.View, c fleet.Cluster, rollouts []fleet.Rollout, nodes []fleet.NodeStatus) (clusterView, error) {
+// clusterReader makes clusterViews of one view of the Control Store.
+type clusterReader struct {
+	v controlstore.View
+	// programming reads each Cluster's Rollouts once.
+	programming *fleet.Programming
+	// builds are those of the Environments read so far, newest first.
+	builds map[string][]fleet.Build
+}
+
+// newClusterReader reads what the Clusters share. live is what the Nodes
+// report, nil for nothing.
+func newClusterReader(v controlstore.View, live fleet.Live) (*clusterReader, error) {
+	programming, err := fleet.NewProgramming(v, live)
+	return &clusterReader{v: v, programming: programming, builds: map[string][]fleet.Build{}}, err
+}
+
+// conditions returns the conditions of the newest change of a Cluster's
+// Environment as they are in the Cluster.
+func (r *clusterReader) conditions(c fleet.Cluster) ([]fleet.Condition, error) {
+	builds, read := r.builds[c.Spec.Environment]
+	if !read {
+		var err error
+		if builds, err = fleet.Builds(r.v, c.Spec.Environment); err != nil {
+			return nil, err
+		}
+		r.builds[c.Spec.Environment] = builds
+	}
+	return conditionsOf(builds, func(b fleet.Build) ([]fleet.Condition, error) { return r.programming.ConditionsIn(c.Name, b) })
+}
+
+// view returns the view of a Cluster whose Nodes report nodes, and its
+// Rollouts, newest first.
+func (r *clusterReader) view(c fleet.Cluster, nodes []fleet.NodeStatus) (clusterView, []fleet.Rollout, error) {
+	rollouts, err := r.programming.Rollouts(c.Name)
+	if err != nil {
+		return clusterView{}, nil, err
+	}
 	out := clusterView{
 		Name: c.Name, Environment: c.Spec.Environment, Spec: c.Spec, Source: c.Source, At: c.At,
 		Strategy: c.Strategy(), Running: running(nodes),
 	}
-	for _, r := range out.Running {
-		out.Connected += r.Nodes
+	for _, n := range out.Running {
+		out.Connected += n.Nodes
 	}
-	if p, ok := v.Promotion(c.Name); ok {
+	if p, ok := r.v.Promotion(c.Name); ok {
 		out.Promoted = p.PromotedDigest
 	}
-	d, _, served, err := fleet.DeliveryOf(v, c.Name)
+	d, _, served, err := fleet.DeliveryOf(r.v, c.Name)
 	if err != nil {
-		return out, err
+		return out, nil, err
 	}
 	if served {
-		target, _ := v.Assignment(c.Name, d.Target)
-		base, _ := v.Assignment(c.Name, d.Base)
+		target, _ := r.v.Assignment(c.Name, d.Target)
+		base, _ := r.v.Assignment(c.Name, d.Base)
 		out.Assigned, out.Base = target.Digest, base.Digest
 	}
-	count, _, published, err := fleet.Get[fleet.NodeCount](v, fleet.BucketNodeCounts, c.Name)
+	count, _, published, err := fleet.Get[fleet.NodeCount](r.v, fleet.BucketNodeCounts, c.Name)
 	if err != nil {
-		return out, err
+		return out, nil, err
 	}
 	if published {
 		out.NodeCount = &count.Count
@@ -132,7 +169,8 @@ func viewCluster(v controlstore.View, c fleet.Cluster, rollouts []fleet.Rollout,
 		active := viewRollout(rollouts[i])
 		out.Rollout = &active
 	}
-	return out, nil
+	out.Conditions, err = r.conditions(c)
+	return out, rollouts, err
 }
 
 // running counts the connected Nodes by the Revision they run.
@@ -193,12 +231,12 @@ func (s *Server) listClusters(w http.ResponseWriter, req *request) error {
 		if err != nil {
 			return err
 		}
+		reader, err := newClusterReader(v, s.o.Live)
+		if err != nil {
+			return err
+		}
 		for _, c := range page {
-			rollouts, err := fleet.Rollouts(v, c.Name)
-			if err != nil {
-				return err
-			}
-			view, err := viewCluster(v, c, rollouts, reported[c.Name])
+			view, _, err := reader.view(c, reported[c.Name])
 			if err != nil {
 				return err
 			}
@@ -228,13 +266,16 @@ func (s *Server) getCluster(w http.ResponseWriter, req *request) error {
 		if !ok {
 			return fmt.Errorf("%w: Cluster %s", access.ErrNotFound, name)
 		}
-		rollouts, err := fleet.Rollouts(v, name)
+		reader, err := newClusterReader(v, s.o.Live)
 		if err != nil {
 			return err
 		}
-		out.Targets = targets(v, c, rollouts)
-		out.clusterView, err = viewCluster(v, c, rollouts, nodes)
-		return err
+		view, rollouts, err := reader.view(c, nodes)
+		if err != nil {
+			return err
+		}
+		out.clusterView, out.Targets = view, targets(v, c, rollouts)
+		return nil
 	}); err != nil {
 		return err
 	}

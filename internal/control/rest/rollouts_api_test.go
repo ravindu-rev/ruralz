@@ -130,6 +130,17 @@ func TestGetRollout(t *testing.T) {
 		t.Errorf("a Rollout of many Nodes names %d of %d from %s, waiting for %+v", len(got.Outstanding), got.OutstandingCount, got.Outstanding[0].NodeID, got.WaitsFor)
 	}
 
+	// Whether a pause ends by itself, and a resume that did not wait for
+	// the Cluster's Nodes, decide what an operator may do next.
+	short := rec
+	short.State, short.PausedFrom, short.Short, short.AnyMembers = fleet.RolloutPaused, fleet.RolloutCanary, true, true
+	short.Reason = "too few Nodes are connected"
+	r.engine.progress = rollout.Progress{Rollout: short}
+	got = rolloutDetail{}
+	if r.get(t, "/api/v1/rollouts/"+id, viewer).into(t, http.StatusOK, &got); !got.Short || !got.AnyMembers || got.Reason != short.Reason {
+		t.Errorf("a Rollout paused for too few Nodes is %+v", got.rolloutView)
+	}
+
 	// What a held revert changes is shown while it waits.
 	r.engine.impact = rollout.Impact{Classes: schemaidx.ImpactSecurity | schemaidx.ImpactTraffic, CapabilityGrant: true}
 	held := rec
