@@ -141,6 +141,9 @@ func TestTerminal(t *testing.T) {
 	}
 	s := helper("prompt")
 	s.Terminal, s.LogDir = term, t.TempDir()
+	// Built for coverage, the process has a place for its counters, without
+	// which it warns on standard error.
+	s.Env = append(s.Env, "GOCOVERDIR="+t.TempDir())
 	p, err := Start(ctx(t), s)
 	if err != nil {
 		t.Fatal(err)
