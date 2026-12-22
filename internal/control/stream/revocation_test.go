@@ -340,6 +340,9 @@ func TestRevocationsResume(t *testing.T) {
 	}
 	l.hold(u)
 	d.replicas[0].acknowledged(n, 5)
+	// A report's way counts into the age of the streams it names, so it must
+	// not be under way when the clock moves.
+	waitFor(t, "the leader to know the stream", func() bool { return d.leader.known(n).Replica == d.replicas[0].id })
 	d.clk.Advance(time.Second)
 	l = n.open(d.replicas[1])
 	if u = l.revocation(); len(u.entries) != 0 || u.mark.Sequence != 5 {
