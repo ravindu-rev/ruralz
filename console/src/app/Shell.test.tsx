@@ -50,7 +50,7 @@ describe("the navigation", () => {
     [
       "an admin",
       [global("admin")],
-      "Overview Delivery Environments Revisions Rollouts Bundle editor Fleet Clusters Nodes Drift Plugins Security Access Audit log Operations Settings",
+      "Overview Delivery Environments Revisions Rollouts Bundle editor Fleet Clusters Nodes Drift Plugins Security Revocations Access Audit log Operations Settings",
     ],
   ])("of %s has only what their roles read", async (_, grants, want) => {
     await opened("/", grants);

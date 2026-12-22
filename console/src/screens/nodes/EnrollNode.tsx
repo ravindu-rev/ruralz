@@ -2,22 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
-import { ProblemError } from "../../api/errors";
-import type { Cluster, EnrollmentToken } from "../../api/schema.gen";
+import type { EnrollmentToken } from "../../api/schema.gen";
 import { useAction } from "../../app/action";
-import { usePrincipal } from "../../app/context";
-import { useAll } from "../../app/pages";
-import { refusal } from "../../app/permissions";
-import { clustersOf } from "../../control/choose";
-import { Led } from "../../control/Findings";
-import { toKeys } from "../../control/places";
+import { ClustersFor } from "../../control/choose";
+import { SignedFailure } from "../../control/SignedFailure";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { Digest } from "../../ui/Digest";
 import { Facts } from "../../ui/Facts";
-import { Failure } from "../../ui/Failure";
 import { Form, SelectField } from "../../ui/Form";
-import { Link } from "../../ui/Link";
 import { Secret } from "../../ui/Secret";
 import { Time } from "../../ui/Time";
 
@@ -29,30 +22,19 @@ interface EnrollNodeProps {
 
 /** Admits one Node into a Cluster: which one, then the token that does it, shown once. */
 export function EnrollNode({ cluster, onClose }: EnrollNodeProps) {
-  const principal = usePrincipal();
-  const live = useAll("clusters.list", {}, clustersOf);
   const [token, setToken] = useState<EnrollmentToken>();
   if (token !== undefined) {
     return <Minted token={token} onClose={onClose} />;
   }
-  const mayEnroll = ({ name, environment }: Cluster) =>
-    refusal(principal, "enrollment-tokens.create", { cluster: name, environment }) === undefined;
   return (
     <Dialog title="Enroll a Node" onClose={onClose}>
       <p>
         An enrollment token admits one Node into one Cluster, once. A Kubernetes pod needs none when
         Ruralz Control admits its service account.
       </p>
-      <Led what="the Clusters" live={live}>
-        {(clusters) => (
-          <Mint
-            names={clusters.filter(mayEnroll).map(({ name }) => name)}
-            asked={cluster}
-            onMinted={setToken}
-            onClose={onClose}
-          />
-        )}
-      </Led>
+      <ClustersFor name="enrollment-tokens.create">
+        {(names) => <Mint names={names} asked={cluster} onMinted={setToken} onClose={onClose} />}
+      </ClustersFor>
     </Dialog>
   );
 }
@@ -65,13 +47,9 @@ interface MintProps {
   readonly onClose: () => void;
 }
 
-/** The code of a deployment that has no anchor set yet, so that a Node could verify nothing. */
-const noAnchorSet = "RZ-CP-014";
-
 function Mint({ names, asked, onMinted, onClose }: MintProps) {
   const [cluster, setCluster] = useState(names.includes(asked) ? asked : "");
   const mint = useAction("enrollment-tokens.create", onMinted);
-  const { error } = mint;
   return (
     <Form
       errors={{ cluster: cluster === "" ? "Choose a Cluster." : undefined }}
@@ -90,13 +68,7 @@ function Mint({ names, asked, onMinted, onClose }: MintProps) {
           ...names.map((name) => ({ value: name, text: name })),
         ]}
       />
-      {error !== undefined && (
-        <Failure error={error}>
-          {error instanceof ProblemError && error.code === noAnchorSet && (
-            <Link to={toKeys}>Keys in Settings</Link>
-          )}
-        </Failure>
-      )}
+      {mint.error !== undefined && <SignedFailure error={mint.error} />}
       <div className="buttons">
         <Button onClick={onClose}>Cancel</Button>
         <Button type="submit" look="primary" busy={mint.busy}>

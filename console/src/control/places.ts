@@ -26,6 +26,11 @@ export function toCluster(name: string): string {
 /** The address of the online keys and the anchor sets. */
 export const toKeys = "/settings/keys";
 
+/** The address of the revocation entries of a Cluster, or of a type. */
+export function toRevocations(query: Readonly<Record<string, string>>): string {
+  return pathOf(["revocations"], query);
+}
+
 /** The address of a Node. */
 export function toNode(id: string): string {
   return pathOf(["nodes", id]);

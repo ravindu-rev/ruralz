@@ -1,11 +1,15 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ReactNode } from "react";
 import type { Answer } from "../api/client";
-import type { Cluster, Environment, Revision } from "../api/schema.gen";
+import type { Cluster, Environment, OperationName, Revision } from "../api/schema.gen";
+import { usePrincipal } from "../app/context";
 import { useAll } from "../app/pages";
+import { refusal } from "../app/permissions";
 import { revisionText } from "../ui/Digest";
 import { SelectField } from "../ui/Form";
+import { Led } from "./Findings";
 import { sourceText } from "./source";
 
 /** Takes the Environments out of a page. */
@@ -85,6 +89,32 @@ export function ClusterField({
       onChange={onChange}
       options={optionsOf(names, value, none)}
     />
+  );
+}
+
+interface ClustersForProps {
+  /** The operation that acts on a Cluster. */
+  readonly name: OperationName;
+  readonly children: (names: readonly string[]) => ReactNode;
+}
+
+/** Reads the names of the Clusters for which the user's roles let them call an operation. */
+export function ClustersFor({ name, children }: ClustersForProps) {
+  const principal = usePrincipal();
+  const live = useAll("clusters.list", {}, clustersOf);
+  return (
+    <Led what="the Clusters" live={live}>
+      {(clusters) =>
+        children(
+          clusters
+            .filter(
+              ({ name: cluster, environment }) =>
+                refusal(principal, name, { cluster, environment }) === undefined,
+            )
+            .map((cluster) => cluster.name),
+        )
+      }
+    </Led>
   );
 }
 

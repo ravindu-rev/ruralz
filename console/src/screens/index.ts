@@ -12,6 +12,7 @@ import { nodesScreen } from "./nodes";
 import { overviewScreen } from "./overview";
 import { pluginsScreen } from "./plugins";
 import { revisionsScreen } from "./revisions";
+import { revocationsScreen } from "./revocations";
 import { rolloutsScreen } from "./rollouts";
 import { settingsScreen } from "./settings";
 
@@ -26,6 +27,7 @@ export const screens: readonly Screen[] = [
   nodesScreen,
   driftScreen,
   pluginsScreen,
+  revocationsScreen,
   accessScreen,
   auditScreen,
   settingsScreen,

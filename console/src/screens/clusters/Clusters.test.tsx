@@ -12,6 +12,7 @@ import {
   digestOf,
   fleetServer,
   inCluster,
+  inEnvironment,
   omit,
   programmed,
   rolloutOf,
@@ -188,6 +189,13 @@ describe("a Cluster", () => {
     });
     expect(factsOf()).not.toHaveProperty("External gates");
     expect(factsOf()).not.toHaveProperty("Nodes that wait keep");
+    expect(factsOf()).not.toHaveProperty("Revoked credentials");
+  });
+
+  test("leads those who may read it to its revocation list", async () => {
+    cluster({}, inEnvironment("security-admin", "prod"));
+    const link = await screen.findByRole("link", { name: "Revocation list" });
+    expect(link.getAttribute("href")).toBe("/console/revocations?cluster=prod-eu");
   });
 
   test("shows its history and the Rollout under way", async () => {

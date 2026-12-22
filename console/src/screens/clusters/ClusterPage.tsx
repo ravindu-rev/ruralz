@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import type { ClusterDetail } from "../../api/schema.gen";
+import { useRefusal } from "../../app/context";
 import { usePages } from "../../app/pages";
 import { liveEvery, useAPI } from "../../app/resource";
 import { Conditions } from "../../control/Conditions";
@@ -10,7 +11,7 @@ import { Led } from "../../control/Findings";
 import { EnvironmentName, RevisionName } from "../../control/names";
 import { Revert, Targets } from "../../control/Revert";
 import type { Target } from "../../control/targets";
-import { toNodes } from "../../control/places";
+import { toNodes, toRevocations } from "../../control/places";
 import { nodesText, RolloutsTable } from "../../control/RolloutsTable";
 import { rolloutsOf } from "../../control/rollouts";
 import { SourceName } from "../../control/source";
@@ -77,6 +78,7 @@ export function ClusterPage({ name }: { name: string }) {
 function About({ cluster }: { cluster: ClusterDetail }) {
   const { name, environment, spec, source, at, strategy, running } = cluster;
   const { promoted, assigned, base } = cluster;
+  const lists = useRefusal("revocations.list", { cluster: name, environment }) === undefined;
   const revision = (digest: string | undefined, none: string) =>
     digest === undefined ? (
       <span className="none">{none}</span>
@@ -114,6 +116,10 @@ function About({ cluster }: { cluster: ClusterDetail }) {
               ))}
             </ul>
           ),
+        },
+        {
+          name: "Revoked credentials",
+          value: lists && <Link to={toRevocations({ cluster: name })}>Revocation list</Link>,
         },
         ...strategyFacts(strategy, spec.rollout),
         { name: "Defined since", value: <Time value={at} /> },
