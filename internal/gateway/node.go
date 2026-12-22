@@ -442,6 +442,9 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		Clock: clk, Metrics: &nm.State, Status: rt, NodeID: n.id().String(), MACKey: s.MACKey.Bytes(),
 		Logger: rt.Logger(componentStateStore), Zone: s.Zone,
 	}
+	if n.p.roots != nil {
+		filterOpts.TLS = tlsconf.Client(n.p.roots)
+	}
 	if n.control != nil {
 		n.trustPlugins(ctx, n.enrolled())
 		filterOpts.NodeCount, storeDeps.NodeCount = n.control.count, n.control.count.Nodes

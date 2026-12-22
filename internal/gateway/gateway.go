@@ -181,6 +181,11 @@ type Options struct {
 	// Cluster serve one Revision, hence the same ports, so on one machine
 	// each needs an address of its own.
 	Hosts []string
+	// RootCAs verify the certificates of the OCI registries, the identity
+	// providers and the AWS STS endpoints the Node calls; nil is the system
+	// roots. A process reads those once, so it cannot give each Node its own
+	// through SSL_CERT_FILE.
+	RootCAs *x509.CertPool
 	// Embedded marks a Node that shares its process with others: it
 	// registers no process signal, so the end of its context is what stops
 	// it, and leaves the OpenTelemetry SDK's error handler, a library
@@ -212,7 +217,7 @@ func (o Options) process() process {
 	if o.Embedded {
 		p.signals, p.libraryErrors = false, false
 	}
-	p.hosts = o.Hosts
+	p.hosts, p.roots = o.Hosts, o.RootCAs
 	return p
 }
 
@@ -248,10 +253,10 @@ type process struct {
 	// start is when the process started: a handover successor's gate
 	// counts from it. Zero means the process clock's reading at start.
 	start time.Time
-	// registryRoots verify the certificates of OCI registries; nil means
-	// the system roots, which SSL_CERT_FILE and SSL_CERT_DIR extend. Tests
-	// set it for a registry of their own CA.
-	registryRoots *x509.CertPool
+	// roots verify the certificates of the OCI registries, the identity
+	// providers and the AWS STS endpoints the Node calls; nil means the
+	// system roots, which SSL_CERT_FILE and SSL_CERT_DIR extend.
+	roots *x509.CertPool
 	// serviceAccountDir is where the kubelet projects the service account
 	// of the Node's Pod; "" means kube.ServiceAccountDir. Tests set it for
 	// an API server of their own.

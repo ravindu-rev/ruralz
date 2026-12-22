@@ -6,6 +6,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -170,11 +171,12 @@ func TestOptionsProcess(t *testing.T) {
 	}
 
 	t.Setenv("OTEL_SERVICE_NAME", "from-the-environment")
-	fake := clocktest.New(epoch())
+	fake, roots := clocktest.New(epoch()), x509.NewCertPool()
 	p = Options{
 		Clock:     fake,
 		LookupEnv: func(name string) (string, bool) { return "of " + name, name == "ORDERS_ADDR" },
 		Hosts:     []string{"127.0.0.7"},
+		RootCAs:   roots,
 		Embedded:  true,
 	}.process()
 	if clk, err := p.clock(); err != nil || clk != clock.Clock(fake) {
@@ -185,6 +187,9 @@ func TestOptionsProcess(t *testing.T) {
 	}
 	if !slices.Equal(p.hosts, []string{"127.0.0.7"}) {
 		t.Errorf("hosts = %v, want 127.0.0.7", p.hosts)
+	}
+	if p.roots != roots {
+		t.Error("the Node does not verify what it calls against the root CAs of Options")
 	}
 	vars := p.variables()
 	for name, want := range map[string]bool{"ORDERS_ADDR": true, "RURALZ_TEST_OPTIONS": false} {

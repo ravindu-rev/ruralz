@@ -148,7 +148,7 @@ func TestRunPullsOCIRevisions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	n.cancel = cancel
 	p := testProcess(n.clk, env)
-	p.registryRoots = reg.s.RootCAs()
+	p.roots = reg.s.RootCAs()
 	go func() {
 		defer close(n.exited)
 		n.code = run(ctx, nil, n.logs, n.stderr, p)

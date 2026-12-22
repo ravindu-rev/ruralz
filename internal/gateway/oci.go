@@ -56,7 +56,7 @@ func (n *node) buildSource(ctx context.Context, guard *egress.Guard, sink func(s
 		})
 	}
 	opts := signing.RegistryOptions{
-		Credentials: s.RegistryCredentials, RootCAs: n.p.registryRoots, DialContext: registryDialer(s.OCI.Registry, guard),
+		Credentials: s.RegistryCredentials, RootCAs: n.p.roots, DialContext: registryDialer(s.OCI.Registry, guard),
 		UserAgent: "ruralzd/" + n.version, Clock: clk,
 	}
 	if guard.EnvProxy() {
@@ -142,7 +142,7 @@ func (n *node) artifactStore(ctx context.Context, guard *egress.Guard) (*artifac
 		if s.TrustPolicy != nil {
 			policy = s.TrustPolicy.Plugins
 		}
-		cfg.Registry.Credentials, cfg.Registry.RootCAs = s.RegistryCredentials, n.p.registryRoots
+		cfg.Registry.Credentials, cfg.Registry.RootCAs = s.RegistryCredentials, n.p.roots
 		cfg.Registry.DialContext = guard.Dialer(egress.DefaultDialTimeout).DialContext
 		if guard.EnvProxy() {
 			cfg.Registry.Proxy = http.ProxyFromEnvironment

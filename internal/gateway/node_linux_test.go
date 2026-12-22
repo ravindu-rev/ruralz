@@ -7,6 +7,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net"
@@ -24,6 +25,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
@@ -372,6 +375,90 @@ func TestRunWithSharesTheProcess(t *testing.T) {
 	}
 	if code := stop(nodes[1]); code != ExitOK {
 		t.Errorf("the Node of %s stopped with %d, want %d:\n%s", nodes[1].host, code, ExitOK, nodes[1].logs.String())
+	}
+}
+
+// TestRunWithRootCAs checks that the root CAs of the Options verify the
+// identity provider whose keys a Node reads: of two Nodes that serve one
+// Bundle, only the one that trusts the provider's CA admits its token.
+func TestRunWithRootCAs(t *testing.T) {
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	clk := clocktest.New(epoch())
+	ctx := t.Context()
+	ca, err := pki.NewCA(pki.CAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := ca.Server("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := leaf.ServerTLS(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp, err := mockidp.Start(context.WithoutCancel(ctx), mockidp.Config{TLS: conf, Now: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idp.Close() })
+	b, err := os.ReadFile(f.bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, f.bundle, string(b)+"  policies:\n    - name: people\n---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: people\nspec:\n  type: auth.jwt\n"+
+		"  config:\n    issuers:\n      - issuer: "+idp.Issuer()+"\n        jwksUrl: "+idp.JWKSURL()+"\n        audiences: [shop]\n")
+	token, err := idp.Mint(mockidp.ES256, map[string]any{"aud": "shop", "sub": "ann"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, host string
+		roots      *x509.CertPool
+		admits     bool
+	}{
+		{"the provider's CA", "127.0.0.4", ca.Pool(), true},
+		{"another CA", "127.0.0.5", x509.NewCertPool(), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := f.env(map[string]string{setting.EnvDataDir: filepath.Join(t.TempDir(), "data")})
+			n := &testNode{t: t, clk: clk, logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
+			nctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			n.cancel = cancel
+			go func() {
+				defer close(n.exited)
+				n.code = RunWith(nctx, nil, n.logs, n.stderr, Options{
+					Clock: clk, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }, Hosts: []string{tt.host}, RootCAs: tt.roots, Embedded: true,
+				})
+			}()
+			t.Cleanup(func() { n.stop() })
+			ask := func(token string) int {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(tt.host, strconv.Itoa(f.webPort))+"/a", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				resp, err := client().Do(req)
+				if err != nil {
+					return 0
+				}
+				defer func() { _ = resp.Body.Close() }()
+				return resp.StatusCode
+			}
+			n.eventually("the Node to serve", func() bool { return ask("none") == http.StatusUnauthorized })
+			if tt.admits {
+				n.eventually("the token to be admitted", func() bool { return ask(token) == http.StatusOK })
+				return
+			}
+			n.still("the failed fetch of the keys logged", func() bool {
+				ask(token)
+				return strings.Contains(n.logs.String(), "certificate signed by unknown authority")
+			})
+			if code := ask(token); code == http.StatusOK {
+				t.Error("a Node that does not trust the identity provider's CA admits its token")
+			}
+		})
 	}
 }
 
