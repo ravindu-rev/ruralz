@@ -18,7 +18,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -261,11 +260,7 @@ func (d *deployment) hire(t *testing.T) {
 	t.Helper()
 	file := filepath.Join(d.replicas[0].dir, "bootstrap-credential")
 	d.clk.until(t, "the bootstrap credential", 0, func() bool { return exists(file) && d.replicas[0].ready() })
-	b, err := os.ReadFile(file) //nolint:gosec // G304: a file of the replica's data directory.
-	if err != nil {
-		t.Fatal(err)
-	}
-	credential := map[string]string{"Authorization": "Bearer " + strings.TrimSpace(string(b))}
+	credential := map[string]string{"Authorization": "Bearer " + strings.TrimSpace(string(readFile(t, file)))}
 	first := func() map[string]string { return credential }
 	d.staff.root = d.account(t, first, "root", access.RoleAdmin)
 	d.staff.sec = d.account(t, first, "sec", access.RoleSecurityAdmin)
@@ -294,7 +289,7 @@ func (d *deployment) equip(t *testing.T) {
 		if err := json.Unmarshal(out.body, &v); err != nil {
 			t.Fatal(err)
 		}
-		p.tokenFile = filepath.Join(t.TempDir(), p.name+".token")
+		p.tokenFile = filepath.Join(d.owner.TempDir(), p.name+".token")
 		writeFile(t, p.tokenFile, v.Token+"\n")
 	}
 }
@@ -302,11 +297,7 @@ func (d *deployment) equip(t *testing.T) {
 // bearer returns the header of the person's API token.
 func (p *person) bearer(t *testing.T) map[string]string {
 	t.Helper()
-	b, err := os.ReadFile(p.tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return map[string]string{"Authorization": "Bearer " + strings.TrimSpace(string(b))}
+	return map[string]string{"Authorization": "Bearer " + strings.TrimSpace(string(readFile(t, p.tokenFile)))}
 }
 
 // try calls the REST API with the person's token, with a TOTP code when it

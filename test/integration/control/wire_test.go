@@ -71,7 +71,9 @@ func (m message) String() string {
 type stream struct {
 	number        int
 	replica, node string
-	began         time.Time
+	// serial is the serial number of the Node's certificate.
+	serial string
+	began  time.Time
 	// ended is when the replica ended it, zero before, and status what it
 	// answered the Node: the gRPC status, a space and the message, whose
 	// first word is the RZ code of a refusal.
@@ -131,7 +133,7 @@ func (x *tap) wrap(replica *replica) func(http.Handler) http.Handler {
 func (x *tap) open(replica string, r *http.Request) *stream {
 	s := &stream{replica: replica, began: x.clk.Now()}
 	if p, err := controlstream.PeerOf(r); err == nil {
-		s.node = p.NodeID
+		s.node, s.serial = p.NodeID, p.Certificate.SerialNumber.Text(16)
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -261,14 +263,24 @@ func isRevision(m message) bool { return isSnapshot(m) || isDelta(m) }
 // else names no digest.
 func isAnswer(m message) bool { return isNack(m) || m.up.GetAck().GetDigest() != "" }
 
+// answerTimeout is how long a replica waits for the answer to a message
+// before it sends what the Node is owed again.
+const answerTimeout = 60 * time.Second
+
 // checkAnswers checks that no replica let a Node owe more answers than the
 // protocol allows: one of a configuration message, whose Snapshot goes out
-// in chunks of one nonce, and one of a RevocationUpdate.
+// in chunks of one nonce, and one of a RevocationUpdate, each until its
+// answer is overdue.
 func (x *tap) checkAnswers(t *testing.T) {
 	t.Helper()
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	type owed struct{ configuration, revocations string }
+	type window struct {
+		nonce string
+		since time.Time
+	}
+	type owed struct{ configuration, revocations window }
+	full := func(w window, m message) bool { return w.nonce != "" && m.at.Sub(w.since) < answerTimeout }
 	of := map[int]*owed{}
 	for _, m := range x.seen {
 		o := of[m.stream]
@@ -280,20 +292,22 @@ func (x *tap) checkAnswers(t *testing.T) {
 		revocations := string(m.down.GetRevocationUpdate().GetNonce())
 		answered := string(m.up.GetAck().GetNonce()) + string(m.up.GetNack().GetNonce())
 		switch {
+		case configuration != "" && configuration == o.configuration.nonce:
+			o.configuration.since = m.at
 		case configuration != "":
-			if o.configuration != "" && o.configuration != configuration {
+			if full(o.configuration, m) {
 				t.Errorf("replica %s sent Node %s a second configuration message at %s before the answer to the first", m.replica, m.node, m.at)
 			}
-			o.configuration = configuration
+			o.configuration = window{configuration, m.at}
 		case revocations != "":
-			if o.revocations != "" {
+			if full(o.revocations, m) {
 				t.Errorf("replica %s sent Node %s a second RevocationUpdate at %s before the answer to the first", m.replica, m.node, m.at)
 			}
-			o.revocations = revocations
-		case answered != "" && answered == o.configuration:
-			o.configuration = ""
-		case answered != "" && answered == o.revocations:
-			o.revocations = ""
+			o.revocations = window{revocations, m.at}
+		case answered != "" && answered == o.configuration.nonce:
+			o.configuration = window{}
+		case answered != "" && answered == o.revocations.nonce:
+			o.revocations = window{}
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -260,6 +261,7 @@ func (n *node) start(t *testing.T) {
 		Clock:     n.s.clk,
 		LookupEnv: func(k string) (string, bool) { v, ok := n.env[k]; return v, ok },
 		Hosts:     []string{n.host},
+		RootCAs:   n.s.nodeCAs,
 		Embedded:  true,
 	}
 	go func() { exit <- gateway.RunWith(ctx, nil, n.log, n.log, o) }()
@@ -298,6 +300,31 @@ func (n *node) id() string {
 	_ = json.Unmarshal(b, &v)
 	return v.NodeID
 }
+
+// certificate returns the certificate of the Node's identity with its key,
+// as the Node presents it.
+func (n *node) certificate(t *testing.T) *tls.Certificate {
+	t.Helper()
+	var v struct {
+		PrivateKey       []byte   `json:"privateKey"`
+		CertificateChain [][]byte `json:"certificateChain"`
+	}
+	if err := json.Unmarshal(readFile(t, filepath.Join(n.dir, filepath.FromSlash(nodedir.IdentityFile))), &v); err != nil || len(v.CertificateChain) == 0 {
+		t.Fatalf("the identity of Node %s holds no certificate: %v", n.name, err)
+	}
+	key, err := x509.ParsePKCS8PrivateKey(v.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(v.CertificateChain[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Certificate{Certificate: v.CertificateChain, PrivateKey: key, Leaf: leaf}
+}
+
+// serial returns the serial number of a certificate in hex.
+func serial(c *tls.Certificate) string { return c.Leaf.SerialNumber.Text(16) }
 
 // admin gets path of the Node's admin port.
 func (n *node) admin(path string) (int, string) {
@@ -401,6 +428,16 @@ func writeFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// readFile reads a file of the test.
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path) //nolint:gosec // G304: a file of the test.
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // exists reports whether a file is there.

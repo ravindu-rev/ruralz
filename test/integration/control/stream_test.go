@@ -6,6 +6,7 @@
 package control_test
 
 import (
+	"bytes"
 	"crypto/tls"
 	"net/http"
 	"os"
@@ -38,11 +39,44 @@ func TestStreams(t *testing.T) {
 	t.Run("a stale nonce", func(t *testing.T) { staleNonce(t, d) })
 	t.Run("a replica that drains", func(t *testing.T) { drainedReplica(t, d) })
 	t.Run("the replica that holds an Ack dies", func(t *testing.T) { lostAck(t, d) })
+	t.Run("an assignment of a deposed leader", func(t *testing.T) { deposedLeader(t, d) })
 }
 
 // taken is how a stream ends that a newer one of its node.id replaced: the
 // gRPC status AlreadyExists with the code.
 const taken = "6 RZ-CP-002"
+
+// knock opens a stream with a certificate, an empty one for none, on a ready
+// replica, as Node n does, and returns the RZ code it ends with, "" when the
+// replica admits it.
+func (d *deployment) knock(t *testing.T, n *node, certificate *tls.Certificate) string {
+	t.Helper()
+	token, err := enrolltoken.Parse(strings.TrimSpace(string(readFile(t, n.tokenFile))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := d.streams()
+	d.turn++
+	client, err := controlstream.NewClient(controlstream.ClientOptions{
+		Address: ready[d.turn%len(ready)], ServerCAs: func() []string { return []string{token.ServerCA} },
+		Certificate: func() (*tls.Certificate, error) { return certificate, nil }, Clock: d.clk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.clk.run(t, "a stream as Node "+n.name, func() {
+		var st controlstream.ClientStream
+		if st, err = client.Open(t.Context(), &controlv1.Hello{BinaryVersion: "0.2.0"}); err == nil {
+			_, err = st.Receive()
+			st.Close()
+		}
+	})
+	code, coded := errcode.CodeOf(err)
+	if err != nil && !coded {
+		t.Fatalf("a stream as Node %s: %v", n.name, err)
+	}
+	return code
+}
 
 // helloToDrain: a stream begins with a Hello and a Heartbeat, which gets
 // its reply although nothing is there to deliver; one without a client
@@ -67,30 +101,8 @@ func helloToDrain(t *testing.T, d *deployment) {
 		t.Errorf("the Hello says %v, want the Revision and the assignment the Node has", h)
 	}
 
-	b, err := os.ReadFile(n.tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := enrolltoken.Parse(strings.TrimSpace(string(b)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := controlstream.NewClient(controlstream.ClientOptions{
-		Address: d.streams()[0], ServerCAs: func() []string { return []string{token.ServerCA} },
-		Certificate: func() (*tls.Certificate, error) { return &tls.Certificate{}, nil }, Clock: d.clk,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.clk.run(t, "a stream without a certificate", func() {
-		var st controlstream.ClientStream
-		if st, err = client.Open(t.Context(), &controlv1.Hello{BinaryVersion: "0.2.0"}); err == nil {
-			_, err = st.Receive()
-			st.Close()
-		}
-	})
-	if code, _ := errcode.CodeOf(err); code != controlstream.CodeIdentity {
-		t.Errorf("a stream without a certificate ended with %v, want RZ-CP-003", err)
+	if code := d.knock(t, n, &tls.Certificate{}); code != controlstream.CodeIdentity {
+		t.Errorf("a stream without a certificate ended with %q, want %s", code, controlstream.CodeIdentity)
 	}
 
 	n.stop(t)
@@ -324,4 +336,63 @@ func lostAck(t *testing.T, d *deployment) {
 		})
 	}
 	c.stop(t)
+}
+
+// deposedLeader: what a leader signed before another one took over is below
+// what the Node accepted since. A Node that is sent it again refuses it by
+// its sequence alone, with RZ-CFG-033 and as transient, since a replica that
+// is behind may send it, and nothing changes for it anywhere.
+func deposedLeader(t *testing.T, d *deployment) {
+	c := d.newCluster("deposed", "")
+	c.release(t, "r1")
+	n := c.start(t, 1)[0]
+	earlier := d.tap.since(0, of(n.id(), isSnapshot))[0]
+	deposed := d.leader(t)
+	deposed.stop(t)
+	next := d.leader(t)
+	digest := c.release(t, "r2")
+	c.reaches(t, digest, "complete")
+	d.refusesFence(t, n, earlier)
+	d.clk.holds(t, "the Node to go on with what the next leader signed", 30*time.Second, func() bool {
+		v := d.view(t, n.id())
+		return serve(c.nodes, "r2") && v.Status.Acked.Digest == digest && v.Status.Nack == nil && v.State != "quarantined"
+	})
+	if got := next.metrics().Sum(catalog.ControlNacksTotal, promtext.L("cluster", c.name)); got != 0 {
+		t.Errorf("%s = %v for a message %s never sent, want 0", catalog.ControlNacksTotal, got, next.name)
+	}
+	deposed.start(t)
+	d.clk.until(t, deposed.name+" to be back", 0, deposed.ready)
+	c.stop(t)
+}
+
+// refusesFence has a Snapshot of before follow the next HeartbeatReply of a
+// Node, under a nonce of its own, and checks that the Node refuses its
+// assignment as one that is over.
+func (d *deployment) refusesFence(t *testing.T, n *node, earlier message) {
+	t.Helper()
+	nonce, err := controlstream.NewNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := proto.CloneOf(earlier.down)
+	again.GetSnapshot().Nonce = nonce
+	id, mark := n.id(), d.tap.mark()
+	var sent atomic.Bool
+	d.tap.inject(func(m message) ([]proto.Message, bool) {
+		if m.node != id || !isReply(m) || sent.Swap(true) {
+			return nil, false
+		}
+		return []proto.Message{m.down, again}, true
+	})
+	defer d.tap.inject(nil)
+	var answers []message
+	d.clk.until(t, "Node "+n.name+" to answer "+earlier.String(), 0, func() bool {
+		answers = d.tap.since(mark, of(id, func(m message) bool {
+			return bytes.Equal(m.up.GetAck().GetNonce(), nonce) || bytes.Equal(m.up.GetNack().GetNonce(), nonce)
+		}))
+		return len(answers) > 0
+	})
+	if nack := answers[0].up.GetNack(); nack.GetCode() != "RZ-CFG-033" || nack.GetClass() != controlv1.NackClass_NACK_CLASS_TRANSIENT {
+		t.Errorf("Node %s answered %v with %v, want a transient RZ-CFG-033", n.name, earlier, answers[0])
+	}
 }

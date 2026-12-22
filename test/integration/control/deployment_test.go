@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
+	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/gitserver"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
@@ -32,8 +32,12 @@ import (
 // the clock, the forge, the trust root's offline host, the operators'
 // certificate authority, the Upstreams, and the ports of the Nodes.
 type site struct {
-	clk *driver
-	tap *tap
+	// owner is the test the site is of. Its end takes away the files and
+	// listeners of what is set up here, which the end of a subtest would take
+	// from the next one.
+	owner *testing.T
+	clk   *driver
+	tap   *tap
 
 	forge *gitserver.Server
 	repo  *gitserver.Repo
@@ -48,8 +52,13 @@ type site struct {
 	webPort, adminPort int
 	// orders answers every request with 200, and broken with 503.
 	orders, broken *mockup.Server
-	// registryCAs verify the registries of registries[].
-	registryCAs *x509.CertPool
+	// registryCAs verify the registries of registries[], and nodeCAs what the
+	// Nodes call.
+	registryCAs, nodeCAs *x509.CertPool
+	// nodeEnv are variables of every Node beside those of its own, and
+	// listeners is a listener of the Bundle's Gateway beside the first.
+	nodeEnv   map[string]string
+	listeners string
 	// deployments are those of Ruralz Control that were set up here, and
 	// nodes the Nodes.
 	deployments []*deployment
@@ -60,23 +69,29 @@ type site struct {
 // and public halves.
 type trustRoot struct{ private, public string }
 
+// newTrustRoot makes a trust root.
+func newTrustRoot(t *testing.T) trustRoot {
+	t.Helper()
+	dir, key := t.TempDir(), signingtest.NewKey(t)
+	r := trustRoot{private: filepath.Join(dir, "root.key"), public: filepath.Join(dir, "root.pub")}
+	writeFile(t, r.private, string(key.PKCS8PEM(t)))
+	writeFile(t, r.public, string(key.PublicKeyPEM(t)))
+	return r
+}
+
 // newSite prepares a site.
 func newSite(t *testing.T) *site {
 	t.Helper()
 	dir := t.TempDir()
 	s := &site{
-		clk: newDriver(t), forge: gitserver.Start(t, gitserver.Options{User: "ci", Token: "t0ken"}),
+		owner: t, clk: newDriver(t), forge: gitserver.Start(t, gitserver.Options{User: "ci", Token: "t0ken"}),
 		apiCAFile: filepath.Join(dir, "api-ca.pem"), webhookSecret: "It's a Secret to Everybody",
-		webhookSecretFile: filepath.Join(dir, "webhook-secret"), adminToken: filepath.Join(dir, "admin-token"),
-		root:    trustRoot{private: filepath.Join(dir, "root.key"), public: filepath.Join(dir, "root.pub")},
+		webhookSecretFile: filepath.Join(dir, "webhook-secret"), adminToken: filepath.Join(dir, "admin-token"), root: newTrustRoot(t),
 		webPort: proc.FreePort(t), adminPort: proc.FreePort(t),
 		orders: upstream(t, "orders", http.StatusOK), broken: upstream(t, "broken", http.StatusServiceUnavailable),
 	}
 	s.tap = &tap{clk: s.clk}
 	s.repo = s.forge.Create("shop")
-	key := signingtest.NewKey(t)
-	writeFile(t, s.root.private, string(key.PKCS8PEM(t)))
-	writeFile(t, s.root.public, string(key.PublicKeyPEM(t)))
 	writeFile(t, s.webhookSecretFile, s.webhookSecret+"\n")
 	writeFile(t, s.adminToken, operatorToken+"\n")
 	from, until := epoch().Add(-time.Hour), epoch().AddDate(1, 0, 0)
@@ -163,6 +178,9 @@ type deployment struct {
 	// deployment has, bundles the git.bundles[] of it.
 	more    string
 	bundles []binding
+	// kekFile holds the key-encryption key, under which the Control Store
+	// keeps the deployment's other keys.
+	kekFile string
 }
 
 // binding binds an Environment to a directory of the repository that holds
@@ -172,9 +190,9 @@ type binding struct{ directory, environment string }
 // newDeployment returns a deployment of three replicas, none started.
 func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding) *deployment {
 	t.Helper()
-	d := &deployment{site: s, name: name, more: more, bundles: bundles}
+	d := &deployment{site: s, name: name, more: more, bundles: bundles, kekFile: filepath.Join(s.owner.TempDir(), "kek")}
 	for i := range 3 {
-		dir := t.TempDir()
+		dir := s.owner.TempDir()
 		r := &replica{
 			d: d, name: fmt.Sprintf("%s-%d", name, i+1), dir: filepath.Join(dir, "data"), config: filepath.Join(dir, "ruralz-control.yaml"),
 			log: &logBuffer{}, link: newLink(), ports: map[int]int{},
@@ -187,23 +205,22 @@ func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding
 	}
 	kek := make([]byte, keys.KEKSize)
 	_, _ = rand.Read(kek)
-	kekFile := filepath.Join(t.TempDir(), "kek")
-	writeFile(t, kekFile, string(kek))
-	d.configure(t, kekFile)
+	writeFile(t, d.kekFile, string(kek))
+	d.configure(t)
 	s.deployments = append(s.deployments, d)
 	return d
 }
 
 // configure writes the process configuration of every replica.
-func (d *deployment) configure(t *testing.T, kekFile string) {
+func (d *deployment) configure(t *testing.T) {
 	t.Helper()
-	repository := fmt.Sprintf("url: %q, credentialsFile: %s, caFile: %s", d.forge.URL("shop"), d.forge.CredentialsFile(t), d.forge.CAFile(t))
+	repository := fmt.Sprintf("url: %q, credentialsFile: %s, caFile: %s", d.forge.URL("shop"), d.forge.CredentialsFile(d.owner), d.forge.CAFile(d.owner))
 	bound := []string{}
 	for _, b := range d.bundles {
 		bound = append(bound, fmt.Sprintf("{%s, directory: %s, environments: [%s]}", repository, b.directory, b.environment))
 	}
 	body := strings.Join([]string{
-		"keyEncryptionKeyFile: " + kekFile,
+		"keyEncryptionKeyFile: " + d.kekFile,
 		"trust: {rootKeyFile: " + d.root.public + "}",
 		"api: {tlsCertFile: " + d.apiCert + ", tlsKeyFile: " + d.apiKey + "}",
 		"git: {" + repository + ", bundles: [" + strings.Join(bound, ", ") + "]}",
@@ -237,7 +254,10 @@ func (s *site) bringUp(t *testing.T, name, more string, bundles ...binding) *dep
 
 // trustView is what the suite reads of GET /api/v1/trust.
 type trustView struct {
-	StoreEpoch    time.Time       `json:"storeEpoch"`
+	StoreEpoch time.Time `json:"storeEpoch"`
+	AnchorSet  struct {
+		Version time.Time `json:"version"`
+	} `json:"anchorSet"`
 	NextAnchorSet json.RawMessage `json:"nextAnchorSet"`
 	ActiveKeyID   string          `json:"activeKeyId"`
 	OnlineKeys    []struct {
@@ -255,25 +275,53 @@ func (d *deployment) trust(t *testing.T) trustView {
 }
 
 // anchor has the holder of the trust root sign the anchor set the
-// deployment asks for, and a security-admin upload it.
-func (d *deployment) anchor(t *testing.T) {
+// deployment asks for, with the changes they make to it, and a
+// security-admin upload it.
+func (d *deployment) anchor(t *testing.T, changes ...func(*signed.UnsignedAnchorSet)) {
 	t.Helper()
-	var next json.RawMessage
+	var next []byte
 	d.clk.until(t, "an anchor set to sign", 0, func() bool {
 		v := d.trust(t)
 		next = v.NextAnchorSet
 		return len(next) > 0 && len(v.OnlineKeys) > 0
 	})
-	d.clk.walk(time.Second)
-	dir := t.TempDir()
-	unsigned, signed := filepath.Join(dir, "anchor-set.json"), filepath.Join(dir, "anchor-set.signed.json")
-	writeFile(t, unsigned, string(next))
-	d.must(t, nil, nil, "trust", "sign", unsigned, "--root-key-file", d.root.private, "--output-file", signed)
-	b, err := os.ReadFile(signed) //nolint:gosec // G304: a file of the test.
-	if err != nil {
-		t.Fatal(err)
+	for _, change := range changes {
+		var set signed.UnsignedAnchorSet
+		err := json.Unmarshal(next, &set)
+		if err == nil {
+			change(&set)
+			next, err = json.Marshal(set)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	d.staff.sec.call(t, http.MethodPost, "/api/v1/trust/anchor-sets", b, nil)
+	d.clk.walk(time.Second)
+	d.staff.sec.call(t, http.MethodPost, "/api/v1/trust/anchor-sets", readFile(t, d.rootSigns(t, next)), nil)
+}
+
+// rootSigns has the holder of the trust root sign an object on its offline
+// host with ruralz trust sign, and returns the file of its Signed form.
+func (d *deployment) rootSigns(t *testing.T, unsigned []byte) string {
+	t.Helper()
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "unsigned.json"), filepath.Join(dir, "signed.json")
+	writeFile(t, in, string(unsigned))
+	d.must(t, nil, nil, "trust", "sign", in, "--root-key-file", d.root.private, "--output-file", out)
+	return out
+}
+
+// retires waits until the deployment no longer holds an online key.
+func (d *deployment) retires(t *testing.T, key string) {
+	t.Helper()
+	d.clk.until(t, "the online key "+key+" to retire", 0, func() bool {
+		for _, k := range d.trust(t).OnlineKeys {
+			if k.KeyID == key {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // member is a replica as GET /api/v1/replicas lists it.

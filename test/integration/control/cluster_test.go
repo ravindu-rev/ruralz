@@ -33,14 +33,18 @@ const releaseHeader = "X-Release"
 // of /orders, and RELEASE what its answers name. more are documents of a
 // case.
 func (s *site) bundle(more ...string) string {
+	listeners := fmt.Sprintf("{name: web, protocol: http, port: %d}", s.webPort)
+	if s.listeners != "" {
+		listeners += ", " + s.listeners
+	}
 	return strings.Join(append([]string{
 		fmt.Sprintf(`apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata: {name: shop}
 spec:
   admin: {port: %d}
-  listeners: [{name: web, protocol: http, port: %d}]
-`, s.adminPort, s.webPort),
+  listeners: [%s]
+`, s.adminPort, listeners),
 		`apiVersion: ruralz/v1alpha1
 kind: Upstream
 metadata: {name: orders}
@@ -223,7 +227,7 @@ func (c *cluster) reaches(t *testing.T, digest, state string) rolloutView {
 func (c *cluster) newNode(t *testing.T) *node {
 	t.Helper()
 	s := c.d.site
-	dir := t.TempDir()
+	dir := s.owner.TempDir()
 	// A Node serves on an address of its own: the pid keeps the addresses
 	// of two runs of the suite on one machine apart.
 	i, pid := len(s.nodes)+1, os.Getpid()
@@ -231,9 +235,10 @@ func (c *cluster) newNode(t *testing.T) *node {
 		s: s, name: fmt.Sprintf("%s-%d", c.name, len(c.nodes)+1), host: fmt.Sprintf("127.%d.%d.%d", 16+pid/250%200, 1+pid%250, i),
 		dir: filepath.Join(dir, "data"), cluster: c.name, tokenFile: filepath.Join(dir, "enrollment-token"), log: &logBuffer{},
 	}
-	n.front = newFront(t, c.d.streams)
+	n.front = newFront(s.owner, c.d.streams)
 	n.front.next = len(c.nodes)
 	n.env = nodeEnv(n.dir, n.front.address(), s.adminToken, n.tokenFile)
+	maps.Copy(n.env, s.nodeEnv)
 	c.mint(t, n.tokenFile)
 	s.nodes, c.nodes = append(s.nodes, n), append(c.nodes, n)
 	return n

@@ -7,7 +7,10 @@ package control_test
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -24,13 +27,14 @@ import (
 // (docs/architecture/04-control-plane-and-gitops.md "Control Stream").
 func TestDelivery(t *testing.T) {
 	s := newSite(t)
-	d := s.bringUp(t, "shop", "", binding{directory: "bundles/first", environment: "first"})
+	d := s.bringUp(t, "shop", "", binding{directory: "bundles/first", environment: "first"}, binding{directory: "bundles/large", environment: "large"})
 	t.Run("the first Revision", func(t *testing.T) { firstRevision(t, d) })
 	s.commit(t, map[string]string{"bundle/ruralz.yaml": s.bundle()}, "Add the Bundle")
 	t.Run("a Delta of what changed", func(t *testing.T) { deltaOfChanges(t, d) })
 	t.Run("a Snapshot over an unknown base", func(t *testing.T) { unknownBase(t, d) })
 	t.Run("a Delta that does not patch", func(t *testing.T) { spoiledDelta(t, d) })
 	t.Run("a signature made while away", func(t *testing.T) { signedWhileAway(t, d) })
+	t.Run("a Revision of several chunks", func(t *testing.T) { severalChunks(t, d) })
 }
 
 // firstRevision: a Node that enrolls before its Environment has a Revision
@@ -233,13 +237,56 @@ func signedWhileAway(t *testing.T, d *deployment) {
 	if got := n.metrics().Sum(catalog.ConfigActivationsTotal, nil); got != activations {
 		t.Errorf("%s went from %v to %v for a new signature", catalog.ConfigActivationsTotal, activations, got)
 	}
-	d.clk.until(t, "the old key to retire", 0, func() bool {
-		for _, k := range d.trust(t).OnlineKeys {
-			if k.KeyID == old {
-				return k.State == "retired"
-			}
+	d.retires(t, old)
+	c.stop(t)
+}
+
+// severalChunks: a Revision of thousands of Routes takes more than one
+// message of a Snapshot and reaches the Node whole, the last Route
+// included; a change of one Route then reaches it as a Delta of that Route
+// alone.
+func severalChunks(t *testing.T, d *deployment) {
+	const routes = 6000
+	bundle := func(changed string) map[string]string {
+		var b strings.Builder
+		route := func(name, prefix string) {
+			fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s, labels: {team: %s}}\nspec: {match: {path: {prefix: %s}}, upstreams: [{name: orders}]}\n",
+				name, strings.Repeat("x", 60), prefix)
 		}
-		return true
-	})
+		for i := range routes {
+			route(fmt.Sprintf("r%d", i), fmt.Sprintf("/r%d", i))
+		}
+		route("changed", changed)
+		return map[string]string{"bundles/large/ruralz.yaml": d.bundle() + b.String()}
+	}
+	c := d.newCluster("large", "")
+	c.publish(t, "Add thousands of Routes", bundle("/before"))
+	mark := d.tap.mark()
+	n := c.start(t, 1)[0]
+	sent, size := d.tap.since(mark, of(n.id(), isRevision)), 0
+	for _, m := range sent {
+		s := m.down.GetSnapshot()
+		if s == nil || !bytes.Equal(s.GetNonce(), sent[0].down.GetSnapshot().GetNonce()) || s.GetOffset() != uint64(size) { //nolint:gosec // G115: a size is not negative.
+			t.Fatalf("the Node was sent %v, want the chunks of one Snapshot in order", sent)
+		}
+		size += len(s.GetChunk())
+	}
+	if len(sent) < 2 || sent[0].down.GetSnapshot().GetTotalBytes() != uint64(size) { //nolint:gosec // G115: a size is not negative.
+		t.Errorf("the Snapshot took %d messages of %d bytes, want more than one and every byte", len(sent), size)
+	}
+	status := func(path string) int { return n.request(path).status }
+	if got := []int{status(fmt.Sprintf("/r%d", routes-1)), status("/before"), status("/after")}; !slices.Equal(got, []int{http.StatusOK, http.StatusOK, http.StatusNotFound}) {
+		t.Errorf("the Node answers the last Route, the one that changes and the one to come with %v", got)
+	}
+
+	mark = d.tap.mark()
+	c.reaches(t, c.publish(t, "Change one of the Routes", bundle("/after")), "complete")
+	if got := []int{status(fmt.Sprintf("/r%d", routes-1)), status("/before"), status("/after")}; !slices.Equal(got, []int{http.StatusOK, http.StatusNotFound, http.StatusOK}) {
+		t.Errorf("the Node answers the last Route, the one that changed and its new path with %v", got)
+	}
+	sent = d.tap.since(mark, of(n.id(), isRevision))
+	if len(sent) != 1 || len(sent[0].down.GetDelta().GetOps()) != 1 || sent[0].down.GetDelta().GetOps()[0].GetName() != "changed" {
+		t.Errorf("the Node was sent %v, want a Delta of the Route that changed", sent)
+	}
 	c.stop(t)
 }
