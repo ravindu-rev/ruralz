@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -36,6 +37,34 @@ type message struct {
 	// nil.
 	up   *controlv1.StreamRequest
 	down *controlv1.StreamResponse
+}
+
+// String says what the message is, for the text of a failure.
+func (m message) String() string {
+	what := ""
+	switch {
+	case isHello(m):
+		h := m.up.GetHello()
+		what = fmt.Sprintf("Hello(active %.14s, sequence %d)", h.GetActiveDigest(), h.GetAssignmentSeq())
+	case isAck(m):
+		a := m.up.GetAck()
+		what = fmt.Sprintf("Ack(%.14s, sequence %d)", a.GetDigest(), a.GetAssignmentSeq())
+	case isNack(m):
+		n := m.up.GetNack()
+		what = fmt.Sprintf("Nack(%.14s, %s, %s: %s)", n.GetDigest(), n.GetCode(), n.GetClass(), n.GetDetail())
+	case isHeartbeat(m):
+		h := m.up.GetHeartbeat()
+		what = fmt.Sprintf("Heartbeat(active %.14s, ready %t, draining %t)", h.GetActiveDigest(), h.GetReady(), h.GetDraining())
+	case m.up != nil:
+		what = fmt.Sprintf("%T", m.up.GetMessage())
+	case isSnapshot(m):
+		what = fmt.Sprintf("Snapshot(%d of %d bytes)", len(m.down.GetSnapshot().GetChunk()), m.down.GetSnapshot().GetTotalBytes())
+	case isDelta(m):
+		what = fmt.Sprintf("Delta(from %.14s, %d ops)", m.down.GetDelta().GetBaseDigest(), len(m.down.GetDelta().GetOps()))
+	default:
+		what = fmt.Sprintf("%T", m.down.GetMessage())
+	}
+	return fmt.Sprintf("%s %s on stream %d of %s", m.at.Format("15:04:05.000"), what, m.stream, m.replica)
 }
 
 // stream is one Stream call the tap saw.
@@ -217,6 +246,13 @@ func isTrust(m message) bool      { return m.down.GetTrustUpdate() != nil }
 func isRevocation(m message) bool { return m.down.GetRevocationUpdate() != nil }
 func isReconnect(m message) bool  { return m.down.GetReconnect() != nil }
 func isRenewal(m message) bool    { return m.down.GetRenewResponse() != nil }
+
+// isRevision picks the messages that carry an assignment of a Revision.
+func isRevision(m message) bool { return isSnapshot(m) || isDelta(m) }
+
+// isAnswer picks the answers of a Node to an assignment: an Ack of anything
+// else names no digest.
+func isAnswer(m message) bool { return isNack(m) || m.up.GetAck().GetDigest() != "" }
 
 // checkAnswers checks that no replica let a Node owe more answers than the
 // protocol allows: one of a configuration message, whose Snapshot goes out

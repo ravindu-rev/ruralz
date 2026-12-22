@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/control"
 	"github.com/ravindu-rev/ruralz/internal/testkit/gitserver"
 )
 
@@ -183,8 +184,11 @@ type rolloutView struct {
 	Dispatched int       `json:"dispatched"`
 	Code       string    `json:"code"`
 	Reason     string    `json:"reason"`
-	Held       *struct {
-		ApprovedBy string `json:"approvedBy"`
+	Revert     *struct {
+		By string `json:"by"`
+	} `json:"revert"`
+	Held *struct {
+		Needs int `json:"needs"`
 	} `json:"held"`
 }
 
@@ -228,6 +232,7 @@ func (c *cluster) newNode(t *testing.T) *node {
 		dir: filepath.Join(dir, "data"), cluster: c.name, tokenFile: filepath.Join(dir, "enrollment-token"), log: &logBuffer{},
 	}
 	n.front = newFront(t, c.d.streams)
+	n.front.next = len(c.nodes)
 	n.env = nodeEnv(n.dir, n.front.address(), s.adminToken, n.tokenFile)
 	c.mint(t, n.tokenFile)
 	s.nodes, c.nodes = append(s.nodes, n), append(c.nodes, n)
@@ -240,6 +245,30 @@ func (c *cluster) mint(t *testing.T, file string) {
 	t.Helper()
 	sec := c.d.staff.sec
 	c.d.must(t, nil, nil, append([]string{"node", "token", "--cluster", c.name, "--output-file", file}, sec.as(t)...)...)
+}
+
+// leave cuts the Node off from Ruralz Control: its stream ends, and its load
+// balancer has no replica left for it.
+func (n *node) leave() {
+	n.pin()
+	n.front.hangUp()
+}
+
+// back has the Node's load balancer send it to the ready replicas of a
+// deployment.
+func (n *node) back(d *deployment) { n.front.aim(d.streams) }
+
+// pin has the Node's load balancer send it to one replica alone, for its
+// next connection; none leaves the connections it has and finds nobody for
+// the next.
+func (n *node) pin(to ...*replica) {
+	n.front.aim(func() []string {
+		var out []string
+		for _, r := range to {
+			out = append(out, r.address(control.PortStream))
+		}
+		return out
+	})
 }
 
 // start starts count new Nodes of the Cluster and waits until each serves.
@@ -288,19 +317,21 @@ type nodeView struct {
 	CertificateNotAfter time.Time `json:"certificateNotAfter"`
 	RevokedAt           time.Time `json:"revokedAt"`
 	Status              struct {
-		Replica          string    `json:"replica"`
-		Connected        bool      `json:"connected"`
-		LastSeen         time.Time `json:"lastSeen"`
-		Ready            bool      `json:"ready"`
-		Draining         bool      `json:"draining"`
-		ActiveDigest     string    `json:"activeDigest"`
-		LKGDigest        string    `json:"lkgDigest"`
-		AnchorSetVersion time.Time `json:"anchorSetVersion"`
-		RevocationSeq    uint64    `json:"revocationSeq"`
-		Delivery         string    `json:"delivery"`
-		Owed             fence     `json:"owed"`
-		Acked            fence     `json:"acked"`
-		Nack             *struct {
+		Replica            string    `json:"replica"`
+		Connected          bool      `json:"connected"`
+		LastSeen           time.Time `json:"lastSeen"`
+		Ready              bool      `json:"ready"`
+		Draining           bool      `json:"draining"`
+		ActiveDigest       string    `json:"activeDigest"`
+		ActiveSigningKeyID string    `json:"activeSigningKeyId"`
+		LKGDigest          string    `json:"lkgDigest"`
+		LKGSigningKeyID    string    `json:"lkgSigningKeyId"`
+		AnchorSetVersion   time.Time `json:"anchorSetVersion"`
+		RevocationSeq      uint64    `json:"revocationSeq"`
+		Delivery           string    `json:"delivery"`
+		Owed               fence     `json:"owed"`
+		Acked              fence     `json:"acked"`
+		Nack               *struct {
 			Assignment    fence  `json:"assignment"`
 			Code          string `json:"code"`
 			Deterministic bool   `json:"deterministic"`
