@@ -110,6 +110,7 @@ func runnablePaths() [][]string {
 		{"bundle", "validate"},
 		{"completion"},
 		{"control", "backup"},
+		{"control", "confirm"},
 		{"control", "finalize"},
 		{"control", "join"},
 		{"control", "restore"},

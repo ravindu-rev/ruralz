@@ -11,6 +11,7 @@ Commands:
   bundle validate   Offline validation, source-mapped diagnostics
   completion        Shell completion script
   control backup    Snapshot the Control Store and Node revocation list
+  control confirm   Confirm the restore hold
   control finalize  Finalize a Ruralz Control upgrade
   control join      Get a new replica's peer certificate
   control restore   Restore into an empty deployment

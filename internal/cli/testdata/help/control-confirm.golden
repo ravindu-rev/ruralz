@@ -1,0 +1,16 @@
+Usage: ruralz control confirm [FLAGS]
+
+Confirm the restore hold.
+
+Ends the restore hold of a restored or rebuilt deployment through POST
+/api/v1/control-store/confirm, so deliveries resume; an admin action with
+step-up, for which it prompts for a TOTP code on a terminal, and audited.
+Check first that each Cluster's Nodes report one active digest. It prints
+the hold it ended with what each Cluster's Nodes run. Without a hold it
+changes nothing and exits 0.
+
+Flags:
+  --ca-file PATH     Extra trust anchors for the REST API
+  --control URL      The REST API base, such as https://control.example:8090 (required)
+  --help             Print this help
+  --token-file PATH  The API token (required)

@@ -7,8 +7,7 @@
 // data directory, ruralz control join gets a new replica's peer
 // certificate before its first serve, and ruralz control restore restores
 // a backup into an empty one; the three run where ruralz-control is
-// built. ruralz control backup and finalize call the REST API; ruralz
-// control confirm is a Planned row of a later step.
+// built. ruralz control backup, finalize and confirm call the REST API.
 package control
 
 import (
@@ -51,7 +50,8 @@ const maxTokenFile = 64 << 10
 // machine.
 type Options struct {
 	// Clock checks the leader's certificate in join and the REST API's in
-	// backup and finalize, and times a restore; nil is clock.Real().
+	// backup, finalize and confirm, and times a restore; nil is
+	// clock.Real().
 	Clock clock.Clock
 	// Executable returns the running ruralz, beside which serve looks for
 	// ruralz-control first; nil is os.Executable.
@@ -110,7 +110,10 @@ func Specs(o Options) []command.Spec {
 			Path: []string{"control", "finalize"}, Summary: "Finalize a Ruralz Control upgrade", Help: finalizeHelp,
 			New: func() command.Command { return &finalizeCommand{opts: o} },
 		},
-		{Path: []string{"control", "confirm"}, Summary: "Confirm the restore hold", Planned: "M2"},
+		{
+			Path: []string{"control", "confirm"}, Summary: "Confirm the restore hold", Help: confirmHelp,
+			New: func() command.Command { return &confirmCommand{opts: o} },
+		},
 	}
 }
 
@@ -140,20 +143,16 @@ Refused with RZ-CP-021, it exits 2 naming the conditions that fail.`
 
 // finalizeCommand is ruralz control finalize.
 type finalizeCommand struct {
-	opts                       Options
-	control, tokenFile, caFile string
+	opts Options
+	api  restclient.Flags
 }
 
 // Flags binds the flags.
-func (c *finalizeCommand) Flags(f *command.Flags) {
-	f.String(&c.control, "control", "URL", "", "The REST API base, such as https://control.example:8090 (required)", command.CompleteNone)
-	f.String(&c.tokenFile, "token-file", "PATH", "", "The API token (required)", command.CompleteFile)
-	f.String(&c.caFile, "ca-file", "PATH", "", "Extra trust anchors for the REST API", command.CompleteFile)
-}
+func (c *finalizeCommand) Flags(f *command.Flags) { c.api.Bind(f) }
 
 // Run finalizes.
 func (c *finalizeCommand) Run(ctx context.Context, sio command.IO, _ []string) error {
-	client, err := restclient.New(restclient.Config{URL: c.control, TokenFile: c.tokenFile, CAFile: c.caFile}, restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr, Clock: c.opts.Clock})
+	client, err := c.api.Client(restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr, Clock: c.opts.Clock})
 	if err != nil {
 		return err
 	}
