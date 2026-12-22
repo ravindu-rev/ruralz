@@ -123,6 +123,12 @@ func TestInNetNS(t *testing.T) { // a RunInNetNS child sees only lo
 	if !strings.Contains(err.Error(), "=== RUN   TestInNetNSChildFails") {
 		t.Fatalf("failing child's error %q lacks its output tail", err)
 	}
+	// With Output, the caller has the output already.
+	var out strings.Builder
+	_, err = RunInNetNS(ctx, NetNSOptions{TestName: "TestInNetNSChildFails", Output: &out})
+	if !errors.Is(err, ErrChildFailed) || strings.Contains(err.Error(), "intentional failure") || !strings.Contains(out.String(), "intentional failure") {
+		t.Fatalf("failing child with Output = %v and output %q, want the output there alone", err, out.String())
+	}
 	if _, err := RunInNetNS(ctx, NetNSOptions{TestName: "TestNoSuchTest"}); !errors.Is(err, ErrChildFailed) {
 		t.Fatalf("unmatched test = %v, want ErrChildFailed", err)
 	}

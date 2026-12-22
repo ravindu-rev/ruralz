@@ -66,6 +66,9 @@ func RunInNetNS(ctx context.Context, o NetNSOptions) (int, error) {
 	// One writer for both streams: exec then calls Write from one
 	// goroutine at a time.
 	out := io.MultiWriter(tail, res)
+	if o.Output != nil {
+		out = io.MultiWriter(o.Output, res)
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET, Pdeathsig: syscall.SIGKILL}
 	if o.PID {
