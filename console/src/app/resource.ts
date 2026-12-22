@@ -45,7 +45,8 @@ export interface Snapshot<T> {
  * An answer of the API that is read while a component shows it, again every so often when asked
  * to, and after a failure that may pass with a wait that doubles up to maxBackoff and that a
  * Retry-After extends. A hidden tab sends nothing; one shown again catches up. The request is
- * cancelled when nobody shows the answer anymore.
+ * cancelled when nobody shows the answer anymore, and none follows, not even after a write that
+ * ends later.
  */
 export class Resource<T> extends Store<Snapshot<T>> {
   readonly #load: (signal: AbortSignal) => Promise<T>;
@@ -68,14 +69,16 @@ export class Resource<T> extends Store<Snapshot<T>> {
 
   /** Reads the answer now. */
   readonly refresh = (): void => {
-    void this.#request();
+    if (this.shown) {
+      void this.#request();
+    }
   };
 
   /** Reads the answer now and once more after settleAfter, for the time after a write. */
   readonly settle = (): void => {
     this.#again = true;
     this.#settled = Date.now() + settleLimit;
-    void this.#request();
+    this.refresh();
   };
 
   protected override started(): void {

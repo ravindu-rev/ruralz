@@ -5,6 +5,7 @@ import { Link } from "../ui/Link";
 import { Page, Tabs } from "../ui/Page";
 import { usePrincipal } from "./context";
 import { mayAny } from "./permissions";
+import { Refused } from "./Refused";
 import type { Screen } from "./screen";
 
 interface SectionsProps {
@@ -24,7 +25,8 @@ export function Sections({ title, path, sections, rest }: SectionsProps) {
   const principal = usePrincipal();
   const seen = sections.filter(({ reads }) => mayAny(principal, reads));
   const [name, ...further] = rest;
-  const section = name === undefined ? seen[0] : seen.find((one) => one.path === name);
+  const section = name === undefined ? seen[0] : sections.find((one) => one.path === name);
+  const [read] = section?.reads ?? [];
   return (
     <Page title={title}>
       <Tabs
@@ -39,6 +41,8 @@ export function Sections({ title, path, sections, rest }: SectionsProps) {
         <p>
           {title} has no such part. Go to <Link to={`/${path}`}>{title}</Link>.
         </p>
+      ) : read !== undefined && !seen.includes(section) ? (
+        <Refused name={read} />
       ) : (
         <section.Component key={section.path} rest={further} />
       )}

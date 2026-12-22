@@ -5,6 +5,7 @@ import { createContext, use, useSyncExternalStore, type ReactNode } from "react"
 import { Client, type ClientOptions } from "../api/client";
 import type { OperationName, Principal } from "../api/schema.gen";
 import { Activity } from "./activity";
+import { Backup } from "./backup";
 import { Clock } from "./clock";
 import { Drafts } from "./drafts";
 import { Notices } from "./notices";
@@ -23,6 +24,7 @@ export interface Services {
   readonly stepUp: StepUp;
   readonly notices: Notices;
   readonly drafts: Drafts;
+  readonly backup: Backup;
   readonly clock: Clock;
 }
 
@@ -31,14 +33,16 @@ export function createServices(options: ClientOptions = {}): Services {
   const clock = new Clock();
   const client = new Client({ onTime: clock.sync, ...options });
   const activity = new Activity();
+  const notices = new Notices();
   return {
     client,
     activity,
     session: new Session(client, activity),
     router: new Router(),
     stepUp: new StepUp(),
-    notices: new Notices(),
+    notices,
     drafts: new Drafts(),
+    backup: new Backup(client, notices),
     clock,
   };
 }

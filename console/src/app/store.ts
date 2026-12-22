@@ -28,6 +28,11 @@ export abstract class Store<S> {
     };
   };
 
+  /** Whether a component shows the state. */
+  protected get shown(): boolean {
+    return this.#listeners.size > 0;
+  }
+
   /** Returns the current state, the same object until it changes. */
   readonly getSnapshot = (): S => this.#snapshot;
 

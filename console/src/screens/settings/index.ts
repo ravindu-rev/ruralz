@@ -5,7 +5,7 @@ import type { Screen } from "../../app/screen";
 import { sections } from "./sections";
 import { Settings } from "./Settings";
 
-/** The replicas and the Control Store of Ruralz Control. */
+/** What Ruralz Control runs on: replicas, Control Store, sources, keys and backups. */
 export const settingsScreen: Screen = {
   path: "settings",
   title: "Settings",

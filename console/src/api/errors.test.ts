@@ -58,6 +58,7 @@ test.each([
   ["routes/orders.yaml changed", "routes/orders.yaml changed."],
   ["ruralz.yaml: no Gateway", "ruralz.yaml: no Gateway."],
   ["prod-eu is paused", "prod-eu is paused."],
+  ["sign-in is locked", "Sign-in is locked."],
   ["orders", "Orders."],
 ])("sentence(%j) is %j", (text, want) => {
   expect(sentence(text)).toBe(want);

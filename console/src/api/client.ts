@@ -40,8 +40,17 @@ export interface CallOptions {
   signal?: AbortSignal;
   /** A TOTP code, for an operation that needs step-up. */
   totp?: string;
-  /** How long to wait for the answer, in milliseconds, instead of callTimeout. */
+  /**
+   * How long to wait for the answer, in milliseconds, instead of callTimeout; for each part of it,
+   * where it is a file.
+   */
   timeout?: number;
+}
+
+/** The options of one download. */
+export interface DownloadOptions extends CallOptions {
+  /** Called with how many bytes of the file arrived so far. */
+  onProgress?: (received: number) => void;
 }
 
 /** What a client needs of its surroundings, which the tests replace. */
@@ -117,7 +126,7 @@ export class Client {
     input: Input<O>,
     options: CallOptions = {},
   ): Promise<Answer<O>> {
-    const { value } = await this.#request(name, input, options, "application/json", textOf);
+    const { value } = await this.#request(name, input, options, json);
     return value as Answer<O>;
   }
 
@@ -128,9 +137,17 @@ export class Client {
   async download<O extends DownloadName>(
     name: O,
     input: Input<O>,
-    options: CallOptions = {},
+    { onProgress, ...options }: DownloadOptions = {},
   ): Promise<Download> {
-    const { content, disposition } = await this.#request(name, input, options, "*/*", blobOf);
+    const { content, disposition } = await this.#request(name, input, options, {
+      accept: "*/*",
+      read: (response, heard) =>
+        blobOf(response, (received) => {
+          heard();
+          onProgress?.(received);
+        }),
+      lost: "There is no file.",
+    });
     return { content: content ?? new Blob(), name: fileNameOf(disposition) };
   }
 
@@ -139,11 +156,10 @@ export class Client {
     name: O,
     input: Input<O>,
     options: CallOptions,
-    accept: string,
-    read: Read,
+    taking: Taking,
   ): Promise<Reply> {
     const { method, public: open, bodyMedia } = operations[name];
-    const headers = new Headers({ Accept: accept });
+    const headers = new Headers({ Accept: taking.accept });
     const init: RequestInit = {
       method,
       headers,
@@ -161,9 +177,9 @@ export class Client {
     if (options.totp !== undefined) {
       headers.set(totpHeader, options.totp);
     }
-    const reply = await this.#send(urlOf(name, input), init, options, read);
-    const { status, retryAfter, value } = reply;
-    if (status >= 200 && status < 300) {
+    const reply = await this.#send(urlOf(name, input), init, options, taking);
+    const { status, retryAfter, value, foreign } = reply;
+    if (status >= 200 && status < 300 && foreign !== true) {
       return reply;
     }
     if (!isProblem(value)) {
@@ -179,8 +195,13 @@ export class Client {
     throw new ProblemError(value, retryAfter);
   }
 
-  /** Sends a request and reads its answer before the timeout. */
-  async #send(url: string, init: RequestInit, options: CallOptions, read: Read): Promise<Reply> {
+  /** Sends a request and reads its answer, each part of which comes before the timeout. */
+  async #send(
+    url: string,
+    init: RequestInit,
+    options: CallOptions,
+    taking: Taking,
+  ): Promise<Reply> {
     const { signal, timeout = callTimeout } = options;
     const abort = new AbortController();
     const cancel = () => {
@@ -188,11 +209,19 @@ export class Client {
     };
     signal?.throwIfAborted();
     signal?.addEventListener("abort", cancel);
-    const timer = setTimeout(() => {
-      abort.abort();
-    }, timeout);
+    const wait = () =>
+      setTimeout(() => {
+        abort.abort();
+      }, timeout);
+    let timer = wait();
+    const heard = () => {
+      clearTimeout(timer);
+      timer = wait();
+    };
+    let answered = false;
     try {
       const response = await this.#fetch(url, { ...init, signal: abort.signal });
+      answered = true;
       const time = Date.parse(response.headers.get("Date") ?? "");
       if (!Number.isNaN(time)) {
         this.#onTime?.(time);
@@ -202,18 +231,19 @@ export class Client {
         retryAfter: retryAfterOf(response.headers.get("Retry-After")),
         disposition: response.headers.get("Content-Disposition") ?? "",
         // A refusal is a problem document whatever the operation answers.
-        ...(await (response.ok ? read : textOf)(response)),
+        ...(await (response.ok ? taking.read : textOf)(response, heard)),
       };
     } catch (thrown) {
       signal?.throwIfAborted();
-      const write = init.method !== "GET";
-      if (abort.signal.aborted) {
-        throw new UnreachableError(
-          `Ruralz Control did not answer within ${timeout / 1000} s.${write ? " The change may have been made: look before you repeat it." : ""}`,
-          { cause: thrown },
-        );
+      const late = abort.signal.aborted;
+      if (!late && !answered) {
+        throw new UnreachableError("Ruralz Control cannot be reached.", { cause: thrown });
       }
-      throw new UnreachableError("Ruralz Control cannot be reached.", { cause: thrown });
+      const why = late
+        ? `Ruralz Control did not answer within ${timeout / 1000} s.`
+        : "The answer of Ruralz Control broke off.";
+      const { lost = init.method === "GET" ? "" : lostWrite } = taking;
+      throw new UnreachableError(`${why} ${lost}`.trimEnd(), { cause: thrown });
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
@@ -236,6 +266,8 @@ export class Client {
 interface Content {
   value?: unknown;
   content?: Blob;
+  /** Whether it holds something else where a JSON value belongs. */
+  foreign?: boolean;
 }
 
 /** What the client reads of a response. */
@@ -245,32 +277,67 @@ interface Reply extends Content {
   disposition: string;
 }
 
-/** Reads the body of a response. */
-type Read = (response: Response) => Promise<Content>;
+/** How the client takes the answer of a call. */
+interface Taking {
+  /** The media type it asks for. */
+  readonly accept: string;
+  /** Reads the body, and calls heard for each part that arrives before the last. */
+  readonly read: (response: Response, heard: () => void) => Promise<Content>;
+  /** What an answer that did not arrive whole means, by default what it does of the method. */
+  readonly lost?: string;
+}
+
+/** What it means that the answer to a write did not arrive whole. */
+const lostWrite = "The change may have been made: look before you repeat it.";
 
 /** Reads a JSON value, undefined for an empty body. */
 async function textOf(response: Response): Promise<Content> {
   const text = await response.text();
-  return { value: text === "" ? undefined : parse(text) };
+  if (text === "") {
+    return {};
+  }
+  try {
+    return { value: JSON.parse(text) as unknown };
+  } catch {
+    return { foreign: true };
+  }
 }
 
-/** Reads a file. */
-async function blobOf(response: Response): Promise<Content> {
-  return { content: await response.blob() };
+/** Takes a JSON value. */
+const json: Taking = { accept: "application/json", read: textOf };
+
+/** How much of a file is held in the page before the browser takes it, in bytes. */
+const partSize = 4 << 20;
+
+/** Reads a file, and calls onPart with how much of it arrived. */
+async function blobOf(response: Response, onPart: (received: number) => void): Promise<Content> {
+  const reader = response.body?.getReader();
+  const parts: Blob[] = [];
+  let chunks: BlobPart[] = [];
+  let received = 0;
+  let loose = 0;
+  // A Blob lives outside of the page's own memory, so a large file never fills that.
+  const pack = () => {
+    parts.push(new Blob(chunks));
+    chunks = [];
+    loose = 0;
+  };
+  for (let part = await reader?.read(); part?.done === false; part = await reader?.read()) {
+    chunks.push(part.value);
+    received += part.value.byteLength;
+    loose += part.value.byteLength;
+    if (loose >= partSize) {
+      pack();
+    }
+    onPart(received);
+  }
+  pack();
+  return { content: new Blob(parts) };
 }
 
 /** Returns the file name of a Content-Disposition header, empty for none. */
 function fileNameOf(disposition: string): string {
   return /(?:^|;)\s*filename="?([^";]+)"?/i.exec(disposition)?.[1]?.trim() ?? "";
-}
-
-/** Returns the JSON value of a text, or undefined for a text that is none. */
-function parse(text: string): unknown {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return undefined;
-  }
 }
 
 /** Reads a Retry-After header, seconds or a date, in milliseconds from now. */

@@ -89,6 +89,17 @@ describe("a resource", () => {
     expect(live.getSnapshot().data).toBeUndefined();
   });
 
+  test("is not read again for nobody, as after a write that ends once its screen is gone", async () => {
+    const { live, load } = resource(["one"], 10_000);
+    const leave = show(live);
+    await settled();
+    leave();
+    live.settle();
+    live.refresh();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
   test("drops what an older request answers", async () => {
     const answers: ((value: string) => void)[] = [];
     const live = new Resource(() => new Promise<string>((resolve) => answers.push(resolve)));

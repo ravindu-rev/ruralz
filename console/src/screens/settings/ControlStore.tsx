@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { sentence } from "../../api/errors";
-import type { ControlStore as Store, ReplicaHealth, RestoreHold } from "../../api/schema.gen";
+import type { ControlStore as Store, RestoreHoldState } from "../../api/schema.gen";
 import { useAction } from "../../app/action";
 import { useRefusal, useServices } from "../../app/context";
 import { liveEvery, useAPI } from "../../app/resource";
@@ -15,6 +15,7 @@ import { Facts } from "../../ui/Facts";
 import { Section } from "../../ui/Page";
 import { Table } from "../../ui/Table";
 import { Time } from "../../ui/Time";
+import { ConfirmHold, Hold, HoldNotice } from "./Hold";
 
 /** The Control Store: its version for a viewer, and its upgrade and restores for an admin. */
 export function ControlStore() {
@@ -28,7 +29,7 @@ function StoreOfHealth() {
     <Led what="the Control Store" live={useAPI("replicas.health", {}, liveEvery)}>
       {({ version, hold }) => (
         <>
-          <Hold hold={hold} />
+          {hold !== undefined && <HoldNotice hold={hold} />}
           <Facts facts={[{ name: "Control Store version", value: version }]} />
         </>
       )}
@@ -40,17 +41,42 @@ function OperatedStore() {
   const live = useAPI("control-store.get", {}, liveEvery);
   const { notices } = useServices();
   const [finalizing, setFinalizing] = useState<string>();
+  const [confirming, setConfirming] = useState<RestoreHoldState>();
   return (
     <>
       <Led what="the Control Store" live={live}>
         {(store) => (
           <>
-            <Hold hold={store.hold} />
+            {store.hold !== undefined && (
+              <Hold
+                hold={store.hold}
+                onConfirm={() => {
+                  setConfirming(store.hold);
+                }}
+              />
+            )}
             <Upgrade store={store} onFinalize={setFinalizing} />
             <Restores store={store} />
           </>
         )}
       </Led>
+      {confirming !== undefined && (
+        <ConfirmHold
+          hold={live.data?.hold ?? confirming}
+          onDone={(confirmed) => {
+            notices.done(
+              confirmed
+                ? "The restore hold is confirmed, and deliveries resume."
+                : "The restore hold was confirmed before.",
+            );
+            setConfirming(undefined);
+            live.settle();
+          }}
+          onClose={() => {
+            setConfirming(undefined);
+          }}
+        />
+      )}
       {finalizing !== undefined && (
         <Finalize
           target={finalizing}
@@ -65,26 +91,6 @@ function OperatedStore() {
         />
       )}
     </>
-  );
-}
-
-/** What started the restore hold. */
-const holdReasons: Readonly<Record<RestoreHold["reason"], string>> = {
-  restore: "this deployment was restored from a backup",
-  rebuild: "this deployment started on an empty Control Store",
-};
-
-/** Tells the restore hold, while it is on. */
-function Hold({ hold }: { hold: ReplicaHealth["hold"] }) {
-  return (
-    hold !== undefined && (
-      <div className="notice warn">
-        <span>
-          The restore hold is on since <Time value={hold.since} />, as {holdReasons[hold.reason]}.
-          Nothing new reaches a Node until an admin confirms it.
-        </span>
-      </div>
-    )
   );
 }
 

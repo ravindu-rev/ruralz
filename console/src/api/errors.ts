@@ -44,8 +44,11 @@ function detailOf({ code, title, detail = title }: Problem): string {
   return sentence(detail.replaceAll(`${code}: `, ""));
 }
 
-/** A first word that is no name, as a file's or a Cluster's would be. */
-const word = /^\p{L}[\p{L}']*(?![^\s,;:.!?]|[.:]\S)/u;
+/**
+ * A first word that is no name, as a file's or a Cluster's would be. A hyphen marks a name, but in
+ * sign-in, the one such word that begins messages of Ruralz Control.
+ */
+const word = /^(?:sign-in|\p{L}[\p{L}']*)(?![^\s,;:.!?]|[.:]\S)/u;
 
 /** Returns a message with a capital first letter, unless a name begins it, and a final period. */
 export function sentence(message: string): string {

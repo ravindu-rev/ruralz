@@ -133,6 +133,7 @@ describe("an answer", () => {
 
   test.each([
     ["a proxy's page", () => new Response("<html>", { status: 502 }), 502],
+    ["a proxy's page that looks like a success", () => new Response("<html>"), 200],
     ["a proxy's JSON", () => answer(429, { error: "slow down" }), 429],
     ["nothing", () => answer(500), 500],
   ])("that is %s is not taken for Ruralz Control's", async (_, reply, status) => {
@@ -183,15 +184,83 @@ describe("a download", () => {
   });
 
   test("that breaks off is no file", async () => {
-    const body = new ReadableStream({
-      start(controller) {
-        controller.error(new TypeError("network error"));
-      },
+    const { response, body } = streamed();
+    const { api } = client(() => response);
+    const error = failure(api.download("backup.create", {}));
+    body.enqueue(new Uint8Array(3));
+    body.error(new TypeError("network error"));
+    expect(await error).toBeInstanceOf(UnreachableError);
+    expect(await error).toMatchObject({
+      message: "The answer of Ruralz Control broke off. There is no file.",
     });
-    const { api } = client(() => new Response(body, { status: 200 }));
-    expect(await failure(api.download("backup.create", {}))).toBeInstanceOf(UnreachableError);
+  });
+
+  test("tells how much of it arrived, and keeps its parts in order", async () => {
+    const { response, body } = streamed();
+    const { api } = client(() => response);
+    const received: number[] = [];
+    const download = api.download("backup.create", {}, { onProgress: (n) => received.push(n) });
+    const large = new Uint8Array(5 << 20).fill(1);
+    for (const part of [new Uint8Array([7]), large, new Uint8Array([8, 9])]) {
+      body.enqueue(part);
+    }
+    body.close();
+    const content = new Uint8Array(await (await download).content.arrayBuffer());
+    expect(received).toEqual([1, large.length + 1, large.length + 3]);
+    expect(content).toHaveLength(large.length + 3);
+    expect([content[0], content[1], content.at(-3), content.at(-2), content.at(-1)]).toEqual([
+      7, 1, 1, 8, 9,
+    ]);
+  });
+
+  test("may take longer than its timeout as long as parts of it arrive", async () => {
+    vi.useFakeTimers();
+    const { response, body } = streamed();
+    const { api } = client(() => response);
+    const download = api.download("backup.create", {}, { timeout: 60_000 });
+    for (const part of [1, 2, 3]) {
+      await vi.advanceTimersByTimeAsync(50_000);
+      body.enqueue(new Uint8Array([part]));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    body.close();
+    expect((await download).content.size).toBe(3);
+  });
+
+  test("whose parts stop arriving fails after its timeout", async () => {
+    vi.useFakeTimers();
+    const { response, body } = streamed();
+    const fetch = vi.fn<typeof globalThis.fetch>((_, init) => {
+      init?.signal?.addEventListener("abort", () => {
+        body.error(new DOMException("aborted", "AbortError"));
+      });
+      return Promise.resolve(response);
+    });
+    const { api } = client(() => response, { fetch });
+    const download = failure(api.download("backup.create", {}, { timeout: 60_000 }));
+    await vi.advanceTimersByTimeAsync(50_000);
+    body.enqueue(new Uint8Array(1));
+    await vi.advanceTimersByTimeAsync(59_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await download).toMatchObject({
+      message: "Ruralz Control did not answer within 60 s. There is no file.",
+    });
   });
 });
+
+/** Returns an answer whose body the test writes. */
+function streamed() {
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      body = controller;
+    },
+  });
+  if (body === undefined) {
+    throw new Error("the stream did not start");
+  }
+  return { response: new Response(stream, { status: 200 }), body };
+}
 
 describe("a refused session", () => {
   const refused = () => refuse(401, "RZ-CP-026", "no session");
@@ -241,6 +310,32 @@ describe("no answer", () => {
     expect(await write).toMatchObject({
       message:
         "Ruralz Control did not answer within 5 s. The change may have been made: look before you repeat it.",
+    });
+  });
+});
+
+describe("an answer that breaks off", () => {
+  const broken = () => {
+    const { response, body } = streamed();
+    body.enqueue(new TextEncoder().encode('{"replicas":'));
+    body.error(new TypeError("network error"));
+    return response;
+  };
+
+  test("fails a read", async () => {
+    const { api } = client(broken);
+    expect(await failure(api.call("replicas.list", {}))).toMatchObject({
+      message: "The answer of Ruralz Control broke off.",
+    });
+  });
+
+  test("fails a write, which may have happened", async () => {
+    const { api } = client(broken);
+    const error = await failure(api.call("replicas.create", {}));
+    expect(error).toBeInstanceOf(UnreachableError);
+    expect(error).toMatchObject({
+      message:
+        "The answer of Ruralz Control broke off. The change may have been made: look before you repeat it.",
     });
   });
 });

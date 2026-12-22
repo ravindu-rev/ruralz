@@ -15,7 +15,8 @@ import { Time } from "../ui/Time";
 import { durationText, localText } from "../ui/timeText";
 import { idleLimit, idleWarning } from "./activity";
 import { PrincipalProvider, useLocation, useNow, useServices } from "./context";
-import { grantText, mayAny, refusal } from "./permissions";
+import { grantText, mayAny } from "./permissions";
+import { Refused } from "./Refused";
 import { groups, type Screen } from "./screen";
 import { StepUpDialog } from "./StepUpDialog";
 import { useStore } from "./store";
@@ -152,7 +153,7 @@ function Shown({ principal, screen, rest }: ShownProps) {
   if (first !== undefined && !mayAny(principal, reads)) {
     return (
       <Page title={title}>
-        <p>{refusal(principal, first)} An admin binds roles under Access.</p>
+        <Refused name={first} />
       </Page>
     );
   }
