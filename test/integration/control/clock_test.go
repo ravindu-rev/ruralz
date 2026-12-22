@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 )
 
 // epoch is the start of every deployment's clock.
@@ -171,6 +172,10 @@ func (d *driver) walk(total time.Duration) {
 		d.step(min(maxStep, left))
 	}
 }
+
+// fresh moves the clock until an instance's /metrics is collected anew: a
+// page is reused for a moment.
+func (d *driver) fresh() { d.walk(aggregate.ReuseWindow) }
 
 // pace moves the clock no faster than real time until cond holds, for what
 // raft, the sockets and the disks decide: nothing that runs on the clock

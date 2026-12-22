@@ -48,6 +48,8 @@ type site struct {
 	webPort, adminPort int
 	// orders answers every request with 200, and broken with 503.
 	orders, broken *mockup.Server
+	// registryCAs verify the registries of registries[].
+	registryCAs *x509.CertPool
 	// deployments are those of Ruralz Control that were set up here, and
 	// nodes the Nodes.
 	deployments []*deployment
@@ -157,8 +159,6 @@ type deployment struct {
 	staff    staff
 	// turn picks the replica the next call of the REST API goes to.
 	turn int
-	// registryCAs verify the registries of registries[].
-	registryCAs *x509.CertPool
 	// more are lines of the process configuration beside those every
 	// deployment has, bundles the git.bundles[] of it.
 	more    string

@@ -513,6 +513,7 @@ const (
 	OpI64Eqz      byte = 0x50
 	OpI64Eq       byte = 0x51
 	OpI64Ne       byte = 0x52
+	OpI64GtS      byte = 0x55
 	OpI32Add      byte = 0x6a
 	OpI32Sub      byte = 0x6b
 	OpI32Mul      byte = 0x6c

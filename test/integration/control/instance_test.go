@@ -138,7 +138,7 @@ func (r *replica) start(t *testing.T) {
 			c.CommitTimeout = 5 * time.Millisecond
 			c.Dial = r.link.dial
 		},
-		Stream:      r.d.tap.wrap(r.name),
+		Stream:      r.d.tap.wrap(r),
 		Embedded:    true,
 		RegistryCAs: r.d.registryCAs,
 	}

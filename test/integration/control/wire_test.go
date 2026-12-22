@@ -85,7 +85,8 @@ type fault func(m message) (instead []proto.Message, changed bool)
 
 // tap watches the Control Streams of a deployment's replicas below their
 // TLS. Every byte goes on as it came unless a fault of the case changes a
-// message, so both products talk to each other.
+// message, so both products talk to each other. What a replica says once it
+// is cut off reaches nobody, and is not noted.
 type tap struct {
 	clk *driver
 
@@ -95,15 +96,21 @@ type tap struct {
 	fault   fault
 }
 
-// wrap returns what Options.Stream of the replica of that name is.
-func (x *tap) wrap(replica string) func(http.Handler) http.Handler {
+// wrap returns what Options.Stream of a replica is.
+func (x *tap) wrap(replica *replica) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/"+controlstream.MethodStream {
 				next.ServeHTTP(w, r)
 				return
 			}
-			s := x.open(replica, r)
+			s := x.open(replica.name, r)
+			take := func(frame []byte, decode func([]byte) (message, bool)) []byte {
+				if replica.link.severed() {
+					return frame
+				}
+				return x.take(s, frame, decode)
+			}
 			up := func(b []byte) (message, bool) {
 				m := message{up: new(controlv1.StreamRequest)}
 				return m, proto.Unmarshal(b, m.up) == nil
@@ -112,8 +119,8 @@ func (x *tap) wrap(replica string) func(http.Handler) http.Handler {
 				m := message{down: new(controlv1.StreamResponse)}
 				return m, proto.Unmarshal(b, m.down) == nil
 			}
-			r.Body = &tappedBody{ReadCloser: r.Body, take: func(frame []byte) []byte { return x.take(s, frame, up) }}
-			tw := &tappedWriter{ResponseWriter: w, take: func(frame []byte) []byte { return x.take(s, frame, down) }}
+			r.Body = &tappedBody{ReadCloser: r.Body, take: func(frame []byte) []byte { return take(frame, up) }}
+			tw := &tappedWriter{ResponseWriter: w, take: func(frame []byte) []byte { return take(frame, down) }}
 			next.ServeHTTP(tw, r)
 			x.end(s, w.Header())
 		})

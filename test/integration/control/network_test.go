@@ -104,6 +104,13 @@ func (l *link) sever() {
 	}
 }
 
+// severed reports whether the instance is cut off.
+func (l *link) severed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cut
+}
+
 // mend lets the instance have connections again.
 func (l *link) mend() {
 	l.mu.Lock()
