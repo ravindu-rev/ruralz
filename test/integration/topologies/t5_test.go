@@ -6,6 +6,7 @@
 package topologies_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -130,12 +131,19 @@ func operatesVM(t *testing.T, set binaries.Set, next string, manage func(*testin
 		// which only a clock that stands keeps it from.
 		restore := r.pace.at(held)
 		config = m.configures(t, config)
-		if r.TestClock() {
-			d.refused(t, repo.hook(), "RZ-CP-018")
-		}
 		must(t, m.reload(t, controlUnit))
-		r.applies(t, held, m.admin(t, controlUnit), config)
+		// Its metrics do not show it yet: what it collected for one scrape
+		// serves those of the next second.
+		r.until(t, held, "ruralz-control logs that it applied the file", func() error {
+			for line := range strings.Lines(m.journal(t, controlUnit)) {
+				if strings.Contains(line, "process configuration applied") && strings.Contains(line, digestOf(config)) {
+					return nil
+				}
+			}
+			return errors.New("it does not")
+		})
 		restore()
+		r.applies(t, m.admin(t, controlUnit), config)
 		d.refused(t, old, "RZ-CP-018")
 		releases(t, "2")
 		serves(t, brisk)

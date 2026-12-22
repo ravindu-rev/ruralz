@@ -179,21 +179,27 @@ func (d *deployment) reconfigure(t *testing.T, config string) {
 		if err := r.SetConfig([]byte(config)); err != nil {
 			t.Fatal(err)
 		}
-		d.r.applies(t, realTime, r, config)
+		d.r.applies(t, r, config)
 	}
 }
 
 // applies waits until a replica runs on the process configuration config.
-func (r *rig) applies(t *testing.T, factor time.Duration, replica adminPort, config string) {
+func (r *rig) applies(t *testing.T, replica adminPort, config string) {
 	t.Helper()
-	sum := sha256.Sum256([]byte(config))
-	r.until(t, factor, "the replica applies its changed process configuration", func() error {
+	r.until(t, realTime, "the replica applies its changed process configuration", func() error {
 		m, err := metrics(t.Context(), replica)
 		if err == nil {
-			_, err = gauge(m, "ruralz_control_config_info", "digest", "sha256:"+hex.EncodeToString(sum[:]))
+			_, err = gauge(m, "ruralz_control_config_info", "digest", digestOf(config))
 		}
 		return err
 	})
+}
+
+// digestOf returns the digest by which a replica names the process
+// configuration config.
+func digestOf(config string) string {
+	sum := sha256.Sum256([]byte(config))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // on runs a ruralz command on the host of a replica, with the settings of

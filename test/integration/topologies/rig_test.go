@@ -256,7 +256,8 @@ type adminPort interface {
 	Admin(ctx context.Context, path string) (topology.AdminResponse, error)
 }
 
-// metrics returns what a server's /metrics exports.
+// metrics returns what a server's /metrics exports, which is up to a second
+// old on the clock: while that stands, no change shows.
 func metrics(ctx context.Context, s adminPort) (promtext.Set, error) {
 	resp, err := s.Admin(ctx, "/metrics")
 	if err != nil {
