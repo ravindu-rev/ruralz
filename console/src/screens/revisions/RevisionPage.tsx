@@ -12,6 +12,7 @@ import { EnvironmentName } from "../../control/names";
 import { toComparison, toRevision } from "../../control/places";
 import { bundleKinds, resourcesOf } from "../../control/resource";
 import { Signers } from "../../control/Signers";
+import { SchemaLevels } from "../../control/SchemaLevels";
 import { sourceFacts } from "../../control/source";
 import { CopyButton } from "../../ui/Copy";
 import { sizeText } from "../../ui/count";
@@ -100,15 +101,7 @@ function About({ revision }: { revision: RevisionDetail }) {
         { name: "Recorded", value: <Time value={recordedAt} /> },
         {
           name: "Schema levels",
-          value: (
-            <ul className="lines">
-              {Object.entries(schemaLevels).map(([version, level]) => (
-                <li key={version}>
-                  <code>{version}</code> {level}
-                </li>
-              ))}
-            </ul>
-          ),
+          value: <SchemaLevels levels={schemaLevels} />,
         },
         {
           name: "Content",

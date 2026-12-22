@@ -7,6 +7,8 @@ import type {
   Condition,
   EnvironmentDetail,
   Grant,
+  Node,
+  NodeStatus,
   PromotionDetail,
   RevisionDetail,
   Role,
@@ -116,6 +118,45 @@ export function clusterOf(name: string, change: Partial<ClusterDetail> = {}): Cl
     running: [{ digest: digestOf("a"), nodes: 2 }],
     conditions: programmed,
     targets: [target("a", -50), target("b", -500), target("c", -5000)],
+    ...change,
+  };
+}
+
+/** Returns a Node of prod-eu that acknowledged what it is assigned, rev-aaaaaaaaaaaa. */
+export function nodeOf(change: Partial<Node> = {}, status: Partial<NodeStatus> = {}): Node {
+  const assignment = {
+    storeEpoch: "2026-12-01T09:00:00.000000001Z",
+    assignmentSeq: 7,
+    digest: digestOf("a"),
+  };
+  return {
+    nodeId: "01J9ZK3M7Q8R2T4V6X8Y0A1N01",
+    cluster: "prod-eu",
+    environment: "prod",
+    state: "connected",
+    admission: "01J9ZK3M7Q8R2T4V6X8Y0A1T01",
+    enrolledAt: inMinutes(-6_000),
+    certificateNotAfter: inMinutes(40_000),
+    status: {
+      replica: "control-a",
+      connected: true,
+      connectedAt: inMinutes(-100),
+      lastSeen: inMinutes(0),
+      binaryVersion: "0.2.0",
+      schemaLevels: { "ruralz/v1alpha1": 2 },
+      ready: true,
+      draining: false,
+      activeDigest: digestOf("a"),
+      activeSigningKeyId: digestOf("5"),
+      lkgDigest: digestOf("a"),
+      lkgSigningKeyId: digestOf("5"),
+      anchorSetVersion: "2026-12-01T09:00:00.000000001Z",
+      revocationSeq: 12,
+      delivery: "settled",
+      owed: assignment,
+      acked: assignment,
+      ...status,
+    },
     ...change,
   };
 }

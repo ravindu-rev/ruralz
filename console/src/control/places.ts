@@ -23,6 +23,9 @@ export function toCluster(name: string): string {
   return pathOf(["clusters", name]);
 }
 
+/** The address of the online keys and the anchor sets. */
+export const toKeys = "/settings/keys";
+
 /** The address of a Node. */
 export function toNode(id: string): string {
   return pathOf(["nodes", id]);

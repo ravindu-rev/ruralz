@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
-import type { Answer } from "../../api/client";
-import { rolloutStateValues, type Rollout } from "../../api/schema.gen";
+import { rolloutStateValues } from "../../api/schema.gen";
 import { useRefusal } from "../../app/context";
 import { usePages } from "../../app/pages";
 import { given, oneOf, useQuery } from "../../app/query";
@@ -12,7 +11,7 @@ import type { ScreenProps } from "../../app/screen";
 import { ClusterField, EnvironmentField } from "../../control/choose";
 import { useHoldRefusal } from "../../control/hold";
 import { RolloutsTable } from "../../control/RolloutsTable";
-import { rolloutStates } from "../../control/rollouts";
+import { rolloutsOf, rolloutStates } from "../../control/rollouts";
 import { Button } from "../../ui/Button";
 import { SelectField } from "../../ui/Form";
 import { Listed } from "../../ui/Loaded";
@@ -26,11 +25,6 @@ const names = ["environment", "cluster", "state"] as const;
 export function Rollouts({ rest }: ScreenProps) {
   const [id] = rest;
   return id === undefined ? <RolloutList /> : <RolloutPage key={id} id={id} />;
-}
-
-/** Takes the Rollouts out of a page. */
-function rolloutsOf(page: Answer<"rollouts.list">): readonly Rollout[] {
-  return page.rollouts;
 }
 
 /** The Rollouts to every Cluster that the user's roles cover, newest first. */

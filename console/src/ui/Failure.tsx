@@ -4,6 +4,7 @@
 import type { ReactNode } from "react";
 import { ProblemError } from "../api/errors";
 import { Diagnostics } from "./Diagnostics";
+import { durationText } from "./timeText";
 
 interface FailureProps {
   readonly error: Error;
@@ -13,13 +14,18 @@ interface FailureProps {
   readonly children?: ReactNode;
 }
 
-/** Tells what failed and why, with the code and the request ID that Ruralz Control's log names. */
+/**
+ * Tells what failed and why, when it may work again, and the code and the request ID that Ruralz
+ * Control's log names.
+ */
 export function Failure({ error, title, children }: FailureProps) {
+  const wait = error instanceof ProblemError ? error.retryAfter : undefined;
   return (
     <div className="notice bad" role="alert">
       <div>
         {title !== undefined && <strong>{title}. </strong>}
         {error.message}
+        {wait !== undefined && ` Try again in ${durationText(wait)}.`}
         {error instanceof ProblemError && (
           <>
             {" "}

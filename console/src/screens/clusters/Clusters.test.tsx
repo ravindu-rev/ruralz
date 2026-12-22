@@ -167,7 +167,7 @@ describe("a Cluster", () => {
       "Completed last": "rev-aaaaaaaaaaaaCopy",
       Assigned: "rev-aaaaaaaaaaaaCopy",
       "Nodes that wait keep": "rev-bbbbbbbbbbbbCopy",
-      Nodes: "3 of 4 connected",
+      Nodes: "3 of 4 connected List them",
       "They run": "rev-aaaaaaaaaaaaCopy on 2 NodesNo Revision on 1 Node",
       Strategy: "Canary: 5% of the Nodes for 30m, then the others in batches",
       "When it fails": "It pauses for an operator",

@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
-import type { Answer } from "../../api/client";
-import type { ClusterDetail, Rollout } from "../../api/schema.gen";
+import type { ClusterDetail } from "../../api/schema.gen";
 import { usePages } from "../../app/pages";
 import { liveEvery, useAPI } from "../../app/resource";
 import { Conditions } from "../../control/Conditions";
@@ -11,11 +10,14 @@ import { Led } from "../../control/Findings";
 import { EnvironmentName, RevisionName } from "../../control/names";
 import { Revert, Targets } from "../../control/Revert";
 import type { Target } from "../../control/targets";
+import { toNodes } from "../../control/places";
 import { nodesText, RolloutsTable } from "../../control/RolloutsTable";
+import { rolloutsOf } from "../../control/rollouts";
 import { SourceName } from "../../control/source";
 import { strategyFacts } from "../../control/strategy";
 import { countText } from "../../ui/count";
 import { Facts } from "../../ui/Facts";
+import { Link } from "../../ui/Link";
 import { Listed } from "../../ui/Loaded";
 import { Page, Section } from "../../ui/Page";
 import { Time } from "../../ui/Time";
@@ -73,7 +75,8 @@ export function ClusterPage({ name }: { name: string }) {
 }
 
 function About({ cluster }: { cluster: ClusterDetail }) {
-  const { environment, spec, source, at, strategy, promoted, assigned, base, running } = cluster;
+  const { name, environment, spec, source, at, strategy, running } = cluster;
+  const { promoted, assigned, base } = cluster;
   const revision = (digest: string | undefined, none: string) =>
     digest === undefined ? (
       <span className="none">{none}</span>
@@ -91,7 +94,14 @@ function About({ cluster }: { cluster: ClusterDetail }) {
           name: "Nodes that wait keep",
           value: base !== undefined && base !== assigned && revision(base, ""),
         },
-        { name: "Nodes", value: nodesText(cluster) },
+        {
+          name: "Nodes",
+          value: (
+            <>
+              {nodesText(cluster)} <Link to={toNodes({ cluster: name })}>List them</Link>
+            </>
+          ),
+        },
         {
           name: "They run",
           value: running.length > 0 && (
@@ -111,11 +121,6 @@ function About({ cluster }: { cluster: ClusterDetail }) {
       ]}
     />
   );
-}
-
-/** Takes the Rollouts out of a page. */
-function rolloutsOf(page: Answer<"rollouts.list">): readonly Rollout[] {
-  return page.rollouts;
 }
 
 /** The Cluster's Rollouts, which are its history. */

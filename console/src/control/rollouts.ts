@@ -1,10 +1,16 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
+import type { Answer } from "../api/client";
 import type { Principal, Rollout, RolloutState } from "../api/schema.gen";
 import { refusal } from "../app/permissions";
 import type { State } from "../ui/Badge";
 import { ownRefusal } from "./approval";
+
+/** Takes the Rollouts out of a page. */
+export function rolloutsOf(page: Answer<"rollouts.list">): readonly Rollout[] {
+  return page.rollouts;
+}
 
 /** What each state of a Rollout is called. */
 export const rolloutStates: Readonly<Record<RolloutState, State>> = {

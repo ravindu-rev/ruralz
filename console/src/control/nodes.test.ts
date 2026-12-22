@@ -30,4 +30,7 @@ test("a Node is ready only while it is connected", () => {
   expect(readinessText({ connected: true, ready: true })).toBe("Connected and ready");
   expect(readinessText({ connected: true, ready: false })).toBe("Connected, not ready");
   expect(readinessText({ connected: false, ready: true })).toBe("Not connected");
+  expect(readinessText({ connected: true, ready: false, draining: true })).toBe(
+    "Connected, draining",
+  );
 });

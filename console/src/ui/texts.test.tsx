@@ -92,6 +92,13 @@ describe("a failure", () => {
     );
   });
 
+  test("tells when it may work again", () => {
+    render(<Failure error={new ProblemError(problem, 90_000)} />);
+    expect(textOf(screen.getByRole("alert"))).toBe(
+      "It leads. Try again in 1 min. RZ-CP-019, request r-1",
+    );
+  });
+
   test("without a problem document has its message alone", () => {
     render(<Failure error={new Error("Ruralz Control cannot be reached.")} />);
     expect(textOf(screen.getByRole("alert"))).toBe("Ruralz Control cannot be reached.");

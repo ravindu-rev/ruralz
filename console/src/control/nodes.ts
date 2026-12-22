@@ -1,10 +1,50 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Node, RolloutDetail } from "../api/schema.gen";
+import type { Node, NodeState, NodeStatus, RolloutDetail } from "../api/schema.gen";
 import type { State } from "../ui/Badge";
 
 type Member = RolloutDetail["outstanding"][number];
+
+/** What each state of a Node is called and what it means for it. */
+export const nodeStates: Readonly<
+  Record<NodeState, { readonly state: State; readonly means: string }>
+> = {
+  revoked: {
+    state: { tone: "neutral", text: "Revoked" },
+    means: "Its connections are refused for good.",
+  },
+  expired: {
+    state: { tone: "warn", text: "Expired" },
+    means:
+      "It has to enroll again: its certificate expired, a restore refuses it, or its Cluster moved to another Environment.",
+  },
+  quarantined: {
+    state: { tone: "bad", text: "Quarantined" },
+    means:
+      "It keeps what it runs and receives no assignment, until the next one of its Cluster or a re-delivery.",
+  },
+  disconnected: {
+    state: { tone: "warn", text: "Disconnected" },
+    means: "No replica holds a connection of it. It keeps serving what it runs if it is up.",
+  },
+  lagging: {
+    state: { tone: "warn", text: "Lagging" },
+    means: "It answered neither its assignment nor the retries.",
+  },
+  connected: {
+    state: { tone: "ok", text: "Connected" },
+    means: "A replica holds its connection.",
+  },
+};
+
+/** How far the assignment of a Node got. */
+export const deliveries: Readonly<Record<NodeStatus["delivery"], State>> = {
+  settled: { tone: "ok", text: "Settled" },
+  pending: { tone: "info", text: "Waits to be sent" },
+  sent: { tone: "info", text: "Sent, the answer is awaited" },
+  lagging: { tone: "warn", text: "Not answered, nor its retries" },
+};
 
 /** What each place of a Node in a Rollout is called. */
 export const memberStates: Readonly<Record<Member["state"], State>> = {
@@ -44,16 +84,19 @@ export function quarantineText({ reason, detail, by = "an operator" }: Quarantin
   return detail ?? found[reason];
 }
 
+interface Readiness {
+  readonly connected: boolean;
+  readonly ready: boolean;
+  readonly draining?: boolean;
+}
+
 /** Returns whether a Node holds a Control Stream and serves requests. */
-export function readinessText({
-  connected,
-  ready,
-}: {
-  connected: boolean;
-  ready: boolean;
-}): string {
+export function readinessText({ connected, ready, draining = false }: Readiness): string {
   if (!connected) {
     return "Not connected";
+  }
+  if (draining) {
+    return "Connected, draining";
   }
   return ready ? "Connected and ready" : "Connected, not ready";
 }

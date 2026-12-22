@@ -6,6 +6,7 @@ import { liveEvery, useAPI } from "../../app/resource";
 import { Conditions } from "../../control/Conditions";
 import { ClusterName, RevisionName } from "../../control/names";
 import { toEditor, toPromotions, toRevisions, toRollouts } from "../../control/places";
+import { SchemaLevels } from "../../control/SchemaLevels";
 import { SourceName, sourceFacts } from "../../control/source";
 import { Badge } from "../../ui/Badge";
 import { Diagnostics } from "../../ui/Diagnostics";
@@ -187,15 +188,7 @@ function Builds({ environment: { name, builds } }: { environment: EnvironmentDet
           },
           {
             name: "Schema levels",
-            cell: ({ schemaLevels }) => (
-              <ul className="lines">
-                {Object.entries(schemaLevels).map(([version, level]) => (
-                  <li key={version}>
-                    <code>{version}</code> {level}
-                  </li>
-                ))}
-              </ul>
-            ),
+            cell: ({ schemaLevels }) => <SchemaLevels levels={schemaLevels} />,
           },
         ]}
       />

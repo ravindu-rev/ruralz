@@ -34,23 +34,23 @@ describe("the navigation", () => {
     [
       "a viewer",
       [global("viewer")],
-      "Overview Delivery Environments Revisions Rollouts Fleet Clusters Drift Operations Settings",
+      "Overview Delivery Environments Revisions Rollouts Fleet Clusters Nodes Drift Operations Settings",
     ],
     [
       "a viewer of one Cluster",
       [{ role: "viewer", scope: { kind: "cluster", name: "prod-eu" } }],
-      "Overview Delivery Environments Revisions Rollouts Fleet Clusters Drift",
+      "Overview Delivery Environments Revisions Rollouts Fleet Clusters Nodes Drift",
     ],
     ["an auditor", [global("auditor")], "Overview Security Audit log"],
     [
       "an operator",
       [global("operator")],
-      "Overview Delivery Environments Revisions Rollouts Fleet Clusters Drift Operations Settings",
+      "Overview Delivery Environments Revisions Rollouts Fleet Clusters Nodes Drift Operations Settings",
     ],
     [
       "an admin",
       [global("admin")],
-      "Overview Delivery Environments Revisions Rollouts Fleet Clusters Drift Security Access Audit log Operations Settings",
+      "Overview Delivery Environments Revisions Rollouts Fleet Clusters Nodes Drift Security Access Audit log Operations Settings",
     ],
   ])("of %s has only what their roles read", async (_, grants, want) => {
     await opened("/", grants);
