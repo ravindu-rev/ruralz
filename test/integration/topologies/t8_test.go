@@ -26,7 +26,6 @@ import (
 // it.
 func TestT8(t *testing.T) {
 	const (
-		staging      = "staging"
 		stagingCell  = "staging-eu-west"
 		environments = "control/environments.yaml"
 		clusters     = "control/clusters.yaml"

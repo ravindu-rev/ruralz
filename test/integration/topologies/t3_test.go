@@ -17,15 +17,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
-// The Environment and the Cluster of T3.
+// The Environments of the scenarios, and the Cluster of T3.
 const (
-	prod   = "prod"
-	euWest = "prod-eu-west"
+	prod    = "prod"
+	staging = "staging"
+	euWest  = "prod-eu-west"
 )
 
 // TestT3 is a Cluster of Nodes managed by Ruralz Control
@@ -46,7 +46,7 @@ func TestT3(t *testing.T) {
 	}
 	up := r.upstream(t, cell, "shop")
 	f := newForge(t, r, cell.Addr())
-	g := newRegistry(t, r, cell.Addr())
+	g := newRegistry(t, r, cell)
 	d := newDeployment(t, r, "control", cell, f.settings(t, "shop.git")+g.settings(t))
 	repo := f.repository(d, "shop.git", "main")
 
@@ -107,13 +107,7 @@ func TestT3(t *testing.T) {
 			r.answers(t, key, "1", nodes...)
 			r.lastKnownGood(t, brisk, first, nodes...)
 			served = first
-			for _, n := range nodes {
-				// The Plugin came through Ruralz Control.
-				a, err := r.get(t.Context(), "http://"+n.Host().Port(httpPort)+blockedPath, key)
-				if err != nil || a.status != http.StatusForbidden || string(a.body) != blockedBody {
-					t.Errorf("%s answers %d %s, %v; want the Plugin's 403", n.Name(), a.status, a.body, err)
-				}
-			}
+			r.blocks(t, key, nodes...) // its Plugin came through Ruralz Control
 			list := d.admin.runs(t, "node", "list", "--cluster", euWest)
 			for _, n := range nodes {
 				contains(t, "ruralz node list", list, nodeID(t, n))
@@ -283,13 +277,7 @@ func TestT3(t *testing.T) {
 		l.over(t, nodes...)
 		ends(t, func() (int, error) { return gone.Stop(t.Context()) })
 		added := newNode(t, token)
-		notReady := func() error {
-			doc, status, err := added.Readyz(t.Context())
-			if err == nil && (status != http.StatusServiceUnavailable || len(doc.Reasons) != 1 || doc.Reasons[0].Reason != adminapi.ReasonNoRevision) {
-				err = fmt.Errorf("it answers %d %+v", status, doc)
-			}
-			return err
-		}
+		notReady := func() error { return unconfigured(t, added) }
 		r.until(t, realTime, added.Name()+" says that it has no Revision", notReady)
 		r.stays(t, 2*time.Minute, added.Name()+" has no Revision", notReady)
 

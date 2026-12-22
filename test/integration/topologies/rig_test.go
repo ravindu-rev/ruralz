@@ -150,6 +150,24 @@ func (r *rig) passes(t *testing.T, d time.Duration) {
 	})
 }
 
+// skips moves the clock on by d, a minute at a time, each of which leaves the
+// requests under way the real time they take: none meets a timeout of the
+// Bundle.
+func (r *rig) skips(t *testing.T, d time.Duration) {
+	t.Helper()
+	defer r.pace.at(held)()
+	tick := time.NewTicker(clockTick)
+	defer tick.Stop()
+	for ; d > 0; d -= time.Minute {
+		if err := r.Advance(t.Context(), min(d, time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if d > time.Minute {
+			<-tick.C
+		}
+	}
+}
+
 // answer is what a server answered.
 type answer struct {
 	status int

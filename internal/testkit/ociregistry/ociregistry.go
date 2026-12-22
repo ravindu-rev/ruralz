@@ -269,6 +269,33 @@ func (s *Server) Manifest(repo, digest string) ([]byte, bool) {
 	return bytes.Clone(m.content), ok
 }
 
+// Mirror copies the repository repo of from, as a mirror of that registry
+// does: its blobs, its manifests with their referrers and its tags, each of
+// which moves here where it moved there. What only this registry holds stays.
+func (s *Server) Mirror(from *Server, repo string) {
+	from.mu.Lock()
+	src := from.repo(repo)
+	manifests, tags, blobs := maps.Clone(src.manifests), maps.Clone(src.tags), maps.Clone(src.blobs)
+	referrers := make(map[string][]Descriptor, len(src.referrers))
+	for subject, list := range src.referrers {
+		referrers[subject] = slices.Clone(list)
+	}
+	from.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dst := s.repo(repo)
+	maps.Copy(dst.manifests, manifests)
+	maps.Copy(dst.tags, tags)
+	maps.Copy(dst.blobs, blobs)
+	for subject, list := range referrers {
+		for _, d := range list {
+			if !slices.ContainsFunc(dst.referrers[subject], func(x Descriptor) bool { return x.Digest == d.Digest }) {
+				dst.referrers[subject] = append(dst.referrers[subject], d)
+			}
+		}
+	}
+}
+
 // DigestOf returns "sha256:<64 hex>" of b.
 func DigestOf(b []byte) string {
 	sum := sha256.Sum256(b)

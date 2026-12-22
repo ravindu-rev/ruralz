@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/testkit/faultproxy"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
@@ -99,9 +100,7 @@ func (r *rig) atMinute(t *testing.T, f func()) {
 	t.Helper()
 	defer r.pace.at(held)()
 	now := r.Now()
-	if err := r.Advance(t.Context(), now.Truncate(time.Minute).Add(time.Minute).Sub(now)); err != nil {
-		t.Fatal(err)
-	}
+	r.skips(t, now.Truncate(time.Minute).Add(time.Minute).Sub(now))
 	f()
 }
 
@@ -146,14 +145,21 @@ func (r *rig) store(t *testing.T, name string, away bool, nodes ...*topology.Nod
 		if !ok {
 			t.Fatalf("%s has no State Store %s", n.Name(), name)
 		}
-		var mode faultproxy.Mode = faultproxy.Pass{}
-		if away {
-			mode = faultproxy.Reset{}
-		}
-		for _, p := range proxies {
-			if err := p.SetMode(mode); err != nil {
-				t.Fatal(err)
-			}
+		goes(t, away, proxies...)
+	}
+}
+
+// goes takes what the proxies pass connections on to away, or brings it
+// back.
+func goes(t *testing.T, away bool, proxies ...*faultproxy.Proxy) {
+	t.Helper()
+	var mode faultproxy.Mode = faultproxy.Pass{}
+	if away {
+		mode = faultproxy.Reset{}
+	}
+	for _, p := range proxies {
+		if err := p.SetMode(mode); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -187,6 +193,38 @@ func (r *rig) refuses(t *testing.T, key, code string, nodes ...*topology.Node) {
 		var p problem
 		if a.status != http.StatusUnauthorized || json.Unmarshal(a.body, &p) != nil || p.Code != code {
 			t.Errorf("%s answers a request without a valid credential %d %s, want 401 %s", n.Name(), a.status, a.body, code)
+		}
+	}
+}
+
+// rejected returns how many Revisions the Node rejected with code.
+func (r *rig) rejected(t *testing.T, n *topology.Node, code string) float64 {
+	t.Helper()
+	m, err := metrics(t.Context(), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.Sum("ruralz_config_activations_total", promtext.L("result", "rejected", "code", code))
+}
+
+// unconfigured checks that the Node is not ready for want of a Revision.
+func unconfigured(t *testing.T, n *topology.Node) error {
+	t.Helper()
+	doc, status, err := n.Readyz(t.Context())
+	if err == nil && (status != http.StatusServiceUnavailable || len(doc.Reasons) != 1 || doc.Reasons[0].Reason != adminapi.ReasonNoRevision) {
+		err = fmt.Errorf("it answers %d %+v", status, doc)
+	}
+	return err
+}
+
+// blocks checks that the Plugin of the blocked Route answers in place of the
+// Upstream.
+func (r *rig) blocks(t *testing.T, key string, nodes ...*topology.Node) {
+	t.Helper()
+	for _, n := range nodes {
+		a, err := r.get(t.Context(), "http://"+n.Host().Port(httpPort)+blockedPath, key)
+		if err != nil || a.status != http.StatusForbidden || string(a.body) != blockedBody {
+			t.Errorf("%s answers %d %s, %v; want the Plugin's 403", n.Name(), a.status, a.body, err)
 		}
 	}
 }

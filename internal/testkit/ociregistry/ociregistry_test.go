@@ -136,6 +136,62 @@ func TestUploadAndManifest(t *testing.T) {
 	}
 }
 
+// TestMirror: a mirror serves what the repository held when it copied it,
+// the referrers included, beside what only the mirror holds, and follows a
+// tag that moved when it copies again.
+func TestMirror(t *testing.T) {
+	const repo = "acme/app"
+	origin, mirror := Start(t, Options{}), Start(t, Options{})
+	put := func(s *Server, tag, content string) string {
+		t.Helper()
+		d, err := s.PutManifest(repo, tag, MediaTypeImageManifest, []byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Digest
+	}
+	served := func(path string) (int, string) {
+		t.Helper()
+		resp, body := do(t, client(mirror), http.MethodGet, mirror.URL()+"/v2/"+repo+path, nil, nil)
+		return resp.StatusCode, string(body)
+	}
+	const one, two = `{"schemaVersion":2}`, `{"schemaVersion":2,"config":{}}`
+	first := put(origin, "live", one)
+	blob := origin.PutBlob(repo, "text/plain", []byte("content"))
+	signature := put(origin, "", `{"schemaVersion":2,"artifactType":"sig","subject":{"digest":"`+first+`"}}`)
+	put(mirror, "own", two)
+
+	for range 2 { // a second copy adds nothing
+		mirror.Mirror(origin, repo)
+	}
+	if status, body := served("/manifests/live"); status != http.StatusOK || body != one {
+		t.Errorf("GET the tag = %d %q", status, body)
+	}
+	if status, body := served("/blobs/" + blob.Digest); status != http.StatusOK || body != "content" {
+		t.Errorf("GET the blob = %d %q", status, body)
+	}
+	if status, _ := served("/manifests/own"); status != http.StatusOK {
+		t.Errorf("GET what only the mirror holds = %d", status)
+	}
+	if list := mirror.Referrers(repo, first); len(list) != 1 || list[0].Digest != signature || list[0].ArtifactType != "sig" {
+		t.Errorf("the referrers are %+v, want %s", list, signature)
+	}
+	second := put(origin, "live", two)
+	if _, body := served("/manifests/live"); body != one {
+		t.Errorf("the tag moved before the mirror copied it: %q", body)
+	}
+	mirror.Mirror(origin, repo)
+	if _, body := served("/manifests/live"); DigestOf([]byte(body)) != second {
+		t.Errorf("GET the tag that moved = %q", body)
+	}
+	if status, _ := served("/manifests/" + first); status != http.StatusOK {
+		t.Errorf("GET the manifest that the tag named before = %d", status)
+	}
+	if list := origin.Referrers(repo, first); len(list) != 1 {
+		t.Errorf("the registry's own referrers are %+v", list)
+	}
+}
+
 func TestChallenges(t *testing.T) {
 	basic := Start(t, Options{Auth: AuthBasic, Users: map[string]string{"u": "p"}})
 	resp, _ := do(t, client(basic), http.MethodGet, basic.URL()+"/v2/", nil, nil)
