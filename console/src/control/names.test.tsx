@@ -88,6 +88,21 @@ test("names are only texts where the roles of the user end", () => {
   expect(linksFor(global("auditor"))).toEqual({});
 });
 
+test("a short name stays on one line, and a long one may break", () => {
+  const long = "edge-of-the-shop-in-eu-west-1";
+  renderWith(
+    <>
+      <ClusterName name="prod-eu" environment="prod" />
+      <EnvironmentName name="prod" />
+      <ClusterName name={long} environment="prod" />
+    </>,
+    new FakeServer().signIn("ann", [global("viewer")]),
+  );
+  expect(screen.getByText("prod-eu").className).toBe("whole");
+  expect(screen.getByText("prod").className).toBe("whole");
+  expect(screen.getByText(long)).toBe(screen.getByRole("link", { name: long }));
+});
+
 test("a Revision's full digest is there to copy", async () => {
   const { user } = renderWith(<RevisionName digest={digestOf("a")} />);
   await user.click(screen.getByRole("button", { name: "Copy the digest of rev-aaaaaaaaaaaa" }));

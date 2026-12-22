@@ -33,6 +33,14 @@ export const holdReasons: Readonly<
   "unknown-impact": "an impact that cannot be told",
 };
 
+/**
+ * Returns why a Rollout stands where it does. That an operator paused it is no reason of its own:
+ * who did is told apart from it.
+ */
+export function reasonOf({ reason, pausedBy }: Rollout): string | undefined {
+  return pausedBy !== undefined && reason === `paused by ${pausedBy}` ? undefined : reason;
+}
+
 /** Reports whether a Rollout leaves its state no more. */
 export function hasEnded({ state }: Rollout): boolean {
   return state === "complete" || state === "rolled-back" || state === "failed";

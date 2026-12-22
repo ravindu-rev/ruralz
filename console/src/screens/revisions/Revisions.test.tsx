@@ -23,7 +23,7 @@ const queryOf = (link: HTMLElement) =>
   Object.fromEntries(new URL(link.getAttribute("href") ?? "", "https://x").searchParams);
 
 describe("the Revisions", () => {
-  test("are listed with their source, signing key and impact", async () => {
+  test("are listed with their source, impact and what lacks a signature", async () => {
     const server = fleetServer(global("viewer")).on("revisions.list", () => ({
       revisions: [
         revisionOf("a", { impacts: ["security", "traffic"], grantsCapability: true }),
@@ -40,22 +40,20 @@ describe("the Revisions", () => {
     }));
     openConsole("/revisions", server);
     const rows = rowsOf(await tableOf("Revisions, newest first"));
-    expect(rows.map((row) => [...row.slice(0, 6), row[7]])).toEqual([
+    expect(rows.map((row) => [...row.slice(0, 5), row[6]])).toEqual([
       [
         "rev-aaaaaaaaaaaaCopy In use",
         "prod",
         "Commit 0123456789ab Raise the timeout",
         "security grants a Capability traffic",
-        "sha256:555555555555…Copy",
         "Programmed",
         "Compare",
       ],
       [
         "rev-bbbbbbbbbbbbCopy Tombstoned",
         "prod",
-        "Push 0123456789ab by ci",
+        "Push 0123456789ab by ciNot signed yet",
         "None",
-        "Not signed yet",
         "Programmed",
         "Compare",
       ],
@@ -144,7 +142,7 @@ describe("a Revision", () => {
       Repository: "https://git.shop.example/bundle.git",
       Authors: "ana Verified",
       "Signing key": "sha256:555555555555…Copy",
-      "Schema levels": "ruralz/v1alpha1 2",
+      "Schema levels": "ruralz/v1alpha1 level 2",
       Content: "20 KiB, download",
     });
     const content = screen.getByRole("link", { name: "download" });

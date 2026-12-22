@@ -10,7 +10,7 @@ import { clustersOf, EnvironmentField } from "../../control/choose";
 import { Led } from "../../control/Findings";
 import { ClusterName, EnvironmentName, RevisionName } from "../../control/names";
 import { toRollout } from "../../control/places";
-import { nodesText } from "../../control/RolloutsTable";
+import { nodesText } from "../../control/nodes";
 import { standingOf } from "../../control/rollouts";
 import { strategies } from "../../control/strategy";
 import { StateBadge } from "../../ui/Badge";
@@ -58,7 +58,7 @@ function ClusterList() {
                   ? "No Cluster is defined, or your roles cover none."
                   : `Environment ${environment} has no Cluster that your roles cover.`
               }
-              room={90}
+              room={72}
               columns={[
                 {
                   name: "Cluster",

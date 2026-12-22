@@ -135,7 +135,7 @@ function PluginTable({ revision }: { revision: Revision }) {
           rows={plugins}
           rowKey={({ metadata }) => metadata.name}
           empty="The Revision holds no Plugin."
-          room={100}
+          room={86}
           columns={[
             { name: "Plugin", names: true, cell: ({ metadata }) => metadata.name },
             {
@@ -144,7 +144,7 @@ function PluginTable({ revision }: { revision: Revision }) {
                 const { name, tag, digest: content } = imageOf(specOf(plugin).image);
                 return (
                   <>
-                    <code>{name}</code>
+                    <code className="wraps">{name}</code>
                     {tag !== undefined && <> {tag}</>}{" "}
                     <Digest value={content} what={`the digest of ${plugin.metadata.name}`} />
                   </>

@@ -738,6 +738,7 @@ describe("submitting an edit", () => {
         message: "Name the gateway",
       },
     ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
     // The edit is on its branch now, and the editor shows the tracked one again.
     expect(services.drafts.getSnapshot().drafts.size).toBe(0);
     expect((await fieldOf("ruralz.yaml")).value).toBe("kind: Gateway\n");

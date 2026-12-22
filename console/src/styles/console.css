@@ -40,6 +40,7 @@ fieldset {
 h1 {
   font-size: 1.25rem;
   line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 h2 {
@@ -295,6 +296,7 @@ main > [role="status"]:empty {
   color: var(--text);
   font: inherit;
   line-height: 1.2;
+  overflow-wrap: normal;
   text-decoration: none;
   cursor: pointer;
 }
@@ -549,7 +551,8 @@ main > [role="status"]:empty {
   color: var(--muted);
 }
 
-.relative {
+.relative,
+.whole {
   white-space: nowrap;
 }
 
@@ -567,6 +570,14 @@ main > [role="status"]:empty {
   height: 0.5rem;
   border-radius: 50%;
   background: currentcolor;
+}
+
+/* States side by side, with what they are about or what follows them. */
+.badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 calc(3 * var(--step));
 }
 
 .badge.ok {
@@ -610,6 +621,7 @@ main > [role="status"]:empty {
   display: grid;
   grid-template-columns: 11rem minmax(0, 1fr);
   gap: calc(3 * var(--step));
+  align-items: baseline;
 }
 
 .popover .facts > div {
@@ -672,13 +684,25 @@ main > [role="status"]:empty {
 
 /* A text with its line numbers. The box scrolls; the field in it is as large as its text. */
 
+.text-editor .hint {
+  margin-top: calc(1.5 * var(--step));
+}
+
+/* The padding keeps the cursor clear of the numbers when the box scrolls to it. */
 .text-editor .text {
-  display: flex;
   max-height: 70vh;
+  scroll-padding-inline-start: 5rem;
   border: 1px solid var(--edge);
   border-radius: var(--corner);
   background: var(--surface);
   overflow: auto;
+}
+
+/* As large as all of the text, so that the numbers scroll with it and stay at the left. */
+.text-editor .sheet {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
 }
 
 .text-editor .text:focus-within {
@@ -771,8 +795,8 @@ main > [role="status"]:empty {
   font-weight: 600;
 }
 
-/* Identifiers and times stay whole, and the text around them wraps. */
-.table code,
+/* Identifiers, times and short names stay whole, and the text around them wraps. */
+.table code:not(.wraps),
 .table time > span {
   white-space: nowrap;
 }
@@ -838,18 +862,21 @@ main > [role="status"]:empty {
   background: var(--surface);
 }
 
+/* The name floats in the room that the padding leaves, so that all of a value stays beside it. */
 .stacked tbody th,
 .stacked td[data-name] {
-  display: grid;
-  grid-template-columns: 7rem minmax(0, 1fr);
-  gap: calc(2 * var(--step));
+  display: flow-root;
   padding-block: calc(0.5 * var(--step));
+  padding-inline-start: calc(7rem + 4 * var(--step));
   border: 0;
 }
 
 .stacked tbody th::before,
 .stacked td[data-name]::before {
   content: attr(data-name);
+  float: inline-start;
+  width: 7rem;
+  margin-inline-start: calc(-7rem - 2 * var(--step));
   color: var(--muted);
   font-weight: 400;
 }
@@ -870,7 +897,7 @@ main > [role="status"]:empty {
 /* A button without a frame lines up with the text above it. */
 .stacked .actions > .button:first-child,
 .stacked .actions > .refused:first-child {
-  margin-inline-start: calc(-1 * var(--step));
+  margin-inline-start: calc(-1 * var(--step) - 1px);
 }
 
 /* The reason a button is off goes under the whole block. */
@@ -882,7 +909,7 @@ main > [role="status"]:empty {
   inset: 100% auto auto 0;
 }
 
-.stacked code,
+.table.stacked code,
 .stacked time > span:first-child {
   white-space: normal;
 }
@@ -906,8 +933,14 @@ main > [role="status"]:empty {
 .digest,
 .copy {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 0 var(--step);
+  gap: 0 calc(2 * var(--step));
+}
+
+/* A button that wraps under the digest lines up with it. */
+.digest > .copy {
+  margin-inline-start: calc(-1 * var(--step) - 1px);
 }
 
 /* Forms. */

@@ -68,19 +68,24 @@ export function Conditions({ conditions }: { conditions: readonly Condition[] })
   );
 }
 
-/** The conditions of a change in a table's cell: those that do not hold, or that all do. */
+/** What a condition that does not hold says in a table's cell, where its reason is not shown. */
+const reasons: Readonly<Record<string, string>> = {
+  RolloutPending: "Not programmed yet",
+  RolloutPaused: "Rollout paused",
+  NodeNack: "Refused by a Node",
+  RolledBack: "Rolled back",
+  RolloutFailed: "Rollout failed",
+};
+
+/**
+ * The conditions of a change in a table's cell: the first that does not hold, as those after it wait
+ * for it, or that all do.
+ */
 export function ConditionsSummary({ conditions }: { conditions: readonly Condition[] }) {
-  const open = conditions.filter(({ status }) => status !== "True");
-  if (open.length === 0) {
-    return <Badge tone="ok">Programmed</Badge>;
-  }
-  return (
-    <ul className="lines">
-      {open.map((condition) => (
-        <li key={condition.type}>
-          <State condition={condition} />
-        </li>
-      ))}
-    </ul>
+  const open = conditions.find(({ status }) => status !== "True");
+  return open === undefined ? (
+    <Badge tone="ok">Programmed</Badge>
+  ) : (
+    <Badge tone={toneOf(open)}>{reasons[open.reason] ?? words[open.type][open.status]}</Badge>
   );
 }

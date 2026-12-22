@@ -113,7 +113,7 @@ describe("the Environments", () => {
     expect(rowsOf(table)).toEqual([
       ["dev", "rev-aaaaaaaaaaaaCopy", "Programmed", "None open"],
       ["staging", "Nothing yet", "Programmed", "None open"],
-      ["prod", "Mixed", "Not programmed", "Awaits approvalStopped"],
+      ["prod", "Mixed", "Not programmed yet", "Awaits approvalStopped"],
       ["lab", "It has no Cluster", "Programmed", "None open"],
     ]);
     expect(
@@ -167,7 +167,7 @@ describe("the Clusters", () => {
     const shown = await part("Clusters");
     await shown.findByText("3 Clusters with 4 connected Nodes. 2 to look at:");
     expect(rowsOf(shown.getByRole("table", { name: "Clusters to look at" }))).toEqual([
-      ["prod-us", "prod", "Not programmed", "2 of 2 connected"],
+      ["prod-us", "prod", "Rollout failed", "2 of 2 connected"],
       ["prod-ap", "prod", "Programmed", "No Node connected"],
     ]);
   });

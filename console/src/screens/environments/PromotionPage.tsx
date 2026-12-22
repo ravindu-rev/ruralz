@@ -9,6 +9,7 @@ import { useAction } from "../../app/action";
 import { usePrincipal, useServices } from "../../app/context";
 import { liveEvery, useAPIs } from "../../app/resource";
 import { approvalsText } from "../../control/approval";
+import { approvalsFact } from "../../control/Approvals";
 import { Led } from "../../control/Findings";
 import { Impact } from "../../control/Impact";
 import { ClusterName, EnvironmentName, RevisionName } from "../../control/names";
@@ -157,23 +158,7 @@ function About({ promotion }: { promotion: PromotionDetail }) {
               ),
           },
           ...sourceFacts(source),
-          {
-            name: "Approvals",
-            value: (
-              <>
-                {needs === 0 ? "None needed" : approvalsText(approvals, needs)}
-                {approvals.length > 0 && (
-                  <ul className="lines">
-                    {approvals.map(({ user, at: when }) => (
-                      <li key={user}>
-                        {user}, <Time value={when} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            ),
-          },
+          approvalsFact(approvals, needs),
           { name: "Retried by", value: requestedBy },
           { name: "Recorded", value: <Time value={at} /> },
           { name: "Started", value: startedAt !== undefined && <Time value={startedAt} /> },

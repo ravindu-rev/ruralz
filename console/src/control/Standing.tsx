@@ -6,7 +6,7 @@ import { StateBadge } from "../ui/Badge";
 import { revisionText } from "../ui/Digest";
 import { approvalsText } from "./approval";
 import { promotionStates } from "./promotions";
-import { holdReasons, isHeld, isReverting, rolloutStates, standingOf } from "./rollouts";
+import { holdReasons, isHeld, isReverting, reasonOf, rolloutStates, standingOf } from "./rollouts";
 import { Why } from "./Why";
 
 /** Returns what a Rollout's state leaves out: who paused it, where it returns to, what it lacks. */
@@ -34,7 +34,8 @@ export function standingText(rollout: Rollout): string {
 
 /** Where a Rollout stands and why. */
 export function RolloutStanding({ rollout }: { rollout: Rollout }) {
-  const { code, reason } = rollout;
+  const { code } = rollout;
+  const reason = reasonOf(rollout);
   const text = standingText(rollout);
   return (
     <>

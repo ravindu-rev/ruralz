@@ -274,7 +274,15 @@ function Workbench({ bundle, told, taking, onSubmitted }: WorkbenchProps) {
       />
       <Edits bundle={bundle} />
       {asked === "submit" && (
-        <Submit bundle={bundle} check={check} onDone={onSubmitted} onClose={close} />
+        <Submit
+          bundle={bundle}
+          check={check}
+          onDone={(written) => {
+            close();
+            onSubmitted(written);
+          }}
+          onClose={close}
+        />
       )}
       {asked === "undo" && (
         <Confirm

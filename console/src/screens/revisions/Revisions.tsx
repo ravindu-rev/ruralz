@@ -20,7 +20,7 @@ import { Table } from "../../ui/Table";
 import { Time } from "../../ui/Time";
 import { Comparison } from "./Comparison";
 import { prefixOf } from "./find";
-import { SigningKey, Use } from "./parts";
+import { Use } from "./parts";
 import { RevisionPage } from "./RevisionPage";
 
 const names = ["environment", "name"] as const;
@@ -84,7 +84,7 @@ function RevisionList() {
                 ? "No Revision is recorded, or your roles cover none."
                 : `No Environment that your roles cover holds rev-${digestPrefix}.`
             }
-            room={100}
+            room={78}
             columns={[
               {
                 name: "Revision",
@@ -97,12 +97,16 @@ function RevisionList() {
                 ),
               },
               { name: "Environment", cell: (one) => <EnvironmentName name={one.environment} /> },
-              { name: "Source", cell: ({ source }) => <SourceName source={source} /> },
-              { name: "Impact", cell: (one) => <Impact impact={one} /> },
               {
-                name: "Signing key",
-                cell: ({ signingKeyId }) => <SigningKey id={signingKeyId} />,
+                name: "Source",
+                cell: ({ source, signingKeyId }) => (
+                  <>
+                    <SourceName source={source} />
+                    {signingKeyId === undefined && <p className="hint">Not signed yet</p>}
+                  </>
+                ),
               },
+              { name: "Impact", cell: (one) => <Impact impact={one} /> },
               {
                 name: "Conditions",
                 cell: ({ conditions }) => <ConditionsSummary conditions={conditions} />,

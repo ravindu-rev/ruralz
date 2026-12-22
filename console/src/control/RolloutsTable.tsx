@@ -2,18 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Rollout } from "../api/schema.gen";
-import { countText, numberText } from "../ui/count";
+import { countText } from "../ui/count";
 import { Table, type Column } from "../ui/Table";
 import { Time } from "../ui/Time";
 import { ClusterName, RevisionName, RolloutName } from "./names";
 import { RolloutStanding } from "./Standing";
 import { SourceName } from "./source";
 
-/** Returns how far a Rollout came through its plan. */
-export function progressText({ nodes, batches, dispatched }: Rollout): string {
-  return batches === 0
-    ? "No plan yet"
-    : `${dispatched} of ${countText(batches, "batch", "batches")}, ${countText(nodes, "Node")}`;
+/** How far a Rollout came through its plan. */
+export function Progress({ rollout: { nodes, batches, dispatched } }: { rollout: Rollout }) {
+  return batches === 0 ? (
+    "No plan yet"
+  ) : (
+    <>
+      <span className="whole">
+        {dispatched} of {countText(batches, "batch", "batches")},
+      </span>{" "}
+      <span className="whole">{countText(nodes, "Node")}</span>
+    </>
+  );
 }
 
 interface RolloutsTableProps {
@@ -37,7 +44,7 @@ export function RolloutsTable({ caption, rollouts, empty, single = false }: Roll
       rows={rollouts}
       rowKey={({ id }) => id}
       empty={empty}
-      room={single ? 80 : 88}
+      room={single ? 72 : 78}
       columns={[
         {
           name: "Rollout",
@@ -59,22 +66,9 @@ export function RolloutsTable({ caption, rollouts, empty, single = false }: Roll
           ),
         },
         { name: "State", cell: (rollout) => <RolloutStanding rollout={rollout} /> },
-        { name: "Progress", cell: progressText },
+        { name: "Progress", cell: (rollout) => <Progress rollout={rollout} /> },
         { name: "Updated", cell: ({ updatedAt }) => <Time value={updatedAt} /> },
       ]}
     />
   );
-}
-
-/** Returns how many of a Cluster's Nodes hold a Control Stream, of as many as it is told to have. */
-export function nodesText({
-  connected,
-  nodeCount,
-}: {
-  connected: number;
-  nodeCount?: number;
-}): string {
-  return nodeCount === undefined
-    ? `${numberText(connected)} connected, their number is withheld`
-    : `${numberText(connected)} of ${numberText(nodeCount)} connected`;
 }

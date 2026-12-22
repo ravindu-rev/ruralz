@@ -87,7 +87,7 @@ function KeyTable({ keys, onChanged }: KeyTableProps) {
         rows={shown}
         rowKey={({ id }) => id}
         empty={keys.length === 0 ? "No signing key is registered." : "No signing key matches."}
-        room={64}
+        room={68}
         columns={[
           { name: "User", cell: ({ user }) => user },
           { name: "Kind", cell: ({ kind }) => kinds[kind] },

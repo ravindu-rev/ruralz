@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "vitest";
-import { quarantineText, readinessText } from "./nodes";
+import { nodesText, quarantineText, readinessText } from "./nodes";
 
 test.each<[string, Parameters<typeof quarantineText>[0], string]>([
   [
@@ -33,4 +33,12 @@ test("a Node is ready only while it is connected", () => {
   expect(readinessText({ connected: true, ready: false, draining: true })).toBe(
     "Connected, draining",
   );
+});
+
+test("a Cluster tells how many of its counted Nodes are connected", () => {
+  expect(nodesText({ connected: 3, nodeCount: 4 })).toBe("3 of 4 connected");
+  expect(nodesText({ connected: 1_200, nodeCount: 1_200 })).toBe("1,200 of 1,200 connected");
+  // The published count takes in a new Node only once that stayed for a while.
+  expect(nodesText({ connected: 5, nodeCount: 4 })).toBe("5 connected, 4 counted so far");
+  expect(nodesText({ connected: 5 })).toBe("5 connected, count not published yet");
 });

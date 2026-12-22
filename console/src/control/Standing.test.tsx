@@ -16,7 +16,12 @@ test.each<[string, Rollout, string]>([
   ["one that is on its way", rolloutOf(), "Canary"],
   [
     "one an operator paused",
-    rolloutOf({ state: "paused", pausedFrom: "canary", pausedBy: "bo" }),
+    rolloutOf({
+      state: "paused",
+      pausedFrom: "canary",
+      pausedBy: "bo",
+      reason: "paused by bo",
+    }),
     "PausedPaused in canary by bo.",
   ],
   [

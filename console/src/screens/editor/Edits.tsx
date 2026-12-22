@@ -47,10 +47,12 @@ function Edited({ bundle, path, edit }: EditedProps) {
   return (
     <section className="edited" aria-label={path}>
       <div className="title">
-        <h3>
-          <Link to={toEditor(bundle.environment, path)}>{printable(path)}</Link>
-        </h3>
-        {state !== undefined && <StateBadge state={state} />}
+        <div className="badges">
+          <h3>
+            <Link to={toEditor(bundle.environment, path)}>{printable(path)}</Link>
+          </h3>
+          {state !== undefined && <StateBadge state={state} />}
+        </div>
         {contested !== true && (
           <div className="buttons">
             <Button look="quiet" label={`Undo the edit of ${path}`} onClick={undo}>

@@ -51,6 +51,18 @@ describe("the Nodes", () => {
             "lkgDigest",
           ),
         },
+        nodeOf(
+          { nodeId: "01J9ZK3M7Q8R2T4V6X8Y0A1N05" },
+          {
+            nack: {
+              assignment: { storeEpoch: "e", assignmentSeq: 8, digest: digestOf("c") },
+              code: "RZ-CFG-026",
+              deterministic: false,
+              at: inMinutes(-1),
+              count: 3,
+            },
+          },
+        ),
       ],
     }));
     openConsole("/nodes", server);
@@ -60,7 +72,7 @@ describe("the Nodes", () => {
         "prod-eu",
         "Connected",
         "rev-aaaaaaaaaaaaCopy",
-        "0.2.0ruralz/v1alpha1 2",
+        "0.2.0ruralz/v1alpha1 level 2",
         "Connected and ready",
         "2026-12-22 14:00:00 just now",
       ],
@@ -69,7 +81,7 @@ describe("the Nodes", () => {
         "prod-eu",
         "QuarantinedOperator bo quarantined it: disk full.",
         "rev-ccccccccccccCopyLast-Known-Good rev-bbbbbbbbbbbbCopy",
-        "Unknownruralz/v1alpha1 2",
+        "Unknownruralz/v1alpha1 level 2",
         "Connected, not ready",
         "2026-12-22 14:00:00 just now",
       ],
@@ -79,9 +91,18 @@ describe("the Nodes", () => {
         "prod-eu",
         "Disconnected",
         "No Revision",
-        "0.2.0ruralz/v1alpha1 2",
+        "0.2.0ruralz/v1alpha1 level 2",
         "Not connected",
         "2026-12-22 13:53:00 7 min ago",
+      ],
+      [
+        "01J9ZK3M7Q8R2T4V6X8Y0A1N05",
+        "prod-eu",
+        "ConnectedNACK RZ-CFG-026",
+        "rev-aaaaaaaaaaaaCopy",
+        "0.2.0ruralz/v1alpha1 level 2",
+        "Connected and ready",
+        "2026-12-22 14:00:00 just now",
       ],
     ]);
     expect(screen.getByRole("link", { name: nodeId }).getAttribute("href")).toBe(
@@ -278,7 +299,7 @@ describe("a Node", () => {
       Runs: "rev-aaaaaaaaaaaaCopySigned by key sha256:555555555555…Copy",
       "Last-Known-Good": "rev-aaaaaaaaaaaaCopySigned by key sha256:555555555555…Copy",
       Version: "0.2.0",
-      "Schema levels": "ruralz/v1alpha1 2",
+      "Schema levels": "ruralz/v1alpha1 level 2",
       Assigned: "rev-aaaaaaaaaaaaCopyAssignment 7 of epoch 2026-12-01T09:00:00.000000001Z",
       Delivery: "Settled",
       Acknowledged: "rev-aaaaaaaaaaaaCopyAssignment 7 of epoch 2026-12-01T09:00:00.000000001Z",

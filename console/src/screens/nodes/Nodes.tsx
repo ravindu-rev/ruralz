@@ -12,7 +12,7 @@ import type { ScreenProps } from "../../app/screen";
 import { ClusterField } from "../../control/choose";
 import { Led } from "../../control/Findings";
 import { ClusterName, NodeName, RevisionName } from "../../control/names";
-import { nodeStates, quarantineText, readinessText } from "../../control/nodes";
+import { memberStates, nodeStates, quarantineText, readinessText } from "../../control/nodes";
 import { SchemaLevels } from "../../control/SchemaLevels";
 import { Why } from "../../control/Why";
 import { StateBadge } from "../../ui/Badge";
@@ -93,7 +93,7 @@ function NodeList() {
                   ? "No Node is enrolled, or your roles cover none."
                   : "No Node matches."
               }
-              room={96}
+              room={78}
               columns={[
                 {
                   name: "Node",
@@ -114,12 +114,17 @@ function NodeList() {
                 },
                 {
                   name: "State",
-                  cell: ({ state: is, quarantine }) => (
+                  cell: ({ state: is, quarantine, status }) => (
                     <>
                       <StateBadge state={nodeStates[is].state} />
                       {is === "quarantined" && quarantine !== undefined && (
                         <p className="hint">
                           <Why reason={quarantineText(quarantine)} />
+                        </p>
+                      )}
+                      {status?.nack !== undefined && (
+                        <p>
+                          <StateBadge state={memberStates.nack} /> <code>{status.nack.code}</code>
                         </p>
                       )}
                     </>

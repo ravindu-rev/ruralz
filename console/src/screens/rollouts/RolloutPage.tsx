@@ -10,7 +10,7 @@ import { Led } from "../../control/Findings";
 import { useHoldRefusal } from "../../control/hold";
 import { ClusterName, EnvironmentName, PromotionName, RevisionName } from "../../control/names";
 import { toRollouts } from "../../control/places";
-import { progressText } from "../../control/RolloutsTable";
+import { Progress } from "../../control/RolloutsTable";
 import { actionsOf, isHeld, rolloutRefusal, type RolloutAction } from "../../control/rollouts";
 import { RolloutStanding } from "../../control/Standing";
 import { sourceFacts } from "../../control/source";
@@ -142,7 +142,7 @@ function About({ rollout }: { rollout: RolloutDetail }) {
           name: "Waits for",
           value: waits !== undefined && <Why code={waits.code} reason={waits.reason} />,
         },
-        { name: "Progress", value: progressText(rollout) },
+        { name: "Progress", value: <Progress rollout={rollout} /> },
         {
           name: "Cluster",
           value: (

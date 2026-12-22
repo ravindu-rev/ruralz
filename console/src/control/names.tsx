@@ -24,11 +24,19 @@ function Named({ to, reads, target, children }: NamedProps) {
   return useRefusal(reads, target) === undefined ? <Link to={to}>{children}</Link> : children;
 }
 
+/** The longest name that stays on one line, which a browser would break after each hyphen. */
+const wholeName = 24;
+
+/** The name of a place in one piece where a narrow column has room for it. */
+function Whole({ name }: { name: string }) {
+  return name.length > wholeName ? name : <span className="whole">{name}</span>;
+}
+
 /** The name of an Environment. */
 export function EnvironmentName({ name }: { name: string }) {
   return (
     <Named to={toEnvironment(name)} reads="environments.get" target={{ environment: name }}>
-      {name}
+      <Whole name={name} />
     </Named>
   );
 }
@@ -37,7 +45,7 @@ export function EnvironmentName({ name }: { name: string }) {
 export function ClusterName({ name, environment }: { name: string; environment: string }) {
   return (
     <Named to={toCluster(name)} reads="clusters.get" target={{ environment, cluster: name }}>
-      {name}
+      <Whole name={name} />
     </Named>
   );
 }

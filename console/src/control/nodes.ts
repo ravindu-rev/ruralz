@@ -3,6 +3,7 @@
 
 import type { Node, NodeState, NodeStatus, RolloutDetail } from "../api/schema.gen";
 import type { State } from "../ui/Badge";
+import { numberText } from "../ui/count";
 
 type Member = RolloutDetail["outstanding"][number];
 
@@ -100,4 +101,23 @@ export function readinessText({ connected, ready, draining = false }: Readiness)
     return "Connected, draining";
   }
   return ready ? "Connected and ready" : "Connected, not ready";
+}
+
+/**
+ * Returns how many of a Cluster's Nodes hold a Control Stream, of the published Node count, which
+ * takes in a new Node only once that stayed for a while.
+ */
+export function nodesText({
+  connected,
+  nodeCount,
+}: {
+  connected: number;
+  nodeCount?: number;
+}): string {
+  if (nodeCount === undefined) {
+    return `${numberText(connected)} connected, count not published yet`;
+  }
+  return connected > nodeCount
+    ? `${numberText(connected)} connected, ${numberText(nodeCount)} counted so far`
+    : `${numberText(connected)} of ${numberText(nodeCount)} connected`;
 }

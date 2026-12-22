@@ -6,7 +6,7 @@ import { useAction } from "../../app/action";
 import { approvalsText } from "../../control/approval";
 import { Impact } from "../../control/Impact";
 import { Reject } from "../../control/Reasoned";
-import { isHeld, rolloutStates, type RolloutAction } from "../../control/rollouts";
+import { isHeld, reasonOf, rolloutStates, type RolloutAction } from "../../control/rollouts";
 import { SourceName } from "../../control/source";
 import { Why } from "../../control/Why";
 import { Confirm } from "../../ui/Confirm";
@@ -112,7 +112,8 @@ function Discard({ rollout, onDone, onClose }: DecideProps) {
 }
 
 function Resume({ rollout, onDone, onClose }: DecideProps) {
-  const { id, cluster, code, reason, pausedBy } = rollout;
+  const { id, cluster, code, pausedBy } = rollout;
+  const reason = reasonOf(rollout);
   const resume = useAction("rollouts.resume", () => {
     onDone(`Resumed the Rollout to Cluster ${cluster}.`);
   });

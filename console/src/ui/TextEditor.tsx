@@ -76,32 +76,34 @@ export function TextEditor({ name, value, onChange, at, onPlaced }: TextEditorPr
   return (
     <div className="text-editor">
       <div ref={box} className="text">
-        <pre aria-hidden="true">
-          {numbers(1, line - 1)}
-          <strong>{`${String(line)}\n`}</strong>
-          {numbers(line + 1, lines.length)}
-        </pre>
-        <textarea
-          ref={area}
-          aria-label={`Text of ${name}`}
-          value={value}
-          rows={Math.max(fewest, lines.length)}
-          cols={Math.min(widest, longest(lines)) + 1}
-          wrap="off"
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          onChange={(event) => {
-            onChange(event.target.value);
-            follow(event.target);
-          }}
-          onFocus={(event) => {
-            follow(event.target);
-          }}
-          onSelect={(event) => {
-            follow(event.currentTarget);
-          }}
-        />
+        <div className="sheet">
+          <pre aria-hidden="true">
+            {numbers(1, line - 1)}
+            <strong>{`${String(line)}\n`}</strong>
+            {numbers(line + 1, lines.length)}
+          </pre>
+          <textarea
+            ref={area}
+            aria-label={`Text of ${name}`}
+            value={value}
+            rows={Math.max(fewest, lines.length)}
+            cols={Math.min(widest, longest(lines)) + 1}
+            wrap="off"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            onChange={(event) => {
+              onChange(event.target.value);
+              follow(event.target);
+            }}
+            onFocus={(event) => {
+              follow(event.target);
+            }}
+            onSelect={(event) => {
+              follow(event.currentTarget);
+            }}
+          />
+        </div>
       </div>
       <p className="hint">
         Line {line} of {lines.length}, column {column}

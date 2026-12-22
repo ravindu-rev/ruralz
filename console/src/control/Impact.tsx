@@ -23,9 +23,10 @@ export function Impact({ impact }: { impact: Omit<Changed, "unknown"> & Partial<
   }
   const usual = impacts.filter((one) => one !== "security");
   return (
-    <span>
+    <span className="badges">
       {impacts.includes("security") && <Badge tone="warn">security</Badge>}{" "}
-      {grantsCapability && <Badge tone="warn">grants a Capability</Badge>} {usual.join(", ")}
+      {grantsCapability && <Badge tone="warn">grants a Capability</Badge>}{" "}
+      {usual.length > 0 && <span>{usual.join(", ")}</span>}
     </span>
   );
 }

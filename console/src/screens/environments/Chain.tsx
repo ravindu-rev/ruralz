@@ -23,7 +23,7 @@ export function Chain() {
           rows={chainOf(environments)}
           rowKey={({ environment }) => environment.name}
           empty="No Environment is defined, or your roles cover none."
-          room={84}
+          room={76}
           columns={[
             {
               name: "Environment",

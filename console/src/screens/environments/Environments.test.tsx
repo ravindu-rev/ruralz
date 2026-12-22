@@ -71,7 +71,7 @@ describe("the promotion chain", () => {
         "dev",
         "rev-aaaaaaaaaaaaCopy",
         "staging-eu rev-aaaaaaaaaaaaCopy",
-        "Not programmed",
+        "Not programmed yet",
         "RunningQueued",
       ],
       [
@@ -149,7 +149,7 @@ describe("an Environment", () => {
     const [promotion] = rowsOf(screen.getByRole("table", { name: "Promotions, newest first" }));
     expect(promotion?.slice(0, 4)).toEqual([
       id,
-      "rev-aaaaaaaaaaaaCopy to prod",
+      "rev-aaaaaaaaaaaaCopy",
       "Commit 0123456789ab Raise the timeout",
       "Awaits approval0 of 2 approvals.",
     ]);
@@ -194,9 +194,9 @@ describe("an Environment", () => {
     );
     const builds = rowsOf(await tableOf("Builds of prod, newest first"));
     expect(builds.map((row) => row.slice(1))).toEqual([
-      ["Commit 0123456789ab Break it", "Failed RZ-CFG-003", "ruralz/v1alpha1 2"],
-      ["Commit 0123456789ab Break it", "Failed RZ-CP-011, tried again", "ruralz/v1alpha1 2"],
-      ["Commit 0123456789ab Break it", "rev-aaaaaaaaaaaaCopy", "ruralz/v1alpha1 2"],
+      ["Commit 0123456789ab Break it", "Failed RZ-CFG-003", "ruralz/v1alpha1 level 2"],
+      ["Commit 0123456789ab Break it", "Failed RZ-CP-011, tried again", "ruralz/v1alpha1 level 2"],
+      ["Commit 0123456789ab Break it", "rev-aaaaaaaaaaaaCopy", "ruralz/v1alpha1 level 2"],
     ]);
     expect(factsOf()).toMatchObject({ Revision: "None, as its build failed" });
     screen.getByText("Not accepted");
@@ -234,7 +234,8 @@ describe("the promotions", () => {
       promotions: query?.state === "queued" ? [] : [promotionOf()],
     }));
     const { user } = openConsole("/environments/promotions?state=lost", server);
-    await tableOf("Promotions, newest first");
+    const [first] = rowsOf(await tableOf("Promotions, newest first"));
+    expect(first?.slice(0, 3)).toEqual([id, "rev-aaaaaaaaaaaaCopy", "prod"]);
     await screen.findByRole("option", { name: "prod" });
     await user.selectOptions(screen.getByLabelText("Environment"), "prod");
     await user.selectOptions(screen.getByLabelText("State"), "Queued");
@@ -276,7 +277,7 @@ describe("the promotions", () => {
       })),
     );
     const [row] = rowsOf(await tableOf("Promotions, newest first"));
-    expect(row?.[1]).toBe("Defines Environment prodDeletes Cluster old");
+    expect(row?.slice(1, 3)).toEqual(["Defines Environment prodDeletes Cluster old", ""]);
   });
 });
 
@@ -350,7 +351,7 @@ describe("a promotion", () => {
       Brings: "rev-aaaaaaaaaaaaCopy to Environment prod",
       "Retried by": "cy",
     });
-    expect(facts["Approvals"]).toMatch(/^1 of 2 approvals, by bobo, 2026-12-22 .* 5 min ago$/);
+    expect(facts["Approvals"]).toMatch(/^1 of 2 approvalsbo, 2026-12-22 .* 5 min ago$/);
     // A viewer sees which decisions there are, and which role they take.
     screen.getByRole("button", {
       name: "Approve",

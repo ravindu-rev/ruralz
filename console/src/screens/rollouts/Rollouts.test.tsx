@@ -476,15 +476,26 @@ describe("resuming a Rollout", () => {
     expect(server.inputs("rollouts.resume")).toMatchObject([{ path: { id } }]);
   });
 
-  test("tells who paused it and why, and may be refused in the dialog", async () => {
+  test("tells who paused it, once", async () => {
+    const { user } = rollout(
+      { state: "paused", pausedFrom: "canary", pausedBy: "bo", reason: "paused by bo" },
+      ...operator,
+    );
+    await user.click(await screen.findByRole("button", { name: "Resume" }));
+    const dialog = await dialogOf("Resume the Rollout to Cluster prod-eu");
+    dialog.getByText("bo");
+    expect(dialog.queryByText("Paused for")).toBeNull();
+  });
+
+  test("tells why a gate paused it, and may be refused in the dialog", async () => {
     const { user, server } = rollout(
-      { state: "paused", pausedFrom: "canary", pausedBy: "bo", reason: "RZ-CP-018: 5xx rose" },
+      { state: "paused", pausedFrom: "canary", reason: "RZ-CP-018: 5xx rose" },
       ...operator,
     );
     server.on("rollouts.resume", () => refuse(409, "RZ-CP-023", "holds a revoked key hash"));
     await user.click(await screen.findByRole("button", { name: "Resume" }));
     const dialog = await dialogOf("Resume the Rollout to Cluster prod-eu");
-    dialog.getByText("bo");
+    expect(dialog.queryByText("Paused by")).toBeNull();
     dialog.getByText("RZ-CP-018: 5xx rose.");
     await user.click(dialog.getByRole("button", { name: "Resume" }));
     expect(textOf(await dialog.findByRole("alert"))).toContain("Holds a revoked key hash.");
@@ -590,7 +601,7 @@ describe("a revert that is held", () => {
       State:
         "Held for approval1 of 2 approvals, by bo. It needs them for an older target than the Revision replaced last, security impact.",
       "Needed for": "an older target than the Revision replaced lastsecurity impact",
-      Approvals: "1 of 2 approvals, by bobo, 2026-12-22 13:55:00 5 min ago",
+      Approvals: "1 of 2 approvalsbo, 2026-12-22 13:55:00 5 min ago",
       Impact: "security traffic",
       "What changes": "Compare it with rev-bbbbbbbbbbbb",
     });

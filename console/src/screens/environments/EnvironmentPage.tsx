@@ -37,6 +37,7 @@ export function EnvironmentPage({ name }: { name: string }) {
               <PromotionsTable
                 promotions={environment.promotions}
                 empty="None is open. Each new Revision starts one."
+                single
               />
               <p>
                 <Link to={toPromotions({ environment: name })}>All promotions of {name}</Link>

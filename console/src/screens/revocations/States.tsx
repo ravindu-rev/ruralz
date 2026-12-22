@@ -20,7 +20,7 @@ export function States({ states }: { states: readonly RevocationState[] }) {
       rows={states}
       rowKey={({ cluster }) => cluster}
       empty="No Cluster that your roles cover has a list yet: a Cluster gets one once an online key can sign it."
-      room={88}
+      room={64}
       columns={[
         {
           name: "Cluster",
