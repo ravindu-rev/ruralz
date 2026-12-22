@@ -413,11 +413,12 @@ func (d *Directory) Sweep(ctx context.Context) (int, error) {
 			return true
 		})
 	})
-	if len(ops) == 0 {
-		return 0, nil
+	n := 0
+	for batch := range slices.Chunk(ops, controlstore.MaxSweepOps) {
+		if err := d.propose(ctx, batch); err != nil {
+			return n, err
+		}
+		n += len(batch)
 	}
-	if err := d.propose(ctx, ops); err != nil {
-		return 0, err
-	}
-	return len(ops), nil
+	return n, nil
 }

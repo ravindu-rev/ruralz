@@ -50,8 +50,8 @@ const maxTokenFile = 64 << 10
 // Options are the verbs' dependencies; the zero value is the real
 // machine.
 type Options struct {
-	// Clock checks the leader's certificate in join; nil is
-	// clock.Real().
+	// Clock checks the leader's certificate in join and the REST API's in
+	// backup and finalize, and times a restore; nil is clock.Real().
 	Clock clock.Clock
 	// Executable returns the running ruralz, beside which serve looks for
 	// ruralz-control first; nil is os.Executable.
@@ -87,7 +87,7 @@ func notPlanned() func(goos string) error {
 // table.
 func Specs(o Options) []command.Spec {
 	return []command.Spec{
-		{Path: []string{"control"}, Summary: "Run and join Ruralz Control replicas"},
+		{Path: []string{"control"}, Summary: "Run, join, back up and restore Ruralz Control"},
 		{
 			Path: []string{"control", "serve"}, Summary: "Launch a ruralz-control replica", Help: serveHelp, Platform: notPlanned(),
 			Args: []command.Arg{{Name: "ARG", Usage: "Passed to ruralz-control after --", Optional: true, Repeat: true}},
@@ -124,12 +124,12 @@ code is the replica's.`
 
 // joinHelp is ruralz control join's help.
 const joinHelp = `Runs on a new replica's host before its first ruralz control serve, on a
-data directory that holds no peer certificate. It generates the replica's
-peer key there, redeems the one-time join token from --join-token-file at
---peer, the token's peer by default, pinned to the token's peer CA
-fingerprint, and stores the certificate chain, the peer CA and the
-server ID the leader assigned. --advertise is the replica's own peer
-address, which its certificate names.`
+data directory that holds neither a replica nor an unfinished restore. It
+generates the replica's peer key there, redeems the one-time join token
+from --join-token-file at --peer, the token's peer by default, pinned to
+the token's peer CA fingerprint, and stores the certificate chain, the
+peer CA and the server ID the leader assigned. --advertise is the
+replica's own peer address, which its certificate names.`
 
 // finalizeHelp is ruralz control finalize's help.
 const finalizeHelp = `Commits the Control Store's version advance through POST
@@ -153,7 +153,7 @@ func (c *finalizeCommand) Flags(f *command.Flags) {
 
 // Run finalizes.
 func (c *finalizeCommand) Run(ctx context.Context, sio command.IO, _ []string) error {
-	client, err := restclient.New(restclient.Config{URL: c.control, TokenFile: c.tokenFile, CAFile: c.caFile}, restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr})
+	client, err := restclient.New(restclient.Config{URL: c.control, TokenFile: c.tokenFile, CAFile: c.caFile}, restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr, Clock: c.opts.Clock})
 	if err != nil {
 		return err
 	}

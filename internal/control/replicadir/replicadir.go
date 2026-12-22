@@ -12,8 +12,10 @@
 // peer CA, the 8091 server credential and, unless process configuration
 // supplies one, the 8090 credential. Keys are ECDSA P-256 PKCS #8 files
 // readable only by their user, and never leave the host; ruralz control
-// serve and ruralz control join write it, the latter only while it holds no
-// peer certificate.
+// serve, ruralz control join and ruralz control restore write it, join only
+// while it holds no peer certificate. While a restore is prepared and not
+// complete it holds the restored deployment's online key, and no replica
+// starts from it.
 package replicadir
 
 import (
@@ -44,6 +46,10 @@ const (
 	// JoinPeerFile holds the peer ruralz control join redeemed its token
 	// at, which serve reports to until it knows the leader.
 	JoinPeerFile = "join-peer"
+	// PreparedKeyFile holds the online key ruralz control restore
+	// --prepare generated, wrapped under the key-encryption key, which the
+	// restore installs and removes last.
+	PreparedKeyFile = "restore-online-key"
 )
 
 // Kind is a local credential, a directory of the data directory.
@@ -172,6 +178,19 @@ func (d Dir) HasControlStore() (bool, error) {
 		return false, fmt.Errorf("replicadir: %w", err)
 	}
 	return len(entries) > 0, nil
+}
+
+// UnfinishedRestore reports whether the directory holds a prepared online
+// key: a restore is prepared there, or was killed before its last step,
+// whatever else it left. Serving or joining there would put another
+// replica where the restored one goes.
+func (d Dir) UnfinishedRestore() (bool, error) {
+	if _, err := os.Lstat(filepath.Join(d.Root, PreparedKeyFile)); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("replicadir: %w", err)
+	}
+	return true, nil
 }
 
 // Init records a new replica's server ID and advertised address; both

@@ -297,7 +297,7 @@ func (m BackupManifest) Validate() error {
 // ruralz control backup writes beside a backup, which the online key
 // signs: the index and storeEpoch it was taken at, the revoked node.ids
 // and the revoked Node certificate serials, lower-case hexadecimal, each
-// sorted.
+// sorted and present though empty.
 type RevocationList struct {
 	Index      uint64   `json:"index"`
 	StoreEpoch Time     `json:"storeEpoch"`
@@ -312,6 +312,12 @@ func (l RevocationList) Validate() error {
 	}
 	if _, err := l.StoreEpoch.Nanos(); err != nil {
 		return fmt.Errorf("storeEpoch: %w", err)
+	}
+	// The same key signs the backup's manifest, which holds an index and a
+	// storeEpoch too, so content without the lists is not one that revokes
+	// nothing.
+	if l.NodeIDs == nil || l.Serials == nil {
+		return fmt.Errorf("%w: a revocation list holds nodeIds and serials, empty when nothing is revoked", ErrContent)
 	}
 	if !slices.IsSorted(l.NodeIDs) || !slices.IsSorted(l.Serials) {
 		return fmt.Errorf("%w: a revocation list's node.ids and serials are sorted", ErrContent)

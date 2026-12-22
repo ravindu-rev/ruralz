@@ -183,7 +183,7 @@ func Sign(ctx context.Context, s Signer, content any) (Envelope, error) {
 		return Envelope{}, err
 	}
 	if len(payload) > MaxPayload {
-		return Envelope{}, fmt.Errorf("%w: a payload of %d bytes", ErrContent, len(payload))
+		return Envelope{}, fmt.Errorf("%w: a payload of %d bytes, above the %d a Signed object holds", ErrContent, len(payload), MaxPayload)
 	}
 	pub := s.Public()
 	id, err := KeyID(pub)

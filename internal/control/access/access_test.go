@@ -6,8 +6,11 @@ package access
 import (
 	"crypto/rand"
 	"encoding/base32"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,6 +177,39 @@ func TestCreateUserAndLogin(t *testing.T) {
 	}
 	if n, err := r.d.Sweep(t.Context()); err != nil || n != 1 {
 		t.Errorf("Sweep = %d, %v", n, err)
+	}
+}
+
+// TestSweepTakesAnyBacklog: more expired sessions than one 1 MiB Raft
+// entry can delete, as a deployment without a leader for longer than a
+// session lives accumulates, are all deleted by one sweep, in several
+// entries.
+func TestSweepTakesAnyBacklog(t *testing.T) {
+	r := newRig(t)
+	const expired = 12000
+	var ops []controlstore.Op
+	for i := range expired {
+		b, err := json.Marshal(sessionRecord{User: "alice", Expires: r.clk.Now().Add(SessionLifetime)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops = append(ops, controlstore.Put{Bucket: bucketSessions, Key: fmt.Sprintf("%064x", i), Value: b})
+	}
+	for batch := range slices.Chunk(ops, 1000) {
+		if _, err := r.store.Propose(t.Context(), controlstore.Proposal{Ops: batch}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.clk.Advance(SessionLifetime)
+	before := r.store.Proposals
+	if n, err := r.d.Sweep(t.Context()); err != nil || n != expired {
+		t.Errorf("Sweep of %d expired sessions = %d, %v", expired, n, err)
+	}
+	if r.store.Proposals-before < 2 {
+		t.Errorf("the sweep took %d entries, want several", r.store.Proposals-before)
+	}
+	if n, err := r.d.Sweep(t.Context()); err != nil || n != 0 {
+		t.Errorf("a second sweep = %d, %v, want nothing left", n, err)
 	}
 }
 

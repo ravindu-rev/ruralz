@@ -16,6 +16,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -279,6 +282,52 @@ func TestJoinRefuses(t *testing.T) {
 	}
 	if _, err := r.client().Join(t.Context(), r.mint(addr).String(), "", csr(t), "10.0.0.9"); err == nil || codeOf(err) != "" {
 		t.Errorf("an address without a port = %v, want a local error", err)
+	}
+}
+
+// TestJoinDirRefuses a data directory that is a replica's already or an
+// unfinished restore's, before it redeems the token or writes a key.
+func TestJoinDirRefuses(t *testing.T) {
+	r := newRig(t)
+	tok := r.mint(r.serve(r.joiner, false))
+	ca, err := r.ca.CA(pki.KindPeer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		fill func(d replicadir.Dir) error
+		want string
+	}{
+		{"a server ID", func(d replicadir.Dir) error { return d.Init("01KE5A3P00000000000000000A", "10.0.0.9:8092") }, "already holds a server ID"},
+		{"a peer certificate", func(d replicadir.Dir) error {
+			req, err := d.CSR(replicadir.Peer)
+			if err != nil {
+				return err
+			}
+			leaf, err := r.ca.IssuePeer(req, "01JANOTHER", "10.0.0.9:8092")
+			if err != nil {
+				return err
+			}
+			return d.WriteChain(replicadir.Peer, [][]byte{leaf, ca.Raw})
+		}, "already holds a peer certificate"},
+		{"a Control Store", func(d replicadir.Dir) error {
+			return os.MkdirAll(filepath.Join(d.Root, "snapshots", "1-1-1"), 0o700)
+		}, "already holds a Control Store"},
+		{"an unfinished restore", func(d replicadir.Dir) error {
+			return os.WriteFile(filepath.Join(d.Root, "restore-online-key"), []byte("{}\n"), 0o600)
+		}, "holds restore-online-key, the online key of an unfinished restore"},
+	} {
+		d := replicadir.Dir{Root: t.TempDir()}
+		if err := tc.fill(d); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, err := r.client().JoinDir(t.Context(), d, tok.String(), "", "10.0.0.9:8092"); err == nil || codeOf(err) != "" || !strings.Contains(err.Error(), d.Root+" "+tc.want) {
+			t.Errorf("%s: JoinDir = %v, want a local refusal naming %q", tc.name, err, tc.want)
+		}
+	}
+	if _, err := r.client().JoinDir(t.Context(), replicadir.Dir{Root: t.TempDir()}, tok.String(), "", "10.0.0.9:8092"); err != nil {
+		t.Errorf("JoinDir with the token no refusal redeemed = %v", err)
 	}
 }
 

@@ -53,8 +53,8 @@ This file is **binding** for every document under `docs/` and for the code: use 
 
 | Setting | Meaning |
 |---|---|
-| `RURALZ_CONFIG` | Configuration source of a file-mode Node; for `ruralz-control`, its process configuration file |
-| `RURALZ_DATA_DIR` | Directory of the Node's durable state (section 8.11), or of a Ruralz Control replica's Control Store, server ID and local certificates; default `/var/lib/ruralz`, which is also the default `--data-dir` of `ruralz node drain`, `ruralz control serve` and `ruralz control join` |
+| `RURALZ_CONFIG` | Configuration source of a file-mode Node; for `ruralz-control`, its process configuration file, which `ruralz control restore` reads for the key-encryption keys |
+| `RURALZ_DATA_DIR` | Directory of the Node's durable state (section 8.11), or of a Ruralz Control replica's Control Store, server ID and local certificates; default `/var/lib/ruralz`, which is also the default `--data-dir` of `ruralz node drain`, `ruralz control serve`, `ruralz control join` and `ruralz control restore` |
 | `RURALZ_LOG_LEVEL` | Process log level |
 | `RURALZ_STATE_STORE_URL` | Fallback source for Gateway `spec.stateStore.url` when `stateStore` is absent (else `memory` with a startup warning), and the conventional `secretRef` name with `provider: env` |
 | `RURALZ_ADMIN_TOKEN_FILE` | File holding the operator token, accepted on every admin path of 9901, and of 9902 on `ruralz-control`; also the `ruralz` CLI's default `--admin-token-file` |
@@ -379,7 +379,7 @@ Nouns are fixed: `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control`, 
 | `ruralz control restore` | Restore a Control Store snapshot | Planned (M2) |
 | `ruralz control finalize` | Finalize a Ruralz Control upgrade before its timed soak ends | Planned (M2) |
 | `ruralz control confirm` | Confirm a restored or rebuilt deployment's restore hold | Planned (M2) |
-| `ruralz trust sign` | Sign an anchor set or root link offline with the trust root's key | Planned (M2) |
+| `ruralz trust sign` | Sign an anchor set, root link or retirement record offline with the trust root's key | Planned (M2) |
 
 Serving an OpenAPI document from Ruralz Gateway is not a CLI command and stays OQ-vision-and-positioning-11.
 

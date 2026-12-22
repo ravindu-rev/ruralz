@@ -465,6 +465,7 @@ func ControlOperations() []string {
 		"access.tokens.create", "access.tokens.delete", "audit.list", "audit.verify", "audit.export",
 		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize", "control-store.confirm",
 		"backup.list", "backup.create", "backup.revocation-list",
+		"trust.get", "trust.rotate", "trust.anchor-sets.create", "trust.root-links.create",
 	}
 }
 

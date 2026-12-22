@@ -16,6 +16,11 @@ import (
 // carries its digest (ADR-0006 "Content store").
 const MaxEntryBytes = 1 << 20
 
+// MaxSweepOps bounds the deletes of one entry of a sweep of expired
+// records (target). A backlog of any size, such as a shortened retention
+// leaves, then takes several entries, each well under MaxEntryBytes.
+const MaxSweepOps = 1000
+
 // Op is one operation of a Command. The state machine applies every op of
 // a command in order, or none: an op that fails its precondition rejects
 // the whole command.

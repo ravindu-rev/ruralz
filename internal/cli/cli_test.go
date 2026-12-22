@@ -109,8 +109,10 @@ func runnablePaths() [][]string {
 		{"bundle", "render"},
 		{"bundle", "validate"},
 		{"completion"},
+		{"control", "backup"},
 		{"control", "finalize"},
 		{"control", "join"},
+		{"control", "restore"},
 		{"control", "serve"},
 		{"dev", "run"},
 		{"dev", "tap"},
@@ -515,9 +517,9 @@ func TestPlannedCommands(t *testing.T) {
 	}
 }
 
-// TestPlatformGates: dev run, control serve and control join are not
-// planned on Windows, node drain on macOS and Windows, each exiting 2 with
-// the reason; the others run there.
+// TestPlatformGates: dev run, control serve, control join and control
+// restore are not planned on Windows, node drain on macOS and Windows, each
+// exiting 2 with the reason; the others run there.
 func TestPlatformGates(t *testing.T) {
 	o := testOptions()
 	cases := []struct {
@@ -530,6 +532,7 @@ func TestPlatformGates(t *testing.T) {
 		{"windows", []string{"node", "drain"}, "ruralz node drain is not planned on windows: there is no ruralzd and no SIGTERM\n"},
 		{"windows", []string{"control", "serve"}, "ruralz control serve is not planned on windows: there is no ruralz-control build\n"},
 		{"windows", []string{"control", "join"}, "ruralz control join is not planned on windows: there is no ruralz-control build\n"},
+		{"windows", []string{"control", "restore"}, "ruralz control restore is not planned on windows: there is no ruralz-control build\n"},
 	}
 	for _, c := range cases {
 		r := execute(t, o, c.goos, c.args...)
@@ -539,6 +542,9 @@ func TestPlatformGates(t *testing.T) {
 	}
 	if r := execute(t, o, "windows", "version"); r.code != ExitOK {
 		t.Errorf("version on windows = exit %d, stderr %q", r.code, r.stderr)
+	}
+	if r := execute(t, o, "windows", "control", "backup"); r.code != ExitNoResult || !strings.Contains(r.stderr, "--output-file is required") {
+		t.Errorf("control backup on windows = exit %d, stderr %q", r.code, r.stderr)
 	}
 	if r := execute(t, o, "windows", "dev", "run", "--help"); r.code != ExitOK || !strings.HasPrefix(r.stdout, "Usage: ruralz dev run") {
 		t.Errorf("dev run --help on windows = exit %d, %q", r.code, r.stdout)

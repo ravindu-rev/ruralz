@@ -59,6 +59,7 @@ type resource struct {
 func resources() []resource {
 	return []resource{
 		documentResource(), sessionResource(), accessResource(), auditResource(), replicasResource(), controlStoreResource(), backupResource(),
+		trustResource(),
 	}
 }
 

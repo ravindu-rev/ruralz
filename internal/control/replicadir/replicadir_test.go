@@ -142,6 +142,28 @@ func TestHasControlStore(t *testing.T) {
 	}
 }
 
+// TestUnfinishedRestore sees the online key ruralz control restore
+// --prepare wrote, which a restore removes last, whatever a killed restore
+// left beside it.
+func TestUnfinishedRestore(t *testing.T) {
+	d := Dir{Root: filepath.Join(t.TempDir(), "data")}
+	if got, err := d.UnfinishedRestore(); got || err != nil {
+		t.Errorf("UnfinishedRestore of an absent directory = %t, %v", got, err)
+	}
+	if err := d.Init("01KE5A3P00000000000000000A", "10.0.0.9:8092"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.UnfinishedRestore(); got || err != nil {
+		t.Errorf("UnfinishedRestore of a replica's directory = %t, %v", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Root, "restore-online-key"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.UnfinishedRestore(); !got || err != nil {
+		t.Errorf("UnfinishedRestore beside a prepared key = %t, %v", got, err)
+	}
+}
+
 // TestFileBound refuses a file over 64 KiB.
 func TestFileBound(t *testing.T) {
 	d := Dir{Root: t.TempDir()}

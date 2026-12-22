@@ -28,11 +28,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
-	"github.com/ravindu-rev/ruralz/internal/control/signer"
-	"github.com/ravindu-rev/ruralz/internal/control/signer/awskms"
-	"github.com/ravindu-rev/ruralz/internal/control/signer/azurekeyvault"
-	"github.com/ravindu-rev/ruralz/internal/control/signer/gcpkms"
-	"github.com/ravindu-rev/ruralz/internal/control/signer/vaulttransit"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
 )
 
@@ -181,8 +176,21 @@ type Trust struct {
 	RootKeyFile string `json:"rootKeyFile"`
 }
 
+// The signer.driver values. The drivers live in internal/control/signer,
+// which this package never imports: the CLI reads process configuration
+// too, and links no cloud SDK
+// (docs/engineering/01-tech-stack-and-libraries.md "Dependency graph").
+const (
+	SignerLocal         = "local"
+	SignerVaultTransit  = "vault-transit"
+	SignerAWSKMS        = "aws-kms"
+	SignerGCPKMS        = "gcp-kms"
+	SignerAzureKeyVault = "azure-key-vault"
+)
+
 // Signer is the external signer settings.
 type Signer struct {
+	// Driver names the signer; empty is SignerLocal.
 	Driver        string        `json:"driver"`
 	VaultTransit  VaultTransit  `json:"vaultTransit"`
 	AWSKMS        AWSKMS        `json:"awsKms"`
@@ -368,9 +376,10 @@ func (c *Config) validate() error {
 		}
 	}
 	switch c.Signer.Driver {
-	case "", signer.DriverLocal, signer.DriverVaultTransit, signer.DriverAWSKMS, signer.DriverGCPKMS, signer.DriverAzureKeyVault:
+	case "", SignerLocal, SignerVaultTransit, SignerAWSKMS, SignerGCPKMS, SignerAzureKeyVault:
 	default:
-		return fmt.Errorf("signer.driver %q is not local, vault-transit, aws-kms, gcp-kms or azure-key-vault", c.Signer.Driver)
+		return fmt.Errorf("signer.driver %q is not %s, %s, %s, %s or %s", c.Signer.Driver,
+			SignerLocal, SignerVaultTransit, SignerAWSKMS, SignerGCPKMS, SignerAzureKeyVault)
 	}
 	return nil
 }
@@ -416,22 +425,6 @@ func (c *Config) AuditRetentionDays() int {
 		return DefaultAuditRetentionDays
 	}
 	return *c.Audit.RetentionDays
-}
-
-// SignerConfig returns the signer settings as the signer package takes
-// them.
-func (c *Config) SignerConfig() signer.Config {
-	s := c.Signer
-	return signer.Config{
-		Driver: s.Driver,
-		VaultTransit: vaulttransit.Config{
-			Address: s.VaultTransit.Address, KeyName: s.VaultTransit.KeyName, TokenFile: s.VaultTransit.TokenFile,
-			Mount: s.VaultTransit.Mount, Namespace: s.VaultTransit.Namespace, CAFile: s.VaultTransit.CAFile,
-		},
-		AWSKMS:        awskms.Config{KeyID: s.AWSKMS.KeyID, Region: s.AWSKMS.Region},
-		GCPKMS:        gcpkms.Config{KeyVersion: s.GCPKMS.KeyVersion, CredentialsFile: s.GCPKMS.CredentialsFile},
-		AzureKeyVault: azurekeyvault.Config{VaultURL: s.AzureKeyVault.VaultURL, KeyName: s.AzureKeyVault.KeyName, KeyVersion: s.AzureKeyVault.KeyVersion},
-	}
 }
 
 // RestartChanges returns the settings that differ between c and next and

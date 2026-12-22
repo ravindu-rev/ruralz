@@ -103,6 +103,8 @@ type Options struct {
 	Backups *backup.Service
 	// Live is what Nodes report to the leader; nil reports no Node.
 	Live fleet.Live
+	// Trust serves the trust root, the anchor sets and the online keys.
+	Trust Trust
 }
 
 // Server serves the REST API.

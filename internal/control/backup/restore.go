@@ -37,7 +37,7 @@ import (
 // PreparedKeyFile is the file ruralz control restore --prepare writes in
 // the data directory: the new online key, wrapped under the
 // key-encryption key, which the restore installs and then removes.
-const PreparedKeyFile = "restore-online-key"
+const PreparedKeyFile = replicadir.PreparedKeyFile
 
 // Records the restore leaves for the restored deployment.
 const (
@@ -78,30 +78,17 @@ type RestoreRecord struct {
 	RevocationList    *signed.Envelope `json:"revocationList,omitempty"`
 }
 
-// UnsignedAnchorSet is the anchor set --prepare prints for ruralz trust
-// sign: the prepared online key and the backup's server CA, Plugin trust
-// policy and compromisedSince, with no version or storeEpoch, so it opens
-// a new storeEpoch when the root signs it.
-type UnsignedAnchorSet struct {
-	OnlineKeys          []signed.OnlineKey `json:"onlineKeys"`
-	ServerCAFingerprint string             `json:"serverCaFingerprint"`
-	PluginTrustPolicy   json.RawMessage    `json:"pluginTrustPolicy,omitempty"`
-	CompromisedSince    *signed.Time       `json:"compromisedSince,omitempty"`
-}
-
-// UnsignedRetirementRecord is the retirement record --prepare prints for
-// ruralz trust sign, naming the backed-up deployment.
-type UnsignedRetirementRecord struct {
-	RetiredStoreEpoch   signed.Time `json:"retiredStoreEpoch"`
-	ServerCAFingerprint string      `json:"serverCaFingerprint"`
-}
-
 // Preparation is what ruralz control restore --prepare prints.
 type Preparation struct {
-	Backup           Checked                  `json:"-"`
-	OnlineKey        signed.OnlineKey         `json:"onlineKey"`
-	AnchorSet        UnsignedAnchorSet        `json:"anchorSet"`
-	RetirementRecord UnsignedRetirementRecord `json:"retirementRecord"`
+	Backup Checked `json:"-"`
+	// OnlineKey is the prepared online key's public half.
+	OnlineKey signed.OnlineKey `json:"onlineKey"`
+	// AnchorSet lists the prepared key alone, with the backup's server
+	// CA, Plugin trust policy and compromisedSince; without a version or
+	// storeEpoch it opens a new storeEpoch when the root signs it.
+	AnchorSet signed.UnsignedAnchorSet `json:"anchorSet"`
+	// RetirementRecord names the backed-up deployment.
+	RetirementRecord signed.UnsignedRetirementRecord `json:"retirementRecord"`
 }
 
 // PrepareOptions configure Prepare.
@@ -149,15 +136,15 @@ func Prepare(_ context.Context, o PrepareOptions) (Preparation, error) {
 	if err := nodedir.WriteFileAtomic(o.DataDir, PreparedKeyFile, append(b, '\n'), nodedir.FilePerm); err != nil {
 		return fail(err)
 	}
-	set := opened.AnchorSet
+	set, retired := opened.AnchorSet, opened.Header.StoreEpoch
 	return Preparation{
 		Backup:    opened.Checked,
 		OnlineKey: pk.Online(),
-		AnchorSet: UnsignedAnchorSet{
+		AnchorSet: signed.UnsignedAnchorSet{
 			OnlineKeys: []signed.OnlineKey{pk.Online()}, ServerCAFingerprint: opened.Header.ServerCAFingerprint,
 			PluginTrustPolicy: set.PluginTrustPolicy, CompromisedSince: set.CompromisedSince,
 		},
-		RetirementRecord: UnsignedRetirementRecord{RetiredStoreEpoch: opened.Header.StoreEpoch, ServerCAFingerprint: opened.Header.ServerCAFingerprint},
+		RetirementRecord: signed.UnsignedRetirementRecord{RetiredStoreEpoch: &retired, ServerCAFingerprint: opened.Header.ServerCAFingerprint},
 	}, nil
 }
 
@@ -220,6 +207,8 @@ type RestoreOptions struct {
 	Clock clock.Clock
 	// Logger receives raft's records; nil discards.
 	Logger *slog.Logger
+	// removeKey removes the installed prepared key; nil is os.Remove.
+	removeKey func(path string) error
 }
 
 // Restored is a completed restore.
@@ -252,6 +241,9 @@ func Restore(ctx context.Context, o RestoreOptions) (Restored, error) {
 	fail := func(err error) (Restored, error) { return Restored{}, errcode.Wrap(CodeBackup, err) }
 	if o.Clock == nil {
 		o.Clock = clock.Real()
+	}
+	if o.removeKey == nil {
+		o.removeKey = os.Remove
 	}
 	if _, err := pki.CheckAdvertise(o.Advertise); err != nil {
 		return fail(err)
@@ -297,17 +289,14 @@ func Restore(ctx context.Context, o RestoreOptions) (Restored, error) {
 		DataDir: o.DataDir, Plan: plan, BinaryVersion: o.BinaryVersion, Logger: o.Logger, Keep: []string{PreparedKeyFile}, Check: check,
 	})
 	if err != nil {
-		return Restored{}, err
+		return fail(uncoded(err))
 	}
-	dir := replicadir.Dir{Root: o.DataDir}
-	if err := writeIdentity(dir, string(plan.ServerID), o.Advertise, peerKey, leaf, peerCA); err != nil {
-		if cerr := clearRestore(o.DataDir); cerr != nil {
-			err = errors.Join(err, cerr)
-		}
-		return fail(err)
+	err = writeIdentity(replicadir.Dir{Root: o.DataDir}, string(plan.ServerID), o.Advertise, peerKey, leaf, peerCA)
+	if err == nil {
+		err = o.removeKey(filepath.Join(o.DataDir, PreparedKeyFile))
 	}
-	if err := os.Remove(filepath.Join(o.DataDir, PreparedKeyFile)); err != nil {
-		return fail(err)
+	if err != nil {
+		return fail(errors.Join(err, clearRestore(o.DataDir)))
 	}
 	return Restored{
 		ServerID: string(plan.ServerID), Advertise: o.Advertise, Backup: opened.Checked, Index: info.Index,
@@ -463,7 +452,8 @@ func issuePeer(snap *controlstore.Snapshot, opened *Opened, key *ecdsa.PrivateKe
 }
 
 // writeIdentity writes the restored replica's server ID, address and
-// peer credential.
+// peer credential. The chain holds the peer CA as every issued one does:
+// a joining replica finds the CA its join token pins there.
 func writeIdentity(dir replicadir.Dir, id, advertise string, key *ecdsa.PrivateKey, leaf []byte, ca *x509.Certificate) error {
 	if err := dir.Init(id, advertise); err != nil {
 		return err
@@ -471,7 +461,7 @@ func writeIdentity(dir replicadir.Dir, id, advertise string, key *ecdsa.PrivateK
 	if err := dir.WriteKey(replicadir.Peer, key); err != nil {
 		return err
 	}
-	if err := dir.WriteChain(replicadir.Peer, [][]byte{leaf}); err != nil {
+	if err := dir.WriteChain(replicadir.Peer, [][]byte{leaf, ca.Raw}); err != nil {
 		return err
 	}
 	return dir.WritePeerCA(ca)

@@ -33,6 +33,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/adminauth"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
 
@@ -66,6 +67,9 @@ type Options struct {
 	Prompt func(ctx context.Context, prompt string) (string, error)
 	// Stderr receives the prompt; nil discards it.
 	Stderr io.Writer
+	// Clock checks the validity of an https Control's certificate and
+	// times a silent download; nil is clock.Real().
+	Clock clock.Clock
 }
 
 // Client calls one Ruralz Control.
@@ -74,6 +78,7 @@ type Client struct {
 	token  string
 	http   *http.Client
 	prompt func(ctx context.Context, prompt string) (string, error)
+	clk    clock.Clock
 }
 
 // New checks cfg and reads the token; nothing is sent yet. A bad URL, CA
@@ -108,6 +113,11 @@ func New(cfg Config, o Options) (*Client, error) {
 	}
 	tlsCfg := tlsconf.Client(roots)
 	tlsCfg.MinVersion = tls.VersionTLS13
+	clk := o.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	tlsCfg.Time = clk.Now
 	cleartext := base.Scheme == "http"
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	tr := &http.Transport{
@@ -132,7 +142,7 @@ func New(cfg Config, o Options) (*Client, error) {
 		prompt = terminalPrompt(o.Stderr)
 	}
 	return &Client{
-		base: base, token: token, prompt: prompt,
+		base: base, token: token, prompt: prompt, clk: clk,
 		http: &http.Client{Transport: tr, Timeout: DefaultTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
 }
@@ -148,11 +158,18 @@ type ProblemError struct {
 	StepUp bool   `json:"stepUp"`
 }
 
+// Error names the code once: the API's detail begins with it when the
+// error it words does.
 func (e *ProblemError) Error() string {
-	if e.Detail != "" {
-		return e.Code + ": " + command.Printable(e.Detail)
+	detail := command.Printable(e.Detail)
+	switch {
+	case detail == "":
+		return fmt.Sprintf("%s (HTTP %d)", e.Code, e.Status)
+	case strings.HasPrefix(detail, e.Code+": "):
+		return detail
+	default:
+		return e.Code + ": " + detail
 	}
-	return fmt.Sprintf("%s (HTTP %d)", e.Code, e.Status)
 }
 
 // Call sends one request with a JSON body when in is not nil, decodes a
@@ -222,10 +239,11 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, tot
 
 // Download sends one request without a body and streams a 2xx answer
 // into w, however long it takes while bytes keep arriving: an answer
-// silent for DefaultTimeout fails. It returns the answer's headers.
+// silent for DefaultTimeout fails, and so does one the server breaks off.
+// It returns the answer's headers.
 func (c *Client) Download(ctx context.Context, method, path string, w io.Writer) (http.Header, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	u := *c.base
 	u.Path = strings.TrimSuffix(u.Path, "/") + path
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), http.NoBody)
@@ -250,18 +268,24 @@ func (c *Client) Download(ctx context.Context, method, path string, w io.Writer)
 		}
 		return nil, command.NoResult(pe)
 	}
-	idle := time.AfterFunc(DefaultTimeout, cancel)
+	idle := c.clk.AfterFunc(DefaultTimeout, func() { cancel(errSilent) })
 	defer idle.Stop()
 	if _, err := io.Copy(w, &idleReader{r: resp.Body, idle: idle}); err != nil {
-		return nil, command.NoResultf("%s %s: the answer: %w", method, path, err)
+		if cause := context.Cause(ctx); cause != nil {
+			err = cause
+		}
+		return nil, command.NoResultf("%s %s: the answer broke off: %w", method, path, err)
 	}
 	return resp.Header, nil
 }
 
+// errSilent reports a download silent for DefaultTimeout.
+var errSilent = fmt.Errorf("no byte arrived for %v", DefaultTimeout)
+
 // idleReader restarts its timer on every read that returns bytes.
 type idleReader struct {
 	r    io.Reader
-	idle *time.Timer
+	idle clock.Timer
 }
 
 func (r *idleReader) Read(p []byte) (int, error) {

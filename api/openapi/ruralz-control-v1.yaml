@@ -18,6 +18,8 @@ tags:
   - name: audit
   - name: replicas
   - name: control-store
+  - name: backup
+  - name: trust
 paths:
   /api/v1/openapi.yaml:
     get:
@@ -371,16 +373,16 @@ paths:
     get:
       operationId: control-store.get
       tags: [control-store]
-      summary: The Control Store version, each reported binary version and snapshot, the soak and a timed finalize.
+      summary: The Control Store version, each reported binary version and snapshot, the soak and a timed finalize, and after a restore its hold, the restore and the retired deployments.
       x-ruralz-role: admin
       x-ruralz-step-up: false
       responses:
         "200":
-          description: The finalize status.
+          description: The finalize status and the recovery state.
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/ControlStore"
         default:
           $ref: "#/components/responses/Problem"
   /api/v1/control-store/finalize:
@@ -427,6 +429,164 @@ paths:
                     type: boolean
                   hold:
                     $ref: "#/components/schemas/RestoreHold"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/backup:
+    get:
+      operationId: backup.list
+      tags: [backup]
+      summary: Recorded backups, newest first, kept as long as the audit log keeps entries.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      parameters:
+        - name: cursor
+          in: query
+          description: The backup ID below which the page starts, from the previous page's next.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        "200":
+          description: A page of backups.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupPage"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: backup.create
+      tags: [backup]
+      summary: Take a backup of the Control Store, encrypted to every key of backup.recipientFiles[] and signed by the online key; a failure after the first byte aborts the answer.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The backup, a ruralz.backup.v1 file, complete only with its signed trailer.
+          headers:
+            X-Ruralz-Backup-Id:
+              description: The backup's ID, a ULID.
+              schema:
+                type: string
+            Content-Disposition:
+              description: An attachment named ruralz-control-<ID>.bak.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/backup/revocation-list:
+    get:
+      operationId: backup.revocation-list
+      tags: [backup]
+      summary: The Node revocation list a restore takes beside a backup, signed by the online key.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The Signed list; its payload is the canonical JSON of a NodeRevocationList.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Signed"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/trust:
+    get:
+      operationId: trust.get
+      tags: [trust]
+      summary: The trust root's chain, the accepted anchor set, the online keys, the server CA fingerprint and the next anchor set to sign.
+      x-ruralz-role: viewer
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The deployment's trust.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trust"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/trust/rotate:
+    post:
+      operationId: trust.rotate
+      tags: [trust]
+      summary: Create the next online key, or record the one the external signer names, for the next anchor set to list.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The external signer's key, recorded earlier and in no anchor set yet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HeldOnlineKey"
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HeldOnlineKey"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/trust/anchor-sets:
+    post:
+      operationId: trust.anchor-sets.create
+      tags: [trust]
+      summary: Upload an anchor set the trust root signed; RZ-CP-024 names why one is refused.
+      x-ruralz-role: security-admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        description: The Signed anchor set ruralz trust sign wrote; its payload is the canonical JSON of an AnchorSet.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Signed"
+      responses:
+        "201":
+          description: Accepted; the deployment's trust with it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trust"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/trust/root-links:
+    post:
+      operationId: trust.root-links.create
+      tags: [trust]
+      summary: Upload a root link, by which the newest trust root names the next; RZ-CP-024 names why one is refused.
+      x-ruralz-role: security-admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        description: The Signed root link ruralz trust sign wrote; its payload is the canonical JSON of a RootLink.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Signed"
+      responses:
+        "201":
+          description: Accepted; the deployment's trust with it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trust"
         default:
           $ref: "#/components/responses/Problem"
 components:
@@ -812,3 +972,320 @@ components:
               idle:
                 type: integer
                 description: The Nodes that run no Revision.
+    ControlStore:
+      type: object
+      required: [version, target, replicas, soakStart, soakEnds, heldSince, finalizesAt, ready]
+      properties:
+        version:
+          $ref: "#/components/schemas/ControlStoreVersion"
+        target:
+          description: The version a finalize would advance to, 0.0 for none.
+          $ref: "#/components/schemas/ControlStoreVersion"
+        lastAdvance:
+          type: object
+          required: [index, from, to, at]
+          properties:
+            index:
+              type: integer
+            from:
+              $ref: "#/components/schemas/ControlStoreVersion"
+            to:
+              $ref: "#/components/schemas/ControlStoreVersion"
+            at:
+              type: string
+              format: date-time
+        replicas:
+          type: array
+          items:
+            type: object
+            required: [serverId, binaryVersion, snapshotIndex, reported]
+            properties:
+              serverId:
+                type: string
+              binaryVersion:
+                type: string
+              snapshotIndex:
+                type: integer
+              reported:
+                type: boolean
+                description: False for a member with no committed report.
+        soakStart:
+          type: string
+          format: date-time
+          description: When the last replica began reporting the target, 0001-01-01T00:00:00Z until every one does.
+        soakEnds:
+          type: string
+          format: date-time
+        heldSince:
+          type: string
+          format: date-time
+          description: Since when every condition has held, 0001-01-01T00:00:00Z while one fails.
+        finalizesAt:
+          type: string
+          format: date-time
+          description: When a timed soak finalizes, 0001-01-01T00:00:00Z without one or while a condition fails.
+        ready:
+          type: boolean
+        blockers:
+          type: array
+          items:
+            type: string
+        hold:
+          $ref: "#/components/schemas/RestoreHold"
+        restore:
+          type: object
+          description: The restore that started this deployment.
+          required: [at, backup, backupIndex, retiredStoreEpoch, storeEpoch, revocationList]
+          properties:
+            at:
+              type: string
+              format: date-time
+            backup:
+              type: string
+            backupIndex:
+              type: integer
+            retiredStoreEpoch:
+              type: string
+              format: date-time
+            storeEpoch:
+              type: string
+              format: date-time
+            revocationList:
+              type: boolean
+              description: Whether the restore took a Node revocation list; without one, every Node certificate issued before it is refused.
+        retired:
+          type: array
+          description: The deployments its retirement records retire, oldest first.
+          items:
+            type: object
+            required: [storeEpoch, serverCaFingerprint]
+            properties:
+              storeEpoch:
+                type: string
+                format: date-time
+              serverCaFingerprint:
+                $ref: "#/components/schemas/Fingerprint"
+    ControlStoreVersion:
+      type: object
+      required: [major, minor]
+      properties:
+        major:
+          type: integer
+        minor:
+          type: integer
+    BackupPage:
+      type: object
+      required: [backups]
+      properties:
+        backups:
+          type: array
+          items:
+            $ref: "#/components/schemas/Backup"
+        next:
+          type: string
+    Backup:
+      type: object
+      required: [id, index, at, storeEpoch, digest, size, recipients]
+      properties:
+        id:
+          type: string
+        index:
+          type: integer
+          description: The Raft index the backup is consistent at.
+        at:
+          type: string
+          format: date-time
+          description: When the backup was complete.
+        storeEpoch:
+          type: string
+          format: date-time
+        digest:
+          description: The digest of the file's header, which its manifest signs.
+          $ref: "#/components/schemas/Fingerprint"
+        size:
+          type: integer
+          description: The file's size in bytes.
+        recipients:
+          type: array
+          description: The IDs of the keys the backup is encrypted to.
+          items:
+            $ref: "#/components/schemas/Fingerprint"
+        by:
+          type: string
+          description: The kind and name of the actor that took it.
+    NodeRevocationList:
+      type: object
+      description: The content of a Node revocation list.
+      required: [index, storeEpoch, nodeIds, serials]
+      properties:
+        index:
+          type: integer
+        storeEpoch:
+          type: string
+          format: date-time
+        nodeIds:
+          type: array
+          items:
+            type: string
+        serials:
+          type: array
+          description: Serials of the revoked Node certificates, lower-case hexadecimal.
+          items:
+            type: string
+    Fingerprint:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+    Signed:
+      type: object
+      additionalProperties: false
+      description: "A Signed object: the RFC 8785 canonical JSON of its content, the signing key's ID and an ASN.1 DER ECDSA P-256 signature over the payload's SHA-256."
+      required: [payload, keyId, signature]
+      properties:
+        payload:
+          type: string
+          contentEncoding: base64
+        keyId:
+          $ref: "#/components/schemas/Fingerprint"
+        signature:
+          type: string
+          contentEncoding: base64
+    OnlineKey:
+      type: object
+      required: [keyId, publicKey]
+      properties:
+        keyId:
+          $ref: "#/components/schemas/Fingerprint"
+        publicKey:
+          type: string
+          contentEncoding: base64
+          description: The DER SubjectPublicKeyInfo of an ECDSA P-256 key, whose SHA-256 is the key's ID.
+    HeldOnlineKey:
+      allOf:
+        - $ref: "#/components/schemas/OnlineKey"
+        - type: object
+          required: [created, external, state]
+          properties:
+            created:
+              type: string
+              format: date-time
+            external:
+              type: boolean
+              description: True for a key an external signer holds.
+            state:
+              type: string
+              enum: [active, pending, new, retiring]
+              description: "active signs; pending is in the accepted anchor set and signs once Nodes hold that set; new is in no anchor set yet; retiring signs no more."
+    AnchorSet:
+      type: object
+      description: The content of an anchor set.
+      required: [version, storeEpoch, onlineKeys, serverCaFingerprint]
+      properties:
+        version:
+          type: string
+          format: date-time
+          description: The root signing time.
+        storeEpoch:
+          type: string
+          format: date-time
+          description: The version of the anchor set that opened the epoch.
+        onlineKeys:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/OnlineKey"
+        serverCaFingerprint:
+          $ref: "#/components/schemas/Fingerprint"
+        pluginTrustPolicy:
+          type: object
+        compromisedSince:
+          type: string
+          format: date-time
+    UnsignedAnchorSet:
+      type: object
+      description: "An anchor set as ruralz trust sign reads it: signing sets a missing version, and a set without storeEpoch opens a new one."
+      required: [onlineKeys, serverCaFingerprint]
+      properties:
+        version:
+          type: string
+          format: date-time
+        storeEpoch:
+          type: string
+          format: date-time
+        onlineKeys:
+          type: array
+          items:
+            $ref: "#/components/schemas/OnlineKey"
+        serverCaFingerprint:
+          $ref: "#/components/schemas/Fingerprint"
+        pluginTrustPolicy:
+          type: object
+        compromisedSince:
+          type: string
+          format: date-time
+    RootLink:
+      type: object
+      description: The content of a root link.
+      required: [version, previousKeyId, rootKey]
+      properties:
+        version:
+          type: string
+          format: date-time
+        previousKeyId:
+          $ref: "#/components/schemas/Fingerprint"
+        rootKey:
+          type: string
+          contentEncoding: base64
+          description: The DER SubjectPublicKeyInfo of the next root.
+    TrustRoot:
+      type: object
+      required: [keyId, publicKey]
+      properties:
+        keyId:
+          $ref: "#/components/schemas/Fingerprint"
+        publicKey:
+          type: string
+          contentEncoding: base64
+        since:
+          type: string
+          format: date-time
+          description: The version of the root link that named it; absent for the pinned root.
+    Trust:
+      type: object
+      required: [roots, rootLinks, onlineKeys]
+      properties:
+        trustRootFingerprint:
+          description: The newest root's ID, which a Node's first dial pins.
+          $ref: "#/components/schemas/Fingerprint"
+        serverCaFingerprint:
+          description: The fingerprint of the 8091 server CA, which a Node's first dial pins.
+          $ref: "#/components/schemas/Fingerprint"
+        roots:
+          type: array
+          description: The trust root's chain, the pinned root first.
+          items:
+            $ref: "#/components/schemas/TrustRoot"
+        rootLinks:
+          type: array
+          description: The Signed links that extended the chain, in order.
+          items:
+            $ref: "#/components/schemas/Signed"
+        storeEpoch:
+          type: string
+          format: date-time
+          description: Absent until an anchor set is accepted.
+        anchorSet:
+          $ref: "#/components/schemas/AnchorSet"
+        signedAnchorSet:
+          $ref: "#/components/schemas/Signed"
+        onlineKeys:
+          type: array
+          description: The held online keys, oldest first.
+          items:
+            $ref: "#/components/schemas/HeldOnlineKey"
+        activeKeyId:
+          $ref: "#/components/schemas/Fingerprint"
+        pendingKeyId:
+          $ref: "#/components/schemas/Fingerprint"
+        nextAnchorSet:
+          description: The anchor set to sign next, in this deployment's storeEpoch; absent while no key can be listed.
+          $ref: "#/components/schemas/UnsignedAnchorSet"

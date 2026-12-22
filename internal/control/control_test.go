@@ -12,11 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -346,7 +348,7 @@ func TestFirstServe(t *testing.T) {
 	if resp.ProtoMajor != 2 || resp.Header.Get("Grpc-Status") != grpcUnimplemented {
 		t.Errorf("8091 answered %s with grpc-status %q", resp.Proto, resp.Header.Get("Grpc-Status"))
 	}
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[0].Addr().String()+"/api/v1/trust", nil)
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[0].Addr().String()+"/api/v1/nothing", nil)
 	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatalf("8090: %v", err)
@@ -421,6 +423,52 @@ func TestStartRefuses(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--flag"}, io.Discard, &stderr, Options{}); code != ExitRefused || !strings.Contains(stderr.String(), "no flags or arguments") {
 		t.Errorf("run with an argument = %d, %s", code, stderr.String())
+	}
+}
+
+// TestServeRefusesAnUnfinishedRestore: a directory that holds the online
+// key ruralz control restore --prepare generated neither bootstraps a new
+// deployment nor serves what a killed restore left beside the key, and
+// the refused start changes nothing there, so the restore can complete.
+func TestServeRefusesAnUnfinishedRestore(t *testing.T) {
+	h := newHarness(t)
+	for name, files := range map[string][]string{
+		"prepared": {"restore-online-key"},
+		"killed before the Control Store is written": {"content/objects/one", "raft/stable", "restore-online-key"},
+		"killed before the key is removed":           {"advertise", "peer/key.pem", "restore-online-key", "server-id", "snapshots/1-1-1/state.bin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := h.newNode("")
+			n.env[EnvAdvertise] = n.advertise()
+			for _, f := range files {
+				path := filepath.Join(n.dir, filepath.FromSlash(f))
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("kept"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := start(t.Context(), n.options(), io.Discard)
+			if exitOf(err) != ExitRefused || !strings.Contains(err.Error(), n.dir+" holds restore-online-key, the online key of an unfinished restore") {
+				t.Errorf("start = %v, want a refusal naming the unfinished restore", err)
+			}
+			var got []string
+			err = filepath.WalkDir(n.dir, func(path string, e fs.DirEntry, err error) error {
+				if err != nil || e.IsDir() {
+					return err
+				}
+				rel, err := filepath.Rel(n.dir, path)
+				got = append(got, filepath.ToSlash(rel))
+				return err
+			})
+			if err != nil || !slices.Equal(got, files) {
+				t.Errorf("the refused start left %v, %v, want %v", got, err, files)
+			}
+			if n.peerLn != nil {
+				_ = n.peerLn.Close()
+			}
+		})
 	}
 }
 

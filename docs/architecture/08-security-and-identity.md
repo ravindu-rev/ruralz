@@ -638,6 +638,10 @@ Local accounts, TOTP, sessions and the seven roles follow [RBAC and SSO](04-cont
 
 Tokens, the `Enroll` lockout and certificates follow [Enrollment and mTLS](04-control-plane-and-gitops.md#enrollment-and-mtls); private keys never leave the Node, and certificates name `node.id` and the Cluster, scoping delivery. Tokens are minted per Cluster, and expired Nodes re-enroll, since a grace window extends stolen identities. Kubernetes pods enroll with a projected, audience-bound, short-lived service account token, so no standing enrollment secret sits in the cluster: the pod's `RURALZ_ENROLLMENT_TOKEN_FILE` names the token, and the same projected volume carries a ConfigMap, written by the bootstrap Job, with the fingerprints of the 8091 server CA and the trust root. Ruralz Control verifies the token against an `enrollment.serviceAccounts[]` entry of its process configuration, applied on reload: the `cluster`, the `issuer` (the cluster's OIDC issuer URL), the `audience`, the `subjects[]` (`NAMESPACE/NAME`) and an optional `caFile`. A Node refused with `RZ-CP-003` re-enrolls in the background while it keeps serving.
 
+### Backups
+
+A backup holds all the Control Store does: hashes of passwords and API tokens, sealed TOTP secrets, CA keys, the audit log and every Revision. It leaves Ruralz Control only encrypted to operator public keys whose private halves stay offline and signed by the online key, its CA and online keys wrapped once more under the key-encryption key ([Backup, restore and `postgres`](04-control-plane-and-gitops.md#backup-restore-and-postgres)). The recipients come from process configuration, never from a request, so a stolen `admin` credential downloads a file it cannot read, and each download is audited. A restore drops every session, API token and unredeemed token, needs an anchor set the offline root signed, and accepts earlier Node certificates only beside a signed Node revocation list.
+
 ### Signed Revisions and Plugin artifacts
 
 [ADR-0017](../adr/0017-artifact-signing.md) fixes what is signed; these trust policies are Planned (M2).
@@ -687,7 +691,7 @@ Bearer tokens are compared in constant time over SHA-256 digests and accepted on
 
 ### Audit log
 
-Every state change is audited, Raft-committed before the write returns and hash-chained ([Audit and security](04-control-plane-and-gitops.md#audit-and-security)). The leader exports committed entries to the audit sink across TB-14, at least once and retried from the Control Store, so on failure the export lags and never drops ([Control plane observability](10-observability.md#control-plane-observability)). Chain heads MUST be exported off-box (OQ-control-plane-and-gitops-12); a restore appends a fork record.
+Every state change is audited, Raft-committed before the write returns and hash-chained ([Audit and security](04-control-plane-and-gitops.md#audit-and-security)). The leader exports committed entries to the audit sink across TB-14, at least once and retried from the Control Store, so on failure the export lags and never drops ([Control plane observability](10-observability.md#control-plane-observability)). Chain heads MUST be exported off-box (OQ-control-plane-and-gitops-12); a restore appends the fork record `control.restored`, which names the backup and its index, where the restored log leaves the old deployment's.
 
 ### Release supply chain
 
@@ -716,9 +720,9 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `node.revoked` | `ruralz node revoke` runs |
 | `node.quarantined`, `node.redelivered` | A Node is quarantined; its assignment is ordered sent again |
 | `credential.revoked` | A revocation entry is added, collected, removed by an operator or refused |
-| `trust-policy.changed` | A trust policy, anchor set or signing key changes |
-| `signature.failed` | A signature fails at ingest or on a Node |
-| `control.backup.created`, `control.restored` | A backup completes or is downloaded; a restore completes |
+| `trust-policy.changed` | The trust root is pinned, an online key is created or recorded, the key-encryption key is replaced, or an anchor set or root link is accepted |
+| `signature.failed` | A signature fails at ingest, on a Node, or on an uploaded anchor set or root link |
+| `control.backup.created`, `control.restored` | A backup completes or fails, or the Node revocation list is downloaded; a restore completes |
 | `control.confirmed` | An operator confirms a restored Control Store, which ends its restore hold |
 | `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |
 | `control.ca.created` | The first serve of an empty Control Store creates or loads a CA |

@@ -87,7 +87,7 @@ func TestParse(t *testing.T) {
 		t.Errorf("Digest = %s", c.Digest)
 	}
 	if time.Duration(c.ControlStore.FinalizeAfter) != 48*time.Hour || c.AuditRetentionDays() != 30 || !c.Bootstrap.RestoreHold ||
-		c.Signer.Driver != "aws-kms" || c.SignerConfig().AWSKMS.Region != "eu-west-1" || c.CA.Peer == nil || c.CA.Node != nil ||
+		c.Signer.Driver != "aws-kms" || c.Signer.AWSKMS.Region != "eu-west-1" || c.CA.Peer == nil || c.CA.Node != nil ||
 		len(c.Git.Bundles) != 1 || c.Git.Bundles[0].Environments[0] != "payments-prod" || string(c.Enrollment.NodeCap) != "500" {
 		t.Errorf("Parse = %+v", c)
 	}

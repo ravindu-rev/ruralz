@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -175,7 +176,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 			return nil, refuse("previousKeyEncryptionKeyFile: %w", err)
 		}
 	}
-	external, err := signer.Open(ctx, cfg.SignerConfig())
+	external, err := signer.Open(ctx, cfg.Signer)
 	if err != nil {
 		return nil, refuse("signer: %w", err)
 	}
@@ -214,6 +215,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	if r.rest, err = rest.New(rest.Options{
 		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
+		Trust: rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
 	}); err != nil {
 		return nil, err
 	}
@@ -239,10 +241,16 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 // "Certificates and replica join"). The first serve needs
 // RURALZ_ADVERTISE and generates the server ID; later serves read both
 // from the data directory, whose peer certificate must name them, and a
-// RURALZ_ADVERTISE naming another address refuses the start.
+// RURALZ_ADVERTISE naming another address refuses the start. So does an
+// unfinished restore, whose directory is neither empty nor a replica's.
 func (r *replica) identity() (bool, error) {
 	if err := os.MkdirAll(r.dir.Root, nodedir.DirPerm); err != nil {
 		return false, refuse("%s: %w", EnvDataDir, err)
+	}
+	if restoring, err := r.dir.UnfinishedRestore(); err != nil {
+		return false, refuse("%w", err)
+	} else if restoring {
+		return false, refuse("%s holds %s, the online key of an unfinished restore: complete it with ruralz control restore", r.dir.Root, replicadir.PreparedKeyFile)
 	}
 	id, hasID, err := r.dir.ServerID()
 	if err != nil {

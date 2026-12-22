@@ -141,31 +141,6 @@ func readInput(path string) ([]byte, error) {
 	return b, nil
 }
 
-// unsignedAnchorSet is an anchor set before signing: version and
-// storeEpoch may be missing.
-type unsignedAnchorSet struct {
-	Version             *signed.Time       `json:"version"`
-	StoreEpoch          *signed.Time       `json:"storeEpoch"`
-	OnlineKeys          []signed.OnlineKey `json:"onlineKeys"`
-	ServerCAFingerprint string             `json:"serverCaFingerprint"`
-	PluginTrustPolicy   json.RawMessage    `json:"pluginTrustPolicy,omitempty"`
-	CompromisedSince    *signed.Time       `json:"compromisedSince,omitempty"`
-}
-
-// unsignedRootLink is a root link before signing.
-type unsignedRootLink struct {
-	Version       *signed.Time `json:"version"`
-	PreviousKeyID string       `json:"previousKeyId"`
-	RootKey       []byte       `json:"rootKey"`
-}
-
-// unsignedRetirementRecord is a retirement record before signing.
-type unsignedRetirementRecord struct {
-	Version             *signed.Time `json:"version"`
-	RetiredStoreEpoch   *signed.Time `json:"retiredStoreEpoch"`
-	ServerCAFingerprint string       `json:"serverCaFingerprint"`
-}
-
 // prepare decodes an unsigned anchor set, root link or retirement record
 // strictly, fills what signing supplies, validates it and returns the
 // content with a line describing it.
@@ -194,7 +169,7 @@ func prepare(data []byte, root *ecdsa.PublicKey, now signed.Time) (any, string, 
 
 // prepareRetirementRecord fills version.
 func prepareRetirementRecord(data []byte, now signed.Time) (any, string, error) {
-	var u unsignedRetirementRecord
+	var u signed.UnsignedRetirementRecord
 	if err := strict(data, &u); err != nil {
 		return nil, "", fmt.Errorf("retirement record: %w", err)
 	}
@@ -222,7 +197,7 @@ func strict(data []byte, v any) error {
 // prepareAnchorSet fills version and, for a set opening an epoch,
 // storeEpoch.
 func prepareAnchorSet(data []byte, now signed.Time) (any, string, error) {
-	var u unsignedAnchorSet
+	var u signed.UnsignedAnchorSet
 	if err := strict(data, &u); err != nil {
 		return nil, "", fmt.Errorf("anchor set: %w", err)
 	}
@@ -250,7 +225,7 @@ func prepareAnchorSet(data []byte, now signed.Time) (any, string, error) {
 // prepareRootLink fills version and previousKeyId, which must name the
 // signing root, and checks the next root is another P-256 key.
 func prepareRootLink(data []byte, root *ecdsa.PublicKey, now signed.Time) (any, string, error) {
-	var u unsignedRootLink
+	var u signed.UnsignedRootLink
 	if err := strict(data, &u); err != nil {
 		return nil, "", fmt.Errorf("root link: %w", err)
 	}

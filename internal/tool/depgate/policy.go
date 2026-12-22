@@ -116,6 +116,11 @@ func cryptoExceptions() map[string]string {
 		// azidentity's client certificate credential reads PKCS #12 files;
 		// the azure-key-vault signer links it into ruralz-control alone.
 		"github.com/Azure/azure-sdk-for-go/sdk/azidentity": "accepted outside FIPS builds",
+		// The SigV4a key derivation and Google's Secure Session Agent, which
+		// the SDKs of the aws-kms and gcp-kms signers link into
+		// ruralz-control alone.
+		"github.com/aws/aws-sdk-go-v2/internal/v4a": "accepted outside FIPS builds",
+		"github.com/google/s2a-go":                  "accepted outside FIPS builds",
 	}
 }
 

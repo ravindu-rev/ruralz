@@ -450,11 +450,11 @@ func (c Client) Join(ctx context.Context, token, peer string, csrDER []byte, adv
 
 // JoinDir joins the replica whose data directory is dir, as ruralz
 // control join does: it refuses a directory holding a server ID, a peer
-// certificate or a Control Store, generates the peer key there, redeems
-// token for it, then stores the chain, the peer CA and the peer that
-// answered, and last the server ID and advertised address, so a directory
-// a crash left half written is refused by serve and by a second join
-// instead of serving as a new cluster.
+// certificate, a Control Store or an unfinished restore, generates the
+// peer key there, redeems token for it, then stores the chain, the peer
+// CA and the peer that answered, and last the server ID and advertised
+// address, so a directory a crash left half written is refused by serve
+// and by a second join instead of serving as a new cluster.
 func (c Client) JoinDir(ctx context.Context, dir replicadir.Dir, token, peer, advertise string) (Result, error) {
 	if _, ok, err := dir.ServerID(); err != nil {
 		return Result{}, fmt.Errorf("join: %w", err)
@@ -470,6 +470,11 @@ func (c Client) JoinDir(ctx context.Context, dir replicadir.Dir, token, peer, ad
 		return Result{}, fmt.Errorf("join: %w", err)
 	} else if has {
 		return Result{}, fmt.Errorf("join: %s already holds a Control Store", dir.Root)
+	}
+	if restoring, err := dir.UnfinishedRestore(); err != nil {
+		return Result{}, fmt.Errorf("join: %w", err)
+	} else if restoring {
+		return Result{}, fmt.Errorf("join: %s holds %s, the online key of an unfinished restore", dir.Root, replicadir.PreparedKeyFile)
 	}
 	csr, err := dir.CSR(replicadir.Peer)
 	if err != nil {

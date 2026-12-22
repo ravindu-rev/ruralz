@@ -35,8 +35,8 @@ const (
 	// ActionTrustPolicyChanged: a trust policy, anchor set, root link or
 	// signing key changed.
 	ActionTrustPolicyChanged = "trust-policy.changed"
-	// ActionBackupCreated: a backup completed, or a Node revocation list
-	// was downloaded.
+	// ActionBackupCreated: a backup completed or failed, or a Node
+	// revocation list was downloaded.
 	ActionBackupCreated = "control.backup.created"
 	// ActionRestored: a restore completed; the entry is the restored audit
 	// log's fork record.
@@ -100,7 +100,8 @@ const (
 	// ActionCredentialRevoked: a revocation entry was added, collected,
 	// removed by an operator or refused.
 	ActionCredentialRevoked = "credential.revoked"
-	// ActionSignatureFailed: a signature failed at ingest or on a Node.
+	// ActionSignatureFailed: a signature failed at ingest, on a Node, or
+	// on an uploaded anchor set or root link.
 	ActionSignatureFailed = "signature.failed"
 	// ActionConfirmed: a restored Control Store was confirmed, which ends
 	// its restore hold.
