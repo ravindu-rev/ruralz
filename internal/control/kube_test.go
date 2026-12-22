@@ -24,7 +24,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/satoken"
+	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/enrollcred"
+	"github.com/ravindu-rev/ruralz/internal/enrolltoken"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 )
 
@@ -191,10 +195,7 @@ func TestServiceAccountsOfTheOwnCluster(t *testing.T) {
 	c := newCluster(t)
 	c.host(n)
 	n.startFirst()
-	v, err := n.r.serviceAccounts()
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := n.r.serviceAccounts()
 	token := c.token("system:serviceaccount:shop:ruralzd", "ruralz")
 	if a, err := v.Verify(t.Context(), token); err != nil || a.Cluster != "prod-eu" || a.ServiceAccount != "shop/ruralzd" {
 		t.Errorf("Verify = %+v, %v, want prod-eu for shop/ruralzd", a, err)
@@ -215,6 +216,35 @@ func TestServiceAccountsOfTheOwnCluster(t *testing.T) {
 	})
 }
 
+// TestServiceAccountEnrollment: a Node in a Pod enrolls with its projected
+// service account token and the fingerprints beside it, which name no
+// Cluster, into the Cluster its entry names, and is delivered that Cluster's
+// Revision; an entry's service account alone is admitted.
+func TestServiceAccountEnrollment(t *testing.T) {
+	h := newHarness(t)
+	n := h.newNode(admits(shop))
+	c := newCluster(t)
+	c.host(n)
+	n.startFirst()
+	b := h.bootstrap(t, n)
+	n.defineShop(t)
+	epoch := n.openEpoch(t)
+	minted, err := enrolltoken.Parse(b.c.mint(bearer(b.adminToken)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins := enrollcred.Pins{ServerCA: minted.ServerCA, TrustRoot: minted.TrustRoot}
+	g := h.enroll(t, n, c.token("system:serviceaccount:shop:ruralzd", "ruralz"), pins)
+	g.accept(g.open(n), n.deliver(t, epoch, 1))
+	if !n.hasAudit(audit.ActionNodeEnrolled, "") {
+		t.Error("the enrollment is not in the audit log")
+	}
+	stranger := h.newGateway(t, pins.ServerCA)
+	if _, err := stranger.enroll(n, c.token("system:serviceaccount:shop:other", "ruralz")); !coded(err, controlstream.CodeToken) {
+		t.Errorf("another service account: %v, want %s", err, controlstream.CodeToken)
+	}
+}
+
 // TestKubeClientOutsideAPod: a replica outside Kubernetes has no client and
 // still verifies the tokens of other clusters' issuers; one whose service
 // account cannot be read says so, and finds it once it is there.
@@ -225,10 +255,10 @@ func TestKubeClientOutsideAPod(t *testing.T) {
 	if _, err := n.r.kubeClient(); !errors.Is(err, kube.ErrNotInCluster) {
 		t.Errorf("kubeClient outside a Pod: %v, want %v", err, kube.ErrNotInCluster)
 	}
-	v, err := n.r.serviceAccounts()
-	if err != nil {
-		t.Fatalf("serviceAccounts outside a Pod: %v", err)
+	if own, err := (ownCluster{n.r}).Issuer(); own != "" || err != nil {
+		t.Errorf("the issuer of no cluster = %q, %v", own, err)
 	}
+	v := n.r.serviceAccounts()
 	c := newCluster(t)
 	if got := v.Cluster(c.token("system:serviceaccount:shop:ruralzd", "ruralz")); got != "prod-eu" {
 		t.Errorf("Cluster = %q, want prod-eu", got)
@@ -245,8 +275,11 @@ func TestKubeClientOutsideAPod(t *testing.T) {
 	if _, err := n.r.kubeClient(); err == nil || errors.Is(err, kube.ErrNotInCluster) {
 		t.Errorf("kubeClient without a service account: %v, want the file that is missing", err)
 	}
-	if _, err := n.r.serviceAccounts(); err == nil {
-		t.Error("serviceAccounts without a service account succeeded")
+	if _, err := (ownCluster{n.r}).Issuer(); err == nil {
+		t.Error("the issuer is known without a service account")
+	}
+	if _, err := (ownCluster{n.r}).Keys(t.Context()); err == nil { //nolint:bodyclose // there is no response to close.
+		t.Error("the keys are read without a service account")
 	}
 	if err := os.Symlink(c.pod, n.pod); err != nil {
 		t.Fatal(err)
@@ -257,5 +290,8 @@ func TestKubeClientOutsideAPod(t *testing.T) {
 	}
 	if again, err := n.r.kubeClient(); err != nil || again != first {
 		t.Errorf("kubeClient again = %p, %v, want the client made before, %p", again, err, first)
+	}
+	if own, err := (ownCluster{n.r}).Issuer(); own != clusterIssuer || err != nil {
+		t.Errorf("the issuer once the service account is there = %q, %v, want %s", own, err, clusterIssuer)
 	}
 }

@@ -4,7 +4,9 @@
 package control
 
 import (
+	"context"
 	"errors"
+	"net/http"
 
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/satoken"
@@ -45,20 +47,45 @@ func (r *replica) kubeClient() (*kube.Client, error) {
 // entries in force at each Enrollment. In a Pod, the replica asks its own
 // cluster for its keys as its service account
 // (docs/architecture/04-control-plane-and-gitops.md "Enrollment and mTLS").
-func (r *replica) serviceAccounts() (*satoken.Verifier, error) {
-	o := satoken.Options{
+func (r *replica) serviceAccounts() *satoken.Verifier {
+	return satoken.New(satoken.Options{
 		Entries: func() []config.ServiceAccount { return r.cfg.Load().Enrollment.ServiceAccounts },
-		Clock:   r.clk, Logger: r.rt.Logger(componentKube),
-	}
-	c, err := r.kubeClient()
+		Local:   ownCluster{r}, Clock: r.clk, Logger: r.rt.Logger(componentKube),
+	})
+}
+
+// ownCluster is the Kubernetes cluster the replica runs in, as the issuer of
+// its service accounts' tokens. It is looked up with each fetch of keys, so
+// a replica starts without it, and one whose own service account cannot be
+// read finds it once it can.
+type ownCluster struct{ r *replica }
+
+// Issuer returns the issuer of the replica's own service account token, ""
+// outside a Pod.
+func (c ownCluster) Issuer() (string, error) {
+	i, err := c.issuer()
 	if errors.Is(err, kube.ErrNotInCluster) {
-		return satoken.New(o), nil
+		return "", nil
 	}
+	if err != nil {
+		return "", err
+	}
+	return i.Issuer()
+}
+
+// Keys asks the API server for its issuer's key set.
+func (c ownCluster) Keys(ctx context.Context) (*http.Response, error) {
+	i, err := c.issuer()
 	if err != nil {
 		return nil, err
 	}
-	if o.Local, err = c.TokenIssuer(); err != nil {
+	return i.Keys(ctx)
+}
+
+func (c ownCluster) issuer() (*kube.TokenIssuer, error) {
+	k, err := c.r.kubeClient()
+	if err != nil {
 		return nil, err
 	}
-	return satoken.New(o), nil
+	return k.TokenIssuer()
 }

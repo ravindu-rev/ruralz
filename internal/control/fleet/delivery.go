@@ -254,6 +254,9 @@ type Node struct {
 	// Kubernetes service account.
 	Admission  string    `json:"admission"`
 	EnrolledAt time.Time `json:"enrolledAt"`
+	// Key is the fingerprint of the key it enrolled with, sha256: and 64
+	// hexadecimal digits.
+	Key string `json:"key,omitempty"`
 	// Serials are the serials of its unexpired certificates, lower-case
 	// hexadecimal, and NotAfter the newest one's expiry.
 	Serials  []string  `json:"serials"`

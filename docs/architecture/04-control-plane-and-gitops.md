@@ -654,16 +654,18 @@ A reader accepts only this one text of a token, apart from white space around it
 
 An enrolled `node.id` is rejected (`RZ-CP-002`). `Enroll` has a rate limit and a lockout after 10 failures in 10 minutes (target), both keyed by the source address together with the token's Cluster, so Nodes of one Cluster sharing an egress address never lock out another Cluster's, and a 16 KiB message cap. Certificates live 30 days (target) and renew at two thirds. `ruralz node revoke` closes the stream and refuses renewal, and the signed revocation feed carries it to every Node of the Cluster, as an entry for each unexpired certificate the Node was issued. For scale-out (P4), provisioning jobs mint tokens with a Cluster-scoped API token, under a minting quota and Node cap (OQ-control-plane-and-gitops-23).
 
-Any replica takes an `Enroll`, and the leader decides it. The leader consumes the token, records the Node with its Cluster, Environment and certificate serial number, and audits `node.enrolled`, all in one Raft entry. The replica answers once its own Control Store holds that entry, for which it waits up to 5 s (target), so the Node's first `Hello` to it finds the Node enrolled.
+Any replica takes an `Enroll`, and the leader decides it. The leader consumes an Enrollment token, records the Node with its Cluster, Environment, key fingerprint and certificate serial number, and audits `node.enrolled`, all in one Raft entry. The replica answers once its own Control Store holds that entry, for which it waits up to 5 s (target), so the Node's first `Hello` to it finds the Node enrolled.
 
 | `Enroll` with | Answer |
 |---|---|
 | A token that is not valid, expired or used | `RZ-CP-001`, with one text for all of them; it counts toward the lockout |
 | A token this `node.id` used with this key | The certificate it was issued, again, so an answer lost on the way costs no token |
+| A service account token of the account and Cluster this `node.id` enrolled with, and the key it enrolled with | Another certificate for that key, listed beside the earlier one as a renewal's is, so an answer lost on the way costs no `node.id`; not once the Node is revoked or may no longer open a stream |
 | A `nodeId` that is no ULID, or an unusable `csr` | `RZ-CP-001`, outside the lockout |
 | A Cluster at its `enrollment.nodeCap` | `RZ-CP-001` that names the cap; the token stays usable, outside the lockout |
 | An enrolled `node.id`, a revoked one included | `RZ-CP-002`; the token stays usable |
-| More than 20 requests a second after a burst of 100 (target) from one source address for one Cluster, or during the lockout | `RZ-CP-010`; the lockout is kept on the leader and on each replica |
+| More than 20 requests a second after a burst of 100 (target) from one source address for one Cluster, or during the lockout | `RZ-CP-010`; the leader keeps the lockout for Enrollment tokens, and each replica one for the tokens it refuses itself, those of a wrong form and those of service accounts |
+| A service account token while the replica verifies 64 others (target), or while the issuer's keys cannot be read | `RZ-CP-010`, outside the lockout |
 | No leader, no accepted anchor set, or a retired deployment | `RZ-CP-004` |
 
 A Node counts toward `enrollment.nodeCap` while [admission](#admission-on-8091) would still take its newest certificate: one that is gone leaves the count when that expires, and one that has to enroll again under a new `node.id`, as after a restore, at once. The leader deletes the record 30 days (target) after the certificate expired, and tokens once they expired. `ruralz_control_enrollments_total` counts the Nodes it enrolled as `issued`, the `Enroll` requests refused anywhere as `rejected`, and those `ruralz node revoke` ended as `revoked`.
@@ -674,7 +676,7 @@ A Kubernetes Node pod enrolls with its projected, audience-bound, short-lived se
 
 The Node reads those fingerprints from the files `serverCaSha256` and `trustRootSha256` beside the token, each `sha256:` and 64 lower-case hex digits. It reads all three files again for every attempt to enroll, from one state of the projected volume, since the kubelet renews the token and a rebuild changes the fingerprints. It never sends a service account token without both fingerprints, and never reads them beside a minted token, which carries its own. Both ends tell the two kinds apart by form: a service account token is a JWS compact token of three parts between dots, a minted token has two.
 
-The leader checks a service account token in this order, so that a token no entry admits costs the issuer no request:
+The replica that takes the request checks a service account token itself, in this order, so that a token no entry admits costs the issuer no request:
 
 | Check | Rule |
 |---|---|
@@ -687,7 +689,7 @@ The issuer's keys come by OpenID Connect discovery: the document at `.well-known
 
 A fetch takes at most 5 s, both requests included, and reads at most 1 MiB per document and 256 keys (target). Keys live for the response's `max-age` clamped to 5 minutes to 6 hours, or 1 hour without one or with `no-cache` (target); after half of that the next token has them fetched again, the old ones serving until they expire. A token that names an unknown key has them fetched again at most once every 30 s, so a rotated key works at once (target). A failed fetch is tried again after 5 s, or after the issuer's `Retry-After` of at most 5 minutes (target). Tokens that wait for one issuer share one fetch, and `caFile` is read for each.
 
-`Enroll` answers a refused token with `RZ-CP-001` and gives the reason only to Ruralz Control's log; the failure counts toward the lockout of its source address and the Cluster of the entry its claims match. When the issuer's keys cannot be read, `Enroll` answers `RZ-CP-010`, which the Node retries and which counts as no failure, so an unreachable issuer stops new Enrollments only and locks nobody out. The `node.enrolled` audit entry names the token's service account as its source.
+`Enroll` answers a refused token with `RZ-CP-001` and gives the reason only to Ruralz Control's log; the failure counts toward the lockout of its source address and the Cluster of the entry its claims match. When the issuer's keys cannot be read, `Enroll` answers `RZ-CP-010`, which the Node retries and which counts as no failure, so an unreachable issuer stops new Enrollments only and locks nobody out. The token never leaves the replica that checked it: the leader learns the Cluster, service account, Pod and issuer it proves, and enrolls the Node by them. One token enrolls every Node of its account while it is valid, so nothing is consumed; `enrollment.nodeCap` and the rate limit bound what a stolen one admits. The `node.enrolled` audit entry names the service account, its Pod and its issuer beside the source address.
 
 ### Snapshot, delta and version skew
 

@@ -20,7 +20,7 @@ const componentStream = "stream"
 func (r *replica) streamService() (service, error) {
 	s, err := stream.New(stream.Options{
 		Store: r.store, CA: r.ca, Limits: func() stream.Limits { return r.cfg.Load() },
-		Revocations: r.revocations, OnRetired: r.onRetired, Kept: r.retirement.kept,
+		Revocations: r.revocations, Accounts: r.serviceAccounts(), OnRetired: r.onRetired, Kept: r.retirement.kept,
 		Clock: r.clk, Logger: r.rt.Logger(componentStream), Meter: r.rt.Meter(), Tracer: r.rt.Tracer(),
 	})
 	if err != nil {

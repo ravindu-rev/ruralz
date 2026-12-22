@@ -30,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/enrollcred"
 	"github.com/ravindu-rev/ruralz/internal/enrolltoken"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
@@ -223,26 +224,45 @@ func (g *gateway) client(n *node) *controlstream.Client {
 	return c
 }
 
-// enrolled has a new Node redeem a token at a replica and checks what the
-// enrollment gives it as a Node does.
+// enrolled has a new Node redeem a minted token at a replica.
 func (h *harness) enrolled(t *testing.T, n *node, token string) *gateway {
 	t.Helper()
 	tok, err := enrolltoken.Parse(token)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return h.enroll(t, n, token, enrollcred.Pins{ServerCA: tok.ServerCA, TrustRoot: tok.TrustRoot})
+}
+
+// newGateway returns a Node that has not enrolled and pins a server CA.
+func (h *harness) newGateway(t *testing.T, serverCA string) *gateway {
+	t.Helper()
 	id, err := ulid.New(h.clk.Now(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &gateway{t: t, h: h, id: id.String(), key: p256(t), pin: tok.ServerCA}
+	return &gateway{t: t, h: h, id: id.String(), key: p256(t), pin: serverCA}
+}
+
+// enroll presents a token to a replica.
+func (g *gateway) enroll(n *node, token string) (*controlv1.EnrollResponse, error) {
+	g.t.Helper()
 	csr, err := nodecert.Request(g.key)
 	if err != nil {
-		t.Fatal(err)
+		g.t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), waitBound)
+	ctx, cancel := context.WithTimeout(g.t.Context(), waitBound)
 	defer cancel()
-	if g.res, err = g.client(n).Enroll(ctx, &controlv1.EnrollRequest{Token: token, NodeId: g.id, Version: "0.2.0", Csr: csr}); err != nil {
+	return g.client(n).Enroll(ctx, &controlv1.EnrollRequest{Token: token, NodeId: g.id, Version: "0.2.0", Csr: csr})
+}
+
+// enroll has a new Node enroll at a replica with a token and its pins, and
+// checks what the enrollment gives it as a Node does.
+func (h *harness) enroll(t *testing.T, n *node, token string, pins enrollcred.Pins) *gateway {
+	t.Helper()
+	g := h.newGateway(t, pins.ServerCA)
+	var err error
+	if g.res, err = g.enroll(n, token); err != nil {
 		t.Fatalf("enroll: %v", err)
 	}
 	if g.res.GetCluster() != shop || g.res.GetEnvironment() != production {
@@ -252,8 +272,8 @@ func (h *harness) enrolled(t *testing.T, n *node, token string) *gateway {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fp, _ := signed.KeyID(root); fp != tok.TrustRoot {
-		t.Errorf("the trust root is %s, and the token pins %s", fp, tok.TrustRoot)
+	if fp, _ := signed.KeyID(root); fp != pins.TrustRoot {
+		t.Errorf("the trust root is %s, and the Node pins %s", fp, pins.TrustRoot)
 	}
 	chain, err := signed.NewRootChain(root)
 	if err != nil {

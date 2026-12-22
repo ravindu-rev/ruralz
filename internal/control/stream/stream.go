@@ -88,6 +88,8 @@ type Options struct {
 	// nil is not called. It may block: it runs on the stream's goroutine and
 	// holds no lock.
 	OnRetired func(record signed.Envelope)
+	// Accounts verifies Kubernetes service account tokens; nil admits none.
+	Accounts Accounts
 	// Kept is the retirement record the replica keeps in its data directory
 	// since a Node presented it, already verified to name this deployment;
 	// nil for none. With it the service starts retired, without a call of
@@ -115,12 +117,12 @@ type Service struct {
 	states   states
 	contents *contents
 	// sources limits Enroll, opens the new streams, forwards the requests
-	// this replica has with the leader, and snapshots and deltas what it
-	// sends at once.
-	sources           *enrollLimits
-	opens             *openLimits
-	forwards          chan struct{}
-	snapshots, deltas *gate
+	// this replica has with the leader, verifications the service account
+	// tokens it verifies, and snapshots and deltas what it sends at once.
+	sources                 *enrollLimits
+	opens                   *openLimits
+	forwards, verifications chan struct{}
+	snapshots, deltas       *gate
 
 	// term is what this replica keeps while it leads, nil while it does
 	// not.
@@ -163,7 +165,8 @@ func New(o Options) (*Service, error) {
 	s := &Service{
 		o: o, clk: o.Clock, log: o.Logger, instance: id.String(),
 		local: newLocal(o.Clock), contents: newContents(o.Store, o.Clock, o.Logger),
-		sources: newEnrollLimits(o.Clock), opens: newOpenLimits(o.Clock), forwards: make(chan struct{}, maxForwards),
+		sources: newEnrollLimits(o.Clock), opens: newOpenLimits(o.Clock),
+		forwards: make(chan struct{}, maxForwards), verifications: make(chan struct{}, maxVerifications),
 		snapshots: newGate(maxSnapshots, maxSnapshotBytes), deltas: newGate(0, maxDeltaBytes),
 		streams: map[*session]struct{}{}, presented: make(chan presented, 1),
 	}

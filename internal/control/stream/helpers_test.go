@@ -394,7 +394,9 @@ type options struct {
 	replicas int
 	// revocations are the replicas' feeds, one shared by all.
 	revocations fleet.Revocations
-	onRetired   func(signed.Envelope)
+	// accounts verifies service account tokens, nil none.
+	accounts  Accounts
+	onRetired func(signed.Envelope)
 	// kept returns the retirement record a replica starts with, nil for
 	// none.
 	kept func(r *replica) *signed.Envelope
@@ -543,7 +545,7 @@ func (r *replica) start(o options) {
 	so := Options{
 		Store: r.store, CA: r.ca, Limits: func() Limits { return d.limits }, Clock: d.clk,
 		Logger: slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})), Meter: r.meter,
-		Tracer: o.tracer, Revocations: o.revocations, OnRetired: o.onRetired, Rand: func() float64 { return 1 },
+		Tracer: o.tracer, Revocations: o.revocations, Accounts: o.accounts, OnRetired: o.onRetired, Rand: func() float64 { return 1 },
 	}
 	if o.kept != nil {
 		so.Kept = o.kept(r)
