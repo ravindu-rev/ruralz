@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -70,7 +71,9 @@ func runCLIStandIn(args []string) int {
 		}
 		return 0
 	case "hang":
-		select {}
+		// A pending timer keeps the runtime from ending a program in
+		// which nothing else can happen, as it does without cgo.
+		time.Sleep(math.MaxInt64)
 	}
 	return 3
 }
