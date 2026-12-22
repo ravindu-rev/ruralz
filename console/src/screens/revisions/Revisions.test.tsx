@@ -159,6 +159,15 @@ describe("a Revision", () => {
     expect(server.inputs("revisions.get")).toMatchObject([{ query: { environment: "prod" } }]);
   });
 
+  test("that no online key has signed yet says so", async () => {
+    const server = fleetServer(global("viewer"))
+      .on("revisions.get", () => omit(revisionOf("a"), "signingKeyId"))
+      .on("revisions.resources.list", () => ({ resources: [] }));
+    openConsole(`/revisions/${encodeURIComponent(digestOf("a"))}?environment=prod`, server);
+    await screen.findByRole("heading", { level: 1, name: "Revision rev-aaaaaaaaaaaa" });
+    expect(factsOf()).toMatchObject({ "Signing key": "Not signed yet" });
+  });
+
   test("shows what it changed, and leads to a comparison with another", async () => {
     const { server } = opened();
     await screen.findByText("1 resource changed: 1 modified. 1 Route chain changed.");
@@ -259,6 +268,29 @@ describe("comparing two Revisions", () => {
         { environment: "staging", from: digestOf("a"), fromEnvironment: "prod" },
       ],
     ]);
+  });
+
+  test("takes the older one from where the user chooses it", async () => {
+    const server = fleetServer(global("viewer")).on("environments.list", () => ({
+      environments: [environmentOf("prod"), environmentOf("staging")],
+    }));
+    const { user } = openConsole(compared({ to: digestOf("a"), environment: "prod" }), server);
+    await screen.findByText("spec.timeouts.request: 5s -> 10s");
+    await side("From").findByRole("option", { name: "staging" });
+    await user.selectOptions(side("From").getByLabelText("Environment"), "staging");
+    await side("From").findByRole("option", {
+      name: "rev-bbbbbbbbbbbb, Commit 0123456789ab Raise the timeout",
+    });
+    await user.selectOptions(side("From").getByLabelText("Revision"), digestOf("b"));
+    await screen.findByRole("heading", {
+      name: "Changes from rev-bbbbbbbbbbbb to rev-aaaaaaaaaaaa",
+    });
+    await vi.waitFor(() => {
+      expect(server.inputs("revisions.diff").at(-1)).toMatchObject({
+        path: { digest: digestOf("a") },
+        query: { environment: "prod", from: digestOf("b"), fromEnvironment: "staging" },
+      });
+    });
   });
 
   test("asks for the Revision again once the Environment changes", async () => {

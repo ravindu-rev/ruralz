@@ -170,6 +170,16 @@ describe("removing a replica", () => {
     expect(server.inputs("replicas.delete")).toMatchObject([{ path: { serverId: "control-c" } }]);
   });
 
+  test("that is no voter yet says so", async () => {
+    const health = healthOf(["a", "b", replicaOf("d", { membership: "non-voter" })]);
+    const { user } = settings("replicas", "admin", health);
+    await user.click(await screen.findByRole("button", { name: "Remove control-d" }));
+    const dialog = await dialogOf("Remove a replica");
+    expect(textOf(dialog.getByText(/leaves the Control Store/))).toMatch(
+      /^The replica at control-d\.example:8092 leaves the Control Store/,
+    );
+  });
+
   test("is refused for the leader, with what to do first", async () => {
     settings("replicas", "admin");
     await screen.findByRole("button", {
@@ -246,6 +256,33 @@ describe("the Control Store", () => {
     await screen.findByText("The Control Store is at version 0.3.");
     const last = (await screen.findByText("Last advance")).nextElementSibling;
     expect(textOf(last)).toMatch(/^0\.2 to 0\.3 at index 120, .* just now$/);
+  });
+
+  test("is not finalized when the dialog is left", async () => {
+    const { user, server } = settings("control-store", "admin");
+    server.on("control-store.get", () => ({ ...store, target: "0.3", ready: true }));
+    await user.click(await screen.findByRole("button", { name: "Finalize the upgrade" }));
+    const dialog = await dialogOf("Finalize the upgrade to 0.3");
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(server.inputs("control-store.finalize")).toEqual([]);
+  });
+
+  test("tells whether the Node revocation list came with a restore", async () => {
+    const { server } = settings("control-store", "admin");
+    server.on("control-store.get", () => ({
+      ...store,
+      restore: {
+        at: inMinutes(-30),
+        backup: "shop.rzbackup",
+        backupIndex: 77,
+        storeEpoch: inMinutes(-30),
+        retiredStoreEpoch: inMinutes(-90),
+        revocationList: true,
+      },
+    }));
+    await screen.findByText("Came with the restore");
+    expect(screen.queryByRole("table", { name: "Retired deployments" })).toBeNull();
   });
 
   test("tells the restore it came from and the deployments it retires", async () => {

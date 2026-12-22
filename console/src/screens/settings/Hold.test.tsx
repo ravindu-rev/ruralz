@@ -140,6 +140,16 @@ describe("the restore hold", () => {
     expect(screen.queryByRole("heading", { name: "Restore hold" })).toBeNull();
   });
 
+  test("stays on when the dialog is left", async () => {
+    const { user, server } = held([adoptionOf("eu")]);
+    await user.click(await screen.findByRole("button", { name: "Confirm the restore hold" }));
+    const dialog = await dialogOf("Confirm the restore hold");
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(server.inputs("control-store.confirm")).toEqual([]);
+    screen.getByRole("heading", { name: "Restore hold" });
+  });
+
   test("says when every Cluster is settled", async () => {
     const { user } = held([adoptionOf("eu")]);
     await user.click(await screen.findByRole("button", { name: "Confirm the restore hold" }));

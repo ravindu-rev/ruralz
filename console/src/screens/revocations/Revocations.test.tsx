@@ -260,6 +260,26 @@ describe("the entries", () => {
     ]);
   });
 
+  test("are those of the Cluster that is chosen", async () => {
+    const { user } = open("/revocations", (query) =>
+      query?.cluster === "prod-us" ? {} : { entries: [key] },
+    );
+    await screen.findByText("2026-09");
+    await screen.findByRole("option", { name: "prod-us" });
+    await user.selectOptions(screen.getByLabelText("Cluster"), "prod-us");
+    await screen.findByText("No credential is revoked.");
+    expect(window.location.search).toBe("?cluster=prod-us");
+  });
+
+  test("have no Cluster to choose where there is none", async () => {
+    const { server } = open("/revocations", { clusters: [] });
+    server.on("clusters.list", () => ({ clusters: [] }));
+    await screen.findByText("No credential is revoked.");
+    await vi.waitFor(() => {
+      expect(screen.queryByLabelText("Cluster")).toBeNull();
+    });
+  });
+
   test("say when there is none", async () => {
     open("/revocations", {});
     await screen.findByText("No credential is revoked.");
@@ -404,6 +424,25 @@ describe("revoking a credential", () => {
       item: key.item,
       reason: "Leaked in a log",
     });
+  });
+
+  test.each<[RevocationItem, string]>([
+    [{ type: "jwt", issuer: idp, jti: "8f14", exp: inMinutes(60) }, "token 8f14"],
+    [
+      { type: "subject", issuer: idp, subject: "u-7\u202e", cutOff: inMinutes(-5) },
+      "subject u-7\\u202e",
+    ],
+    [{ type: "api-key", hash: digestOf("9") }, `API key ${digestOf("9")}`],
+    [{ type: "basic", username: "partner-a" }, "basic user partner-a"],
+    [
+      { type: "certificate", issuer: "CN=Node CA", serial: "1a2b", notAfter: inMinutes(60) },
+      "client certificate 1a2b",
+    ],
+  ])("is offered for each credential by its name: %o", async (item, name) => {
+    open("/revocations", { entries: [entryOf(item, 9)] });
+    await screen.findByRole("button", { name: `Revoke elsewhere: ${name}` });
+    // An entry of any other type than an IdP key ends by itself.
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
   });
 
   test("is not offered for another Cluster where there is none", async () => {

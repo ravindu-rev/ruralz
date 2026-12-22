@@ -10,6 +10,7 @@ import { global, healthOf } from "../../test/data";
 import {
   clusterOf,
   digestOf,
+  environmentOf,
   fleetServer,
   inCluster,
   inEnvironment,
@@ -91,6 +92,25 @@ describe("the Clusters", () => {
       { environment: "prod" },
       { environment: "prod", cursor: "prod-eu" },
     ]);
+  });
+
+  test("are those of the Environment that is chosen, which the address keeps", async () => {
+    const server = fleetServer(global("viewer"))
+      .on("clusters.list", ({ query }) => ({
+        clusters: query?.environment === "staging" ? [] : [eu, us],
+      }))
+      .on("environments.list", () => ({
+        environments: [environmentOf("prod"), environmentOf("staging")],
+      }));
+    const { user } = openConsole("/clusters", server);
+    await screen.findByRole("link", { name: "prod-eu" });
+    await screen.findByRole("option", { name: "staging" });
+    await user.selectOptions(screen.getByLabelText("Environment"), "staging");
+    await screen.findByText("Environment staging has no Cluster that your roles cover.");
+    expect(window.location.search).toBe("?environment=staging");
+    await user.selectOptions(screen.getByLabelText("Environment"), "Any Environment");
+    await screen.findByRole("link", { name: "prod-eu" });
+    expect(window.location.search).toBe("");
   });
 
   test("say when there is none, in an Environment too", async () => {

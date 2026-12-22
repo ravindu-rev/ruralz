@@ -223,10 +223,10 @@ describe("the Rollouts under way", () => {
 
   test("begin with those that wait for a person or go back, then the newest", () => {
     const clusters = [
+      cluster("d", "r4"),
       cluster("a", "r1"),
       cluster("b", "r2", { state: "paused", pausedBy: "ann" }),
       clusterOf("c"),
-      cluster("d", "r4"),
       cluster("e", "r3", { revert: { at: inMinutes(-1) } }),
     ];
     expect(underWay(clusters).map(({ id }) => id)).toEqual(["r3", "r2", "r4", "r1"]);

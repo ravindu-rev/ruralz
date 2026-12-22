@@ -181,6 +181,16 @@ describe("creating a user", () => {
     },
   );
 
+  test("creates nobody when the dialog is left", async () => {
+    const { user, server } = access("users");
+    await user.click(await screen.findByRole("button", { name: "Create user" }));
+    const dialog = await dialogOf("Create user");
+    await user.type(dialog.getByLabelText("User name"), "dee");
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(server.inputs("access.users.create")).toEqual([]);
+  });
+
   test("that fails says why and keeps what was filled in", async () => {
     const page = access("users");
     const { user, server } = page;
@@ -290,6 +300,11 @@ describe("the API tokens", () => {
     expect(screen.getAllByRole("rowheader")).toHaveLength(1);
   });
 
+  test("without any say so", async () => {
+    access("tokens", { ...data, tokens: [] });
+    await screen.findByText("No API token is issued.");
+  });
+
   test("are revoked by their typed ID and a code", async () => {
     const page = access("tokens");
     const { user, server } = page;
@@ -332,6 +347,13 @@ describe("issuing an API token", () => {
     issued.getByText(/^Store this token of ann where its user reads it from/);
     await user.click(issued.getByRole("button", { name: "Done" }));
     expect(screen.queryByText("rztoken1.abc")).toBeNull();
+  });
+
+  test("issues none when the dialog is left", async () => {
+    const { user, server, dialog } = await issuing();
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(server.inputs("access.tokens.create")).toEqual([]);
   });
 
   test("offers only the roles that its issuer holds too", async () => {
