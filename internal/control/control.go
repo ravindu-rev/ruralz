@@ -159,15 +159,16 @@ type Options struct {
 	// every raft of the process reports to, so its
 	// ruralz_control_raft_commit_duration_seconds counts no commit.
 	Embedded bool
+	// PasswordIterations replaces access.DefaultIterations, the PBKDF2
+	// iteration count of new passwords, for a test that signs many people
+	// in; zero keeps it.
+	PasswordIterations int
 	// ServiceAccountDir replaces kube.ServiceAccountDir, the service
 	// account of the replica's Pod (tests).
 	ServiceAccountDir string
 	// RegistryCAs verify the certificates of registries[]; nil uses the
 	// system roots.
 	RegistryCAs *x509.CertPool
-	// PasswordIterations is the PBKDF2 iteration count of new passwords
-	// (tests); zero is access.DefaultIterations.
-	PasswordIterations int
 }
 
 // getenv returns the configured settings reader.

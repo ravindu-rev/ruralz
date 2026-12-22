@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -15,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 )
 
@@ -123,6 +126,40 @@ func TestOptionsEmbedded(t *testing.T) {
 	}
 	if got := commits(t, true); got != 0 {
 		t.Errorf("an embedded replica counts %v raft commits, want none: it installed the process-wide sink", got)
+	}
+}
+
+// TestOptionsPasswordIterations: Options.PasswordIterations sets the PBKDF2
+// cost of the passwords a replica stores, which without it is the one that
+// docs/architecture/08-security-and-identity.md asks of every password.
+func TestOptionsPasswordIterations(t *testing.T) {
+	for name, tc := range map[string]struct{ set, want int }{
+		"replaced": {set: 1000, want: 1000},
+		"unset":    {want: access.DefaultIterations},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.tweak = func(o *Options) { o.PasswordIterations = tc.set }
+			n := h.firstServe("")
+			h.bootstrap(t, n)
+			for _, user := range []string{"root", "sec"} {
+				var stored struct {
+					Password struct {
+						Iterations int `json:"iterations"`
+					} `json:"password"`
+				}
+				var err error
+				if viewErr := n.r.store.View(func(v controlstore.View) {
+					r, _ := v.Record("access-users", user)
+					err = json.Unmarshal(r.Value, &stored)
+				}); viewErr != nil || err != nil {
+					t.Fatalf("the account %s: %v, %v", user, viewErr, err)
+				}
+				if got := stored.Password.Iterations; got != tc.want {
+					t.Errorf("the password of %s is hashed with %d iterations, want %d", user, got, tc.want)
+				}
+			}
+		})
 	}
 }
 
