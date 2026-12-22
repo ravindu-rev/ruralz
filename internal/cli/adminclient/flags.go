@@ -77,6 +77,10 @@ func (fl *Flags) Bind(f *command.Flags, o FlagOptions) {
 	}
 }
 
+// CAFile returns --ca-file, which a command that also calls the REST API
+// binds once, here, for both.
+func (fl *Flags) CAFile() string { return fl.caFile }
+
 // Config resolves the Config of the Node that --admin names: --admin when
 // given, else RURALZ_ADMIN_URL when set and not empty, else DefaultURL.
 func (fl *Flags) Config(sio command.IO) Config {

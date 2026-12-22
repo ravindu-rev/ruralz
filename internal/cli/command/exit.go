@@ -21,7 +21,8 @@ const (
 	// ExitNoResult is no result: a usage error, unreadable input, an admin
 	// error, an unsupported platform.
 	ExitNoResult = 2
-	// ExitWaiting is waiting on a person; reserved for rollout in M2.
+	// ExitWaiting is waiting on a person: a Rollout that is paused, or a
+	// revert held for an approval.
 	ExitWaiting = 3
 	// ExitInterrupted is an invocation ended by SIGINT, 128 plus its
 	// number: Ctrl-C.

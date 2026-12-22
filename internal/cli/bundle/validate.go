@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
@@ -34,7 +35,7 @@ func ValidateSpec(o Options) command.Spec {
 // validateCommand is one run of ruralz bundle validate.
 type validateCommand struct {
 	opts     Options
-	bundle   bundleFlags
+	bundle   envflags.Flags
 	registry ociclient.Flags
 	online   bool
 	output   string
@@ -43,7 +44,7 @@ type validateCommand struct {
 // Flags binds the Bundle flags, --online, the registry flags its online
 // stage reads and --output text or json.
 func (c *validateCommand) Flags(f *command.Flags) {
-	c.bundle.bind(f)
+	c.bundle.Bind(f, envflags.Options{})
 	c.registry.Bind(f)
 	f.Bool(&c.online, "online", "Also run the online stage: the Plugin and policy artifact checks")
 	f.Output(&c.output, outputText, outputText, outputJSON)
@@ -51,7 +52,7 @@ func (c *validateCommand) Flags(f *command.Flags) {
 
 // Run validates the Bundle and prints its diagnostics as the data.
 func (c *validateCommand) Run(ctx context.Context, sio command.IO, args []string) error {
-	if err := c.bundle.check(); err != nil {
+	if err := c.bundle.Check(false); err != nil {
 		return err
 	}
 	opts := c.opts
@@ -91,17 +92,15 @@ func (c *validateCommand) Run(ctx context.Context, sio command.IO, args []string
 // --environments file without --env, the shared findings first and then
 // each Environment's in file order, else once.
 func (c *validateCommand) diagnostics(ctx context.Context, inv *invocation, arg string) (diag.List, error) {
-	if c.bundle.hasEnvironments() {
-		if _, err := inv.readEnvironments(ctx, c.bundle.environments); err != nil {
-			return nil, err
-		}
+	if err := inv.load(ctx, &c.bundle); err != nil {
+		return nil, err
 	}
 	src, err := inv.source(arg)
 	if err != nil {
 		return nil, err
 	}
-	if c.bundle.hasEnvironments() && c.bundle.env == "" {
-		res, err := inv.p.RunEach(ctx, pipeline.EachRequest{Source: src, Environments: c.bundle.envSource(), Online: c.online})
+	if c.bundle.File != "" && c.bundle.Env == "" {
+		res, err := inv.p.RunEach(ctx, pipeline.EachRequest{Source: src, Environments: c.bundle.Source(""), Online: c.online})
 		if err != nil {
 			return nil, sourceError(arg, err)
 		}

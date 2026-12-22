@@ -1,0 +1,18 @@
+Usage: ruralz node list [FLAGS]
+
+Nodes with active and Last-Known-Good digests.
+
+Lists the enrolled Nodes that the token may read, newest first, through
+GET /api/v1/nodes: the Cluster, the state, the active and the
+Last-Known-Good Revision, the version and when Ruralz Control last heard
+from the Node. The state is connected, lagging, disconnected,
+quarantined, expired once its certificate has, or revoked. What a Node
+reports is missing until it reported to the current leader.
+
+Flags:
+  --ca-file PATH      Extra trust anchors for the REST API
+  --cluster NAME      Only the Nodes of this Cluster
+  --control URL       The REST API base, such as https://control.example:8090 (required)
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)
+  --token-file PATH   The API token (required)

@@ -9,9 +9,10 @@
 // beyond loopback: over http it tests the connected peer and refuses any
 // other before sending a byte. An https Control is verified against the
 // system roots plus --ca-file. Proxy variables are ignored. A problem
-// document comes back as a *ProblemError; one asking for step-up makes
-// Call prompt for a TOTP code on a terminal and send the request again,
-// else it exits 2.
+// document comes back as a *ProblemError, which --output json prints; one
+// asking for step-up makes Call prompt for a TOTP code on a terminal and
+// send the request again, else it exits 2. Temporary tells a failure that
+// passes by itself from the others.
 package restclient
 
 import (
@@ -28,6 +29,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,7 +44,8 @@ const (
 	// DefaultTimeout bounds a whole call.
 	DefaultTimeout = 5 * time.Minute
 	dialTimeout    = 10 * time.Second
-	headerTimeout  = 30 * time.Second
+	// DefaultAnswerTimeout bounds how long an answer takes to begin.
+	DefaultAnswerTimeout = 30 * time.Second
 	// maxBody bounds an answer.
 	maxBody = 16 << 20
 )
@@ -67,9 +70,13 @@ type Options struct {
 	Prompt func(ctx context.Context, prompt string) (string, error)
 	// Stderr receives the prompt; nil discards it.
 	Stderr io.Writer
-	// Clock checks the validity of an https Control's certificate and
-	// times a silent download; nil is clock.Real().
+	// Clock checks the validity of an https Control's certificate, times a
+	// silent download and reads a Retry-After date; nil is clock.Real().
 	Clock clock.Clock
+	// AnswerTimeout bounds how long an answer takes to begin; zero is
+	// DefaultAnswerTimeout. A call that has Ruralz Control work first, such
+	// as a push it renders, needs more.
+	AnswerTimeout time.Duration
 }
 
 // Client calls one Ruralz Control.
@@ -119,11 +126,15 @@ func New(cfg Config, o Options) (*Client, error) {
 	}
 	tlsCfg.Time = clk.Now
 	cleartext := base.Scheme == "http"
+	answer := o.AnswerTimeout
+	if answer == 0 {
+		answer = DefaultAnswerTimeout
+	}
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	tr := &http.Transport{
 		Proxy:                 nil,
 		TLSClientConfig:       tlsCfg,
-		ResponseHeaderTimeout: headerTimeout,
+		ResponseHeaderTimeout: answer,
 		DisableKeepAlives:     true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			conn, err := dialer.DialContext(ctx, network, addr)
@@ -139,7 +150,7 @@ func New(cfg Config, o Options) (*Client, error) {
 	}
 	prompt := o.Prompt
 	if prompt == nil {
-		prompt = terminalPrompt(o.Stderr)
+		prompt = TerminalPrompt(o.Stderr)
 	}
 	return &Client{
 		base: base, token: token, prompt: prompt, clk: clk,
@@ -156,7 +167,22 @@ type ProblemError struct {
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
 	StepUp bool   `json:"stepUp"`
+	// Diagnostics are the findings of a Bundle Ruralz Control refused, a
+	// JSON array in the form of ruralz bundle validate --output json.
+	Diagnostics json.RawMessage `json:"diagnostics"`
+	// Rollout is the ID of the revert that RZ-CP-006 holds for an approval.
+	Rollout string `json:"rollout"`
+	// RetryAfter is how long the answer asks to wait before the next
+	// request, zero when it does not.
+	RetryAfter time.Duration `json:"-"`
+
+	doc []byte
 }
+
+var _ command.ProblemDocument = (*ProblemError)(nil)
+
+// ProblemJSON returns the document as received, which --output json prints.
+func (e *ProblemError) ProblemJSON() []byte { return e.doc }
 
 // Error names the code once: the API's detail begins with it when the
 // error it words does.
@@ -172,9 +198,65 @@ func (e *ProblemError) Error() string {
 	}
 }
 
+// temporaryError is a failure that may pass by itself: the request reached
+// no replica, or a proxy before the replicas found none.
+type temporaryError struct{ error }
+
+func (e temporaryError) Unwrap() error { return e.error }
+
+// Codes that answer for the moment of a request, not for what it asks.
+const (
+	codeNoLeader   = "RZ-CP-004"
+	codeOverloaded = "RZ-CP-010"
+)
+
+// Temporary reports whether err may pass without anyone acting: no replica
+// answered, the deployment has no leader just now (RZ-CP-004), or the
+// replica sheds load (RZ-CP-010), which says when to try again with
+// ProblemError.RetryAfter. A caller that waits for something keeps asking
+// after such an error.
+func Temporary(err error) bool {
+	if pe, ok := errors.AsType[*ProblemError](err); ok {
+		return pe.Code == codeNoLeader || pe.Code == codeOverloaded
+	}
+	_, ok := errors.AsType[temporaryError](err)
+	return ok
+}
+
+// refusal returns the error of an answer that is no success, whose body is
+// b: its problem document, or its status when it holds none.
+func (c *Client) refusal(method, path string, resp *http.Response, b []byte) error {
+	pe := &ProblemError{Status: resp.StatusCode}
+	if json.Unmarshal(b, pe) == nil && pe.Code != "" {
+		pe.RetryAfter, pe.doc = c.retryAfter(resp.Header), b
+		return command.NoResult(pe)
+	}
+	err := fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)
+	switch resp.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return command.NoResult(temporaryError{err})
+	default:
+		return command.NoResult(err)
+	}
+}
+
+// retryAfter reads the Retry-After header, seconds or a date; zero without
+// one.
+func (c *Client) retryAfter(h http.Header) time.Duration {
+	v := h.Get("Retry-After")
+	if s, err := strconv.ParseUint(v, 10, 31); err == nil {
+		return time.Duration(s) * time.Second //nolint:gosec // G115: below 2^31.
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(0, t.Sub(c.clk.Now()))
+	}
+	return 0
+}
+
 // Call sends one request with a JSON body when in is not nil, decodes a
 // 2xx JSON answer into out when out is not nil, and answers a step-up
-// demand by prompting for a code and calling again once.
+// demand by prompting for a code and calling again once. path is escaped
+// and may hold a query.
 func (c *Client) Call(ctx context.Context, method, path string, in, out any) error {
 	var body []byte
 	if in != nil {
@@ -195,15 +277,42 @@ func (c *Client) Call(ctx context.Context, method, path string, in, out any) err
 	return c.call(ctx, method, path, body, strings.TrimSpace(code), out)
 }
 
+// request returns a request to path, which is escaped and may hold a query,
+// below --control, with the token.
+func (c *Client) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	u := *c.base
+	path, u.RawQuery, _ = strings.Cut(path, "?")
+	u.RawPath = strings.TrimSuffix(u.EscapedPath(), "/") + path
+	var err error
+	if u.Path, err = url.PathUnescape(u.RawPath); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	return req, nil
+}
+
+// unanswered returns the error of a request without an answer.
+func unanswered(ctx context.Context, method, path string, err error) error {
+	switch {
+	case errors.Is(err, errCleartext):
+		return command.NoResultf("%v", err)
+	case ctx.Err() != nil:
+		return command.NoResultf("%s %s: %w", method, path, err)
+	default:
+		return command.NoResult(temporaryError{fmt.Errorf("%s %s: %w", method, path, err)})
+	}
+}
+
 // call sends one request.
 func (c *Client) call(ctx context.Context, method, path string, body []byte, totp string, out any) error {
-	u := *c.base
-	u.Path = strings.TrimSuffix(u.Path, "/") + path
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	req, err := c.request(ctx, method, path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -212,22 +321,18 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, tot
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if errors.Is(err, errCleartext) {
-			return command.NoResultf("%v", err)
-		}
-		return command.NoResultf("%s %s: %w", method, path, err)
+		return unanswered(ctx, method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return command.NoResultf("%s %s: %w", method, path, err)
+		return unanswered(ctx, method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		pe := &ProblemError{Status: resp.StatusCode}
-		if json.Unmarshal(b, pe) != nil || pe.Code == "" {
-			return command.NoResultf("%s %s: HTTP %d", method, path, resp.StatusCode)
-		}
-		return command.NoResult(pe)
+		return c.refusal(method, path, resp, b)
+	}
+	if len(b) > maxBody {
+		return command.NoResultf("%s %s: the answer is longer than %d bytes", method, path, maxBody)
 	}
 	if out != nil && len(b) > 0 {
 		if err := json.Unmarshal(b, out); err != nil {
@@ -244,29 +349,19 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, tot
 func (c *Client) Download(ctx context.Context, method, path string, w io.Writer) (http.Header, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	u := *c.base
-	u.Path = strings.TrimSuffix(u.Path, "/") + path
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), http.NoBody)
+	req, err := c.request(ctx, method, path, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
 	stream := &http.Client{Transport: c.http.Transport, CheckRedirect: c.http.CheckRedirect}
 	resp, err := stream.Do(req)
 	if err != nil {
-		if errors.Is(err, errCleartext) {
-			return nil, command.NoResultf("%v", err)
-		}
-		return nil, command.NoResultf("%s %s: %w", method, path, err)
+		return nil, unanswered(ctx, method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
-		pe := &ProblemError{Status: resp.StatusCode}
-		if json.Unmarshal(b, pe) != nil || pe.Code == "" {
-			return nil, command.NoResultf("%s %s: HTTP %d", method, path, resp.StatusCode)
-		}
-		return nil, command.NoResult(pe)
+		return nil, c.refusal(method, path, resp, b)
 	}
 	idle := c.clk.AfterFunc(DefaultTimeout, func() { cancel(errSilent) })
 	defer idle.Stop()
@@ -296,9 +391,10 @@ func (r *idleReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// terminalPrompt reads a line from a terminal standard input, after
-// writing the prompt to stderr; anything else refuses.
-func terminalPrompt(stderr io.Writer) func(context.Context, string) (string, error) {
+// TerminalPrompt returns a function that asks a person for a line: it writes
+// a prompt to stderr and reads standard input, and refuses when that is no
+// terminal.
+func TerminalPrompt(stderr io.Writer) func(ctx context.Context, prompt string) (string, error) {
 	return func(_ context.Context, prompt string) (string, error) {
 		if !command.IsTerminal(os.Stdin) {
 			return "", errors.New("standard input is not a terminal")

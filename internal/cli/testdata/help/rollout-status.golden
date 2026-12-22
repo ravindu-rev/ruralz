@@ -1,0 +1,28 @@
+Usage: ruralz rollout status CLUSTER|ROLLOUT_ID [FLAGS]
+
+State, batches, ACKs, NACKs, lagging Nodes.
+
+Prints where a Rollout stands through GET /api/v1/rollouts/{id}: the
+Revision with its source, the state and why, each batch with its ACKs and
+gate, and the Nodes that refused the Revision, lag, are quarantined or
+did not answer. A Cluster stands for its active Rollout, or else its
+latest one. It needs the viewer role.
+
+--wait follows that Rollout, printing one line on standard error whenever
+it changes, and prints it once it ended or stopped for a person. It asks
+every 5 seconds, less often while nothing changes, up to every 30
+seconds, and goes on through a leader change. The exit code is 0 for
+complete, 1 for rolled-back or failed, 3 for paused, unless the Rollout
+is returning to the previous Revision, and 2 once --timeout has passed.
+
+Arguments:
+  CLUSTER|ROLLOUT_ID  A Cluster, whose active or else latest Rollout is meant, or a Rollout
+
+Flags:
+  --ca-file PATH      Extra trust anchors for the REST API
+  --control URL       The REST API base, such as https://control.example:8090 (required)
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)
+  --timeout DURATION  How long --wait follows it (default 1h)
+  --token-file PATH   The API token (required)
+  --wait              Follow the Rollout until it ends or is paused

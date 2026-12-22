@@ -4,16 +4,17 @@ Compare FROM with TO.
 
 FROM and TO are each a Bundle directory, a rendered Bundle file, a saved
 ruralz node dump file, an admin URL such as https://node-a.example:9901 whose
-/config/dump is read, an OCI Revision as oci://REPOSITORY@sha256:<64 hex>,
-verified under the revisions policy of --trust-policy-file, or - for standard
-input (one side at most). Both sides run through the configuration pipeline and
-compare as validated states. --from-env and --to-env stand in for --env on one
-side; on an OCI Revision they name the Environment its signature must bind.
-Exits 0 without changes, 1 with changes and 2 for errors. Revision sources
-(rev-<12 hex>, sha256:<64 hex>) are Planned (M2).
+/config/dump is read, a Revision of the Ruralz Control that --control names, as
+rev-<12 hex> or sha256:<64 hex>, an OCI Revision as
+oci://REPOSITORY@sha256:<64 hex>, verified under the revisions policy of
+--trust-policy-file, or - for standard input (one side at most). Both sides run
+through the configuration pipeline and compare as validated states. --from-env
+and --to-env stand in for --env on one side; a Revision is then looked for in
+that Environment, and an OCI Revision's signature must bind it. Exits 0 without
+changes, 1 with changes and 2 for errors.
 
 Arguments:
-  FROM  Bundle directory or file, saved dump, admin URL, OCI Revision, or -
+  FROM  Bundle directory or file, saved dump, admin URL, Revision, OCI Revision, or -
   TO    Same forms as FROM
 
 Flags:
@@ -21,7 +22,8 @@ Flags:
   --ca-file PATH                Extra trust anchors (PEM), added to the system roots
   --client-cert PATH            Client certificate (PEM) for admin mTLS over https
   --client-key PATH             Unencrypted PEM key of --client-cert
-  --env NAME                    Render with this Environment's overlay and variables, read from --environments
+  --control URL                 The REST API base that Revisions, and Environments without --environments, are read from
+  --env NAME                    Render with this Environment's overlay and variables, read from --environments, else from --control
   --environments FILE           Local Environment resources
   --from-admin-token-file PATH  Operator admin token file for FROM (default --admin-token-file)
   --from-client-cert PATH       Client certificate for FROM (default --client-cert)
@@ -35,4 +37,5 @@ Flags:
   --to-client-cert PATH         Client certificate for TO (default --client-cert)
   --to-client-key PATH          Key of --to-client-cert (default --client-key)
   --to-env NAME                 Environment of TO, in place of --env
+  --token-file PATH             The API token of --control
   --trust-policy-file PATH      Trust policy file in the RURALZ_TRUST_POLICY_FILE form (default RURALZ_TRUST_POLICY_FILE)

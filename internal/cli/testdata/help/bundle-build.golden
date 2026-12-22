@@ -14,11 +14,14 @@ Arguments:
   DIR  Bundle directory, one-file Bundle, or - for standard input (default .)
 
 Flags:
-  --env NAME                 Render with this Environment's overlay and variables, read from --environments
+  --ca-file PATH             Extra trust anchors for --control
+  --control URL              The REST API base that --env is read from without --environments
+  --env NAME                 Render with this Environment's overlay and variables, read from --environments, else from --control
   --environments FILE        Local Environment resources
   --help                     Print this help
   --offline                  Skip the online stage: the Plugin and policy artifact checks
   --output text|json         Output format (text or json, default text)
   --output-file PATH         Write the canonical content (ruralz.canonical.v1) to PATH
   --registry-auth-file PATH  Registry credentials in the container credential file format, in place of the standard file
+  --token-file PATH          The API token of --control
   --trust-policy-file PATH   Trust policy file in the RURALZ_TRUST_POLICY_FILE form (default RURALZ_TRUST_POLICY_FILE)

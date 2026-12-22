@@ -36,8 +36,10 @@ type Request struct {
 	// Source is the Bundle: a directory rooted at ruralz.yaml or a
 	// one-file Bundle.
 	Source string
-	// Environments is the --environments file; "" for none.
-	Environments string
+	// Environments is where the Environment is read from: the
+	// --environments file, or what Ruralz Control answered
+	// (internal/cli/envflags); zero without one.
+	Environments loader.Source
 	// Environment is --env, which needs Environments; "" renders without
 	// an overlay, with Variables.
 	Environment string
@@ -181,7 +183,7 @@ func (f *Failure) Error() string {
 func (r *Renderer) Render(ctx context.Context) (*Render, error) {
 	req := pipeline.Request{Source: loader.Source{Path: r.req.Source}, Render: true}
 	if r.req.Environment != "" {
-		req.Environments, req.Environment = loader.Source{Path: r.req.Environments}, r.req.Environment
+		req.Environments, req.Environment = r.req.Environments, r.req.Environment
 	} else {
 		req.Variables = r.req.Variables
 	}

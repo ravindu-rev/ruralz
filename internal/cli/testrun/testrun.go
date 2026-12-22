@@ -36,11 +36,12 @@
 //
 // With --target URL, an http or https URL, the cases go there, through
 // the proxy variables. With --bundle DIR the command renders DIR for
-// --env, rewrites every listener port and admin.port to free loopback
-// ports, launches ruralzd on that test render as ruralz dev run does,
-// awaits its readiness within --ready-timeout and sends the cases to its
-// first http listener, then stops it; a Bundle without an http listener
-// exits 2, since TLS targets are OQ-cli-and-api-surface-13.
+// --env, an Environment of --environments or one read from Ruralz Control
+// (internal/cli/envflags), rewrites every listener port and admin.port to
+// free loopback ports, launches ruralzd on that test render as ruralz dev
+// run does, awaits its readiness within --ready-timeout and sends the cases
+// to its first http listener, then stops it; a Bundle without an http
+// listener exits 2, since TLS targets are OQ-cli-and-api-surface-13.
 //
 // # Output
 //
@@ -64,6 +65,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
@@ -145,12 +147,12 @@ func RunSpec(o Options) command.Spec {
 
 // runCommand is one run of ruralz test run.
 type runCommand struct {
-	opts         Options
-	flags        *command.Flags
-	bundle       string
-	target       string
-	env          string
-	environments string
+	opts   Options
+	flags  *command.Flags
+	bundle string
+	target string
+	// render says how --bundle is rendered.
+	render       envflags.Flags
 	overrides    string
 	ruralzd      string
 	output       string
@@ -162,9 +164,7 @@ func (c *runCommand) Flags(f *command.Flags) {
 	c.flags = f
 	f.String(&c.bundle, "bundle", "DIR", "", "Launch a local ruralzd on this Bundle and send the cases to its first http listener", command.CompleteFile)
 	f.String(&c.target, "target", "URL", "", "Send the cases to this http or https URL", command.CompleteNone)
-	f.String(&c.env, "env", "NAME", "",
-		"Render with this Environment's overlay and variables, read from --environments (with --bundle)", command.CompleteNone)
-	f.String(&c.environments, "environments", "FILE", "", "Local Environment resources (with --bundle)", command.CompleteFile)
+	c.render.Bind(f, envflags.Options{Note: " (with --bundle)"})
 	f.String(&c.overrides, "secret-overrides", "FILE", "",
 		"Local files replacing secretRefs: provider:name keys, file path values (with --bundle)", command.CompleteFile)
 	f.Duration(&c.readyTimeout, "ready-timeout", launch.DefaultReadyTimeout,
@@ -197,8 +197,9 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 
 // check refuses flag values the command cannot run with: none or both of
 // --bundle and --target, a --target that is no http or https URL, the
-// launch flags without --bundle, --env without --environments and the
-// reverse, empty file flags, and --bundle on a platform without ruralzd.
+// Bundle and launch flags without --bundle, Bundle flags that name no one
+// Environment (envflags.Flags.Check, One), empty file flags, and --bundle
+// on a platform without ruralzd.
 func (c *runCommand) check(sio command.IO) error {
 	switch {
 	case c.bundle == "" && c.target == "":
@@ -213,7 +214,7 @@ func (c *runCommand) check(sio command.IO) error {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
 			return command.Usagef("--target %q is not an http or https URL without query or fragment", c.target)
 		}
-		for _, name := range []string{"env", "environments", "secret-overrides", "ready-timeout", "ruralzd"} {
+		for _, name := range []string{"env", "environments", "control", "token-file", "ca-file", "secret-overrides", "ready-timeout", "ruralzd"} {
 			if c.flags.IsSet(name) {
 				return command.Usagef("--%s needs --bundle", name)
 			}
@@ -223,17 +224,11 @@ func (c *runCommand) check(sio command.IO) error {
 	if sio.GOOS == "windows" {
 		return command.NoResultf("--bundle is not planned on windows: there is no ruralzd build; use --target URL or WSL")
 	}
-	if c.flags.IsSet("environments") && c.environments == "" {
-		return command.Usagef("--environments needs a file")
+	if err := c.render.Check(false); err != nil {
+		return err
 	}
-	if c.flags.IsSet("env") && c.env == "" {
-		return command.Usagef("--env needs an Environment name")
-	}
-	if c.env != "" && c.environments == "" {
-		return command.Usagef("--env needs --environments: fetching Environments from Ruralz Control is Planned (M2)")
-	}
-	if c.environments != "" && c.env == "" {
-		return command.Usagef("--environments needs --env: ruralz test run renders one Environment")
+	if err := c.render.One("ruralz test run"); err != nil {
+		return err
 	}
 	if c.flags.IsSet("secret-overrides") && c.overrides == "" {
 		return command.Usagef("--secret-overrides needs a file")

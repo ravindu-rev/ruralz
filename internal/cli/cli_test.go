@@ -119,11 +119,21 @@ func runnablePaths() [][]string {
 		{"dev", "tap"},
 		{"node", "drain"},
 		{"node", "dump"},
+		{"node", "list"},
+		{"node", "revoke"},
+		{"node", "token"},
 		{"plugin", "build"},
 		{"plugin", "init"},
 		{"plugin", "inspect"},
 		{"plugin", "push"},
 		{"plugin", "test"},
+		{"rollout", "approve"},
+		{"rollout", "pause"},
+		{"rollout", "reject"},
+		{"rollout", "resume"},
+		{"rollout", "rollback"},
+		{"rollout", "start"},
+		{"rollout", "status"},
 		{"test", "run"},
 		{"trust", "sign"},
 		{"version"},
@@ -451,7 +461,7 @@ func TestGoldenHelp(t *testing.T) {
 		forms [][]string
 	}
 	cases := []form{{"root", [][]string{{"--help"}, {"-h"}, {"help"}}}}
-	for _, noun := range []string{"bundle", "control", "dev", "node", "plugin", "trust"} {
+	for _, noun := range []string{"bundle", "control", "dev", "node", "plugin", "rollout", "trust"} {
 		cases = append(cases, form{noun, [][]string{{noun, "--help"}, {"help", noun}}})
 	}
 	for _, p := range runnablePaths() {
@@ -509,7 +519,7 @@ func TestPlannedCommands(t *testing.T) {
 			t.Errorf("the root help lists the Planned %s", s.Name())
 		}
 	}
-	for noun, m := range map[string]string{"rollout": "M2", "ai": "M3"} {
+	for noun, m := range map[string]string{"ai": "M3"} {
 		r := execute(t, o, "linux", noun)
 		want := "ruralz " + noun + " is Planned (" + m + ") and not in this build\n"
 		if r.code != ExitNoResult || r.stderr != want {
@@ -630,7 +640,7 @@ func TestVersionUsage(t *testing.T) {
 }
 
 // TestCompletionCoversRegistry: the script of each shell holds every noun,
-// verb and flag of the runnable commands, and no Planned noun.
+// verb and flag of the runnable commands, and no verb of a Planned noun.
 func TestCompletionCoversRegistry(t *testing.T) {
 	o := testOptions()
 	specs := Registry(o)
@@ -654,9 +664,9 @@ func TestCompletionCoversRegistry(t *testing.T) {
 				}
 			}
 		}
-		for _, planned := range []string{"rollout"} {
+		for _, planned := range []string{"cost", "models"} {
 			if strings.Contains(r.stdout, planned) {
-				t.Errorf("%s script completes the Planned noun %s", sh, planned)
+				t.Errorf("%s script completes the Planned ruralz ai %s", sh, planned)
 			}
 		}
 	}

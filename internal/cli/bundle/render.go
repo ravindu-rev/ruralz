@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/precedence"
@@ -43,7 +44,7 @@ func RenderSpec(o Options) command.Spec {
 type renderCommand struct {
 	opts       Options
 	f          *command.Flags
-	bundle     bundleFlags
+	bundle     envflags.Flags
 	effective  bool
 	route      string
 	apiVersion string
@@ -57,7 +58,7 @@ type renderCommand struct {
 // with --effective or --api-version.
 func (c *renderCommand) Flags(f *command.Flags) {
 	c.f = f
-	c.bundle.bind(f)
+	c.bundle.Bind(f, envflags.Options{})
 	f.Bool(&c.effective, "effective", "Print the effective Filter Chains of every Route, or of --route")
 	f.String(&c.route, "route", "NAME", "", "The Route of --effective", command.CompleteNone)
 	f.String(&c.apiVersion, "api-version", "VERSION", "",
@@ -81,10 +82,8 @@ func (c *renderCommand) Run(ctx context.Context, sio command.IO, args []string) 
 	if c.f.IsSet("api-version") {
 		return c.convert(ctx, inv, args[0])
 	}
-	if c.bundle.hasEnvironments() {
-		if _, err := inv.readEnvironments(ctx, c.bundle.environments); err != nil {
-			return err
-		}
+	if err := inv.load(ctx, &c.bundle); err != nil {
+		return err
 	}
 	src, err := inv.source(args[0])
 	if err != nil {
@@ -132,7 +131,7 @@ func (c *renderCommand) Run(ctx context.Context, sio command.IO, args []string) 
 // --effective or --api-version; --environments needs --env except with
 // --api-version.
 func (c *renderCommand) checkFlags(arg string) error {
-	if err := c.bundle.check(); err != nil {
+	if err := c.bundle.Check(false); err != nil {
 		return err
 	}
 	convert := c.f.IsSet("api-version")
@@ -145,7 +144,7 @@ func (c *renderCommand) checkFlags(arg string) error {
 		return command.Usagef("--output-dir needs --api-version")
 	case convert && !c.f.IsSet("output-dir"):
 		return command.Usagef("--api-version needs --output-dir")
-	case convert && !c.bundle.hasEnvironments():
+	case convert && c.bundle.File == "":
 		return command.Usagef("--api-version needs --environments: it checks the conversion for every Environment of the file")
 	case convert && arg == stdinName:
 		return command.Usagef("--api-version converts the files of a Bundle and reads no standard input")
@@ -159,7 +158,7 @@ func (c *renderCommand) checkFlags(arg string) error {
 	if convert {
 		return nil
 	}
-	return c.bundle.oneEnvironment("render")
+	return c.bundle.One("ruralz bundle render")
 }
 
 // failed prints the diagnostics of a render that fails on them: as text

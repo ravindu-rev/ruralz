@@ -83,7 +83,7 @@ func (c *drainCommand) Flags(f *command.Flags) {
 	f.String(&c.dataDir, "data-dir", "PATH", "",
 		"Data directory of the local ruralzd (default $"+EnvDataDir+", else "+nodedir.DefaultRoot+")", command.CompleteDir)
 	f.Duration(&c.timeout, "timeout", DefaultDrainTimeout, "How long to await the exit after the signal")
-	f.Output(&c.output, "text", "text", "json")
+	f.Output(&c.output, outputText, outputText, outputJSON)
 }
 
 // Run verifies the lock holder, signals it and awaits its exit.
@@ -123,7 +123,7 @@ func (c *drainCommand) Run(ctx context.Context, sio command.IO, _ []string) erro
 	if !gone {
 		result.Result = resultTimeout
 	}
-	if c.output == "json" {
+	if c.output == outputJSON {
 		if err := command.WriteJSON(sio.Stdout, result); err != nil {
 			return command.NoResult(fmt.Errorf("write stdout: %w", err))
 		}
@@ -132,7 +132,7 @@ func (c *drainCommand) Run(ctx context.Context, sio command.IO, _ []string) erro
 		return command.NoResultf("timed out after %s (--timeout): Node %s (pid %d) still runs; no second signal was sent, so its Drain goes on to its own deadline",
 			command.FormatDuration(c.timeout), h.NodeID, h.PID)
 	}
-	if c.output == "text" {
+	if c.output == outputText {
 		_, _ = fmt.Fprintf(sio.Stderr, "drained Node %s (pid %d) in %s s\n", h.NodeID, h.PID, tenths(elapsed))
 	}
 	return nil

@@ -5,9 +5,11 @@ package dev
 
 import (
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
+	"github.com/ravindu-rev/ruralz/internal/cli/restclient/resttest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 )
 
@@ -87,7 +90,7 @@ func TestRunUsage(t *testing.T) {
 		args   []string
 		stderr string
 	}{
-		{[]string{src, "--env", "dev"}, "--env needs --environments: fetching Environments from Ruralz Control is Planned (M2)"},
+		{[]string{src, "--env", "dev"}, "--env needs --environments, or --control and --token-file to read the Environment from Ruralz Control"},
 		{[]string{src, "--env=", "--environments", envs}, "--env needs an Environment name"},
 		{[]string{src, "--environments", envs}, "--environments needs --env: ruralz dev run renders one Environment"},
 		{[]string{src, "--environments="}, "--environments needs a file"},
@@ -185,6 +188,55 @@ func TestRunWatchesInvalidFirstRender(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
 		t.Errorf("the private directory stays: %v", entries)
+	}
+}
+
+// TestRunEnvironmentOfControl: --env without --environments renders with
+// the Environment of Ruralz Control, which is read once, at the start:
+// every later render of the watch uses it, also once Ruralz Control
+// answers no more. A refusal ends the command before the launch.
+func TestRunEnvironmentOfControl(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	clk := clocktest.New(epoch())
+	dir := t.TempDir()
+	src := writeFile(t, dir, "bundle.yaml", strings.Replace(helloBundle, "127.0.0.1:9000", "${HELLO_ADDRESS}", 1))
+	ctl := resttest.New(t, map[string]http.HandlerFunc{
+		"GET /api/v1/environments/dev": resttest.InTurn(
+			resttest.JSON(http.StatusOK, `{"name":"dev","spec":{"variables":{"HELLO_ADDRESS":"no port here"}}}`),
+			resttest.Problem(http.StatusServiceUnavailable, "RZ-CP-004", "no leader")),
+		"GET /api/v1/environments/prod": resttest.Problem(http.StatusForbidden, "RZ-CP-007", "the token holds no role in prod"),
+	})
+	args := func(env string) []string {
+		return append([]string{"dev", "run", src, "--env", env, "--ruralzd", selfBinary(t)}, ctl.Args()...)
+	}
+
+	r := execute(t, runOptions(t, clk), nil, args("prod")...)
+	r.want(t, "an Environment the token may not read", command.ExitNoResult, "",
+		"ruralz dev run: RZ-CP-007: the token holds no role in prod\n")
+
+	inv := start(t, runOptions(t, clk), nil, args("dev")...)
+	finding := func(n int) func() bool {
+		return func() bool { return strings.Count(inv.stderr.String(), "Upstream/hello") == n && clk.Pending() == 1 }
+	}
+	waitFor(t, "the first diagnostics", finding(1))
+	writeFile(t, dir, "bundle.yaml", strings.Replace(helloBundle, "127.0.0.1:9000", "${HELLO_ADDRESS}", 1)+"# changed\n")
+	future := clk.Now().Add(time.Hour)
+	if err := os.Chtimes(src, future, future); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(launch.PollInterval)
+	waitFor(t, "the settle wait", func() bool { return clk.Pending() == 1 })
+	clk.Advance(launch.SettleTime)
+	waitFor(t, "the second diagnostics", finding(2))
+	inv.interrupt(os.Interrupt)
+	if code := inv.wait(t); code != command.ExitInterrupted {
+		t.Errorf("dev run = exit %d, want 130", code)
+	}
+	if got, want := ctl.Lines(), []string{"GET /api/v1/environments/prod", "GET /api/v1/environments/dev"}; !slices.Equal(got, want) {
+		t.Errorf("requests %q, want %q", got, want)
 	}
 }
 

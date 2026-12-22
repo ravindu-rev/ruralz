@@ -358,7 +358,8 @@ func TestPushUsage(t *testing.T) {
 	}{
 		{"without --env", []string{dir, "--oci", f.ref("prod")}, true, "--env is required: a push renders one Environment"},
 		{"--env without --environments", []string{dir, "--env", "prod", "--oci", f.ref("prod")}, true, "--env needs --environments"},
-		{"without --oci", []string{dir, "--env", "prod", "--environments", f.envs}, false, "is Planned (M2) and not in this build"},
+		{"neither --control nor --oci", []string{dir, "--env", "prod", "--environments", f.envs}, true, "one of --control, which sends the Bundle to Ruralz Control, and --oci is required"},
+		{"--control beside --oci and a file", oci(f.ref("prod"), "--control", "https://control.example:8090"), true, "--control serves --env without --environments"},
 		{"--key without --oci", []string{dir, "--env", "prod", "--environments", f.envs, "--key", f.keyF}, true, "--key serves --oci"},
 		{"--trust-policy-file without --oci", []string{dir, "--env", "prod", "--environments", f.envs, "--trust-policy-file", f.trust}, true, "--trust-policy-file serves --oci"},
 		{"an empty REFERENCE", oci(""), true, "REFERENCE: "},

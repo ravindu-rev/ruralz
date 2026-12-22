@@ -202,9 +202,10 @@ spec:
 	}
 }
 
-// TestEnvironmentFlagRules: --env needs --environments, since fetching
-// Environments from Ruralz Control is Planned (M2), and neither flag takes
-// an empty value; render and build refuse --environments without --env.
+// TestEnvironmentFlagRules: --env needs --environments or a Ruralz Control
+// that holds the Environment, and neither flag takes an empty value; render
+// and build refuse --environments without --env, and every command a
+// --control that nothing is read from.
 func TestEnvironmentFlagRules(t *testing.T) {
 	dir := writeBundle(t, simpleBundle())
 	envs := envFile(t)
@@ -212,13 +213,16 @@ func TestEnvironmentFlagRules(t *testing.T) {
 		args []string
 		msg  string
 	}{
-		{[]string{"validate", "--env", "prod", dir}, "--env needs --environments: fetching Environments from Ruralz Control is Planned (M2)"},
-		{[]string{"build", "--env", "prod", dir}, "--env needs --environments: fetching Environments from Ruralz Control is Planned (M2)"},
+		{[]string{"validate", "--env", "prod", dir}, "--env needs --environments, or --control and --token-file to read the Environment from Ruralz Control"},
+		{[]string{"build", "--env", "prod", dir}, "--env needs --environments, or --control and --token-file to read the Environment from Ruralz Control"},
 		{[]string{"validate", "--env", "", "--environments", envs, dir}, "--env needs an Environment name"},
 		{[]string{"validate", "--environments", "", dir}, "--environments needs a file"},
 		{[]string{"render", "--environments", envs, dir}, "--environments needs --env: ruralz bundle render renders one Environment"},
 		{[]string{"render", "--effective", "--environments", envs, dir}, "--environments needs --env: ruralz bundle render renders one Environment"},
 		{[]string{"build", "--environments", envs, dir}, "--environments needs --env: ruralz bundle build renders one Environment"},
+		{[]string{"validate", "--control", "https://control.example:8090", dir}, "--control serves --env without --environments"},
+		{[]string{"render", "--env", "prod", "--environments", envs, "--token-file", "token", dir}, "--token-file serves --env without --environments"},
+		{[]string{"build", "--env", "prod", "--control", "https://control.example:8090", dir}, "--token-file is required"},
 	} {
 		r := run(t, append([]string{"bundle"}, tc.args...)...)
 		path := "ruralz bundle " + tc.args[0]

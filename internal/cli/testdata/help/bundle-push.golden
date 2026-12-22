@@ -2,6 +2,12 @@ Usage: ruralz bundle push [DIR] [FLAGS]
 
 Send source to Ruralz Control, or a signed Revision to OCI.
 
+Sends the source Bundle to the Ruralz Control that --control names, with the
+digest it renders to for --env. Ruralz Control renders it too, runs the online
+stage and records the Revision when both digests are equal; it refuses a push to
+an Environment that requires approval unless its process configuration allows
+one. Prints rev-<12 hex> and the full digest.
+
 With --oci, renders the Bundle for --env and publishes its Revision to
 REFERENCE, a repository and tag, for file-mode Nodes. The signature binds the
 Environment and a sequence, one more than the highest the repository's tags
@@ -14,13 +20,13 @@ before it uploads anything. The tag names the Revision once its signature is
 uploaded. Prints REFERENCE@sha256:<digest>. The online stage does not run:
 run ruralz bundle build first.
 
-Without --oci, sending the source Bundle to Ruralz Control is Planned (M2).
-
 Arguments:
   DIR  Bundle directory, one-file Bundle, or - for standard input (default .)
 
 Flags:
-  --env NAME                 Render with this Environment's overlay and variables, read from --environments
+  --ca-file PATH             Extra trust anchors for --control
+  --control URL              The REST API base that receives the Bundle without --oci, and that --env is read from without --environments
+  --env NAME                 Render with this Environment's overlay and variables, read from --environments, else from --control
   --environments FILE        Local Environment resources
   --help                     Print this help
   --key PATH                 Sign with this key: cosign's encrypted key file, its password in COSIGN_PASSWORD, or an unencrypted PKCS #8 ECDSA P-256 key (default: keyless)
@@ -28,4 +34,5 @@ Flags:
   --output text|json         Output format (text or json, default text)
   --registry-auth-file PATH  Registry credentials in the container credential file format, in place of the standard file
   --signing-config PATH      The Sigstore signing configuration keyless signing uses (default: Sigstore's public-good instance)
+  --token-file PATH          The API token of --control
   --trust-policy-file PATH   Trust policy file in the RURALZ_TRUST_POLICY_FILE form (default RURALZ_TRUST_POLICY_FILE)

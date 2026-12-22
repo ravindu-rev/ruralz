@@ -1,0 +1,17 @@
+Usage: ruralz rollout resume ROLLOUT_ID [FLAGS]
+
+Continue its persisted plan.
+
+Continues a paused Rollout where it stopped, by its persisted plan,
+through POST /api/v1/rollouts/{id}/resume, an operator action. It prints
+the Rollout's ID and state.
+
+Arguments:
+  ROLLOUT_ID  The Rollout
+
+Flags:
+  --ca-file PATH      Extra trust anchors for the REST API
+  --control URL       The REST API base, such as https://control.example:8090 (required)
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)
+  --token-file PATH   The API token (required)

@@ -91,7 +91,7 @@ func TestAuditSpec(t *testing.T) {
 			t.Errorf("--output values = %q, want text and json", f.Values)
 		}
 	}
-	if want := []flag{{"env", ""}, {"environments", ""}, {"output", "text"}}; !slices.Equal(got, want) {
+	if want := []flag{{"ca-file", ""}, {"control", ""}, {"env", ""}, {"environments", ""}, {"output", "text"}, {"token-file", ""}}; !slices.Equal(got, want) {
 		t.Errorf("flags = %v, want %v", got, want)
 	}
 }
@@ -223,7 +223,7 @@ func TestAuditUsage(t *testing.T) {
 		},
 		{
 			name: "--env without --environments", args: []string{"--env", "prod", dir},
-			stderr: "ruralz bundle audit: --env needs --environments: fetching Environments from Ruralz Control is Planned (M2)\nRun 'ruralz bundle audit --help' for usage.\n",
+			stderr: "ruralz bundle audit: --env needs --environments, or --control and --token-file to read the Environment from Ruralz Control\nRun 'ruralz bundle audit --help' for usage.\n",
 		},
 		{
 			name: "an empty --environments", args: []string{"--environments", "", dir},

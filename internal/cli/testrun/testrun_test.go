@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/restclient/resttest"
 )
 
 // epoch is the fixed time of every invocation.
@@ -337,6 +339,10 @@ func TestUsage(t *testing.T) {
 		{"both", "linux", []string{"--bundle", dir, "--target", "http://127.0.0.1:1", file}, "exclude each other"},
 		{"bad target", "linux", []string{"--target", "ftp://x", file}, "is not an http or https URL"},
 		{"launch flag with target", "linux", []string{"--target", "http://127.0.0.1:1", "--ruralzd", "/x", file}, "--ruralzd needs --bundle"},
+		{"control with target", "linux", []string{"--target", "http://127.0.0.1:1", "--control", "https://control.example:8090", file}, "--control needs --bundle"},
+		{"token file with target", "linux", []string{"--target", "http://127.0.0.1:1", "--token-file", "/x", file}, "--token-file needs --bundle"},
+		{"CA file with target", "linux", []string{"--target", "http://127.0.0.1:1", "--ca-file", "/x", file}, "--ca-file needs --bundle"},
+		{"control that serves nothing", "linux", []string{"--bundle", dir, "--control", "https://control.example:8090", "--token-file", "/x", file}, "--control"},
 		{"bundle on windows", "windows", []string{"--bundle", dir, file}, "--bundle is not planned on windows"},
 		{"env without environments", "linux", []string{"--bundle", dir, "--env", "staging", file}, "--env needs --environments"},
 		{"no cases", "linux", []string{"--target", "http://127.0.0.1:1"}, "CASES"},
@@ -347,6 +353,49 @@ func TestUsage(t *testing.T) {
 				t.Errorf("exit %d stderr %q, want 2 and %q", r.code, r.stderr, tc.want)
 			}
 		})
+	}
+}
+
+// TestBundleEnvironmentOfControl: --bundle renders for the --env of Ruralz
+// Control where no --environments file is given: the values of that
+// Environment decide whether the Bundle is valid, before anything is
+// launched, and a refusal exits 2.
+func TestBundleEnvironmentOfControl(t *testing.T) {
+	dir := t.TempDir()
+	file := write(t, dir, "c.yaml", passing)
+	write(t, dir, "bundle/ruralz.yaml", `apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata: {name: edge}
+spec: {listeners: [{name: http, protocol: http, port: 8080}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: moved}
+spec: {match: {path: {prefix: "${OLD_PREFIX}"}}, redirect: {status: 308, prefix: /new}}
+`)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := resttest.New(t, map[string]http.HandlerFunc{
+		"GET /api/v1/environments/staging": resttest.JSON(http.StatusOK, `{"name":"staging","spec":{"variables":{"OLD_PREFIX":"no-slash"}}}`),
+		"GET /api/v1/environments/prod":    resttest.Problem(http.StatusNotFound, "RZ-CP-025", "no Environment prod"),
+	})
+	for _, tc := range []struct {
+		env  string
+		code int
+		want string
+	}{
+		{"staging", command.ExitNegative, "Route/moved"},
+		{"prod", command.ExitNoResult, "ruralz test run: RZ-CP-025: no Environment prod\n"},
+	} {
+		r := execute(t, "linux", append([]string{"--bundle", filepath.Join(dir, "bundle"), "--env", tc.env, "--ruralzd", exe, file}, ctl.Args()...)...)
+		if r.code != tc.code || r.stdout != "" || !strings.Contains(r.stderr, tc.want) {
+			t.Errorf("--env %s: exit %d, stdout %q, stderr %q; want %d and %q", tc.env, r.code, r.stdout, r.stderr, tc.code, tc.want)
+		}
+	}
+	if got, want := ctl.Lines(), []string{"GET /api/v1/environments/staging", "GET /api/v1/environments/prod"}; !slices.Equal(got, want) {
+		t.Errorf("requests %q, want %q", got, want)
 	}
 }
 

@@ -1,0 +1,18 @@
+Usage: ruralz rollout rollback ROLLOUT_ID [FLAGS]
+
+Re-deliver the previous Revision.
+
+Returns every Node of an active Rollout to the previous Revision, all at
+once, through POST /api/v1/rollouts/{id}/rollback, an operator action. It
+prints the Rollout's ID and state, which changes to rolled-back once they
+returned: ruralz rollout status --wait awaits that.
+
+Arguments:
+  ROLLOUT_ID  The Rollout
+
+Flags:
+  --ca-file PATH      Extra trust anchors for the REST API
+  --control URL       The REST API base, such as https://control.example:8090 (required)
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)
+  --token-file PATH   The API token (required)

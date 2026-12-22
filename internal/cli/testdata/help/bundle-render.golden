@@ -14,11 +14,14 @@ Arguments:
 
 Flags:
   --api-version VERSION    Convert the source files to VERSION, such as ruralz/v1alpha1 (needs --output-dir and --environments)
+  --ca-file PATH           Extra trust anchors for --control
+  --control URL            The REST API base that --env is read from without --environments
   --effective              Print the effective Filter Chains of every Route, or of --route
-  --env NAME               Render with this Environment's overlay and variables, read from --environments
+  --env NAME               Render with this Environment's overlay and variables, read from --environments, else from --control
   --environments FILE      Local Environment resources
   --help                   Print this help
   --output yaml|json|text  Output format (yaml or json, default yaml; with --effective or --api-version: text or json, default text)
   --output-dir DIR         Directory of the converted files (needs --api-version)
   --output-file PATH       Write the data to PATH instead of standard output
   --route NAME             The Route of --effective
+  --token-file PATH        The API token of --control

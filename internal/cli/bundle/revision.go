@@ -1,0 +1,125 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package bundle
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
+)
+
+// revisionsPath is the REST API's collection of Revisions.
+const revisionsPath = "/api/v1/revisions"
+
+// lookupLimit is how many matches a rev-<12 hex> lookup asks for: one more
+// than names a Revision.
+const lookupLimit = 2
+
+// resolveRevision returns the Revision arg names, sha256:<64 hex> or
+// rev-<12 hex>, the start of the digest of one Revision of Ruralz Control:
+// of environment when that is not empty, else of any. No match, or two,
+// exits 2 (docs/reference/01-cli-and-api-surface.md "Bundle verbs in
+// detail").
+func resolveRevision(ctx context.Context, api *restclient.Client, arg, environment string) (revision.Digest, error) {
+	if d, err := revision.Parse(arg); err == nil {
+		return d, nil
+	}
+	prefix, err := revision.ParseDisplay(arg)
+	if err != nil {
+		return revision.Digest{}, err
+	}
+	q := url.Values{"digestPrefix": {prefix}, "limit": {strconv.Itoa(lookupLimit)}}
+	where := ""
+	if environment != "" {
+		q.Set("environment", environment)
+		where = " of Environment " + environment
+	}
+	var page struct {
+		Revisions []struct {
+			Digest revision.Digest `json:"digest"`
+		} `json:"revisions"`
+	}
+	if err := api.Call(ctx, http.MethodGet, revisionsPath+"?"+q.Encode(), nil, &page); err != nil {
+		return revision.Digest{}, err
+	}
+	switch len(page.Revisions) {
+	case 0:
+		return revision.Digest{}, command.NoResultf("no Revision%s is %s", where, arg)
+	case 1:
+		return page.Revisions[0].Digest, nil
+	default:
+		return revision.Digest{}, command.NoResultf("%s names more than one Revision%s: give the full digest, sha256:<64 hex>", arg, where)
+	}
+}
+
+// runRevisionSide reads the Revision of s from Ruralz Control and re-enters
+// its canonical content into the pipeline. An Environment flag names the
+// Environment whose Revision it must be; without one, the Environment that
+// records the Revision, when that is one, becomes the side's. Content that
+// does not hash to the digest fails the side with RZ-CFG-027.
+func (c *diffCommand) runRevisionSide(ctx context.Context, inv *invocation, s *side) error {
+	api, err := c.bundle.Client(c.opts.api(inv.sio))
+	if err != nil {
+		return err
+	}
+	digest, err := resolveRevision(ctx, api, s.arg, s.env)
+	if err != nil {
+		return s.failure(err)
+	}
+	path, query := revisionsPath+"/"+url.PathEscape(digest.String()), ""
+	if s.env != "" {
+		query = "?" + url.Values{"environment": {s.env}}.Encode()
+	} else {
+		var detail struct {
+			Environments []string `json:"environments"`
+		}
+		if err := api.Call(ctx, http.MethodGet, path, nil, &detail); err != nil {
+			return s.failure(err)
+		}
+		if len(detail.Environments) == 1 {
+			s.env = detail.Environments[0]
+		}
+	}
+	content := bounded{limit: inv.p.Limits().MaxSourceBytes}
+	if _, err := api.Download(ctx, http.MethodGet, path+"/content"+query, &content); err != nil {
+		return s.failure(err)
+	}
+	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content.buf.Bytes(), Digest: digest, Name: s.arg})
+	if err != nil {
+		return err
+	}
+	s.res, s.diags = res, res.Diagnostics
+	return nil
+}
+
+// failure returns err, which kept the side from being read, naming the
+// side.
+func (s *side) failure(err error) error {
+	return command.NoResultf("%s %s: %w", s.label, s.arg, err)
+}
+
+// bounded holds at most limit bytes of what is written to it.
+type bounded struct {
+	buf   bytes.Buffer
+	limit int64
+}
+
+// errTooLong reports an answer past its bound.
+var errTooLong = errors.New("it is longer than the source limit of a Bundle")
+
+// Write keeps p, or fails once it does not fit.
+func (b *bounded) Write(p []byte) (int, error) {
+	if int64(b.buf.Len())+int64(len(p)) > b.limit {
+		return 0, errTooLong
+	}
+	return b.buf.Write(p)
+}

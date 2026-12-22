@@ -11,13 +11,20 @@ import (
 	"net/http"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
 // pushHelp is the paragraph of ruralz bundle push --help.
-const pushHelp = `With --oci, renders the Bundle for --env and publishes its Revision to
+const pushHelp = `Sends the source Bundle to the Ruralz Control that --control names, with the
+digest it renders to for --env. Ruralz Control renders it too, runs the online
+stage and records the Revision when both digests are equal; it refuses a push to
+an Environment that requires approval unless its process configuration allows
+one. Prints rev-<12 hex> and the full digest.
+
+With --oci, renders the Bundle for --env and publishes its Revision to
 REFERENCE, a repository and tag, for file-mode Nodes. The signature binds the
 Environment and a sequence, one more than the highest the repository's tags
 carry for it, so a Node refuses an older Revision: to roll back, push that
@@ -27,9 +34,7 @@ the services of --signing-config, else of Sigstore's public-good instance, and
 verifies the signature under the revisions policy of --trust-policy-file
 before it uploads anything. The tag names the Revision once its signature is
 uploaded. Prints REFERENCE@sha256:<digest>. The online stage does not run:
-run ruralz bundle build first.
-
-Without --oci, sending the source Bundle to Ruralz Control is Planned (M2).`
+run ruralz bundle build first.`
 
 // PushSpec returns the ruralz bundle push command.
 func PushSpec(o Options) command.Spec {
@@ -46,7 +51,7 @@ func PushSpec(o Options) command.Spec {
 type pushCommand struct {
 	opts     Options
 	f        *command.Flags
-	bundle   bundleFlags
+	bundle   envflags.Flags
 	registry ociclient.Flags
 	signing  ociclient.SigningFlags
 	oci      string
@@ -57,7 +62,7 @@ type pushCommand struct {
 // and --output text or json.
 func (c *pushCommand) Flags(f *command.Flags) {
 	c.f = f
-	c.bundle.bind(f)
+	c.bundle.Bind(f, envflags.Options{Control: "that receives the Bundle without --oci, and that --env is read from without --environments"})
 	f.String(&c.oci, "oci", "REFERENCE", "", "Publish the signed Revision to this repository and tag", command.CompleteNone)
 	c.registry.Bind(f)
 	c.signing.Bind(f)
@@ -83,23 +88,29 @@ type pushResult struct {
 	Diagnostics json.RawMessage `json:"diagnostics"`
 }
 
-// Run publishes the Revision.
+// Run sends the Bundle to Ruralz Control, or publishes its Revision.
 func (c *pushCommand) Run(ctx context.Context, sio command.IO, args []string) error {
-	if err := c.bundle.check(); err != nil {
-		return err
-	}
-	if c.bundle.env == "" {
-		return command.Usagef("--env is required: a push renders one Environment")
-	}
-	if !c.f.IsSet("oci") {
+	oci := c.f.IsSet("oci")
+	if !oci {
 		for _, name := range ociFlags() {
 			if c.f.IsSet(name) {
 				return command.Usagef("--%s serves --oci", name)
 			}
 		}
-		return command.NoResultf("sending the source Bundle to Ruralz Control is Planned (M2) and not in this build: name a repository with --oci")
+		if c.bundle.API.URL == "" {
+			return command.Usagef("one of --control, which sends the Bundle to Ruralz Control, and --oci is required")
+		}
 	}
-	return c.pushOCI(ctx, sio, args[0])
+	if err := c.bundle.Check(!oci); err != nil {
+		return err
+	}
+	if c.bundle.Env == "" {
+		return command.Usagef("--env is required: a push renders one Environment")
+	}
+	if oci {
+		return c.pushOCI(ctx, sio, args[0])
+	}
+	return c.pushControl(ctx, sio, args[0])
 }
 
 // pushOCI renders the Bundle dir names for --env, signs its Revision with
@@ -140,7 +151,7 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 	if err != nil {
 		return err
 	}
-	if _, err := inv.readEnvironments(ctx, c.bundle.environments); err != nil {
+	if err := inv.load(ctx, &c.bundle); err != nil {
 		return err
 	}
 	src, err := inv.source(dir)
@@ -152,7 +163,7 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 		return sourceError(dir, err)
 	}
 	inv.stderrDiagnostics(res.Diagnostics, "")
-	out := pushResult{Environment: c.bundle.env}
+	out := pushResult{Environment: c.bundle.Env}
 	if out.Diagnostics, err = diagnosticsJSON(res.Diagnostics); err != nil {
 		return command.NoResult(err)
 	}
@@ -167,10 +178,10 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 	rev := res.Validated.Revision
 	out.Digest, out.Revision = rev.Digest.String(), rev.Digest.Short()
 
-	if out.Sequence, err = signing.NextSequence(ctx, repo, verifier, c.bundle.env); err != nil {
-		return command.NoResultf("the sequence of the next Revision of Environment %s: %w", c.bundle.env, err)
+	if out.Sequence, err = signing.NextSequence(ctx, repo, verifier, c.bundle.Env); err != nil {
+		return command.NoResultf("the sequence of the next Revision of Environment %s: %w", c.bundle.Env, err)
 	}
-	published, err := publishRevision(ctx, ociclient.Publisher{Repository: repo, Signer: signer, Verifier: verifier}, ref.Tag, rev, c.bundle.env, out.Sequence, c.opts)
+	published, err := publishRevision(ctx, ociclient.Publisher{Repository: repo, Signer: signer, Verifier: verifier}, ref.Tag, rev, c.bundle.Env, out.Sequence, c.opts)
 	switch {
 	case errors.Is(err, ociclient.ErrUnverified):
 		_, _ = fmt.Fprintf(sio.Stderr, "ruralz bundle push: %v (the revisions policy of %s)\n", err, policyPath)

@@ -49,18 +49,19 @@
 //
 // # ruralz dev run
 //
-// See RunSpec and internal/cli/launch: dev run renders DIR for --env, or
-// from the process environment, into a private directory of mode 0700,
-// launches ruralzd on that test render once a render is valid, prints a
-// readiness block (or a ready NDJSON event with --output json), then polls
-// the source every 500 ms (target) and swaps a new test render in by atomic
-// rename once a change has settled for 250 ms (target), reporting each
-// swap's activation or rejection. Ctrl-C sends ruralzd SIGTERM, which starts
-// a Drain, a second Ctrl-C a second SIGTERM, and SIGKILL follows once the
-// 30 s exit bound (target) passes; a SIGTERM the CLI receives is forwarded
-// the same way. The command removes the private directory once ruralzd has
-// exited and ends with 130, or 143 after SIGTERM; a ruralzd that exits on
-// its own ends it with 2.
+// See RunSpec and internal/cli/launch: dev run renders DIR for --env, an
+// Environment of --environments or one read once from Ruralz Control
+// (internal/cli/envflags), or from the process environment, into a private
+// directory of mode 0700, launches ruralzd on that test render once a render
+// is valid, prints a readiness block (or a ready NDJSON event with --output
+// json), then polls the source every 500 ms (target) and swaps a new test
+// render in by atomic rename once a change has settled for 250 ms (target),
+// reporting each swap's activation or rejection. Ctrl-C sends ruralzd
+// SIGTERM, which starts a Drain, a second Ctrl-C a second SIGTERM, and
+// SIGKILL follows once the 30 s exit bound (target) passes; a SIGTERM the
+// CLI receives is forwarded the same way. The command removes the private
+// directory once ruralzd has exited and ends with 130, or 143 after SIGTERM;
+// a ruralzd that exits on its own ends it with 2.
 package dev
 
 import (
