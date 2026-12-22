@@ -331,8 +331,8 @@ func vanished(t *testing.T, d *deployment, reg *registry) {
 	defer end()
 	second := c.addPlugin(t, image, "r2")
 	r := c.reaches(t, second, "rolled-back")
-	if took := r.UpdatedAt.Sub(r.StartedAt); r.Code != "" || r.Previous != first || r.Dispatched != 1 || took < 4*time.Minute {
-		t.Errorf("the Rollout reads %+v, want it rolled back to %s once its canary set lagged for 4m", r, first)
+	if took := r.UpdatedAt.Sub(r.StartedAt); r.Code != codeArtifact || !strings.Contains(r.Reason, " refused the Revision with "+codeArtifact) || r.Previous != first || r.Dispatched != 1 || took < 4*time.Minute {
+		t.Errorf("the Rollout reads %+v, want it rolled back to %s for %s once its canary set lagged for 4m", r, first, codeArtifact)
 	}
 	acked, refused := c.answered(t, mark, second)
 	if len(acked) != 0 || len(refused) != 1 {
