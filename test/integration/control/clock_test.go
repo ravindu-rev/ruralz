@@ -166,9 +166,11 @@ func (d *driver) during(fn func()) (stop func()) {
 	return func() { d.each[n] = func() {} }
 }
 
-// until moves the clock until cond holds. It fails the test when cond does
-// not hold within realBound, or within limit of the clock's time when limit
-// is not zero.
+// until moves the clock until cond holds, and returns once the process is
+// idle: what follows without the clock has then happened too, such as the
+// answer of a Node that enforces what it was sent before it acknowledges it.
+// It fails the test when cond does not hold within realBound, or within
+// limit of the clock's time when limit is not zero.
 func (d *driver) until(t *testing.T, what string, limit time.Duration, cond func() bool) {
 	t.Helper()
 	began, deadline := d.Now(), time.Now().Add(realBound)
@@ -186,6 +188,7 @@ func (d *driver) until(t *testing.T, what string, limit time.Duration, cond func
 		}
 		d.step(max(minStep, min(maxStep, took/8)))
 	}
+	d.settle()
 }
 
 // walk moves the clock by total in steps no wait is outrun by.
