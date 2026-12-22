@@ -93,6 +93,7 @@ func idle(cluster string) map[string]string {
 	for _, state := range []string{"complete", "failed", "rolled-back"} {
 		out[`rollouts_total{cluster="`+cluster+`",state="`+state+`"}`] = "0"
 	}
+	out[`rollout_duration_seconds_count{cluster="`+cluster+`",size_class="le100",strategy="all-at-once"}`] = "0"
 	for _, kind := range []string{"laggard", "lkg", "tampering"} {
 		out[`drift_nodes{cluster="`+cluster+`",kind="`+kind+`"}`] = "0"
 	}

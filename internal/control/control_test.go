@@ -81,6 +81,8 @@ type harness struct {
 	// tweak changes the options of the replicas that start next; nil
 	// changes nothing.
 	tweak func(*Options)
+	// settings are lines of every replica's configuration file.
+	settings string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -135,7 +137,7 @@ func (h *harness) newNode(extra string) *node {
 // writeConfig writes the configuration file.
 func (n *node) writeConfig(extra string) {
 	n.h.t.Helper()
-	body := "keyEncryptionKeyFile: " + n.h.kek + "\n" + extra
+	body := "keyEncryptionKeyFile: " + n.h.kek + "\n" + n.h.settings + extra
 	if err := os.WriteFile(n.cfgFile, []byte(body), 0o600); err != nil {
 		n.h.t.Fatal(err)
 	}

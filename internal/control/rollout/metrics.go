@@ -11,6 +11,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // meter records the leader's Rollout and Drift series
@@ -124,6 +125,8 @@ func (t *Term) measureCluster(ctx context.Context, m *meter, cluster string) err
 			m.rollouts.Ensure(cluster, s)
 		}
 	}
+	// The objective on how long a Rollout takes counts these alone.
+	m.durations.Ensure(cluster, string(v1alpha1.RolloutStrategyAllAtOnce), sizeClass(0))
 	state := None
 	if all := t.st.rolloutsOf(cluster); len(all) > 0 {
 		state = all[0].rec.State
