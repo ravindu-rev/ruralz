@@ -160,7 +160,7 @@ Flags mean the same everywhere; tokens come only from files, staying out of shel
 | `--token-file PATH` | REST API token only | Same |
 | `--admin URL` | A Node's admin base, such as `https://node-a.shop.example:9901` ([forms](#admin-api-conventions)); default `RURALZ_ADMIN_URL`, else `http://127.0.0.1:9901` | `ruralz dev tap`, `ruralz node dump` |
 | `--admin-token-file PATH` | Operator admin token; default `RURALZ_ADMIN_TOKEN_FILE` | `ruralz dev tap`, `ruralz node dump`, the admin sides of `ruralz bundle diff` |
-| `--ca-file PATH` | Extra trust anchors for 8090 or 9901, added to the system roots | Commands that call 8090 or 9901 |
+| `--ca-file PATH` | Extra trust anchors for 8090 or 9901, added to the system roots; for a certificate of 8090 that Ruralz Control issued, [a replica's `api/chain.pem`](../operations/01-deployment-topologies.md#control-mode-bootstrap) | Commands that call 8090 or 9901 |
 | `--client-cert PATH`, `--client-key PATH` | Client certificate for admin mTLS | Same as `--admin-token-file` |
 | `--registry-auth-file PATH` | Registry credentials in the container credential file format of `RURALZ_REGISTRY_AUTH_FILE`, in place of the standard file | Commands that call an OCI registry ([Bundle verbs in detail](#bundle-verbs-in-detail)) |
 

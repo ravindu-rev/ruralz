@@ -166,9 +166,9 @@ jobs:
         run: rustup toolchain install
       - name: Allow unprivileged user namespaces
         # The security suite gives an admin client a non-loopback address
-        # inside a user and network namespace, and the chart suite runs its
-        # pods in some; Ubuntu's AppArmor otherwise denies capabilities in
-        # unprivileged user namespaces.
+        # inside a user and network namespace, and the chart and topology
+        # suites run their pods and hosts in some; Ubuntu's AppArmor
+        # otherwise denies capabilities in unprivileged user namespaces.
         run: |
           if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
