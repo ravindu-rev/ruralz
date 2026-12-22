@@ -145,6 +145,9 @@ type replica struct {
 // data directory, telemetry, listeners, Control Store, keys, CAs and the
 // HTTP servers. On error everything started is stopped.
 func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
+	// No option of the OpenTelemetry SDK comes from the environment
+	// (ADR-0018), and its constructors run below.
+	telemetry.ScrubOTELEnvironment()
 	s, err := loadSettings(o.getenv())
 	if err != nil {
 		return nil, err

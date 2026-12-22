@@ -48,6 +48,18 @@ func (n *node) metrics(t *testing.T) promtext.Set {
 	return set
 }
 
+// TestStartRemovesOTELEnvironment: a replica removes every OTEL_* variable
+// before it builds an OpenTelemetry constructor, so no option of the SDK
+// comes from the environment (ADR-0018 row Export).
+func TestStartRemovesOTELEnvironment(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "service.name=from-the-environment")
+	h := newHarness(t)
+	h.firstServe("")
+	if v, ok := os.LookupEnv("OTEL_RESOURCE_ATTRIBUTES"); ok {
+		t.Errorf("OTEL_RESOURCE_ATTRIBUTES = %q is still in the environment of a started replica", v)
+	}
+}
+
 // TestOptionsStream: Options.Stream wraps everything 8091 serves, below
 // TLS, so a test sees the calls of a Node and may answer in the replica's
 // place.
