@@ -93,6 +93,8 @@ func (d *deployment) announce(t *testing.T) {
 type cluster struct {
 	d    *deployment
 	name string
+	// environment is the Cluster's spec.environment.
+	environment string
 	// variables are the Environment's, and rollout is the Cluster's
 	// spec.rollout, "" for the defaults.
 	variables map[string]string
@@ -103,7 +105,7 @@ type cluster struct {
 // newCluster returns a Cluster that nothing defines yet, on the Upstream
 // that answers.
 func (d *deployment) newCluster(name, rollout string) *cluster {
-	return &cluster{d: d, name: name, rollout: rollout, variables: map[string]string{"ORDERS_ADDR": d.orders.Addr(), "RELEASE": "r0"}}
+	return &cluster{d: d, name: name, environment: name, rollout: rollout, variables: map[string]string{"ORDERS_ADDR": d.orders.Addr(), "RELEASE": "r0"}}
 }
 
 // definition returns the file under control/ that defines the Environment
@@ -113,7 +115,7 @@ func (c *cluster) definition() (path, content string) {
 	for _, k := range slices.Sorted(maps.Keys(c.variables)) {
 		variables = append(variables, fmt.Sprintf("%s: %q", k, c.variables[k]))
 	}
-	spec := "environment: " + c.name
+	spec := "environment: " + c.environment
 	if c.rollout != "" {
 		spec += ", rollout: " + c.rollout
 	}

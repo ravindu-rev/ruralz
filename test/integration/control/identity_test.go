@@ -57,6 +57,7 @@ func TestIdentity(t *testing.T) {
 	t.Run("a revoked Node", func(t *testing.T) { revokedNode(t, d) })
 	t.Run("a renewed certificate", func(t *testing.T) { renewed(t, d) })
 	t.Run("a certificate that ended while away", func(t *testing.T) { lapsed(t, d) })
+	t.Run("a Cluster in another Environment", func(t *testing.T) { moved(t, d) })
 }
 
 // clients are who calls the Nodes of TestIdentity, and who vouches for them:
@@ -566,4 +567,61 @@ func lapsed(t *testing.T, d *deployment) {
 		t.Errorf("the Node failed %d requests while it enrolled again: %v", bad, l.of(n))
 	}
 	c.stop(t)
+}
+
+// moved: a commit that moves a Cluster to another Environment changes
+// nothing until approvers released it. From then on the identities of the
+// Cluster's Nodes, which are bound to the Environment before, are refused. A
+// Node loses its stream, goes on serving, and with a fresh token enrolls
+// again and takes what the other Environment has.
+func moved(t *testing.T, d *deployment) {
+	other := d.newCluster("elsewhere", "")
+	other.release(t, "r2")
+	c := d.newCluster("moved", "")
+	c.release(t, "r1")
+	n := c.start(t, 1)[0]
+	id, held := n.id(), last(d.tap.streamsOf(n.id()))
+	l := d.load(t, 2, n)
+	defer l.stop()
+	c.environment = other.name
+	path, definition := c.definition()
+	d.commit(t, map[string]string{path: definition}, "Move a Cluster to another Environment")
+	d.announce(t)
+	change := d.awaiting(t)
+	d.clk.holds(t, "the Node to keep its stream until the change is approved", 30*time.Second, func() bool {
+		s := last(d.tap.streamsOf(id))
+		return s.number == held.number && s.ended.IsZero()
+	})
+	// Nobody signed the commit, so it takes two approvers.
+	for _, p := range []*person{d.staff.appr, d.staff.lead} {
+		p.call(t, http.MethodPost, "/api/v1/promotions/"+change+"/approve", struct{}{}, nil)
+	}
+	d.clk.until(t, "the stream of the Node to end", 0, func() bool { return !last(d.tap.streamsOf(id)).ended.IsZero() })
+	if s := last(d.tap.streamsOf(id)); s.number != held.number || !strings.HasPrefix(s.status, refusedIdentity) {
+		t.Errorf("the stream %d ended with %q, want %d to end with %s", s.number, s.status, held.number, refusedIdentity)
+	}
+	d.clk.holds(t, "the Node to serve what it ran", time.Minute, func() bool { return n.ready() && serve(c.nodes, "r1") && n.id() == id })
+	c.mint(t, n.tokenFile)
+	d.clk.until(t, "the Node to serve what the other Environment has", 0, func() bool { return n.id() != id && serve(c.nodes, "r2") })
+	l.stop()
+	if bad := l.refused(n); bad != 0 {
+		t.Errorf("the Node failed %d requests while its Cluster moved: %v", bad, l.of(n))
+	}
+	c.stop(t)
+}
+
+// awaiting returns the promotion that waits for approvers, once there is
+// one.
+func (d *deployment) awaiting(t *testing.T) string {
+	t.Helper()
+	var v struct {
+		Promotions []struct {
+			ID string `json:"id"`
+		} `json:"promotions"`
+	}
+	d.clk.until(t, "a promotion to wait for its approval", 0, func() bool {
+		d.staff.ops.call(t, http.MethodGet, "/api/v1/promotions?state=awaiting-approval", nil, &v)
+		return len(v.Promotions) == 1
+	})
+	return v.Promotions[0].ID
 }

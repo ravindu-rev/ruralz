@@ -243,14 +243,14 @@ func (d *deployment) account(t *testing.T, header func() map[string]string, name
 }
 
 // staff are the accounts of a deployment: root and sec, whom the bootstrap
-// credential creates; lead, who holds every role and mints the API tokens
-// of the others; ops, who operates Rollouts, and appr, who approves.
+// credential creates; lead, who holds every role, mints the API tokens and
+// is the second approver; ops, who operates Rollouts, and appr, who approves.
 type staff struct{ root, sec, lead, ops, appr *person }
 
 // all returns every person with the role their API token carries.
 func (s *staff) all() map[*person]string {
 	return map[*person]string{
-		s.root: access.RoleAdmin, s.sec: access.RoleSecurityAdmin, s.ops: access.RoleOperator, s.appr: access.RoleApprover,
+		s.root: access.RoleAdmin, s.sec: access.RoleSecurityAdmin, s.lead: access.RoleApprover, s.ops: access.RoleOperator, s.appr: access.RoleApprover,
 	}
 }
 
