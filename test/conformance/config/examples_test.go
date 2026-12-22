@@ -805,7 +805,6 @@ func TestExampleBundlesServedInM1(t *testing.T) {
 		`policies/common.yaml:75:9 error RZ-CFG-040 Policy/semantic-cache-support spec.type: Policy type "ai.semantic-cache" is not served by this release (Planned (M3))`,
 		`routes/cart-grpc.yaml:9:7 error RZ-CFG-040 Route/cart-grpc spec.match.grpc: field "grpc" is not served by this release (Planned (M3))`,
 		`ruralz.yaml:15:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3))`,
-		`upstreams/services.yaml:8:11 error RZ-CFG-040 Upstream/orders spec.discovery.type: type "kubernetes" is not served by this release (Planned (M2))`,
 		`upstreams/services.yaml:42:13 error RZ-CFG-040 Upstream/cart spec.protocol: protocol "grpc" is not served by this release (Planned (M3))`,
 		`upstreams/services.yaml:55:13 error RZ-CFG-040 Upstream/llm spec.protocol: protocol "ai" is not served by this release (Planned (M3))`,
 	}

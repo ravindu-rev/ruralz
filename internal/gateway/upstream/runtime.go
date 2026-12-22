@@ -65,7 +65,7 @@ type runtime struct {
 	mu        sync.Mutex
 	refs      int
 	closed    bool
-	provider  *discovery.Source
+	provider  discovery.Provider
 	table     *table
 	balancers []*balancerEntry
 	tls       map[string]*tlsEntry
@@ -132,7 +132,7 @@ func (rt *runtime) publishLocked(ds *discovery.Set) {
 
 // onDiscovery applies a change of src's Endpoints when src is the active
 // source; the Manager replans the balancer budget afterwards.
-func (rt *runtime) onDiscovery(src *discovery.Source, ds *discovery.Set) bool {
+func (rt *runtime) onDiscovery(src discovery.Provider, ds *discovery.Set) bool {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if rt.closed || rt.provider != src {
@@ -293,7 +293,7 @@ func (rt *runtime) shutdownLocked() {
 // and pool counts.
 func (rt *runtime) activate(u *Upstream) {
 	rt.mu.Lock()
-	var replaced *discovery.Source
+	var replaced discovery.Provider
 	if u.pending != nil {
 		replaced = rt.provider
 		rt.provider = u.pending

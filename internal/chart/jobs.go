@@ -197,14 +197,14 @@ func (j *job) credential() (string, error) {
 
 // api returns the REST API of pods under the credential, trusting the
 // server CA the fingerprint ConfigMap pins.
-func (j *job) api(credential string, pins kube.Object, pods []replicaPod) *restAPI {
+func (j *job) api(credential string, pins kube.DataObject, pods []replicaPod) *restAPI {
 	return &restAPI{p: j.p, credential: credential, serverCA: pins.Data[pinServerCA], pods: pods}
 }
 
 // writePins makes the fingerprint ConfigMap hold t.
-func (j *job) writePins(ctx context.Context, pins kube.Object, t trust) error {
+func (j *job) writePins(ctx context.Context, pins kube.DataObject, t trust) error {
 	want := map[string]string{pinServerCA: t.ServerCA, pinTrustRoot: t.TrustRoot}
-	return j.write(ctx, pins, func(o *kube.Object) bool {
+	return j.write(ctx, pins, func(o *kube.DataObject) bool {
 		changed := false
 		for k, v := range want {
 			changed = changed || o.Data[k] != v
@@ -217,7 +217,7 @@ func (j *job) writePins(ctx context.Context, pins kube.Object, t trust) error {
 // write changes o and writes it, starting over from the object as it is
 // when another writer came first; change reports whether there is
 // something to write.
-func (j *job) write(ctx context.Context, o kube.Object, change func(*kube.Object) bool) error {
+func (j *job) write(ctx context.Context, o kube.DataObject, change func(*kube.DataObject) bool) error {
 	for try := 1; ; try++ {
 		if !change(&o) {
 			return nil
@@ -272,7 +272,7 @@ func judge(value string, pod replicaPod, now time.Time) verdict {
 }
 
 // giveToken mints a join token for pod and stores it in the join Secret.
-func (j *job) giveToken(ctx context.Context, api *restAPI, secret kube.Object, pod replicaPod) error {
+func (j *job) giveToken(ctx context.Context, api *restAPI, secret kube.DataObject, pod replicaPod) error {
 	rec, err := api.mint(ctx, pod)
 	if err != nil {
 		return err
@@ -282,7 +282,7 @@ func (j *job) giveToken(ctx context.Context, api *restAPI, secret kube.Object, p
 		return err
 	}
 	j.p.log.InfoContext(ctx, "join token minted", slog.String(catalog.KeyResourceName, pod.Name), slog.Time(catalog.KeyNotAfter, rec.Expires))
-	return j.write(ctx, secret, func(o *kube.Object) bool {
+	return j.write(ctx, secret, func(o *kube.DataObject) bool {
 		o.Data[pod.Name] = string(b)
 		return true
 	})

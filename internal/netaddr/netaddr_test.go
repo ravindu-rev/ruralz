@@ -112,6 +112,54 @@ func FuzzIsName(f *testing.F) {
 
 // TestIsNameAllocates: IsName runs on the request path without
 // allocating.
+func TestCheckLabelAndServicePort(t *testing.T) {
+	// Service and namespace names are RFC 1123 labels; a port name is one
+	// with a letter.
+	long := strings.Repeat("a", 63)
+	for _, tc := range []struct {
+		in          string
+		label, port bool
+	}{
+		{"orders", true, true},
+		{"orders-v2", true, true},
+		{"2orders", true, true},
+		{"http", true, true},
+		{"8080", true, false},
+		{"80-80", true, false},
+		{long, true, true},
+		{long + "a", false, false},
+		{"", false, false},
+		{"Orders", false, false},
+		{"orders.shop", false, false},
+		{"orders_v2", false, false},
+		{"-orders", false, false},
+		{"orders-", false, false},
+		{"${NAME}", false, false},
+	} {
+		if err := CheckLabel(tc.in); (err == nil) != tc.label {
+			t.Errorf("CheckLabel(%q) = %v, want accepted %v", tc.in, err, tc.label)
+		}
+		if err := CheckServicePort(tc.in); (err == nil) != tc.port {
+			t.Errorf("CheckServicePort(%q) = %v, want accepted %v", tc.in, err, tc.port)
+		}
+	}
+}
+
+func TestCheckObjectName(t *testing.T) {
+	// A service account's name is an RFC 1123 subdomain, whose parts have no
+	// limit of their own.
+	long := strings.Repeat("a", MaxName)
+	for in, ok := range map[string]bool{
+		"ruralzd": true, "ruralzd.edge-1": true, "0": true, long: true,
+		"": false, long + "a": false, "Ruralzd": false, "ruralzd_1": false, "a/b": false,
+		"-a": false, "a-": false, ".a": false, "a.": false, "a..b": false, "a-.b": false, "a.-b": false,
+	} {
+		if err := CheckObjectName(in); (err == nil) != ok {
+			t.Errorf("CheckObjectName(%q) = %v, want accepted %v", in, err, ok)
+		}
+	}
+}
+
 func TestIsNameAllocates(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { _ = IsName("orders.shop.svc.") }); n != 0 {
 		t.Errorf("IsName allocates %.0f times", n)

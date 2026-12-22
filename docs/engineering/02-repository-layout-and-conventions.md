@@ -163,7 +163,7 @@ Packages form layers L0 to L8. The rule is "acyclic, never upward": a package im
 L8    cmd/ruralzd -> gateway    cmd/ruralz -> cli    cmd/ruralz-control -> control (M0 stub)
       cmd/ruralz-control-kube -> chart
 L7    gateway (Run)    cli (root)    control (M0 stub)    chart (Run)
-L6    gateway/{reload,lkg,source}    cli/{bundle,launch,dev}
+L6    gateway/{reload,lkg,source}    cli/{bundle,launch,dev}    control/{crd,satoken}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks    cli/node
 L4    config/{loader,validate,diff,render}    gateway/{composition,drain,replay}    gateway/upstream/forward
       cli/adminclient    cli/openapi
@@ -174,10 +174,11 @@ L3    cel    telemetry (Runtime)    config/{profile,schemaview,overlay,subst,def
       filter/validation/jsonschema    filter/header    filter/transform{,/dotpath,/request,/response}
       filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}
 L2    config/{schemaidx,registry}    identity    filter/auth    filter/auth/jwt/check    filter/authz/geoip/check
-      secret/resolver    cel/celtypes
+      secret/resolver    cel/celtypes    kube
       telemetry/{aggregate,tracing,logsink,accesslog}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body}    sdnotify    gateway/upstream/{balance,discovery,health,resilience}
       clientaddr    egress    tlsconf    adminauth    redact    signing    cli/{command,completion,export,audit}
+      enrollcred
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/snapshot
 L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{diag,revision}    telemetry/catalog
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    pkg/config/v1alpha1    api/schema
@@ -416,7 +417,7 @@ The Configuration model publishes one JSON Schema (draft 2020-12) in two views, 
 | Generator | `internal/tool/schemagen`, invoked by a `//go:generate` directive in `pkg/config/v1alpha1/doc.go` |
 | Output path | `api/schema/ruralz/v1alpha1/authoring.schema.json` and `api/schema/ruralz/v1alpha1/rendered.schema.json`, each holding one definition per kind; the served-feature table `internal/config/registry/planned_gen.go`, from the `+ruralz:planned` markers |
 | Embedding | Package `api/schema` embeds both files with `go:embed`, so every source-loading path validates against identical bytes |
-| Derived output | CRDs in `deploy/crds/`, generated from the rendered view with group `ruralz.io`, Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) |
+| Derived output | `deploy/crds/ruralz-crds.yaml` and `deploy/crds/control-only-checks.md`, from the rendered view ([Kubernetes definitions](#kubernetes-definitions)), Planned (M2) |
 | Published | Committed under `api/schema/` and embedded in every binary; the two files also ship with every release ([Release artifacts](04-release-versioning-and-compatibility.md)); their `$id` uses a Revington-owned domain, an identifier that no binary fetches ([apiVersion lifecycle](04-release-versioning-and-compatibility.md#apiversion-lifecycle-and-deprecation-windows)) |
 
 A later apiVersion adds a sibling source package (`pkg/config/v1beta1`) and output directory. Hub types and conversions stay in `internal/config/hub` and `internal/config/convert`, because the hub is never public ([Configuration model](../architecture/02-configuration-model.md#hub-and-spoke-conversion)).
@@ -520,10 +521,31 @@ type PolicySpec struct {
 }
 ```
 
+### Kubernetes definitions
+
+From the rendered view schemagen writes `deploy/crds/ruralz-crds.yaml`, one `CustomResourceDefinition` per kind, and `deploy/crds/control-only-checks.md`, the list of every check those definitions do not hold with its reason, both Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Kubernetes takes only a structural schema ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#specifying-a-structural-schema)), so each construct of the view has one form there. A construct or keyword without a row here fails generation, so no check is lost in silence.
+
+| Rendered view | `CustomResourceDefinition` |
+|---|---|
+| `$ref` | The definition, inlined. A keyword beside the `$ref` joins the definition's own: the narrower limit, both patterns, the text of the field. A definition that reaches itself fails generation |
+| `additionalProperties: false` | Dropped, because the API server keeps no field the schema does not name |
+| An object left open (`+ruralz:open` and raw JSON) | `x-kubernetes-preserve-unknown-fields: true`; today `Policy.spec.config` and `Plugin.spec.configSchema` |
+| `anyOf` of an integer and a string (byte sizes, ports) | `x-kubernetes-int-or-string: true` with the constraints of both alternatives |
+| `default` | Text at the end of the `description`: stage G materializes defaults for every source, so a stored object keeps what its author wrote |
+| `x-ruralz-list` | `map` and `orderedMap` become the list type `map` with their key, so a server-side apply merges entries by key as an overlay does; `set` and `atomic` keep their name, and a list without the keyword is `atomic` |
+| Field combinations and `+ruralz:requiredIf` | One `x-kubernetes-validations` rule each, whose message has the words of `ruralz bundle validate` |
+| `x-ruralz-validations` | `x-kubernetes-validations`, each field under the name Kubernetes gives it in a rule (`namespace` becomes `__namespace__`) |
+| `x-ruralz-ref`, `x-ruralz-cel`, `x-ruralz-since`, and a `config` schema chosen by `Policy.spec.type` | A row of `control-only-checks.md` |
+| `x-ruralz-impact`, `x-ruralz-secret` | Dropped: they drive diffs and rendering, and a secret field's own schema already takes only a `secretRef` |
+
+The API server refuses a definition with a rule it estimates above 10,000,000 cost units over all the values the rule runs on, or with rules above 100,000,000 together ([source](https://github.com/kubernetes/apiextensions-apiserver/blob/v0.37.4/pkg/apis/apiextensions/validation/validation.go)). schemagen bounds each rule from above by the terms of that estimate, with a list or map without a maximum holding whatever a 3 MiB request can. A rule over a limit becomes a row of `control-only-checks.md`, and so does one the API server cannot run or schemagen cannot bound: one that reads a variable other than `self` or content stored without a schema, compares whole lists or objects, builds a map, or calls a function other than `has`, `size`, `startsWith`, `endsWith`, `contains`, `matches` and the list macros.
+
+The envelope of each definition follows ADR-0016: names, scope, category, the `status` subresource with its conditions, `conversion.strategy: None` and printer columns, which show a kind's main field, then `Accepted`, `Programmed` and the age. Strings that a YAML 1.1 reader such as `kubectl` would take for booleans (`yes`, `on`) are quoted. Each definition stays below the 262,144 bytes that a client-side `kubectl apply` can keep in its annotation ([source](https://github.com/kubernetes/apimachinery/blob/v0.37.4/pkg/api/validation/objectmeta.go)).
+
 ### Generator rules
 
-- `schemagen` uses only the standard library (`reflect` for structure, `go/parser` and `go/doc` for comments and markers). Adopting a third-party generator needs a catalog row first (foundation pack section 7).
-- Output is deterministic: keys sorted, two-space indentation, LF line endings, a trailing newline, no timestamps. Regenerating on any OS yields identical bytes, and `TestCommittedSchemaIsCurrent` and `TestCommittedPlannedIsCurrent` fail on any diff from the committed files.
+- `schemagen` uses only the standard library (`reflect` for structure, `go/parser` and `go/doc` for comments and markers) and, for the CRDs, the YAML encoder of `internal/config/profile`. Adopting a third-party generator needs a catalog row first (foundation pack section 7).
+- Output is deterministic: keys sorted, two-space indentation, LF line endings, a trailing newline, no timestamps. Regenerating on any OS yields identical bytes, and `TestCommittedSchemaIsCurrent`, `TestCommittedCRDsAreCurrent` and `TestCommittedPlannedIsCurrent` fail on any diff from the committed files.
 - A Go test in `internal/config/schemaview` meta-validates both files against draft 2020-12 with `santhosh-tekuri/jsonschema/v6`. The example Bundle tests of the configuration conformance suite, in `test/conformance/config` ([Golden tests](03-testing-and-quality-strategy.md#golden-tests)), validate `examples/` through the configuration pipeline facade with `checks.Table()` and the CEL compiler, so every stage runs: every document of a Bundle or of `examples/control/` against the authoring view, and every Bundle rendered without `--env` and for each Environment of `examples/control/` with no diagnostic, warnings included. `examples/shop-bundle/` and `examples/control/` hold the Configuration model's [example Bundle](../architecture/02-configuration-model.md#complete-annotated-example-bundle), `examples/shop-rest-bundle/` its [REST example Bundle](../architecture/02-configuration-model.md#rest-example-bundle), each byte for byte, and the test fails when a file differs from its document or a configuration file is in none; it also checks that an M1 Node serves the REST example Bundle.
 - A Plugin `configSchema` is authored by the Plugin publisher and never generated.
 

@@ -234,18 +234,19 @@ fmt: $(GOLANGCI_LINT) $(BUF) ## Rewrite files with gofumpt and goimports, the Ru
 dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main..HEAD), Dependabot's commits aside
 	go run ./internal/tool/commitcheck dco -range "$$DCO_RANGE"
 
-# Generated trees: the JSON Schema and the served-feature table
-# (schemagen), the alert rules and dashboards generated from the telemetry
-# catalog (telemetrygen) with the chart's copy of deploy/grafana, and the
-# REST API's types and operations in Ruralz Console (consolegen), whose
-# stale copies the unit tests fail on; the protobuf code, whose stale copy
-# make lint fails on; and the legal files each Plugin PDK publishes, the
-# repository's LICENSE and depgate's NOTICE and THIRD_PARTY_LICENSES, whose
-# stale copies the unit tests and make supply-chain fail on.
+# Generated trees: the JSON Schema, the Kubernetes CustomResourceDefinitions
+# and the served-feature table (schemagen), the alert rules and dashboards
+# generated from the telemetry catalog (telemetrygen) with the chart's copy
+# of deploy/grafana, and the REST API's types and operations in Ruralz
+# Console (consolegen), whose stale copies the unit tests fail on; the
+# protobuf code, whose stale copy make lint fails on; and the legal files
+# each Plugin PDK publishes, the repository's LICENSE and depgate's NOTICE
+# and THIRD_PARTY_LICENSES, whose stale copies the unit tests and make
+# supply-chain fail on.
 PDK_LEGAL := $(foreach pdk,$(GO_PDK) $(RUST_PDK),$(addprefix $(pdk)/,LICENSE NOTICE THIRD_PARTY_LICENSES))
-GENERATED := api/schema/ruralz internal/config/registry/planned_gen.go deploy/grafana $(CHART_GRAFANA) console/src/api/schema.gen.ts $(PROTO_GENERATED) $(PDK_LEGAL)
+GENERATED := api/schema/ruralz deploy/crds internal/config/registry/planned_gen.go deploy/grafana $(CHART_GRAFANA) console/src/api/schema.gen.ts $(PROTO_GENERATED) $(PDK_LEGAL)
 
-generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, the chart's copy of deploy/grafana, Ruralz Console's REST types, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
+generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, CRDs, served-feature table, alert rules and dashboards, the chart's copy of deploy/grafana, Ruralz Console's REST types, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
 	go generate ./...
 	rm -rf $(CHART_GRAFANA)
 	cp -R deploy/grafana $(CHART_GRAFANA)

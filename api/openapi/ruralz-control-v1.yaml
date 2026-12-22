@@ -3136,7 +3136,8 @@ components:
           enum: [Accepted, ResolvedRefs, Programmed]
         status:
           type: string
-          enum: ["True", "False"]
+          description: Unknown is what nothing can tell, as ResolvedRefs of a change that is not accepted.
+          enum: ["True", "False", Unknown]
         reason:
           type: string
           description: One word, the type itself for a condition that holds.

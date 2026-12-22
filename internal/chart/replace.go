@@ -95,14 +95,14 @@ func (r *replaceRun) run(ctx context.Context) error {
 
 // needy returns the pods that wait and cannot join with the token they
 // have, and the join Secret that says so.
-func (r *replaceRun) needy(ctx context.Context, pods []replicaPod) ([]replicaPod, kube.Object, error) {
+func (r *replaceRun) needy(ctx context.Context, pods []replicaPod) ([]replicaPod, kube.DataObject, error) {
 	waiting := slices.DeleteFunc(slices.Clone(pods), func(p replicaPod) bool { return !p.waits() })
 	if len(waiting) == 0 {
-		return nil, kube.Object{}, nil
+		return nil, kube.DataObject{}, nil
 	}
 	secret, err := r.k.Get(ctx, kube.KindSecret, r.o.joinSecret)
 	if err != nil {
-		return nil, kube.Object{}, err
+		return nil, kube.DataObject{}, err
 	}
 	now := r.p.clock.Now()
 	return slices.DeleteFunc(waiting, func(p replicaPod) bool { return judge(secret.Data[p.Name], p, now) == verdictKeep }), secret, nil
@@ -141,7 +141,7 @@ func (r *replaceRun) renew(ctx context.Context, api *restAPI) error {
 
 // renewOne gives the needy pod a token. Unless only its container started
 // again, it first removes the member that held the pod's address.
-func (r *replaceRun) renewOne(ctx context.Context, api *restAPI, members []member, secret kube.Object, pod replicaPod) error {
+func (r *replaceRun) renewOne(ctx context.Context, api *restAPI, members []member, secret kube.DataObject, pod replicaPod) error {
 	now := r.p.clock.Now()
 	if judge(secret.Data[pod.Name], pod, now) == verdictReplace {
 		address := net.JoinHostPort(pod.Name+"."+r.peers, portPeer)

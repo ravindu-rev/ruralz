@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,12 +35,18 @@ type apiRequest struct {
 	method, path string
 	query        url.Values
 	auth         string
+	accept       string
+	agent        string
+	// contentType and body are a status write's.
+	contentType, body string
 }
 
 // apiServer is a fake Kubernetes API server for the Secrets of namespace
 // edge: GET of one Secret answers get, and a watch serves the event lists
 // a test queues, one list per watch request, holding the stream open
-// until the request ends or the list says to end it.
+// until the request ends or the list says to end it. The collections of a
+// test are served the same way, their lists from the answers it queues, as
+// are the writes to the status of their objects.
 type apiServer struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -52,22 +59,39 @@ type apiServer struct {
 	big     bool
 	reqs    []apiRequest
 	watches chan watchScript
-	served  chan struct{}
+	// collections are the paths whose lists and watches lists and watches
+	// answer.
+	collections map[string]bool
+	lists       chan listScript
+	writes      chan listScript
 }
 
-// watchScript is what one watch request streams: events, then whether to
-// end the stream (else it stays open until the client ends it).
+// listScript answers one list or write request: status with its Status body, a
+// redirect when it names a location, or body; neither leaves the request
+// without an answer until it ends.
+type listScript struct {
+	status   int
+	location string
+	body     string
+}
+
+// watchScript is what one watch request streams: events, then what a test
+// sends on more until it closes it, then whether to end the stream (else
+// it stays open until the client ends it). hang never answers the request.
 type watchScript struct {
 	events []string
+	more   chan string
 	end    bool
 	status int
+	hang   bool
 }
 
 func newAPIServer(t *testing.T) *apiServer {
 	t.Helper()
 	a := &apiServer{
 		t: t, secrets: map[string]map[string]string{}, rv: map[string]string{},
-		watches: make(chan watchScript, 16), served: make(chan struct{}, 64),
+		watches:     make(chan watchScript, 16),
+		collections: map[string]bool{}, lists: make(chan listScript, 16), writes: make(chan listScript, 16),
 	}
 	a.srv = httptest.NewTLSServer(http.HandlerFunc(a.serve))
 	t.Cleanup(a.srv.Close)
@@ -75,12 +99,28 @@ func newAPIServer(t *testing.T) *apiServer {
 }
 
 func (a *apiServer) serve(w http.ResponseWriter, r *http.Request) {
+	req := apiRequest{
+		method: r.Method, path: r.URL.Path, query: r.URL.Query(), auth: r.Header.Get("Authorization"),
+		accept: r.Header.Get("Accept"), agent: r.Header.Get("User-Agent"),
+	}
+	if r.Method == http.MethodPatch {
+		b, _ := io.ReadAll(r.Body)
+		req.contentType, req.body = r.Header.Get("Content-Type"), string(b)
+	}
+	object, status := strings.CutSuffix(r.URL.Path, "/status")
 	a.mu.Lock()
-	a.reqs = append(a.reqs, apiRequest{method: r.Method, path: r.URL.Path, query: r.URL.Query(), auth: r.Header.Get("Authorization")})
+	a.reqs = append(a.reqs, req)
+	collection := a.collections[r.URL.Path] && r.Method == http.MethodGet
+	write := status && r.Method == http.MethodPatch && a.collections[path.Dir(object)]
 	a.mu.Unlock()
-	defer func() { a.served <- struct{}{} }()
 	const prefix = "/api/v1/namespaces/edge/secrets"
 	switch {
+	case collection && r.URL.Query().Get("watch") == "true":
+		a.watch(w, r)
+	case collection:
+		a.answer(w, r, a.lists)
+	case write:
+		a.answer(w, r, a.writes)
 	case r.URL.Path == prefix && r.URL.Query().Get("watch") == "true":
 		a.watch(w, r)
 	case strings.HasPrefix(r.URL.Path, prefix+"/"):
@@ -113,11 +153,38 @@ func (a *apiServer) get(w http.ResponseWriter, name string) {
 	}
 }
 
+// answer serves the next answer of queue.
+func (a *apiServer) answer(w http.ResponseWriter, r *http.Request, queue <-chan listScript) {
+	var s listScript
+	select {
+	case s = <-queue:
+	case <-r.Context().Done():
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if s.location != "" {
+		w.Header().Set("Location", s.location)
+	}
+	switch {
+	case s.status != 0:
+		w.WriteHeader(s.status)
+		_, _ = io.WriteString(w, statusBody(s.status))
+	case s.body != "":
+		_, _ = io.WriteString(w, s.body)
+	default:
+		<-r.Context().Done()
+	}
+}
+
 func (a *apiServer) watch(w http.ResponseWriter, r *http.Request) {
 	var s watchScript
 	select {
 	case s = <-a.watches:
 	case <-r.Context().Done():
+		return
+	}
+	if s.hang {
+		<-r.Context().Done()
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -127,11 +194,24 @@ func (a *apiServer) watch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
-	f, _ := w.(http.Flusher)
+	send := func(ev string) {
+		_, _ = io.WriteString(w, ev)
+		_ = http.NewResponseController(w).Flush()
+	}
+	send("")
 	for _, ev := range s.events {
-		_, _ = io.WriteString(w, ev+"\n")
-		if f != nil {
-			f.Flush()
+		send(ev + "\n")
+	}
+	for s.more != nil {
+		select {
+		case ev, ok := <-s.more:
+			if !ok {
+				s.more = nil
+				continue
+			}
+			send(ev + "\n")
+		case <-r.Context().Done():
+			return
 		}
 	}
 	if !s.end {
@@ -165,7 +245,7 @@ func event(typ, obj string) string { return `{"type":"` + typ + `","object":` + 
 
 // statusBody returns a metav1.Status of code.
 func statusBody(code int) string {
-	reason := map[int]string{404: "NotFound", 403: "Forbidden", 401: "Unauthorized", 410: "Expired", 500: "InternalError"}[code]
+	reason := map[int]string{404: "NotFound", 403: "Forbidden", 401: "Unauthorized", 409: "Conflict", 410: "Expired", 422: "Invalid", 500: "InternalError"}[code]
 	b, _ := json.Marshal(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": code, "reason": reason, "message": "test status"})
 	return string(b)
 }

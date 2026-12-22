@@ -103,6 +103,9 @@ type node struct {
 	sigs     chan os.Signal
 	r        *replica
 	exit     chan int
+	// pod is the service account directory of the replica's Pod, "" outside
+	// Kubernetes.
+	pod string
 }
 
 // newNode prepares a replica with a fresh data directory, a configuration
@@ -152,6 +155,7 @@ func (n *node) options() Options {
 				c.BinaryVersion = binary
 			}
 		},
+		ServiceAccountDir: n.pod,
 	}
 }
 

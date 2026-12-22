@@ -211,6 +211,30 @@ func TestEncodeQuoting(t *testing.T) {
 	}
 }
 
+// TestEncodeYAML11 checks that YAML11 quotes the words a YAML 1.1 reader
+// takes for booleans, in keys and values, and nothing else.
+func TestEncodeYAML11(t *testing.T) {
+	for _, tt := range []struct {
+		in     string
+		quoted bool
+	}{
+		{"y", true}, {"Y", true}, {"yes", true}, {"YES", true}, {"n", true}, {"No", true}, {"on", true}, {"Off", true},
+		{"yesterday", false}, {"one", false}, {"o", false}, {"office", false}, {"name", false},
+	} {
+		n := &tree.Node{Kind: tree.KindMap, Members: []tree.Member{{Key: tt.in, Value: &tree.Node{Kind: tree.KindString, Text: tt.in}}}}
+		want := tt.in + ": " + tt.in + "\n"
+		if got := encodeString(t, []*tree.Node{n}, EncodeOptions{}); got != want {
+			t.Errorf("Encode(%q) = %q, want %q", tt.in, got, want)
+		}
+		if tt.quoted {
+			want = `"` + tt.in + `": "` + tt.in + "\"\n"
+		}
+		if got := encodeString(t, []*tree.Node{n}, EncodeOptions{YAML11: true}); got != want {
+			t.Errorf("Encode(%q) with YAML11 = %q, want %q", tt.in, got, want)
+		}
+	}
+}
+
 // TestEncodeScalars covers numbers, booleans, null and root scalars.
 func TestEncodeScalars(t *testing.T) {
 	docs := []*tree.Node{

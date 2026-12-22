@@ -976,7 +976,7 @@ func TestOpenAPIEnums(t *testing.T) {
 	for _, d := range valueDiffs(found(document(t), "enum"), map[string]any{
 		"components/schemas/AuditAction/enum":                                                   catalog.ControlAuditActions(),
 		"components/schemas/AuditRecord/properties/result/enum":                                 []string{audit.ResultSuccess, audit.ResultFailure},
-		"components/schemas/Condition/properties/status/enum":                                   []string{fleet.ConditionTrue, fleet.ConditionFalse},
+		"components/schemas/Condition/properties/status/enum":                                   []string{fleet.ConditionTrue, fleet.ConditionFalse, fleet.ConditionUnknown},
 		"components/schemas/Condition/properties/type/enum":                                     []string{fleet.ConditionAccepted, fleet.ConditionResolvedRefs, fleet.ConditionProgrammed},
 		"components/schemas/Diagnostic/properties/severity/enum":                                []diag.Severity{diag.SeverityError, diag.SeverityWarning},
 		"components/schemas/Drift/properties/kind/enum":                                         []rollout.DriftKind{rollout.DriftLaggard, rollout.DriftLKG, rollout.DriftTampering, rollout.DriftGit, rollout.DriftBuild, rollout.DriftSchema, rollout.DriftBinary, rollout.DriftConfig},

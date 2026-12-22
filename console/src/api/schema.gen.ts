@@ -906,7 +906,8 @@ export interface Impact {
 /** A status condition, as the CRDs carry them. */
 export interface Condition {
   type: "Accepted" | "ResolvedRefs" | "Programmed";
-  status: "True" | "False";
+  /** Unknown is what nothing can tell, as ResolvedRefs of a change that is not accepted. */
+  status: "True" | "False" | "Unknown";
   /** One word, the type itself for a condition that holds. */
   reason: string;
   /** What does not hold. */

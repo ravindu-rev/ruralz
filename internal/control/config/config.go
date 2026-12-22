@@ -396,6 +396,9 @@ func (c *Config) validate() error {
 			return fmt.Errorf("%s needs certFile and keyFile", name)
 		}
 	}
+	if err := c.checkKubernetes(); err != nil {
+		return err
+	}
 	switch c.Signer.Driver {
 	case "", SignerLocal, SignerVaultTransit, SignerAWSKMS, SignerGCPKMS, SignerAzureKeyVault:
 	default:

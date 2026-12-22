@@ -15,7 +15,9 @@
 // Stream servers Nodes and Enrollment tokens. Every record is JSON under a
 // bucket this package names. A record names only what its reader needs to
 // act on committed state alone, so any replica serves its Nodes the same
-// answer and a new leader continues where the last one stopped.
+// answer and a new leader continues where the last one stopped. A CRD
+// source writes the object set it took last, and hands builds and
+// definitions to the Git source's code.
 package fleet
 
 import (
@@ -34,6 +36,9 @@ const (
 	// BucketDefinitions holds a Definitions record per kind of source that
 	// defines Environments and Clusters, by the SourceKind.
 	BucketDefinitions = "definitions"
+	// BucketCRDSources holds the ObjectSet last taken of each Kubernetes
+	// namespace a CRD source reads, by ObjectSetKey(namespace).
+	BucketCRDSources = "crd-sources"
 	// BucketBuilds holds a Build per attempt, by Key(Environment, ID).
 	BucketBuilds = "builds"
 	// BucketGitSources holds a GitSource per tracked branch, and

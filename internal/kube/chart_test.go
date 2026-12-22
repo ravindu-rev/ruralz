@@ -205,7 +205,7 @@ func TestChartFailures(t *testing.T) {
 			return err
 		},
 		"create kubernetes ConfigMap edge/o": func(ctx context.Context, c *Chart) error {
-			_, err := c.Put(ctx, Object{Kind: KindConfigMap, Name: "o"})
+			_, err := c.Put(ctx, DataObject{Kind: KindConfigMap, Name: "o"})
 			return err
 		},
 	}

@@ -83,6 +83,7 @@ const (
 	componentWatchdog    = "watchdog"
 	componentMirror      = "mirror"
 	componentRevocation  = "revocation"
+	componentKube        = "kube"
 )
 
 // handoverSupported reports whether a process that finds a live lock
@@ -111,6 +112,10 @@ type node struct {
 	// hosts are the hosts every listener and the admin port bind: none
 	// for every interface, LoopbackHosts under RURALZ_BIND_LOOPBACK.
 	hosts []string
+	// kube is the API client of the Pod the Node runs in, which kubernetes
+	// secretRefs and discovery share; without one, noKube says why.
+	kube   *kube.Client
+	noKube error
 
 	// revocations is the Node's revocation list, nil for a Node in file mode
 	// without RURALZ_REVOCATION_FILE; feed is the same list in Control mode,
@@ -285,6 +290,9 @@ func (n *node) buildIdentity(ctx context.Context) *refusal {
 		Root: s.SecretRoot, Protected: protected, LookupEnv: n.p.lookupEnv, Clock: n.clk,
 		Logger: n.rt.Logger(componentSecret), RotationFailures: meter.Node().Config.SecretRotationFail, Status: n.rt,
 	}
+	n.kube, n.noKube = kube.NewInCluster(kube.Options{
+		LookupEnv: n.p.lookupEnv, ServiceAccountDir: n.p.serviceAccountDir, Clock: n.clk, Logger: n.rt.Logger(componentKube),
+	})
 	if err := n.remoteProviders(&rcfg); err != nil {
 		return refuse("%s: %w", setting.EnvVaultAddr, err)
 	}
@@ -307,11 +315,10 @@ func (n *node) buildIdentity(ctx context.Context) *refusal {
 // cannot be read is that reason too. A Vault client the settings cannot
 // build is an error.
 func (n *node) remoteProviders(cfg *resolver.Config) error {
-	log := n.rt.Logger(componentSecret)
-	client, err := kube.NewInCluster(kube.Options{LookupEnv: n.p.lookupEnv, Clock: n.clk, Logger: log})
+	err := n.noKube
 	if err == nil {
 		var secrets *kube.Secrets
-		if secrets, err = client.Secrets(); err == nil {
+		if secrets, err = n.kube.Secrets(); err == nil {
 			cfg.Kubernetes = secrets
 		}
 	}
@@ -325,13 +332,32 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 	vc, err := vault.New(vault.Config{
 		Addr: v.Addr, AllowedPrefixes: v.AllowedPrefixes, Roots: v.Roots, Method: vault.Method(v.Auth), AuthPath: v.AuthPath, Role: v.Role,
 		RoleIDFile: v.RoleIDFile, SecretIDFile: v.SecretIDFile, TokenFile: v.TokenFile,
-		Clock: n.clk, Logger: log,
+		Clock: n.clk, Logger: n.rt.Logger(componentSecret),
 	})
 	if err != nil {
 		return err
 	}
 	cfg.Vault = vc
 	return nil
+}
+
+// upstreams returns the Upstream manager, whose dials go through guard.
+// Service discovery
+// (docs/architecture/09-traffic-management-and-resilience.md) of type
+// kubernetes watches EndpointSlices on the in-cluster API client of the Pod
+// the Node runs in; without one, as outside a Pod, its Upstreams are empty
+// and stale with the reason.
+func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
+	o := upstream.Options{Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), EndpointSlicesUnavailable: n.noKube}
+	if n.kube != nil {
+		slices, err := n.kube.EndpointSlices()
+		if err != nil {
+			o.EndpointSlicesUnavailable = err
+		} else {
+			o.EndpointSlices = slices
+		}
+	}
+	return upstream.NewManager(o)
 }
 
 // takeLock takes the data-directory lock, or finds a live holder: then the
@@ -403,7 +429,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
 	})
 	n.onClose(func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
-	n.ups = upstream.NewManager(upstream.Options{Clock: clk, Guard: guard, Status: rt, Tracer: rt.Tracer()})
+	n.ups = n.upstreams(guard)
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	n.conns = admission.NewConnLimiter(admission.DefaultConnections)
 	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)

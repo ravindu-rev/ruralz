@@ -2291,7 +2291,7 @@
       "description": "Discovery finds Endpoints.",
       "properties": {
         "namespace": {
-          "description": "Namespace is the Kubernetes namespace.",
+          "description": "Namespace is the namespace of the Kubernetes Service, the Node's own by default; dns does not use it.",
           "type": "string"
         },
         "port": {
@@ -2303,10 +2303,10 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "Port is a port name or number."
+          "description": "Port is the port number the Endpoints listen on, or a name: for dns an SRV service, for kubernetes a port of the Service."
         },
         "service": {
-          "description": "Service is the service name.",
+          "description": "Service is the DNS name to look up for dns, and the name of the Service for kubernetes.",
           "type": "string"
         },
         "type": {

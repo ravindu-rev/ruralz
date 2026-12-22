@@ -28,7 +28,7 @@ const (
 	// without hashKey.
 	codeSchema = "RZ-CFG-005"
 	// codeUnserved is a feature this Node release does not serve: a
-	// protocol other than http, kubernetes discovery (Planned (M2)).
+	// protocol other than http.
 	codeUnserved = "RZ-CFG-040"
 )
 
@@ -164,26 +164,19 @@ func parseSettings(c *Config) (settings, error) {
 }
 
 // sourceSpec builds the Endpoint source: static endpoints with the weight
-// default 1, or discovery.type dns.
+// default 1, or the discovery of its type.
 func sourceSpec(name string, sp *v1alpha1.UpstreamSpec) (discovery.Spec, error) {
 	var src discovery.Spec
 	if d := sp.Discovery; d != nil {
+		port, portName := discoveryPort(d.Port)
 		switch d.Type {
 		case v1alpha1.DiscoveryTypeDNS:
+			src.DNS = &discovery.DNSSpec{Service: d.Service, Port: port, PortName: portName}
 		case v1alpha1.DiscoveryTypeKubernetes:
-			return src, errcode.Errorf(codeUnserved, "Upstream %q: kubernetes discovery is Planned (M2)", name)
+			src.Kubernetes = &discovery.KubernetesSpec{Service: d.Service, Namespace: d.Namespace, Port: port, PortName: portName}
 		default:
 			return src, errcode.Errorf(codeSchema, "Upstream %q: unknown discovery type %q", name, d.Type)
 		}
-		dns := &discovery.DNSSpec{Service: d.Service}
-		if p := d.Port; p != nil {
-			if p.IsString {
-				dns.PortName = p.Str
-			} else if p.Int > 0 && p.Int <= 65535 {
-				dns.Port = uint16(p.Int)
-			}
-		}
-		src.DNS = dns
 	} else {
 		src.Static = make([]discovery.StaticEndpoint, 0, len(sp.Endpoints))
 		for _, e := range sp.Endpoints {
@@ -198,6 +191,21 @@ func sourceSpec(name string, sp *v1alpha1.UpstreamSpec) (discovery.Spec, error) 
 		return src, errcode.Errorf(codeSchema, "Upstream %q: %w", name, err)
 	}
 	return src, nil
+}
+
+// discoveryPort returns discovery.port as a number or a name; neither for
+// an absent port or a number out of range, which the source refuses.
+func discoveryPort(p *v1alpha1.IntOrString) (uint16, string) {
+	switch {
+	case p == nil:
+		return 0, ""
+	case p.IsString:
+		return 0, p.Str
+	case p.Int > 0 && p.Int <= 65535:
+		return uint16(p.Int), ""
+	default:
+		return 0, ""
+	}
 }
 
 // algorithm returns loadBalancing.algorithm, least-request when absent.

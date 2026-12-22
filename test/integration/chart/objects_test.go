@@ -687,7 +687,7 @@ func TestRBAC(t *testing.T) {
 		for _, k := range kinds {
 			read, status = append(read, k+".ruralz.io"), append(status, k+"/status.ruralz.io")
 		}
-		return []string{"list,watch " + strings.Join(read, ","), "update,patch " + strings.Join(status, ",")}
+		return []string{"list,watch " + strings.Join(read, ","), "patch " + strings.Join(status, ",")}
 	}
 	with := func(more map[string][]string) map[string][]string {
 		out := maps.Clone(jobs)

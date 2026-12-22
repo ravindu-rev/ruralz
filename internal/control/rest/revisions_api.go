@@ -103,7 +103,7 @@ func isDigestPrefix(s string) bool {
 
 // viewRevision returns the view of a Revision's record.
 func viewRevision(v controlstore.View, p *fleet.Programming, r controlstore.RevisionRecord) (revisionView, error) {
-	out := revisionView{Environment: r.Environment, Digest: r.Digest, ID: "rev-" + hexOf(r.Digest)[:prefixDigits], RecordedAt: r.RecordedAt}
+	out := revisionView{Environment: r.Environment, Digest: r.Digest, ID: fleet.DisplayID(r.Digest), RecordedAt: r.RecordedAt}
 	meta, err := fleet.MetaOf(r)
 	if err != nil {
 		return out, err
@@ -123,7 +123,7 @@ func viewRevision(v controlstore.View, p *fleet.Programming, r controlstore.Revi
 // recorded returns the conditions of a recorded Revision, and of every
 // resource in it: only what passes the checks is recorded.
 func recorded(p *fleet.Programming, r controlstore.RevisionRecord) ([]fleet.Condition, error) {
-	out, err := fleet.SpecConditions(nil, nil)
+	out, err := fleet.SpecConditions(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,7 @@ func (s *Server) listRevisions(w http.ResponseWriter, req *request) error {
 		} else {
 			page = lookup(v, req, q.Get("environment"), prefix)
 		}
-		programming, err := fleet.NewProgramming(v)
+		programming, err := fleet.NewProgramming(v, s.o.Live)
 		if err != nil {
 			return err
 		}
@@ -257,7 +257,7 @@ func (s *Server) getRevision(w http.ResponseWriter, req *request) error {
 		if err != nil {
 			return err
 		}
-		programming, err := fleet.NewProgramming(v)
+		programming, err := fleet.NewProgramming(v, s.o.Live)
 		if err != nil {
 			return err
 		}
@@ -368,7 +368,7 @@ func (s *Server) resources(req *request) ([]canonicalResource, []fleet.Condition
 	}
 	var conditions []fleet.Condition
 	if err := s.read(func(v controlstore.View) error {
-		programming, err := fleet.NewProgramming(v)
+		programming, err := fleet.NewProgramming(v, s.o.Live)
 		if err != nil {
 			return err
 		}

@@ -219,8 +219,8 @@ func TestUpstreamsReadersIgnoreUnknownMembers(t *testing.T) {
 
 func TestUpstreamsConstants(t *testing.T) {
 	// Endpoint source types and breaker states.
-	got := []string{SourceStatic, SourceDNS, BreakerClosed, BreakerOpen, BreakerHalfOpen}
-	want := []string{"static", "dns", "closed", "open", "half_open"}
+	got := []string{SourceStatic, SourceDNS, SourceKubernetes, BreakerClosed, BreakerOpen, BreakerHalfOpen}
+	want := []string{"static", "dns", "kubernetes", "closed", "open", "half_open"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("constants %v, want %v", got, want)
 	}

@@ -460,3 +460,22 @@ func TestSignaturesAndTombstones(t *testing.T) {
 		}
 	})
 }
+
+func TestObjectSetKey(t *testing.T) {
+	// The cluster-scoped objects have a key no namespace can take: one is a
+	// lower-case name.
+	if got := ObjectSetKey("shop"); got != "shop" {
+		t.Errorf("ObjectSetKey(shop) = %q, want the namespace", got)
+	}
+	if got := ObjectSetKey(""); got == "" || got == strings.ToLower(got) {
+		t.Errorf("ObjectSetKey of the cluster-scoped objects = %q, want a name no namespace has", got)
+	}
+	want := ObjectSet{Source: Source{Kind: SourceCRD, Ref: "sha256:00", Time: testTime(), Authors: []Author{{Name: "kubectl"}}}, At: testTime()}
+	s := newStore(t, put(t, BucketCRDSources, ObjectSetKey(""), want), put(t, BucketCRDSources, ObjectSetKey("shop"), ObjectSet{}))
+	view(t, s, func(v controlstore.View) {
+		got, _, ok, err := Get[ObjectSet](v, BucketCRDSources, ObjectSetKey(""))
+		if err != nil || !ok || !got.At.Equal(want.At) || got.Source.Ref != want.Source.Ref || got.Source.ApprovalsNeeded() != 2 {
+			t.Errorf("Get = %+v, %t, %v, want %+v", got, ok, err, want)
+		}
+	})
+}

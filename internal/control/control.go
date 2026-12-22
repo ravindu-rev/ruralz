@@ -144,6 +144,9 @@ type Options struct {
 	// Raft adjusts the Control Store configuration before it opens, such
 	// as tests shortening raft's timing.
 	Raft func(*raft.Config)
+	// ServiceAccountDir replaces kube.ServiceAccountDir, the service
+	// account of the replica's Pod (tests).
+	ServiceAccountDir string
 }
 
 // getenv returns the configured settings reader.

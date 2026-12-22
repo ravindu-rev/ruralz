@@ -169,6 +169,10 @@ type process struct {
 	// the system roots, which SSL_CERT_FILE and SSL_CERT_DIR extend. Tests
 	// set it for a registry of their own CA.
 	registryRoots *x509.CertPool
+	// serviceAccountDir is where the kubelet projects the service account
+	// of the Node's Pod; "" means kube.ServiceAccountDir. Tests set it for
+	// an API server of their own.
+	serviceAccountDir string
 }
 
 // osProcess returns the process of the ruralzd binary.

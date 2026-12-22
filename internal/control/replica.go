@@ -40,6 +40,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/signer"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
@@ -54,6 +55,8 @@ const (
 	componentStore   = "controlstore"
 	componentAdmin   = "admin"
 	componentAPI     = "api"
+	componentCRD     = "crd"
+	componentKube    = "kube"
 	// componentWatchdog logs parts that stopped answering the service
 	// manager's watchdog.
 	componentWatchdog = "watchdog"
@@ -126,6 +129,9 @@ type replica struct {
 	// application not audited yet (guarded by mu).
 	mu           sync.Mutex
 	pendingAudit string
+	// kube is the client kubeClient made (guarded by kubeMu).
+	kubeMu sync.Mutex
+	kube   *kube.Client
 
 	ctx    context.Context
 	cancel context.CancelFunc

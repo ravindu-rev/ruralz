@@ -35,7 +35,8 @@ const (
 type Source struct {
 	Kind SourceKind `json:"kind"`
 	// Name names the source: the repository's URL without credentials, the
-	// pushing principal, or the namespace.
+	// pushing principal, or the namespace, empty for the cluster-scoped
+	// Environment and Cluster objects.
 	Name string `json:"name"`
 	// Path is the Bundle's directory in the repository, empty for other
 	// kinds and for a definition.
@@ -61,8 +62,8 @@ type Author struct {
 	Name  string `json:"name,omitempty"`
 	Email string `json:"email,omitempty"`
 	// Verified reports that the source proves the authorship: a commit
-	// signature whose key is registered to User, User's own REST API
-	// request, or the Kubernetes API's record of who changed an object.
+	// signature whose key is registered to User, or User's own REST API
+	// request. An object's field managers never do: a client names its own.
 	Verified bool `json:"verified,omitempty"`
 }
 

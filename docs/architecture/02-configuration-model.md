@@ -114,18 +114,25 @@ Unknown fields outside labels and annotations are rejected with a nearest-match 
 
 ### Kubernetes mapping
 
-Mirrored CRDs for all ten kinds are `Planned (M2)` ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). A CRD group needs a dot, so CRDs use `ruralz.io/v1alpha1` and translate to the Bundle `ruralz/v1alpha1` by changing only the group; Bundles keep `ruralz/v1alpha1` (foundation pack section 2 Config unit row, section 7 ADR-0016 row and section 12). CRDs publish the rendered view; unconstrained string fields may still carry `${VAR}` for Ruralz Control to substitute.
+Mirrored CRDs for all ten kinds are `Planned (M2)` ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). A CRD group needs a dot, so CRDs use `ruralz.io/v1alpha1` and translate to the Bundle `ruralz/v1alpha1` by changing only the group; Bundles keep `ruralz/v1alpha1` (foundation pack section 2 Config unit row, section 7 ADR-0016 row and section 12). CRDs publish the rendered view; unconstrained string fields may still carry `${VAR}` for Ruralz Control to substitute. The CRDs are generated ([Kubernetes definitions](../engineering/02-repository-layout-and-conventions.md#kubernetes-definitions)), beside `deploy/crds/control-only-checks.md`, the list of the checks that admission cannot run and why.
 
 | Aspect | Bundle form | CRD form |
 |---|---|---|
 | `apiVersion` | `ruralz/v1alpha1` | `ruralz.io/v1alpha1`, category `ruralz` |
 | `metadata.namespace` | Rejected | One namespace becomes one Bundle |
-| `x-ruralz-validations` | Checked by `ruralz bundle validate` | Emitted as `x-kubernetes-validations`; rules in a Plugin `configSchema` run only in Ruralz Control, because Policy `config` is schemaless in the CRD |
+| Other `metadata` | `name`, `labels`, `annotations` | The same three; what the API server, controllers and clients keep beside them, such as `managedFields`, `finalizers` and `ownerReferences`, is no part of the resource |
+| Overlays | One directory per Environment | None: the Environments of one namespace differ by their `variables` ([CRD sources](04-control-plane-and-gitops.md#crd-sources)) |
+| `x-ruralz-validations`, and which fields go together | Checked by `ruralz bundle validate` | Emitted as `x-kubernetes-validations`; rules in a Plugin `configSchema` run only in Ruralz Control, because Policy `config` is schemaless in the CRD |
+| Defaults | Materialized at stage G | The same: a stored object keeps what its author wrote, and the CRD states each default as text |
+| Keyed lists (`map`, `orderedMap`) | Merged by key in an overlay | Merged by key in a server-side apply |
+| Unknown fields | Rejected (RZ-CFG-006) | Rejected for a client that asks for strict field validation, as `kubectl` does; otherwise the API server drops them before Ruralz Control reads the object |
 | `${VAR}` in non-string fields and in enum- or pattern-constrained strings | Allowed (authoring view) | Rejected by the structural schema |
 | `status` | Rejected | Status subresource with conditions |
 | `Environment`, `Cluster` | Outside the Bundle | Cluster-scoped CRDs read only by Ruralz Control |
 
 Ruralz Control is the only Kubernetes controller in this path: it watches the CRDs, converts and assembles each bound namespace's objects into a Bundle and runs it through the same Revision pipeline as Git; `ruralzd` never reads CRDs (OQ-configuration-model-2). Each Environment, whose Clusters share one Revision, has one primary source, a Git path or one bound namespace ([Deployment topologies](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)). Mirrored CRDs expose every feature, so Gateway API ([source](https://gateway-api.sigs.k8s.io/implementations/)) is a later adapter.
+
+A string spelled `yes`, `no`, `on` or `off` needs quotes in a file that `kubectl` applies: `kubectl` reads YAML 1.1, where the plain words are booleans ([source](https://yaml.org/type/bool.html)), and a Bundle reads them as strings.
 
 ## Kind catalog
 
@@ -393,7 +400,7 @@ spec:
   policies: [{name: headers-internal}]   # orderedMap keyed by name; upstream-leg Policies
 ```
 
-`ai.models` replaces `endpoints` for `ai`, and `ring-hash` requires `hashKey`, a rule the schema states (RZ-CFG-005 at stage F). Kubernetes discovery watches EndpointSlices, avoiding DNS TTL lag. `kubernetes` discovery is `Planned (M2)`; `grpc`, `graphql`, `websocket` and `ai` `Planned (M3)`; `kafka`, `nats`, `mqtt` and `messaging` `Planned (M4)`.
+`ai.models` replaces `endpoints` for `ai`, and `ring-hash` requires `hashKey`, a rule the schema states (RZ-CFG-005 at stage F). Kubernetes discovery watches the EndpointSlices of `service`, avoiding DNS TTL lag; `namespace` defaults to the Node's own, and `port` is the name of a port of the Service or the number its Pods listen on ([Kubernetes discovery](09-traffic-management-and-resilience.md#kubernetes-discovery)). `kubernetes` discovery is `Planned (M2)`; `grpc`, `graphql`, `websocket` and `ai` `Planned (M3)`; `kafka`, `nats`, `mqtt` and `messaging` `Planned (M4)`.
 
 Sketch comments give the schema defaults, the static defaults of [Deadlines](09-traffic-management-and-resilience.md#deadlines) (target); computed defaults, such as the Route `timeout` its protocol sets, stay out of the canonical form. `connectTimeout`, `tls.handshakeTimeout`, `healthCheck.stallTimeout` and `healthCheck.pingTimeout` bound the dial, the TLS handshake, stall detection and the HTTP/2 ping, whose expiries [Traffic management and resilience](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection) defines. The breaker's guards are fixed values, not fields: at least 20 legs in a rolling 10 s window with at least 50% of them failed, and 3 probe successes to close (target; [Circuit breakers](09-traffic-management-and-resilience.md#circuit-breakers)).
 
@@ -1001,7 +1008,7 @@ Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, 
 | RZ-CFG-037 | `auth.jwt` `jwksUrl` or `auth.upstream-oauth2` `tokenUrl` is not an `https` URL |
 | RZ-CFG-038 | Effective Filter Chain combines a `cache` Policy with an `onRequestBody` authorization, validation or Plugin auth or authz Policy, as a cache hit skips `onRequestBody` |
 | RZ-CFG-039 | A listener or admin port could not be bound during activation; the active Revision keeps serving |
-| RZ-CFG-040 | A resource uses a feature this Node release does not serve: a kind, field or enum value whose milestone marker (`+ruralz:planned`, [Schema generation from Go types](../engineering/02-repository-layout-and-conventions.md#schema-generation-from-go-types)) the release has not reached, present with a value other than its default, or a Policy type the Policy type registry does not serve. Not yet served: the kinds `AIProvider` and `AIModel`; the `ai.*` Policy types; an Upstream `protocol` other than `http`, `kubernetes` discovery and `messaging`; a listener's `http3`; a Route's `match.grpc`, `match.graphql` and `match.topic` |
+| RZ-CFG-040 | A resource uses a feature this Node release does not serve: a kind, field or enum value whose milestone marker (`+ruralz:planned`, [Schema generation from Go types](../engineering/02-repository-layout-and-conventions.md#schema-generation-from-go-types)) the release has not reached, present with a value other than its default, or a Policy type the Policy type registry does not serve. Not yet served: the kinds `AIProvider` and `AIModel`; the `ai.*` Policy types; an Upstream `protocol` other than `http` and `messaging`; a listener's `http3`; a Route's `match.grpc`, `match.graphql` and `match.topic` |
 | RZ-CFG-041 | A `secretRef` is used for two destinations (secret-to-destination binding) |
 | RZ-CFG-042 | A resolved State Store URL a Node refuses: a scheme other than `redis`, `rediss`, `valkey` or `valkeys`; a parameter `rueidis` does not read; a refused parameter (`skip_verify`, `client_cache` other than `0`, `protocol` other than `3`, `max_retries` other than `0`); conflicting parameters (one given twice, a database in both the path and `db`); a cleartext scheme beside its connection's TLS block (`stateStore.tls`, `stateStore.cache.tls`); or neither a user name nor a password for a host other than a loopback literal (TB-4) |
 | RZ-CFG-043 | Warning: a `ratelimit` limit keyed by a constant needs more State Store calls per second than one shard sustains, so every Node can open its breaker for that shard: a Policy without `localOnly` whose `config.key` is absent or reads no variable, with a `limits[]` entry above 25,000 requests per second (hypothesis), raised at stage J ([Distributed rate limits](11-scalability-and-distributed-state.md#distributed-rate-limits)) |
@@ -1037,7 +1044,7 @@ Every Policy type the schema admits whose `config` rules this document registers
 | `Route` | At most `limits.maxCompositionSteps` steps, reported at the first step past it | RZ-CFG-031 |
 | `Route` | Explicit step `maxBodyBytes` values that total at most `limits.maxResponseBodyBytes` in list order, reported at the step that passes it, and leave each step without one a share of at least one byte | RZ-CFG-032 |
 | `Route` | No earlier Route, in canonical order, with equal criteria on a common listener: host, method and header sets compare in any order, hosts in lower case without a trailing dot and paths as the Router matches them. A Route without `listeners` is on every listener, and criteria that break a rule above take no part | RZ-CFG-023 |
-| `Upstream` | `endpoints` unless `discovery` is set or `protocol` is `ai`; each `address` as `host:port`, the host an IP address or a DNS name and the port 1 to 65535; `dns` discovery with a DNS name as `service` and a `port` from 1 to 65535 or an SRV service name; `tls.clientCertificate` and `tls.clientKey` together. The Upstream layer parses addresses, names and ports with the same code | RZ-CFG-005 |
+| `Upstream` | `endpoints` unless `discovery` is set or `protocol` is `ai`; each `address` as `host:port`, the host an IP address or a DNS name and the port 1 to 65535; `dns` discovery with a DNS name as `service` and a `port` from 1 to 65535 or an SRV service name; `kubernetes` discovery with the name of a Service as `service`, that of a namespace as `namespace` if set (each 1 to 63 lower-case letters, digits and hyphens, a letter or digit at both ends), and a `port` from 1 to 65535 or such a name with a letter in it; `tls.clientCertificate` and `tls.clientKey` together. The Upstream layer parses addresses, names and ports with the same code | RZ-CFG-005 |
 | `Plugin` | An `image` pinned by digest: `@sha256:` and 64 lower-case hexadecimal characters | RZ-CFG-021 |
 | `Policy` | A `filterClass` that restates the registry class, except on `plugin` | RZ-CFG-005 |
 | `Policy` | A `quota` or `ai.token-budget` `consumerQuota` that a Consumer defines with unit `requests` or `tokens` | RZ-CFG-009 |
@@ -1170,11 +1177,15 @@ Related objects reach Kubernetes admission in any order, so admission enforces o
 
 | Condition | True when | False reasons |
 |---|---|---|
-| `Accepted` | Schema and semantic checks pass | `InvalidSpec`, `GuardrailViolation` |
-| `ResolvedRefs` | Every reference resolves | `RefNotFound`, `PluginDigestMissing` |
-| `Programmed` | Its Revision's Rollout reached `complete` on every target Cluster | `RolloutPending` (`pending`, `canary` or `progressing`), `RolloutPaused` (`paused`), `RolledBack` (`rolled-back`), `RolloutFailed` (`failed`); `NodeNack` in place of the last three, and while the Rollout reverts, when a Node's refusal that reproduces from the Revision caused it |
+| `Accepted` | Schema and semantic checks pass | `InvalidSpec`, `GuardrailViolation` (RZ-CFG-019) |
+| `ResolvedRefs` | Every reference resolves | `RefNotFound` (RZ-CFG-009, or an artifact's RZ-CFG-028, RZ-CFG-033 or RZ-CFG-054), `PluginDigestMissing` (RZ-CFG-021 at `spec.image`) |
+| `Programmed` | Every target Cluster completed a Rollout of a Revision that holds the object as it is | `NodeNack` when a Node's refusal stopped the Rollout, or a connected Node refuses its Revision while it runs; else `RolloutPending` (`pending`, `canary` or `progressing`, and all that comes before a Rollout), `RolloutPaused` (`paused`), `RolledBack` (`rolled-back`, or a Cluster that went back to an earlier Revision), `RolloutFailed` (`failed`) |
 
-A failing object blocks the namespace's Revision and Nodes keep the previous one; the REST API exposes the same conditions for Git sources.
+A True condition has its own name as its reason. `Accepted` and `ResolvedRefs` are `Unknown` with the reason `NotChecked` where nothing can tell: `ResolvedRefs` of an object that is not accepted, and both when the checks ended before they reached every object, as at a limit (RZ-CFG-001), or a bound Environment is not defined or cannot be used. The message names the first error's code, path and Environment, in at most 1,024 bytes (target). Where an object stands differently in several Environments or Clusters, `False` goes before `Unknown` and `True`, and the reasons of `Programmed` in the order `RolloutFailed`, `RolledBack`, `NodeNack`, `RolloutPaused`, `RolloutPending`.
+
+Conditions are about the object set that was built last, and `observedGeneration` names the generation they are about: an object that changed since keeps what it has until the next set is built. An object that did not change stays `Programmed` while later Revisions roll out, fail or do not build. `lastTransitionTime` moves only with the status, and a condition is written only when it differs. `Programmed` of an `Environment` or a `Cluster` object is True once its definition is in force and `RolloutPending` before, as while a change that relaxes a gate awaits approval.
+
+A failing object blocks the namespace's Revision and Nodes keep the previous one; the objects that changed with it say so in `Programmed`. The REST API exposes the same conditions for Git sources.
 
 ## apiVersion versioning and migration
 

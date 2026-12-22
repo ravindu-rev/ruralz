@@ -92,11 +92,12 @@ type environmentReader struct {
 	promotions []fleet.Promotion
 }
 
-// newEnvironmentReader reads what the Environments share.
-func newEnvironmentReader(v controlstore.View) (*environmentReader, error) {
+// newEnvironmentReader reads what the Environments share. live is what the
+// Nodes report, nil for nothing.
+func newEnvironmentReader(v controlstore.View, live fleet.Live) (*environmentReader, error) {
 	r := &environmentReader{v: v}
 	var err error
-	if r.programming, err = fleet.NewProgramming(v); err != nil {
+	if r.programming, err = fleet.NewProgramming(v, live); err != nil {
 		return nil, err
 	}
 	if r.clusters, err = fleet.List[fleet.Cluster](v, fleet.BucketClusters, ""); err != nil {
@@ -149,7 +150,7 @@ func (r *environmentReader) conditions(builds []fleet.Build) ([]fleet.Condition,
 	if len(builds) > 0 {
 		return r.programming.Conditions(builds[0])
 	}
-	out, err := fleet.SpecConditions(nil, nil)
+	out, err := fleet.SpecConditions(nil)
 	return append(out, fleet.Condition{
 		Type: fleet.ConditionProgrammed, Status: fleet.ConditionFalse, Reason: fleet.ReasonRolloutPending, Message: "no Revision was built yet",
 	}), err
@@ -168,7 +169,7 @@ func (s *Server) listEnvironments(w http.ResponseWriter, req *request) error {
 		if err != nil {
 			return err
 		}
-		reader, err := newEnvironmentReader(v)
+		reader, err := newEnvironmentReader(v, s.o.Live)
 		if err != nil {
 			return err
 		}
@@ -210,7 +211,7 @@ func (s *Server) getEnvironment(w http.ResponseWriter, req *request) error {
 		if err != nil {
 			return err
 		}
-		reader, err := newEnvironmentReader(v)
+		reader, err := newEnvironmentReader(v, s.o.Live)
 		if err != nil {
 			return err
 		}

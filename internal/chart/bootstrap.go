@@ -141,7 +141,7 @@ func (b *bootstrapRun) step(ctx context.Context) (bool, error) {
 		b.p.log.InfoContext(ctx, "waiting for the replicas to join", slog.String(catalog.KeyResourceName, names(waiting)))
 	}
 	if joined || !marker.Exists() {
-		if err := b.write(ctx, marker, func(o *kube.Object) bool {
+		if err := b.write(ctx, marker, func(o *kube.DataObject) bool {
 			if o.Data[markerInstalled] == "" {
 				o.Data[markerInstalled] = b.p.clock.Now().UTC().Format(time.RFC3339)
 			}

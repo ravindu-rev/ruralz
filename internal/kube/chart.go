@@ -31,7 +31,7 @@ const (
 // that another writer created first: read it again.
 var ErrConflict = errors.New("the object changed since it was read")
 
-// Kind is the kind of an Object.
+// Kind is the kind of a DataObject.
 type Kind string
 
 // The kinds the chart's Jobs read and write.
@@ -40,9 +40,9 @@ const (
 	KindSecret    Kind = "Secret"
 )
 
-// Object is the data of one ConfigMap or Secret of the client's namespace
+// DataObject is the data of one ConfigMap or Secret of the client's namespace
 // at one version.
-type Object struct {
+type DataObject struct {
 	Kind Kind
 	Name string
 	// Data holds the values by key.
@@ -55,7 +55,7 @@ type Object struct {
 }
 
 // Exists reports whether the object existed when it was read or written.
-func (o Object) Exists() bool { return o.config != nil || o.secret != nil }
+func (o DataObject) Exists() bool { return o.config != nil || o.secret != nil }
 
 // Pod is the state of one pod the chart's Jobs act on.
 type Pod struct {
@@ -171,10 +171,10 @@ func podOf(p *corev1.Pod) Pod {
 
 // Get reads the object of kind named name; one that does not exist is no
 // error, and Exists reports it.
-func (c *Chart) Get(ctx context.Context, kind Kind, name string) (Object, error) {
+func (c *Chart) Get(ctx context.Context, kind Kind, name string) (DataObject, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
-	o := Object{Kind: kind, Name: name, Data: map[string]string{}}
+	o := DataObject{Kind: kind, Name: name, Data: map[string]string{}}
 	var err error
 	if kind == KindSecret {
 		var s *corev1.Secret
@@ -190,14 +190,14 @@ func (c *Chart) Get(ctx context.Context, kind Kind, name string) (Object, error)
 	if apierrors.IsNotFound(err) {
 		return o, nil
 	}
-	return Object{}, c.failure("get", string(kind)+" "+c.namespace+"/"+name, err)
+	return DataObject{}, c.failure("get", string(kind)+" "+c.namespace+"/"+name, err)
 }
 
 // Put writes o with its Data and returns it as stored: it creates one
 // that did not exist when o was read, else updates that version, keeping
 // the object's other fields. It fails with ErrConflict when the object
 // changed since.
-func (c *Chart) Put(ctx context.Context, o Object) (Object, error) {
+func (c *Chart) Put(ctx context.Context, o DataObject) (DataObject, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	verb := "update"
@@ -211,14 +211,14 @@ func (c *Chart) Put(ctx context.Context, o Object) (Object, error) {
 	case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err), apierrors.IsNotFound(err):
 		// An update of an object deleted since it was read is a conflict
 		// too: read again, it does not exist, and the write creates it.
-		return Object{}, fmt.Errorf("%s %s/%s: %w", o.Kind, c.namespace, o.Name, ErrConflict)
+		return DataObject{}, fmt.Errorf("%s %s/%s: %w", o.Kind, c.namespace, o.Name, ErrConflict)
 	default:
-		return Object{}, c.failure(verb, string(o.Kind)+" "+c.namespace+"/"+o.Name, err)
+		return DataObject{}, c.failure(verb, string(o.Kind)+" "+c.namespace+"/"+o.Name, err)
 	}
 }
 
 // put sends the write of o.
-func (c *Chart) put(ctx context.Context, o Object) (Object, error) {
+func (c *Chart) put(ctx context.Context, o DataObject) (DataObject, error) {
 	meta := metav1.ObjectMeta{Name: o.Name, Namespace: c.namespace, Labels: maps.Clone(c.labels)}
 	if o.Kind == KindSecret {
 		data := make(map[string][]byte, len(o.Data))
@@ -228,7 +228,7 @@ func (c *Chart) put(ctx context.Context, o Object) (Object, error) {
 		if o.secret == nil {
 			s, err := c.core.Secrets(c.namespace).Create(ctx, &corev1.Secret{ObjectMeta: meta, Type: corev1.SecretTypeOpaque, Data: data}, metav1.CreateOptions{})
 			if err != nil {
-				return Object{}, err
+				return DataObject{}, err
 			}
 			return secretObject(s), nil
 		}
@@ -236,14 +236,14 @@ func (c *Chart) put(ctx context.Context, o Object) (Object, error) {
 		next.Data = data
 		s, err := c.core.Secrets(c.namespace).Update(ctx, next, metav1.UpdateOptions{})
 		if err != nil {
-			return Object{}, err
+			return DataObject{}, err
 		}
 		return secretObject(s), nil
 	}
 	if o.config == nil {
 		m, err := c.core.ConfigMaps(c.namespace).Create(ctx, &corev1.ConfigMap{ObjectMeta: meta, Data: o.Data}, metav1.CreateOptions{})
 		if err != nil {
-			return Object{}, err
+			return DataObject{}, err
 		}
 		return configObject(m), nil
 	}
@@ -251,27 +251,27 @@ func (c *Chart) put(ctx context.Context, o Object) (Object, error) {
 	next.Data = o.Data
 	m, err := c.core.ConfigMaps(c.namespace).Update(ctx, next, metav1.UpdateOptions{})
 	if err != nil {
-		return Object{}, err
+		return DataObject{}, err
 	}
 	return configObject(m), nil
 }
 
-// secretObject returns the Object of s.
-func secretObject(s *corev1.Secret) Object {
+// secretObject returns the DataObject of s.
+func secretObject(s *corev1.Secret) DataObject {
 	data := make(map[string]string, len(s.Data))
 	for k, v := range s.Data {
 		data[k] = string(v)
 	}
-	return Object{Kind: KindSecret, Name: s.Name, Data: data, secret: s}
+	return DataObject{Kind: KindSecret, Name: s.Name, Data: data, secret: s}
 }
 
-// configObject returns the Object of m.
-func configObject(m *corev1.ConfigMap) Object {
+// configObject returns the DataObject of m.
+func configObject(m *corev1.ConfigMap) DataObject {
 	data := maps.Clone(m.Data)
 	if data == nil {
 		data = map[string]string{}
 	}
-	return Object{Kind: KindConfigMap, Name: m.Name, Data: data, config: m}
+	return DataObject{Kind: KindConfigMap, Name: m.Name, Data: data, config: m}
 }
 
 // failure names the call and a fixed reason for err: the API status, never

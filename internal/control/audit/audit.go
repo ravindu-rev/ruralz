@@ -122,8 +122,9 @@ const (
 	// ActorGit is a Git source, by the repository's URL without
 	// credentials.
 	ActorGit = "git"
-	// ActorKubernetes is a Kubernetes user, by the name the Kubernetes API
-	// recorded.
+	// ActorKubernetes is who changed a Kubernetes object, by the field
+	// manager the Kubernetes API recorded, which names itself. The name is
+	// empty when nobody is known, as after a deletion.
 	ActorKubernetes = "kubernetes"
 )
 

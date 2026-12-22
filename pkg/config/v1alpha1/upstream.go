@@ -98,8 +98,7 @@ type DiscoveryType string
 const (
 	// DiscoveryTypeDNS resolves DNS names.
 	DiscoveryTypeDNS DiscoveryType = "dns"
-	// DiscoveryTypeKubernetes watches EndpointSlices. Planned (M2).
-	// +ruralz:planned=M2
+	// DiscoveryTypeKubernetes watches the EndpointSlices of a Service.
 	DiscoveryTypeKubernetes DiscoveryType = "kubernetes"
 )
 
@@ -108,11 +107,11 @@ type Discovery struct {
 	// Type is dns or kubernetes.
 	// +ruralz:required
 	Type DiscoveryType `json:"type"`
-	// Service is the service name.
+	// Service is the DNS name to look up for dns, and the name of the Service for kubernetes.
 	Service string `json:"service,omitempty"`
-	// Namespace is the Kubernetes namespace.
+	// Namespace is the namespace of the Kubernetes Service, the Node's own by default; dns does not use it.
 	Namespace string `json:"namespace,omitempty"`
-	// Port is a port name or number.
+	// Port is the port number the Endpoints listen on, or a name: for dns an SRV service, for kubernetes a port of the Service.
 	Port *IntOrString `json:"port,omitempty"`
 }
 

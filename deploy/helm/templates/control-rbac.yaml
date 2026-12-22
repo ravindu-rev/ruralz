@@ -38,7 +38,7 @@ rules:
     verbs: [list, watch]
   - apiGroups: ["ruralz.io"]
     resources: [gateways/status, routes/status, upstreams/status, policies/status, plugins/status, consumers/status, aiproviders/status, aimodels/status]
-    verbs: [update, patch]
+    verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -71,7 +71,7 @@ rules:
     verbs: [list, watch]
   - apiGroups: ["ruralz.io"]
     resources: [environments/status, clusters/status]
-    verbs: [update, patch]
+    verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
