@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -29,10 +30,13 @@ import (
 const token = "rzapi1.01JTOKEN0000000000000000AA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" //nolint:gosec // G101: a test token.
 
 // server answers finalize: step-up first, then the version; /conflict is
-// RZ-CP-021.
+// RZ-CP-021. Every request has to name the CLI and its version.
 func server(t *testing.T, tlsOn bool) (*httptest.Server, string) {
 	t.Helper()
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ua, want := r.UserAgent(), "ruralz/"+buildinfo.Get().Version; ua != want {
+			t.Errorf("%s %s came from %q, want %q", r.Method, r.URL.Path, ua, want)
+		}
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"status":401,"code":"RZ-CP-026","detail":"no credential"}`))

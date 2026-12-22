@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminauth"
+	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -278,7 +279,8 @@ func (c *Client) Call(ctx context.Context, method, path string, in, out any) err
 }
 
 // request returns a request to path, which is escaped and may hold a query,
-// below --control, with the token.
+// below --control, with the token and the CLI's name and version, which the
+// request's span in Ruralz Control holds.
 func (c *Client) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
 	u := *c.base
 	path, u.RawQuery, _ = strings.Cut(path, "?")
@@ -292,6 +294,7 @@ func (c *Client) request(ctx context.Context, method, path string, body io.Reade
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", "ruralz/"+buildinfo.Get().Version)
 	return req, nil
 }
 
