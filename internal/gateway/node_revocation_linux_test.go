@@ -150,9 +150,11 @@ func TestRunEnforcesTheRevocationFile(t *testing.T) {
 		status, _ := ask("/key", withKey("leaked-key"))
 		return status == http.StatusOK
 	})
-	if status, code := ask("/user", asBob); status != http.StatusOK || !metric(stale+"0") {
-		t.Errorf("bob got %d %s with an empty list, want 200 and the Node no longer degraded", status, code)
+	if status, code := ask("/user", asBob); status != http.StatusOK {
+		t.Errorf("bob got %d %s with an empty list, want 200", status, code)
 	}
+	// The Node stays degraded until the list it read is in force.
+	n.eventually("the end of revocation_file_stale", func() bool { return metric(stale + "0") })
 	if !metric(`ruralz_config_activations_total{code="",result="activated"} 1`) {
 		_, _, body := get(t.Context(), adminURL+admin.PathMetrics, true)
 		t.Errorf("the file's changes activated another Revision:%s", linesOf(body, "ruralz_config_activations_total"))
