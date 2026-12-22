@@ -1,0 +1,164 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The steps below run on the release workflow's Linux runners alone, and
+// only while a release runs, so their scripts are tested here as they are.
+
+// workflowStep returns the script of a workflow's step, by the step's name.
+func workflowStep(t *testing.T, file, name string) string {
+	t.Helper()
+	_, text, ok := strings.Cut(readRepo(t, file), "- name: "+name+"\n")
+	_, text, script := strings.Cut(text, "        run: |\n")
+	if !ok || !script {
+		t.Fatalf("%s has no step %q with a script", file, name)
+	}
+	var b strings.Builder
+	for line := range strings.Lines(text) {
+		body, ok := strings.CutPrefix(line, "          ")
+		if !ok && strings.TrimSpace(line) != "" {
+			break
+		}
+		b.WriteString(body)
+	}
+	return b.String()
+}
+
+// runStep runs a step's script as a workflow does, bash -e in dir, with env
+// besides the machine's PATH, and returns its output and success.
+func runStep(t *testing.T, dir, script string, env ...string) (output string, ok bool) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1"}, env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err == nil
+}
+
+// TestTagStep: the tag job pushes the annotated tags of the product and of
+// a due Go PDK on the released commit, a later attempt only what is
+// missing, and none once the decision of the version job no longer holds.
+func TestTagStep(t *testing.T) {
+	script := workflowStep(t, releaseWorkflow, "The annotated tags as GitHub Actions, unless an earlier attempt pushed them")
+	for name, c := range map[string]struct {
+		now, tagged, goTag string
+		want               []string
+		ok                 bool
+		says               string
+	}{
+		"a release with a due Go PDK":         {"0.2.0", "false", "sdk/go/v1.0.0", []string{"sdk/go/v1.0.0 Ruralz Go PDK 1.0.0", "v0.2.0 Ruralz 0.2.0"}, true, "created sdk/go/v1.0.0 on "},
+		"a release without one":               {"0.2.0", "false", "", []string{"v0.2.0 Ruralz 0.2.0"}, true, "the version of the Go PDK is published already"},
+		"a rerun that lacks the Go PDK's":     {"0.2.0", "true", "sdk/go/v1.0.0", []string{"sdk/go/v1.0.0 Ruralz Go PDK 1.0.0"}, true, "v0.2.0 already names "},
+		"a rerun after both":                  {"0.2.0", "true", "", nil, true, "v0.2.0 already names "},
+		"a later release contains the commit": {"", "false", "sdk/go/v1.0.0", nil, false, "::error title=Release changed::the version job decided 0.2.0, but the tags now give ''"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			origin, clone := filepath.Join(t.TempDir(), "origin.git"), filepath.Join(t.TempDir(), "clone")
+			for _, dir := range []string{origin, clone} {
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gitIn(t, origin, "init", "--quiet", "--bare")
+			gitIn(t, clone, "init", "--quiet")
+			gitIn(t, clone, "remote", "add", "origin", origin)
+			writeFile(t, filepath.Join(clone, "f"), "")
+			gitIn(t, clone, "add", "f")
+			gitIn(t, clone, "commit", "--quiet", "-m", "feat: x")
+			sha := strings.TrimSpace(gitIn(t, clone, "rev-parse", "HEAD"))
+			out, ok := runStep(t, clone, script, "SHA="+sha, "VERSION=0.2.0", "TAG=v0.2.0", "NOW="+c.now, "TAGGED="+c.tagged, "GO_PDK_TAG="+c.goTag, "GH_TOKEN=secret")
+			if ok != c.ok || !strings.Contains(out, c.says) {
+				t.Errorf("succeeds %v, want %v with %q:\n%s", ok, c.ok, c.says, out)
+			}
+			if strings.Contains(out, "secret") {
+				t.Errorf("the output holds the token:\n%s", out)
+			}
+			var got []string
+			for _, line := range strings.Split(strings.TrimSpace(gitIn(t, origin, "for-each-ref", "--format=%(objecttype) %(*objectname) %(taggername) %(refname:strip=2) %(contents:subject)", "refs/tags")), "\n") {
+				if line != "" {
+					got = append(got, strings.TrimPrefix(line, "tag "+sha+" github-actions[bot] "))
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("origin has the tags %q, want %q, annotated by GitHub Actions on the commit", got, c.want)
+			}
+		})
+	}
+}
+
+// TestDraftStep: the publish job drafts the release with every file, starts
+// a failed attempt's draft again, and leaves a published release alone,
+// provided this run built the images it records.
+func TestDraftStep(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not installed")
+	}
+	script := workflowStep(t, releaseWorkflow, "Draft release with every file of the release directory")
+	manifest := func(digests ...string) string {
+		var images []string
+		for i, name := range []string{"ruralzd", "ruralz-control"} {
+			images = append(images, `{"repository":"ghcr.io/ravindu-rev/`+name+`","digest":"`+digests[i]+`","tags":[]}`)
+		}
+		return `{"images":[` + strings.Join(images, ",") + "]}\n"
+	}
+	create := []string{
+		"release create v0.2.0 --draft --verify-tag --latest=false --title Ruralz 0.2.0 --notes-file RELEASE/NOTES.md",
+		"release upload v0.2.0 RELEASE/NOTES.md RELEASE/release-manifest.json",
+	}
+	const view = "release view v0.2.0 --json isDraft --jq if .isDraft then \"draft\" else \"published\" end"
+	for name, c := range map[string]struct {
+		state, published string
+		want             []string
+		ok, done         bool
+		says             string
+	}{
+		"no release": {"", "", append([]string{view}, create...), true, false, ""},
+		"a draft":    {"draft", "", append([]string{view, "release delete v0.2.0 --yes"}, create...), true, false, ""},
+		"published":  {"published", manifest("sha256:a", "sha256:b"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"}, true, true, "v0.2.0 is published already: a re-run only tags the images"},
+		"published with another image": {
+			"published", manifest("sha256:a", "sha256:c"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
+			false, false, "::error title=Images differ::v0.2.0 is published with the images ",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			temp, bin := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(temp, "release", "release-manifest.json"), manifest("sha256:a", "sha256:b"))
+			writeFile(t, filepath.Join(temp, "release", "NOTES.md"), "notes\n")
+			gh := filepath.Join(bin, "gh")
+			writeFile(t, gh, `#!/usr/bin/env bash
+line=${*//$RUNNER_TEMP\/release/RELEASE}
+echo "${line//$RUNNER_TEMP\/published/PUBLISHED}" >>"$RUNNER_TEMP/log"
+case "$2" in
+view) [[ -n "$STATE" ]] && echo "$STATE" ;;
+download) mkdir -p "${*: -1}" && printf '%s' "$PUBLISHED_MANIFEST" >"${*: -1}/release-manifest.json" ;;
+esac
+`)
+			if err := os.Chmod(gh, 0o700); err != nil { //nolint:gosec // The stand-in must be executable.
+				t.Fatal(err)
+			}
+			env := filepath.Join(temp, "env")
+			writeFile(t, env, "")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, ok := runStep(t, temp, script, "TAG=v0.2.0", "VERSION=0.2.0", "RUNNER_TEMP="+temp, "GITHUB_ENV="+env, "STATE="+c.state, "PUBLISHED_MANIFEST="+c.published)
+			if ok != c.ok || !strings.Contains(out, c.says) {
+				t.Errorf("succeeds %v, want %v with %q:\n%s", ok, c.ok, c.says, out)
+			}
+			if got := strings.Split(strings.TrimSpace(string(readBack(t, filepath.Join(temp, "log")))), "\n"); !slices.Equal(got, c.want) {
+				t.Errorf("gh ran\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(c.want, "\n\t"))
+			}
+			if done := string(readBack(t, env)) == "PUBLISHED=true\n"; done != c.done {
+				t.Errorf("the run goes on as published: %v, want %v", done, c.done)
+			}
+		})
+	}
+}

@@ -7,11 +7,11 @@
 # request run what it runs:
 #   make lint dco supply-chain test integration
 # make integration needs a local redis-server, and Docker for the State
-# Store container kinds. make lint, test, supply-chain and integration also
-# need rustup, which installs the toolchain each Cargo workspace's
-# rust-toolchain.toml pins; the Plugin ABI suite skips a PDK whose
-# toolchain is missing unless RURALZ_TEST_PDK_TOOLCHAINS=required, as in
-# CI.
+# Store container kinds. make lint, test, supply-chain and integration, and
+# make generate and the release targets, also need rustup, which installs
+# the toolchain each Cargo workspace's rust-toolchain.toml pins; the Plugin
+# ABI suite skips a PDK whose toolchain is missing unless
+# RURALZ_TEST_PDK_TOOLCHAINS=required, as in CI.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -33,6 +33,9 @@ COSIGN := $(BIN)/cosign
 SYFT := $(BIN)/syft
 TINYGO := $(BIN)/tinygo
 
+# The Go PDK, a module of its own.
+GO_PDK := sdk/go
+
 # The Rust PDK and the Rust conformance guests, each a Cargo workspace whose
 # rust-toolchain.toml pins the toolchain and its wasm32 targets; rustup
 # reads it from the directory cargo runs in, so recipes cd there. The
@@ -42,13 +45,17 @@ RUST_WORKSPACES := $(RUST_PDK) examples/plugins test/conformance/plugin/testdata
 # The Go example Plugins, each a module of its own built for wasip1.
 GO_EXAMPLES := $(wildcard examples/plugins/*/go)
 RUST_TARGETS := wasm32-unknown-unknown wasm32v1-none
+# What the Rust PDK ships, for depgate: the crates it links for any wasm32
+# target with every feature a Plugin can enable.
+RUST_PDK_METADATA = (cd $(RUST_PDK) && cargo metadata --locked --format-version 1 --all-features $(addprefix --filter-platform ,$(RUST_TARGETS)))
 
 BINARIES := ruralzd ruralz-control ruralz
 # Production platforms of every binary, and the extra CLI platforms (ADR-0001).
 PLATFORMS := linux/amd64 linux/arm64
 CLI_PLATFORMS := darwin/arm64 darwin/amd64 windows/amd64
-# Development-only ruralzd platforms: release-dry-run builds them for
+# Development-only platforms of the servers: the release builds them for
 # the darwin server archives; make build does not.
+SERVERS := ruralzd ruralz-control
 SERVER_DEV_PLATFORMS := darwin/arm64 darwin/amd64
 
 # Build metadata embedded with -ldflags -X and printed by `ruralz version`.
@@ -96,22 +103,31 @@ PROTO_GENERATED := 'internal/gen/proto/*.pb.go' 'internal/gen/proto/*.connect.go
 INTEGRATION_TIMEOUT ?= 25m
 
 # The release. NOTICES_DIR receives depgate's per-artifact NOTICE and
-# THIRD_PARTY_LICENSES, which the archives and the image ship; IMAGE_DIR
-# the image build's OCI layout and SBOM_DIR Syft's scan of each platform
-# image. RELEASE_PART=image runs steps 1 and 2 (binaries, notices, image)
-# and RELEASE_PART=package steps 3 to 5 on what an image part left in
-# dist/, as the image and package jobs of release-build.yml do; empty runs
-# every step. An empty NOTES_FROM starts the notes at the previous release
-# of NOTES_TO, the highest vX.Y.Z tag it contains besides its own, or at
-# the repository root for the first release (root names it too). These
-# inputs can come from workflow inputs, so recipes read them from the
-# environment.
+# THIRD_PARTY_LICENSES, which the archives and the images ship; IMAGE_DIR
+# each image build's OCI layout, SBOM_DIR Syft's scan of each platform
+# image, both in a directory of the image's name, and PDK_DIR the packages
+# of the Plugin PDKs. RELEASE_PART=image runs steps 1 and 2 (binaries,
+# notices, images), RELEASE_PART=package steps 3 to 5 on what an image part
+# left in dist/ and RELEASE_PART=pdk step 6, as the image, package and pdk
+# jobs of release-build.yml do; empty runs every step. An empty NOTES_FROM
+# starts the notes at the previous release of NOTES_TO, the highest vX.Y.Z
+# tag it contains besides its own, or at the repository root for the first
+# release (root names it too). These inputs can come from workflow inputs,
+# so recipes read them from the environment.
 RELEASE_DIR ?= $(DIST)/release
 NOTICES_DIR ?= $(DIST)/notices
 IMAGE_DIR ?= $(DIST)/image
 SBOM_DIR ?= $(DIST)/sbom
-IMAGE_REPOSITORY := ghcr.io/ravindu-rev/ruralzd
+PDK_DIR ?= $(DIST)/pdk
+# The container images, each a final stage of deploy/container/Dockerfile
+# and an entry of releasekit's imageSpecs, which its tests hold equal.
+IMAGES := ruralzd ruralz-control
+IMAGE_REGISTRY := ghcr.io/ravindu-rev
 IMAGE_PLATFORMS := linux/amd64 linux/arm64
+# The placeholder that make console overwrites with Ruralz Console's build,
+# and the license list pnpm reports for depgate.
+CONSOLE_INDEX := internal/console/dist/index.html
+CONSOLE_LICENSES := $(DIST)/console-licenses.json
 RELEASE_PART ?=
 NOTES_FROM ?=
 NOTES_TO ?= HEAD
@@ -122,7 +138,8 @@ export NOTES_FROM NOTES_TO
 TEST_FLAGS ?=
 
 .PHONY: help tools lint fmt dco generate build test supply-chain integration \
-	release-dry-run release release-image release-package clean
+	release-dry-run release release-binaries release-image release-package \
+	release-pdk clean
 
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -199,12 +216,21 @@ dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main
 # Generated trees: the JSON Schema and the served-feature table
 # (schemagen), and the alert rules and dashboards generated from the
 # telemetry catalog (telemetrygen), whose stale copies the unit tests fail
-# on; and the protobuf code, whose stale copy make lint fails on.
-GENERATED := api/schema/ruralz internal/config/registry/planned_gen.go deploy/grafana $(PROTO_GENERATED)
+# on; the protobuf code, whose stale copy make lint fails on; and the legal
+# files each Plugin PDK publishes, the repository's LICENSE and depgate's
+# NOTICE and THIRD_PARTY_LICENSES, whose stale copies the unit tests and
+# make supply-chain fail on.
+PDK_LEGAL := $(foreach pdk,$(GO_PDK) $(RUST_PDK),$(addprefix $(pdk)/,LICENSE NOTICE THIRD_PARTY_LICENSES))
+GENERATED := api/schema/ruralz internal/config/registry/planned_gen.go deploy/grafana $(PROTO_GENERATED) $(PDK_LEGAL)
 
-generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, and the protobuf code, and fail where they differ from the index
+generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
 	go generate ./...
 	go run ./internal/tool/bufcheck generate -write -buf $(BUF) $(addprefix -out ,$(PROTO_OUT))
+	rm -rf $(DIST)/pdk-notices
+	go run ./internal/tool/depgate -gomod $(GO_PDK) -notices $(DIST)/pdk-notices/go
+	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -notices $(DIST)/pdk-notices/rust
+	cp LICENSE $(DIST)/pdk-notices/go/NOTICE $(DIST)/pdk-notices/go/THIRD_PARTY_LICENSES $(GO_PDK)/
+	cp LICENSE $(DIST)/pdk-notices/rust/NOTICE $(DIST)/pdk-notices/rust/THIRD_PARTY_LICENSES $(RUST_PDK)/
 	git diff --exit-code -- $(GENERATED) || { echo "generated files are stale: commit the output of 'make generate'" >&2; exit 1; }
 	untracked=$$(git ls-files --others --exclude-standard -- $(GENERATED)); \
 	if [[ -n "$$untracked" ]]; then echo "untracked generated files: $$untracked" >&2; exit 1; fi
@@ -229,15 +255,22 @@ test: ## Unit tests: the race tests with cgo, then the shipped CGO_ENABLED=0 con
 	cd sdk/go && CGO_ENABLED=0 go test -shuffle=on ./...
 	cd $(RUST_PDK) && cargo test --locked --all-features
 
-supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the ruralzd Raft, ruralz jwx and ruralz and ruralz-control MaxMind DB reader denylists, no test support in a binary, advisory floors; and the crates the Rust PDK ships for each wasm32 target
+# releasekit pdk-next reads the whole history and every tag, which a
+# contributor's shallow clone lacks, so it is skipped there; in CI a shallow
+# clone fails.
+supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the ruralzd Raft, ruralz jwx and ruralz and ruralz-control MaxMind DB reader denylists, no test support in a binary, advisory floors; then the modules and crates the Plugin PDKs ship, against the legal files they publish, and releasekit pdk-next: a changed PDK raises its version
 	go mod verify
 	$(GOVULNCHECK) ./...
 	go run ./internal/tool/depgate
 	cd sdk/go && go mod verify
 	cd sdk/go && $(GOVULNCHECK) ./...
-	for t in $(RUST_TARGETS); do \
-		(cd $(RUST_PDK) && cargo metadata --locked --format-version 1 --filter-platform $$t) | go run ./internal/tool/depgate -cargo -; \
-	done
+	go run ./internal/tool/depgate -gomod $(GO_PDK) -check $(GO_PDK)
+	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -check $(RUST_PDK)
+	if [[ -z "$${CI:-}" && $$(git rev-parse --is-shallow-repository) == true ]]; then \
+		echo "supply-chain: skip releasekit pdk-next: a shallow clone lacks the release tags (git fetch --unshallow --tags)"; \
+	else \
+		go run ./internal/tool/releasekit pdk-next; \
+	fi
 
 # The promtool and tinygo of bin/ come first on PATH, for the alert rule
 # tests and the Go PDK's conformance guests.
@@ -245,54 +278,86 @@ integration: $(PROMTOOL) $(COSIGN) $(TINYGO) ## Integration tests (tag integrati
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
 # The release (docs/engineering/04-release-versioning-and-compatibility.md,
-# "Packaging and audit"), in two parts that release-dry-run and release
+# "Packaging and audit"), in three parts that release-dry-run and release
 # run in order, or one of them with RELEASE_PART:
-#   image    the binaries of every release platform (ruralzd also for
-#            darwin, development only); depgate -notices DIR, which runs
+#   image    the binaries of every release platform (the servers also for
+#            darwin, development only), ruralz-control with Ruralz Console
+#            built once console/ exists; depgate -notices DIR, which runs
 #            depgate's gates first, then each artifact's NOTICE and
 #            THIRD_PARTY_LICENSES in DIR/<binary>_<os>_<arch>/; then, when
-#            Docker is present, the ruralzd image for linux/amd64 and
-#            linux/arm64 from deploy/container/Dockerfile with
+#            Docker is present, each image of IMAGES for linux/amd64 and
+#            linux/arm64 from its stage of deploy/container/Dockerfile with
 #            SOURCE_DATE_EPOCH at the commit time, timestamps rewritten and
 #            BuildKit's provenance and SBOM off, into the OCI layout
-#            IMAGE_DIR, which releasekit image checks. release also pushes
-#            it untagged by digest, checks that the registry holds the
-#            layout's index digest and signs that digest with cosign
+#            IMAGE_DIR/<image>, which releasekit image checks. release also
+#            pushes them untagged by digest, checks that the registry holds
+#            each layout's index digest and signs those digests with cosign
 #            (keyless, the OIDC identity of release-build.yml). Without
 #            Docker the dry run records no image.
-#   package  releasekit package (archives, schema files,
-#            release-manifest.json with the image digests); Syft's SBOM of
-#            each archive and scan of each platform image, which releasekit
-#            sbom merges into the image SBOM; releasekit notes, releasekit
-#            checksums, releasekit verify of the directory and the image,
-#            and sha256sum -c. release then signs SHA256SUMS with cosign
-#            and audits again.
-# Before package, $(DIST)/<os>_<arch>/ holds ruralzd for linux/amd64,
-# linux/arm64, darwin/arm64 and darwin/amd64 (development only), ruralz
-# for those and windows/amd64 (ruralz.exe), and ruralz-control for linux,
-# which is the M2 stub: package archives no ruralz-control until M2.
-release_parts = $(if $(RELEASE_PART),release-$(RELEASE_PART),release-image release-package)
+#   package  releasekit package (archives, schema files and other file
+#            assets, release-manifest.json with the image digests); Syft's
+#            SBOM of each archive and scan of each platform image, which
+#            releasekit sbom merges into the SBOM of each image; releasekit
+#            notes, releasekit checksums, releasekit verify of the
+#            directory and the images, and sha256sum -c. release then signs
+#            SHA256SUMS with cosign and audits again.
+#   pdk      depgate over what each Plugin PDK ships, against the legal
+#            files it publishes; cargo package of the Rust PDK, which
+#            builds the crate from the package alone; releasekit
+#            pdk-package, which packages the Go PDK as the module proxy
+#            serves it and audits both packages in PDK_DIR. release takes
+#            only committed files and also asks crates.io whether it can
+#            publish the crate; neither publishes anything.
+# Before package, $(DIST)/<os>_<arch>/ holds ruralzd and ruralz-control for
+# linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64 (development
+# only), and ruralz for those and windows/amd64 (ruralz.exe).
+release_parts = $(if $(RELEASE_PART),release-$(RELEASE_PART),release-image release-package release-pdk)
 
-release-dry-run: ## The release without signing: binaries, notices, image (with Docker), archives, SBOMs, notes, checksums, audit; RELEASE_PART=image|package runs one part
-	case "$(RELEASE_PART)" in "" | image | package) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image or package" >&2; exit 2 ;; esac
+release-dry-run: ## The release without publishing or signing: binaries, notices, images (with Docker), archives, SBOMs, notes, checksums, audit, and the packages of the Plugin PDKs; RELEASE_PART=image|package|pdk runs one part
+	case "$(RELEASE_PART)" in "" | image | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=dry-run
 
-release: ## The release build of release-build.yml: the dry run's steps with the image pushed untagged by digest, cosign signing the image digest and SHA256SUMS, and a second audit; RELEASE_PART as for release-dry-run
-	case "$(RELEASE_PART)" in "" | image | package) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image or package" >&2; exit 2 ;; esac
+release: ## The release build of release-build.yml: the dry run's steps with the images pushed untagged by digest, cosign signing the image digests and SHA256SUMS, a second audit and crates.io's answer on the crate; RELEASE_PART as for release-dry-run
+	case "$(RELEASE_PART)" in "" | image | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=release
 
-# Steps 1 and 2 of the release; run through release-dry-run or release.
-release-image: build
-	for p in $(SERVER_DEV_PLATFORMS); do \
-		os=$${p%/*}; arch=$${p#*/}; out=$(DIST)/$${os}_$${arch}/ruralzd; \
+# The binaries of step 1. Once Ruralz Console exists, ruralz-control embeds
+# its production build and lists its npm packages in its notices, so a
+# Console without pnpm fails here instead of shipping without them. make
+# console writes the build over the committed placeholder CONSOLE_INDEX, so
+# Go would stamp every binary as built from a modified checkout, which
+# releasekit package refuses for a release: the build runs with a copy of
+# the Git index that skips that one file, any other change still showing,
+# and the file is put back afterwards.
+release-binaries:
+	rm -rf $(DIST)/console-build $(CONSOLE_LICENSES)
+	if [[ -f console/package.json ]]; then \
+		export PATH="$(BIN):$$PATH"; \
+		mkdir -p $(DIST)/console-build; \
+		cp -p $(CONSOLE_INDEX) $(DIST)/console-build/index.html; \
+		trap 'cp -p $(DIST)/console-build/index.html $(CONSOLE_INDEX)' EXIT; \
+		$(MAKE) --no-print-directory console; \
+		if ! command -v pnpm >/dev/null; then echo "release: console/ exists and pnpm is not on PATH: the notices of ruralz-control list the packages of Ruralz Console" >&2; exit 1; fi; \
+		pnpm --dir console licenses list --prod --json >$(CONSOLE_LICENSES); \
+		cp "$$(git rev-parse --git-path index)" $(DIST)/console-build/index; \
+		export GIT_INDEX_FILE=$(DIST)/console-build/index; \
+		git update-index --skip-worktree $(CONSOLE_INDEX); \
+	fi; \
+	$(MAKE) --no-print-directory build; \
+	for bin in $(SERVERS); do for p in $(SERVER_DEV_PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; out=$(DIST)/$${os}_$${arch}/$$bin; \
 		echo "build $$out (development only)"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o $$out ./cmd/ruralzd; \
-	done
-	rm -rf $(NOTICES_DIR) $(IMAGE_DIR) $(DIST)/image-metadata.json
-	go run ./internal/tool/depgate -notices $(NOTICES_DIR)
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o $$out ./cmd/$$bin; \
+	done; done
+
+# Steps 1 and 2 of the release; run through release-dry-run or release.
+release-image: release-binaries
+	rm -rf $(NOTICES_DIR) $(IMAGE_DIR) $(DIST)/image-metadata
+	pnpm=; if [[ -f $(CONSOLE_LICENSES) ]]; then pnpm=$(CONSOLE_LICENSES); fi; \
+	go run ./internal/tool/depgate -notices $(NOTICES_DIR) $${pnpm:+-pnpm "$$pnpm"}
 	if ! docker info >/dev/null 2>&1 || ! docker buildx version >/dev/null 2>&1; then \
-		if [[ "$(RELEASE_MODE)" == release ]]; then echo "release: no Docker daemon or buildx: the release pushes its image" >&2; exit 1; fi; \
-		echo "release-dry-run: skip the image: no Docker daemon or buildx, so no image is recorded, which package refuses for a release"; \
+		if [[ "$(RELEASE_MODE)" == release ]]; then echo "release: no Docker daemon or buildx: the release pushes its images" >&2; exit 1; fi; \
+		echo "release-dry-run: skip the images: no Docker daemon or buildx, so no image is recorded, which package refuses for a release"; \
 		exit 0; \
 	fi; \
 	epoch=$$(git log -1 --format=%ct $(COMMIT)); \
@@ -301,56 +366,83 @@ release-image: build
 		docker buildx inspect ruralz-release >/dev/null 2>&1 || docker buildx create --name ruralz-release --driver docker-container >/dev/null; \
 		builder="--builder ruralz-release"; \
 	fi; \
-	outputs=(--output "type=oci,dest=$(IMAGE_DIR),tar=false,rewrite-timestamp=true"); \
-	if [[ "$(RELEASE_MODE)" == release ]]; then \
-		outputs+=(--output "type=image,name=$(IMAGE_REPOSITORY),push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true,rewrite-timestamp=true"); \
-	fi; \
 	platforms=$$(tr ' ' , <<<"$(IMAGE_PLATFORMS)"); \
-	echo "image: building $(IMAGE_REPOSITORY) $(VERSION) for $$platforms at SOURCE_DATE_EPOCH=$$epoch"; \
-	docker buildx build $$builder --file deploy/container/Dockerfile --target ruralzd \
-		--platform "$$platforms" --provenance=false --sbom=false \
-		--build-arg SOURCE_DATE_EPOCH=$$epoch --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
-		--metadata-file $(DIST)/image-metadata.json "$${outputs[@]}" .; \
-	if [[ "$(RELEASE_MODE)" != release ]]; then \
-		echo "image: $(IMAGE_REPOSITORY)@$$(go run ./internal/tool/releasekit image -dir $(IMAGE_DIR))"; \
-		exit 0; \
-	fi; \
-	digest=$$(go run ./internal/tool/releasekit image -dir $(IMAGE_DIR) -metadata $(DIST)/image-metadata.json); \
-	docker buildx imagetools inspect "$(IMAGE_REPOSITORY)@$$digest" >/dev/null; \
-	echo "image: pushed $(IMAGE_REPOSITORY)@$$digest untagged"; \
-	bash scripts/install-tools.sh cosign; \
-	$(COSIGN) sign --yes "$(IMAGE_REPOSITORY)@$$digest"
+	mkdir -p $(IMAGE_DIR) $(DIST)/image-metadata; \
+	pushed=(); \
+	for image in $(IMAGES); do \
+		repository=$(IMAGE_REGISTRY)/$$image; layout=$(IMAGE_DIR)/$$image; metadata=$(DIST)/image-metadata/$$image.json; \
+		outputs=(--output "type=oci,dest=$$layout,tar=false,rewrite-timestamp=true"); same=; \
+		if [[ "$(RELEASE_MODE)" == release ]]; then \
+			outputs+=(--output "type=image,name=$$repository,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true,rewrite-timestamp=true"); same=$$metadata; \
+		fi; \
+		echo "image: building $$repository $(VERSION) for $$platforms at SOURCE_DATE_EPOCH=$$epoch"; \
+		docker buildx build $$builder --file deploy/container/Dockerfile --target $$image \
+			--platform "$$platforms" --provenance=false --sbom=false \
+			--build-arg SOURCE_DATE_EPOCH=$$epoch --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
+			--metadata-file "$$metadata" "$${outputs[@]}" .; \
+		digest=$$(go run ./internal/tool/releasekit image -dir "$$layout" $${same:+-metadata "$$same"}); \
+		if [[ "$(RELEASE_MODE)" != release ]]; then \
+			echo "image: built $$repository@$$digest"; \
+			continue; \
+		fi; \
+		docker buildx imagetools inspect "$$repository@$$digest" >/dev/null; \
+		echo "image: pushed $$repository@$$digest untagged"; \
+		pushed+=("$$repository@$$digest"); \
+	done; \
+	if [[ "$(RELEASE_MODE)" == release ]]; then \
+		bash scripts/install-tools.sh cosign; \
+		for ref in "$${pushed[@]}"; do $(COSIGN) sign --yes "$$ref"; done; \
+	fi
 
 # Steps 3 to 5 of the release; run through release-dry-run or release.
 release-package:
 	bash scripts/install-tools.sh syft
 	rm -rf $(RELEASE_DIR) $(SBOM_DIR)
-	image=; if [[ -f $(IMAGE_DIR)/index.json ]]; then image=$(IMAGE_DIR); fi; \
+	images=; if [[ -d $(IMAGE_DIR) ]]; then images=$(IMAGE_DIR); fi; \
 	go run ./internal/tool/releasekit package -dist $(DIST) -notices $(NOTICES_DIR) -out $(RELEASE_DIR) \
-		-version $(VERSION) -commit $(COMMIT) $${image:+-image "$$image"}
+		-version $(VERSION) -commit $(COMMIT) $${images:+-image "$$images"}
 	export SYFT_CHECK_FOR_APP_UPDATE=false; \
 	for a in $(RELEASE_DIR)/*.tar.gz $(RELEASE_DIR)/*.zip; do \
 		[[ -e $$a ]] || continue; \
 		$(SYFT) scan "file:$$a" -q -o "cyclonedx-json@1.7=$$a.cdx.json"; \
 	done; \
-	if [[ -f $(IMAGE_DIR)/index.json ]]; then \
-		mkdir -p $(SBOM_DIR); \
-		for p in $(IMAGE_PLATFORMS); do \
-			$(SYFT) scan "oci-dir:$(IMAGE_DIR)" --platform "$$p" -q -o "cyclonedx-json@1.7=$(SBOM_DIR)/$${p/\//_}.cdx.json"; \
+	if [[ -d $(IMAGE_DIR) ]]; then \
+		for image in $(IMAGES); do \
+			mkdir -p $(SBOM_DIR)/$$image; \
+			for p in $(IMAGE_PLATFORMS); do \
+				$(SYFT) scan "oci-dir:$(IMAGE_DIR)/$$image" --platform "$$p" -q -o "cyclonedx-json@1.7=$(SBOM_DIR)/$$image/$${p/\//_}.cdx.json"; \
+			done; \
 		done; \
 		go run ./internal/tool/releasekit sbom -manifest $(RELEASE_DIR)/release-manifest.json -scans $(SBOM_DIR); \
 	fi
 	go run ./internal/tool/releasekit notes -version $(VERSION) -from "$$NOTES_FROM" -to "$$NOTES_TO" \
 		-manifest $(RELEASE_DIR)/release-manifest.json -out $(RELEASE_DIR)/NOTES.md
 	go run ./internal/tool/releasekit checksums -dir $(RELEASE_DIR)
-	image=; if [[ -f $(IMAGE_DIR)/index.json ]]; then image=$(IMAGE_DIR); fi; \
-	go run ./internal/tool/releasekit verify -manifest $(RELEASE_DIR)/release-manifest.json $${image:+-image "$$image"}
+	images=; if [[ -d $(IMAGE_DIR) ]]; then images=$(IMAGE_DIR); fi; \
+	go run ./internal/tool/releasekit verify -manifest $(RELEASE_DIR)/release-manifest.json $${images:+-image "$$images"}
 	cd $(RELEASE_DIR) && sha256sum -c --quiet SHA256SUMS
 	if [[ "$(RELEASE_MODE)" == release ]]; then \
 		bash scripts/install-tools.sh cosign; \
 		$(COSIGN) sign-blob --yes --bundle $(RELEASE_DIR)/SHA256SUMS.sigstore.json $(RELEASE_DIR)/SHA256SUMS; \
-		image=; if [[ -f $(IMAGE_DIR)/index.json ]]; then image=$(IMAGE_DIR); fi; \
-		go run ./internal/tool/releasekit verify -manifest $(RELEASE_DIR)/release-manifest.json $${image:+-image "$$image"}; \
+		images=; if [[ -d $(IMAGE_DIR) ]]; then images=$(IMAGE_DIR); fi; \
+		go run ./internal/tool/releasekit verify -manifest $(RELEASE_DIR)/release-manifest.json $${images:+-image "$$images"}; \
+	fi
+
+# Step 6 of the release; run through release-dry-run or release. A dry run
+# packages the PDKs as the checkout holds them, a release only what its
+# commit holds. The Go PDK's package is a module proxy: GOPROXY can name
+# file://$(PDK_DIR)/go.
+release-pdk:
+	rm -rf $(PDK_DIR) $(DIST)/crate
+	go run ./internal/tool/depgate -gomod $(GO_PDK) -check $(GO_PDK)
+	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -check $(RUST_PDK)
+	dirty=--allow-dirty; if [[ "$(RELEASE_MODE)" == release ]]; then dirty=; fi; \
+	cd $(RUST_PDK) && cargo package --locked $$dirty --all-features --target $(firstword $(RUST_TARGETS)) --target-dir $(DIST)/crate
+	crates=($(DIST)/crate/package/*.crate); \
+	go run ./internal/tool/releasekit pdk-package -version $(VERSION) -commit $(COMMIT) -crate "$${crates[0]}" -out $(PDK_DIR)
+	if [[ "$(RELEASE_MODE)" == release ]]; then \
+		crates=($(PDK_DIR)/*.crate); \
+		go run ./internal/tool/releasekit publish-crate -check -crate "$${crates[0]}"; \
 	fi
 
 clean: ## Remove build output

@@ -9,40 +9,62 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 )
 
-// fakeRegistry is an OCI distribution registry of one repository that
-// answers anonymous requests with a bearer challenge, as ghcr.io does, and
-// issues a pull or push token for the expected credentials.
-type fakeRegistry struct {
-	t         *testing.T
-	mu        sync.Mutex
-	srv       *httptest.Server
+// fakeRepository is one repository of a fakeRegistry.
+type fakeRepository struct {
 	manifests map[string][]byte // digest -> bytes
 	tags      map[string]string // tag -> digest
 	puts      []string
+}
+
+// fakeRegistry is an OCI distribution registry of the release's image
+// repositories that answers anonymous requests with a bearer challenge, as
+// ghcr.io does, and issues a pull or push token of one repository for the
+// expected credentials.
+type fakeRegistry struct {
+	t     *testing.T
+	mu    sync.Mutex
+	srv   *httptest.Server
+	repos map[string]*fakeRepository
 	// noType answers manifests without a Content-Type.
 	noType bool
-	// corrupt serves other bytes for the digest.
+	// corrupt serves other bytes for a digest.
 	corrupt bool
 }
 
 func newFakeRegistry(t *testing.T) *fakeRegistry {
 	t.Helper()
-	r := &fakeRegistry{t: t, manifests: map[string][]byte{}, tags: map[string]string{}}
+	r := &fakeRegistry{t: t, repos: map[string]*fakeRepository{}}
+	for _, spec := range imageSpecs() {
+		r.repos[spec.Name] = &fakeRepository{manifests: map[string][]byte{}, tags: map[string]string{}}
+	}
 	r.srv = httptest.NewServer(http.HandlerFunc(r.serve))
 	t.Cleanup(r.srv.Close)
 	return r
 }
 
 // add stores a manifest and returns its digest.
-func (r *fakeRegistry) add(data []byte) string {
+func (r *fakeRepository) add(data []byte) string {
 	d := "sha256:" + sha256Hex(data)
 	r.manifests[d] = data
 	return d
+}
+
+// push stores the index fakeIndex(n) in every repository, each repository's
+// a byte apart, and returns the digests in imageSpecs() order.
+func (r *fakeRegistry) push(n int) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for i, spec := range imageSpecs() {
+		out = append(out, r.repos[spec.Name].add(append(fakeIndex(n), strings.Repeat("\n", i)...)))
+	}
+	return out
 }
 
 func (r *fakeRegistry) serve(w http.ResponseWriter, req *http.Request) {
@@ -58,12 +80,13 @@ func (r *fakeRegistry) serve(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"token": base64.StdEncoding.EncodeToString([]byte(scope))})
 		return
 	}
-	name, ref, ok := strings.Cut(strings.TrimPrefix(req.URL.Path, "/v2/"), "/manifests/")
-	if !ok || name != "ravindu-rev/ruralzd" {
+	name, ref, ok := strings.Cut(strings.TrimPrefix(req.URL.Path, "/v2/ravindu-rev/"), "/manifests/")
+	repo := r.repos[name]
+	if !ok || repo == nil {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	want := "repository:ravindu-rev/ruralzd:pull"
+	want := "repository:ravindu-rev/" + name + ":pull"
 	if req.Method == http.MethodPut {
 		want += ",push"
 	}
@@ -77,9 +100,9 @@ func (r *fakeRegistry) serve(w http.ResponseWriter, req *http.Request) {
 	case http.MethodGet:
 		d := ref
 		if !strings.HasPrefix(ref, "sha256:") {
-			d = r.tags[ref]
+			d = repo.tags[ref]
 		}
-		data, ok := r.manifests[d]
+		data, ok := repo.manifests[d]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -98,9 +121,9 @@ func (r *fakeRegistry) serve(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Content-Type") != ociIndexType {
 			r.t.Errorf("PUT %s with Content-Type %q", ref, req.Header.Get("Content-Type"))
 		}
-		d := r.add(data)
-		r.tags[ref] = d
-		r.puts = append(r.puts, ref)
+		d := repo.add(data)
+		repo.tags[ref] = d
+		repo.puts = append(repo.puts, ref)
 		w.Header().Set("Docker-Content-Digest", d)
 		w.WriteHeader(http.StatusCreated)
 	default:
@@ -114,88 +137,158 @@ func fakeIndex(n int) []byte {
 	return []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[` + strings.Repeat("{},", n) + `{}]}`)
 }
 
-// TestRunTagImage: the publish job tags the verified index byte for byte,
-// X.Y.Z and, for the newest published release of its line, X.Y, after
-// checking that the immutable tag is absent or names the digest already;
-// a tag naming another digest is never pushed again, and X.Y never moves
-// back to an older patch that a re-run publishes late.
+// taggedManifest writes a release manifest of version whose images have the
+// given index digests, in imageSpecs() order, and returns its path.
+func taggedManifest(t *testing.T, version string, digests []string) string {
+	t.Helper()
+	m := &manifest{Format: manifestFormat, Version: version, Images: images(version)}
+	for i, d := range digests {
+		m.Images[i] = m.Images[i].withDigests(d, []platformManifest{
+			{Platform: "linux/amd64", Digest: "sha256:" + strings.Repeat("b", 64)}, {Platform: "linux/arm64", Digest: "sha256:" + strings.Repeat("c", 64)},
+		})
+	}
+	data, err := encodeManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), manifestName)
+	writeFile(t, p, string(data))
+	return p
+}
+
+// TestRunTagImage: the publish job tags each verified index of the manifest
+// byte for byte, X.Y.Z and, for the newest published release of its line,
+// X.Y, after checking that every immutable tag is absent or names its
+// digest already; a tag naming another digest is never pushed again, X.Y
+// never moves back to an older patch that a re-run publishes late, and a
+// refused image leaves every image untagged.
 func TestRunTagImage(t *testing.T) {
 	v := func(major, minor, patch int) releaseVersion { return releaseVersion{major, minor, patch} }
-	tagImage := func(t *testing.T, r *fakeRegistry, version, digest string, check bool, published ...releaseVersion) ([]string, string, error) {
+	tagImage := func(t *testing.T, r *fakeRegistry, version string, digests []string, check bool, published ...releaseVersion) ([]string, string, error) {
 		t.Helper()
 		var out bytes.Buffer
 		findings, err := runTagImage(t.Context(), tagImageOptions{
-			version: version, digest: digest, check: check, repository: "ghcr.example/ravindu-rev/ruralzd",
-			registry: r.srv.URL, user: "jane", token: "test-token",
+			manifest: taggedManifest(t, version, digests), check: check, registry: r.srv.URL, user: "jane", token: "test-token",
 		}, r.srv.Client(), published, &out)
 		return findings, out.String(), err
 	}
-
 	r := newFakeRegistry(t)
-	d := r.add(fakeIndex(0))
-	if findings, _, err := tagImage(t, r, "0.2.0", d, true); err != nil || len(findings) != 0 || len(r.puts) != 0 {
-		t.Fatalf("-check: %q %v, puts %v", findings, err, r.puts)
+	gateway, control := r.repos["ruralzd"], r.repos["ruralz-control"]
+	// tagged reports whether both repositories name the digests by tag.
+	tagged := func(tag string, digests []string) bool {
+		return gateway.tags[tag] == digests[0] && control.tags[tag] == digests[1]
+	}
+
+	d := r.push(0)
+	if findings, _, err := tagImage(t, r, "0.2.0", d, true); err != nil || len(findings) != 0 || len(gateway.puts)+len(control.puts) != 0 {
+		t.Fatalf("-check: %q %v, puts %v %v", findings, err, gateway.puts, control.puts)
 	}
 	if findings, _, err := tagImage(t, r, "0.2.0", d, false, v(0, 2, 0)); err != nil || len(findings) != 0 {
 		t.Fatalf("tag: %q %v", findings, err)
 	}
-	if r.tags["0.2.0"] != d || r.tags["0.2"] != d || len(r.tags) != 2 {
-		t.Errorf("tags %v, want 0.2.0 and 0.2 at %s", r.tags, d)
+	if !tagged("0.2.0", d) || !tagged("0.2", d) || len(gateway.tags) != 2 || len(control.tags) != 2 {
+		t.Errorf("tags %v and %v, want 0.2.0 and 0.2 at %s", gateway.tags, control.tags, d)
 	}
 	// A re-run of the publish job: the tag already names the digest.
-	if findings, out, err := tagImage(t, r, "0.2.0", d, false, v(0, 2, 0)); err != nil || len(findings) != 0 || !strings.Contains(out, "already names") {
+	if findings, out, err := tagImage(t, r, "0.2.0", d, false, v(0, 2, 0)); err != nil || len(findings) != 0 ||
+		!strings.Contains(out, "ghcr.io/ravindu-rev/ruralzd:0.2.0 already names") || !strings.Contains(out, "ghcr.io/ravindu-rev/ruralz-control:0.2.0 already names") {
 		t.Errorf("re-run: %q %q %v", findings, out, err)
 	}
 	// A patch moves X.Y.
-	d2 := r.add(fakeIndex(1))
-	if findings, _, err := tagImage(t, r, "0.2.1", d2, false, v(0, 2, 0), v(0, 2, 1)); err != nil || len(findings) != 0 || r.tags["0.2"] != d2 || r.tags["0.2.0"] != d {
-		t.Errorf("patch: %q %v, tags %v", findings, err, r.tags)
+	d2 := r.push(1)
+	if findings, _, err := tagImage(t, r, "0.2.1", d2, false, v(0, 2, 0), v(0, 2, 1)); err != nil || len(findings) != 0 || !tagged("0.2", d2) || !tagged("0.2.0", d) {
+		t.Errorf("patch: %q %v, tags %v %v", findings, err, gateway.tags, control.tags)
 	}
 	// A release published after a newer patch of its line keeps X.Y on
 	// the newer one.
-	d3 := r.add(fakeIndex(2))
-	r.puts = nil
+	d3 := r.push(2)
+	gateway.puts, control.puts = nil, nil
 	if findings, out, err := tagImage(t, r, "0.2.2", d3, false, v(0, 2, 0), v(0, 2, 1), v(0, 2, 2), v(0, 2, 3)); err != nil || len(findings) != 0 ||
-		strings.Join(r.puts, " ") != "0.2.2" || r.tags["0.2"] != d2 || !strings.Contains(out, "ghcr.example/ravindu-rev/ruralzd:0.2 stays") {
-		t.Errorf("a late patch: %q %q %v, puts %v, tags %v", findings, out, err, r.puts, r.tags)
+		strings.Join(gateway.puts, " ") != "0.2.2" || strings.Join(control.puts, " ") != "0.2.2" || !tagged("0.2", d2) ||
+		!strings.Contains(out, "ghcr.io/ravindu-rev/ruralzd:0.2 stays") || !strings.Contains(out, "ghcr.io/ravindu-rev/ruralz-control:0.2 stays") {
+		t.Errorf("a late patch: %q %q %v, puts %v %v", findings, out, err, gateway.puts, control.puts)
 	}
-	// Another digest under an existing version's tag is refused.
-	if findings, _, err := tagImage(t, r, "0.2.0", d2, false, v(0, 2, 0)); err != nil || !strings.Contains(strings.Join(findings, "\n"), "is never pushed again") {
-		t.Errorf("re-push: %q %v", findings, err)
+	// Another digest under an existing version's tag is refused, and the
+	// other image is not tagged either.
+	mixed := []string{d3[0], d2[1]}
+	control.tags["0.3.0"] = d[1]
+	for _, check := range []bool{true, false} {
+		if findings, _, err := tagImage(t, r, "0.3.0", mixed, check, v(0, 3, 0)); err != nil || len(findings) != 1 ||
+			!strings.Contains(findings[0], "ghcr.io/ravindu-rev/ruralz-control:0.3.0 already names "+d[1]+"; a version's tag is never pushed again") {
+			t.Errorf("re-push, check %t: %q %v", check, findings, err)
+		}
 	}
-	if findings, _, err := tagImage(t, r, "0.2.0", d2, true); err != nil || len(findings) != 1 {
-		t.Errorf("-check of a taken tag: %q %v", findings, err)
+	if gateway.tags["0.3.0"] != "" || gateway.tags["0.3"] != "" {
+		t.Errorf("ruralzd was tagged although ruralz-control was refused: %v", gateway.tags)
 	}
 
-	missing := "sha256:" + strings.Repeat("0", 64)
-	if findings, _, err := tagImage(t, r, "0.4.0", missing, false); err != nil || !strings.Contains(strings.Join(findings, "\n"), "is not in the registry") {
+	missing := []string{d[0], "sha256:" + strings.Repeat("0", 64)}
+	if findings, _, err := tagImage(t, r, "0.4.0", missing, false); err != nil || !hasFinding(findings, "ghcr.io/ravindu-rev/ruralz-control@sha256:0000000000000000000000000000000000000000000000000000000000000000 is not in the registry") {
 		t.Errorf("unknown digest: %q %v", findings, err)
 	}
 	r.corrupt = true
-	if findings, _, err := tagImage(t, r, "0.4.0", d, false); err != nil || !strings.Contains(strings.Join(findings, "\n"), "returned content of digest") {
+	if findings, _, err := tagImage(t, r, "0.4.0", d, false); err != nil || !hasFinding(findings, "returned content of digest") {
 		t.Errorf("corrupt registry: %q %v", findings, err)
 	}
 	r.corrupt, r.noType = false, true
-	if findings, _, err := tagImage(t, r, "0.5.0", d, false, v(0, 5, 0)); err != nil || len(findings) != 0 || r.tags["0.5.0"] != d || r.tags["0.5"] != d {
+	if findings, _, err := tagImage(t, r, "0.5.0", d, false, v(0, 5, 0)); err != nil || len(findings) != 0 || !tagged("0.5.0", d) || !tagged("0.5", d) {
 		t.Errorf("manifest without a Content-Type: %q %v", findings, err)
 	}
 
-	for _, c := range []struct{ version, digest, repository string }{
-		{"v0.2.0", d, "ghcr.example/ravindu-rev/ruralzd"},
-		{"0.2.0-rc.1", d, "ghcr.example/ravindu-rev/ruralzd"},
-		{"0.2.0", "sha256:abc", "ghcr.example/ravindu-rev/ruralzd"},
-		{"0.2.0", d, "ruralzd"},
+	// A manifest whose plan is not the release's own images never reaches a
+	// registry, whose token service would get the token.
+	for name, digests := range map[string][]string{
+		"no images": nil, "one image": d[:1], "a bad digest": {"sha256:abc", d[1]},
 	} {
-		_, err := runTagImage(t.Context(), tagImageOptions{version: c.version, digest: c.digest, repository: c.repository, registry: r.srv.URL, token: "t"}, r.srv.Client(), nil, io.Discard)
-		if err == nil {
-			t.Errorf("runTagImage(%q, %q, %q) accepted bad input", c.version, c.digest, c.repository)
+		if findings, _, err := tagImage(t, r, "0.6.0", digests, false); err != nil || len(findings) == 0 || gateway.tags["0.6.0"] != "" {
+			t.Errorf("%s: %q %v, tags %v", name, findings, err, gateway.tags)
 		}
 	}
-	if _, err := runTagImage(t.Context(), tagImageOptions{
-		version: "0.6.0", digest: d, repository: "ghcr.example/ravindu-rev/ruralzd",
-		registry: r.srv.URL, user: "jane", token: "wrong",
-	}, r.srv.Client(), nil, io.Discard); err == nil || !strings.Contains(err.Error(), "registry token: 401") {
+	foreign, err := readManifest(taggedManifest(t, "0.6.0", d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign.Images[1].Repository = "registry.example/other/image"
+	data, err := encodeManifest(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), manifestName)
+	writeFile(t, p, string(data))
+	if findings, err := runTagImage(t.Context(), tagImageOptions{manifest: p, registry: r.srv.URL, token: "t"}, r.srv.Client(), nil, io.Discard); err != nil || !hasFinding(findings, "manifest image plan") {
+		t.Errorf("a foreign repository: %q %v", findings, err)
+	}
+
+	for _, version := range []string{"0.2.0-rc.1", "0.0.0-dev"} {
+		if _, err := runTagImage(t.Context(), tagImageOptions{manifest: taggedManifest(t, version, d), registry: r.srv.URL, token: "t"}, r.srv.Client(), nil, io.Discard); err == nil ||
+			!strings.Contains(err.Error(), "is not a release X.Y.Z") {
+			t.Errorf("tag-image of %s: %v, want an error", version, err)
+		}
+	}
+	if _, err := runTagImage(t.Context(), tagImageOptions{manifest: taggedManifest(t, "0.6.0", d), registry: r.srv.URL, user: "jane", token: "wrong"}, r.srv.Client(), nil, io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "registry token: 401") {
 		t.Errorf("wrong credentials: %v", err)
+	}
+}
+
+// TestNewRegistry: a repository is host/name, whose host serves the API
+// unless -registry overrides it; signing in needs a token.
+func TestNewRegistry(t *testing.T) {
+	r, err := newRegistry(tagImageOptions{token: "t"}, "ghcr.io/ravindu-rev/ruralzd", nil)
+	if err != nil || r.base != "https://ghcr.io" || r.name != "ravindu-rev/ruralzd" || r.pushScope() != "repository:ravindu-rev/ruralzd:pull,push" {
+		t.Errorf("newRegistry = %+v, %v", r, err)
+	}
+	for name, c := range map[string]struct {
+		o          tagImageOptions
+		repository string
+	}{
+		"no host":  {tagImageOptions{token: "t"}, "ruralzd"},
+		"registry": {tagImageOptions{token: "t", registry: "ghcr.io"}, "ghcr.io/ravindu-rev/ruralzd"},
+		"no token": {tagImageOptions{}, "ghcr.io/ravindu-rev/ruralzd"},
+	} {
+		if _, err := newRegistry(c.o, c.repository, nil); err == nil {
+			t.Errorf("%s: no error", name)
+		}
 	}
 }
 
@@ -216,21 +309,21 @@ func TestParseChallenge(t *testing.T) {
 // reads no release.
 func TestRunTagImageCommand(t *testing.T) {
 	r := newFakeRegistry(t)
-	d := r.add(fakeIndex(0))
+	d := r.push(0)
+	control := r.repos["ruralz-control"]
 	gh := newFakeGitHub(t, ghRelease{TagName: "v0.1.0"}, ghRelease{TagName: "v0.1.1"})
 	// One client reaches both fakes.
 	env := gh.env(map[string]string{"GITHUB_ACTOR": "jane"})
-	args := []string{"tag-image", "-version", "0.1.0", "-digest", d, "-repository", "ghcr.example/ravindu-rev/ruralzd", "-registry", r.srv.URL}
+	args := []string{"tag-image", "-manifest", taggedManifest(t, "0.1.0", d), "-registry", r.srv.URL}
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), append(args, "-check"), &stdout, &stderr, env); code != 0 || gh.requests != 0 {
 		t.Fatalf("-check: exit %d, %d API requests, stderr %q", code, gh.requests, stderr.String())
 	}
-	if code := run(t.Context(), args, &stdout, &stderr, env); code != 0 || r.tags["0.1.0"] != d || r.tags["0.1"] != "" || gh.requests == 0 {
-		t.Errorf("tag-image of an older patch: exit %d, tags %v, stderr %q", code, r.tags, stderr.String())
+	if code := run(t.Context(), args, &stdout, &stderr, env); code != 0 || control.tags["0.1.0"] != d[1] || control.tags["0.1"] != "" || gh.requests == 0 {
+		t.Errorf("tag-image of an older patch: exit %d, tags %v, stderr %q", code, control.tags, stderr.String())
 	}
-	other := r.add(fakeIndex(1))
 	stderr.Reset()
-	if code := run(t.Context(), []string{"tag-image", "-version", "0.1.0", "-digest", other, "-repository", "ghcr.example/ravindu-rev/ruralzd", "-registry", r.srv.URL}, &stdout, &stderr, env); code != 1 || !strings.Contains(stderr.String(), "is never pushed again") {
+	if code := run(t.Context(), []string{"tag-image", "-manifest", taggedManifest(t, "0.1.0", r.push(1)), "-registry", r.srv.URL}, &stdout, &stderr, env); code != 1 || !strings.Contains(stderr.String(), "is never pushed again") {
 		t.Errorf("tag-image of another digest: exit %d, stderr %q; want 1", code, stderr.String())
 	}
 }

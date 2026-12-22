@@ -68,8 +68,8 @@ func TestPackageArchives(t *testing.T) {
 			}
 		}
 	}
-	if !strings.HasSuffix(m.Archives[8].Name, "_windows_amd64.zip") {
-		t.Errorf("windows archive %s", m.Archives[8].Name)
+	if last := m.Archives[len(m.Archives)-1].Name; last != "ruralz_0.1.0_windows_amd64.zip" {
+		t.Errorf("windows archive %s", last)
 	}
 }
 
@@ -99,8 +99,8 @@ func TestPackageDeterministic(t *testing.T) {
 }
 
 // TestPackageManifest: the manifest records the version, commit, commit
-// time, toolchain, every member, the schema assets and the image plan, and
-// nothing else.
+// time, toolchain, every member, the schema files, the other file assets
+// and the image plan, and nothing else.
 func TestPackageManifest(t *testing.T) {
 	fx := newFixture(t, "0.2.1")
 	if _, err := runPackage(t.Context(), fx.options(), fx.pkgDeps()); err != nil {
@@ -115,7 +115,7 @@ func TestPackageManifest(t *testing.T) {
 		m.Checksums != checksumsName || m.Signature != signatureName || m.Notes != notesName {
 		t.Errorf("manifest header = %+v", m)
 	}
-	if len(m.Images) != 1 || !slices.Equal(m.Images[0].Tags, []string{"0.2.1", "0.2"}) {
+	if len(m.Images) != 2 || !slices.Equal(m.Images[0].Tags, []string{"0.2.1", "0.2"}) || !slices.Equal(m.Images[1].Tags, []string{"0.2.1", "0.2"}) {
 		t.Errorf("image plan = %+v", m.Images)
 	}
 	var top map[string]json.RawMessage
@@ -127,31 +127,36 @@ func TestPackageManifest(t *testing.T) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	if want := []string{"archives", "checksums", "commit", "commitTime", "format", "images", "notes", "schemas", "signature", "toolchain", "version"}; !slices.Equal(keys, want) {
+	if want := []string{"archives", "checksums", "commit", "commitTime", "files", "format", "images", "notes", "schemas", "signature", "toolchain", "version"}; !slices.Equal(keys, want) {
 		t.Errorf("manifest members %v, want %v", keys, want)
 	}
 	entries, err := os.ReadDir(fx.out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := len(m.Archives) + len(m.Schemas) + 1; len(entries) != want {
-		t.Errorf("package wrote %d files, want the %d archives and schema files and the manifest", len(entries), want-1)
+	if want := len(m.Archives) + len(m.Schemas) + len(m.Files) + 1; len(entries) != want {
+		t.Errorf("package wrote %d files, want the %d archives, schema files and other file assets and the manifest", len(entries), want-1)
 	}
-	var schemas []string
-	for _, s := range m.Schemas {
-		schemas = append(schemas, s.Name+" "+s.Source)
-		data, err := os.ReadFile(filepath.Join(fx.out, s.Name))
-		src, _ := os.ReadFile(filepath.Join(fx.root, filepath.FromSlash(s.Source)))
-		if err != nil || !bytes.Equal(data, src) || sha256Hex(data) != s.SHA256 {
-			t.Errorf("schema %s is not a byte copy of %s", s.Name, s.Source)
+	copies := func(assets []assetInfo) []string {
+		var out []string
+		for _, s := range assets {
+			out = append(out, s.Name+" "+s.Source)
+			data, err := os.ReadFile(filepath.Join(fx.out, s.Name))
+			src, _ := os.ReadFile(filepath.Join(fx.root, filepath.FromSlash(s.Source)))
+			if err != nil || !bytes.Equal(data, src) || sha256Hex(data) != s.SHA256 || s.Size != int64(len(data)) {
+				t.Errorf("asset %s is not a byte copy of %s", s.Name, s.Source)
+			}
 		}
+		return out
 	}
-	want := []string{
+	if got, want := copies(m.Schemas), []string{
 		"ruralz-v1alpha1-authoring.schema.json api/schema/ruralz/v1alpha1/authoring.schema.json",
 		"ruralz-v1alpha1-rendered.schema.json api/schema/ruralz/v1alpha1/rendered.schema.json",
+	}; !slices.Equal(got, want) {
+		t.Errorf("schemas = %v, want %v", got, want)
 	}
-	if !slices.Equal(schemas, want) {
-		t.Errorf("schemas = %v, want %v", schemas, want)
+	if got, want := copies(m.Files), []string{"ruralz-control-v1.openapi.yaml api/openapi/ruralz-control-v1.yaml"}; !slices.Equal(got, want) {
+		t.Errorf("files = %v, want %v", got, want)
 	}
 	e := m.Archives[0].Entries
 	if e[0].Path != "LICENSE" || e[0].Type != entryFile || e[0].SHA256 == "" || e[0].Size == 0 {
@@ -231,7 +236,12 @@ func TestPackageInputErrors(t *testing.T) {
 		{"stray systemd file", func(t *testing.T, fx *fixture, _ *packageOptions) {
 			writeFile(t, filepath.Join(fx.root, "deploy", "systemd", "extra.conf"), "x\n")
 		}, "deploy/systemd/extra.conf is not one of the shipped files"},
-		{"schemas", func(_ *testing.T, fx *fixture, _ *packageOptions) { _ = os.RemoveAll(filepath.Join(fx.root, "api")) }, "schema"},
+		{"schemas", func(_ *testing.T, fx *fixture, _ *packageOptions) {
+			_ = os.RemoveAll(filepath.Join(fx.root, "api", "schema"))
+		}, "schema"},
+		{"OpenAPI description", func(_ *testing.T, fx *fixture, _ *packageOptions) {
+			_ = os.Remove(filepath.Join(fx.root, "api", "openapi", "ruralz-control-v1.yaml"))
+		}, "ruralz-control-v1.yaml"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -247,51 +257,64 @@ func TestPackageInputErrors(t *testing.T) {
 	}
 }
 
-// TestPackageImage: the manifest records the image layout's index digest
-// and each platform's manifest digest in plan order; a release without an
-// image is refused, a development build, a pre-release included, may lack
-// one, and a layout that is not the plan's image is a finding.
-func TestPackageImage(t *testing.T) {
+// TestPackageImages: the manifest records each image layout's index digest
+// and each platform's manifest digest in plan order; a release without its
+// images is refused, a development build, a pre-release included, may lack
+// them, and a missing layout or one that is not the plan's image is a
+// finding.
+func TestPackageImages(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
-	img, err := readImage(fx.image)
-	if err != nil {
-		t.Fatal(err)
-	}
 	m, err := runPackage(t.Context(), fx.options(), fx.pkgDeps())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := images("0.1.0")[0].withDigests(img.Digest, img.Manifests)
-	if len(m.Images) != 1 || !slices.Equal(m.Images[0].Tags, want.Tags) || m.Images[0].Digest != want.Digest ||
-		!slices.Equal(m.Images[0].Manifests, want.Manifests) || m.Images[0].SBOM != "ruralzd_0.1.0_image.cdx.json" {
-		t.Errorf("image plan = %+v, want %+v", m.Images, want)
+	if len(m.Images) != 2 || m.Images[0].Digest == m.Images[1].Digest {
+		t.Fatalf("image plan = %+v, want two images", m.Images)
+	}
+	for i, spec := range imageSpecs() {
+		img, err := readImage(fx.layout(spec.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := images("0.1.0")[i].withDigests(img.Digest, img.Manifests)
+		if got := m.Images[i]; !slices.Equal(got.Tags, want.Tags) || got.Digest != want.Digest || !slices.Equal(got.Binaries, spec.Binaries) ||
+			!slices.Equal(got.Manifests, want.Manifests) || got.SBOM != spec.Name+"_0.1.0_image.cdx.json" {
+			t.Errorf("image plan = %+v, want %+v", got, want)
+		}
 	}
 
 	nf := newFixture(t, "0.1.0")
 	nf.image = ""
 	_, err = runPackage(t.Context(), nf.options(), nf.pkgDeps())
 	var noImage *findingsError
-	if !errors.As(err, &noImage) || !hasFinding(noImage.findings, "the release 0.1.0 has no image: build it with Docker") {
-		t.Errorf("0.1.0 without an image: %v, want a finding", err)
+	if !errors.As(err, &noImage) || !hasFinding(noImage.findings, "the release 0.1.0 has no images: build them with Docker") {
+		t.Errorf("0.1.0 without images: %v, want a finding", err)
 	}
 	for _, version := range []string{"0.0.0-dev", "0.1.0-rc.1"} {
 		dev := newFixture(t, version)
 		dev.image = ""
 		dm, err := runPackage(t.Context(), dev.options(), dev.pkgDeps())
-		if err != nil || dm.Images[0].recorded() || len(dm.Images[0].Manifests) != 0 || len(dm.Images[0].Tags) != 0 {
-			t.Errorf("the development build %s without an image: %+v, %v", version, dm, err)
+		if err != nil || len(dm.Images) != 2 || dm.imagesRecorded() || len(dm.Images[0].Manifests) != 0 || len(dm.Images[1].Tags) != 0 {
+			t.Errorf("the development build %s without images: %+v, %v", version, dm, err)
 		}
 	}
 
+	// Every layout is read, so one run names each problem.
 	bad := newFixture(t, "0.1.0")
-	bad.image = filepath.Join(t.TempDir(), "one")
-	writeImageLayout(t, bad.image, []*imageSpec{bad.fixtureImageSpec(t, "linux/arm64")})
+	one := bad.layout("ruralzd")
+	if err := os.RemoveAll(one); err != nil {
+		t.Fatal(err)
+	}
+	writeImageLayout(t, one, []*platformFixture{bad.platformFixture(t, imageSpecNamed(t, "ruralzd"), "linux/arm64")})
+	if err := os.RemoveAll(bad.layout("ruralz-control")); err != nil {
+		t.Fatal(err)
+	}
 	_, err = runPackage(t.Context(), bad.options(), bad.pkgDeps())
 	var fe *findingsError
-	if !errors.As(err, &fe) || !hasFinding(fe.findings, "holds the platforms [linux/arm64]") {
-		t.Errorf("a one-platform image: %v, want a finding", err)
+	if !errors.As(err, &fe) || !hasFinding(fe.findings, "holds the platforms [linux/arm64]") || !hasFinding(fe.findings, "ruralz-control: open ") {
+		t.Errorf("a one-platform image and a missing one: %v, want both findings", err)
 	}
-	writeFile(t, filepath.Join(bad.image, "index.json"), "not JSON")
+	writeFile(t, filepath.Join(one, "index.json"), "not JSON")
 	if _, err := runPackage(t.Context(), bad.options(), bad.pkgDeps()); !errors.As(err, &fe) || !hasFinding(fe.findings, "index.json") {
 		t.Errorf("an unreadable layout: %v, want a finding", err)
 	}

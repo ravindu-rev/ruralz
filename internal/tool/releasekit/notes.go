@@ -165,7 +165,11 @@ type notesInput struct {
 	Deprecations, Upgrades []noteItem
 	Schema   []string
 	Archives []artifact
+	Files    []fileAsset
 	Images   []imagePlan
+	// PDKs are the Plugin PDKs the release's CLI pins, such as "Rust
+	// `ruralz-pdk` 1.0.0".
+	PDKs []string
 }
 
 // classifyCommits sorts the commits of the range into the notes sections:
@@ -283,25 +287,32 @@ func renderNotes(in notesInput) string {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s/%s | %s |\n", a.archiveName(in.Version), a.OS, a.Arch, support)
 	}
+	files := ""
+	for _, f := range in.Files {
+		files += fmt.Sprintf("%s, %s, ", codeSpan(f.Name), f.Title)
+	}
 	b.WriteString("\nEach archive holds the binary, `LICENSE`, `NOTICE`, `README.md` and its own `THIRD_PARTY_LICENSES`; " +
 		"linux `ruralzd` archives add `deploy/systemd/`. Each archive's CycloneDX 1.7 SBOM is `<archive>.cdx.json`. " +
-		"`SHA256SUMS`, signed as `" + signatureName + "`, covers every other file of the release: the archives and their SBOMs, the image SBOM, " +
+		"`SHA256SUMS`, signed as `" + signatureName + "`, covers every other file of the release: the archives and their SBOMs, the image SBOMs, " +
 		"the JSON Schema files `ruralz-<apiVersion>-authoring.schema.json` and `ruralz-<apiVersion>-rendered.schema.json`, " +
-		"`" + manifestName + "`, which lists every archive's members and digests and the image digests, and `" + notesName + "`.\n\n")
+		files + "`" + manifestName + "`, which lists every archive's members and digests and the image digests, and `" + notesName + "`.\n\n")
 	for _, img := range in.Images {
 		digest := ""
 		if img.recorded() {
 			digest = fmt.Sprintf(" The image index is %s; its SBOM is %s.", codeSpan(img.Repository+"@"+img.Digest), codeSpan(img.SBOM))
 		}
 		if len(img.Tags) == 0 {
-			fmt.Fprintf(&b, "Image `%s`: no tag is published for a development build.%s\n", img.Repository, digest)
+			fmt.Fprintf(&b, "- Image `%s`: no tag is published for a development build.%s\n", img.Repository, digest)
 			continue
 		}
 		var tags []string
 		for _, t := range img.Tags {
 			tags = append(tags, "`"+img.Repository+":"+t+"`")
 		}
-		fmt.Fprintf(&b, "Image %s for %s; deployments should pin it by digest.%s\n", strings.Join(tags, " and "), strings.Join(img.Platforms, " and "), digest)
+		fmt.Fprintf(&b, "- Image %s for %s; deployments should pin it by digest.%s\n", strings.Join(tags, " and "), strings.Join(img.Platforms, " and "), digest)
+	}
+	if len(in.PDKs) > 0 {
+		fmt.Fprintf(&b, "\nPlugin PDKs, which `ruralz plugin init` of this release pins: %s.\n", strings.Join(in.PDKs, " and "))
 	}
 
 	for _, s := range []struct {
@@ -375,13 +386,14 @@ func writeVerification(b *strings.Builder, in notesInput) {
 	attest(archive, "")
 	attest(archive, sbomPredicate)
 	b.WriteString("   ```\n\n")
+	step := 3
 	for _, img := range in.Images {
 		if !img.recorded() {
-			b.WriteString("3. This build recorded no image.\n\n")
 			continue
 		}
 		ref := img.Repository + "@" + img.Digest
-		b.WriteString("3. Check the image by digest: its signature, then its provenance and SBOM attestations:\n\n")
+		fmt.Fprintf(b, "%d. Check the image `%s` by digest: its signature, then its provenance and SBOM attestations:\n\n", step, img.Repository)
+		step++
 		b.WriteString("   ```sh\n")
 		b.WriteString("   cosign verify " + ref + signer)
 		attest("oci://"+ref, "")
@@ -392,9 +404,12 @@ func writeVerification(b *strings.Builder, in notesInput) {
 		b.WriteString("   cosign verify " + ref + " " + cosign2Flag + signer)
 		b.WriteString("   ```\n\n")
 	}
+	if step == 3 {
+		b.WriteString("3. This build recorded no images.\n\n")
+	}
 	b.WriteString("macOS sets a quarantine flag on a file a browser downloads, which stops an unnotarized binary; " +
 		"Sigstore signs the release instead of Apple notarization. After the checks above, clear the flag from the unpacked binary with " +
-		"`xattr -d com.apple.quarantine ruralzd` (or `ruralz`). A download with `curl` never carries the flag.\n")
+		"`xattr -d com.apple.quarantine ruralz` (or `ruralzd` or `ruralz-control`). A download with `curl` never carries the flag.\n")
 }
 
 // schemaNotes summarizes the schema, Plugin ABI and Control Stream changes
@@ -504,7 +519,7 @@ func quoted(ss []string) []string {
 // tag it contains other than its own, as `releasekit next` reads it, or
 // root when there is none.
 func previousRelease(ctx context.Context, git gitRunner, dir, toCommit string) (string, error) {
-	tags, err := readReleaseTags(ctx, git, dir, toCommit)
+	tags, err := readReleaseTags(ctx, git, dir, "", toCommit)
 	if err != nil {
 		return "", err
 	}
@@ -542,7 +557,7 @@ func runNotes(ctx context.Context, o notesOptions, git gitRunner) error {
 	if err != nil {
 		return err
 	}
-	in := notesInput{Version: o.version, Commit: toCommit, Archives: artifacts(), Images: images(o.version)}
+	in := notesInput{Version: o.version, Commit: toCommit, Archives: artifacts(), Files: fileAssets(), Images: images(o.version)}
 	if o.manifest != "" {
 		m, err := readManifest(o.manifest)
 		if err != nil {
@@ -558,6 +573,9 @@ func runNotes(ctx context.Context, o notesOptions, git gitRunner) error {
 	}
 	classifyCommits(commits, &in)
 	if in.Schema, err = schemaNotes(ctx, git, o.root, fromCommit, toCommit); err != nil {
+		return err
+	}
+	if in.PDKs, err = pdkNotes(ctx, git, o.root, toCommit); err != nil {
 		return err
 	}
 	return os.WriteFile(o.out, []byte(renderNotes(in)), 0o600)

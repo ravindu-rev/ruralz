@@ -10,23 +10,28 @@
 # refs/heads/main, the ref of the release run, signs every artifact and
 # attestation, which is what verification checks, and running the
 # attestations in a reusable workflow reaches SLSA Build Level 3.
-#   Image     make release RELEASE_PART=image: the binaries with make
-#             build's flags (-s -w included), the notices, the ruralzd
-#             image for linux/amd64 and linux/arm64 pushed untagged by
-#             digest, and its cosign signature, which goes to the registry
-#             as an OCI referrer.
+#   Images    make release RELEASE_PART=image: the binaries with make
+#             build's flags (-s -w included), the notices, the ruralzd and
+#             ruralz-control images for linux/amd64 and linux/arm64 pushed
+#             untagged by digest, and their cosign signatures, which go to
+#             the registry as OCI referrers.
 #   Package   make release RELEASE_PART=package on the image job's dist/:
-#             the deterministic archives, the schema files,
-#             release-manifest.json with the image digests, every SBOM,
-#             NOTES.md, SHA256SUMS and its cosign bundle, audited before
-#             and after signing.
+#             the deterministic archives, the schema files and the OpenAPI
+#             description, release-manifest.json with the image digests,
+#             every SBOM, NOTES.md, SHA256SUMS and its cosign bundle,
+#             audited before and after signing.
 #   Attest    SLSA provenance and the CycloneDX SBOM of every archive and
-#             of the image, the image's pushed to the registry as OCI
-#             referrers.
+#             of every image that release-manifest.json records, the
+#             images' pushed to the registry as OCI referrers.
+#   PDKs      make release RELEASE_PART=pdk: the packages of the Go PDK and
+#             of the ruralz-pdk crate, audited, and crates.io's answer that
+#             it can take the crate. It publishes nothing: release.yml
+#             pushes the Go PDK's tag and publishes the crate.
 # The image and package jobs hold id-token: write for keyless signing, the
 # image job adds packages: write; the attest jobs hold id-token: write and
-# attestations: write, the image's adding packages: write. Only the
-# publish job of release.yml tags the image and publishes.
+# attestations: write, the images' adding packages: write; the pdk job
+# only reads. Only the publish job of release.yml tags the images and
+# publishes.
 name: release-build
 
 on:
@@ -37,12 +42,12 @@ on:
         type: string
         required: true
     outputs:
-      digest:
-        description: The image index digest, sha256:<64 hex>, pushed untagged
-        value: ${{ jobs.image.outputs.digest }}
       release-artifact:
-        description: The artifact holding the release directory
+        description: The artifact holding the release directory, whose release-manifest.json records the digest of every image, pushed untagged
         value: ${{ jobs.package.outputs.artifact }}
+      pdk-artifact:
+        description: The artifact holding the packages of the Plugin PDKs
+        value: ${{ jobs.pdk.outputs.artifact }}
 
 permissions:
   contents: read
@@ -52,15 +57,13 @@ permissions:
 
 jobs:
   image:
-    name: Image
+    name: Images
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
       packages: write
-    outputs:
-      digest: ${{ steps.digest.outputs.digest }}
     env:
       VERSION: ${{ inputs.version }}
     steps:
@@ -98,10 +101,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-      - name: Binaries, notices and the image, pushed untagged by digest and signed
+      - name: Binaries, notices and the images, pushed untagged by digest and signed
         run: make release RELEASE_PART=image
-      - id: digest
-        run: echo "digest=$(go run ./internal/tool/releasekit image -dir dist/image)" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dist-${{ inputs.version }}
@@ -122,7 +123,8 @@ jobs:
       id-token: write
     outputs:
       artifact: release-${{ inputs.version }}
-      archives: ${{ steps.archives.outputs.archives }}
+      archives: ${{ steps.artifacts.outputs.archives }}
+      images: ${{ steps.artifacts.outputs.images }}
     env:
       VERSION: ${{ inputs.version }}
     steps:
@@ -142,8 +144,15 @@ jobs:
         run: make release RELEASE_PART=package
       - name: The notes in the run summary
         run: cat dist/release/NOTES.md >>"$GITHUB_STEP_SUMMARY"
-      - id: archives
-        run: echo "archives=$(jq -c '[.archives[].name]' dist/release/release-manifest.json)" >>"$GITHUB_OUTPUT"
+      - id: artifacts
+        name: The archives and images to attest
+        run: |
+          archives=$(jq -c '[.archives[].name]' dist/release/release-manifest.json)
+          images=$(jq -c '[.images[] | {repository, digest, sbom}]' dist/release/release-manifest.json)
+          {
+            echo "archives=$archives"
+            echo "images=$images"
+          } >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ inputs.version }}
@@ -180,9 +189,13 @@ jobs:
           subject-path: ${{ runner.temp }}/release/${{ matrix.archive }}
           sbom-path: ${{ runner.temp }}/release/${{ matrix.archive }}.cdx.json
 
-  attest-image:
-    name: Attest the image
-    needs: [image, package]
+  attest-images:
+    name: Attest ${{ matrix.image.repository }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.package.outputs.images) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -203,13 +216,41 @@ jobs:
       - name: SLSA provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ghcr.io/ravindu-rev/ruralzd
-          subject-digest: ${{ needs.image.outputs.digest }}
+          subject-name: ${{ matrix.image.repository }}
+          subject-digest: ${{ matrix.image.digest }}
           push-to-registry: true
       - name: CycloneDX SBOM
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
-          subject-name: ghcr.io/ravindu-rev/ruralzd
-          subject-digest: ${{ needs.image.outputs.digest }}
-          sbom-path: ${{ runner.temp }}/release/ruralzd_${{ inputs.version }}_image.cdx.json
+          subject-name: ${{ matrix.image.repository }}
+          subject-digest: ${{ matrix.image.digest }}
+          sbom-path: ${{ runner.temp }}/release/${{ matrix.image.sbom }}
           push-to-registry: true
+
+  pdk:
+    name: Plugin PDKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact: release-pdk-${{ inputs.version }}
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Install the pinned Rust toolchain
+        working-directory: sdk/rust
+        run: rustup toolchain install
+      - name: Both packages, audited, and whether crates.io can take the crate
+        run: make release RELEASE_PART=pdk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-pdk-${{ inputs.version }}
+          path: dist/pdk/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true

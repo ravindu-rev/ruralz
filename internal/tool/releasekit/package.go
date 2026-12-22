@@ -20,7 +20,7 @@ import (
 // packageOptions are the flags of `releasekit package`.
 type packageOptions struct {
 	// root is the repository root: LICENSE, README.md, deploy/systemd/,
-	// api/schema/ and go.mod.
+	// api/ and go.mod.
 	root string
 	// dist holds <os>_<arch>/<binary> from `make build` and the dry run.
 	dist string
@@ -31,9 +31,9 @@ type packageOptions struct {
 	out string
 	// version and commit are the product version and full commit.
 	version, commit string
-	// image is the OCI layout of the image build, whose digests the
-	// manifest records; empty when the build made no image, which only a
-	// development build may lack.
+	// image holds the OCI layout of each image build, <image name>/, whose
+	// digests the manifest records; empty when the build made no image,
+	// which only a development build may lack.
 	image string
 }
 
@@ -63,14 +63,22 @@ type repoFiles struct {
 	systemd []member
 }
 
-// readRepoFiles reads LICENSE, README.md, NOTICE and deploy/systemd/.
-func readRepoFiles(root string) (repoFiles, error) {
+// readRepoLegal reads the repository's LICENSE and NOTICE alone, which the
+// PDK packages carry.
+func readRepoLegal(root string) (repoFiles, error) {
 	var r repoFiles
 	var err error
 	if r.license, err = os.ReadFile(filepath.Join(root, licenseMember)); err != nil { //nolint:gosec // A repository file under the root given on the command line.
 		return r, err
 	}
-	if r.notice, err = os.ReadFile(filepath.Join(root, noticeMember)); err != nil { //nolint:gosec // A repository file under the root given on the command line.
+	r.notice, err = os.ReadFile(filepath.Join(root, noticeMember)) //nolint:gosec // A repository file under the root given on the command line.
+	return r, err
+}
+
+// readRepoFiles reads LICENSE, README.md, NOTICE and deploy/systemd/.
+func readRepoFiles(root string) (repoFiles, error) {
+	r, err := readRepoLegal(root)
+	if err != nil {
 		return r, err
 	}
 	if r.readme, err = os.ReadFile(filepath.Join(root, readmeMember)); err != nil { //nolint:gosec // A repository file under the root given on the command line.
@@ -126,16 +134,16 @@ func archiveMembers(a artifact, binary, notice, thirdParty []byte, repo repoFile
 	return ms
 }
 
-// schemaSources lists the JSON Schema files under api/schema/ruralz/ as
-// (asset name, slash source path): api/schema/ruralz/<apiversion>/<view>.schema.json
-// ships as ruralz-<apiversion>-<view>.schema.json.
-func schemaSources(root string) ([][2]string, error) {
+// schemaSources lists the JSON Schema files under api/schema/ruralz/ by
+// asset name: api/schema/ruralz/<apiversion>/<view>.schema.json ships as
+// ruralz-<apiversion>-<view>.schema.json.
+func schemaSources(root string) ([]fileAsset, error) {
 	base := filepath.Join(root, "api", "schema", "ruralz")
 	versions, err := os.ReadDir(base)
 	if err != nil {
 		return nil, err
 	}
-	var out [][2]string
+	var out []fileAsset
 	for _, v := range versions {
 		if !v.IsDir() {
 			continue
@@ -149,24 +157,71 @@ func schemaSources(root string) ([][2]string, error) {
 			if !ok || !f.Type().IsRegular() {
 				continue
 			}
-			out = append(out, [2]string{
-				fmt.Sprintf("ruralz-%s-%s.schema.json", v.Name(), view),
-				path.Join("api/schema/ruralz", v.Name(), f.Name()),
+			out = append(out, fileAsset{
+				Name:   fmt.Sprintf("ruralz-%s-%s.schema.json", v.Name(), view),
+				Source: path.Join("api/schema/ruralz", v.Name(), f.Name()),
 			})
 		}
 	}
 	if len(out) == 0 {
 		return nil, errors.New("no JSON Schema under api/schema/ruralz")
 	}
-	slices.SortFunc(out, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+	slices.SortFunc(out, func(a, b fileAsset) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
+// packageAssets writes a byte copy of each asset's source into the release
+// directory and returns their manifest entries.
+func packageAssets(o packageOptions, assets []fileAsset) ([]assetInfo, error) {
+	var out []assetInfo
+	for _, a := range assets {
+		data, err := os.ReadFile(filepath.Join(o.root, filepath.FromSlash(a.Source)))
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(o.out, a.Name), data, 0o600); err != nil { //nolint:gosec // The asset name is one of fileAssets() or built from file names under api/schema/ruralz.
+			return nil, err
+		}
+		out = append(out, assetInfo{Name: a.Name, Source: a.Source, Size: int64(len(data)), SHA256: sha256Hex(data)})
+	}
+	return out, nil
+}
+
+// packageImages returns the image plan of the release with the digests of
+// the layouts below o.image, or without digests when the build made no
+// image, which a release is refused for.
+func packageImages(o packageOptions) ([]imagePlan, error) {
+	plans := images(o.version)
+	if o.image == "" {
+		if versionKind(o.version) == kindRelease {
+			return nil, &findingsError{[]string{fmt.Sprintf("the release %s has no images: build them with Docker (make release-dry-run builds them when Docker is present)", o.version)}}
+		}
+		return plans, nil
+	}
+	var findings []string
+	for i, s := range imageSpecs() {
+		img, ordered, err := layoutImage(filepath.Join(o.image, s.Name))
+		var fe *findingsError
+		switch {
+		case errors.As(err, &fe):
+			findings = append(findings, fe.findings...)
+		case err != nil:
+			return nil, err
+		default:
+			plans[i] = plans[i].withDigests(img.Digest, ordered)
+		}
+	}
+	if len(findings) > 0 {
+		return nil, &findingsError{findings}
+	}
+	return plans, nil
+}
+
 // runPackage builds the release directory: one deterministic archive per
-// artifact, the JSON Schema assets and release-manifest.json with the
-// image digests. A binary that breaks the release build rules is a
-// finding; nothing is packaged for it. A release without an image is
-// refused.
+// artifact, the JSON Schema files, the other file assets and
+// release-manifest.json with the image digests. A binary that breaks the
+// release build rules is a finding; nothing is packaged for it. A release
+// without its images is refused.
 func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest, error) {
 	if err := checkVersion(o.version); err != nil {
 		return nil, err
@@ -174,21 +229,12 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 	if err := checkCommit(o.commit); err != nil {
 		return nil, err
 	}
-	plans := images(o.version)
-	if o.image == "" {
-		if versionKind(o.version) == kindRelease {
-			return nil, &findingsError{[]string{fmt.Sprintf("the release %s has no image: build it with Docker (make release-dry-run builds it when Docker is present)", o.version)}}
-		}
-	} else {
-		img, ordered, err := layoutImage(o.image)
-		if err != nil {
-			return nil, err
-		}
-		plans[0] = plans[0].withDigests(img.Digest, ordered)
+	plans, err := packageImages(o)
+	if err != nil {
+		return nil, err
 	}
 	toolchain := d.toolchain
 	if toolchain == "" {
-		var err error
 		if toolchain, err = readToolchain(o.root); err != nil {
 			return nil, err
 		}
@@ -231,19 +277,15 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 		return nil, &findingsError{findings}
 	}
 
-	sources, err := schemaSources(o.root)
+	schemas, err := schemaSources(o.root)
 	if err != nil {
 		return nil, err
 	}
-	for _, s := range sources {
-		data, err := os.ReadFile(filepath.Join(o.root, filepath.FromSlash(s[1])))
-		if err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(filepath.Join(o.out, s[0]), data, 0o600); err != nil { //nolint:gosec // The asset name is built from file names under api/schema/ruralz.
-			return nil, err
-		}
-		m.Schemas = append(m.Schemas, schemaInfo{Name: s[0], Source: s[1], Size: int64(len(data)), SHA256: sha256Hex(data)})
+	if m.Schemas, err = packageAssets(o, schemas); err != nil {
+		return nil, err
+	}
+	if m.Files, err = packageAssets(o, fileAssets()); err != nil {
+		return nil, err
 	}
 
 	data, err := encodeManifest(m)

@@ -6,15 +6,18 @@
 // pipeline", "Release artifacts" and "Packaging and audit"), run by
 // release.yml, release-build.yml, `make release-dry-run` and `make release`:
 //
-//	releasekit next      [-C DIR] [-to REF] [-outputs FILE]
-//	releasekit image     -dir DIR [-metadata FILE]
-//	releasekit package   [-C DIR] -dist DIR -notices DIR -out DIR -version V -commit C [-image DIR]
-//	releasekit sbom      -manifest FILE -scans DIR
-//	releasekit notes     [-C DIR] -version V [-from REF] -to REF [-manifest FILE] -out FILE
-//	releasekit checksums -dir DIR
-//	releasekit verify    [-C DIR] -manifest FILE [-image DIR]
-//	releasekit latest    -version V [-api URL] [-repo OWNER/NAME]
-//	releasekit tag-image -version V -digest DIGEST [-check] [-repository REF] [-registry URL] [-api URL] [-repo OWNER/NAME]
+//	releasekit next          [-C DIR] [-to REF] [-outputs FILE]
+//	releasekit image         -dir DIR [-metadata FILE]
+//	releasekit package       [-C DIR] -dist DIR -notices DIR -out DIR -version V -commit C [-image DIR]
+//	releasekit sbom          -manifest FILE -scans DIR
+//	releasekit notes         [-C DIR] -version V [-from REF] -to REF [-manifest FILE] -out FILE
+//	releasekit checksums     -dir DIR
+//	releasekit verify        [-C DIR] -manifest FILE [-image DIR]
+//	releasekit latest        -version V [-api URL] [-repo OWNER/NAME]
+//	releasekit tag-image     -manifest FILE [-check] [-registry URL] [-api URL] [-repo OWNER/NAME]
+//	releasekit pdk-next      [-C DIR] [-to REF] [-outputs FILE]
+//	releasekit pdk-package   [-C DIR] -version V -commit C [-crate FILE] -out DIR
+//	releasekit publish-crate [-C DIR] -crate FILE [-check]
 //
 // next decides what a push of the commit -to to main releases, from the
 // Conventional Commits titles and footers of the non-merge commits since
@@ -34,7 +37,7 @@
 // released. A release tag of the version due on another commit is a
 // finding.
 //
-// image checks the OCI image layout the image build wrote (one image
+// image checks the OCI image layout one image's build wrote (one image
 // index holding one image manifest per platform of the image plan, every
 // blob matching its digest) and prints the index digest; with -metadata,
 // the build's metadata file (docker buildx --metadata-file) must name the
@@ -47,31 +50,34 @@
 // and README.md, NOTICE and THIRD_PARTY_LICENSES from depgate's -notices
 // directory and, for linux ruralzd, deploy/systemd/; then a byte copy of
 // each api/schema/ruralz/<apiVersion>/<view>.schema.json as
-// ruralz-<apiVersion>-<view>.schema.json, and release-manifest.json with
-// the image digests of the -image layout. It refuses a binary not built
-// with the release flags: the pinned toolchain without GOEXPERIMENT,
-// CGO_ENABLED=0, -trimpath, no build tags, -s -w, from the commit (and,
-// for a release, from a clean checkout of its tag); and a release without
-// an image.
+// ruralz-<apiVersion>-<view>.schema.json and of each other file asset, such
+// as ruralz-control-v1.openapi.yaml, and release-manifest.json with the
+// digests of each image's layout, -image/<image name>/. It refuses a
+// binary not built with the release flags: the pinned toolchain without
+// GOEXPERIMENT, CGO_ENABLED=0, -trimpath, no build tags, -s -w, from the
+// commit (and, for a release, from a clean checkout of its tag); and a
+// release without its images.
 //
 // sbom merges the CycloneDX 1.7 scans of each platform image,
-// -scans/<os>_<arch>.cdx.json as Syft writes them, into the image SBOM the
-// manifest names, beside the manifest: one document whose subject is the
-// image index and whose components are each platform image with its
-// packages.
+// -scans/<image name>/<os>_<arch>.cdx.json as Syft writes them, into the
+// SBOM the manifest names for each image, beside the manifest: one
+// document whose subject is the image index and whose components are each
+// platform image with its packages.
 //
 // notes writes the Markdown release notes of the commits -from..-to
 // (-from root for the first release; empty, the previous release of -to,
 // as next reads it, or root without one): artifacts with the image digests
-// of -manifest, features, fixes, performance, dependency updates,
+// of -manifest and the versions of the Plugin PDKs, features, fixes,
+// performance, dependency updates,
 // deprecations (Deprecated: footers), upgrade notes (breaking titles and
 // BREAKING CHANGE: footers), schema, Plugin ABI and Control Stream changes,
 // and verification steps.
 //
 // checksums writes SHA256SUMS (`sha256sum` format) over every other file
-// of the release directory (the archives and their SBOMs, the image SBOM,
-// the schema files, release-manifest.json and NOTES.md), once each file
-// the manifest records matches its SHA-256 and no other file is present.
+// of the release directory (the archives and their SBOMs, the image SBOMs,
+// the schema files and other file assets, release-manifest.json and
+// NOTES.md), once each file the manifest records matches its SHA-256 and
+// no other file is present.
 //
 // verify audits the release directory of -manifest against the manifest
 // and the repository (the ADR-0002 release audit of every archive): sizes
@@ -79,16 +85,47 @@
 // deploy/systemd/ equal to the repository's, NOTICE starting with the
 // repository NOTICE, THIRD_PARTY_LICENSES and the CycloneDX 1.7 SBOM
 // covering every module the binary links, each binary's release build,
-// the schema assets, SHA256SUMS, the notes, the image plan with the image
-// digests and, per platform, the image of the -image layout and its SBOM,
-// a Sigstore bundle when present, and no stray file.
+// the schema files and other file assets, SHA256SUMS, the notes, the image
+// plan with the image digests and, per platform, each image of the -image
+// layouts and its SBOM, a Sigstore bundle when present, and no stray file.
 //
 // latest prints whether the release V is at or above every published
 // release, the only case in which the publish job marks it latest.
-// tag-image tags the verified image index DIGEST in the registry X.Y.Z and,
-// when V is the newest published release of its line, X.Y, copying the
-// index unchanged; the immutable X.Y.Z tag must be absent or already name
-// DIGEST, so it is never pushed again. -check only checks that.
+// tag-image tags the digest of each image that -manifest records in the
+// registry X.Y.Z and, when the manifest's version is the newest published
+// release of its line, X.Y, copying the index unchanged; each immutable
+// X.Y.Z tag must be absent or already name the image's digest, so it is
+// never pushed again, and every image is checked before the first is
+// tagged. -check only checks that.
+//
+// pdk-next decides which Plugin PDKs the release of the commit -to
+// publishes, from the repository alone, so make supply-chain runs it on
+// every change. Each PDK has its own version: the constant Version of
+// sdk/go/pdk/version.go and the package version of sdk/rust/Cargo.toml. A
+// Go PDK version is due while no tag sdk/go/vX.Y.Z names it, a Rust one
+// once the previous release did not publish it. A PDK that differs from
+// what its version published, a version below a published one, one that is
+// no X.Y.Z and a Go module path of another major are findings. It writes
+// go-tag, the Go PDK tag to push or empty, like next writes its outputs.
+//
+// pdk-package packages both PDKs into an absent or empty -out without
+// publishing them: the Go PDK, the files Git holds below sdk/go, as the
+// module proxy tree -out/go, which GOPROXY=file://... serves, and the
+// crate that cargo package wrote. It audits both: members and bytes equal
+// to the repository's, the versions, the LICENSE, NOTICE and
+// THIRD_PARTY_LICENSES of each, no nested, vendored or replaced Go module,
+// no crate dependency outside crates.io, and the commit cargo recorded; a
+// release takes only what its commit holds. It prints the checksums that
+// go.sum and crates.io list.
+//
+// publish-crate publishes the audited -crate on crates.io unless it holds
+// that version already with the same content: it proves that cargo
+// packages the same bytes from sdk/rust, exchanges the GitHub Actions
+// identity of the job for a short-lived crates.io token (trusted
+// publishing), runs cargo publish, revokes the token and waits until
+// crates.io lists the version with the crate's checksum. A version that
+// crates.io holds with other content, one below a published version and a
+// crate crates.io does not know are findings. -check only checks that.
 //
 // The GitHub API root and repository come from GITHUB_API_URL and
 // GITHUB_REPOSITORY (-api and -repo override them), the token from GH_TOKEN
@@ -107,6 +144,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 )
 
@@ -121,7 +159,7 @@ func main() {
 // replace it.
 type environ struct {
 	getenv func(string) string
-	// client reaches the GitHub API and the image registry.
+	// client reaches the GitHub API, the image registry and crates.io.
 	client *http.Client
 }
 
@@ -147,7 +185,7 @@ func (e environ) github(api, repo string) (*github, error) {
 	return newGitHub(api, repo, e.token(), e.client)
 }
 
-const usage = "usage: releasekit next|image|package|sbom|notes|checksums|verify|latest|tag-image [flags]"
+const usage = "usage: releasekit next|image|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate [flags]"
 
 // run dispatches a subcommand and returns the exit status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environ) int {
@@ -166,6 +204,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	var imo imageOptions
 	var so sbomOptions
 	var to tagImageOptions
+	var pno pdkNextOptions
+	var ppo pdkPackageOptions
+	var pco publishCrateOptions
 	var dir, version, api, repo string
 	// required flags, in the order a missing one is reported.
 	type flagRef struct {
@@ -175,7 +216,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	var required []flagRef
 	need := func(refs ...flagRef) {
 		for _, r := range refs {
-			fs.StringVar(r.value, r.name, "", r.usage)
+			fs.StringVar(r.value, r.name, "", r.usage+" (required)")
 			required = append(required, r)
 		}
 	}
@@ -198,10 +239,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 			flagRef{"out", "release directory to create; absent or empty", &po.out},
 			flagRef{"version", "product version without the leading v", &po.version},
 			flagRef{"commit", "full commit the binaries were built from", &po.commit})
-		fs.StringVar(&po.image, "image", "", "OCI image layout of the image build, whose digests the manifest records; empty records no image, which only a development build may lack")
+		fs.StringVar(&po.image, "image", "", "OCI layouts of the image builds, <image name>/, whose digests the manifest records; empty records no images, which only a development build may lack")
 	case "sbom":
 		need(flagRef{"manifest", "release-manifest.json of the release directory", &so.manifest},
-			flagRef{"scans", "Syft's CycloneDX scan of each platform image: <os>_<arch>.cdx.json", &so.scans})
+			flagRef{"scans", "Syft's CycloneDX scan of each platform image: <image name>/<os>_<arch>.cdx.json", &so.scans})
 	case "checksums":
 		need(flagRef{"dir", "release directory", &dir})
 	case "notes":
@@ -214,17 +255,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	case "verify":
 		fs.StringVar(&root, "C", ".", "repository root")
 		need(flagRef{"manifest", "release-manifest.json of the release directory", &vo.manifest})
-		fs.StringVar(&vo.image, "image", "", "OCI image layout of the image the manifest records")
+		fs.StringVar(&vo.image, "image", "", "OCI layouts of the images the manifest records: <image name>/")
 	case "latest":
 		need(flagRef{"version", "the release, X.Y.Z", &version})
 		apiFlags()
 	case "tag-image":
-		need(flagRef{"version", "the published release, X.Y.Z", &to.version},
-			flagRef{"digest", "the verified image index digest, sha256:<64 hex>", &to.digest})
-		fs.BoolVar(&to.check, "check", false, "only check that the immutable X.Y.Z tag is absent or names the digest")
-		fs.StringVar(&to.repository, "repository", imageRegistry+"/ruralzd", "the image repository")
-		fs.StringVar(&to.registry, "registry", "", "registry API root; default https:// and the repository's host")
+		need(flagRef{"manifest", "release-manifest.json of the release directory, which records the verified image digests", &to.manifest})
+		fs.BoolVar(&to.check, "check", false, "only check that each immutable X.Y.Z tag is absent or names its image's digest")
+		fs.StringVar(&to.registry, "registry", "", "registry API root; default https:// and each repository's host")
 		apiFlags()
+	case "pdk-next":
+		fs.StringVar(&root, "C", ".", "repository root: a clone with its whole history and tags")
+		fs.StringVar(&pno.to, "to", "HEAD", "the commit to release")
+		fs.StringVar(&pno.outputs, "outputs", "", "append go-tag to this file ($GITHUB_OUTPUT); empty prints it")
+	case "pdk-package":
+		fs.StringVar(&root, "C", ".", "repository root")
+		need(flagRef{"version", "product version without the leading v", &ppo.version},
+			flagRef{"commit", "full commit the PDKs are packaged at", &ppo.commit},
+			flagRef{"out", "directory to create for the packages; absent or empty", &ppo.out})
+		fs.StringVar(&ppo.crate, "crate", "", "crate file that cargo package wrote; empty packages the Go PDK alone, which only a development build may")
+	case "publish-crate":
+		fs.StringVar(&root, "C", ".", "repository root: a clean checkout of the crate's commit")
+		need(flagRef{"crate", "audited crate file of pdk-package", &pco.crate})
+		fs.BoolVar(&pco.check, "check", false, "only check what crates.io holds; publish nothing")
 	default:
 		_, _ = fmt.Fprintf(stderr, "releasekit: unknown command %q\n%s\n", cmd, usage)
 		return 2
@@ -275,17 +328,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		m, err = runPackage(ctx, po, packageDeps{git: runGit, facts: readBuildFacts})
 		asFindings()
 		if err == nil && len(findings) == 0 {
-			image := "no image"
-			if m.Images[0].recorded() {
-				image = "image " + m.Images[0].Digest
+			recorded := "no images"
+			if m.imagesRecorded() {
+				var digests []string
+				for _, img := range m.Images {
+					digests = append(digests, img.Repository+"@"+img.Digest)
+				}
+				recorded = "the images " + strings.Join(digests, " and ")
 			}
-			_, _ = fmt.Fprintf(stdout, "releasekit: packaged %d archives and %d schema files of %s with %s into %s\n",
-				len(m.Archives), len(m.Schemas), po.version, image, po.out)
+			_, _ = fmt.Fprintf(stdout, "releasekit: packaged %d archives, %d schema files and %d other files of %s with %s into %s\n",
+				len(m.Archives), len(m.Schemas), len(m.Files), po.version, recorded, po.out)
 		}
 	case "sbom":
-		var name string
-		if name, err = runSBOM(so); err == nil {
-			_, _ = fmt.Fprintf(stdout, "releasekit: wrote the image SBOM %s\n", name)
+		var names []string
+		if names, err = runSBOM(so); err == nil {
+			_, _ = fmt.Fprintf(stdout, "releasekit: wrote the image SBOMs %s\n", strings.Join(names, " and "))
 		}
 		asFindings()
 	case "checksums":
@@ -313,6 +370,31 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		if err == nil {
 			findings, err = runTagImage(ctx, to, env.client, published, stdout)
 		}
+	case "pdk-next":
+		pno.root = root
+		var r pdkNextResult
+		if r, err = runPDKNext(ctx, pno, runGit); err == nil {
+			for _, line := range strings.Split(r.String(), "\n") {
+				_, _ = fmt.Fprintf(stdout, "releasekit: %s\n", line)
+			}
+			if pno.outputs == "" {
+				err = r.writeOutputs(stdout)
+			}
+		}
+		asFindings()
+	case "pdk-package":
+		ppo.root = root
+		var p pdkPackages
+		if p, err = runPDKPackage(ctx, ppo, runGit); err == nil {
+			_, _ = fmt.Fprintf(stdout, "releasekit: packaged %s %s, %s, go.mod %s\n", p.Module, p.ModuleVersion, p.Sum, p.ModSum)
+			if p.Crate != "" {
+				_, _ = fmt.Fprintf(stdout, "releasekit: packaged %s, sha256 %s\n", p.Crate, p.CrateSHA256)
+			}
+		}
+		asFindings()
+	case "publish-crate":
+		pco.root = root
+		findings, err = runPublishCrate(ctx, pco, crateDeps{getenv: env.getenv, client: env.client, cargo: runCargoCommand, wait: waitFor}, stdout)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "releasekit %s: %v\n", cmd, err)

@@ -39,10 +39,12 @@ type manifest struct {
 	Toolchain string `json:"toolchain"`
 	// Archives lists the archives in artifacts() order.
 	Archives []archiveInfo `json:"archives"`
-	// Schemas lists the JSON Schema assets by name.
-	Schemas []schemaInfo `json:"schemas"`
-	// Images is the container image plan the release workflow pushes,
-	// with the digests the image build recorded.
+	// Schemas lists the JSON Schema files by name, and Files the other
+	// file assets in fileAssets() order.
+	Schemas []assetInfo `json:"schemas"`
+	Files   []assetInfo `json:"files"`
+	// Images is the container image plan the release workflow pushes, in
+	// imageSpecs() order, with the digests the image build recorded.
 	Images []imagePlan `json:"images"`
 	// Checksums, Signature and Notes name the other files of the
 	// directory.
@@ -84,13 +86,23 @@ type entryInfo struct {
 	SHA256 string `json:"sha256"`
 }
 
-// schemaInfo is one JSON Schema asset: a byte copy of a file under
-// api/schema/.
-type schemaInfo struct {
+// assetInfo is one file asset: a byte copy of the repository file Source.
+type assetInfo struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
+}
+
+// imagesRecorded reports whether the build recorded the release's images:
+// it records all of them or, without Docker, none.
+func (m *manifest) imagesRecorded() bool {
+	for _, p := range m.Images {
+		if p.recorded() {
+			return true
+		}
+	}
+	return false
 }
 
 // sha256Hex is the hex SHA-256 of data.

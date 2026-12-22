@@ -121,19 +121,50 @@ func writeNotices(dir string, ts []target, results map[target]analysis, std stan
 	return nil
 }
 
-// writeCrateNotices writes the THIRD_PARTY_LICENSES and NOTICE of a PDK
-// package into dir, which must be absent or empty.
-func writeCrateNotices(dir string, res cargoResult, notice string) error {
+// packageNotices are the two notice files of a PDK package.
+type packageNotices struct {
+	thirdParty, notice string
+}
+
+// files are the notices by file name, THIRD_PARTY_LICENSES first.
+func (p packageNotices) files() [2]struct{ name, text string } {
+	return [2]struct{ name, text string }{{thirdPartyName, p.thirdParty}, {noticeName, p.notice}}
+}
+
+// write writes the notices into dir, which must be absent or empty.
+func (p packageNotices) write(dir string) error {
 	if err := emptyNoticesDir(dir); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, thirdPartyName), []byte(renderCrateThirdParty(res)), 0o600); err != nil {
-		return err
+	for _, f := range p.files() {
+		if err := os.WriteFile(filepath.Join(dir, f.name), []byte(f.text), 0o600); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(filepath.Join(dir, noticeName), []byte(renderCrateNotice(res, notice)), 0o600) //nolint:gosec // The notices directory is the -notices argument and the names are fixed.
+	return nil
+}
+
+// check compares the notices committed in a PDK's package directory with
+// p, byte for byte, and returns a finding for each that is missing or
+// stale.
+func (p packageNotices) check(dir string) ([]string, error) {
+	var out []string
+	for _, f := range p.files() {
+		name := filepath.Join(dir, f.name)
+		data, err := os.ReadFile(name) //nolint:gosec // The package directory is the -check argument and the names are fixed.
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			out = append(out, fmt.Sprintf("%s is missing: the published package carries it; `make generate` writes it", filepath.ToSlash(name)))
+		case err != nil:
+			return nil, err
+		case string(data) != f.text:
+			out = append(out, fmt.Sprintf("%s is stale: it is not what the gate writes; `make generate` rewrites it", filepath.ToSlash(name)))
+		}
+	}
+	return out, nil
 }
 
 // escapeModule escapes a module path or version for the module proxy
@@ -299,15 +330,38 @@ func renderCrateThirdParty(res cargoResult) string {
 	b.WriteString("dev-dependencies and what only they reach, which never ship. Each section\n")
 	b.WriteString("names a component, its license and where its source is available, then\n")
 	b.WriteString("reproduces its license texts.\n\n")
+	writePackageComponents(&b, res.crates)
+	return b.String()
+}
+
+// writePackageComponents appends the component list of a PDK package and
+// the section of each component.
+func writePackageComponents(b *strings.Builder, components []moduleNotice) {
 	b.WriteString("Components:\n")
-	if len(res.crates) == 0 {
+	if len(components) == 0 {
 		b.WriteString("  None.\n")
 	}
-	writeComponentList(&b, res.crates)
-	writeMPLStatement(&b, res.crates)
-	for _, m := range res.crates {
-		writeSection(&b, m)
+	writeComponentList(b, components)
+	writeMPLStatement(b, components)
+	for _, m := range components {
+		writeSection(b, m)
 	}
+}
+
+// renderModuleThirdParty renders the THIRD_PARTY_LICENSES of a Go PDK:
+// each third-party module its packages link by path, with where its source
+// is available and its license and patent texts.
+func renderModuleThirdParty(res goModuleResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "THIRD_PARTY_LICENSES for %s\n\n", res.title)
+	fmt.Fprintf(&b, "%s is licensed under the Apache License,\n", res.title)
+	b.WriteString("Version 2.0 (see LICENSE and NOTICE). A Plugin built with it links the\n")
+	b.WriteString("third-party Go modules listed below, as `go list -deps -test=false` reports\n")
+	fmt.Fprintf(&b, "them for %s/%s, and the standard library of the toolchain that builds the\n", pluginOS, pluginArch)
+	b.WriteString("Plugin, which this module does not contain. Each section names a component,\n")
+	b.WriteString("its license and where its source is available, then reproduces its license\n")
+	b.WriteString("texts.\n\n")
+	writePackageComponents(&b, res.modules)
 	return b.String()
 }
 
@@ -368,6 +422,16 @@ func renderNotice(t target, notice string, modules, console []moduleNotice) stri
 			"the embedded Ruralz Console, and the license elections, follow.\n"
 	}
 	return withThirdPartyNotices(notice, intro, slices.Concat(modules, console))
+}
+
+// renderModuleNotice renders a Go PDK's NOTICE: the repository NOTICE, then
+// the NOTICE texts of the modules its packages link and the license
+// elections.
+func renderModuleNotice(res goModuleResult, notice string) string {
+	intro := fmt.Sprintf("A Plugin built with %s includes\n", res.title) +
+		"third-party software; THIRD_PARTY_LICENSES holds the licenses. The notices of\n" +
+		"the modules it links and the license elections follow.\n"
+	return withThirdPartyNotices(notice, intro, res.modules)
 }
 
 // renderCrateNotice renders a PDK package's NOTICE: the repository NOTICE,

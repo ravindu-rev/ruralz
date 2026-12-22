@@ -450,7 +450,7 @@ A per-request canary pairs two `plugin` Policies in separate slots with `when` e
 
 ## SDK matrix
 
-Each PDK exports the four required functions, so a Plugin author exports only the Phases of `spec.phases`; wraps every Host Function in a typed call that returns its value and its error, a Go `(value, error)` and a Rust `Result`, the error carrying the ABI's `Err` constant; generates its constants from the `ruralz.plugin.v1` proto package; zeroes every buffer that held host data; and MUST pass the ABI conformance suite. PDKs are Apache-2.0 under `sdk/`; the TypeScript and C# names are proposals.
+Each PDK exports the four required functions, so a Plugin author exports only the Phases of `spec.phases`; wraps every Host Function in a typed call that returns its value and its error, a Go `(value, error)` and a Rust `Result`, the error carrying the ABI's `Err` constant; generates its constants from the `ruralz.plugin.v1` proto package; zeroes every buffer that held host data; and MUST pass the ABI conformance suite. PDKs are Apache-2.0 under `sdk/`, each published on a version of its own ([Publishing the PDKs](../engineering/04-release-versioning-and-compatibility.md#publishing-the-pdks)); the TypeScript and C# names are proposals.
 
 | Language | Toolchain target | PDK | Phases | Milestone | Notes |
 |---|---|---|---|---|---|

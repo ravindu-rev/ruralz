@@ -131,21 +131,31 @@ func TestEscapeMarkdown(t *testing.T) {
 	}
 }
 
-// sampleIndex and sampleManifests are the image digests of the sample
-// notes.
-const sampleIndex = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+// sampleIndex and sampleControlIndex are the index digests of the sample
+// notes' images.
+const (
+	sampleIndex        = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	sampleControlIndex = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+)
 
 func sampleImages(version string) []imagePlan {
-	return []imagePlan{images(version)[0].withDigests(sampleIndex, []platformManifest{
-		{Platform: "linux/amd64", Digest: "sha256:" + strings.Repeat("b", 64)},
-		{Platform: "linux/arm64", Digest: "sha256:" + strings.Repeat("c", 64)},
-	})}
+	plans := images(version)
+	for i, digests := range [][3]string{
+		{sampleIndex, "b", "c"}, {sampleControlIndex, "e", "f"},
+	} {
+		plans[i] = plans[i].withDigests(digests[0], []platformManifest{
+			{Platform: "linux/amd64", Digest: "sha256:" + strings.Repeat(digests[1], 64)},
+			{Platform: "linux/arm64", Digest: "sha256:" + strings.Repeat(digests[2], 64)},
+		})
+	}
+	return plans
 }
 
 func sampleNotes(version string) notesInput {
 	return notesInput{
 		Version: version, Commit: fixtureCommit, From: "v0.0.9",
-		Archives: artifacts(), Images: sampleImages(version),
+		Archives: artifacts(), Files: fileAssets(), Images: sampleImages(version),
+		PDKs:     []string{"Go `github.com/ravindu-rev/ruralz/sdk/go` v1.2.0", "Rust `ruralz-pdk` 1.1.0"},
 		Features: []noteItem{{Scope: "cli", Text: "add the version command", Hash: fixtureCommit}},
 		Schema:   []string{"`ruralz/v1alpha1`: no schema changes."},
 	}
@@ -175,8 +185,13 @@ func TestRenderNotes(t *testing.T) {
 		"Release 0.1.0 of Ruralz, built from commit [`0123456789ab`]",
 		"changes since `v0.0.9`",
 		"| `ruralzd_0.1.0_darwin_arm64.tar.gz` | darwin/arm64 | Development only |",
+		"| `ruralz-control_0.1.0_linux_arm64.tar.gz` | linux/arm64 | Production |",
+		"| `ruralz-control_0.1.0_darwin_amd64.tar.gz` | darwin/amd64 | Development only |",
 		"| `ruralz_0.1.0_windows_amd64.zip` | windows/amd64 | Production |",
-		"Image `ghcr.io/ravindu-rev/ruralzd:0.1.0` and `ghcr.io/ravindu-rev/ruralzd:0.1` for linux/amd64 and linux/arm64; deployments should pin it by digest.",
+		"- Image `ghcr.io/ravindu-rev/ruralzd:0.1.0` and `ghcr.io/ravindu-rev/ruralzd:0.1` for linux/amd64 and linux/arm64; deployments should pin it by digest.",
+		"- Image `ghcr.io/ravindu-rev/ruralz-control:0.1.0` and `ghcr.io/ravindu-rev/ruralz-control:0.1` for linux/amd64 and linux/arm64; deployments should pin it by digest.",
+		"`ruralz-control-v1.openapi.yaml`, the OpenAPI 3.1 description of `/api/v1/`, `release-manifest.json`",
+		"\nPlugin PDKs, which `ruralz plugin init` of this release pins: Go `github.com/ravindu-rev/ruralz/sdk/go` v1.2.0 and Rust `ruralz-pdk` 1.1.0.\n",
 		"- **cli:** add the version command ([`0123456789ab`](https://github.com/ravindu-rev/ruralz/commit/" + fixtureCommit + "))",
 		"## Fixes\n\nNone.\n",
 		"- `ruralz/v1alpha1`: no schema changes.",
@@ -188,13 +203,19 @@ func TestRenderNotes(t *testing.T) {
 		"sha256sum --ignore-missing -c SHA256SUMS",
 		"`release-manifest.json`, which lists every archive's members and digests and the image digests, and `NOTES.md`.",
 		"The image index is `ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + "`; its SBOM is `ruralzd_0.1.0_image.cdx.json`.",
+		"The image index is `ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex + "`; its SBOM is `ruralz-control_0.1.0_image.cdx.json`.",
+		"\n3. Check the image `ghcr.io/ravindu-rev/ruralzd` by digest: its signature, then its provenance and SBOM attestations:\n",
+		"\n4. Check the image `ghcr.io/ravindu-rev/ruralz-control` by digest: its signature, then its provenance and SBOM attestations:\n",
 		"cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json --new-bundle-format \\\n",
 		"gh attestation verify ruralzd_0.1.0_linux_amd64.tar.gz --repo ravindu-rev/ruralz \\\n     --signer-workflow ravindu-rev/ruralz/.github/workflows/release-build.yml\n",
 		"--signer-workflow ravindu-rev/ruralz/.github/workflows/release-build.yml \\\n     --predicate-type https://cyclonedx.org/bom\n",
 		"cosign verify ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + " \\\n",
 		"cosign verify ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + " --new-bundle-format \\\n",
 		"gh attestation verify oci://ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + " --repo ravindu-rev/ruralz",
-		"xattr -d com.apple.quarantine ruralzd",
+		"cosign verify ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex + " \\\n",
+		"cosign verify ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex + " --new-bundle-format \\\n",
+		"gh attestation verify oci://ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex + " --repo ravindu-rev/ruralz",
+		"`xattr -d com.apple.quarantine ruralz` (or `ruralzd` or `ruralz-control`)",
 		"A download with `curl` never carries the flag.",
 	} {
 		if !strings.Contains(got, want) {
@@ -223,12 +244,13 @@ func TestRenderNotesKinds(t *testing.T) {
 			t.Errorf("development notes of %s:\n%s", version, dev)
 		}
 	}
-	// A dry run without Docker records no image, so the notes give no
+	// A dry run without Docker records no images, so the notes give no
 	// image digest to verify.
 	bare := sampleNotes("0.0.0-dev")
 	bare.Images = images("0.0.0-dev")
-	if got := renderNotes(bare); !strings.Contains(got, "3. This build recorded no image.") || strings.Contains(got, "cosign verify ghcr.io") {
-		t.Errorf("notes without an image:\n%s", got)
+	bare.PDKs = nil
+	if got := renderNotes(bare); !strings.Contains(got, "3. This build recorded no images.") || strings.Contains(got, "cosign verify ghcr.io") || strings.Contains(got, "PDK") {
+		t.Errorf("notes without images and PDKs:\n%s", got)
 	}
 }
 
@@ -440,6 +462,7 @@ func TestRunNotesManifest(t *testing.T) {
 	got := string(readBack(t, out))
 	for _, want := range []string{
 		"cosign verify ghcr.io/ravindu-rev/ruralzd@" + sampleIndex,
+		"cosign verify ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex,
 		"The image index is `ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + "`",
 		"Image `ghcr.io/ravindu-rev/ruralzd:0.2.0` and `ghcr.io/ravindu-rev/ruralzd:0.2` for",
 	} {

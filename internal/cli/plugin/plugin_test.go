@@ -6,11 +6,18 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,15 +104,19 @@ func project(phases, caps string) string {
 }
 
 // TestInit writes each language's scaffold, whose plugin.yaml loads and
-// whose PDK pin is this CLI's.
+// whose PDK pin is this CLI's: go.mod and the checksums of go.sum for Go,
+// which build without go mod tidy, and an exact requirement for Rust, which
+// no newer crate satisfies.
 func TestInit(t *testing.T) {
+	const module = "github.com/ravindu-rev/ruralz/sdk/go "
 	for _, tc := range []struct {
 		language, pin, pinned string
 	}{
-		{language: "go", pin: "go.mod", pinned: "github.com/ravindu-rev/ruralz/sdk/go " + GoPDKVersion},
-		{language: "rust", pin: "Cargo.toml", pinned: `version = "` + RustPDKVersion + `"`},
+		{language: "go", pin: "go.mod", pinned: "require " + module + GoPDKVersion + "\n"},
+		{language: "go", pin: "go.sum", pinned: module + GoPDKVersion + " " + goPDKSum + "\n" + module + GoPDKVersion + "/go.mod " + goPDKModSum + "\n"},
+		{language: "rust", pin: "Cargo.toml", pinned: `ruralz-pdk = { version = "=` + RustPDKVersion + `"`},
 	} {
-		t.Run(tc.language, func(t *testing.T) {
+		t.Run(tc.language+" "+tc.pin, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			r := execute(t, Options{}, nil, "plugin", "init", "geo-block", "--language", tc.language)
 			if r.code != command.ExitOK {
@@ -172,6 +183,52 @@ func TestPDKVersionsMatchTheSDK(t *testing.T) {
 	toolchain, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "rust", "rust-toolchain.toml"))
 	if err != nil || !strings.Contains(string(toolchain), `channel = "`+rustToolchain+`"`) {
 		t.Errorf("sdk/rust/rust-toolchain.toml does not pin %s (%v)", rustToolchain, err)
+	}
+}
+
+// TestPDKSumsMatchTheSDK holds the checksums of init's go.sum to sdk/go,
+// whose files at the tag sdk/go/<GoPDKVersion> are the module
+// (docs/engineering/04-release-versioning-and-compatibility.md "Publishing
+// the PDKs"): any change to the PDK, its tests and legal texts included,
+// is another module, so it needs new checksums here and, once GoPDKVersion
+// is published, a new version.
+func TestPDKSumsMatchTheSDK(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := filepath.Join("..", "..", "..")
+	out, err := exec.CommandContext(t.Context(), "git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "sdk/go").Output() //nolint:gosec // G204: git on this checkout.
+	if err != nil {
+		t.Skipf("no Git checkout, which names the module's files: %v", err)
+	}
+	files := map[string][]byte{}
+	for _, file := range strings.Split(string(out), "\x00") {
+		rel, ok := strings.CutPrefix(file, "sdk/go/")
+		if !ok {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file))) //nolint:gosec // G304: a file Git lists in this checkout.
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // Deleted, not yet committed.
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[rel] = data
+	}
+	// The h1 checksum hashes one line "<hex sha256>  <name>" per file, by
+	// name.
+	h1 := func(prefix string, names ...string) string {
+		h := sha256.New()
+		slices.Sort(names)
+		for _, name := range names {
+			_, _ = fmt.Fprintf(h, "%x  %s\n", sha256.Sum256(files[name]), prefix+name)
+		}
+		return "h1:" + base64.StdEncoding.EncodeToString(h.Sum(nil))
+	}
+	sum := h1("github.com/ravindu-rev/ruralz/sdk/go@"+GoPDKVersion+"/", slices.Collect(maps.Keys(files))...)
+	if modSum := h1("", "go.mod"); sum != goPDKSum || modSum != goPDKModSum {
+		t.Errorf("sdk/go is another module than %s, whose checksums init writes; set in plugin.go\n\tgoPDKSum    = %q\n\tgoPDKModSum = %q\nand raise pdk.Version and GoPDKVersion when that version is published", GoPDKVersion, sum, modSum)
 	}
 }
 

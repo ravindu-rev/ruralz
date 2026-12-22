@@ -28,11 +28,12 @@ func fixtureTime() time.Time { return time.Date(2026, 10, 1, 12, 30, 45, 0, time
 // fixtureNotice is the fixture repository's NOTICE.
 const fixtureNotice = "Ruralz\nCopyright 2026 Revington\n"
 
-// fixture is a repository root, build output, notices and an image layout
+// fixture is a repository root, build output, notices and the image layouts
 // for package, with a stub git and stub build facts.
 type fixture struct {
 	root, dist, notices, out string
-	// image is the OCI layout of the fixture image; empty packages none.
+	// image holds the OCI layout of each fixture image, <image name>/;
+	// empty packages none.
 	image   string
 	version string
 	// deps are the modules every fake binary links.
@@ -103,6 +104,7 @@ func newFixture(t *testing.T, version string) *fixture {
 		"deploy/systemd/ruralzd.sysusers": "u ruralz - \"Ruralz Gateway\" /var/lib/ruralz\n",
 		"api/schema/ruralz/v1alpha1/authoring.schema.json": `{"title":"authoring"}` + "\n",
 		"api/schema/ruralz/v1alpha1/rendered.schema.json":  `{"title":"rendered"}` + "\n",
+		"api/openapi/ruralz-control-v1.yaml":               "openapi: 3.1.0\n",
 	}
 	for name, content := range files {
 		writeFile(t, filepath.Join(fx.root, filepath.FromSlash(name)), content)
@@ -112,9 +114,12 @@ func newFixture(t *testing.T, version string) *fixture {
 		writeFile(t, filepath.Join(fx.notices, a.target(), noticeMember), fixtureNotice+"\nThird-party notices\n")
 		writeFile(t, filepath.Join(fx.notices, a.target(), thirdPartyMember), thirdPartyText("go1.27.3", fx.deps))
 	}
-	fx.writeImage(t, nil)
+	fx.writeImages(t, "", nil)
 	return fx
 }
+
+// layout is the OCI layout of the fixture image name.
+func (fx *fixture) layout(name string) string { return filepath.Join(fx.image, name) }
 
 // stubGit answers the commit time of fixtureCommit and fails otherwise.
 func stubGit(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -181,7 +186,7 @@ func sbomFor(deps []*debug.Module) string {
 }
 
 // release builds a complete release directory in the order of make
-// release-dry-run: package, an SBOM per archive, the image SBOM merged
+// release-dry-run: package, an SBOM per archive, each image's SBOM merged
 // from a scan per platform image, the notes, then SHA256SUMS.
 func (fx *fixture) release(t *testing.T) *manifest {
 	t.Helper()
@@ -192,7 +197,7 @@ func (fx *fixture) release(t *testing.T) *manifest {
 	for _, a := range m.Archives {
 		writeFile(t, filepath.Join(fx.out, a.SBOM), sbomFor(fx.deps))
 	}
-	if m.Images[0].recorded() {
+	if m.imagesRecorded() {
 		if _, err := runSBOM(sbomOptions{manifest: filepath.Join(fx.out, manifestName), scans: fx.writeScans(t, m)}); err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +210,7 @@ func (fx *fixture) release(t *testing.T) *manifest {
 	return m
 }
 
-// verify audits the fixture's release directory and image.
+// verify audits the fixture's release directory and images.
 func (fx *fixture) verify(t *testing.T) []string {
 	t.Helper()
 	findings, err := runVerify(verifyOptions{root: fx.root, manifest: filepath.Join(fx.out, manifestName), image: fx.image}, verifyDeps{facts: fx.facts()})

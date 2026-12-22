@@ -21,10 +21,10 @@ import (
 // sbomOptions are the flags of `releasekit sbom`.
 type sbomOptions struct {
 	// manifest is the release directory's release-manifest.json, whose
-	// image plan names the image SBOM and the digests.
+	// image plan names each image SBOM and the digests.
 	manifest string
 	// scans holds Syft's CycloneDX scan of each platform image as
-	// <os>_<arch>.cdx.json.
+	// <image name>/<os>_<arch>.cdx.json.
 	scans string
 }
 
@@ -34,8 +34,8 @@ const maxSBOMBytes = 64 << 20
 // indexRef is the bom-ref of the image SBOM's subject, the image index.
 const indexRef = "image-index"
 
-// scanName is the file of a platform's scan below the scans directory:
-// linux/amd64 is linux_amd64.cdx.json.
+// scanName is the file of a platform's scan in its image's directory of
+// scans: linux/amd64 is linux_amd64.cdx.json.
 func scanName(platform string) string {
 	return strings.ReplaceAll(platform, "/", "_") + sbomSuffix
 }
@@ -131,9 +131,9 @@ type platformScan struct {
 	doc              map[string]any
 }
 
-// readScan reads a platform's scan and checks that Syft scanned that
-// platform's image: CycloneDX 1.7 whose subject is the platform manifest
-// digest.
+// readScan reads a platform's scan from its image's directory of scans and
+// checks that Syft scanned that platform's image: CycloneDX 1.7 whose
+// subject is the platform manifest digest.
 func readScan(dir string, m platformManifest) (platformScan, []string, error) {
 	file := filepath.Join(dir, scanName(m.Platform))
 	var doc map[string]any
@@ -237,51 +237,79 @@ func mergeImageSBOM(plan imagePlan, commitTime string, scans []platformScan) map
 	}
 }
 
-// runSBOM merges the platform scans into the image SBOM beside the
-// manifest and returns its name. A manifest without an image, a missing
-// scan or a scan of another image is a finding.
-func runSBOM(o sbomOptions) (string, error) {
+// runSBOM merges the platform scans of every image into its image SBOM
+// beside the manifest and returns the SBOMs' names. A manifest without the
+// images, a missing scan or a scan of another image is a finding.
+func runSBOM(o sbomOptions) ([]string, error) {
 	m, _, err := loadManifest(o.manifest)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if len(m.Images) != 1 || !m.Images[0].recorded() {
-		return "", &findingsError{[]string{fmt.Sprintf("%s records no image, so there is no image SBOM to write", o.manifest)}}
+	specs := imageSpecs()
+	if !m.imagesRecorded() || len(m.Images) != len(specs) {
+		return nil, &findingsError{[]string{fmt.Sprintf("%s records no images, so there is no image SBOM to write", o.manifest)}}
 	}
-	plan := m.Images[0]
-	if want := imageSBOMName(m.Version); plan.SBOM != want || !baseName(plan.SBOM) {
-		return "", &findingsError{[]string{fmt.Sprintf("%s names the image SBOM %q, want %q", o.manifest, plan.SBOM, want)}}
+	type document struct {
+		name string
+		data []byte
 	}
 	var findings []string
-	var scans []platformScan
-	for _, pm := range plan.Manifests {
-		s, problems, err := readScan(o.scans, pm)
-		if err != nil {
-			return "", err
+	var docs []document
+	for i, plan := range m.Images {
+		spec := specs[i]
+		if want := spec.sbomName(m.Version); plan.SBOM != want || !baseName(plan.SBOM) {
+			findings = append(findings, fmt.Sprintf("%s names the image SBOM %q, want %q", o.manifest, plan.SBOM, want))
+			continue
 		}
-		findings = append(findings, problems...)
-		scans = append(scans, s)
-	}
-	if len(plan.Manifests) == 0 {
-		findings = append(findings, fmt.Sprintf("%s lists no platform manifest of the image", o.manifest))
+		if len(plan.Manifests) == 0 {
+			findings = append(findings, fmt.Sprintf("%s lists no platform manifest of the image %s", o.manifest, plan.Repository))
+			continue
+		}
+		var scans []platformScan
+		read := len(findings)
+		for _, pm := range plan.Manifests {
+			s, problems, err := readScan(filepath.Join(o.scans, spec.Name), pm)
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range problems {
+				findings = append(findings, spec.Name+": "+p)
+			}
+			scans = append(scans, s)
+		}
+		if len(findings) > read {
+			continue
+		}
+		data, err := json.MarshalIndent(mergeImageSBOM(plan, m.CommitTime, scans), "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		docs = append(docs, document{name: plan.SBOM, data: append(data, '\n')})
 	}
 	if len(findings) > 0 {
-		return "", &findingsError{findings}
+		return nil, &findingsError{findings}
 	}
-	data, err := json.MarshalIndent(mergeImageSBOM(plan, m.CommitTime, scans), "", "  ")
-	if err != nil {
-		return "", err
+	var names []string
+	for _, d := range docs {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(o.manifest), d.name), d.data, 0o600); err != nil {
+			return nil, err
+		}
+		names = append(names, d.name)
 	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(o.manifest), plan.SBOM), append(data, '\n'), 0o600); err != nil {
-		return "", err
-	}
-	return plan.SBOM, nil
+	return names, nil
+}
+
+// linkedBinary is one released binary of a platform image and its build
+// information, nil when the audit could not read it.
+type linkedBinary struct {
+	name string
+	info *buildinfo.BuildInfo
 }
 
 // imageSBOMProblems audits the image SBOM: CycloneDX 1.7 whose subject is
 // the image index, with one container component per platform image, in
-// plan order, each naming every module that platform's ruralzd links.
-func imageSBOMProblems(file string, plan imagePlan, infos map[string]*buildinfo.BuildInfo) ([]string, error) {
+// plan order, each naming every module that the platform's binaries link.
+func imageSBOMProblems(file string, plan imagePlan, linked map[string][]linkedBinary) ([]string, error) {
 	name := filepath.Base(file)
 	var doc struct {
 		BOMFormat   string `json:"bomFormat"`
@@ -326,15 +354,16 @@ func imageSBOMProblems(file string, plan imagePlan, infos map[string]*buildinfo.
 			out = append(out, fmt.Sprintf("image SBOM %s: component %d is the %s %s %s, want the %s image %s %s", name, i, c.Type, c.Name, c.Version, pm.Platform, plan.Repository, pm.Digest))
 			continue
 		}
-		bi := infos[pm.Platform]
-		if bi == nil {
-			continue
-		}
 		purls := map[string]bool{}
 		collectPurls(c.Components, purls)
-		for _, d := range bi.Deps {
-			if !hasModule(purls, d) {
-				out = append(out, fmt.Sprintf("image SBOM %s: the %s image lacks %s %s, which its ruralzd links", name, pm.Platform, d.Path, d.Version))
+		for _, b := range linked[pm.Platform] {
+			if b.info == nil {
+				continue
+			}
+			for _, d := range b.info.Deps {
+				if !hasModule(purls, d) {
+					out = append(out, fmt.Sprintf("image SBOM %s: the %s image lacks %s %s, which its %s links", name, pm.Platform, d.Path, d.Version, b.name))
+				}
 			}
 		}
 	}

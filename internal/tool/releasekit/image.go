@@ -12,7 +12,8 @@ import (
 
 // imageOptions are the flags of `releasekit image`.
 type imageOptions struct {
-	// dir is the OCI image layout the image build wrote (dist/image/).
+	// dir is the OCI image layout the image's build wrote, such as
+	// dist/image/ruralzd/.
 	dir string
 	// metadata is the build's metadata file (docker buildx
 	// --metadata-file) when the build also pushed the image.
@@ -45,13 +46,14 @@ func layoutImage(dir string) (*ociImage, []platformManifest, error) {
 	return img, ordered, nil
 }
 
-// runImage checks the image step's output (docs/engineering/04-release-versioning-and-compatibility.md,
-// "Packaging and audit", step 2) and returns the image index digest: the
-// layout holds one image index of one image manifest per platform, whose
-// manifest, configuration and layers each match their descriptor, and,
-// when the build also pushed the image, the index digest its metadata
-// file records is the layout's, so the image the audit reads is the one in
-// the registry.
+// runImage checks the image step's output for one image
+// (docs/engineering/04-release-versioning-and-compatibility.md, "Packaging
+// and audit", step 2) and returns its image index digest: the layout holds
+// one image index of one image manifest per platform, whose manifest,
+// configuration and layers each match their descriptor, and, when the
+// build also pushed the image, the index digest its metadata file records
+// is the layout's, so the image the audit reads is the one in the
+// registry.
 func runImage(o imageOptions) (string, error) {
 	img, manifests, err := layoutImage(o.dir)
 	if err != nil {

@@ -106,6 +106,7 @@ func run(root, allowlist string, cv catalogView) ([]finding, error) {
 	for _, check := range []func(*repo) ([]finding, error){
 		checkGo,
 		checkLicenseHeaders,
+		checkPDKs,
 		func(r *repo) ([]finding, error) { return checkNoLicense(r, allow) },
 		func(*repo) ([]finding, error) { return checkCatalog(cv), nil },
 		func(r *repo) ([]finding, error) { return checkObservabilityDoc(r, cv) },

@@ -25,7 +25,7 @@ func TestRunUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{nil, "usage: releasekit next|image|package|sbom|notes|checksums|verify|latest|tag-image"},
+		{nil, "usage: releasekit next|image|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate"},
 		{[]string{"publish"}, `unknown command "publish"`},
 		{[]string{"next", "extra"}, "unexpected arguments"},
 		{[]string{"next", "-bogus"}, "flag provided but not defined: -bogus"},
@@ -43,8 +43,8 @@ func TestRunUsage(t *testing.T) {
 		{[]string{"latest"}, "releasekit latest: -version is required"},
 		{[]string{"latest", "-version", "0.1.0-rc.1"}, `version "0.1.0-rc.1" is not a release X.Y.Z`},
 		{[]string{"latest", "-version", "0.1.0", "-repo", "not a repo"}, `repository "not a repo" is not owner/name`},
-		{[]string{"tag-image", "-version", "0.1.0"}, "releasekit tag-image: -digest is required"},
-		{[]string{"tag-image", "-version", "0.1.0", "-digest", "sha256:abc", "-check"}, `digest "sha256:abc" is not sha256:<64 hex>`},
+		{[]string{"tag-image", "-check"}, "releasekit tag-image: -manifest is required"},
+		{[]string{"tag-image", "-check", "-manifest", "absent.json"}, "releasekit tag-image: open absent.json"},
 	}
 	for _, c := range cases {
 		var stdout, stderr bytes.Buffer
@@ -82,11 +82,14 @@ func TestRunExitCodes(t *testing.T) {
 		}
 	}
 
-	// image prints the layout's index digest; sbom writes the image SBOM.
-	digest := fx.writeImage(t, nil)
+	// image prints one layout's index digest; sbom writes the image SBOMs.
+	img, err := readImage(fx.layout("ruralzd"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"image", "-dir", fx.image}, &stdout, &stderr, env); code != 0 || strings.TrimSpace(stdout.String()) != digest {
-		t.Errorf("image: exit %d, stdout %q, stderr %q; want 0 and %s", code, stdout.String(), stderr.String(), digest)
+	if code := run(t.Context(), []string{"image", "-dir", fx.layout("ruralzd")}, &stdout, &stderr, env); code != 0 || strings.TrimSpace(stdout.String()) != img.Digest {
+		t.Errorf("image: exit %d, stdout %q, stderr %q; want 0 and %s", code, stdout.String(), stderr.String(), img.Digest)
 	}
 	stdout.Reset()
 	stderr.Reset()
@@ -100,7 +103,8 @@ func TestRunExitCodes(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	scans := fx.writeScans(t, m)
-	if code := run(t.Context(), []string{"sbom", "-manifest", manifestPath, "-scans", scans}, &stdout, &stderr, env); code != 0 || !strings.Contains(stdout.String(), "ruralzd_0.1.0_image.cdx.json") {
+	if code := run(t.Context(), []string{"sbom", "-manifest", manifestPath, "-scans", scans}, &stdout, &stderr, env); code != 0 ||
+		!strings.Contains(stdout.String(), "wrote the image SBOMs ruralzd_0.1.0_image.cdx.json and ruralz-control_0.1.0_image.cdx.json") {
 		t.Errorf("sbom: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
@@ -131,8 +135,8 @@ func TestRunExitCodes(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = run(t.Context(), []string{"package", "-C", pf.root, "-dist", pf.dist, "-notices", pf.notices, "-out", filepath.Join(t.TempDir(), "out"), "-version", "0.1.0", "-commit", commit}, &stdout, &stderr, env)
-	if code != 1 || !strings.Contains(stderr.String(), "the release 0.1.0 has no image") {
-		t.Errorf("package of a release without an image: exit %d, stderr %q; want 1", code, stderr.String())
+	if code != 1 || !strings.Contains(stderr.String(), "the release 0.1.0 has no images") {
+		t.Errorf("package of a release without images: exit %d, stderr %q; want 1", code, stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()

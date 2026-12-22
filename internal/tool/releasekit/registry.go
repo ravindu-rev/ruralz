@@ -22,7 +22,9 @@ import (
 // manifests above 4 MiB.
 const maxManifestBytes = 4 << 20
 
-// manifestTypes are the manifest media types the tags may copy.
+// manifestTypes are the manifest media types the tags may copy: an image
+// index, or the manifest of one image or of any other OCI artifact, such as
+// a chart.
 func manifestTypes() []string {
 	return []string{
 		ociIndexType,
@@ -34,15 +36,37 @@ func manifestTypes() []string {
 
 // tagImageOptions are the flags of `releasekit tag-image`.
 type tagImageOptions struct {
-	// version is the release, X.Y.Z, and digest its verified image index.
-	version, digest string
-	// check only checks the immutable X.Y.Z tag.
+	// manifest is the release directory's release-manifest.json, which
+	// names the release and the verified digest of each image.
+	manifest string
+	// check only checks the immutable X.Y.Z tags.
 	check bool
-	// repository is host/path, such as ghcr.io/ravindu-rev/ruralzd;
-	// registry overrides its API root (tests).
-	repository, registry string
+	// registry overrides the API root of every repository's host (tests).
+	registry string
 	// user and token sign in to the registry's token service.
 	user, token string
+}
+
+// registryArtifact is one artifact of a release in an OCI registry, which
+// the build pushed untagged by digest and the publish job tags.
+type registryArtifact struct {
+	// repository is host/path, such as ghcr.io/ravindu-rev/ruralzd, and
+	// digest the artifact's verified manifest or index.
+	repository, digest string
+	// line reports that the tag X.Y names the artifact of the newest
+	// published release of its line; every artifact has the tag X.Y.Z.
+	line bool
+}
+
+// registryArtifacts lists the artifacts of a release that tag-image tags:
+// every image of the manifest. Another registry artifact, such as an OCI
+// chart, which has the tag X.Y.Z alone, is one more entry here.
+func (m *manifest) registryArtifacts() []registryArtifact {
+	var out []registryArtifact
+	for _, img := range m.Images {
+		out = append(out, registryArtifact{repository: img.Repository, digest: img.Digest, line: true})
+	}
+	return out
 }
 
 // registry is a minimal OCI distribution client: manifests by tag or
@@ -56,11 +80,12 @@ type registry struct {
 	bearer, scope string
 }
 
-// newRegistry validates the repository reference.
-func newRegistry(o tagImageOptions, client *http.Client) (*registry, error) {
-	m := regexp.MustCompile(`^([a-z0-9.-]+(?::[0-9]+)?)/([a-z0-9]+(?:[._/-][a-z0-9]+)*)$`).FindStringSubmatch(o.repository)
+// newRegistry returns the client of one repository, after validating its
+// reference.
+func newRegistry(o tagImageOptions, repository string, client *http.Client) (*registry, error) {
+	m := regexp.MustCompile(`^([a-z0-9.-]+(?::[0-9]+)?)/([a-z0-9]+(?:[._/-][a-z0-9]+)*)$`).FindStringSubmatch(repository)
 	if m == nil {
-		return nil, fmt.Errorf("repository %q is not host/name", o.repository)
+		return nil, fmt.Errorf("repository %q is not host/name", repository)
 	}
 	base := o.registry
 	if base == "" {
@@ -196,6 +221,14 @@ func parseChallenge(h string) (map[string]string, bool) {
 func (r *registry) pullScope() string { return "repository:" + r.name + ":pull" }
 func (r *registry) pushScope() string { return "repository:" + r.name + ":pull,push" }
 
+// scopeFor is the scope a check, which only reads, or a tagging needs.
+func (r *registry) scopeFor(check bool) string {
+	if check {
+		return r.pullScope()
+	}
+	return r.pushScope()
+}
+
 // get fetches the manifest ref names, a tag or a digest.
 func (r *registry) get(ctx context.Context, ref, scope string) (manifestBlob, error) {
 	resp, err := r.do(ctx, http.MethodGet, ref, scope, nil, "")
@@ -247,73 +280,116 @@ func (r *registry) put(ctx context.Context, tag string, m manifestBlob) error {
 	return nil
 }
 
-// runTagImage checks and, unless o.check, sets the image tags of a
-// published release (docs/engineering/04-release-versioning-and-compatibility.md,
-// "Release pipeline"): the immutable X.Y.Z tag must be absent or name the
-// digest already (a re-run of the publish job), so it is never pushed
-// again; X.Y moves to the digest only when the release is the newest
-// published release of its line. Each tag copies the verified index byte
-// for byte and is read back. published lists the published releases,
-// which a check does not read.
-func runTagImage(ctx context.Context, o tagImageOptions, client *http.Client, published []releaseVersion, stdout io.Writer) ([]string, error) {
-	v, ok := parseReleaseTag("v" + o.version)
-	if !ok {
-		return nil, fmt.Errorf("version %q is not a release X.Y.Z", o.version)
-	}
-	if !digestPattern().MatchString(o.digest) {
-		return nil, fmt.Errorf("digest %q is not sha256:<64 hex>", o.digest)
-	}
-	r, err := newRegistry(o, client)
-	if err != nil {
-		return nil, err
-	}
-	scope := r.pullScope()
-	if !o.check {
-		scope = r.pushScope()
-	}
-	index, err := r.get(ctx, o.digest, scope)
+// verifiedArtifact is a registry artifact whose content the registry holds
+// under its digest and whose X.Y.Z tag is absent or names that digest.
+type verifiedArtifact struct {
+	registryArtifact
+	client  *registry
+	content manifestBlob
+}
+
+// checkArtifact reads one artifact by digest and checks its immutable tag,
+// absent or naming the digest already. It returns the artifact ready to
+// tag, or the problems.
+func checkArtifact(ctx context.Context, r *registry, art registryArtifact, immutable, scope string, stdout io.Writer) (verifiedArtifact, []string, error) {
+	content, err := r.get(ctx, art.digest, scope)
 	if errors.Is(err, errManifestUnknown) {
-		return []string{fmt.Sprintf("%s@%s is not in the registry", o.repository, o.digest)}, nil
+		return verifiedArtifact{}, []string{fmt.Sprintf("%s@%s is not in the registry", art.repository, art.digest)}, nil
 	}
 	if err != nil {
-		return nil, err
+		return verifiedArtifact{}, nil, err
 	}
-	if index.digest != o.digest {
-		return []string{fmt.Sprintf("%s@%s: the registry returned content of digest %s", o.repository, o.digest, index.digest)}, nil
+	if content.digest != art.digest {
+		return verifiedArtifact{}, []string{fmt.Sprintf("%s@%s: the registry returned content of digest %s", art.repository, art.digest, content.digest)}, nil
 	}
-	immutable := v.String()
 	cur, err := r.get(ctx, immutable, scope)
 	switch {
 	case errors.Is(err, errManifestUnknown):
-		_, _ = fmt.Fprintf(stdout, "releasekit: %s:%s is absent\n", o.repository, immutable)
+		_, _ = fmt.Fprintf(stdout, "releasekit: %s:%s is absent\n", art.repository, immutable)
 	case err != nil:
-		return nil, err
-	case cur.digest == o.digest:
-		_, _ = fmt.Fprintf(stdout, "releasekit: %s:%s already names %s\n", o.repository, immutable, o.digest)
+		return verifiedArtifact{}, nil, err
+	case cur.digest == art.digest:
+		_, _ = fmt.Fprintf(stdout, "releasekit: %s:%s already names %s\n", art.repository, immutable, art.digest)
 	default:
-		return []string{fmt.Sprintf("%s:%s already names %s; a version's tag is never pushed again", o.repository, immutable, cur.digest)}, nil
+		return verifiedArtifact{}, []string{fmt.Sprintf("%s:%s already names %s; a version's tag is never pushed again", art.repository, immutable, cur.digest)}, nil
 	}
-	if o.check {
-		return nil, nil
-	}
-	tags := []string{immutable}
-	if newestOfLine(v, published) {
-		tags = append(tags, v.line())
-	} else {
-		_, _ = fmt.Fprintf(stdout, "releasekit: %s:%s stays: a newer release of line %s is published\n", o.repository, v.line(), v.line())
-	}
+	return verifiedArtifact{registryArtifact: art, client: r, content: content}, nil, nil
+}
+
+// tag copies the artifact's verified content byte for byte to each tag and
+// reads it back.
+func (v verifiedArtifact) tag(ctx context.Context, tags []string, scope string, stdout io.Writer) ([]string, error) {
 	for _, t := range tags {
-		if err := r.put(ctx, t, index); err != nil {
+		if err := v.client.put(ctx, t, v.content); err != nil {
 			return nil, err
 		}
-		back, err := r.get(ctx, t, scope)
+		back, err := v.client.get(ctx, t, scope)
 		if err != nil {
 			return nil, err
 		}
-		if back.digest != o.digest {
-			return []string{fmt.Sprintf("%s:%s names %s after tagging, not %s", o.repository, t, back.digest, o.digest)}, nil
+		if back.digest != v.digest {
+			return []string{fmt.Sprintf("%s:%s names %s after tagging, not %s", v.repository, t, back.digest, v.digest)}, nil
 		}
-		_, _ = fmt.Fprintf(stdout, "releasekit: tagged %s:%s as %s\n", o.repository, t, o.digest)
+		_, _ = fmt.Fprintf(stdout, "releasekit: tagged %s:%s as %s\n", v.repository, t, v.digest)
+	}
+	return nil, nil
+}
+
+// runTagImage checks and, unless o.check, sets the tags of a published
+// release's registry artifacts, its images
+// (docs/engineering/04-release-versioning-and-compatibility.md, "Release
+// pipeline"): each immutable X.Y.Z tag must be absent or name the
+// artifact's digest already (a re-run of the publish job), so it is never
+// pushed again; X.Y moves to the digest only when the release is the newest
+// published release of its line. Every artifact is checked before the
+// first is tagged, so a refused one leaves none tagged. published lists the
+// published releases, which a check does not read.
+func runTagImage(ctx context.Context, o tagImageOptions, client *http.Client, published []releaseVersion, stdout io.Writer) ([]string, error) {
+	m, err := readManifest(o.manifest)
+	if err != nil {
+		return nil, err
+	}
+	v, ok := parseReleaseTag("v" + m.Version)
+	if !ok {
+		return nil, fmt.Errorf("%s: version %q is not a release X.Y.Z", o.manifest, m.Version)
+	}
+	// The token signs in only to the registry of the release's own images,
+	// whatever repository the manifest names.
+	var plan audit
+	if !verifyImagePlan(&plan, m) || len(plan.findings) > 0 {
+		return plan.findings, nil
+	}
+	var findings []string
+	var verified []verifiedArtifact
+	for _, art := range m.registryArtifacts() {
+		r, err := newRegistry(o, art.repository, client)
+		if err != nil {
+			return nil, err
+		}
+		got, problems, err := checkArtifact(ctx, r, art, v.String(), r.scopeFor(o.check), stdout)
+		if err != nil {
+			return nil, err
+		}
+		findings = append(findings, problems...)
+		verified = append(verified, got)
+	}
+	if len(findings) > 0 || o.check {
+		return findings, nil
+	}
+	newest := newestOfLine(v, published)
+	for _, a := range verified {
+		tags := []string{v.String()}
+		switch {
+		case !a.line:
+		case newest:
+			tags = append(tags, v.line())
+		default:
+			_, _ = fmt.Fprintf(stdout, "releasekit: %s:%s stays: a newer release of line %s is published\n", a.repository, v.line(), v.line())
+		}
+		problems, err := a.tag(ctx, tags, a.client.pushScope(), stdout)
+		if err != nil || len(problems) > 0 {
+			return problems, err
+		}
 	}
 	return nil, nil
 }

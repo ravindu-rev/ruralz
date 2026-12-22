@@ -342,12 +342,13 @@ func TestCargoNoticesGolden(t *testing.T) {
 	}
 }
 
-// TestWriteCrateNotices writes a PDK package's two files into an absent
+// TestWritePackageNotices writes a PDK package's two files into an absent
 // or empty directory and refuses a directory an earlier run filled.
-func TestWriteCrateNotices(t *testing.T) {
+func TestWritePackageNotices(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "pdk")
 	res := cargoResult{title: "x 1.0.0", crates: []moduleNotice{{Path: "a", Version: "1.0.0", Expression: "MIT", Source: "s", Texts: lic(mitText)}}}
-	if err := writeCrateNotices(dir, res, repoNoticeText); err != nil {
+	n := packageNotices{thirdParty: renderCrateThirdParty(res), notice: renderCrateNotice(res, repoNoticeText)}
+	if err := n.write(dir); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{thirdPartyName, noticeName} {
@@ -355,7 +356,7 @@ func TestWriteCrateNotices(t *testing.T) {
 			t.Errorf("%s: %v, %d bytes", name, err, len(data))
 		}
 	}
-	if err := writeCrateNotices(dir, res, repoNoticeText); err == nil || !strings.Contains(err.Error(), "not empty") {
+	if err := n.write(dir); err == nil || !strings.Contains(err.Error(), "not empty") {
 		t.Errorf("non-empty directory: err = %v", err)
 	}
 }

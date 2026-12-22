@@ -20,9 +20,10 @@ import (
 	"strings"
 )
 
-// The OCI image layout of the image build: `docker buildx build --output
-// type=oci,tar=false` writes it to dist/image/ (step 2 of "Packaging and
-// audit"), with index.json naming one multi-platform image index.
+// The OCI image layout of an image build: `docker buildx build --output
+// type=oci,tar=false` writes each image's to dist/image/<image name>/
+// (step 2 of "Packaging and audit"), with index.json naming one
+// multi-platform image index.
 const (
 	ociIndexType    = "application/vnd.oci.image.index.v1+json"
 	ociManifestType = "application/vnd.oci.image.manifest.v1+json"

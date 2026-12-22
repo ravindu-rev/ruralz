@@ -10,6 +10,9 @@ license = "Apache-2.0"
 description = "Plugin development kit of Ruralz Plugin ABI v1 (ruralz.plugin.v1)"
 repository = "https://github.com/ravindu-rev/ruralz"
 readme = false
+# The files of the published crate (docs/engineering/04-release-versioning-and-compatibility.md,
+# "Publishing the PDKs"); cargo adds the manifests and Cargo.lock.
+include = ["/src/**/*.rs", "/LICENSE", "/NOTICE", "/THIRD_PARTY_LICENSES"]
 keywords = ["ruralz", "wasm", "plugin", "gateway"]
 categories = ["wasm", "no-std"]
 

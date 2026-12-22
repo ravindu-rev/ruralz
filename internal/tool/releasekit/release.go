@@ -22,8 +22,8 @@ const (
 	supportDevelopment = "development"
 )
 
-// File names of the release directory besides the archives, their SBOMs
-// and the schema assets.
+// File names of the release directory besides the archives, the SBOMs, the
+// schema files and the file assets.
 const (
 	manifestName  = "release-manifest.json"
 	checksumsName = "SHA256SUMS"
@@ -67,15 +67,19 @@ type artifact struct {
 
 // artifacts lists the archives of a release
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Release
-// artifacts"): ruralzd for linux/amd64 and linux/arm64 and, for
-// development only, darwin/arm64 and darwin/amd64; ruralz for those and
-// windows/amd64. ruralz-control archives are Planned (M2).
+// artifacts"): ruralzd and ruralz-control for linux/amd64 and linux/arm64
+// and, for development only, darwin/arm64 and darwin/amd64; ruralz for
+// those and windows/amd64.
 func artifacts() []artifact {
 	return []artifact{
 		{"ruralzd", "linux", "amd64", supportProduction},
 		{"ruralzd", "linux", "arm64", supportProduction},
 		{"ruralzd", "darwin", "arm64", supportDevelopment},
 		{"ruralzd", "darwin", "amd64", supportDevelopment},
+		{"ruralz-control", "linux", "amd64", supportProduction},
+		{"ruralz-control", "linux", "arm64", supportProduction},
+		{"ruralz-control", "darwin", "arm64", supportDevelopment},
+		{"ruralz-control", "darwin", "amd64", supportDevelopment},
 		{"ruralz", "linux", "amd64", supportProduction},
 		{"ruralz", "linux", "arm64", supportProduction},
 		{"ruralz", "darwin", "arm64", supportProduction},
@@ -113,12 +117,72 @@ func (a artifact) distDir() string { return a.OS + "_" + a.Arch }
 // and T6").
 func (a artifact) withSystemd() bool { return a.Binary == "ruralzd" && a.OS == "linux" }
 
+// fileAsset is one file a release publishes as a byte copy of a repository
+// file, besides the JSON Schema files, which schemaSources finds.
+type fileAsset struct {
+	// Name is the file's name in the release directory and Source its
+	// repository path.
+	Name, Source string
+	// Title says what the file is, for the release notes.
+	Title string
+}
+
+// fileAssets lists the file assets of a release, by name
+// (docs/engineering/04-release-versioning-and-compatibility.md, "Release
+// artifacts"). The manifest, SHA256SUMS, the release notes and the audit
+// read this table, so another file asset is one more entry.
+func fileAssets() []fileAsset {
+	return []fileAsset{
+		{Name: "ruralz-control-v1.openapi.yaml", Source: "api/openapi/ruralz-control-v1.yaml", Title: "the OpenAPI 3.1 description of `/api/v1/`"},
+	}
+}
+
+// imageSpec is one container image of a release: what its final stage in
+// deploy/container/Dockerfile builds and the audit checks.
+type imageSpec struct {
+	// Name is the image's repository below imageRegistry, its final stage
+	// in the Dockerfile, its OCI title and its directory below the image
+	// build's output.
+	Name string
+	// Description is the OCI description.
+	Description string
+	// Binaries are the released linux binaries the image holds; the first
+	// is its entrypoint.
+	Binaries []string
+	// Ports are the ports the image exposes, sorted.
+	Ports []string
+}
+
+// imageSpecs lists the container images of a release. The manifest, the
+// SBOMs, the release notes, the audit and the tags read this table, so
+// another image is one more entry beside its final stage in the Dockerfile
+// and its name in the Makefile's IMAGES.
+func imageSpecs() []imageSpec {
+	return []imageSpec{
+		{
+			Name: "ruralzd", Description: "Ruralz Gateway", Binaries: []string{"ruralzd"},
+			// Traffic, then the admin API.
+			Ports: []string{"8080/tcp", "8443/tcp", "9901/tcp"},
+		},
+		{
+			// `ruralz control serve` and `ruralz control join` run in the
+			// pods of Ruralz Control, so its image holds the CLI too.
+			Name: "ruralz-control", Description: "Ruralz Control", Binaries: []string{"ruralz-control", "ruralz"},
+			// The API with Ruralz Console, the Control Stream, the replicas'
+			// Raft and the admin API.
+			Ports: []string{"8090/tcp", "8091/tcp", "8092/tcp", "9902/tcp"},
+		},
+	}
+}
+
 // imagePlan is one container image of a release.
 type imagePlan struct {
 	// Repository is the image name, such as ghcr.io/ravindu-rev/ruralzd.
 	Repository string `json:"repository"`
-	// Binary is the binary the image runs.
-	Binary string `json:"binary"`
+	// Binary is the binary the image runs and Binaries every released
+	// binary it holds, that one first.
+	Binary   string   `json:"binary"`
+	Binaries []string `json:"binaries"`
 	// Dockerfile and Target select the build.
 	Dockerfile string `json:"dockerfile"`
 	Target     string `json:"target"`
@@ -146,30 +210,39 @@ type platformManifest struct {
 // recorded reports whether the build recorded the image.
 func (p imagePlan) recorded() bool { return p.Digest != "" }
 
-// imagePlatforms are the platforms of the ruralzd image, in the order the
+// imagePlatforms are the platforms of every image, in the order the
 // manifest lists their manifest digests.
 func imagePlatforms() []string { return []string{"linux/amd64", "linux/arm64"} }
 
-// images lists the container images of a release, without the digests a
-// build records: ruralzd for linux/amd64 and linux/arm64. The
-// ruralz-control image is Planned (M2).
-func images(version string) []imagePlan {
-	return []imagePlan{{
-		Repository: imageRegistry + "/ruralzd",
-		Binary:     "ruralzd",
+// plan is the image of a release of version, without the digests a build
+// records.
+func (s imageSpec) plan(version string) imagePlan {
+	return imagePlan{
+		Repository: imageRegistry + "/" + s.Name,
+		Binary:     s.Binaries[0],
+		Binaries:   s.Binaries,
 		Dockerfile: "deploy/container/Dockerfile",
-		Target:     "ruralzd",
+		Target:     s.Name,
 		Platforms:  imagePlatforms(),
 		Tags:       imageTags(version),
-		SBOM:       imageSBOMName(version),
+		SBOM:       s.sbomName(version),
 		Manifests:  []platformManifest{},
-	}}
+	}
 }
 
-// imageSBOMName is the image SBOM of a release:
-// ruralzd_<version>_image.cdx.json.
-func imageSBOMName(version string) string {
-	return fmt.Sprintf("ruralzd_%s_image%s", version, sbomSuffix)
+// sbomName is the image's SBOM: <name>_<version>_image.cdx.json.
+func (s imageSpec) sbomName(version string) string {
+	return fmt.Sprintf("%s_%s_image%s", s.Name, version, sbomSuffix)
+}
+
+// images lists the container images of a release in imageSpecs() order,
+// without the digests a build records.
+func images(version string) []imagePlan {
+	var out []imagePlan
+	for _, s := range imageSpecs() {
+		out = append(out, s.plan(version))
+	}
+	return out
 }
 
 // withDigests returns the plan with the digests an image build recorded.
