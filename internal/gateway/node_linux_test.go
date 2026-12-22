@@ -110,6 +110,22 @@ func startNode(t *testing.T, env map[string]string) *testNode {
 // until it holds; the Node exiting first fails the test.
 func (n *testNode) eventually(what string, cond func() bool) {
 	n.t.Helper()
+	n.poll(what, 100*time.Millisecond, cond)
+}
+
+// still polls cond as eventually does and leaves the process clock where it
+// is. It is for work the Node limits by that clock, such as starting a
+// Plugin: the work takes real time here, so a clock that moves meanwhile
+// would end it at a limit it did not reach.
+func (n *testNode) still(what string, cond func() bool) {
+	n.t.Helper()
+	n.poll(what, 0, cond)
+}
+
+// poll polls cond, moving the process clock by step between polls, until it
+// holds; the Node exiting first fails the test.
+func (n *testNode) poll(what string, step time.Duration, cond func() bool) {
+	n.t.Helper()
 	deadline := time.Now().Add(realBound)
 	for !cond() {
 		if time.Now().After(deadline) {
@@ -120,7 +136,7 @@ func (n *testNode) eventually(what string, cond func() bool) {
 			n.t.Fatalf("%s: the Node exited %d\nlogs:\n%s\nstderr:\n%s", what, n.code, n.logs.String(), n.stderr.String())
 		case <-time.After(10 * time.Millisecond):
 		}
-		n.clk.Advance(100 * time.Millisecond)
+		n.clk.Advance(step)
 	}
 }
 

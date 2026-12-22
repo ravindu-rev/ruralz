@@ -100,12 +100,13 @@ func TestRunServesSignedPlugin(t *testing.T) {
 			webURL := "http://127.0.0.1:" + strconv.Itoa(f.webPort)
 
 			if tt.trusted != signer {
-				n.eventually("the refusal logged", func() bool { return strings.Contains(n.logs.String(), "RZ-CFG-033") })
+				n.still("the refusal logged", func() bool { return strings.Contains(n.logs.String(), "RZ-CFG-033") })
 				if code, _, _ := get(t.Context(), adminURL+admin.PathReadyz, false); code == http.StatusOK {
 					t.Fatal("a Node turned ready on a Plugin its trust policy does not trust")
 				}
 				return
 			}
+			n.still("the Revision activated", func() bool { return strings.Contains(n.logs.String(), `"msg":"revision activated"`) })
 			n.eventually("/readyz ready on the Plugin", func() bool {
 				code, _, _ := get(t.Context(), adminURL+admin.PathReadyz, false)
 				return code == http.StatusOK
