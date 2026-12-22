@@ -1,9 +1,9 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
-import type { Access, Binding, Grant, Role, Token } from "../../api/schema.gen";
+import type { Access, Binding, Grant, Role, SigningKey, Token } from "../../api/schema.gen";
 import { inMinutes } from "../../test/browser";
 import { global } from "../../test/data";
 import { dialogOf, giveCode, openConsole, rowsOf, textOf } from "../../test/render";
@@ -23,6 +23,15 @@ const token: Token = {
   grants: [{ role: "operator", scope: inProd }],
   created: inMinutes(-day),
   expires: inMinutes(30 * day),
+};
+
+const signingKey: SigningKey = {
+  id: "0123456789abcdef0123456789abcdef",
+  user: "bo",
+  kind: "ssh",
+  fingerprint: "SHA256:uNiVztksCsDhcc0u9e8BrsXnrRfqLeLJOfGcRQzgKVg",
+  publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJv",
+  created: inMinutes(-day),
 };
 
 const data: Access = {
@@ -47,7 +56,22 @@ const data: Access = {
     },
     { ...token, id: "01JZXV5E2W8Q4N7M3K6T9R0PAD", expires: inMinutes(-1) },
   ],
-  signingKeys: [],
+  signingKeys: [
+    signingKey,
+    {
+      ...signingKey,
+      id: "f".repeat(32),
+      kind: "openpgp",
+      fingerprint: "4AEE18F83AFDEB23A4C5F2E1B0C9D8E7F6A5B4C3",
+      created: inMinutes(-2 * day),
+    },
+    {
+      ...signingKey,
+      id: "e".repeat(32),
+      user: "ann",
+      fingerprint: "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM",
+    },
+  ],
 };
 
 /** Opens a part of Access for ann, an admin. */
@@ -57,15 +81,15 @@ function access(part: string, answer = data) {
 }
 
 describe("the users", () => {
-  test("are shown with their account, roles and tokens", async () => {
+  test("are shown with their account, roles, tokens and signing keys", async () => {
     access("");
     const rows = rowsOf(await screen.findByRole("table", { name: "Users" }));
-    expect(rows.map((row) => row.slice(0, 4))).toEqual([
-      ["ann", "Enrolled", "admin (global)", "1"],
-      ["bo", "Enrolled", "operator (Environment prod)approver (Environment prod)", "2"],
-      ["cy", "Not enrolled", "None", "0"],
+    expect(rows.map((row) => row.slice(0, 5))).toEqual([
+      ["ann", "Enrolled", "admin (global)", "1", "1"],
+      ["bo", "Enrolled", "operator (Environment prod)approver (Environment prod)", "2", "2"],
+      ["cy", "Not enrolled", "None", "0", "0"],
     ]);
-    expect(rows.map((row) => row[4]?.slice(-10))).toEqual([
+    expect(rows.map((row) => row[5]?.slice(-10))).toEqual([
       "3 days ago",
       "2 days ago",
       " 1 day ago",
@@ -179,7 +203,9 @@ test("deleting a user takes the typed name and a code", async () => {
   });
   await user.click(await screen.findByRole("button", { name: "Delete bo" }));
   const dialog = await dialogOf("Delete user bo");
-  dialog.getByText(/^This signs bo out and deletes the account/);
+  dialog.getByText(
+    /^This signs bo out and deletes the account with its role bindings, API tokens and commit signing keys\./,
+  );
   await user.type(dialog.getByLabelText("Type bo to confirm"), "bo{Enter}");
   await giveCode(page);
   await screen.findByText("Deleted user bo.");
@@ -366,6 +392,133 @@ describe("issuing an API token", () => {
     issued.getByText(/never expires\.$/);
     expect(server.inputs("access.tokens.create").map(({ body }) => body)).toEqual([
       { user: "ann", grants: [global("admin")], operations: ["replicas.create"], never: true },
+    ]);
+  });
+});
+
+describe("the signing keys", () => {
+  const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGN5 cy@laptop";
+
+  /** Opens the dialog that registers a key, for a user and with a text already in it. */
+  async function registering(name: string, text: string) {
+    const page = access("signing-keys");
+    await page.user.click(await screen.findByRole("button", { name: "Register a signing key" }));
+    const dialog = await dialogOf("Register a signing key");
+    if (name !== "") {
+      await page.user.type(dialog.getByRole("combobox", { name: "User" }), name);
+    }
+    fireEvent.change(dialog.getByLabelText("Public key"), { target: { value: text } });
+    return { page, ...page, dialog };
+  }
+
+  test("are shown by user, the oldest first", async () => {
+    const { user } = access("signing-keys");
+    const table = await screen.findByRole("table", { name: "Commit signing keys" });
+    expect(rowsOf(table)).toEqual([
+      [
+        "ann",
+        "SSH",
+        "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQMCopy",
+        expect.stringMatching(/ 1 day ago$/),
+        "Remove",
+      ],
+      [
+        "bo",
+        "OpenPGP",
+        "4AEE18F83AFDEB23A4C5F2E1B0C9D8E7F6A5B4C3Copy",
+        expect.stringMatching(/ 2 days ago$/),
+        "Remove",
+      ],
+      [
+        "bo",
+        "SSH",
+        `${signingKey.fingerprint}Copy`,
+        expect.stringMatching(/ 1 day ago$/),
+        "Remove",
+      ],
+    ]);
+    const filter = screen.getByRole("searchbox", { name: "Filter by user, kind or fingerprint" });
+    for (const [text, found] of [
+      ["openpgp", 1],
+      ["bo", 2],
+      ["SHA256:uNiV", 1],
+    ] as const) {
+      await user.clear(filter);
+      await user.type(filter, text);
+      expect(screen.getAllByRole("rowheader")).toHaveLength(found);
+    }
+    await user.type(filter, "x");
+    screen.getByText("No signing key matches.");
+  });
+
+  test("without any say so", async () => {
+    access("signing-keys", { ...data, signingKeys: [] });
+    await screen.findByText("No signing key is registered.");
+  });
+
+  test("are registered for a user, with a code", async () => {
+    const { page, user, server, dialog } = await registering("cy", ` ${publicKey}\n`);
+    const added = { ...signingKey, id: "c".repeat(32), user: "cy", fingerprint: "SHA256:cy" };
+    server.on("access.signing-keys.create", () => {
+      server.on("access.get", () => ({ ...data, signingKeys: [added] }));
+      return added;
+    });
+    await user.click(dialog.getByRole("button", { name: "Register key" }));
+    await giveCode(page);
+    await screen.findByText("Registered signing key SHA256:cy of cy.");
+    expect(server.inputs("access.signing-keys.create")).toMatchObject([
+      { path: { name: "cy" }, body: { publicKey } },
+    ]);
+    await screen.findByRole("button", { name: "Remove SHA256:cy of cy" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  test.each([
+    ["nobody", "", publicKey, "Choose a user who has an account."],
+    ["a stranger", "dee", publicKey, "Choose a user who has an account."],
+    ["no key", "cy", " \n", "Paste a public key."],
+    [
+      "a private key",
+      "cy",
+      ["-----BEGIN OPENSSH", "PRIVATE", "KEY-----"].join(" "),
+      "This is a private key, which stays with its owner. Nothing was sent: paste the public key.",
+    ],
+    ["a text that is too long", "cy", "a".repeat(65_537), "At most 65,536 characters."],
+  ])("are not registered with %s", async (_, name, text, message) => {
+    const { user, server, dialog } = await registering(name, text);
+    await user.click(dialog.getByRole("button", { name: "Register key" }));
+    dialog.getByText(message);
+    expect(server.calls.map((call) => call.name)).not.toContain("access.signing-keys.create");
+    expect(screen.queryByRole("dialog", { name: "Confirm with a code" })).toBeNull();
+  });
+
+  test("that the server refuses stay in the form with the reason", async () => {
+    const { page, user, server, dialog } = await registering("cy", publicKey);
+    server.on("access.signing-keys.create", () =>
+      refuse(400, "RZ-CP-025", "not a commit signing key: an RSA key of 1024 bits"),
+    );
+    await user.click(dialog.getByRole("button", { name: "Register key" }));
+    await giveCode(page);
+    expect(textOf(await dialog.findByRole("alert"))).toContain(
+      "Not a commit signing key: an RSA key of 1024 bits.",
+    );
+    expect(dialog.getByLabelText<HTMLTextAreaElement>("Public key").value).toBe(publicKey);
+  });
+
+  test("are removed after a confirmation and a code", async () => {
+    const page = access("signing-keys");
+    const { user, server } = page;
+    server.on("access.signing-keys.delete", () => undefined);
+    await user.click(
+      await screen.findByRole("button", { name: `Remove ${signingKey.fingerprint} of bo` }),
+    );
+    const dialog = await dialogOf("Remove a signing key of bo");
+    dialog.getByText(/The Revisions there are keep their authors\./);
+    await user.click(dialog.getByRole("button", { name: "Remove key" }));
+    await giveCode(page);
+    await screen.findByText(`Removed signing key ${signingKey.fingerprint} of bo.`);
+    expect(server.inputs("access.signing-keys.delete")).toMatchObject([
+      { path: { name: "bo", id: signingKey.id } },
     ]);
   });
 });

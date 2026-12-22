@@ -4,7 +4,7 @@
 import type { Screen } from "../../app/screen";
 import { Access } from "./Access";
 
-/** The users, their role bindings and the API tokens. */
+/** The users with their role bindings, API tokens and commit signing keys. */
 export const accessScreen: Screen = {
   path: "access",
   title: "Access",

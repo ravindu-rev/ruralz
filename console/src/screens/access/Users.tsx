@@ -108,6 +108,11 @@ function UserTable({ access, onChanged }: { access: Access; onChanged: () => voi
             numeric: true,
             cell: ({ name }) => access.tokens.filter((token) => token.user === name).length,
           },
+          {
+            name: "Signing keys",
+            numeric: true,
+            cell: ({ name }) => access.signingKeys.filter((key) => key.user === name).length,
+          },
           { name: "Created", cell: ({ created }) => <Time value={created} /> },
         ]}
         actions={({ name }) => (
@@ -169,8 +174,8 @@ function DeleteUser({ name, onDeleted, onClose }: DeleteUserProps) {
       onClose={onClose}
     >
       <p>
-        This signs {name} out and deletes the account with its role bindings and API tokens. It
-        cannot be undone: a new account of the same name enrolls again.
+        This signs {name} out and deletes the account with its role bindings, API tokens and commit
+        signing keys. It cannot be undone: a new account of the same name enrolls again.
       </p>
     </Confirm>
   );
