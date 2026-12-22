@@ -378,7 +378,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		return refuse("artifact store: %w", err)
 	}
 	n.filters, err = builtin.New(builtin.Options{
-		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, Guard: guard,
+		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, OnCollect: meter.OnCollect, Guard: guard,
 		GeoIPDatabaseFile: s.GeoIPDatabaseFile, NodeID: n.nodeID.String(), CEL: celc, PluginSource: artifacts.Plugins(),
 	})
 	if err != nil {

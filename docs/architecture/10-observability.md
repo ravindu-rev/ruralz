@@ -30,7 +30,7 @@ The Go SDK's traces, metrics and, since v1.47.0, its Logs API and SDK are stable
 Metric values live in Ruralz-owned aggregates, not SDK synchronous instruments, kept by name across Hot Reloads and read by both exporters through one external producer, so each operation aggregates once and Ruralz ends series. A label set is hot by reach, when every request on a Node may record into it, whatever its label kind. Hot label sets shard into S = min(`GOMAXPROCS` at start, 8) stripes (target) padded to 64-byte cache lines, chosen at compile time within caps (target):
 
 - listener-scoped and enumeration-only families: at most 1,000 counter or gauge series and 64 histogram label sets (target);
-- label sets of Gateway-scoped Policies, which every Route inherits (five in the [Configuration model worked example](02-configuration-model.md#worked-example)), bounded by Gateway Policies × Phases: at most 1,024 counter series and 256 histogram label sets (target);
+- label sets of Gateway-scoped Policies, which every Route inherits (five in the [Configuration model worked example](02-configuration-model.md#worked-example)), bounded by Gateway Policies × Phases: at most 1,024 counter series and 256 histogram label sets (target); the `ruralz_plugin_*` ones never shard, since each Phase call of a Plugin already takes its instance pool's lock;
 - the `ruralz_http_requests_total` and `ruralz_http_request_duration_seconds` label sets of the first 1,000 admitted Routes, and the `ruralz_upstream_attempts_total` and `ruralz_upstream_attempt_duration_seconds` label sets of the first 1,000 admitted Upstreams, one 64-byte line per stripe holding up to eight counters of one Route or Upstream (its status classes); rarer error series stay unsharded (target).
 
 The stripe is assigned round robin per connection at accept, offset by the stream ID when multiplexed, and kept in the pooled request context; no runtime internal is read. Other label sets use one unpadded atomic per value. A histogram `_sum` is an integer (nanoseconds for `fast`, microseconds for `request` and `control`, bytes, or millionths for `ratio`) added with `atomic.AddUint64`, so no float compare-and-swap loop runs on the request path; collection adds each stripe's delta since the previous collection, modulo 2^64, to a float64 total, so a wrap never shows.
@@ -173,12 +173,13 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_state_ops_total`, `ruralz_state_writes_dropped_total` | Counter | operations, writes | `kind` | In round trips; post-commit writes dropped: a full class, an open breaker, a failed invalidation retry, the Drain flush |
 | `ruralz_state_write_queue_items` | Gauge | items | none | Queue depth |
 | `ruralz_state_inflight_calls` | Gauge | calls | none | State Store calls in flight, at most 8,192 per Node (target) ([Scalability](11-scalability-and-distributed-state.md#per-node-limits)) |
-| `ruralz_plugin_call_duration_seconds`, `ruralz_plugin_call_overhead_seconds` | Histogram, fast | seconds | `policy`, `phase` | Whole call; host time around the guest call, SLI of SLO-GW-4 |
-| `ruralz_plugin_pool_wait_seconds` | Histogram, fast | seconds | `policy` | Instance wait |
-| `ruralz_plugin_failures_total` | Counter | failures | `policy`, `code` | Traps, limits, denials |
-| `ruralz_plugin_pool_instances` | Gauge | instances | `policy`, `state` | idle, busy |
-| `ruralz_plugin_memory_reserved_bytes` | Gauge | bytes | `plugin` | Against the Node cap |
-| `ruralz_plugin_guest_events_total` | Counter | events | `policy`, `name` | Guest `metric_add`, at most 16 names (target) |
+| `ruralz_plugin_call_duration_seconds`, `ruralz_plugin_call_overhead_seconds` | Histogram, fast | seconds | `policy`, `phase` | Each call that reached the guest: whole call; host time around the guest call, SLI of SLO-GW-4 |
+| `ruralz_plugin_pool_wait_seconds` | Histogram, fast | seconds | `policy` | Instance wait, one that ran out of time included |
+| `ruralz_plugin_failures_total` | Counter | failures | `policy`, `code` | The `RZ-PLG` or `RZ-STS` code of each failed call, one that never reached the guest included (`RZ-PLG-004`, `RZ-PLG-005`, `RZ-PLG-009`), and `RZ-PLG-008` of each failed background instantiation, in every Policy of the pool; a call its request ended counts nothing |
+| `ruralz_plugin_pool_instances` | Gauge | instances | `policy`, `state` | idle, busy: the instances of the Policy's pools, that of a replaced version included until its last snapshot is freed; Policies that share a pool each show it |
+| `ruralz_plugin_memory_reserved_bytes` | Gauge | bytes | `plugin` | Linear memory the Plugin's instances reserve against the Node cap; a pool that Policies of several Plugins share counts once, under the Plugin first by name |
+| `ruralz_plugin_guest_events_total` | Counter | events | `policy`, `name` | Guest `metric_add`, at most 16 names (target); a name's series starts with its first call |
+| `ruralz_plugin_guest_logs_total` | Counter | lines | `policy`, `result` | Guest log lines: written, truncated (written, cut at the message limit), dropped past the call's or the Policy's limit ([Default limits](05-wasm-plugin-system.md#default-limits)) |
 | `ruralz_sse_buffered_total` | Counter | responses | `route` | SSE buffered for a gate |
 | `ruralz_ingress_paused_partitions` | Gauge | partitions | `route`, `protocol` | Paused by poison messages |
 | `ruralz_ingress_hold_expiries_total` | Counter | holds | `route`, `protocol` | Backpressure holds that ended so `AckWait` redelivers |
@@ -232,6 +233,7 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 | `plugin_pool_degraded` | A pool is degraded after `RZ-PLG-008`; Planned (M2) |
 | `plugin_parked_bound_low` | A `state.*` Plugin pool's guaranteed parked bound is below 16 (target); Planned (M2) |
 | `plugin_memlimit` | Plugins are active and `GOMEMLIMIT` is unset or below the Plugin memory cap plus [M_fix](../operations/03-capacity-planning.md#formulas); Planned (M2) |
+| `plugin_compiler_missing` | wazero's compiler does not run on this platform, so the Node activates no Revision with a Plugin ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)); Planned (M2) |
 | `state_store_memory_fallback` | No State Store, Node count unknown |
 | `state_store_memory_multi_node` | `memory` in a multi-Node Cluster (pack 8.8); Planned (M2) |
 | `state_store_unauthenticated` | A loopback `stateStore.url` carries no credentials; a non-loopback one is rejected with RZ-CFG-042 ([Security and identity](08-security-and-identity.md#transport-security)) |
@@ -402,7 +404,7 @@ The access log `ai` object adds the virtual model, candidates, usage, cost, `pri
 
 ### Grafana dashboard pack
 
-Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the Helm chart from Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), with alert rules generated from the catalog. CI fails on a panel using an unlisted metric and parses every rule with a PromQL parser.
+Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the Helm chart from Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), with alert rules generated from the catalog. CI fails on a panel using an unlisted metric and parses every rule with a PromQL parser. The rules are one file per binary, `ruralz.rules.yaml` and `ruralz-control.rules.yaml`: `RuralzControlNoLeader` also pages when Prometheus scrapes no `ruralz_control_leader_info`, so a deployment without Ruralz Control leaves the second file out.
 
 | Grafana dashboard | Main panels |
 |---|---|
@@ -414,8 +416,8 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | Node runtime and configuration | Runtime, buffers, activations, snapshots, cleartext hops |
 | Telemetry health | Drops, capped traces, folded and retiring series |
 | SLO burn rates | Budget remaining and burn rate per SLO |
-| Plugins | Call latency and overhead, pool wait, failures, memory; Planned (M2) |
-| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag; Planned (M2) |
+| Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines; Planned (M2) |
+| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; Planned (M2) |
 | AI gateway | Tokens, cost, time to first token, fallbacks, budgets; Planned (M3) |
 
 ### SLO definitions
@@ -450,7 +452,7 @@ Every enumeration label set an alert rule references exists at 0 before its firs
 # add "or (x > 0 unless x offset <window>)", so a series whose first sample already counts
 # an event, such as a new leader's, still fires.
 groups:
-  - name: ruralz
+  - name: ruralz                               # ruralz.rules.yaml
     rules:
       - alert: RuralzNodeDegradedPage          # Grafana dashboard: Ruralz Gateway overview
         expr: ruralz_node_degraded_info{reason=~"state_store_breaker_open|upstream_panic|snapshot_ending_overdue"} == 1
@@ -478,6 +480,8 @@ groups:
       - alert: RuralzAIProviderCredential      # AI gateway; provider credential failures (RZ-AUTH)
         expr: increase(ruralz_ai_fallbacks_total{error_class="credential"}[15m]) > 0 or (ruralz_ai_fallbacks_total{error_class="credential"} > 0 unless ruralz_ai_fallbacks_total{error_class="credential"} offset 15m)
         labels: {severity: ticket}
+  - name: ruralz-control                       # ruralz-control.rules.yaml
+    rules:
       - alert: RuralzControlNoLeader           # Ruralz Control and Rollouts, as are the rules below
         expr: max by (job) (ruralz_control_leader_info) < 1 or absent(ruralz_control_leader_info)   # one job per Ruralz Control deployment
         for: 1m                                # (target)
@@ -486,7 +490,7 @@ groups:
         expr: ruralz_control_leader_contact_age_seconds > 10   # 10 s (target): ten default election timeouts, below the 30 s Reconnect threshold
         labels: {severity: ticket}
         annotations:
-          description: "Stale replica: serves only Nodes without an active digest; at 30 s stale (target) it sends Reconnect and its Nodes move"
+          description: "Stale replica: serves only Nodes without an active digest; at 30 s stale it sends Reconnect and its Nodes move"   # 30 s (target)
       - alert: RuralzClusterNodesRising
         expr: max by (cluster) (ruralz_control_cluster_nodes) > 1.25 * max by (cluster) (ruralz_control_cluster_nodes offset 1h)   # 25% in 1 hour (target)
         labels: {severity: ticket}
@@ -588,7 +592,7 @@ The metrics memory estimate assumes 120 bytes per counter or gauge series and 30
 
 ### Cardinality budget
 
-Under O5 the compiler admits label sets in deterministic order (kind, then `metadata.name` bytes) within admission limits (target) of 6,000 per counter or gauge family, 2,000 per histogram family and 100,000 series per Revision; the rest fold into `_overflow`, identically on every Node. The three `ruralz_upstream_mirrors_total` label sets of each Route mirror (Planned (M2)) are admitted after every Route's own, in Route and mirror Upstream name order, and are never sharded. Listener and enumeration families are admitted first and never fold; they carry the SLIs of SLO-GW-1 to SLO-GW-3 and SLO-GW-5 to SLO-GW-7. The SLIs of SLO-GW-4 (`policy`, `phase`) and SLO-AI-1 (`provider`, `model`) can fold, and their sums stay exact because folding moves only later records. The compiler reserves 16 `ruralz_plugin_guest_events_total` series per Plugin Policy; names bind first come at runtime, may differ between Nodes and never fold further, since the Plugin ABI refuses a 17th.
+Under O5 the compiler admits label sets in deterministic order (kind, then `metadata.name` bytes) within admission limits (target) of 6,000 per counter or gauge family, 2,000 per histogram family and 100,000 series per Revision; the rest fold into `_overflow`, identically on every Node. The three `ruralz_upstream_mirrors_total` label sets of each Route mirror (Planned (M2)) are admitted after every Route's own, in Route and mirror Upstream name order, and are never sharded. Listener and enumeration families are admitted first and never fold, then the Plugins' `ruralz_plugin_memory_reserved_bytes`; the first carry the SLIs of SLO-GW-1 to SLO-GW-3 and SLO-GW-5 to SLO-GW-7. The SLIs of SLO-GW-4 (`policy`, `phase`) and SLO-AI-1 (`provider`, `model`) can fold, and their sums stay exact because folding moves only later records. The compiler reserves 16 `ruralz_plugin_guest_events_total` series per Plugin Policy; names bind first come at runtime, may differ between Nodes and never fold further, since the Plugin ABI refuses a 17th; the Policies that fold share one series, its `name` `_overflow` too, whatever names their guests give.
 
 A label set only retired or closing snapshots reference is retiring; with K = 2 retired plus one closing snapshot ([Data plane](03-data-plane.md#configuration-snapshots-and-hot-reload)), streams can pin four disjoint Route name sets for hours. A Node-wide ceiling of 25,000 retiring series (target) caps a Node at 125,000 series: beyond it the oldest retiring sets fold; per-Revision admission ignores retiring sets, so live folding stays identical on every Node. A retiring set is released when its last snapshot is freed; a returning name restarts from 0.
 
@@ -596,17 +600,17 @@ Folding never carries accumulated values. A folded label set's series end: they 
 
 A CI test of 1,000 Hot Reloads, each renaming every Route, MUST keep `ruralz_telemetry_series{state="retiring"}` within 25,000 (target), fold only retiring sets, never raise an `_overflow` series by a folded set's accumulated value, return to the single-Revision count once old snapshots are freed, and see at most 2 `ruralz_config_revision_info` series. It runs in the `integration` job of the [PR pipeline](../engineering/03-testing-and-quality-strategy.md#pr-pipeline), in `test/integration/telemetry`, on the controllable-clock test build. Its Revisions hold enough Routes that three old Revisions exceed the 25,000 ceiling, so folding happens: at a few points of the run, slow requests pin successive Revisions until two retired Revisions and a closing one hold label sets at once, then end, releasing them. The test awaits each of the 1,000 activations before writing the next Revision, since the loader keeps only the latest pending one.
 
-For 1,000 Routes, 300 Upstreams, 300 Policy and Phase pairs, 50 Plugin Policies and 100 AI model label sets, the worst case per Node is about 66,700 series (hypothesis):
+For 1,000 Routes, 300 Upstreams, 300 Policy and Phase pairs, 50 Plugin Policies and 100 AI model label sets, the worst case per Node is about 67,600 series (hypothesis):
 
 | Families | Series |
 |---|---|
 | Route duration histogram; Route status counter | 16,000; 5,005 (hypothesis) |
-| Filter, upstream attempt, Plugin and AI histograms | 4,800; 4,800; 1,600; 6,400 (hypothesis) |
+| Filter, upstream attempt, Plugin and AI histograms | 4,800; 4,800; 2,400; 6,400 (hypothesis) |
 | AI token and cost counters at their limits; other AI counters | 12,000; 800 (hypothesis) |
-| Cache counters (400 cached Routes, 100 Semantic Cache Routes); Plugin guest events | 2,800; 800 (hypothesis) |
+| Cache counters (400 cached Routes, 100 Semantic Cache Routes); Plugin guest events; guest logs | 2,800; 800; 150 (hypothesis) |
 | Upstream-scoped, with skipped probes and `balancer_budget`; Policy-scoped; other and fixed families, with `_overflow` sets, the new degraded reasons and the 24 `op` and `zone` label sets of `ruralz_state_call_duration_seconds` | 4,200; 4,000; 3,456 (hypothesis) |
 
-With the Route histogram at its limit it is about 82,700 (hypothesis): about 8.3 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
+With the Route histogram at its limit it is about 83,600 (hypothesis): about 8.4 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
 
 ## Open questions
 

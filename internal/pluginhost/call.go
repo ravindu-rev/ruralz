@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // callKey is the context key of the guest call a Host Function serves: a
@@ -70,6 +71,15 @@ type call struct {
 	inst *instance
 	// chunkOff is where the call's next chunk_read starts.
 	chunkOff int
+}
+
+// stripe is the metric stripe of the call's request; an instantiation runs
+// for none.
+func (c *call) stripe() emit.Stripe {
+	if c.x == nil {
+		return 0
+	}
+	return c.x.Stripe()
 }
 
 // callTimer is the wall-clock limit of one call: a host timer of

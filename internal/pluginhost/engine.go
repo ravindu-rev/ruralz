@@ -20,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -43,7 +44,8 @@ type Options struct {
 	// Logger receives guest logs and the host's own; nil discards them.
 	Logger *slog.Logger
 	// Status receives the degraded reasons plugin_pool_degraded,
-	// plugin_parked_bound_low and plugin_memlimit; nil reports none.
+	// plugin_parked_bound_low, plugin_memlimit and
+	// plugin_compiler_missing; nil reports none.
 	Status emit.NodeStatus
 	// Rand is the host random source of random_bytes, random_get and key
 	// signing; nil uses crypto/rand.
@@ -58,6 +60,10 @@ type Options struct {
 	// Measure returns the native code a compile mapped, for the measured
 	// overrun check; nil measures on Linux and nowhere else.
 	Measure func() (int64, bool)
+
+	// compiler reports whether wazero's compiler runs here; nil asks
+	// compilerSupported.
+	compiler func() bool
 }
 
 // Engine is the Node's Plugin host: the wazero runtimes and compiled code
@@ -103,9 +109,15 @@ type Engine struct {
 	checksMu   sync.Mutex
 	checks     map[[32]byte]*configCheck
 	checkOrder [][32]byte
+
+	// published are the gauges the last PublishMetrics set.
+	publishMu sync.Mutex
+	published []emit.Gauge
 }
 
-// NewEngine returns an Engine; its pool manager starts with Run.
+// NewEngine returns an Engine; its pool manager starts with Run. On a
+// platform without wazero's compiler it reports plugin_compiler_missing
+// and activates no Plugin (docs/adr/0004-wasm-runtime-wazero.md).
 func NewEngine(o Options) *Engine {
 	e := &Engine{
 		clk: o.Clock, log: o.Logger, status: o.Status, rand: o.Rand, procs: o.Procs, source: o.Source,
@@ -135,7 +147,13 @@ func NewEngine(o Options) *Engine {
 		e.measure = measureCode
 	}
 	e.started = e.clk.Now()
-	e.supported = compilerSupported()
+	if o.compiler == nil {
+		o.compiler = compilerSupported
+	}
+	e.supported = o.compiler()
+	if e.status != nil && !e.supported {
+		e.status.SetDegraded(catalog.ReasonPluginCompilerMissing, "pluginhost", true)
+	}
 	// The work queue holds every pool at most once (pool.queued), and a
 	// Node holds few pools; its capacity only bounds a burst.
 	e.work = make(chan *pool, 4096)

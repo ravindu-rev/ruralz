@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +20,12 @@ import (
 
 // committedDir is deploy/grafana relative to this package.
 func committedDir() string { return filepath.Join("..", "..", "..", "deploy", "grafana") }
+
+// testFile names the promtool test file under testdata of the rule file at
+// rules: "ruralz.rules.test.yaml" for "rules/ruralz.rules.yaml".
+func testFile(rules string) string {
+	return strings.TrimSuffix(path.Base(rules), ".yaml") + ".test.yaml"
+}
 
 // TestGeneratedUpToDate is the drift check of the generated alert rules and
 // dashboards: a fresh in-memory run
@@ -218,45 +225,130 @@ func posInf() float64 {
 	return 1 / zero
 }
 
-// TestM1RuleExpressions pins the six M1 rules to the exact expressions, for
-// durations and severities of OBS "Alert rules". RuralzSeriesFolded keeps
-// OBS's "new folding only" expression without the rare-event clause.
-func TestM1RuleExpressions(t *testing.T) {
-	want := map[string]alertRule{
-		"RuralzNodeDegradedPage": {
-			expr: `ruralz_node_degraded_info{reason=~"state_store_breaker_open|upstream_panic|snapshot_ending_overdue"} == 1`, forDur: "5m", severity: severityPage,
-		},
-		"RuralzNodeDegraded": {
-			expr: `ruralz_node_degraded_info{reason!~"state_store_breaker_open|upstream_panic|snapshot_ending_overdue|cleartext_hop"} == 1`, forDur: "5m", severity: severityTicket,
-		},
-		"RuralzCleartextHop": {
-			expr: `ruralz_security_cleartext_hops{hop=~"state_store|telemetry|admin"} > 0`, forDur: "15m", severity: severityTicket,
-		},
-		"RuralzGatewayP50": {
-			expr:   `sum(rate(ruralz_http_gateway_duration_seconds_bucket{le="0.00015"}[1h])) / sum(rate(ruralz_http_gateway_duration_seconds_count[1h])) < 0.5`,
-			forDur: "30m", severity: severityTicket,
-		},
-		"RuralzStateWritesDropped": {
-			expr: `rate(ruralz_state_writes_dropped_total[5m]) > 0`, forDur: "10m", severity: severityTicket,
-		},
-		"RuralzSeriesFolded": {
-			expr:     `delta(ruralz_telemetry_folded_label_sets[15m]) > 0`,
-			severity: severityTicket,
-		},
+// documentedRule is one rule of the YAML block of OBS "Alert rules".
+type documentedRule struct {
+	group, name, expr, forDur, severity string
+}
+
+// documentedRules reads the rules of the YAML block of OBS "Alert rules",
+// comments cut.
+func documentedRules(t *testing.T) []documentedRule {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "10-observability.md"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	rules := m1Rules()
-	if len(rules) != len(want) {
-		t.Fatalf("got %d M1 rules, want %d", len(rules), len(want))
+	_, section, ok := strings.Cut(string(data), "\n### Alert rules\n")
+	if !ok {
+		t.Fatal(`no "### Alert rules" section`)
 	}
-	for _, r := range rules {
-		w, ok := want[r.name]
-		if !ok {
-			t.Errorf("unexpected rule %s", r.name)
+	_, section, ok = strings.Cut(section, "\n```yaml\n")
+	if !ok {
+		t.Fatal("no YAML block under Alert rules")
+	}
+	block, _, _ := strings.Cut(section, "\n```\n")
+	var out []documentedRule
+	group := ""
+	for line := range strings.SplitSeq(block, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") {
 			continue
 		}
-		if r.expr != w.expr || r.forDur != w.forDur || r.severity != w.severity {
-			t.Errorf("%s = (%q, for %q, %s), want (%q, for %q, %s)", r.name, r.expr, r.forDur, r.severity, w.expr, w.forDur, w.severity)
+		line, _, _ = strings.Cut(line, " #")
+		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
+		value = strings.TrimSpace(value)
+		if key == "- name" {
+			group = value
+			continue
 		}
+		if key == "- alert" {
+			out = append(out, documentedRule{group: group, name: value})
+			continue
+		}
+		if len(out) == 0 {
+			continue
+		}
+		r := &out[len(out)-1]
+		switch key {
+		case "expr":
+			r.expr = value
+		case "for":
+			r.forDur = value
+		case "labels":
+			r.severity = strings.TrimSuffix(strings.TrimPrefix(value, "{severity: "), "}")
+		}
+	}
+	return out
+}
+
+// TestRulesMatchDocument: every rule of OBS "Alert rules" is generated in its
+// group with the document's expression, for duration and severity, in the
+// document's order, but for the AI gateway's, which is M3; and no other
+// threshold rule is.
+func TestRulesMatchDocument(t *testing.T) {
+	var want []documentedRule
+	for _, r := range documentedRules(t) {
+		if r.name != "RuralzAIProviderCredential" {
+			want = append(want, r)
+		}
+	}
+	var got []documentedRule
+	for _, g := range ruleGroups() {
+		if strings.HasSuffix(g.name, "-slo-burn-rate") {
+			continue
+		}
+		for _, r := range g.rules {
+			got = append(got, documentedRule{group: g.name, name: r.name, expr: r.expr, forDur: r.forDur, severity: r.severity})
+		}
+	}
+	if len(want) != 14 {
+		t.Errorf("the document lists %d rules, want 14", len(want))
+	}
+	for i := range max(len(got), len(want)) {
+		var g, w documentedRule
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = want[i]
+		}
+		if g != w {
+			t.Errorf("rule %d = %+v,\n\twant the document's %+v", i, g, w)
+		}
+	}
+}
+
+// TestRuleFiles: the rules of Ruralz Control are a file of their own, since
+// RuralzControlNoLeader pages where nothing exports its series: the Gateway's
+// file reads no ruralz_control_ metric, the other file reads nothing else and
+// says when to load it.
+func TestRuleFiles(t *testing.T) {
+	files := ruleFiles()
+	if len(files) != 2 || files[0].path != gatewayRulesFile || files[1].path != controlRulesFile {
+		t.Fatalf("rule files = %+v", files)
+	}
+	for _, f := range files {
+		control := f.path == controlRulesFile
+		for _, g := range f.groups {
+			for _, r := range g.rules {
+				s := &exprScanner{src: r.expr}
+				s.scan()
+				for _, sel := range s.selectors {
+					if strings.HasPrefix(sel.name, "ruralz_control_") != control {
+						t.Errorf("%s: %s reads %s", f.path, r.name, sel.name)
+					}
+				}
+			}
+		}
+		got := string(renderRules(f))
+		if says := strings.Contains(got, "# Load it only where Ruralz Control runs"); says != control {
+			t.Errorf("%s says when to load it: %v, want %v", f.path, says, control)
+		}
+	}
+	if got := string(renderRules(files[1])); !strings.Contains(got, "          dashboard: Ruralz Control and Rollouts\n"+
+		"          description: 'Stale replica: serves only Nodes without an active digest; at 30 s stale it sends Reconnect and its Nodes move'\n"+
+		"          summary: ") {
+		t.Errorf("RuralzControlReplicaStale has no description:\n%s", got)
 	}
 }
 
@@ -266,11 +358,14 @@ func TestBurnRateRules(t *testing.T) {
 	thresholds := map[string][2]string{
 		"SLO-GW-1": {"0.007", "0.003"},
 		"SLO-GW-2": {"0.14", "0.06"},
+		"SLO-GW-4": {"0.14", "0.06"},
 		"SLO-GW-5": {"0.14", "0.06"},
 		"SLO-GW-6": {"0.14", "0.06"},
 		"SLO-GW-7": {"0.014", "0.006"},
+		"SLO-CP-1": {"0.7", "0.3"},
+		"SLO-CP-2": {"0.014", "0.006"},
 	}
-	rules := burnRateRules()
+	rules := burnRateRules(slos())
 	if len(rules) != 2*len(thresholds) {
 		t.Fatalf("got %d burn-rate rules, want %d", len(rules), 2*len(thresholds))
 	}
@@ -319,13 +414,14 @@ func TestCheckRulesProblems(t *testing.T) {
 	}
 }
 
-// TestDashboardPack: the eight M1 dashboards of OBS
-// "Grafana dashboard pack" in order, each a valid Grafana model with
-// unique panel IDs inside the 24-column grid.
+// TestDashboardPack: the dashboards of OBS "Grafana dashboard pack" in
+// order, the AI gateway's (M3) aside, each a valid Grafana model with unique
+// panel IDs inside the 24-column grid.
 func TestDashboardPack(t *testing.T) {
 	want := []string{
 		"Ruralz Gateway overview", "Route detail", "Policies and Filter Chain", "Upstreams and resilience",
 		"State Store, Rate Limits and Quotas", "Node runtime and configuration", "Telemetry health", "SLO burn rates",
+		"Plugins", "Ruralz Control and Rollouts",
 	}
 	if got := dashboardTitles(); !slices.Equal(got, want) {
 		t.Fatalf("dashboard titles = %q, want %q", got, want)
@@ -353,7 +449,7 @@ func TestDashboardPack(t *testing.T) {
 			t.Errorf("%s: %q", d.uid, problems)
 		}
 	}
-	// The SLO dashboard has a budget and a burn-rate panel per M1 SLO. Burn
+	// The SLO dashboard has a budget and a burn-rate panel per SLO. Burn
 	// rates draw the ticket and page lines only where burn-rate rules exist;
 	// SLO-GW-3, whose burn rate cannot exceed 2, draws its threshold rule's
 	// line at 1.
@@ -436,6 +532,103 @@ func TestCachePanels(t *testing.T) {
 	}
 }
 
+// panelsReading returns the titles of d's panels whose queries read a series
+// of the family name.
+func panelsReading(d dashboardDef, name string) []string {
+	var out []string
+	for _, p := range d.panels {
+		for _, tg := range p.targets {
+			s := &exprScanner{src: tg.expr}
+			s.scan()
+			if slices.ContainsFunc(s.selectors, func(sel selector) bool {
+				f, _, ok := resolveFamily(sel.name)
+				return ok && f.Name == name
+			}) {
+				out = append(out, p.title)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// TestPluginPanels: the Plugins dashboard charts every Plugin family, the
+// Plugin degraded reasons, and the share of calls within the bound of
+// SLO-GW-4 per selected Policy.
+func TestPluginPanels(t *testing.T) {
+	d := pluginsDashboard()
+	n := 0
+	for _, f := range catalog.Families() {
+		if !strings.HasPrefix(f.Name, "ruralz_plugin_") {
+			continue
+		}
+		n++
+		if len(panelsReading(d, f.Name)) == 0 {
+			t.Errorf("no panel charts %s", f.Name)
+		}
+	}
+	if n != 8 {
+		t.Errorf("the catalog has %d Plugin families, want 8", n)
+	}
+	want := map[string]string{
+		"Calls within the overhead objective": `sum by (policy) (rate(ruralz_plugin_call_overhead_seconds_bucket{policy=~"$policy",le="5e-05"}` + rateWindow +
+			`)) / sum by (policy) (rate(ruralz_plugin_call_overhead_seconds_count{policy=~"$policy"}` + rateWindow + `))`,
+		"Reserved memory per Node": `sum by (instance) (ruralz_plugin_memory_reserved_bytes)`,
+		"Plugin degraded reasons":  `max by (instance, reason) (ruralz_node_degraded_info{reason=~"plugin_.*"}) > 0`,
+	}
+	for _, p := range d.panels {
+		if expr, ok := want[p.title]; ok {
+			if len(p.targets) != 1 || p.targets[0].expr != expr {
+				t.Errorf("panel %q = %+v, want %q", p.title, p.targets, expr)
+			}
+			delete(want, p.title)
+		}
+	}
+	for title := range want {
+		t.Errorf("no panel %q", title)
+	}
+}
+
+// TestControlPanels: the Ruralz Control dashboard charts every family of
+// Ruralz Control, reads the per-Cluster gauges and counters of the leader
+// through max, so a former leader's last samples are not added, and draws the
+// thresholds of the alerts it charts.
+func TestControlPanels(t *testing.T) {
+	d := controlDashboard()
+	for _, f := range catalog.ControlFamilies() {
+		if len(panelsReading(d, f.Name)) == 0 {
+			t.Errorf("no panel charts %s", f.Name)
+		}
+	}
+	for _, name := range []string{
+		catalog.ControlRolloutsTotal, catalog.ControlRolloutStateInfo, catalog.ControlNacksTotal, catalog.ControlDriftNodes,
+		catalog.ControlQuarantinedNodes, catalog.ControlClusterNodes, catalog.ControlSchemaSkewNodes, catalog.ControlGitDivergenceSeconds,
+		catalog.ControlBuildFailuresTotal, catalog.ControlEnrollmentsTotal, catalog.ControlAuditEventsTotal, catalog.ControlAuditExportLagEntries,
+	} {
+		for _, p := range d.panels {
+			for _, tg := range p.targets {
+				if strings.Contains(tg.expr, name) && !strings.HasPrefix(tg.expr, "max") {
+					t.Errorf("panel %q reads the leader's %s without max: %s", p.title, name, tg.expr)
+				}
+			}
+		}
+	}
+	want := map[string]float64{
+		"Time since the leader was heard":  10,
+		"Git divergence":                   3600,
+		"Audit entries waiting for export": 10000,
+	}
+	for _, p := range d.panels {
+		if line, ok := want[p.title]; ok != (len(p.thresholds) > 0) || ok && !slices.Equal(p.thresholds, []float64{line}) {
+			t.Errorf("panel %q: thresholds %v, want %v", p.title, p.thresholds, line)
+		}
+		delete(want, p.title)
+	}
+	for title := range want {
+		t.Errorf("no panel %q", title)
+	}
+}
+
 // TestPromtoolSaturatedTicketCase: the promtool fixture has a group that
 // raises cache_revalidation_saturated alone and expects the
 // RuralzNodeDegraded ticket after its 5 minutes, nothing before, and no
@@ -476,7 +669,7 @@ func TestPromtoolSaturatedTicketCase(t *testing.T) {
 func TestCacheRevalidationSaturatedTickets(t *testing.T) {
 	reason := catalog.ReasonCacheRevalidationSaturated.String()
 	rules := map[string]alertRule{}
-	for _, r := range m1Rules() {
+	for _, r := range gatewayRules() {
 		rules[r.name] = r
 	}
 	page, ticket := rules["RuralzNodeDegradedPage"], rules["RuralzNodeDegraded"]
@@ -504,16 +697,22 @@ func TestCheckDashboardDefsProblems(t *testing.T) {
 	}
 }
 
-// TestPromtoolFixtureCoverage: the promtool test file pre-creates every
-// series the M1 rules alert on at 0 (every degraded reason, hop,
-// dropped-write kind and foldable family), and every generated alert has a
-// firing case.
-func TestPromtoolFixtureCoverage(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "ruralz.rules.test.yaml"))
+// readFixture returns the promtool test file of the rule file at path.
+func readFixture(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", testFile(path)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(data)
+	return string(data)
+}
+
+// TestPromtoolFixtureCoverage: the promtool test files pre-create every
+// series the rules alert on at 0 (every degraded reason, hop, dropped-write
+// kind and foldable family of a Node, and every enumeration label set of a
+// leader), and every generated alert has a firing case in its file's tests.
+func TestPromtoolFixtureCoverage(t *testing.T) {
+	src := readFixture(t, gatewayRulesFile)
 	var want []string
 	for _, r := range catalog.ReasonNames() {
 		want = append(want, `ruralz_node_degraded_info{instance="n1",reason="`+r+`"}'`+"\n        values: '0x40'")
@@ -534,17 +733,38 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 			t.Errorf("testdata/ruralz.rules.test.yaml does not pre-create %s", strings.SplitN(w, "'", 2)[0])
 		}
 	}
-	for _, g := range ruleGroups() {
-		for _, r := range g.rules {
-			fires := "alertname: " + r.name + "\n        exp_alerts:\n          - exp_labels:\n              severity: " + r.severity
-			if !strings.Contains(src, fires) {
-				t.Errorf("no promtool case where %s (%s) fires", r.name, r.severity)
-			}
+	control := readFixture(t, controlRulesFile)
+	want = nil
+	for _, s := range []string{"complete", "rolled-back", "failed"} {
+		want = append(want, `ruralz_control_rollouts_total{instance="c1",job="control",cluster="prod",state="`+s+`"}'`)
+	}
+	for _, k := range catalog.NackKinds() {
+		want = append(want, `ruralz_control_nacks_total{instance="c1",job="control",cluster="prod",kind="`+k+`",code="RZ-CFG-027"}'`)
+	}
+	for _, k := range catalog.DriftKinds() {
+		want = append(want, `ruralz_control_drift_nodes{instance="c1",job="control",cluster="prod",kind="`+k+`"}'`)
+	}
+	for _, name := range []string{catalog.ControlQuarantinedNodes, catalog.ControlGitDivergenceSeconds} {
+		want = append(want, name+`{instance="c1",job="control",cluster="prod"}'`)
+	}
+	want = append(want, catalog.ControlAuditExportLagEntries+`{instance="c1",job="control"}'`)
+	for _, w := range want {
+		if w += "\n        values: '0x90'"; !strings.Contains(control, w) {
+			t.Errorf("testdata/ruralz-control.rules.test.yaml does not pre-create %s", strings.SplitN(w, "'", 2)[0])
 		}
 	}
-	for _, s := range slos() {
-		if s.objective >= burnMinimum && !strings.Contains(src, "slo: "+s.id) {
-			t.Errorf("no promtool case where the %s burn-rate rules fire", s.id)
+	for _, f := range ruleFiles() {
+		src := readFixture(t, f.path)
+		for _, g := range f.groups {
+			for _, r := range g.rules {
+				fires := "alertname: " + r.name + "\n        exp_alerts:\n          - exp_labels:\n              severity: " + r.severity
+				if !strings.Contains(src, fires) {
+					t.Errorf("no promtool case where %s (%s) fires", r.name, r.severity)
+				}
+				if len(r.extra) > 0 && !strings.Contains(src, "slo: "+r.extra[0].value) {
+					t.Errorf("no promtool case where the %s burn-rate rules fire", r.extra[0].value)
+				}
+			}
 		}
 	}
 }

@@ -88,6 +88,10 @@ type Options struct {
 	// ruralz_cache_revalidation_drops_total, looked up once by New; nil
 	// records neither.
 	Counter CounterFunc
+	// OnCollect registers a function every metric collection calls first:
+	// the telemetry registry's aggregate.Registry.OnCollect in ruralzd. The
+	// Plugin host sets the gauges of its pools there; nil leaves them unset.
+	OnCollect func(func())
 	// Guard is the egress guard of jwksUrl, tokenUrl, AWS STS and IMDSv2
 	// fetches (egress.FromEnv, RURALZ_FETCH_ALLOW); nil applies the
 	// default deny table alone.
@@ -223,6 +227,9 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2:   upstreamoauth2.Factory{Registry: creds, Guard: o.Guard, TLS: o.TLS},
 		v1alpha1.PolicyTypeAuthUpstreamSigV4:    upstreamsigv4.Factory{Credentials: aws.For},
 		v1alpha1.PolicyTypePlugin:               pluginhost.Factory{Engine: plugins, Environment: o.Environment, CEL: o.CEL},
+	}
+	if o.OnCollect != nil {
+		o.OnCollect(plugins.PublishMetrics)
 	}
 	components := []filter.Component{keys, throttle, geo, limits, denials, workers, creds, plugins}
 	return filter.NewRegistry(factories, components...), nil

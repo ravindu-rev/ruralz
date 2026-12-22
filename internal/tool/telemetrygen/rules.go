@@ -20,7 +20,7 @@ const (
 	severityTicket = "ticket"
 )
 
-// Dashboard titles of the M1 Grafana dashboard pack.
+// Dashboard titles of the Grafana dashboard pack.
 const (
 	dashOverview  = "Ruralz Gateway overview"
 	dashRoute     = "Route detail"
@@ -30,6 +30,8 @@ const (
 	dashNode      = "Node runtime and configuration"
 	dashTelemetry = "Telemetry health"
 	dashSLO       = "SLO burn rates"
+	dashPlugins   = "Plugins"
+	dashControl   = "Ruralz Control and Rollouts"
 )
 
 // objectiveScale is the denominator of slo.objective: objectives are
@@ -46,7 +48,7 @@ const (
 	burnMinimum  = 90000 // burn-rate rules cover objectives of 90% or more
 )
 
-// slo is one M1 service level objective (OBS "SLO definitions"). Exactly
+// slo is one service level objective (OBS "SLO definitions"). Exactly
 // one of good and bad is set: good builds the ratio of events that meet the
 // objective over a PromQL range, bad the ratio that miss it. An objective
 // below burnMinimum names the threshold rule that alerts on it instead of
@@ -100,8 +102,29 @@ func sloGW3() slo {
 	}
 }
 
-// slos returns the M1 SLOs in ID order.
-func slos() []slo {
+// slos returns every SLO: those of Ruralz Gateway, then those of Ruralz
+// Control, each in ID order.
+func slos() []slo { return slices.Concat(gatewaySLOs(), controlSLOs()) }
+
+// controlSLOs returns the SLOs of Ruralz Control in ID order.
+func controlSLOs() []slo {
+	return []slo{
+		{
+			id: "SLO-CP-1", title: "All-at-once Rollouts to at most 100 Nodes within 30 s", objective: 95000,
+			good: withinBound(catalog.ControlRolloutDurationSeconds, `strategy="all-at-once",size_class="le100"`, 30),
+		},
+		{
+			id: "SLO-CP-2", title: "5xx responses of the REST API", objective: 99900,
+			bad: func(rng string) string {
+				return fmt.Sprintf(`sum(rate(%[1]s{status_class="5xx"}[%[2]s])) / sum(rate(%[1]s[%[2]s]))`,
+					catalog.ControlAPIRequestsTotal, rng)
+			},
+		},
+	}
+}
+
+// gatewaySLOs returns the SLOs of Ruralz Gateway in ID order.
+func gatewaySLOs() []slo {
 	return []slo{
 		{
 			id: "SLO-GW-1", title: "Node-generated 5xx responses", objective: 99950,
@@ -115,6 +138,10 @@ func slos() []slo {
 			good: withinBound(catalog.HTTPGatewayDurationSeconds, "", 0.001),
 		},
 		sloGW3(),
+		{
+			id: "SLO-GW-4", title: "Plugin call overhead within 50 µs", objective: 99000,
+			good: withinBound(catalog.PluginCallOverheadSeconds, "", 0.00005),
+		},
 		{
 			// script_multi round trips are excluded by selecting op="gcra",
 			// and cross and unknown calls by selecting zone="same".
@@ -151,6 +178,7 @@ type alertRule struct {
 	extra     []ruleLabel // labels after severity
 	dashboard string      // title of the dashboard that charts the alert
 	summary   string      // annotation; may use $labels templates
+	about     string      // description annotation; empty for none
 }
 
 // labels returns the rule labels in output order.
@@ -164,6 +192,19 @@ type ruleGroup struct {
 	rules []alertRule
 }
 
+// Paths of the generated rule files under the output directory.
+const (
+	gatewayRulesFile = "rules/ruralz.rules.yaml"
+	controlRulesFile = "rules/ruralz-control.rules.yaml"
+)
+
+// ruleFile is one generated Prometheus rule file.
+type ruleFile struct {
+	path   string
+	about  []string // comment lines saying what the file holds
+	groups []ruleGroup
+}
+
 // reasonAlternation joins degraded reasons into a PromQL regex alternation.
 func reasonAlternation(rs ...catalog.Reason) string {
 	names := make([]string, len(rs))
@@ -173,10 +214,10 @@ func reasonAlternation(rs ...catalog.Reason) string {
 	return strings.Join(names, "|")
 }
 
-// m1Rules returns the M1 rules of OBS "Alert rules" with their exact
-// expressions, for durations and severities. Control and AI rules are
-// M2 and M3.
-func m1Rules() []alertRule {
+// gatewayRules returns the Ruralz Gateway rules of OBS "Alert rules" with
+// their exact expressions, for durations and severities. The AI gateway's
+// rule is M3.
+func gatewayRules() []alertRule {
 	page := []catalog.Reason{catalog.ReasonStateStoreBreakerOpen, catalog.ReasonUpstreamPanic, catalog.ReasonSnapshotEndingOverdue}
 	notTicket := slices.Concat(page, []catalog.Reason{catalog.ReasonCleartextHop})
 	hops := strings.Join([]string{catalog.HopStateStore.String(), catalog.HopTelemetry.String(), catalog.HopAdmin.String()}, "|")
@@ -224,11 +265,85 @@ func m1Rules() []alertRule {
 	}
 }
 
-// burnRateRules returns a page and a ticket rule for every SLO objective of
-// 90% or more.
-func burnRateRules() []alertRule {
+// Thresholds of the Ruralz Control rules (target), which their dashboard
+// draws as lines.
+const (
+	staleReplicaSeconds  = 10    // ten default election timeouts, below the 30 s Reconnect threshold
+	gitDivergenceSeconds = 3600  // 1 hour
+	auditLagEntries      = 10000 // committed audit entries not exported yet
+)
+
+// byCluster takes the largest value of a leader series per Cluster: a former
+// leader's last samples are then neither counted twice nor paged on.
+func byCluster(expr string) string { return "max by (cluster) (" + expr + ")" }
+
+// firstEvent is the condition of a rare-event rule over a leader counter: it
+// rose within window, or its first sample already counts an event, as a new
+// leader's series can.
+func firstEvent(series, window string) string {
+	return fmt.Sprintf("%s > 0 or %s",
+		byCluster(fmt.Sprintf("increase(%s[%s])", series, window)),
+		byCluster(fmt.Sprintf("%[1]s > 0 unless %[1]s offset %[2]s", series, window)))
+}
+
+// controlRules returns the Ruralz Control rules of OBS "Alert rules" with
+// their exact expressions, for durations and severities.
+func controlRules() []alertRule {
+	nodes := byCluster(catalog.ControlClusterNodes)
+	return []alertRule{
+		{
+			// One job per Ruralz Control deployment. absent covers a
+			// deployment that Prometheus scrapes no replica of.
+			name: "RuralzControlNoLeader", severity: severityPage, forDur: "1m", dashboard: dashControl,
+			expr:    fmt.Sprintf("max by (job) (%[1]s) < 1 or absent(%[1]s)", catalog.ControlLeaderInfo),
+			summary: "No Ruralz Control replica{{ with $labels.job }} of {{ . }}{{ end }} leads",
+		},
+		{
+			name: "RuralzControlReplicaStale", severity: severityTicket, dashboard: dashControl,
+			expr:    fmt.Sprintf("%s > %d", catalog.ControlLeaderContactAgeSeconds, staleReplicaSeconds),
+			summary: "Ruralz Control replica {{ $labels.instance }} has not heard from a leader for over 10 s",
+			about:   "Stale replica: serves only Nodes without an active digest; at 30 s stale it sends Reconnect and its Nodes move",
+		},
+		{
+			name: "RuralzClusterNodesRising", severity: severityTicket, dashboard: dashControl,
+			expr:    fmt.Sprintf("%s > 1.25 * %s", nodes, byCluster(catalog.ControlClusterNodes+" offset 1h")),
+			summary: "The Node count of Cluster {{ $labels.cluster }} rose by more than 25% within an hour",
+		},
+		{
+			name: "RuralzTampering", severity: severityPage, dashboard: dashControl,
+			expr: fmt.Sprintf(`%s > 0 or %s`, byCluster(catalog.ControlDriftNodes+`{kind="tampering"}`),
+				firstEvent(catalog.ControlNacksTotal+`{code="RZ-CFG-027"}`, "1h")),
+			summary: "A Node of Cluster {{ $labels.cluster }} holds or was sent a Revision that does not match its signature or digest",
+		},
+		{
+			name: "RuralzRolloutFailed", severity: severityPage, dashboard: dashControl,
+			expr:    firstEvent(catalog.ControlRolloutsTotal+`{state="failed"}`, "15m"),
+			summary: "A Rollout to Cluster {{ $labels.cluster }} failed",
+		},
+		{
+			name: "RuralzNodeQuarantined", severity: severityTicket, forDur: "15m", dashboard: dashControl,
+			expr:    byCluster(catalog.ControlQuarantinedNodes) + " > 0",
+			summary: "Cluster {{ $labels.cluster }} has quarantined Nodes",
+		},
+		{
+			name: "RuralzDriftPersistent", severity: severityTicket, forDur: "30m", dashboard: dashControl,
+			expr: fmt.Sprintf("%s > 0 or %s > %d", byCluster(catalog.ControlDriftNodes+`{kind=~"laggard|lkg"}`),
+				byCluster(catalog.ControlGitDivergenceSeconds), gitDivergenceSeconds),
+			summary: "Cluster {{ $labels.cluster }} does not run what Git declares: Nodes lag or run Last-Known-Good, or its Revision left the branch head over an hour ago",
+		},
+		{
+			name: "RuralzAuditExportLagging", severity: severityTicket, forDur: "15m", dashboard: dashControl,
+			expr:    fmt.Sprintf("max(%s) > %d", catalog.ControlAuditExportLagEntries, auditLagEntries),
+			summary: "More than 10,000 audit entries wait for the audit sink",
+		},
+	}
+}
+
+// burnRateRules returns a page and a ticket rule for every objective of 90%
+// or more among ss.
+func burnRateRules(ss []slo) []alertRule {
 	var out []alertRule
-	for _, s := range slos() {
+	for _, s := range ss {
 		if s.objective < burnMinimum {
 			continue
 		}
@@ -256,17 +371,53 @@ func burnRateRules() []alertRule {
 	return out
 }
 
-// ruleGroups returns the generated rule groups.
-func ruleGroups() []ruleGroup {
-	return []ruleGroup{
-		{name: "ruralz", rules: m1Rules()},
-		{name: "ruralz-slo-burn-rate", rules: burnRateRules()},
+// ruleFiles returns the generated rule files. The Ruralz Control rules are a
+// file of their own: RuralzControlNoLeader also pages while no scraped target
+// exports the leader series, so only a deployment of Ruralz Control loads it.
+func ruleFiles() []ruleFile {
+	return []ruleFile{
+		{
+			path: gatewayRulesFile,
+			about: []string{
+				`Prometheus alert rules of Ruralz Gateway: its rules of`,
+				`docs/architecture/10-observability.md "Alert rules" and a page and a ticket`,
+				`burn-rate rule for every SLO objective of 90% or more ("SLO definitions").`,
+			},
+			groups: []ruleGroup{
+				{name: "ruralz", rules: gatewayRules()},
+				{name: "ruralz-slo-burn-rate", rules: burnRateRules(gatewaySLOs())},
+			},
+		},
+		{
+			path: controlRulesFile,
+			about: []string{
+				`Prometheus alert rules of Ruralz Control: its rules of`,
+				`docs/architecture/10-observability.md "Alert rules" and a page and a ticket`,
+				`burn-rate rule for every SLO objective of 90% or more ("SLO definitions").`,
+				`Load it only where Ruralz Control runs: RuralzControlNoLeader also pages when`,
+				`Prometheus scrapes no ruralz_control_leader_info.`,
+			},
+			groups: []ruleGroup{
+				{name: "ruralz-control", rules: controlRules()},
+				{name: "ruralz-control-slo-burn-rate", rules: burnRateRules(controlSLOs())},
+			},
+		},
 	}
+}
+
+// ruleGroups returns the groups of every generated rule file.
+func ruleGroups() []ruleGroup {
+	var out []ruleGroup
+	for _, f := range ruleFiles() {
+		out = append(out, f.groups...)
+	}
+	return out
 }
 
 // checkRules returns the problems of the rule groups: every expression
 // passes checkExpr, names, severities and durations are well formed, each
-// rule names an M1 dashboard, and no two rules share a name and label set.
+// rule names a dashboard of the pack, and no two rules share a name and label
+// set.
 func checkRules(groups []ruleGroup, dashboards []string) []string {
 	alertNamePattern := regexp.MustCompile(`^Ruralz[A-Z][A-Za-z0-9]*$`)
 	var out []string
@@ -321,25 +472,25 @@ func isDuration(s string) bool {
 
 func isLetter(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
 
-// rulesHeader starts the generated rule file.
+// rulesHeader starts every generated rule file.
 const rulesHeader = `# Copyright 2026 Revington
 # SPDX-License-Identifier: Apache-2.0
 #
 # Code generated by telemetrygen from internal/telemetry/catalog. DO NOT EDIT.
 # Regenerate with "go generate ./internal/tool/telemetrygen".
 #
-# Prometheus alert rules of Ruralz Gateway (M1): the rules of
-# docs/architecture/10-observability.md "Alert rules" and a page and a ticket
-# burn-rate rule for every SLO objective of 90% or more ("SLO definitions").
-# Histogram bounds are matched in the form Prometheus 3 stores them (le="2.0").
 `
 
-// renderRules writes the rule groups as a Prometheus rule file.
-func renderRules(groups []ruleGroup) []byte {
+// renderRules writes f as a Prometheus rule file.
+func renderRules(f ruleFile) []byte {
 	var b bytes.Buffer
 	b.WriteString(rulesHeader)
+	for _, line := range f.about {
+		b.WriteString("# " + line + "\n")
+	}
+	b.WriteString("# Histogram bounds are matched in the form Prometheus 3 stores them (le=\"2.0\").\n")
 	b.WriteString("groups:\n")
-	for _, g := range groups {
+	for _, g := range f.groups {
 		fmt.Fprintf(&b, "  - name: %s\n    rules:\n", yamlString(g.name))
 		for _, r := range g.rules {
 			fmt.Fprintf(&b, "      - alert: %s\n", yamlString(r.name))
@@ -353,6 +504,9 @@ func renderRules(groups []ruleGroup) []byte {
 			}
 			b.WriteString("        annotations:\n")
 			fmt.Fprintf(&b, "          dashboard: %s\n", yamlString(r.dashboard))
+			if r.about != "" {
+				fmt.Fprintf(&b, "          description: %s\n", yamlString(r.about))
+			}
 			fmt.Fprintf(&b, "          summary: %s\n", yamlString(r.summary))
 		}
 	}

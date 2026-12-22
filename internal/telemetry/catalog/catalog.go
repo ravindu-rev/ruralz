@@ -65,6 +65,8 @@ const (
 	ClassUpstream
 	// ClassPolicy families fold per Policy.
 	ClassPolicy
+	// ClassPlugin families fold per Plugin.
+	ClassPlugin
 	// ClassNamed families of Ruralz Control start with a label that names
 	// one of its resources, a Cluster or an Environment: their label sets
 	// come and go with it and never fold.
@@ -147,6 +149,14 @@ const (
 	StateWritesDroppedTotal             = "ruralz_state_writes_dropped_total"
 	StateWriteQueueItems                = "ruralz_state_write_queue_items"
 	StateInflightCalls                  = "ruralz_state_inflight_calls"
+	PluginCallDurationSeconds           = "ruralz_plugin_call_duration_seconds"
+	PluginCallOverheadSeconds           = "ruralz_plugin_call_overhead_seconds"
+	PluginPoolWaitSeconds               = "ruralz_plugin_pool_wait_seconds"
+	PluginFailuresTotal                 = "ruralz_plugin_failures_total"
+	PluginPoolInstances                 = "ruralz_plugin_pool_instances"
+	PluginMemoryReservedBytes           = "ruralz_plugin_memory_reserved_bytes"
+	PluginGuestEventsTotal              = "ruralz_plugin_guest_events_total"
+	PluginGuestLogsTotal                = "ruralz_plugin_guest_logs_total"
 	ConfigRevisionInfo                  = "ruralz_config_revision_info"
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
@@ -225,6 +235,18 @@ func CacheRevalidationResults() []string { return []string{"refreshed", "ended",
 // (docs/architecture/09-traffic-management-and-resilience.md "Mirroring").
 func MirrorResults() []string { return []string{"sent", "dropped", "failed"} }
 
+// PluginInstanceStates returns the state values of
+// ruralz_plugin_pool_instances in label order: an instance waits for a
+// call, or serves one.
+func PluginInstanceStates() []string { return []string{"idle", "busy"} }
+
+// GuestLogResults returns the result values of
+// ruralz_plugin_guest_logs_total in label order: a guest log line was
+// written whole, written cut at the message limit, or dropped past the
+// call's or the Policy's limit
+// (docs/architecture/05-wasm-plugin-system.md "Default limits").
+func GuestLogResults() []string { return []string{"written", "truncated", "dropped"} }
+
 // LogSinks returns the sink values of ruralz_telemetry_logs_dropped_total
 // in label order: a log record reaches stdout and the OTLP log queue
 // independently, and each sink counts a record it loses once, so a record
@@ -301,6 +323,14 @@ func Families() []Family {
 		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []Label{{Name: "kind", Values: WriteKinds()}}, ClassListener, false},
 		{StateWriteQueueItems, Gauge, BoundsNone, "{items}", nil, ClassListener, false},
 		{StateInflightCalls, Gauge, BoundsNone, "{calls}", nil, ClassListener, false},
+		{PluginCallDurationSeconds, Histogram, BoundsFast, "s", []Label{pol, ph}, ClassPolicy, false},
+		{PluginCallOverheadSeconds, Histogram, BoundsFast, "s", []Label{pol, ph}, ClassPolicy, false},
+		{PluginPoolWaitSeconds, Histogram, BoundsFast, "s", []Label{pol}, ClassPolicy, false},
+		{PluginFailuresTotal, Counter, BoundsNone, "{failures}", []Label{pol, code}, ClassPolicy, false},
+		{PluginPoolInstances, Gauge, BoundsNone, "{instances}", []Label{pol, {Name: "state", Values: PluginInstanceStates()}}, ClassPolicy, false},
+		{PluginMemoryReservedBytes, Gauge, BoundsNone, "By", []Label{{Name: "plugin"}}, ClassPlugin, false},
+		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []Label{pol, {Name: "name"}}, ClassPolicy, false},
+		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []Label{pol, {Name: "result", Values: GuestLogResults()}}, ClassPolicy, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []Label{{Name: "revision"}, {Name: "role", Values: []string{"active", "lkg"}}}, ClassListener, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},
@@ -562,6 +592,7 @@ const (
 	ReasonPluginPoolDegraded
 	ReasonPluginParkedBoundLow
 	ReasonPluginMemlimit
+	ReasonPluginCompilerMissing
 	// Artifact signing reasons (docs/adr/0017-artifact-signing.md).
 	ReasonRevisionSignatureOff
 	ReasonPluginSignatureOff
@@ -585,8 +616,8 @@ func ReasonNames() []string {
 		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
-		"plugin_parked_bound_low", "plugin_memlimit", "revision_signature_off", "plugin_signature_off",
-		"oci_sequence_mark_invalid",
+		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
+		"plugin_signature_off", "oci_sequence_mark_invalid",
 	}
 }
 

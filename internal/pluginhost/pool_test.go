@@ -277,6 +277,30 @@ func TestUnavailableArtifact(t *testing.T) {
 	}
 }
 
+// TestCompilerMissing: on a platform without wazero's compiler the Node
+// reports plugin_compiler_missing from its start and refuses a Revision
+// with a Plugin, as a failure of its own and not of the Revision; with the
+// compiler it reports nothing.
+func TestCompilerMissing(t *testing.T) {
+	if newHarness(t).status.raised(catalog.ReasonPluginCompilerMissing) {
+		t.Error("plugin_compiler_missing raised on a platform with the compiler")
+	}
+	h := newHarnessWith(t, func(o *Options) { o.compiler = func() bool { return false } })
+	if !h.status.raised(catalog.ReasonPluginCompilerMissing) {
+		t.Error("plugin_compiler_missing not raised without the compiler")
+	}
+	_, err := h.build(h.bundleOf(pluginOpts{name: "p", policy: "pol", bin: continueGuest(), phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders}}), "pol", buildOpts{})
+	wantCode(t, err, CodeArtifact)
+	if !IsTransient(err) {
+		t.Error("a missing compiler is the Revision's fault, want transient")
+	}
+	if h.src.fetches != 0 {
+		t.Errorf("fetches = %d, want none for a Plugin that cannot run", h.src.fetches)
+	}
+	// An Engine without a status, as the CLI runs it, reports nowhere.
+	_ = NewEngine(Options{Clock: h.clk, compiler: func() bool { return false }})
+}
+
 // TestConfigRejected: rz_configure refusing the config fails activation
 // deterministically with RZ-CFG-051.
 func TestConfigRejected(t *testing.T) {

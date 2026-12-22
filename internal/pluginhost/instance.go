@@ -47,7 +47,7 @@ func (p *pool) newInstance(ctx context.Context) (*instance, error) {
 	defer cancel()
 	timer := startTimer(p.e.clk, instantiateTimeout, cancel)
 	defer timer.stop()
-	c := &call{e: p.e, b: p.configBinding, configuring: true, reqCtx: ictx, timer: timer}
+	c := &call{e: p.e, b: p.configurer(), configuring: true, reqCtx: ictx, timer: timer}
 	cctx := context.WithValue(ictx, callKey{}, c)
 	mem := newLinearMemory(uint64(p.pages) * pageBytes)
 	mctx := experimental.WithMemoryAllocator(cctx, mem.allocator())

@@ -6,6 +6,7 @@ package pluginhost
 import (
 	"hash/maphash"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,13 +40,14 @@ type binding struct {
 	// state is the State Store binding; nil without state.read and
 	// state.write.
 	state *stateBinding
-	// events are the guest event names metric_add bound, at most 16.
+	// events are the event names metric_add bound for this Filter, at most
+	// 16, which hold whether or not its metrics record.
 	events *eventNames
 	// logs is the Policy's 1 MiB/s guest log budget.
 	logs   *logLimiter
 	logger *slog.Logger
-	// tel receives the Policy's Plugin telemetry.
-	tel Telemetry
+	// tel are the Policy's Plugin metrics.
+	tel policyMetrics
 }
 
 // stateBinding is where a Policy's guest state lives: the rzplg: keys of
@@ -115,21 +117,18 @@ type eventNames struct {
 	names []string
 }
 
-// bind returns the index of name, binding it when room is left; false for
-// a name past the limit.
-func (e *eventNames) bind(name string) (int, bool) {
+// bind binds name when room is left; false for a name past the limit.
+func (e *eventNames) bind(name string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for i, n := range e.names {
-		if n == name {
-			return i, true
-		}
+	if slices.Contains(e.names, name) {
+		return true
 	}
 	if len(e.names) >= metricNames {
-		return 0, false
+		return false
 	}
 	e.names = append(e.names, name)
-	return len(e.names) - 1, true
+	return true
 }
 
 // keyRate counts the distinct state keys a Policy touches per minute on

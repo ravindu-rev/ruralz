@@ -45,7 +45,7 @@ Three design rules follow from Ruralz's own goals. A stable, versioned ABI avoid
 
 ### wazero on every Node
 
-The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)): pure Go, compiler mode on amd64 and arm64 only, interpreter often ten times slower ([source](https://github.com/wazero/wazero/blob/main/README.md); [tech stack](../engineering/01-tech-stack-and-libraries.md#static-builds)). The `ruralz` CLI links the same host. Rules, Planned (M2):
+The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)): pure Go, compiler mode on amd64 and arm64 only, interpreter often ten times slower ([source](https://github.com/wazero/wazero/blob/main/README.md); [tech stack](../engineering/01-tech-stack-and-libraries.md#static-builds)). Elsewhere a Node runs no Plugin: it refuses a Revision that holds one, `RZ-CFG-028`, and reports `plugin_compiler_missing`. The `ruralz` CLI links the same host. Rules, Planned (M2):
 
 1. **Compile once per digest.** A digest runs one runtime, whatever the `limits.memoryBytes` of its pools, with an in-memory compilation cache of its own ([source](https://github.com/wazero/wazero/blob/main/cache.go)), so the digest compiles once, and both close with the digest's last pool ([wazero study](#wazero-study)).
 2. **Compiled code in memory only.** A persisted wazero cache would run native code no signature covers, so restarts recompile verified artifacts.
@@ -72,7 +72,7 @@ The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr
 | Instance recycling | After 100,000 calls (target) or a fault | Per instance | Transparent |
 | Node Plugin memory (Gateway `limits.maxPluginMemoryBytes`) | 2 GiB (target) | Instances reserve their full limit; 10% swap headroom (target) | New instance refused: `RZ-PLG-004` |
 | Compiled code per Node | 512 MiB (target), accounted as 6 × Wasm bytes plus 128 KiB per distinct digest (target), the measured factor of the [wazero study](#wazero-study) | Active, retained and candidate snapshots | RZ-CFG-049 when the Revision's accounted code alone exceeds it, computed alike everywhere; transient RZ-CFG-049 while retained code blocks it or when the executable memory a Node measures passes it |
-| Guest logs | 4 KiB per message, 16 KiB per call, 1 MiB/s (target) | Per Policy | Truncated or dropped, counted |
+| Guest logs | 4 KiB per message, 16 KiB per call, 1 MiB/s (target) | Per Policy | Truncated or dropped, counted in `ruralz_plugin_guest_logs_total` |
 | Per-request context | 4 KiB per Plugin Policy per request (target) | Freed after `onLog` | `ERR_LIMIT` |
 | Artifact size and structure | 32 MiB; 100,000 functions, 50,000 locals each, 16 MiB data (target) | Before compiling | RZ-CFG-048 |
 | Cold compilation | 30 s per artifact (target); one at a time, `WithCompilationWorkers` at most max(1, `GOMAXPROCS`/4) ([source](https://github.com/wazero/wazero/blob/main/experimental/compilationworkers.go)) | Uncancellable: at most 1 abandoned per Node (target), the interim rule of the [wazero study](#wazero-study) | Transient NACK, 2 retries (target); deterministic if the online stage reproduces it |
@@ -503,7 +503,7 @@ The harness is `internal/pluginhost/harness`: it loads a Plugin binary on the Pl
 
 ### Observability
 
-Calls emit span `ruralz.filter.<name>`. [Observability](10-observability.md) defines `ruralz_plugin_call_duration_seconds`, `ruralz_plugin_failures_total` (codes include `RZ-PLG-008` to `RZ-PLG-011`), `ruralz_plugin_pool_instances`, `ruralz_plugin_pool_wait_seconds`, `ruralz_plugin_memory_reserved_bytes`, `ruralz_plugin_guest_events_total` and reason `plugin_pool_degraded`, shown while a fault breaker is open; disabled signatures show as `ruralz_node_degraded_info{reason="plugin_signature_off"}`.
+Calls emit span `ruralz.filter.<name>`. [Observability](10-observability.md) defines `ruralz_plugin_call_duration_seconds`, `ruralz_plugin_call_overhead_seconds`, `ruralz_plugin_failures_total` (codes include `RZ-PLG-008` to `RZ-PLG-011`), `ruralz_plugin_pool_instances`, `ruralz_plugin_pool_wait_seconds`, `ruralz_plugin_memory_reserved_bytes`, `ruralz_plugin_guest_events_total`, `ruralz_plugin_guest_logs_total` and reason `plugin_pool_degraded`, shown while a fault breaker is open; disabled signatures show as `ruralz_node_degraded_info{reason="plugin_signature_off"}`.
 
 ## Performance model
 
@@ -597,5 +597,4 @@ Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only p
 | OQ-wasm-plugin-system-24 | The wazero study refuted the interim accounting of 4 × Wasm bytes per digest and `limits.memoryBytes`: a digest compiles once, and toolchain binaries map up to 5.34 times their bytes. Does the owner adopt the measured replacement? | (a) 6 × Wasm bytes plus 128 KiB per distinct digest (current); (b) Another factor or allowance | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-25 | The wazero study refuted "no compile cancellation": with 2 or more compilation workers the deadline stops a compile between functions. Should compiles run on at least 2 workers so the cold compilation limit cancels them? | (a) Keep `WithCompilationWorkers` at max(1, `GOMAXPROCS`/4) and the abandoned-compile bound (current); (b) max(2, `GOMAXPROCS`/4), keeping the bound for the function in progress | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-26 | Which Environment name namespaces the `rzplg:` keys of a file-mode Node that watches a Bundle directory, which has no trust policy Environment? | (a) The Environment of `RURALZ_TRUST_POLICY_FILE` when set, else none (`rzplg::`) (current); (b) A process setting naming it | wasm-plugin-system | No |
-| OQ-wasm-plugin-system-27 | Which metric counts guest log lines truncated or dropped at the 4 KiB, 16 KiB and 1 MiB/s caps, and which degraded reason reports a Node whose platform runs no wazero compiler? | (a) A Plugin guest log counter by Policy and reason (truncated, dropped), and a degraded reason for the missing compiler (proposed); (b) Counting them with the process log drops, and no reason | observability | No |
 | OQ-wasm-plugin-system-28 | Which WASI imports beyond the shim table may a guest link: `sched_yield` and `proc_raise` fail activation today? | (a) Keep the table (current); (b) `sched_yield` succeeds as a no-op, `proc_raise` traps | wasm-plugin-system | No |

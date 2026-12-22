@@ -54,7 +54,7 @@ func contractDeviations() map[string][]string {
 }
 
 func m1Families() []family {
-	L, R, U, P := ClassListener, ClassRoute, ClassUpstream, ClassPolicy
+	L, R, U, P, G := ClassListener, ClassRoute, ClassUpstream, ClassPolicy, ClassPlugin
 	return []family{
 		{HTTPRequestsTotal, Counter, BoundsNone, "{requests}", []string{"route", sc}, R, true},
 		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []string{"listener", proto, sc, "origin=upstream|node|dependency"}, L, true},
@@ -102,6 +102,14 @@ func m1Families() []family {
 		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []string{"kind=refund|cache_set|cache_invalidate|plugin_incr"}, L, false},
 		{StateWriteQueueItems, Gauge, BoundsNone, "{items}", nil, L, false},
 		{StateInflightCalls, Gauge, BoundsNone, "{calls}", nil, L, false},
+		{PluginCallDurationSeconds, Histogram, BoundsFast, "s", []string{"policy", ph}, P, false},
+		{PluginCallOverheadSeconds, Histogram, BoundsFast, "s", []string{"policy", ph}, P, false},
+		{PluginPoolWaitSeconds, Histogram, BoundsFast, "s", []string{"policy"}, P, false},
+		{PluginFailuresTotal, Counter, BoundsNone, "{failures}", []string{"policy", "code!"}, P, false},
+		{PluginPoolInstances, Gauge, BoundsNone, "{instances}", []string{"policy", "state=idle|busy"}, P, false},
+		{PluginMemoryReservedBytes, Gauge, BoundsNone, "By", []string{"plugin"}, G, false},
+		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []string{"policy", "name"}, P, false},
+		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []string{"policy", "result=written|truncated|dropped"}, P, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []string{"revision", "role=active|lkg"}, L, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []string{"result=activated|rejected", "code!"}, L, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []string{"stage=verify|plugin_compile|compile|swap|total", "size_class=le1000|le10000|gt10000"}, L, false},
@@ -241,7 +249,7 @@ func TestNaming(t *testing.T) {
 				t.Errorf("%s is a counted noun without _total", n)
 			}
 		}
-		if f.Class < ClassListener || f.Class > ClassPolicy {
+		if f.Class < ClassListener || f.Class > ClassPlugin {
 			t.Errorf("%s has class %d", n, f.Class)
 		}
 	}
@@ -251,7 +259,8 @@ func TestLabels(t *testing.T) {
 	// Resource labels carry names, enumerations are fixed, codes are
 	// registered RZ codes; names are snake_case.
 	name := regexp.MustCompile(`^[a-z][a-z_]*$`)
-	resource := []string{"route", "upstream", "policy", "listener", "revision", "instrument"}
+	// name is the event name a Plugin's guest gives.
+	resource := []string{"route", "upstream", "policy", "plugin", "listener", "revision", "instrument", "name"}
 	for _, f := range Families() {
 		seen := map[string]bool{}
 		for _, l := range f.Labels {
@@ -282,7 +291,7 @@ func TestLabels(t *testing.T) {
 			}
 		}
 		// Resource classes carry their resource label first.
-		want := map[Class]string{ClassRoute: "route", ClassUpstream: "upstream", ClassPolicy: "policy"}[f.Class]
+		want := map[Class]string{ClassRoute: "route", ClassUpstream: "upstream", ClassPolicy: "policy", ClassPlugin: "plugin"}[f.Class]
 		if want != "" && (len(f.Labels) == 0 || f.Labels[0].Name != want) {
 			t.Errorf("%s: class %d family does not start with %s", f.Name, f.Class, want)
 		}
@@ -341,7 +350,7 @@ func TestReasons(t *testing.T) {
 		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
-		"plugin_parked_bound_low", "plugin_memlimit", "revision_signature_off", "plugin_signature_off",
+		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
 		"oci_sequence_mark_invalid",
 	}
 	if !slices.Equal(ReasonNames(), want) {

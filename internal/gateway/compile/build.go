@@ -236,7 +236,7 @@ func (b *build) shape() emit.Shape {
 	for _, a := range b.atts {
 		ps := byName[a.key.policy]
 		if ps == nil {
-			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type)}
+			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin}
 			byName[a.key.policy] = ps
 		}
 		ps.Scopes |= phase.Scopes(a.key.scope)

@@ -151,9 +151,11 @@ type Registry struct {
 	limits  Limits
 	codes   []string
 	codeSet map[string]struct{}
-	logger  *slog.Logger
-	scope   string
-	start   time.Time
+	// pluginCodes are the codes a Plugin call can fail with.
+	pluginCodes []string
+	logger      *slog.Logger
+	scope       string
+	start       time.Time
 
 	fams   []*family
 	byName map[string]*family
@@ -179,7 +181,10 @@ type Registry struct {
 	// funcs are gauge functions read at collection, by family and label
 	// set; replaced copy-on-write (guarded by mu).
 	funcs map[funcKey]func() int64
-	rev   [2]revisionInfo
+	// before are the functions of OnCollect; replaced copy-on-write
+	// (guarded by mu).
+	before []func()
+	rev    [2]revisionInfo
 	// infos are the layoutInfo series by family index (guarded by mu).
 	infos map[int]infoSeries
 
@@ -260,6 +265,7 @@ func New(o Options) (*Registry, error) {
 		for _, c := range r.codes {
 			r.codeSet[c] = struct{}{}
 		}
+		r.pluginCodes = pluginCodesOf(r.codes)
 	}
 	r.start = r.clk.Now()
 	r.lastCollect = r.start
@@ -351,7 +357,7 @@ func (r *Registry) buildNode() error {
 		case layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 			continue
 		case layoutValues, layoutResultCode, layoutCode:
-		case layoutStatus, layoutListenerRequests, layoutAttempts:
+		case layoutStatus, layoutListenerRequests, layoutAttempts, layoutEvents:
 			return fmt.Errorf("%w: Node-wide %s has a resource layout", errCatalog, f.cat.Name)
 		}
 		striped := f.cat.Striped && r.stripes > 1
@@ -384,7 +390,7 @@ func (r *Registry) buildNode() error {
 	// The Node-wide gauges carry no labels: each is one series.
 	gauge := func(name string) emit.Gauge { return r.nodeGroup(name).shared.gauge(0) }
 	hist := func(name string, i int) emit.Histogram { return r.nodeGroup(name).shared.hist(i) }
-	n.NodeResponses = &codeH{t: r.nodeGroup(catalog.HTTPNodeResponsesTotal).code.table}
+	n.NodeResponses = r.nodeGroup(catalog.HTTPNodeResponsesTotal).shared.codes()
 	n.GatewayDurationSkipped = counter(catalog.HTTPGatewayDurationSkippedTotal, 0)
 	n.BufferedBytes = gauge(catalog.NodeBufferedBytes)
 	n.TapEventsDropped = counter(catalog.TapEventsDroppedTotal, 0)
@@ -405,7 +411,9 @@ func (r *Registry) buildNode() error {
 	n.State.InFlight = gauge(catalog.StateInflightCalls)
 	act := r.nodeGroup(catalog.ConfigActivationsTotal)
 	n.Config.Activated = act.shared.counter(0)
-	n.Config.Rejected = &codeH{t: act.code.table}
+	rejected := &codeH{}
+	rejected.retarget(act)
+	n.Config.Rejected = rejected
 	n.Config.RetiredSnapshots = gauge(catalog.ConfigRetiredSnapshots)
 	n.Config.EngineMemory = gauge(catalog.ConfigEngineMemoryBytes)
 	n.Config.EngineEntities = gauge(catalog.ConfigEngineEntities)
@@ -648,6 +656,23 @@ func (r *Registry) SetInfo(name string, values ...string) error {
 	}
 	r.infos[f.idx] = infoSeries{attrs: set, start: r.clk.Now()}
 	return nil
+}
+
+// OnCollect makes every collection call f first, on the collecting
+// goroutine: a component whose gauges show what it holds now, such as the
+// Plugin host's pools, sets them there. f must be fast, must not block and
+// must not collect.
+func (r *Registry) OnCollect(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.before = append(slices.Clone(r.before), f)
+}
+
+// beforeCollect returns the functions of OnCollect.
+func (r *Registry) beforeCollect() []func() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.before
 }
 
 // GaugeFunc makes one label set of a Node-wide gauge family read f at

@@ -487,11 +487,9 @@ func hostMetricAdd(c *call, m api.Memory, stack []uint64) int32 {
 	if value < 0 {
 		return errLimit
 	}
-	i, ok := c.b.events.bind(name)
-	if !ok {
+	if !c.b.events.bind(name) || !c.b.tel.guestEvent(c.stripe(), name, uint64(value)) {
 		return errLimit
 	}
-	c.b.tel.GuestEvent(i, name, value)
 	return 0
 }
 

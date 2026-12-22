@@ -630,7 +630,7 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		}
 		return out
 	}
-	types := []string{"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "cors"}
+	types := []string{"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "cors", "plugin"}
 	codes := []string{"RZ-AUTH-001", "RZ-AUTH-002", "RZ-AUTH-003", "RZ-AUTH-010"}
 	s := emit.Shape{
 		Listeners: names("l", rng.IntN(3)),
@@ -650,6 +650,9 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 			Name:    name,
 			Type:    types[rng.IntN(len(types))],
 			Gateway: rng.IntN(2) == 0,
+		}
+		if p.Type == typePlugin {
+			p.Plugin = fmt.Sprintf("g%d", rng.IntN(n+1))
 		}
 		for ph := range phase.Count {
 			if rng.IntN(2) == 0 {

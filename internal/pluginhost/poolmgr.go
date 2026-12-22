@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -45,7 +46,7 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 		closed := p.closed
 		if !closed {
 			p.refs++
-			p.observers = append(p.observers, s.binding.tel)
+			p.hold(s.binding)
 		}
 		p.mu.Unlock()
 		if !closed {
@@ -72,14 +73,12 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 		pages: s.pages, memBytes: s.memBytes, timeout: s.timeout, phases: s.art.phases, state: s.state, n: s.n,
 		config: s.conf.input, keys: s.conf.keys, secrets: s.conf.secrets,
 		idle: make(chan *instance, s.n), compute: make(chan struct{}, b.compute),
-		refs: 1, observers: []Telemetry{s.binding.tel},
+		refs: 1,
 	}
+	p.hold(s.binding)
 	for range b.compute {
 		p.compute <- struct{}{}
 	}
-	cb := *s.binding
-	cb.state = nil
-	p.configBinding = &cb
 	p.breaker = newFaultBreaker(e.clk, func(bool) { go e.poolHealthChanged() })
 
 	count := warmMinimum
@@ -133,19 +132,46 @@ func warmError(policy string, err error) error {
 	}
 }
 
+// hold adds b to the pool's holders and makes it the binding rz_configure
+// runs with. Callers hold p.mu, or have not shared p yet.
+func (p *pool) hold(b *binding) {
+	p.holders = append(p.holders, b)
+	p.configBinding = configBindingOf(b)
+}
+
+// unhold drops b from the pool's holders; rz_configure then runs with the
+// newest left, the last one's binding serving a fill still running. Callers
+// hold p.mu.
+func (p *pool) unhold(b *binding) {
+	p.holders = slices.DeleteFunc(p.holders, func(o *binding) bool { return o == b })
+	if n := len(p.holders); n > 0 {
+		p.configBinding = configBindingOf(p.holders[n-1])
+	}
+}
+
+// configBindingOf returns the binding rz_configure runs with for b's
+// Policy: b without its State Store access.
+func configBindingOf(b *binding) *binding {
+	cb := *b
+	cb.state = nil
+	return &cb
+}
+
+// configurer returns the binding rz_configure runs with.
+func (p *pool) configurer() *binding {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.configBinding
+}
+
 // releasePool releases one Filter's hold on p: at the last hold the pool
 // closes, its instances return their memory, and the digest's code goes
 // with its last pool.
-func (e *Engine) releasePool(ctx context.Context, p *pool, t Telemetry) {
+func (e *Engine) releasePool(ctx context.Context, p *pool, b *binding) {
 	e.mu.Lock()
 	p.mu.Lock()
 	p.refs--
-	for i, o := range p.observers {
-		if o == t {
-			p.observers = append(p.observers[:i], p.observers[i+1:]...)
-			break
-		}
-	}
+	p.unhold(b)
 	last := p.refs == 0
 	p.mu.Unlock()
 	if last && e.pools[p.key] == p {

@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -575,12 +576,10 @@ func TestGuestLogs(t *testing.T) {
 	if strings.Contains(logs, secret) {
 		t.Errorf("a guest log carries the credential %q", secret)
 	}
-	rec := h.rec("pol")
-	if rec.truncated < 1 {
-		t.Errorf("truncated = %d, want at least 1", rec.truncated)
-	}
-	if rec.dropped < 1 {
-		t.Errorf("dropped = %d, want at least 1 past the 16 KiB call cap", rec.dropped)
+	// The short line and two of 4 KiB are whole, the 6,000-byte one is cut,
+	// and two pass the call's 16 KiB.
+	if got, want := h.rec("pol").logs, [emit.NumGuestLogResults]int{3, 1, 2}; got != want {
+		t.Errorf("lines written, truncated, dropped = %v, want %v", got, want)
 	}
 }
 

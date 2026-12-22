@@ -31,6 +31,7 @@ func fixedShape() emit.Shape {
 			{Name: "jwt-default", Type: "auth.jwt", Scopes: phase.Scopes(phase.ScopeGateway), Phases: phase.Of(phase.OnRequestHeaders), Codes: []string{"RZ-AUTH-001"}, Gateway: true},
 			{Name: "per-tenant", Type: "ratelimit", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders)},
 			{Name: "orders-cache", Type: "cache", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders, phase.OnResponse)},
+			{Name: "tenant", Type: "plugin", Plugin: "tenant-header", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders)},
 		},
 		CachedRoutes: []string{"orders"},
 	}
@@ -75,6 +76,8 @@ func TestMetricNamesMatchAcrossExports(t *testing.T) {
 	plan.Upstream("orders-v1").AttemptDuration.Record(0, 2_000_000)
 	plan.Listener("http").Requests.Inc(0, emit.ProtoHTTP1, 200, emit.OriginUpstream)
 	r.Meter().Node().NodeResponses.Inc(0, "RZ-RT-006")
+	plan.Policy("tenant").Plugin.Failures.Inc(0, "RZ-PLG-001")
+	plan.Policy("tenant").Plugin.GuestEvents.Add(0, "seen", 1)
 	applyEndpoint(t, r, cleartext(sink), nil)
 
 	scrapeAfter(t, r)

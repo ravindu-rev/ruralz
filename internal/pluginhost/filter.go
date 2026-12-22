@@ -43,8 +43,6 @@ type Factory struct {
 	// Environment is the State Store namespace of the Node's Environment
 	// (rzplg:<Environment>:).
 	Environment string
-	// Telemetry returns a Policy's Plugin telemetry; nil records none.
-	Telemetry func(policy, plugin string) Telemetry
 	// CEL compiles the configSchemas' x-ruralz-validations rules for the
 	// check of each resolved config; nil refuses a configSchema with
 	// rules.
@@ -109,12 +107,6 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	if logger == nil {
 		logger = e.log
 	}
-	tel := Telemetry(nopTelemetry{})
-	if f.Telemetry != nil {
-		if t := f.Telemetry(pol.Metadata.Name, pl.Metadata.Name); t != nil {
-			tel = t
-		}
-	}
 	class := phase.ClassCustom
 	if fc := pol.Spec.FilterClass; fc != nil {
 		if c, ok := phase.ParseClass(*fc); ok {
@@ -129,7 +121,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	b := &binding{
 		policy: pol.Metadata.Name, plugin: pl.Metadata.Name, class: class, caps: caps,
 		creds: creds, hideAuthorization: hideAuth, limits: env.Limits,
-		events: &eventNames{}, logs: &logLimiter{clk: clk}, logger: logger, tel: tel,
+		events: &eventNames{}, logs: &logLimiter{clk: clk}, logger: logger, tel: metricsOf(env.Metrics),
 	}
 	if state {
 		b.state = &stateBinding{
@@ -312,7 +304,7 @@ func (f *Filter) Finish(_ context.Context, x filter.Exchange) {
 // Close implements filter.Closer: the pool closes when no live snapshot
 // holds it, and the digest's code with its last pool.
 func (f *Filter) Close() error {
-	f.pool.e.releasePool(context.Background(), f.pool, f.b.tel)
+	f.pool.e.releasePool(context.Background(), f.pool, f.b)
 	return nil
 }
 

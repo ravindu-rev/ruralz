@@ -255,8 +255,12 @@ func (s *seriesCount) add(retiring bool, n int) {
 	s.live += n
 }
 
-// collect fills c from the aggregates at time now. It runs single-flight.
+// collect fills c from the aggregates at time now. It runs single-flight,
+// after the functions of OnCollect.
 func (r *Registry) collect(c *collection, now time.Time) {
+	for _, before := range r.beforeCollect() {
+		before()
+	}
 	snaps, funcs, rev, infos := r.snapshot()
 	metrics.Read(r.rtSamples)
 	c.metrics = c.metrics[:0]
@@ -294,7 +298,7 @@ func (r *Registry) collect(c *collection, now time.Time) {
 			r.collectComputed(f, fd, snaps, now, &sc)
 		case layoutNamed:
 			r.collectNamed(c, f, fd, snaps[f.idx], now, &sc)
-		case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode:
+		case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents:
 			fs := snaps[f.idx]
 			for i, g := range fs.groups {
 				r.collectGroup(c, fd, g, fs.retiring[i], funcs, now, &sc)
@@ -382,7 +386,7 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 	for _, e := range c.codes {
 		u := e.n.Load()
 		if !e.seen {
-			if u == 0 {
+			if u == 0 && !g.code.zero {
 				continue
 			}
 			e.seen = true
@@ -390,7 +394,7 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 			if e.start.Before(g.start) {
 				e.start = g.start
 			}
-			e.attrs = attribute.NewSet(slices.Concat(g.code.base, []attribute.KeyValue{attribute.String(labelCode, e.code)})...)
+			e.attrs = attribute.NewSet(slices.Concat(g.code.base, []attribute.KeyValue{attribute.String(g.code.label, e.code)})...)
 		}
 		e.total += float64(u - e.last)
 		e.last = u

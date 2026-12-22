@@ -164,7 +164,7 @@ func (c Checker) configure(ctx context.Context, e *Engine, p *hub.PluginCheck, d
 	}
 	pl.configBinding = &binding{
 		policy: cfg.Policy, plugin: p.Name, class: phase.ClassCustom, caps: parseCapabilities(p.Spec.Capabilities),
-		events: &eventNames{}, logs: &logLimiter{clk: e.clk}, logger: e.log, tel: nopTelemetry{},
+		events: &eventNames{}, logs: &logLimiter{clk: e.clk}, logger: e.log,
 	}
 	inst, err := pl.newInstance(ctx)
 	if err != nil {
