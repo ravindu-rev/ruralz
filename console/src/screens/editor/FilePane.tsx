@@ -5,10 +5,10 @@ import { useMemo, useState, type ReactNode } from "react";
 import { hiddenIn, printable } from "../../api/path";
 import type { Content, Edit } from "../../app/drafts";
 import { useAPI } from "../../app/resource";
+import { Led } from "../../control/Findings";
 import { StateBadge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { sizeText } from "../../ui/count";
-import { Loaded } from "../../ui/Loaded";
 import { Section } from "../../ui/Page";
 import { save } from "../../ui/save";
 import { TextEditor, type Position } from "../../ui/TextEditor";
@@ -47,9 +47,9 @@ function Read(props: FilePaneProps) {
   const { environment, at } = bundle;
   const live = useAPI("changes.file", { query: { environment, commit: at.commit, path } });
   return (
-    <Loaded what={path} live={live}>
+    <Led what={path} live={live}>
       {(file) => <File {...props} was={contentOf(file)} />}
-    </Loaded>
+    </Led>
   );
 }
 

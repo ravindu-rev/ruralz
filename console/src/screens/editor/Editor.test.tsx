@@ -181,6 +181,18 @@ describe("the Bundle editor", () => {
     screen.getByText(/Environment staging is not built from a Git source/);
   });
 
+  test("says that no replica leads, which reads the branch and its files", async () => {
+    const { server, user } = open();
+    await screen.findByRole("region", { name: "Files" });
+    const lost = () => refuse(503, "RZ-CP-004", "no leader");
+    server.on("changes.file", lost).on("changes.files", lost);
+    await user.click(screen.getByRole("link", { name: "routes/orders.yaml" }));
+    await screen.findByText(/^No replica leads/);
+    await user.selectOptions(screen.getByLabelText("Environment"), "staging");
+    await screen.findByText(/^No replica leads/);
+    expect(screen.queryByRole("region", { name: "Files" })).toBeNull();
+  });
+
   test("opens a file by its path when the list is cut short", async () => {
     const { server, user } = open();
     await screen.findByRole("region", { name: "Files" });

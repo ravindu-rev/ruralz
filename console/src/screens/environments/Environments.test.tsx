@@ -524,6 +524,6 @@ describe("a promotion", () => {
     );
     openConsole(`/environments/promotions/${id}`, server);
     await screen.findByText(/^No replica leads/);
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 });

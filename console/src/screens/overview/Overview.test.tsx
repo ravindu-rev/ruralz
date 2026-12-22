@@ -302,6 +302,13 @@ describe("the Drift", () => {
   });
 });
 
+/** Has every operation of the leader say that there is none. */
+function lose(server: FakeServer): void {
+  for (const name of ["replicas.health", "clusters.list", "drift.list"] as const) {
+    server.on(name, () => refuse(503, "RZ-CP-004", "no leader"));
+  }
+}
+
 describe("Ruralz Control", () => {
   test("shows the replicas' health and the Control Store version", async () => {
     overview([global("viewer")]);
@@ -316,25 +323,40 @@ describe("Ruralz Control", () => {
   });
 
   test("without a leader says so once, and the other parts that they are not known", async () => {
+    const server = withFleet(new FakeServer().signIn("ann", [global("viewer")]));
+    lose(server);
+    renderWith(<Overview />, server);
+    await screen.findByText(/^No replica leads, so nobody can sign in/);
+    expect(await screen.findAllByText("Not known while no replica leads.")).toHaveLength(2);
+    expect(titles()).toEqual(["Environments", "Clusters", "Drift", "Ruralz Control"]);
+  });
+
+  test("that loses its leader says so once, and all parts stay with their time", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { server } = overview([global("viewer")]);
     await screen.findByText(/^All 3 voters report/);
     await screen.findByText("No Rollout is under way.");
-    const leaderless = () => refuse(503, "RZ-CP-004", "no leader");
-    for (const name of ["replicas.health", "clusters.list", "drift.list"] as const) {
-      server.on(name, leaderless);
-    }
+    lose(server);
     await act(() => vi.advanceTimersByTimeAsync(liveEvery));
-    await screen.findByText(/^No replica leads, so nobody can sign in/);
-    expect(screen.getAllByText("Not known while no replica leads.")).toHaveLength(2);
-    expect(titles()).toEqual(["Environments", "Clusters", "Drift", "Ruralz Control"]);
+    await screen.findByText(/^No replica leads, so nobody can sign in.* What follows is from /);
+    expect(screen.getAllByText(/^From .*, as no replica leads now\.$/)).toHaveLength(2);
+    expect(screen.queryByText(/^All 3 voters report/)).toBeNull();
+    screen.getByRole("table", { name: "Replicas" });
+    screen.getByText("No Rollout is under way.");
+    expect(titles()).toEqual([
+      "Environments",
+      "Clusters",
+      "Rollouts under way",
+      "Drift",
+      "Ruralz Control",
+    ]);
     server
       .on("replicas.health", () => healthOf(["a", "b"]))
       .on("clusters.list", () => ({ clusters: [] }))
       .on("drift.list", () => ({ drift: [] }));
     await act(() => vi.advanceTimersByTimeAsync(liveEvery));
     await screen.findByText(/^All 2 voters report/);
-    expect(screen.queryByText("Not known while no replica leads.")).toBeNull();
+    expect(screen.queryByText(/no replica leads/i)).toBeNull();
   });
 });
 

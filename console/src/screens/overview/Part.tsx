@@ -3,9 +3,8 @@
 
 import type { ReactNode } from "react";
 import type { Live } from "../../app/resource";
-import { isLeaderless } from "../../control/health";
+import { Led } from "../../control/Findings";
 import { Link } from "../../ui/Link";
-import { Loaded } from "../../ui/Loaded";
 import { Section } from "../../ui/Page";
 
 /** How many rows a part shows at once. */
@@ -28,13 +27,9 @@ interface PartProps<T> {
 export function Part<T>({ title, what, live, full, children }: PartProps<T>) {
   return (
     <Section title={title}>
-      {isLeaderless(live.error) ? (
-        <p className="empty">Not known while no replica leads.</p>
-      ) : (
-        <Loaded what={what} live={live}>
-          {children}
-        </Loaded>
-      )}
+      <Led brief what={what} live={live}>
+        {children}
+      </Led>
       <p>
         <Link to={full.to}>{full.text}</Link>
       </p>

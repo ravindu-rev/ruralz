@@ -30,7 +30,7 @@ export function Outstanding({ rollout }: { rollout: RolloutDetail }) {
         rows={shown}
         rowKey={({ nodeId }) => nodeId}
         empty=""
-        room={90}
+        room={80}
         columns={[
           {
             name: "Node",

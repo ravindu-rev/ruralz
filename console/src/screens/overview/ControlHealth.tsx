@@ -14,9 +14,9 @@ export function ControlHealth() {
   return (
     <Section title="Ruralz Control">
       <Led what="the replicas" live={live}>
-        {(health) => (
+        {(health, stale) => (
           <>
-            <Health health={health} />
+            <Health health={health} stale={stale} />
             <Facts facts={[{ name: "Control Store version", value: health.version }]} />
           </>
         )}

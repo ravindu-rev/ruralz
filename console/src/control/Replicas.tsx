@@ -21,6 +21,8 @@ const memberships: Readonly<Record<HealthReplica["membership"], string>> = {
 
 interface HealthProps {
   readonly health: ReplicaHealth;
+  /** Whether the leader was lost since, so that the health means nothing of now. */
+  readonly stale?: boolean;
   /** What a user who operates the replicas sees of one on request. */
   readonly details?: (replica: HealthReplica) => ReactNode;
   /** The buttons that act on a replica. */
@@ -28,10 +30,10 @@ interface HealthProps {
 }
 
 /** The replicas of Ruralz Control, and what their health means. */
-export function Health({ health, details, actions }: HealthProps) {
+export function Health({ health, stale = false, details, actions }: HealthProps) {
   return (
     <>
-      <Findings findings={findingsOf(health)} />
+      {!stale && <Findings findings={findingsOf(health)} />}
       <Table
         caption="Replicas"
         rows={health.replicas}

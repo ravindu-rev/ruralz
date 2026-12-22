@@ -1,10 +1,11 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-import { screen, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { act, screen, within } from "@testing-library/react";
+import { describe, expect, test, vi } from "vitest";
 import type { Answer, Input } from "../../api/client";
 import type { Grant, Revocation, RevocationItem, RevocationState } from "../../api/schema.gen";
+import { liveEvery } from "../../app/resource";
 import { inMinutes } from "../../test/browser";
 import { global, healthOf } from "../../test/data";
 import { clusterOf, digestOf, fleetServer, inCluster, omit } from "../../test/fleet";
@@ -125,6 +126,18 @@ describe("the lists", () => {
     openConsole("/revocations", server);
     await screen.findByText(/^No replica leads/);
     expect(screen.queryByRole("heading", { name: "Entries" })).toBeNull();
+  });
+
+  test("and the entries stay once no replica leads, which is told in full once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { server } = open("/revocations", { entries: [key] });
+    await tableOf(caption);
+    server.on("revocations.list", () => refuse(503, "RZ-CP-004", "no replica leads"));
+    await act(() => vi.advanceTimersByTimeAsync(liveEvery));
+    screen.getByText(/^No replica leads.* What follows is from /);
+    screen.getByText(/^From .*, as no replica leads now\.$/);
+    await tableOf(lists);
+    await tableOf(caption);
   });
 
   test("tell that the restore hold keeps their entries back", async () => {

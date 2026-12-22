@@ -7,7 +7,6 @@ import { liveEvery } from "../../app/resource";
 import { ConditionsSummary, toneOf } from "../../control/Conditions";
 import { clustersOf } from "../../control/choose";
 import { ClusterName, EnvironmentName } from "../../control/names";
-import { isLeaderless } from "../../control/health";
 import { toRollouts } from "../../control/places";
 import { nodesText } from "../../control/nodes";
 import { RolloutsTable } from "../../control/RolloutsTable";
@@ -30,8 +29,8 @@ export function Fleet() {
       >
         {(clusters) => <Clusters clusters={clusters} />}
       </Part>
-      {/* The part above tells why there are none, once for both. */}
-      {live.data !== undefined && !isLeaderless(live.error) && (
+      {/* The part above tells of a failure, once for both. */}
+      {live.data !== undefined && (
         <Part
           title="Rollouts under way"
           what="the Rollouts"

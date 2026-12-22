@@ -12,6 +12,7 @@ import type { ScreenProps } from "../../app/screen";
 import { useStore } from "../../app/store";
 import { useTask } from "../../app/task";
 import { EnvironmentField } from "../../control/choose";
+import { Led } from "../../control/Findings";
 import { toEditor } from "../../control/places";
 import { refText } from "../../control/source";
 import { Button } from "../../ui/Button";
@@ -20,7 +21,6 @@ import { CopyButton } from "../../ui/Copy";
 import { countText } from "../../ui/count";
 import { Failure } from "../../ui/Failure";
 import { Link } from "../../ui/Link";
-import { Loaded } from "../../ui/Loaded";
 import { Page } from "../../ui/Page";
 import type { Position } from "../../ui/TextEditor";
 import type { OpenBundle } from "./bundle";
@@ -136,9 +136,9 @@ function Bundle({ name: environment }: { name: string }) {
     return (
       <Page title={title}>
         {told}
-        <Loaded what={`the Bundle of ${environment}`} live={files}>
+        <Led what={`the Bundle of ${environment}`} live={files}>
           {() => null}
-        </Loaded>
+        </Led>
       </Page>
     );
   }

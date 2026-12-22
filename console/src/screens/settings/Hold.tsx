@@ -127,17 +127,20 @@ function Adoptions({ clusters }: { clusters: readonly Adoption[] }) {
           { name: "Continues with", cell: (one) => <Adopted adoption={one} /> },
           {
             name: "Other Revisions its Nodes run",
-            cell: ({ adopted, reported, environment }) => (
-              <ul className="lines">
-                {reported
-                  .filter(({ digest }) => digest !== adopted)
-                  .map((one) => (
-                    <li key={one.digest}>
-                      <Reported reported={one} environment={environment} />
-                    </li>
-                  ))}
-              </ul>
-            ),
+            cell: ({ adopted, reported, environment }) => {
+              const others = reported.filter(({ digest }) => digest !== adopted);
+              return (
+                others.length > 0 && (
+                  <ul className="lines">
+                    {others.map((one) => (
+                      <li key={one.digest}>
+                        <Reported reported={one} environment={environment} />
+                      </li>
+                    ))}
+                  </ul>
+                )
+              );
+            },
           },
           { name: "Nodes without a Revision", numeric: true, cell: ({ idle }) => idle },
         ]}
@@ -171,8 +174,8 @@ interface ReportedProps {
 function Reported({ reported: { digest, nodes, recorded }, environment }: ReportedProps) {
   return (
     <>
-      <RevisionName digest={digest} environment={recorded ? environment : undefined} /> on{" "}
-      {countText(nodes, "Node")}
+      <RevisionName digest={digest} environment={recorded ? environment : undefined} />{" "}
+      <span className="whole">on {countText(nodes, "Node")}</span>
     </>
   );
 }

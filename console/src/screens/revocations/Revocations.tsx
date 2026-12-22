@@ -104,13 +104,13 @@ export function Revocations() {
         />
       </div>
       <Led what="the revocation lists" live={lists}>
-        {({ clusters }) => (
+        {({ clusters }, stale) => (
           <>
             <Section title="Lists">
               <States states={clusters} />
             </Section>
             <Section title="Entries">
-              <Led what="the entries" live={live}>
+              <Led brief={stale} what="the entries" live={live}>
                 {({ items }) => (
                   <>
                     <Entries

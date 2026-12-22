@@ -4,7 +4,7 @@
 import { act, screen, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { Grant, RolloutDetail } from "../../api/schema.gen";
-import { liveEvery } from "../../app/resource";
+import { liveEvery, retryAfterFailure } from "../../app/resource";
 import { inMinutes } from "../../test/browser";
 import { global, healthOf } from "../../test/data";
 import {
@@ -420,6 +420,21 @@ describe("a Rollout", () => {
     const { server } = rollout({}, global("viewer"));
     server.on("rollouts.get", () => refuse(503, "RZ-CP-004", "no leader"));
     await screen.findByText(/^No replica leads/);
+    expect(screen.queryByRole("table", { name: batches })).toBeNull();
+  });
+
+  test("stays in view, with the time it is from, while another replica takes over", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { server } = rollout({}, global("viewer"));
+    await tableOf(batches);
+    server.on("rollouts.get", () => refuse(503, "RZ-CP-004", "no leader"));
+    await act(() => vi.advanceTimersByTimeAsync(liveEvery));
+    screen.getByText(/^No replica leads.* What follows is from 2026-12-22 14:00:\d\d\.$/);
+    await tableOf(batches);
+    server.on("rollouts.get", () => rolloutOf({ state: "complete", dispatched: 2 }));
+    await act(() => vi.advanceTimersByTimeAsync(retryAfterFailure));
+    expect(screen.queryByText(/^No replica leads/)).toBeNull();
+    expect(factsOf()).toMatchObject({ State: "Complete" });
   });
 
   test("that was discarded is there no more", async () => {

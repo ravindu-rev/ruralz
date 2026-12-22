@@ -28,7 +28,7 @@ export function Replicas() {
 function ReplicaHealthOnly() {
   return (
     <Led what="the replicas" live={useAPI("replicas.health", {}, liveEvery)}>
-      {(health) => <Health health={health} />}
+      {(health, stale) => <Health health={health} stale={stale} />}
     </Led>
   );
 }
@@ -76,9 +76,10 @@ function OperatedReplicas() {
         <Failure error={mint.error} title="Minting a join token failed" />
       )}
       <Led what="the replicas" live={live}>
-        {({ health, members }) => (
+        {({ health, members }, stale) => (
           <Health
             health={health}
+            stale={stale}
             details={({ serverId }) => <Member replica={members.get(serverId)} />}
             actions={({ serverId }) => (
               <Actions
