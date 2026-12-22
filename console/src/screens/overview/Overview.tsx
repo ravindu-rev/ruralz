@@ -5,25 +5,27 @@ import type { ComponentType } from "react";
 import type { OperationName } from "../../api/schema.gen";
 import { usePrincipal } from "../../app/context";
 import { refusal } from "../../app/permissions";
-import { Page, Section } from "../../ui/Page";
+import { Page } from "../../ui/Page";
 import { ControlHealth } from "./ControlHealth";
+import { DriftInBrief } from "./DriftInBrief";
+import { Environments } from "./Environments";
+import { Fleet } from "./Fleet";
 
 /**
- * One part of Overview, a module of its own that sums up what another screen shows in full. A
- * user who may not call the operation it reads does not see it.
+ * One part of Overview, a module of its own that sums up what other screens show in full. A user
+ * who may not call the operation it reads does not see it.
  */
-export interface Summary {
-  readonly title: string;
+interface Summary {
   readonly reads: OperationName;
   readonly Component: ComponentType;
 }
 
-/**
- * The parts of Overview in their order. The Environments, Clusters, Rollouts and Drift each add
- * theirs here, above the replicas' health.
- */
+/** The parts of Overview in their order. */
 const summaries: readonly Summary[] = [
-  { title: "Ruralz Control", reads: "replicas.health", Component: ControlHealth },
+  { reads: "environments.list", Component: Environments },
+  { reads: "clusters.list", Component: Fleet },
+  { reads: "drift.list", Component: DriftInBrief },
+  { reads: "replicas.health", Component: ControlHealth },
 ];
 
 /** The state of everything the user may see, in one place. */
@@ -32,10 +34,8 @@ export function Overview() {
   const seen = summaries.filter(({ reads }) => refusal(principal, reads) === undefined);
   return (
     <Page title="Overview">
-      {seen.map(({ title, Component }) => (
-        <Section key={title} title={title}>
-          <Component />
-        </Section>
+      {seen.map(({ reads, Component }) => (
+        <Component key={reads} />
       ))}
       {seen.length === 0 && (
         <p>

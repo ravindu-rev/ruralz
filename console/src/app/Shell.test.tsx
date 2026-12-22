@@ -5,7 +5,8 @@ import { act, screen, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { Grant } from "../api/schema.gen";
 import { inMinutes, now } from "../test/browser";
-import { global, healthOf } from "../test/data";
+import { global } from "../test/data";
+import { withFleet } from "../test/fleet";
 import { openConsole, textOf } from "../test/render";
 import { FakeServer, refuse } from "../test/server";
 import { Page } from "../ui/Page";
@@ -15,9 +16,7 @@ import type { Screen } from "./screen";
 
 /** Opens the Console as ann with some grants. */
 async function opened(path: string, grants: readonly Grant[], shown?: readonly Screen[]) {
-  const server = new FakeServer()
-    .signIn("ann", grants)
-    .on("replicas.health", () => healthOf(["a", "b", "c"]))
+  const server = withFleet(new FakeServer().signIn("ann", grants))
     .on("audit.list", () => ({ entries: [] }))
     .on("access.get", () => ({ users: [], bindings: [], tokens: [], signingKeys: [] }));
   const page = openConsole(path, server, shown);

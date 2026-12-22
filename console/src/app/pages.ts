@@ -25,7 +25,7 @@ export interface List<T> extends Page<T> {
 type LoadPage<T> = (cursor: string | undefined, signal: AbortSignal) => Promise<Page<T>>;
 
 /** The largest page the API answers, for a list that is read whole. */
-const largestPage = 1_000;
+export const largestPage = 1_000;
 
 /**
  * A list of the API that is read page by page: the first page at once, and another with more. What

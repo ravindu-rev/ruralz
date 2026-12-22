@@ -282,19 +282,21 @@ export const diff: Diff = {
   },
 };
 
-/**
- * Returns Ruralz Control with one Environment, prod, and its Cluster, prod-eu, for dan, who
- * authored nothing, with some grants.
- */
-export function fleetServer(...grants: readonly Grant[]): FakeServer {
-  return new FakeServer()
-    .signIn("dan", grants)
+/** Lets a server answer for one Environment, prod, and its Cluster, prod-eu, which are well. */
+export function withFleet(server: FakeServer): FakeServer {
+  return server
     .on("replicas.health", () => healthOf(["a", "b", "c"]))
     .on("environments.list", () => ({ environments: [environmentOf("prod")] }))
     .on("environments.get", ({ path: { name } }) => environmentOf(name))
     .on("clusters.list", () => ({ clusters: [clusterOf("prod-eu")] }))
     .on("clusters.get", ({ path: { name } }) => clusterOf(name))
+    .on("drift.list", () => ({ drift: [] }))
     .on("revisions.list", () => ({ revisions: [revisionOf("a"), revisionOf("b")] }))
     .on("revisions.get", ({ path: { digest } }) => revisionOf(digest.at(-1) ?? "a"))
     .on("revisions.diff", () => ({ ...diff }));
+}
+
+/** Returns that server for dan, who authored nothing, with some grants. */
+export function fleetServer(...grants: readonly Grant[]): FakeServer {
+  return withFleet(new FakeServer().signIn("dan", grants));
 }

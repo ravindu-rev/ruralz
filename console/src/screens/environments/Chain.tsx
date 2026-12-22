@@ -5,15 +5,12 @@ import type { Environment } from "../../api/schema.gen";
 import { useAll } from "../../app/pages";
 import { liveEvery } from "../../app/resource";
 import { ConditionsSummary } from "../../control/Conditions";
+import { ChainedName, OpenPromotions, chainOf } from "../../control/chain";
 import { environmentsOf } from "../../control/choose";
 import { ClusterName, EnvironmentName, RevisionName } from "../../control/names";
-import { toPromotion } from "../../control/places";
-import { promotionStates } from "../../control/promotions";
-import { Badge, StateBadge } from "../../ui/Badge";
-import { Link } from "../../ui/Link";
+import { Badge } from "../../ui/Badge";
 import { Loaded } from "../../ui/Loaded";
 import { Table } from "../../ui/Table";
-import { chainOf } from "./order";
 
 /** Every Environment in the order in which a change passes them. */
 export function Chain() {
@@ -31,14 +28,7 @@ export function Chain() {
             {
               name: "Environment",
               names: true,
-              cell: ({ environment, depth }) => (
-                <span className="link">
-                  {Array.from({ length: depth }, (_, step) => (
-                    <span key={step} className="depth" aria-hidden="true" />
-                  ))}
-                  <EnvironmentName name={environment.name} />
-                </span>
-              ),
+              cell: (link) => <ChainedName {...link} />,
             },
             {
               name: "Takes changes from",
@@ -63,20 +53,7 @@ export function Chain() {
             },
             {
               name: "Promotions",
-              cell: ({ environment: { promotions } }) =>
-                promotions.length === 0 ? (
-                  <span className="none">None open</span>
-                ) : (
-                  <ul className="lines">
-                    {promotions.map(({ id, state }) => (
-                      <li key={id}>
-                        <Link to={toPromotion(id)}>
-                          <StateBadge state={promotionStates[state]} />
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                ),
+              cell: ({ environment }) => <OpenPromotions environment={environment} />,
             },
           ]}
         />

@@ -154,9 +154,12 @@ export function Table<T>({
 /** How many rows a list that arrived whole shows at once, and more on each request. */
 export const rowsAtOnce = 100;
 
-/** Returns the first rows of a list and what shows more of them. */
-export function useMore<T>(rows: readonly T[]): { shown: readonly T[]; more: ReactNode } {
-  const [count, setCount] = useState(rowsAtOnce);
+/** Returns the first rows of a list and what shows more of them, so many at once. */
+export function useMore<T>(
+  rows: readonly T[],
+  atOnce = rowsAtOnce,
+): { shown: readonly T[]; more: ReactNode } {
+  const [count, setCount] = useState(atOnce);
   const left = rows.length - count;
   return {
     shown: rows.slice(0, count),
@@ -164,7 +167,7 @@ export function useMore<T>(rows: readonly T[]): { shown: readonly T[]; more: Rea
       <More
         text={`Showing ${count} of ${rows.length}.`}
         onMore={() => {
-          setCount(count + rowsAtOnce);
+          setCount(count + atOnce);
         }}
       />
     ),

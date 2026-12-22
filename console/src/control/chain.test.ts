@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "vitest";
-import { environmentOf } from "../../test/fleet";
-import { chainOf } from "./order";
+import { environmentOf } from "../test/fleet";
+import { chainOf } from "./chain";
 
 /** Returns an Environment that promotes from another one. */
 const after = (name: string, from: string) =>

@@ -75,7 +75,9 @@ function KeyTable({ keys, onChanged }: KeyTableProps) {
   const [removing, setRemoving] = useState<SigningKey>();
   const found = keys
     .filter(({ user, kind, fingerprint }) => matches(filter, user, kinds[kind], fingerprint))
-    .toSorted((a, b) => a.user.localeCompare(b.user) || a.created.localeCompare(b.created));
+    .toSorted(
+      (a, b) => a.user.localeCompare(b.user, "en") || Date.parse(a.created) - Date.parse(b.created),
+    );
   const { shown, more } = useMore(found);
   return (
     <>

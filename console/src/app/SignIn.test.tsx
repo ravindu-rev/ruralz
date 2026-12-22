@@ -3,13 +3,14 @@
 
 import { screen } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
-import { global, healthOf } from "../test/data";
+import { global } from "../test/data";
+import { withFleet } from "../test/fleet";
 import { openConsole, textOf, type Rendered } from "../test/render";
 import { FakeServer, refuse } from "../test/server";
 
 /** Returns a server on which ann, a viewer, can sign in. */
 function control(): FakeServer {
-  const server = new FakeServer().on("replicas.health", () => healthOf(["a", "b", "c"]));
+  const server = withFleet(new FakeServer());
   return server.on("session.create", ({ body: { user, password } }) => {
     if (password !== "correct horse battery") {
       return refuse(401, "RZ-CP-026", "sign-in failed");
