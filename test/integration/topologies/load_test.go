@@ -30,16 +30,22 @@ type load struct {
 	key    string
 	nodes  atomic.Pointer[[]loadgen.Target]
 	next   atomic.Uint64
-	// made are the targets to close, one for each Node it was sent to.
-	made map[*topology.Node]*loadgen.HTTPTarget
+	// made are the targets to close, one for each host it was sent to.
+	made map[*topology.Host]*loadgen.HTTPTarget
 }
 
 // startLoad sends requests for the orders of the Consumer with key to the
 // nodes until the load is stopped.
 func startLoad(t *testing.T, key string, nodes ...*topology.Node) *load {
 	t.Helper()
-	l := &load{key: key, made: map[*topology.Node]*loadgen.HTTPTarget{}}
-	l.over(t, nodes...)
+	return startLoadAt(t, key, hosts(nodes)...)
+}
+
+// startLoadAt is startLoad for the Nodes on hosts.
+func startLoadAt(t *testing.T, key string, hosts ...*topology.Host) *load {
+	t.Helper()
+	l := &load{key: key, made: map[*topology.Host]*loadgen.HTTPTarget{}}
+	l.overHosts(t, hosts...)
 	ctx, cancel := context.WithCancel(context.Background())
 	gen, err := loadgen.Start(ctx, l, loadgen.Config{Rate: loadRate})
 	if err != nil {
@@ -64,22 +70,36 @@ func (l *load) Do(ctx context.Context) loadgen.Response {
 // do before a Node stops and after it is ready.
 func (l *load) over(t *testing.T, nodes ...*topology.Node) {
 	t.Helper()
-	list := make([]loadgen.Target, 0, len(nodes))
-	for _, n := range nodes {
-		target := l.made[n]
+	l.overHosts(t, hosts(nodes)...)
+}
+
+func (l *load) overHosts(t *testing.T, hosts ...*topology.Host) {
+	t.Helper()
+	list := make([]loadgen.Target, 0, len(hosts))
+	for _, h := range hosts {
+		target := l.made[h]
 		if target == nil {
 			var err error
 			target, err = loadgen.NewHTTP(loadgen.HTTPConfig{
-				URL: "http://" + n.Host().Port(httpPort) + ordersPath, Header: http.Header{"X-Api-Key": {l.key}}, Connections: 32,
+				URL: "http://" + h.Port(httpPort) + ordersPath, Header: http.Header{"X-Api-Key": {l.key}}, Connections: 32,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			l.made[n] = target
+			l.made[h] = target
 		}
 		list = append(list, target)
 	}
 	l.nodes.Store(&list)
+}
+
+// hosts returns the host of each Node.
+func hosts(nodes []*topology.Node) []*topology.Host {
+	list := make([]*topology.Host, 0, len(nodes))
+	for _, n := range nodes {
+		list = append(list, n.Host())
+	}
+	return list
 }
 
 // end ends the load and returns how its requests ended.

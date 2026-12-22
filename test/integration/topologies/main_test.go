@@ -30,13 +30,21 @@ type build struct {
 	err  error
 }
 
+// nextVersion is the version of the ruralzd that a scenario upgrades a Node
+// to, and envNext names that one for the run of the scenario in its
+// namespaces.
+const (
+	nextVersion = "0.0.0-next"
+	envNext     = "RURALZ_TOPOLOGIES_NEXT"
+)
+
 // The builds of a test binary: the controllable-clock one that every
-// scenario but the systemd one drives, and the release one of that. buildDir
-// holds both.
+// scenario but the systemd one drives, the release one of that, and the
+// ruralzd of the next version of each. buildDir holds them.
 var (
-	buildDir  string
-	commanded build
-	released  build
+	buildDir                    string
+	commanded, released         build
+	commandedNext, releasedNext build
 )
 
 // TestMain owns the directory of the builds and removes it when the tests
@@ -56,9 +64,9 @@ func runTests(m *testing.M) int {
 	return m.Run()
 }
 
-// make returns the binaries of the build, with the release flags, or those
-// RURALZ_TEST_BIN_DIR names.
-func (b *build) make(t *testing.T, name string, clock bool) binaries.Set {
+// make returns the binaries that o asks for, built with the release flags
+// into the directory name, or those RURALZ_TEST_BIN_DIR names.
+func (b *build) make(t *testing.T, name string, o binaries.BuildOptions) binaries.Set {
 	t.Helper()
 	b.once.Do(func() {
 		root, err := binaries.RepoRoot(".")
@@ -68,18 +76,19 @@ func (b *build) make(t *testing.T, name string, clock bool) binaries.Set {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 		defer cancel()
-		b.set, b.err = binaries.Build(ctx, root, filepath.Join(buildDir, name), binaries.BuildOptions{
-			TestClock: clock, Commands: []string{binaries.Ruralzd, binaries.RuralzControl, binaries.Ruralz},
-		})
+		b.set, b.err = binaries.Build(ctx, root, filepath.Join(buildDir, name), o)
 	})
 	if b.err != nil {
 		t.Fatalf("build the binaries under test: %v", b.err)
 	}
-	if b.set.TestClock != clock {
-		t.Skipf("%s names other binaries than this test drives: controllable clock %t, want %t", binaries.EnvBinDir, b.set.TestClock, clock)
+	if b.set.TestClock != o.TestClock {
+		t.Skipf("%s names other binaries than this test drives: controllable clock %t, want %t", binaries.EnvBinDir, b.set.TestClock, o.TestClock)
 	}
 	return b.set
 }
+
+// all are the commands a scenario runs.
+func all() []string { return []string{binaries.Ruralzd, binaries.RuralzControl, binaries.Ruralz} }
 
 // scenario runs the calling test again in a network and a PID namespace of
 // its own, where a topology can give every replica and Node a host, with
@@ -87,12 +96,29 @@ func (b *build) make(t *testing.T, name string, clock bool) binaries.Set {
 // run; the other one has nothing left to do. bound ends a run that hangs.
 func scenario(t *testing.T, bound time.Duration) (binaries.Set, bool) {
 	t.Helper()
-	set := commanded.make(t, "commanded", true)
+	set := commanded.make(t, "commanded", binaries.BuildOptions{TestClock: true, Commands: all()})
 	return set, isolated(t, set, bound)
 }
 
-// isolated is scenario for the binaries of set.
-func isolated(t *testing.T, set binaries.Set, bound time.Duration) bool {
+// upgrade is scenario for one that upgrades a Node, to the ruralzd that it
+// returns, of nextVersion. The binaries follow the controllable clock, or
+// are those of a release.
+func upgrade(t *testing.T, clock bool, bound time.Duration) (set binaries.Set, next string, here bool) {
+	t.Helper()
+	b, n, name := &released, &releasedNext, "released"
+	if clock {
+		b, n, name = &commanded, &commandedNext, "commanded"
+	}
+	set = b.make(t, name, binaries.BuildOptions{TestClock: clock, Commands: all()})
+	if next = os.Getenv(envNext); next == "" {
+		next = n.make(t, name+"-next", binaries.BuildOptions{TestClock: clock, Commands: []string{binaries.Ruralzd}, Version: nextVersion}).Ruralzd
+	}
+	return set, next, isolated(t, set, bound, envNext+"="+next)
+}
+
+// isolated runs the calling test again in its namespaces with the binaries
+// of set, and with env in its environment.
+func isolated(t *testing.T, set binaries.Set, bound time.Duration, env ...string) bool {
 	t.Helper()
 	if proc.NetNSChild(t) {
 		return true
@@ -101,7 +127,7 @@ func isolated(t *testing.T, set binaries.Set, bound time.Duration) bool {
 	// that maps them to root inside it.
 	_, err := proc.RunInNetNS(t.Context(), proc.NetNSOptions{
 		TestName: t.Name(), PID: true, User: os.Geteuid() != 0,
-		Env: []string{binaries.EnvBinDir + "=" + filepath.Dir(set.Ruralzd)}, Args: []string{"-test.timeout=" + bound.String()},
+		Env: append(env, binaries.EnvBinDir+"="+filepath.Dir(set.Ruralzd)), Args: []string{"-test.timeout=" + bound.String()},
 		Output: t.Output(),
 	})
 	switch {

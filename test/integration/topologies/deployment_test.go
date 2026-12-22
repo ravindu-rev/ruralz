@@ -170,19 +170,25 @@ func (d *deployment) serve(t *testing.T, r *topology.Replica) {
 func (d *deployment) reconfigure(t *testing.T, config string) {
 	t.Helper()
 	d.config = config
-	sum := sha256.Sum256([]byte(config))
 	for _, r := range d.replicas {
 		if err := r.SetConfig([]byte(config)); err != nil {
 			t.Fatal(err)
 		}
-		d.r.until(t, realTime, r.Name()+" applies its changed process configuration", func() error {
-			m, err := metrics(t.Context(), r)
-			if err == nil {
-				_, err = gauge(m, "ruralz_control_config_info", "digest", "sha256:"+hex.EncodeToString(sum[:]))
-			}
-			return err
-		})
+		d.r.applies(t, realTime, r, config)
 	}
+}
+
+// applies waits until a replica runs on the process configuration config.
+func (r *rig) applies(t *testing.T, factor time.Duration, replica adminPort, config string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(config))
+	r.until(t, factor, "the replica applies its changed process configuration", func() error {
+		m, err := metrics(t.Context(), replica)
+		if err == nil {
+			_, err = gauge(m, "ruralz_control_config_info", "digest", "sha256:"+hex.EncodeToString(sum[:]))
+		}
+		return err
+	})
 }
 
 // on runs a ruralz command on the host of a replica, with the settings of

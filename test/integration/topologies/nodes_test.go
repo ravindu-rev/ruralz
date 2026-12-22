@@ -40,7 +40,7 @@ const (
 )
 
 // degraded returns the reasons a Node is degraded for, sorted.
-func (r *rig) degraded(t *testing.T, n *topology.Node) ([]string, error) {
+func (r *rig) degraded(t *testing.T, n adminPort) ([]string, error) {
 	t.Helper()
 	m, err := metrics(t.Context(), n)
 	if err != nil {
@@ -201,16 +201,21 @@ func goes(t *testing.T, away bool, proxies ...*faultproxy.Proxy) {
 func (r *rig) answers(t *testing.T, key, version string, nodes ...*topology.Node) {
 	t.Helper()
 	for _, n := range nodes {
-		url := "http://" + n.Host().Port(httpPort) + ordersPath
-		a, err := r.get(t.Context(), url, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if a.status != http.StatusOK || a.header.Get("X-Release") != version {
-			t.Errorf("%s answers its orders %d %s from release %q, want release %s", n.Name(), a.status, a.body, a.header.Get("X-Release"), version)
-		}
-		r.refuses(t, "", "RZ-AUTH-001", n)
+		r.answersAt(t, n.Host(), key, version)
 	}
+}
+
+// answersAt is answers for the Node on a host.
+func (r *rig) answersAt(t *testing.T, h *topology.Host, key, version string) {
+	t.Helper()
+	a, err := r.get(t.Context(), "http://"+h.Port(httpPort)+ordersPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.status != http.StatusOK || a.header.Get("X-Release") != version {
+		t.Errorf("the Node on %s answers its orders %d %s from release %q, want release %s", h.Name(), a.status, a.body, a.header.Get("X-Release"), version)
+	}
+	r.refusesAt(t, h, "", "RZ-AUTH-001")
 }
 
 // revokedCode is the code of a request whose API key is revoked.
@@ -221,14 +226,20 @@ const revokedCode = "RZ-AUTH-004"
 func (r *rig) refuses(t *testing.T, key, code string, nodes ...*topology.Node) {
 	t.Helper()
 	for _, n := range nodes {
-		a, err := r.get(t.Context(), "http://"+n.Host().Port(httpPort)+ordersPath, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var p problem
-		if a.status != http.StatusUnauthorized || json.Unmarshal(a.body, &p) != nil || p.Code != code {
-			t.Errorf("%s answers a request without a valid credential %d %s, want 401 %s", n.Name(), a.status, a.body, code)
-		}
+		r.refusesAt(t, n.Host(), key, code)
+	}
+}
+
+// refusesAt is refuses for the Node on a host.
+func (r *rig) refusesAt(t *testing.T, h *topology.Host, key, code string) {
+	t.Helper()
+	a, err := r.get(t.Context(), "http://"+h.Port(httpPort)+ordersPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p problem
+	if a.status != http.StatusUnauthorized || json.Unmarshal(a.body, &p) != nil || p.Code != code {
+		t.Errorf("the Node on %s answers a request without a valid credential %d %s, want 401 %s", h.Name(), a.status, a.body, code)
 	}
 }
 

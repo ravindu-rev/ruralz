@@ -40,7 +40,8 @@ const (
 const clockTick = 50 * time.Millisecond
 
 // rig is what a scenario runs on: the topology, whose clock runs as time
-// does, and faster while the scenario waits.
+// does, and faster while the scenario waits. With release binaries it is
+// time itself, which nothing hurries.
 type rig struct {
 	*topology.Topology
 	pace *pacer
@@ -48,12 +49,12 @@ type rig struct {
 	nodes []*topology.Node
 }
 
-// newRig returns the rig of a scenario whose clock starts behind real time
-// by behind, more than the scenario moves it ahead.
+// newRig returns the rig of a scenario whose controllable clock starts
+// behind real time by behind, more than the scenario moves it ahead.
 func newRig(t *testing.T, set binaries.Set, behind time.Duration) *rig {
 	t.Helper()
 	topo := topology.New(t, topology.Config{
-		Binary: set.Ruralzd, CLI: set.Ruralz, TestClock: true, ClockBehind: behind,
+		Binary: set.Ruralzd, CLI: set.Ruralz, TestClock: set.TestClock, ClockBehind: behind,
 		Digest: func([]byte) (string, error) { return "", errors.New("every Node here has a source") },
 	})
 	r := &rig{Topology: topo, pace: &pacer{topo: topo, factor: realTime, done: make(chan struct{})}}
@@ -64,6 +65,14 @@ func newRig(t *testing.T, set binaries.Set, behind time.Duration) *rig {
 		<-r.pace.done
 	})
 	return r
+}
+
+// Now returns the time that the processes of the scenario read.
+func (r *rig) Now() time.Time {
+	if !r.TestClock() {
+		return time.Now()
+	}
+	return r.Topology.Now()
 }
 
 // network adds a network, which nothing joins to the others but what the
@@ -228,11 +237,13 @@ func (r *rig) get(ctx context.Context, url, key string) (answer, error) {
 	return answer{status: resp.StatusCode, header: resp.Header, body: b}, err
 }
 
-// metrics returns what a server's /metrics exports.
-func metrics(ctx context.Context, s interface {
+// adminPort is the admin port of a server, asked with its operator token.
+type adminPort interface {
 	Admin(ctx context.Context, path string) (topology.AdminResponse, error)
-},
-) (promtext.Set, error) {
+}
+
+// metrics returns what a server's /metrics exports.
+func metrics(ctx context.Context, s adminPort) (promtext.Set, error) {
 	resp, err := s.Admin(ctx, "/metrics")
 	if err != nil {
 		return promtext.Set{}, err

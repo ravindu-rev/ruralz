@@ -48,8 +48,7 @@ func (f *forge) settings(t *testing.T, name string, bindings ...binding) string 
 		return fmt.Sprintf("%[1]surl: %[2]s\n%[1]scredentialsFile: %[3]s\n%[1]scaFile: %[4]s\n", indent, f.URL(name), f.CredentialsFile(t), f.CAFile(t))
 	}
 	webhook := func(name string) string {
-		f.hooks[name] = f.r.Canary()
-		return fmt.Sprintf("  - source: %s\n    secretFile: %s\n", f.URL(name), f.r.file(t, "forge/"+name+"-webhook-secret", []byte(f.hooks[name])))
+		return fmt.Sprintf("  - source: %s\n    secretFile: %s\n", f.URL(name), f.webhookSecret(t, name, "webhook-secret"))
 	}
 	git, webhooks := "git:\n"+access(name, "  "), "webhooks:\n"+webhook(name)
 	for i, b := range bindings {
@@ -60,6 +59,14 @@ func (f *forge) settings(t *testing.T, name string, bindings ...binding) string 
 		webhooks += webhook(b.repository)
 	}
 	return git + webhooks
+}
+
+// webhookSecret gives the webhook of the repository name a new secret, and
+// returns the file that hands it to a deployment.
+func (f *forge) webhookSecret(t *testing.T, name, file string) string {
+	t.Helper()
+	f.hooks[name] = f.r.Canary()
+	return f.r.file(t, "forge/"+name+"-"+file, []byte(f.hooks[name]))
 }
 
 // repository is a repository of the forge, whose commits a deployment
@@ -109,14 +116,20 @@ func (g *repository) push(t *testing.T, message string, files map[string]string)
 func (g *repository) pushAs(t *testing.T, by *author, message string, files map[string]string) string {
 	t.Helper()
 	id := g.commit(t, by, message, files)
+	g.d.do(t, g.hook(), nil)
+	return id
+}
+
+// hook is what the forge tells the deployment after a push, signed with the
+// secret of the repository's webhook.
+func (g *repository) hook() call {
 	body := []byte(`{"ref":"refs/heads/` + g.branch + `"}`)
 	mac := hmac.New(sha256.New, []byte(g.f.hooks[g.name]))
 	mac.Write(body)
-	g.d.do(t, call{
+	return call{
 		method: http.MethodPost, path: "/api/v1/hooks/git", in: body, want: http.StatusAccepted,
 		header: http.Header{"X-Hub-Signature-256": {"sha256=" + hex.EncodeToString(mac.Sum(nil))}},
-	}, nil)
-	return id
+	}
 }
 
 // environment is a document of control/environments.yaml, with a spec in
