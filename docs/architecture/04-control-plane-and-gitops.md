@@ -886,22 +886,22 @@ Ruralz Console, at `/console` on 8090, calls only the public REST API, so RBAC i
 | Screen | Shows | Actions | View | Act |
 |---|---|---|---|---|
 | Overview | Environments, Clusters, Rollouts, Drift, replica health | None | viewer | None |
-| Environments | Promotion chain; queued, mixed or stopped promotions | Approve, reject, retry | viewer | approver; retry: operator |
-| Clusters | Strategy, promoted digest, Node count, history | Revert | viewer | operator |
-| Nodes | Digests, version, schema level, readiness | Enrollment token, revoke | viewer | security-admin |
+| Environments | Promotion chain; queued, mixed or stopped promotions; builds | Approve, reject, retry | viewer | approver, approve with step-up; retry: operator |
+| Clusters | Strategy, promoted digest, Node count, conditions, history | Revert | viewer | operator, step-up |
+| Nodes | Digests, version, schema level, readiness | Enrollment token, revoke; re-deliver, quarantine | viewer | security-admin; re-deliver, quarantine: operator |
 | Revocations | Entries by type, sequence, mark age, cap use, `kid` still served | Add entry, remove `kid` entry | security-admin | security-admin, step-up |
-| Revisions | Source, signing key, diff impact | Compare | viewer | None |
-| Rollouts | State, batches, ACKs, NACK codes, gates, held reverts | Start, pause, resume, roll back; approve or reject a held revert | viewer | operator; approve: approver, step-up |
+| Revisions | Source, signing key, conditions, resources, diff impact | Compare | viewer | None |
+| Rollouts | State, batches, ACKs, NACK codes, gates, held reverts, the Nodes that hold one back | Start, pause, resume, roll back; approve or reject a held revert | viewer | operator, start with step-up; approve: approver, step-up |
 | Drift | Drift and related conditions | Re-deliver, quarantine | viewer | operator |
 | Bundle editor | Files, live diagnostics, diff | Submit write-back | viewer | editor |
 | Plugins | Digest, ABI, Phases, Capabilities, signatures | None | viewer | None |
 | Audit log | Entries, chain verification | Export | auditor | auditor |
 | Access | Users with their commit signing keys, role bindings, API tokens | Create, bind, register or remove a signing key, revoke | admin | admin |
-| Settings | Git source, anchor sets, keys, replicas, Control Store version, restore hold, backups | Rotate key, upload anchor set, join token, transfer leadership, remove voter, finalize, confirm the restore hold, backup | viewer | admin; remove voter, finalize, confirm: step-up; anchor set: security-admin |
+| Settings | Git source, anchor sets, keys, replicas, Control Store version, restore hold, backups | Rotate key, upload anchor set or root link, join token, transfer leadership, remove voter, finalize, confirm the restore hold, backup | viewer | admin; remove voter, finalize, confirm: step-up; anchor set, root link: security-admin, step-up |
 
-A user's navigation holds the screens their roles may read, and an address beyond them says which role it needs. An action that their roles do not grant is left out or disabled with its reason, and so is one that the current state would refuse, such as removing the leader, so nobody learns it from a failure. The rules are the [operation registry's](#api-summary), through the OpenAPI document, and Ruralz Control enforces them on every request all the same.
+A user's navigation holds the screens their roles may read, and an address or a part of a screen beyond them says which role it needs. An action that their roles do not grant is left out or disabled with its reason, and so is one that the current state would refuse, such as removing the leader, so nobody learns it from a failure. The rules are the [operation registry's](#api-summary), through the OpenAPI document, and Ruralz Control enforces them on every request all the same.
 
-Of the replicas and the Control Store, a `viewer` sees in Overview and Settings what `replicas.health` answers. Settings shows an `admin` also what only that role reads: peer addresses, log indexes, configuration digests, the conditions of a finalize and the restore a deployment came from. Overview sums up what other screens show in full, in parts that each read one operation, and shows a user the parts whose operation their roles grant.
+Of the replicas and the Control Store, a `viewer` sees in Overview and Settings what `replicas.health` answers. Settings shows an `admin` also what only that role reads: peer addresses, log indexes, configuration digests, the conditions of a finalize, the backups and the restore a deployment came from. Overview sums up what other screens show in full, in parts that each read one operation, and shows a user the parts whose operation their roles grant.
 
 ### Using Ruralz Console
 
@@ -913,12 +913,84 @@ These rules hold on every screen, Planned (M2):
 | Sign-in | With user, password and TOTP code, at the address that was asked for. A refusal names no failed factor and tells the lock that ten of them bring |
 | Step-up | An operation that needs step-up names what it does and asks for a fresh TOTP code before it runs, and asks again when Ruralz Control refuses the code, since each works once, the one of the sign-in included |
 | Idle sign-out | 30 minutes without input in any of the browser's tabs (target) sign the user out and revoke the session; the last 2 minutes are announced (target), and a browser opened again later finds the session over. The last 10 minutes of the session itself are announced too (target) |
-| Confirmation | An action that cannot be undone takes the typed name of what it acts on: deleting a user, revoking an API token, removing a replica, finalizing an upgrade. Rolling back takes the Cluster's name ([Rolling back in three steps](#rolling-back-in-three-steps)) |
-| Secrets | An enrollment token, an API token, a join token and a TOTP secret appear once, where they were created, and the browser's storage holds none of them; the session cookie is out of scripts' reach |
-| Fresh data | What changes by itself, as the replicas' health, is read again every 10 s (target), and any list after a change made to it. A read that fails in a way that may pass is tried again after 2 s, doubling to 60 s (target), or later when `Retry-After` says so, with the last answer still in view. A hidden tab reads nothing |
-| Times | In the browser's time zone, with UTC as a hint, and as the distance from now on the server's clock, which each answer's `Date` header gives, since a browser's clock may be wrong |
-| Digests | In their display form, `rev-<12 hex>` for a Revision, with the full digest to copy |
-| Display | The system's light or dark theme and its reduced motion, windows down to 320 pixels wide, every control by keyboard, and WCAG 2.2 AA contrast ([source](https://www.w3.org/TR/WCAG22/)) |
+| Addresses | An address names the screen, what is open in it and its filters, so it can be kept and passed on. A filter applies at once, and one with nothing to choose from is left out |
+| Confirmation | An action that cannot be undone takes the typed name of what it acts on: deleting a user, revoking an API token or a Node, removing a replica, finalizing an upgrade. Rolling back takes the Cluster's name ([Rolling back in three steps](#rolling-back-in-three-steps)). Any other change is a form, or says what comes of it before it runs, and takes no typed name; only a pause acts at once |
+| Refusals | A refusal stands where its action was asked for, with its code, its request ID, its diagnostics and, where `Retry-After` says so, when to try again. An answer that breaks off, or that is not Ruralz Control's though its status says success, is told as such and never taken for a result |
+| Secrets | The enrollment token of an account or a Node, an API token, a join token and a TOTP secret appear once, where they were created, and the browser's storage holds none of them; the session cookie is out of scripts' reach |
+| Fresh data | What changes by itself, as Rollouts, promotions, Drift, Nodes and the replicas' health, is read again every 10 s (target). After a change its list is read at once and again 1 s later, since a follower may trail the leader, and for 10 s a failure that may pass is tried again before it is shown (target). Any other such failure is tried again after 2 s, doubling to 60 s (target), or later when `Retry-After` says so, with the last answer still in view. A hidden tab reads nothing |
+| Without a leader | While no replica leads (`RZ-CP-004`), a screen whose answers only the leader gives says so once, and that Nodes keep serving their active Revisions, above its last answer and the time that is from. What is open in it stays open, and it goes on by itself once a replica leads |
+| Times | In the browser's time zone, with UTC as a hint, and as the distance from now on the server's clock, which each answer's `Date` header gives, since a browser's clock may be wrong. A time inside a reason is shown in the browser's time zone too |
+| Digests | In their display form, `rev-<12 hex>` for a Revision and the first 12 digits for a commit, inside a reason too, with the full one to copy or as a hint |
+| Display | The system's light or dark theme and its reduced motion, windows down to 320 pixels wide, every control by keyboard, and WCAG 2.2 AA contrast ([source](https://www.w3.org/TR/WCAG22/)). A table whose columns need more room than the window or its dialog has shows each row as a block |
+
+### Delivery screens
+
+What the screens that follow a change to its Nodes decide beyond the table of [Ruralz Console](#ruralz-console), Planned (M2):
+
+| Subject | Rule |
+|---|---|
+| Overview | The Environments stand in chain order, each with the Revision that all its Clusters completed last or "Mixed", its newest change and its open promotions. Of the Clusters it names those where a change was refused or stopped or whose Nodes all left, and of the Rollouts under way first those that wait for a person or go back. Drift is counted by severity and kind, with up to three places of each. A part shows ten rows until the user asks for more |
+| Newest change | A list sums a change up by the first of its [conditions](02-configuration-model.md#status-conditions-in-the-crd-path) that does not hold, since those after it wait for that one; a page shows each with its reason. `Unknown` reads as not checked, never as a failure or a success |
+| Authors | Every author of a change is marked as verified or not verified. The field managers of a [CRD source](#crd-sources) are named as such and never count as verified |
+| Promotions | One that awaits an approval shows what its Revision changes in each Cluster, and one of definitions each new spec with the gates it relaxes. A decision names the digest that the user was shown. A stopped promotion that can be retried no more says why |
+| Revisions | The list says where a signature is still missing, and a Revision's page names the signing key. The page also shows the resources in canonical form, the schema levels that the Revision needs of a Node and its exact content to download. A comparison takes each Revision from its own Environment, and the one before it where the user names no other |
+| Starting a Rollout | A new Revision comes through its Environment's promotion, so the Rollouts screen starts a Rollout as Revert on a Cluster's page does: to a Revision that the Cluster completed before. It takes the step-up code and no typed name. The Revision served now, a tombstoned one and any while a Rollout is under way are disabled with the reason. The dialog says when the revert waits for another approver, which is certain only for a target older than the Revision replaced last, and a held revert opens as its `pending` Rollout |
+| Pausing and resuming | A pause acts at once. Resume says what it decides: after too few Nodes, to go on with those connected now; after a gate, lagging Nodes or a NACK, to take the batches sent so far as passed; after an operator's pause, to go on where the Rollout was |
+| Rolling back | The dialog says that every Node receives the Revision before at once, and that the promotion the Rollout belongs to stops. Once a Rollout paused because that Revision is tombstoned (`RZ-CP-023`), rolling back is disabled with the reason |
+| Rejecting a revert | Leads to the Rollouts of its Cluster, since the record of the rejected one is gone |
+| Nodes that hold a Rollout back | The Rollout's page lists them with their batch, state, NACK code and reason, the worst first. The position of a finding in the rendered Revision is left out, since no file that a user knows has it |
+| Restore hold | While it is in force, starting, resuming and rolling back a Rollout, Revert and a re-delivery are disabled with the reason |
+
+### Bundle editor
+
+The editor opens one Environment's Bundle at one commit of the tracked branch and submits through [write-back](#ruralz-console-write-back-and-other-sources), Planned (M2):
+
+| Subject | Rule |
+|---|---|
+| Unsubmitted edit | One for each Environment, in the page's memory alone. It outlasts a look at other screens and the end of the session, for the same user only. Signing out drops it and asks first, and the browser asks before it closes the page |
+| Checks | A Bundle is checked when it is opened and each time typing pauses for 1 s (target). Each finding leads to its place in the files, and the diff is the one from the Environment's newest Revision. Checking the artifacts too is a button for an `editor`. A check and a submission wait at most 2 minutes for their answer (target) |
+| Moved branch | The editor stays on the commit it read and says when the branch has moved. "Take in the newest commit" moves the edit there: a file that the branch left alone stays edited, one that it changed in the same way no longer is, and one that it changed otherwise is contested until the user keeps their version or takes the branch's. Nothing is submitted while a file is contested |
+| Text | A file keeps its line ends; one with mixed ends gets line feeds, which the editor says beforehand. It names the line of a character that a text field does not show |
+| Other files | A file that is not UTF-8 text, holds a NUL or is larger than 8 MiB (target) is not edited in place, but downloaded, replaced, renamed or deleted |
+| Submitting | The dialog lists the edited files, takes the commit message and says when the last check found errors. The pushed branch then stands above the files to copy. An edit of more than 8 MiB (target) is neither checked nor submitted |
+
+### Fleet screens
+
+What the screens of the Nodes and of what they run decide, Planned (M2):
+
+| Subject | Rule |
+|---|---|
+| Nodes | The list shows each Node's state, the Revision it runs, its Last-Known-Good where that is another one, its version, its readiness and the code of its NACK. A revoked or expired Node that is reported no more has no readiness, and any other that the current leader has no report of says so |
+| A Node's page | What admitted the Node and when its certificate expires; what it runs, is assigned, acknowledged and refused; the requests it served with each Rollout's Revision; and the anchor set, the revocations and the revoked keys that it knows of |
+| Enrolling a Node | The dialog offers the Clusters that the user may enroll a Node into. It shows the token once, with the settings that redeem it and the fingerprints of the server CA and the trust root that the Node's first connection accepts |
+| Revoking a Node | Takes its typed `node.id`, since nothing takes a revocation back, and says that the Node serves on until someone stops it |
+| Re-deliver and quarantine | Both ask first, on the Drift screen and on a Node's page, and say how a quarantine ends. A quarantine takes an optional reason |
+| Drift | Every entry says what ends it. A Git divergence leads to the comparison of its two Revisions |
+| Plugins | The screen shows the Plugins of one Revision: the one that the Environment's first Cluster with a `complete` Rollout completed last, before any the newest one, or another that the user chooses. It says when the Clusters have different ones. Each Plugin has its digest beside the tag, which decides nothing, its Capabilities with those of [High risk](05-wasm-plugin-system.md#deny-by-default) marked, and who signed it, why no signature was verified, or that none was checked |
+
+### Security screens
+
+What Revocations and Access decide, Planned (M2):
+
+| Subject | Rule |
+|---|---|
+| Revocation lists | Each Cluster's list has the age of its newest mark, flagged over 30 s (target), when the Nodes report `revocation_sequence_gap`; how full it is, flagged over 80% (target), once only `kid` entries still fit and once it is full; and the revoked keys that their issuers still serve |
+| Adding an entry | The form says what each type refuses and until when, and what is wrong with a value before it asks for the code. It takes a time as seconds since 1970, in RFC 3339 or as `openssl` prints it, suggests the issuers of the entries in view, and lets a token's entry without `exp` last 24 hours (target). Where an entry refuses the credential for as long already, it names who added that one. An entry's row revokes the same credential in another Cluster |
+| Removing an entry | Asks without a typed name, since the entry can be added again, and warns while connected Nodes still see the key in its issuer's JWKS |
+| What keeps an entry from the Nodes | During the restore hold the screen says that no entry reaches a Node before the hold is confirmed. An entry that no online key can sign (`RZ-CP-014`) leads to Keys in Settings |
+| Commit signing keys | An `admin` registers a user's key from an SSH line or an OpenPGP block, and a private key is refused before anything is sent. Removing one asks without a typed name, since it can be registered again. The list of users counts the keys of each |
+
+### Settings screen
+
+What Settings decides about the source, the keys and the backups, Planned (M2):
+
+| Subject | Rule |
+|---|---|
+| Git source | Each tracked branch shows what it holds, its newest commit and, while it cannot be fetched, since when and why. The definitions of each kind of source show whether their newest change is in force, in force but for what a promotion holds back, or refused with its diagnostics |
+| Restore hold | A `viewer` sees that it is in force. An `admin` sees what each Cluster continues with, what its other Nodes run, how many run nothing and what to settle first. The dialog names each Cluster whose Nodes run no Revision or several, or one that Ruralz Control does not hold and so can deliver to no other Node. It takes the step-up code and no typed name, since nothing has one, and says when another confirmation ended the hold before |
+| Next anchor set | Keys shows what the next anchor set changes, gives its file with the `ruralz trust sign` command that signs it, and says when Ruralz Control can sign nothing. Of a signed file it shows, before the upload, which root signed it, whether it is newer than the accepted set, what it changes and which online key signs then; only Ruralz Control verifies it |
+| Removing a stolen key | A form prepares the anchor set of an emergency removal: without the stolen keys and without `storeEpoch`, and with the earliest `compromisedSince`. It covers a held key, one that Nodes trust though Ruralz Control holds it no more, and one that an earlier set dropped. One key always stays to sign with |
+| Backup | It goes on while the user looks at other screens, where a notice tells how it ended, and the browser asks before it closes the page. It fails after 5 minutes without a byte (target) and is saved only when it is whole, from its first line to its trailer. The page then asks to download the Node revocation list, `ruralz-control.revoked`, to keep beside it |
 
 ### Serving Ruralz Console
 
