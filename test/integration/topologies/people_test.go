@@ -43,7 +43,8 @@ type person struct {
 	tokenFile string
 
 	mu sync.Mutex
-	// typed is the 30-second step of the last code they used.
+	// used is the last code they used, and typed its 30-second step.
+	used  string
 	typed int64
 	// session are the headers of their session in Ruralz Console.
 	session map[string]string
@@ -73,7 +74,8 @@ func (p *person) code() (string, error) {
 	mac.Write(binary.BigEndian.AppendUint64(nil, uint64(at))) //nolint:gosec // G115: positive.
 	sum := mac.Sum(nil)
 	from := sum[len(sum)-1] & 0x0f
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[from:])&0x7fffffff)%1_000_000), nil
+	p.used = fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[from:])&0x7fffffff)%1_000_000)
+	return p.used, nil
 }
 
 // call is a request to the REST API.

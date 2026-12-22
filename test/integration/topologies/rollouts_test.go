@@ -75,6 +75,50 @@ func (d *deployment) reaches(t *testing.T, factor time.Duration, cluster, digest
 	return found
 }
 
+// promotion is a promotion of a Revision as GET /api/v1/promotions lists it.
+type promotion struct {
+	ID     string `json:"id"`
+	Digest string `json:"digest"`
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+	Needs  int    `json:"needs"`
+}
+
+// The states of a promotion that somebody decides on.
+const (
+	awaitingApproval = "awaiting-approval"
+	rejected         = "rejected"
+)
+
+// promotions returns the promotions of the Revision digest to the
+// Environment env, newest first.
+func (d *deployment) promotions(ctx context.Context, env, digest string) ([]promotion, error) {
+	var list struct {
+		Promotions []promotion `json:"promotions"`
+	}
+	_, err := d.ask(ctx, call{method: http.MethodGet, path: "/api/v1/promotions?environment=" + url.QueryEscape(env), as: d.admin}, &list)
+	return slices.DeleteFunc(list.Promotions, func(p promotion) bool { return p.Digest != digest }), err
+}
+
+// awaits waits until the promotion of the Revision digest to the Environment
+// env waits for an approval, and returns it.
+func (d *deployment) awaits(t *testing.T, env, digest string) promotion {
+	t.Helper()
+	var found promotion
+	d.r.until(t, brisk, fmt.Sprintf("the promotion of %s to %s awaits an approval", digest, env), func() error {
+		list, err := d.promotions(t.Context(), env, digest)
+		if err != nil {
+			return err
+		}
+		if len(list) == 0 || list[0].State != awaitingApproval {
+			return fmt.Errorf("its promotions are %+v", list)
+		}
+		found = list[0]
+		return nil
+	})
+	return found
+}
+
 // publishes waits until Ruralz Control publishes a Node count of n for
 // cluster, and every Node had a heartbeat answered with it.
 func (d *deployment) publishes(t *testing.T, cluster string, n int) {

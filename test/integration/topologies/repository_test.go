@@ -280,6 +280,14 @@ spec:
 `) + plugin
 }
 
+// broken is the Bundle of a release whose first Route names an Upstream
+// that is gone, which brokenCode reports.
+func (v release) broken() string {
+	return strings.Replace(v.bundle(), "upstreams: [{name: shop}]", "upstreams: [{name: gone}]", 1)
+}
+
+const brokenCode = "RZ-CFG-009"
+
 // blocked is the Route of a release with a Plugin, which answers in place
 // of the Upstream.
 const blocked = `---

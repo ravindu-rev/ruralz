@@ -82,8 +82,8 @@ func (l *load) over(t *testing.T, nodes ...*topology.Node) {
 	l.nodes.Store(&list)
 }
 
-// stop ends the load and fails the test unless every request succeeded.
-func (l *load) stop(t *testing.T) {
+// end ends the load and returns how its requests ended.
+func (l *load) end(t *testing.T) loadgen.Stats {
 	t.Helper()
 	l.cancel()
 	stats, err := l.gen.Wait()
@@ -94,8 +94,15 @@ func (l *load) stop(t *testing.T) {
 		_ = target.Close()
 	}
 	if stats.Outcomes[loadgen.Success] == 0 {
-		t.Error("the load sent no request")
+		t.Error("the load sent no request that succeeded")
 	}
+	return stats
+}
+
+// stop ends the load and fails the test unless every request succeeded.
+func (l *load) stop(t *testing.T) {
+	t.Helper()
+	stats := l.end(t)
 	for o, n := range stats.Outcomes {
 		if o := loadgen.Outcome(o); n > 0 && o != loadgen.Success && o != loadgen.Canceled { //nolint:gosec // G115: an index of the outcomes.
 			t.Errorf("%d of %d requests ended with %s: statuses %v, codes %v", n, stats.Offered, o, stats.Statuses, stats.Codes)
