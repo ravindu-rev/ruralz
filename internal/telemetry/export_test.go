@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/tracing"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -137,6 +138,34 @@ func TestExportOverTLS(t *testing.T) {
 	}
 	if value(t, scrapeAfter(t, r), catalog.SecurityCleartextHops, "hop", "telemetry") != 0 {
 		t.Error("TLS export reported as a cleartext hop")
+	}
+}
+
+// TestInvalidUTF8KeepsTheSpans: a client whose headers hold bytes that are
+// not UTF-8, which no OTLP string may, keeps neither its own span nor the
+// others of its batch from the collector.
+func TestInvalidUTF8KeepsTheSpans(t *testing.T) {
+	sink := startSink(t, otlpsink.Config{})
+	r, _ := newRuntime(t, nil)
+	applyEndpoint(t, r, cleartext(sink), nil)
+	sampledSpan(t, r, "/orders")
+	var d emit.Decision
+	r.Tracer().Decide(http.Header{}, 1, &d)
+	_, node := r.Tracer().StartServer(t.Context(), &d, http.MethodGet, emit.ServerAttrs{Host: "shop\xff", UserAgent: "\xff\xfe\xfd"})
+	node.End(http.StatusOK, "", "")
+	_, control := r.Tracer().StartRequest(t.Context(), tracing.Request{Method: "GET\xff", Host: "control\xff", UserAgent: "\xff"})
+	control.End(tracing.RequestEnd{Status: http.StatusOK})
+	if err := r.Tracer().ForceFlush(waitCtx(t)); err != nil {
+		t.Fatalf("span flush: %v", err)
+	}
+	spans := sink.Spans()
+	if len(spans) != 3 {
+		t.Fatalf("%d spans arrived, want 3", len(spans))
+	}
+	for i, want := range []string{"", "\uFFFD", "\uFFFD"} {
+		if got := spans[i].AttrString("user_agent.original"); got != want {
+			t.Errorf("the User-Agent of span %d is %q, want %q", i, got, want)
+		}
 	}
 }
 

@@ -189,11 +189,11 @@ func (s *span) End(status int, code, errorType string) {
 }
 
 // put buffers kv, replacing an earlier value of the same key. A string
-// value is cut to MaxAttributeValueLen bytes first.
+// value is made what an attribute may hold first.
 func (s *span) put(kv attribute.KeyValue) {
 	if kv.Value.Type() == attribute.STRING {
-		if v := kv.Value.AsString(); len(v) > MaxAttributeValueLen {
-			kv.Value = attribute.StringValue(cutUTF8(v, MaxAttributeValueLen))
+		if v := kv.Value.AsString(); fitValue(v) != v {
+			kv.Value = attribute.StringValue(fitValue(v))
 		}
 	}
 	for i := range s.attrs {
@@ -345,6 +345,14 @@ func attrOf(key string, v slog.Value) (attribute.KeyValue, bool) {
 	default: // slog.KindAny, slog.KindLogValuer after Resolve
 		return attribute.String(key, v.String()), true
 	}
+}
+
+// fitValue returns v as at most MaxAttributeValueLen bytes of UTF-8, with
+// U+FFFD in place of each run of other bytes. A client chooses the bytes of
+// its headers, and OTLP holds UTF-8 alone: one value that is not would keep
+// a whole batch from being exported. A value that fits costs no allocation.
+func fitValue(v string) string {
+	return cutUTF8(strings.ToValidUTF8(cutUTF8(v, MaxAttributeValueLen), "\uFFFD"), MaxAttributeValueLen)
 }
 
 // cutUTF8 returns the longest prefix of v of at most n bytes that does not
