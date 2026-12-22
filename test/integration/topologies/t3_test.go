@@ -338,10 +338,15 @@ func TestT3(t *testing.T) {
 		id := strings.TrimSpace(operator.ruralz(t, command{
 			args: []string{"rollout", "start", "--cluster", euWest, "--revision", served}, typed: []topology.Answer{operator.typesCode()},
 		}).Stdout)
-		o := d.reaches(t, brisk, euWest, served, complete)
-		if list, err := d.rollouts(t.Context(), euWest); err != nil || len(list) == 0 || list[0].ID != id {
-			t.Errorf("ruralz rollout start printed %q; the newest Rollout is %+v, %v", id, o, err)
-		}
+		// The Cluster had a Rollout of this Revision before, and that is
+		// all a replica knows which has not heard of the new one yet.
+		r.until(t, brisk, "the Rollout "+id+", which ruralz rollout start printed, is the newest and complete", func() error {
+			list, err := d.rollouts(t.Context(), euWest)
+			if err == nil && (len(list) == 0 || list[0].ID != id || list[0].Digest != served || list[0].State != complete) {
+				err = fmt.Errorf("the Rollouts are %+v", list)
+			}
+			return err
+		})
 		r.serves(t, realTime, served, nodes...)
 		r.degrades(t, brisk, nil, nodes...)
 	})
