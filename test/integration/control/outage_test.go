@@ -75,7 +75,8 @@ func minority(t *testing.T, c *cluster, nodes []*node, fresh *node) {
 		t.Errorf("the last replica lists the Rollouts %+v, want the complete one", all)
 	}
 	fresh.start(t)
-	d.clk.until(t, "every Node to be told to look elsewhere", 0, func() bool {
+	// A replica measures how long it is without a leader on raft's own clock.
+	d.clk.pace(t, "every Node to be told to look elsewhere", func() bool {
 		return !slices.ContainsFunc(nodes, func(n *node) bool { return len(d.tap.since(mark, of(n.id(), isReconnect))) == 0 })
 	})
 	for _, m := range d.tap.since(mark, isReconnect) {

@@ -48,8 +48,8 @@ type driver struct {
 	// parked is how many goroutines sit in a system call while the process
 	// is idle.
 	parked uint64
-	// each runs before the clock moves, on the goroutine that moves it: what
-	// a case does all the while, such as sending requests.
+	// each runs as the clock moves, on the goroutine that moves it: what a
+	// case does all the while, such as sending requests.
 	each []func()
 }
 
@@ -99,14 +99,26 @@ func (d *driver) settle() {
 	}
 }
 
-// step runs what a case does all the while and moves the clock once the
-// process is idle.
-func (d *driver) step(by time.Duration) {
+// meanwhile runs what a case does all the while.
+func (d *driver) meanwhile() {
 	for _, fn := range d.each {
 		fn()
 	}
+}
+
+// step runs what a case does all the while and moves the clock once the
+// process is idle.
+func (d *driver) step(by time.Duration) {
+	d.meanwhile()
 	d.settle()
 	d.Advance(by)
+}
+
+// skip moves the clock by total at once, for what lasts days: a process
+// that was suspended for as long sees no more of the time between.
+func (d *driver) skip(total time.Duration) {
+	d.settle()
+	d.Jump(total)
 }
 
 // run runs fn, which ends by itself, and moves the clock when it takes
@@ -183,11 +195,16 @@ func (d *driver) fresh() { d.walk(aggregate.ReuseWindow) }
 func (d *driver) pace(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	last := time.Now()
+	ran := last
 	for deadline := last.Add(realBound); !cond(); {
 		pause(time.Millisecond)
 		now := time.Now()
 		if now.After(deadline) {
 			t.Fatalf("%s: not within %s of real time", what, realBound)
+		}
+		if now.Sub(ran) >= minStep {
+			d.meanwhile()
+			ran = now
 		}
 		d.Advance(now.Sub(last))
 		last = now
