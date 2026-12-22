@@ -218,8 +218,10 @@ func (r *rig) commit(t *testing.T, message string, files map[string]string) stri
 }
 
 // limit bounds how long a test waits for the Controller, in real time: only
-// a test that fails gets there.
-const limit = 30 * time.Second
+// a test that fails gets there. TestEditorReads fetches a file above the
+// 64 MiB of a source, which the race detector makes take half a minute on a
+// busy machine.
+const limit = 3 * time.Minute
 
 // until waits until cond holds, looking again after every change of the
 // committed state and of what the rig's hooks hold.
