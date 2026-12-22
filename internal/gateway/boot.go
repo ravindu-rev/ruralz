@@ -14,9 +14,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
-	"github.com/ravindu-rev/ruralz/internal/gateway/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 

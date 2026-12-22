@@ -112,7 +112,7 @@ github.com/ravindu-rev/ruralz
 | `api/` | Protos, generated JSON Schema, OpenAPI; the importable `api/schema` package has the same promise as `pkg/` | This document (layout); contract owners (content) | M0 schema; Planned (M2) protos |
 | `sdk/` | Plugin PDKs, each with the `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` its published package carries ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)); the Go PDK is its own module, tagged `sdk/go/vX.Y.Z` on its own SemVer | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | Planned (M2) Go and Rust; Planned (M3) TypeScript; Planned (M4) C# |
 | `console/` | Ruralz Console source, a React and TypeScript SPA | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) (content); this document (toolchain) | Planned (M2) |
-| `deploy/` | Dockerfile, systemd unit and helper, alert rules and Grafana dashboards; Helm chart, CRDs ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Deployment topologies](../operations/01-deployment-topologies.md) | M1; chart and CRDs Planned (M2) |
+| `deploy/` | Dockerfile, systemd units and helper, alert rules and Grafana dashboards; Helm chart, CRDs ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Deployment topologies](../operations/01-deployment-topologies.md) | M1; chart and CRDs Planned (M2) |
 | `test/`, `examples/` | Suites needing built binaries or a State Store, fixtures; example Bundles | [Testing and quality strategy](03-testing-and-quality-strategy.md) | M1 |
 | `test/study/` | Studies that measure a library's fit for the design as tests: `grpc` and `graphql`, the gRPC and GraphQL study (R-1), whose results [Multi-protocol](../architecture/07-multi-protocol.md) and [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) state; size probes under each study's `testdata/` | [Testing and quality strategy](03-testing-and-quality-strategy.md) | Planned (M2) |
 | `examples/plugins/` | Example Plugins `header-rewrite`, `hmac-auth` and `consumer-counter`, each a directory with a README holding its Plugin and Policy YAML, a Go (TinyGo) module in `go/` and a Rust crate in `rust/`, the crates one Cargo workspace; `test/integration/plugins` builds each and runs it against `ruralzd` | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | Planned (M2) |
@@ -167,7 +167,7 @@ L3    cel    telemetry (Runtime)    config/{profile,schemaview,overlay,subst,def
 L2    config/{schemaidx,registry}    identity    filter/auth    filter/auth/jwt/check    filter/authz/geoip/check
       secret/resolver    cel/celtypes
       telemetry/{aggregate,tracing,logsink,accesslog}    statestore/{breaker,keys}    nodedir
-      gateway/{setting,admission,body,sdnotify}    gateway/upstream/{balance,discovery,health,resilience}
+      gateway/{setting,admission,body}    sdnotify    gateway/upstream/{balance,discovery,health,resilience}
       clientaddr    egress    tlsconf    adminauth    redact    signing    cli/{command,completion,export,audit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/snapshot
 L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{diag,revision}    telemetry/catalog

@@ -16,8 +16,9 @@ import (
 
 // TestPackageArchives: one archive per artifact, named
 // <binary>_<version>_<os>_<arch> (.zip on Windows), holding the binary,
-// LICENSE, NOTICE, README.md and THIRD_PARTY_LICENSES; linux ruralzd
-// archives add deploy/systemd/ with the helper executable.
+// LICENSE, NOTICE, README.md and THIRD_PARTY_LICENSES; linux ruralzd and
+// ruralz-control archives add their own files of deploy/systemd/, the
+// helper executable.
 func TestPackageArchives(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
 	m, err := runPackage(t.Context(), fx.options(), fx.pkgDeps())
@@ -53,11 +54,16 @@ func TestPackageArchives(t *testing.T) {
 			}
 		}
 		want := map[string]string{a.executable(): "0755", "LICENSE": "0644", "NOTICE": "0644", "README.md": "0644", "THIRD_PARTY_LICENSES": "0644"}
-		if a.withSystemd() {
+		switch a.Binary + " " + a.OS {
+		case "ruralzd linux":
 			want["deploy/"], want["deploy/systemd/"] = "0755", "0755"
 			want["deploy/systemd/ruralzd.service"], want["deploy/systemd/ruralzd-handover"] = "0644", "0755"
 			want["deploy/systemd/ruralzd.env"], want["deploy/systemd/99-ruralzd.conf"] = "0644", "0644"
 			want["deploy/systemd/ruralzd.sysusers"] = "0644"
+		case "ruralz-control linux":
+			want["deploy/"], want["deploy/systemd/"] = "0755", "0755"
+			want["deploy/systemd/ruralz-control.service"], want["deploy/systemd/ruralz-control.env"] = "0644", "0644"
+			want["deploy/systemd/ruralz-control.sysusers"] = "0644"
 		}
 		if len(modes) != len(want) {
 			t.Errorf("%s: members %v, want %v", info.Name, modes, want)
@@ -233,6 +239,9 @@ func TestPackageInputErrors(t *testing.T) {
 		{"sysusers missing", func(_ *testing.T, fx *fixture, _ *packageOptions) {
 			_ = os.Remove(filepath.Join(fx.root, "deploy", "systemd", "ruralzd.sysusers"))
 		}, "ruralzd.sysusers"},
+		{"ruralz-control unit missing", func(_ *testing.T, fx *fixture, _ *packageOptions) {
+			_ = os.Remove(filepath.Join(fx.root, "deploy", "systemd", "ruralz-control.service"))
+		}, "ruralz-control.service"},
 		{"stray systemd file", func(t *testing.T, fx *fixture, _ *packageOptions) {
 			writeFile(t, filepath.Join(fx.root, "deploy", "systemd", "extra.conf"), "x\n")
 		}, "deploy/systemd/extra.conf is not one of the shipped files"},

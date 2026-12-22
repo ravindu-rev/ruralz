@@ -74,10 +74,9 @@ func (r *replica) serveHTTP() error {
 		},
 	}
 	r.admin = newServer(r.auth.Middleware(r.adminMux()), componentAdmin)
-	var adminTLS *tls.Config
 	if dir := r.s.admin.TLSDir; dir != "" {
 		var err error
-		if adminTLS, err = tlsconf.Admin(dir); err != nil {
+		if r.adminTLS, err = tlsconf.Admin(dir); err != nil {
 			return refuse("RURALZ_ADMIN_TLS_DIR: %w", err)
 		}
 	}
@@ -100,8 +99,9 @@ func (r *replica) serveHTTP() error {
 	}
 	serve(r.api, apiLn, true)
 	serve(r.stream, streamLn, true)
-	if adminTLS != nil {
-		r.admin.TLSConfig = adminTLS
+	if r.adminTLS != nil {
+		// Serving completes the server's configuration, so it gets its own.
+		r.admin.TLSConfig = r.adminTLS.Clone()
 		serve(r.admin, adminLn, true)
 	} else {
 		serve(r.admin, adminLn, false)
@@ -135,10 +135,10 @@ func (r *replica) adminMux() http.Handler {
 	return mux
 }
 
-// readyz answers 200 once the Control Store loaded, 8090 and 8091 are
-// bound and the replica neither drains nor halted; never because of a
-// lost quorum or staleness.
-func (r *replica) readyz(w http.ResponseWriter, req *http.Request) {
+// readiness is the replica's /readyz state: ready once the Control Store
+// loaded, 8090 and 8091 are bound and the replica neither drains nor
+// halted; never not ready because of a lost quorum or staleness.
+func (r *replica) readiness() adminapi.Readyz {
 	var reasons []adminapi.ReadyReason
 	select {
 	case <-r.store.Ready():
@@ -154,10 +154,17 @@ func (r *replica) readyz(w http.ResponseWriter, req *http.Request) {
 	if r.draining.Load() {
 		reasons = append(reasons, adminapi.ReadyReason{Reason: adminapi.ReasonDraining})
 	}
-	body := adminapi.Readyz{Status: "ready"}
-	code := http.StatusOK
 	if len(reasons) > 0 {
-		body, code = adminapi.Readyz{Status: "not_ready", Reasons: reasons}, http.StatusServiceUnavailable
+		return adminapi.Readyz{Status: "not_ready", Reasons: reasons}
+	}
+	return adminapi.Readyz{Status: "ready"}
+}
+
+// readyz answers the readiness, 200 when ready and 503 when not.
+func (r *replica) readyz(w http.ResponseWriter, req *http.Request) {
+	body, code := r.readiness(), http.StatusOK
+	if len(body.Reasons) > 0 {
+		code = http.StatusServiceUnavailable
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

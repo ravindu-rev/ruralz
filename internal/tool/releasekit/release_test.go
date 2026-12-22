@@ -38,7 +38,8 @@ func TestArtifactNames(t *testing.T) {
 	}{
 		{artifact{"ruralzd", "linux", "amd64", supportProduction}, "ruralzd_0.1.0_linux_amd64.tar.gz", "ruralzd", "linux_amd64", "ruralzd_linux_amd64", true},
 		{artifact{"ruralzd", "darwin", "arm64", supportDevelopment}, "ruralzd_0.1.0_darwin_arm64.tar.gz", "ruralzd", "darwin_arm64", "ruralzd_darwin_arm64", false},
-		{artifact{"ruralz-control", "linux", "amd64", supportProduction}, "ruralz-control_0.1.0_linux_amd64.tar.gz", "ruralz-control", "linux_amd64", "ruralz-control_linux_amd64", false},
+		{artifact{"ruralz-control", "linux", "amd64", supportProduction}, "ruralz-control_0.1.0_linux_amd64.tar.gz", "ruralz-control", "linux_amd64", "ruralz-control_linux_amd64", true},
+		{artifact{"ruralz-control", "darwin", "arm64", supportDevelopment}, "ruralz-control_0.1.0_darwin_arm64.tar.gz", "ruralz-control", "darwin_arm64", "ruralz-control_darwin_arm64", false},
 		{artifact{"ruralz", "linux", "arm64", supportProduction}, "ruralz_0.1.0_linux_arm64.tar.gz", "ruralz", "linux_arm64", "ruralz_linux_arm64", false},
 		{artifact{"ruralz", "windows", "amd64", supportProduction}, "ruralz_0.1.0_windows_amd64.zip", "ruralz.exe", "windows_amd64", "ruralz_windows_amd64", false},
 	}

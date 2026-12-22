@@ -292,7 +292,7 @@ func renderNotes(in notesInput) string {
 		files += fmt.Sprintf("%s, %s, ", codeSpan(f.Name), f.Title)
 	}
 	b.WriteString("\nEach archive holds the binary, `LICENSE`, `NOTICE`, `README.md` and its own `THIRD_PARTY_LICENSES`; " +
-		"linux `ruralzd` archives add `deploy/systemd/`. Each archive's CycloneDX 1.7 SBOM is `<archive>.cdx.json`. " +
+		"linux `ruralzd` and `ruralz-control` archives add their files of `deploy/systemd/`. Each archive's CycloneDX 1.7 SBOM is `<archive>.cdx.json`. " +
 		"`SHA256SUMS`, signed as `" + signatureName + "`, covers every other file of the release: the archives and their SBOMs, the image SBOMs, " +
 		"the JSON Schema files `ruralz-<apiVersion>-authoring.schema.json` and `ruralz-<apiVersion>-rendered.schema.json`, " +
 		files + "`" + manifestName + "`, which lists every archive's members and digests and the image digests, and `" + notesName + "`.\n\n")

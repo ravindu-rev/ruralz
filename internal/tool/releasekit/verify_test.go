@@ -94,6 +94,9 @@ func TestVerifyFindings(t *testing.T) {
 		{"repository sysusers", func(t *testing.T, fx *fixture) {
 			writeFile(t, filepath.Join(fx.root, "deploy", "systemd", "ruralzd.sysusers"), "u ruralz 990 \"Ruralz Gateway\" /var/lib/ruralz\n")
 		}, "ruralzd_0.1.0_linux_arm64.tar.gz: deploy/systemd/ruralzd.sysusers differs from the repository's"},
+		{"repository ruralz-control unit", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.root, "deploy", "systemd", "ruralz-control.service"), "[Service]\nType=simple\n")
+		}, "ruralz-control_0.1.0_linux_arm64.tar.gz: deploy/systemd/ruralz-control.service differs from the repository's"},
 		{"SBOM missing", func(_ *testing.T, fx *fixture) {
 			_ = os.Remove(filepath.Join(fx.out, "ruralzd_0.1.0_darwin_arm64.tar.gz"+sbomSuffix))
 		}, "ruralzd_0.1.0_darwin_arm64.tar.gz.cdx.json is missing"},

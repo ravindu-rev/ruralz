@@ -59,8 +59,9 @@ func (e *findingsError) Error() string {
 // repository NOTICE every artifact NOTICE starts with.
 type repoFiles struct {
 	license, readme, notice []byte
-	// systemd are deploy/systemd/ files, sorted by name.
-	systemd []member
+	// systemd are the deploy/systemd/ files of each binary, sorted by
+	// name.
+	systemd map[string][]member
 }
 
 // readRepoLegal reads the repository's LICENSE and NOTICE alone, which the
@@ -84,27 +85,38 @@ func readRepoFiles(root string) (repoFiles, error) {
 	if r.readme, err = os.ReadFile(filepath.Join(root, readmeMember)); err != nil { //nolint:gosec // A repository file under the root given on the command line.
 		return r, err
 	}
-	// deploy/systemd holds exactly systemdFiles(), so an archive never
-	// ships a stray file or lacks one of the T5 table.
-	dir := filepath.Join(root, filepath.FromSlash(systemdDir))
+	r.systemd, err = readSystemd(filepath.Join(root, filepath.FromSlash(systemdDir)))
+	return r, err
+}
+
+// readSystemd reads the shipped files of deploy/systemd, by the binary
+// whose archives carry them. The directory holds exactly systemdFiles() of
+// each binary, so an archive never ships a stray file or lacks one of its
+// T5 table.
+func readSystemd(dir string) (map[string][]member, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return r, err
+		return nil, err
+	}
+	var shipped []string
+	out := map[string][]member{}
+	for _, binary := range serviceBinaries() {
+		for _, name := range systemdFiles(binary) {
+			data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // A shipped file of the repository root given on the command line.
+			if err != nil {
+				return nil, err
+			}
+			shipped = append(shipped, name)
+			out[binary] = append(out[binary], member{Path: path.Join(systemdDir, name), Mode: scriptMode(data), Data: data})
+		}
+		sortMembers(out[binary])
 	}
 	for _, e := range entries {
-		if !slices.Contains(systemdFiles(), e.Name()) || !e.Type().IsRegular() {
-			return r, fmt.Errorf("%s/%s is not one of the shipped files %s", systemdDir, e.Name(), strings.Join(systemdFiles(), ", "))
+		if !slices.Contains(shipped, e.Name()) || !e.Type().IsRegular() {
+			return nil, fmt.Errorf("%s/%s is not one of the shipped files %s", systemdDir, e.Name(), strings.Join(shipped, ", "))
 		}
 	}
-	for _, name := range systemdFiles() {
-		data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // A shipped file of the repository root given on the command line.
-		if err != nil {
-			return r, err
-		}
-		r.systemd = append(r.systemd, member{Path: path.Join(systemdDir, name), Mode: scriptMode(data), Data: data})
-	}
-	sortMembers(r.systemd)
-	return r, nil
+	return out, nil
 }
 
 // scriptMode is 0755 for a file starting with "#!" and 0644 otherwise, so
@@ -117,7 +129,8 @@ func scriptMode(data []byte) fs.FileMode {
 }
 
 // archiveMembers assembles the members of one archive: the binary, the
-// legal files and README.md, and deploy/systemd/ for linux ruralzd.
+// legal files and README.md, and for linux the binary's deploy/systemd/
+// files.
 func archiveMembers(a artifact, binary, notice, thirdParty []byte, repo repoFiles) []member {
 	ms := []member{
 		{Path: a.executable(), Mode: modeExec, Data: binary},
@@ -128,7 +141,7 @@ func archiveMembers(a artifact, binary, notice, thirdParty []byte, repo repoFile
 	}
 	if a.withSystemd() {
 		ms = append(ms, member{Path: "deploy/", Mode: modeDir}, member{Path: systemdDir + "/", Mode: modeDir})
-		ms = append(ms, repo.systemd...)
+		ms = append(ms, repo.systemd[a.Binary]...)
 	}
 	sortMembers(ms)
 	return ms

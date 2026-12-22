@@ -48,17 +48,29 @@ const (
 	thirdPartyMember = "THIRD_PARTY_LICENSES"
 )
 
-// systemdDir is the repository directory that linux ruralzd archives
-// carry at the same path.
+// systemdDir is the repository directory whose files the linux archives of
+// the binaries that run as services carry at the same path.
 const systemdDir = "deploy/systemd"
 
-// systemdFiles are the files of systemdDir, exactly the T5 table of
-// docs/operations/01-deployment-topologies.md: the unit, its ExecReload
-// helper, the example EnvironmentFile, the sysctl settings and the
-// sysusers.d entry that creates the ruralz user.
-func systemdFiles() []string {
-	return []string{"99-ruralzd.conf", "ruralzd-handover", "ruralzd.env", "ruralzd.service", "ruralzd.sysusers"}
+// systemdFiles are the files of systemdDir that the linux archives of
+// binary carry, exactly its T5 table in
+// docs/operations/01-deployment-topologies.md: the unit, the example
+// EnvironmentFile and the sysusers.d entry that creates the unit's user;
+// for ruralzd also the ExecReload helper and the sysctl settings. The CLI
+// runs as no service and has none.
+func systemdFiles(binary string) []string {
+	switch binary {
+	case "ruralzd":
+		return []string{"99-ruralzd.conf", "ruralzd-handover", "ruralzd.env", "ruralzd.service", "ruralzd.sysusers"}
+	case "ruralz-control":
+		return []string{"ruralz-control.env", "ruralz-control.service", "ruralz-control.sysusers"}
+	default:
+		return nil
+	}
 }
+
+// serviceBinaries are the binaries systemdFiles names files for.
+func serviceBinaries() []string { return []string{"ruralz-control", "ruralzd"} }
 
 // artifact is one release archive: a binary built for one platform.
 type artifact struct {
@@ -112,10 +124,10 @@ func (a artifact) target() string { return a.Binary + "_" + a.OS + "_" + a.Arch 
 // distDir is the artifact's build output directory below dist/.
 func (a artifact) distDir() string { return a.OS + "_" + a.Arch }
 
-// withSystemd reports whether the archive carries deploy/systemd/: linux
-// ruralzd archives do (docs/operations/01-deployment-topologies.md, "T5
-// and T6").
-func (a artifact) withSystemd() bool { return a.Binary == "ruralzd" && a.OS == "linux" }
+// withSystemd reports whether the archive carries files of deploy/systemd/:
+// linux ruralzd and ruralz-control archives do
+// (docs/operations/01-deployment-topologies.md, "T5 and T6").
+func (a artifact) withSystemd() bool { return a.OS == "linux" && len(systemdFiles(a.Binary)) > 0 }
 
 // fileAsset is one file a release publishes as a byte copy of a repository
 // file, besides the JSON Schema files, which schemaSources finds.

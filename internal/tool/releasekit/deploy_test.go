@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"io/fs"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path"
@@ -17,13 +18,15 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 )
 
-// Tests of the files linux ruralzd archives and the container images ship:
+// Tests of the files linux archives and the container images ship:
 // deploy/systemd/ (docs/operations/01-deployment-topologies.md, "T5 and
 // T6") and deploy/container/ (docs/engineering/04-release-versioning-and-compatibility.md,
 // "Release artifacts").
@@ -139,6 +142,66 @@ func TestSystemdUnit(t *testing.T) {
 	}
 }
 
+// replicaStopBound is how long a stopping leader may take, in seconds
+// (target): a leadership transfer (controlstore.TransferWait) and then 5 s
+// to close its ports (docs/architecture/04-control-plane-and-gitops.md,
+// "Leadership transfer"), which TimeoutStopSec must exceed.
+const replicaStopBound = int(controlstore.TransferWait/time.Second) + 5
+
+// TestControlUnit: Type=notify, its messages from the main process alone; a
+// user and a data directory of its own, so a Node on the same host reads
+// neither the Control Store nor its keys; the process configuration,
+// EnvironmentFile and admin token under /etc/ruralz-control; ExecReload
+// sends the SIGHUP that reads the process configuration again;
+// TimeoutStopSec above a leader's hand-over; WatchdogSec=30s, which
+// ruralz-control answers with WATCHDOG=1; a crash, SIGKILL or watchdog kill
+// restarts the replica; and no capability, since every port is above 1023.
+func TestControlUnit(t *testing.T) {
+	u := unitFile(t, readRepo(t, "deploy/systemd/ruralz-control.service"))
+	s := u["Service"]
+	want := map[string]string{
+		"Type": "notify", "User": "ruralz-control", "Group": "ruralz-control",
+		"StateDirectory": "ruralz-control", "StateDirectoryMode": "0700",
+		"EnvironmentFile": "/etc/ruralz-control/ruralz-control.env",
+		"ExecStart":       "/usr/local/bin/ruralz-control",
+		"ExecReload":      "/bin/kill -HUP $MAINPID",
+		"TimeoutStartSec": "90", "KillMode": "control-group", "KillSignal": "SIGTERM", "Restart": "on-failure",
+		"WatchdogSec": "30s", "LimitNOFILE": "65536", "CapabilityBoundingSet": "", "NoNewPrivileges": "yes",
+		"ProtectSystem": "strict", "UMask": "0077",
+	}
+	for k, v := range want {
+		if !slices.Equal(s[k], []string{v}) {
+			t.Errorf("Service %s = %q, want %q", k, s[k], v)
+		}
+	}
+	for _, k := range []string{"NotifyAccess", "AmbientCapabilities"} {
+		if v, ok := s[k]; ok {
+			t.Errorf("Service %s = %q, want none", k, v)
+		}
+	}
+	for name, value := range map[string]string{
+		control.EnvDataDir:        "/var/lib/" + s["StateDirectory"][0],
+		control.EnvConfig:         "/etc/ruralz-control/ruralz-control.yaml",
+		setting.EnvAdminTokenFile: "/etc/ruralz-control/admin-token",
+	} {
+		if got, ok := envValue(s, name); !ok || got != value {
+			t.Errorf("%s = %q, want %q", name, got, value)
+		}
+	}
+	if stop := atoi(t, s["TimeoutStopSec"][0]); stop <= replicaStopBound {
+		t.Errorf("TimeoutStopSec %d does not exceed the %d s a leader's stop may take", stop, replicaStopBound)
+	}
+	if !slices.Equal(u["Install"]["WantedBy"], []string{"multi-user.target"}) {
+		t.Errorf("WantedBy = %q", u["Install"]["WantedBy"])
+	}
+	node := unitFile(t, readRepo(t, "deploy/systemd/ruralzd.service"))["Service"]
+	for _, k := range []string{"User", "Group", "StateDirectory"} {
+		if slices.Equal(node[k], s[k]) {
+			t.Errorf("both units have %s = %q", k, s[k])
+		}
+	}
+}
+
 // TestSystemdAdminToken: the admin token is a file outside
 // RURALZ_SECRET_ROOT, which a Node refuses to start with, and never a
 // systemd credential: systemd hides credentials from ExecReload=
@@ -162,52 +225,109 @@ func TestSystemdAdminToken(t *testing.T) {
 	}
 }
 
-// TestSystemdEnvFile: the example EnvironmentFile sets RURALZ_CONFIG and
-// names only M1 process settings, never those the unit sets itself.
-func TestSystemdEnvFile(t *testing.T) {
-	known := []string{
-		setting.EnvConfig, setting.EnvLogLevel, setting.EnvStateStoreURL, setting.EnvAdminMetricsTokenFile,
-		setting.EnvAdminTLSDir, setting.EnvSecretRoot, setting.EnvFetchAllow, setting.EnvStateStoreMACKeyFile,
-		setting.EnvZone,
-	}
+// envFile parses an example EnvironmentFile: the settings it names, set or
+// commented out, and the values it sets. Every other line is a comment.
+func envFile(t *testing.T, name string) (named []string, set map[string]string) {
+	t.Helper()
 	line := regexp.MustCompile(`^(#?)(RURALZ_[A-Z0-9_]+)=(.*)$`)
-	set := map[string]string{}
-	for _, l := range strings.Split(readRepo(t, "deploy/systemd/ruralzd.env"), "\n") {
+	set = map[string]string{}
+	for _, l := range strings.Split(readRepo(t, "deploy/systemd/"+name), "\n") {
 		m := line.FindStringSubmatch(l)
 		if m == nil {
 			if l != "" && !strings.HasPrefix(l, "#") {
-				t.Errorf("line %q is neither NAME=value nor a comment", l)
+				t.Errorf("%s: line %q is neither NAME=value nor a comment", name, l)
 			}
 			continue
 		}
-		if !slices.Contains(known, m[2]) {
-			t.Errorf("%s is not an M1 setting the env file may hold", m[2])
-		}
+		named = append(named, m[2])
 		if m[1] == "" {
 			set[m[2]] = m[3]
 		}
+	}
+	slices.Sort(named)
+	return slices.Compact(named), set
+}
+
+// processSettings returns the names of the "Process settings" table of
+// docs/_meta/foundation-pack.md, section 2, sorted.
+func processSettings(t *testing.T) []string {
+	t.Helper()
+	_, table, ok := strings.Cut(readRepo(t, "docs/_meta/foundation-pack.md"), "\n| Setting | Meaning |\n|---|---|\n")
+	if !ok {
+		t.Fatal("foundation pack section 2 has no process settings table")
+	}
+	table, _, _ = strings.Cut(table, "\n\n")
+	name := regexp.MustCompile("`(RURALZ_[A-Z0-9_]+)`")
+	var out []string
+	for row := range strings.SplitSeq(table, "\n") {
+		cell, _, _ := strings.Cut(strings.TrimPrefix(row, "|"), "|")
+		for _, m := range name.FindAllStringSubmatch(cell, -1) {
+			out = append(out, m[1])
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestSystemdEnvFile: the example EnvironmentFile sets RURALZ_CONFIG to a
+// Bundle directory and names every process setting a Node on a VM may need,
+// so a setting added to foundation pack section 2 is added here too; never
+// one the unit sets itself.
+func TestSystemdEnvFile(t *testing.T) {
+	named, set := envFile(t, "ruralzd.env")
+	without := []string{
+		setting.EnvDataDir, setting.EnvAdminTokenFile, // the unit sets them
+		"RURALZ_ADMIN_URL",      // read by the CLI only
+		control.EnvAdvertise,    // read by ruralz-control only
+		setting.EnvBindLoopback, // for development: ruralz dev run sets it
+	}
+	want := slices.DeleteFunc(processSettings(t), func(s string) bool { return slices.Contains(without, s) })
+	if !slices.Equal(named, want) {
+		t.Errorf("ruralzd.env names\n%q, want\n%q", named, want)
 	}
 	if set[setting.EnvConfig] == "" || !path.IsAbs(set[setting.EnvConfig]) {
 		t.Errorf("RURALZ_CONFIG = %q, want an absolute directory", set[setting.EnvConfig])
 	}
 }
 
-// TestSystemdFiles: deploy/systemd/ holds exactly the files the T5 table
-// lists and linux ruralzd archives ship, the sysusers.d entry included.
+// TestControlEnvFile: the example EnvironmentFile of a replica sets its
+// peer address and names the settings of ruralz-control the unit does not
+// set itself.
+func TestControlEnvFile(t *testing.T) {
+	named, set := envFile(t, "ruralz-control.env")
+	want := []string{setting.EnvAdminMetricsTokenFile, setting.EnvAdminTLSDir, control.EnvAdvertise, control.EnvLogLevel}
+	if !slices.Equal(named, want) {
+		t.Errorf("ruralz-control.env names %q, want %q", named, want)
+	}
+	if _, port, err := net.SplitHostPort(set[control.EnvAdvertise]); err != nil || port != "8092" {
+		t.Errorf("RURALZ_ADVERTISE = %q, want HOST:8092", set[control.EnvAdvertise])
+	}
+}
+
+// TestSystemdFiles: deploy/systemd/ holds exactly the files the T5 tables
+// list and the linux archives of each binary ship, the sysusers.d entries
+// included.
 func TestSystemdFiles(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(repoRoot(), "deploy", "systemd"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
+	var names, want []string
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if !slices.Equal(names, systemdFiles()) {
-		t.Errorf("deploy/systemd holds %q, want %q", names, systemdFiles())
+	doc := readRepo(t, "docs/operations/01-deployment-topologies.md")
+	for _, binary := range serviceBinaries() {
+		for _, name := range systemdFiles(binary) {
+			want = append(want, name)
+			if !regexp.MustCompile("(?m)^\\| (`[^`]+`, )*`" + regexp.QuoteMeta(name) + "`(, `[^`]+`)* \\|").MatchString(doc) {
+				t.Errorf("no T5 table lists %s", name)
+			}
+		}
 	}
-	if !strings.Contains(readRepo(t, "docs/operations/01-deployment-topologies.md"), "| `ruralzd.sysusers` |") {
-		t.Error("the T5 table does not list ruralzd.sysusers")
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Errorf("deploy/systemd holds %q, want %q", names, want)
 	}
 }
 
@@ -232,26 +352,31 @@ func sysusersFields(line string) []string {
 	return out
 }
 
-// TestSystemdSysusers: the sysusers.d entry creates the system user (and
-// its group) the unit runs as, with an automatic system ID, the data
+// TestSystemdSysusers: each sysusers.d entry creates the system user (and
+// its group) its unit runs as, with an automatic system ID, the data
 // directory as home and the default no-login shell.
 func TestSystemdSysusers(t *testing.T) {
-	var entries [][]string
-	for _, l := range strings.Split(readRepo(t, "deploy/systemd/ruralzd.sysusers"), "\n") {
-		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
-			entries = append(entries, sysusersFields(l))
-		}
-	}
-	if len(entries) != 1 {
-		t.Fatalf("entries = %q, want one user", entries)
-	}
-	unit := unitFile(t, readRepo(t, "deploy/systemd/ruralzd.service"))["Service"]
-	f := entries[0]
-	if len(f) != 5 || f[0] != "u" || f[2] != "-" || f[3] == "" || f[4] != setting.DefaultDataDir {
-		t.Errorf("entry %q, want u <name> - \"<description>\" %s", f, setting.DefaultDataDir)
-	}
-	if len(f) > 1 && (!slices.Equal(unit["User"], []string{f[1]}) || !slices.Equal(unit["Group"], []string{f[1]})) {
-		t.Errorf("entry creates %q, but the unit runs as %q:%q", f[1], unit["User"], unit["Group"])
+	for _, binary := range serviceBinaries() {
+		t.Run(binary, func(t *testing.T) {
+			var entries [][]string
+			for _, l := range strings.Split(readRepo(t, "deploy/systemd/"+binary+".sysusers"), "\n") {
+				if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+					entries = append(entries, sysusersFields(l))
+				}
+			}
+			if len(entries) != 1 {
+				t.Fatalf("entries = %q, want one user", entries)
+			}
+			unit := unitFile(t, readRepo(t, "deploy/systemd/"+binary+".service"))["Service"]
+			dataDir, _ := envValue(unit, setting.EnvDataDir)
+			f := entries[0]
+			if len(f) != 5 || f[0] != "u" || f[2] != "-" || f[3] == "" || f[4] != dataDir {
+				t.Fatalf("entry %q, want u <name> - \"<description>\" %s", f, dataDir)
+			}
+			if !slices.Equal(unit["User"], []string{f[1]}) || !slices.Equal(unit["Group"], []string{f[1]}) {
+				t.Errorf("entry creates %q, but the unit runs as %q:%q", f[1], unit["User"], unit["Group"])
+			}
+		})
 	}
 }
 

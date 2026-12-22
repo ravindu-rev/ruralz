@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -49,6 +51,9 @@ const (
 	componentStore   = "controlstore"
 	componentAdmin   = "admin"
 	componentAPI     = "api"
+	// componentWatchdog logs parts that stopped answering the service
+	// manager's watchdog.
+	componentWatchdog = "watchdog"
 )
 
 // stopBound bounds closing the HTTP servers once the Control Store
@@ -84,6 +89,7 @@ type replica struct {
 	exporter *auditexport.Exporter
 	auth     *adminauth.Authenticator
 	creds    *credentials
+	notifier *sdnotify.Notifier
 	met      metrics
 	services []service
 	// first marks the first serve of an empty data directory.
@@ -91,6 +97,8 @@ type replica struct {
 
 	api, stream, admin *http.Server
 	lns                []net.Listener
+	// adminTLS is 9902's TLS configuration, nil for cleartext.
+	adminTLS *tls.Config
 
 	// up is set once start finished: the 8092 handlers, which raft may
 	// call while the store opens, refuse until then.
@@ -157,6 +165,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, refuse("telemetry: %w", err)
 	}
 	r.log = r.rt.Logger(componentControl)
+	watchdog := r.openNotifier(ctx)
 	if err := r.applyTelemetry(ctx, cfg); err != nil {
 		return nil, err
 	}
@@ -229,6 +238,9 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	r.wg.Go(func() { r.renewLoop(r.ctx) })
 	r.wg.Go(func() { r.reloadLoop(r.ctx) })
 	r.startServices()
+	if err := r.notifyReady(ctx, watchdog); err != nil { //nolint:contextcheck // the watchdog runs on the replica's context, past the start.
+		return nil, err
+	}
 	r.log.InfoContext(ctx, "replica started",
 		slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise), slog.Bool(catalog.KeyFirstServe, first))
 	started = true
@@ -436,6 +448,7 @@ func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
 			return r.stop(ctx, nil, ExitOK)
 		case err := <-r.failed:
 			r.log.ErrorContext(ctx, "replica failed", slog.String(catalog.KeyError, err.Error()))
+			r.syncStatus(ctx)
 			return r.stop(ctx, nil, ExitFailure)
 		}
 	}
@@ -443,10 +456,15 @@ func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
 
 // stop drains the replica: /readyz fails at once, a leader transfers
 // leadership for up to the transfer wait, which a second SIGTERM or
-// SIGINT cuts short, then the listeners close and telemetry flushes.
+// SIGINT cuts short, then the listeners close and telemetry flushes. Only
+// a stop that was asked for sends STOPPING=1: a replica that failed keeps
+// its STATUS=, and the service manager restarts it.
 func (r *replica) stop(parent context.Context, sigs <-chan os.Signal, code int) int {
 	r.draining.Store(true)
 	r.log.InfoContext(parent, "replica stopping")
+	if code == ExitOK {
+		r.deliver(parent, "STOPPING=1", r.notifier.Stopping)
+	}
 	ctx, release := r.stopContext(parent, sigs)
 	if err := r.store.Shutdown(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, controlstore.ErrClosed) {
 		r.log.WarnContext(ctx, "Control Store shutdown", slog.String(catalog.KeyError, err.Error()))

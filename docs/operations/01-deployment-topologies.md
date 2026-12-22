@@ -248,16 +248,37 @@ flowchart TB
 
 ### T5 and T6: VMs with systemd and edge sites
 
-**T5.** One `ruralzd` service per VM keeps `${RURALZ_DATA_DIR}` on local disk; two per network namespace: Not planned ([listeners](../architecture/11-scalability-and-distributed-state.md#so_reuseport-and-listeners)). Linux `ruralzd` archives ship `deploy/systemd/`:
+**T5.** One `ruralzd` service per VM keeps `${RURALZ_DATA_DIR}` on local disk; two per network namespace: Not planned ([listeners](../architecture/11-scalability-and-distributed-state.md#so_reuseport-and-listeners)). Linux `ruralzd` archives ship these files of `deploy/systemd/`:
 
 | File | Contents |
 |---|---|
 | `ruralzd.service` | `Type=notify`, `NotifyAccess=all`, user and group `ruralz`; data directory `/var/lib/ruralz` (`StateDirectory=`, mode 0700); settings from `/etc/ruralzd/ruralzd.env`; the admin token is the file `/etc/ruralzd/admin-token`, mode 0640 with group `ruralz`, outside `RURALZ_SECRET_ROOT`, never a systemd credential, which systemd hides from `ExecReload` processes and so from a handover successor; `ExecReload` runs the helper on `/usr/local/bin/ruralzd`; `TimeoutStartSec=90`, which reloads share, above the helper's wait; `TimeoutStopSec=40`; `KillMode=control-group`; `Restart=on-failure`, so a crash or SIGKILL boots Last-Known-Good; `WatchdogSec=30s` (target), which `ruralzd` answers with `WATCHDOG=1` ([Handover under systemd](02-zero-downtime-upgrades-and-hot-reload.md#handover-under-systemd)); `LimitNOFILE=65536`, above the connection ceilings ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)); hardening: no new privileges, only `CAP_NET_BIND_SERVICE`, `ProtectSystem=strict` with writes only to the data directory, and the kernel, device and namespace protections; systemd 247 or newer |
 | `ruralzd-handover` | `ruralzd-handover BINARY [TIMEOUT_SECONDS]`: starts `BINARY` in the unit's cgroup with the unit's environment; exits 0 once `holder.json` names it (it reads only `pid`), 1 if it exits first, and after 75 s (target) stops it with SIGTERM, then SIGKILL 10 s later, and exits 1; a usage error exits 2. It checks every 0.2 s and counts those sleeps, so a clock step never shortens the wait |
 | `ruralzd.sysusers` | The sysusers.d entry for `/etc/sysusers.d/ruralzd.conf`: `systemd-sysusers` creates the system user and group `ruralz`, with an automatic system ID, home `/var/lib/ruralz` and no login shell |
-| `ruralzd.env`, `99-ruralzd.conf` | Example `EnvironmentFile` for `/etc/ruralzd/ruralzd.env`, mode 0600: `RURALZ_CONFIG` and the optional M1 settings; sysctl `net.ipv4.tcp_migrate_req = 1` for `/etc/sysctl.d/` |
+| `ruralzd.env`, `99-ruralzd.conf` | Example `EnvironmentFile` for `/etc/ruralzd/ruralzd.env`, mode 0600: `RURALZ_CONFIG`, and commented out every other [process setting](../_meta/foundation-pack.md#2-canonical-names) a Node on a VM may need; sysctl `net.ipv4.tcp_migrate_req = 1` for `/etc/sysctl.d/` |
 
 The binary and the helper install as `/usr/local/bin/ruralzd` and `/usr/local/bin/ruralzd-handover`, `systemd-sysusers` creates the user from the sysusers.d entry, and the admin token file then takes the group `ruralz`. `systemctl reload ruralzd` after replacing the binary runs the [handover](02-zero-downtime-upgrades-and-hot-reload.md#handover-under-systemd); `systemctl stop` Drains both processes during one, so `TimeoutStopSec` MUST exceed the 30 s exit bound (target) ([Drain timeline](02-zero-downtime-upgrades-and-hot-reload.md#drain-timeline-defaults)).
+
+In Control mode `ruralzd.env` names Ruralz Control and the Enrollment token instead of a Bundle directory, `RURALZ_CONFIG=ruralz-control://HOST:8091` and `RURALZ_ENROLLMENT_TOKEN_FILE`, whose file takes mode 0640 with group `ruralz` outside `RURALZ_SECRET_ROOT` ([Node process configuration](../architecture/04-control-plane-and-gitops.md#node-process-configuration)); the unit, the handover and the stop are the same.
+
+Ruralz Control replicas run on VMs too, one per host, alone or beside a Node. Linux `ruralz-control` archives ship the replica's files of `deploy/systemd/`:
+
+| File | Contents |
+|---|---|
+| `ruralz-control.service` | `Type=notify`; user and group `ruralz-control` and data directory `/var/lib/ruralz-control` (`StateDirectory=`, mode 0700), both apart from a Node's, so a `ruralzd` on the same host never reads the Control Store or its keys; settings from `/etc/ruralz-control/ruralz-control.env`, the [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration) `/etc/ruralz-control/ruralz-control.yaml` and the admin token `/etc/ruralz-control/admin-token`, mode 0640 with group `ruralz-control`; `ExecReload` sends the SIGHUP that reads the process configuration again; `TimeoutStartSec=90`; `TimeoutStopSec=30`, above the 10 s a leader may take to hand over and the 5 s its ports take to close (target); `KillMode=control-group`; `Restart=on-failure`, so a crash or SIGKILL restarts the replica on its Control Store; `WatchdogSec=30s` (target), which `ruralz-control` answers with `WATCHDOG=1` ([Readiness on port 9902](../architecture/04-control-plane-and-gitops.md#readiness-on-port-9902)); `LimitNOFILE=65536`, for a connection per Node beside the REST API, the peers and the Control Store's files; the hardening of `ruralzd.service` with no capability at all, since every port is above 1023; systemd 247 or newer |
+| `ruralz-control.sysusers` | The sysusers.d entry for `/etc/sysusers.d/ruralz-control.conf`: the system user and group `ruralz-control`, with an automatic system ID, home `/var/lib/ruralz-control` and no login shell |
+| `ruralz-control.env` | Example `EnvironmentFile` for `/etc/ruralz-control/ruralz-control.env`: `RURALZ_ADVERTISE`, which the first replica needs when it first starts, and the optional settings |
+
+The binary installs as `/usr/local/bin/ruralz-control`, and the process configuration and every file it names take the group `ruralz-control`. The first replica creates its Control Store when it first starts. A replica that joins one, and a restore, fill the data directory before that, as the service's user, since the files `ruralz control join` and `ruralz control restore` write there are for their owner alone:
+
+```bash
+install -d -o ruralz-control -g ruralz-control -m 0700 /var/lib/ruralz-control
+runuser -u ruralz-control -- ruralz control join --data-dir /var/lib/ruralz-control \
+  --advertise control-2.example.internal:8092 --join-token-file /etc/ruralz-control/join-token
+systemctl enable --now ruralz-control
+```
+
+`systemctl reload ruralz-control` applies a changed process configuration, as the file's change does by itself. `systemctl stop` and `systemctl restart` send SIGTERM, on which a leader hands its leadership over before its ports close; an upgrade replaces the binary and restarts one replica at a time ([Control plane upgrades](02-zero-downtime-upgrades-and-hot-reload.md#control-plane-upgrades)).
 
 **T6.** A multi-Node site needs a local `redis` State Store; one Node MAY use `memory`. Nodes pull signed Revisions from a site mirror by default, verifying offline, or in Control mode dial 8091 when the uplink allows; certificates live 30 days (target), so a Node offline longer re-enrolls in the background on its return, with a fresh token, and a restarted detached Node keeps the revocations persisted in its data directory (pack 8.11).
 

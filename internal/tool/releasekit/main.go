@@ -48,8 +48,9 @@
 // names; tar.gz, or zip on Windows) named <binary>_<version>_<os>_<arch>,
 // holding the binary from -dist/<os>_<arch>/, the repository's LICENSE
 // and README.md, NOTICE and THIRD_PARTY_LICENSES from depgate's -notices
-// directory and, for linux ruralzd, deploy/systemd/; then a byte copy of
-// each api/schema/ruralz/<apiVersion>/<view>.schema.json as
+// directory and, for linux ruralzd and ruralz-control, the binary's files
+// of deploy/systemd/; then a byte copy of each
+// api/schema/ruralz/<apiVersion>/<view>.schema.json as
 // ruralz-<apiVersion>-<view>.schema.json and of each other file asset, such
 // as ruralz-control-v1.openapi.yaml, and release-manifest.json with the
 // digests of each image's layout, -image/<image name>/. It refuses a

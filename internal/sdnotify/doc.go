@@ -1,11 +1,13 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package sdnotify reports a Node's state to systemd through the
-// notification protocol of sd_notify(3) and feeds the service watchdog
+// Package sdnotify reports the state of a Node or of a Ruralz Control
+// replica to systemd through the notification protocol of sd_notify(3) and
+// feeds the service watchdog
 // (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "Handover
-// under systemd"; the T5 unit sets Type=notify, NotifyAccess=all and
-// WatchdogSec=30s).
+// under systemd"; docs/architecture/04-control-plane-and-gitops.md
+// "Readiness on port 9902"; both units of topology T5 set Type=notify and
+// WatchdogSec=30s, and ruralzd.service NotifyAccess=all).
 //
 // # Messages
 //
@@ -16,13 +18,15 @@
 //
 //	READY=1, STATUS=                  a process that took the lock at start,
 //	                                  after its first boot attempt, ready or
-//	                                  not (Notifier.Ready)
+//	                                  not; a replica once its four ports
+//	                                  serve (Notifier.Ready)
 //	MAINPID=<pid>, READY=1, STATUS=   a handover successor once it takes the
 //	                                  lock (Notifier.MainPID)
 //	STATUS=                           every readiness change
 //	                                  (Notifier.SyncStatus)
-//	STOPPING=1, STATUS=draining       the start of a Drain a stop signal
-//	                                  started (Notifier.Stopping)
+//	STOPPING=1, STATUS=draining       the start of a Drain, or of a replica's
+//	                                  stop, a stop signal started
+//	                                  (Notifier.Stopping)
 //	WATCHDOG=1                        the watchdog (Notifier.Watchdog)
 //
 // STATUS= is formed from the /readyz state ([StatusOf]): "ready
@@ -45,9 +49,10 @@
 // # Watchdog
 //
 // With WATCHDOG_USEC set ([ReadEnv], [WatchdogInterval]), a [Watchdog]
-// sends WATCHDOG=1 every half interval while every registered part, the
-// admin server, the retirer and the activation loop, has run within the
-// interval: each part has a [Probe] that returns once the part has run,
+// sends WATCHDOG=1 every half interval while every registered part has run
+// within the interval: the admin server, the retirer and the activation
+// loop of a Node, the admin server and the Control Store of a replica.
+// Each part has a [Probe] that returns once the part has run,
 // and a part counts as run when its last probe succeeded no longer than
 // one interval ago. Its first WATCHDOG=1 goes as soon as every part has
 // run, not a half interval after it starts. As sd_watchdog_enabled(3)

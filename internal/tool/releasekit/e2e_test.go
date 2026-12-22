@@ -30,11 +30,11 @@ func goIn(t *testing.T, dir string, env []string, args ...string) string {
 
 // TestReleaseFromRepository runs the release tooling on this repository
 // in the order of make release-dry-run without Docker: release-flag
-// binaries of three artifacts, one of each binary and of each executable
+// binaries of four artifacts, one of each binary and of each executable
 // format, depgate's notices, package, an SBOM per archive as Syft writes
 // one, notes, checksums and the audit, which finds nothing. It proves
 // depgate and releasekit agree on the notices and that the real
-// deploy/systemd/ files ship.
+// deploy/systemd/ files ship, each with its own binary.
 func TestReleaseFromRepository(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds release binaries")
@@ -58,6 +58,7 @@ func TestReleaseFromRepository(t *testing.T) {
 	dist, notices, out := filepath.Join(base, "dist"), filepath.Join(base, "dist", "notices"), filepath.Join(base, "release")
 	arts := []artifact{
 		{"ruralzd", "linux", "amd64", supportProduction},
+		{"ruralz-control", "linux", "arm64", supportProduction},
 		{"ruralz-control", "darwin", "arm64", supportDevelopment},
 		{"ruralz", "windows", "amd64", supportProduction},
 	}
@@ -98,14 +99,20 @@ func TestReleaseFromRepository(t *testing.T) {
 	for _, f := range findings {
 		t.Error(f)
 	}
-	var systemd []string
-	for _, e := range m.Archives[0].Entries {
-		if strings.HasPrefix(e.Path, "deploy/systemd/") && e.Type == entryFile {
-			systemd = append(systemd, e.Path+" "+e.Mode)
+	for i, want := range []string{
+		"deploy/systemd/99-ruralzd.conf 0644 deploy/systemd/ruralzd-handover 0755 deploy/systemd/ruralzd.env 0644 deploy/systemd/ruralzd.service 0644 deploy/systemd/ruralzd.sysusers 0644",
+		"deploy/systemd/ruralz-control.env 0644 deploy/systemd/ruralz-control.service 0644 deploy/systemd/ruralz-control.sysusers 0644",
+		"",
+		"",
+	} {
+		var systemd []string
+		for _, e := range m.Archives[i].Entries {
+			if strings.HasPrefix(e.Path, "deploy/systemd/") && e.Type == entryFile {
+				systemd = append(systemd, e.Path+" "+e.Mode)
+			}
 		}
-	}
-	want := "deploy/systemd/99-ruralzd.conf 0644 deploy/systemd/ruralzd-handover 0755 deploy/systemd/ruralzd.env 0644 deploy/systemd/ruralzd.service 0644 deploy/systemd/ruralzd.sysusers 0644"
-	if strings.Join(systemd, " ") != want {
-		t.Errorf("linux ruralzd archive ships %q, want %q", systemd, want)
+		if strings.Join(systemd, " ") != want {
+			t.Errorf("%s ships %q, want %q", m.Archives[i].Name, systemd, want)
+		}
 	}
 }
