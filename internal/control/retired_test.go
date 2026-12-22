@@ -67,16 +67,16 @@ func (n *node) retiredInfo(t *testing.T) string {
 	return value
 }
 
-// retirePace is how long expectRetired waits before it moves the clock on by
+// retirePace is how long closes waits before it moves the clock on by
 // a status report interval. Until it gives up, after waitBound, the clock so
 // moves less than the three heartbeats a stream may be silent for, and a
 // replica has seconds to end its streams within retireBound of that clock.
 const retirePace = 4 * time.Second
 
-// expectRetired waits until the replica serves neither 8090 nor 8091, and
-// checks that 9902 says why. The clock moves now and then, as a replica
-// gives a leader that was not there the record again only after a while.
-func (n *node) expectRetired(t *testing.T, when string) {
+// closes waits until the replica serves neither 8090 nor 8091. The clock
+// moves now and then, as a replica gives a leader that was not there the
+// record again only after a while.
+func (n *node) closes(t *testing.T, when string) {
 	t.Helper()
 	move := time.Now().Add(retirePace)
 	waitFor(t, when+": 8090 and 8091 to close", func() bool {
@@ -89,6 +89,14 @@ func (n *node) expectRetired(t *testing.T, when string) {
 		}
 		return false
 	})
+}
+
+// expectRetired waits until the replica serves neither 8090 nor 8091, and
+// checks that 9902 says why. The metrics move the clock by more than a
+// stream has to end, so a case looks at the streams of every replica first.
+func (n *node) expectRetired(t *testing.T, when string) {
+	t.Helper()
+	n.closes(t, when)
 	if code, body := n.admin(t, "/readyz", false); code != http.StatusServiceUnavailable || !strings.Contains(body, `"reason":"listeners_unbound"`) || !strings.Contains(body, detailRetired) {
 		t.Errorf("%s: /readyz = %d %s, want 503 and why", when, code, body)
 	}
@@ -167,13 +175,15 @@ func TestRetirement(t *testing.T) {
 	if err := teller.present(follower, record); !coded(err, controlstream.CodeNoLeader) {
 		t.Errorf("a Hello with the retirement record ended with %v", err)
 	}
-	follower.expectRetired(t, "the follower a Node told")
-	leader.expectRetired(t, "the leader")
+	follower.closes(t, "the follower a Node told")
+	leader.closes(t, "the leader")
 	for g, s := range streams {
 		if err := g.end(s); !coded(err, controlstream.CodeNoLeader) {
 			t.Errorf("a stream of the retired deployment ended with %v", err)
 		}
 	}
+	follower.expectRetired(t, "the follower a Node told")
+	leader.expectRetired(t, "the leader")
 	for _, n := range []*node{leader, follower} {
 		waitFor(t, "the audit entry", func() bool { return len(n.retirementAudits()) > 0 })
 		if got := n.retirementAudits(); len(got) != 1 || got[0].Actor != (audit.Actor{Kind: audit.ActorNode, Name: teller.id}) || got[0].Source == "" {
