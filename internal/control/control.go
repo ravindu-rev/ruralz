@@ -14,6 +14,7 @@ package control
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -146,6 +147,9 @@ type Options struct {
 	// ServiceAccountDir replaces kube.ServiceAccountDir, the service
 	// account of the replica's Pod (tests).
 	ServiceAccountDir string
+	// RegistryCAs verify the certificates of registries[]; nil uses the
+	// system roots.
+	RegistryCAs *x509.CertPool
 }
 
 // getenv returns the configured settings reader.

@@ -72,6 +72,9 @@ type harness struct {
 	// binary is the product version of the replicas that start next, that
 	// of the test's build when empty.
 	binary string
+	// registryCAs verify the certificates of registries[]; nil is the
+	// system roots.
+	registryCAs *x509.CertPool
 }
 
 func newHarness(t *testing.T) *harness {
@@ -155,7 +158,7 @@ func (n *node) options() Options {
 				c.BinaryVersion = binary
 			}
 		},
-		ServiceAccountDir: n.pod,
+		ServiceAccountDir: n.pod, RegistryCAs: n.h.registryCAs,
 	}
 }
 

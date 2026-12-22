@@ -61,7 +61,7 @@ func (r *replica) gitService() (service, error) {
 	}
 	s := sources{registries: registry.New(registry.Options{
 		Registries:  func() []config.Registry { return r.cfg.Load().Registries },
-		TrustPolicy: r.pluginTrustPolicy, Proxy: http.ProxyFromEnvironment, Clock: r.clk,
+		TrustPolicy: r.pluginTrustPolicy, RootCAs: r.o.RegistryCAs, Proxy: http.ProxyFromEnvironment, Clock: r.clk,
 	})}
 	if s.builder, err = builder.New(builder.Options{
 		Store: r.store, Signer: r.keys.Signer, PolicyArtifacts: s.registries.Policies(), PluginArtifacts: s.registries.Plugins(),
