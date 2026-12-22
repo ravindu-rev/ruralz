@@ -725,6 +725,10 @@ const (
 	AttrEnvironment = "ruralz.environment"
 )
 
+// AttrOperation is the span attribute key of a REST API request to Ruralz
+// Control: the name of its operation, of ControlOperations.
+const AttrOperation = "ruralz.operation"
+
 // Span attribute keys of a batch of a Rollout, beside ruralz.cluster,
 // ruralz.environment, ruralz.revision, ruralz.outcome and ruralz.code.
 const (

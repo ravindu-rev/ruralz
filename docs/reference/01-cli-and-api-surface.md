@@ -598,7 +598,7 @@ The ten [Configuration model](../architecture/02-configuration-model.md#kind-cat
 
 Conventions:
 
-- Errors are RFC 9457 problem documents with `requestId`, which the `X-Request-Id` header of every answer carries, and an `RZ-CP` or `RZ-CFG` `code`; one that needs step-up adds `stepUp: true`, and `RZ-CP-006` for a held revert adds its Rollout as `rollout`.
+- Errors are RFC 9457 problem documents with `requestId`, the ID of the request's [trace](../architecture/10-observability.md#propagation), which the `X-Request-Id` header of every answer carries, and an `RZ-CP` or `RZ-CFG` `code`; one that needs step-up adds `stepUp: true`, and `RZ-CP-006` for a held revert adds its Rollout as `rollout`.
 - Digests in paths and bodies are full `sha256:<64 hex>` values; only `digestPrefix` takes 12 hex characters. Unknown request fields are rejected: RZ-CFG-006 for Bundle fields, else 400 with `RZ-CP-025`, which also covers malformed JSON and bad parameters.
 - Collections list `limit` items (1 to 1,000, default 100) with a `next` cursor, newest first, except Environments and Clusters by name and Drift by severity; Rollout, promotion and Node IDs are ULIDs.
 - A request's body holds at most 1 MiB (target), or what its operation's OpenAPI description says, and arrives within 2 minutes (target); a longer one is 413 ([API summary](../architecture/04-control-plane-and-gitops.md#api-summary)). A file's content is `text` when it is UTF-8, else `base64`.

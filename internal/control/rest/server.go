@@ -60,6 +60,12 @@ const (
 	// headerForwardedFor is the client address a follower saw, trusted
 	// only on a forwarded connection.
 	headerForwardedFor = "X-Ruralz-Forwarded-For"
+	// headerForwardedHost is the Host the client asked the follower for,
+	// trusted as that address is.
+	headerForwardedHost = "X-Ruralz-Forwarded-Host"
+	// headerForwardedCode is the RZ code of the answer to a forwarded
+	// request, which the follower takes out of it.
+	headerForwardedCode = "X-Ruralz-Forwarded-Code"
 	// CookieSession and CookieCSRF are the session's cookies.
 	CookieSession = "ruralz-session"
 	CookieCSRF    = "ruralz-csrf"
@@ -93,6 +99,8 @@ type Options struct {
 	// Meter holds ruralz_control_api_requests_total and
 	// ruralz_control_auth_failures_total.
 	Meter *aggregate.Registry
+	// Tracer traces the requests; nil traces none.
+	Tracer Tracer
 	// Clock times sign-in throttling and audit entries; nil is
 	// clock.Real().
 	Clock  clock.Clock
@@ -179,6 +187,9 @@ func New(o Options) (*Server, error) {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
+	if o.Tracer == nil {
+		o.Tracer = untraced{}
+	}
 	s := &Server{
 		o: o, mux: http.NewServeMux(), ops: map[string]Operation{}, requests: map[string][]emit.Counter{},
 		throttle: newThrottle(o.Clock),
@@ -240,12 +251,9 @@ type opHandler struct {
 
 // ServeHTTP runs the operation with the request state serve stored.
 func (h opHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	st, ok := r.Context().Value(stateKey{}).(*state)
-	if !ok {
-		return
+	if st, ok := r.Context().Value(stateKey{}).(*state); ok {
+		h.s.run(w, r, st)
 	}
-	st.name = h.name
-	h.s.run(w, r, st)
 }
 
 // stateKey keys the request state in the context.
@@ -253,72 +261,58 @@ type stateKey struct{}
 
 // state is one request's pipeline state across the mux.
 type state struct {
-	id        string
-	name      string
-	forwarded bool
+	// id is the request ID, and inject writes the request's trace context
+	// to the header of the one a follower sends on.
+	id     string
+	inject func(http.Header)
+	// name is the operation's, and source the client's address.
+	name, source string
+	forwarded    bool
+	// body is the request's body, nil without one.
+	body *upload
 }
+
+// late reports whether the request's body passed its time limit, which
+// ends the context of the request as a client that goes away does.
+func (st *state) late() bool { return st.body != nil && st.body.late.Load() }
 
 // ServeHTTP serves one request.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.serve(w, r, false) }
 
-// statusWriter records the response status.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 {
-		w.status = code
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *statusWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-// Unwrap returns the writer of the connection, for http.ResponseController.
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-// Flush flushes a streamed response.
-func (w *statusWriter) Flush() {
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-// serve runs the pipeline: match, place, authenticate, check CSRF,
-// authorize, step up, handle; forwarded requests come from a replica.
+// serve runs the pipeline, in the span of the request: match, place,
+// authenticate, check CSRF, authorize, step up, handle; forwarded requests
+// come from a replica.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
-	st := &state{id: newRequestID(), name: "_unmatched", forwarded: forwarded}
-	sw := &statusWriter{ResponseWriter: w}
-	sw.Header().Set(HeaderRequestID, st.id)
-	defer func() { s.count(st.name, sw.status) }()
+	st := &state{name: "_unmatched", source: r.RemoteAddr, forwarded: forwarded}
+	if v := r.Header.Get(headerForwardedFor); forwarded && v != "" {
+		st.source = v
+	}
 	h, pattern := s.mux.Handler(r)
-	if _, ok := h.(opHandler); !ok {
+	op, matched := h.(opHandler)
+	if matched {
+		st.name = op.name
+	}
+	ctx, trace := s.o.Tracer.StartRequest(r.Context(), s.traced(r, st))
+	st.id, st.inject = trace.ID, trace.Inject
+	sw := &statusWriter{ResponseWriter: w, forwarded: forwarded, left: func() bool { return ctx.Err() != nil && !st.late() }}
+	sw.Header().Set(HeaderRequestID, st.id)
+	whole := false
+	defer func() { s.ended(ctx, st.name, sw, trace.End, whole) }()
+	if matched {
+		s.mux.ServeHTTP(sw, r.WithContext(context.WithValue(ctx, stateKey{}, st)))
+	} else {
 		status := http.StatusNotFound
 		if pattern == "" && s.pathKnown(r) {
 			status = http.StatusMethodNotAllowed
 		}
 		s.problem(sw, st.id, status, errcode.Errorf(access.CodeInvalid, "no operation %s %s", r.Method, r.URL.Path))
-		return
 	}
-	s.mux.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), stateKey{}, st)))
+	whole = true
 }
 
 // run serves a matched operation.
 func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
 	op := s.ops[st.name]
-	source := r.RemoteAddr
-	if st.forwarded {
-		if v := r.Header.Get(headerForwardedFor); v != "" {
-			source = v
-		}
-	}
 	limit := cmp.Or(op.MaxBody, MaxBody)
 	if r.ContentLength > limit {
 		s.problem(w, st.id, 0, &http.MaxBytesError{Limit: limit})
@@ -328,17 +322,17 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
 	if r.ContentLength != 0 {
 		body, stop := s.receiveWithin(w, r)
 		defer stop()
-		r.Body = body
+		r.Body, st.body = body, body
 	}
 	if op.Placing == Leader && s.o.Store.LeaderInfo() != 1 {
 		if st.forwarded {
 			s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "this replica no longer leads"))
 			return
 		}
-		s.forward(w, r, st.id, source)
+		s.forward(w, r, st)
 		return
 	}
-	req := &request{r: r, op: op, source: source, id: st.id}
+	req := &request{r: r, op: op, source: st.source, id: st.id}
 	if !op.Public {
 		p, err := s.authenticate(r)
 		if err != nil {
@@ -374,9 +368,6 @@ func (s *Server) pathKnown(r *http.Request) bool {
 // count records the request in ruralz_control_api_requests_total.
 func (s *Server) count(name string, status int) {
 	class := status/100 - 1
-	if status == 0 {
-		class = 1
-	}
 	if c := s.requests[name]; class >= 0 && class < len(c) {
 		c[class].Add(0, 1)
 	}
@@ -499,6 +490,7 @@ func retryAfterOf(err error) string {
 // problem writes err as a problem document; status zero derives it.
 func (s *Server) problem(w http.ResponseWriter, id string, status int, err error) {
 	doc := problemDoc{RequestID: id, Detail: err.Error()}
+	var failure error
 	var su *stepUpError
 	var ds diagnosed
 	if errors.As(err, &ds) {
@@ -526,15 +518,17 @@ func (s *Server) problem(w http.ResponseWriter, id string, status int, err error
 		} else {
 			// A failure without a code is the Control Store's: no
 			// quorum or leader to complete the request.
-			code = controlstore.CodeNoLeader
+			code, failure = controlstore.CodeNoLeader, err
 			if status == 0 {
 				status = http.StatusInternalServerError
 			}
-			s.o.Logger.Error("REST request failed", slog.String(catalog.KeyError, err.Error()))
 		}
 	}
 	if status == 0 {
 		status = statusOf(code)
+	}
+	if a, ok := w.(*statusWriter); ok {
+		a.refused(status, code, failure)
 	}
 	doc.Code, doc.Status, doc.Title = code, status, http.StatusText(status)
 	h := w.Header()

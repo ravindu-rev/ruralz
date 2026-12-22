@@ -159,14 +159,15 @@ func (n *node) deliver(t *testing.T, epoch, seq uint64) controlstore.Digest {
 	return d
 }
 
-// follower starts a second replica that has joined n and votes.
-func (h *harness) follower(t *testing.T, n *node) *node {
+// follower starts a second replica that has joined n and votes, whose
+// configuration file holds extra too.
+func (h *harness) follower(t *testing.T, n *node, extra ...string) *node {
 	t.Helper()
 	tok, err := n.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n.advertise()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := h.newNode("")
+	other := h.newNode(strings.Join(extra, ""))
 	res, err := join.Client{Clock: h.clk}.JoinDir(t.Context(), replicadir.Dir{Root: other.dir}, tok.String(), "", other.advertise())
 	if err != nil {
 		t.Fatal(err)

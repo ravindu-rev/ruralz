@@ -231,15 +231,7 @@ func (t *Tracer) Shutdown(ctx context.Context) error {
 // the combined value when a request carries several tracestate field
 // lines that are valid together.
 func (t *Tracer) Decide(h http.Header, ratio float64, d *emit.Decision) {
-	*d = emit.Decision{}
-	var flags byte
-	if vs := h[HeaderTraceparent]; len(vs) == 1 {
-		if tid, pid, fl, ok := ParseTraceparent(vs[0]); ok {
-			d.TraceID, d.ParentSpanID, d.Remote, flags = tid, pid, true, fl
-			d.TraceState = tracestate(h)
-		}
-	}
-	if d.Remote {
+	if flags, ok := extract(h, d); ok {
 		t.src.spanID(&d.ServerSpanID)
 		if flags&FlagSampled == 0 {
 			return
@@ -260,6 +252,22 @@ func (t *Tracer) Decide(h http.Header, ratio float64, d *emit.Decision) {
 	} else {
 		t.unsampledRoot.Add(stripeOf(d.ServerSpanID[0]), 1)
 	}
+}
+
+// extract fills d with the client's trace context and returns its flags,
+// when h holds one valid traceparent, and else with nothing.
+func extract(h http.Header, d *emit.Decision) (flags byte, ok bool) {
+	*d = emit.Decision{}
+	vs := h[HeaderTraceparent]
+	if len(vs) != 1 {
+		return 0, false
+	}
+	tid, pid, flags, ok := ParseTraceparent(vs[0])
+	if !ok {
+		return 0, false
+	}
+	d.TraceID, d.ParentSpanID, d.Remote, d.TraceState = tid, pid, true, tracestate(h)
+	return flags, true
 }
 
 // since is the cap clock: the time since the Tracer was built.

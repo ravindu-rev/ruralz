@@ -21,9 +21,9 @@ func hopHeaders() []string {
 }
 
 // forward sends a request this follower may not serve to the leader over
-// the 8092 ruralz-forward class, with the client address it saw, and
-// copies the leader's answer back.
-func (s *Server) forward(w http.ResponseWriter, r *http.Request, id, source string) {
+// the 8092 ruralz-forward class, with the client address it saw and its
+// span as the parent of the leader's, and copies the leader's answer back.
+func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state) {
 	tr := &http.Transport{
 		DialContext:            func(ctx context.Context, _, _ string) (net.Conn, error) { return s.o.Store.DialLeader(ctx) },
 		DisableKeepAlives:      true,
@@ -36,19 +36,30 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id, source stri
 	for _, h := range hopHeaders() {
 		out.Header.Del(h)
 	}
-	out.Header.Set(headerForwardedFor, source)
+	out.Header.Set(headerForwardedFor, st.source)
+	out.Header.Set(headerForwardedHost, r.Host)
+	// The transport names itself for a client that names no User-Agent,
+	// unless the field is there.
+	out.Header.Set("User-Agent", r.UserAgent())
+	st.inject(out.Header)
 	resp, err := tr.RoundTrip(out)
+	if err != nil && st.late() {
+		err = errLate()
+	}
 	if clientFailed(err) {
-		s.problem(w, id, 0, err)
+		s.problem(w, st.id, 0, err)
 		return
 	}
 	if err != nil {
-		s.problem(w, id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "forward to the leader: %v", err))
+		s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "forward to the leader: %v", err))
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if a, ok := w.(*statusWriter); ok {
+		a.code = resp.Header.Get(headerForwardedCode)
+	}
 	for k, vs := range resp.Header {
-		if k == HeaderRequestID {
+		if k == HeaderRequestID || k == headerForwardedCode {
 			continue
 		}
 		for _, v := range vs {
@@ -63,7 +74,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id, source stri
 	// An answer the leader aborted, such as a failed backup stream, is
 	// aborted here too, so the client never takes it for complete.
 	if _, err := io.Copy(w, resp.Body); err != nil {
-		panic(http.ErrAbortHandler)
+		abort(w, err)
 	}
 }
 

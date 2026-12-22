@@ -10,6 +10,7 @@ export interface Problem {
   title: string;
   status: number;
   code: string;
+  /** The ID of the request, which is the ID of its trace, as X-Request-Id carries it. */
   requestId: string;
   detail?: string;
   /** True when the operation needs a fresh TOTP code in X-Ruralz-TOTP. */

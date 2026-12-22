@@ -28,7 +28,9 @@
 // attribute.
 //
 // Ruralz Control starts one root SERVER span for each RPC of the Control
-// Stream (Tracer.StartRPC), within the root cap.
+// Stream (Tracer.StartRPC), within the root cap, and one SERVER span for
+// each request of its REST API (Tracer.StartRequest), by the rules of a
+// Node's requests but for the ratio, which is 1.
 //
 // Ended spans pass a bounded Processor (8,192 spans) that never blocks the
 // request goroutine: a full queue drops and counts queue_full; one worker

@@ -43,8 +43,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
-	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
-	pkiTest "github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pluginartifact"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -301,29 +299,9 @@ func TestRolloutsRunOnTheLeader(t *testing.T) {
 // of each batch of a Rollout to its collector, and no span is named
 // ruralz.*, as those of a Node's requests are.
 func TestRolloutBatchesAreTraced(t *testing.T) {
-	ca, err := pkiTest.NewCA(pkiTest.CAOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := ca.Server("127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverTLS, err := leaf.ServerTLS(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sink, err := otlpsink.Start(t.Context(), otlpsink.Config{TLS: serverTLS})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sink.Close() })
-	caFile := filepath.Join(t.TempDir(), "collector-ca.crt")
-	if err := os.WriteFile(caFile, ca.CertPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	sink, telemetry := collector(t)
 	h := newHarness(t)
-	n := h.trustedServe("telemetry:\n  otlp:\n    endpoint: https://" + sink.Addr() + "\n    caFile: " + caFile + "\n")
+	n := h.trustedServe(telemetry)
 	n.build("content a")
 	waitFor(t, "the span of the only batch", func() bool {
 		h.clk.Advance(time.Second)

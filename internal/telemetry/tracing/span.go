@@ -43,6 +43,7 @@ const (
 	filterAttrs   = 10
 	upstreamAttrs = 7
 	rpcAttrs      = 9
+	requestAttrs  = 14
 )
 
 // spanKind selects the attribute and status rules of a span.
@@ -54,6 +55,7 @@ const (
 	kindFilter
 	kindUpstream
 	kindRPC
+	kindRequest
 )
 
 // span is the emit.Span of a sampled request: the SDK span plus a buffer
@@ -90,6 +92,10 @@ type (
 		span
 		buf [rpcAttrs]attribute.KeyValue
 	}
+	requestSpan struct {
+		span
+		buf [requestAttrs]attribute.KeyValue
+	}
 )
 
 // newSpan returns a span of kind k over sdk with an empty buffer: one
@@ -115,6 +121,10 @@ func newSpan(k spanKind, sdk trace.Span, id [8]byte) *span {
 		s = &b.span
 	case kindRPC:
 		b := &rpcSpan{}
+		b.attrs = b.buf[:0]
+		s = &b.span
+	case kindRequest:
+		b := &requestSpan{}
 		b.attrs = b.buf[:0]
 		s = &b.span
 	}
@@ -163,7 +173,7 @@ func (s *span) End(status int, code, errorType string) {
 	case kindUpstream:
 		// Status Error for 4xx, 5xx or an error.
 		failed = failed || status >= 400
-	case kindMatch, kindFilter, kindRPC:
+	case kindMatch, kindFilter, kindRPC, kindRequest:
 	}
 	if errorType != "" {
 		s.put(semconv.ErrorTypeKey.String(errorType))

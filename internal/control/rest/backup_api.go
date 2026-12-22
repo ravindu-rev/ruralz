@@ -93,7 +93,7 @@ func (s *Server) createBackup(w http.ResponseWriter, req *request) error {
 		if e, eerr := s.entry(req, audit.ActionBackupCreated, "backup "+h.ID, audit.ResultFailure); eerr == nil {
 			_, _ = s.o.Store.Propose(context.WithoutCancel(req.r.Context()), controlstore.Proposal{Ops: []controlstore.Op{controlstore.AppendAudit{Entries: [][]byte{e}}}})
 		}
-		panic(http.ErrAbortHandler)
+		abort(w, err)
 	}
 	return nil
 }

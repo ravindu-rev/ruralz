@@ -107,12 +107,30 @@ func (s followerStore) DialLeader(ctx context.Context) (net.Conn, error) {
 	return new(net.Dialer).DialContext(ctx, "tcp", s.address)
 }
 
-// TestBodyTime ends a request whose body does not arrive in time, and not
-// one whose body did.
+// TestBodyTime ends a request whose body does not arrive in time, on the
+// leader and on a follower that forwards it, and not one whose body did.
 func TestBodyTime(t *testing.T) {
-	r := newGitRig(t)
-	r.define(t)
-	editor := r.token(t, "eve", access.RoleEditor, "")
+	leader := newGitRig(t)
+	leader.define(t)
+	editor := leader.token(t, "eve", access.RoleEditor, "")
+	t.Run("leader", func(t *testing.T) { slowBody(t, leader, editor) })
+	t.Run("follower", func(t *testing.T) {
+		follower, _, _ := leader.follow(t)
+		slowBody(t, follower, editor)
+	})
+	// Once the body is there, its time limit is gone.
+	if a := leader.post(t, "/api/v1/changes/validate", editor, map[string]any{"environment": "dev"}); a.status != http.StatusBadGateway {
+		t.Errorf("a whole body is answered %d %s", a.status, a.body)
+	}
+	if n := leader.clk.Pending(); n != 0 {
+		t.Errorf("%d time limits outlive their requests", n)
+	}
+}
+
+// slowBody sends the start of a body to r and no more until its time limit
+// passed.
+func slowBody(t *testing.T, r *gitRig, editor string) {
+	t.Helper()
 	srv := httptest.NewServer(r.Server)
 	t.Cleanup(srv.Close)
 	body, client := io.Pipe()
@@ -157,10 +175,6 @@ func TestBodyTime(t *testing.T) {
 	}
 	if r.held.held != 0 {
 		t.Errorf("the slow body still holds %d bytes", r.held.held)
-	}
-	// Once the body is there, its time limit is gone.
-	if a := r.post(t, "/api/v1/changes/validate", editor, map[string]any{"environment": "dev"}); a.status != http.StatusBadGateway {
-		t.Errorf("a whole body is answered %d %s", a.status, a.body)
 	}
 	if n := r.clk.Pending(); n != 0 {
 		t.Errorf("%d time limits outlive their requests", n)

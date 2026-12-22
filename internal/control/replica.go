@@ -250,7 +250,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, err
 	}
 	if r.rest, err = rest.New(rest.Options{
-		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
+		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Tracer: r.rt.Tracer(), Clock: r.clk,
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
 		Trust:       rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
 		Revocations: r.revocations, GitOps: r.gitOps(), Rollouts: r.rollouts, Nodes: r.nodes, Live: r.live,

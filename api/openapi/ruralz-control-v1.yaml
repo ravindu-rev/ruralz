@@ -1775,6 +1775,7 @@ components:
           pattern: "^RZ-(CP|CFG)-[0-9]{3}$"
         requestId:
           type: string
+          description: The ID of the request, which is the ID of its trace, as X-Request-Id carries it.
         detail:
           type: string
         stepUp:

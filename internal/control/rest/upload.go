@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -42,6 +43,8 @@ const (
 type upload struct {
 	io.ReadCloser
 	timer clock.Timer
+	// late is true once the time limit passed.
+	late atomic.Bool
 	// failed is the error the body ended with, io.EOF for a whole one.
 	failed error
 }
@@ -50,12 +53,19 @@ type upload struct {
 // the body or with stop.
 func (s *Server) receiveWithin(w http.ResponseWriter, r *http.Request) (body *upload, stop func()) {
 	rc := http.NewResponseController(w)
-	u := &upload{ReadCloser: r.Body, timer: s.o.Clock.AfterFunc(uploadTime, func() {
+	u := &upload{ReadCloser: r.Body}
+	u.timer = s.o.Clock.AfterFunc(uploadTime, func() {
+		u.late.Store(true)
 		// A deadline in the past ends a read that waits for the client. A
 		// response writer without deadlines leaves it to the connection's.
 		_ = rc.SetReadDeadline(time.Unix(1, 0))
-	})}
+	})
 	return u, func() { u.timer.Stop() }
+}
+
+// errLate is the error of a body that passed its time limit.
+func errLate() error {
+	return errcode.Errorf(access.CodeInvalid, "the request body did not arrive within %s", uploadTime)
 }
 
 // Read reads the body.
@@ -70,7 +80,7 @@ func (u *upload) Read(p []byte) (int, error) {
 	var tooLarge *http.MaxBytesError
 	switch {
 	case !u.timer.Stop():
-		u.failed = errcode.Errorf(access.CodeInvalid, "the request body did not arrive within %s", uploadTime)
+		u.failed = errLate()
 	case errors.Is(err, io.EOF), errors.As(err, &tooLarge):
 		u.failed = err
 	default:

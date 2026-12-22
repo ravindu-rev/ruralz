@@ -273,6 +273,8 @@ A valid `traceparent` is one field line in the W3C Trace Context format, outer s
 
 Trace and span IDs, needed even unsampled, come from a lock-free per-connection random source. The root cap is twice the default rate at an assumed 50,000 requests per second per Node (hypothesis); at 15 spans per trace (Figure 2) both caps allow 22,500 spans per second (target). Untrusted clients' flags are OQ-observability-4. Baggage is never propagated.
 
+Each Ruralz Control replica applies these rules, and two buckets of its own, to the requests of its [REST API](04-control-plane-and-gitops.md#api-summary). It samples every trace that starts there, since those requests are few. A follower that forwards a request to the leader sends its decision with its span as the parent, and the leader keeps that decision without a token from a bucket, so the request is one trace across the replicas. The trace ID is the ID of the request, sampled or not: every answer carries it in `X-Request-Id`, and every problem document as `requestId`. Ruralz Control sends no trace context to other systems, such as Git hosts and registries.
+
 ### Span model
 
 A sampled request has a server span `<method> <route>` (`_OTHER` for methods outside RFC 9110 and PATCH) and children named per pack 2.
@@ -333,6 +335,22 @@ gRPC, WebSocket and SSE sessions (Planned (M3)) produce one server span per call
 The batches of a Rollout share one trace, whose ID is the Rollout's ID, a ULID, whichever leaders recorded them, and none is sampled away. A `rollout batch` span runs from the batch's dispatch until the next batch dispatches, the Rollout completes or its revert is decided; the leader that commits that change records it, from committed times. It carries `ruralz.cluster`, `ruralz.environment`, `ruralz.rollout`, `ruralz.revision`, `ruralz.rollout.batch` (0 for the first), `ruralz.rollout.nodes` and `ruralz.outcome`: `passed`, `rolled-back` after `ruralz rollout rollback`, or `failed`. A failed batch's span has the status Error and, where a NACK failed it, the NACK's code as `ruralz.code`.
 
 A Control Stream RPC has one span, `ControlStream/Enroll` or `ControlStream/Stream`, from its start to its end, however many messages a stream carries. It is the root of a trace of its own, since a Node sends no trace context, and is always sampled within the root cap of 1,000 per second (target). It carries `rpc.system.name` `grpc`, the full `rpc.method`, `client.address`, `client.port`, and once the Node proved its identity `ruralz.cluster` and `ruralz.node`. `rpc.response.status_code` names the gRPC status the RPC ended with, and `ruralz.code` the `RZ-CP` code of a refusal. The span's status is Error, with `error.type`, only when Ruralz Control could not serve the RPC, as for `UNAVAILABLE` and `INTERNAL`, so neither a refused Node nor one that went away counts as a failure.
+
+A request of the REST API has one span, named by its method and the path pattern of its operation, such as `POST /api/v1/rollouts/{id}/pause`, or by its method alone when no operation matches. It ends with the answer, however long that streams. A forwarded request has one on each replica, the leader's under the follower's, and both tell of the client that the follower saw. No span holds the path, the query, a credential, a user or another header field of a request. The files of Ruralz Console and port 9902 create no spans.
+
+| Attribute | Value on the span of a REST API request |
+|---|---|
+| `http.request.method` | The method, or `_OTHER` with the original in `http.request.method_original`, as on a Node |
+| `http.route` | The path pattern of the operation; absent when none matches |
+| `ruralz.operation` | The operation's name in the [operation registry](04-control-plane-and-gitops.md#api-summary), or `_unmatched`, as in `ruralz_control_api_requests_total` |
+| `url.scheme`, `server.address`, `server.port` | `https`, and the host and port of the request's `Host`, never its user information; a `Host` without a port gives none |
+| `client.address`, `client.port` | The peer of the connection to 8090 |
+| `network.protocol.version`, `user_agent.original` | The HTTP version of the replica's connection, and the client's `User-Agent` |
+| `http.response.status_code` | The status that went out; absent when none did |
+| `ruralz.code` | The code of the problem document, or of the error that broke the answer off |
+| `error.type` | The status of a 5xx, or `aborted` for an answer that Ruralz Control broke off, such as a failed backup; the span's status is then Error |
+
+A client that goes away is no failure of Ruralz Control. A request that fails once its client is gone has no answer, so its span has no status code and no error, and it counts in no `status_class`; a refusal keeps its status. An answer that Ruralz Control breaks off counts by the status that went out, and as `5xx` when none did.
 
 ## Logging and access logs
 

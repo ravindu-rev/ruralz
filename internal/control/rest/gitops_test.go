@@ -296,6 +296,12 @@ func (r *gitRig) send(t *testing.T, method, path, token string, body io.Reader, 
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
+	return r.answered(t, req)
+}
+
+// answered serves a request and returns its answer.
+func (r *gitRig) answered(t *testing.T, req *http.Request) answer {
+	t.Helper()
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	a := answer{status: rec.Code, header: rec.Header(), body: rec.Body.Bytes()}
