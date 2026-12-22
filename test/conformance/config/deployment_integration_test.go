@@ -73,6 +73,7 @@ type lateDeployment struct {
 // get returns the deployment, starting it at the first call.
 func (l *lateDeployment) get(t testing.TB, s *suite) (*deployment, error) {
 	t.Helper()
+	skipUnstartable(t)
 	l.once.Do(func() {
 		// What stands when the start ends the test of its caller.
 		l.d, l.err = &deployment{}, errors.New("the deployment of ruralz-control did not start")
@@ -90,6 +91,9 @@ func (l *lateDeployment) close() {
 		_ = l.d.p.Kill()
 		<-l.d.p.Done()
 	}
+	if l.d.clock != nil {
+		l.d.clock.close()
+	}
 	if l.d.git != nil {
 		l.d.git.Close()
 	}
@@ -102,9 +106,13 @@ func (l *lateDeployment) close() {
 // follows. It has no Cluster, so nothing rolls out, and no registry, so it
 // reaches no network.
 type deployment struct {
-	p    *proc.Process
-	git  *gitserver.Server
-	repo *gitserver.Repo
+	p *proc.Process
+	// clock is that of ruralz-control, which starts at the CLI's epoch and
+	// moves only while the suite waits (until), nil for a release build, which
+	// keeps real time.
+	clock *commandClock
+	git   *gitserver.Server
+	repo  *gitserver.Repo
 	// source is the repository's URL, and secret signs its webhook.
 	source, secret string
 	http           *http.Client
@@ -118,8 +126,9 @@ type deployment struct {
 	rejected string
 }
 
-// run starts the deployment and brings it to where a client can use it.
-func (d *deployment) run(t testing.TB, s *suite, dir string, start func(proc.Spec) (*proc.Process, error)) error {
+// run starts the deployment, its process with launch, and brings it to where
+// a client can use it.
+func (d *deployment) run(t testing.TB, s *suite, dir string, launch func(proc.Spec) (*proc.Process, error)) error {
 	t.Helper()
 	d.files, d.secret = map[string]*definitionFile{}, rand.Text()
 	data, repos := filepath.Join(dir, "data"), filepath.Join(dir, "git")
@@ -151,7 +160,11 @@ func (d *deployment) run(t testing.TB, s *suite, dir string, start func(proc.Spe
 	if err != nil {
 		return err
 	}
-	serverCA, err := pki.NewCA(pki.CAOptions{CommonName: "Conformance server CA"})
+	start := time.Now()
+	if builtBinaries.TestClock {
+		start = cliEpoch()
+	}
+	serverCA, err := pki.NewCA(pki.CAOptions{CommonName: "Conformance server CA", NotBefore: start.Add(-pki.DefaultBackdate)})
 	if err != nil {
 		return err
 	}
@@ -191,7 +204,9 @@ func (d *deployment) run(t testing.TB, s *suite, dir string, start func(proc.Spe
 	if err != nil {
 		return err
 	}
-	if d.p, err = start(proc.Spec{
+	ctx, cancel := context.WithTimeout(t.Context(), controlLimit)
+	defer cancel()
+	if d.p, d.clock, err = startServer(ctx, launch, proc.Spec{
 		Name: binaryControl, Path: builtBinaries.RuralzControl,
 		Env: []string{
 			"RURALZ_CONFIG=" + config,
@@ -199,12 +214,11 @@ func (d *deployment) run(t testing.TB, s *suite, dir string, start func(proc.Spe
 			"RURALZ_ADVERTISE=127.0.0.1:8092",
 			"RURALZ_BIND_LOOPBACK=true",
 		},
-	}); err != nil {
-		return err
+	}, start); err != nil {
+		return d.explain(err)
 	}
 	pins := []string{capin.Fingerprint(serverCA.Cert.Raw)}
-	d.http = &http.Client{Transport: &http.Transport{TLSClientConfig: capin.Client(func() []string { return pins }, time.Now)}}
-	ctx, cancel := context.WithTimeout(t.Context(), controlLimit)
+	d.http = &http.Client{Transport: &http.Transport{TLSClientConfig: capin.Client(func() []string { return pins }, d.now)}}
 	// A replica that ends takes the requests to it along: where its port was
 	// taken, a stranger may keep them.
 	var ended sync.WaitGroup
@@ -221,6 +235,14 @@ func (d *deployment) run(t testing.TB, s *suite, dir string, start func(proc.Spe
 		return d.explain(err)
 	}
 	return nil
+}
+
+// now returns the time ruralz-control reads.
+func (d *deployment) now() time.Time {
+	if d.clock == nil {
+		return time.Now()
+	}
+	return d.clock.Now()
 }
 
 // newRootKey returns a trust root in PEM: the private key its operator keeps
@@ -333,7 +355,7 @@ func (d *deployment) enroll(ctx context.Context, a *administrator, credential st
 
 // signIn opens a's session.
 func (d *deployment) signIn(ctx context.Context, a *administrator) error {
-	code, err := totpCode(a.totp, 0)
+	code, err := totpCode(a.totp, d.now(), 0)
 	if err != nil {
 		return err
 	}
@@ -353,7 +375,7 @@ func (d *deployment) signIn(ctx context.Context, a *administrator) error {
 // stepUp sends a request that needs a fresh TOTP code beside the session. A
 // code serves once, and that of the next step is accepted already.
 func (d *deployment) stepUp(ctx context.Context, a *administrator, path string, in, out any) error {
-	code, err := totpCode(a.totp, 1)
+	code, err := totpCode(a.totp, d.now(), 1)
 	if err != nil {
 		return err
 	}
@@ -363,8 +385,8 @@ func (d *deployment) stepUp(ctx context.Context, a *administrator, path string, 
 }
 
 // totpCode returns the code of an otpauth URI's secret, step 30-second steps
-// from now.
-func totpCode(uri string, step int64) (string, error) {
+// after at.
+func totpCode(uri string, at time.Time, step int64) (string, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
 		return "", err
@@ -374,10 +396,10 @@ func totpCode(uri string, step int64) (string, error) {
 		return "", err
 	}
 	mac := hmac.New(sha1.New, key)
-	_, _ = mac.Write(binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()/30+step))) //nolint:gosec // G115: positive.
+	_, _ = mac.Write(binary.BigEndian.AppendUint64(nil, uint64(at.Unix()/30+step))) //nolint:gosec // G115: positive.
 	sum := mac.Sum(nil)
-	at := sum[len(sum)-1] & 0x0f
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[at:])&0x7fffffff)%1_000_000), nil
+	offset := sum[len(sum)-1] & 0x0f
+	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[offset:])&0x7fffffff)%1_000_000), nil
 }
 
 // bearer is the header of a credential.
@@ -450,10 +472,15 @@ func (d *deployment) exchange(ctx context.Context, method, path string, headers 
 	return resp.Cookies(), nil
 }
 
-// until asks done again until it holds. An error is why it does not hold yet,
-// or, beside true, why it never will.
+// poll is the time between two questions of until, and what each moves the
+// clock by.
+const poll = 10 * time.Millisecond
+
+// until asks done again until it holds, while the clock of ruralz-control
+// walks with real time. An error is why it does not hold yet, or, beside
+// true, why it never will.
 func (d *deployment) until(ctx context.Context, what string, done func() (bool, error)) error {
-	tick := time.NewTicker(10 * time.Millisecond)
+	tick := time.NewTicker(poll)
 	defer tick.Stop()
 	for {
 		ok, err := done()
@@ -462,7 +489,19 @@ func (d *deployment) until(ctx context.Context, what string, done func() (bool, 
 		}
 		select {
 		case <-tick.C:
-			continue
+			if d.clock == nil {
+				continue
+			}
+			stopped := d.clock.advance(ctx, poll)
+			if stopped == nil {
+				continue
+			}
+			// It stops where the process ends.
+			err = errors.Join(err, stopped)
+			select {
+			case <-d.p.Done():
+			case <-ctx.Done():
+			}
 		case <-d.p.Done():
 		case <-ctx.Done():
 		}

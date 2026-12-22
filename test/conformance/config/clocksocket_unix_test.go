@@ -12,12 +12,12 @@ import (
 	"syscall"
 )
 
-// clockSockets reports that a controllable-clock ruralzd can be started
-// here: it reads its clock commands on an inherited descriptor.
+// clockSockets reports that a controllable-clock build can be started here:
+// it reads its clock commands on an inherited descriptor.
 const clockSockets = true
 
 // commandSocket returns a connected stream socket pair: the suite's end as
-// a net.Conn, and the end ruralzd inherits as descriptor 3
+// a net.Conn, and the end the process inherits as descriptor 3
 // (internal/clock.CommandFD). Both are close-on-exec here, so no other
 // child inherits them.
 func commandSocket() (net.Conn, *os.File, error) {
@@ -38,5 +38,5 @@ func commandSocket() (net.Conn, *os.File, error) {
 		_ = syscall.Close(fds[1])
 		return nil, nil, fmt.Errorf("clock socket: %w", err)
 	}
-	return conn, os.NewFile(uintptr(fds[1]), "clock-node"), nil
+	return conn, os.NewFile(uintptr(fds[1]), "clock-process"), nil
 }

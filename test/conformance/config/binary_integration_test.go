@@ -29,10 +29,10 @@ var builtBinaries binaries.Set
 var builtControl *lateDeployment
 
 // TestMain builds the binaries the suite runs, once per test binary, with
-// the release flags: ruralz, ruralz-control, and ruralzd as the
-// controllable-clock build (internal/testkit/binaries), or takes the prebuilt
-// ones RURALZ_TEST_BIN_DIR names; it stops ruralz-control and removes what it
-// built when the tests end.
+// the release flags: ruralz, and ruralzd and ruralz-control as the
+// controllable-clock builds (internal/testkit/binaries), or takes the
+// prebuilt ones RURALZ_TEST_BIN_DIR names; it stops ruralz-control and
+// removes what it built when the tests end.
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
@@ -68,14 +68,13 @@ func runTests(m *testing.M) int {
 
 // binaryRunners returns the runners of the built binaries, after the
 // in-process ones (suite.runners): every case of the suite runs through
-// them too. The built ruralzd joins where it can start: a release build,
-// or the controllable-clock build where a process inherits its clock
-// socket (clockSockets).
+// them too. The built servers, ruralz-control and ruralzd, join where they
+// can start (startable).
 func binaryRunners(t testing.TB, s *suite) []runner {
 	t.Helper()
-	out := append([]runner{ruralzBinary{path: builtBinaries.Ruralz}}, builtControlPaths(t, s)...)
-	if builtBinaries.Ruralzd != "" && (!builtBinaries.TestClock || clockSockets) {
-		out = append(out, ruralzdBinary{set: builtBinaries})
+	out := []runner{ruralzBinary{path: builtBinaries.Ruralz}}
+	if !startable() {
+		return out
 	}
-	return out
+	return append(append(out, builtControlPaths(t, s)...), ruralzdBinary{set: builtBinaries})
 }
