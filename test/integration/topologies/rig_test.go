@@ -198,11 +198,25 @@ func (r *rig) leaps(t *testing.T, d time.Duration) {
 	}
 }
 
-// catchesUp runs the clock until it shows real time again: what ruralz
-// itself stamps, as when it restores a backup, is real time, and no replica
-// may find that in its future.
+// catchesUp has the clock show real time. What ruralz itself stamps, as when
+// it restores a backup, is real time, and no replica may find that in its
+// future; and ruralz takes the certificates of a replica that starts now,
+// which it could not were they issued ahead of real time. So a clock that is
+// behind runs, and one that the steps before took too far, as on a slow
+// machine, stands still until real time is there.
 func (r *rig) catchesUp(t *testing.T) {
 	t.Helper()
+	behind := time.Since(r.Now())
+	t.Logf("the clock is %s behind real time", behind.Round(time.Second))
+	if behind < 0 {
+		r.until(t, held, "real time has caught up with the clock", func() error {
+			if ahead := time.Until(r.Now()); ahead > 0 {
+				return fmt.Errorf("the clock is %s ahead", ahead)
+			}
+			return nil
+		})
+		return
+	}
 	r.until(t, fast, "the clock has caught up with real time", func() error {
 		if behind := time.Since(r.Now()); behind > 0 {
 			return fmt.Errorf("it is %s behind", behind)
