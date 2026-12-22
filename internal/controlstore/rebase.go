@@ -30,6 +30,11 @@ type RestorePlan struct {
 	Fork []byte
 	// At is the restore time, from the restoring host's clock.
 	At time.Time
+	// Records are put after DropBuckets empties its buckets, at the
+	// restore's index, replacing any record of the same key: the restore's
+	// online key and what the restored deployment keeps of the restore.
+	// They carry no references or preconditions.
+	Records []Put
 }
 
 // Rebase returns a copy of s changed by plan, at the next index.
@@ -51,6 +56,11 @@ func (s *Snapshot) Rebase(plan RestorePlan) (*Snapshot, error) {
 		return nil, fmt.Errorf("%w: storeEpoch %d is not above the backup's %d", ErrInvalid, plan.AnchorSet.Version, st.epoch)
 	case st.isMember(plan.ServerID):
 		return nil, fmt.Errorf("%w: server ID %s is a member of the backed-up deployment; a restore takes a new one", ErrInvalid, plan.ServerID)
+	}
+	for _, r := range plan.Records {
+		if !validBucket(r.Bucket) || r.Key == "" || len(r.Refs) > 0 || r.Cond != (Cond{}) {
+			return nil, fmt.Errorf("%w: restore record %s/%s is malformed, refers to content or carries a precondition", ErrInvalid, r.Bucket, r.Key)
+		}
 	}
 	if _, ok := st.pending[plan.ServerID]; ok {
 		return nil, fmt.Errorf("%w: server ID %s is pending in the backup; a restore takes a new one", ErrInvalid, plan.ServerID)
@@ -74,6 +84,18 @@ func (s *Snapshot) Rebase(plan RestorePlan) (*Snapshot, error) {
 	n.configIdx = n.index
 	for _, b := range plan.DropBuckets {
 		delete(n.buckets, b)
+	}
+	for _, r := range plan.Records {
+		b := n.buckets[r.Bucket]
+		if b == nil {
+			b = map[string]*Record{}
+			n.buckets[r.Bucket] = b
+		}
+		rec := &Record{Bucket: r.Bucket, Key: r.Key, Value: r.Value, CreateIndex: n.index, ModifyIndex: n.index}
+		if cur := b[r.Key]; cur != nil {
+			rec.CreateIndex = cur.CreateIndex
+		}
+		b[r.Key] = rec
 	}
 	a := plan.AnchorSet
 	a.Index = n.index

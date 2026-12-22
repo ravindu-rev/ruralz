@@ -3,9 +3,10 @@
 
 // Package trust is the trust noun of the ruralz CLI: the offline work of
 // Ruralz Control's trust root (docs/reference/01-cli-and-api-surface.md
-// "Trust root verbs"). ruralz trust sign signs an anchor set or a root
-// link with the root's key on the host that holds it, never through Ruralz
-// Control, writing the Signed form Ruralz Control accepts
+// "Trust root verbs"). ruralz trust sign signs an anchor set, a root link
+// or a retirement record with the root's key on the host that holds it,
+// never through Ruralz Control, writing the Signed form Ruralz Control
+// accepts
 // (docs/architecture/04-control-plane-and-gitops.md "Revision signing and
 // verification").
 package trust
@@ -40,17 +41,20 @@ const envCosignPassword = "COSIGN_PASSWORD"
 // maxInput bounds the unsigned object a FILE holds.
 const maxInput = signed.MaxPayload
 
-const signHelp = `Signs FILE, an unsigned anchor set or root link in JSON, with the trust
-root's key from --root-key-file, and writes its Signed form, the payload
-in RFC 8785 canonical JSON with the key's ID and an ECDSA P-256
-signature, to --output-file for upload to Ruralz Control.
+const signHelp = `Signs FILE, an unsigned anchor set, root link or retirement record in
+JSON, with the trust root's key from --root-key-file, and writes its
+Signed form, the payload in RFC 8785 canonical JSON with the key's ID
+and an ECDSA P-256 signature, to --output-file for Ruralz Control.
 
 An anchor set holds onlineKeys, serverCaFingerprint, storeEpoch, and
 optionally pluginTrustPolicy and compromisedSince. A root link holds
 rootKey, the next root's DER public key in base64, and optionally
-previousKeyId, which must name the signing key. A missing version takes
-the signing time, and an anchor set without storeEpoch opens a new
-storeEpoch at its version, as restores and emergency removals need.
+previousKeyId, which must name the signing key. A retirement record,
+which ruralz control restore --prepare prints, holds retiredStoreEpoch
+and serverCaFingerprint, naming the deployment a restore retires. A
+missing version takes the signing time, and an anchor set without
+storeEpoch opens a new storeEpoch at its version, as restores and
+emergency removals need.
 
 --root-key-file reads cosign's encrypted key, its password in
 COSIGN_PASSWORD, or an unencrypted PKCS #8 ECDSA P-256 key.`
@@ -60,8 +64,8 @@ func Specs(o Options) []command.Spec {
 	return []command.Spec{
 		{Path: []string{"trust"}, Summary: "Sign trust root objects offline"},
 		{
-			Path: []string{"trust", "sign"}, Summary: "Sign an anchor set or root link offline", Help: signHelp,
-			Args: []command.Arg{{Name: "FILE", Usage: "The unsigned anchor set or root link, in JSON", Complete: command.CompleteFile}},
+			Path: []string{"trust", "sign"}, Summary: "Sign an anchor set, root link or retirement record offline", Help: signHelp,
+			Args: []command.Arg{{Name: "FILE", Usage: "The unsigned anchor set, root link or retirement record, in JSON", Complete: command.CompleteFile}},
 			New:  func() command.Command { return &signCommand{opts: o} },
 		},
 	}
@@ -155,9 +159,16 @@ type unsignedRootLink struct {
 	RootKey       []byte       `json:"rootKey"`
 }
 
-// prepare decodes an unsigned anchor set or root link strictly, fills
-// what signing supplies, validates it and returns the content with a line
-// describing it.
+// unsignedRetirementRecord is a retirement record before signing.
+type unsignedRetirementRecord struct {
+	Version             *signed.Time `json:"version"`
+	RetiredStoreEpoch   *signed.Time `json:"retiredStoreEpoch"`
+	ServerCAFingerprint string       `json:"serverCaFingerprint"`
+}
+
+// prepare decodes an unsigned anchor set, root link or retirement record
+// strictly, fills what signing supplies, validates it and returns the
+// content with a line describing it.
 func prepare(data []byte, root *ecdsa.PublicKey, now signed.Time) (any, string, error) {
 	if err := jsonval.Validate(data, jsonval.ScanOptions{}); err != nil {
 		return nil, "", err
@@ -168,14 +179,37 @@ func prepare(data []byte, root *ecdsa.PublicKey, now signed.Time) (any, string, 
 	}
 	_, isSet := probe["onlineKeys"]
 	_, isLink := probe["rootKey"]
+	_, isRetire := probe["retiredStoreEpoch"]
 	switch {
-	case isSet && !isLink:
+	case isSet && !isLink && !isRetire:
 		return prepareAnchorSet(data, now)
-	case isLink && !isSet:
+	case isLink && !isSet && !isRetire:
 		return prepareRootLink(data, root, now)
+	case isRetire && !isSet && !isLink:
+		return prepareRetirementRecord(data, now)
 	default:
-		return nil, "", fmt.Errorf("neither an anchor set, which holds onlineKeys, nor a root link, which holds rootKey")
+		return nil, "", fmt.Errorf("not one of an anchor set, which holds onlineKeys, a root link, which holds rootKey, or a retirement record, which holds retiredStoreEpoch")
 	}
+}
+
+// prepareRetirementRecord fills version.
+func prepareRetirementRecord(data []byte, now signed.Time) (any, string, error) {
+	var u unsignedRetirementRecord
+	if err := strict(data, &u); err != nil {
+		return nil, "", fmt.Errorf("retirement record: %w", err)
+	}
+	if u.RetiredStoreEpoch == nil {
+		return nil, "", fmt.Errorf("retirement record: retiredStoreEpoch is required")
+	}
+	r := signed.RetirementRecord{Version: now, RetiredStoreEpoch: *u.RetiredStoreEpoch, ServerCAFingerprint: u.ServerCAFingerprint}
+	if u.Version != nil {
+		r.Version = *u.Version
+	}
+	if err := r.Validate(); err != nil {
+		return nil, "", fmt.Errorf("retirement record: %w", err)
+	}
+	return r, fmt.Sprintf("retirement record version %s retiring storeEpoch %s of server CA %s", r.Version.UTC().Format(time.RFC3339Nano),
+		r.RetiredStoreEpoch.UTC().Format(time.RFC3339Nano), r.ServerCAFingerprint), nil
 }
 
 // strict decodes data into v, refusing unknown members.

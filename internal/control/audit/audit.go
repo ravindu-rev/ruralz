@@ -35,6 +35,12 @@ const (
 	// ActionTrustPolicyChanged: a trust policy, anchor set, root link or
 	// signing key changed.
 	ActionTrustPolicyChanged = "trust-policy.changed"
+	// ActionBackupCreated: a backup completed, or a Node revocation list
+	// was downloaded.
+	ActionBackupCreated = "control.backup.created"
+	// ActionRestored: a restore completed; the entry is the restored audit
+	// log's fork record.
+	ActionRestored = "control.restored"
 	// ActionFinalized: an upgrade was finalized, by an operator or the
 	// timed soak; the entry commits with the version advance.
 	ActionFinalized = "control.finalized"

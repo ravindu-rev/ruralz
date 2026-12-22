@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 
 	hraft "github.com/hashicorp/raft"
 
@@ -46,15 +48,27 @@ type backupFrame struct {
 }
 
 // Backup writes the state at one index and every content object it
-// references: the content store is pinned first, so no object a later
-// entry releases goes before the backup holds it, and missing objects are
-// fetched from peers. Failures are RZ-CP-015.
+// references. Failures are RZ-CP-015.
 func (s *Store) Backup(ctx context.Context, w io.Writer) (controlstore.BackupInfo, error) {
-	if err := s.check(); err != nil {
+	src, err := s.OpenBackup()
+	if err != nil {
 		return controlstore.BackupInfo{}, err
 	}
+	defer src.Close()
+	if err := src.WriteTo(ctx, w); err != nil {
+		return controlstore.BackupInfo{}, err
+	}
+	return src.Info(), nil
+}
+
+// OpenBackup takes the state a backup writes: the content store is pinned
+// first, so no object a later entry releases goes before the backup holds
+// it, then the state machine's snapshot is taken.
+func (s *Store) OpenBackup() (controlstore.BackupSource, error) {
+	if err := s.check(); err != nil {
+		return nil, err
+	}
 	unpin := s.content.pin()
-	defer unpin()
 	snap := s.machine.Snapshot()
 	var version controlstore.Version
 	var refs []controlstore.Digest
@@ -62,16 +76,46 @@ func (s *Store) Backup(ctx context.Context, w io.Writer) (controlstore.BackupInf
 		version, _ = v.Version()
 		refs = v.References()
 	})
-	info := controlstore.BackupInfo{Index: snap.Index(), Version: version, BinaryVersion: s.cfg.BinaryVersion, Objects: len(refs)}
-	fail := func(err error) (controlstore.BackupInfo, error) {
-		return controlstore.BackupInfo{}, controlstore.Errorf(controlstore.ErrBackup, "backup at index %d: %w", info.Index, err)
+	return &backupSource{
+		s: s, snap: snap, refs: refs, unpin: unpin,
+		info: controlstore.BackupInfo{Index: snap.Index(), Version: version, BinaryVersion: s.cfg.BinaryVersion, Objects: len(refs)},
+	}, nil
+}
+
+// backupSource is one backup being taken.
+type backupSource struct {
+	s     *Store
+	snap  *controlstore.Snapshot
+	refs  []controlstore.Digest
+	info  controlstore.BackupInfo
+	once  sync.Once
+	unpin func()
+}
+
+// Info describes the backup.
+func (b *backupSource) Info() controlstore.BackupInfo { return b.info }
+
+// View reads the backed-up state.
+func (b *backupSource) View(fn func(controlstore.View)) { b.snap.View(fn) }
+
+// Close releases the pinned content.
+func (b *backupSource) Close() { b.once.Do(b.unpin) }
+
+// WriteTo writes the stream: the header, the snapshot in chunks, every
+// referenced object, fetched from peers when this replica lacks it, and
+// the end frame.
+func (b *backupSource) WriteTo(ctx context.Context, w io.Writer) error {
+	info := b.info
+	fail := func(err error) error {
+		return controlstore.Errorf(controlstore.ErrBackup, "backup at index %d: %w", info.Index, err)
 	}
 	bw := bufio.NewWriterSize(w, chunk)
+	version := info.Version
 	if err := writeHeader(bw, backupFrame{T: frameHeader, Index: info.Index, Version: &version, BinaryVersion: info.BinaryVersion}); err != nil {
 		return fail(err)
 	}
 	cw := &chunkWriter{w: bw}
-	if _, err := snap.WriteTo(cw); err != nil {
+	if _, err := b.snap.WriteTo(cw); err != nil {
 		return fail(err)
 	}
 	if err := cw.flush(); err != nil {
@@ -80,14 +124,14 @@ func (s *Store) Backup(ctx context.Context, w io.Writer) (controlstore.BackupInf
 	if err := writeHeader(bw, backupFrame{T: frameSnapshotEnd}); err != nil {
 		return fail(err)
 	}
-	for _, d := range refs {
+	for _, d := range b.refs {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
-		o, err := s.content.get(d)
+		o, err := b.s.content.get(d)
 		if errors.Is(err, controlstore.ErrNotFound) {
-			if err = s.fetchFromPeers(ctx, d); err == nil {
-				o, err = s.content.get(d)
+			if err = b.s.fetchFromPeers(ctx, d); err == nil {
+				o, err = b.s.content.get(d)
 			}
 		}
 		if err != nil {
@@ -101,13 +145,13 @@ func (s *Store) Backup(ctx context.Context, w io.Writer) (controlstore.BackupInf
 			return fail(err)
 		}
 	}
-	if err := writeHeader(bw, backupFrame{T: frameEnd, Objects: len(refs)}); err != nil {
+	if err := writeHeader(bw, backupFrame{T: frameEnd, Objects: len(b.refs)}); err != nil {
 		return fail(err)
 	}
 	if err := bw.Flush(); err != nil {
 		return fail(err)
 	}
-	return info, nil
+	return nil
 }
 
 // RestoreConfig configures an offline restore.
@@ -120,6 +164,14 @@ type RestoreConfig struct {
 	BinaryVersion string
 	// Logger receives raft's records; nil discards.
 	Logger *slog.Logger
+	// Keep names the files at DataDir's root that may be there before the
+	// restore and stay after it, such as the online key restore --prepare
+	// wrote; anything else makes the directory non-empty.
+	Keep []string
+	// Check, when set, inspects the restored state after the whole
+	// stream is read and before the Control Store is written; an error
+	// fails the restore.
+	Check func(*controlstore.Snapshot) error
 }
 
 // Restore fills an empty Control Store from a backup stream, under the
@@ -136,7 +188,7 @@ func Restore(ctx context.Context, r io.Reader, cfg RestoreConfig) (controlstore.
 	if err != nil {
 		return fail(err)
 	}
-	if empty, err := emptyDir(cfg.DataDir); err != nil || !empty {
+	if empty, err := emptyDir(cfg.DataDir, cfg.Keep); err != nil || !empty {
 		if err == nil {
 			err = fmt.Errorf("%s is not an empty Control Store", cfg.DataDir)
 		}
@@ -144,14 +196,17 @@ func Restore(ctx context.Context, r io.Reader, cfg RestoreConfig) (controlstore.
 	}
 	info, err := restoreInto(ctx, r, cfg, binary)
 	if err != nil {
-		_ = os.RemoveAll(cfg.DataDir)
+		if cerr := clearDir(cfg.DataDir, cfg.Keep); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
 		return fail(err)
 	}
 	return info, nil
 }
 
-// emptyDir reports whether dir is absent or empty.
-func emptyDir(dir string) (bool, error) {
+// emptyDir reports whether dir is absent or holds nothing but the keep
+// files.
+func emptyDir(dir string, keep []string) (bool, error) {
 	if dir == "" {
 		return false, errors.New("no data directory")
 	}
@@ -162,7 +217,38 @@ func emptyDir(dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return len(entries) == 0, nil
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !slices.Contains(keep, e.Name()) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// clearDir removes everything a failed restore wrote, leaving the keep
+// files, and the directory itself when nothing else is left.
+func clearDir(dir string, keep []string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	kept := 0
+	for _, e := range entries {
+		if e.Type().IsRegular() && slices.Contains(keep, e.Name()) {
+			kept++
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	if kept == 0 {
+		return os.Remove(dir)
+	}
+	return nil
 }
 
 // restoreInto reads the backup and writes the Control Store.
@@ -234,6 +320,11 @@ func restoreInto(ctx context.Context, r io.Reader, cfg RestoreConfig, binary con
 	})
 	if missing := content.missing(refs); len(missing) > 0 {
 		return controlstore.BackupInfo{}, fmt.Errorf("the backup lacks %d referenced objects, first %s", len(missing), missing[0])
+	}
+	if cfg.Check != nil {
+		if err := cfg.Check(rebased); err != nil {
+			return controlstore.BackupInfo{}, err
+		}
 	}
 	if err := writeRaftState(cfg, rebased); err != nil {
 		return controlstore.BackupInfo{}, err

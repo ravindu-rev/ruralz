@@ -350,6 +350,7 @@ func ControlOperations() []string {
 		"access.get", "access.users.create", "access.users.delete", "access.enroll", "access.bindings.create", "access.bindings.delete",
 		"access.tokens.create", "access.tokens.delete", "audit.list", "audit.verify", "audit.export",
 		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize",
+		"backup.list", "backup.create", "backup.revocation-list",
 	}
 }
 

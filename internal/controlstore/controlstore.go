@@ -136,6 +136,10 @@ type Store interface {
 	// Backup writes the state at one index and every content object it
 	// references.
 	Backup(ctx context.Context, w io.Writer) (BackupInfo, error)
+	// OpenBackup takes the state of a backup now, pinning the content it
+	// references until the backup closes, so a caller reads that state
+	// before it writes the stream.
+	OpenBackup() (BackupSource, error)
 
 	// Shutdown transfers leadership when this replica leads, waiting up
 	// to TransferWait, then stops.
@@ -178,6 +182,19 @@ const TransferWait = 10 * time.Second
 // DefaultAuditRetention is the audit retention without a setting: 365
 // days (target) (docs/operations/03-capacity-planning.md).
 const DefaultAuditRetention = 365 * 24 * time.Hour
+
+// BackupSource is a backup being taken: the state at one index, readable
+// before and while the stream is written.
+type BackupSource interface {
+	// Info describes the backup.
+	Info() BackupInfo
+	// View reads the backed-up state.
+	View(fn func(View))
+	// WriteTo writes the backup stream; failures are RZ-CP-015.
+	WriteTo(ctx context.Context, w io.Writer) error
+	// Close releases the pinned content.
+	Close()
+}
 
 // BackupInfo describes a written backup.
 type BackupInfo struct {

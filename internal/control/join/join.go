@@ -63,6 +63,10 @@ const ALPN = string(controlstore.ClassJoin)
 // bucketTokens holds the hashed join tokens.
 const bucketTokens = "join-tokens"
 
+// TokenBucket returns the bucket of the unredeemed join tokens, which a
+// restore drops.
+func TokenBucket() string { return bucketTokens }
+
 // Codes of a refused Join.
 const (
 	// CodeNoLeader: the replica dialed does not lead; the answer names

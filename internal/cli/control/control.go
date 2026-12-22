@@ -4,10 +4,11 @@
 // Package control is the ruralz control noun
 // (docs/reference/01-cli-and-api-surface.md "Ruralz Control replica
 // verbs"): ruralz control serve launches a ruralz-control replica on a
-// data directory, and ruralz control join gets a new replica's peer
-// certificate before its first serve. Both run where ruralz-control is
-// built; ruralz control backup, restore, finalize and confirm are Planned
-// rows of later steps.
+// data directory, ruralz control join gets a new replica's peer
+// certificate before its first serve, and ruralz control restore restores
+// a backup into an empty one; the three run where ruralz-control is
+// built. ruralz control backup and finalize call the REST API; ruralz
+// control confirm is a Planned row of a later step.
 package control
 
 import (
@@ -96,8 +97,15 @@ func Specs(o Options) []command.Spec {
 			Path: []string{"control", "join"}, Summary: "Get a new replica's peer certificate", Help: joinHelp, Platform: notPlanned(),
 			New: func() command.Command { return &joinCommand{opts: o} },
 		},
-		{Path: []string{"control", "backup"}, Summary: "Snapshot the Control Store and Node revocation list", Planned: "M2"},
-		{Path: []string{"control", "restore"}, Summary: "Restore into an empty deployment", Planned: "M2"},
+		{
+			Path: []string{"control", "backup"}, Summary: "Snapshot the Control Store and Node revocation list", Help: backupHelp,
+			New: func() command.Command { return &backupCommand{opts: o} },
+		},
+		{
+			Path: []string{"control", "restore"}, Summary: "Restore into an empty deployment", Help: restoreHelp, Platform: notPlanned(),
+			Args: []command.Arg{{Name: "FILE", Usage: "The backup", Complete: command.CompleteFile}},
+			New:  func() command.Command { return &restoreCommand{opts: o} },
+		},
 		{
 			Path: []string{"control", "finalize"}, Summary: "Finalize a Ruralz Control upgrade", Help: finalizeHelp,
 			New: func() command.Command { return &finalizeCommand{opts: o} },

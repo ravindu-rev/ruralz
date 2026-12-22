@@ -8,9 +8,10 @@
 // P-256 signature over the payload's SHA-256. A receiver verifies the
 // payload before it parses it, so a member a newer signer adds never
 // breaks an older verifier. The leader's online key signs Revisions,
-// assignments, promotions, revocation entries and high-water marks; only
-// the offline trust root signs anchor sets and the root links that extend
-// its chain. Ruralz Control signs, Nodes and the CLI verify, and
+// assignments, promotions, revocation entries, high-water marks, backup
+// manifests and Node revocation lists; only the offline trust root signs
+// anchor sets, the root links that extend its chain and retirement
+// records. Ruralz Control signs, Nodes and the CLI verify, and
 // ruralz trust sign signs for the root offline.
 package signed
 

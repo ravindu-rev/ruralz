@@ -188,10 +188,15 @@ func (r *replica) seal(ctx context.Context) {
 	}
 }
 
-// sweep deletes expired sessions and API tokens.
+// sweep deletes expired sessions, API tokens and enrollment tokens, and
+// the backup records the audit log no longer keeps entries of.
 func (r *replica) sweep(ctx context.Context) {
 	if _, err := r.access.Sweep(ctx); err != nil && ctx.Err() == nil {
 		r.log.WarnContext(ctx, "credential sweep", slog.String(catalog.KeyError, err.Error()))
+	}
+	retention := time.Duration(r.cfg.Load().AuditRetentionDays()) * 24 * time.Hour
+	if _, err := r.backups.Sweep(ctx, retention); err != nil && ctx.Err() == nil {
+		r.log.WarnContext(ctx, "backup record sweep", slog.String(catalog.KeyError, err.Error()))
 	}
 }
 

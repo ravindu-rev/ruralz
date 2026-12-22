@@ -109,6 +109,23 @@ func (c RootChain) OpenAnchorSet(env Envelope) (AnchorSet, error) {
 	return a, nil
 }
 
+// OpenRetirementRecord verifies a retirement record against the newest
+// root and validates its content.
+func (c RootChain) OpenRetirementRecord(env Envelope) (RetirementRecord, error) {
+	newest, pub, err := c.Newest()
+	if err != nil {
+		return RetirementRecord{}, err
+	}
+	var r RetirementRecord
+	if err := Open(env, map[string]*ecdsa.PublicKey{newest.KeyID: pub}, &r); err != nil {
+		return RetirementRecord{}, err
+	}
+	if err := r.Validate(); err != nil {
+		return RetirementRecord{}, err
+	}
+	return r, nil
+}
+
 // CheckOrder applies the acceptance order of anchor sets to next, given
 // the accepted version and current storeEpoch as Unix nanoseconds, zero
 // before any: next must be above the accepted version; one whose

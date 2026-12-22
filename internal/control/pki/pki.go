@@ -254,6 +254,19 @@ func (a *Authority) CA(kind string) (*x509.Certificate, error) {
 	return x509.ParseCertificate(rec.Certificate)
 }
 
+// CAOf reads a CA's certificate from a view.
+func CAOf(v controlstore.View, kind string) (*x509.Certificate, error) {
+	r, ok := v.Record(bucketPKI, "ca/"+kind)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrNoCA, kind)
+	}
+	var rec caRecord
+	if err := json.Unmarshal(r.Value, &rec); err != nil {
+		return nil, fmt.Errorf("pki: the %s CA record: %w", kind, err)
+	}
+	return x509.ParseCertificate(rec.Certificate)
+}
+
 // Fingerprint returns sha256: and the hex SHA-256 of a certificate's DER
 // bytes, as tokens and anchor sets pin CAs.
 func Fingerprint(cert *x509.Certificate) string {

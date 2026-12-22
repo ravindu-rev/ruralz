@@ -33,6 +33,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
+	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
@@ -95,6 +96,8 @@ type Options struct {
 	Advertise string
 	// OpenAPI is the API's OpenAPI document.
 	OpenAPI []byte
+	// Backups takes backups and Node revocation lists; nil serves none.
+	Backups *backup.Service
 }
 
 // Server serves the REST API.
@@ -144,6 +147,7 @@ func New(o Options) (*Server, error) {
 	s.handlers = map[string]handler{
 		"openapi.get": s.openAPI, "session.create": s.createSession, "session.delete": s.deleteSession,
 		"access.get": s.getAccess, "access.users.create": s.createUser, "access.users.delete": s.deleteUser, "access.enroll": s.enroll,
+		"backup.list": s.listBackups, "backup.create": s.createBackup, "backup.revocation-list": s.getRevocationList,
 		"access.bindings.create": s.createBinding, "access.bindings.delete": s.deleteBinding,
 		"access.tokens.create": s.createToken, "access.tokens.delete": s.deleteToken,
 		"audit.list": s.listAudit, "audit.verify": s.verifyAudit, "audit.export": s.exportAudit,

@@ -52,7 +52,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id, source stri
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	// An answer the leader aborted, such as a failed backup stream, is
+	// aborted here too, so the client never takes it for complete.
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // ForwardHandler serves, on the leader, the requests followers forward

@@ -64,6 +64,9 @@ func Operations() []Operation {
 		{Name: "replicas.create", Method: http.MethodPost, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader, Bootstrap: true},
 		{Name: "replicas.delete", Method: http.MethodDelete, Path: "/api/v1/replicas/{serverId}", Role: access.RoleAdmin, StepUp: true, Placing: Leader, TokenStepUp: true},
 		{Name: "replicas.transfer", Method: http.MethodPost, Path: "/api/v1/replicas/{serverId}/transfer", Role: access.RoleAdmin, Placing: Leader},
+		{Name: "backup.list", Method: http.MethodGet, Path: "/api/v1/backup", Role: access.RoleAdmin},
+		{Name: "backup.create", Method: http.MethodPost, Path: "/api/v1/backup", Role: access.RoleAdmin, Placing: Leader},
+		{Name: "backup.revocation-list", Method: http.MethodGet, Path: "/api/v1/backup/revocation-list", Role: access.RoleAdmin, Placing: Leader},
 		{Name: "control-store.get", Method: http.MethodGet, Path: "/api/v1/control-store", Role: access.RoleAdmin, Placing: Leader},
 		{Name: "control-store.finalize", Method: http.MethodPost, Path: "/api/v1/control-store/finalize", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 	}

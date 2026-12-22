@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // Time is an instant in signed content: RFC 3339 in UTC, with the
@@ -246,6 +249,111 @@ type HighWaterMark struct {
 func (h HighWaterMark) Validate() error {
 	if h.Cluster == "" || h.IssueTime.IsZero() {
 		return fmt.Errorf("%w: a high-water mark signs a Cluster and an issue time", ErrContent)
+	}
+	return nil
+}
+
+// BackupManifest is the signed content of a backup's trailer, which the
+// leader's online key signs: the SHA-256 digests of the backup's header
+// and of its plaintext stream, its index and its storeEpoch
+// (docs/architecture/04-control-plane-and-gitops.md "Backup, restore and
+// postgres").
+type BackupManifest struct {
+	HeaderDigest    string `json:"headerDigest"`
+	PlaintextDigest string `json:"plaintextDigest"`
+	Index           uint64 `json:"index"`
+	StoreEpoch      Time   `json:"storeEpoch"`
+}
+
+// Validate checks the content.
+func (m BackupManifest) Validate() error {
+	if !IsDigest(m.HeaderDigest) || !IsDigest(m.PlaintextDigest) || m.Index == 0 {
+		return fmt.Errorf("%w: a backup manifest signs two digests and an index above 0", ErrContent)
+	}
+	if _, err := m.StoreEpoch.Nanos(); err != nil {
+		return fmt.Errorf("storeEpoch: %w", err)
+	}
+	return nil
+}
+
+// RevocationList is the signed content of the Node revocation list that
+// ruralz control backup writes beside a backup, which the online key
+// signs: the index and storeEpoch it was taken at, the revoked node.ids
+// and the revoked Node certificate serials, lower-case hexadecimal, each
+// sorted.
+type RevocationList struct {
+	Index      uint64   `json:"index"`
+	StoreEpoch Time     `json:"storeEpoch"`
+	NodeIDs    []string `json:"nodeIds"`
+	Serials    []string `json:"serials"`
+}
+
+// Validate checks the content.
+func (l RevocationList) Validate() error {
+	if l.Index == 0 {
+		return fmt.Errorf("%w: a revocation list signs an index above 0", ErrContent)
+	}
+	if _, err := l.StoreEpoch.Nanos(); err != nil {
+		return fmt.Errorf("storeEpoch: %w", err)
+	}
+	if !slices.IsSorted(l.NodeIDs) || !slices.IsSorted(l.Serials) {
+		return fmt.Errorf("%w: a revocation list's node.ids and serials are sorted", ErrContent)
+	}
+	for _, id := range l.NodeIDs {
+		if _, err := ulid.Parse(id); err != nil {
+			return fmt.Errorf("%w: node.id %q: %w", ErrContent, id, err)
+		}
+	}
+	for _, sn := range l.Serials {
+		if !isSerial(sn) {
+			return fmt.Errorf("%w: serial %q is not lower-case hexadecimal without leading zeros", ErrContent, sn)
+		}
+	}
+	return nil
+}
+
+// isSerial reports whether s is a certificate serial in lower-case
+// hexadecimal without leading zeros.
+func isSerial(s string) bool {
+	if s == "" || len(s) > 40 || (s[0] == '0' && len(s) > 1) {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// RetirementRecord is the content of a retirement record, which only the
+// trust root signs: Version, its signing time, and the deployment it
+// retires, named by that deployment's storeEpoch and the SHA-256
+// fingerprint of its 8091 server CA. A restored deployment sends it to
+// every Node with its anchor set, and Nodes refuse the named deployment.
+type RetirementRecord struct {
+	Version             Time   `json:"version"`
+	RetiredStoreEpoch   Time   `json:"retiredStoreEpoch"`
+	ServerCAFingerprint string `json:"serverCaFingerprint"`
+}
+
+// Validate checks the content: version and retiredStoreEpoch after 1970,
+// the retired epoch at or before version, and the fingerprint a SHA-256
+// digest.
+func (r RetirementRecord) Validate() error {
+	v, err := r.Version.Nanos()
+	if err != nil {
+		return fmt.Errorf("version: %w", err)
+	}
+	e, err := r.RetiredStoreEpoch.Nanos()
+	if err != nil {
+		return fmt.Errorf("retiredStoreEpoch: %w", err)
+	}
+	if e > v {
+		return fmt.Errorf("%w: retiredStoreEpoch is after version", ErrContent)
+	}
+	if !IsDigest(r.ServerCAFingerprint) {
+		return fmt.Errorf("%w: serverCaFingerprint %q is not sha256: and 64 lower-case hex digits", ErrContent, r.ServerCAFingerprint)
 	}
 	return nil
 }

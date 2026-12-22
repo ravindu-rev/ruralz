@@ -12,8 +12,10 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/signed"
 )
 
 // Membership states of a replica.
@@ -182,7 +184,51 @@ func (s *Server) getControlStore(w http.ResponseWriter, _ *request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, st)
+	out := controlStoreView{FinalizeStatus: st}
+	var rec backup.Recovery
+	var recErr error
+	if err := s.o.Store.View(func(v controlstore.View) { rec, recErr = backup.RecoveryOf(v) }); err != nil {
+		return err
+	}
+	if recErr != nil {
+		return recErr
+	}
+	out.Hold = rec.Hold
+	if r := rec.Restore; r != nil {
+		out.Restore = &restoreView{
+			At: r.At, Backup: r.Backup, BackupIndex: r.BackupIndex, RetiredStoreEpoch: r.RetiredStoreEpoch, StoreEpoch: r.StoreEpoch,
+			RevocationList: r.RevocationList != nil,
+		}
+	}
+	for _, rr := range rec.Retired {
+		out.Retired = append(out.Retired, retiredView{StoreEpoch: rr.RetiredStoreEpoch, ServerCAFingerprint: rr.ServerCAFingerprint})
+	}
+	return writeJSON(w, http.StatusOK, out)
+}
+
+// controlStoreView is the Control Store's state: the finalize status,
+// the restore hold, the restore and the retired deployments.
+type controlStoreView struct {
+	controlstore.FinalizeStatus
+	Hold    *backup.Hold  `json:"hold,omitempty"`
+	Restore *restoreView  `json:"restore,omitempty"`
+	Retired []retiredView `json:"retired,omitempty"`
+}
+
+// restoreView is the restore that started this deployment.
+type restoreView struct {
+	At                time.Time   `json:"at"`
+	Backup            string      `json:"backup"`
+	BackupIndex       uint64      `json:"backupIndex"`
+	RetiredStoreEpoch signed.Time `json:"retiredStoreEpoch"`
+	StoreEpoch        signed.Time `json:"storeEpoch"`
+	RevocationList    bool        `json:"revocationList"`
+}
+
+// retiredView is a deployment a retirement record retires.
+type retiredView struct {
+	StoreEpoch          signed.Time `json:"storeEpoch"`
+	ServerCAFingerprint string      `json:"serverCaFingerprint"`
 }
 
 // finalizeAnswer is the Control Store version after a finalize.

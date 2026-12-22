@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
@@ -77,6 +78,7 @@ type replica struct {
 	ca       *pki.Authority
 	joiner   *join.Joiner
 	access   *access.Directory
+	backups  *backup.Service
 	rest     *rest.Server
 	exporter *auditexport.Exporter
 	auth     *adminauth.Authenticator
@@ -201,9 +203,13 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	if r.exporter, err = auditExporter(cfg, r.id); err != nil {
 		return nil, refuse("%w", err)
 	}
+	r.backups = backup.NewService(backup.ServiceOptions{
+		Store: r.store, Signer: r.keys.Signer, Clock: r.clk,
+		Recipients: func() ([]backup.Recipient, error) { return backup.LoadRecipients(r.cfg.Load().Backup.RecipientFiles) },
+	})
 	if r.rest, err = rest.New(rest.Options{
 		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
-		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(),
+		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
 	}); err != nil {
 		return nil, err
 	}

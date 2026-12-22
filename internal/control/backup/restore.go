@@ -1,0 +1,553 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package backup
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/control/access"
+	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/join"
+	"github.com/ravindu-rev/ruralz/internal/control/keys"
+	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/ulid"
+)
+
+// PreparedKeyFile is the file ruralz control restore --prepare writes in
+// the data directory: the new online key, wrapped under the
+// key-encryption key, which the restore installs and then removes.
+const PreparedKeyFile = "restore-online-key"
+
+// Records the restore leaves for the restored deployment.
+const (
+	// BucketRecovery holds what the restored deployment keeps of its
+	// restore: the restore hold, the restore record and the retirement
+	// records.
+	BucketRecovery = "recovery"
+	// KeyHold is the restore hold's record, a Hold.
+	KeyHold = "hold"
+	// KeyRestore is the restore's record, a RestoreRecord.
+	KeyRestore = "restore"
+	// PrefixRetired starts each retirement record's key, followed by the
+	// retired storeEpoch in Unix nanoseconds; each holds the Signed record.
+	PrefixRetired = "retired/"
+)
+
+// HoldReasonRestore is the reason of the hold a restore starts.
+const HoldReasonRestore = "restore"
+
+// Hold is the restore hold: deliveries follow the digests Nodes report
+// until an admin confirms it.
+type Hold struct {
+	Since  time.Time `json:"since"`
+	Reason string    `json:"reason"`
+}
+
+// RestoreRecord is what a restore records: when it ran, the backup, the
+// retired and the opened storeEpochs and, when the restore was given one,
+// the verified Node revocation list. Without a list, every Node
+// certificate issued before At is refused until its Node re-enrolls; with
+// one, only those it lists.
+type RestoreRecord struct {
+	At                time.Time        `json:"at"`
+	Backup            string           `json:"backup"`
+	BackupIndex       uint64           `json:"backupIndex"`
+	RetiredStoreEpoch signed.Time      `json:"retiredStoreEpoch"`
+	StoreEpoch        signed.Time      `json:"storeEpoch"`
+	RevocationList    *signed.Envelope `json:"revocationList,omitempty"`
+}
+
+// UnsignedAnchorSet is the anchor set --prepare prints for ruralz trust
+// sign: the prepared online key and the backup's server CA, Plugin trust
+// policy and compromisedSince, with no version or storeEpoch, so it opens
+// a new storeEpoch when the root signs it.
+type UnsignedAnchorSet struct {
+	OnlineKeys          []signed.OnlineKey `json:"onlineKeys"`
+	ServerCAFingerprint string             `json:"serverCaFingerprint"`
+	PluginTrustPolicy   json.RawMessage    `json:"pluginTrustPolicy,omitempty"`
+	CompromisedSince    *signed.Time       `json:"compromisedSince,omitempty"`
+}
+
+// UnsignedRetirementRecord is the retirement record --prepare prints for
+// ruralz trust sign, naming the backed-up deployment.
+type UnsignedRetirementRecord struct {
+	RetiredStoreEpoch   signed.Time `json:"retiredStoreEpoch"`
+	ServerCAFingerprint string      `json:"serverCaFingerprint"`
+}
+
+// Preparation is what ruralz control restore --prepare prints.
+type Preparation struct {
+	Backup           Checked                  `json:"-"`
+	OnlineKey        signed.OnlineKey         `json:"onlineKey"`
+	AnchorSet        UnsignedAnchorSet        `json:"anchorSet"`
+	RetirementRecord UnsignedRetirementRecord `json:"retirementRecord"`
+}
+
+// PrepareOptions configure Prepare.
+type PrepareOptions struct {
+	// Backup is the backup file.
+	Backup string
+	// DataDir is the empty data directory the restore will fill.
+	DataDir string
+	// Key is the backup private key.
+	Key Key
+	// KEK wraps the new online key: process configuration's
+	// keyEncryptionKeyFile.
+	KEK *keys.KEK
+	// Clock times the key; nil is clock.Real().
+	Clock clock.Clock
+}
+
+// Prepare verifies a backup with the backup private key, generates the
+// restored deployment's online key wrapped under the key-encryption key
+// into the data directory, and returns the anchor set and retirement
+// record the offline root signs. Failures are RZ-CP-015.
+func Prepare(_ context.Context, o PrepareOptions) (Preparation, error) {
+	fail := func(err error) (Preparation, error) { return Preparation{}, errcode.Wrap(CodeBackup, err) }
+	if o.Clock == nil {
+		o.Clock = clock.Real()
+	}
+	if err := prepareDir(o.DataDir); err != nil {
+		return fail(err)
+	}
+	opened, err := openFile(o.Backup, o.Key)
+	if err != nil {
+		return fail(err)
+	}
+	pk, err := keys.PrepareOnlineKey(o.KEK, o.Clock.Now())
+	if err != nil {
+		return fail(err)
+	}
+	b, err := json.Marshal(pk)
+	if err != nil {
+		return fail(err)
+	}
+	if err := os.MkdirAll(o.DataDir, nodedir.DirPerm); err != nil {
+		return fail(err)
+	}
+	if err := nodedir.WriteFileAtomic(o.DataDir, PreparedKeyFile, append(b, '\n'), nodedir.FilePerm); err != nil {
+		return fail(err)
+	}
+	set := opened.AnchorSet
+	return Preparation{
+		Backup:    opened.Checked,
+		OnlineKey: pk.Online(),
+		AnchorSet: UnsignedAnchorSet{
+			OnlineKeys: []signed.OnlineKey{pk.Online()}, ServerCAFingerprint: opened.Header.ServerCAFingerprint,
+			PluginTrustPolicy: set.PluginTrustPolicy, CompromisedSince: set.CompromisedSince,
+		},
+		RetirementRecord: UnsignedRetirementRecord{RetiredStoreEpoch: opened.Header.StoreEpoch, ServerCAFingerprint: opened.Header.ServerCAFingerprint},
+	}, nil
+}
+
+// prepareDir checks a data directory --prepare may write: absent or
+// empty, so no Control Store and no prepared key is there.
+func prepareDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() == PreparedKeyFile {
+			return fmt.Errorf("%s already holds a prepared online key, which the root may have signed; restore with it, or remove it to prepare another", dir)
+		}
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("%s is not empty: a restore fills an empty data directory", dir)
+	}
+	return nil
+}
+
+// openFile verifies a backup file with a private key.
+func openFile(path string, k Key) (*Opened, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: the backup file the operator names.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	o, err := Open(f, k)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return o, nil
+}
+
+// RestoreOptions configure Restore.
+type RestoreOptions struct {
+	// Backup is the backup file.
+	Backup string
+	// DataDir holds the prepared online key and nothing else.
+	DataDir string
+	// Key is the backup private key.
+	Key Key
+	// KEK and PreviousKEK are process configuration's key-encryption
+	// keys, which open the prepared key and the backed-up CA keys.
+	KEK, PreviousKEK *keys.KEK
+	// Advertise is the restored replica's peer address, HOST:8092.
+	Advertise string
+	// AnchorSet is the root-signed anchor set holding the prepared key.
+	AnchorSet signed.Envelope
+	// RevocationList and RetirementRecord, when set, are the Signed Node
+	// revocation list and retirement record.
+	RevocationList, RetirementRecord *signed.Envelope
+	// BinaryVersion is the restoring binary's product version.
+	BinaryVersion string
+	// Clock times the restore; nil is clock.Real().
+	Clock clock.Clock
+	// Logger receives raft's records; nil discards.
+	Logger *slog.Logger
+}
+
+// Restored is a completed restore.
+type Restored struct {
+	ServerID   string
+	Advertise  string
+	Backup     Checked
+	Index      uint64
+	StoreEpoch signed.Time
+	// Revocations reports whether a Node revocation list was given.
+	Revocations bool
+	// Retired reports whether a retirement record was stored.
+	Retired bool
+}
+
+// Restore restores a backup into an empty data directory under the
+// restore rules (docs/architecture/04-control-plane-and-gitops.md
+// "Backup, restore and postgres"). It verifies the backup with the backup
+// private key, anchors its trust in the root that signed the new anchor
+// set, which must open a storeEpoch above the backup's and list the
+// prepared key, and verifies the revocation list and retirement record
+// when given. The Control Store it writes has this replica as its one
+// voter under a new server ID, the backup's members and pending members
+// revoked, sessions, API tokens and unredeemed enrollment, join and
+// bootstrap tokens dropped, the prepared key active, the control.restored
+// audit entry appended, the restore hold set and the retirement record
+// stored; the replica's peer certificate comes from the restored peer CA.
+// Every failure is RZ-CP-015 and leaves only the prepared key behind.
+func Restore(ctx context.Context, o RestoreOptions) (Restored, error) {
+	fail := func(err error) (Restored, error) { return Restored{}, errcode.Wrap(CodeBackup, err) }
+	if o.Clock == nil {
+		o.Clock = clock.Real()
+	}
+	if _, err := pki.CheckAdvertise(o.Advertise); err != nil {
+		return fail(err)
+	}
+	pk, err := readPrepared(o.DataDir)
+	if err != nil {
+		return fail(err)
+	}
+	if err := pk.Check(o.KEK, o.PreviousKEK); err != nil {
+		return fail(err)
+	}
+	opened, err := openFile(o.Backup, o.Key)
+	if err != nil {
+		return fail(err)
+	}
+	plan, rec, err := planOf(opened, pk, o)
+	if err != nil {
+		return fail(err)
+	}
+	peerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return fail(err)
+	}
+	f, err := os.Open(o.Backup)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = f.Close() }()
+	pt, err := opened.reopen(f)
+	if err != nil {
+		return fail(err)
+	}
+	var leaf []byte
+	var peerCA *x509.Certificate
+	check := func(snap *controlstore.Snapshot) error {
+		if err := pt.finish(); err != nil {
+			return err
+		}
+		leaf, peerCA, err = issuePeer(snap, opened, peerKey, string(plan.ServerID), o)
+		return err
+	}
+	info, err := raft.Restore(ctx, pt, raft.RestoreConfig{
+		DataDir: o.DataDir, Plan: plan, BinaryVersion: o.BinaryVersion, Logger: o.Logger, Keep: []string{PreparedKeyFile}, Check: check,
+	})
+	if err != nil {
+		return Restored{}, err
+	}
+	dir := replicadir.Dir{Root: o.DataDir}
+	if err := writeIdentity(dir, string(plan.ServerID), o.Advertise, peerKey, leaf, peerCA); err != nil {
+		if cerr := clearRestore(o.DataDir); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+		return fail(err)
+	}
+	if err := os.Remove(filepath.Join(o.DataDir, PreparedKeyFile)); err != nil {
+		return fail(err)
+	}
+	return Restored{
+		ServerID: string(plan.ServerID), Advertise: o.Advertise, Backup: opened.Checked, Index: info.Index,
+		StoreEpoch: rec.StoreEpoch, Revocations: rec.RevocationList != nil, Retired: o.RetirementRecord != nil,
+	}, nil
+}
+
+// readPrepared reads the data directory's prepared key.
+func readPrepared(dir string) (keys.PreparedKey, error) {
+	b, err := os.ReadFile(filepath.Join(dir, PreparedKeyFile)) //nolint:gosec // G304: a fixed name under the operator's data directory.
+	if errors.Is(err, fs.ErrNotExist) {
+		return keys.PreparedKey{}, fmt.Errorf("%s holds no prepared online key: run ruralz control restore --prepare first", dir)
+	}
+	if err != nil {
+		return keys.PreparedKey{}, err
+	}
+	return keys.ParsePreparedKey(b)
+}
+
+// planOf anchors the opened backup's trust in the root that signed the
+// new anchor set, checks the revocation list and retirement record, and
+// returns the restore's plan and record.
+func planOf(opened *Opened, pk keys.PreparedKey, o RestoreOptions) (controlstore.RestorePlan, RestoreRecord, error) {
+	h := opened.Header
+	set, err := h.RootChain.OpenAnchorSet(o.AnchorSet)
+	if err != nil {
+		return controlstore.RestorePlan{}, RestoreRecord{}, fmt.Errorf("--anchor-set is not an anchor set the backup's newest trust root signed: %w", err)
+	}
+	accepted, _ := opened.AnchorSet.Version.Nanos()
+	epoch, _ := h.StoreEpoch.Nanos()
+	switch {
+	case !set.OpensEpoch():
+		return controlstore.RestorePlan{}, RestoreRecord{}, errors.New("--anchor-set opens no storeEpoch: sign it without storeEpoch")
+	case signed.CheckOrder(set, accepted, epoch) != nil:
+		return controlstore.RestorePlan{}, RestoreRecord{}, fmt.Errorf("--anchor-set: %w", signed.CheckOrder(set, accepted, epoch))
+	case set.ServerCAFingerprint != h.ServerCAFingerprint:
+		return controlstore.RestorePlan{}, RestoreRecord{}, fmt.Errorf("--anchor-set names server CA %s, not the backup's %s", set.ServerCAFingerprint, h.ServerCAFingerprint)
+	}
+	setKeys, err := set.Keys()
+	if err != nil {
+		return controlstore.RestorePlan{}, RestoreRecord{}, err
+	}
+	if _, ok := setKeys[pk.Online().KeyID]; !ok {
+		return controlstore.RestorePlan{}, RestoreRecord{}, fmt.Errorf("--anchor-set does not list the prepared online key %s", pk.Online().KeyID)
+	}
+	at := o.Clock.Now().UTC()
+	rec := RestoreRecord{At: at, Backup: h.ID, BackupIndex: h.Index, RetiredStoreEpoch: h.StoreEpoch, StoreEpoch: set.StoreEpoch}
+	var records []controlstore.Put
+	if o.RevocationList != nil {
+		if _, err := CheckRevocationList(opened.Checked, *o.RevocationList); err != nil {
+			return controlstore.RestorePlan{}, RestoreRecord{}, fmt.Errorf("--revocation-list: %w", err)
+		}
+		env := *o.RevocationList
+		rec.RevocationList = &env
+	}
+	if o.RetirementRecord != nil {
+		r, err := h.RootChain.OpenRetirementRecord(*o.RetirementRecord)
+		if err != nil {
+			return controlstore.RestorePlan{}, RestoreRecord{}, fmt.Errorf("--retirement-record is not a retirement record the backup's newest trust root signed: %w", err)
+		}
+		if !r.RetiredStoreEpoch.Equal(h.StoreEpoch.Time) || r.ServerCAFingerprint != h.ServerCAFingerprint {
+			return controlstore.RestorePlan{}, RestoreRecord{}, errors.New("--retirement-record names another deployment than the backup's storeEpoch and server CA")
+		}
+		raw, err := json.Marshal(*o.RetirementRecord)
+		if err != nil {
+			return controlstore.RestorePlan{}, RestoreRecord{}, err
+		}
+		retired, _ := r.RetiredStoreEpoch.Nanos()
+		records = append(records, controlstore.Put{Bucket: BucketRecovery, Key: fmt.Sprintf("%s%020d", PrefixRetired, retired), Value: raw})
+	}
+	keyRecords, err := pk.RestoreRecords()
+	if err != nil {
+		return controlstore.RestorePlan{}, RestoreRecord{}, err
+	}
+	records = append(records, keyRecords...)
+	for key, v := range map[string]any{KeyHold: Hold{Since: at, Reason: HoldReasonRestore}, KeyRestore: rec} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return controlstore.RestorePlan{}, RestoreRecord{}, err
+		}
+		records = append(records, controlstore.Put{Bucket: BucketRecovery, Key: key, Value: b})
+	}
+	id, err := ulid.New(at, rand.Reader)
+	if err != nil {
+		return controlstore.RestorePlan{}, RestoreRecord{}, err
+	}
+	fork, err := audit.Entry{
+		Time: at, Actor: audit.Actor{Kind: audit.ActorReplica, Name: id.String()}, Action: audit.ActionRestored,
+		Target: fmt.Sprintf("backup %s at index %d", h.ID, h.Index), Digests: []string{opened.HeaderDigest}, Result: audit.ResultSuccess,
+	}.Encode()
+	if err != nil {
+		return controlstore.RestorePlan{}, RestoreRecord{}, err
+	}
+	raw, err := json.Marshal(o.AnchorSet)
+	if err != nil {
+		return controlstore.RestorePlan{}, RestoreRecord{}, err
+	}
+	version, _ := set.Version.Nanos()
+	opens, _ := set.StoreEpoch.Nanos()
+	return controlstore.RestorePlan{
+		ServerID: controlstore.ServerID(id.String()), Address: o.Advertise,
+		AnchorSet:   controlstore.AnchorSet{Version: version, Epoch: opens, Signed: raw},
+		DropBuckets: append(access.CredentialBuckets(), join.TokenBucket()),
+		Fork:        fork, At: at, Records: records,
+	}, rec, nil
+}
+
+// snapshotStore reads a restored snapshot through the key custodian and
+// the CA, which never write to it.
+type snapshotStore struct{ s *controlstore.Snapshot }
+
+func (s snapshotStore) View(fn func(controlstore.View)) error { s.s.View(fn); return nil }
+
+func (snapshotStore) Propose(context.Context, controlstore.Proposal) (controlstore.Result, error) {
+	return controlstore.Result{}, errors.New("backup: a restored snapshot is read-only")
+}
+
+// issuePeer checks the restored state against the verified header, opens
+// the restored peer CA with the key-encryption keys and issues the
+// replica's peer certificate.
+func issuePeer(snap *controlstore.Snapshot, opened *Opened, key *ecdsa.PrivateKey, id string, o RestoreOptions) ([]byte, *x509.Certificate, error) {
+	var chain signed.RootChain
+	var hasChain bool
+	var err error
+	snap.View(func(v controlstore.View) { chain, hasChain, err = keys.RootChainOf(v) })
+	if err != nil {
+		return nil, nil, err
+	}
+	want, _, werr := opened.Header.RootChain.Newest()
+	got, _, gerr := chain.Newest()
+	if !hasChain || werr != nil || gerr != nil || got.KeyID != want.KeyID {
+		return nil, nil, errors.New("the restored trust root is not the root the backup's header names")
+	}
+	st := snapshotStore{s: snap}
+	custodian, err := keys.New(keys.Options{Store: st, KEK: o.KEK, PreviousKEK: o.PreviousKEK, Clock: o.Clock})
+	if err != nil {
+		return nil, nil, err
+	}
+	auth := pki.New(st, custodian, o.Clock, id)
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	leaf, err := auth.IssuePeer(csr, id, o.Advertise)
+	if err != nil {
+		return nil, nil, fmt.Errorf("issue this replica's peer certificate from the restored peer CA, which the key-encryption key must open: %w", err)
+	}
+	ca, err := auth.CA(pki.KindPeer)
+	if err != nil {
+		return nil, nil, err
+	}
+	return leaf, ca, nil
+}
+
+// writeIdentity writes the restored replica's server ID, address and
+// peer credential.
+func writeIdentity(dir replicadir.Dir, id, advertise string, key *ecdsa.PrivateKey, leaf []byte, ca *x509.Certificate) error {
+	if err := dir.Init(id, advertise); err != nil {
+		return err
+	}
+	if err := dir.WriteKey(replicadir.Peer, key); err != nil {
+		return err
+	}
+	if err := dir.WriteChain(replicadir.Peer, [][]byte{leaf}); err != nil {
+		return err
+	}
+	return dir.WritePeerCA(ca)
+}
+
+// clearRestore removes what a failed restore wrote, keeping the prepared
+// key.
+func clearRestore(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() == PreparedKeyFile {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReadSigned reads a Signed object's JSON form from a file.
+func ReadSigned(path string) (signed.Envelope, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: a file the operator names.
+	if err != nil {
+		return signed.Envelope{}, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, 2*signed.MaxPayload+1))
+	if err != nil {
+		return signed.Envelope{}, err
+	}
+	return signed.ParseEnvelope(b)
+}
+
+// Recovery is what a restored deployment keeps of its restore.
+type Recovery struct {
+	Hold    *Hold
+	Restore *RestoreRecord
+	// Retired are the deployments its retirement records name, oldest
+	// first.
+	Retired []signed.RetirementRecord
+}
+
+// RecoveryOf reads a deployment's recovery records from a view.
+func RecoveryOf(v controlstore.View) (Recovery, error) {
+	var out Recovery
+	if r, ok := v.Record(BucketRecovery, KeyHold); ok {
+		var h Hold
+		if err := json.Unmarshal(r.Value, &h); err != nil {
+			return Recovery{}, fmt.Errorf("backup: the hold record: %w", err)
+		}
+		out.Hold = &h
+	}
+	if r, ok := v.Record(BucketRecovery, KeyRestore); ok {
+		var rec RestoreRecord
+		if err := json.Unmarshal(r.Value, &rec); err != nil {
+			return Recovery{}, fmt.Errorf("backup: the restore record: %w", err)
+		}
+		out.Restore = &rec
+	}
+	var err error
+	v.Records(BucketRecovery, PrefixRetired, func(r controlstore.Record) bool {
+		var env signed.Envelope
+		var rr signed.RetirementRecord
+		if err = json.Unmarshal(r.Value, &env); err == nil {
+			err = json.Unmarshal(env.Payload, &rr)
+		}
+		if err != nil {
+			err = fmt.Errorf("backup: retirement record %s: %w", r.Key, err)
+			return false
+		}
+		out.Retired = append(out.Retired, rr)
+		return true
+	})
+	return out, err
+}

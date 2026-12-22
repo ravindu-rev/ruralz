@@ -238,6 +238,21 @@ func (d Dir) EnsureKey(k Kind) (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
+// WriteKey stores a credential's key, which must be absent.
+func (d Dir) WriteKey(k Kind, key *ecdsa.PrivateKey) error {
+	if _, ok, err := d.Key(k); err != nil || ok {
+		if err == nil {
+			err = fmt.Errorf("replicadir: %s/%s exists", k, KeyFile)
+		}
+		return err
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return fmt.Errorf("replicadir: %w", err)
+	}
+	return write(filepath.Join(d.Root, string(k)), KeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
 // CSR returns a certificate request for a credential's key, generating
 // the key first when absent. The issuer names the certificate; the
 // request only proves the key.

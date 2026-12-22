@@ -619,6 +619,12 @@ func (d *Directory) bindingsOf(user string) ([]Grant, error) {
 	return out, nil
 }
 
+// CredentialBuckets are the buckets of credentials a restore drops:
+// sessions, API tokens, and unredeemed bootstrap and enrollment tokens.
+func CredentialBuckets() []string {
+	return []string{bucketSessions, bucketTokens, bucketBootstrap, bucketEnroll}
+}
+
 // AutomationOperations are the operations a token that never expires may
 // be scoped to: the replacement Job's (docs/operations/01-deployment-topologies.md
 // "T4"), reading the trust root and replacing a voter.

@@ -170,12 +170,15 @@ func TestSignRefuses(t *testing.T) {
 	self := base64.StdEncoding.EncodeToString(block.Bytes)
 	out := filepath.Join(dir, "out.json")
 	for name, tc := range map[string]struct{ in, want string }{
-		"neither kind":            {in: `{"version":"2027-01-01T00:00:00Z"}`, want: "neither an anchor set"},
-		"an unknown member":       {in: `{"onlineKeys":[],"serverCaFingerprint":"x","color":1}`, want: `unknown field "color"`},
-		"a duplicate member":      {in: `{"rootKey":"` + self + `","rootKey":"` + self + `"}`, want: "duplicate"},
-		"no online key":           {in: `{"onlineKeys":[],"serverCaFingerprint":"sha256:` + strings.Repeat("0", 64) + `"}`, want: "at least one online key"},
-		"a link to another root":  {in: `{"rootKey":"` + self + `","previousKeyId":"sha256:` + strings.Repeat("1", 64) + `"}`, want: "is not the signing key"},
-		"a link to the same root": {in: `{"rootKey":"` + self + `"}`, want: "the signing key itself"},
+		"neither kind":                   {in: `{"version":"2027-01-01T00:00:00Z"}`, want: "not one of an anchor set"},
+		"two kinds":                      {in: `{"onlineKeys":[],"retiredStoreEpoch":"2027-01-01T00:00:00Z"}`, want: "not one of an anchor set"},
+		"a retirement after its version": {in: `{"version":"2027-01-01T00:00:00Z","retiredStoreEpoch":"2027-02-01T00:00:00Z","serverCaFingerprint":"sha256:` + strings.Repeat("0", 64) + `"}`, want: "retiredStoreEpoch is after version"},
+		"a retirement without its CA":    {in: `{"retiredStoreEpoch":"2026-01-01T00:00:00Z","serverCaFingerprint":"x"}`, want: "serverCaFingerprint"},
+		"an unknown member":              {in: `{"onlineKeys":[],"serverCaFingerprint":"x","color":1}`, want: `unknown field "color"`},
+		"a duplicate member":             {in: `{"rootKey":"` + self + `","rootKey":"` + self + `"}`, want: "duplicate"},
+		"no online key":                  {in: `{"onlineKeys":[],"serverCaFingerprint":"sha256:` + strings.Repeat("0", 64) + `"}`, want: "at least one online key"},
+		"a link to another root":         {in: `{"rootKey":"` + self + `","previousKeyId":"sha256:` + strings.Repeat("1", 64) + `"}`, want: "is not the signing key"},
+		"a link to the same root":        {in: `{"rootKey":"` + self + `"}`, want: "the signing key itself"},
 	} {
 		in := write(t, dir, strings.ReplaceAll(name, " ", "-")+".json", []byte(tc.in))
 		if r := run(t, nil, "sign", in, "--root-key-file", keyFile, "--output-file", out); r.code != command.ExitNoResult || !strings.Contains(r.stderr, tc.want) {
@@ -187,5 +190,24 @@ func TestSignRefuses(t *testing.T) {
 	}
 	if r := run(t, nil, "sign", keyFile, "--output-file", out); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "--root-key-file and --output-file are required") {
 		t.Errorf("without --root-key-file = %d %q", r.code, r.stderr)
+	}
+}
+
+// TestSignRetirementRecord: a retirement record takes the signing time as
+// its version and verifies against the root.
+func TestSignRetirementRecord(t *testing.T) {
+	dir := t.TempDir()
+	key := signingtest.NewKey(t)
+	keyFile := write(t, dir, "root.pem", key.PKCS8PEM(t))
+	ca := "sha256:" + strings.Repeat("ab", 32)
+	in := write(t, dir, "retire.json", []byte(`{"retiredStoreEpoch":"2026-06-01T00:00:00Z","serverCaFingerprint":"`+ca+`"}`))
+	out := filepath.Join(dir, "retire.signed.json")
+	r := run(t, nil, "sign", in, "--root-key-file", keyFile, "--output-file", out)
+	if r.code != command.ExitOK || !strings.Contains(r.stdout, "retirement record version 2027-03-01T12:00:00Z retiring storeEpoch 2026-06-01T00:00:00Z of server CA "+ca) {
+		t.Fatalf("sign = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	rec, err := rootOf(t, key).OpenRetirementRecord(readEnvelope(t, out))
+	if err != nil || rec.ServerCAFingerprint != ca || !rec.Version.Equal(time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)) {
+		t.Errorf("OpenRetirementRecord = %+v, %v", rec, err)
 	}
 }

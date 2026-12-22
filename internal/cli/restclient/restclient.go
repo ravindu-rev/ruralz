@@ -220,6 +220,58 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, tot
 	return nil
 }
 
+// Download sends one request without a body and streams a 2xx answer
+// into w, however long it takes while bytes keep arriving: an answer
+// silent for DefaultTimeout fails. It returns the answer's headers.
+func (c *Client) Download(ctx context.Context, method, path string, w io.Writer) (http.Header, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	u := *c.base
+	u.Path = strings.TrimSuffix(u.Path, "/") + path
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	stream := &http.Client{Transport: c.http.Transport, CheckRedirect: c.http.CheckRedirect}
+	resp, err := stream.Do(req)
+	if err != nil {
+		if errors.Is(err, errCleartext) {
+			return nil, command.NoResultf("%v", err)
+		}
+		return nil, command.NoResultf("%s %s: %w", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		pe := &ProblemError{Status: resp.StatusCode}
+		if json.Unmarshal(b, pe) != nil || pe.Code == "" {
+			return nil, command.NoResultf("%s %s: HTTP %d", method, path, resp.StatusCode)
+		}
+		return nil, command.NoResult(pe)
+	}
+	idle := time.AfterFunc(DefaultTimeout, cancel)
+	defer idle.Stop()
+	if _, err := io.Copy(w, &idleReader{r: resp.Body, idle: idle}); err != nil {
+		return nil, command.NoResultf("%s %s: the answer: %w", method, path, err)
+	}
+	return resp.Header, nil
+}
+
+// idleReader restarts its timer on every read that returns bytes.
+type idleReader struct {
+	r    io.Reader
+	idle *time.Timer
+}
+
+func (r *idleReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.idle.Reset(DefaultTimeout)
+	}
+	return n, err
+}
+
 // terminalPrompt reads a line from a terminal standard input, after
 // writing the prompt to stderr; anything else refuses.
 func terminalPrompt(stderr io.Writer) func(context.Context, string) (string, error) {
