@@ -146,15 +146,24 @@ func rotatedKey(t *testing.T, c *cluster) {
 	check()
 }
 
-// resigned checks that each Node was sent the newest anchor set and then,
-// in Deltas without ops, what it runs with the signature of a key.
+// resigned checks that each Node was sent what it runs with the signature of
+// a key, in Deltas without ops, and before them the newest anchor set, which
+// a Node that enrolled since the mark has from its Enrollment.
 func (c *cluster) resigned(t *testing.T, mark int, key string) {
 	t.Helper()
 	for _, n := range c.nodes {
-		sent := n.configured(mark)
-		if len(sent) < 2 || !isTrust(sent[0]) || slices.ContainsFunc(sent[1:], func(m message) bool { return !isDelta(m) || len(m.down.GetDelta().GetOps()) != 0 }) {
-			t.Errorf("Node %s was sent %v, want a TrustUpdate and then Deltas without ops", n.name, sent)
-		} else if got := assignmentOf(last(sent).down).GetKeyId(); got != key {
+		all := n.configured(mark)
+		deltas, hellos := all, of(n.id(), isHello)
+		if enrolled := len(c.d.tap.since(mark, hellos)) == len(c.d.tap.since(0, hellos)); !enrolled {
+			if len(all) == 0 || !isTrust(all[0]) {
+				t.Errorf("Node %s was sent %v, want a TrustUpdate first", n.name, all)
+				continue
+			}
+			deltas = all[1:]
+		}
+		if len(deltas) == 0 || slices.ContainsFunc(deltas, func(m message) bool { return !isDelta(m) || len(m.down.GetDelta().GetOps()) != 0 }) {
+			t.Errorf("Node %s was sent %v, want Deltas without ops after its anchor set", n.name, all)
+		} else if got := assignmentOf(last(deltas).down).GetKeyId(); got != key {
 			t.Errorf("the last assignment of Node %s is signed by %s, want %s", n.name, got, key)
 		}
 	}

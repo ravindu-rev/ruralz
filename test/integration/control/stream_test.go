@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -352,7 +353,7 @@ func deposedLeader(t *testing.T, d *deployment) {
 	next := d.leader(t)
 	digest := c.release(t, "r2")
 	c.reaches(t, digest, "complete")
-	d.refusesFence(t, n, earlier)
+	d.refuses(t, n, earlier, controlv1.NackClass_NACK_CLASS_TRANSIENT)
 	d.clk.holds(t, "the Node to go on with what the next leader signed", 30*time.Second, func() bool {
 		v := d.view(t, n.id())
 		return serve(c.nodes, "r2") && v.Status.Acked.Digest == digest && v.Status.Nack == nil && v.State != "quarantined"
@@ -365,21 +366,37 @@ func deposedLeader(t *testing.T, d *deployment) {
 	c.stop(t)
 }
 
-// refusesFence has a Snapshot of before follow the next HeartbeatReply of a
-// Node, under a nonce of its own, and checks that the Node refuses its
-// assignment as one that is over.
-func (d *deployment) refusesFence(t *testing.T, n *node, earlier message) {
+// refuses replays a message of before to a Node and checks that the Node
+// refuses its assignment: with a transient Nack one that is over, by its
+// sequence, and with a deterministic one what no key it trusts signed.
+func (d *deployment) refuses(t *testing.T, n *node, earlier message, class controlv1.NackClass) {
+	t.Helper()
+	answer := d.replay(t, n, earlier)
+	if nack := answer.up.GetNack(); nack.GetCode() != "RZ-CFG-033" || nack.GetClass() != class {
+		t.Errorf("Node %s answered %v with %v, want RZ-CFG-033 as %v", n.name, earlier, answer, class)
+	}
+}
+
+// replay has a Snapshot or Delta of before follow the next HeartbeatReply of
+// a Node, under a nonce of its own, and returns what the Node answered, the
+// zero message when it ended its stream instead.
+func (d *deployment) replay(t *testing.T, n *node, earlier message) message {
 	t.Helper()
 	nonce, err := controlstream.NewNonce()
 	if err != nil {
 		t.Fatal(err)
 	}
 	again := proto.CloneOf(earlier.down)
-	again.GetSnapshot().Nonce = nonce
+	if s := again.GetSnapshot(); s != nil {
+		s.Nonce = nonce
+	} else {
+		again.GetDelta().Nonce = nonce
+	}
 	id, mark := n.id(), d.tap.mark()
-	var sent atomic.Bool
+	var on atomic.Int64 // the stream it was sent on, once it was
+	on.Store(-1)
 	d.tap.inject(func(m message) ([]proto.Message, bool) {
-		if m.node != id || !isReply(m) || sent.Swap(true) {
+		if m.node != id || !isReply(m) || !on.CompareAndSwap(-1, int64(m.stream)) {
 			return nil, false
 		}
 		return []proto.Message{m.down, again}, true
@@ -390,9 +407,12 @@ func (d *deployment) refusesFence(t *testing.T, n *node, earlier message) {
 		answers = d.tap.since(mark, of(id, func(m message) bool {
 			return bytes.Equal(m.up.GetAck().GetNonce(), nonce) || bytes.Equal(m.up.GetNack().GetNonce(), nonce)
 		}))
-		return len(answers) > 0
+		return len(answers) > 0 || slices.ContainsFunc(d.tap.streamsOf(id), func(s stream) bool {
+			return int64(s.number) == on.Load() && !s.ended.IsZero()
+		})
 	})
-	if nack := answers[0].up.GetNack(); nack.GetCode() != "RZ-CFG-033" || nack.GetClass() != controlv1.NackClass_NACK_CLASS_TRANSIENT {
-		t.Errorf("Node %s answered %v with %v, want a transient RZ-CFG-033", n.name, earlier, answers[0])
+	if len(answers) == 0 {
+		return message{}
 	}
+	return answers[0]
 }

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package control is the integration suite of Ruralz Control and its Nodes
-// (docs/engineering/03-testing-and-quality-strategy.md "Integration
-// tests"): under the integration build tag it runs deployments of three
+// (docs/engineering/03-testing-and-quality-strategy.md "Ruralz Control
+// suite"): under the integration build tag it runs deployments of three
 // Ruralz Control replicas and the Nodes of their Clusters in the test
 // process, each instance with its own data directory, telemetry providers
 // and logger, over loopback mutual TLS. Neither side is a mock: a replica is

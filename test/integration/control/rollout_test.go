@@ -30,6 +30,7 @@ func TestRollouts(t *testing.T) {
 	d := s.bringUp(t, "fleet", "")
 	s.commit(t, map[string]string{"bundle/ruralz.yaml": s.bundle()}, "Add the Bundle")
 	t.Run("in batches", func(t *testing.T) { batches(t, d) })
+	t.Run("a canary others join", func(t *testing.T) { joined(t, d) })
 	t.Run("rolled back in three steps", func(t *testing.T) { threeSteps(t, d) })
 	t.Run("a held revert", func(t *testing.T) { heldRevert(t, d) })
 }
@@ -244,6 +245,45 @@ func batches(t *testing.T, d *deployment) {
 		if got := leader.Sum(catalog.ControlRolloutsTotal, promtext.L("cluster", c.name, "state", state)); got != want {
 			t.Errorf("%s = %v in state %s, want %v", catalog.ControlRolloutsTotal, got, state, want)
 		}
+	}
+	l.stop()
+	c.stop(t)
+}
+
+// joined: which Nodes serve a canary is settled once it goes out. While it
+// bakes, a Node whose stream ended is assigned what it was before, the
+// canary Node as the other one, and a Node that enrolls gets what the rest
+// of the Cluster keeps, until the last batch takes it in.
+func joined(t *testing.T, d *deployment) {
+	c := d.newCluster("late", "{strategy: canary, canary: {percent: 50, bake: 3m}}")
+	first := c.release(t, "r1")
+	c.reaches(t, first, "complete")
+	c.start(t, 2)
+	l := d.load(t, 10, c.nodes...)
+	defer l.stop()
+	second := c.release(t, "r2")
+	c.reaches(t, second, "canary")
+	d.clk.until(t, "the canary Node to serve the next release", 0, func() bool { return l.on("r2") == 1 })
+	assigned := map[*node]string{}
+	for _, n := range c.nodes {
+		assigned[n] = first
+		if serve([]*node{n}, "r2") {
+			assigned[n] = second
+		}
+	}
+	mark := d.tap.mark()
+	for _, n := range c.nodes {
+		n.front.hangUp()
+	}
+	assigned[c.start(t, 1)[0]] = first
+	d.clk.until(t, "the Nodes to be back", 0, func() bool {
+		return !slices.ContainsFunc(c.nodes, func(n *node) bool { return len(d.tap.since(mark, of(n.id(), isHello))) == 0 || n.degraded("detached") })
+	})
+	d.clk.holds(t, "every Node to run what the plan gave it", time.Minute, func() bool {
+		return !slices.ContainsFunc(c.nodes, func(n *node) bool { return d.view(t, n.id()).Status.ActiveDigest != assigned[n] })
+	})
+	if v := c.reaches(t, second, "complete"); v.Nodes != 2 || !serve(c.nodes, "r2") {
+		t.Errorf("the Rollout planned with %d Nodes, want 2 and in the end every Node on its Revision", v.Nodes)
 	}
 	l.stop()
 	c.stop(t)

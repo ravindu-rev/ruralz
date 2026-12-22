@@ -261,7 +261,7 @@ type trustView struct {
 	NextAnchorSet json.RawMessage `json:"nextAnchorSet"`
 	ActiveKeyID   string          `json:"activeKeyId"`
 	OnlineKeys    []struct {
-		KeyID string `json:"keyId"`
+		signed.OnlineKey
 		State string `json:"state"`
 	} `json:"onlineKeys"`
 }
@@ -285,19 +285,29 @@ func (d *deployment) anchor(t *testing.T, changes ...func(*signed.UnsignedAnchor
 		next = v.NextAnchorSet
 		return len(next) > 0 && len(v.OnlineKeys) > 0
 	})
-	for _, change := range changes {
-		var set signed.UnsignedAnchorSet
-		err := json.Unmarshal(next, &set)
-		if err == nil {
-			change(&set)
-			next, err = json.Marshal(set)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 	d.clk.walk(time.Second)
-	d.staff.sec.call(t, http.MethodPost, "/api/v1/trust/anchor-sets", readFile(t, d.rootSigns(t, next)), nil)
+	d.staff.sec.call(t, http.MethodPost, "/api/v1/trust/anchor-sets", readFile(t, d.rootSigns(t, amend(t, next, changes...))), nil)
+}
+
+// amend makes changes to an anchor set that waits for its signature; without
+// any, the root signs the file as it is.
+func amend(t *testing.T, unsigned []byte, changes ...func(*signed.UnsignedAnchorSet)) []byte {
+	t.Helper()
+	if len(changes) == 0 {
+		return unsigned
+	}
+	var set signed.UnsignedAnchorSet
+	if err := json.Unmarshal(unsigned, &set); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range changes {
+		change(&set)
+	}
+	amended, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return amended
 }
 
 // rootSigns has the holder of the trust root sign an object on its offline
