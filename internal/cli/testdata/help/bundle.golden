@@ -1,6 +1,6 @@
 Usage: ruralz bundle <verb> [ARGS] [FLAGS]
 
-Validate, render, diff, build, import, export and audit Bundles.
+Validate, render, diff, build, push, import, export and audit Bundles.
 
 Verbs:
   audit     Security and best-practice findings
@@ -8,6 +8,7 @@ Verbs:
   diff      Compare FROM with TO
   export    OpenAPI 3.x, Postman collection or DOT graph of a Bundle
   import    Routes and Upstreams from OpenAPI 3.x
+  push      Send source to Ruralz Control, or a signed Revision to OCI
   render    Render one Environment's one-file Bundle
   validate  Offline validation, source-mapped diagnostics
 

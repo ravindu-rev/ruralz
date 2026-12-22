@@ -620,7 +620,7 @@ func TestVerifyReferrersOversizedAndTampered(t *testing.T) {
 	good := k.Sign(t, mustStatement(t, md.Digest, nil), nil)
 
 	// A bundle over the size bound fails as a referrer, never fetched.
-	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(emptyConfig))
+	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(EmptyConfig))
 	if err != nil {
 		t.Fatal(err)
 	}

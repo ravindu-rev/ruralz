@@ -31,7 +31,7 @@ type testLayer struct {
 // its manifest's descriptor.
 func pushArtifact(ctx context.Context, t *testing.T, r *Repository, artifactType string, layers ...testLayer) Descriptor {
 	t.Helper()
-	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(emptyConfig))
+	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(EmptyConfig))
 	if err != nil {
 		t.Fatal(err)
 	}

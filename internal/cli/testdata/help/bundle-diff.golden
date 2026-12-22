@@ -4,14 +4,16 @@ Compare FROM with TO.
 
 FROM and TO are each a Bundle directory, a rendered Bundle file, a saved
 ruralz node dump file, an admin URL such as https://node-a.example:9901 whose
-/config/dump is read, or - for standard input (one side at most). Both sides run
-through the configuration pipeline and compare as validated states. --from-env
-and --to-env stand in for --env on one side. Exits 0 without changes, 1 with
-changes and 2 for errors. Revision sources (rev-<12 hex>, sha256:<64 hex>,
-oci://) are Planned (M2).
+/config/dump is read, an OCI Revision as oci://REPOSITORY@sha256:<64 hex>,
+verified under the revisions policy of --trust-policy-file, or - for standard
+input (one side at most). Both sides run through the configuration pipeline and
+compare as validated states. --from-env and --to-env stand in for --env on one
+side; on an OCI Revision they name the Environment its signature must bind.
+Exits 0 without changes, 1 with changes and 2 for errors. Revision sources
+(rev-<12 hex>, sha256:<64 hex>) are Planned (M2).
 
 Arguments:
-  FROM  Bundle directory or file, saved dump, admin URL, or -
+  FROM  Bundle directory or file, saved dump, admin URL, OCI Revision, or -
   TO    Same forms as FROM
 
 Flags:
@@ -27,8 +29,10 @@ Flags:
   --from-env NAME               Environment of FROM, in place of --env
   --help                        Print this help
   --output text|json            Output format (text or json, default text)
+  --registry-auth-file PATH     Registry credentials in the container credential file format, in place of the standard file
   --timeout DURATION            Deadline of each admin call that does not stream (default 5m; 0 means none)
   --to-admin-token-file PATH    Operator admin token file for TO (default --admin-token-file)
   --to-client-cert PATH         Client certificate for TO (default --client-cert)
   --to-client-key PATH          Key of --to-client-cert (default --client-key)
   --to-env NAME                 Environment of TO, in place of --env
+  --trust-policy-file PATH      Trust policy file in the RURALZ_TRUST_POLICY_FILE form (default RURALZ_TRUST_POLICY_FILE)

@@ -33,12 +33,12 @@ func TestSpecsAreValid(t *testing.T) {
 		got = append(got, row{s.Name(), s.Summary, s.Planned})
 	}
 	want := []row{
-		{"bundle", "Validate, render, diff, build, import, export and audit Bundles", ""},
+		{"bundle", "Validate, render, diff, build, push, import, export and audit Bundles", ""},
 		{"bundle validate", "Offline validation, source-mapped diagnostics", ""},
 		{"bundle render", "Render one Environment's one-file Bundle", ""},
 		{"bundle diff", "Compare FROM with TO", ""},
 		{"bundle build", "Build a Revision, print its digest", ""},
-		{"bundle push", "Send source to Ruralz Control, or a signed Revision to OCI", "M2"},
+		{"bundle push", "Send source to Ruralz Control, or a signed Revision to OCI", ""},
 		{"bundle import", "Routes and Upstreams from OpenAPI 3.x", ""},
 		{"bundle export", "OpenAPI 3.x, Postman collection or DOT graph of a Bundle", ""},
 		{"bundle audit", "Security and best-practice findings", ""},
@@ -48,8 +48,8 @@ func TestSpecsAreValid(t *testing.T) {
 	}
 }
 
-// TestArguments: validate, render and build take an optional DIR, "." by
-// default, that may be a file or "-"; diff takes FROM and TO; import
+// TestArguments: validate, render, build and push take an optional DIR, "."
+// by default, that may be a file or "-"; diff takes FROM and TO; import
 // FORMAT and FILE; export FORMAT and an optional DIR; audit an optional
 // DIR.
 func TestArguments(t *testing.T) {
@@ -77,7 +77,7 @@ func TestArguments(t *testing.T) {
 			t.Errorf("%s args = %+v, want %+v", tc.spec.Name(), got, tc.want)
 		}
 	}
-	for _, s := range []command.Spec{ValidateSpec(Options{}), RenderSpec(Options{}), BuildSpec(Options{})} {
+	for _, s := range []command.Spec{ValidateSpec(Options{}), RenderSpec(Options{}), BuildSpec(Options{}), PushSpec(Options{})} {
 		if len(s.Args) != 1 || s.Args[0].Name != "DIR" || !s.Args[0].Optional || s.Args[0].Default != "." ||
 			s.Args[0].Complete != command.CompleteFile {
 			t.Errorf("%s args = %+v, want one optional DIR defaulting to . that completes files", s.Name(), s.Args)
@@ -132,13 +132,25 @@ func TestFlags(t *testing.T) {
 			{"from-client-key", ""},
 			{"from-env", ""},
 			{"output", "text"},
+			{"registry-auth-file", ""},
 			{"timeout", "5m"},
 			{"to-admin-token-file", ""},
 			{"to-client-cert", ""},
 			{"to-client-key", ""},
 			{"to-env", ""},
+			{"trust-policy-file", ""},
 		}},
 		{BuildSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"offline", ""}, {"output", "text"}, {"output-file", ""}, {"registry-auth-file", ""}, {"trust-policy-file", ""}}},
+		{PushSpec(Options{}), []flag{
+			{"env", ""},
+			{"environments", ""},
+			{"key", ""},
+			{"oci", ""},
+			{"output", "text"},
+			{"registry-auth-file", ""},
+			{"signing-config", ""},
+			{"trust-policy-file", ""},
+		}},
 		{ImportSpec(Options{}), []flag{{"output-dir", ""}, {"server", ""}}},
 		{ExportSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"output", "yaml"}, {"output-file", ""}, {"route", ""}}},
 		{AuditSpec(Options{}), []flag{{"env", ""}, {"environments", ""}, {"output", "text"}}},
@@ -165,27 +177,20 @@ func TestFlags(t *testing.T) {
 	}
 }
 
-// TestPlannedVerbs: push exits 2 naming M2 and stays out of help and
-// completion; the runnable verbs, import, export and audit among them,
-// are in both.
-func TestPlannedVerbs(t *testing.T) {
-	r := execute(t, Options{}, nil, "bundle", "push", "--env", "prod")
-	r.want(t, "bundle push", command.ExitNoResult, "", "ruralz bundle push is Planned (M2) and not in this build\n")
-	r = execute(t, Options{}, nil, "bundle", "--help")
-	if strings.Contains(r.stdout, "  push ") {
-		t.Errorf("bundle help lists Planned push:\n%s", r.stdout)
-	}
-	for _, verb := range []string{"audit", "build", "diff", "export", "import", "render", "validate"} {
+// TestVerbs: the noun's help and completion list every verb.
+func TestVerbs(t *testing.T) {
+	verbs := []string{"audit", "build", "diff", "export", "import", "push", "render", "validate"}
+	r := execute(t, Options{}, nil, "bundle", "--help")
+	want := []string{"bundle"}
+	for _, verb := range verbs {
 		if !strings.Contains(r.stdout, "  "+verb+" ") {
 			t.Errorf("bundle help lacks %s:\n%s", verb, r.stdout)
 		}
+		want = append(want, "bundle "+verb)
 	}
 	var paths []string
 	for _, e := range completion.Entries(Specs(Options{})) {
 		paths = append(paths, strings.Join(e.Path, " "))
-	}
-	want := []string{
-		"bundle", "bundle audit", "bundle build", "bundle diff", "bundle export", "bundle import", "bundle render", "bundle validate",
 	}
 	if !slices.Equal(paths, want) {
 		t.Errorf("completion entries = %q, want %q", paths, want)
@@ -209,7 +214,12 @@ func TestHelp(t *testing.T) {
 		}},
 		{[]string{"bundle", "diff", "--help"}, []string{
 			"Usage: ruralz bundle diff FROM TO [FLAGS]", "Compare FROM with TO.", "Planned (M2)", "--from-env NAME", "--to-env NAME",
+			"oci://REPOSITORY@sha256:<64 hex>", "--trust-policy-file PATH", "--registry-auth-file PATH",
 			"--from-admin-token-file PATH", "--to-client-key PATH", "--timeout DURATION", "(default 5m; 0 means none)",
+		}},
+		{[]string{"bundle", "push", "--help"}, []string{
+			"Usage: ruralz bundle push [DIR] [FLAGS]", "Send source to Ruralz Control, or a signed Revision to OCI.", "--oci REFERENCE",
+			"--key PATH", "--signing-config PATH", "--trust-policy-file PATH", "SIGSTORE_ID_TOKEN", "Planned (M2)",
 		}},
 		{[]string{"bundle", "build", "--help"}, []string{
 			"Usage: ruralz bundle build [DIR] [FLAGS]", "Build a Revision, print its digest.", "--offline",

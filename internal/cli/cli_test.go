@@ -105,6 +105,7 @@ func runnablePaths() [][]string {
 		{"bundle", "diff"},
 		{"bundle", "export"},
 		{"bundle", "import"},
+		{"bundle", "push"},
 		{"bundle", "render"},
 		{"bundle", "validate"},
 		{"completion"},

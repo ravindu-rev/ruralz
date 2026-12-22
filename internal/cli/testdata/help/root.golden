@@ -6,6 +6,7 @@ Commands:
   bundle diff       Compare FROM with TO
   bundle export     OpenAPI 3.x, Postman collection or DOT graph of a Bundle
   bundle import     Routes and Upstreams from OpenAPI 3.x
+  bundle push       Send source to Ruralz Control, or a signed Revision to OCI
   bundle render     Render one Environment's one-file Bundle
   bundle validate   Offline validation, source-mapped diagnostics
   completion        Shell completion script

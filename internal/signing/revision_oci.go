@@ -70,6 +70,10 @@ type PullOptions struct {
 	Verifier *SigstoreVerifier
 	// Environment is the Node's Environment, which a signature must bind.
 	Environment string
+	// AnyEnvironment takes a Revision whatever Environment its signatures
+	// bind, or none, as a reader that serves no Environment does (ruralz
+	// bundle diff): Environment and Mark are then not read.
+	AnyEnvironment bool
 	// Mark is the Node's high-water mark of Environment.
 	Mark Mark
 	// MaxContentBytes bounds the Revision's content; zero or more than
@@ -86,20 +90,24 @@ type PulledRevision struct {
 	// Content is the Revision's ruralz.canonical.v1 bytes, which hash to
 	// Revision.
 	Content []byte
-	// Binding is what the signature bound, nil without a Verifier.
+	// Binding is what the signature bound, nil without a Verifier and under
+	// AnyEnvironment.
 	Binding *Binding
+	// Signatures are the signatures that verified, none without a Verifier;
+	// Bindings returns what they bind.
+	Signatures []Signature
 }
 
 // PullRevision pulls the OCI Revision whose manifest is m from repo,
 // within FetchTimeout: the manifest, checked against RevisionLayer's
 // layout; its signatures under o.Verifier, bound to o.Environment above
-// o.Mark (BindRevision); then the layer, by digest, within
-// MaxContentBytes. Nothing of the content is read before the signature
-// passes. A layout or content that does not match is RZ-CFG-027 and a
-// signature that does not pass RZ-CFG-033, each deterministic; a registry
-// that cannot answer (ErrUnavailable, ErrDenied, ErrNotFound) or the time
-// budget passing (ErrTimeout) carries no RZ code, so the caller polls
-// again.
+// o.Mark (BindRevision) unless o.AnyEnvironment; then the layer, by
+// digest, within MaxContentBytes. Nothing of the content is read before
+// the signature passes. A layout or content that does not match is
+// RZ-CFG-027 and a signature that does not pass RZ-CFG-033, each
+// deterministic; a registry that cannot answer (ErrUnavailable, ErrDenied,
+// ErrNotFound) or the time budget passing (ErrTimeout) carries no RZ code,
+// so the caller polls again.
 func PullRevision(ctx context.Context, repo *Repository, m Descriptor, o PullOptions) (*PulledRevision, error) {
 	limit := o.MaxContentBytes
 	if limit <= 0 || limit > MaxArtifactBytes {
@@ -127,11 +135,14 @@ func PullRevision(ctx context.Context, repo *Repository, m Descriptor, o PullOpt
 			if err != nil {
 				return err
 			}
-			b, err := BindRevision(res.Valid, o.Environment, o.Mark, m.Digest)
-			if err != nil {
-				return err
+			p.Signatures = res.Valid
+			if !o.AnyEnvironment {
+				b, err := BindRevision(res.Valid, o.Environment, o.Mark, m.Digest)
+				if err != nil {
+					return err
+				}
+				p.Binding = &b
 			}
-			p.Binding = &b
 		}
 		content, err := repo.FetchBlob(ctx, layer, limit)
 		if err != nil {

@@ -45,28 +45,44 @@ func (b *bundleFlags) envSource() loader.Source {
 	return loader.Source{Path: b.environments}
 }
 
-// check refuses an empty --environments, and checks --env with
-// checkEnvFlag.
+// check refuses an empty --environments or --env, and --env without
+// --environments.
 func (b *bundleFlags) check() error {
+	if err := b.checkEnvironmentsFlag(); err != nil {
+		return err
+	}
+	if err := b.checkEnvName("env", b.env); err != nil {
+		return err
+	}
+	if b.f.IsSet("env") {
+		return b.needEnvironments("--env")
+	}
+	return nil
+}
+
+// checkEnvironmentsFlag refuses an empty --environments.
+func (b *bundleFlags) checkEnvironmentsFlag() error {
 	if b.f.IsSet("environments") && b.environments == "" {
 		return command.Usagef("--environments needs a file")
 	}
-	return b.checkEnvFlag("env", b.env)
+	return nil
 }
 
-// checkEnvFlag refuses the Environment flag name when it is given empty,
-// or without --environments: the Environment's overlay and variables come
-// from that file, since fetching Environments from Ruralz Control is
-// Planned (M2).
-func (b *bundleFlags) checkEnvFlag(name, value string) error {
-	if !b.f.IsSet(name) {
-		return nil
-	}
-	if value == "" {
+// checkEnvName refuses the Environment flag name when it is given empty.
+func (b *bundleFlags) checkEnvName(name, value string) error {
+	if b.f.IsSet(name) && value == "" {
 		return command.Usagef("--%s needs an Environment name", name)
 	}
+	return nil
+}
+
+// needEnvironments refuses flag, such as "--env", which renders a Bundle
+// for an Environment, without --environments: the Environment's overlay
+// and variables come from that file, since fetching Environments from
+// Ruralz Control is Planned (M2).
+func (b *bundleFlags) needEnvironments(flag string) error {
 	if b.environments == "" {
-		return command.Usagef("--%s needs --environments: fetching Environments from Ruralz Control is Planned (M2)", name)
+		return command.Usagef("%s needs --environments: fetching Environments from Ruralz Control is Planned (M2)", flag)
 	}
 	return nil
 }

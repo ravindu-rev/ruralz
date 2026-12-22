@@ -157,15 +157,14 @@ func TestDiffEnvironmentRules(t *testing.T) {
 }
 
 // TestDiffRevisionSources: a bare rev-<12 hex> or sha256:<64 hex> is a
-// Revision and an oci:// source an OCI Revision, each Planned (M2), exit
-// 2; anything else is a path, so ./rev-<12 hex> names a directory.
+// Revision, Planned (M2), exit 2; anything else is a path, so
+// ./rev-<12 hex> names a directory.
 func TestDiffRevisionSources(t *testing.T) {
 	dir := writeBundle(t, simpleBundle())
 	digest := "sha256:68f782530463d5c1f0e2b9a7c4d8e6f1a3b5c7d9e0f2a4b6c8d0e2f4a6b8c0d2"
 	for _, tc := range []struct{ from, msg string }{
 		{"rev-162af81f5de4", "FROM rev-162af81f5de4: a Revision source is Planned (M2) and not in this build"},
 		{digest, "FROM " + digest + ": a Revision source is Planned (M2) and not in this build"},
-		{"oci://registry.example/shop@" + digest, "FROM oci://registry.example/shop@" + digest + ": an OCI Revision source is Planned (M2) and not in this build"},
 	} {
 		run(t, "bundle", "diff", tc.from, dir).want(t, tc.from, command.ExitNoResult, "", "ruralz bundle diff: "+tc.msg+"\n")
 	}

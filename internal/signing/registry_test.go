@@ -67,7 +67,7 @@ func credsFor(t *testing.T, host string, c Credential) *Credentials {
 // manifest's and the layer's descriptors.
 func artifact(ctx context.Context, t *testing.T, r *Repository, tag string, layer []byte) (Descriptor, Descriptor) {
 	t.Helper()
-	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(emptyConfig))
+	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(EmptyConfig))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestNewRepositoryRefuses(t *testing.T) {
 // pushReferrer pushes a manifest of artifactType whose subject is subject.
 func pushReferrer(ctx context.Context, t *testing.T, r *Repository, subject Descriptor, artifactType, note string) Descriptor {
 	t.Helper()
-	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(emptyConfig))
+	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(EmptyConfig))
 	if err != nil {
 		t.Fatal(err)
 	}

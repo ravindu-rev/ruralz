@@ -78,6 +78,18 @@ func TestDiagnosticLines(t *testing.T) {
 	if got := diagnosticLines(nil, "", true); len(got) != 0 {
 		t.Errorf("diagnosticLines(nil) = %q", got)
 	}
+
+	// A message that quotes a registry's answer cannot drive a terminal or
+	// reorder the line; the colors around the severity stay.
+	hostile := diag.List{{
+		Code: "RZ-CFG-033", Severity: diag.SeverityError, Location: diag.Location{File: "a.yaml"},
+		Message: "registry said \x1b[2K\x9b1A\u202egone",
+	}}
+	got = string(diagnosticLines(hostile, "from: ", true))
+	want = "from: a.yaml " + ansiRed + "error" + ansiReset + " RZ-CFG-033: registry said \uFFFD[2K\uFFFD1A\uFFFDgone\n"
+	if got != want {
+		t.Errorf("diagnosticLines = %q, want %q", got, want)
+	}
 }
 
 // TestSideDiagnosticsJSON: the diagnostics of both sides form one array of

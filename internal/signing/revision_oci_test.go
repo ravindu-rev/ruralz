@@ -44,7 +44,7 @@ func revisionManifest(t *testing.T, cfg, layer Descriptor, edit func(*referrerMa
 // edited by edit, and returns the manifest's descriptor.
 func pushRevision(ctx context.Context, t *testing.T, r *Repository, tag string, content []byte, edit func(*referrerManifest)) Descriptor {
 	t.Helper()
-	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(emptyConfig))
+	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(EmptyConfig))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func signRevision(ctx context.Context, t *testing.T, r *Repository, k *signingte
 }
 
 func TestRevisionLayer(t *testing.T) {
-	cfg := Descriptor{MediaType: MediaTypeEmpty, Digest: revision.Sum([]byte(emptyConfig)), Size: 2}
+	cfg := Descriptor{MediaType: MediaTypeEmpty, Digest: revision.Sum([]byte(EmptyConfig)), Size: 2}
 	content := []byte(`{"format":"ruralz.canonical.v1"}`)
 	layer := Descriptor{MediaType: MediaTypeCanonical, Digest: revision.Sum(content), Size: int64(len(content))}
 	tests := []struct {
@@ -146,6 +146,15 @@ func TestPullRevision(t *testing.T) {
 			t.Fatalf("PullRevision = %+v, %v", p, err)
 		}
 	})
+	t.Run("whatever Environment it is signed for", func(t *testing.T) {
+		p, err := PullRevision(ctx, r, signed, PullOptions{Verifier: v, AnyEnvironment: true})
+		if err != nil || p.Binding != nil || string(p.Content) != string(content) {
+			t.Fatalf("PullRevision = %+v, %v", p, err)
+		}
+		if b := Bindings(p.Signatures); len(b) != 1 || b[0].Environment != "prod" || b[0].Sequence != 3 {
+			t.Fatalf("the signatures bind %+v, want prod at 3", b)
+		}
+	})
 	refusals := []struct {
 		name string
 		m    func(t *testing.T) Descriptor
@@ -155,6 +164,12 @@ func TestPullRevision(t *testing.T) {
 	}{
 		{
 			name: "unsigned", code: CodeSignature, is: ErrUnsigned, o: PullOptions{Verifier: v, Environment: "prod"},
+			m: func(t *testing.T) Descriptor {
+				return pushRevision(ctx, t, r, "unsigned", []byte(`{"format":"ruralz.canonical.v1","n":2}`), nil)
+			},
+		},
+		{
+			name: "unsigned, whatever the Environment", code: CodeSignature, is: ErrUnsigned, o: PullOptions{Verifier: v, AnyEnvironment: true},
 			m: func(t *testing.T) Descriptor {
 				return pushRevision(ctx, t, r, "unsigned", []byte(`{"format":"ruralz.canonical.v1","n":2}`), nil)
 			},

@@ -532,7 +532,7 @@ One team's internal APIs in one Region, Planned (M2) for OCI pull.
 | Component | Count and placement | Notes |
 |---|---|---|
 | Nodes | Four VMs, two per zone, systemd (T5); peak CPU at most 40% each (target) | Last-Known-Good on local disk |
-| Configuration | CI: `ruralz bundle validate`, `ruralz bundle build` and `ruralz bundle push --oci <registry>/<repository>`, Sigstore-signed, each with `--env prod --environments control/environments.yaml`, which push needs to render without Ruralz Control | Nodes poll with jitter, pull by digest, verify offline |
+| Configuration | CI: `ruralz bundle validate`, `ruralz bundle build` and `ruralz bundle push --oci <registry>/<repository>:<tag>`, Sigstore-signed, each with `--env prod --environments control/environments.yaml`, which push needs to render without Ruralz Control | Nodes poll with jitter, pull by digest, verify offline |
 | State Store | `redis` primary and replica across zones | Rate Limits exact per Cell |
 | Load balancer | L4 on 8080 and 8443, `/readyz` checks on 9901 | TLS passthrough |
 
