@@ -40,10 +40,7 @@ func TestT3(t *testing.T) {
 		return
 	}
 	r := newRig(t, set, 3*time.Hour)
-	cell, err := r.AddNetwork("cell")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cell := r.network(t, "cell")
 	up := r.upstream(t, cell, "shop")
 	f := newForge(t, r, cell.Addr())
 	g := newRegistry(t, r, cell)

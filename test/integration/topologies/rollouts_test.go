@@ -94,9 +94,10 @@ type promotion struct {
 	Needs  int    `json:"needs"`
 }
 
-// The states of a promotion that somebody acts on.
+// The states of a promotion that has not reached its Clusters.
 const (
 	awaitingApproval = "awaiting-approval"
+	queued           = "queued"
 	rejected         = "rejected"
 	stopped          = "stopped"
 )

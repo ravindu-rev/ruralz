@@ -8,9 +8,11 @@ package topologies_test
 import (
 	"cmp"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -35,25 +37,26 @@ type deployment struct {
 	r    *rig
 	name string
 	net  *topology.Network
-	// config is the process configuration every replica carries.
-	config   string
-	replicas []*topology.Replica
-	root     *trustRoot
+	// tools is the network of the forge and the registry, where its replicas
+	// reach them, nil for their own.
+	tools *topology.Network
+	// config is the process configuration every replica carries, and kek the
+	// file with the key-encryption key that it names.
+	config, kek string
+	replicas    []*topology.Replica
+	root        *trustRoot
 	// admin and security are the first people: a global admin and a global
 	// security-admin.
 	admin, security *person
 }
 
-// trustRoot is the offline key that signs what a deployment may sign with.
-type trustRoot struct{ publicFile, privateFile string }
+// keyPair is a key in the files that openssl writes: the private half, which
+// its holder keeps to themself, and the public one.
+type keyPair struct{ publicFile, privateFile string }
 
-// newTrustRoot makes a trust root, as its holder does with openssl.
-func newTrustRoot(t *testing.T, r *rig, name string) *trustRoot {
+// newKeyPair writes the files of a key under name.
+func newKeyPair(t *testing.T, r *rig, name string, key interface{ Public() crypto.PublicKey }) keyPair {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	private, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
@@ -62,10 +65,23 @@ func newTrustRoot(t *testing.T, r *rig, name string) *trustRoot {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &trustRoot{
-		privateFile: r.file(t, name+"/offline/trust-root.key", r.WithCanary(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}))),
-		publicFile:  r.file(t, name+"/trust-root.pem", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public})),
+	return keyPair{
+		privateFile: r.file(t, name+".key", r.WithCanary(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}))),
+		publicFile:  r.file(t, name+".pem", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public})),
 	}
+}
+
+// trustRoot is the offline key that signs what a deployment may sign with.
+type trustRoot struct{ keyPair }
+
+// newTrustRoot makes a trust root, as its holder does.
+func newTrustRoot(t *testing.T, r *rig, name string) *trustRoot {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &trustRoot{newKeyPair(t, r, name+"/trust-root", key)}
 }
 
 // file writes a file that a process or a command reads.
@@ -84,14 +100,22 @@ func (r *rig) file(t *testing.T, name string, data []byte) string {
 func newDeployment(t *testing.T, r *rig, name string, n *topology.Network, settings string) *deployment {
 	t.Helper()
 	d := &deployment{r: r, name: name, net: n, root: newTrustRoot(t, r, name)}
-	kek := make([]byte, 16)
-	if _, err := rand.Read(kek); err != nil {
+	d.configured(t, settings)
+	return d
+}
+
+// configured gives the deployment a key-encryption key and its process
+// configuration: the keys every deployment has, and settings.
+func (d *deployment) configured(t *testing.T, settings string) {
+	t.Helper()
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
 		t.Fatal(err)
 	}
-	text := hex.EncodeToString(kek) // the 32 bytes the key is
-	r.Secret(name+"'s key-encryption key", text)
-	d.config = fmt.Sprintf("keyEncryptionKeyFile: %s\ntrust:\n  rootKeyFile: %s\n%s", r.file(t, name+"/key-encryption-key", []byte(text)), d.root.publicFile, settings)
-	return d
+	text := hex.EncodeToString(key) // the 32 bytes the key is
+	d.r.Secret(d.name+"'s key-encryption key", text)
+	d.kek = d.r.file(t, d.name+"/key-encryption-key", []byte(text))
+	d.config = fmt.Sprintf("keyEncryptionKeyFile: %s\ntrust:\n  rootKeyFile: %s\n%s", d.kek, d.root.publicFile, settings)
 }
 
 // serving returns a replica that runs, the first one when none does.
@@ -112,6 +136,11 @@ func (d *deployment) replica(t *testing.T, first bool) *topology.Replica {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.tools != nil {
+		if err := h.Reach(d.tools); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r, err := d.r.AddReplica(topology.ReplicaOptions{Host: h, Config: []byte(d.config), Advertise: first})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +149,8 @@ func (d *deployment) replica(t *testing.T, first bool) *topology.Replica {
 	return r
 }
 
-// serve starts a replica and waits until it is ready.
+// serve starts a replica and waits until it is ready, and has the
+// certificate that a leader issues it for its REST API.
 func (d *deployment) serve(t *testing.T, r *topology.Replica) {
 	t.Helper()
 	if err := r.Start(t.Context()); err != nil {
@@ -129,6 +159,44 @@ func (d *deployment) serve(t *testing.T, r *topology.Replica) {
 	if err := r.WaitReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	d.r.until(t, realTime, r.Name()+" serves its REST API", func() error {
+		_, err := d.ask(t.Context(), call{method: http.MethodGet, path: "/api/v1/nodes", want: http.StatusUnauthorized, from: r}, nil)
+		return err
+	})
+}
+
+// reconfigure gives the deployment another process configuration, which each
+// replica that runs applies by itself.
+func (d *deployment) reconfigure(t *testing.T, config string) {
+	t.Helper()
+	d.config = config
+	sum := sha256.Sum256([]byte(config))
+	for _, r := range d.replicas {
+		if err := r.SetConfig([]byte(config)); err != nil {
+			t.Fatal(err)
+		}
+		d.r.until(t, realTime, r.Name()+" applies its changed process configuration", func() error {
+			m, err := metrics(t.Context(), r)
+			if err == nil {
+				_, err = gauge(m, "ruralz_control_config_info", "digest", "sha256:"+hex.EncodeToString(sum[:]))
+			}
+			return err
+		})
+	}
+}
+
+// on runs a ruralz command on the host of a replica, with the settings of
+// its process, and fails the test unless it exits with want.
+func (d *deployment) on(t *testing.T, r *topology.Replica, want int, args ...string) topology.CommandResult {
+	t.Helper()
+	res, err := d.r.Ruralz(t.Context(), topology.Command{Args: args, Host: r.Host(), Env: r.Env()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Code != want {
+		t.Fatalf("%v; want exit code %d", res, want)
+	}
+	return res
 }
 
 // first starts the deployment: ruralz control serve on an empty Control
@@ -175,16 +243,19 @@ func (d *deployment) anchor(t *testing.T) {
 		Next json.RawMessage `json:"nextAnchorSet"`
 	}
 	d.do(t, call{method: http.MethodGet, path: "/api/v1/trust", as: d.security}, &trust)
-	signed := d.root.sign(t, d.r, d.name+"/anchor-set", trust.Next)
-	d.do(t, call{method: http.MethodPost, path: "/api/v1/trust/anchor-sets", as: d.security, stepUp: true, in: signed, want: http.StatusCreated}, nil)
+	b, err := os.ReadFile(d.root.sign(t, d.r, d.name+"/anchor-set", trust.Next))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.do(t, call{method: http.MethodPost, path: "/api/v1/trust/anchor-sets", as: d.security, stepUp: true, in: b, want: http.StatusCreated}, nil)
 }
 
 // sign has the holder of the trust root sign the object, and returns the
-// file with what ruralz trust sign wrote.
-func (k *trustRoot) sign(t *testing.T, r *rig, name string, object []byte) []byte {
+// file that ruralz trust sign wrote.
+func (k *trustRoot) sign(t *testing.T, r *rig, name string, object []byte) string {
 	t.Helper()
 	unsigned := r.file(t, name+".json", object)
-	signed := unsigned + ".signed"
+	signed := strings.TrimSuffix(unsigned, ".json") + ".signed"
 	res, err := r.Ruralz(t.Context(), topology.Command{Args: []string{"trust", "sign", unsigned, "--root-key-file", k.privateFile, "--output-file", signed}})
 	if err != nil {
 		t.Fatal(err)
@@ -192,11 +263,7 @@ func (k *trustRoot) sign(t *testing.T, r *rig, name string, object []byte) []byt
 	if res.Code != 0 {
 		t.Fatal(res)
 	}
-	b, err := os.ReadFile(signed) //nolint:gosec // G304: what the command just wrote.
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
+	return signed
 }
 
 // join adds a replica: the admin gets it a join token, ruralz control join
@@ -213,16 +280,7 @@ func (d *deployment) join(t *testing.T) *topology.Replica {
 	}, &minted)
 	r := d.replica(t, false)
 	token := d.r.file(t, fmt.Sprintf("%s/%s-join-token", d.name, r.Name()), []byte(minted.Token+"\n"))
-	res, err := d.r.Ruralz(t.Context(), topology.Command{
-		Args: []string{"control", "join", "--data-dir", r.DataDir(), "--peer", minted.Peer, "--advertise", r.PeerAddr(), "--join-token-file", token},
-		Host: r.Host(), Env: r.Env(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Code != 0 {
-		t.Fatal(res)
-	}
+	res := d.on(t, r, 0, "control", "join", "--data-dir", r.DataDir(), "--peer", minted.Peer, "--advertise", r.PeerAddr(), "--join-token-file", token)
 	contains(t, "ruralz control join", res.Stdout, "joined as")
 	d.serve(t, r)
 	return r

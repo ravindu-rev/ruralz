@@ -8,7 +8,6 @@ package topologies_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -53,14 +52,8 @@ func TestT6Mirror(t *testing.T) {
 		return
 	}
 	r := newRig(t, set, 0)
-	center, err := r.AddNetwork("center")
-	if err != nil {
-		t.Fatal(err)
-	}
-	site, err := r.AddNetwork("site")
-	if err != nil {
-		t.Fatal(err)
-	}
+	center := r.network(t, "center")
+	site := r.network(t, "site")
 	up := r.upstream(t, site, "shop")
 	origin, mirror := newRegistry(t, r, center), newRegistry(t, r, site)
 	r.StartStateStore("site", topology.StateStoreOptions{})
@@ -315,10 +308,7 @@ func TestT6Detached(t *testing.T) {
 	// commands after it still take the certificate of the API, which was
 	// issued before.
 	r := newRig(t, set, 20*time.Hour)
-	office, err := r.AddNetwork("office")
-	if err != nil {
-		t.Fatal(err)
-	}
+	office := r.network(t, "office")
 	f := newForge(t, r, office.Addr())
 	d := newDeployment(t, r, "control", office, f.settings(t, "shop.git"))
 	repo := f.repository(d, "shop.git", "main")
@@ -341,10 +331,7 @@ func TestT6Detached(t *testing.T) {
 	}
 	join := func(t *testing.T, name string, nodes int, store string) *edgeSite {
 		t.Helper()
-		n, err := r.AddNetwork(name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		n := r.network(t, name)
 		uplink, err := n.StartBalancer(topology.PortStream, d.replicas[0].StreamAddr())
 		if err != nil {
 			t.Fatal(err)
@@ -457,16 +444,7 @@ func TestT6Detached(t *testing.T) {
 	step(t, "a credential is revoked", func(t *testing.T) {
 		r.answers(t, lost, "3", nodes...)
 		d.revokes(t, lost, "a till was stolen", large.cluster, small.cluster)
-		for _, n := range nodes {
-			r.until(t, realTime, n.Name()+" refuses the revoked API key", func() error {
-				a, err := r.get(t.Context(), "http://"+n.Host().Port(httpPort)+ordersPath, lost)
-				if err == nil && a.status != http.StatusUnauthorized {
-					err = fmt.Errorf("it answers %d", a.status)
-				}
-				return err
-			})
-		}
-		r.refuses(t, lost, revokedCode, nodes...)
+		r.revoked(t, lost, nodes...)
 		r.answers(t, key, "3", nodes...)
 	})
 
@@ -528,17 +506,8 @@ func TestT6Detached(t *testing.T) {
 		}
 		goes(t, false, large.uplink, small.uplink)
 
-		// Each Node has to enroll again, and the token it was given has
-		// enrolled it once. It says so, and serves.
-		for _, n := range nodes {
-			r.until(t, fast, n.Name()+" asks for a new Enrollment token", func() error {
-				stdout, _ := n.Process().Output()
-				if !strings.Contains(string(stdout), "the Enrollment token already enrolled this Node") {
-					return errors.New("it does not")
-				}
-				return nil
-			})
-		}
+		// Each Node has to enroll again, and says so.
+		r.asksForToken(t, nodes...)
 		list := d.admin.runs(t, "node", "list")
 		for _, n := range nodes {
 			if !regexp.MustCompile(before[n] + ` .* expired `).MatchString(list) {

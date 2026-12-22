@@ -66,6 +66,17 @@ func newRig(t *testing.T, set binaries.Set, behind time.Duration) *rig {
 	return r
 }
 
+// network adds a network, which nothing joins to the others but what the
+// test puts between them.
+func (r *rig) network(t *testing.T, name string) *topology.Network {
+	t.Helper()
+	n, err := r.AddNetwork(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // pacer moves the topology's clock.
 type pacer struct {
 	topo *topology.Topology
@@ -176,6 +187,19 @@ func (r *rig) leaps(t *testing.T, d time.Duration) {
 	if err := r.Advance(t.Context(), d); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// catchesUp runs the clock until it shows real time again: what ruralz
+// itself stamps, as when it restores a backup, is real time, and no replica
+// may find that in its future.
+func (r *rig) catchesUp(t *testing.T) {
+	t.Helper()
+	r.until(t, fast, "the clock has caught up with real time", func() error {
+		if behind := time.Since(r.Now()); behind > 0 {
+			return fmt.Errorf("it is %s behind", behind)
+		}
+		return nil
+	})
 }
 
 // answer is what a server answered.

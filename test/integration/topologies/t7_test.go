@@ -92,10 +92,7 @@ func TestT7(t *testing.T) {
 		return
 	}
 	r := newRig(t, set, 2*time.Hour)
-	cell, err := r.AddNetwork("cell")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cell := r.network(t, "cell")
 	f := newForge(t, r, cell.Addr())
 	d := newDeployment(t, r, "control", cell, f.settings(t, "platform.git",
 		binding{environment: "payments", repository: "payments.git", branch: "release", directory: "deploy/gateway"}))

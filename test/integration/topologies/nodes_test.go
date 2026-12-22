@@ -232,6 +232,37 @@ func (r *rig) refuses(t *testing.T, key, code string, nodes ...*topology.Node) {
 	}
 }
 
+// revoked waits until each Node refuses the API key key, which was revoked.
+func (r *rig) revoked(t *testing.T, key string, nodes ...*topology.Node) {
+	t.Helper()
+	for _, n := range nodes {
+		r.until(t, realTime, n.Name()+" refuses the revoked API key", func() error {
+			a, err := r.get(t.Context(), "http://"+n.Host().Port(httpPort)+ordersPath, key)
+			if err == nil && a.status != http.StatusUnauthorized {
+				err = fmt.Errorf("it answers %d", a.status)
+			}
+			return err
+		})
+	}
+	r.refuses(t, key, revokedCode, nodes...)
+}
+
+// asksForToken waits until each Node says that it has to enroll again and
+// that the Enrollment token in its file, which has enrolled it once, does
+// not.
+func (r *rig) asksForToken(t *testing.T, nodes ...*topology.Node) {
+	t.Helper()
+	for _, n := range nodes {
+		r.until(t, fast, n.Name()+" asks for a new Enrollment token", func() error {
+			stdout, _ := n.Process().Output()
+			if !strings.Contains(string(stdout), "the Enrollment token already enrolled this Node") {
+				return errors.New("it does not")
+			}
+			return nil
+		})
+	}
+}
+
 // rejected returns how many Revisions the Node rejected with code.
 func (r *rig) rejected(t *testing.T, n *topology.Node, code string) float64 {
 	t.Helper()

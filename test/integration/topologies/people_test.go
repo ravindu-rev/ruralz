@@ -215,14 +215,15 @@ func (d *deployment) refused(t *testing.T, c call, code string) problem {
 }
 
 // browser returns an HTTP client that trusts the server CA as a person's
-// does who added it, and keeps no connection to a replica that goes.
+// does who added it, on the topology's clock, and keeps no connection to a
+// replica that goes.
 func (d *deployment) browser(to *topology.Replica) *http.Client {
 	pool := x509.NewCertPool()
 	if pem, err := os.ReadFile(to.CAFile()); err == nil {
 		pool.AppendCertsFromPEM(pem)
 	}
 	return &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, DisableKeepAlives: true,
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13, Time: d.r.Now}, DisableKeepAlives: true,
 	}}
 }
 
@@ -302,14 +303,28 @@ func (d *deployment) signIn(t *testing.T, p *person) {
 	p.session = session
 }
 
-// token has the admin issue p an API token for their ruralz commands.
-func (d *deployment) token(t *testing.T, admin, p *person) {
+// returns has a person of the deployment that the backup of d was of sign in
+// to d: it knows their account, but none of their credentials.
+func (d *deployment) returns(t *testing.T, p *person) *person {
+	t.Helper()
+	q := &person{d: d, name: p.name, password: p.password, secret: p.secret, typed: p.typed}
+	d.signIn(t, q)
+	return q
+}
+
+// token has the admin issue p an API token for their ruralz commands, which
+// takes no operation but those named, if any is.
+func (d *deployment) token(t *testing.T, admin, p *person, operations ...string) {
 	t.Helper()
 	var issued struct {
 		Token string `json:"token"`
 	}
+	body := map[string]any{"user": p.name}
+	if len(operations) > 0 {
+		body["operations"] = operations
+	}
 	d.do(t, call{
-		method: http.MethodPost, path: "/api/v1/access/tokens", as: admin, stepUp: true, in: map[string]string{"user": p.name},
+		method: http.MethodPost, path: "/api/v1/access/tokens", as: admin, stepUp: true, in: body,
 		want: http.StatusCreated, issues: map[string]string{"token": p.name + "'s API token"},
 	}, &issued)
 	file, err := d.r.File("people/"+p.name+"/"+d.name+"-token", []byte(issued.Token+"\n"))

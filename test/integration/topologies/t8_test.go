@@ -36,10 +36,7 @@ func TestT8(t *testing.T) {
 		return
 	}
 	r := newRig(t, set, 4*time.Hour)
-	cell, err := r.AddNetwork("cell")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cell := r.network(t, "cell")
 	f := newForge(t, r, cell.Addr())
 	d := newDeployment(t, r, "control", cell, f.settings(t, "shop.git"))
 	repo := f.repository(d, "shop.git", "main")
