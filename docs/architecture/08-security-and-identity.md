@@ -800,7 +800,7 @@ Every state change is audited, Raft-committed before the write returns and hash-
 
 ### Release supply chain
 
-[Release, versioning and compatibility](../engineering/04-release-versioning-and-compatibility.md) owns the release supply chain: signed images, a CycloneDX SBOM per artifact as an attestation, and SLSA Build Level 3 provenance.
+[Release, versioning and compatibility](../engineering/04-release-versioning-and-compatibility.md) owns the release supply chain: signed archives and images and, Planned (M2), a signed Helm chart, a CycloneDX SBOM per archive and image as an attestation, and SLSA Build Level 3 provenance.
 
 ## Compliance
 

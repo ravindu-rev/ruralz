@@ -205,6 +205,8 @@ Container-free tests run three Ruralz Control replicas and Nodes in one process 
 
 The rules of the helper, `ruralz-control-kube`, are unit tests of `internal/chart` over the same API, a fake clock and a TLS server for 8090 ([Install and replacement of replicas](../operations/01-deployment-topologies.md#install-and-replacement-of-replicas)). The pods need root or an unprivileged user namespace, which the `integration` job grants as for the `security` suite; without them, or without Helm, the cases that need them skip with a reason.
 
+The chart as a release packages it has its own integration test, in `internal/tool/releasekit`: the audit passes with the pinned Helm; `helm package` of the same version gives the same members but for the repository's `LICENSE` and `NOTICE`; `helm push` of the archive gives the same configuration and layer as the release's own push; and Helm pulls and renders the artifact by digest before it has a tag and by version once it has one, from an in-process registry over TLS that asks for a sign-in ([Packaging and audit](04-release-versioning-and-compatibility.md#packaging-and-audit)).
+
 ### Process harness
 
 `internal/testkit/topology` runs the Nodes and their dependencies of one test for the Node integration suites, the protocol conformance suite and the built-Node test of `internal/gateway`:

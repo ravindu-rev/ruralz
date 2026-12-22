@@ -625,7 +625,7 @@ An admin sets the repository's GitHub settings below in GitHub itself; no code i
 | Actions | Only actions pinned to a full commit SHA; a read-only default `GITHUB_TOKEN`; Actions cannot create or approve pull requests; fork pull-request workflows of every outside contributor wait for approval |
 | Security | Private vulnerability reporting, which `SECURITY.md` names; Dependabot alerts and security updates; secret scanning with push protection |
 | Releases | Immutable releases: a published release's assets and tag never change |
-| No API | The public visibility and repository link of the packages `ghcr.io/ravindu-rev/ruralzd` and `ghcr.io/ravindu-rev/ruralz-control`, the latter Planned (M2), set by hand after the first push of each image ([Release runbook](04-release-versioning-and-compatibility.md#release-runbook)) |
+| No API | The public visibility and repository link of the packages `ghcr.io/ravindu-rev/ruralzd` and, Planned (M2), `ghcr.io/ravindu-rev/ruralz-control` and `ghcr.io/ravindu-rev/charts/ruralz`, set by hand after the first push of each ([Release runbook](04-release-versioning-and-compatibility.md#release-runbook)) |
 
 The [Release runbook](04-release-versioning-and-compatibility.md#release-runbook) also holds the settings of the `ruralz-pdk` crate on crates.io, Planned (M2).
 
