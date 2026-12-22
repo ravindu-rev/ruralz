@@ -171,7 +171,10 @@ func TestServeStopped(t *testing.T) {
 			o, signals := fakeOptions(t)
 			out := &lockedBuffer{}
 			var errOut bytes.Buffer
-			sio := command.NewIO(out, &errOut, []string{envFake + "=1"}, time.Now, "linux")
+			// A replica built for coverage has a place for its counters, without
+			// which it warns on standard error.
+			env := []string{envFake + "=1", "GOCOVERDIR=" + t.TempDir()}
+			sio := command.NewIO(out, &errOut, env, time.Now, "linux")
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
 			done := make(chan int, 1)
