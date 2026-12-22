@@ -279,6 +279,45 @@ func TestRevocationAck(t *testing.T) {
 	}
 }
 
+// TestRevocationContent: a revocation entry and a high-water mark sign
+// their Cluster and storeEpoch beside the sequence, and Validate names no
+// content without them.
+func TestRevocationContent(t *testing.T) {
+	entry := RevocationEntry{Cluster: "eu-1", StoreEpoch: at(100), Sequence: 7, Item: json.RawMessage(`{"type":"basic","username":"bob"}`)}
+	b, err := Canonical(entry)
+	if want := `{"cluster":"eu-1","item":{"type":"basic","username":"bob"},"sequence":7,"storeEpoch":"1970-01-01T00:01:40Z"}`; err != nil || string(b) != want {
+		t.Errorf("an entry signs %s, %v; want %s", b, err, want)
+	}
+	mark := HighWaterMark{Sequence: 7, Cluster: "eu-1", StoreEpoch: at(100), IssueTime: at(200)}
+	b, err = Canonical(mark)
+	if want := `{"cluster":"eu-1","issueTime":"1970-01-01T00:03:20Z","sequence":7,"storeEpoch":"1970-01-01T00:01:40Z"}`; err != nil || string(b) != want {
+		t.Errorf("a mark signs %s, %v; want %s", b, err, want)
+	}
+	entryBut := func(edit func(*RevocationEntry)) RevocationEntry { e := entry; edit(&e); return e }
+	markBut := func(edit func(*HighWaterMark)) HighWaterMark { m := mark; edit(&m); return m }
+	for _, tt := range []struct {
+		name    string
+		content interface{ Validate() error }
+		ok      bool
+	}{
+		{"an entry", entry, true},
+		{"an entry without a Cluster", entryBut(func(e *RevocationEntry) { e.Cluster = "" }), false},
+		{"an entry without a storeEpoch", entryBut(func(e *RevocationEntry) { e.StoreEpoch = Time{} }), false},
+		{"an entry at sequence 0", entryBut(func(e *RevocationEntry) { e.Sequence = 0 }), false},
+		{"an entry without an item", entryBut(func(e *RevocationEntry) { e.Item = nil }), false},
+		{"an entry whose item is no object", entryBut(func(e *RevocationEntry) { e.Item = json.RawMessage(`[]`) }), false},
+		{"a mark", mark, true},
+		{"the mark of a feed without entries", markBut(func(m *HighWaterMark) { m.Sequence = 0 }), true},
+		{"a mark without a Cluster", markBut(func(m *HighWaterMark) { m.Cluster = "" }), false},
+		{"a mark without a storeEpoch", markBut(func(m *HighWaterMark) { m.StoreEpoch = Time{} }), false},
+		{"a mark without an issue time", markBut(func(m *HighWaterMark) { m.IssueTime = Time{} }), false},
+	} {
+		if err := tt.content.Validate(); (err == nil) != tt.ok || err != nil && !errors.Is(err, ErrContent) {
+			t.Errorf("%s: Validate = %v, want valid %v", tt.name, err, tt.ok)
+		}
+	}
+}
+
 // TestRootChain: the pinned root extends the chain by a link it signs;
 // anchor sets then verify against the newest root only; a link the newest
 // root did not sign, naming another previous root, not after the newest

@@ -167,6 +167,7 @@ const (
 	ConfigSecretRotationFailuresTotal   = "ruralz_config_secret_rotation_failures_total" //nolint:gosec // G101: a metric name, not a credential.
 	NodeDegradedInfo                    = "ruralz_node_degraded_info"
 	NodeBufferedBytes                   = "ruralz_node_buffered_bytes"
+	NodeRevocationMarkAgeSeconds        = "ruralz_node_revocation_mark_age_seconds"
 	RuntimeGoroutines                   = "ruralz_runtime_goroutines"
 	RuntimeHeapBytes                    = "ruralz_runtime_heap_bytes"
 	RuntimeGCCyclesTotal                = "ruralz_runtime_gc_cycles_total"
@@ -341,6 +342,7 @@ func Families() []Family {
 		{ConfigSecretRotationFailuresTotal, Counter, BoundsNone, "{failures}", []Label{{Name: "provider", Values: []string{"env", "file", "kubernetes", "vault"}}}, ClassListener, false},
 		{NodeDegradedInfo, Gauge, BoundsNone, "1", []Label{{Name: "reason", Values: ReasonNames()}}, ClassListener, false},
 		{NodeBufferedBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
+		{NodeRevocationMarkAgeSeconds, Gauge, BoundsNone, "s", nil, ClassListener, false},
 		{RuntimeGoroutines, Gauge, BoundsNone, "{goroutines}", nil, ClassListener, false},
 		{RuntimeHeapBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
 		{RuntimeGCCyclesTotal, Counter, BoundsNone, "{cycles}", nil, ClassListener, false},
@@ -374,6 +376,8 @@ const (
 	ControlRelayRequestsTotal        = "ruralz_control_relay_requests_total"
 	ControlRelayFetchesTotal         = "ruralz_control_relay_fetches_total"
 	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
+	ControlRevocationEntries         = "ruralz_control_revocation_entries"
+	ControlRevokedKeysServed         = "ruralz_control_revoked_keys_served"
 	// GitOps and Rollouts.
 	ControlBuildFailuresTotal     = "ruralz_control_build_failures_total"
 	ControlGitDivergenceSeconds   = "ruralz_control_git_divergence_seconds"
@@ -467,6 +471,7 @@ func ControlOperations() []string {
 		"backup.list", "backup.create", "backup.revocation-list",
 		"trust.get", "trust.rotate", "trust.anchor-sets.create", "trust.root-links.create",
 		"session.get", "replicas.health",
+		"revocations.list", "revocations.get", "revocations.create", "revocations.delete",
 	}
 }
 
@@ -492,6 +497,7 @@ func ControlLeaderFamilies() []string {
 		ControlAuditEventsTotal, ControlAuditExportLagEntries, ControlBuildFailuresTotal, ControlGitDivergenceSeconds,
 		ControlRolloutsTotal, ControlRolloutStateInfo, ControlRolloutDurationSeconds, ControlDriftNodes,
 		ControlQuarantinedNodes, ControlClusterNodes, ControlSchemaSkewNodes, ControlNacksTotal, ControlEnrollmentsTotal,
+		ControlRevocationEntries, ControlRevokedKeysServed,
 	}
 }
 
@@ -527,6 +533,8 @@ func ControlFamilies() []Family {
 		{ControlConnectedNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
 		{ControlStreamReconnectsTotal, Counter, BoundsNone, "{reconnects}", []Label{{Name: "result", Values: StreamAdmissions()}}, ClassListener, false},
 		{ControlHeartbeatAggregatesDroppedTotal, Counter, BoundsNone, "{aggregates}", nil, ClassListener, false},
+		{ControlRevocationEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
+		{ControlRevokedKeysServed, Gauge, BoundsNone, "{keys}", nil, ClassListener, false},
 	}
 }
 
@@ -599,6 +607,11 @@ const (
 	ReasonRevisionSignatureOff
 	ReasonPluginSignatureOff
 	ReasonOCISequenceMarkInvalid
+	// Revocation reasons (docs/architecture/08-security-and-identity.md
+	// "Revocation").
+	ReasonRevocationSequenceGap
+	ReasonRevocationWriteFailed
+	ReasonRevocationFileStale
 	NumReasons
 )
 
@@ -619,7 +632,8 @@ func ReasonNames() []string {
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
-		"plugin_signature_off", "oci_sequence_mark_invalid",
+		"plugin_signature_off", "oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
+		"revocation_file_stale",
 	}
 }
 
@@ -712,6 +726,8 @@ const (
 	KeyTruncated    = "truncated"
 	KeyBytes        = "bytes"
 	KeyBound        = "bound"
+	KeyCluster      = "cluster"
+	KeySequence     = "sequence"
 	// Key custody of Ruralz Control: a key's ID, the root a root link
 	// follows, an anchor set's version and whether it opens a storeEpoch,
 	// an external key, a count of keys, and a key-encryption key's ID.

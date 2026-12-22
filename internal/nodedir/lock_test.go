@@ -5,8 +5,11 @@ package nodedir
 
 import (
 	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -166,5 +169,136 @@ func TestReleaseWaitsForWrites(t *testing.T) {
 	fi2, statErr2 := os.Stat(d.Path("lkg/f"))
 	if (statErr == nil) != (statErr2 == nil) || (statErr == nil && !os.SameFile(fi, fi2)) {
 		t.Error("a write landed after Release returned")
+	}
+}
+
+// TestAppendFile covers an append to a file under the data directory: it
+// goes behind the bytes the caller knows and cuts the torn end of an
+// earlier one, and it refuses a file that is missing, cut or not a plain
+// file, a managed name and a released Lock.
+func TestAppendFile(t *testing.T) {
+	d, lk := openLocked(t)
+	const rel = RevocationFile
+	if err := lk.AppendFile(rel, 0, []byte("x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("append to a missing file: %v, want fs.ErrNotExist", err)
+	}
+	if err := lk.WriteFile(rel, []byte("one\ntwo\nto")); err != nil {
+		t.Fatal(err)
+	}
+	if err := lk.AppendFile(rel, 8, []byte("three\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(d.Path(rel)); err != nil || string(got) != "one\ntwo\nthree\n" {
+		t.Fatalf("content = %q, %v; want the torn end cut", got, err)
+	}
+	assertPerm(t, d.Path(rel), 0o600)
+	if err := lk.AppendFile(rel, 15, []byte("x")); !errors.Is(err, ErrShortFile) {
+		t.Errorf("append behind the end: %v, want ErrShortFile", err)
+	}
+	if got, _ := os.ReadFile(d.Path(rel)); string(got) != "one\ntwo\nthree\n" {
+		t.Errorf("a refused append changed the file to %q", got)
+	}
+	for _, name := range []string{"../escape", "lock", "holder.json", "identity/node-id"} {
+		if err := lk.AppendFile(name, 0, nil); !errors.Is(err, ErrBadName) {
+			t.Errorf("AppendFile(%q) err = %v, want ErrBadName", name, err)
+		}
+	}
+	if err := lk.AppendFile("lkg", 0, nil); err == nil {
+		t.Error("an append to a directory succeeded")
+	}
+	if err := lk.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lk.AppendFile(rel, 0, nil); !errors.Is(err, ErrReleased) {
+		t.Errorf("append after Release: %v, want ErrReleased", err)
+	}
+}
+
+// TestRewriteFile covers a replacement written piece by piece: it takes
+// the old file's place at once, and a failure keeps the old one.
+func TestRewriteFile(t *testing.T) {
+	d, lk := openLocked(t)
+	const rel = RevocationFile
+	if err := lk.WriteFile(rel, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("no more")
+	err := lk.RewriteFile(rel, func(w io.Writer) error {
+		_, _ = io.WriteString(w, "half")
+		return failure
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("RewriteFile = %v, want the writer's error", err)
+	}
+	if got, _ := os.ReadFile(d.Path(rel)); string(got) != "old" {
+		t.Fatalf("a failed rewrite left %q", got)
+	}
+	err = lk.RewriteFile(rel, func(w io.Writer) error {
+		for _, s := range []string{"new ", "content"} {
+			if _, err := io.WriteString(w, s); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(d.Path(rel)); string(got) != "new content" {
+		t.Fatalf("content = %q", got)
+	}
+	assertPerm(t, d.Path(rel), 0o600)
+	entries, err := os.ReadDir(d.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tempPrefix) {
+			t.Errorf("temporary file %s left behind", e.Name())
+		}
+	}
+	if err := lk.RewriteFile("lock", nil); !errors.Is(err, ErrBadName) {
+		t.Errorf("RewriteFile(lock) = %v, want ErrBadName", err)
+	}
+	if err := lk.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lk.RewriteFile(rel, nil); !errors.Is(err, ErrReleased) {
+		t.Errorf("rewrite after Release: %v, want ErrReleased", err)
+	}
+}
+
+// TestOpenFile covers guarded reads: a plain file opens, and a missing one,
+// a directory, a symbolic link and a path outside the directory do not.
+func TestOpenFile(t *testing.T) {
+	d, lk := openLocked(t)
+	if _, err := d.OpenFile(RevocationFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing file: %v, want fs.ErrNotExist", err)
+	}
+	if err := lk.WriteFile(RevocationFile, []byte("content")); err != nil {
+		t.Fatal(err)
+	}
+	f, err := d.OpenFile(RevocationFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(f)
+	if cerr := f.Close(); err != nil || cerr != nil || string(got) != "content" {
+		t.Fatalf("content = %q, %v, %v", got, err, cerr)
+	}
+	if _, err := d.OpenFile(LKGDir); err == nil {
+		t.Error("a directory opened as a file")
+	}
+	if _, err := d.OpenFile("../other"); !errors.Is(err, ErrBadName) {
+		t.Errorf("a path outside the directory: %v, want ErrBadName", err)
+	}
+	if err := os.Symlink(d.Path(RevocationFile), d.Path("link")); err != nil {
+		t.Skipf("no symbolic links: %v", err)
+	}
+	if _, err := d.OpenFile("link"); err == nil {
+		t.Error("a symbolic link was followed")
+	}
+	if err := lk.AppendFile("link", 0, []byte("x")); err == nil {
+		t.Error("an append followed a symbolic link")
 	}
 }

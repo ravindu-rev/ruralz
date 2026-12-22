@@ -37,6 +37,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
+	"github.com/ravindu-rev/ruralz/internal/control/revocation"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
@@ -105,6 +106,8 @@ type Options struct {
 	Live fleet.Live
 	// Trust serves the trust root, the anchor sets and the online keys.
 	Trust Trust
+	// Revocations keeps the revocation feeds; nil serves none.
+	Revocations *revocation.Service
 }
 
 // Server serves the REST API.

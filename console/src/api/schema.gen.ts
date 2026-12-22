@@ -541,6 +541,138 @@ export interface Trust {
   nextAnchorSet?: UnsignedAnchorSet;
 }
 
+export type RevocationType = "jwt" | "subject" | "key" | "api-key" | "basic" | "certificate";
+
+/** The values of RevocationType. */
+export const revocationTypeValues: readonly RevocationType[] = [
+  "jwt",
+  "subject",
+  "key",
+  "api-key",
+  "basic",
+  "certificate",
+];
+
+/**
+ * What an entry revokes. Text members take at most 1,024 bytes, and unknown members are refused.
+ */
+export type RevocationItem = RevokedToken | RevokedSubject | RevokedKey | RevokedAPIKey | RevokedUser | RevokedCertificate;
+
+/** One token of an issuer. */
+export interface RevokedToken {
+  type: "jwt";
+  issuer: string;
+  jti: string;
+  /** The token's sub, so that a later cut-off of the subject relieves the entry. */
+  subject?: string;
+  /**
+   * The token's exp, capped at 24 hours from now, the maximum token lifetime. The entry ends 60 s
+   * after it.
+   */
+  exp: DateTime;
+}
+
+/** The tokens of a subject issued before a cut-off, and those without an iat. */
+export interface RevokedSubject {
+  type: "subject";
+  issuer: string;
+  subject: string;
+  /**
+   * Tokens issued before it are refused. A request may leave it out for the present time; an answer
+   * always holds it. The entry ends 24 hours and 60 s after it.
+   */
+  cutOff?: DateTime;
+}
+
+/** An IdP's signing key, with every token it signed. */
+export interface RevokedKey {
+  type: "key";
+  issuer: string;
+  kid: string;
+}
+
+/** An API key, by the digest its Consumer names. */
+export interface RevokedAPIKey {
+  type: "api-key";
+  hash: string;
+}
+
+/** A user of auth.basic, whatever the password. */
+export interface RevokedUser {
+  type: "basic";
+  username: string;
+}
+
+/** A client certificate. */
+export interface RevokedCertificate {
+  type: "certificate";
+  /**
+   * The issuer's distinguished name in RFC 4514 form, as openssl x509 -issuer -nameopt RFC2253
+   * prints it.
+   */
+  issuer: string;
+  /** The serial number in hexadecimal, colons and leading zeros allowed. */
+  serial: string;
+  /** The certificate's notAfter. The entry ends 60 s after it. */
+  notAfter: DateTime;
+}
+
+export interface RevocationRequest {
+  cluster: string;
+  item: RevocationItem;
+  /** Why the credential is revoked, for the audit log. Nodes do not get it. */
+  reason: string;
+}
+
+export interface Revocation {
+  /** The entry's Cluster and sequence, joined by a dot. */
+  id: string;
+  cluster: string;
+  sequence: number;
+  item: RevocationItem;
+  reason: string;
+  createdAt: DateTime;
+  createdBy: {
+    /** Who added the entry, user or token, or system for the certificates of a revoked Node. */
+    kind: string;
+    name: string;
+  };
+  /** When the entry ends by itself; absent for one that holds until it is collected or removed. */
+  expiresAt?: DateTime;
+}
+
+export interface RevocationState {
+  cluster: string;
+  /** The last sequence of the Cluster's feed. */
+  sequence: number;
+  /** When the leader signed the newest high-water mark. */
+  markIssuedAt: DateTime;
+  markAgeSeconds: number;
+  /** Entries that refuse a credential now, in all. */
+  entries: number;
+  /** Entries by type; a type without entries is absent. */
+  byType: Readonly<Record<string, number>>;
+  /** The most entries the feed takes. */
+  cap: number;
+  /** How many of the cap only entries of type key may use. */
+  reservedKeys: number;
+  /** Revoked IdP keys that a connected Node still sees in their issuer's JWKS. */
+  keysServed: readonly {
+    entryId: string;
+    issuer: string;
+    kid: string;
+    /** How many connected Nodes see it. */
+    nodes: number;
+  }[];
+}
+
+export interface Revocations {
+  clusters: readonly RevocationState[];
+  entries: readonly Revocation[];
+  /** The cursor of the next page; absent on the last one. */
+  next?: string;
+}
+
 /** The bounds of what a request sends, by schema and member. */
 export const limits = {
   SessionRequest: {
@@ -558,6 +690,32 @@ export const limits = {
   TokenRequest: {
     days: { minimum: 1, maximum: 365, default: 90 },
     never: { operations: ["trust.get", "replicas.create", "replicas.delete"] },
+  },
+  RevokedToken: {
+    issuer: { minLength: 1, maxLength: 1024 },
+    jti: { minLength: 1, maxLength: 1024 },
+    subject: { minLength: 1, maxLength: 1024 },
+  },
+  RevokedSubject: {
+    issuer: { minLength: 1, maxLength: 1024 },
+    subject: { minLength: 1, maxLength: 1024 },
+  },
+  RevokedKey: {
+    issuer: { minLength: 1, maxLength: 1024 },
+    kid: { minLength: 1, maxLength: 1024 },
+  },
+  RevokedAPIKey: {
+    hash: { pattern: "^[sS][hH][aA]256:[0-9a-fA-F]{64}$" },
+  },
+  RevokedUser: {
+    username: { minLength: 1, maxLength: 1024 },
+  },
+  RevokedCertificate: {
+    issuer: { minLength: 1, maxLength: 1024 },
+    serial: { minLength: 1 },
+  },
+  RevocationRequest: {
+    reason: { minLength: 1, maxLength: 1024 },
   },
 } as const;
 
@@ -770,6 +928,47 @@ export interface OperationTypes {
   "trust.root-links.create": {
     body: Signed;
     answer: Trust;
+  };
+  /**
+   * Revocation entries by Cluster, newest first in each, with the state of each Cluster's feed: its
+   * sequence, the age of its high-water mark, the use of its entry cap and the revoked IdP keys
+   * still served.
+   */
+  "revocations.list": {
+    query: {
+      /** Only this Cluster's feed. */
+      cluster?: string;
+      /** Only entries of this type. */
+      type?: RevocationType;
+      /** The entry ID after which the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+    };
+    answer: Revocations;
+  };
+  /**
+   * Revoke a credential in one Cluster; the leader signs the entry at the feed's next sequence, and
+   * its Nodes enforce it.
+   */
+  "revocations.create": {
+    body: RevocationRequest;
+    answer: Revocation;
+  };
+  /** One revocation entry. */
+  "revocations.get": {
+    path: {
+      /** A revocation entry's id: its Cluster and sequence, joined by a dot. */
+      entryId: string;
+    };
+    answer: Revocation;
+  };
+  /** Remove the entry of an IdP key, whose tokens the Cluster's Nodes then accept again. */
+  "revocations.delete": {
+    path: {
+      /** A revocation entry's id: its Cluster and sequence, joined by a dot. */
+      entryId: string;
+    };
+    answer?: never;
   };
 }
 
@@ -1015,6 +1214,38 @@ export const operations: Readonly<Record<OperationName, Operation>> = {
     path: "/api/v1/trust/root-links",
     role: "security-admin",
     scoped: false,
+    stepUp: true,
+    public: false,
+  },
+  "revocations.list": {
+    method: "GET",
+    path: "/api/v1/revocations",
+    role: "security-admin",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "revocations.create": {
+    method: "POST",
+    path: "/api/v1/revocations",
+    role: "security-admin",
+    scoped: true,
+    stepUp: true,
+    public: false,
+  },
+  "revocations.get": {
+    method: "GET",
+    path: "/api/v1/revocations/{entryId}",
+    role: "security-admin",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "revocations.delete": {
+    method: "DELETE",
+    path: "/api/v1/revocations/{entryId}",
+    role: "security-admin",
+    scoped: true,
     stepUp: true,
     public: false,
   },

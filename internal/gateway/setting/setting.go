@@ -16,10 +16,10 @@
 // owners of the other settings read their files later: internal/adminauth
 // the admin token files and TLS directory, internal/egress.ParseAllow the
 // fetch allow-list (whose syntax Load already checked, so both reject the
-// same values), internal/filter/authz/geoip the GeoIP database file,
-// which it reads again when the file changes, and
-// internal/secret/resolver RURALZ_STATE_STORE_URL through its env
-// provider, which is why Settings never holds that URL.
+// same values), internal/filter/authz/geoip the GeoIP database file and
+// internal/revocation the revocation file, which each reads again when the
+// file changes, and internal/secret/resolver RURALZ_STATE_STORE_URL
+// through its env provider, which is why Settings never holds that URL.
 package setting
 
 import (
@@ -71,6 +71,9 @@ const (
 	// EnvGeoIPDatabaseFile is the MaxMind-format database file of
 	// authz.geoip: an absolute path.
 	EnvGeoIPDatabaseFile = "RURALZ_GEOIP_DATABASE_FILE"
+	// EnvRevocationFile is the JSON file of a file-mode Node's revocation
+	// entries: an absolute path.
+	EnvRevocationFile = "RURALZ_REVOCATION_FILE"
 	// EnvTrustPolicyFile is the file holding a file-mode Node's Environment
 	// and its OCI Revision and Plugin trust policies: an absolute path.
 	EnvTrustPolicyFile = "RURALZ_TRUST_POLICY_FILE"
@@ -138,6 +141,10 @@ once at start:
   RURALZ_GEOIP_DATABASE_FILE       MaxMind-format database of authz.geoip,
                                    an absolute path, read again when it
                                    changes (default none)
+  RURALZ_REVOCATION_FILE           revoked credentials of a Node in file mode,
+                                   a JSON file at an absolute path, read at
+                                   start and again when it changes (default
+                                   none)
   RURALZ_TRUST_POLICY_FILE         the Node's Environment and its OCI Revision
                                    and Plugin trust policies, an absolute
                                    path read at start (default an empty
@@ -161,6 +168,10 @@ var (
 	// Control-mode Node, whose trust policies arrive in root-signed anchor
 	// sets.
 	ErrTrustPolicyControlMode = errors.New("a Control-mode Node takes its trust policies from anchor sets, never from a trust policy file")
+	// ErrRevocationFileControlMode reports RURALZ_REVOCATION_FILE set for a
+	// Control-mode Node, whose revocations arrive in its Cluster's signed
+	// feed.
+	ErrRevocationFileControlMode = errors.New("a Control-mode Node takes its revocations from the signed feed of its Cluster, never from a revocation file")
 	// ErrSource reports a RURALZ_CONFIG URL with an unknown scheme.
 	ErrSource = errors.New("not a directory path or a known configuration source")
 	// ErrOCIReference reports an oci:// RURALZ_CONFIG that names no
@@ -334,6 +345,12 @@ type Settings struct {
 	// "IP filtering and GeoIP"); the file need not exist yet, since the
 	// database polls it, and "" without the setting.
 	GeoIPDatabaseFile string
+	// RevocationFile is RURALZ_REVOCATION_FILE, the revocation entries of a
+	// Node in either file mode (docs/architecture/08-security-and-identity.md
+	// "Revocation"), "" without the setting. The Node reads it at start and
+	// refuses one it cannot use, since it would accept what the file
+	// revokes.
+	RevocationFile string
 	// OCI is RURALZ_CONFIG's oci:// reference in ModeOCI: a tag polled or
 	// a digest pinned.
 	OCI signing.Reference
@@ -448,6 +465,7 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 	s.AdminTLSDir = l.absolute(EnvAdminTLSDir, get(EnvAdminTLSDir))
 	s.MACKeyFile = l.absolute(EnvStateStoreMACKeyFile, get(EnvStateStoreMACKeyFile))
 	s.GeoIPDatabaseFile = l.absolute(EnvGeoIPDatabaseFile, get(EnvGeoIPDatabaseFile))
+	s.RevocationFile = l.revocationFile(get(EnvRevocationFile), get(EnvConfig))
 	s.TrustPolicyFile = l.absolute(EnvTrustPolicyFile, get(EnvTrustPolicyFile))
 	s.TrustPolicy = l.trustPolicy(ctx, s.TrustPolicyFile, get(EnvConfig))
 	s.OCIPollInterval = l.ociPollInterval(get(EnvOCIPollInterval))
@@ -592,7 +610,7 @@ func (l *loader) trustPolicy(ctx context.Context, path, config string) *signing.
 	if path == "" {
 		return nil
 	}
-	if scheme, ok := urlScheme(config); ok && strings.EqualFold(scheme, "ruralz-control") {
+	if controlMode(config) {
 		l.fail(EnvTrustPolicyFile, ErrTrustPolicyControlMode)
 		return nil
 	}
@@ -602,6 +620,24 @@ func (l *loader) trustPolicy(ctx context.Context, path, config string) *signing.
 		return nil
 	}
 	return tp
+}
+
+// controlMode reports whether config, RURALZ_CONFIG, has the
+// ruralz-control:// scheme.
+func controlMode(config string) bool {
+	scheme, ok := urlScheme(config)
+	return ok && strings.EqualFold(scheme, "ruralz-control")
+}
+
+// revocationFile checks RURALZ_REVOCATION_FILE, an absolute path, which a
+// Control-mode Node refuses: its list is its Cluster's signed feed, and an
+// entry the operator believes in force there must not be ignored.
+func (l *loader) revocationFile(path, config string) string {
+	if path != "" && controlMode(config) {
+		l.fail(EnvRevocationFile, ErrRevocationFileControlMode)
+		return ""
+	}
+	return l.absolute(EnvRevocationFile, path)
 }
 
 // absolute requires an absolute path and cleans it; "" stays "".

@@ -28,7 +28,10 @@
 //
 // One process holds one instance of each Node-wide part: the secret
 // resolver, the configuration pipeline with the CEL compiler and the
-// offline checks, the built-in Filter tables and their Components, the
+// offline checks, the revocation list every auth Filter asks, which a Node
+// in file mode reads from RURALZ_REVOCATION_FILE (refusing start, exit 2,
+// on a file it cannot use) and a Control-mode Node from its Cluster's
+// signed feed, the built-in Filter tables and their Components, the
 // State Store manager with the memory and redis openers and the Node's
 // RURALZ_ZONE, the Upstream manager, the composition engine, the in-flight
 // unit and connection ceilings, the buffer budget, the retirer, the request
@@ -71,8 +74,8 @@
 // # Supervision
 //
 // Every background part runs on a goroutine the Node owns: the retirer,
-// the Upstream manager, the secret resolver's poller, each Filter
-// Component, the activation loop and the watchdog. One that returns, or
+// the Upstream manager, the secret resolver's poller, the revocation list,
+// each Filter Component, the activation loop and the watchdog. One that returns, or
 // panics, before the Node stops it, like an admin server whose Serve fails
 // outside shutdown, is logged at error and starts a Drain on the
 // stop-signal timeline that ends with exit 1, so the process manager

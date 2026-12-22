@@ -36,7 +36,17 @@ type statusHandler func(ctx context.Context, from controlstore.PeerIdentity, pay
 // start. It runs once the Control Store, the keys and the CAs are open and
 // before anything serves, so no service meets a request early.
 func (r *replica) buildServices() ([]service, error) {
-	return nil, nil
+	var out []service
+	for _, build := range []func() (service, error){
+		r.revocationService,
+	} {
+		s, err := build()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 // startServices runs every service's replica half.

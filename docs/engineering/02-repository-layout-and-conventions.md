@@ -61,7 +61,7 @@ github.com/ravindu-rev/ruralz
 ├── internal/
 │   ├── gateway/                 ruralzd supervisor; snapshot, handler, exchange, executor, router,
 │   │                            listener, upstream, admin, reload, lkg, drain, handover (Package layers)
-│   ├── control/                 api, rollout, drift, enroll, gitsource (M0 stub until Planned (M2))
+│   ├── control/                 api, rollout, drift, enroll, gitsource, revocation (M0 stub until Planned (M2))
 │   ├── controlstore/            raft (default), postgres (Planned (M4))
 │   ├── controlstream/           client (Node side), server (Ruralz Control side)
 │   ├── cli/                     root, command, completion, adminclient, openapi, export, audit; one package per noun
@@ -71,6 +71,7 @@ github.com/ravindu-rev/ruralz
 │   ├── pluginhost/              wazero host, Host Functions, Capability gate, harness (Planned (M2))
 │   ├── statestore/              State Store API; breaker, keys, memory, redis, manager, postcommit
 │   ├── secret/, identity/       secretRef contracts and resolver; Consumers and credential indexes
+│   ├── revocation/              revocation items, and the list a Node enforces
 │   ├── signing/                 digests, OCI registry access and credentials, Sigstore verification
 │   ├── telemetry/               catalog, emit handles, aggregates, tracing, logs, OTLP runtime
 │   ├── clock/, phase/, problem/ leaf contracts: clock, Phases and Filter classes, RFC 9457 writer
@@ -168,12 +169,12 @@ L3    cel    telemetry (Runtime)    config/{profile,schemaview,overlay,subst,def
       filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}
 L2    config/{schemaidx,registry}    identity    filter/auth    filter/auth/jwt/check    filter/authz/geoip/check
       secret/resolver    cel/celtypes
-      telemetry/{aggregate,tracing,logsink,accesslog}    statestore/{breaker,keys}    nodedir
+      telemetry/{aggregate,tracing,logsink,accesslog}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body}    sdnotify    gateway/upstream/{balance,discovery,health,resilience}
       clientaddr    egress    tlsconf    adminauth    redact    signing    cli/{command,completion,export,audit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/snapshot
 L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{diag,revision}    telemetry/catalog
-      ulid    jsonval    httpfield    sfv    routematch    netaddr    pkg/config/v1alpha1    api/schema
+      ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    pkg/config/v1alpha1    api/schema
       console (Planned (M2))
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1} (Planned (M2))
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest

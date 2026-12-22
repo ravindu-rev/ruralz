@@ -49,6 +49,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/secret/vault"
@@ -81,6 +82,7 @@ const (
 	componentHandover    = "handover"
 	componentWatchdog    = "watchdog"
 	componentMirror      = "mirror"
+	componentRevocation  = "revocation"
 )
 
 // handoverSupported reports whether a process that finds a live lock
@@ -109,6 +111,12 @@ type node struct {
 	// hosts are the hosts every listener and the admin port bind: none
 	// for every interface, LoopbackHosts under RURALZ_BIND_LOOPBACK.
 	hosts []string
+
+	// revocations is the Node's revocation list, nil for a Node in file mode
+	// without RURALZ_REVOCATION_FILE; feed is the same list in Control mode,
+	// which the Control Stream session feeds, and nil in file mode.
+	revocations revocationList
+	feed        *revocation.Feed
 
 	pipe      *pipeline.Pipeline
 	res       *resolver.Resolver
@@ -377,8 +385,11 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return refuse("artifact store: %w", err)
 	}
+	if r := n.buildRevocations(ctx); r != nil {
+		return r
+	}
 	n.filters, err = builtin.New(builtin.Options{
-		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, OnCollect: meter.OnCollect, Guard: guard,
+		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, OnCollect: meter.OnCollect, Guard: guard, Revoker: n.revoker(),
 		GeoIPDatabaseFile: s.GeoIPDatabaseFile, NodeID: n.nodeID.String(), CEL: celc, PluginSource: artifacts.Plugins(),
 	})
 	if err != nil {

@@ -114,6 +114,7 @@ func TestLoadValid(t *testing.T) {
 		EnvZone, "eu-west-1a",
 		EnvBindLoopback, "true",
 		EnvGeoIPDatabaseFile, filepath.Join(f.base, "geoip", ".", "GeoLite2-Country.mmdb"),
+		EnvRevocationFile, filepath.Join(f.base, "revoked")+"//entries.json",
 	).lookup)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +133,7 @@ func TestLoadValid(t *testing.T) {
 		Zone:                  "eu-west-1a",
 		BindLoopback:          true,
 		GeoIPDatabaseFile:     filepath.Join(f.base, "geoip", "GeoLite2-Country.mmdb"),
+		RevocationFile:        filepath.Join(f.base, "revoked", "entries.json"),
 	}
 	key := s.MACKey
 	s.MACKey = MACKey{}
@@ -153,7 +155,7 @@ func TestLoadDefaults(t *testing.T) {
 	if s.Mode != ModeFile || s.Config != "/srv/bundle" || s.DataDir != DefaultDataDir ||
 		s.LogLevel != LogInfo || s.SecretRoot != DefaultSecretRoot || s.MACKey.IsSet() ||
 		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.BindLoopback ||
-		s.GeoIPDatabaseFile != "" {
+		s.GeoIPDatabaseFile != "" || s.RevocationFile != "" {
 		t.Fatalf("Load = %+v", s)
 	}
 	if DefaultDataDir != nodedir.DefaultRoot {
@@ -390,6 +392,15 @@ func TestLoadExit2(t *testing.T) {
 		{name: "geoip database empty is unset", env: good.with(EnvGeoIPDatabaseFile, ""), want: nil},
 		{name: "geoip database relative", env: good.with(EnvGeoIPDatabaseFile, "GeoLite2-Country.mmdb"), setting: EnvGeoIPDatabaseFile, want: ErrNotAbsolute, msg: `"GeoLite2-Country.mmdb"`},
 		{name: "geoip database dot relative", env: good.with(EnvGeoIPDatabaseFile, "./geoip/db.mmdb"), setting: EnvGeoIPDatabaseFile, want: ErrNotAbsolute},
+		// RURALZ_REVOCATION_FILE: an absolute path, for a Node in file mode
+		// alone; it may lie inside the secret root, since digests and names
+		// are no credentials. The Node's start reads it.
+		{name: "revocation file absolute", env: good.with(EnvRevocationFile, filepath.Join(f.base, "none", "revoked.json")), want: nil},
+		{name: "revocation file inside root", env: good.with(EnvRevocationFile, filepath.Join(f.root, "revoked.json")), want: nil},
+		{name: "revocation file empty is unset", env: good.with(EnvRevocationFile, ""), want: nil},
+		{name: "revocation file with an oci source", env: good.with(EnvConfig, "oci://registry.example/acme/config:prod", EnvRevocationFile, filepath.Join(f.base, "revoked.json")), want: nil},
+		{name: "revocation file relative", env: good.with(EnvRevocationFile, "revoked.json"), setting: EnvRevocationFile, want: ErrNotAbsolute, msg: `"revoked.json"`},
+		{name: "revocation file in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvRevocationFile, filepath.Join(f.base, "revoked.json")), setting: EnvConfig, want: ErrRevocationFileControlMode, msg: EnvRevocationFile + ": " + ErrRevocationFileControlMode.Error()},
 		// RURALZ_TRUST_POLICY_FILE: an absolute path read at start; a file
 		// that cannot be used, or the setting in Control mode, refuses
 		// start (docs/architecture/08-security-and-identity.md "Signed
@@ -714,7 +725,7 @@ func TestExitCode(t *testing.T) {
 		t.Error("usage error text")
 	}
 	if !strings.HasPrefix(Usage, "usage: ruralzd\n") || !strings.Contains(Usage, EnvStateStoreMACKeyFile) || !strings.Contains(Usage, EnvZone) ||
-		!strings.Contains(Usage, EnvBindLoopback) || !strings.Contains(Usage, EnvGeoIPDatabaseFile) {
+		!strings.Contains(Usage, EnvBindLoopback) || !strings.Contains(Usage, EnvGeoIPDatabaseFile) || !strings.Contains(Usage, EnvRevocationFile) {
 		t.Error("Usage text")
 	}
 }
@@ -738,7 +749,7 @@ func TestLoadOSEnvironment(t *testing.T) {
 	for _, name := range []string{
 		EnvConfig, EnvDataDir, EnvLogLevel, EnvSecretRoot, EnvFetchAllow,
 		EnvAdminTokenFile, EnvAdminMetricsTokenFile, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvZone,
-		EnvBindLoopback, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile,
+		EnvBindLoopback, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvRevocationFile,
 	} {
 		t.Setenv(name, "")
 	}

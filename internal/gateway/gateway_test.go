@@ -101,6 +101,8 @@ func TestRunRefusesStart(t *testing.T) {
 	writeFile(t, bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n")
 	notDir := filepath.Join(dir, "file")
 	writeFile(t, notDir, "x")
+	revoked := filepath.Join(dir, "revoked.json")
+	writeFile(t, revoked, `{"entries":[{"item":{"type":"jwt","issuer":"https://idp.example","exp":"2026-03-01T13:00:00Z"}}]}`)
 	base := func(kv ...string) map[string]string {
 		env := map[string]string{setting.EnvConfig: bundle, setting.EnvDataDir: filepath.Join(t.TempDir(), "data")}
 		for i := 0; i+1 < len(kv); i += 2 {
@@ -125,6 +127,8 @@ func TestRunRefusesStart(t *testing.T) {
 		{"data directory is a file", nil, base(setting.EnvDataDir, notDir), []string{setting.EnvDataDir}},
 		{"admin token file missing", nil, base(setting.EnvAdminTokenFile, filepath.Join(dir, "absent")), []string{"admin credentials"}},
 		{"admin token too short", nil, base(setting.EnvAdminTokenFile, writeToken(t, dir, "short")), []string{"admin credentials"}},
+		{"revocation file missing", nil, base(setting.EnvRevocationFile, filepath.Join(dir, "absent.json")), []string{setting.EnvRevocationFile, "unusable revocation file"}},
+		{"revocation file invalid", nil, base(setting.EnvRevocationFile, revoked), []string{setting.EnvRevocationFile, "entries[0]", "jti"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

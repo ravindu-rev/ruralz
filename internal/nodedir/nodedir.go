@@ -9,11 +9,12 @@
 //	handover.sock     owner-only Unix socket for handover readiness gating
 //	identity/node-id  node.id: 26-character ULID plus "\n", never rewritten
 //	lkg/              Last-Known-Good and candidate
+//	revocations.jsonl the signed revocation feed of a Control-mode Node
 //	cache/oci/sha256/ reserved, Planned (M2)
 //
 // Directories are created 0700 and files 0600. Only the process holding
-// the lock writes holder.json and files under lkg/; the write methods
-// live on Lock so nothing can write after Release.
+// the lock writes holder.json, revocations.jsonl and files under lkg/; the
+// write methods live on Lock so nothing can write after Release.
 //
 // Paths, holder.json and node.id are platform-neutral. The lock uses the
 // standard library's BSD flock on Linux, macOS and the BSDs, and a stub
@@ -50,6 +51,10 @@ const (
 	NodeIDFile = "identity/node-id"
 	// LKGDir holds the Last-Known-Good and candidate files.
 	LKGDir = "lkg"
+	// RevocationFile holds the signed revocation entries and high-water
+	// mark a Control-mode Node last received, one JSON object a line
+	// (internal/revocation).
+	RevocationFile = "revocations.jsonl"
 	// OCICacheDir is reserved for verified OCI artifacts, Planned (M2);
 	// Open does not create it.
 	OCICacheDir = "cache/oci/sha256"
@@ -86,6 +91,9 @@ var (
 	// ErrBadName reports a relative path that leaves the data directory
 	// or a file name with a separator.
 	ErrBadName = errors.New("nodedir: invalid file name")
+	// ErrShortFile reports an append behind the end of a file, which
+	// something else than this Lock cut or replaced.
+	ErrShortFile = errors.New("nodedir: file shorter than expected")
 )
 
 // Dir is an opened data directory. It is safe for concurrent use; it
@@ -178,6 +186,39 @@ func (d *Dir) localPath(rel string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrBadName, rel)
 	}
 	return filepath.Join(d.root, p), nil
+}
+
+// OpenFile opens rel, a slash-separated path under the data directory, for
+// reading. Like every reader here it neither follows a final symbolic link
+// nor blocks on a FIFO or device, and refuses anything but a regular file.
+// A missing file matches fs.ErrNotExist.
+func (d *Dir) OpenFile(rel string) (*os.File, error) {
+	path, err := d.localPath(rel)
+	if err != nil {
+		return nil, err
+	}
+	f, err := openNoFollow(path)
+	if err != nil {
+		return nil, fmt.Errorf("nodedir: %w", err)
+	}
+	if err := checkRegular(f, path); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// checkRegular refuses an opened file that is not a regular one. The check
+// uses the opened file, so the checked file is the used one.
+func checkRegular(f *os.File, path string) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("nodedir: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("nodedir: %s is not a regular file (mode %v)", path, fi.Mode())
+	}
+	return nil
 }
 
 // NodeID returns node.id, creating identity/node-id with gen on first

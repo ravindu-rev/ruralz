@@ -52,7 +52,7 @@ A Node persists only its enrollment identity, Last-Known-Good, disposable caches
 | Streaming output-token counts | One per stream | Nothing | A crash skips settlement, leaving R charged |
 | Client connections and streams | 20,000 per Node (target) | Client reconnects | Drain sends GOAWAY and close 1001 first |
 | Control Stream session | One stream | `Hello` with the active digest | Ruralz Control answers with nothing, a delta or a snapshot |
-| Signed revocation list | One list, at most 100,000 entries per Cluster (target) | In Control mode the copy persisted under `${RURALZ_DATA_DIR}`, then the Control Stream; in file mode the watched entry file | A restart reloads the list, so a detached Node keeps its revocations; Planned (M2) |
+| Signed revocation list | One list, at most 100,000 entries per Cluster (target): 32 MiB in Control mode, 16 MiB in file mode (target) | In Control mode the copy persisted under `${RURALZ_DATA_DIR}`, then the Control Stream; in file mode the watched entry file | A restart reloads the list, so a detached Node keeps its revocations; Planned (M2) |
 | `auth.basic` success cache and username buckets | 10,000 and 100,000 entries (target) | Re-verification at the hash rate | No credential skips the hash; a 25 to 50 s ramp (hypothesis) refuses some callers with RZ-AUTH-007 |
 | Trace-sampling token buckets | Two per Node (target) | Refilled at start | At worst one burst of extra sampled traces |
 | Automatic persisted query cache | 32 MiB (target) | Clients re-register | Clients retry with the full document |

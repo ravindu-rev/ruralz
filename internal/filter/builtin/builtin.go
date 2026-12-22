@@ -101,7 +101,8 @@ type Options struct {
 	// verification is never disabled.
 	TLS *tls.Config
 	// Revoker is consulted by every client authentication type and on
-	// every JWKS key load; nil means identity.NopRevoker, the M1 wiring.
+	// every JWKS key load, and followed by the JWKS manager when it is an
+	// identity.KeyRevoker; nil means identity.NopRevoker.
 	Revoker identity.Revoker
 	// Entropy supplies the auth.basic throttle's per-process HMAC key; nil
 	// uses crypto/rand.

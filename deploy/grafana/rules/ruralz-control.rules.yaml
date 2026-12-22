@@ -74,6 +74,21 @@ groups:
         annotations:
           dashboard: Ruralz Control and Rollouts
           summary: More than 10,000 audit entries wait for the audit sink
+      - alert: RuralzRevocationFeedFilling
+        expr: max(ruralz_control_revocation_entries) > 80000
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: Ruralz Control and Rollouts
+          summary: The revocation feed of a Cluster holds over 80% of the entries it may
+      - alert: RuralzRevokedKeyServed
+        expr: max(ruralz_control_revoked_keys_served) > 0
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: Ruralz Control and Rollouts
+          description: A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key
+          summary: An issuer still serves a revoked IdP key
   - name: ruralz-control-slo-burn-rate
     rules:
       - alert: RuralzErrorBudgetBurnPage

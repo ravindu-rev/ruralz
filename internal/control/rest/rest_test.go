@@ -83,6 +83,8 @@ func TestProblem(t *testing.T) {
 		"a failed fetch": {errcode.Errorf("RZ-CP-011", "x"), http.StatusBadGateway, "RZ-CP-011", false},
 		"a bad Bundle":   {errcode.Errorf("RZ-CFG-006", "x"), http.StatusUnprocessableEntity, "RZ-CFG-006", false},
 		"a bad webhook":  {errcode.Errorf("RZ-CP-018", "x"), http.StatusUnauthorized, "RZ-CP-018", false},
+		"a full feed":    {errcode.Errorf("RZ-CP-022", "x"), http.StatusConflict, "RZ-CP-022", false},
+		"a lost feed":    {errcode.Errorf("RZ-CP-020", "x"), http.StatusServiceUnavailable, "RZ-CP-020", false},
 		"shed":           {errcode.Errorf(controlstream.CodeShed, "x"), http.StatusServiceUnavailable, controlstream.CodeShed, false},
 	} {
 		rec := httptest.NewRecorder()

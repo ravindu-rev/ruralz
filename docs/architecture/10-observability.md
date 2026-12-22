@@ -193,7 +193,7 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_config_secret_rotation_failures_total` | Counter | failures | `provider` | env, file, kubernetes, vault |
 | `ruralz_node_degraded_info` | Gauge | info | `reason` | [Degraded states](#degraded-states) |
 | `ruralz_node_buffered_bytes` | Gauge | bytes | none | Of `limits.maxBufferedBytes` |
-| `ruralz_node_detached_seconds`, `ruralz_node_revocation_mark_age_seconds` | Gauge | seconds | none | Since Control Stream loss; revocation mark age |
+| `ruralz_node_detached_seconds`, `ruralz_node_revocation_mark_age_seconds` | Gauge | seconds | none | Since Control Stream loss; age of the newest revocation high-water mark, or time without one, and 0 on a file-mode Node |
 | `ruralz_node_control_stream_reconnects_total` | Counter | reconnects | `result` | success, failure |
 | `ruralz_runtime_goroutines`, `ruralz_runtime_heap_bytes`, `ruralz_runtime_gc_cycles_total` | Gauge; Counter for cycles | goroutines, bytes, cycles | none | Live goroutines, live heap, GC cycles |
 | `ruralz_runtime_gc_cpu_seconds_total`, `ruralz_runtime_allocations_total` | Counter | seconds, objects | none | GC CPU time (`/cpu/classes/gc/total:cpu-seconds`) and heap allocations (`/gc/heap/allocs:objects`), for the GC share of Node CPU and the allocation rate |
@@ -251,7 +251,9 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 | `geoip_database_stale` | The last read of the `RURALZ_GEOIP_DATABASE_FILE` file failed or found no valid database, the last valid one, if any, serving; or an `authz.geoip` Policy is active while the Node has no valid database, so its requests fail closed with RZ-AUTH-015 ([Security and identity](08-security-and-identity.md#ip-filtering-and-geoip)); Planned (M2) |
 | `cleartext_hop` | `ruralz_security_cleartext_hops` is above 0; alerts only for `state_store`, `telemetry` and `admin` ([Alert rules](#alert-rules)) |
 | `node_count_unknown` | A derived Rate Limit ceiling lacks the published Node count; Planned (M2) |
-| `revocation_sequence_gap` | A revocation sequence gap, or a mark older than 30 s (target); Planned (M2) |
+| `revocation_sequence_gap` | The Node cannot show that it holds every revocation of its Cluster: an update left a sequence out or did not verify, the newest high-water mark is older than 30 s (target), or the Node has been behind that mark for 30 s (target) ([Security and identity](08-security-and-identity.md#revocation)); Planned (M2) |
+| `revocation_write_failed` | Revocation entries of the signed feed cannot be stored under `${RURALZ_DATA_DIR}`: they are enforced, and a restart while detached would lose them; Planned (M2) |
+| `revocation_file_stale` | The last read of the `RURALZ_REVOCATION_FILE` file failed or found no valid list, so the last valid one stays enforced; Planned (M2) |
 | `telemetry_export_failing` | OTLP export fails past one interval |
 
 File mode without a declared ceiling uses the full limit (pack 8.8), which is not degraded. [Failure matrix](09-traffic-management-and-resilience.md#failure-matrix) rows map to these reasons, call results, `fail_open`, `memory` store skips, dropped writes, bucket evictions, Upstream metrics and, for lost Nodes, `ruralz_control_cluster_nodes`; failover and Cell loss show only as call errors (OQ-observability-18).
@@ -413,11 +415,11 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | Policies and Filter Chain | Duration, short-circuits, failures, auth |
 | Upstreams and resilience | Attempts, retries, breakers, Endpoints, ejections, pools, mirrors by result |
 | State Store, Rate Limits and Quotas | Round trips, breaker, fail-open, dropped writes, dropped Response Cache revalidations |
-| Node runtime and configuration | Runtime, buffers, activations, snapshots, cleartext hops |
+| Node runtime and configuration | Runtime, buffers, activations, snapshots, revocation mark age, cleartext hops |
 | Telemetry health | Drops, capped traces, folded and retiring series |
 | SLO burn rates | Budget remaining and burn rate per SLO |
 | Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines; Planned (M2) |
-| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; Planned (M2) |
+| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; revocation entries, revoked keys still served; Planned (M2) |
 | AI gateway | Tokens, cost, time to first token, fallbacks, budgets; Planned (M3) |
 
 ### SLO definitions
@@ -512,6 +514,14 @@ groups:
         expr: max(ruralz_control_audit_export_lag_entries) > 10000   # (target)
         for: 15m                               # (target)
         labels: {severity: ticket}
+      - alert: RuralzRevocationFeedFilling
+        expr: max(ruralz_control_revocation_entries) > 80000   # 80% (target) of the entry cap, at which new entries are refused with RZ-CP-022
+        labels: {severity: ticket}
+      - alert: RuralzRevokedKeyServed
+        expr: max(ruralz_control_revoked_keys_served) > 0
+        labels: {severity: ticket}
+        annotations:
+          description: "A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key"
 ```
 
 ## Debugging tools
@@ -548,6 +558,8 @@ Ruralz Control (Planned (M2)) exports signals like a Node, with the same aggrega
 | `ruralz_control_enrollments_total` | Counter | enrollments | `result` | L | issued, rejected, revoked |
 | `ruralz_control_audit_events_total` | Counter | events | `action`, `result` | L | Action registry; success, failure |
 | `ruralz_control_audit_export_lag_entries` | Gauge | entries | none | L | Committed, not exported |
+| `ruralz_control_revocation_entries` | Gauge | entries | none | L | Revocation entries in force of the Cluster nearest its [entry cap](08-security-and-identity.md#revocation); `GET /api/v1/revocations` shows each Cluster's |
+| `ruralz_control_revoked_keys_served` | Gauge | keys | none | L | Revoked IdP keys that a connected Node still sees in their issuer's JWKS, counted once a Cluster |
 | `ruralz_control_connected_nodes` | Gauge | nodes | `cluster` | R | Streams to this replica |
 | `ruralz_control_stream_reconnects_total` | Counter | reconnects | `result` | R | accepted, shed |
 | `ruralz_control_heartbeat_aggregates_dropped_total` | Counter | aggregates | none | R | Dropped before forwarding |

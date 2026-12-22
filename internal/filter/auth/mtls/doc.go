@@ -28,9 +28,9 @@
 // PEM CRLs for those CAs: each must be signed by a certificate of
 // config.caCertificate, and a serial a CA's CRLs list revokes the
 // certificate that CA issued, leaf or intermediate (401 RZ-AUTH-004 when
-// every verified chain holds a revoked certificate). identity.Revoker is
-// consulted for the leaf on every request (M2's revocation list; M1 wires
-// identity.NopRevoker). config.subjects rules match the leaf's RFC 4514
+// every verified chain holds a revoked certificate). The revocation list
+// (identity.Revoker) is consulted for the leaf on every request.
+// config.subjects rules match the leaf's RFC 4514
 // subject (Subject) or one of its URI SANs exactly; with rules, a leaf
 // matching none is 401 RZ-AUTH-002.
 //

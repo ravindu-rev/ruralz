@@ -214,7 +214,7 @@ func stateDashboard() dashboardDef {
 func nodeDashboard() dashboardDef {
 	return dashboardDef{
 		uid: "ruralz-node-runtime", title: dashNode,
-		description: "Go runtime, buffered bytes, Revision activations, retired snapshots, secret rotation and cleartext hops per Node.",
+		description: "Go runtime, buffered bytes, Revision activations, retired snapshots, secret rotation, revocation mark age and cleartext hops per Node.",
 		panels: []panelDef{
 			ts("Goroutines", unitShort, q(catalog.RuntimeGoroutines, "{{instance}}")),
 			ts("Live heap", unitBytes, q(catalog.RuntimeHeapBytes, "{{instance}}")),
@@ -232,6 +232,8 @@ func nodeDashboard() dashboardDef {
 				q(`increase(ruralz_snapshot_retirement_ended_total`+rateWindow+`)`, "requests ended {{instance}}")),
 			ts("Secret rotation failures", unitShort,
 				q(`sum by (provider) (increase(ruralz_config_secret_rotation_failures_total`+rateWindow+`))`, "{{provider}}")),
+			ts("Revocation mark age", unitSeconds, q(catalog.NodeRevocationMarkAgeSeconds, "{{instance}}")).
+				withDescription("Age of the newest high-water mark of the signed revocation feed; above 30 s the Node is degraded with revocation_sequence_gap."),
 			ts("Cleartext hops", unitShort,
 				q(`max by (instance, hop) (ruralz_security_cleartext_hops)`, "{{instance}} {{hop}}")).
 				withDescription("state_store, telemetry and admin hops raise a ticket; client and upstream hops behind a TLS-terminating load balancer chart here only."),
@@ -363,13 +365,14 @@ func pluginsDashboard() dashboardDef {
 
 // controlDashboard charts Ruralz Control: its leader and replicas, the
 // Rollouts, Drift and Node count of the selected Clusters, the audit export,
-// the REST API, Control Streams and the Plugin pull relay. Leader series are
+// the revocation feeds, the REST API, Control Streams and the Plugin pull
+// relay. Leader series are
 // read through max, so a former leader's last samples never count twice.
 func controlDashboard() dashboardDef {
 	sel := `{cluster=~"$cluster"}`
 	return dashboardDef{
 		uid: "ruralz-control", title: dashControl,
-		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, REST API, Control Streams and Plugin pull relay.",
+		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams and Plugin pull relay.",
 		vars:        []queryVar{{name: "cluster", label: "Cluster", metric: catalog.ControlClusterNodes}},
 		panels: []panelDef{
 			ts("Leader", unitShort,
@@ -410,6 +413,13 @@ func controlDashboard() dashboardDef {
 				q(`max(ruralz_control_audit_export_lag_entries)`, "waiting")).
 				withDescription("Committed audit entries the audit sink has not acknowledged. The line is where RuralzAuditExportLagging tickets after 15 minutes.").
 				withThresholds(auditLagEntries),
+			ts("Revocation entries", unitShort,
+				q(`max(ruralz_control_revocation_entries)`, "entries")).
+				withDescription("Those in force of the Cluster nearest its cap of 100,000. The line is where RuralzRevocationFeedFilling tickets.").
+				withThresholds(revocationEntries),
+			ts("Revoked keys still served", unitShort,
+				q(`max(ruralz_control_revoked_keys_served)`, "keys")).
+				withDescription("Revoked IdP keys that a connected Node still sees in their issuer's JWKS. The first one tickets (RuralzRevokedKeyServed)."),
 			ts("Audited actions", unitShort,
 				q(`max by (action, result) (increase(ruralz_control_audit_events_total`+rateWindow+`)) > 0`, "{{action}} {{result}}")),
 			ts("Enrollments", unitShort,

@@ -271,6 +271,7 @@ const (
 	staleReplicaSeconds  = 10    // ten default election timeouts, below the 30 s Reconnect threshold
 	gitDivergenceSeconds = 3600  // 1 hour
 	auditLagEntries      = 10000 // committed audit entries not exported yet
+	revocationEntries    = 80000 // 80% of the entries a Cluster's revocation feed holds
 )
 
 // byCluster takes the largest value of a leader series per Cluster: a former
@@ -335,6 +336,17 @@ func controlRules() []alertRule {
 			name: "RuralzAuditExportLagging", severity: severityTicket, forDur: "15m", dashboard: dashControl,
 			expr:    fmt.Sprintf("max(%s) > %d", catalog.ControlAuditExportLagEntries, auditLagEntries),
 			summary: "More than 10,000 audit entries wait for the audit sink",
+		},
+		{
+			name: "RuralzRevocationFeedFilling", severity: severityTicket, dashboard: dashControl,
+			expr:    fmt.Sprintf("max(%s) > %d", catalog.ControlRevocationEntries, revocationEntries),
+			summary: "The revocation feed of a Cluster holds over 80% of the entries it may",
+		},
+		{
+			name: "RuralzRevokedKeyServed", severity: severityTicket, dashboard: dashControl,
+			expr:    fmt.Sprintf("max(%s) > 0", catalog.ControlRevokedKeysServed),
+			summary: "An issuer still serves a revoked IdP key",
+			about:   "A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key",
 		},
 	}
 }

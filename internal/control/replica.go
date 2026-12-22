@@ -29,11 +29,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
+	"github.com/ravindu-rev/ruralz/internal/control/revocation"
 	"github.com/ravindu-rev/ruralz/internal/control/signer"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
@@ -92,6 +94,10 @@ type replica struct {
 	notifier *sdnotify.Notifier
 	met      metrics
 	services []service
+	// revocations are the revocation feeds, and live is what Nodes report,
+	// nil in a build without Control Stream servers.
+	revocations *revocation.Service
+	live        fleet.Live
 	// first marks the first serve of an empty data directory.
 	first bool
 
@@ -224,7 +230,8 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	if r.rest, err = rest.New(rest.Options{
 		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
-		Trust: rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
+		Trust:       rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
+		Revocations: r.revocations,
 	}); err != nil {
 		return nil, err
 	}

@@ -224,31 +224,38 @@ func (p Promotion) Validate() error {
 }
 
 // RevocationEntry is the signed content of a revocation entry: its
-// sequence and the revoked item in the REST API's form.
+// Cluster and storeEpoch, its sequence in that Cluster's feed and the
+// revoked item in the REST API's form. The Cluster and the epoch keep a
+// relay from passing off an entry of another Cluster, or of a deployment
+// a restore retired, as the one of its sequence.
 type RevocationEntry struct {
-	Sequence uint64          `json:"sequence"`
-	Item     json.RawMessage `json:"item"`
+	Cluster    string          `json:"cluster"`
+	StoreEpoch Time            `json:"storeEpoch"`
+	Sequence   uint64          `json:"sequence"`
+	Item       json.RawMessage `json:"item"`
 }
 
 // Validate checks the content.
 func (r RevocationEntry) Validate() error {
-	if b := bytes.TrimSpace(r.Item); r.Sequence == 0 || len(b) == 0 || b[0] != '{' {
-		return fmt.Errorf("%w: a revocation entry signs a sequence above 0 and an item object", ErrContent)
+	if b := bytes.TrimSpace(r.Item); r.Cluster == "" || r.StoreEpoch.IsZero() || r.Sequence == 0 || len(b) == 0 || b[0] != '{' {
+		return fmt.Errorf("%w: a revocation entry signs a Cluster, a storeEpoch, a sequence above 0 and an item object", ErrContent)
 	}
 	return nil
 }
 
-// HighWaterMark is the signed content of a revocation high-water mark.
+// HighWaterMark is the signed content of a revocation high-water mark: the
+// last sequence of the Cluster's feed at the issue time, in a storeEpoch.
 type HighWaterMark struct {
-	Sequence  uint64 `json:"sequence"`
-	Cluster   string `json:"cluster"`
-	IssueTime Time   `json:"issueTime"`
+	Sequence   uint64 `json:"sequence"`
+	Cluster    string `json:"cluster"`
+	StoreEpoch Time   `json:"storeEpoch"`
+	IssueTime  Time   `json:"issueTime"`
 }
 
 // Validate checks the content.
 func (h HighWaterMark) Validate() error {
-	if h.Cluster == "" || h.IssueTime.IsZero() {
-		return fmt.Errorf("%w: a high-water mark signs a Cluster and an issue time", ErrContent)
+	if h.Cluster == "" || h.StoreEpoch.IsZero() || h.IssueTime.IsZero() {
+		return fmt.Errorf("%w: a high-water mark signs a Cluster, a storeEpoch and an issue time", ErrContent)
 	}
 	return nil
 }

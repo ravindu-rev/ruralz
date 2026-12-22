@@ -51,6 +51,10 @@ tests:
         values: '0x90'
       - series: 'ruralz_control_audit_export_lag_entries{instance="c1",job="control"}'
         values: '0x90'
+      - series: 'ruralz_control_revocation_entries{instance="c1",job="control"}'
+        values: '0x90'
+      - series: 'ruralz_control_revoked_keys_served{instance="c1",job="control"}'
+        values: '0x90'
     alert_rule_test:
       - eval_time: 1m
         alertname: RuralzControlNoLeader
@@ -77,6 +81,12 @@ tests:
         alertname: RuralzAuditExportLagging
         exp_alerts: []
       - eval_time: 1m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzRevokedKeyServed
+        exp_alerts: []
+      - eval_time: 1m
         alertname: RuralzErrorBudgetBurnPage
         exp_alerts: []
       - eval_time: 1m
@@ -107,6 +117,12 @@ tests:
         alertname: RuralzAuditExportLagging
         exp_alerts: []
       - eval_time: 45m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzRevokedKeyServed
+        exp_alerts: []
+      - eval_time: 45m
         alertname: RuralzErrorBudgetBurnPage
         exp_alerts: []
       - eval_time: 45m
@@ -135,6 +151,12 @@ tests:
         exp_alerts: []
       - eval_time: 90m
         alertname: RuralzAuditExportLagging
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzRevokedKeyServed
         exp_alerts: []
       - eval_time: 90m
         alertname: RuralzErrorBudgetBurnPage
@@ -419,6 +441,37 @@ tests:
             exp_annotations:
               dashboard: Ruralz Control and Rollouts
               summary: More than 10,000 audit entries wait for the audit sink
+
+  # A Cluster's revocation feed past 80% of its cap tickets, and so does a
+  # revoked IdP key that its issuer still serves, at the first scrape.
+  - name: a filling revocation feed and a revoked key still served
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_revocation_entries{instance="c1",job="control"}'
+        values: '80000 80001'
+      - series: 'ruralz_control_revoked_keys_served{instance="c2",job="control"}'
+        values: '1x1'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: The revocation feed of a Cluster holds over 80% of the entries it may
+      - eval_time: 0m
+        alertname: RuralzRevokedKeyServed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              description: A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key
+              summary: An issuer still serves a revoked IdP key
 
   # SLO-CP-1: every all-at-once Rollout to at most 100 Nodes over 30 s burns at
   # 20 times the budget.

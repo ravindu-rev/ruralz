@@ -19,8 +19,8 @@
 // as are a wrong password, an undeclared username, a username two
 // Consumers declare (RZ-CFG-035 prevents it statically) and a second
 // successful authentication (Security rule 2). A verified pair is checked
-// against the revocation list (identity.Revoker, RZ-AUTH-004; M1 wires
-// identity.NopRevoker) before the Consumer binds. 401s carry the challenge
+// against the revocation list (identity.Revoker, RZ-AUTH-004) before the
+// Consumer binds, on every success-cache hit too. 401s carry the challenge
 // Basic realm="ruralz", charset="UTF-8"; a throttled attempt is 429
 // RZ-AUTH-007 with Retry-After. No answer, log or label carries the
 // username or password, and the Filter removes every Authorization line

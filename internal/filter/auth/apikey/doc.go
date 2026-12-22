@@ -22,9 +22,8 @@
 // second successful authentication (Security rule 2) are RZ-AUTH-002; a
 // held key on the revocation list is RZ-AUTH-004. The list
 // (identity.Revoker) is consulted after the lookup verified the key and
-// before the Consumer binds; M1 wires identity.NopRevoker. Every
-// rejection is a 401 with the challenge APIKey header="<config.header>"
-// and never echoes the key or its digest.
+// before the Consumer binds. Every rejection is a 401 with the challenge
+// APIKey header="<config.header>" and never echoes the key or its digest.
 //
 // # Identity and forwarding
 //

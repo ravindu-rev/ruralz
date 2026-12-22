@@ -6,6 +6,7 @@ package nodedir
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -111,6 +112,74 @@ func (l *Lock) WriteFile(rel string, data []byte) error {
 	return WriteFileAtomic(filepath.Dir(path), filepath.Base(path), data, FilePerm)
 }
 
+// AppendFile writes data into the existing file rel after its first off
+// bytes, cuts off whatever stood behind them, such as the torn end of an
+// append a crash interrupted, and fsyncs it, under the restrictions of
+// WriteFile. A missing file matches fs.ErrNotExist, and one shorter than
+// off ErrShortFile; neither is written. After any other error the caller
+// cannot tell how much of data the file holds; the next append at the same
+// off repairs it.
+func (l *Lock) AppendFile(rel string, off int64, data []byte) error {
+	path, err := l.dir.writablePath(rel)
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return ErrReleased
+	}
+	f, err := openForWrite(path)
+	if err != nil {
+		return fmt.Errorf("nodedir: %w", err)
+	}
+	err = appendAt(f, path, off, data)
+	if cerr := f.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("nodedir: %w", cerr)
+	}
+	return err
+}
+
+// appendAt cuts f to off bytes, writes data there and fsyncs it.
+func appendAt(f *os.File, path string, off int64, data []byte) error {
+	if err := checkRegular(f, path); err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("nodedir: %w", err)
+	}
+	if fi.Size() < off {
+		return fmt.Errorf("%w: %s holds %d bytes, not %d", ErrShortFile, path, fi.Size(), off)
+	}
+	if err := f.Truncate(off); err != nil {
+		return fmt.Errorf("nodedir: %w", err)
+	}
+	if _, err := f.WriteAt(data, off); err != nil {
+		return fmt.Errorf("nodedir: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("nodedir: %w", err)
+	}
+	return nil
+}
+
+// RewriteFile atomically replaces rel with what write writes, as WriteFile
+// does with content that need not fit in memory. When write fails, rel
+// keeps its content.
+func (l *Lock) RewriteFile(rel string, write func(io.Writer) error) error {
+	path, err := l.dir.writablePath(rel)
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return ErrReleased
+	}
+	return replaceFile(filepath.Dir(path), filepath.Base(path), FilePerm, write)
+}
+
 // Remove deletes rel, a slash-separated path under the data directory,
 // with the same restrictions as WriteFile. A missing file is not an
 // error.
@@ -130,7 +199,7 @@ func (l *Lock) Remove(rel string) error {
 	return nil
 }
 
-// writablePath resolves rel for WriteFile and Remove.
+// writablePath resolves rel for the write methods and Remove.
 func (d *Dir) writablePath(rel string) (string, error) {
 	path, err := d.localPath(rel)
 	if err != nil {

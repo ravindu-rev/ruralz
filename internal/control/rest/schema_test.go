@@ -4,10 +4,13 @@
 package rest
 
 import (
+	"bytes"
 	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -20,6 +23,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
+	revocations "github.com/ravindu-rev/ruralz/internal/control/revocation"
+	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -32,11 +37,20 @@ const componentSchemas = "#/components/schemas/"
 // it describes or, for a type that encodes itself, to JSON forms that show
 // all it may hold and the least it always does. A request is marked,
 // because its schema requires what the server refuses to do without
-// rather than what it always sends.
+// rather than what it always sends; read decodes one that no Go type
+// describes, as the server reads it member by member.
 type schemaType struct {
 	value   any
 	request bool
 	forms   []any
+	read    func(body []byte) error
+}
+
+// readItem decodes what a revocation entry revokes, as revocations.create
+// does.
+func readItem(body []byte) error {
+	_, err := revocation.ParseItem(body)
+	return err
 }
 
 // schemaTypes returns what holds each schema: a component's under its
@@ -50,6 +64,8 @@ func schemaTypes() map[string]schemaType {
 	full.Path = diag.Path{diag.Field("spec"), diag.Index(0), diag.Keyed("name", "stock")}
 	full.Hint, full.Environment = "did you mean match?", "prod"
 	full.Related = []diag.Related{{Location: full.Location, Message: "declared in"}, {}}
+	type object = map[string]any
+	const issuer, instant, hash = "https://idp.example", "2026-12-01T12:00:00Z", "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	return map[string]schemaType{
 		"Access":             {value: access.View{}},
 		"AnchorSet":          {value: signed.AnchorSet{}},
@@ -73,20 +89,28 @@ func schemaTypes() map[string]schemaType {
 		"ReplicaHealth":      {value: healthView{}},
 		"RestoreHold":        {value: backup.Hold{}},
 		"RestoreHoldState":   {value: holdView{}},
-		"RootLink":           {value: signed.RootLink{}},
-		"Scope":              {value: access.Scope{}},
-		"Session":            {value: sessionAnswer{}},
-		"SessionRequest":     {value: sessionRequest{}, request: true},
-		"Signed":             {value: signed.Envelope{}, request: true},
-		"Token":              {value: access.Token{}},
-		"TokenIssued":        {value: tokenAnswer{}},
-		"TokenRequest":       {value: tokenRequest{}, request: true},
-		"Trust":              {value: trustView{}},
-		"TrustRoot":          {value: signed.Root{}},
-		"UnsignedAnchorSet":  {value: signed.UnsignedAnchorSet{}},
-		"UserCreated":        {value: userAnswer{}},
-		"UserRequest":        {value: userRequest{}, request: true},
-		"Verification":       {value: verification{}},
+		"RevocationItem": {request: true, read: readItem, forms: []any{
+			object{"type": "jwt", "issuer": issuer, "jti": "a", "exp": instant, "subject": "bob"}, object{"type": "jwt", "issuer": issuer, "jti": "a", "exp": instant},
+			object{"type": "subject", "issuer": issuer, "subject": "bob", "cutOff": instant}, object{"type": "key", "issuer": issuer, "kid": "k1"},
+			object{"type": "api-key", "hash": hash}, object{"type": "basic", "username": "bob"},
+			object{"type": "certificate", "issuer": "CN=Ruralz", "serial": "0a", "notAfter": instant},
+		}},
+		"RevocationRequest": {value: revocationRequest{}, request: true},
+		"Revocations":       {value: revocationList{}},
+		"RootLink":          {value: signed.RootLink{}},
+		"Scope":             {value: access.Scope{}},
+		"Session":           {value: sessionAnswer{}},
+		"SessionRequest":    {value: sessionRequest{}, request: true},
+		"Signed":            {value: signed.Envelope{}, request: true},
+		"Token":             {value: access.Token{}},
+		"TokenIssued":       {value: tokenAnswer{}},
+		"TokenRequest":      {value: tokenRequest{}, request: true},
+		"Trust":             {value: trustView{}},
+		"TrustRoot":         {value: signed.Root{}},
+		"UnsignedAnchorSet": {value: signed.UnsignedAnchorSet{}},
+		"UserCreated":       {value: userAnswer{}},
+		"UserRequest":       {value: userRequest{}, request: true},
+		"Verification":      {value: verification{}},
 		"AuditPage": {value: struct {
 			Entries []entryView `json:"entries"`
 			Next    string      `json:"next,omitempty"`
@@ -167,7 +191,9 @@ func typeDiffs(doc map[string]any, types map[string]schemaType) []string {
 		}
 		w.held[name], w.request = true, st.request
 		if st.forms != nil {
-			w.observe(name, schema, w.encoded(name, st.forms))
+			forms := w.encoded(name, st.forms)
+			w.observe(name, schema, forms)
+			w.accepts(name, st, forms)
 		} else {
 			w.compare(name, schema, reflect.TypeOf(st.value))
 		}
@@ -179,6 +205,32 @@ func typeDiffs(doc map[string]any, types map[string]schemaType) []string {
 	}
 	slices.Sort(w.diffs)
 	return w.diffs
+}
+
+// accepts holds the forms of a request to its reader: it takes each, and
+// refuses it with a member more.
+func (w *schemaWalk) accepts(name string, st schemaType, forms []any) {
+	if st.request != (st.read != nil) {
+		w.differ(name, "a request held by forms has a reader, and nothing else has one")
+	}
+	if st.read == nil {
+		return
+	}
+	for i, form := range forms {
+		body, _ := form.(map[string]any)
+		body = maps.Clone(body)
+		data, err := json.Marshal(body)
+		if err == nil {
+			err = st.read(data)
+		}
+		if err != nil {
+			w.differ(name, "the server refuses form %d: %v", i, err)
+		}
+		body["unknown"] = 1
+		if data, err = json.Marshal(body); err != nil || st.read(data) == nil {
+			w.differ(name, "the server reads form %d with an unknown member", i)
+		}
+	}
 }
 
 // differ records a difference at a path.
@@ -277,9 +329,11 @@ func (w *schemaWalk) compare(at string, schema map[string]any, typ reflect.Type)
 		want = "boolean"
 	case reflect.Zero(typ).CanInt() || reflect.Zero(typ).CanUint():
 		want = "integer"
+	case reflect.Zero(typ).CanFloat():
+		want = "number"
 	case typ.Kind() == reflect.Slice:
 		want = "array"
-	case typ.Kind() == reflect.Struct:
+	case typ.Kind() == reflect.Struct || typ.Kind() == reflect.Map:
 		want = "object"
 	default:
 		w.differ(at, "has the Go type %s, which this test does not know", typ)
@@ -289,10 +343,17 @@ func (w *schemaWalk) compare(at string, schema map[string]any, typ reflect.Type)
 		w.differ(at, "is %s in Go, %q in the schema", want, kind)
 		return
 	}
-	switch want {
-	case "array":
+	switch {
+	case want == "array":
 		w.compare(at+"[]", dig(schema, "items"), typ.Elem())
-	case "object":
+	case typ.Kind() == reflect.Map:
+		values, ok := schema["additionalProperties"].(map[string]any)
+		if !ok || schema["properties"] != nil {
+			w.differ(at, "holds members of any name, whose schema additionalProperties is")
+			return
+		}
+		w.compare(at+"{}", values, typ.Elem())
+	case want == "object":
 		fields, always := jsonFields(typ), map[string]bool{}
 		for name, f := range fields {
 			always[name] = f.always
@@ -300,9 +361,7 @@ func (w *schemaWalk) compare(at string, schema map[string]any, typ reflect.Type)
 		for name, prop := range w.members(at, schema, always) {
 			w.compare(at+"."+name, prop, fields[name].typ)
 		}
-		if w.request && schema["additionalProperties"] != any(false) {
-			w.differ(at, "the server refuses unknown members, which additionalProperties: false says")
-		}
+		w.closed(at, schema)
 	}
 }
 
@@ -331,6 +390,16 @@ func (w *schemaWalk) observe(at string, schema map[string]any, values []any) {
 	if len(values) == 0 {
 		w.differ(at, "no JSON form in schemaTypes shows it")
 	}
+	if variants, ok := schema["oneOf"].([]any); ok {
+		w.choose(at, variants, values)
+		return
+	}
+	if want, ok := schema["const"]; ok {
+		if i := slices.IndexFunc(values, func(v any) bool { return !reflect.DeepEqual(v, want) }); i >= 0 {
+			w.differ(at, "is %v in JSON, always %v in the schema", values[i], want)
+		}
+		return
+	}
 	var items []any
 	seen := map[string][]any{}
 	for _, v := range values {
@@ -341,7 +410,9 @@ func (w *schemaWalk) observe(at string, schema map[string]any, values []any) {
 		case bool:
 			got = "boolean"
 		case float64:
-			got = "integer"
+			if got = "integer"; v != math.Trunc(v) || schema["type"] == "number" {
+				got = "number"
+			}
 		case []any:
 			got, items = "array", append(items, v...)
 		case map[string]any:
@@ -368,6 +439,49 @@ func (w *schemaWalk) observe(at string, schema map[string]any, values []any) {
 		for name, prop := range w.members(at, schema, always) {
 			w.observe(at+"."+name, prop, seen[name])
 		}
+		w.closed(at, schema)
+	}
+}
+
+// closed holds an object of a request to additionalProperties: false.
+func (w *schemaWalk) closed(at string, schema map[string]any) {
+	if w.request && schema["additionalProperties"] != any(false) {
+		w.differ(at, "the server refuses unknown members, which additionalProperties: false says")
+	}
+}
+
+// choose holds the variants of a oneOf to the JSON objects that match each,
+// exactly one of them: all its required members, no other than its own, and
+// every constant.
+func (w *schemaWalk) choose(at string, variants, values []any) {
+	matched := make([][]any, len(variants))
+	for _, v := range values {
+		object, _ := v.(map[string]any)
+		count := 0
+		for i, variant := range variants {
+			schema := w.resolve(variant.(map[string]any))
+			props, matches := dig(schema, "properties"), object != nil
+			required, _ := schema["required"].([]any)
+			for _, name := range required {
+				_, there := object[fmt.Sprint(name)]
+				matches = matches && there
+			}
+			for name, member := range object {
+				prop, known := props[name].(map[string]any)
+				want, constant := prop["const"]
+				matches = matches && known && (!constant || reflect.DeepEqual(member, want))
+			}
+			if matches {
+				matched[i] = append(matched[i], v)
+				count++
+			}
+		}
+		if count != 1 {
+			w.differ(at, "%v matches %d of the schemas under oneOf, not one", v, count)
+		}
+	}
+	for i, variant := range variants {
+		w.observe(fmt.Sprintf("%s|%d", at, i), variant.(map[string]any), matched[i])
 	}
 }
 
@@ -504,15 +618,19 @@ func TestSchemaWalkFindsDifferences(t *testing.T) {
 		Level diag.Severity   `json:"level"`
 		Raw   json.RawMessage `json:"raw"`
 		Key   []byte          `json:"key"`
+
+		Levels map[string]int `json:"levels"`
+		Share  float64        `json:"share"`
 	}
 	str, count := map[string]any{"type": "string"}, map[string]any{"type": "integer"}
 	named := map[string]any{"$ref": componentSchemas + "Other"}
 	equal := map[string]any{
 		"name": str, "count": count, "at": map[string]any{"type": "string", "format": "date-time"},
 		"tags": map[string]any{"type": "array", "items": str}, "level": str, "raw": named,
-		"key": map[string]any{"type": "string", "contentEncoding": "base64"},
+		"key":    map[string]any{"type": "string", "contentEncoding": "base64"},
+		"levels": map[string]any{"type": "object", "additionalProperties": count}, "share": map[string]any{"type": "number"},
 	}
-	all := []any{"name", "at", "tags", "level", "raw", "key"}
+	all := []any{"name", "at", "tags", "level", "raw", "key", "levels", "share"}
 	for _, tc := range []struct {
 		name    string
 		change  map[string]any
@@ -529,6 +647,9 @@ func TestSchemaWalkFindsDifferences(t *testing.T) {
 		{"not a time", map[string]any{"at": str}, all, false, "x.at: is a time"},
 		{"bytes as plain text", map[string]any{"key": str}, all, false, "x.key: is base64 text"},
 		{"bytes as a list", map[string]any{"key": map[string]any{"type": "array", "items": count}}, all, false, "x.key: is base64 text"},
+		{"mistyped value of any name", map[string]any{"levels": map[string]any{"type": "object", "additionalProperties": str}}, all, false, "x.levels{}: is integer in Go"},
+		{"any name without a schema", map[string]any{"levels": map[string]any{"type": "object"}}, all, false, "x.levels: holds members of any name"},
+		{"a number as an integer", map[string]any{"share": count}, all, false, "x.share: is number in Go"},
 		{"raw JSON as a list of components", map[string]any{"raw": map[string]any{"type": "array", "items": named}}, all, false, ""},
 		{"raw JSON as any object", map[string]any{"raw": map[string]any{"type": "object"}}, all, false, ""},
 		{"raw JSON with members", map[string]any{"raw": map[string]any{"type": "object", "properties": map[string]any{"a": str}}}, all, false, "encodes itself, so the schema has to name a component"},
@@ -579,12 +700,66 @@ func TestSchemaFormsFindDifferences(t *testing.T) {
 		{"null", nil, []any{"name", "on"}, []any{least, full, nil}, "x: is <nil> in JSON"},
 		{"an item that no form shows", nil, []any{"name", "on"}, []any{least, map[string]any{"name": "a", "on": true, "line": 3, "tags": []string{}, "path": []any{1}}}, "x.tags[]: no JSON form"},
 		{"no JSON", nil, []any{"name", "on"}, []any{least, full, func() {}}, "x: form 2: json: unsupported type"},
+		{"a number", map[string]any{"line": map[string]any{"type": "number"}}, []any{"name", "on"}, []any{least, full}, ""},
+		{"a fraction as an integer", nil, []any{"name", "on"}, []any{least, full, map[string]any{"name": "a", "on": true, "line": 1.5}}, "x.line: is number in JSON"},
+		{"a constant", map[string]any{"on": map[string]any{"const": true}}, []any{"name", "on"}, []any{least, full}, ""},
+		{"another constant", map[string]any{"on": map[string]any{"const": false}}, []any{"name", "on"}, []any{least, full}, "x.on: is true in JSON, always false"},
 	} {
 		props := maps.Clone(equal)
 		maps.Copy(props, tc.change)
 		maps.DeleteFunc(props, func(_ string, v any) bool { return v == nil })
 		w := &schemaWalk{held: map[string]bool{}}
 		w.observe("x", map[string]any{"type": "object", "properties": props, "required": tc.req}, w.encoded("x", tc.forms))
+		if got := strings.Join(w.diffs, "\n"); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestSchemaVariantsFindDifferences: the comparison of a request with JSON
+// forms takes each of them for exactly one schema of a oneOf, and holds the
+// document to what the server's reader refuses.
+func TestSchemaVariantsFindDifferences(t *testing.T) {
+	type object = map[string]any
+	str := object{"type": "string"}
+	variant := func(member string, schema object) object {
+		return object{"type": "object", "additionalProperties": false, "required": []any{"path", member}, "properties": object{"path": str, member: schema}}
+	}
+	text, gone := variant("text", str), variant("delete", object{"const": true})
+	open := maps.Clone(text)
+	delete(open, "additionalProperties")
+	both := object{"type": "object", "additionalProperties": false, "required": []any{"path"}, "properties": object{"path": str, "text": str}}
+	written, deleted := object{"path": "a", "text": "b"}, object{"path": "a", "delete": true}
+	strict := func(body []byte) error {
+		var v struct {
+			Path   string `json:"path"`
+			Text   string `json:"text"`
+			Delete bool   `json:"delete"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		return dec.Decode(&v)
+	}
+	for _, tc := range []struct {
+		name     string
+		variants []any
+		forms    []any
+		read     func([]byte) error
+		want     string
+	}{
+		{"equal", []any{text, gone}, []any{written, deleted}, strict, ""},
+		{"a form of neither", []any{text, gone}, []any{written, deleted, object{"path": "a", "delete": false}}, strict, "matches 0 of the schemas under oneOf"},
+		{"a form of two", []any{text, both, gone}, []any{written, object{"path": "a"}, deleted}, strict, "matches 2 of the schemas under oneOf"},
+		{"a variant no form shows", []any{text, gone}, []any{written}, strict, "x|1: no JSON form in schemaTypes shows it"},
+		{"an open variant", []any{open, gone}, []any{written, deleted}, strict, "x|0: the server refuses unknown members"},
+		{"a refused form", []any{text, gone}, []any{written, deleted}, func([]byte) error { return errors.New("no") }, "the server refuses form 0: no"},
+		{"a lax reader", []any{text, gone}, []any{written, deleted}, func([]byte) error { return nil }, "the server reads form 0 with an unknown member"},
+		{"no reader", []any{text, gone}, []any{written, deleted}, nil, "a request held by forms has a reader"},
+	} {
+		w := &schemaWalk{request: true, held: map[string]bool{}}
+		forms := w.encoded("x", tc.forms)
+		w.observe("x", object{"oneOf": tc.variants}, forms)
+		w.accepts("x", schemaType{request: true, forms: tc.forms, read: tc.read}, forms)
 		if got := strings.Join(w.diffs, "\n"); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
@@ -682,6 +857,28 @@ func TestOpenAPILimits(t *testing.T) {
 		"EnrollRequest/properties/password/maxLength":       access.MaxPassword,
 		"EnrollRequest/properties/password/minLength":       access.MinPassword,
 		"Fingerprint/pattern":                               "^sha256:[0-9a-f]{64}$",
+		"RevocationRequest/properties/reason/maxLength":     revocations.MaxReason,
+		"RevocationRequest/properties/reason/minLength":     1,
+		"RevokedAPIKey/properties/hash/pattern":             "^[sS][hH][aA]256:[0-9a-fA-F]{64}$",
+		"RevokedCertificate/properties/issuer/maxLength":    revocation.MaxText,
+		"RevokedCertificate/properties/issuer/minLength":    1,
+		"RevokedCertificate/properties/serial/minLength":    1,
+		"RevokedKey/properties/issuer/maxLength":            revocation.MaxText,
+		"RevokedKey/properties/issuer/minLength":            1,
+		"RevokedKey/properties/kid/maxLength":               revocation.MaxText,
+		"RevokedKey/properties/kid/minLength":               1,
+		"RevokedSubject/properties/issuer/maxLength":        revocation.MaxText,
+		"RevokedSubject/properties/issuer/minLength":        1,
+		"RevokedSubject/properties/subject/maxLength":       revocation.MaxText,
+		"RevokedSubject/properties/subject/minLength":       1,
+		"RevokedToken/properties/issuer/maxLength":          revocation.MaxText,
+		"RevokedToken/properties/issuer/minLength":          1,
+		"RevokedToken/properties/jti/maxLength":             revocation.MaxText,
+		"RevokedToken/properties/jti/minLength":             1,
+		"RevokedToken/properties/subject/maxLength":         revocation.MaxText,
+		"RevokedToken/properties/subject/minLength":         1,
+		"RevokedUser/properties/username/maxLength":         revocation.MaxText,
+		"RevokedUser/properties/username/minLength":         1,
 		"Scope/properties/name/maxLength":                   access.MaxScopeName,
 		"SessionRequest/properties/totp/pattern":            fmt.Sprintf("^[0-9]{%d}$", access.TOTPDigits),
 		"TokenRequest/properties/days/default":              access.DefaultTokenDays,
@@ -707,6 +904,7 @@ func TestOpenAPIEnums(t *testing.T) {
 		"components/schemas/ReplicaHealth/properties/replicas/items/properties/membership/enum": memberships,
 		"components/schemas/Replicas/properties/replicas/items/properties/membership/enum":      memberships,
 		"components/schemas/RestoreHold/properties/reason/enum":                                 []string{backup.HoldReasonRestore, backup.HoldReasonRebuild},
+		"components/schemas/RevocationType/enum":                                                []revocation.Type{revocation.TypeJWT, revocation.TypeSubject, revocation.TypeKey, revocation.TypeAPIKey, revocation.TypeBasic, revocation.TypeCertificate},
 		"components/schemas/Role/enum":                                                          access.Roles(),
 		"components/schemas/Scope/properties/kind/enum":                                         []string{access.ScopeGlobal, access.ScopeEnvironment, access.ScopeCluster},
 	}) {

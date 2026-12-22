@@ -120,6 +120,7 @@ func m1Families() []family {
 		{ConfigSecretRotationFailuresTotal, Counter, BoundsNone, "{failures}", []string{"provider=env|file|kubernetes|vault"}, L, false},
 		{NodeDegradedInfo, Gauge, BoundsNone, "1", []string{"reason=" + strings.Join(ReasonNames(), "|")}, L, false},
 		{NodeBufferedBytes, Gauge, BoundsNone, "By", nil, L, false},
+		{NodeRevocationMarkAgeSeconds, Gauge, BoundsNone, "s", nil, L, false},
 		{RuntimeGoroutines, Gauge, BoundsNone, "{goroutines}", nil, L, false},
 		{RuntimeHeapBytes, Gauge, BoundsNone, "By", nil, L, false},
 		{RuntimeGCCyclesTotal, Counter, BoundsNone, "{cycles}", nil, L, false},
@@ -342,8 +343,8 @@ func TestLookup(t *testing.T) {
 func TestReasons(t *testing.T) {
 	// The M1 degraded reasons plus crl_stale and
 	// cache_revalidation_saturated, then the authz.geoip database's
-	// geoip_database_stale, the Plugin host's reasons and the artifact
-	// signing reasons.
+	// geoip_database_stale, the Plugin host's reasons, the artifact
+	// signing reasons and the revocation list's.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
 		"state_store_breaker_open", "state_store_eviction_policy", "upstream_panic", "discovery_stale",
@@ -351,7 +352,8 @@ func TestReasons(t *testing.T) {
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
-		"oci_sequence_mark_invalid",
+		"oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
+		"revocation_file_stale",
 	}
 	if !slices.Equal(ReasonNames(), want) {
 		t.Fatalf("ReasonNames = %v", ReasonNames())

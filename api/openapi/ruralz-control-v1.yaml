@@ -20,6 +20,7 @@ tags:
   - name: control-store
   - name: backup
   - name: trust
+  - name: revocations
 paths:
   /api/v1/openapi.yaml:
     get:
@@ -620,6 +621,113 @@ paths:
                 $ref: "#/components/schemas/Trust"
         default:
           $ref: "#/components/responses/Problem"
+  /api/v1/revocations:
+    get:
+      operationId: revocations.list
+      tags: [revocations]
+      summary: "Revocation entries by Cluster, newest first in each, with the state of each Cluster's feed: its sequence, the age of its high-water mark, the use of its entry cap and the revoked IdP keys still served."
+      description: "The answer holds the Clusters the caller's roles cover. Its page holds the entries that refuse a credential now; expired and collected ones are absent."
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - name: cluster
+          in: query
+          description: Only this Cluster's feed.
+          schema:
+            type: string
+        - name: type
+          in: query
+          description: Only entries of this type.
+          schema:
+            $ref: "#/components/schemas/RevocationType"
+        - name: cursor
+          in: query
+          description: The entry ID after which the page starts, from the previous page's next.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        "200":
+          description: A page of entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocations"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: revocations.create
+      tags: [revocations]
+      summary: Revoke a credential in one Cluster; the leader signs the entry at the feed's next sequence, and its Nodes enforce it.
+      description: "At the Cluster's entry cap it fails with 409 RZ-CP-022, which is audited: 100,000 entries, of which 1,000 are kept for IdP keys. An entry that ends later takes the place of an earlier one of the same credential, and a cut-off that of the jwt entries it outdates, so either is accepted at the cap."
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevocationRequest"
+      responses:
+        "200":
+          description: An entry that lasts as long already revokes the credential; the answer is that entry, and nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocation"
+        "201":
+          description: Added.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocation"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revocations/{entryId}:
+    get:
+      operationId: revocations.get
+      tags: [revocations]
+      summary: One revocation entry.
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/EntryID"
+      responses:
+        "200":
+          description: The entry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocation"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: revocations.delete
+      tags: [revocations]
+      summary: Remove the entry of an IdP key, whose tokens the Cluster's Nodes then accept again.
+      description: "Only an entry of type key is removed; every other one expires or is collected, and answers 400 RZ-CP-025."
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/EntryID"
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Removed.
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     session:
@@ -643,6 +751,13 @@ components:
       name: serverId
       in: path
       required: true
+      schema:
+        type: string
+    EntryID:
+      name: entryId
+      in: path
+      required: true
+      description: "A revocation entry's id: its Cluster and sequence, joined by a dot."
       schema:
         type: string
     Action:
@@ -1525,3 +1640,242 @@ components:
         nextAnchorSet:
           description: The anchor set to sign next, in this deployment's storeEpoch; absent while no key can be listed.
           $ref: "#/components/schemas/UnsignedAnchorSet"
+    RevocationType:
+      type: string
+      enum: [jwt, subject, key, api-key, basic, certificate]
+    RevocationItem:
+      description: What an entry revokes. Text members take at most 1,024 bytes, and unknown members are refused.
+      oneOf:
+        - $ref: "#/components/schemas/RevokedToken"
+        - $ref: "#/components/schemas/RevokedSubject"
+        - $ref: "#/components/schemas/RevokedKey"
+        - $ref: "#/components/schemas/RevokedAPIKey"
+        - $ref: "#/components/schemas/RevokedUser"
+        - $ref: "#/components/schemas/RevokedCertificate"
+      discriminator:
+        propertyName: type
+        mapping:
+          jwt: "#/components/schemas/RevokedToken"
+          subject: "#/components/schemas/RevokedSubject"
+          key: "#/components/schemas/RevokedKey"
+          api-key: "#/components/schemas/RevokedAPIKey"
+          basic: "#/components/schemas/RevokedUser"
+          certificate: "#/components/schemas/RevokedCertificate"
+    RevokedToken:
+      description: One token of an issuer.
+      type: object
+      additionalProperties: false
+      required: [type, issuer, jti, exp]
+      properties:
+        type:
+          type: string
+          const: jwt
+        issuer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        jti:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        subject:
+          description: The token's sub, so that a later cut-off of the subject relieves the entry.
+          type: string
+          minLength: 1
+          maxLength: 1024
+        exp:
+          description: The token's exp, capped at 24 hours from now, the maximum token lifetime. The entry ends 60 s after it.
+          type: string
+          format: date-time
+    RevokedSubject:
+      description: The tokens of a subject issued before a cut-off, and those without an iat.
+      type: object
+      additionalProperties: false
+      required: [type, issuer, subject]
+      properties:
+        type:
+          type: string
+          const: subject
+        issuer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        cutOff:
+          description: Tokens issued before it are refused. A request may leave it out for the present time; an answer always holds it. The entry ends 24 hours and 60 s after it.
+          type: string
+          format: date-time
+    RevokedKey:
+      description: An IdP's signing key, with every token it signed.
+      type: object
+      additionalProperties: false
+      required: [type, issuer, kid]
+      properties:
+        type:
+          type: string
+          const: key
+        issuer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        kid:
+          type: string
+          minLength: 1
+          maxLength: 1024
+    RevokedAPIKey:
+      description: An API key, by the digest its Consumer names.
+      type: object
+      additionalProperties: false
+      required: [type, hash]
+      properties:
+        type:
+          type: string
+          const: api-key
+        hash:
+          type: string
+          pattern: "^[sS][hH][aA]256:[0-9a-fA-F]{64}$"
+    RevokedUser:
+      description: A user of auth.basic, whatever the password.
+      type: object
+      additionalProperties: false
+      required: [type, username]
+      properties:
+        type:
+          type: string
+          const: basic
+        username:
+          type: string
+          minLength: 1
+          maxLength: 1024
+    RevokedCertificate:
+      description: A client certificate.
+      type: object
+      additionalProperties: false
+      required: [type, issuer, serial, notAfter]
+      properties:
+        type:
+          type: string
+          const: certificate
+        issuer:
+          description: The issuer's distinguished name in RFC 4514 form, as openssl x509 -issuer -nameopt RFC2253 prints it.
+          type: string
+          minLength: 1
+          maxLength: 1024
+        serial:
+          description: The serial number in hexadecimal, colons and leading zeros allowed.
+          type: string
+          minLength: 1
+        notAfter:
+          description: The certificate's notAfter. The entry ends 60 s after it.
+          type: string
+          format: date-time
+    RevocationRequest:
+      type: object
+      additionalProperties: false
+      required: [cluster, item, reason]
+      properties:
+        cluster:
+          type: string
+        item:
+          $ref: "#/components/schemas/RevocationItem"
+        reason:
+          description: Why the credential is revoked, for the audit log. Nodes do not get it.
+          type: string
+          minLength: 1
+          maxLength: 1024
+    Revocation:
+      type: object
+      required: [id, cluster, sequence, item, reason, createdAt, createdBy]
+      properties:
+        id:
+          description: The entry's Cluster and sequence, joined by a dot.
+          type: string
+        cluster:
+          type: string
+        sequence:
+          type: integer
+          format: int64
+        item:
+          $ref: "#/components/schemas/RevocationItem"
+        reason:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: object
+          required: [kind, name]
+          properties:
+            kind:
+              description: Who added the entry, user or token, or system for the certificates of a revoked Node.
+              type: string
+            name:
+              type: string
+        expiresAt:
+          description: When the entry ends by itself; absent for one that holds until it is collected or removed.
+          type: string
+          format: date-time
+    RevocationState:
+      type: object
+      required: [cluster, sequence, markIssuedAt, markAgeSeconds, entries, byType, cap, reservedKeys, keysServed]
+      properties:
+        cluster:
+          type: string
+        sequence:
+          description: The last sequence of the Cluster's feed.
+          type: integer
+          format: int64
+        markIssuedAt:
+          description: When the leader signed the newest high-water mark.
+          type: string
+          format: date-time
+        markAgeSeconds:
+          type: number
+        entries:
+          description: Entries that refuse a credential now, in all.
+          type: integer
+        byType:
+          description: Entries by type; a type without entries is absent.
+          type: object
+          additionalProperties:
+            type: integer
+        cap:
+          description: The most entries the feed takes.
+          type: integer
+        reservedKeys:
+          description: How many of the cap only entries of type key may use.
+          type: integer
+        keysServed:
+          description: Revoked IdP keys that a connected Node still sees in their issuer's JWKS.
+          type: array
+          items:
+            type: object
+            required: [entryId, issuer, kid, nodes]
+            properties:
+              entryId:
+                type: string
+              issuer:
+                type: string
+              kid:
+                type: string
+              nodes:
+                description: How many connected Nodes see it.
+                type: integer
+    Revocations:
+      type: object
+      required: [clusters, entries]
+      properties:
+        clusters:
+          type: array
+          items:
+            $ref: "#/components/schemas/RevocationState"
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/Revocation"
+        next:
+          description: The cursor of the next page; absent on the last one.
+          type: string

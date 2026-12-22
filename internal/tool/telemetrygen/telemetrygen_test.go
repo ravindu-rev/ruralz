@@ -301,8 +301,8 @@ func TestRulesMatchDocument(t *testing.T) {
 			got = append(got, documentedRule{group: g.name, name: r.name, expr: r.expr, forDur: r.forDur, severity: r.severity})
 		}
 	}
-	if len(want) != 14 {
-		t.Errorf("the document lists %d rules, want 14", len(want))
+	if len(want) != 16 {
+		t.Errorf("the document lists %d rules, want 16", len(want))
 	}
 	for i := range max(len(got), len(want)) {
 		var g, w documentedRule
@@ -604,6 +604,7 @@ func TestControlPanels(t *testing.T) {
 		catalog.ControlRolloutsTotal, catalog.ControlRolloutStateInfo, catalog.ControlNacksTotal, catalog.ControlDriftNodes,
 		catalog.ControlQuarantinedNodes, catalog.ControlClusterNodes, catalog.ControlSchemaSkewNodes, catalog.ControlGitDivergenceSeconds,
 		catalog.ControlBuildFailuresTotal, catalog.ControlEnrollmentsTotal, catalog.ControlAuditEventsTotal, catalog.ControlAuditExportLagEntries,
+		catalog.ControlRevocationEntries, catalog.ControlRevokedKeysServed,
 	} {
 		for _, p := range d.panels {
 			for _, tg := range p.targets {
@@ -617,6 +618,7 @@ func TestControlPanels(t *testing.T) {
 		"Time since the leader was heard":  10,
 		"Git divergence":                   3600,
 		"Audit entries waiting for export": 10000,
+		"Revocation entries":               80000,
 	}
 	for _, p := range d.panels {
 		if line, ok := want[p.title]; ok != (len(p.thresholds) > 0) || ok && !slices.Equal(p.thresholds, []float64{line}) {

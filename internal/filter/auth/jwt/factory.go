@@ -40,7 +40,7 @@ var _ filter.Factory = (*Factory)(nil)
 // NewFactory returns the auth.jwt Factory. keys is the Node's JWKS
 // manager, which the ruralzd supervisor runs as a filter.Component;
 // revoker is consulted after every verification (nil means
-// identity.NopRevoker, the M1 wiring).
+// identity.NopRevoker).
 func NewFactory(keys *jwks.Manager, revoker identity.Revoker) (*Factory, error) {
 	if keys == nil {
 		return nil, ErrNoManager

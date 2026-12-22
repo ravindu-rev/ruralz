@@ -6,6 +6,7 @@ package nodedir
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,7 +22,20 @@ const tempPrefix = ".tmp-"
 // A crash leaves either the old or the new content, plus at most one
 // ignored temporary file. name must be a plain file name.
 func WriteFileAtomic(dir, name string, data []byte, perm fs.FileMode) error {
-	tmp, err := writeTemp(dir, name, data, perm)
+	return replaceFile(dir, name, perm, writeAll(data))
+}
+
+// writeAll returns the content function of data held in memory.
+func writeAll(data []byte) func(io.Writer) error {
+	return func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}
+}
+
+// replaceFile is WriteFileAtomic with the content write writes.
+func replaceFile(dir, name string, perm fs.FileMode, write func(io.Writer) error) error {
+	tmp, err := writeTemp(dir, name, perm, write)
 	if err != nil {
 		return err
 	}
@@ -39,7 +53,7 @@ func WriteFileAtomic(dir, name string, data []byte, perm fs.FileMode) error {
 // never sees a partial file and an existing file is never replaced. An
 // existing name returns an error matching fs.ErrExist.
 func createExclusive(dir, name string, data []byte) error {
-	tmp, err := writeTemp(dir, name, data, FilePerm)
+	tmp, err := writeTemp(dir, name, FilePerm, writeAll(data))
 	if err != nil {
 		return err
 	}
@@ -50,9 +64,9 @@ func createExclusive(dir, name string, data []byte) error {
 	return syncDir(dir)
 }
 
-// writeTemp writes data to a new temporary file in dir with mode perm and
+// writeTemp has write fill a new temporary file in dir with mode perm and
 // fsyncs it; it returns the temporary path.
-func writeTemp(dir, name string, data []byte, perm fs.FileMode) (string, error) {
+func writeTemp(dir, name string, perm fs.FileMode, write func(io.Writer) error) (string, error) {
 	if name == "" || filepath.Base(name) != name || strings.HasPrefix(name, tempPrefix) || name == "." || name == ".." {
 		return "", fmt.Errorf("%w: %q", ErrBadName, name)
 	}
@@ -63,7 +77,7 @@ func writeTemp(dir, name string, data []byte, perm fs.FileMode) (string, error) 
 	tmp := f.Name()
 	err = f.Chmod(perm)
 	if err == nil || errors.Is(err, errors.ErrUnsupported) {
-		_, err = f.Write(data)
+		err = write(f)
 	}
 	if err == nil {
 		err = f.Sync()

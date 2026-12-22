@@ -39,7 +39,7 @@ var _ filter.Factory = (*Factory)(nil)
 // NewFactory returns the auth.basic Factory. throttle is the Node's
 // throttle, which the ruralzd supervisor runs as a filter.Component;
 // revoker is consulted after every verification and on every success
-// cache hit (nil means identity.NopRevoker, the M1 wiring).
+// cache hit (nil means identity.NopRevoker).
 func NewFactory(throttle *Throttle, revoker identity.Revoker) (*Factory, error) {
 	if throttle == nil {
 		return nil, ErrNoThrottle

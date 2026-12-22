@@ -11,7 +11,7 @@
 // keys and follows their rotations copy-on-write; the non-secret principal
 // keys; the static Consumer checks (RZ-CFG-035, RZ-CFG-036) the
 // configuration validator runs in every binary; and the Revoker hook that
-// M2's revocation list implements.
+// the revocation list, internal/revocation, implements.
 //
 // Everything built here is immutable once published and read without
 // locks. The package never logs, never resolves a secret by itself (it
@@ -24,11 +24,10 @@ import (
 	"time"
 )
 
-// Revoker is the M2 revocation hook (Security and identity, "Revocation").
+// Revoker is the revocation hook (Security and identity, "Revocation").
 // Every auth Filter consults it after verification and before binding, the
 // auth.basic success cache on every hit, and the JWKS manager on every key
-// load. M1 wires NopRevoker. Implementations are safe for concurrent use
-// and never block.
+// load. Implementations are safe for concurrent use and never block.
 type Revoker interface {
 	// RevokedJWT reports whether a verified token is revoked by jti or by a
 	// subject cut-off (iat is the zero time when the token has none).
@@ -45,8 +44,24 @@ type Revoker interface {
 	RevokedCert(issuer []byte, serial *big.Int) bool
 }
 
-// NopRevoker is the M1 Revoker: it never revokes anything (RZ-AUTH-004 is
-// reserved for M2, apart from auth.mtls CRLs).
+// KeyRevoker is a Revoker whose revoked IdP keys change while the Node
+// runs, and which reports the ones an issuer still serves. The JWKS
+// manager follows it: it drops a newly revoked key at once and fetches the
+// issuer's keys again (docs/architecture/08-security-and-identity.md
+// "Revocation").
+type KeyRevoker interface {
+	Revoker
+	// KeysChanged returns a channel closed when the revoked keys next
+	// change. A caller takes it before it reads RevokedKey, so no change
+	// is missed.
+	KeysChanged() <-chan struct{}
+	// ObserveKeys records the revoked keys, by kid, that the issuer's JWKS
+	// at url held at its last successful fetch; none forgets the JWKS.
+	ObserveKeys(issuer, url string, kids []string)
+}
+
+// NopRevoker is the Revoker of a Node without a revocation list: it never
+// revokes anything.
 type NopRevoker struct{}
 
 var _ Revoker = NopRevoker{}

@@ -584,24 +584,120 @@ Residuals (T1), accepted for M1: no lockout, but a flood shares the username's r
 
 ## Revocation
 
-Ruralz Control delivers one signed revocation list to every Node of a Cluster over the Control Stream. Nodes check it in memory and apply it outside the Revision digest, as pack 8.1 and 8.4 state. A file-mode Node reads its entries instead from `RURALZ_REVOCATION_FILE`, an absolute path to a JSON file of entries in the REST API's form ([API summary](04-control-plane-and-gitops.md#api-summary)), re-read on change; an invalid file keeps the last valid list. The file is unsigned, as the operator's filesystem is the trust root in file mode.
+Ruralz Control delivers one signed revocation list to every Node of a Cluster over the Control Stream. Nodes check it in memory and apply it outside the Revision digest, as pack 8.1 and 8.4 state. A file-mode Node reads its entries instead from the unsigned file `RURALZ_REVOCATION_FILE` names ([Revocation in file mode](#revocation-in-file-mode)).
 
 | What is revoked | Mechanism | Propagation | Planned |
 |---|---|---|---|
 | A JWT by `jti`; a subject's older tokens; an IdP key by (issuer, `kid`), forcing a JWKS refetch; an API key hash or `auth.basic` username; a client certificate by issuer and serial (per Policy: `config.crl`) | Signed entry, REST API; an unsigned entry in `RURALZ_REVOCATION_FILE` in file mode | 5 s or less at p99 with a fresh mark (target) | Planned (M2) |
 | An API key, file mode | Removed; CI and Hot Reload | No Ruralz target | |
 | An API key, Control mode | Removed; Rollout | 30 s or less at p95 for 100 Nodes, `all-at-once` (target) | Planned (M2) |
-| An Enrollment identity | `ruralz node revoke` | 5 s or less at p99 (target) | Planned (M2) |
+| An Enrollment identity | `ruralz node revoke`; a signed entry for each unexpired certificate of the Node, whose issuer is the Node CA | 5 s or less at p99 (target) | Planned (M2) |
 | An operator session or token | Raft-replicated set | 1 s or less on connected replicas (target) | Planned (M2) |
 | A Plugin publisher | Trust policy change; RZ-CFG-033 | Next activation | Planned (M2) |
 
-- **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update with an `Ack` it signs with its enrollment key, so no relay or replica can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
-- **API keys.** A Revision holding a revoked hash reaches only Nodes reporting a covering sequence. Ruralz Control keeps the last 10 `complete` Revisions per Cluster (target) as rollback targets; once the removing Revision is `complete`, it tombstones each older target holding the hash, so a rollback or revert to one is refused with RZ-CP-023, and it collects the entry when no Node reports such a digest.
-- **Expiry.** A `jti` entry MUST carry the token's `exp`, capped at the maximum lifetime, and expires then; a cut-off expires after that lifetime and meanwhile refuses the subject's tokens without `iat`.
+- **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, `storeEpoch`, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update it took whole with an `Ack` it signs with its enrollment key, so no relay or replica can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
+- **API keys.** A Revision holding a revoked hash, or declaring a revoked `auth.basic` username, reaches only Nodes reporting a covering sequence. Ruralz Control keeps the last 10 `complete` Revisions per Cluster (target) as rollback targets; once the removing Revision is `complete`, it tombstones each older target holding the hash, so a rollback or revert to one is refused with RZ-CP-023, and it collects the entry when no Node reports such a digest ([Collection](#collection-of-entries)).
+- **Expiry.** A `jti` entry MUST carry the token's `exp`, capped at the maximum lifetime, and expires then; a cut-off expires after that lifetime and meanwhile refuses the subject's tokens without `iat`. Each refuses for 60 s longer, the clock skew `auth.jwt` allows.
 - **Keys.** A `kid` entry never expires on its own, because a leaked key keeps minting fresh tokens. Nodes refuse to load a revoked (issuer, `kid`) from any JWKS fetch and report whether the issuer still serves it; while any Node sees it served, the Cluster is degraded and alerts. An operator MAY remove the entry; Ruralz Control collects it only after no Node has seen the key in that issuer's JWKS for the 6-hour key clamp plus the maximum lifetime, 30 hours (target). Both emit `credential.revoked`.
-- **Cap.** 100,000 entries per Cluster (target), 1,000 of them reserved for `kid` entries (target), alerting at 80% (target); at the cap a new entry is refused with RZ-CP-022 and audited. Tombstoning relieves API-key entries; replacing a subject's `jti` entries with one cut-off relieves the rest.
+- **Cap.** 100,000 entries per Cluster (target), 1,000 of them reserved for `kid` entries (target), alerting at 80% (target); at the cap a new entry is refused with RZ-CP-022 and audited. Only entries that still refuse something count. Tombstoning relieves API-key entries; replacing a subject's `jti` entries with one cut-off relieves the rest, so a cut-off that outdates an entry is taken at the cap too.
 - **Quorum loss.** A revoked session keeps reading until it expires, at most 8 hours (target).
 - **Persistence.** A Control-mode Node persists the signed entries and high-water mark it holds under `${RURALZ_DATA_DIR}` (pack 8.11) and verifies them again when it reads them back at boot, so a restart while detached keeps enforcing them; until the Control Stream returns, the read-back mark ages into `revocation_sequence_gap`. A file-mode Node reads `RURALZ_REVOCATION_FILE` at boot.
+
+### Revocation items
+
+One JSON form names a revoked credential in a request to `POST /api/v1/revocations` and its answer ([API summary](04-control-plane-and-gitops.md#api-summary)), in a signed entry and in `RURALZ_REVOCATION_FILE`:
+
+| `type` | Members | Refuses | Until |
+|---|---|---|---|
+| `jwt` | `issuer`, `jti`, `exp`; optional `subject`, the token's `sub` | The issuer's token with that `jti` | 60 s after `exp` |
+| `subject` | `issuer`, `subject`, `cutOff` | The subject's tokens with an `iat` before `cutOff`, or without one | The maximum lifetime of 24 hours and 60 s after `cutOff` |
+| `key` | `issuer`, `kid` | The key, and every token it signed | An operator removes it, or it is collected |
+| `api-key` | `hash`: `sha256:` and 64 hex digits, as a Consumer holds it | The API key | It is collected |
+| `basic` | `username` | The `auth.basic` user, whatever the password | It is collected |
+| `certificate` | `issuer`, `serial`, `notAfter` | The client certificate | 60 s after `notAfter` |
+
+```json
+[
+  {"type": "jwt", "issuer": "https://idp.example.com", "jti": "8f14e45f", "exp": "2026-09-26T13:00:00Z", "subject": "u-1842"},
+  {"type": "subject", "issuer": "https://idp.example.com", "subject": "u-1842", "cutOff": "2026-09-26T12:00:00Z"},
+  {"type": "key", "issuer": "https://idp.example.com", "kid": "2026-09"},
+  {"type": "api-key", "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
+  {"type": "basic", "username": "partner-a"},
+  {"type": "certificate", "issuer": "CN=Partner CA,O=Example Ltd.,C=NZ", "serial": "1a2b3c", "notAfter": "2027-03-01T00:00:00Z"}
+]
+```
+
+An item holds the members of its type and no other; a text is 1 to 1,024 bytes (target) and a time is RFC 3339. In a REST request alone, a `subject` item may leave out `cutOff`, which then is the present time, and an `exp` more than 24 hours ahead is capped there. An `iat` counts whole seconds, so a token issued in the very second of the cut-off is refused too.
+
+A certificate's `issuer` is an RFC 4514 string ([source](https://www.rfc-editor.org/rfc/rfc4514)) of its issuer's name. It matches whichever end of the name comes first, and may hold the spaces, quotes and escapes that `openssl x509 -noout -issuer` prints, so what follows `issuer=` there goes into an item as it is, escaped as a JSON string. An attribute without an RFC 4514 short name, such as `emailAddress`, is refused unless it is written as its dotted object identifier with the value in `#` and hex form, as `openssl x509 -noout -issuer -nameopt RFC2253,oid,dump_all,dump_der` prints. The `serial` is hex, in either letter case and with or without colons and leading zeros.
+
+### The signed feed
+
+Every sequence of a Cluster's feed holds one signed entry, so a Node can tell that it lacks none. The signed content is `cluster`, `storeEpoch`, `sequence` and `item`, which ties an entry to its Cluster and epoch; why and by whom it was added stays in Ruralz Control. Two items that only Ruralz Control writes keep the sequences whole:
+
+- `{"type":"collected","through":N}` takes the place of an entry whose work is done, at that entry's sequence, and stands for every sequence up to N. Neighbors whose work is done share one, so a feed holds few records beside the entries that count.
+- `{"type":"removed","sequence":N}` takes the next sequence and ends the entry at N, for good, on the Nodes that hold it. It follows each entry that ends though it would not expire. It is collected itself after 24 hours, or once 1,000 newer ones follow it (target); a Node that lacks one by then is sent the whole feed.
+
+Sequences only rise, also in a Cluster deleted and defined again, after an online key rotation and in a new `storeEpoch`. A feed begins, and goes on in a new `storeEpoch`, above that epoch's time in Unix milliseconds. Whatever a Node holds of a deployment that a restore retired thus lies below the feed, and the Node is sent all of it.
+
+When the online key or the `storeEpoch` changes, the leader signs the whole feed anew beside the one in force and then puts it in force at once, so Nodes are served a whole feed at every moment. The old key retires only once no entry or mark names it. For a full feed that is 100,000 signatures: seconds with the `local` signer, minutes with an external one (hypothesis). Each replica answers Nodes from a copy in memory, at most 64 MiB for a full feed (target).
+
+### Collection of entries
+
+Ruralz Control replaces an entry once its work is done, audited as `credential.revoked`:
+
+| Entry | Collected |
+|---|---|
+| `jwt`, `subject`, `certificate` | A minute after it ends (target); a `jwt` entry that names its `subject` also once a cut-off of that subject refuses its token |
+| `key` | After the 30 hours above, all through which Nodes could see the key: they start again when the Cluster has no connected Node, and when a replica that holds Control Streams, the leader included, comes or goes |
+| `api-key` | An hour after it was added at the earliest (target), once the Cluster's last `complete` Revision does not hold the hash and no other Revision that can still reach a Node does |
+| `basic` | As `api-key`, but no Revision is tombstoned for it: the entry stays while a rollback target declares the user |
+
+The Revisions that can still reach a Node are the rollback targets without a tombstone, those recorded after the last `complete` one, those of an active Rollout, of a promotion that has not ended or that an `operator` may retry, and of a revert that began before the tombstone, and what each Node reports active or as Last-Known-Good. A Node with an unexpired certificate that has not reported since the leader's term began holds the `api-key` and `basic` entries of its Cluster back. A Revision that any Cluster of the Environment still uses is not tombstoned.
+
+A `basic` entry refuses the user whatever the password, and lasts until no rollback target declares the user. After a leaked password, the Consumer therefore gets another username.
+
+### What a Node enforces
+
+A Node holds the list as an exact set behind a Bloom filter. The filter has 20 bits an entry, rounded up to a power of two, so 2^21 bits (256 KiB) at the cap, and 7 probes; fewer than 2 in 10,000 credentials that are not revoked pass it (hypothesis), and only the exact set refuses. A lookup takes no lock and allocates nothing for a credential that is not listed. A full list takes at most 16 MiB, and with what a Control-mode Node keeps to prove its sequences, 32 MiB (target). Entries end by the Node's own clock.
+
+A Node enforces every entry that verifies, also behind a gap. It cannot show that it holds every revocation, and reports `revocation_sequence_gap`, in three cases:
+
+1. The newest mark is older than 30 s (target), or the Node has waited that long for its first one.
+2. An update left a sequence out, held an entry that does not verify, or brought only a mark that names a sequence the Node lacks. The Node sends no `Ack`, and the `revocationSeq` it reports stays before the first sequence it lacks, from which Ruralz Control sends the entries again.
+3. The Node has been behind its mark for 30 s (target).
+
+Within a `storeEpoch` a mark lowers neither the issue time nor the sequence in force: a replayed older one changes nothing, and the one in force goes on aging. A mark of a later `storeEpoch` begins the feed anew, while the entries held stay enforced until the new feed is complete; one of an earlier `storeEpoch` is refused. `revocationSeq` also falls when an anchor set drops the key that signed entries the Node holds, which stay enforced until Ruralz Control sends them signed anew.
+
+A `key` entry takes the key out of the JWKS cache and has the Node fetch the JWKS again at once, honoring `Retry-After`. The key's tokens are refused with RZ-AUTH-004 until the key left the cache and with RZ-AUTH-005 afterwards, since they then name no key the Node holds. A JWKS whose keys are all revoked counts as a failed fetch. Once the entry ends, the Node fetches the JWKS again at once and takes the key back.
+
+The Node appends each update, as it was signed, to `${RURALZ_DATA_DIR}/revocations.jsonl`: a header line, then one JSON object a line for each entry and mark.
+
+```json
+{"format": "ruralz.revocations.v1", "id": "01K63V5GQ9E2S7T4XN8WB0YRDM", "cluster": "prod-eu"}
+{"entry": {"payload": "<base64>", "keyId": "sha256:<64 hex>", "signature": "<base64>"}}
+{"mark": {"payload": "<base64>", "keyId": "sha256:<64 hex>", "signature": "<base64>"}}
+```
+
+Once the file is over 1 MiB and more than twice the size of the lines that count, the Node writes it again with those alone (target). Only the process that holds the data directory's lock writes it; the other one of a Zero-Downtime Upgrade reads what it appends. At boot every line is verified again with the online keys of the stored anchor set, about 5 s of one processor for a full list, spread over all of them (hypothesis); a line that does not verify is ignored, and Ruralz Control sends its entry again. While the file cannot be written, the Node enforces the entries all the same, reports `revocation_write_failed` and tries again every 10 s (target).
+
+### Revocation in file mode
+
+`RURALZ_REVOCATION_FILE` is an absolute path to a JSON file of entries, each an item and an optional `reason` of at most 1,024 bytes (target), a note for the file's readers. The file is unsigned, as the operator's filesystem is the trust root in file mode.
+
+```json
+{
+  "entries": [
+    {"item": {"type": "api-key", "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}, "reason": "leaked in a build log"},
+    {"item": {"type": "key", "issuer": "https://idp.example.com", "kid": "2026-09"}}
+  ]
+}
+```
+
+- **Limits.** At most 100,000 entries and 64 MiB (target). An unknown or repeated member, an invalid item or an item only the signed feed holds makes the whole file invalid, and the Node's log names the first such entry. An entry past its end is valid and refuses nothing.
+- **Changes.** The Node looks at the path every second (target), through symbolic links, so it takes up a file renamed into place and a Kubernetes volume update; a file written in place is read once a look sees no further change.
+- **An invalid file.** The last valid list stays enforced, and the Node reports `revocation_file_stale` until it reads a valid one. At start there is no valid list to keep, so a missing or invalid file refuses start (exit 2) rather than accept what the file revokes.
+- **Modes.** The setting holds for a Bundle directory and an `oci://` source alike. A Control-mode Node with it set refuses to start, since its revocations arrive in the signed feed.
 
 ## Plugin sandbox
 
