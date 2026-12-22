@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
@@ -66,15 +67,27 @@ func (n *node) retiredInfo(t *testing.T) string {
 	return value
 }
 
+// retirePace is how long expectRetired waits before it moves the clock on by
+// a status report interval. Until it gives up, after waitBound, the clock so
+// moves less than the three heartbeats a stream may be silent for, and a
+// replica has seconds to end its streams within retireBound of that clock.
+const retirePace = 4 * time.Second
+
 // expectRetired waits until the replica serves neither 8090 nor 8091, and
-// checks that 9902 says why. The clock moves, as a replica gives a leader
-// that was not there the record again only after a while.
+// checks that 9902 says why. The clock moves now and then, as a replica
+// gives a leader that was not there the record again only after a while.
 func (n *node) expectRetired(t *testing.T, when string) {
 	t.Helper()
+	move := time.Now().Add(retirePace)
 	waitFor(t, when+": 8090 and 8091 to close", func() bool {
-		n.h.clk.Advance(raft5s())
-		api, stream := n.serves(t)
-		return !api && !stream
+		if api, stream := n.serves(t); !api && !stream {
+			return true
+		}
+		if time.Now().After(move) {
+			n.h.clk.Advance(raft5s())
+			move = time.Now().Add(retirePace)
+		}
+		return false
 	})
 	if code, body := n.admin(t, "/readyz", false); code != http.StatusServiceUnavailable || !strings.Contains(body, `"reason":"listeners_unbound"`) || !strings.Contains(body, detailRetired) {
 		t.Errorf("%s: /readyz = %d %s, want 503 and why", when, code, body)
@@ -144,12 +157,12 @@ func TestRetirement(t *testing.T) {
 	follower := h.joined(t, leader, root.config())
 	auth := bearer(b.adminToken)
 	teller, atFollower, atLeader := h.enrolled(t, follower, b.c.mint(auth)), h.enrolled(t, leader, b.c.mint(auth)), h.enrolled(t, leader, b.c.mint(auth))
+	leader.expectServing(t, "the leader before the record")
+	follower.expectServing(t, "the follower before the record")
 	streams := map[*gateway]controlstream.ClientStream{atFollower: atFollower.open(follower), atLeader: atLeader.open(leader)}
 	for g, s := range streams {
 		g.beat(s)
 	}
-	leader.expectServing(t, "the leader before the record")
-	follower.expectServing(t, "the follower before the record")
 
 	if err := teller.present(follower, record); !coded(err, controlstream.CodeNoLeader) {
 		t.Errorf("a Hello with the retirement record ended with %v", err)
