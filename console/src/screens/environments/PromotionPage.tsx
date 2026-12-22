@@ -18,7 +18,7 @@ import {
   promotionRefusal,
   type PromotionAction,
 } from "../../control/promotions";
-import { Reject } from "../../control/Reject";
+import { Reject } from "../../control/Reasoned";
 import { PromotionStanding } from "../../control/Standing";
 import { SourceName, sourceFacts } from "../../control/source";
 import { Badge } from "../../ui/Badge";
@@ -348,7 +348,7 @@ function RejectPromotion({ promotion, onDone, onClose }: DecideProps) {
       title={`Reject ${what}`}
       busy={reject.busy}
       error={reject.error}
-      onReject={(reason) => {
+      onConfirm={(reason) => {
         reject.run(
           {
             path: { id },

@@ -5,6 +5,7 @@ import type { Screen } from "../app/screen";
 import { accessScreen } from "./access";
 import { auditScreen } from "./audit";
 import { clustersScreen } from "./clusters";
+import { driftScreen } from "./drift";
 import { environmentsScreen } from "./environments";
 import { overviewScreen } from "./overview";
 import { revisionsScreen } from "./revisions";
@@ -18,6 +19,7 @@ export const screens: readonly Screen[] = [
   revisionsScreen,
   rolloutsScreen,
   clustersScreen,
+  driftScreen,
   accessScreen,
   auditScreen,
   settingsScreen,

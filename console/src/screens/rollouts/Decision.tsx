@@ -5,7 +5,7 @@ import type { RolloutDetail } from "../../api/schema.gen";
 import { useAction } from "../../app/action";
 import { approvalsText } from "../../control/approval";
 import { Impact } from "../../control/Impact";
-import { Reject } from "../../control/Reject";
+import { Reject } from "../../control/Reasoned";
 import { isHeld, rolloutStates, type RolloutAction } from "../../control/rollouts";
 import { SourceName } from "../../control/source";
 import { Why } from "../../control/Why";
@@ -98,7 +98,7 @@ function Discard({ rollout, onDone, onClose }: DecideProps) {
       title={`Reject ${what}`}
       busy={reject.busy}
       error={reject.error}
-      onReject={(reason) => {
+      onConfirm={(reason) => {
         reject.run(
           { path: { id }, body: { digest, ...(reason !== undefined && { reason }) } },
           `Reject ${what}`,
