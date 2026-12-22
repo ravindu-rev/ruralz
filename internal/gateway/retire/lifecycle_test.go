@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -491,6 +492,32 @@ func TestFreedSnapshotsAreForgottenOnceCollected(t *testing.T) {
 	if x.h.Active() == nil {
 		t.Fatal("the active snapshot is gone")
 	}
+}
+
+// TestHolderIsCollectedOnceItsNodeEnded: the runtime remembers every freed
+// snapshot until it is collected, and holds no Holder for it. So a Node that
+// ended in a process that runs others leaves nothing behind, though what it
+// kept of its last snapshot is reached from its Holder, here from the
+// OnClosing hook.
+func TestHolderIsCollectedOnceItsNodeEnded(t *testing.T) {
+	ended := func() weak.Pointer[Holder] {
+		s := newSnap("last", nil)
+		h := New(Config{OnClosing: func(*snapshot.Snapshot) { _ = s.Revision }})
+		if _, err := h.Publish(s); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n := h.freed.count(); n != 1 {
+			t.Fatalf("freed set holds %d snapshots after Close, want 1", n)
+		}
+		return weak.Make(h)
+	}()
+	waitFor(t, "the Holder of an ended Node to be collected", func() bool {
+		runtime.GC()
+		return ended.Value() == nil
+	})
 }
 
 // closerFunc is a resource whose dynamic type is not comparable.
