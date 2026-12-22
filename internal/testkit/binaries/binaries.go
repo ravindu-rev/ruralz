@@ -29,6 +29,7 @@
 package binaries
 
 import (
+	"cmp"
 	"context"
 	"debug/buildinfo"
 	"errors"
@@ -92,6 +93,11 @@ type BuildOptions struct {
 	// without it. With RURALZ_TEST_BIN_DIR set, the prebuilt binaries are
 	// used whatever their kind, and Set.TestClock reports it.
 	TestClock bool
+	// Version is the version the binaries carry, such as that of a second
+	// build which a server under test is upgraded to; default
+	// DefaultVersion. A build with one is always made, as prebuilt binaries
+	// carry a version of their own.
+	Version string
 }
 
 // LDFlags returns the release -ldflags value: stripped (-s -w) with the
@@ -103,16 +109,17 @@ func LDFlags(version, commit, flavor string) string {
 }
 
 // Build compiles the commands under repoRoot/cmd into dir for the host
-// platform with CGO_ENABLED=0, -trimpath and LDFlags of DefaultVersion,
+// platform with CGO_ENABLED=0, -trimpath and LDFlags of o.Version,
 // DefaultCommit and DefaultFlavor, and ruralzd and ruralz-control also with
 // the tag TestClockTag when o.TestClock is set. When RURALZ_TEST_BIN_DIR is
-// set, the prebuilt binaries there are returned instead.
+// set, the prebuilt binaries there are returned instead, unless o.Version
+// asks for others.
 func Build(ctx context.Context, repoRoot, dir string, o BuildOptions) (Set, error) {
 	cmds := o.Commands
 	if len(cmds) == 0 {
 		cmds = []string{Ruralzd, Ruralz}
 	}
-	if d := os.Getenv(EnvBinDir); d != "" {
+	if d := os.Getenv(EnvBinDir); d != "" && o.Version == "" {
 		return FromDir(d, cmds...)
 	}
 	for _, c := range cmds {
@@ -131,7 +138,7 @@ func Build(ctx context.Context, repoRoot, dir string, o BuildOptions) (Set, erro
 	if err := os.MkdirAll(out, 0o750); err != nil {
 		return Set{}, fmt.Errorf("binaries: %w", err)
 	}
-	base := []string{"build", "-trimpath", "-ldflags", LDFlags(DefaultVersion, DefaultCommit, DefaultFlavor), "-o", out + string(filepath.Separator)}
+	base := []string{"build", "-trimpath", "-ldflags", LDFlags(cmp.Or(o.Version, DefaultVersion), DefaultCommit, DefaultFlavor), "-o", out + string(filepath.Separator)}
 	goCmd, err := goCommand()
 	if err != nil {
 		return Set{}, err

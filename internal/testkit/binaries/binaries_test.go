@@ -137,6 +137,30 @@ func TestBuildReleaseFlags(t *testing.T) {
 	}
 }
 
+// A build with a version of its own is made beside prebuilt binaries, which
+// carry another one.
+func TestBuildVersion(t *testing.T) {
+	root := fixture(t)
+	prebuilt := t.TempDir()
+	t.Setenv(EnvBinDir, "")
+	if _, err := Build(t.Context(), root, prebuilt, BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvBinDir, prebuilt)
+	for _, tc := range []struct{ version, want, dir string }{
+		{"", "ruralzd " + DefaultVersion + " unknown default base", prebuilt},
+		{"0.0.0-next", "ruralzd 0.0.0-next unknown default base", t.TempDir()},
+	} {
+		set, err := Build(t.Context(), root, tc.dir, BuildOptions{Commands: []string{Ruralzd}, Version: tc.version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, set.Ruralzd); got != tc.want || filepath.Dir(set.Ruralzd) != tc.dir {
+			t.Errorf("Build of version %q = %s, which prints %q; want one in %s that prints %q", tc.version, set.Ruralzd, got, tc.dir, tc.want)
+		}
+	}
+}
+
 // FromDir finds the Windows binaries a directory holds by their .exe
 // names.
 func TestFromDirWindowsNames(t *testing.T) {
