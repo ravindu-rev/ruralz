@@ -107,16 +107,17 @@ CHART := deploy/helm
 CHART_GRAFANA := $(CHART)/files/grafana
 CHART_VALUES := $(wildcard test/integration/chart/testdata/values/*.yaml)
 
-# make test. UNIT_TIMEOUT bounds each package: with -race on a busy machine
-# the Rollout engine's simulations and the release tooling's builds take most
-# of the 10 minutes that are Go's default.
-UNIT_TIMEOUT ?= 20m
+# make test. UNIT_TIMEOUT bounds each package. The slowest, the release
+# tooling's, builds five release binaries: 20 minutes on four busy cores with
+# an empty build cache, and in CI the cache never holds those builds.
+UNIT_TIMEOUT ?= 30m
 
 # make integration. RURALZ_TEST_STATESTORE (process, container or
 # process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
 # flavors (docs/engineering/03-testing-and-quality-strategy.md,
-# "Integration tests"); INTEGRATION_TIMEOUT bounds each package.
-INTEGRATION_TIMEOUT ?= 25m
+# "Integration tests"); INTEGRATION_TIMEOUT bounds each package, the
+# release tooling's among them.
+INTEGRATION_TIMEOUT ?= 30m
 
 # The release. NOTICES_DIR receives depgate's per-artifact NOTICE and
 # THIRD_PARTY_LICENSES, which the archives and the images ship; IMAGE_DIR
