@@ -437,12 +437,8 @@ func revokedNode(t *testing.T, d *deployment) {
 	if err := json.Unmarshal([]byte(out), &said); err != nil || said.NodeID != id {
 		t.Errorf("ruralz node revoke printed %s, want the Node %s: %v", out, id, err)
 	}
-	ended := func() stream {
-		all := d.tap.streamsOf(id)
-		return all[slices.IndexFunc(all, func(s stream) bool { return s.number == held.number })]
-	}
-	d.clk.until(t, "the stream of the revoked Node to end", 0, func() bool { return !ended().ended.IsZero() })
-	if s := ended(); !strings.HasPrefix(s.status, refusedIdentity) || s.ended.Sub(before) > 2*time.Second {
+	d.clk.until(t, "the stream of the revoked Node to end", 0, func() bool { return !d.tap.streamNo(held.number).ended.IsZero() })
+	if s := d.tap.streamNo(held.number); !strings.HasPrefix(s.status, refusedIdentity) || s.ended.Sub(before) > 2*time.Second {
 		t.Errorf("the stream ended with %q %s after the Node was revoked, want %s within a second", s.status, s.ended.Sub(before), refusedIdentity)
 	}
 	ousted.back(d)
@@ -521,6 +517,9 @@ func renewed(t *testing.T, d *deployment) {
 		if code := d.knock(t, n, certificate); code != "" {
 			t.Errorf("a stream with the certificate %s ended with %s, want both certificates admitted until the Node changed over", serial(certificate), code)
 		}
+		// The newest stream of a node.id wins, and of two that opened at the
+		// same time neither is.
+		d.clk.walk(time.Second)
 	}
 	had := n.streams()
 	n.back(d)
@@ -550,8 +549,11 @@ func lapsed(t *testing.T, d *deployment) {
 	defer l.stop()
 	had := len(d.tap.streamsOf(""))
 	n.back(d)
-	d.clk.until(t, "the Node to dial without a certificate", 0, func() bool { return len(d.tap.streamsOf("")) > had && !last(d.tap.streamsOf("")).ended.IsZero() })
-	if s := last(d.tap.streamsOf("")); !strings.HasPrefix(s.status, refusedIdentity) {
+	d.clk.until(t, "the Node to dial without a certificate", 0, func() bool {
+		s := d.tap.streamsOf("")
+		return len(s) > had && !s[had].ended.IsZero()
+	})
+	if s := d.tap.streamsOf("")[had]; !strings.HasPrefix(s.status, refusedIdentity) {
 		t.Errorf("the stream without a certificate ended with %q, want %s", s.status, refusedIdentity)
 	}
 	d.clk.holds(t, "the Node to serve under the node.id it had", time.Minute, func() bool { return n.ready() && n.id() == id && n.degraded("detached") })
@@ -595,9 +597,9 @@ func moved(t *testing.T, d *deployment) {
 	for _, p := range []*person{d.staff.appr, d.staff.lead} {
 		p.call(t, http.MethodPost, "/api/v1/promotions/"+change+"/approve", struct{}{}, nil)
 	}
-	d.clk.until(t, "the stream of the Node to end", 0, func() bool { return !last(d.tap.streamsOf(id)).ended.IsZero() })
-	if s := last(d.tap.streamsOf(id)); s.number != held.number || !strings.HasPrefix(s.status, refusedIdentity) {
-		t.Errorf("the stream %d ended with %q, want %d to end with %s", s.number, s.status, held.number, refusedIdentity)
+	d.clk.until(t, "the stream of the Node to end", 0, func() bool { return !d.tap.streamNo(held.number).ended.IsZero() })
+	if s := d.tap.streamNo(held.number); !strings.HasPrefix(s.status, refusedIdentity) {
+		t.Errorf("the stream ended with %q once the Cluster moved, want %s", s.status, refusedIdentity)
 	}
 	d.clk.holds(t, "the Node to serve what it ran", time.Minute, func() bool { return n.ready() && serve(c.nodes, "r1") && n.id() == id })
 	c.mint(t, n.tokenFile)

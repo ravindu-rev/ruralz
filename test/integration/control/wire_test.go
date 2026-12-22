@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -236,6 +237,14 @@ func (x *tap) streamsOf(node string) []stream {
 		}
 	}
 	return out
+}
+
+// streamNo returns a stream by its number, however many the Node opened
+// since.
+func (x *tap) streamNo(number int) stream {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return *x.streams[slices.IndexFunc(x.streams, func(s *stream) bool { return s.number == number })]
 }
 
 // of matches the messages of a Node that pick picks.
