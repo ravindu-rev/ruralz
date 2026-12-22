@@ -95,7 +95,7 @@ func TestNodeEventsAreAudited(t *testing.T) {
 	if got := len(d.audits(audit.ActionSignatureFailed)) + len(d.audits(audit.ActionRevisionRejected)); got != 0 {
 		t.Errorf("%d entries before the interval passed", got)
 	}
-	d.clk.Advance(auditInterval)
+	d.gathered(2)
 	waitFor(t, "the audit entries", func() bool {
 		return len(d.audits(audit.ActionSignatureFailed)) == 1 && len(d.audits(audit.ActionRevisionRejected)) == 1
 	})
@@ -324,7 +324,5 @@ func TestUnregisteredNackCode(t *testing.T) {
 			t.Errorf("%s has a series of its own", code)
 		}
 	}
-	if got := d.leader.value(catalog.ControlNacksTotal, prod, nackDeterministic, aggregate.Unmatched); got != float64(len(unknown)) {
-		t.Errorf("%v NACKs with a code nobody registered, want %d", got, len(unknown))
-	}
+	d.leader.counts(float64(len(unknown)), catalog.ControlNacksTotal, prod, nackDeterministic, aggregate.Unmatched)
 }

@@ -241,7 +241,8 @@ func TestEnrollServiceAccountRefusals(t *testing.T) {
 		t.Errorf("a token of no entry: %v", err)
 	}
 	const refused = 3*lockFailures + 3
-	waitFor(t, "the leader to count every refusal", func() bool { return d.leader.value(catalog.ControlEnrollmentsTotal, resultRejected) == refused })
+	d.pass(1)
+	d.leader.counts(refused, catalog.ControlEnrollmentsTotal, resultRejected)
 }
 
 // TestVerificationsAreBounded: a replica verifies a bounded number of

@@ -331,9 +331,7 @@ func TestPatchMismatch(t *testing.T) {
 	}
 	l.ack(got)
 	r.settled(n, ref)
-	if got := d.leader.value(catalog.ControlNacksTotal, prod, nackTransient, codeDigest); got != 1 {
-		t.Errorf("%v transient NACKs of the digest counted", got)
-	}
+	d.leader.counts(1, catalog.ControlNacksTotal, prod, nackTransient, codeDigest)
 	// The Revision after it comes as a Delta again.
 	d.deliver(prod, d.revision(upstream("orders", "v3", 10)))
 	if got = l.take(); !got.delta {
@@ -361,12 +359,9 @@ func TestFailedRehash(t *testing.T) {
 	if st.RehashFailures != 1 || !st.RehashFailedAt.Equal(at) || st.Nack != nil {
 		t.Errorf("status = %+v", st)
 	}
-	waitFor(t, "the leader to count it", func() bool {
-		v, _ := r.series(catalog.ControlNacksTotal, prod, nackTransient, codeDigest)
-		return v == 1
-	})
-	d.clk.Advance(auditInterval)
-	waitFor(t, "the audit entry", func() bool { d.clk.Advance(tickInterval); return len(d.audits(audit.ActionRevisionRejected)) == 1 })
+	r.counts(1, catalog.ControlNacksTotal, prod, nackTransient, codeDigest)
+	d.gathered(1)
+	waitFor(t, "the audit entry", func() bool { return len(d.audits(audit.ActionRevisionRejected)) == 1 })
 	if e := d.audits(audit.ActionRevisionRejected)[0]; len(e.Digests) != 1 || e.Digests[0] != ref.Digest.String() || e.Result != audit.ResultFailure {
 		t.Errorf("audit entry %+v", e)
 	}

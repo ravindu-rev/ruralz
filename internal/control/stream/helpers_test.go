@@ -150,6 +150,9 @@ type replica struct {
 	keys  *keys.Custodian
 	ca    *pki.Authority
 	meter *aggregate.Registry
+	// reads is the meter's clock: a collection follows the last one only
+	// after a while, which must not pass for the replica.
+	reads *clocktest.Fake
 	s     *Service
 	logs  *logBuffer
 	// addr is the 8091 address.
@@ -539,8 +542,9 @@ func (r *replica) start(o options) {
 	for _, c := range errcode.All() {
 		codes = append(codes, c.ID)
 	}
+	r.reads = clocktest.New(d.clk.Now())
 	r.meter = must(aggregate.New(aggregate.Options{
-		Clock: d.clk, Stripes: 1, Codes: codes, Families: catalog.ControlFamilies(), LeaderOnly: catalog.ControlLeaderFamilies(),
+		Clock: r.reads, Stripes: 1, Codes: codes, Families: catalog.ControlFamilies(), LeaderOnly: catalog.ControlLeaderFamilies(),
 	}))(t)
 	so := Options{
 		Store: r.store, CA: r.ca, Limits: func() Limits { return d.limits }, Clock: d.clk,
@@ -683,6 +687,19 @@ func (d *deployment) audits(action string) []audit.Entry {
 	return out
 }
 
+// gathered waits until the leader gathered as many kinds of events for the
+// audit log, and lets the time pass after which it records them.
+func (d *deployment) gathered(kinds int) {
+	d.t.Helper()
+	waitFor(d.t, "the leader to hear of the events", func() bool {
+		a := d.leader.s.term.Load().audits
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.order) == kinds
+	})
+	d.clk.Advance(auditInterval + tickInterval)
+}
+
 // record returns a Node's record.
 func (d *deployment) record(id string) fleet.Node {
 	d.t.Helper()
@@ -700,7 +717,7 @@ func (d *deployment) record(id string) fleet.Node {
 func (r *replica) series(name string, labels ...string) (float64, bool) {
 	r.d.t.Helper()
 	// A collection within the reuse window repeats the last one.
-	r.d.clk.Advance(aggregate.ReuseWindow)
+	r.reads.Advance(aggregate.ReuseWindow)
 	sm, err := r.meter.Producer().Produce(context.Background())
 	if err != nil {
 		r.d.t.Fatal(err)
@@ -756,6 +773,19 @@ func (r *replica) value(name string, labels ...string) float64 {
 		r.d.t.Fatalf("%s%v is not exported", name, labels)
 	}
 	return v
+}
+
+// counts waits until a counter of a replica reaches want, and fails once it
+// is above: what counts often follows what the test waited for before.
+func (r *replica) counts(want float64, name string, labels ...string) {
+	r.d.t.Helper()
+	waitFor(r.d.t, fmt.Sprintf("%s%v to reach %v", name, labels, want), func() bool {
+		v, _ := r.series(name, labels...)
+		return v >= want
+	})
+	if got := r.value(name, labels...); got != want {
+		r.d.t.Errorf("%s%v = %v, want %v", name, labels, got, want)
+	}
 }
 
 // logBuffer holds a replica's process log.

@@ -314,6 +314,7 @@ func TestNewerStreamOnAnotherReplica(t *testing.T) {
 	d.clk.Advance(time.Second)
 	next := n.open(b)
 	waitFor(t, "the leader to know the newer stream", func() bool { return d.leader.known(n).Replica == b.id })
+	waitFor(t, "the new replica to learn since when the Node is connected", func() bool { return b.status(n).ConnectedAt.Equal(start) })
 	d.clk.Advance(reportInterval)
 	l.refused(controlstream.CodeNodeTaken)
 	next.quiet()
@@ -321,7 +322,6 @@ func TestNewerStreamOnAnotherReplica(t *testing.T) {
 		st := d.leader.known(n)
 		return st.Connected && st.Replica == b.id && st.ConnectedAt.Equal(start)
 	})
-	waitFor(t, "the new replica to learn since when the Node is connected", func() bool { return b.status(n).ConnectedAt.Equal(start) })
 }
 
 // TestCopiedIdentity: two Nodes with one identity end each other's streams

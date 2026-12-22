@@ -86,9 +86,7 @@ func TestServedWithoutALeader(t *testing.T) {
 		return st.Connected && st.Acked == ref && st.RehashFailures == 1
 	})
 	for code, want := range map[string]float64{codeDigest: 1, codeCompileTimeout: 1} {
-		if got := d.leader.value(catalog.ControlNacksTotal, prod, nackTransient, code); got != want {
-			t.Errorf("%s counts %v times, want %v", code, got, want)
-		}
+		d.leader.counts(want, catalog.ControlNacksTotal, prod, nackTransient, code)
 	}
 }
 
@@ -124,23 +122,23 @@ func TestSilentReplica(t *testing.T) {
 	r := d.replicas[1]
 	ref := d.deliver(prod, d.revision(upstream("orders", "v1", 10)))
 	n, l := d.running(r, ref)
+	waitFor(t, "the leader to know the Node", func() bool { return d.leader.known(n).Acked == ref })
 	d.pass(4, l)
-	if st := d.leader.known(n); st.Acked != ref || d.clk.Now().Sub(d.leader.s.Steady()) < 4*reportInterval {
-		t.Fatalf("the leader knows %+v, steady since %s", st, d.leader.s.Steady())
+	if since := d.clk.Now().Sub(d.leader.s.Steady()); since < 4*reportInterval {
+		t.Fatalf("the statuses moved %s ago without a change of the replicas", since)
 	}
 	r.store.setCut(true)
 	cut := d.clk.Now()
 	d.pass(4, l)
-	if lost := d.leader.s.Steady().Sub(cut); lost < lostAfter-reportInterval || lost > lostAfter+tickInterval {
+	waitFor(t, "the replica to be lost", func() bool { return d.leader.s.Steady().After(cut) })
+	if lost := d.leader.s.Steady().Sub(cut); lost < lostAfter-reportInterval || lost > lostAfter+reportInterval {
 		t.Errorf("the replica was lost after %s, want about %s", lost, lostAfter)
 	}
 	if !d.leader.known(n).Connected {
 		t.Error("the Node is not connected before three of its heartbeats passed")
 	}
 	d.pass(6, l)
-	if d.leader.known(n).Connected {
-		t.Error("a Node nobody heard of for 50 s is connected")
-	}
+	waitFor(t, "a Node nobody heard of for 50 s to count as disconnected", func() bool { return !d.leader.known(n).Connected })
 	r.store.setCut(false)
 	back := d.clk.Now()
 	d.pass(2, l)

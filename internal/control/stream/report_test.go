@@ -237,8 +237,9 @@ func TestReportsWaitForALeader(t *testing.T) {
 	l.send(nackOf(nil, ref.Digest.String(), codeDigest, false, "the re-hash differs"))
 	l.ack(l.take())
 	r.waitStatus(n, "the re-hash", func(st fleet.NodeStatus) bool { return st.RehashFailures == 1 && st.Delivery == fleet.DeliverySettled })
-	for range 4 {
+	for lost := range 4 {
 		d.clk.Advance(reportInterval)
+		r.counts(float64(lost+1), catalog.ControlHeartbeatAggregatesDroppedTotal)
 		l.sync()
 	}
 	if _, ok := d.leader.s.Node(n.id.NodeID); ok {
@@ -253,12 +254,10 @@ func TestReportsWaitForALeader(t *testing.T) {
 		st := d.leader.known(n)
 		return st.Connected && st.Acked == ref && st.RehashFailures == 1
 	})
-	if got := r.value(catalog.ControlHeartbeatAggregatesDroppedTotal); got < 1 || got > 5 {
+	if got := r.value(catalog.ControlHeartbeatAggregatesDroppedTotal); got != 4 {
 		t.Errorf("%v aggregates were lost, want one per interval without a leader", got)
 	}
-	if got := d.leader.value(catalog.ControlNacksTotal, prod, nackTransient, codeDigest); got != 1 {
-		t.Errorf("the re-hash counts %v times", got)
-	}
+	d.leader.counts(1, catalog.ControlNacksTotal, prod, nackTransient, codeDigest)
 }
 
 // TestGarbledReports: a report that does not decode is an error for its

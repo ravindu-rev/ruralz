@@ -714,8 +714,9 @@ func TestEnrollmentsAreCounted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	waitFor(t, "the refusals to be reported", func() bool { return d.leader.value(catalog.ControlEnrollmentsTotal, resultRejected) == 3 })
-	d.clk.Advance(2 * reportInterval)
+	d.pass(1)
+	d.leader.counts(3, catalog.ControlEnrollmentsTotal, resultRejected)
+	d.pass(2)
 	for result, want := range map[string]float64{resultIssued: 1, resultRejected: 3, resultRevoked: 1} {
 		if got := d.leader.value(catalog.ControlEnrollmentsTotal, result); got != want {
 			t.Errorf("%s = %v, want %v", result, got, want)

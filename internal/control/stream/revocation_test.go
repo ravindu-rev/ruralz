@@ -562,13 +562,7 @@ func TestForgedRevocationAck(t *testing.T) {
 	if st := r.status(n); st.RevocationSeq != 0 || st.Delivery != fleet.DeliveryPending {
 		t.Errorf("a forged Ack counts: %+v", st)
 	}
-	waitFor(t, "the leader to hear of it", func() bool {
-		a := d.leader.s.term.Load().audits
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return len(a.order) == 1
-	})
-	d.clk.Advance(auditInterval + tickInterval)
+	d.gathered(1)
 	waitFor(t, "the audit entry", func() bool { return len(d.audits(audit.ActionSignatureFailed)) == 1 })
 	if e := d.audits(audit.ActionSignatureFailed)[0]; !strings.Contains(e.Target, "1 reports") || !strings.Contains(e.Target, n.id.NodeID) || e.Result != audit.ResultFailure {
 		t.Errorf("audited %+v", e)
