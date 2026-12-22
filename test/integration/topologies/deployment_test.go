@@ -285,7 +285,7 @@ func (k *trustRoot) sign(t *testing.T, r *rig, name string, object []byte) strin
 
 // join adds a replica: the admin gets it a join token, ruralz control join
 // redeems that on the new host, and ruralz control serve starts it.
-func (d *deployment) join(t *testing.T) *topology.Replica {
+func (d *deployment) join(t *testing.T) {
 	t.Helper()
 	var minted struct {
 		Token string `json:"token"`
@@ -300,7 +300,6 @@ func (d *deployment) join(t *testing.T) *topology.Replica {
 	res := d.on(t, r, 0, "control", "join", "--data-dir", r.DataDir(), "--peer", minted.Peer, "--advertise", r.PeerAddr(), "--join-token-file", token)
 	contains(t, "ruralz control join", res.Stdout, "joined as")
 	d.serve(t, r)
-	return r
 }
 
 // member is a replica as GET /api/v1/replicas shows it.
@@ -420,24 +419,6 @@ func (d *deployment) node(t *testing.T, p place) *topology.Node {
 	}
 	d.r.nodes = append(d.r.nodes, list[0])
 	return list[0]
-}
-
-// ready waits until every Node is ready.
-func (r *rig) ready(t *testing.T, nodes ...*topology.Node) {
-	t.Helper()
-	for _, n := range nodes {
-		r.until(t, realTime, n.Name()+" is ready", func() error {
-			if p := n.Process(); p.State() != nil {
-				_, stderr := p.Output()
-				t.Fatalf("%s ended with %v: %s", n.Name(), p.State(), stderr)
-			}
-			doc, status, err := n.Readyz(t.Context())
-			if err == nil && status != http.StatusOK {
-				err = fmt.Errorf("%d %+v", status, doc)
-			}
-			return err
-		})
-	}
 }
 
 // serves waits until every Node of nodes serves the Revision digest.

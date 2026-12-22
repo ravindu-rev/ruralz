@@ -30,11 +30,11 @@ func fixtureCABundle() []byte {
 
 // caSection is the CA bundle's section the image build appends to the
 // entrypoint's THIRD_PARTY_LICENSES (deploy/container/Dockerfile).
-func caSection(version string) string {
+func caSection() string {
 	return "\n" + sectionRule + "\n" +
-		"ca-certificates " + version + " (Debian): /etc/ssl/certs/ca-certificates.crt\n" +
+		"ca-certificates " + fixtureCAVersion + " (Debian): /etc/ssl/certs/ca-certificates.crt\n" +
 		"License: MPL-2.0 (certificate data)\n" +
-		"Source: https://sources.debian.org/src/ca-certificates/" + version + "/\n" +
+		"Source: https://sources.debian.org/src/ca-certificates/" + fixtureCAVersion + "/\n" +
 		"MPL-2.0 Source Code Form: the Source address above.\n" +
 		strings.Repeat("-", 80) + "\n" +
 		"copyright:\n\nFormat: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
@@ -92,7 +92,7 @@ func (fx *fixture) platformFixture(t *testing.T, spec imageSpec, platform string
 		notices := filepath.Join(fx.notices, binary+"_linux_"+arch)
 		thirdParty := readBack(t, filepath.Join(notices, thirdPartyMember))
 		if i == 0 {
-			thirdParty = append(thirdParty, caSection(fixtureCAVersion)...)
+			thirdParty = append(thirdParty, caSection()...)
 		}
 		doc := "usr/share/doc/" + binary + "/"
 		entries = append(entries,

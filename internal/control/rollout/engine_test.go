@@ -44,9 +44,9 @@ func servedWorld(t *testing.T, n int, spec *v1alpha1.ClusterRollout) (*world, co
 	return w, a
 }
 
-// all has every Node of a Cluster do something with a Revision.
-func (w *world) all(cluster string, d controlstore.Digest, f fault) {
-	for _, n := range w.of(cluster) {
+// all has every Node of Cluster eu do something with a Revision.
+func (w *world) all(d controlstore.Digest, f fault) {
+	for _, n := range w.of("eu") {
 		n.on[d] = f
 	}
 }
@@ -82,7 +82,7 @@ func TestRolloutAfterAFailedFirst(t *testing.T) {
 	w.cluster("eu", "prod", baked(10, time.Minute))
 	w.join("eu", 40)
 	a := w.build("prod", commit("a"), "content a")
-	w.all("eu", a, fault{errors: 500})
+	w.all(a, fault{errors: 500})
 	w.until("failed", time.Hour, w.is("eu", a, fleet.RolloutFailed))
 	if n := w.running("eu", a); n != 4 {
 		t.Fatalf("%d Nodes run the Revision that failed, want its canary set of 4", n)
@@ -128,8 +128,8 @@ func TestSimulatedCanaryPasses(t *testing.T) {
 	if len(r.Gates) != 4 || slices.ContainsFunc(r.Gates, func(g fleet.GateResult) bool { return g.Outcome != fleet.GatePassed }) {
 		t.Errorf("the gates of the batches are %+v, want 4 passed", r.Gates)
 	}
-	if w.running("eu", b) != 300 || w.promotedDigest("eu") != b || len(w.quarantined("eu")) != 0 {
-		t.Errorf("%d Nodes run the Revision, %s is promoted and %v quarantined", w.running("eu", b), w.promotedDigest("eu"), w.quarantined("eu"))
+	if w.running("eu", b) != 300 || w.promotedDigest("eu") != b || len(w.quarantined()) != 0 {
+		t.Errorf("%d Nodes run the Revision, %s is promoted and %v quarantined", w.running("eu", b), w.promotedDigest("eu"), w.quarantined())
 	}
 	if p := w.promotions("prod"); p[len(p)-1].State != fleet.PromotionRunning && p[len(p)-1].State != fleet.PromotionComplete {
 		t.Errorf("the promotion is %+v", p[len(p)-1])
@@ -166,7 +166,7 @@ func TestSimulatedCanaryFails(t *testing.T) {
 			w, a := servedWorld(t, 200, baked(10, 5*time.Minute))
 			b := w.build("prod", commit("b"), "content b")
 			w.compiler.codes[b] = test.codes
-			w.all("eu", b, test.fault)
+			w.all(b, test.fault)
 			most := 0
 			var failed time.Time
 			w.until("rolled back", 30*time.Minute, func() bool {
@@ -197,8 +197,8 @@ func TestSimulatedCanaryFails(t *testing.T) {
 			if again := w.last("eu"); again.ID != r.ID {
 				t.Errorf("rollout %s started after the promotion stopped", again.ID)
 			}
-			if len(w.quarantined("eu")) != 0 {
-				t.Errorf("the next assignment released no quarantine: %v", w.quarantined("eu"))
+			if len(w.quarantined()) != 0 {
+				t.Errorf("the next assignment released no quarantine: %v", w.quarantined())
 			}
 		})
 	}
@@ -216,7 +216,7 @@ func TestSimulatedNackQuarantines(t *testing.T) {
 	nodes[4].on[b] = fault{nack: "RZ-CFG-028"}
 	nodes[5].on[b] = fault{nack: "RZ-CFG-028", times: 2}
 	w.until("complete", time.Hour, w.is("eu", b, fleet.RolloutComplete))
-	q := w.quarantined("eu")
+	q := w.quarantined()
 	for i, want := range map[int]string{3: "which does not reproduce from the Revision", 4: "it kept answering the assignment with RZ-CFG-028"} {
 		if got := q[nodes[i].status.NodeID]; got.Reason != fleet.QuarantineNack || !strings.Contains(got.Detail, want) {
 			t.Errorf("Node %d is quarantined as %+v, want for %q", i, got, want)
@@ -238,7 +238,7 @@ func TestSimulatedNackQuarantines(t *testing.T) {
 		t.Errorf("%d of 200 Nodes run the next Revision", n)
 	}
 	w.pass(10 * time.Second)
-	if q := w.quarantined("eu"); len(q) != 0 {
+	if q := w.quarantined(); len(q) != 0 {
 		t.Errorf("released quarantines stay: %v", q)
 	}
 }
@@ -250,10 +250,10 @@ func TestCheckThatFails(t *testing.T) {
 	b := w.build("prod", commit("b"), "content b")
 	w.compiler.codes[b] = []string{"RZ-CFG-045"}
 	w.compiler.broken = true
-	w.all("eu", b, fault{nack: "RZ-CFG-045", claims: true})
+	w.all(b, fault{nack: "RZ-CFG-045", claims: true})
 	w.until("canary", time.Minute, w.is("eu", b, fleet.RolloutCanary))
 	w.pass(30 * time.Second)
-	if r := w.last("eu"); r.State != fleet.RolloutCanary || r.Revert != nil || len(w.quarantined("eu")) != 0 {
+	if r := w.last("eu"); r.State != fleet.RolloutCanary || r.Revert != nil || len(w.quarantined()) != 0 {
 		t.Fatalf("without a verdict the Rollout is %+v", r)
 	}
 	w.compiler.broken = false
@@ -270,7 +270,7 @@ func TestCheckThatNeverEnds(t *testing.T) {
 	w, _ := servedWorld(t, 50, baked(10, time.Minute))
 	b := w.build("prod", commit("b"), "content b")
 	w.compiler.broken = true
-	w.all("eu", b, fault{nack: "RZ-CFG-045", claims: true})
+	w.all(b, fault{nack: "RZ-CFG-045", claims: true})
 	w.until("canary", time.Minute, w.is("eu", b, fleet.RolloutCanary))
 	from := w.now()
 	w.until("rolled back", 10*time.Minute, w.is("eu", b, fleet.RolloutRolledBack))
@@ -314,7 +314,7 @@ func TestSimulatedLaggingBatch(t *testing.T) {
 				t.Fatalf("with %d lagging Nodes the Rollout is %s: %s", test.silent, r.State, r.Reason)
 			}
 			if test.want == fleet.RolloutComplete {
-				if n := len(w.quarantined("eu")); n != test.silent || w.running("eu", b) != 300-n {
+				if n := len(w.quarantined()); n != test.silent || w.running("eu", b) != 300-n {
 					t.Errorf("%d Nodes are quarantined and %d run the Revision", n, w.running("eu", b))
 				}
 				return
@@ -349,8 +349,8 @@ func TestReconnectStorm(t *testing.T) {
 				}
 				return r.State == fleet.RolloutComplete
 			})
-			if n := w.running("eu", b); n != 300 || len(w.quarantined("eu")) != 0 {
-				t.Errorf("%d Nodes run the Revision, %v quarantined", n, w.quarantined("eu"))
+			if n := w.running("eu", b); n != 300 || len(w.quarantined()) != 0 {
+				t.Errorf("%d Nodes run the Revision, %v quarantined", n, w.quarantined())
 			}
 		})
 	}
@@ -413,8 +413,8 @@ func TestSiteReturnsNodeByNode(t *testing.T) {
 					return r.State == fleet.RolloutComplete
 				})
 				w.pass(time.Minute)
-				if n := w.running("eu", b); n != nodes || len(w.quarantined("eu")) != 0 {
-					t.Errorf("%d of %d Nodes run the Revision, %v quarantined", n, nodes, w.quarantined("eu"))
+				if n := w.running("eu", b); n != nodes || len(w.quarantined()) != 0 {
+					t.Errorf("%d of %d Nodes run the Revision, %v quarantined", n, nodes, w.quarantined())
 				}
 			})
 		}
@@ -440,7 +440,7 @@ func TestNodesThatLoseTheirStream(t *testing.T) {
 			}
 			w.until("complete", time.Hour, w.is("eu", b, fleet.RolloutComplete))
 			w.pass(5 * time.Minute)
-			q := w.quarantined("eu")
+			q := w.quarantined()
 			for _, n := range nodes {
 				if got := q[n.status.NodeID]; got.Reason != fleet.QuarantineLagging || n.status.ActiveDigest != a || n.up != (f.away >= 0) {
 					t.Errorf("Node %s is quarantined as %+v and its stream is up: %t", n.status.NodeID, got, n.up)
@@ -462,7 +462,7 @@ func TestYoungClusterLosesItsNodes(t *testing.T) {
 	w.cluster("eu", "prod", nil)
 	w.join("eu", 50)
 	a := w.build("prod", commit("a"), "content a")
-	w.all("eu", a, fault{delay: 20 * time.Second})
+	w.all(a, fault{delay: 20 * time.Second})
 	w.until("dispatched", time.Minute, func() bool { return w.last("eu").Dispatched == 1 })
 	back := w.now().Add(15 * time.Minute)
 	for _, n := range w.of("eu")[:30] {
@@ -481,7 +481,7 @@ func TestYoungClusterLosesItsNodes(t *testing.T) {
 func TestUnrevertedNodes(t *testing.T) {
 	w, a := servedWorld(t, 100, baked(10, 2*time.Minute))
 	b := w.build("prod", commit("b"), "content b")
-	w.all("eu", b, fault{errors: 500})
+	w.all(b, fault{errors: 500})
 	w.until("reverting", time.Hour, func() bool { return w.last("eu").Digest == b && w.last("eu").Revert != nil })
 	stuck := 0
 	for _, n := range w.of("eu") {
@@ -491,7 +491,7 @@ func TestUnrevertedNodes(t *testing.T) {
 		}
 	}
 	w.until("failed", 10*time.Minute, w.is("eu", b, fleet.RolloutFailed))
-	q := w.quarantined("eu")
+	q := w.quarantined()
 	if len(q) != 2 || !strings.Contains(w.last("eu").Reason, "2 Nodes did not return to the previous Revision") {
 		t.Errorf("the Rollout failed for %q with %v quarantined", w.last("eu").Reason, q)
 	}
@@ -514,13 +514,13 @@ func TestDataLostInQuarantine(t *testing.T) {
 	auto := false
 	w, _ := servedWorld(t, 3, &v1alpha1.ClusterRollout{AutoRollback: &auto})
 	b := w.build("prod", commit("b"), "content b")
-	w.all("eu", b, fault{nack: "RZ-CFG-026"})
+	w.all(b, fault{nack: "RZ-CFG-026"})
 	w.until("paused", time.Hour, w.is("eu", b, fleet.RolloutPaused))
 	if _, err := w.e.ResumeRollout(t.Context(), w.last("eu").ID, operator("omar")); err != nil {
 		t.Fatal(err)
 	}
 	w.until("resumed to the end", time.Minute, w.is("eu", b, fleet.RolloutComplete))
-	if q := w.quarantined("eu"); len(q) != 3 || w.last("eu").NodeCount != 3 {
+	if q := w.quarantined(); len(q) != 3 || w.last("eu").NodeCount != 3 {
 		t.Fatalf("the Rollout ended with %d Nodes quarantined and a count of %d, want 3 of 3", len(q), w.last("eu").NodeCount)
 	}
 	for _, n := range w.of("eu")[:2] {
@@ -532,7 +532,7 @@ func TestDataLostInQuarantine(t *testing.T) {
 	if n, r := w.running("eu", c), w.last("eu"); n != 3 || r.Members != 3 {
 		t.Errorf("%d Nodes run the next change after a plan of %d, want 3 of 3", n, r.Members)
 	}
-	if q := w.quarantined("eu"); len(q) != 0 {
+	if q := w.quarantined(); len(q) != 0 {
 		t.Errorf("%v is quarantined past the assignment that released it", q)
 	}
 }
@@ -630,7 +630,7 @@ func TestLeaderLostAtEveryCommit(t *testing.T) {
 				w, a := servedWorld(t, 20, baked(10, time.Minute))
 				w.store.commits, w.store.dies, w.store.after = 0, dies, after
 				b := w.build("prod", commit("b"), "content b")
-				w.all("eu", b, sc.fault)
+				w.all(b, sc.fault)
 				w.until("ended", time.Hour, func() bool { return w.last("eu").Digest == b && w.last("eu").State.Terminal() })
 				w.pass(30 * time.Second)
 				state := fleet.PromotionComplete
@@ -702,12 +702,10 @@ func TestSimulatedMixedFailures(t *testing.T) {
 			rng := randv2.New(randv2.NewPCG(seed, 7)) //nolint:gosec // G404: deterministic test data.
 			chance := func(n int) bool { return rng.IntN(1000) < n }
 			w, _ := servedWorld(t, 20+rng.IntN(80), baked(int32(5+rng.IntN(30)), time.Duration(1+rng.IntN(5))*time.Minute)) //nolint:gosec // G115: small.
-			var built []controlstore.Digest
 			for tick := range 700 {
 				if tick%140 == 0 {
 					ref := fmt.Sprintf("m%d", tick)
 					d := w.build("prod", commit(ref), "content "+ref)
-					built = append(built, d)
 					bad := chance(400)
 					if bad && chance(500) {
 						w.compiler.codes[d] = []string{"RZ-CFG-045"}
@@ -716,7 +714,7 @@ func TestSimulatedMixedFailures(t *testing.T) {
 						switch {
 						case chance(15):
 							n.on[d] = fault{silent: true}
-						case chance(15):
+						case chance(15): //nolint:gocritic // dupCase: every case draws anew.
 							n.on[d] = fault{nack: "RZ-CFG-028", times: rng.IntN(5)}
 						case chance(10):
 							n.on[d] = fault{gone: true}
@@ -779,8 +777,8 @@ func TestSimulatedMixedFailures(t *testing.T) {
 			d := w.build("prod", commit("final"), "content final")
 			w.until("complete", 2*time.Hour, w.is("eu", d, fleet.RolloutComplete))
 			w.pass(5 * time.Minute)
-			if n := w.running("eu", d); n != len(w.of("eu")) || len(w.quarantined("eu")) != 0 {
-				t.Errorf("once healed %d of %d Nodes run the last change, %v quarantined", n, len(w.of("eu")), w.quarantined("eu"))
+			if n := w.running("eu", d); n != len(w.of("eu")) || len(w.quarantined()) != 0 {
+				t.Errorf("once healed %d of %d Nodes run the last change, %v quarantined", n, len(w.of("eu")), w.quarantined())
 			}
 		})
 	}

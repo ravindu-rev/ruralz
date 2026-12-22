@@ -127,7 +127,9 @@ func TestBackupsShareNothing(t *testing.T) {
 // recipient, a usable online key or a consistent trust, releasing the
 // state it took.
 func TestBackupNeeds(t *testing.T) {
-	stranger := func() (signed.Signer, error) { return signed.KeySigner{Key: newECKey(t)}, nil }
+	stranger := func(o *ServiceOptions) {
+		o.Signer = func() (signed.Signer, error) { return signed.KeySigner{Key: newECKey(t)}, nil }
+	}
 	for _, tt := range []struct {
 		name string
 		edit func(*testing.T, *rig, *memStore, *ServiceOptions)
@@ -155,14 +157,14 @@ func TestBackupNeeds(t *testing.T) {
 		{"no accepted anchor set", func(t *testing.T, _ *rig, m *memStore, o *ServiceOptions) {
 			_, bare := newBareMemRig(t, 0)
 			m.Store = bare.Store
-			o.Signer = stranger
+			stranger(o)
 		}, "RZ-CP-014", "no anchor set is accepted yet", true},
 		{"no server CA", func(_ *testing.T, _ *rig, m *memStore, o *ServiceOptions) {
 			m.Store = controlstoretest.New(clocktest.New(testStart))
-			o.Signer = stranger
+			stranger(o)
 		}, "RZ-CP-015", "pki: the CA does not exist yet: server", true},
 		{"a signer the accepted anchor set does not list", func(_ *testing.T, _ *rig, _ *memStore, o *ServiceOptions) {
-			o.Signer = stranger
+			stranger(o)
 		}, "RZ-CP-014", "is not in the backed-up anchor set", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

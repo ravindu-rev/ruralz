@@ -79,7 +79,7 @@ func (r *replica) deliver(ctx context.Context, what string, send func(context.Co
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyBound)
 	defer cancel()
 	if err := send(ctx); err != nil {
-		r.log.WarnContext(ctx, what+" not delivered", slog.String(catalog.KeyError, err.Error()))
+		r.log.WarnContext(ctx, "service manager notification not delivered", slog.String(catalog.KeyReason, what), slog.String(catalog.KeyError, err.Error()))
 	}
 }
 

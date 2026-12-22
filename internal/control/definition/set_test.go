@@ -103,8 +103,10 @@ func TestSplit(t *testing.T) {
 		{"a Cluster of a promotion.from deleted", func(s Set) { delete(s.Clusters, "staging-1") }, "", "-staging-1[spec.environment]"},
 		{"a Cluster no gate depends on deleted", func(s Set) { delete(s.Clusters, "dev-1") }, "-dev-1", ""},
 		{"an Environment without gates deleted", func(s Set) { delete(s.Clusters, "dev-1"); delete(s.Environments, "dev") }, "-dev-1 -dev", ""},
-		{"prod deleted", func(s Set) { delete(s.Clusters, "prod-1"); delete(s.Environments, "prod") }, "",
-			"-prod-1[spec.environment] -prod[spec.promotion.requireApproval spec.promotion.from]"},
+		{
+			"prod deleted", func(s Set) { delete(s.Clusters, "prod-1"); delete(s.Environments, "prod") }, "",
+			"-prod-1[spec.environment] -prod[spec.promotion.requireApproval spec.promotion.from]",
+		},
 		{"a deletion waits for the Cluster to leave", func(s Set) {
 			s.Clusters["dev-1"] = in("staging")
 			delete(s.Environments, "dev")

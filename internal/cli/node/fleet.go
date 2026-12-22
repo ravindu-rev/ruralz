@@ -32,6 +32,8 @@ from the Node. The state is connected, lagging, disconnected,
 quarantined, expired once it has to enroll again, or revoked. What a
 Node reports is missing until it reported to the current leader.`
 	// tokenHelp is the paragraph of ruralz node token --help.
+	//
+	//nolint:gosec // G101: help text.
 	tokenHelp = `Mints an Enrollment token that admits one Node into the Cluster, once and
 for a limited time, through POST /api/v1/enrollment-tokens, a
 security-admin action. The token pins the certificate authority and the
@@ -50,7 +52,7 @@ under a new node.id. A Node that is revoked already stays as it is.`
 // REST collections.
 const (
 	nodesPath  = "/api/v1/nodes"
-	tokensPath = "/api/v1/enrollment-tokens"
+	tokensPath = "/api/v1/enrollment-tokens" //nolint:gosec // G101: a path of the REST API.
 )
 
 // ListSpec returns the ruralz node list command.

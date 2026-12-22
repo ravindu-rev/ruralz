@@ -36,7 +36,7 @@ type scale struct {
 // passes to.
 func scaling(t *testing.T, name string) scale {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(valuesDir, name+".yaml"))
+	b, err := os.ReadFile(filepath.Join(valuesDir, name+".yaml")) //nolint:gosec // G304: a values file of this suite.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,8 +111,11 @@ func TestRefusedValues(t *testing.T) {
 		{"fewer Nodes at most than at least", []string{"--set", "nodes.autoscaling.minReplicas=9"}, "nodes.autoscaling.maxReplicas 6 is less than minReplicas 9"},
 		{"a bootstrap credential of the operator's", []string{"--set", "control.config.bootstrap.adminCredentialFile=/etc/ruralz/files/admin"}, "control.config.bootstrap.adminCredentialFile is the chart's to set"},
 		{"no trust root", []string{"--set", "control.config.trust=null"}, "control.config.trust.rootKeyFile is required"},
-		{"this release's Nodes admitted for another audience", []string{"--set-json", "control.config.enrollment.serviceAccounts=[" + fmt.Sprintf(account, "kubernetes") + "]"},
-			`control.config.enrollment.serviceAccounts[0] admits the Nodes of this release for the audience "kubernetes", but their tokens are for the audience ruralz-control`},
+		{
+			"this release's Nodes admitted for another audience",
+			[]string{"--set-json", "control.config.enrollment.serviceAccounts=[" + fmt.Sprintf(account, "kubernetes") + "]"},
+			`control.config.enrollment.serviceAccounts[0] admits the Nodes of this release for the audience "kubernetes", but their tokens are for the audience ruralz-control`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -373,7 +376,7 @@ func TestDocumentedValues(t *testing.T) {
 		t.Fatal("the section shows no values")
 	}
 	file := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(file, []byte(values+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(values+"\n"), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
 	out, errs, err := helm(t, "", "template", "edge", chartDir, "--namespace", "ruralz", "--values", file)

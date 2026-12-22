@@ -184,7 +184,7 @@ func yamlOf(ctx context.Context, text []byte) ([]byte, error) {
 	if len(docs) != 1 || profile.EncodeWith(&out, []*tree.Node{docs[0].Root}, profile.EncodeOptions{Verbatim: true}) != nil {
 		// What the profile refuses in JSON it refuses in the flow style of
 		// YAML, with the same code.
-		return append(bytes.Clone(text), '\n'), nil
+		return append(bytes.Clone(text), '\n'), nil //nolint:nilerr // the build of the text reports it.
 	}
 	return out.Bytes(), nil
 }

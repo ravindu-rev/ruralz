@@ -131,7 +131,7 @@ func (s *Store) UpdatePromotion(lock *nodedir.Lock, d revision.Digest, p *Promot
 	defer s.mu.Unlock()
 	have, ptr, err := s.pointer(LKGFile)
 	if err != nil || have != d || ptr.Delivery == nil {
-		return nil //nolint:nilerr // a pointer that cannot be read has no promotion to update; the next write replaces it.
+		return nil // a pointer that cannot be read has no promotion to update; the next write replaces it.
 	}
 	rec := ptr.Delivery.WithPromotion(p)
 	if err := rec.check(); err != nil {

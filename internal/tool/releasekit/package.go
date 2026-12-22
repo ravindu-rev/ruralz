@@ -188,7 +188,7 @@ func (r buildReader) read(a artifact) (releasedBinary, []string, error) {
 	// tool error.
 	facts, err := r.facts(out.binary)
 	if err != nil {
-		return out, []string{err.Error()}, nil
+		return out, []string{err.Error()}, nil //nolint:nilerr // the finding carries the error.
 	}
 	out.info = facts.Info
 	problems := buildProblems(facts, a, r.version, r.commit, r.toolchain)

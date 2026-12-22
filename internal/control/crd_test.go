@@ -155,18 +155,17 @@ func (k *kubernetes) opened() {
 	k.apply("kubectl", "shop", gatewayObject, upstreamObject, routeObject)
 }
 
-// environment returns a definition in force.
-func (n *node) environment(name string) (fleet.Environment, bool) {
+// environment returns a definition in force, zero for none.
+func (n *node) environment(name string) fleet.Environment {
 	n.h.t.Helper()
 	var env fleet.Environment
-	var ok bool
 	var err error
 	if viewErr := n.r.store.View(func(v controlstore.View) {
-		env, _, ok, err = fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, name)
+		env, _, _, err = fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, name)
 	}); viewErr != nil || err != nil {
 		n.h.t.Fatal(viewErr, err)
 	}
-	return env, ok
+	return env
 }
 
 // edit changes a text of the replica's configuration file.
@@ -179,7 +178,7 @@ func (n *node) edit(from, to string) {
 	if !strings.Contains(string(b), from) {
 		n.h.t.Fatalf("the configuration has no %q:\n%s", from, b)
 	}
-	if err := os.WriteFile(n.cfgFile, []byte(strings.Replace(string(b), from, to, 1)), 0o600); err != nil {
+	if err := os.WriteFile(n.cfgFile, []byte(strings.Replace(string(b), from, to, 1)), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		n.h.t.Fatal(err)
 	}
 }
@@ -441,7 +440,7 @@ func TestCRDDefinitions(t *testing.T) {
 	k.tells("environments", "", "prod", "Programmed", "False RolloutPending:")
 	k.tells("environments", "", "prod", "Accepted", "True Accepted")
 	for i, name := range []string{"ana", "ben"} {
-		if env, _ := n.environment("prod"); !gated(env) {
+		if env := n.environment("prod"); !gated(env) {
 			t.Fatalf("with %d approvals prod is %+v, want the definition before", i, env.Spec)
 		}
 		approver := h.operator(t, b, name, access.RoleApprover)
@@ -450,7 +449,7 @@ func TestCRDDefinitions(t *testing.T) {
 		}
 	}
 	h.soon("the definition", func() bool {
-		env, _ := n.environment("prod")
+		env := n.environment("prod")
 		return env.Spec.Promotion != nil && !gated(env)
 	})
 	k.tells("environments", "", "prod", "Programmed", "True Programmed")
@@ -508,7 +507,7 @@ func TestCRDNameOfTheGitSource(t *testing.T) {
 		kind    fleet.SourceKind
 		address string
 	}{"staging": {fleet.SourceCRD, "orders.staging:80"}, "prod": {fleet.SourceGit, "orders.prod:80"}} {
-		env, _ := n.environment(name)
+		env := n.environment(name)
 		if env.Source.Kind != want.kind || env.Spec.Variables["ORDERS_ADDR"] != want.address {
 			t.Errorf("%s is %+v, want what its source defined first", name, env)
 		}

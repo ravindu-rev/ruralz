@@ -123,14 +123,14 @@ func TestOpenRate(t *testing.T) {
 	clk := clocktest.New(testStart())
 	l := newOpenLimits(clk)
 	for i := range openBurst {
-		if d, ok := l.take(controlstream.RedialCap); !ok {
+		if d, ok := l.take(); !ok {
 			t.Fatalf("stream %d is shed for %s", i, d)
 		}
 	}
 	last := time.Duration(0)
 	shed := 0
 	for {
-		d, ok := l.take(controlstream.RedialCap)
+		d, ok := l.take()
 		if ok {
 			t.Fatal("a stream past the burst is admitted")
 		}
@@ -148,15 +148,15 @@ func TestOpenRate(t *testing.T) {
 	}
 	clk.Advance(time.Second)
 	for i := range openRate {
-		if _, ok := l.take(controlstream.RedialCap); !ok {
+		if _, ok := l.take(); !ok {
 			t.Fatalf("stream %d a second later is shed", i)
 		}
 	}
-	if d, ok := l.take(controlstream.RedialCap); ok || d == 0 {
+	if d, ok := l.take(); ok || d == 0 {
 		t.Errorf("after a second the backlog still refuses: %s, %v", d, ok)
 	}
 	clk.Advance(time.Hour)
-	if d, ok := l.take(controlstream.RedialCap); !ok {
+	if d, ok := l.take(); !ok {
 		t.Errorf("an hour later a stream is shed for %s", d)
 	}
 }

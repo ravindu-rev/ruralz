@@ -84,7 +84,7 @@ func TestSince(t *testing.T) {
 		c.revoke(prod, jwt(fmt.Sprint("t", i), d))
 	}
 	c.pass(2 * time.Hour)
-	if got, want := c.shape(prod), "-1-0 collected, 1 jwt, 2-4 collected, 5 jwt"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 jwt, 2-4 collected, 5 jwt"; got != want {
 		t.Fatalf("feed = %s, want %s", got, want)
 	}
 	tests := []struct {
@@ -200,21 +200,18 @@ func TestBeforeTheFirstCopy(t *testing.T) {
 func everyCluster(string) bool { return true }
 
 func TestDamagedFeed(t *testing.T) {
-	good := func(c *control) (string, map[string]any) {
+	// good returns the key of the feed's last entry.
+	good := func(c *control) string {
 		var key string
-		var rec map[string]any
 		if err := c.store.View(func(v controlstore.View) {
 			v.Records(bucketEntries, prod+"/", func(r controlstore.Record) bool {
-				key, rec = r.Key, nil
-				if err := json.Unmarshal(r.Value, &rec); err != nil {
-					c.t.Fatal(err)
-				}
+				key = r.Key
 				return true
 			})
 		}); err != nil {
 			c.t.Fatal(err)
 		}
-		return key, rec
+		return key
 	}
 	resign := func(c *control, e signed.RevocationEntry) entryRecord {
 		env, err := signed.Sign(context.Background(), signed.KeySigner{Key: c.active.key}, e)
@@ -230,42 +227,42 @@ func TestDamagedFeed(t *testing.T) {
 		damage func(c *control)
 	}{
 		{"an entry that is no JSON", func(c *control) {
-			key, _ := good(c)
+			key := good(c)
 			c.commit(controlstore.Put{Bucket: bucketEntries, Key: key, Value: []byte("{")})
 		}},
 		{"an entry of another Cluster", func(c *control) {
-			key, _ := good(c)
+			key := good(c)
 			c.put(bucketEntries, key, resign(c, signed.RevocationEntry{Cluster: "other", StoreEpoch: epoch, Sequence: base() + 2, Item: item}))
 		}},
 		{"an entry of another sequence", func(c *control) {
-			key, _ := good(c)
+			key := good(c)
 			c.put(bucketEntries, key, resign(c, signed.RevocationEntry{Cluster: prod, StoreEpoch: epoch, Sequence: base() + 7, Item: item}))
 		}},
 		{"an entry of another store epoch", func(c *control) {
-			key, _ := good(c)
+			key := good(c)
 			c.put(bucketEntries, key, resign(c, signed.RevocationEntry{Cluster: prod, StoreEpoch: signed.Time{Time: t0()}, Sequence: base() + 2, Item: item}))
 		}},
 		{"a run that ends before it begins", func(c *control) {
-			key, _ := good(c)
+			key := good(c)
 			c.put(bucketEntries, key, resign(c, signed.RevocationEntry{Cluster: prod, StoreEpoch: epoch, Sequence: base() + 2, Item: json.RawMessage(`{"type":"collected","through":1}`)}))
 		}},
 		{"a missing entry", func(c *control) {
 			c.commit(controlstore.Delete{Bucket: bucketEntries, Key: entryKey(prod, 1, base()+1)})
 		}},
 		{"a missing last entry", func(c *control) {
-			key, _ := good(c)
+			key := good(c)
 			c.commit(controlstore.Delete{Bucket: bucketEntries, Key: key})
 		}},
 		{"a head that is no JSON", func(c *control) {
 			c.commit(controlstore.Put{Bucket: bucketFeeds, Key: prod, Value: []byte("[")})
 		}},
 		{"a head of another Cluster", func(c *control) {
-			h := c.headOf(prod)
+			h := c.headOf()
 			h.Cluster = "other"
 			c.put(bucketFeeds, prod, h)
 		}},
 		{"a head without its mark", func(c *control) {
-			h := c.headOf(prod)
+			h := c.headOf()
 			h.Mark = signed.Envelope{}
 			c.put(bucketFeeds, prod, h)
 		}},
@@ -279,7 +276,7 @@ func TestDamagedFeed(t *testing.T) {
 			c.revoke(prod, user("trudy"))
 			tt.damage(c)
 			// The copy reads whole what a rewrite touched, as after a restart.
-			if h := (*c.feeds.Load())[prod].head; json.Valid(headBytes(c)) && c.headOf(prod).Cluster == prod && len(c.headOf(prod).Mark.Payload) > 0 {
+			if h := (*c.feeds.Load())[prod].head; json.Valid(headBytes(c)) && c.headOf().Cluster == prod && len(c.headOf().Mark.Payload) > 0 {
 				h.Rewrites++
 				c.put(bucketFeeds, prod, h)
 			}
@@ -420,7 +417,7 @@ func TestRecordKeys(t *testing.T) {
 	if credentialOf(revocation.Item{Type: revocation.TypeCollected, Through: 4}) != (credential{}) {
 		t.Error("a housekeeping item has a credential")
 	}
-	if credentialOf(kid("a")) == credentialOf(kid("b")) || credentialOf(kid("a")) != credentialOf(kid("a")) {
+	if one, again := credentialOf(kid("a")), credentialOf(kid("a")); one != again || one == credentialOf(kid("b")) {
 		t.Error("credentialOf does not tell credentials apart")
 	}
 }

@@ -101,7 +101,7 @@ func TestRunUsage(t *testing.T) {
 		{[]string{src, "--output", "yaml"}, `unsupported --output "yaml" (want text or json)`},
 	} {
 		r := execute(t, runOptions(t, clocktest.New(epoch())), nil, append([]string{"dev", "run"}, c.args...)...)
-		r.want(t, strings.Join(c.args, " "), command.ExitNoResult, "", "ruralz dev run: "+c.stderr+"\nRun 'ruralz dev run --help' for usage.\n")
+		r.noResult(t, strings.Join(c.args, " "), "", "ruralz dev run: "+c.stderr+"\nRun 'ruralz dev run --help' for usage.\n")
 	}
 }
 
@@ -214,7 +214,7 @@ func TestRunEnvironmentOfControl(t *testing.T) {
 	}
 
 	r := execute(t, runOptions(t, clk), nil, args("prod")...)
-	r.want(t, "an Environment the token may not read", command.ExitNoResult, "",
+	r.noResult(t, "an Environment the token may not read", "",
 		"ruralz dev run: RZ-CP-007: the token holds no role in prod\n")
 
 	inv := start(t, runOptions(t, clk), nil, args("dev")...)

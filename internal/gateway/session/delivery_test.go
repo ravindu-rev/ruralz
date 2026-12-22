@@ -285,7 +285,7 @@ func TestRefusedDeliveries(t *testing.T) {
 			name: "a Delta that does not apply",
 			send: func(t *testing.T, r *rig, st *mockcontrol.Stream) []byte {
 				m := mockcontrol.NewDelta(t, base, content, r.srv.Deliver(t, d, "", nil))
-				m.Ops = append(m.Ops, m.Ops[0])
+				m.Ops = append(m.Ops, m.GetOps()[0])
 				return st.Delta(t, m)
 			},
 			code: "RZ-CFG-027", class: transient, detail: "does not apply",
@@ -581,7 +581,7 @@ func TestRefusedTrustUpdates(t *testing.T) {
 		{"tampered", func(t *testing.T, r *rig) *controlv1.TrustUpdate {
 			r.srv.Publish(t, nil)
 			u := r.srv.TrustUpdate(t)
-			u.AnchorSet.Payload = append([]byte(" "), u.AnchorSet.GetPayload()...)
+			u.AnchorSet.Payload = append([]byte(" "), u.GetAnchorSet().GetPayload()...)
 			return u
 		}, deterministic, ""},
 		{"without an anchor set", func(t *testing.T, r *rig) *controlv1.TrustUpdate {

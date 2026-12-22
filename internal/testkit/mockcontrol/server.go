@@ -194,7 +194,7 @@ func (h handler) Enroll(_ context.Context, _ string, req *controlv1.EnrollReques
 	if f != nil {
 		return f(req)
 	}
-	return h.s.Authority.Enroll(req)
+	return h.s.Enroll(req)
 }
 
 // Stream hands the stream to the test and serves it until either side

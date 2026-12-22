@@ -136,9 +136,9 @@ func TestT3(t *testing.T) {
 		// and admits a hundredth of a limit, one request at least, while
 		// the State Store is away.
 		r.degrades(t, realTime, []string{nodeCountUnknown}, nodes...)
-		r.store(t, "cell", true, nodes...)
+		r.store(t, true, nodes...)
 		r.failsOpen(t, key, 1, nodes...)
-		r.store(t, "cell", false, nodes...)
+		r.store(t, false, nodes...)
 		r.counts(t, key, nodes...)
 		r.degrades(t, realTime, []string{nodeCountUnknown}, nodes...)
 	})
@@ -228,10 +228,10 @@ func TestT3(t *testing.T) {
 		r.degrades(t, realTime, nil, nodes...)
 		// Three Nodes admit up to twice the limit between them while they
 		// cannot ask the State Store.
-		r.store(t, "cell", true, nodes...)
+		r.store(t, true, nodes...)
 		r.failsOpen(t, key, 2*sharedLimit/3, nodes...)
 		r.degrades(t, realTime, []string{breakerOpen}, nodes...)
-		r.store(t, "cell", false, nodes...)
+		r.store(t, false, nodes...)
 		r.counts(t, key, nodes...)
 		r.degrades(t, realTime, nil, nodes...)
 	})
@@ -280,12 +280,12 @@ func TestT3(t *testing.T) {
 
 		// The State Store goes too: the last Node count bounds what each
 		// Node admits, and nothing else changes.
-		r.store(t, "cell", true, nodes...)
+		r.store(t, true, nodes...)
 		r.failsOpen(t, key, 2*sharedLimit/3, nodes...)
 		r.degrades(t, realTime, []string{detached, revocationGap, breakerOpen}, nodes[1])
 		r.serves(t, realTime, served, nodes...)
 		r.answers(t, key, "3", nodes...)
-		r.store(t, "cell", false, nodes...)
+		r.store(t, false, nodes...)
 		r.counts(t, key, nodes...)
 		r.degrades(t, realTime, []string{detached, revocationGap}, nodes[1])
 		r.serves(t, realTime, served, nodes...)

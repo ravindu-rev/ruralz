@@ -13,13 +13,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 )
 
-// counted returns a Cluster's published Node count, zero while it is
+// counted returns the published Node count of Cluster eu, zero while it is
 // withheld.
-func (w *world) counted(cluster string) uint32 {
+func (w *world) counted() uint32 {
 	w.t.Helper()
 	var out uint32
 	w.view(func(v controlstore.View) {
-		n, _, ok, err := fleet.Get[fleet.NodeCount](v, fleet.BucketNodeCounts, cluster)
+		n, _, ok, err := fleet.Get[fleet.NodeCount](v, fleet.BucketNodeCounts, "eu")
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -36,7 +36,7 @@ func (w *world) counted(cluster string) uint32 {
 func countedWorld(t *testing.T, n int) *world {
 	t.Helper()
 	w, _ := servedWorld(t, n, nil)
-	w.until("counted", qualifyAfter+time.Minute, func() bool { return w.counted("eu") != 0 })
+	w.until("counted", qualifyAfter+time.Minute, func() bool { return w.counted() != 0 })
 	return w
 }
 
@@ -46,11 +46,11 @@ func TestFirstCount(t *testing.T) {
 	w, _ := servedWorld(t, 200, nil)
 	from := w.of("eu")[0].status.ConnectedAt
 	w.pass(qualifyAfter - w.now().Sub(from) - w.every)
-	if n := w.counted("eu"); n != 0 {
+	if n := w.counted(); n != 0 {
 		t.Fatalf("a count of %d is published before any Node qualified", n)
 	}
 	w.pass(2 * w.every)
-	if n := w.counted("eu"); n != 200 {
+	if n := w.counted(); n != 200 {
 		t.Errorf("the count is %d, want 200", n)
 	}
 }
@@ -63,11 +63,11 @@ func TestWithheldCountNeedsNearlyEveryNode(t *testing.T) {
 	w.pass(5 * time.Minute)
 	w.join("eu", 20)
 	w.pass(8 * time.Minute)
-	if n := w.counted("eu"); n != 0 {
+	if n := w.counted(); n != 0 {
 		t.Fatalf("a count of %d is published while 80 of 100 Nodes qualified", n)
 	}
 	w.pass(3 * time.Minute)
-	if n := w.counted("eu"); n != 100 {
+	if n := w.counted(); n != 100 {
 		t.Errorf("the count is %d, want 100", n)
 	}
 }
@@ -83,7 +83,7 @@ func TestNodesThatDoNotCount(t *testing.T) {
 	nodes[0].on[a] = fault{unready: true}
 	nodes[1].on[a] = fault{silent: true}
 	w.pass(qualifyAfter + 10*time.Minute)
-	if n := w.counted("eu"); n != 38 {
+	if n := w.counted(); n != 38 {
 		t.Errorf("the count is %d, want 38", n)
 	}
 }
@@ -97,7 +97,7 @@ func TestCountRises(t *testing.T) {
 	at, last := w.now(), uint32(100)
 	values := []uint32{last}
 	w.until("risen", 15*time.Minute, func() bool {
-		n := w.counted("eu")
+		n := w.counted()
 		if n == last {
 			return n == 160
 		}
@@ -125,7 +125,7 @@ func TestSmallCountRises(t *testing.T) {
 	w := countedWorld(t, 2)
 	w.join("eu", 2)
 	w.pass(qualifyAfter)
-	took := w.until("risen", 20*time.Minute, func() bool { return w.counted("eu") == 4 })
+	took := w.until("risen", 20*time.Minute, func() bool { return w.counted() == 4 })
 	if took < 5*time.Minute {
 		t.Errorf("the count doubled in %s", took)
 	}
@@ -139,11 +139,11 @@ func TestCountDrops(t *testing.T) {
 		n.drop(time.Time{})
 	}
 	w.pass(30 * time.Second)
-	if n := w.counted("eu"); n != 100 {
+	if n := w.counted(); n != 100 {
 		t.Fatalf("the count is %d before three heartbeats were missed", n)
 	}
 	w.pass(30 * time.Second)
-	if n := w.counted("eu"); n != 40 {
+	if n := w.counted(); n != 40 {
 		t.Errorf("the count is %d, want 40", n)
 	}
 	for _, n := range w.of("eu")[60:] {
@@ -181,12 +181,12 @@ func TestCountOutlivesReplicas(t *testing.T) {
 				n.drop(time.Time{})
 			}
 			for end := w.now().Add(ReconnectGrace - 10*time.Second); w.now().Before(end); w.tick() {
-				if n := w.counted("eu"); n != 100 {
+				if n := w.counted(); n != 100 {
 					t.Fatalf("the count fell to %d in the reconnect grace", n)
 				}
 			}
 			w.pass(20 * time.Second)
-			if n := w.counted("eu"); n != 90 {
+			if n := w.counted(); n != 90 {
 				t.Errorf("the count is %d after the grace, want 90: a Node that reconnected stays qualified", n)
 			}
 		})
@@ -199,16 +199,16 @@ func TestCountAfterARestore(t *testing.T) {
 	w := countedWorld(t, 20)
 	w.restore(w.backup(), false)
 	w.pass(5 * time.Minute)
-	if n := w.counted("eu"); n != 0 {
+	if n := w.counted(); n != 0 {
 		t.Fatalf("a count of %d is published in the restore hold", n)
 	}
 	w.confirm()
 	w.pass(4 * time.Minute)
-	if n := w.counted("eu"); n != 0 {
+	if n := w.counted(); n != 0 {
 		t.Fatalf("a count of %d is published before the Nodes qualified again", n)
 	}
 	w.pass(2 * time.Minute)
-	if n := w.counted("eu"); n != 20 {
+	if n := w.counted(); n != 20 {
 		t.Errorf("the count is %d, want 20", n)
 	}
 }
@@ -219,12 +219,12 @@ func TestCountInALongHold(t *testing.T) {
 	w := countedWorld(t, 5)
 	w.put(backup.BucketRecovery, backup.KeyHold, backup.Hold{Since: w.now(), Reason: backup.HoldReasonRestore})
 	w.pass(20 * time.Minute)
-	if n := w.counted("eu"); n != 0 {
+	if n := w.counted(); n != 0 {
 		t.Fatalf("the hold publishes a count of %d", n)
 	}
 	w.confirm()
 	w.pass(10 * time.Second)
-	if n := w.counted("eu"); n != 5 {
+	if n := w.counted(); n != 5 {
 		t.Errorf("the count is %d, want 5", n)
 	}
 }
@@ -239,14 +239,14 @@ func TestCountOfALargeCluster(t *testing.T) {
 	w.build("prod", commit("a"), "content a")
 	w.every = 30 * time.Second
 	w.pass(qualifyAfter + 2*time.Minute)
-	if n := w.counted("eu"); n != 2500 {
+	if n := w.counted(); n != 2500 {
 		t.Errorf("the count is %d, want 2500", n)
 	}
 	for _, n := range w.of("eu")[:2000] {
 		n.drop(time.Time{})
 	}
 	w.pass(3 * time.Minute)
-	if n := w.counted("eu"); n != 500 {
+	if n := w.counted(); n != 500 {
 		t.Errorf("the count is %d, want 500", n)
 	}
 }

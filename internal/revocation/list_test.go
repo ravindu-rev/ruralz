@@ -285,7 +285,7 @@ func heapUse(do func()) int64 {
 	do()
 	runtime.GC()
 	runtime.ReadMemStats(&after)
-	return int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	return int64(after.HeapAlloc) - int64(before.HeapAlloc) //nolint:gosec // G115: no heap has 2^63 bytes.
 }
 
 // TestFullListBounds holds a list of MaxEntries to the documented bounds:
@@ -370,7 +370,7 @@ func refuses(t testing.TB, l *List, i Item) bool {
 	case TypeKey:
 		return l.RevokedKey(i.Issuer, i.KID)
 	case TypeAPIKey:
-		d, _ := digest(i.Hash)
+		d := digest(i.Hash)
 		return l.RevokedAPIKey(d)
 	case TypeBasic:
 		return l.RevokedBasic(i.Username)

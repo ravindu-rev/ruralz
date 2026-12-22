@@ -270,12 +270,12 @@ func severalChunks(t *testing.T, d *deployment) {
 	sent, size := d.tap.since(mark, of(n.id(), isRevision)), 0
 	for _, m := range sent {
 		s := m.down.GetSnapshot()
-		if s == nil || !bytes.Equal(s.GetNonce(), sent[0].down.GetSnapshot().GetNonce()) || s.GetOffset() != uint64(size) { //nolint:gosec // G115: a size is not negative.
+		if s == nil || !bytes.Equal(s.GetNonce(), sent[0].down.GetSnapshot().GetNonce()) || s.GetOffset() != uint64(size) {
 			t.Fatalf("the Node was sent %v, want the chunks of one Snapshot in order", sent)
 		}
 		size += len(s.GetChunk())
 	}
-	if len(sent) < 2 || sent[0].down.GetSnapshot().GetTotalBytes() != uint64(size) { //nolint:gosec // G115: a size is not negative.
+	if len(sent) < 2 || sent[0].down.GetSnapshot().GetTotalBytes() != uint64(size) {
 		t.Errorf("the Snapshot took %d messages of %d bytes, want more than one and every byte", len(sent), size)
 	}
 	status := func(path string) int { return n.request(path).status }

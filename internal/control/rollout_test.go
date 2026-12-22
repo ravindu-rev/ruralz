@@ -252,7 +252,7 @@ func TestRolloutsKeepTheKeysOfTheRevocationFeeds(t *testing.T) {
 func TestRolloutsRunOnTheLeader(t *testing.T) {
 	h := newHarness(t)
 	n := h.trustedServe("metrics:\n  prometheus:\n    url: https://metrics.example:9090\n    caFile: /etc/metrics/ca.pem\n    tokenFile: /etc/metrics/token\n")
-	if got, want := n.r.prometheus(), (rollout.Prometheus{URL: "https://metrics.example:9090", CAFile: "/etc/metrics/ca.pem", TokenFile: "/etc/metrics/token"}); got != want {
+	if got, want := n.r.prometheus(), (rollout.Prometheus{URL: "https://metrics.example:9090", CAFile: "/etc/metrics/ca.pem", TokenFile: "/etc/metrics/token"}); got != want { //nolint:gosec // G101: the path of a file.
 		t.Errorf("the external gates query %+v, want %+v", got, want)
 	}
 	d := n.build("content a")

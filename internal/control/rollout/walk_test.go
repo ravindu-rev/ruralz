@@ -69,7 +69,7 @@ func (w *walk) report(n *Node, trouble int) {
 	}
 	if n.ActiveDigest == w.in.Rollout.Digest {
 		c := n.Counters[w.in.Rollout.ID]
-		c.Requests += uint64(w.rng.IntN(300))
+		c.Requests += uint64(w.rng.IntN(300)) //nolint:gosec // G115: small.
 		if w.chance(trouble) {
 			c.ServerErrors += c.Requests / 10
 		}
@@ -161,6 +161,7 @@ func (w *walk) check(before fleet.Rollout) {
 		w.complete(r)
 	case fleet.RolloutRolledBack:
 		w.rolledBack(r)
+	default:
 	}
 }
 

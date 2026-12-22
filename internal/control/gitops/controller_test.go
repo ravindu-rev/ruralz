@@ -284,18 +284,17 @@ func (r *rig) built(t *testing.T, environment, commit string) fleet.Build {
 	return out
 }
 
-// source returns the record of a tracked branch.
-func (r *rig) source(t *testing.T, url string) (fleet.GitSource, bool) {
+// source returns the record of a tracked branch, zero for none.
+func (r *rig) source(t *testing.T, url string) fleet.GitSource {
 	t.Helper()
 	var g fleet.GitSource
-	var ok bool
 	if err := view(r.store, func(v controlstore.View) (err error) {
-		g, _, ok, err = fleet.Get[fleet.GitSource](v, fleet.BucketGitSources, fleet.GitSourceKey(url, "main"))
+		g, _, _, err = fleet.Get[fleet.GitSource](v, fleet.BucketGitSources, fleet.GitSourceKey(url, "main"))
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return g, ok
+	return g
 }
 
 // audits returns the audit log as "actor action result target" lines.
@@ -361,7 +360,7 @@ func TestController(t *testing.T) {
 	}
 	r.built(t, "dev", second)
 	r.until(t, "the source's record", func() bool {
-		g, _ := r.source(t, r.server.URL("shop"))
+		g := r.source(t, r.server.URL("shop"))
 		return g.Commit == second && g.Code == "" && g.Settings != ""
 	})
 	r.halt()
@@ -613,7 +612,7 @@ func TestFetchFails(t *testing.T) {
 		t.Helper()
 		var g fleet.GitSource
 		r.until(t, "a failed fetch", func() bool {
-			g, _ = r.source(t, r.server.URL("shop"))
+			g = r.source(t, r.server.URL("shop"))
 			return g.Code != ""
 		})
 		return g
@@ -633,7 +632,7 @@ func TestFetchFails(t *testing.T) {
 	first := r.commit(t, "first", shop(nil))
 	r.advance(t, 5*time.Minute)
 	r.built(t, "prod", first)
-	if g, _ := r.source(t, r.server.URL("shop")); g.Commit != first || g.Code != "" || g.Error != "" || !g.Since.IsZero() {
+	if g := r.source(t, r.server.URL("shop")); g.Commit != first || g.Code != "" || g.Error != "" || !g.Since.IsZero() {
 		t.Errorf("the source is %+v after a fetch that succeeded", g)
 	}
 	r.halt()
@@ -855,7 +854,7 @@ func TestDamagedRepository(t *testing.T) {
 		t.Errorf("prod built %+v", b)
 	}
 	r.until(t, "the source to recover", func() bool {
-		g, _ := r.source(t, r.server.URL("shop"))
+		g := r.source(t, r.server.URL("shop"))
 		return g.Commit == second && g.Code == ""
 	})
 }
@@ -913,7 +912,6 @@ func TestAuthors(t *testing.T) {
 	// Two commits between two polls; the second is not signed by a user.
 	change(2, true, "")
 	third := change(3, false, "Bob <bob@example.com>")
-	files = nil
 	r.advance(t, PollInterval)
 	b = r.built(t, "dev", third)
 	if got := authorsOf(b); got != "alice true, Bob bob@example.com" || b.Source.ApprovalsNeeded() != 2 {

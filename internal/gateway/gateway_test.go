@@ -92,7 +92,7 @@ func testProcess(clk clock.Clock, env map[string]string) process {
 // writeFile writes data to path, mode 0600.
 func writeFile(t *testing.T, path, data string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
 }

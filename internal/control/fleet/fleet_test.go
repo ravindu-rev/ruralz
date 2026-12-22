@@ -136,7 +136,8 @@ func TestDefinitionOps(t *testing.T) {
 	s := newStore(t, put(t, BucketEnvironments, "old", Environment{Name: "old"}), put(t, BucketClusters, "gone", Cluster{Name: "gone"}))
 	src := Source{Kind: SourceGit, Ref: "c0ffee"}
 	ops, err := DefinitionOps([]DefinitionChange{
-		{Kind: v1alpha1.KindEnvironment, Name: "old"}, {Kind: v1alpha1.KindCluster, Name: "gone"},
+		{Kind: v1alpha1.KindEnvironment, Name: "old"},
+		{Kind: v1alpha1.KindCluster, Name: "gone"},
 		{Kind: v1alpha1.KindEnvironment, Name: "prod", Environment: &v1alpha1.EnvironmentSpec{Overlay: "p"}},
 		{Kind: v1alpha1.KindCluster, Name: "prod-b", Cluster: &v1alpha1.ClusterSpec{Environment: "prod"}},
 		{Kind: v1alpha1.KindCluster, Name: "prod-a", Cluster: &v1alpha1.ClusterSpec{Environment: "prod"}},
@@ -371,7 +372,7 @@ func TestPromotionStates(t *testing.T) {
 }
 
 func TestRolloutHistory(t *testing.T) {
-	digest := func(i int) controlstore.Digest { return controlstore.Sum([]byte{byte(i)}) }
+	digest := func(i int) controlstore.Digest { return controlstore.Sum([]byte{byte(i)}) } //nolint:gosec // G115: a small number.
 	var ops []controlstore.Op
 	add := func(id, cluster string, d controlstore.Digest, st RolloutState) {
 		ops = append(ops, put(t, BucketRollouts, Key(cluster, id), Rollout{ID: id, Cluster: cluster, Digest: d, State: st}))

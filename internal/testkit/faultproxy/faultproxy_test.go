@@ -612,7 +612,7 @@ func TestSetUpstreams(t *testing.T) {
 		t.Fatalf("Conns lists %d connections, want %d", len(infos), len(conns))
 	}
 	for i, to := range []string{a.addr(), b.addr(), b.addr(), a.addr(), b.addr(), b.addr()} {
-		if want := (ConnInfo{ID: uint64(i + 1), Client: conns[i].LocalAddr().String(), Upstream: to}); infos[i] != want { //nolint:gosec // G115: a small index.
+		if want := (ConnInfo{ID: uint64(i + 1), Client: conns[i].LocalAddr().String(), Upstream: to}); infos[i] != want {
 			t.Errorf("Conns()[%d] = %+v, want %+v", i, infos[i], want)
 		}
 	}

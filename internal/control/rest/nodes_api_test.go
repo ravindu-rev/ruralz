@@ -133,7 +133,7 @@ func newNodeAPI(t *testing.T) *nodeAPI {
 	a := &nodeAPI{m: controlstoretest.New(clk)}
 	a.e = &enroller{m: a.m, now: nodesStart()}
 	digest := controlstore.Sum([]byte("revision"))
-	epoch := uint64(nodesStart().Add(-24 * time.Hour).UnixNano()) //nolint:gosec // G115: positive.
+	epoch := uint64(nodesStart().Add(-24 * time.Hour).UnixNano())
 	live := liveNodeStatuses{byID: map[string]fleet.NodeStatus{}}
 	var ops []controlstore.Op
 	put := func(bucket, key string, rec any) {
@@ -290,7 +290,7 @@ func quarantine(t *testing.T, a *nodeAPI, d fleet.Delivery, seq uint64) {
 		t.Fatal(err)
 	}
 	if epoch == 0 {
-		epoch = uint64(nodesStart().UnixNano()) //nolint:gosec // G115: positive.
+		epoch = uint64(nodesStart().UnixNano())
 		a.commit(t, controlstore.AcceptAnchorSet{AnchorSet: controlstore.AnchorSet{Version: epoch, Epoch: epoch, Signed: []byte("{}")}})
 	}
 	d.Epoch = epoch
@@ -542,7 +542,7 @@ func TestNodesWithoutAControlStream(t *testing.T) {
 	a := newNodeAPI(t)
 	a.s.o.Nodes, a.s.o.Live = nil, nil
 	secAdmin := grants(access.RoleSecurityAdmin, access.Global())
-	for target, body := range map[string]string{"/api/v1/nodes/" + nodeWell + "/revoke": "", "/api/v1/enrollment-tokens": `{"cluster":"shop-eu"}`} {
+	for target, body := range map[string]string{"/api/v1/nodes/" + nodeWell + "/revoke": "", "/api/v1/enrollment-tokens": `{"cluster":"shop-eu"}`} { //nolint:gosec // G101: paths of the REST API.
 		if got := refusedWith(t, a.call(t, secAdmin, http.MethodPost, target, body)); got != "503 RZ-CP-004" {
 			t.Errorf("%s = %s, want 503 RZ-CP-004", target, got)
 		}

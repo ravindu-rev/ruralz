@@ -201,7 +201,7 @@ func (d *deployment) do(t *testing.T, c call, out any) answer {
 
 // refused sends c and checks that it ends with the problem document of
 // code.
-func (d *deployment) refused(t *testing.T, c call, code string) problem {
+func (d *deployment) refused(t *testing.T, c call, code string) {
 	t.Helper()
 	a, err := d.ask(t.Context(), c, nil)
 	var p problem
@@ -211,7 +211,6 @@ func (d *deployment) refused(t *testing.T, c call, code string) problem {
 	if json.Unmarshal(a.body, &p) != nil || p.Code != code {
 		t.Fatalf("%s %s = %d %s, want %s", c.method, c.path, a.status, a.body, code)
 	}
-	return p
 }
 
 // browser returns an HTTP client that trusts the server CA as a person's

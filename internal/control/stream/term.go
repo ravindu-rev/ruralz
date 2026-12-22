@@ -385,10 +385,10 @@ func refuse(err error) refusal {
 
 // err returns a refusal as the error it was, nil for none.
 func (r refusal) err() error {
-	switch {
-	case r.Code == "":
+	switch r.Code {
+	case "":
 		return nil
-	case r.Code == controlstream.CodeShed:
+	case controlstream.CodeShed:
 		return shedError(time.Duration(r.Retry)*time.Millisecond, "%s", r.Detail)
 	}
 	return errcode.Errorf(r.Code, "%s", r.Detail)

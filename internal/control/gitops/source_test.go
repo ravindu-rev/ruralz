@@ -51,7 +51,7 @@ func TestSources(t *testing.T) {
 	r.lead(t)
 	r.built(t, "prod", first)
 	r.until(t, "the record of the failed fetch", func() bool {
-		g, _ := r.source(t, none.URL)
+		g := r.source(t, none.URL)
 		return g.Code != ""
 	})
 	if got, want := show(), "shop#main control apps/pay=payments bundle=prod at "+first+"; none#main .=lab,qa RZ-CP-011"; got != want {

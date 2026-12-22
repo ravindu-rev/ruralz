@@ -42,7 +42,7 @@ func TestRolloutsAreRetained(t *testing.T) {
 	for i := range RolloutsKept + 5 {
 		d := w.build("prod", commit(fmt.Sprintf("bad%d", i)), fmt.Sprintf("bad %d", i))
 		w.compiler.codes[d] = []string{"RZ-CFG-045"}
-		w.all("eu", d, fault{nack: "RZ-CFG-045", claims: true})
+		w.all(d, fault{nack: "RZ-CFG-045", claims: true})
 		w.until("rolled back", time.Minute, w.is("eu", d, fleet.RolloutRolledBack))
 		failed = append(failed, d)
 	}

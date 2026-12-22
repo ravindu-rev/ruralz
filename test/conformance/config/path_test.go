@@ -169,7 +169,7 @@ func (s *suite) runsOf(t testing.TB, p runner, r run) []run {
 	if p.binary() != binaryControl || r.environments == "" || r.env != "" {
 		return []run{r}
 	}
-	in, err := s.caseOf(t, r)
+	in, err := s.caseOf(t.Context(), t, r)
 	if err != nil {
 		t.Fatal(err)
 	}

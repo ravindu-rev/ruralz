@@ -328,7 +328,7 @@ func TestPlans(t *testing.T) {
 		t.Error("a plan no Cluster names is kept")
 	}
 	garbled := l.shelf.put(controlstore.Object{Kind: object.Kind, Format: object.Format, Data: []byte("{")})
-	if read(garbled) != nil || read(garbled) != nil || l.shelf.count(garbled) != 1 {
+	if one, again := read(garbled), read(garbled); one != nil || again != nil || l.shelf.count(garbled) != 1 {
 		t.Errorf("a plan that does not parse was read %d times within five seconds", l.shelf.count(garbled))
 	}
 	l.clk.Advance(contentRetry)

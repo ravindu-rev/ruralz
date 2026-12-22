@@ -109,13 +109,13 @@ func (c *Controller) bundleOf(environment string) (env fleet.Environment, r conf
 		return env, r, nil, nil, err
 	}
 	if !found {
-		return env, r, nil, nil, fmt.Errorf("Environment %s: %w", environment, access.ErrNotFound)
+		return env, r, nil, nil, fmt.Errorf("no Environment %s: %w", environment, access.ErrNotFound)
 	}
 	r, directory, ok := c.o.Config().BundleOf(environment)
 	if !ok {
 		return env, r, nil, nil, refused("Environment %s is not built from a Git source", environment)
 	}
-	repo, now, _ := c.stateOf(r)
+	repo, now := c.stateOf(r)
 	if now.tip == "" {
 		why := now.failure
 		if why == "" {

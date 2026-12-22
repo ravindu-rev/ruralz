@@ -21,9 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-
 	"github.com/ravindu-rev/ruralz/internal/capin"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
@@ -37,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate/aggregatetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
@@ -718,51 +716,11 @@ func (r *replica) series(name string, labels ...string) (float64, bool) {
 	r.d.t.Helper()
 	// A collection within the reuse window repeats the last one.
 	r.reads.Advance(aggregate.ReuseWindow)
-	sm, err := r.meter.Producer().Produce(context.Background())
+	v, ok, err := aggregatetest.Value(context.Background(), r.meter, name, labels...)
 	if err != nil {
 		r.d.t.Fatal(err)
 	}
-	defer r.meter.Producer().Release(sm)
-	var names []string
-	for _, f := range catalog.ControlFamilies() {
-		if f.Name == name {
-			for _, l := range f.Labels {
-				names = append(names, l.Name)
-			}
-		}
-	}
-	for _, s := range sm {
-		for _, m := range s.Metrics {
-			if m.Name != name {
-				continue
-			}
-			switch data := m.Data.(type) {
-			case metricdata.Sum[float64]:
-				for _, p := range data.DataPoints {
-					if match(p.Attributes, names, labels) {
-						return p.Value, true
-					}
-				}
-			case metricdata.Gauge[int64]:
-				for _, p := range data.DataPoints {
-					if match(p.Attributes, names, labels) {
-						return float64(p.Value), true
-					}
-				}
-			}
-		}
-	}
-	return 0, false
-}
-
-// match reports whether a series has the values of the labels names.
-func match(attrs attribute.Set, names, values []string) bool {
-	for i, name := range names {
-		if v, ok := attrs.Value(attribute.Key(name)); !ok || i >= len(values) || v.AsString() != values[i] {
-			return false
-		}
-	}
-	return attrs.Len() == len(names)
+	return v, ok
 }
 
 // value returns the value of a series that must be exported.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/controlstream"
 )
 
 // Enroll limits per source address and Cluster (targets), so the Nodes of
@@ -158,8 +159,8 @@ func (l *enrollLimits) fail(k sourceKey) {
 			recent = append(recent, at)
 		}
 	}
-	st.failures = append(recent, now)
-	if len(st.failures) >= lockFailures {
+	recent = append(recent, now)
+	if st.failures = recent; len(recent) >= lockFailures {
 		st.lockedUntil, st.failures = now.Add(lockWindow), nil
 	}
 }
@@ -185,8 +186,8 @@ func newOpenLimits(clk clock.Clock) *openLimits {
 // that sheds it: the time the backlog before it takes at openRate, to which
 // the Node adds up to as much again, so the shed Nodes come back more
 // slowly than the replica admits them. Zero says that the backlog is longer
-// than the longest retry_after covers.
-func (l *openLimits) take(longest time.Duration) (time.Duration, bool) {
+// than the longest retry_after covers, controlstream.RedialCap.
+func (l *openLimits) take() (time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clk.Now()
@@ -196,7 +197,7 @@ func (l *openLimits) take(longest time.Duration) (time.Duration, bool) {
 		return 0, true
 	}
 	after := time.Second + time.Duration(l.shed/openRate*float64(time.Second))
-	if after > longest {
+	if after > controlstream.RedialCap {
 		return 0, false
 	}
 	l.shed++

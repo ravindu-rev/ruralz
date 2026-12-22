@@ -651,7 +651,10 @@ func stays(older, newer record, trusted []bool) bool {
 		}
 	}
 	a, b := rank(older), rank(newer)
-	return a > b || a == b && a == 2 && older.through > newer.through
+	if a != b {
+		return a > b
+	}
+	return a == 2 && older.through > newer.through
 }
 
 // endLocked ends the entries that the removed items among rs name, and

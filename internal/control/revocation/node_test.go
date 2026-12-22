@@ -126,7 +126,7 @@ func TestTamperedUpdates(t *testing.T) {
 		{"every entry left out", func(_ *testing.T, _ *control, u *update) { u.entries = nil }, revocation.ErrGap, false, false},
 		{"the first entry left out", func(_ *testing.T, _ *control, u *update) { u.entries = u.entries[1:] }, revocation.ErrGap, false, true},
 		{"entries out of order", func(_ *testing.T, _ *control, u *update) { slices.Reverse(u.entries) }, revocation.ErrGap, false, true},
-		{"a mark signed by a stranger", func(t *testing.T, c *control, u *update) {
+		{"a mark signed by a stranger", func(t *testing.T, _ *control, u *update) {
 			m, err := readMark(u.mark)
 			if err != nil {
 				t.Fatal(err)
@@ -136,7 +136,7 @@ func TestTamperedUpdates(t *testing.T) {
 		{"a mark made younger", func(_ *testing.T, _ *control, u *update) {
 			u.mark.Payload = bytes.Replace(u.mark.Payload, []byte("2027-01-04T10"), []byte("2027-01-04T11"), 1)
 		}, revocation.ErrMark, false, false},
-		{"a mark of another Cluster", func(t *testing.T, c *control, u *update) {
+		{"a mark of another Cluster", func(_ *testing.T, c *control, u *update) {
 			_, u.mark, _ = c.Since("prod-us", 0)
 		}, revocation.ErrMark, false, false},
 		{"an entry in the mark's place", func(_ *testing.T, _ *control, u *update) { u.mark = u.entries[0] }, revocation.ErrMark, false, false},
@@ -357,8 +357,8 @@ func TestNodeReportsKeysServed(t *testing.T) {
 	n.ObserveKeys(issuer, "https://idp.example/jwks", []string{"good", "leaked"})
 	report()
 	c.pass(keepIdle)
-	if c.served.Load() != 1 || len(c.stateOf(prod).KeysServed) != 1 {
-		t.Errorf("the gauge is %d, the state %+v", c.served.Load(), c.stateOf(prod).KeysServed)
+	if c.served.Load() != 1 || len(c.stateOf().KeysServed) != 1 {
+		t.Errorf("the gauge is %d, the state %+v", c.served.Load(), c.stateOf().KeysServed)
 	}
 	n.ObserveKeys(issuer, "https://idp.example/jwks", []string{"good"})
 	report()
@@ -386,8 +386,8 @@ func TestAppendedAtomically(t *testing.T) {
 	if _, _, err := failing.Create(t.Context(), operator(), prod, itemJSON(t, user("alice")), "x"); !errors.Is(err, controlstore.ErrContentQuorum) {
 		t.Errorf("Create = %v, want the store's failure", err)
 	}
-	if got := c.audits("credential.revoked"); !slices.Equal(got, before) || c.stateOf(prod).Entries != 0 {
-		t.Errorf("a failed write left %q and %+v", got, c.stateOf(prod))
+	if got := c.audits("credential.revoked"); !slices.Equal(got, before) || c.stateOf().Entries != 0 {
+		t.Errorf("a failed write left %q and %+v", got, c.stateOf())
 	}
 }
 

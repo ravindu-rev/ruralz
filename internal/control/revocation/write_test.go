@@ -30,22 +30,26 @@ func TestCreate(t *testing.T) {
 	}{
 		{
 			"a token", `{"type":"jwt","issuer":"https://idp.example","jti":"t-1","exp":"2027-01-04T11:00:00Z","subject":"u-1"}`,
-			revocation.Item{Type: revocation.TypeJWT, Issuer: issuer, JTI: "t-1", Subject: "u-1", Exp: t0().Add(time.Hour)}, time.Hour + skew,
+			revocation.Item{Type: revocation.TypeJWT, Issuer: issuer, JTI: "t-1", Subject: "u-1", Exp: t0().Add(time.Hour)},
+			time.Hour + skew,
 			`jwt "t-1" of issuer "https://idp.example"`,
 		},
 		{
 			"a token that lives longer than a list keeps it", `{"type":"jwt","issuer":"https://idp.example","jti":"t-1","exp":"2027-02-01T00:00:00Z"}`,
-			revocation.Item{Type: revocation.TypeJWT, Issuer: issuer, JTI: "t-1", Exp: t0().Add(24 * time.Hour)}, 24*time.Hour + skew,
+			revocation.Item{Type: revocation.TypeJWT, Issuer: issuer, JTI: "t-1", Exp: t0().Add(24 * time.Hour)},
+			24*time.Hour + skew,
 			`jwt "t-1" of issuer "https://idp.example"`,
 		},
 		{
 			"a subject's tokens until now", `{"type":"subject","issuer":"https://idp.example","subject":"u-1"}`,
-			revocation.Item{Type: revocation.TypeSubject, Issuer: issuer, Subject: "u-1", CutOff: t0()}, 24*time.Hour + skew,
+			revocation.Item{Type: revocation.TypeSubject, Issuer: issuer, Subject: "u-1", CutOff: t0()},
+			24*time.Hour + skew,
 			`tokens of subject "u-1" of issuer "https://idp.example" issued before 2027-01-04T10:00:00Z`,
 		},
 		{
 			"a subject's tokens until a time", `{"type":"subject","issuer":"https://idp.example","subject":"u-1","cutOff":"2027-01-04T08:00:00Z"}`,
-			revocation.Item{Type: revocation.TypeSubject, Issuer: issuer, Subject: "u-1", CutOff: t0().Add(-2 * time.Hour)}, 22*time.Hour + skew,
+			revocation.Item{Type: revocation.TypeSubject, Issuer: issuer, Subject: "u-1", CutOff: t0().Add(-2 * time.Hour)},
+			22*time.Hour + skew,
 			`tokens of subject "u-1" of issuer "https://idp.example" issued before 2027-01-04T08:00:00Z`,
 		},
 		{
@@ -153,8 +157,8 @@ func TestCreateRefuses(t *testing.T) {
 			}
 		})
 	}
-	if got := c.audits("credential.revoked"); len(got) != 0 || c.shape(prod) != "-1-0 collected" {
-		t.Errorf("a refused request left %q and %s", got, c.shape(prod))
+	if got := c.audits("credential.revoked"); len(got) != 0 || c.shape() != "-1-0 collected" {
+		t.Errorf("a refused request left %q and %s", got, c.shape())
 	}
 	// A minute of skew lets an entry through for a token that has just
 	// expired, and for a cut-off from a clock that runs ahead.
@@ -188,7 +192,7 @@ func TestCreateBeforeTheLeaderBeganTheFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.revoke(prod, user("alice"))
-	if got, want := c.shape(prod), "-1-0 collected, 1 basic"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 basic"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	n := c.newNode(prod)
@@ -227,7 +231,7 @@ func TestLongerEntryReplaces(t *testing.T) {
 	c.revoke(prod, user("alice"))
 	n.pull()
 	longer := c.revoke(prod, jwt("a", 3*time.Hour))
-	if got, want := c.shape(prod), "-1-0 collected, 1 collected, 2 basic, 3 jwt"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 collected, 2 basic, 3 jwt"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	if _, err := c.Get(first.ID); code(err) != "not found" {
@@ -270,12 +274,12 @@ func TestCutOffReplacesTokens(t *testing.T) {
 	// cut-off, so their entries stay.
 	c.clk.Advance(time.Minute)
 	c.revoke(prod, revocation.Item{Type: revocation.TypeSubject, Issuer: issuer, Subject: "u-1", CutOff: c.clk.Now()})
-	if got, want := c.shape(prod), "-1-0 collected, 1 jwt, 2 jwt, 3 jwt, 4 jwt, 5 jwt, 6 jwt, 7 subject"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 jwt, 2 jwt, 3 jwt, 4 jwt, 5 jwt, 6 jwt, 7 subject"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	c.clk.Advance(time.Second)
 	c.revoke(prod, revocation.Item{Type: revocation.TypeSubject, Issuer: issuer, Subject: "u-1", CutOff: c.clk.Now()})
-	if got, want := c.shape(prod), "-1-0 collected, 1-2 collected, 3 jwt, 4 jwt, 5 jwt, 6-7 collected, 8 subject"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1-2 collected, 3 jwt, 4 jwt, 5 jwt, 6-7 collected, 8 subject"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	n.pull()
@@ -346,7 +350,7 @@ func TestCap(t *testing.T) {
 		t.Error("the full feed took another entry")
 	}
 	c.work()
-	if st := c.stateOf(prod); st.Entries != 10 || st.ByType[revocation.TypeKey] != 3 || c.entries.Load() != 10 {
+	if st := c.stateOf(); st.Entries != 10 || st.ByType[revocation.TypeKey] != 3 || c.entries.Load() != 10 {
 		t.Errorf("state = %+v, gauge %d", st, c.entries.Load())
 	}
 }
@@ -364,7 +368,7 @@ func TestCutOffRelievesAFullFeed(t *testing.T) {
 		t.Errorf("a cut-off that outdates nothing = %v, want %s", err, CodeCap)
 	}
 	c.revoke(prod, revocation.Item{Type: revocation.TypeSubject, Issuer: issuer, Subject: "u-1", CutOff: c.clk.Now()})
-	if got, want := c.shape(prod), "-1-0 collected, 1-8 collected, 9 subject"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1-8 collected, 9 subject"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	c.revoke(prod, user("alice"))
@@ -407,7 +411,7 @@ func TestRemove(t *testing.T) {
 	if err := c.Remove(t.Context(), operator(), key.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := c.shape(prod), "-1-0 collected, 1 collected, 2 basic, 3 removed"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 collected, 2 basic, 3 removed"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	if _, err := c.Get(key.ID); code(err) != "not found" {
@@ -439,7 +443,7 @@ func TestRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.pass(25 * time.Hour)
-	if got, want := c.shape(prod), "-1-1 collected, 2 basic, 3-5 collected"; got != want {
+	if got, want := c.shape(), "-1-1 collected, 2 basic, 3-5 collected"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	if entries, _, _ := c.Since(prod, detached.Sequence()); len(entries) != 3 {
@@ -466,7 +470,7 @@ func TestConcurrentCreates(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if st := c.stateOf(prod); st.Entries != 10 || st.Sequence != base()+10 {
+	if st := c.stateOf(); st.Entries != 10 || st.Sequence != base()+10 {
 		t.Errorf("state = %+v, want ten entries at ten sequences", st)
 	}
 }
@@ -534,9 +538,9 @@ func TestWriteWaitsNoLongerThanItsContext(t *testing.T) {
 	c.revoke(prod, user("alice"))
 }
 
-// stateOf returns the state of a Cluster's feed.
-func (s *Service) stateOf(cluster string) State {
-	st, err := s.States(Query{Covers: everyCluster, Cluster: cluster})
+// stateOf returns the state of the feed of Cluster prod.
+func (s *Service) stateOf() State {
+	st, err := s.States(Query{Covers: everyCluster, Cluster: prod})
 	if err != nil || len(st) != 1 {
 		return State{}
 	}

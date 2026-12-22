@@ -227,7 +227,7 @@ func (e *yamlEncoder) str(s string) {
 		e.fail()
 		return
 	}
-	if plainSafe(s) && !(e.opts.YAML11 && yaml11Bool(s)) {
+	if plainSafe(s) && (!e.opts.YAML11 || !yaml11Bool(s)) {
 		e.w.WriteString(s)
 		return
 	}

@@ -160,7 +160,7 @@ func artifacts(b *hub.Bundle) ([]string, error) {
 		}
 		a, err := signing.ParseReference(ref)
 		if err != nil || a.Digest.IsZero() {
-			return nil, fmt.Errorf("builder: %s %s names no artifact by digest: %q", r.ID.Kind, r.ID.Name, ref)
+			return nil, fmt.Errorf("builder: %s %s names no artifact by digest: %q", r.Kind, r.Name, ref)
 		}
 		seen[strings.ToLower(a.Registry)+"/"+a.Repository+"@"+a.Digest.String()] = true
 	}

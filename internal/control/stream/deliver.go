@@ -410,7 +410,7 @@ func (x *session) sendSnapshot(a *assigned) (bool, error) {
 		if !errors.Is(err, errLoading) {
 			x.leaveQueue()
 		}
-		return false, nil //nolint:nilerr // As above; content being loaded again keeps its place.
+		return false, nil // As above; content being loaded again keeps its place.
 	}
 	m := &configMsg{a: a, forced: c.redo, redelivery: c.redelivery, data: data, place: c.place}
 	c.msg, c.place = m, nil

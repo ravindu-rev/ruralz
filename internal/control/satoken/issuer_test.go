@@ -163,7 +163,7 @@ func TestIssuerUnavailable(t *testing.T) {
 			return document(map[string]any{"issuer": o.srv.URL, "jwks_uri": "http://issuer.example/keys"})
 		}, "not an https URL"},
 		"a jwks_uri with userinfo": {discovery, func(o *oidc) http.HandlerFunc {
-			return document(map[string]any{"issuer": o.srv.URL, "jwks_uri": "https://a:b@issuer.example/keys"})
+			return document(map[string]any{"issuer": o.srv.URL, "jwks_uri": "https://a:b@issuer.example/keys"}) //nolint:gosec // G101: a made-up password.
 		}, "not an https URL"},
 		"a key set of no keys":   {keysPath, func(*oidc) http.HandlerFunc { return document(map[string]any{"keys": []any{}}) }, "none of the key set's 0 keys"},
 		"a key set without keys": {keysPath, func(*oidc) http.HandlerFunc { return document(map[string]any{"k": 1}) }, "no keys array"},

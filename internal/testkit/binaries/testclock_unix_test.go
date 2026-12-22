@@ -61,7 +61,7 @@ func followsCommands(t *testing.T, server string) {
 	}
 	defer func() { _ = conn.Close() }()
 	var stdout lockedBuffer
-	cmd := exec.CommandContext(t.Context(), server) //nolint:gosec // G204: a binary this test built
+	cmd := exec.CommandContext(t.Context(), server)
 	cmd.ExtraFiles = []*os.File{nodeFile}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stdout

@@ -78,7 +78,7 @@ func TestRecordBatch(t *testing.T) {
 	}
 	for k, v := range want {
 		if got[k] != v {
-			t.Errorf("%s = %v, want %v", k, got[k].Emit(), v.Emit())
+			t.Errorf("%s = %v, want %v", k, got[k].String(), v.String())
 		}
 	}
 	if len(got) != len(want) || len(spans[0].Attributes) != len(want)-1 {

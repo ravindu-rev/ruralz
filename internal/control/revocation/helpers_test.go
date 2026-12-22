@@ -381,15 +381,15 @@ func (c *control) records(cluster string) []string {
 	return out
 }
 
-// headOf returns the committed head of a Cluster's feed.
-func (c *control) headOf(cluster string) headRecord {
+// headOf returns the committed head of the feed of Cluster prod.
+func (c *control) headOf() headRecord {
 	c.t.Helper()
 	var h headRecord
 	if err := c.store.View(func(v controlstore.View) {
 		var ok bool
 		var err error
-		if h, _, ok, err = fleet.Get[headRecord](v, bucketFeeds, cluster); err != nil || !ok {
-			c.t.Fatalf("the head of %s = %v, %v", cluster, ok, err)
+		if h, _, ok, err = fleet.Get[headRecord](v, bucketFeeds, prod); err != nil || !ok {
+			c.t.Fatalf("the head of %s = %v, %v", prod, ok, err)
 		}
 	}); err != nil {
 		c.t.Fatal(err)
@@ -397,13 +397,14 @@ func (c *control) headOf(cluster string) headRecord {
 	return h
 }
 
-// shape describes the entries of the copy as "sequence type", sequences
-// counted from the feed's base, and a run as "sequence-through collected".
-func (c *control) shape(cluster string) string {
+// shape describes the entries of the copy of Cluster prod as "sequence
+// type", sequences counted from the feed's base, and a run as
+// "sequence-through collected".
+func (c *control) shape() string {
 	c.t.Helper()
-	f := (*c.feeds.Load())[cluster]
+	f := (*c.feeds.Load())[prod]
 	if f == nil || f.err != nil {
-		c.t.Fatalf("no feed of %s: %+v", cluster, f)
+		c.t.Fatalf("no feed of %s: %+v", prod, f)
 	}
 	var parts []string
 	for i := range f.recs {
@@ -428,19 +429,19 @@ func nanos(at time.Time) uint64 { return uint64(at.UnixNano()) }
 // negated.
 func rel(seq uint64) int64 {
 	if seq < base() {
-		return -int64(seq)
+		return -int64(seq) //nolint:gosec // G115: the test's few entries.
 	}
-	return int64(seq - base())
+	return int64(seq - base()) //nolint:gosec // G115: as above.
 }
 
 // newer adds an item type of a later version to a feed, as a newer leader
 // would.
-func (c *control) newer(cluster string) uint64 {
+func (c *control) newer(cluster string) {
 	c.t.Helper()
-	var seq uint64
 	if err := c.update(context.Background(), cluster, func(ctx context.Context, d *draft) error {
 		d.head.Sequence++
-		d.moved, seq = true, d.head.Sequence
+		d.moved = true
+		seq := d.head.Sequence
 		env, err := signed.Sign(ctx, d.signer, d.content(seq, json.RawMessage(`{"type":"passkey","credential":"abc"}`)))
 		if err != nil {
 			return err
@@ -449,7 +450,6 @@ func (c *control) newer(cluster string) uint64 {
 	}); err != nil {
 		c.t.Fatal(err)
 	}
-	return seq
 }
 
 // revision records a Revision of an Environment whose one Consumer holds
@@ -461,7 +461,7 @@ func (c *control) revision(environment, name string, apiKeys, users []string) co
 		keys = append(keys, map[string]string{"name": k, "hash": hashOf(k)})
 	}
 	for _, u := range users {
-		basic = append(basic, map[string]string{"username": u, "passwordHash": "$argon2id$..."})
+		basic = append(basic, map[string]string{"username": u, "passwordHash": "$argon2id$..."}) //nolint:gosec // G101: no hash.
 	}
 	b, err := json.Marshal(map[string]any{
 		"format": canonicalFormat,
@@ -487,15 +487,14 @@ var rollouts struct {
 	n  int
 }
 
-// rollout records a Rollout of a Revision to a Cluster and returns its ID.
-func (c *control) rollout(cluster string, d controlstore.Digest, state fleet.RolloutState, previous controlstore.Digest) string {
+// rollout records a complete Rollout of a Revision to a Cluster.
+func (c *control) rollout(cluster string, d, previous controlstore.Digest) {
 	c.t.Helper()
 	rollouts.mu.Lock()
 	rollouts.n++
 	id := fmt.Sprintf("r-%06d", rollouts.n)
 	rollouts.mu.Unlock()
-	c.setRollout(id, cluster, d, state, previous)
-	return id
+	c.setRollout(id, cluster, d, fleet.RolloutComplete, previous)
 }
 
 // setRollout writes a Rollout.

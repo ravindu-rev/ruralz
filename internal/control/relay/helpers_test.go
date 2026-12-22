@@ -355,9 +355,16 @@ func certificate(t *testing.T) *x509.Certificate {
 	return cert
 }
 
+// answered is what a relay answered.
+type answered struct {
+	StatusCode int
+	Header     http.Header
+	body       string
+}
+
 // do sends one request to r with a Node certificate and returns the
 // answer.
-func do(t *testing.T, r *Relay, method, path string, header ...string) *http.Response {
+func do(t *testing.T, r *Relay, method, path string, header ...string) answered {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
 	req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{certificate(t)}}}
@@ -366,18 +373,13 @@ func do(t *testing.T, r *Relay, method, path string, header ...string) *http.Res
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	return w.Result()
-}
-
-// body reads and closes the answer.
-func body(t *testing.T, resp *http.Response) string {
-	t.Helper()
+	resp := w.Result()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
 	}
-	_ = resp.Body.Close()
-	return string(b)
+	return answered{StatusCode: resp.StatusCode, Header: resp.Header, body: string(b)}
 }
 
 // path is the relay's path of an object of the test repository.

@@ -90,7 +90,7 @@ func newBackedUp(t *testing.T) *backedUp {
 func (b *backedUp) write(t *testing.T, name string, data []byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
 	return path

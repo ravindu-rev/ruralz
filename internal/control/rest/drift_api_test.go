@@ -22,8 +22,10 @@ func TestDrift(t *testing.T) {
 	at := r.clk.Now()
 	store := r.o.Store.(fleetStore)
 	store.reports = []raft.LiveReport{
-		{ServerID: "r1", BinaryVersion: "0.2.0", ConfigDigest: "sha256:one", At: at}, {ServerID: "r2", BinaryVersion: "0.2.0", ConfigDigest: "sha256:two", At: at},
-		{ServerID: "r3", BinaryVersion: "0.2.0", ConfigDigest: "sha256:one", At: at}, {ServerID: "r4", BinaryVersion: "0.1.9", At: at},
+		{ServerID: "r1", BinaryVersion: "0.2.0", ConfigDigest: "sha256:one", At: at},
+		{ServerID: "r2", BinaryVersion: "0.2.0", ConfigDigest: "sha256:two", At: at},
+		{ServerID: "r3", BinaryVersion: "0.2.0", ConfigDigest: "sha256:one", At: at},
+		{ServerID: "r4", BinaryVersion: "0.1.9", At: at},
 	}
 	r.o.Store = store
 	r.engine.drift = []rollout.Drift{

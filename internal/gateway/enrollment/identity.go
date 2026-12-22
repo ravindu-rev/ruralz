@@ -125,7 +125,7 @@ func (i *Identity) encode() ([]byte, error) {
 	for _, r := range i.retired {
 		f.RetirementRecords = append(f.RetirementRecords, r.Signed)
 	}
-	b, err := json.Marshal(f)
+	b, err := json.Marshal(f) //nolint:gosec // G117: the identity file is where the Node keeps its key.
 	if err != nil {
 		return nil, fmt.Errorf("enrollment: encode the identity: %w", err)
 	}

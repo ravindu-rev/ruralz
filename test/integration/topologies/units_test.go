@@ -489,11 +489,11 @@ func (s *standin) reload(t *testing.T, name string) error {
 		return fmt.Errorf("%s is not active", name)
 	}
 	pid := strconv.Itoa(svc.main.PID())
-	args := make([]string, 0, len(svc.unit.reload))
+	args := make([]string, 0, len(svc.reload))
 	// succeeds says that the command starts the service's binary again, one
 	// that follows the clock.
 	succeeds := false
-	for _, arg := range svc.unit.reload {
+	for _, arg := range svc.reload {
 		args = append(args, strings.ReplaceAll(arg, "$MAINPID", pid))
 		if arg == svc.exec[0] {
 			succeeds, _ = binaries.HasTestClock(s.m.at(arg)) // an error is a file that does not run

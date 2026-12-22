@@ -124,11 +124,11 @@ func (p *builtControlPath) validate(ctx context.Context, r run) (outcome, error)
 	case r.environments != "" && r.env == "":
 		return outcome{}, errOneEnvironment
 	}
-	in, err := p.s.caseOf(p.t, r)
+	in, err := p.s.caseOf(ctx, p.t, r)
 	if err != nil {
 		return outcome{}, err
 	}
-	d, err := builtControl.get(p.t, p.s)
+	d, err := builtControl.get(p.t, p.s) //nolint:contextcheck // the deployment outlives the case that starts it.
 	if err != nil {
 		return outcome{}, err
 	}

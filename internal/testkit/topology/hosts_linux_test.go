@@ -153,7 +153,9 @@ func TestNetworks(t *testing.T) {
 	if got, err := read(a, net.JoinHostPort(site.Addr(), "9001")); err != nil || got != "c" {
 		t.Errorf("the balancer answered %q, %v", got, err)
 	}
-	p.SetMode(faultproxy.Reset{})
+	if err := p.SetMode(faultproxy.Reset{}); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := read(a, net.JoinHostPort(site.Addr(), "9001")); err == nil {
 		t.Errorf("a balancer that is away answered %q", got)
 	}

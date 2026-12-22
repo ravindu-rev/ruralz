@@ -152,6 +152,7 @@ func TestNextSequence(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
 			s := ociregistry.Start(t, tt.opts)
 			r := newRepo(t, s, nil)
 			if tt.seed != nil {
@@ -258,6 +259,7 @@ func TestNextSequenceFailures(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
 			s := ociregistry.Start(t, ociregistry.Options{})
 			r := newRepo(t, s, nil)
 			signRevision(ctx, t, r, k, pushRevision(ctx, t, r, "prod", []byte(`{"format":"ruralz.canonical.v1","n":1}`), nil), "prod", 1)

@@ -22,7 +22,7 @@ func (r *rig) complete(t *testing.T, environment string, d controlstore.Digest, 
 		r.put(t, fleet.BucketClusters, c, fleet.Cluster{Name: c, Spec: v1alpha1.ClusterSpec{Environment: environment}})
 	}
 	for _, c := range in {
-		id := ulid.ULID{0, 0, 0, 0, byte(r.store.Proposals)}.String()
+		id := ulid.ULID{0, 0, 0, 0, byte(r.store.Proposals)}.String() //nolint:gosec // G115: a test makes a few proposals.
 		r.put(t, fleet.BucketRollouts, fleet.Key(c, id), fleet.Rollout{ID: id, Cluster: c, Environment: environment, Digest: d, State: fleet.RolloutComplete})
 	}
 }
@@ -80,8 +80,10 @@ func TestCarriedAuthors(t *testing.T) {
 			{kind: git, by: "alice", want: "alice", ran: clusters}, {kind: git, by: "bob", fails: true, address: "orders:81", moved: "mallory", want: "bob mallory"}, {kind: git, by: "carol", want: "carol mallory"},
 		}},
 		{"variables a push read first", []step{
-			{kind: git, by: "alice", want: "alice", ran: clusters}, {kind: push, by: "bob", address: "orders:81", moved: "mallory", want: "bob mallory", ran: clusters},
-			{kind: push, by: "carol", want: "carol"}, {kind: git, by: "dave", want: "dave mallory"},
+			{kind: git, by: "alice", want: "alice", ran: clusters},
+			{kind: push, by: "bob", address: "orders:81", moved: "mallory", want: "bob mallory", ran: clusters},
+			{kind: push, by: "carol", want: "carol"},
+			{kind: git, by: "dave", want: "dave mallory"},
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

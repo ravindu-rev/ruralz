@@ -97,7 +97,8 @@ func TestGetRollout(t *testing.T) {
 		Batches: []rollout.Batch{{Nodes: 1, Dispatched: true, Acked: 1, Counters: fleet.Counters{Requests: 500, ServerErrors: 4}}, {Nodes: 5, Dispatched: true, Waiting: 1, Lagging: 1, GateEndsAt: at}},
 		Members: []rollout.Member{
 			member(1, rollout.MemberAck), member(2, rollout.MemberWaiting), member(3, rollout.MemberAbsent), member(4, rollout.MemberQuarantined),
-			member(5, rollout.MemberLagging), {NodeID: ulid(6), Batch: 1, State: rollout.MemberNack, Code: "RZ-PLG-004", Detail: "no image", At: at, ActiveDigest: digestOf("a").String()},
+			member(5, rollout.MemberLagging),
+			{NodeID: ulid(6), Batch: 1, State: rollout.MemberNack, Code: "RZ-PLG-004", Detail: "no image", At: at, ActiveDigest: digestOf("a").String()},
 			member(7, rollout.MemberQueued), member(8, rollout.MemberReturned), member(9, rollout.MemberWaiting),
 		},
 	}

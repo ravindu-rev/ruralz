@@ -102,6 +102,7 @@ func (e *notDirectoryError) Error() string {
 		kind = "a symbolic link"
 	case filemode.Submodule:
 		kind = "a Git submodule"
+	default:
 	}
 	return e.path + " is " + kind + ", not a directory"
 }
@@ -256,6 +257,7 @@ func (t *Tree) Open(name string) (fs.File, error) {
 		return sourcetree.OpenDir(infoOf(e, 0), []fs.DirEntry{sourcetree.NewInfo(".git", 0, fs.ModeIrregular)}), nil
 	case filemode.Symlink:
 		return sourcetree.OpenFile(infoOf(e, 0), nil), nil
+	default:
 	}
 	size, err := t.size(e.hash)
 	if err != nil {
@@ -296,6 +298,7 @@ func infoOf(e entry, size int64) sourcetree.Info {
 		mode = fs.ModeSymlink | 0o777
 	case filemode.Executable:
 		mode = 0o555
+	default:
 	}
 	return sourcetree.NewInfo(e.name, size, mode)
 }

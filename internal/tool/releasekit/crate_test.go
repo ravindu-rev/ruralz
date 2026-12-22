@@ -158,7 +158,7 @@ func newCrateFixture(t *testing.T) *crateFixture {
 		fx.fake.index = append(fx.fake.index, line("1.1.0", sha256Hex(fx.data)))
 		return []byte("    Uploaded ruralz-pdk v1.1.0 to registry `crates-io`\n"), nil
 	}
-	env := map[string]string{
+	env := map[string]string{ //nolint:gosec // G101: made-up values.
 		"ACTIONS_ID_TOKEN_REQUEST_URL":   "https://actions.example.com/token?api-version=2.0",
 		"ACTIONS_ID_TOKEN_REQUEST_TOKEN": fakeRequestToken,
 	}
@@ -208,8 +208,9 @@ func (fx *crateFixture) run(ctx context.Context) ([]string, error) {
 	return findings, err
 }
 
-// published adds a version to crates.io with the given members changed.
-func (fx *crateFixture) published(version string, change func(members map[string]string)) {
+// published adds version 1.1.0 to crates.io with the given members changed.
+func (fx *crateFixture) published(change func(members map[string]string)) {
+	const version = "1.1.0"
 	members := map[string]string{}
 	for name, text := range fx.members {
 		members[name] = text
@@ -272,15 +273,15 @@ func TestCheckCrate(t *testing.T) {
 		refused bool
 	}{
 		"due":       {func(*crateFixture) {}, "ruralz-pdk 1.1.0 is due: crates.io does not hold it", false},
-		"published": {func(fx *crateFixture) { fx.published("1.1.0", func(map[string]string) {}) }, "crates.io holds this ruralz-pdk 1.1.0 already", false},
+		"published": {func(fx *crateFixture) { fx.published(func(map[string]string) {}) }, "crates.io holds this ruralz-pdk 1.1.0 already", false},
 		"published from another commit": {func(fx *crateFixture) {
-			fx.published("1.1.0", func(m map[string]string) {
+			fx.published(func(m map[string]string) {
 				delete(m, crateVCSInfo)
 				m[crateLock], m[crateManifest] = "other\n", "other\n"
 			})
 		}, "crates.io holds ruralz-pdk 1.1.0 already, with the same content", false},
 		"published with other content": {func(fx *crateFixture) {
-			fx.published("1.1.0", func(m map[string]string) {
+			fx.published(func(m map[string]string) {
 				m["src/lib.rs"], m["src/old.rs"] = "other\n", "old\n"
 				delete(m, crateManifestOrig)
 			})
@@ -324,7 +325,7 @@ func TestCheckCrateErrors(t *testing.T) {
 		"no JSON":       {func(fx *crateFixture) { fx.fake.index = []string{"{"} }, "the crates.io index of ruralz-pdk"},
 		"no crate file": {func(fx *crateFixture) { fx.fake.index = append(fx.fake.index, line("1.1.0", "00")) }, "403 Forbidden"},
 		"other checksum": {func(fx *crateFixture) {
-			fx.published("1.1.0", func(map[string]string) {})
+			fx.published(func(map[string]string) {})
 			fx.fake.index[1] = line("1.1.0", "00")
 		}, "the ruralz-pdk 1.1.0 crates.io serves does not match its index checksum 00"},
 		"no crate": {func(fx *crateFixture) { writeFile(fx.t, fx.opts.crate, "x") }, fmt.Sprintf("%s: ", "ruralz-pdk-1.1.0.crate")},
@@ -363,12 +364,18 @@ func TestPublishCrateFailures(t *testing.T) {
 		err, finding string
 		waits        int
 	}{
-		"cargo packages other bytes": {func(fx *crateFixture) { fx.packaged = []byte("other") }, all[:1],
-			"", "cargo packages sdk/rust as another crate than the audited ", 0},
-		"no identity": {func(fx *crateFixture) { fx.deps.getenv = func(string) string { return "" } }, all[:1],
-			"no workflow identity: publishing needs a GitHub Actions job with id-token: write", "", 0},
-		"no trusted publisher": {func(fx *crateFixture) { fx.fake.exchangeStatus = http.StatusBadRequest }, all[:3],
-			"exchanging the workflow identity: crates.io answered 400 Bad Request: No Trusted Publishing config found; check the trusted publisher of ruralz-pdk (docs/engineering/04-release-versioning-and-compatibility.md, \"Release runbook\")", "", 0},
+		"cargo packages other bytes": {
+			func(fx *crateFixture) { fx.packaged = []byte("other") }, all[:1],
+			"", "cargo packages sdk/rust as another crate than the audited ", 0,
+		},
+		"no identity": {
+			func(fx *crateFixture) { fx.deps.getenv = func(string) string { return "" } }, all[:1],
+			"no workflow identity: publishing needs a GitHub Actions job with id-token: write", "", 0,
+		},
+		"no trusted publisher": {
+			func(fx *crateFixture) { fx.fake.exchangeStatus = http.StatusBadRequest }, all[:3],
+			"exchanging the workflow identity: crates.io answered 400 Bad Request: No Trusted Publishing config found; check the trusted publisher of ruralz-pdk (docs/engineering/04-release-versioning-and-compatibility.md, \"Release runbook\")", "", 0,
+		},
 		"cargo publish fails": {func(fx *crateFixture) {
 			fx.publish = func([]string) ([]byte, error) { return []byte("error: 403\n"), errors.New("exit status 101") }
 		}, all, "cargo publish: exit status 101", "", 0},

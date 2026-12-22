@@ -157,7 +157,7 @@ func TestDefinitionsEntries(t *testing.T) {
 	}
 	var files []string
 	for _, d := range got {
-		files = append(files, d.Location.File)
+		files = append(files, d.File)
 	}
 	if want := []string{"control/large.yaml", "control/link.yaml", "control/vendored"}; !slices.Equal(files, want) {
 		t.Errorf("refused %q, want %q", files, want)

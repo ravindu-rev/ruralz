@@ -111,7 +111,7 @@ func (n *node) buildSession() (*session.Session, error) {
 	}
 	var jitter func() float64
 	if n.p.rand != nil {
-		jitter = rand.New(n.p.rand).Float64
+		jitter = rand.New(n.p.rand).Float64 //nolint:gosec // G404: jitter, not a secret.
 	}
 	s, err := session.New(session.Config{
 		Client: c.client, Store: c.identity, Enroller: enroller, Ready: n.tracker.Ready, Rollouts: c.rollouts,

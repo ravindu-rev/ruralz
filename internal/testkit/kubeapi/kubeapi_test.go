@@ -307,7 +307,7 @@ func TestWriteFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"token": a.Token, "namespace": "ruralz", "ca.crt": string(s.CA())} {
-		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want { //nolint:gosec // G304: a file under t.TempDir.
 			t.Errorf("%s = %q, %v", name, b, err)
 		}
 	}

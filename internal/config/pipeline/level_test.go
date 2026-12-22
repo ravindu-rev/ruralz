@@ -58,9 +58,9 @@ func TestLevels(t *testing.T) {
 	}
 }
 
-// levelled is a schema whose newer fields lie below a keyed list, a map of
+// leveled is a schema whose newer fields lie below a keyed list, a map of
 // typed values and a Policy's config, which its type selects.
-const levelled = `{
+const leveled = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {"apiVersion": {"const": "test/v1"}, "kind": {"enum": ["Route"]}},
@@ -81,7 +81,7 @@ const levelled = `{
 // key-aware paths, a value at its default included, and none in open
 // content or below a field it already reports.
 func TestLevelsNested(t *testing.T) {
-	idx, err := schemaidx.Load("test/v1", []byte(levelled))
+	idx, err := schemaidx.Load("test/v1", []byte(leveled))
 	if err != nil {
 		t.Fatal(err)
 	}

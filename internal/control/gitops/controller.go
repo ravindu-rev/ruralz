@@ -312,16 +312,16 @@ func (c *Controller) move(b *branch, next state) {
 	wake(c.wake)
 }
 
-// stateOf returns the state of the tracked branch r and its repository,
-// false when the configuration the loop applied last does not track it.
-func (c *Controller) stateOf(r config.Repository) (*Repo, state, bool) {
+// stateOf returns the state of the tracked branch r and its repository, zero
+// and nil when the configuration the loop applied last does not track it.
+func (c *Controller) stateOf(r config.Repository) (*Repo, state) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	b, ok := c.branches[r]
 	if !ok {
-		return nil, state{}, false
+		return nil, state{}
 	}
-	return b.repo, b.state, true
+	return b.repo, b.state
 }
 
 // head is the state of a tracked branch at one moment, and its repository.

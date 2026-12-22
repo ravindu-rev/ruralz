@@ -45,7 +45,7 @@ func newScene(t *testing.T, n int) *scene {
 			State: fleet.RolloutPending, Strategy: v1alpha1.RolloutStrategyCanary, Spec: canarySpec(10), At: start(),
 			Baseline: fleet.Baseline{Requests: 10000, ServerErrors: 50, From: fleet.BaselinePrevious},
 		},
-		Count: uint32(n), Published: uint32(n),
+		Count: uint32(n), Published: uint32(n), //nolint:gosec // G115: a few Nodes.
 	}}
 	for _, id := range names(n) {
 		s.in.Nodes = append(s.in.Nodes, Node{NodeStatus: fleet.NodeStatus{
@@ -231,19 +231,18 @@ func TestTransitionsMatchTheDocument(t *testing.T) {
 		t.Fatal("the document has no state diagram")
 	}
 	figure, _, _ = strings.Cut(figure, "```")
-	state := func(name string, from bool, other string) fleet.RolloutState {
+	state := func(name string) fleet.RolloutState {
 		switch name {
 		case "RolledBack":
 			return fleet.RolloutRolledBack
 		case "[*]":
 			return None
 		}
-		_, _ = from, other
 		return fleet.RolloutState(name)
 	}
 	var want []Transition
 	for _, m := range regexp.MustCompile(`(?m)^\s*(\S+) --> ([A-Za-z\[\]*]+)`).FindAllStringSubmatch(figure, -1) {
-		tr := Transition{From: state(m[1], true, m[2]), To: state(m[2], false, m[1])}
+		tr := Transition{From: state(m[1]), To: state(m[2])}
 		if tr.From.Terminal() {
 			if tr.To != None {
 				t.Errorf("the figure lets a terminal state go on: %v", tr)
@@ -648,7 +647,8 @@ func TestUnansweredAssignment(t *testing.T) {
 		},
 		{
 			"waiting for admission",
-			Node{Asked: ref, AskedAt: asked, Returns: 3, NodeStatus: fleet.NodeStatus{Delivery: fleet.DeliveryPending}}, time.Time{},
+			Node{Asked: ref, AskedAt: asked, Returns: 3, NodeStatus: fleet.NodeStatus{Delivery: fleet.DeliveryPending}},
+			time.Time{},
 		},
 		{
 			"refused, so not sent again",

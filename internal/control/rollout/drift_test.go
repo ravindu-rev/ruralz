@@ -69,7 +69,7 @@ func TestLaggardIsRedelivered(t *testing.T) {
 	if len(e) != 1 || e[0].Action != audit.ActionNodeRedelivered || e[0].Actor.Kind != audit.ActorSystem {
 		t.Errorf("the re-delivery is audited as %+v", e)
 	}
-	if w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", id)) || len(w.quarantined("eu")) != 0 {
+	if w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", id)) || len(w.quarantined()) != 0 {
 		t.Error("the re-delivery left something behind")
 	}
 }
@@ -130,8 +130,8 @@ func TestUntakenRedeliveryQuarantines(t *testing.T) {
 			} else if err := w.e.RedeliverNode(t.Context(), id, operator("omar")); err != nil {
 				t.Fatal(err)
 			}
-			w.until("quarantined", 2*lostAfter, func() bool { return len(w.quarantined("eu")) == 1 })
-			if q := w.quarantined("eu")[id]; q.Reason != tt.reason || !strings.Contains(q.Detail, tt.detail) {
+			w.until("quarantined", 2*lostAfter, func() bool { return len(w.quarantined()) == 1 })
+			if q := w.quarantined()[id]; q.Reason != tt.reason || !strings.Contains(q.Detail, tt.detail) {
 				t.Errorf("the quarantine is %+v, want %s: %s", q, tt.reason, tt.detail)
 			}
 			if w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", id)) {
@@ -150,7 +150,7 @@ func TestUntakenRedeliveryQuarantines(t *testing.T) {
 			b := w.build("prod", commit("b"), "content b")
 			w.until("complete", time.Minute, w.is("eu", b, fleet.RolloutComplete))
 			w.pass(time.Minute)
-			if d := w.drifts(); w.running("eu", b) != 5 || len(w.quarantined("eu")) != 0 || len(d) != 0 {
+			if d := w.drifts(); w.running("eu", b) != 5 || len(w.quarantined()) != 0 || len(d) != 0 {
 				t.Errorf("%d of 5 Nodes run the next Revision, and the Drift is %+v", w.running("eu", b), d)
 			}
 		})
@@ -234,8 +234,8 @@ func TestStubbornLaggardIsQuarantined(t *testing.T) {
 			n := w.of("eu")[4]
 			id := n.status.NodeID
 			n.status.ActiveDigest, n.on[b] = a, f
-			w.until("quarantined", 20*time.Minute, func() bool { return len(w.quarantined("eu")) == 1 })
-			q := w.quarantined("eu")[id]
+			w.until("quarantined", 20*time.Minute, func() bool { return len(w.quarantined()) == 1 })
+			q := w.quarantined()[id]
 			if q.Reason != fleet.QuarantineLaggard || !strings.Contains(q.Detail, "instead of the assigned "+b.String()) {
 				t.Errorf("the quarantine is %+v", q)
 			}
@@ -256,7 +256,7 @@ func TestStubbornLaggardIsQuarantined(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.pass(3 * controlstream.AckTimeout)
-			if d := w.drifts(); len(d) != 0 || w.running("eu", b) != 10 || len(w.quarantined("eu")) != 0 {
+			if d := w.drifts(); len(d) != 0 || w.running("eu", b) != 10 || len(w.quarantined()) != 0 {
 				t.Errorf("after the re-delivery the Drift is %+v", d)
 			}
 		})
@@ -285,12 +285,12 @@ func TestLaggardThatRefuses(t *testing.T) {
 				!strings.HasSuffix(d[0].Detail, "which it refused: "+f.nack+": simulated") {
 				t.Fatalf("beyond one ACK timeout the Drift is %+v, want the laggard and its NACK", d)
 			}
-			w.until("quarantined", 20*time.Minute, func() bool { return len(w.quarantined("eu")) == 1 })
+			w.until("quarantined", 20*time.Minute, func() bool { return len(w.quarantined()) == 1 })
 			if took := w.now().Sub(from); took < lostAfter || took > lostAfter+2*controlstream.AckTimeout {
 				t.Errorf("the Node was quarantined after %s, want %s after it was asked last", took, lostAfter)
 			}
 			want := "it runs no Revision instead of the assigned " + a.String() + ", which it answered with " + f.nack + ": simulated"
-			if q := w.quarantined("eu")[id]; q.Reason != fleet.QuarantineLaggard || q.Detail != want {
+			if q := w.quarantined()[id]; q.Reason != fleet.QuarantineLaggard || q.Detail != want {
 				t.Errorf("the quarantine is %+v, want the detail %q", q, want)
 			}
 			again := 0
@@ -334,7 +334,7 @@ func TestLaggardThatKeepsClaiming(t *testing.T) {
 			from := w.now()
 			w.until("quarantined", 20*time.Minute, func() bool {
 				n.status.ActiveDigest = a
-				return len(w.quarantined("eu")) == 1
+				return len(w.quarantined()) == 1
 			})
 			if took := w.now().Sub(from); took < lostAfter+controlstream.AckTimeout || took > lostAfter+controlstream.AckTimeout+30*time.Second {
 				t.Errorf("the Node was quarantined after %s, want %s after its re-delivery", took, lostAfter)
@@ -399,7 +399,7 @@ func TestLastKnownGoodDrift(t *testing.T) {
 	if len(d) != 1 || d[0].Kind != DriftLKG || d[0].NodeID != n.status.NodeID || d[0].Digest != a.String() || d[0].Expected != b.String() || d[0].Severity != SeverityWarning {
 		t.Fatalf("the Drift is %+v", d)
 	}
-	if len(w.quarantined("eu")) != 0 || w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", n.status.NodeID)) {
+	if len(w.quarantined()) != 0 || w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", n.status.NodeID)) {
 		t.Error("the engine acts on a Last-Known-Good the next heartbeat promotes")
 	}
 	n.behind = false
@@ -446,7 +446,7 @@ func TestTampering(t *testing.T) {
 	w.pass(time.Hour)
 	n.tamper()
 	w.pass(2 * w.every)
-	q := w.quarantined("eu")[id]
+	q := w.quarantined()[id]
 	if q.Reason != fleet.QuarantineTampering || !strings.Contains(q.Detail, "RZ-CFG-027") {
 		t.Fatalf("the repeated mismatch gives the quarantine %+v", q)
 	}
@@ -475,7 +475,7 @@ func TestLateTamperingIsNoRepeat(t *testing.T) {
 	w.every = 5 * time.Second
 	n.tamper()
 	w.pass(2 * w.every)
-	if q := w.quarantined("eu"); len(q) != 0 {
+	if q := w.quarantined(); len(q) != 0 {
 		t.Errorf("a mismatch a day later quarantines: %v", q)
 	}
 	if e := w.entries("its configuration failed the re-hash, RZ-CFG-027"); len(e) != 2 {
@@ -498,7 +498,7 @@ func TestDriftInTheRestoreHold(t *testing.T) {
 	if kinds[DriftLaggard] != 1 || kinds[DriftTampering] != 1 || len(kinds) != 2 {
 		t.Errorf("the Drift is %v", kinds)
 	}
-	if len(w.quarantined("eu")) != 0 || w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", n.status.NodeID)) {
+	if len(w.quarantined()) != 0 || w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", n.status.NodeID)) {
 		t.Error("the engine acted on Drift in the restore hold")
 	}
 }
@@ -517,7 +517,7 @@ func TestGitDivergence(t *testing.T) {
 	d := w.drifts()
 	want := Drift{
 		Kind: DriftGit, Severity: SeverityWarning, Cluster: "eu", Environment: "prod", Since: since, Digest: b.String(),
-		Expected: w.newest("prod").Digest.String(),
+		Expected: w.newest().Digest.String(),
 		Detail:   "rollout " + r.ID + " delivered commit b of https://git.example/config, and commit c of https://git.example/config was promoted last",
 	}
 	if len(d) != 1 || d[0] != want {

@@ -39,7 +39,7 @@ func workflowStep(t *testing.T, file, name string) string {
 // besides the machine's PATH, and returns its output and success.
 func runStep(t *testing.T, dir, script string, env ...string) (output string, ok bool) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", script)
+	cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", script) //nolint:gosec // G204: a step of the repository's own workflow.
 	cmd.Dir = dir
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1"}, env...)
 	out, err := cmd.CombinedOutput()
@@ -162,15 +162,18 @@ func TestDraftStep(t *testing.T) {
 		"no release": {"", "", append([]string{view}, create...), true, false, ""},
 		"a draft":    {"draft", "", append([]string{view, "release delete v0.2.0 --yes"}, create...), true, false, ""},
 		"published": {
-			"published", manifest("sha256:a", "sha256:b", "sha256:d"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
+			"published", manifest("sha256:a", "sha256:b", "sha256:d"),
+			[]string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
 			true, true, "v0.2.0 is published already: a re-run only tags the images and the chart",
 		},
 		"published with another image": {
-			"published", manifest("sha256:a", "sha256:c", "sha256:d"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
+			"published", manifest("sha256:a", "sha256:c", "sha256:d"),
+			[]string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
 			false, false, "::error title=Artifacts differ::v0.2.0 is published with ",
 		},
 		"published with another chart": {
-			"published", manifest("sha256:a", "sha256:b", "sha256:c"), []string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
+			"published", manifest("sha256:a", "sha256:b", "sha256:c"),
+			[]string{view, "release download v0.2.0 --pattern release-manifest.json --dir PUBLISHED"},
 			false, false, `{"repository":"ghcr.io/ravindu-rev/charts/ruralz","digest":"sha256:c"}] in the registry, but this run built `,
 		},
 	} {

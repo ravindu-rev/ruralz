@@ -916,7 +916,7 @@ func TestCompact(t *testing.T) {
 	if err != nil || json.Unmarshal(b, &got) != nil || !slices.EqualFunc(got, l[:3], func(a, b Diagnostic) bool { return a.Line == b.Line && a.Message == b.Message }) {
 		t.Errorf("Compact within the limit = %s, %v", b, err)
 	}
-	if b, err := (List)(nil).Compact(limit); b != nil || err != nil {
+	if b, err := List(nil).Compact(limit); b != nil || err != nil {
 		t.Errorf("no findings encode as %s, %v", b, err)
 	}
 }

@@ -18,7 +18,7 @@ import (
 
 // tokenKeysPath is where an API server serves the key set of its service
 // account tokens, whatever jwks_uri its discovery document names.
-const tokenKeysPath = "/openid/v1/jwks"
+const tokenKeysPath = "/openid/v1/jwks" //nolint:gosec // G101: a path of the API server.
 
 // TokenIssuer is the client's cluster as the issuer of service account
 // tokens (package documentation "Token issuer").

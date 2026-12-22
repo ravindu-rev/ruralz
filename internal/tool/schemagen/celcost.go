@@ -611,7 +611,7 @@ func celTokens(src string) ([]celToken, error) {
 			op := rest[:1]
 			if len(rest) > 1 && slices.Contains([]string{"&&", "||", "==", "!=", "<=", ">="}, rest[:2]) {
 				op = rest[:2]
-			} else if !strings.Contains("+-*/%!<>?:.,()[]{}", op) {
+			} else if !strings.ContainsAny(op, "+-*/%!<>?:.,()[]{}") {
 				return nil, fmt.Errorf("unexpected %q in a rule", op)
 			}
 			out = append(out, celToken{celOp, op, i})

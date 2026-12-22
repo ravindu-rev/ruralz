@@ -192,7 +192,7 @@ func (c *contents) read(ctx context.Context, d controlstore.Digest) ([]byte, err
 	defer cancel()
 	o, err := c.store.Content(ctx, d)
 	if err != nil {
-		return nil, fmt.Errorf("Revision %s: %w", d, err)
+		return nil, fmt.Errorf("the content of Revision %s: %w", d, err)
 	}
 	if o.Kind != controlstore.KindRevision {
 		return nil, fmt.Errorf("content %s is %s, not a Revision", d, o.Kind)

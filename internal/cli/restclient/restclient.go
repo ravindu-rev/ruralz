@@ -246,7 +246,7 @@ func (c *Client) refusal(method, path string, resp *http.Response, b []byte) err
 func (c *Client) retryAfter(h http.Header) time.Duration {
 	v := h.Get("Retry-After")
 	if s, err := strconv.ParseUint(v, 10, 31); err == nil {
-		return time.Duration(s) * time.Second //nolint:gosec // G115: below 2^31.
+		return time.Duration(s) * time.Second
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		return max(0, t.Sub(c.clk.Now()))

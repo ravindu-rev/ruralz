@@ -86,7 +86,7 @@ func (p *player) hold(ctx context.Context) error {
 	p.mu.Unlock()
 	s, err := p.client(p.to).Open(ctx, hello)
 	if err != nil {
-		return nil //nolint:nilerr // The Node dials again.
+		return nil // The Node dials again.
 	}
 	p.mu.Lock()
 	p.stream = s
@@ -99,7 +99,7 @@ func (p *player) hold(ctx context.Context) error {
 	for {
 		m, err := s.Receive()
 		if err != nil {
-			return nil //nolint:nilerr // The Node dials again.
+			return nil // The Node dials again.
 		}
 		switch v := m.GetMessage().(type) {
 		case *controlv1.StreamResponse_Snapshot:
@@ -120,7 +120,7 @@ func (p *player) hold(ctx context.Context) error {
 		case *controlv1.StreamResponse_HeartbeatReply:
 			err = p.promote(v.HeartbeatReply.GetPromotion())
 		case *controlv1.StreamResponse_RevocationUpdate:
-			err = p.revoke(s, v.RevocationUpdate)
+			err = p.revoke(ctx, s, v.RevocationUpdate)
 		}
 		if err != nil {
 			return err
@@ -210,12 +210,12 @@ func (p *player) promote(o *controlv1.Signed) error {
 }
 
 // revoke acknowledges a RevocationUpdate.
-func (p *player) revoke(s controlstream.ClientStream, u *controlv1.RevocationUpdate) error {
+func (p *player) revoke(ctx context.Context, s controlstream.ClientStream, u *controlv1.RevocationUpdate) error {
 	var mark signed.HighWaterMark
 	if err := p.unseal(u.GetHighWaterMark(), &mark); err != nil {
 		return err
 	}
-	env, err := signed.Sign(context.Background(), signed.KeySigner{Key: p.key}, signed.RevocationAck{Nonce: u.GetNonce(), Sequence: mark.Sequence})
+	env, err := signed.Sign(ctx, signed.KeySigner{Key: p.key}, signed.RevocationAck{Nonce: u.GetNonce(), Sequence: mark.Sequence})
 	if err != nil {
 		return err
 	}

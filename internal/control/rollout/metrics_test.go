@@ -148,7 +148,7 @@ func TestMetrics(t *testing.T) {
 
 	b := w.build("prod", commit("b"), "content b")
 	w.compiler.codes[b] = []string{"RZ-CFG-045"}
-	w.all("eu", b, fault{nack: "RZ-CFG-045", claims: true})
+	w.all(b, fault{nack: "RZ-CFG-045", claims: true})
 	w.until("rolled back", 2*time.Minute, w.is("eu", b, fleet.RolloutRolledBack))
 	back := map[string]string{
 		`rollouts_total{cluster="eu",state="rolled-back"}`:     "1",

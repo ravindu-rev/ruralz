@@ -358,7 +358,7 @@ func TestServiceSourceEmptiesAtOnce(t *testing.T) {
 	if set.Len() != 0 || set.Status.Stale || set.Status.Failures != 0 || set.Status.Err == nil || !strings.Contains(set.Status.Err.Error(), "is serving") {
 		t.Errorf("Set = %v, %+v; want empty, not stale, and why", set.Identities(), set.Status)
 	}
-	if s.stale() || n.status.node(catalog.ReasonDiscoveryStale) {
+	if s.stale() || n.status.stale() {
 		t.Error("discovery_stale is raised for an answer")
 	}
 	f.o.Changed(slice("a", ep("10.0.0.1", "ready", "")))
@@ -388,13 +388,13 @@ func TestServiceSourceKeepsTheSetWhileTheAPIFails(t *testing.T) {
 	}
 	f.o.Current()
 	st = s.waitStatus("the recovery", func(st Status) bool { return !st.Stale })
-	if st.Failures != 0 || st.Err != nil || s.stale() || n.status.node(catalog.ReasonDiscoveryStale) {
+	if st.Failures != 0 || st.Err != nil || s.stale() || n.status.stale() {
 		t.Errorf("status after the recovery = %+v", st)
 	}
 	f.o.Failed(errors.New("again"))
 	waitFor(t, "discovery_stale", s.stale)
 	s.Close()
-	if n.status.node(catalog.ReasonDiscoveryStale) {
+	if n.status.stale() {
 		t.Error("a closed source holds discovery_stale")
 	}
 }

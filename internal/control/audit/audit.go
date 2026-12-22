@@ -99,7 +99,7 @@ const (
 	ActionNodeRedelivered = "node.redelivered"
 	// ActionCredentialRevoked: a revocation entry was added, collected,
 	// removed by an operator or refused.
-	ActionCredentialRevoked = "credential.revoked"
+	ActionCredentialRevoked = "credential.revoked" //nolint:gosec // G101: the name of an action, not a credential.
 	// ActionSignatureFailed: a signature failed at ingest, on a Node, or
 	// on an uploaded anchor set or root link.
 	ActionSignatureFailed = "signature.failed"

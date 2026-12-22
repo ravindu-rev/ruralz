@@ -393,7 +393,7 @@ func (f *failingSigner) calls() int {
 func TestMarkOrder(t *testing.T) {
 	at := func(epoch, seq, issued int) mark {
 		return mark{HighWaterMark: signed.HighWaterMark{
-			Sequence: uint64(seq), StoreEpoch: signed.Time{Time: t0().Add(time.Duration(epoch) * time.Hour)}, IssueTime: signed.Time{Time: t0().Add(time.Duration(issued) * time.Second)},
+			Sequence: uint64(seq), StoreEpoch: signed.Time{Time: t0().Add(time.Duration(epoch) * time.Hour)}, IssueTime: signed.Time{Time: t0().Add(time.Duration(issued) * time.Second)}, //nolint:gosec // G115: a small number.
 		}}
 	}
 	tests := []struct {

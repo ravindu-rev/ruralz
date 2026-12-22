@@ -292,7 +292,7 @@ func (s *site) pod(ordinal int, st podState) {
 		if st.since.IsZero() {
 			st.since = epoch()
 		}
-		b, _ := json.Marshal(volumeReport{Outcome: st.outcome, APIKey: st.key})
+		b, _ := json.Marshal(volumeReport{Outcome: st.outcome, APIKey: st.key}) //nolint:gosec // G117: a made-up key.
 		volume = kubeapi.Container{Name: containerVolume, Ended: &kubeapi.Ended{Message: string(b), At: st.since}}
 		joining = kubeapi.Container{Name: containerJoin, Restarts: st.restarts, Running: true}
 		if st.restarts > 0 || st.message != "" {

@@ -281,7 +281,7 @@ func TestRolloutOfABrokenRevision(t *testing.T) {
 	if b != dangling.Digest {
 		t.Fatalf("the Revision is %s, want %s", b, dangling.Digest)
 	}
-	w.all("eu", b, fault{nack: "RZ-CFG-009", claims: true})
+	w.all(b, fault{nack: "RZ-CFG-009", claims: true})
 	w.until("rolled back", 5*time.Minute, w.is("eu", b, fleet.RolloutRolledBack))
 	if r := w.last("eu"); r.Code != "RZ-CFG-009" || r.Dispatched != 1 || w.running("eu", a) != 40 {
 		t.Errorf("the Rollout ended with %s at batch %d: %s", r.Code, r.Dispatched, r.Reason)
@@ -292,7 +292,7 @@ func TestRolloutOfABrokenRevision(t *testing.T) {
 	w.of("eu")[0].on[d] = fault{nack: "RZ-CFG-009", claims: true}
 	w.until("complete", 20*time.Minute, w.is("eu", d, fleet.RolloutComplete))
 	id := w.of("eu")[0].status.NodeID
-	if q := w.quarantined("eu"); len(q) != 1 || q[id].Reason != fleet.QuarantineNack || !strings.Contains(q[id].Detail, "does not reproduce") {
+	if q := w.quarantined(); len(q) != 1 || q[id].Reason != fleet.QuarantineNack || !strings.Contains(q[id].Detail, "does not reproduce") {
 		t.Errorf("the quarantines are %+v", q)
 	}
 }

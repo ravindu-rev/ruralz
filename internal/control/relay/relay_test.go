@@ -90,7 +90,7 @@ func TestOnlyTheArtifactsOfTheNodesEnvironmentAreServed(t *testing.T) {
 		h.in(tc.environment)
 		for kind, d := range map[string]revision.Digest{"manifests": digestOf(t, tc.ref), "blobs": h.layerOf(tc.ref)} {
 			resp := do(t, h.relay, http.MethodGet, h.path(kind, d))
-			if b := body(t, resp); resp.StatusCode != tc.want {
+			if b := resp.body; resp.StatusCode != tc.want {
 				t.Errorf("a Node of %s asks for %s %s: %d %s, want %d", tc.environment, kind, tc.ref, resp.StatusCode, b, tc.want)
 			}
 		}
@@ -119,7 +119,7 @@ func TestARequestNeedsAnEnrolledNode(t *testing.T) {
 	h.revoked.Store(&revoked)
 	for _, p := range []string{path, Prefix} {
 		resp := do(t, h.relay, http.MethodGet, p)
-		if b := body(t, resp); resp.StatusCode != http.StatusUnauthorized || !strings.Contains(b, controlstream.CodeIdentity) {
+		if b := resp.body; resp.StatusCode != http.StatusUnauthorized || !strings.Contains(b, controlstream.CodeIdentity) {
 			t.Errorf("a revoked Node asks for %s: %d %s, want 401 with %s", p, resp.StatusCode, b, controlstream.CodeIdentity)
 		}
 	}
@@ -127,7 +127,7 @@ func TestARequestNeedsAnEnrolledNode(t *testing.T) {
 		t.Errorf("refused requests made the relay ask the registry %d times", n-before)
 	}
 	h.revoked.Store(nil)
-	if resp := do(t, h.relay, http.MethodGet, Prefix); resp.StatusCode != http.StatusOK || body(t, resp) != "{}" {
+	if resp := do(t, h.relay, http.MethodGet, Prefix); resp.StatusCode != http.StatusOK || resp.body != "{}" {
 		t.Errorf("the base path = %d, want 200 {}", resp.StatusCode)
 	}
 }
@@ -138,7 +138,7 @@ func TestARequestNeedsAnEnrolledNode(t *testing.T) {
 func TestFailuresKeepTheirMeaning(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		break_ func(h *harness, ref string)
+		damage func(h *harness, ref string)
 		want   error
 		code   string
 		text   string
@@ -163,7 +163,7 @@ func TestFailuresKeepTheirMeaning(t *testing.T) {
 			h := newHarness(t)
 			ref := h.plugin("module", true)
 			h.store.record("prod", "one", ref)
-			tc.break_(h, ref)
+			tc.damage(h, ref)
 			_, err := h.pull(h.node(h.relay, ref), ref)
 			if !errors.Is(err, tc.want) || codeIs(err) != tc.code || !strings.Contains(err.Error(), tc.text) {
 				t.Errorf("pull = %v, want %v with code %q and %q", err, tc.want, tc.code, tc.text)
@@ -380,7 +380,7 @@ func TestAnotherReplicaServesTheRestOfAPull(t *testing.T) {
 		}{{"blobs", h.layerOf(ref)}, {"manifests", manifests[0]}, {"blobs", bundles[0]}} {
 			h.dir = t.TempDir()
 			resp := do(t, h.start(), http.MethodGet, h.path(o.kind, o.d))
-			b := body(t, resp)
+			b := resp.body
 			if resp.StatusCode != http.StatusOK || revision.Sum([]byte(b)) != o.d {
 				t.Errorf("%s %s of %s = %d %s, want the object", o.kind, o.d, ref, resp.StatusCode, b)
 			}
@@ -396,7 +396,7 @@ func TestAnotherReplicaServesTheRestOfAPull(t *testing.T) {
 	})
 	h.dir = t.TempDir()
 	r := h.start()
-	if resp := do(t, r, http.MethodGet, h.path("blobs", h.layerOf(older))); resp.StatusCode != http.StatusOK || body(t, resp) != "older" {
+	if resp := do(t, r, http.MethodGet, h.path("blobs", h.layerOf(older))); resp.StatusCode != http.StatusOK || resp.body != "older" {
 		t.Errorf("the older binary with the newer artifact unavailable = %d, want 200", resp.StatusCode)
 	}
 	// An object that may belong to it is not unknown.
@@ -615,7 +615,7 @@ func TestPullAPI(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := do(t, h.relay, tc.method, tc.path, tc.header...)
-			b := body(t, resp)
+			b := resp.body
 			if resp.StatusCode != tc.want.status {
 				t.Fatalf("status = %d %s, want %d", resp.StatusCode, b, tc.want.status)
 			}

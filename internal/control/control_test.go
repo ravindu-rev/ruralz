@@ -141,7 +141,7 @@ func (h *harness) newNode(extra string) *node {
 func (n *node) writeConfig(extra string) {
 	n.h.t.Helper()
 	body := "keyEncryptionKeyFile: " + n.h.kek + "\n" + n.h.settings + extra
-	if err := os.WriteFile(n.cfgFile, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(n.cfgFile, []byte(body), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		n.h.t.Fatal(err)
 	}
 }

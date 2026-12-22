@@ -361,31 +361,42 @@ func TestRevokedCredentialsAreRefused(t *testing.T) {
 		codes []string
 	}{
 		{
-			"a token", map[string]any{"type": "jwt", "issuer": c.idp.Issuer(), "jti": "t-1", "exp": exp},
-			c.bearer(mockidp.ES256, "ann", "t-1"), func() presented { return c.bearer(mockidp.ES256, "ann", "t-2") }, []string{revoked},
+			"a token",
+			map[string]any{"type": "jwt", "issuer": c.idp.Issuer(), "jti": "t-1", "exp": exp},
+			c.bearer(mockidp.ES256, "ann", "t-1"), func() presented { return c.bearer(mockidp.ES256, "ann", "t-2") },
+			[]string{revoked},
 		},
 		{
-			"a subject's older tokens", map[string]any{"type": "subject", "issuer": c.idp.Issuer(), "subject": "ben"},
-			c.bearer(mockidp.ES256, "ben", "t-3"), func() presented { h.clk.Advance(time.Second); return c.bearer(mockidp.ES256, "ben", "t-4") }, []string{revoked},
+			"a subject's older tokens",
+			map[string]any{"type": "subject", "issuer": c.idp.Issuer(), "subject": "ben"},
+			c.bearer(mockidp.ES256, "ben", "t-3"), func() presented { h.clk.Advance(time.Second); return c.bearer(mockidp.ES256, "ben", "t-4") },
+			[]string{revoked},
 		},
 		{
-			"an API key", map[string]any{"type": "api-key", "hash": keyDigest("leaked-key")},
-			withKey("leaked-key"), func() presented { return withKey("good-key") }, []string{revoked},
+			"an API key",
+			map[string]any{"type": "api-key", "hash": keyDigest("leaked-key")},
+			withKey("leaked-key"), func() presented { return withKey("good-key") },
+			[]string{revoked},
 		},
 		{
-			"a user", map[string]any{"type": "basic", "username": "bob"},
-			asUser("bob", "open sesame"), func() presented { return asUser("alice", "open sesame") }, []string{revoked},
+			"a user",
+			map[string]any{"type": "basic", "username": "bob"},
+			asUser("bob", "open sesame"), func() presented { return asUser("alice", "open sesame") },
+			[]string{revoked},
 		},
 		{
 			"a client certificate",
 			map[string]any{"type": "certificate", "issuer": `O=Ruralz tests,CN=Partners\, \"EU\"`, "serial": strings.Join(serial, ":"), "notAfter": stolen.NotAfter},
-			withCertificate(stolen), func() presented { return withCertificate(kept) }, []string{revoked},
+			withCertificate(stolen), func() presented { return withCertificate(kept) },
+			[]string{revoked},
 		},
 		{
 			// The key leaves the JWKS cache at the same time, after which
 			// its tokens name no key the Node holds.
-			"an IdP key", map[string]any{"type": "key", "issuer": c.idp.Issuer(), "kid": rs.ID},
-			c.bearer(mockidp.RS256, "cat", "t-5"), func() presented { return c.bearer(mockidp.ES256, "cat", "t-6") }, []string{revoked, "RZ-AUTH-005"},
+			"an IdP key",
+			map[string]any{"type": "key", "issuer": c.idp.Issuer(), "kid": rs.ID},
+			c.bearer(mockidp.RS256, "cat", "t-5"), func() presented { return c.bearer(mockidp.ES256, "cat", "t-6") },
+			[]string{revoked, "RZ-AUTH-005"},
 		},
 	} {
 		if code := e.refusal(tc.c); code != "" {

@@ -154,7 +154,7 @@ func posts(c *resttest.Control) []resttest.Request {
 // second whenever the command sleeps.
 func follow(ctx context.Context, t *testing.T, clk *clocktest.Fake, c *resttest.Control, args ...string) result {
 	t.Helper()
-	running, ended := context.WithCancel(t.Context())
+	running, ended := context.WithCancel(ctx)
 	done := make(chan result, 1)
 	go func() {
 		defer ended()

@@ -330,7 +330,7 @@ func (r *Repo) serve(in io.Reader, out io.Writer, command string) error {
 // upload serves a git-upload-pack request.
 func (r *Repo) upload(in io.Reader, out io.Writer) error {
 	req := packp.NewUploadPackRequest()
-	if err := req.UploadRequest.Decode(in); err != nil {
+	if err := req.Decode(in); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, packp.ErrEmptyInput) {
 			return nil // the client had nothing to ask.
 		}
@@ -398,7 +398,7 @@ func (r *Repo) upload(in io.Reader, out io.Writer) error {
 		record.Shallows = append(record.Shallows, h.String())
 	}
 	r.requests = append(r.requests, record)
-	var pack io.Writer = out
+	pack := out
 	if req.Capabilities.Supports(capability.Sideband64k) {
 		pack = sideband.NewMuxer(sideband.Sideband64k, out)
 	}

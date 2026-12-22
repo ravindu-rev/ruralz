@@ -44,12 +44,13 @@ func (s *spans) want(t *testing.T, r fleet.Rollout, end time.Time, outcomes ...s
 		t.Fatalf("%d batches are recorded, want %d: %+v", len(s.all), len(outcomes), s.all)
 	}
 	start := r.StartedAt
-	for i, b := range s.all {
+	for i, outcome := range outcomes {
+		b := s.all[i]
 		if b.Trace != id || b.Rollout != r.ID || b.Cluster != "eu" || b.Environment != "prod" || b.Revision != "rev-"+r.Digest.String()[7:19] {
 			t.Errorf("batch %d is recorded as %+v, want it of rollout %s", i, b, r.ID)
 		}
-		if b.Batch != i || b.Outcome != outcomes[i] || b.Failed != (outcomes[i] == batchFailed) {
-			t.Errorf("batch %d is recorded as batch %d, %s, failed %v, want %s", i, b.Batch, b.Outcome, b.Failed, outcomes[i])
+		if b.Batch != i || b.Outcome != outcome || b.Failed != (outcome == batchFailed) {
+			t.Errorf("batch %d is recorded as batch %d, %s, failed %v, want %s", i, b.Batch, b.Outcome, b.Failed, outcome)
 		}
 		if !b.Start.Equal(start) || !b.End.After(b.Start) {
 			t.Errorf("batch %d runs from %s to %s, want from %s on", i, b.Start, b.End, start)
@@ -98,7 +99,7 @@ func TestSpansOfRevertedBatches(t *testing.T) {
 		w, s := traced(t)
 		b := w.build("prod", commit("b"), "content b")
 		w.compiler.codes[b] = []string{"RZ-CFG-045"}
-		w.all("eu", b, fault{nack: "RZ-CFG-045", claims: true})
+		w.all(b, fault{nack: "RZ-CFG-045", claims: true})
 		w.until("rolled back", 5*time.Minute, w.is("eu", b, fleet.RolloutRolledBack))
 		r := w.last("eu")
 		s.want(t, r, r.Revert.At, batchFailed)
@@ -127,7 +128,7 @@ func TestSpansOfRevertedBatches(t *testing.T) {
 		w.join("eu", 3)
 		a := w.build("prod", commit("a"), "content a")
 		w.compiler.codes[a] = []string{"RZ-CFG-045"}
-		w.all("eu", a, fault{nack: "RZ-CFG-045", claims: true})
+		w.all(a, fault{nack: "RZ-CFG-045", claims: true})
 		w.until("rolled back", 5*time.Minute, w.is("eu", a, fleet.RolloutRolledBack))
 		r := w.last("eu")
 		s.want(t, r, r.Revert.At, batchFailed)
@@ -174,7 +175,7 @@ func TestSpansOfARotation(t *testing.T) {
 	w, s := traced(t)
 	b := w.build("prod", commit("b"), "content b")
 	w.until("on its canary Nodes", time.Minute, func() bool { return w.last("eu").Digest == b && !w.last("eu").WindowAt.IsZero() })
-	w.all("eu", w.last("eu").Previous, fault{silent: true})
+	w.all(w.last("eu").Previous, fault{silent: true})
 	if _, err := w.e.RollbackRollout(t.Context(), w.last("eu").ID, operator("omar")); err != nil {
 		t.Fatal(err)
 	}

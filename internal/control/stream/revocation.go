@@ -112,7 +112,7 @@ func (f *feed) reported(sequence uint64) {
 // made after the backup would take them from the Node
 // (docs/operations/04-high-availability-and-disaster-recovery.md "Holding
 // deliveries during recovery").
-func (x *session) sendRevocations(_ context.Context, now time.Time) (bool, error) {
+func (x *session) sendRevocations(ctx context.Context, now time.Time) (bool, error) {
 	f := &x.feed
 	if x.s.o.Revocations == nil || x.cs.hold {
 		return false, nil
@@ -136,7 +136,7 @@ func (x *session) sendRevocations(_ context.Context, now time.Time) (bool, error
 		f.rest = reading{}
 		if text := err.Error(); text != f.unread {
 			f.unread = text
-			x.s.log.Error("the revocation feed does not read", slog.String(catalog.KeyCluster, x.peer.Cluster), slog.String(catalog.KeyError, text))
+			x.s.log.ErrorContext(ctx, "the revocation feed does not read", slog.String(catalog.KeyCluster, x.peer.Cluster), slog.String(catalog.KeyError, text))
 		}
 		return false, nil
 	}

@@ -172,7 +172,7 @@ func Load(ctx context.Context, o Options) (*Plugin, error) {
 	logs := &logSink{}
 	// NewEngine probes wazero's compiler once with a context of its own:
 	// the probe serves the Engine, not this Load.
-	engine := pluginhost.NewEngine(pluginhost.Options{ //nolint:contextcheck // the compiler probe is the Engine's, not the Load's
+	engine := pluginhost.NewEngine(pluginhost.Options{
 		Clock: o.Clock, Logger: slog.New(logs), Rand: o.Random, Source: source(o.Binary),
 	})
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))

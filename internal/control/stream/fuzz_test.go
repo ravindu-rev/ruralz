@@ -313,7 +313,7 @@ func FuzzEnrollRequest(f *testing.F) {
 	}
 	f.Add(encoded(f, &controlv1.EnrollRequest{}))
 	f.Add(encoded(f, &controlv1.EnrollRequest{Token: text[:len(text)-2], NodeId: newNodeID(f), Csr: csr, Version: "0.2.0", SchemaLevels: levels(3)}))
-	f.Add(encoded(f, &controlv1.EnrollRequest{Token: "rznode1.e30", NodeId: "x", Csr: []byte{1}}))
+	f.Add(encoded(f, &controlv1.EnrollRequest{Token: "rznode1.e30", NodeId: "x", Csr: []byte{1}})) //nolint:gosec // G101: a made-up token.
 	f.Fuzz(func(t *testing.T, b []byte) {
 		m := new(controlv1.EnrollRequest)
 		if proto.Unmarshal(b, m) != nil || m.GetToken() == text {

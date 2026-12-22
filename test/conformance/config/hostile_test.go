@@ -240,14 +240,15 @@ func TestHostileLoads(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("the heap grew by %d MiB", grew/mib)
-			if tc.past != "" {
+			switch {
+			case tc.past != "":
 				i := len(res.Diagnostics) - 1
 				if !res.Stopped || i < 0 || res.Diagnostics[i].Code != loader.CodeLimit || !strings.Contains(res.Diagnostics[i].Message, tc.past) {
 					t.Errorf("one %s past the limit: stopped %v, diagnostics\n%s\nwant a stop at RZ-CFG-001", tc.past, res.Stopped, texts(res.Diagnostics))
 				}
-			} else if res.Stopped || len(res.Diagnostics) > 0 || len(res.Resources) != tc.resources {
+			case res.Stopped || len(res.Diagnostics) > 0 || len(res.Resources) != tc.resources:
 				t.Fatalf("stopped %v with %d resources, want %d:\n%s", res.Stopped, len(res.Resources), tc.resources, texts(firstFive(res.Diagnostics)))
-			} else if grew > heapTarget {
+			case grew > heapTarget:
 				t.Errorf("the heap grew by %d MiB, above the %d MiB target", grew/mib, heapTarget/mib)
 			}
 			res = nil // the runs below load it again.

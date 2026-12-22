@@ -83,7 +83,7 @@ type controlCase struct {
 
 // caseOf reads what a run gives Ruralz Control. A one-file Bundle is the
 // ruralz.yaml of its directory, as ruralz bundle push sends it.
-func (s *suite) caseOf(t testing.TB, r run) (controlCase, error) {
+func (s *suite) caseOf(ctx context.Context, t testing.TB, r run) (controlCase, error) {
 	t.Helper()
 	c := controlCase{definitions: []byte(environmentText(controlEnvironment)), environments: []string{controlEnvironment}, standIns: r.standIns}
 	info, err := os.Stat(r.bundle)
@@ -109,7 +109,7 @@ func (s *suite) caseOf(t testing.TB, r run) (controlCase, error) {
 	if r.standIns {
 		p = s.standIn
 	}
-	envs, err := p.ReadEnvironments(t.Context(), environmentsSource(r.environments))
+	envs, err := p.ReadEnvironments(ctx, environmentsSource(r.environments))
 	if err != nil {
 		return c, err
 	}
@@ -240,7 +240,7 @@ func (p *controlPath) validate(ctx context.Context, r run) (outcome, error) {
 	if r.environments != "" && r.env == "" {
 		return outcome{}, errOneEnvironment
 	}
-	in, err := p.s.caseOf(p.t, r)
+	in, err := p.s.caseOf(ctx, p.t, r)
 	if err != nil {
 		return outcome{}, err
 	}
@@ -291,7 +291,7 @@ func (c *control) fromCommit(t testing.TB) func(context.Context, controlCase, ru
 	n := 0
 	return func(ctx context.Context, in controlCase, _ run) (map[string]outcome, error) {
 		if server == nil {
-			server = gitserver.Start(t, gitserver.Options{})
+			server = gitserver.Start(t, gitserver.Options{}) //nolint:contextcheck // the server serves the later cases too.
 		}
 		n++
 		repo := "case-" + strconv.Itoa(n)

@@ -197,7 +197,7 @@ L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{d
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
-      pluginhost/pluginhosttest    cli/launch/launchtest    cli/restclient/resttest
+      pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}
       testkit/{mockup,mockidp,mockcontrol,otlpsink,loadgen,topology,kubeapi}
       testkit/{gitserver,ociregistry,pluginartifact,pluginbuild}

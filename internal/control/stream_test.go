@@ -618,7 +618,7 @@ func TestStreamSpans(t *testing.T) {
 		return got[0]
 	}
 	enroll, stream := span("ControlStream/Enroll"), span("ControlStream/Stream")
-	if enroll.AttrString("rpc.response.status_code") != "OK" || stream.AttrString("rpc.response.status_code") != "CANCELLED" {
+	if enroll.AttrString("rpc.response.status_code") != "OK" || stream.AttrString("rpc.response.status_code") != "CANCELLED" { //nolint:misspell // gRPC spells the status with two letters l.
 		t.Errorf("the RPCs ended with %s and %s", enroll.AttrString("rpc.response.status_code"), stream.AttrString("rpc.response.status_code"))
 	}
 	if enroll.TraceID() == stream.TraceID() {

@@ -5,6 +5,7 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"encoding"
 	"encoding/json"
 	"errors"
@@ -57,7 +58,7 @@ type schemaType struct {
 
 // readPush decodes a push as revisions.push does.
 func readPush(body []byte) error {
-	_, done, err := (&Server{}).receivePush(&request{r: httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)), op: Operation{MaxBody: maxPushBody}})
+	_, done, err := (&Server{}).receivePush(&request{r: httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(body)), op: Operation{MaxBody: maxPushBody}})
 	if err == nil {
 		done()
 	}
@@ -68,7 +69,7 @@ func readPush(body []byte) error {
 // one more member.
 func readChange(known string) func(body []byte) error {
 	return func(body []byte) error {
-		_, done, err := (&Server{}).receiveChange(&request{r: httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)), op: Operation{MaxBody: maxEditBody}}, known)
+		_, done, err := (&Server{}).receiveChange(&request{r: httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(body)), op: Operation{MaxBody: maxEditBody}}, known)
 		if err == nil {
 			done()
 		}
@@ -150,9 +151,12 @@ func schemaTypes() map[string]schemaType {
 		"RevisionDetail":         {value: revisionDetail{}},
 		"RevisionPage":           {value: revisionPage{}},
 		"RevocationItem": {request: true, read: readItem, forms: []any{
-			object{"type": "jwt", "issuer": issuer, "jti": "a", "exp": instant, "subject": "bob"}, object{"type": "jwt", "issuer": issuer, "jti": "a", "exp": instant},
-			object{"type": "subject", "issuer": issuer, "subject": "bob", "cutOff": instant}, object{"type": "key", "issuer": issuer, "kid": "k1"},
-			object{"type": "api-key", "hash": hash}, object{"type": "basic", "username": "bob"},
+			object{"type": "jwt", "issuer": issuer, "jti": "a", "exp": instant, "subject": "bob"},
+			object{"type": "jwt", "issuer": issuer, "jti": "a", "exp": instant},
+			object{"type": "subject", "issuer": issuer, "subject": "bob", "cutOff": instant},
+			object{"type": "key", "issuer": issuer, "kid": "k1"},
+			object{"type": "api-key", "hash": hash},
+			object{"type": "basic", "username": "bob"},
 			object{"type": "certificate", "issuer": "CN=Ruralz", "serial": "0a", "notAfter": instant},
 		}},
 		"RevocationRequest": {value: revocationRequest{}, request: true},
@@ -927,7 +931,7 @@ func TestOpenAPIRoleIncludes(t *testing.T) {
 // keywords are those that internal/tool/consolegen writes.
 func TestOpenAPILimits(t *testing.T) {
 	bounds := found(requested(document(t)), "minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "default", "x-ruralz-operations")
-	for _, d := range valueDiffs(bounds, map[string]any{
+	for _, d := range valueDiffs(bounds, map[string]any{ //nolint:gosec // G101: limits, not credentials.
 		"ChangeRequest/properties/files/maxItems":           gitops.MaxFiles,
 		"ChangeRequest/properties/files/minItems":           1,
 		"ChangeRequest/properties/message/minLength":        1,

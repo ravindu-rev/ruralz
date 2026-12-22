@@ -30,15 +30,15 @@ func TestExpiredEntriesAreCollected(t *testing.T) {
 	// An entry ends with the skew auth.jwt allows, and leaves a minute
 	// later.
 	c.pass(time.Hour + 2*time.Minute - time.Second)
-	if got, want := c.shape(prod), "-1-0 collected, 1 jwt, 2 jwt, 3 basic, 4 jwt, 5 certificate, 6 subject"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 jwt, 2 jwt, 3 basic, 4 jwt, 5 certificate, 6 subject"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	c.pass(time.Minute)
-	if got, want := c.shape(prod), "-1-2 collected, 3 basic, 4 jwt, 5 collected, 6 subject"; got != want {
+	if got, want := c.shape(), "-1-2 collected, 3 basic, 4 jwt, 5 collected, 6 subject"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	c.pass(2 * time.Hour)
-	if got, want := c.shape(prod), "-1-2 collected, 3 basic, 4-6 collected"; got != want {
+	if got, want := c.shape(), "-1-2 collected, 3 basic, 4-6 collected"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	want := []string{
@@ -74,7 +74,7 @@ func TestLargeCollectionTakesSeveralProposals(t *testing.T) {
 	c.maxOps = 5000
 	before := c.store.Proposals
 	c.pass(2 * time.Hour)
-	if got, want := c.shape(prod), "-1-100 collected, 101 basic"; got != want {
+	if got, want := c.shape(), "-1-100 collected, 101 basic"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	if n := c.store.Proposals - before; n < 3 {
@@ -93,12 +93,12 @@ func TestOutdatedTokensAreCollectedLater(t *testing.T) {
 	c.clk.Advance(2 * time.Minute)
 	c.maxOps = 8000 // the cut-off's own proposal has no room for all
 	c.revoke(prod, revocation.Item{Type: revocation.TypeSubject, Issuer: issuer, Subject: "u-1", CutOff: c.clk.Now()})
-	if got := c.stateOf(prod).ByType[revocation.TypeJWT]; got <= 40 || got >= 80 {
+	if got := c.stateOf().ByType[revocation.TypeJWT]; got <= 40 || got >= 80 {
 		t.Errorf("%d jwt entries are left after the cut-off, want some of the 40 it outdates", got)
 	}
 	c.maxOps = maxOps
 	c.pass(time.Minute)
-	if got := c.stateOf(prod).ByType[revocation.TypeJWT]; got != 40 {
+	if got := c.stateOf().ByType[revocation.TypeJWT]; got != 40 {
 		t.Errorf("%d jwt entries are left, want the 40 of other subjects", got)
 	}
 }
@@ -109,10 +109,10 @@ func TestItemsOfALaterVersionStay(t *testing.T) {
 	c.newer(prod)
 	c.revoke(prod, jwt("a", time.Hour))
 	c.pass(1000 * time.Hour)
-	if got, want := c.shape(prod), "-1-0 collected, 1 passkey, 2 collected"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 passkey, 2 collected"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
-	if st := c.stateOf(prod); st.Entries != 1 || st.ByType["passkey"] != 1 {
+	if st := c.stateOf(); st.Entries != 1 || st.ByType["passkey"] != 1 {
 		t.Errorf("state = %+v, want the entry of a later version counted", st)
 	}
 }
@@ -130,18 +130,18 @@ func TestRemovedItemsAreCollected(t *testing.T) {
 	end("a")
 	c.pass(23 * time.Hour)
 	end("b")
-	if got, want := c.shape(prod), "-1-1 collected, 2 removed, 3 collected, 4 removed"; got != want {
+	if got, want := c.shape(), "-1-1 collected, 2 removed, 3 collected, 4 removed"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
-	if h := c.headOf(prod).Horizon; h != base() {
+	if h := c.headOf().Horizon; h != base() {
 		t.Errorf("horizon = %d, want the base", rel(h))
 	}
 	audited := len(c.audits("credential.revoked"))
 	c.pass(time.Hour)
-	if got, want := c.shape(prod), "-1-3 collected, 4 removed"; got != want {
+	if got, want := c.shape(), "-1-3 collected, 4 removed"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
-	if h := c.headOf(prod).Horizon; h != base()+2 {
+	if h := c.headOf().Horizon; h != base()+2 {
 		t.Errorf("horizon = %d, want the collected removal's sequence 2", rel(h))
 	}
 	if got := len(c.audits("credential.revoked")); got != audited {
@@ -213,7 +213,7 @@ func TestKeyIsCollectedOnceUnseen(t *testing.T) {
 			if _, err := c.Get(e.ID); code(err) != "not found" {
 				t.Fatalf("the entry is still there: %v", err)
 			}
-			if got, want := c.shape(prod), "-1-0 collected, 1 collected, 2 removed"; got != want {
+			if got, want := c.shape(), "-1-0 collected, 1 collected, 2 removed"; got != want {
 				t.Errorf("feed = %s, want %s", got, want)
 			}
 			if got, want := c.audits("credential.revoked")[1:], []string{"system control-1: revocation entry " + e.ID + ` collected: key "leaked" of issuer "https://idp.example"`}; !slices.Equal(got, want) {
@@ -236,7 +236,7 @@ func TestKeyStaysWhileNodesCannotTell(t *testing.T) {
 	if _, err := c.Get(e.ID); err != nil {
 		t.Errorf("the entry is gone without a Node's word: %v", err)
 	}
-	if st := c.stateOf(prod); len(st.KeysServed) != 0 {
+	if st := c.stateOf(); len(st.KeysServed) != 0 {
 		t.Errorf("keys served = %+v", st.KeysServed)
 	}
 }
@@ -258,8 +258,8 @@ func TestServedKeysAlert(t *testing.T) {
 	if got := c.served.Load(); got != 1 {
 		t.Errorf("the gauge counts %d keys, want 1", got)
 	}
-	if want := []KeyServed{{EntryID: e.ID, Issuer: issuer, KID: "leaked", Nodes: 2}}; !slices.Equal(c.stateOf(prod).KeysServed, want) {
-		t.Errorf("keys served = %+v, want %+v", c.stateOf(prod).KeysServed, want)
+	if want := []KeyServed{{EntryID: e.ID, Issuer: issuer, KID: "leaked", Nodes: 2}}; !slices.Equal(c.stateOf().KeysServed, want) {
+		t.Errorf("keys served = %+v, want %+v", c.stateOf().KeysServed, want)
 	}
 	if n := c.log.count("level=WARN", "still serves a revoked key", "cluster="+prod, "leaked", "count=2"); n != 1 {
 		t.Errorf("the key was logged %d times, want once", n)
@@ -324,8 +324,8 @@ func newHistory(t *testing.T) *history {
 	h := &history{control: newControl(t)}
 	h.with = h.revision(env, "r1", []string{"stolen"}, []string{"alice"})
 	h.without = h.revision(env, "r2", nil, nil)
-	h.rollout(prod, h.with, fleet.RolloutComplete, controlstore.Digest{})
-	h.rollout(prod, h.without, fleet.RolloutComplete, h.with)
+	h.rollout(prod, h.with, controlstore.Digest{})
+	h.rollout(prod, h.without, h.with)
 	h.addNode("node-a", time.Time{}, t0().Add(1000*time.Hour), "a1")
 	h.node = fleet.NodeStatus{NodeID: "node-a", Connected: true, ActiveDigest: h.without, LKGDigest: h.without}
 	h.live.report(h.node)
@@ -386,7 +386,7 @@ func TestAPIKeyIsCollected(t *testing.T) {
 	if _, err := h.Get(e.ID); code(err) != "not found" {
 		t.Fatalf("the entry is still there: %v", err)
 	}
-	if got, want := h.shape(prod), "-1-0 collected, 1 collected, 2 removed"; got != want {
+	if got, want := h.shape(), "-1-0 collected, 1 collected, 2 removed"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	if got, want := h.audits("credential.revoked")[1:], []string{"system control-1: revocation entry " + e.ID + " collected: API key " + hashOf("stolen")}; !slices.Equal(got, want) {
@@ -413,15 +413,15 @@ func TestAPIKeyEntryStays(t *testing.T) {
 	}{
 		{
 			"the last complete Revision holds the key",
-			func(h *history) { h.rollout(prod, h.with, fleet.RolloutComplete, h.without) }, false,
-			func(h *history) { h.rollout(prod, h.without, fleet.RolloutComplete, h.with) },
+			func(h *history) { h.rollout(prod, h.with, h.without) }, false,
+			func(h *history) { h.rollout(prod, h.without, h.with) },
 		},
 		{
 			"no Rollout completed",
 			func(h *history) {
 				h.commit(controlstore.Delete{Bucket: fleet.BucketRollouts, Key: h.firstRollout()}, controlstore.Delete{Bucket: fleet.BucketRollouts, Key: h.lastRollout()})
 			}, false,
-			func(h *history) { h.rollout(prod, h.without, fleet.RolloutComplete, controlstore.Digest{}) },
+			func(h *history) { h.rollout(prod, h.without, controlstore.Digest{}) },
 		},
 		{
 			"a Node runs the older Revision",
@@ -477,15 +477,15 @@ func TestAPIKeyEntryStays(t *testing.T) {
 			"another Cluster of the Environment runs it",
 			func(h *history) {
 				h.addCluster("prod-us", env)
-				h.rollout("prod-us", h.with, fleet.RolloutComplete, controlstore.Digest{})
+				h.rollout("prod-us", h.with, controlstore.Digest{})
 			}, false,
-			func(h *history) { h.rollout("prod-us", h.without, fleet.RolloutComplete, h.with) },
+			func(h *history) { h.rollout("prod-us", h.without, h.with) },
 		},
 		{
 			"a newer Revision brings the key back",
 			func(h *history) { h.revision(env, "r3", []string{"stolen"}, nil) }, true,
 			func(h *history) {
-				h.rollout(prod, h.revision(env, "r4", nil, nil), fleet.RolloutComplete, h.without)
+				h.rollout(prod, h.revision(env, "r4", nil, nil), h.without)
 			},
 		},
 		{
@@ -576,7 +576,7 @@ func TestUserIsCollected(t *testing.T) {
 	}
 	// Ten later Revisions push the older one out of the targets.
 	for i := range fleet.TargetsKept {
-		h.rollout(prod, h.revision(env, fmt.Sprint("later", i), nil, nil), fleet.RolloutComplete, h.without)
+		h.rollout(prod, h.revision(env, fmt.Sprint("later", i), nil, nil), h.without)
 	}
 	h.settle()
 	if _, err := h.Get(e.ID); code(err) != "not found" {
@@ -587,9 +587,9 @@ func TestUserIsCollected(t *testing.T) {
 func TestOneTombstoneForSeveralKeys(t *testing.T) {
 	h := newHistory(t)
 	both := h.revision(env, "both", []string{"stolen", "lost"}, nil)
-	h.rollout(prod, both, fleet.RolloutComplete, h.without)
+	h.rollout(prod, both, h.without)
 	clean := h.revision(env, "clean", nil, nil)
-	h.rollout(prod, clean, fleet.RolloutComplete, both)
+	h.rollout(prod, clean, both)
 	h.live.report(fleet.NodeStatus{NodeID: "node-a", Connected: true, ActiveDigest: clean, LKGDigest: clean})
 	h.revoke(prod, apiKey("stolen"))
 	h.revoke(prod, apiKey("lost"))
@@ -599,7 +599,7 @@ func TestOneTombstoneForSeveralKeys(t *testing.T) {
 		t.Errorf("tombstones = %v, want one for each older Revision, of the first entry", got)
 	}
 	h.settle()
-	if st := h.stateOf(prod); st.Entries != 0 {
+	if st := h.stateOf(); st.Entries != 0 {
 		t.Errorf("state = %+v, want both entries collected", st)
 	}
 }

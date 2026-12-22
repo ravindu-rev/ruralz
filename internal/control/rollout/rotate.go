@@ -36,7 +36,7 @@ func (t *Term) rotate(ctx context.Context) error {
 		return err
 	}
 	if t.unsigned != nil {
-		return nil
+		return nil //nolint:nilerr // no key signs, which the Rollouts that wait say.
 	}
 	more, err := t.resignRevisions(ctx)
 	if err != nil || more {

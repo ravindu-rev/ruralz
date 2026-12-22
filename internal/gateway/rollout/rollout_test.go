@@ -116,7 +116,7 @@ func TestObserveIsConcurrentAndAllocatesNothing(t *testing.T) {
 	for i := range workers {
 		wg.Go(func() {
 			for range each {
-				h.Observe(emit.Stripe(i), 200, true)
+				h.Observe(emit.Stripe(i), 200, true) //nolint:gosec // G115: one of a few workers.
 			}
 		})
 	}

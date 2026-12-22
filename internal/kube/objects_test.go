@@ -409,7 +409,7 @@ func TestWriteConditionsFailures(t *testing.T) {
 			o := c.objects(t, routesPath)
 			c.api.writes <- tc.write
 			_, err := o.WriteConditions(t.Context(), routes(), "shop", Object{Name: "orders", Version: "12"}, nil)
-			if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, ErrChanged) != (tc.is == ErrChanged) || errors.Is(err, ErrInvalid) != (tc.is == ErrInvalid) {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, ErrChanged) != errors.Is(tc.is, ErrChanged) || errors.Is(err, ErrInvalid) != errors.Is(tc.is, ErrInvalid) {
 				t.Errorf("WriteConditions = %v, want %q %v", err, tc.want, tc.is)
 			}
 		})

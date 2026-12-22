@@ -31,7 +31,7 @@ func TestParseRemote(t *testing.T) {
 	if got := (Remote{Host: "2001:db8::1", Port: 22}).Address(); got != "[2001:db8::1]:22" {
 		t.Errorf("Address = %s", got)
 	}
-	for in, want := range map[string]string{
+	for in, want := range map[string]string{ //nolint:gosec // G101: made-up URLs.
 		"http://git.example/platform.git":            `scheme "http" is not https or ssh`,
 		"git://git.example/platform.git":             `scheme "git"`,
 		"file:///srv/platform.git":                   `scheme "file"`,
@@ -157,14 +157,22 @@ func TestParseRefusesSources(t *testing.T) {
 		"a directory outside":            {bundles("    - url: https://git.example/x.git\n      directory: ../x\n      environments: [a]\n"), "git.bundles[0].directory"},
 		"an absolute directory":          {bundles("    - url: https://git.example/x.git\n      directory: /x\n      environments: [a]\n"), "git.bundles[0].directory"},
 		"a directory not clean":          {bundles("    - url: https://git.example/x.git\n      directory: a/./b\n      environments: [a]\n"), "git.bundles[0].directory"},
-		"an Environment bound twice": {bundles("    - url: https://git.example/x.git\n      environments: [a]\n    - url: https://git.example/y.git\n      environments: [a]\n"),
-			"git.bundles[1].environments: a is already bound by git.bundles[0]"},
-		"a branch fetched with other credentials": {bundles("    - url: https://git.example/platform.git\n      credentialsFile: /t\n      environments: [a]\n"),
-			"git.bundles[0]: branch main of https://git.example/platform.git is tracked already, with another credentialsFile"},
-		"a bundle's branch fetched with another CA": {bundles("    - url: https://git.example/x.git\n      environments: [a]\n    - url: https://git.example/x.git\n      caFile: /c\n      environments: [b]\n"),
-			"git.bundles[1]: branch main of https://git.example/x.git is tracked already"},
-		"an Environment bound to a namespace": {bundles("    - url: https://git.example/x.git\n      environments: [a]\n") + "crd:\n  bindings:\n    - namespace: n\n      environment: a\n",
-			"a is already bound by crd.bindings[]"},
+		"an Environment bound twice": {
+			bundles("    - url: https://git.example/x.git\n      environments: [a]\n    - url: https://git.example/y.git\n      environments: [a]\n"),
+			"git.bundles[1].environments: a is already bound by git.bundles[0]",
+		},
+		"a branch fetched with other credentials": {
+			bundles("    - url: https://git.example/platform.git\n      credentialsFile: /t\n      environments: [a]\n"),
+			"git.bundles[0]: branch main of https://git.example/platform.git is tracked already, with another credentialsFile",
+		},
+		"a bundle's branch fetched with another CA": {
+			bundles("    - url: https://git.example/x.git\n      environments: [a]\n    - url: https://git.example/x.git\n      caFile: /c\n      environments: [b]\n"),
+			"git.bundles[1]: branch main of https://git.example/x.git is tracked already",
+		},
+		"an Environment bound to a namespace": {
+			bundles("    - url: https://git.example/x.git\n      environments: [a]\n") + "crd:\n  bindings:\n    - namespace: n\n      environment: a\n",
+			"a is already bound by crd.bindings[]",
+		},
 		"a webhook of another repository": {https + "webhooks:\n  - source: https://git.example/other.git\n    secretFile: /s\n", "webhooks[0].source"},
 		"a webhook without a secret":      {https + "webhooks:\n  - source: https://git.example/platform.git\n", "webhooks[0] needs secretFile"},
 		"a webhook without git.url":       {"webhooks:\n  - source: https://git.example/platform.git\n    secretFile: /s\n", "webhooks[0].source"},

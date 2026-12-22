@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -43,8 +44,8 @@ func sumOf(key, body string) []byte {
 // header returns a request's fields from pairs.
 func header(pairs ...string) http.Header {
 	h := http.Header{}
-	for i := 0; i < len(pairs); i += 2 {
-		h.Set(pairs[i], pairs[i+1])
+	for pair := range slices.Chunk(pairs, 2) {
+		h.Set(pair[0], pair[1])
 	}
 	return h
 }
@@ -57,7 +58,7 @@ func TestWebhookSignatures(t *testing.T) {
 		hubSecret = "It's a Secret to Everybody"
 		hubBody   = "Hello, World!"
 		std       = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
-		stdSecret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		stdSecret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw" //nolint:gosec // G101: the published example of Standard Webhooks.
 		stdBody   = `{"test": 2432232314}`
 		stdID     = "msg_p5jXN8AQM9LWM0D4loKWxJek"
 		stdAt     = "1614265330"

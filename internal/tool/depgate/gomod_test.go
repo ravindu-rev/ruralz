@@ -113,8 +113,8 @@ func TestRunMainGoModule(t *testing.T) {
 		code := runMain(t.Context(), append([]string{"-C", root}, args...), nil, &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}
-	passed := "depgate: G2 and G3 pass over the 0 third-party modules example.com/pdk links for wasip1/wasm\n"
-	if code, stdout, stderr := depgate("-gomod", pdk); code != 0 || stdout != passed {
+	clean := "depgate: G2 and G3 pass over the 0 third-party modules example.com/pdk links for wasip1/wasm\n"
+	if code, stdout, stderr := depgate("-gomod", pdk); code != 0 || stdout != clean {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
@@ -123,10 +123,10 @@ func TestRunMainGoModule(t *testing.T) {
 		t.Errorf("without committed notices: exit %d, stderr %q", code, stderr)
 	}
 	dir := filepath.Join(t.TempDir(), "notices")
-	if code, stdout, stderr := depgate("-gomod", pdk, "-notices", dir); code != 0 || stdout != passed+"depgate: wrote THIRD_PARTY_LICENSES and NOTICE of example.com/pdk under "+dir+"\n" {
+	if code, stdout, stderr := depgate("-gomod", pdk, "-notices", dir); code != 0 || stdout != clean+"depgate: wrote THIRD_PARTY_LICENSES and NOTICE of example.com/pdk under "+dir+"\n" {
 		t.Fatalf("-notices: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	if code, stdout, stderr := depgate("-gomod", pdk, "-check", dir); code != 0 || stdout != passed+"depgate: the committed THIRD_PARTY_LICENSES and NOTICE of example.com/pdk in "+dir+" are current\n" {
+	if code, stdout, stderr := depgate("-gomod", pdk, "-check", dir); code != 0 || stdout != clean+"depgate: the committed THIRD_PARTY_LICENSES and NOTICE of example.com/pdk in "+dir+" are current\n" {
 		t.Errorf("-check of what -notices wrote: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if err := os.WriteFile(filepath.Join(root, "NOTICE"), []byte(repoNoticeText+"More.\n"), 0o600); err != nil {
@@ -202,7 +202,7 @@ func TestRunMainCargoCheck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, file), data, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, file), data, 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 			t.Fatal(err)
 		}
 	}

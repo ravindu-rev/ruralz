@@ -36,9 +36,16 @@ func RuralzKinds() []Kind {
 		kind, plural string
 		cluster      bool
 	}{
-		{"Gateway", "gateways", false}, {"Route", "routes", false}, {"Upstream", "upstreams", false}, {"Policy", "policies", false},
-		{"Plugin", "plugins", false}, {"Consumer", "consumers", false}, {"AIProvider", "aiproviders", false}, {"AIModel", "aimodels", false},
-		{"Environment", "environments", true}, {"Cluster", "clusters", true},
+		{"Gateway", "gateways", false},
+		{"Route", "routes", false},
+		{"Upstream", "upstreams", false},
+		{"Policy", "policies", false},
+		{"Plugin", "plugins", false},
+		{"Consumer", "consumers", false},
+		{"AIProvider", "aiproviders", false},
+		{"AIModel", "aimodels", false},
+		{"Environment", "environments", true},
+		{"Cluster", "clusters", true},
 	} {
 		out = append(out, Kind{Group: "ruralz.io", Version: "v1alpha1", Kind: k.kind, Plural: k.plural, Cluster: k.cluster})
 	}
@@ -283,17 +290,18 @@ func (s *Server) keep(collection, event string, o map[string]any) {
 	s.change()
 }
 
-// find returns where the kind of a plural keeps its objects in namespace.
-func (s *Server) find(plural, namespace string) (Kind, string) {
+// find returns where the kind of a plural keeps its objects in namespace,
+// empty for no kind of the server.
+func (s *Server) find(plural, namespace string) string {
 	for _, k := range s.kinds {
 		if k.Plural == plural {
 			if k.Cluster {
 				namespace = ""
 			}
-			return k, k.in(namespace)
+			return k.in(namespace)
 		}
 	}
-	return Kind{}, ""
+	return ""
 }
 
 // Custom returns the custom object name of a plural in namespace, or in the
@@ -301,7 +309,7 @@ func (s *Server) find(plural, namespace string) (Kind, string) {
 func (s *Server) Custom(plural, namespace, name string) (map[string]any, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, collection := s.find(plural, namespace)
+	collection := s.find(plural, namespace)
 	o, ok := s.objects[collection][name]
 	if !ok {
 		return nil, false
@@ -314,7 +322,7 @@ func (s *Server) Custom(plural, namespace, name string) (map[string]any, bool) {
 func (s *Server) Remove(plural, namespace, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, collection := s.find(plural, namespace)
+	collection := s.find(plural, namespace)
 	if o, ok := s.objects[collection][name]; ok {
 		s.keep(collection, "DELETED", copied(o))
 	}

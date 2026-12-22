@@ -91,7 +91,7 @@ func TestListCluster(t *testing.T) {
 }
 
 // mintedToken is the answer of enrollment-tokens.create without its token.
-const mintedToken = `"id":"01J9ZK3M7Q8R2T4V6X8Y0A1B2C","cluster":"prod-eu","expires":"2026-06-01T11:00:00Z","serverCaFingerprint":"sha256:ca","trustRootFingerprint":"sha256:root"`
+const mintedToken = `"id":"01J9ZK3M7Q8R2T4V6X8Y0A1B2C","cluster":"prod-eu","expires":"2026-06-01T11:00:00Z","serverCaFingerprint":"sha256:ca","trustRootFingerprint":"sha256:root"` //nolint:gosec // G101: an answer without its token.
 
 // TestToken prints the token alone, or writes it to a file that only its
 // owner reads and prints it nowhere else.
@@ -112,7 +112,7 @@ func TestToken(t *testing.T) {
 `, "")
 	path := filepath.Join(t.TempDir(), "token")
 	call(t, c, "token", "--cluster", "prod-eu", "--output-file", path).want(t, "file", command.ExitOK, "", line+", in "+path+"\n")
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: a file under t.TempDir.
 	if err != nil || string(b) != "rznode1.secret\n" {
 		t.Errorf("file %q, %v; want the token", b, err)
 	}
@@ -143,12 +143,14 @@ func TestTokenRefused(t *testing.T) {
 	}{
 		{"no Cluster", nil, nil, "--cluster is required: name the Cluster the Node joins\nRun 'ruralz node token --help' for usage.\n"},
 		{
-			"refused", resttest.Problem(http.StatusForbidden, "RZ-CP-007", "needs security-admin"), []string{"--cluster", "prod-eu"},
+			"refused", resttest.Problem(http.StatusForbidden, "RZ-CP-007", "needs security-admin"),
+			[]string{"--cluster", "prod-eu"},
 			"RZ-CP-007: needs security-admin\n",
 		},
 		{"no token", resttest.JSON(http.StatusCreated, `{`+mintedToken+`}`), []string{"--cluster", "prod-eu"}, "POST /api/v1/enrollment-tokens: the answer holds no token\n"},
 		{
-			"unwritable", resttest.JSON(http.StatusCreated, `{`+mintedToken+`,"token":"rznode1.secret"}`), []string{"--cluster", "prod-eu", "--output-file", missing},
+			"unwritable", resttest.JSON(http.StatusCreated, `{`+mintedToken+`,"token":"rznode1.secret"}`),
+			[]string{"--cluster", "prod-eu", "--output-file", missing},
 			"nobody holds the Enrollment token 01J9ZK3M7Q8R2T4V6X8Y0A1B2C, which was not written: --output-file " + missing + ": parent directory does not exist\n",
 		},
 	} {

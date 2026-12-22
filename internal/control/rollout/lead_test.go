@@ -85,7 +85,7 @@ func TestLead(t *testing.T) {
 		w.run("complete", 20*time.Minute, w.is("eu", b, fleet.RolloutComplete))
 
 		c := w.build("prod", commit("c"), "content c")
-		w.all("eu", c, fault{nack: "RZ-CFG-045", claims: true})
+		w.all(c, fault{nack: "RZ-CFG-045", claims: true})
 		w.run("rolled back", 5*time.Minute, w.is("eu", c, fleet.RolloutRolledBack))
 
 		d := w.build("prod", commit("d"), "content d")
@@ -194,7 +194,7 @@ func TestLeadEndsWithItsTerm(t *testing.T) {
 		w.options = func(o *Options) { o.Compiler = c }
 		end := w.lead()
 		b := w.build("prod", commit("b"), "content b")
-		w.all("eu", b, fault{nack: "RZ-CFG-045", claims: true})
+		w.all(b, fault{nack: "RZ-CFG-045", claims: true})
 		w.run("asked to reproduce the NACK", 2*time.Minute, func() bool { return len(c.asked) == 1 })
 		<-c.asked
 		end()

@@ -33,8 +33,14 @@ func built(t *testing.T) *Handler {
 	return h
 }
 
+// answer is the status and the header of a recorded answer.
+type answer struct {
+	StatusCode int
+	Header     http.Header
+}
+
 // ask sends one request and returns the answer with its body.
-func ask(t *testing.T, h http.Handler, method, target string, header http.Header) (*http.Response, string) {
+func ask(t *testing.T, h http.Handler, method, target string, header http.Header) (answer, string) {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), method, target, nil)
 	req.Header = header
@@ -46,7 +52,7 @@ func ask(t *testing.T, h http.Handler, method, target string, header http.Header
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	return resp, string(b)
+	return answer{StatusCode: resp.StatusCode, Header: resp.Header}, string(b)
 }
 
 // TestServe answers files, screens and missing files with their status,

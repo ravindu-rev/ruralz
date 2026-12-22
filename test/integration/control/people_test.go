@@ -34,7 +34,7 @@ import (
 )
 
 // password is the password of every account.
-const password = "correct horse battery staple" //nolint:gosec // G101: a test account's.
+const password = "correct horse battery staple"
 
 // totpStep is how long a TOTP code lasts, and tokenDays an API token.
 const (

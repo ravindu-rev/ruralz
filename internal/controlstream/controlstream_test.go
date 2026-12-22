@@ -413,7 +413,7 @@ func TestStatusOf(t *testing.T) {
 		{"a wrapped code", fmt.Errorf("enroll: %w", errcode.Errorf(CodeShed, "detail")), "UNAVAILABLE"},
 		{"a malformed message", fmt.Errorf("%w: a nonce of 3 bytes", ErrMalformed), "INVALID_ARGUMENT"},
 		{"no code", errors.New("disk full"), "INTERNAL"},
-		{"a Node that went away", context.Canceled, "CANCELLED"},
+		{"a Node that went away", context.Canceled, "CANCELLED"}, //nolint:misspell // gRPC spells the status with two letters l.
 		{"a deadline", context.DeadlineExceeded, "DEADLINE_EXCEEDED"},
 	} {
 		if got := StatusOf(tc.err); got != tc.want {

@@ -161,7 +161,8 @@ func TestPipelineErrorsBecomeConditions(t *testing.T) {
 				v1alpha1.KindGateway: {"shop": gateway}, v1alpha1.KindUpstream: {"order": sound},
 				v1alpha1.KindRoute: {"a": fmt.Sprintf(route, "a", "orders"), "b": fmt.Sprintf(route, "b", "order")},
 			},
-			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Upstream/order": "Accepted ResolvedRefs", "Route/a": "Accepted RefNotFound", "Route/b": "Accepted ResolvedRefs"}, false,
+			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Upstream/order": "Accepted ResolvedRefs", "Route/a": "Accepted RefNotFound", "Route/b": "Accepted ResolvedRefs"},
+			false,
 		},
 		{
 			"unknown field",
@@ -169,24 +170,28 @@ func TestPipelineErrorsBecomeConditions(t *testing.T) {
 				v1alpha1.KindGateway: {"shop": gateway}, v1alpha1.KindUpstream: {"orders": fmt.Sprintf(upstream, `,"nonsense":1`)},
 				v1alpha1.KindRoute: {"a": fmt.Sprintf(route, "a", "orders")},
 			},
-			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Upstream/orders": "InvalidSpec NotChecked", "Route/a": "Accepted ResolvedRefs"}, false,
+			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Upstream/orders": "InvalidSpec NotChecked", "Route/a": "Accepted ResolvedRefs"},
+			false,
 		},
 		{
 			"Plugin without a digest",
 			map[v1alpha1.Kind]map[string]string{
 				v1alpha1.KindGateway: {"shop": gateway}, v1alpha1.KindPlugin: {"geo": `{"image":"registry.example/geo:1","abi":"ruralz.plugin.v1","phases":["onRequestHeaders"]}`},
 			},
-			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Plugin/geo": "Accepted PluginDigestMissing"}, false,
+			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Plugin/geo": "Accepted PluginDigestMissing"},
+			false,
 		},
 		{
 			"no Gateway",
 			map[v1alpha1.Kind]map[string]string{v1alpha1.KindUpstream: {"orders": sound}, v1alpha1.KindRoute: {"a": fmt.Sprintf(route, "a", "nowhere")}},
-			map[string]string{"Upstream/orders": "Accepted ResolvedRefs", "Route/a": "Accepted RefNotFound"}, false,
+			map[string]string{"Upstream/orders": "Accepted ResolvedRefs", "Route/a": "Accepted RefNotFound"},
+			false,
 		},
 		{
 			"two Gateways",
 			map[v1alpha1.Kind]map[string]string{v1alpha1.KindGateway: {"shop": gateway, "store": gateway}, v1alpha1.KindUpstream: {"orders": sound}},
-			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Gateway/store": "InvalidSpec NotChecked", "Upstream/orders": "Accepted ResolvedRefs"}, false,
+			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Gateway/store": "InvalidSpec NotChecked", "Upstream/orders": "Accepted ResolvedRefs"},
+			false,
 		},
 		{
 			"undefined variable",
@@ -194,7 +199,8 @@ func TestPipelineErrorsBecomeConditions(t *testing.T) {
 				v1alpha1.KindGateway:  {"shop": gateway},
 				v1alpha1.KindUpstream: {"orders": `{"protocol":"http","endpoints":[{"address":"${NOWHERE}"}]}`, "pay": sound},
 			},
-			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Upstream/orders": "InvalidSpec NotChecked", "Upstream/pay": "Accepted ResolvedRefs"}, false,
+			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Upstream/orders": "InvalidSpec NotChecked", "Upstream/pay": "Accepted ResolvedRefs"},
+			false,
 		},
 		{
 			// A file error of RZ-CFG-001 may be a limit that ended the run.
@@ -202,7 +208,8 @@ func TestPipelineErrorsBecomeConditions(t *testing.T) {
 			map[v1alpha1.Kind]map[string]string{
 				v1alpha1.KindGateway: {"shop": gateway}, v1alpha1.KindPolicy: {"deep": `{"type":"headers","config":` + deep + `}`}, v1alpha1.KindUpstream: {"orders": sound},
 			},
-			map[string]string{"Gateway/shop": "NotChecked NotChecked", "Policy/deep": "InvalidSpec NotChecked", "Upstream/orders": "NotChecked NotChecked"}, true,
+			map[string]string{"Gateway/shop": "NotChecked NotChecked", "Policy/deep": "InvalidSpec NotChecked", "Upstream/orders": "NotChecked NotChecked"},
+			true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

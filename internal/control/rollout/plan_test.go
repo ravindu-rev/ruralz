@@ -65,15 +65,21 @@ func TestMembers(t *testing.T) {
 		{"a disconnected Node that acknowledged does not make the others late", []Node{node("a", false, false, true), node("b", true, false, false)}, nil, []string{"b"}},
 		{
 			"a Node that nothing is served to is not late",
-			[]Node{node("a", true, false, true), node("b", true, false, false), node("c", true, false, false)}, map[string]bool{"b": true}, []string{"a", "b"},
+			[]Node{node("a", true, false, true), node("b", true, false, false), node("c", true, false, false)},
+			map[string]bool{"b": true},
+			[]string{"a", "b"},
 		},
 		{
 			"unless it is disconnected or drains",
-			[]Node{node("a", true, false, true), node("b", false, false, false), node("c", true, true, false)}, map[string]bool{"b": true, "c": true}, []string{"a"},
+			[]Node{node("a", true, false, true), node("b", false, false, false), node("c", true, true, false)},
+			map[string]bool{"b": true, "c": true},
+			[]string{"a"},
 		},
 		{
 			"nor does it make those late that none is while none acknowledged",
-			[]Node{node("a", true, false, false), node("b", true, false, false)}, map[string]bool{"a": true}, []string{"a", "b"},
+			[]Node{node("a", true, false, false), node("b", true, false, false)},
+			map[string]bool{"a": true},
+			[]string{"a", "b"},
 		},
 	}
 	for _, tt := range tests {

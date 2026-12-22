@@ -31,7 +31,7 @@ const (
 // RURALZ_DATA_DIR, and bootstrapSecret its name in a finding. The file is the
 // credential's designated place.
 const (
-	bootstrapFile   = "bootstrap-credential" //nolint:gosec // G101: a file name, not a credential.
+	bootstrapFile   = "bootstrap-credential"
 	bootstrapSecret = "the bootstrap credential"
 )
 
@@ -109,7 +109,7 @@ func (r *Replica) SetConfig(config []byte) error {
 // Env returns the environment of the replica's process, for the ruralz
 // control commands that run on its host before its first serve too.
 func (r *Replica) Env() []string {
-	env := append(r.server.env(), envConfig+"="+r.configPath)
+	env := append(r.env(), envConfig+"="+r.configPath)
 	if r.opts.Advertise {
 		env = append(env, envAdvertise+"="+r.PeerAddr())
 	}

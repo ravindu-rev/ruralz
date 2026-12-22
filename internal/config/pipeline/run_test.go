@@ -347,9 +347,10 @@ func TestRunSelected(t *testing.T) {
 	if got := time.Duration(*u.Spec.Timeout); got != 9*time.Second {
 		t.Errorf("timeout %s, want the overlay's", got)
 	}
-	spec.Overlay = "productoin"
+	const slip = "productoin" //nolint:misspell // what the hint corrects.
+	spec.Overlay = slip
 	res = run(t, p, files, Request{Selected: loader.AppliedEnvironment("prod", spec, &at)})
-	want := `control/environments.yaml:6:12 error RZ-CFG-009 Environment/prod spec.overlay: overlay directory "overlays/productoin/" does not exist (did you mean "production"?)`
+	want := `control/environments.yaml:6:12 error RZ-CFG-009 Environment/prod spec.overlay: overlay directory "overlays/` + slip + `/" does not exist (did you mean "production"?)`
 	if got := texts(res.Diagnostics); !slices.Equal(got, []string{want}) {
 		t.Errorf("a missing overlay: %q, want %q", got, want)
 	}

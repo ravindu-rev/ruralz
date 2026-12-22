@@ -92,7 +92,7 @@ func TestRefusedReverts(t *testing.T) {
 			prepare: func(w *world, _, _, _ controlstore.Digest) controlstore.Digest {
 				d := w.build("prod", commit("d"), "content d")
 				w.compiler.codes[d] = []string{"RZ-CFG-045"}
-				w.all("eu", d, fault{nack: "RZ-CFG-045", claims: true})
+				w.all(d, fault{nack: "RZ-CFG-045", claims: true})
 				w.until("rolled back", 5*time.Minute, w.is("eu", d, fleet.RolloutRolledBack))
 				return d
 			},
@@ -269,7 +269,7 @@ func TestRejectedRevert(t *testing.T) {
 	}
 	d := w.build("prod", commit("d"), "content d")
 	w.pass(time.Minute)
-	if p := w.newest("prod"); !strings.HasPrefix(p.Reason, "RZ-CP-009") {
+	if p := w.newest(); !strings.HasPrefix(p.Reason, "RZ-CP-009") {
 		t.Errorf("the promotion waits for %q", p.Reason)
 	}
 	if err := w.e.RejectRollout(t.Context(), r.ID, d, "", operator("bob")); codeOf(err) != CodeTransition {
@@ -413,7 +413,7 @@ func TestOperatorsOfANode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	q := w.quarantined("eu")[id]
+	q := w.quarantined()[id]
 	if q.Reason != fleet.QuarantineOperator || q.By != "omar" || q.Detail != "disk replaced" || q.Seq != 1 {
 		t.Errorf("the quarantine is %+v", q)
 	}
@@ -427,7 +427,7 @@ func TestOperatorsOfANode(t *testing.T) {
 	if e := w.entries("Node " + id + " of Cluster eu: re-delivery ordered by omar"); len(e) != 1 || e[0].Action != audit.ActionNodeRedelivered {
 		t.Errorf("the re-delivery is audited as %+v", e)
 	}
-	if len(w.quarantined("eu")) != 0 {
+	if len(w.quarantined()) != 0 {
 		t.Error("the re-delivery left the quarantine")
 	}
 	sent := node.redelivered
@@ -449,8 +449,8 @@ func TestOperatorsOfANode(t *testing.T) {
 	b := w.build("prod", commit("b"), "content b")
 	w.until("complete", time.Minute, w.is("eu", b, fleet.RolloutComplete))
 	w.pass(time.Minute)
-	if w.running("eu", b) != 5 || len(w.quarantined("eu")) != 0 {
-		t.Errorf("%d of 5 Nodes run the next Revision, %v quarantined", w.running("eu", b), w.quarantined("eu"))
+	if w.running("eu", b) != 5 || len(w.quarantined()) != 0 {
+		t.Errorf("%d of 5 Nodes run the next Revision, %v quarantined", w.running("eu", b), w.quarantined())
 	}
 }
 
@@ -541,7 +541,7 @@ func TestRedeliveredNodeHasItsTimeAgain(t *testing.T) {
 				}
 			}
 			bad.on[b] = f
-			w.until("quarantined", 10*time.Minute, func() bool { return len(w.quarantined("eu")) == 1 })
+			w.until("quarantined", 10*time.Minute, func() bool { return len(w.quarantined()) == 1 })
 			w.until("connected", time.Minute, func() bool { return bad.up })
 			w.pass(10 * time.Minute)
 			bad.on[b] = fault{delay: 50 * time.Second}
@@ -549,7 +549,7 @@ func TestRedeliveredNodeHasItsTimeAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.pass(2 * time.Minute)
-			if q := w.quarantined("eu"); len(q) != 0 || bad.status.ActiveDigest != b || w.last("eu").State != fleet.RolloutCanary {
+			if q := w.quarantined(); len(q) != 0 || bad.status.ActiveDigest != b || w.last("eu").State != fleet.RolloutCanary {
 				t.Errorf("the re-delivered Node runs %s, quarantined %v, and the Rollout is %s", bad.status.ActiveDigest, q, w.last("eu").State)
 			}
 			w.until("complete", 2*time.Hour, w.is("eu", b, fleet.RolloutComplete))

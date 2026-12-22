@@ -25,7 +25,7 @@ func heapUse(do func()) int64 {
 	do()
 	runtime.GC()
 	runtime.ReadMemStats(&after)
-	return int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	return int64(after.HeapAlloc) - int64(before.HeapAlloc) //nolint:gosec // G115: no heap has 2^63 bytes.
 }
 
 // fill writes n jwt entries, each expiring after d, behind the beginning of
@@ -33,7 +33,7 @@ func heapUse(do func()) int64 {
 // else: the Control Store is the leader's own, so its copy verifies none.
 func (c *control) fill(n int, d time.Duration) {
 	c.t.Helper()
-	head := c.headOf(prod)
+	head := c.headOf()
 	var ops []controlstore.Op
 	for i := range n {
 		item := itemJSON(c.t, jwt(fmt.Sprintf("%08x-0000-4000-8000-%012x", i, i), d))
@@ -52,7 +52,7 @@ func (c *control) fill(n int, d time.Duration) {
 			ops = nil
 		}
 	}
-	head.Sequence += uint64(n)
+	head.Sequence += uint64(n) //nolint:gosec // G115: how many entries to add, at least one.
 	c.put(bucketFeeds, prod, head)
 }
 
@@ -66,8 +66,8 @@ func TestFullFeed(t *testing.T) {
 		c.limit, c.reserved = Cap/20, ReservedKeys/20
 	}
 	c.work()
-	others := uint64(c.limit - c.reserved)
-	c.fill(int(others), 20*time.Hour)
+	others := uint64(c.limit - c.reserved) //nolint:gosec // G115: the limit is the larger.
+	c.fill(c.limit-c.reserved, 20*time.Hour)
 
 	if got := heapUse(func() {
 		if err := c.sync(t.Context()); err != nil {
@@ -100,7 +100,7 @@ func TestFullFeed(t *testing.T) {
 
 	proposals := c.store.Proposals
 	c.pass(21 * time.Hour)
-	if st := c.stateOf(prod); st.Entries != 1 || len((*c.feeds.Load())[prod].recs) > 4 {
+	if st := c.stateOf(); st.Entries != 1 || len((*c.feeds.Load())[prod].recs) > 4 {
 		t.Errorf("after the tokens expired: %+v in %d records", st, len((*c.feeds.Load())[prod].recs))
 	}
 	t.Logf("collecting a full feed took %d proposals", c.store.Proposals-proposals)
@@ -133,7 +133,7 @@ func TestLongestEntriesFitAProposal(t *testing.T) {
 		t.Errorf("%d proposals signed them", n)
 	}
 	c.pass(2 * time.Hour)
-	if st := c.stateOf(prod); st.Entries != 0 {
+	if st := c.stateOf(); st.Entries != 0 {
 		t.Errorf("state = %+v", st)
 	}
 }
@@ -150,7 +150,7 @@ func TestManyRevokedNodesAtOnce(t *testing.T) {
 	}
 	c.commit(ops...)
 	c.pass(time.Second)
-	if st := c.stateOf(prod); st.Entries != nodes || c.log.count("level=WARN") != 0 {
+	if st := c.stateOf(); st.Entries != nodes || c.log.count("level=WARN") != 0 {
 		t.Errorf("%d certificates are revoked, want %d: %s", st.Entries, nodes, c.log.b.String())
 	}
 	if got := len(c.audits("credential.revoked")); got != nodes {

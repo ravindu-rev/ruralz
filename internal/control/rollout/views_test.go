@@ -490,7 +490,7 @@ func TestImpacts(t *testing.T) {
 	approve := func(want controlstore.Digest) string {
 		t.Helper()
 		w.until("awaiting approval", time.Minute, w.moved("prod", fleet.PromotionAwaitingApproval))
-		p := w.newest("prod")
+		p := w.newest()
 		if p.Digest != want {
 			t.Fatalf("the promotion is of %s, want %s", p.Digest, want)
 		}
@@ -519,8 +519,8 @@ func TestImpacts(t *testing.T) {
 
 	b := w.build("prod", commit("b"), "content b")
 	w.compiler.impacts[b] = Impact{Classes: schemaidx.ImpactSecurity, CapabilityGrant: true}
-	w.until("awaiting approval", time.Minute, func() bool { return w.newest("prod").Digest == b })
-	second := w.newest("prod").ID
+	w.until("awaiting approval", time.Minute, func() bool { return w.newest().Digest == b })
+	second := w.newest().ID
 	want = []ClusterImpact{{Cluster: "eu", From: a, Impact: w.compiler.impacts[b]}, {Cluster: "us", From: a, Impact: w.compiler.impacts[b]}}
 	calls := w.compiler.calls
 	for range 3 {

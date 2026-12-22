@@ -408,14 +408,14 @@ func settingsOf(cfg *config.Config, r config.Repository) string {
 // resign signs the recorded Revisions again when the online key is another
 // one than the pass before saw, the first pass of a term included.
 func (t *term) resign(ctx context.Context, key string) error {
-	switch {
-	case key == "":
+	switch key {
+	case "":
 		if !t.keyless {
 			t.c.log.WarnContext(ctx, "no Revision is built until an accepted anchor set lists the online key", slog.String(catalog.KeyCode, builder.CodeKey))
 		}
 		t.signer, t.keyless = "", true
 		return nil
-	case key == t.signer:
+	case t.signer:
 		return nil
 	}
 	if _, err := t.c.o.Builder.Resign(ctx); err != nil {

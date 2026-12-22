@@ -520,12 +520,11 @@ func CertificateItem(issuer []byte, serial *big.Int, notAfter time.Time) (Item, 
 	return i, i.Validate()
 }
 
-// digest returns the raw digest of an api-key item's hash.
-func digest(hash string) (d [32]byte, ok bool) {
-	h, found := strings.CutPrefix(hash, "sha256:")
-	if !found || len(h) != 2*len(d) {
-		return d, false
+// digest returns the raw digest of the hash of an api-key item that is
+// valid.
+func digest(hash string) (d [32]byte) {
+	if h := strings.TrimPrefix(hash, "sha256:"); len(h) == 2*len(d) {
+		_, _ = hex.Decode(d[:], []byte(h))
 	}
-	_, err := hex.Decode(d[:], []byte(h))
-	return d, err == nil
+	return d
 }

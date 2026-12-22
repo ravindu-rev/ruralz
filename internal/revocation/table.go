@@ -70,7 +70,7 @@ func entryOf(i Item) entry {
 	case TypeKey:
 		e.kind, e.id = kindKey, i.KID
 	case TypeAPIKey:
-		d, _ := digest(i.Hash)
+		d := digest(i.Hash)
 		e.kind, e.id = kindAPIKey, string(d[:])
 	case TypeBasic:
 		e.kind, e.id = kindUser, i.Username
@@ -338,7 +338,7 @@ func (b bloom) clone() bloom { return bloom{words: append([]uint64(nil), b.words
 func (b bloom) add(h uint64) {
 	step := h>>32 | 1
 	for range filterProbes {
-		bit := h & uint64(len(b.words)*64-1)
+		bit := h & uint64(len(b.words)*64-1) //nolint:gosec // G115: a filter has at least filterMinWords words.
 		b.words[bit>>6] |= 1 << (bit & 63)
 		h += step
 	}
@@ -348,7 +348,7 @@ func (b bloom) add(h uint64) {
 func (b bloom) has(h uint64) bool {
 	step := h>>32 | 1
 	for range filterProbes {
-		bit := h & uint64(len(b.words)*64-1)
+		bit := h & uint64(len(b.words)*64-1) //nolint:gosec // G115: a filter has at least filterMinWords words.
 		if b.words[bit>>6]&(1<<(bit&63)) == 0 {
 			return false
 		}

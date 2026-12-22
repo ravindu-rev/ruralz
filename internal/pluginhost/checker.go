@@ -74,7 +74,7 @@ func (c Checker) Check(ctx context.Context, plugins []hub.PluginCheck) ([]hub.Pl
 	}
 	// NewEngine probes wazero's compiler once with a context of its own:
 	// the probe serves the Engine, not this check.
-	e := NewEngine(Options{Clock: c.Clock, Logger: c.Logger, Rand: c.Rand, Source: src}) //nolint:contextcheck // the compiler probe is the Engine's, not the check's
+	e := NewEngine(Options{Clock: c.Clock, Logger: c.Logger, Rand: c.Rand, Source: src})
 	defer e.closeAll(context.WithoutCancel(ctx))
 	var out []hub.PluginFinding
 	counted := map[revision.Digest]bool{}

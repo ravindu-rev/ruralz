@@ -93,7 +93,7 @@ func (t *Term) count(ctx context.Context, cluster string) error {
 		c.put(fleet.BucketQualifications, key, qualification{NodeID: n.NodeID, Cluster: cluster, At: t.now}, index)
 		qualified[n.NodeID] = true
 	}
-	t.publish(c, cluster, uint32(min(len(qualified), math.MaxUint32)), able, steady) //nolint:gosec // G115: bounded by the min.
+	t.publish(c, cluster, uint32(min(len(qualified), math.MaxUint32)), able, steady)
 	return c.commit(ctx)
 }
 
@@ -165,5 +165,5 @@ func (t *Term) climb(cluster string, current, goal uint32) uint32 {
 		delete(t.rising, cluster)
 		return goal
 	}
-	return max(current, uint32(reached)) //nolint:gosec // G115: below goal.
+	return max(current, uint32(reached))
 }

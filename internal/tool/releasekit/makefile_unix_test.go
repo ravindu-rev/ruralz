@@ -141,9 +141,9 @@ func (f *makeFixture) make(ok bool, env []string, args ...string) (commands []st
 	return commands, string(out)
 }
 
-// except returns the commands without those that start with a prefix.
-func except(commands []string, prefix string) []string {
-	return slices.DeleteFunc(slices.Clone(commands), func(c string) bool { return strings.HasPrefix(c, prefix) })
+// notBuilds returns the commands without the builds of the Go binaries.
+func notBuilds(commands []string) []string {
+	return slices.DeleteFunc(slices.Clone(commands), func(c string) bool { return strings.HasPrefix(c, "go build ") })
 }
 
 // wantCommands compares the commands of a recipe, in order.
@@ -193,7 +193,7 @@ func TestMakeReleaseImage(t *testing.T) {
 	const notices = "go run ./internal/tool/depgate -notices dist/notices"
 	t.Run("dry run", func(t *testing.T) {
 		got, out := f.make(true, nil, "release-dry-run", "RELEASE_PART=image")
-		wantCommands(t, except(got, "go build "), []string{
+		wantCommands(t, notBuilds(got), []string{
 			notices,
 			build("ruralzd", ""), "go run ./internal/tool/releasekit image -dir dist/image/ruralzd",
 			build("ruralz-control", ""), "go run ./internal/tool/releasekit image -dir dist/image/ruralz-control",
@@ -223,14 +223,14 @@ func TestMakeReleaseImage(t *testing.T) {
 				"docker buildx imagetools inspect ghcr.io/ravindu-rev/" + name + "@sha256:" + name,
 			}
 		}
-		wantCommands(t, except(got, "go build "), slices.Concat([]string{notices}, image("ruralzd"), image("ruralz-control"), []string{
+		wantCommands(t, notBuilds(got), slices.Concat([]string{notices}, image("ruralzd"), image("ruralz-control"), []string{
 			"cosign sign --yes ghcr.io/ravindu-rev/ruralzd@sha256:ruralzd",
 			"cosign sign --yes ghcr.io/ravindu-rev/ruralz-control@sha256:ruralz-control",
 		}))
 	})
 	t.Run("without Docker", func(t *testing.T) {
 		got, out := f.make(true, []string{"NO_DOCKER=1"}, "release-dry-run", "RELEASE_PART=image")
-		wantCommands(t, except(got, "go build "), []string{notices})
+		wantCommands(t, notBuilds(got), []string{notices})
 		if _, err := os.Stat(filepath.Join(f.root, "dist", "image")); err == nil || !strings.Contains(out, "release-dry-run: skip the images") {
 			t.Errorf("a dry run without Docker leaves dist/image, or does not say it skips: %s", out)
 		}
@@ -258,7 +258,7 @@ func TestMakeReleaseConsole(t *testing.T) {
 	f.commitAll()
 
 	got, _ := f.make(true, docker, image...)
-	wantCommands(t, except(got, "go build "), []string{
+	wantCommands(t, notBuilds(got), []string{
 		"make console", "pnpm --dir console licenses list --prod --json",
 		"go run ./internal/tool/depgate -notices dist/notices -pnpm dist/console-licenses.json",
 	})

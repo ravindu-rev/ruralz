@@ -234,10 +234,10 @@ func (s *Server) Answer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	dir, command, _ := cutLast(r.URL.Path)
+	dir, command := cutLast(r.URL.Path)
 	advertise := false
 	if command == "refs" {
-		dir, _, _ = cutLast(dir)
+		dir, _ = cutLast(dir)
 		command, advertise = r.URL.Query().Get("service"), true
 	}
 	repo, ok := s.repo(dir)
@@ -264,13 +264,13 @@ func (s *Server) Answer(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(out.Bytes())
 }
 
-// cutLast cuts p before its last slash.
-func cutLast(p string) (before, after string, ok bool) {
+// cutLast cuts p before its last slash; without one, nothing comes after.
+func cutLast(p string) (before, after string) {
 	i := strings.LastIndexByte(p, '/')
 	if i < 0 {
-		return p, "", false
+		return p, ""
 	}
-	return p[:i], p[i+1:], true
+	return p[:i], p[i+1:]
 }
 
 // serveSSH accepts SSH connections.

@@ -342,7 +342,7 @@ func TestBaselines(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, a := servedWorld(t, 40, baked(10, 5*time.Minute))
-			w.all("eu", a, fault{errors: test.before})
+			w.all(a, fault{errors: test.before})
 			if test.restarted {
 				for _, n := range w.of("eu") {
 					n.rps = 1
@@ -355,7 +355,7 @@ func TestBaselines(t *testing.T) {
 				}
 			}
 			b := w.build("prod", commit("b"), "content b")
-			w.all("eu", b, fault{errors: test.after})
+			w.all(b, fault{errors: test.after})
 			w.until("ended", time.Hour, func() bool { return w.last("eu").Digest == b && w.last("eu").State.Terminal() })
 			r := w.last("eu")
 			if r.State != test.want || r.Baseline.From != test.from {

@@ -613,7 +613,7 @@ func TestZoneShare(t *testing.T) {
 		want := intstr.FromInt(share)
 		equal(t, fmt.Sprintf("%d Nodes: maxUnavailable of the StatefulSet", minimum), get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.UpdateStrategy.RollingUpdate.MaxUnavailable, &want)
 		equal(t, fmt.Sprintf("%d Nodes: maxUnavailable of the PodDisruptionBudget", minimum), get[*policyv1.PodDisruptionBudget](t, m, release+"-nodes").Spec.MaxUnavailable, &want)
-		equal(t, fmt.Sprintf("%d Nodes: scale-down", minimum), get[*autoscalingv2.HorizontalPodAutoscaler](t, m, release+"-nodes").Spec.Behavior.ScaleDown.Policies[0].Value, int32(share))
+		equal(t, fmt.Sprintf("%d Nodes: scale-down", minimum), get[*autoscalingv2.HorizontalPodAutoscaler](t, m, release+"-nodes").Spec.Behavior.ScaleDown.Policies[0].Value, int32(share)) //nolint:gosec // G115: a few Nodes.
 	}
 }
 
@@ -826,7 +826,7 @@ func TestUpgradeReplacesNoPodByItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, []byte(strings.ReplaceAll(string(b), "0.0.0-dev", "9.9.9")), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(strings.ReplaceAll(string(b), "0.0.0-dev", "9.9.9")), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
 	tags := []string{"--set", "control.image.tag=1.0.0,nodes.image.tag=1.0.0"}

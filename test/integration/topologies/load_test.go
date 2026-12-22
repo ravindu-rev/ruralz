@@ -124,7 +124,7 @@ func (l *load) stop(t *testing.T) {
 	t.Helper()
 	stats := l.end(t)
 	for o, n := range stats.Outcomes {
-		if o := loadgen.Outcome(o); n > 0 && o != loadgen.Success && o != loadgen.Canceled { //nolint:gosec // G115: an index of the outcomes.
+		if o := loadgen.Outcome(o); n > 0 && o != loadgen.Success && o != loadgen.Canceled {
 			t.Errorf("%d of %d requests ended with %s: statuses %v, codes %v", n, stats.Offered, o, stats.Statuses, stats.Codes)
 		}
 	}

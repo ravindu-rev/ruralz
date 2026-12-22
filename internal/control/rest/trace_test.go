@@ -380,7 +380,7 @@ func TestUnansweredRequests(t *testing.T) {
 						aborted = true
 					}
 				}()
-				r.ServeHTTP(w, asked(t, http.MethodGet, path, eve, http.NoBody).WithContext(ctx))
+				r.ServeHTTP(w, asked(t, http.MethodGet, path, eve, http.NoBody).WithContext(ctx)) //nolint:contextcheck // WithContext gives the request the case's.
 				return false
 			}()
 			if aborted != tc.aborts {

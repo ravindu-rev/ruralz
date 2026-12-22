@@ -103,7 +103,7 @@ func TestEditorReads(t *testing.T) {
 		}
 	}
 	// Asking for an object of another kind is no sign of a damaged disk.
-	if _, now, _ := r.stateOf(r.cfg.Git.Repository); now.failure != "" || r.branches[r.cfg.Git.Repository].repo.damaged.Load() {
+	if _, now := r.stateOf(r.cfg.Git.Repository); now.failure != "" || r.branches[r.cfg.Git.Repository].repo.damaged.Load() {
 		t.Error("a request marked the repository as damaged")
 	}
 	// A branch no fetch has reached says so.

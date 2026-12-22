@@ -80,7 +80,7 @@ func (c *client) query(ctx context.Context, promql string) (float64, error) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	if s.TokenFile != "" {
-		token, err := os.ReadFile(s.TokenFile) //nolint:gosec // G304: the path the process configuration names.
+		token, err := os.ReadFile(s.TokenFile)
 		if err != nil {
 			return 0, fmt.Errorf("metrics.prometheus.tokenFile: %w", err)
 		}

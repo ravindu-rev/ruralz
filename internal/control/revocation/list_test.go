@@ -152,7 +152,7 @@ func TestJSONForms(t *testing.T) {
 	}{
 		{"an entry that expires", e, `{"id":"prod-eu.1798970400001","cluster":"prod-eu","sequence":1798970400001,"item":{"type":"jwt","issuer":"https://idp.example","jti":"a","exp":"2027-01-04T11:00:00Z"},"reason":"leaked","createdAt":"2027-01-04T10:00:00Z","createdBy":{"kind":"user","name":"sec"},"expiresAt":"2027-01-04T11:01:00Z"}`},
 		{"an entry that does not", forever, `{"id":"prod-eu.1798970400002","cluster":"prod-eu","sequence":1798970400002,"item":{"type":"basic","username":"alice"},"reason":"leaked","createdAt":"2027-01-04T10:00:00Z","createdBy":{"kind":"user","name":"sec"}}`},
-		{"a state", c.stateOf(prod), `{"cluster":"prod-eu","sequence":1798970400002,"markIssuedAt":"2027-01-04T10:00:00.002Z","markAgeSeconds":0,"entries":2,"byType":{"basic":1,"jwt":1},"cap":100000,"reservedKeys":1000,"keysServed":[]}`},
+		{"a state", c.stateOf(), `{"cluster":"prod-eu","sequence":1798970400002,"markIssuedAt":"2027-01-04T10:00:00.002Z","markAgeSeconds":0,"entries":2,"byType":{"basic":1,"jwt":1},"cap":100000,"reservedKeys":1000,"keysServed":[]}`},
 	} {
 		b, err := json.Marshal(tt.v)
 		if err != nil {

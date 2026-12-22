@@ -179,7 +179,7 @@ func TestCredentialHidesToken(t *testing.T) {
 		}
 		var log bytes.Buffer
 		slog.New(slog.NewJSONHandler(&log, nil)).LogAttrs(t.Context(), slog.LevelInfo, "credential", slog.Any("credential", c))
-		inJSON, err := json.Marshal(c)
+		inJSON, err := json.Marshal(c) //nolint:staticcheck // SA9005: that it holds nothing is what the test checks.
 		if err != nil {
 			t.Fatal(err)
 		}

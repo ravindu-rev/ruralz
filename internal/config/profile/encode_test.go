@@ -218,8 +218,19 @@ func TestEncodeYAML11(t *testing.T) {
 		in     string
 		quoted bool
 	}{
-		{"y", true}, {"Y", true}, {"yes", true}, {"YES", true}, {"n", true}, {"No", true}, {"on", true}, {"Off", true},
-		{"yesterday", false}, {"one", false}, {"o", false}, {"office", false}, {"name", false},
+		{"y", true},
+		{"Y", true},
+		{"yes", true},
+		{"YES", true},
+		{"n", true},
+		{"No", true},
+		{"on", true},
+		{"Off", true},
+		{"yesterday", false},
+		{"one", false},
+		{"o", false},
+		{"office", false},
+		{"name", false},
 	} {
 		n := &tree.Node{Kind: tree.KindMap, Members: []tree.Member{{Key: tt.in, Value: &tree.Node{Kind: tree.KindString, Text: tt.in}}}}
 		want := tt.in + ": " + tt.in + "\n"

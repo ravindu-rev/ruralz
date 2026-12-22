@@ -211,9 +211,10 @@ func (r *gitRig) await(t *testing.T, what string, cond func(controlstore.View) b
 	}
 }
 
-// built waits for an Environment's build of a commit.
-func (r *gitRig) built(t *testing.T, environment, commit string) fleet.Build {
+// built waits for the build of a commit for Environment prod.
+func (r *gitRig) built(t *testing.T, commit string) fleet.Build {
 	t.Helper()
+	const environment = "prod"
 	var out fleet.Build
 	r.await(t, "a build of "+environment+" at "+commit, func(v controlstore.View) bool {
 		builds, err := fleet.Builds(v, environment)
@@ -449,7 +450,7 @@ func TestChanges(t *testing.T) {
 	r := newGitRig(t)
 	first := r.commit(t, "first", shopBundle(map[string]string{"logo.bin": "\xff\x00"}))
 	r.lead(t)
-	built := r.built(t, "prod", first)
+	built := r.built(t, first)
 	editor, viewer, other := r.token(t, "eve", access.RoleEditor, "prod"), r.token(t, "vic", access.RoleViewer, "prod"), r.token(t, "dan", access.RoleEditor, "dev")
 
 	var files bundleFiles
@@ -544,7 +545,7 @@ func TestChanges(t *testing.T) {
 	// A file that changed on the branch since is a conflict.
 	second := r.commit(t, "second", map[string]string{"routes.yaml": routeDoc + "# two\n"})
 	r.hook(t)
-	r.built(t, "prod", second)
+	r.built(t, second)
 	if a := r.post(t, "/api/v1/changes", editor, submit); a.status != http.StatusConflict || a.Code != "RZ-CP-012" {
 		t.Errorf("a conflicting change answers %d %s", a.status, a.body)
 	}
@@ -576,7 +577,7 @@ func TestGitHook(t *testing.T) {
 	r := newGitRig(t)
 	first := r.commit(t, "first", shopBundle(nil))
 	r.lead(t)
-	r.built(t, "prod", first)
+	r.built(t, first)
 	second := r.commit(t, "second", shopBundle(map[string]string{"routes.yaml": strings.Replace(routeDoc, "/orders", "/v2", 1)}))
 	for name, header := range map[string]map[string]string{
 		"unsigned":        nil,
@@ -588,7 +589,7 @@ func TestGitHook(t *testing.T) {
 		}
 	}
 	r.hook(t)
-	r.built(t, "prod", second)
+	r.built(t, second)
 	// The limit is per address, whatever port each connection has.
 	refused := 0
 	for i := range 40 {
@@ -616,7 +617,7 @@ func TestListSources(t *testing.T) {
 		t.Errorf("before the first fetch sources.list answers %+v", got)
 	}
 	r.lead(t)
-	r.built(t, "prod", first)
+	r.built(t, first)
 	r.send(t, http.MethodGet, "/api/v1/sources", viewer, nil, nil).into(t, http.StatusOK, &got)
 	if len(got.Git) != 1 || got.Git[0].URL != r.remote.URL("shop") || got.Git[0].Branch != "main" || !got.Git[0].Control || got.Git[0].Commit != first || got.Git[0].Code != "" ||
 		len(got.Git[0].Bundles) != 1 || got.Git[0].Bundles[0].Directory != "bundle" || !slices.Equal(got.Git[0].Bundles[0].Environments, []string{"dev", "prod"}) {

@@ -15,7 +15,7 @@ import (
 )
 
 // secretText is the base64 text of sample's secret.
-const secretText = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+const secretText = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=" //nolint:gosec // G101: a made-up secret.
 
 // sample is a well-formed token.
 func sample() Token {

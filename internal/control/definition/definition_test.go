@@ -144,10 +144,11 @@ func (r *rig) audits(t *testing.T) []string {
 // objects names the CRD source of Environments and Clusters.
 const objects = "the Environment and Cluster objects"
 
-// built records a build of an Environment as its definition now has it,
+// built records a build of Environment prod as its definition now has it,
 // changed by change.
-func (r *rig) built(t *testing.T, name, id string, change func(*fleet.Build)) {
+func (r *rig) built(t *testing.T, id string, change func(*fleet.Build)) {
 	t.Helper()
+	const name = "prod"
 	b := fleet.Build{ID: id, Environment: name, Source: fleet.Source{Kind: fleet.SourceGit}, Digest: controlstore.Sum([]byte("r" + id))}
 	r.view(t, func(v controlstore.View) error {
 		e, _, _, err := fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, name)
@@ -396,22 +397,22 @@ func TestInputAuthors(t *testing.T) {
 	if got := authors("prod") + ", " + authors("staging"); got != "mallory alice, alice" {
 		t.Errorf("before a build: %q, want everyone who changed each", got)
 	}
-	r.built(t, "prod", "1", func(b *fleet.Build) { b.Code, b.Digest = "RZ-CFG-006", controlstore.Digest{} })
+	r.built(t, "1", func(b *fleet.Build) { b.Code, b.Digest = "RZ-CFG-006", controlstore.Digest{} })
 	r.must(t, by("c3", "bob", variable("prod", "3")))
 	if got := authors("prod"); got != "bob mallory alice" {
 		t.Errorf("after a failed build: %q, want everyone", got)
 	}
-	r.built(t, "prod", "2", func(b *fleet.Build) { b.Source.Kind = fleet.SourcePush })
+	r.built(t, "2", func(b *fleet.Build) { b.Source.Kind = fleet.SourcePush })
 	r.must(t, by("c3a", "frank", variable("prod", "3a")))
 	if got := authors("prod"); got != "frank bob mallory alice" {
 		t.Errorf("after a push: %q, want everyone, as the source has yet to build", got)
 	}
-	r.built(t, "prod", "3", func(b *fleet.Build) { b.Inputs = controlstore.Sum([]byte("what it was before")) })
+	r.built(t, "3", func(b *fleet.Build) { b.Inputs = controlstore.Sum([]byte("what it was before")) })
 	r.must(t, by("c3b", "grace", variable("prod", "3b")))
 	if got := authors("prod"); got != "grace frank bob mallory alice" {
 		t.Errorf("after a build that began before the change: %q, want everyone", got)
 	}
-	r.built(t, "prod", "4", nil)
+	r.built(t, "4", nil)
 	r.must(t, by("c4", "carol", variable("prod", "4")))
 	if got := authors("prod"); got != "carol" {
 		t.Errorf("after a Revision: %q, want the author of the change since", got)
@@ -430,7 +431,7 @@ func TestInputAuthors(t *testing.T) {
 		t.Errorf("a new overlay: %q, want its author and those of the variables no Revision has", got)
 	}
 	r.end(t, ps[0], fleet.PromotionRejected)
-	r.built(t, "prod", "5", nil)
+	r.built(t, "5", nil)
 	if again := r.must(t, by("c5", "dave", func(s Set) {
 		dropApproval(s)
 		variable("prod", "4")(s)
@@ -493,7 +494,7 @@ func TestOverlayPositions(t *testing.T) {
 
 	// Once a Revision is recorded, whoever changed the inputs before is an
 	// author of the next one no more, wherever the lines go.
-	r.built(t, "prod", "1", nil)
+	r.built(t, "1", nil)
 	r.must(t, at("c3", set(10, same)))
 	if named("moved after a Revision", 10, "c1"); len(record().Authors) != 0 {
 		t.Errorf("the record is by %+v, want nobody", record().Authors)

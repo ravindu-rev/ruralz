@@ -69,7 +69,8 @@ func TestRestoreHoldOfAFirstServe(t *testing.T) {
 	confirm := func() (out struct {
 		Confirmed bool        `json:"confirmed"`
 		Hold      *holdAnswer `json:"hold"`
-	}) {
+	},
+	) {
 		t.Helper()
 		h.nextStep()
 		rep := b.c.call(http.MethodPost, "/api/v1/control-store/confirm", nil, with(auth, rest.HeaderTOTP, h.totpFor(t, b.adminURI)))

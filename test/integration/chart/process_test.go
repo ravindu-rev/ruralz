@@ -438,7 +438,7 @@ func TestNodePod(t *testing.T) {
 		t.Fatal(err)
 	}
 	upstream := &http.Server{ReadHeaderTimeout: limit, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "hello from "+r.URL.Path)
+		_, _ = io.WriteString(w, "hello from "+r.URL.Path) //nolint:gosec // G705: no browser reads it.
 	})}
 	go func() { _ = upstream.Serve(ln) }()
 	defer func() { _ = upstream.Close() }()

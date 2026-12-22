@@ -266,7 +266,7 @@ func (s *Service) Stream(ctx context.Context, p controlstream.Peer, conn control
 	if s.retired.Load() {
 		return errcode.Wrap(controlstream.CodeNoLeader, errRetired)
 	}
-	if after, ok := s.opens.take(controlstream.RedialCap); !ok {
+	if after, ok := s.opens.take(); !ok {
 		s.met.shed()
 		if after == 0 {
 			return errcode.Errorf(controlstream.CodeShed, "the replica takes no more new streams now; try again later")
@@ -437,7 +437,7 @@ func (x *session) run(ctx context.Context) error {
 		now := x.s.clk.Now()
 		x.due = time.Time{}
 		for _, item := range items {
-			if err := x.handle(ctx, item, now); err != nil {
+			if err := x.handle(item, now); err != nil {
 				return err
 			}
 		}
@@ -479,7 +479,7 @@ func (x *session) run(ctx context.Context) error {
 }
 
 // handle handles one message of the Node.
-func (x *session) handle(ctx context.Context, item any, now time.Time) error {
+func (x *session) handle(item any, now time.Time) error {
 	switch m := item.(type) {
 	case ackMsg:
 		if x.feed.answers(m.nonce) {

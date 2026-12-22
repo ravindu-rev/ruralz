@@ -44,12 +44,12 @@ func (w *world) both(ref string) (staging, prod controlstore.Digest) {
 	return w.build("staging", commit(ref), "staging "+ref), w.build("prod", commit(ref), "prod "+ref)
 }
 
-// newest returns an Environment's newest promotion.
-func (w *world) newest(env string) fleet.Promotion {
+// newest returns the newest promotion of Environment prod.
+func (w *world) newest() fleet.Promotion {
 	w.t.Helper()
-	all := w.promotions(env)
+	all := w.promotions("prod")
 	if len(all) == 0 {
-		w.t.Fatalf("Environment %s has no promotion\n%s", env, w.describe())
+		w.t.Fatalf("Environment prod has no promotion\n%s", w.describe())
 	}
 	return all[len(all)-1]
 }
@@ -98,7 +98,7 @@ func TestPromotionMovesACommit(t *testing.T) {
 	if staging == prod {
 		t.Fatal("both Environments built the same Revision, so the test shows nothing")
 	}
-	if p := w.newest("prod"); p.Source.Ref != "a" || p.Digest != prod {
+	if p := w.newest(); p.Source.Ref != "a" || p.Digest != prod {
 		t.Errorf("the promotion is %+v, want commit a as %s", p, prod)
 	}
 }
@@ -148,7 +148,7 @@ func TestRequiredApproval(t *testing.T) {
 			w.join("eu", 3)
 			d := w.build("prod", test.source, "content a")
 			w.until("awaiting approval", time.Minute, w.moved("prod", fleet.PromotionAwaitingApproval))
-			p := w.newest("prod")
+			p := w.newest()
 			if p.Needs != test.needs {
 				t.Fatalf("the promotion needs %d approvals, want %d", p.Needs, test.needs)
 			}
@@ -166,7 +166,7 @@ func TestRequiredApproval(t *testing.T) {
 			}
 			for i, user := range test.approvers {
 				w.pass(30 * time.Second)
-				if got := w.newest("prod"); got.State != fleet.PromotionAwaitingApproval || len(w.rollouts("eu")) != 0 {
+				if got := w.newest(); got.State != fleet.PromotionAwaitingApproval || len(w.rollouts("eu")) != 0 {
 					t.Fatalf("with %d approvals the promotion is %s", i, got.State)
 				}
 				for range 2 {
@@ -182,7 +182,7 @@ func TestRequiredApproval(t *testing.T) {
 			}
 			w.until("complete", 2*time.Minute, w.is("eu", d, fleet.RolloutComplete))
 			w.until("ended", time.Minute, w.moved("prod", fleet.PromotionComplete))
-			if got := w.newest("prod"); len(got.Approvals) != test.needs || got.ID != p.ID {
+			if got := w.newest(); len(got.Approvals) != test.needs || got.ID != p.ID {
 				t.Errorf("the promotion is %+v", got)
 			}
 			if got := w.entries("approved by bob, 1 of "); len(got) != 1 || got[0].Actor.Name != "bob" || !slices.Equal(got[0].Digests, []string{d.String()}) {
@@ -236,14 +236,14 @@ func TestChangeWhereverItIsRead(t *testing.T) {
 				return
 			}
 			w.until("awaiting approval", 5*time.Minute, w.moved("prod", fleet.PromotionAwaitingApproval))
-			p := w.newest("prod")
+			p := w.newest()
 			for _, user := range test.authors {
 				if _, err := w.e.ApprovePromotion(t.Context(), p.ID, d, operator(user)); codeOf(err) != access.CodeDenied {
 					t.Errorf("%s, an author, approves: %v", user, err)
 				}
 			}
 			for _, user := range []string{"carol", "dave"} {
-				if w.newest("prod").State == fleet.PromotionAwaitingApproval {
+				if w.newest().State == fleet.PromotionAwaitingApproval {
 					if _, err := w.e.ApprovePromotion(t.Context(), p.ID, d, operator(user)); err != nil {
 						t.Fatalf("%s, no author, may not approve: %v", user, err)
 					}
@@ -263,7 +263,7 @@ func TestNewerChangeReplacesAnUnapprovedOne(t *testing.T) {
 	w.join("eu", 3)
 	a := w.build("prod", commit("a"), "content a")
 	w.until("awaiting approval", time.Minute, w.moved("prod", fleet.PromotionAwaitingApproval))
-	old := w.newest("prod")
+	old := w.newest()
 	b := w.build("prod", commit("b"), "content b")
 	w.until("replaced", time.Minute, func() bool { return len(w.promotions("prod")) == 2 })
 	ps := w.promotions("prod")
@@ -331,7 +331,7 @@ func TestStoppedPromotion(t *testing.T) {
 					return
 				}
 				w.until("awaiting approval", 5*time.Minute, w.moved("prod", fleet.PromotionAwaitingApproval))
-				p := w.newest("prod")
+				p := w.newest()
 				if _, err := w.e.ApprovePromotion(t.Context(), p.ID, p.Digest, operator(user)); err != nil {
 					t.Fatal(err)
 				}
@@ -347,7 +347,7 @@ func TestStoppedPromotion(t *testing.T) {
 			approve("bob")
 			w.until("stopped", 10*time.Minute, w.moved("prod", fleet.PromotionStopped))
 			w.pass(2 * time.Minute)
-			p := w.newest("prod")
+			p := w.newest()
 			if want := "rollout " + w.last("eu").ID + " of Cluster eu is rolled-back"; !strings.Contains(p.Reason, want) {
 				t.Errorf("the promotion stopped for %q, want %q", p.Reason, want)
 			}
@@ -410,9 +410,9 @@ func TestNewerChangeAfterAStop(t *testing.T) {
 	}
 	w.compiler.codes[b] = []string{"RZ-CFG-045"}
 	w.until("stopped", 10*time.Minute, w.moved("prod", fleet.PromotionStopped))
-	stopped := w.newest("prod")
+	stopped := w.newest()
 	_, c := w.both("c")
-	w.until("complete", 10*time.Minute, func() bool { return w.newest("prod").Digest == c && w.newest("prod").State == fleet.PromotionComplete })
+	w.until("complete", 10*time.Minute, func() bool { return w.newest().Digest == c && w.newest().State == fleet.PromotionComplete })
 	if w.running("ap", c) != 3 || w.running("eu", c) != 3 {
 		t.Errorf("%d and %d Nodes run the newer change", w.running("ap", c), w.running("eu", c))
 	}
@@ -462,7 +462,7 @@ func TestRevisionServedAlready(t *testing.T) {
 	w.environment("prod", after("", true))
 	w.build("prod", commit("b"), "content a")
 	w.until("two promotions", time.Minute, func() bool { return len(w.promotions("prod")) == 2 })
-	if p := w.newest("prod"); p.State != fleet.PromotionComplete || p.Source.Ref != "b" || p.Digest != a || !strings.Contains(p.Reason, "serves its Revision already") {
+	if p := w.newest(); p.State != fleet.PromotionComplete || p.Source.Ref != "b" || p.Digest != a || !strings.Contains(p.Reason, "serves its Revision already") {
 		t.Errorf("the promotion is %+v", p)
 	}
 	w.pass(time.Minute)
@@ -515,7 +515,7 @@ func TestEnvironmentWithoutClusters(t *testing.T) {
 	w.environment("prod", nil)
 	a := w.build("prod", commit("a"), "content a")
 	w.pass(time.Minute)
-	if p := w.newest("prod"); p.State != fleet.PromotionQueued || p.Reason != "Environment prod has no Cluster" {
+	if p := w.newest(); p.State != fleet.PromotionQueued || p.Reason != "Environment prod has no Cluster" {
 		t.Fatalf("the promotion is %+v", p)
 	}
 	w.cluster("eu", "prod", nil)
@@ -539,7 +539,7 @@ func TestDeletedEnvironment(t *testing.T) {
 			w.until("there", time.Minute, w.moved("prod", state))
 			w.propose(nil, controlstore.Delete{Bucket: fleet.BucketEnvironments, Key: "prod"})
 			w.pass(30 * time.Second)
-			if p := w.newest("prod"); p.State != want || !strings.Contains(p.Reason, "not defined anymore") {
+			if p := w.newest(); p.State != want || !strings.Contains(p.Reason, "not defined anymore") {
 				t.Errorf("the promotion is %+v, want %s", p, want)
 			}
 		})
@@ -557,17 +557,17 @@ func TestGateAddedWhileQueued(t *testing.T) {
 	w.cluster("eu", "prod", nil)
 	w.join("eu", 2)
 	w.until("awaiting approval", time.Minute, w.moved("prod", fleet.PromotionAwaitingApproval))
-	if p := w.newest("prod"); p.Needs != 1 {
+	if p := w.newest(); p.Needs != 1 {
 		t.Fatalf("the promotion is %+v", p)
 	}
 	// A source it never went through is the other gate.
 	w.environment("staging", nil)
 	w.environment("prod", after("staging", true))
-	if _, err := w.e.ApprovePromotion(t.Context(), w.newest("prod").ID, a, operator("bob")); err != nil {
+	if _, err := w.e.ApprovePromotion(t.Context(), w.newest().ID, a, operator("bob")); err != nil {
 		t.Fatal(err)
 	}
 	w.pass(30 * time.Second)
-	p := w.newest("prod")
+	p := w.newest()
 	if p.State != fleet.PromotionQueued || !strings.HasPrefix(p.Reason, "RZ-CP-005: commit a of") || len(w.rollouts("eu")) != 0 {
 		t.Errorf("the promotion is %+v", p)
 	}
@@ -587,7 +587,7 @@ func TestRevertHoldsAPromotion(t *testing.T) {
 	w.until("canary", time.Minute, w.is("eu", a, fleet.RolloutCanary))
 	c := w.build("prod", commit("c"), "content c")
 	w.pass(time.Minute)
-	if p := w.newest("prod"); p.State != fleet.PromotionRunning || p.Reason != "RZ-CP-009: Cluster eu has the active Rollout "+r.ID {
+	if p := w.newest(); p.State != fleet.PromotionRunning || p.Reason != "RZ-CP-009: Cluster eu has the active Rollout "+r.ID {
 		t.Errorf("the promotion is %+v", p)
 	}
 	w.until("complete", 20*time.Minute, w.is("eu", c, fleet.RolloutComplete))
@@ -626,7 +626,7 @@ func TestPromotionWaitsForTheRestoreHold(t *testing.T) {
 	w.put(backup.BucketRecovery, backup.KeyHold, backup.Hold{Since: w.now(), Reason: backup.HoldReasonRestore})
 	b := w.build("prod", commit("b"), "content b")
 	w.pass(5 * time.Minute)
-	if p := w.newest("prod"); p.Digest != b || p.State != fleet.PromotionQueued || len(w.rollouts("eu")) != 1 || w.running("eu", a) != 3 {
+	if p := w.newest(); p.Digest != b || p.State != fleet.PromotionQueued || len(w.rollouts("eu")) != 1 || w.running("eu", a) != 3 {
 		t.Fatalf("in the hold the promotion is %+v and %d Rollouts ran", p, len(w.rollouts("eu")))
 	}
 	w.propose(nil, controlstore.Delete{Bucket: backup.BucketRecovery, Key: backup.KeyHold})
@@ -687,10 +687,10 @@ func TestDefinitionsPromotion(t *testing.T) {
 	}
 	// The gate it relaxed still holds the commit itself.
 	w.pass(time.Minute)
-	if q := w.newest("prod"); q.State != fleet.PromotionAwaitingApproval || len(w.rollouts("eu")) != 0 {
+	if q := w.newest(); q.State != fleet.PromotionAwaitingApproval || len(w.rollouts("eu")) != 0 {
 		t.Fatalf("the commit that relaxed its own gate is %s", q.State)
 	}
-	if _, err := w.e.ApprovePromotion(t.Context(), w.newest("prod").ID, d, operator("bob")); err != nil {
+	if _, err := w.e.ApprovePromotion(t.Context(), w.newest().ID, d, operator("bob")); err != nil {
 		t.Fatal(err)
 	}
 	w.until("complete", time.Minute, w.is("eu", d, fleet.RolloutComplete))
@@ -755,7 +755,7 @@ func TestRejectedPromotion(t *testing.T) {
 	w.join("eu", 2)
 	a := w.build("prod", commit("a"), "content a")
 	w.until("awaiting approval", time.Minute, w.moved("prod", fleet.PromotionAwaitingApproval))
-	p := w.newest("prod")
+	p := w.newest()
 	if _, err := w.e.RejectPromotion(t.Context(), p.ID, digest("another"), "", operator("bob")); codeOf(err) != CodeTransition {
 		t.Errorf("a promotion of another Revision is rejected: %v", err)
 	}
@@ -789,7 +789,7 @@ func TestSkewedPromotionGivesWay(t *testing.T) {
 	w, _ := servedWorld(t, 3, nil)
 	w.buildWith("prod", commit("b"), "content b", fleet.RevisionMeta{Levels: levels(2)})
 	w.pass(time.Minute)
-	if p := w.newest("prod"); p.State != fleet.PromotionRunning {
+	if p := w.newest(); p.State != fleet.PromotionRunning {
 		t.Fatalf("the promotion is %+v", p)
 	}
 	c := w.build("prod", commit("c"), "content c")
@@ -808,7 +808,7 @@ func TestDeletedRevision(t *testing.T) {
 	gone := controlstore.Sum([]byte("deleted"))
 	w.propose(nil, w.attempt(fleet.Build{Environment: "prod", Source: commit("b"), Digest: gone}))
 	w.pass(time.Minute)
-	if p := w.newest("prod"); p.Digest != a || p.State != fleet.PromotionComplete {
+	if p := w.newest(); p.Digest != a || p.State != fleet.PromotionComplete {
 		t.Errorf("the newest promotion is %+v, want that of the Revision that is recorded", p)
 	}
 
@@ -822,7 +822,7 @@ func TestDeletedRevision(t *testing.T) {
 		State: fleet.PromotionRunning, At: w.now(), StartedAt: w.now(), UpdatedAt: w.now(),
 	})
 	w.until("stopped", 10*time.Second, w.moved("prod", fleet.PromotionStopped))
-	if p := w.newest("prod"); p.ID != id || !strings.HasSuffix(p.Reason, "is not recorded anymore") {
+	if p := w.newest(); p.ID != id || !strings.HasSuffix(p.Reason, "is not recorded anymore") {
 		t.Errorf("the promotion under way is %+v", p)
 	}
 	if n := len(w.rollouts("eu")); n != 1 {

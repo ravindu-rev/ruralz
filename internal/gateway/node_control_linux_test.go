@@ -463,7 +463,7 @@ func (r *controlRig) revoke(n *testNode, st *mockcontrol.Stream, key *ecdsa.Priv
 	m := &controlv1.RevocationUpdate{Nonce: mockcontrol.Nonce(r.t)}
 	for i, item := range items {
 		m.Entries = append(m.Entries, controlstream.Signed(mockcontrol.Sign(r.t, key, signed.RevocationEntry{
-			Cluster: r.Cluster, StoreEpoch: set.StoreEpoch, Sequence: first + uint64(i), Item: json.RawMessage(item), //nolint:gosec // G115: an index of a few items.
+			Cluster: r.Cluster, StoreEpoch: set.StoreEpoch, Sequence: first + uint64(i), Item: json.RawMessage(item),
 		})))
 	}
 	m.HighWaterMark = controlstream.Signed(mockcontrol.Sign(r.t, key, signed.HighWaterMark{

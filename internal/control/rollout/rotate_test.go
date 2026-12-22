@@ -143,7 +143,7 @@ func TestPlannedRotation(t *testing.T) {
 	if e := w.entries("Cluster eu: its assignments signed again by the new online key"); len(e) != 1 || e[0].Action != audit.ActionRolloutChanged {
 		t.Errorf("the re-signed assignments are audited as %+v", e)
 	}
-	if n := len(w.quarantined("eu")); n != 0 {
+	if n := len(w.quarantined()); n != 0 {
 		t.Errorf("%d Nodes are quarantined after the rotation", n)
 	}
 }
@@ -288,7 +288,7 @@ func TestEmergencyRemoval(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, leader lost %t", name, lost), func(t *testing.T) {
 				w, a := servedWorld(t, 40, baked(10, time.Minute))
 				b := w.build("prod", commit("b"), "content b")
-				w.all("eu", b, stage.fault)
+				w.all(b, stage.fault)
 				w.until("at the stage", time.Hour, func() bool { return stage.at(w, b) })
 				id := w.last("eu").ID
 				if stage.act != nil {
@@ -326,8 +326,8 @@ func TestEmergencyRemoval(t *testing.T) {
 				if stage.want != fleet.RolloutComplete {
 					d = a
 				}
-				if r := w.last("eu"); r.State != stage.want || w.running("eu", d) != 40 || w.promotedDigest("eu") != d || len(w.quarantined("eu")) != 0 {
-					t.Errorf("the Rollout ended %s with %d Nodes on its Revision, %v quarantined\n%s", r.State, w.running("eu", d), w.quarantined("eu"), w.describe())
+				if r := w.last("eu"); r.State != stage.want || w.running("eu", d) != 40 || w.promotedDigest("eu") != d || len(w.quarantined()) != 0 {
+					t.Errorf("the Rollout ended %s with %d Nodes on its Revision, %v quarantined\n%s", r.State, w.running("eu", d), w.quarantined(), w.describe())
 				}
 				if n := len(w.rollouts("eu")); n != 2 {
 					t.Errorf("%d Rollouts ran, want 2", n)
@@ -479,10 +479,10 @@ func TestRestoreServesWhatNodesRun(t *testing.T) {
 			if r.Digest != b || r.State != fleet.RolloutComplete || r.Previous != a || r.Reason != "adopted: its Nodes ran it already" || r.NodeCount != 6 || r.Source.Ref != "b" {
 				t.Errorf("the adopted Rollout is %+v", r)
 			}
-			if w.running("eu", b) != 6 || w.promotedDigest("eu") != b || len(w.quarantined("eu")) != 0 {
+			if w.running("eu", b) != 6 || w.promotedDigest("eu") != b || len(w.quarantined()) != 0 {
 				t.Errorf("%d of 6 Nodes run what they did, %s is promoted", w.running("eu", b), w.promotedDigest("eu"))
 			}
-			if p := w.newest("prod"); p.Digest != b || p.State != fleet.PromotionComplete {
+			if p := w.newest(); p.Digest != b || p.State != fleet.PromotionComplete {
 				t.Errorf("the head's promotion is %+v, want complete without a Rollout", p)
 			}
 			if e := w.entries("adopted as complete, 6 Nodes ran its Revision already"); len(e) != 1 {
@@ -644,8 +644,8 @@ func TestRestoredRollout(t *testing.T) {
 				if test.want == fleet.RolloutRolledBack {
 					d = a
 				}
-				if r := w.last("eu"); r.ID != id || r.State != test.want || w.running("eu", d) != 40 || len(w.quarantined("eu")) != 0 {
-					t.Errorf("the restored Rollout is %s with %d Nodes on its Revision, %v quarantined\n%s", r.State, w.running("eu", d), w.quarantined("eu"), w.describe())
+				if r := w.last("eu"); r.ID != id || r.State != test.want || w.running("eu", d) != 40 || len(w.quarantined()) != 0 {
+					t.Errorf("the restored Rollout is %s with %d Nodes on its Revision, %v quarantined\n%s", r.State, w.running("eu", d), w.quarantined(), w.describe())
 				}
 			})
 		}
@@ -704,7 +704,7 @@ func TestRebuildFromGit(t *testing.T) {
 				if r := w.last("eu"); r.State != fleet.RolloutComplete || r.Reason != "adopted: its Nodes ran it already" || len(w.rollouts("eu")) != 1 || w.promotedDigest("eu") != d {
 					t.Errorf("the Rollout is %+v", r)
 				}
-				if p := w.newest("prod"); p.State != fleet.PromotionComplete {
+				if p := w.newest(); p.State != fleet.PromotionComplete {
 					t.Errorf("the promotion is %+v", p)
 				}
 				return

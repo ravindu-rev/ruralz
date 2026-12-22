@@ -41,10 +41,11 @@ const (
 		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 3s, match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
 )
 
-// built waits for a build of an Environment at a commit, as the replica's
+// built waits for a build of Environment prod at a commit, as the replica's
 // committed state shows it, doing meanwhile what each poll asks for.
-func (n *node) built(t *testing.T, environment, commit string, each func()) fleet.Build {
+func (n *node) built(t *testing.T, commit string, each func()) fleet.Build {
 	t.Helper()
+	const environment = "prod"
 	var out fleet.Build
 	waitFor(t, "a build of "+environment+" at "+commit, func() bool {
 		if each != nil {
@@ -137,7 +138,7 @@ func TestGitOps(t *testing.T) {
 		t.Errorf("a build without a signing key is recorded: %+v", last)
 	}
 	n1.anchor(t, root)
-	one := n1.built(t, "prod", first, func() { h.clk.Advance(time.Second) })
+	one := n1.built(t, first, func() { h.clk.Advance(time.Second) })
 	if !one.Succeeded() {
 		t.Fatalf("the first commit gave %+v", one)
 	}
@@ -204,17 +205,17 @@ func TestGitOps(t *testing.T) {
 	quiet()
 	second := commit(origin, timeout("4s"))
 	announced(n1)
-	if two := n1.built(t, "prod", second, nil); !two.Succeeded() || two.Digest == one.Digest {
+	if two := n1.built(t, second, nil); !two.Succeeded() || two.Digest == one.Digest {
 		t.Errorf("the announced commit gave %+v", two)
 	}
 
 	// Without one, the next poll finds the commit.
 	third := commit(origin, timeout("5s"))
-	if three := n1.built(t, "prod", third, func() { h.clk.Advance(10 * time.Second) }); !three.Succeeded() {
+	if three := n1.built(t, third, func() { h.clk.Advance(10 * time.Second) }); !three.Succeeded() {
 		t.Errorf("the polled commit gave %+v", three)
 	}
 	bad := commit(origin, map[string]string{"bundle/ruralz.yaml": gitBundle + "nonsense: true\n"})
-	if b := n1.built(t, "prod", bad, func() { h.clk.Advance(10 * time.Second) }); b.Succeeded() || b.Code != "RZ-CFG-006" {
+	if b := n1.built(t, bad, func() { h.clk.Advance(10 * time.Second) }); b.Succeeded() || b.Code != "RZ-CFG-006" {
 		t.Errorf("a broken commit gave %+v", b)
 	}
 	waitFor(t, "the metrics of the fetches and the failed build", func() bool {
@@ -230,7 +231,7 @@ func TestGitOps(t *testing.T) {
 	settings = strings.TrimSuffix(settings, "}\n") + ", bundles: [{url: \"" + remote.URL("pay") + "\", " + access + ", directory: ., environments: [prod]}]}\n"
 	n1.writeConfig(settings)
 	n1.sigs <- syscall.SIGHUP
-	four := n1.built(t, "prod", paid, func() { h.clk.Advance(time.Second) })
+	four := n1.built(t, paid, func() { h.clk.Advance(time.Second) })
 	if !four.Succeeded() || four.Source.Name != remote.URL("pay") || four.Source.Path != "." {
 		t.Errorf("the other repository gave %+v", four)
 	}

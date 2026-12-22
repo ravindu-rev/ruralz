@@ -59,12 +59,12 @@ func TestRevokedNodes(t *testing.T) {
 	c.addNode("node-b", time.Time{}, end, "b1", "b2")
 	c.addNode("node-c", t0(), t0().Add(-time.Hour), "c1") // expired
 	c.pass(time.Second)
-	if got, want := c.shape(prod), "-1-0 collected"; got != want {
+	if got, want := c.shape(), "-1-0 collected"; got != want {
 		t.Fatalf("feed = %s before a Node was revoked, want %s", got, want)
 	}
 	c.addNode("node-b", c.clk.Now(), end, "b1", "b2")
 	c.pass(time.Second)
-	if got, want := c.shape(prod), "-1-0 collected, 1 certificate, 2 certificate"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 certificate, 2 certificate"; got != want {
 		t.Fatalf("feed = %s, want %s", got, want)
 	}
 	n.pull()
@@ -107,7 +107,7 @@ func TestRevokedNodesInSeveralProposals(t *testing.T) {
 	}
 	before := c.store.Proposals
 	c.pass(time.Second)
-	if got := c.stateOf(prod).Entries; got != 40 {
+	if got := c.stateOf().Entries; got != 40 {
 		t.Errorf("%d certificates are revoked, want 40", got)
 	}
 	if n := c.store.Proposals - before; n < 3 {
@@ -127,7 +127,7 @@ func TestRevokedNodeAtTheCap(t *testing.T) {
 	for range 3 {
 		c.pass(10 * time.Second)
 	}
-	if got, want := c.shape(prod), "-1-0 collected, 1 jwt, 2 basic, 3 certificate"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 jwt, 2 basic, 3 certificate"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	var refused []string
@@ -149,7 +149,7 @@ func TestRevokedNodeAtTheCap(t *testing.T) {
 	// They go in once there is room.
 	c.limit = 10
 	c.pass(10 * time.Second)
-	if got, want := c.shape(prod), "-1-0 collected, 1 jwt, 2 basic, 3 certificate, 4 certificate, 5 certificate"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 jwt, 2 basic, 3 certificate, 4 certificate, 5 certificate"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 }
@@ -165,7 +165,7 @@ func TestDamagedNodeRecords(t *testing.T) {
 	for range 3 {
 		c.pass(10 * time.Second)
 	}
-	if got, want := c.shape(prod), "-1-0 collected, 1 certificate, 2 certificate"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 certificate, 2 certificate"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	if n := c.log.count("read the revoked Nodes", "node-a", "node-b", "node-c"); n != 1 {
@@ -179,12 +179,12 @@ func TestRevokedNodesWaitForTheCA(t *testing.T) {
 	c.o.NodeCA = func() (*x509.Certificate, error) { return nil, errors.New("the CA does not exist yet") }
 	c.addNode("node-a", t0(), t0().Add(20*time.Hour), "a1")
 	c.work()
-	if got, want := c.shape(prod), "-1-0 collected"; got != want {
+	if got, want := c.shape(), "-1-0 collected"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	c.o.NodeCA = func() (*x509.Certificate, error) { return ca, nil }
 	c.pass(time.Second)
-	if got, want := c.shape(prod), "-1-0 collected, 1 certificate"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 certificate"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 }
@@ -202,7 +202,7 @@ func TestSignedAnewAfterARotation(t *testing.T) {
 	old, next := c.active, newKey(t)
 	c.activate(next)
 	c.pass(time.Second)
-	if got, want := c.shape(prod), "-1-0 collected, 1 basic, 2 key, 3 passkey, 4 collected"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 basic, 2 key, 3 passkey, 4 collected"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	entries, env, _ := c.Since(prod, n.Sequence())
@@ -269,7 +269,7 @@ func TestSignedAnewInANewEpoch(t *testing.T) {
 	c.clk.Advance(time.Hour)
 	c.openEpoch(restored)
 	c.work()
-	h := c.headOf(prod)
+	h := c.headOf()
 	if want := sequenceBase(nanos(restored)); h.Sequence != want || h.Horizon != want || h.Epoch != nanos(restored) || h.Leftover {
 		t.Errorf("head = %+v, want the new epoch's base %d", h, want)
 	}
@@ -338,7 +338,7 @@ func TestSignedAnewInSeveralProposals(t *testing.T) {
 		if entries, _, ok := c.Since(prod, base()); !ok || len(entries) < 60 {
 			t.Fatalf("step %d: Since = %d entries, %v", steps, len(entries), ok)
 		}
-		if c.headOf(prod).Generation == 1 {
+		if c.headOf().Generation == 1 {
 			served++
 		}
 		switch steps {
@@ -358,7 +358,7 @@ func TestSignedAnewInSeveralProposals(t *testing.T) {
 	}
 	c.compare("signed anew in steps")
 	f := (*c.feeds.Load())[prod]
-	if len(f.signers) != 1 || f.signers[next.id] != len(f.recs) || c.headOf(prod).Leftover {
+	if len(f.signers) != 1 || f.signers[next.id] != len(f.recs) || c.headOf().Leftover {
 		t.Errorf("signers = %v of %d entries, head %+v", f.signers, len(f.recs), f.head)
 	}
 	for _, r := range c.records(prod) {
@@ -392,7 +392,7 @@ func TestSigningAnewSurvivesALeader(t *testing.T) {
 			t.Fatal("signed anew at once")
 		}
 	}
-	if h := c.headOf(prod); !h.Leftover || h.Generation != 1 {
+	if h := c.headOf(); !h.Leftover || h.Generation != 1 {
 		t.Fatalf("head = %+v, want a next generation begun", h)
 	}
 	// The next leader collected most entries before it began again: what the
@@ -403,7 +403,7 @@ func TestSigningAnewSurvivesALeader(t *testing.T) {
 	c.activate(newKey(t))
 	c.pass(2 * time.Hour)
 	c.compare("signed anew by the next leader")
-	if got := c.stateOf(prod); got.Entries != 1 || got.ByType[revocation.TypeBasic] != 1 {
+	if got := c.stateOf(); got.Entries != 1 || got.ByType[revocation.TypeBasic] != 1 {
 		t.Errorf("state = %+v, want alice's entry alone", got)
 	}
 	n := c.newNode(prod)
@@ -411,7 +411,7 @@ func TestSigningAnewSurvivesALeader(t *testing.T) {
 	if !n.refuses(user("alice")) {
 		t.Error("a Node accepts the user")
 	}
-	if h := c.headOf(prod); h.Leftover {
+	if h := c.headOf(); h.Leftover {
 		t.Errorf("head = %+v", h)
 	}
 }
@@ -445,11 +445,11 @@ func TestTheKeyChangesWhileSigningAnew(t *testing.T) {
 	}
 	c.activate(second)
 	c.work()
-	if h := c.headOf(prod); h.Leftover {
+	if h := c.headOf(); h.Leftover {
 		t.Errorf("head = %+v, want no leftovers", h)
 	}
 	for _, r := range c.records(prod) {
-		if !strings.HasPrefix(r, fmt.Sprint(c.headOf(prod).Generation)+"/") {
+		if !strings.HasPrefix(r, fmt.Sprint(c.headOf().Generation)+"/") {
 			t.Fatalf("record %s is left of another generation", r)
 		}
 	}
@@ -506,7 +506,7 @@ func TestDeletedCluster(t *testing.T) {
 	n.pull()
 	c.deleteCluster(prod)
 	c.pass(2 * time.Hour)
-	if got, want := c.shape(prod), "-1-0 collected, 1 basic, 2 collected"; got != want {
+	if got, want := c.shape(), "-1-0 collected, 1 basic, 2 collected"; got != want {
 		t.Errorf("feed = %s, want %s", got, want)
 	}
 	if _, _, err := c.Create(t.Context(), operator(), prod, itemJSON(t, user("bob")), "x"); code(err) != "not found" {
@@ -538,7 +538,7 @@ func TestLead(t *testing.T) {
 	c.revoke(prod, user("alice"))
 	eventually(t, "the leader's gauge", func() bool { c.clk.Advance(time.Second); return c.entries.Load() == 1 })
 	c.addNode("node-a", t0(), t0().Add(20*time.Hour), "a1")
-	eventually(t, "the certificate's entry", func() bool { c.clk.Advance(time.Second); return c.stateOf(prod).Entries == 2 })
+	eventually(t, "the certificate's entry", func() bool { c.clk.Advance(time.Second); return c.stateOf().Entries == 2 })
 	at := c.clk.Now()
 	eventually(t, "a later mark", func() bool {
 		c.clk.Advance(time.Second)

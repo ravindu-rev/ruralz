@@ -338,7 +338,7 @@ func (d crateDeps) publishingToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	body, err := json.Marshal(struct {
+	body, err := json.Marshal(struct { //nolint:gosec // G117: crates.io takes the token of the workflow in the body.
 		JWT string `json:"jwt"`
 	}{jwt})
 	if err != nil {

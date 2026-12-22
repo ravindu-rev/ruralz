@@ -158,12 +158,12 @@ func delivery(t *testing.T, content, id, key string) (source.Load, answers) {
 
 // controlRig returns a Control-mode rig that booted content "A" from a
 // delivery.
-func controlRig(t *testing.T, opts ...rigOption) (*rig, *control) {
+func controlRig(t *testing.T) (*rig, *control) {
 	t.Helper()
 	c := &control{refused: map[string]bool{}}
 	ld, out := delivery(t, "A", rolloutOne, "k1")
 	ld.Trigger = source.TriggerBoot
-	r := newRig(t, append([]rigOption{withControl(c), withSource(ld)}, opts...)...)
+	r := newRig(t, withControl(c), withSource(ld))
 	r.start()
 	r.booted()
 	if o := out.next(); !o.Active || r.active() != rev("A").Digest {
@@ -340,8 +340,10 @@ func TestRejectedDelivery(t *testing.T) {
 		{name: "a panic of the compiler", setup: func(r *rig) {
 			r.comp.script(rev("B").Digest, func(context.Context, compile.Input) (Compiled, diag.List, error) { panic("a fault") })
 		}, want: source.Outcome{Code: "RZ-CFG-045", Transient: true, Detail: "- error RZ-CFG-045: an internal fault while validating, compiling or activating the Revision; the active Revision keeps serving"}},
-		{name: "a fault of the pipeline", setup: func(r *rig) { r.canon.errs = map[string]error{"B": errors.New("unexpected")} },
-			want: source.Outcome{Code: "RZ-CFG-045", Transient: true, Detail: "- error RZ-CFG-045: an internal fault while validating, compiling or activating the Revision; the active Revision keeps serving"}},
+		{
+			name: "a fault of the pipeline", setup: func(r *rig) { r.canon.errs = map[string]error{"B": errors.New("unexpected")} },
+			want: source.Outcome{Code: "RZ-CFG-045", Transient: true, Detail: "- error RZ-CFG-045: an internal fault while validating, compiling or activating the Revision; the active Revision keeps serving"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := controlRig(t)

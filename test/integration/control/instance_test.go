@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -60,27 +59,6 @@ func (l *logBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
-}
-
-// size returns the length of the log so far, from which has looks on.
-func (l *logBuffer) size() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Len()
-}
-
-// has reports whether a line written from the offset on holds every part.
-func (l *logBuffer) has(from int, parts ...string) bool {
-	for line := range strings.SplitSeq(l.String()[from:], "\n") {
-		all := true
-		for _, p := range parts {
-			all = all && strings.Contains(line, p)
-		}
-		if all && line != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // replica is one Ruralz Control replica: what internal/control runs for

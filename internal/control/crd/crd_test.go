@@ -25,7 +25,7 @@ func TestLimitsAreTheLoaders(t *testing.T) {
 	// A set past the limits of a CRD source is one the pipeline refuses,
 	// and one within them it reads.
 	if MaxObjects != loader.DefaultMaxResources || MaxBytes != loader.DefaultMaxSourceBytes {
-		t.Errorf("limits %d objects and %d bytes, want the loader's", MaxObjects, int64(MaxBytes))
+		t.Errorf("limits %d objects and %d bytes, want the loader's", MaxObjects, MaxBytes)
 	}
 }
 

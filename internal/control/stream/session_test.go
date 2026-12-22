@@ -82,11 +82,11 @@ func TestFirstMessage(t *testing.T) {
 	d := deploy(t, options{})
 	r := d.replicas[0]
 	n := d.node(prod)
-	p, done := r.piped(n, request(n.heartbeat()))
+	_, done := r.piped(n, request(n.heartbeat()))
 	if err := d.result(done); !errors.Is(err, controlstream.ErrMalformed) {
 		t.Errorf("a stream that starts with a Heartbeat ended with %v", err)
 	}
-	p, done = r.piped(n, nil)
+	p, done := r.piped(n, nil)
 	close(p.in)
 	if err := d.result(done); !errors.Is(err, controlstream.ErrMalformed) {
 		t.Errorf("a stream without a message ended with %v", err)
@@ -405,14 +405,14 @@ func TestShedding(t *testing.T) {
 	n := d.node(prod)
 	n.open(r).quiet()
 	for range openBurst - 1 {
-		r.s.opens.take(controlstream.RedialCap)
+		r.s.opens.take()
 	}
 	rc := n.open(r).reconnected()
 	if rc.GetReason() != controlv1.ReconnectReason_RECONNECT_REASON_SHED || rc.GetRetryAfter().AsDuration() != time.Second {
 		t.Errorf("a stream past the burst reads %v", rc)
 	}
 	for {
-		if after, _ := r.s.opens.take(controlstream.RedialCap); after == 0 {
+		if after, _ := r.s.opens.take(); after == 0 {
 			break
 		}
 	}

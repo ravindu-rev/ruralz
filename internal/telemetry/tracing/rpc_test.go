@@ -126,7 +126,8 @@ func TestRPCsJoinTheirCallersTrace(t *testing.T) {
 		name, traceparent string
 		cap               int
 		joins             bool
-		spans, over       int
+		spans             int
+		over              uint64
 	}{
 		{name: "a sampled caller", traceparent: "00-" + caller + "-00f067aa0ba902b7-01", joins: true, spans: 3},
 		{name: "a caller that is not sampled", traceparent: "00-" + caller + "-00f067aa0ba902b7-00", joins: true},
@@ -146,7 +147,7 @@ func TestRPCsJoinTheirCallersTrace(t *testing.T) {
 				}
 			}
 			spans := flushed(t.Context(), t, tr, mem)
-			if len(spans) != tc.spans || int(c.parent.Load()) != tc.over || c.root.Load() != 0 {
+			if len(spans) != tc.spans || c.parent.Load() != tc.over || c.root.Load() != 0 {
 				t.Errorf("%d spans, %d and %d left out by the parent and the root cap, want %d, %d and 0", len(spans), c.parent.Load(), c.root.Load(), tc.spans, tc.over)
 			}
 			for _, s := range spans {
@@ -162,7 +163,7 @@ func TestRPCsJoinTheirCallersTrace(t *testing.T) {
 // an RPC, against those that answer the caller.
 func TestServerFailed(t *testing.T) {
 	for status, want := range map[string]bool{
-		"OK": false, "CANCELLED": false, "UNKNOWN": true, "INVALID_ARGUMENT": false, "DEADLINE_EXCEEDED": true, "NOT_FOUND": false,
+		"OK": false, "CANCELLED": false, "UNKNOWN": true, "INVALID_ARGUMENT": false, "DEADLINE_EXCEEDED": true, "NOT_FOUND": false, //nolint:misspell // gRPC spells it with two letters l.
 		"ALREADY_EXISTS": false, "PERMISSION_DENIED": false, "RESOURCE_EXHAUSTED": false, "FAILED_PRECONDITION": false, "ABORTED": false,
 		"OUT_OF_RANGE": false, "UNIMPLEMENTED": true, "INTERNAL": true, "UNAVAILABLE": true, "DATA_LOSS": true, "UNAUTHENTICATED": false,
 	} {

@@ -119,7 +119,7 @@ func runControlStandIn() int {
 		defer mu.Unlock()
 		_, _ = fmt.Fprintf(os.Stdout, "control: "+format+"\n", args...)
 	}
-	var clk clock.Clock = clock.Real()
+	clk := clock.Real()
 	if os.Getenv(standinClockEnv) == "1" {
 		c, err := clock.OpenCommanded(clock.CommandFD)
 		if err != nil {

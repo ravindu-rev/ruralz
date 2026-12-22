@@ -271,7 +271,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	r.wg.Go(func() { r.reloadLoop(r.ctx) })
 	r.wg.Go(func() { r.watchRetirement(r.ctx) })
 	r.startServices()
-	if err := r.notifyReady(ctx, watchdog); err != nil { //nolint:contextcheck // the watchdog runs on the replica's context, past the start.
+	if err := r.notifyReady(ctx, watchdog); err != nil {
 		return nil, err
 	}
 	r.log.InfoContext(ctx, "replica started",

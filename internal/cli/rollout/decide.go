@@ -269,7 +269,7 @@ func (p *promotion) rows() [][2]string {
 		if !i.From.IsZero() {
 			was = "replacing " + i.From.Short()
 		}
-		rows = append(rows, [2]string{"changes", i.Cluster + ": " + was + ", " + i.impact.String()})
+		rows = append(rows, [2]string{"changes", i.Cluster + ": " + was + ", " + i.String()})
 	}
 	return rows
 }

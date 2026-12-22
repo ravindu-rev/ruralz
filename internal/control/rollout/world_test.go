@@ -840,14 +840,14 @@ func (w *world) running(cluster string, d controlstore.Digest) int {
 	return n
 }
 
-// quarantined returns the quarantines of a Cluster by node.id.
-func (w *world) quarantined(cluster string) map[string]fleet.Quarantine {
+// quarantined returns the quarantines of Cluster eu by node.id.
+func (w *world) quarantined() map[string]fleet.Quarantine {
 	w.t.Helper()
 	out := map[string]fleet.Quarantine{}
 	var all []fleet.Quarantine
 	var err error
 	w.view(func(v controlstore.View) {
-		all, err = fleet.List[fleet.Quarantine](v, fleet.BucketQuarantine, fleet.Under(cluster))
+		all, err = fleet.List[fleet.Quarantine](v, fleet.BucketQuarantine, fleet.Under("eu"))
 	})
 	if err != nil {
 		w.t.Fatal(err)

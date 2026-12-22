@@ -166,7 +166,7 @@ func (r *definitionsReader) read(ctx context.Context, o *opened) ([]*source, err
 		below = func(rel string) string { return rel }
 	}
 	report := func(i int, d diag.Diagnostic) {
-		d.Location.File = below(d.Location.File)
+		d.File = below(d.File)
 		r.keep.add(stepEnvironmentsParse, i, diag.List{d})
 	}
 	for i, f := range w.findings {
@@ -174,7 +174,7 @@ func (r *definitionsReader) read(ctx context.Context, o *opened) ([]*source, err
 		r.tainted = r.tainted || f.lost
 	}
 	if w.stop != nil {
-		w.stop.Location.File = below(w.stop.Location.File)
+		w.stop.File = below(w.stop.File)
 		r.stop(*w.stop)
 		return nil, nil
 	}

@@ -251,7 +251,7 @@ func TestNotifySettings(t *testing.T) {
 	}{
 		"a socket that is no path":       {socket: "notify", usec: "30000000", want: "service manager socket unusable"},
 		"an unreadable interval":         {usec: "soon", want: "watchdog settings unreadable"},
-		"a socket nobody listens on":     {socket: "/nonexistent/notify", want: "READY=1 not delivered"},
+		"a socket nobody listens on":     {socket: "/nonexistent/notify", want: `"reason":"READY=1"`},
 		"no service manager, no message": {},
 	} {
 		t.Run(name, func(t *testing.T) {

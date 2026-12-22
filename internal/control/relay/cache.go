@@ -228,7 +228,7 @@ func listingFile(name string) string { return revision.Sum([]byte(name)).Hex() }
 // loadListing returns the stored listing of the artifact name; false when
 // there is none that reads.
 func (c *cache) loadListing(name string) (listing, bool) {
-	f, err := os.Open(filepath.Join(c.listings, listingFile(name)))
+	f, err := os.Open(filepath.Join(c.listings, listingFile(name))) //nolint:gosec // G703: a listing file is named by the SHA-256 of its name.
 	if err != nil {
 		return listing{}, false
 	}
@@ -326,7 +326,7 @@ func replace(dir, name string, write func(io.Writer) error) (int64, error) {
 		err = fmt.Errorf("relay: %w", cerr)
 	}
 	if err == nil {
-		if rerr := os.Rename(tmp, filepath.Join(dir, name)); rerr != nil {
+		if rerr := os.Rename(tmp, filepath.Join(dir, name)); rerr != nil { //nolint:gosec // G703: every name is a digest or a SHA-256 in hexadecimal.
 			err = fmt.Errorf("relay: %w", rerr)
 		}
 	}

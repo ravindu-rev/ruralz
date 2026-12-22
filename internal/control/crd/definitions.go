@@ -457,7 +457,7 @@ func definitionOf(ctx context.Context, views *schemaview.Set, e *entry) (fleet.D
 	}
 	if err != nil {
 		// The schema and the Go type disagree on a value.
-		return c, diag.List{{Code: loader.CodeEnvelope, Severity: diag.SeverityError, Resource: &e.id, Message: err.Error()}}, nil
+		return c, diag.List{{Code: loader.CodeEnvelope, Severity: diag.SeverityError, Resource: &e.id, Message: err.Error()}}, nil //nolint:nilerr // the finding carries the error.
 	}
 	return c, nil, nil
 }

@@ -42,8 +42,8 @@ func TestPrometheus(t *testing.T) {
 		{name: "a fragment", url: "https://metrics.example/#a", want: "without query and fragment"},
 		{name: "a port out of range", url: "https://metrics.example:70000", want: "metrics.prometheus.url"},
 		{name: "no URL", url: "https://metrics.example/%zz", want: "metrics.prometheus.url is not a URL"},
-		{name: "a password", url: "https://root:hunter2@metrics.example", want: "metrics.prometheus.tokenFile holds the store's credential"},
-		{name: "a password in what is no URL", url: "https://root:hunter2@metrics.example/%zz", want: "metrics.prometheus.url is not a URL"},
+		{name: "a password", url: "https://root:hunter2@metrics.example", want: "metrics.prometheus.tokenFile holds the store's credential"}, //nolint:gosec // G101: a made-up password.
+		{name: "a password in what is no URL", url: "https://root:hunter2@metrics.example/%zz", want: "metrics.prometheus.url is not a URL"}, //nolint:gosec // G101: a made-up password.
 		{name: "a relative file", url: "https://metrics.example", more: "    tokenFile: token\n", want: `metrics.prometheus.tokenFile "token" is not an absolute path`},
 	} {
 		in := "keyEncryptionKeyFile: /k\nmetrics:\n  prometheus:\n"

@@ -128,7 +128,7 @@ func TestPruneRevisions(t *testing.T) {
 func TestPruneBuilds(t *testing.T) {
 	r := newRig(t)
 	made := func(environment string, n int, s fleet.Source, d controlstore.Digest) {
-		id := ulid.ULID{0, 0, 0, 0, byte(n >> 8), byte(n)}.String()
+		id := ulid.ULID{0, 0, 0, 0, byte(n >> 8), byte(n)}.String() //nolint:gosec // G115: the two low bytes of a small number.
 		r.put(t, fleet.BucketBuilds, fleet.Key(environment, id), fleet.Build{ID: id, Environment: environment, Source: s, Digest: d})
 	}
 	good := controlstore.Sum([]byte("good"))
@@ -179,37 +179,60 @@ func TestPruneKeepsWhatPromotes(t *testing.T) {
 	}{
 		{"nothing promotes", nil, nil, nil, nil},
 		{
-			"the change bakes in the Environment before", []promotion{{"staging", "c1", fleet.PromotionRunning}},
-			nil, []string{"rev c1"}, []string{"c1"},
+			"the change bakes in the Environment before",
+			[]promotion{{"staging", "c1", fleet.PromotionRunning}},
+			nil,
+			[]string{"rev c1"},
+			[]string{"c1"},
 		},
 		{
-			"the change bakes two Environments before", []promotion{{"dev", "c1", fleet.PromotionRunning}},
-			[]string{"rev c1"}, []string{"c1"}, []string{"c1"},
+			"the change bakes two Environments before",
+			[]promotion{{"dev", "c1", fleet.PromotionRunning}},
+			[]string{"rev c1"},
+			[]string{"c1"},
+			[]string{"c1"},
 		},
 		{
-			"each Environment has another change", []promotion{{"dev", "c3", fleet.PromotionAwaitingApproval}, {"staging", "c2", fleet.PromotionQueued}, {"prod", "c1", fleet.PromotionRunning}},
-			[]string{"rev c3"}, []string{"rev c2", "c3"}, []string{"rev c1", "c2", "c3"},
+			"each Environment has another change",
+			[]promotion{{"dev", "c3", fleet.PromotionAwaitingApproval}, {"staging", "c2", fleet.PromotionQueued}, {"prod", "c1", fleet.PromotionRunning}},
+			[]string{"rev c3"},
+			[]string{"rev c2", "c3"},
+			[]string{"rev c1", "c2", "c3"},
 		},
 		{
-			"a stopped one that may be retried", []promotion{{"staging", "c1", fleet.PromotionStopped}},
-			nil, []string{"rev c1"}, []string{"c1"},
+			"a stopped one that may be retried",
+			[]promotion{{"staging", "c1", fleet.PromotionStopped}},
+			nil,
+			[]string{"rev c1"},
+			[]string{"c1"},
 		},
 		{
 			"a stopped one before others that never started",
 			[]promotion{{"staging", "c1", fleet.PromotionStopped}, {"staging", "c2", fleet.PromotionReplaced}, {"staging", "c3", fleet.PromotionRejected}, {"staging", "c4", fleet.PromotionQueued}},
-			nil, []string{"rev c1", "rev c4"}, []string{"c1", "c4"},
+			nil,
+			[]string{"rev c1", "rev c4"},
+			[]string{"c1", "c4"},
 		},
 		{
-			"a stopped one that a newer change followed", []promotion{{"staging", "c1", fleet.PromotionStopped}, {"staging", "c2", fleet.PromotionRunning}},
-			nil, []string{"rev c2"}, []string{"c2"},
+			"a stopped one that a newer change followed",
+			[]promotion{{"staging", "c1", fleet.PromotionStopped}, {"staging", "c2", fleet.PromotionRunning}},
+			nil,
+			[]string{"rev c2"},
+			[]string{"c2"},
 		},
 		{
-			"a change completed last, not promoted further yet", []promotion{{"dev", "c1", fleet.PromotionComplete}},
-			[]string{"rev c1"}, []string{"c1"}, []string{"c1"},
+			"a change completed last, not promoted further yet",
+			[]promotion{{"dev", "c1", fleet.PromotionComplete}},
+			[]string{"rev c1"},
+			[]string{"c1"},
+			[]string{"c1"},
 		},
 		{
-			"a newer change completed", []promotion{{"dev", "c1", fleet.PromotionComplete}, {"staging", "c1", fleet.PromotionComplete}, {"dev", "c2", fleet.PromotionComplete}, {"staging", "c2", fleet.PromotionComplete}},
-			[]string{"rev c2"}, []string{"c2"}, []string{"c2"},
+			"a newer change completed",
+			[]promotion{{"dev", "c1", fleet.PromotionComplete}, {"staging", "c1", fleet.PromotionComplete}, {"dev", "c2", fleet.PromotionComplete}, {"staging", "c2", fleet.PromotionComplete}},
+			[]string{"rev c2"},
+			[]string{"c2"},
+			[]string{"c2"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

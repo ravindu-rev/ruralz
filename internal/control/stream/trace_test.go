@@ -102,7 +102,7 @@ func TestRPCSpans(t *testing.T) {
 		t.Errorf("%d spans run and %d ended beside one stream", running, ended)
 	}
 	l.conn.Close()
-	ends("a Node that went away", "Stream", stream(tracing.RPCEnd{Status: "CANCELLED"}))
+	ends("a Node that went away", "Stream", stream(tracing.RPCEnd{Status: "CANCELLED"})) //nolint:misspell // gRPC spells the status with two letters l.
 
 	l = node.open(r)
 	l.sync()

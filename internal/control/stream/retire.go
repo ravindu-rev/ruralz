@@ -41,7 +41,7 @@ type presented struct {
 func OwnRetirement(v controlstore.View, env signed.Envelope) (bool, error) {
 	var claimed signed.RetirementRecord
 	if json.Unmarshal(env.Payload, &claimed) != nil {
-		return false, nil
+		return false, nil //nolint:nilerr // what does not read names no deployment.
 	}
 	if own, err := names(v, claimed); !own || err != nil {
 		return false, err

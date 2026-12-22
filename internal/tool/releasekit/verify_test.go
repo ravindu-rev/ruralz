@@ -411,7 +411,7 @@ func TestVerifyImage(t *testing.T) {
 			e.Data = []byte(thirdPartyText("go1.27.3", []*debug.Module{{Path: "example.com/Upper/mod", Version: "v1.2.3+incompatible"}}))
 		}), "/usr/share/doc/ruralzd/THIRD_PARTY_LICENSES does not end with the CA bundle's MPL-2.0 notice and source address"},
 		{"THIRD_PARTY_LICENSES of another binary", setEntry("usr/share/doc/ruralzd/THIRD_PARTY_LICENSES", func(e *layerEntry) {
-			e.Data = []byte(thirdPartyText("go1.27.3", nil) + caSection(fixtureCAVersion))
+			e.Data = []byte(thirdPartyText("go1.27.3", nil) + caSection())
 		}), "/usr/share/doc/ruralzd/THIRD_PARTY_LICENSES does not start with the archive's THIRD_PARTY_LICENSES"},
 		{"CA source of another version", setEntry("usr/share/doc/ruralzd/THIRD_PARTY_LICENSES", func(e *layerEntry) {
 			e.Data = bytes.Replace(e.Data, []byte("ca-certificates/"+fixtureCAVersion+"/"), []byte("ca-certificates/20210119/"), 1)
@@ -452,7 +452,7 @@ func TestVerifyImage(t *testing.T) {
 			"/usr/share/doc/ruralz/NOTICE differs from the linux ruralz archive's NOTICE",
 		},
 		{"CLI's THIRD_PARTY_LICENSES with the CA bundle", setEntry("usr/share/doc/ruralz/THIRD_PARTY_LICENSES", func(e *layerEntry) {
-			e.Data = append(e.Data, caSection(fixtureCAVersion)...)
+			e.Data = append(e.Data, caSection()...)
 		}), "/usr/share/doc/ruralz/THIRD_PARTY_LICENSES differs from the linux ruralz archive's THIRD_PARTY_LICENSES"},
 		{
 			"helper bytes", setEntry("usr/local/bin/ruralz-control-kube", func(e *layerEntry) { e.Data = []byte("another build") }),
@@ -476,7 +476,7 @@ func TestVerifyImage(t *testing.T) {
 			}), "/usr/share/doc/ruralz-control-kube/THIRD_PARTY_LICENSES differs from the linux ruralz-control-kube build's THIRD_PARTY_LICENSES",
 		},
 		{"entrypoint's THIRD_PARTY_LICENSES without the CA bundle", setEntry("usr/share/doc/ruralz-control/THIRD_PARTY_LICENSES", func(e *layerEntry) {
-			e.Data = bytes.TrimSuffix(e.Data, []byte(caSection(fixtureCAVersion)))
+			e.Data = bytes.TrimSuffix(e.Data, []byte(caSection()))
 		}), "/usr/share/doc/ruralz-control/THIRD_PARTY_LICENSES does not end with the CA bundle's MPL-2.0 notice and source address"},
 		{
 			"ports of the other image", func(s *platformFixture) {

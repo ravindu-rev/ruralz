@@ -30,11 +30,11 @@ var testPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	return pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c})
 })
 
-// parsed returns the flags of a command line, bound with o.
-func parsed(t *testing.T, o Options, args ...string) *Flags {
+// parsed returns the flags of a command line, bound without an option.
+func parsed(t *testing.T, args ...string) *Flags {
 	t.Helper()
 	f, e := command.NewFlags("ruralz bundle build"), &Flags{}
-	e.Bind(f, o)
+	e.Bind(f, Options{})
 	if _, err := f.Parse(args); err != nil {
 		t.Fatalf("Parse(%q) = %v", args, err)
 	}
@@ -108,7 +108,7 @@ func TestCheck(t *testing.T) {
 		{"--control the command calls anyway", []string{"--env=prod", "--environments=envs.yaml", control}, true, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := parsed(t, Options{}, tt.args...).Check(tt.called)
+			err := parsed(t, tt.args...).Check(tt.called)
 			switch {
 			case tt.want == "" && err != nil:
 				t.Errorf("Check(%q) = %v", tt.args, err)
@@ -121,11 +121,11 @@ func TestCheck(t *testing.T) {
 
 // TestOne refuses a file of Environments without one to render.
 func TestOne(t *testing.T) {
-	if err := parsed(t, Options{}, "--environments=envs.yaml").One("ruralz dev run"); err == nil || err.Error() != "--environments needs --env: ruralz dev run renders one Environment" {
+	if err := parsed(t, "--environments=envs.yaml").One("ruralz dev run"); err == nil || err.Error() != "--environments needs --env: ruralz dev run renders one Environment" {
 		t.Errorf("One = %v", err)
 	}
 	for _, args := range [][]string{nil, {"--env=prod", "--environments=envs.yaml"}} {
-		if err := parsed(t, Options{}, args...).One("ruralz dev run"); err != nil {
+		if err := parsed(t, args...).One("ruralz dev run"); err != nil {
 			t.Errorf("One of %q = %v", args, err)
 		}
 	}
@@ -142,7 +142,7 @@ func TestLoadFromControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := resttest.New(t, map[string]http.HandlerFunc{"GET /api/v1/environments/{name}": resttest.JSON(http.StatusOK, environment)})
-	e := parsed(t, Options{}, append(c.Args(), "--env=prod")...)
+	e := parsed(t, append(c.Args(), "--env=prod")...)
 	for range 2 {
 		if err := e.Load(t.Context(), p, restclient.Options{}, "prod", "", "prod"); err != nil {
 			t.Fatal(err)
@@ -200,7 +200,7 @@ func TestLoadRefusals(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := resttest.New(t, map[string]http.HandlerFunc{"GET /api/v1/environments/{name}": tt.h})
-			e := parsed(t, Options{}, append(c.Args(), "--env=prod")...)
+			e := parsed(t, append(c.Args(), "--env=prod")...)
 			err := e.Load(t.Context(), p, restclient.Options{}, "prod")
 			if err == nil || !strings.Contains(err.Error(), tt.want) || command.Code(t.Context(), err) != command.ExitNoResult {
 				t.Errorf("Load = %v, want %q", err, tt.want)
@@ -210,7 +210,7 @@ func TestLoadRefusals(t *testing.T) {
 			}
 		})
 	}
-	if err := parsed(t, Options{}, "--env=prod", "--control=https://control.example:8090").Load(t.Context(), p, restclient.Options{}, "prod"); err == nil || err.Error() != "--token-file is required" {
+	if err := parsed(t, "--env=prod", "--control=https://control.example:8090").Load(t.Context(), p, restclient.Options{}, "prod"); err == nil || err.Error() != "--token-file is required" {
 		t.Errorf("Load without a token = %v", err)
 	}
 }
@@ -232,7 +232,7 @@ func TestLoadFile(t *testing.T) {
 	}
 	const dev = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: dev}\nspec: {}\n"
 	file := write(t, dev)
-	e := parsed(t, Options{}, "--environments", file)
+	e := parsed(t, "--environments", file)
 	if err := e.Load(t.Context(), p, restclient.Options{}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestLoadFile(t *testing.T) {
 		{"no Environment", empty, "no Environment in " + empty},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := parsed(t, Options{}, "--environments", tt.file).Load(t.Context(), p, restclient.Options{}, "")
+			err := parsed(t, "--environments", tt.file).Load(t.Context(), p, restclient.Options{}, "")
 			if err == nil || !strings.HasPrefix(err.Error(), tt.want) || command.Code(t.Context(), err) != command.ExitNoResult {
 				t.Errorf("Load = %v, want %q", err, tt.want)
 			}
@@ -258,10 +258,10 @@ func TestLoadFile(t *testing.T) {
 	}
 	// A file whose one Environment fails its checks says why by its
 	// findings.
-	if err := parsed(t, Options{}, "--environments", write(t, dev+"  bogus: 1\n")).Load(t.Context(), p, restclient.Options{}, ""); err != nil {
+	if err := parsed(t, "--environments", write(t, dev+"  bogus: 1\n")).Load(t.Context(), p, restclient.Options{}, ""); err != nil {
 		t.Errorf("Load of an Environment with an error = %v", err)
 	}
-	if err := parsed(t, Options{}).Load(t.Context(), p, restclient.Options{}, ""); err != nil {
+	if err := parsed(t).Load(t.Context(), p, restclient.Options{}, ""); err != nil {
 		t.Errorf("Load without flags = %v", err)
 	}
 }

@@ -4,7 +4,6 @@
 package aggregate
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -208,7 +207,7 @@ func (n *Named) drop(values []string, reason string) {
 		return
 	}
 	n.f.dropped = true
-	n.r.logger.LogAttrs(context.Background(), slog.LevelDebug, "metric label set not recorded",
+	n.r.logger.Debug("metric label set not recorded",
 		slog.String(catalog.KeyMetric, n.f.cat.Name), slog.String(catalog.KeyReason, reason+": "+strings.Join(values, ", ")))
 }
 

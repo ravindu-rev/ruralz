@@ -551,7 +551,7 @@ func TestBackupResource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(public, key, 0o600); err != nil {
+	if err := os.WriteFile(public, key, 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
 	if second := again(); second.Header.Recipients[0].KeyID == first.Header.Recipients[0].KeyID || second.Header.Recipients[0].KEM != backup.KEMP256 {

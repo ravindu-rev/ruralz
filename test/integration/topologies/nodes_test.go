@@ -169,9 +169,10 @@ func (r *rig) counts(t *testing.T, key string, nodes ...*topology.Node) {
 	}
 }
 
-// store takes the State Store away from the Nodes, or brings it back.
-func (r *rig) store(t *testing.T, name string, away bool, nodes ...*topology.Node) {
+// store takes the State Store cell away from the Nodes, or brings it back.
+func (r *rig) store(t *testing.T, away bool, nodes ...*topology.Node) {
 	t.Helper()
+	const name = "cell"
 	for _, n := range nodes {
 		proxies, ok := n.StateStoreProxy(name)
 		if !ok {

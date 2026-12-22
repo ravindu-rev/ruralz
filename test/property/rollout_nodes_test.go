@@ -1145,16 +1145,16 @@ func (s *rolloutStore) Propose(ctx context.Context, p controlstore.Proposal) (co
 	}
 	s.left = max(s.left-1, -1)
 	if s.env.watch != nil {
-		s.env.watch.before()
+		s.env.watch.before() //nolint:contextcheck // the watch is the test's, not the proposal's.
 	}
 	res, err := s.Store.Propose(ctx, p)
 	switch {
 	case err == nil:
 		if s.env.watch != nil {
-			s.env.watch.commit()
+			s.env.watch.commit() //nolint:contextcheck // as above.
 		}
 	case !errors.Is(err, controlstore.ErrRejected) && controlstore.CodeOf(err) == "":
-		s.env.watch.fail("the leader made an invalid proposal: %v", err)
+		s.env.watch.fail("the leader made an invalid proposal: %v", err) //nolint:contextcheck // as above.
 	}
 	if s.dead {
 		return controlstore.Result{}, lost

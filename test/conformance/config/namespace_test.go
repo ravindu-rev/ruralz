@@ -191,7 +191,7 @@ func (c *control) fromNamespace(t testing.TB) func(context.Context, controlCase,
 			}
 		}
 		clk := clocktest.New(cliEpoch())
-		api, err := kubeapi.New(kubeapi.Options{Kinds: kubeapi.RuralzKinds(), Now: clk.Now})
+		api, err := kubeapi.New(kubeapi.Options{Kinds: kubeapi.RuralzKinds(), Now: clk.Now}) //nolint:contextcheck // the API server runs until Close.
 		if err != nil {
 			return nil, err
 		}
@@ -318,7 +318,7 @@ func TestNamespaceReach(t *testing.T) {
 		out := map[string]unreachable{}
 		all := s.runsOf(t, &controlPath{}, r)
 		for _, one := range all {
-			in, err := s.caseOf(t, one)
+			in, err := s.caseOf(t.Context(), t, one)
 			if err != nil {
 				t.Fatal(err)
 			}

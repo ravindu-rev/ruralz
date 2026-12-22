@@ -449,7 +449,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		n.trustPlugins(ctx, n.enrolled())
 		filterOpts.NodeCount, storeDeps.NodeCount = n.control.count, n.control.count.Nodes
 	}
-	n.filters, err = builtin.New(filterOpts)
+	n.filters, err = builtin.New(filterOpts) //nolint:contextcheck // the GeoIP database reads its file here and only logs with its context.
 	if err != nil {
 		return fail("filters: %w", err)
 	}
@@ -572,7 +572,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 	if n.successor {
 		boot = reload.BootSuccessor
 	}
-	loader, err = reload.New(reload.Config{
+	loader, err = reload.New(reload.Config{ //nolint:contextcheck // the loader reads its pointers here and only logs with its context.
 		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{

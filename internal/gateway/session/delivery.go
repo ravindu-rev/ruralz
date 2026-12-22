@@ -347,11 +347,11 @@ func (s *Session) refused(ctx context.Context, m *message, err error) {
 
 // reject logs and answers a message the Session itself refuses.
 func (s *Session) reject(ctx context.Context, m *message, digest string, o source.Outcome) {
-	what := "a delivery of Ruralz Control is refused"
 	if m.trust != nil {
-		what = "a TrustUpdate is refused"
+		s.log.WarnContext(ctx, "a TrustUpdate is refused", catalog.KeyCode, o.Code, catalog.KeyDigest, digest, catalog.KeyReason, firstLine(o.Detail))
+	} else {
+		s.log.WarnContext(ctx, "a delivery of Ruralz Control is refused", catalog.KeyCode, o.Code, catalog.KeyDigest, digest, catalog.KeyReason, firstLine(o.Detail))
 	}
-	s.log.WarnContext(ctx, what, catalog.KeyCode, o.Code, catalog.KeyDigest, digest, catalog.KeyReason, firstLine(o.Detail))
 	s.nack(m, digest, o)
 }
 

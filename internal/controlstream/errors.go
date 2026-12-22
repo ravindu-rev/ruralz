@@ -19,7 +19,7 @@ import (
 const (
 	// CodeToken is RZ-CP-001: the Enrollment token is rejected, for any
 	// reason.
-	CodeToken = "RZ-CP-001"
+	CodeToken = "RZ-CP-001" //nolint:gosec // G101: an error code.
 	// CodeNodeTaken is RZ-CP-002: node.id taken, since it is enrolled
 	// already or a newer stream of it superseded this one.
 	CodeNodeTaken = "RZ-CP-002"
@@ -55,8 +55,7 @@ func StatusOf(err error) string {
 	}
 	code := connect.CodeOf(toWire(err))
 	if code == connect.CodeCanceled {
-		// gRPC spells it with two letters l.
-		return "CANCELLED"
+		return "CANCELLED" //nolint:misspell // gRPC spells it with two letters l.
 	}
 	return strings.ToUpper(code.String())
 }

@@ -51,8 +51,8 @@ func connect(t *testing.T, r *relay, user, password string) (net.Conn, []byte) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	msg := []byte{5, 1, 2, 1, byte(len(user))}
-	msg = append(append(append(msg, user...), byte(len(password))), password...)
+	msg := []byte{5, 1, 2, 1, byte(len(user))}                                   //nolint:gosec // G115: a short name.
+	msg = append(append(append(msg, user...), byte(len(password))), password...) //nolint:gosec // G115: a short password.
 	msg = append(append(msg, 5, 1, 0, 3, 11), "example.com"...)
 	if _, err := c.Write(append(msg, 0, 22)); err != nil {
 		t.Fatal(err)

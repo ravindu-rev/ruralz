@@ -18,8 +18,8 @@ import (
 // text returns files from path and content pairs.
 func text(pairs ...string) []File {
 	var out []File
-	for i := 0; i < len(pairs); i += 2 {
-		out = append(out, File{Path: pairs[i], Data: []byte(pairs[i+1])})
+	for pair := range slices.Chunk(pairs, 2) {
+		out = append(out, File{Path: pair[0], Data: []byte(pair[1])})
 	}
 	return out
 }
