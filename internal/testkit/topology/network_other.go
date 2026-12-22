@@ -17,3 +17,6 @@ func addBridge(string, netip.Prefix) error { return errors.ErrUnsupported }
 
 // newNetNS fails: only Linux has network namespaces.
 func newNetNS(string, string, netip.Prefix) (*proc.NetNS, error) { return nil, errors.ErrUnsupported }
+
+// addRoute fails: only Linux has network namespaces.
+func addRoute(netip.Addr, netip.Addr) error { return errors.ErrUnsupported }

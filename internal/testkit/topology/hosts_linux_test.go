@@ -157,6 +157,30 @@ func TestNetworks(t *testing.T) {
 	if got, err := read(a, net.JoinHostPort(site.Addr(), "9001")); err == nil {
 		t.Errorf("a balancer that is away answered %q", got)
 	}
+
+	// What listens at the harness's address in another network answers the
+	// hosts that reach it, which lead to no host there.
+	shared, err := vendor.StartBalancer(9002, inVendor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Reach(vendor); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read(a, shared.Addr()); err != nil || got != "c" {
+		t.Errorf("the harness in a network that the host reaches answered %q, %v", got, err)
+	}
+	for _, d := range []struct {
+		from *Host
+		addr string
+	}{{b, shared.Addr()}, {a, inVendor}} {
+		if _, err := read(d.from, d.addr); !errors.Is(err, syscall.ENETUNREACH) {
+			t.Errorf("%s to %s: %v, want no route", d.from.Name(), d.addr, err)
+		}
+	}
+	if err := a.Reach(vendor); !errors.Is(err, syscall.EEXIST) {
+		t.Errorf("a second route to the same address: %v, want that it exists", err)
+	}
 }
 
 // A Node whose configuration Ruralz Control delivers runs on a host of its

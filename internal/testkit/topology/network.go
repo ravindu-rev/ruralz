@@ -36,7 +36,8 @@ func networkBase() netip.Addr { return netip.AddrFrom4([4]byte{10, 77, 0, 0}) }
 // (proc.RunInNetNS). The harness has the network's first address, where the
 // dependencies of its hosts listen: mocks, the proxies in front of a State
 // Store and balancers. Two networks have no route to one another, so what
-// joins them is only a balancer the test starts.
+// joins them is only a balancer the test starts, or a dependency that it lets
+// a host Reach.
 type Network struct {
 	t      *Topology
 	name   string
@@ -171,6 +172,16 @@ func (h *Host) Dial(ctx context.Context, addr string) (net.Conn, error) {
 		return err
 	})
 	return c, err
+}
+
+// Reach gives the host a route to the harness's address in the network to,
+// where dependencies listen that hosts of several networks use, such as a
+// Git forge. It leads to no host of that network.
+func (h *Host) Reach(to *Network) error {
+	if err := h.ns.Do(func() error { return addRoute(to.addr, h.network.addr) }); err != nil {
+		return fmt.Errorf("topology: host %s of network %s: %w", h.name, h.network.name, err)
+	}
+	return nil
 }
 
 // netNS returns the host's network namespace, nil for the harness's own.

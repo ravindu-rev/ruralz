@@ -65,6 +65,25 @@ func NewNetNS(bridge, name string, prefix netip.Prefix) (*NetNS, error) {
 	return r.ns, nil
 }
 
+// AddRoute gives the caller's network namespace a route to the IPv4 address
+// to by way of its neighbor via, as a host reaches what its gateway knows.
+// NetNS.Do adds one to the namespace of NewNetNS.
+func AddRoute(to, via netip.Addr) error {
+	if !to.Is4() || !via.Is4() {
+		return fmt.Errorf("proc: AddRoute %s via %s: IPv4 addresses are required", to, via)
+	}
+	dst, gateway := to.As4(), via.As4()
+	msg := make([]byte, unix.SizeofRtMsg)
+	msg[0], msg[1] = unix.AF_INET, 8*uint8(len(dst))
+	msg[4], msg[5], msg[6], msg[7] = unix.RT_TABLE_MAIN, unix.RTPROT_STATIC, unix.RT_SCOPE_UNIVERSE, unix.RTN_UNICAST
+	msg = append(msg, rtAttr(unix.RTA_DST, dst[:])...)
+	msg = append(msg, rtAttr(unix.RTA_GATEWAY, gateway[:])...)
+	if err := netlinkDo(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, msg); err != nil {
+		return fmt.Errorf("proc: AddRoute %s via %s: %w", to, via, err)
+	}
+	return nil
+}
+
 // newNetNS creates the namespace on the calling thread, which it leaves in
 // it.
 func newNetNS(bridge, name string, prefix netip.Prefix) (*NetNS, error) {

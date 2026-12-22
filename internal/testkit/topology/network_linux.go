@@ -16,3 +16,6 @@ func addBridge(name string, prefix netip.Prefix) error { return proc.AddBridge(n
 func newNetNS(bridge, name string, prefix netip.Prefix) (*proc.NetNS, error) {
 	return proc.NewNetNS(bridge, name, prefix)
 }
+
+// addRoute gives the caller's network namespace a route.
+func addRoute(to, via netip.Addr) error { return proc.AddRoute(to, via) }

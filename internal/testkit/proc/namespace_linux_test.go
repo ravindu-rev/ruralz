@@ -390,6 +390,39 @@ func TestNamespacesChild(t *testing.T) {
 			!slices.ContainsFunc(got, func(a string) bool { return strings.HasPrefix(a, "10.198.1.1:") }) {
 			t.Errorf("the connections came from %v, want one from each side", got)
 		}
+		// The caller's other addresses are reached once the namespace has
+		// a route to them.
+		if err := AddDevice("rzd1", netip.MustParsePrefix("10.199.0.1/24")); err != nil {
+			t.Fatal(err)
+		}
+		other, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "10.199.0.1:7001")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = other.Close() }()
+		dial := func() error {
+			return ns.Do(func() error {
+				c, err := (&net.Dialer{FallbackDelay: -1}).DialContext(t.Context(), "tcp4", "10.199.0.1:7001")
+				if err == nil {
+					_ = c.Close()
+				}
+				return err
+			})
+		}
+		if err := dial(); !errors.Is(err, syscall.ENETUNREACH) {
+			t.Errorf("an address without a route: %v, want the network unreachable", err)
+		}
+		if err := ns.Do(func() error {
+			return AddRoute(netip.MustParseAddr("10.199.0.1"), netip.MustParseAddr("10.198.0.1"))
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := dial(); err != nil {
+			t.Errorf("an address with a route: %v", err)
+		}
+		if err := AddRoute(netip.MustParseAddr("fd00::1"), netip.MustParseAddr("10.198.0.1")); err == nil || !strings.Contains(err.Error(), "IPv4") {
+			t.Errorf("AddRoute to an IPv6 address = %v, want that it needs IPv4", err)
+		}
 		if err := ns.Do(func() error { return io.ErrUnexpectedEOF }); !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("Do = %v, want the function's error", err)
 		}
