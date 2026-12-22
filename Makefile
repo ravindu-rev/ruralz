@@ -107,6 +107,11 @@ CHART := deploy/helm
 CHART_GRAFANA := $(CHART)/files/grafana
 CHART_VALUES := $(wildcard test/integration/chart/testdata/values/*.yaml)
 
+# make test. UNIT_TIMEOUT bounds each package: with -race on a busy machine
+# the Rollout engine's simulations and the release tooling's builds take most
+# of the 10 minutes that are Go's default.
+UNIT_TIMEOUT ?= 20m
+
 # make integration. RURALZ_TEST_STATESTORE (process, container or
 # process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
 # flavors (docs/engineering/03-testing-and-quality-strategy.md,
@@ -276,8 +281,8 @@ build: ## Cross-build every binary for linux/amd64 and linux/arm64 and the CLI f
 	done
 
 test: ## Unit tests: the race tests with cgo, then the shipped CGO_ENABLED=0 configuration, of the module and of the Go PDK; then the Rust PDK's tests
-	CGO_ENABLED=1 go test -race -shuffle=on -tags netgo,osusergo -cover ./...
-	CGO_ENABLED=0 go test -shuffle=on ./...
+	CGO_ENABLED=1 go test -race -shuffle=on -tags netgo,osusergo -cover -timeout $(UNIT_TIMEOUT) ./...
+	CGO_ENABLED=0 go test -shuffle=on -timeout $(UNIT_TIMEOUT) ./...
 	cd sdk/go && CGO_ENABLED=1 go test -race -shuffle=on ./...
 	cd sdk/go && CGO_ENABLED=0 go test -shuffle=on ./...
 	cd $(RUST_PDK) && cargo test --locked --all-features
