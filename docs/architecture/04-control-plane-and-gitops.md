@@ -935,7 +935,7 @@ What the screens that follow a change to its Nodes decide beyond the table of [R
 | Promotions | One that awaits an approval shows what its Revision changes in each Cluster, and one of definitions each new spec with the gates it relaxes. A decision names the digest that the user was shown. A stopped promotion that can be retried no more says why |
 | Revisions | The list says where a signature is still missing, and a Revision's page names the signing key. The page also shows the resources in canonical form, the schema levels that the Revision needs of a Node and its exact content to download. A comparison takes each Revision from its own Environment, and the one before it where the user names no other |
 | Starting a Rollout | A new Revision comes through its Environment's promotion, so the Rollouts screen starts a Rollout as Revert on a Cluster's page does: to a Revision that the Cluster completed before. It takes the step-up code and no typed name. The Revision served now, a tombstoned one and any while a Rollout is under way are disabled with the reason. The dialog says when the revert waits for another approver, which is certain only for a target older than the Revision replaced last, and a held revert opens as its `pending` Rollout |
-| Pausing and resuming | A pause acts at once. Resume says what it decides: after too few Nodes, to go on with those connected now; after a gate, lagging Nodes or a NACK, to take the batches sent so far as passed; after an operator's pause, to go on where the Rollout was |
+| Pausing and resuming | A pause acts at once. Resume says what it decides: after too few Nodes, to go on with those connected now; after a gate, lagging Nodes or a NACK, to take the batches sent so far as passed; after an operator's pause, to go on where the Rollout was, and that it then fails if Ruralz Control reproduces what a Node refused |
 | Rolling back | The dialog says that every Node receives the Revision before at once, and that the promotion the Rollout belongs to stops. Once a Rollout paused because that Revision is tombstoned (`RZ-CP-023`), rolling back is disabled with the reason |
 | Rejecting a revert | Leads to the Rollouts of its Cluster, since the record of the rejected one is gone |
 | Nodes that hold a Rollout back | The Rollout's page lists them with their batch, state, NACK code and reason, the worst first. The position of a finding in the rendered Revision is left out, since no file that a user knows has it |
@@ -948,7 +948,7 @@ The editor opens one Environment's Bundle at one commit of the tracked branch an
 | Subject | Rule |
 |---|---|
 | Unsubmitted edit | One for each Environment, in the page's memory alone. It outlasts a look at other screens and the end of the session, for the same user only. Signing out drops it and asks first, and the browser asks before it closes the page |
-| Checks | A Bundle is checked when it is opened and each time typing pauses for 1 s (target). Each finding leads to its place in the files, and the diff is the one from the Environment's newest Revision. Checking the artifacts too is a button for an `editor`. A check and a submission wait at most 2 minutes for their answer (target) |
+| Checks | A Bundle is checked when it is opened and each time typing pauses for 1 s (target). A finding leads to its place in the files, except one whose file is outside the Bundle, such as in `control/`. The diff is the one from the Environment's newest Revision. Checking the artifacts too is a button for an `editor`. A check and a submission wait at most 2 minutes for their answer (target) |
 | Moved branch | The editor stays on the commit it read and says when the branch has moved. "Take in the newest commit" moves the edit there: a file that the branch left alone stays edited, one that it changed in the same way no longer is, and one that it changed otherwise is contested until the user keeps their version or takes the branch's. Nothing is submitted while a file is contested |
 | Text | A file keeps its line ends; one with mixed ends gets line feeds, which the editor says beforehand. It names the line of a character that a text field does not show |
 | Other files | A file that is not UTF-8 text, holds a NUL or is larger than 8 MiB (target) is not edited in place, but downloaded, replaced, renamed or deleted |
@@ -970,7 +970,7 @@ What the screens of the Nodes and of what they run decide, Planned (M2):
 
 ### Security screens
 
-What Revocations and Access decide, Planned (M2):
+What Revocations, Access and the Audit log decide, Planned (M2):
 
 | Subject | Rule |
 |---|---|
@@ -979,6 +979,7 @@ What Revocations and Access decide, Planned (M2):
 | Removing an entry | Asks without a typed name, since the entry can be added again, and warns while connected Nodes still see the key in its issuer's JWKS |
 | What keeps an entry from the Nodes | During the restore hold the screen says that no entry reaches a Node before the hold is confirmed. An entry that no online key can sign (`RZ-CP-014`) leads to Keys in Settings |
 | Commit signing keys | An `admin` registers a user's key from an SSH line or an OpenPGP block, and a private key is refused before anything is sent. Removing one asks without a typed name, since it can be registered again. The list of users counts the keys of each |
+| Actors in the Audit log | A user stands with their name alone and any other actor with its kind too, since a Kubernetes field manager chooses its own name and may take a user's. A change that names nobody, such as a deletion there, says so |
 
 ### Settings screen
 

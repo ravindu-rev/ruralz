@@ -179,18 +179,26 @@ describe("diagnostics", () => {
   });
 
   test("lead to their places where the files are at hand", async () => {
-    const onOpen = vi.fn();
-    const related = [{ file: "b.yaml", message: "declared in" }];
+    const open = vi.fn();
+    const related = [{ file: "b.yaml", message: "declared in" }, { file: "c.yaml" }];
     render(
       <Diagnostics
         items={[found({ file: "a.yaml", line: 3, column: 5, related })]}
-        onOpen={onOpen}
+        opener={(place) =>
+          place.file === "c.yaml"
+            ? undefined
+            : () => {
+                open(place);
+              }
+        }
       />,
     );
     await userEvent.click(screen.getByRole("button", { name: "Go to a.yaml:3:5" }));
-    expect(onOpen).toHaveBeenLastCalledWith({ file: "a.yaml", line: 3, column: 5 });
+    expect(open).toHaveBeenLastCalledWith({ file: "a.yaml", line: 3, column: 5 });
     await userEvent.click(screen.getByRole("button", { name: "Go to b.yaml" }));
-    expect(onOpen).toHaveBeenLastCalledWith({ file: "b.yaml" });
+    expect(open).toHaveBeenLastCalledWith({ file: "b.yaml" });
+    screen.getByText("c.yaml");
+    expect(screen.queryByRole("button", { name: "Go to c.yaml" })).toBeNull();
   });
 
   test("that are many are shown in parts", async () => {

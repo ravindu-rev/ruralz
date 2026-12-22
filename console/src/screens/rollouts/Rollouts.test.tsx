@@ -479,17 +479,36 @@ describe("pausing a Rollout", () => {
 
 describe("resuming a Rollout", () => {
   const waits =
-    "It goes on with the Nodes that are connected now, without those that it still waits";
+    "It goes on with the Nodes that are connected now, without those that it still waits for. A Node that returns later receives the Revision with the last batch.";
+  const refused: RolloutDetail["outstanding"][number] = {
+    nodeId: "eu-1",
+    batch: 0,
+    state: "nack",
+    code: "RZ-CFG-010",
+    connected: true,
+    ready: true,
+  };
   test.each<[string, Partial<RolloutDetail>, string]>([
     [
       "that a gate paused waives what the batches so far measured",
       { state: "paused", pausedFrom: "canary", code: "RZ-CP-018", reason: "RZ-CP-018: 5xx rose" },
-      "You decide in place of the gates: it goes on in canary as if the batches sent so far had passed",
+      "You decide in place of the gates: it goes on in canary as if the batches sent so far had passed, their lagging Nodes left behind. The gates of the other batches still count.",
     ],
     [
       "that an operator paused goes on where it was",
       { state: "paused", pausedFrom: "progressing", pausedBy: "bo" },
       "It goes on in progressing where it was paused. A gate window that is open keeps its times.",
+    ],
+    [
+      "that an operator paused may fail for a Node that refused the Revision",
+      {
+        state: "paused",
+        pausedFrom: "canary",
+        pausedBy: "bo",
+        outstanding: [refused],
+        outstandingCount: 1,
+      },
+      "It goes on in canary where it was paused. A gate window that is open keeps its times. A Node refused the Revision: if Ruralz Control reproduces that, the Rollout fails as soon as it goes on.",
     ],
     [
       "that lacks Nodes goes on without them",
@@ -502,7 +521,7 @@ describe("resuming a Rollout", () => {
     server.on("rollouts.resume", () => rolloutOf());
     await user.click(await screen.findByRole("button", { name: "Resume" }));
     const dialog = await dialogOf("Resume the Rollout to Cluster prod-eu");
-    dialog.getByText((content) => content.startsWith(text));
+    dialog.getByText(text);
     await user.click(dialog.getByRole("button", { name: "Resume" }));
     await screen.findByText("Resumed the Rollout to Cluster prod-eu.");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -640,6 +659,17 @@ describe("a revert that is held", () => {
     });
     // The state says what it waits for.
     expect(factsOf()).not.toHaveProperty("Waits for");
+  });
+
+  test("changes everything in a Cluster that ran nothing before", async () => {
+    const server = fleetServer(global("viewer")).on("rollouts.get", () =>
+      omit(rolloutOf(held), "previous"),
+    );
+    openConsole(`/rollouts/${id}`, server);
+    await screen.findByRole("heading", { name: "Approval of the revert" });
+    expect(factsOf()).toMatchObject({
+      "What changes": "Everything, as the Cluster ran nothing before",
+    });
   });
 
   test("goes on once enough approvers gave a code", async () => {

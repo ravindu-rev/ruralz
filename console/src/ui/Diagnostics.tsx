@@ -19,21 +19,23 @@ export function placeText({ file, line, column }: Place): string {
   return printable([file, line, column].filter((part) => part !== undefined).join(":"));
 }
 
+/** Returns what goes to a place in the files, undefined for one that the user has not at hand. */
+export type Opener = (place: Place) => (() => void) | undefined;
+
 interface DiagnosticsProps {
   readonly items: readonly Diagnostic[];
-  /** Goes to a place in the files, where the user has them at hand. */
-  readonly onOpen?: (place: Place) => void;
+  readonly opener?: Opener;
 }
 
 /** The findings about a Bundle or a definition, each with its place, its field and what helps. */
-export function Diagnostics({ items, onOpen }: DiagnosticsProps) {
+export function Diagnostics({ items, opener }: DiagnosticsProps) {
   const { shown, more } = useMore(items);
   return (
     <>
       <ul className="diagnostics">
         {shown.map((item, index) => (
           <li key={index}>
-            <Finding item={item} onOpen={onOpen} />
+            <Finding item={item} opener={opener} />
           </li>
         ))}
       </ul>
@@ -44,10 +46,10 @@ export function Diagnostics({ items, onOpen }: DiagnosticsProps) {
 
 interface FindingProps {
   readonly item: Diagnostic;
-  readonly onOpen: ((place: Place) => void) | undefined;
+  readonly opener: Opener | undefined;
 }
 
-function Finding({ item, onOpen }: FindingProps) {
+function Finding({ item, opener }: FindingProps) {
   const { code, severity, resource, path = [], message, hint, related = [], environment } = item;
   return (
     <>
@@ -57,7 +59,7 @@ function Finding({ item, onOpen }: FindingProps) {
         ) : (
           <Badge tone="warn">Warning</Badge>
         )}{" "}
-        <code>{code}</code> <Placed at={item} onOpen={onOpen} />{" "}
+        <code>{code}</code> <Placed at={item} opener={opener} />{" "}
         {resource !== undefined && (
           <span>
             {resource.kind} {printable(resource.name)}
@@ -70,7 +72,7 @@ function Finding({ item, onOpen }: FindingProps) {
       {hint !== undefined && <p className="hint">{printable(hint)}</p>}
       {related.map((other, index) => (
         <p key={index} className="hint">
-          {printable(other.message ?? "See")} <Placed at={other} onOpen={onOpen} />
+          {printable(other.message ?? "See")} <Placed at={other} opener={opener} />
         </p>
       ))}
     </>
@@ -79,11 +81,11 @@ function Finding({ item, onOpen }: FindingProps) {
 
 interface PlacedProps {
   readonly at: Partial<Place>;
-  readonly onOpen: ((place: Place) => void) | undefined;
+  readonly opener: Opener | undefined;
 }
 
-/** A place in the files, which can be gone to where there is something to go to. */
-function Placed({ at: { file, line, column }, onOpen }: PlacedProps) {
+/** A place in the files, which can be gone to where the user has the file at hand. */
+function Placed({ at: { file, line, column }, opener }: PlacedProps) {
   if (file === undefined) {
     return null;
   }
@@ -93,16 +95,11 @@ function Placed({ at: { file, line, column }, onOpen }: PlacedProps) {
     ...(column !== undefined && { column }),
   };
   const text = <code>{placeText(place)}</code>;
-  return onOpen === undefined ? (
+  const open = opener?.(place);
+  return open === undefined ? (
     text
   ) : (
-    <Button
-      look="quiet"
-      label={`Go to ${placeText(place)}`}
-      onClick={() => {
-        onOpen(place);
-      }}
-    >
+    <Button look="quiet" label={`Go to ${placeText(place)}`} onClick={open}>
       {text}
     </Button>
   );

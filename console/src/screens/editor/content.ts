@@ -5,6 +5,7 @@ import type { Answer, Client } from "../../api/client";
 import { ProblemError } from "../../api/errors";
 import type { EditedFile } from "../../api/schema.gen";
 import type { Content, Draft, Edit } from "../../app/drafts";
+import { overText, sizeText } from "../../ui/count";
 
 /** The most bytes the body of a request with an edit holds (target). */
 export const maxEdit = 8 << 20;
@@ -45,6 +46,13 @@ export function bytesOf(content: Content): number {
   }
   const { base64 } = content;
   return (base64.length / 4) * 3 - (/=*$/.exec(base64)?.[0].length ?? 0);
+}
+
+/** Returns why a file of a size is no part of an edit. */
+export function sizeRefusal(bytes: number): string | undefined {
+  return bytes > maxEdit
+    ? `An edit holds at most ${sizeText(maxEdit)}, and this file ${overText(bytes, maxEdit)}.`
+    : undefined;
 }
 
 /** Returns the text of a file that a text field can edit, undefined for any other one. */

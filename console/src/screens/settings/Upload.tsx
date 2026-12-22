@@ -7,7 +7,7 @@ import type { Trust } from "../../api/schema.gen";
 import { useAction } from "../../app/action";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
-import { sizeText } from "../../ui/count";
+import { overText, sizeText } from "../../ui/count";
 import { Dialog } from "../../ui/Dialog";
 import { Digest } from "../../ui/Digest";
 import { Facts } from "../../ui/Facts";
@@ -127,7 +127,7 @@ function useSignedFile(chosen: File | undefined, kind: SignedKind): Read {
 async function signedFileIn(file: File, kind: SignedKind): Promise<SignedFile> {
   if (file.size > maxSignedFile) {
     throw new Error(
-      `A signed file holds at most ${sizeText(maxSignedFile)}, and this one ${sizeText(file.size)}.`,
+      `A signed file holds at most ${sizeText(maxSignedFile)}, and this one ${overText(file.size, maxSignedFile)}.`,
     );
   }
   return readSignedFile(await file.text(), kind);

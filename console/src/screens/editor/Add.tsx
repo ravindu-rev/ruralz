@@ -7,18 +7,15 @@ import type { Content } from "../../app/drafts";
 import { useTask } from "../../app/task";
 import { toEditor } from "../../control/places";
 import { Button } from "../../ui/Button";
-import { sizeText } from "../../ui/count";
 import { Dialog } from "../../ui/Dialog";
 import { Failure } from "../../ui/Failure";
 import { FileField, Form, TextField } from "../../ui/Form";
 import { isTaken, vacate, type OpenBundle } from "./bundle";
-import { changed, decoded, maxEdit, pathRefusal } from "./content";
+import { changed, decoded, pathRefusal, sizeRefusal } from "./content";
 
 /** Returns why a file of the user's device cannot be part of an edit. */
 function fileRefusal(file: File | undefined): string | undefined {
-  return file !== undefined && file.size > maxEdit
-    ? `An edit holds at most ${sizeText(maxEdit)}, and this file ${sizeText(file.size)}.`
-    : undefined;
+  return file && sizeRefusal(file.size);
 }
 
 /** Returns why a file cannot be put at a path of a Bundle. */

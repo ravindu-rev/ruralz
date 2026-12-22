@@ -61,7 +61,12 @@ function Definition({ environment }: { environment: EnvironmentDetail }) {
           { name: "Takes changes from", value: <Before environment={environment} /> },
           {
             name: "Overlay",
-            value: <code>overlays/{spec.overlay ?? name}</code>,
+            value: (
+              <>
+                <code>overlays/{spec.overlay ?? name}</code>
+                {spec.overlay === undefined && ", if the Bundle has it"}
+              </>
+            ),
           },
           {
             name: "Variables",

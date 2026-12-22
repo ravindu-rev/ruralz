@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "vitest";
-import { countText, numberText, shareText, sizeText } from "./count";
+import { countText, numberText, overText, shareText, sizeText } from "./count";
 
 test("a number has its thousands apart", () => {
   expect([0, 999, 20_000, 1_234_567].map(numberText)).toEqual(["0", "999", "20,000", "1,234,567"]);
@@ -12,6 +12,13 @@ test("a count has its noun", () => {
   expect(countText(1, "replica")).toBe("1 replica");
   expect(countText(0, "replica")).toBe("0 replicas");
   expect(countText(2_000, "batch", "batches")).toBe("2,000 batches");
+});
+
+test.each([
+  [9 * 1024 ** 2, "9.0 MiB"],
+  [8 * 1024 ** 2 + 1, "slightly more"],
+])("a size of %i bytes over a limit of 8 MiB is %j", (bytes, want) => {
+  expect(overText(bytes, 8 * 1024 ** 2)).toBe(want);
 });
 
 test("a count has its share of all, which nothing has of nothing", () => {

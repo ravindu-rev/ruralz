@@ -3140,7 +3140,7 @@ components:
           enum: [git, push, crd]
         name:
           type: string
-          description: The repository's URL, the pushing principal, or the namespace.
+          description: The repository's URL, the pushing principal, or the namespace, which is empty for the objects that define Environments and Clusters.
         path:
           type: string
           description: The Bundle's directory in the repository.

@@ -142,16 +142,22 @@ function Resume({ rollout, onDone, onClose }: DecideProps) {
   );
 }
 
+/** What an operator's pause leaves undecided, where a Node refused the Revision. */
+const undecided =
+  " A Node refused the Revision: if Ruralz Control reproduces that, the Rollout fails as soon as it goes on.";
+
 /** Returns what comes of resuming a Rollout, which depends on why it does not go on. */
-export function resumeText({ state, short, pausedBy, pausedFrom }: RolloutDetail): string {
+function resumeText({ state, short, pausedBy, pausedFrom, outstanding }: RolloutDetail): string {
   if (state === "pending" || short === true) {
     return "It goes on with the Nodes that are connected now, without those that it still waits for. A Node that returns later receives the Revision with the last batch.";
   }
   const from =
     pausedFrom === undefined ? "" : ` in ${rolloutStates[pausedFrom].text.toLowerCase()}`;
-  return pausedBy === undefined
-    ? `You decide in place of the gates: it goes on${from} as if the batches sent so far had passed, their lagging Nodes left behind. The gates of the other batches still count.`
-    : `It goes on${from} where it was paused. A gate window that is open keeps its times.`;
+  if (pausedBy === undefined) {
+    return `You decide in place of the gates: it goes on${from} as if the batches sent so far had passed, their lagging Nodes left behind. The gates of the other batches still count.`;
+  }
+  const refused = outstanding.some((member) => member.state === "nack");
+  return `It goes on${from} where it was paused. A gate window that is open keeps its times.${refused ? undecided : ""}`;
 }
 
 function RollBack({ rollout, onDone, onClose }: DecideProps) {

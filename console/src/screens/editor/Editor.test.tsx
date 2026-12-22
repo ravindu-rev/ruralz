@@ -170,6 +170,17 @@ describe("the Bundle editor", () => {
     screen.getByText("No file matches.");
   });
 
+  test("of an empty Bundle says so, and takes the first file", async () => {
+    const { user } = open("/editor/prod", { branch: new Branch({}) });
+    await screen.findByText("The Bundle has no file.");
+    await user.click(screen.getByRole("button", { name: "Add a file" }));
+    const dialog = await dialogOf("Add a file");
+    await user.type(dialog.getByLabelText("Path"), "ruralz.yaml");
+    await user.click(dialog.getByRole("button", { name: "Add" }));
+    await fieldOf("ruralz.yaml");
+    expect(listed()).toEqual(["ruralz.yaml Added 0 bytes"]);
+  });
+
   test("says why a file or a Bundle cannot be read", async () => {
     const { server, user } = open("/editor/prod?file=gone.yaml");
     await screen.findByText(/holds no file gone.yaml in shop/);
@@ -302,6 +313,14 @@ describe("an edit", () => {
     await within(edited).findByText("No text to compare: no file before, 2 bytes after.");
   });
 
+  test("of a file that is larger than an edit offers it whole", async () => {
+    const branch = new Branch({ "large.yaml": text("a".repeat(maxEdit + 1)) });
+    open("/editor/prod?file=large.yaml", { branch });
+    await screen.findByText("An edit holds at most 8.0 MiB, and this file slightly more.");
+    screen.getByRole("button", { name: "Download" });
+    expect(screen.queryByRole("textbox", { name: "Text of large.yaml" })).toBeNull();
+  });
+
   test("takes no file that is larger than an edit", async () => {
     const { user } = open();
     await user.click(await screen.findByRole("button", { name: "Add a file" }));
@@ -310,7 +329,7 @@ describe("an edit", () => {
     Object.defineProperty(file, "size", { value: maxEdit + 1 });
     await user.upload(dialog.getByLabelText("Content"), file);
     await user.click(dialog.getByRole("button", { name: "Add" }));
-    dialog.getByText("An edit holds at most 8.0 MiB, and this file 8.0 MiB.");
+    dialog.getByText("An edit holds at most 8.0 MiB, and this file slightly more.");
   });
 
   test("deletes a file and restores it", async () => {
@@ -530,6 +549,20 @@ describe("the check of an edit", () => {
     await fieldOf("ruralz.yaml");
     await user.click(screen.getByRole("link", { name: "routes/orders.yaml" }));
     expect(document.activeElement).not.toBe(await fieldOf("routes/orders.yaml"));
+  });
+
+  test("leads to no file that the Bundle does not hold", async () => {
+    const branch = new Branch();
+    branch.check = () => ({
+      valid: false,
+      code: "RZ-CFG-009",
+      diagnostics: [
+        { ...finding, code: "RZ-CFG-009", file: "control/environments.yaml", line: 7, column: 14 },
+      ],
+    });
+    open("/editor/prod", { branch });
+    await screen.findByText("control/environments.yaml:7:14");
+    expect(screen.queryByRole("button", { name: /^Go to/ })).toBeNull();
   });
 
   test("has nothing to compare while the Bundle does not render", async () => {
@@ -773,6 +806,17 @@ describe("submitting an edit", () => {
     await user.type(dialog.getByLabelText("Commit message"), "Try");
     await user.click(dialog.getByRole("button", { name: "Submit" }));
     await screen.findByText(/^Pushed commit/);
+  });
+
+  test("says nothing of a check that found the edit valid", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { dialog } = await submit();
+    dialog.getByText("The edit as it is now is not checked yet.");
+    await pause();
+    await vi.waitFor(() => {
+      expect(dialog.queryByText("The edit as it is now is not checked yet.")).toBeNull();
+    });
+    expect(dialog.queryByText(/^The check found/)).toBeNull();
   });
 
   test("keeps the edit when the branch changed the same file", async () => {

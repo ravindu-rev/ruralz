@@ -878,7 +878,10 @@ export interface Author {
 /** The change a Revision or a definition came from. */
 export interface Source {
   kind: "git" | "push" | "crd";
-  /** The repository's URL, the pushing principal, or the namespace. */
+  /**
+   * The repository's URL, the pushing principal, or the namespace, which is empty for the objects
+   * that define Environments and Clusters.
+   */
   name: string;
   /** The Bundle's directory in the repository. */
   path?: string;

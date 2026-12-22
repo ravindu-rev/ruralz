@@ -7,7 +7,7 @@ import type { Source } from "../api/schema.gen";
 import { digestOf, omit, sourceOf } from "../test/fleet";
 import { factsOf, renderWith, textOf } from "../test/render";
 import { Facts } from "../ui/Facts";
-import { SourceName, sourceFacts } from "./source";
+import { SourceName, sourceFacts, sourceText } from "./source";
 
 const git = sourceOf();
 const push: Source = {
@@ -35,10 +35,16 @@ test.each<[string, Source, string]>([
   ],
   ["a push", push, "Push cccccccccccc by ci"],
   ["Kubernetes objects", crd, "Kubernetes objects dddddddddddd of namespace shop"],
-])("%s has one line", (_, source, want) => {
+  [
+    "Kubernetes objects that define Environments and Clusters",
+    { ...crd, name: "" },
+    "Kubernetes objects dddddddddddd of the kinds Environment and Cluster",
+  ],
+])("%s has one line, as plain text too", (_, source, want) => {
   const { container } = render(<SourceName source={source} />);
   expect(textOf(container)).toBe(want);
   expect(container.firstElementChild?.getAttribute("title")).toBe(source.ref);
+  expect(sourceText(source)).toBe(want);
 });
 
 describe("what there is to tell", () => {

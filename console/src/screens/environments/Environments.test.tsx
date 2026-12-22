@@ -215,7 +215,7 @@ describe("an Environment", () => {
     screen.getByText("None is open. Each new Revision starts one.");
     expect(factsOf()).toMatchObject({
       "Takes changes from": "Its source",
-      Overlay: "overlays/prod",
+      Overlay: "overlays/prod, if the Bundle has it",
     });
   });
 
@@ -466,6 +466,13 @@ describe("a promotion", () => {
       name: "Retry",
       description: "Environment prod is not defined anymore.",
     });
+  });
+
+  test("that stopped cannot be judged while its Environment cannot be read", async () => {
+    const { server } = promotion({ state: "stopped" }, global("operator"));
+    server.on("environments.get", () => refuse(503, "RZ-CP-004", "no leader"));
+    await screen.findByText(/^No replica leads/);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   test("of definitions shows what each change relaxes, and is approved without a digest", async () => {

@@ -23,27 +23,32 @@ const kinds: Readonly<Record<Source["kind"], string>> = {
   crd: "Kubernetes objects",
 };
 
-/** Returns what SourceName shows as plain text, for where nothing else can stand. */
-export function sourceText({ kind, name, ref, subject }: Source): string {
-  const text = `${kinds[kind]} ${refText(ref)}`;
+/** Returns what tells a change from others beside its ref: a commit's title, or whose it is. */
+function aboutText({ kind, name, subject = "" }: Source): string {
   switch (kind) {
     case "git":
-      return subject === undefined ? text : `${text} ${printable(subject)}`;
+      return printable(subject);
     case "push":
-      return `${text} by ${printable(name)}`;
+      return `by ${printable(name)}`;
     case "crd":
-      return `${text} of namespace ${printable(name)}`;
+      // The objects that define Environments and Clusters are in no namespace.
+      return name === ""
+        ? "of the kinds Environment and Cluster"
+        : `of namespace ${printable(name)}`;
   }
 }
 
+/** Returns what SourceName shows as plain text, for where nothing else can stand. */
+export function sourceText(source: Source): string {
+  return `${kinds[source.kind]} ${refText(source.ref)} ${aboutText(source)}`.trimEnd();
+}
+
 /** The change that something came with, on one line. */
-export function SourceName({ source: { kind, name, ref, subject } }: { source: Source }) {
+export function SourceName({ source }: { source: Source }) {
+  const { kind, ref } = source;
   return (
     <span title={ref}>
-      {kinds[kind]} <code>{refText(ref)}</code>
-      {kind === "git" && subject !== undefined && <> {printable(subject)}</>}
-      {kind === "push" && <> by {printable(name)}</>}
-      {kind === "crd" && <> of namespace {printable(name)}</>}
+      {kinds[kind]} <code>{refText(ref)}</code> {aboutText(source)}
     </span>
   );
 }

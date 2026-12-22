@@ -5,7 +5,7 @@ import { useRefusal } from "../../app/context";
 import { DiffView } from "../../control/DiffView";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
-import { Diagnostics, type Place } from "../../ui/Diagnostics";
+import { Diagnostics, type Opener } from "../../ui/Diagnostics";
 import { Digest } from "../../ui/Digest";
 import { Facts } from "../../ui/Facts";
 import { Failure } from "../../ui/Failure";
@@ -15,12 +15,11 @@ import { foundText, type Check } from "./check";
 interface FindingsProps {
   readonly environment: string;
   readonly check: Check;
-  /** Goes to a place in the files. */
-  readonly onOpen: (place: Place) => void;
+  readonly opener: Opener;
 }
 
 /** What Ruralz Control says of an edit: what is wrong with it, and what it changes. */
-export function Findings({ environment, check, onOpen }: FindingsProps) {
+export function Findings({ environment, check, opener }: FindingsProps) {
   const { last, error, tooLarge, fetch, fetching } = check;
   const answer = last?.answer;
   // The check that fetches artifacts takes the role that submits an edit.
@@ -56,7 +55,7 @@ export function Findings({ environment, check, onOpen }: FindingsProps) {
               ]}
             />
             {answer.diagnostics.length > 0 && (
-              <Diagnostics items={answer.diagnostics} onOpen={onOpen} />
+              <Diagnostics items={answer.diagnostics} opener={opener} />
             )}
           </>
         )}

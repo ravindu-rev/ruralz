@@ -23,7 +23,7 @@ import { Failure } from "../../ui/Failure";
 import { Link } from "../../ui/Link";
 import { Page } from "../../ui/Page";
 import type { Position } from "../../ui/TextEditor";
-import type { OpenBundle } from "./bundle";
+import { isTaken, type OpenBundle } from "./bundle";
 import { useCheck, type Check } from "./check";
 import { moved, pathsOf } from "./content";
 import { Edits } from "./Edits";
@@ -265,12 +265,17 @@ function Workbench({ bundle, told, taking, onSubmitted }: WorkbenchProps) {
       <Findings
         environment={environment}
         check={check}
-        onOpen={({ file: name, line = 1, column = 1 }) => {
-          setPlace({ file: name, at: { line, column } });
-          if (name !== file) {
-            router.navigate(toEditor(environment, name));
-          }
-        }}
+        opener={({ file: name, line = 1, column = 1 }) =>
+          // A finding about the overlay lies where control/ names it, which is outside the Bundle.
+          isTaken(bundle, name) === false
+            ? undefined
+            : () => {
+                setPlace({ file: name, at: { line, column } });
+                if (name !== file) {
+                  router.navigate(toEditor(environment, name));
+                }
+              }
+        }
       />
       <Edits bundle={bundle} />
       {asked === "submit" && (

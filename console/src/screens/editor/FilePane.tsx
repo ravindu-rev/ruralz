@@ -22,7 +22,7 @@ import {
   encoded,
   endingOf,
   fromField,
-  maxEdit,
+  sizeRefusal,
   toField,
 } from "./content";
 
@@ -151,9 +151,8 @@ function Editable({ path, is, edit, place, onPlaced, put }: EditableProps) {
     return (
       <>
         <p>
-          {bytes > maxEdit
-            ? `This file holds ${sizeText(bytes)}, more than the ${sizeText(maxEdit)} of an edit.`
-            : `This file holds ${sizeText(bytes)} that are no text, so replace it as a whole.`}
+          {sizeRefusal(bytes) ??
+            `This file holds ${sizeText(bytes)} that are no text, so replace it as a whole.`}
         </p>
         <div className="buttons">
           <Button

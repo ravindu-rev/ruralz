@@ -4,7 +4,12 @@
 import { useState } from "react";
 import type { Answer } from "../../api/client";
 import { urlOf } from "../../api/client";
-import { auditActionValues, type AuditEntry, type Verification } from "../../api/schema.gen";
+import {
+  auditActionValues,
+  type AuditEntry,
+  type AuditRecord,
+  type Verification,
+} from "../../api/schema.gen";
 import { useAction } from "../../app/action";
 import { useLocation, useServices } from "../../app/context";
 import { usePages } from "../../app/pages";
@@ -104,7 +109,7 @@ export function AuditLog() {
             columns={[
               { name: "Time", cell: ({ at }) => <ExactTime value={at} /> },
               { name: "Action", names: true, cell: ({ entry }) => <code>{entry.action}</code> },
-              { name: "Actor", cell: ({ entry }) => <Identified text={entry.actor.name} /> },
+              { name: "Actor", cell: ({ entry: { actor } }) => <Actor actor={actor} /> },
               { name: "Target", cell: ({ entry }) => <Identified text={entry.target ?? ""} /> },
               {
                 name: "Result",
@@ -188,6 +193,21 @@ function Filter({ selected }: { selected: Selected }) {
   );
 }
 
+interface ActorProps {
+  readonly actor: AuditRecord["actor"];
+  /** Whether a user is told with its kind too. */
+  readonly full?: boolean;
+}
+
+/**
+ * Who acted. A user stands alone and any other actor with its kind, as a field manager of
+ * Kubernetes chooses its own name, which may be a user's.
+ */
+function Actor({ actor: { kind, name }, full = false }: ActorProps) {
+  const who = name === "" ? "Not named" : name;
+  return <Identified text={kind === "user" && !full ? who : `${who} (${kind})`} />;
+}
+
 /** Everything an entry records. */
 function Details({ entry: { seq, index, at, sealed, entry } }: { entry: AuditEntry }) {
   return (
@@ -198,10 +218,7 @@ function Details({ entry: { seq, index, at, sealed, entry } }: { entry: AuditEnt
         { name: "Committed", value: <UTCTime value={at} /> },
         { name: "Recorded", value: <UTCTime value={entry.time} /> },
         { name: "Chain", value: sealed ? "Sealed in a segment" : "Not sealed yet" },
-        {
-          name: "Actor",
-          value: <Identified text={`${entry.actor.name} (${entry.actor.kind})`} />,
-        },
+        { name: "Actor", value: <Actor actor={entry.actor} full /> },
         { name: "Role", value: entry.role },
         { name: "Client address", value: entry.source },
         {

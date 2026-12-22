@@ -56,7 +56,7 @@ describe("the audit log", () => {
       [
         localText(Date.parse(inMinutes(-1))),
         "session.failed",
-        `${token} of ann`,
+        `${token} of ann (token)`,
         "",
         "Failure",
         "Details",
@@ -91,6 +91,19 @@ describe("the audit log", () => {
       ["Client address", "192.0.2.7"],
       ["Target", "user:bo"],
       ["Digests", "sha256:abababababab…Copy"],
+    ]);
+  });
+
+  test("tells a user from an actor that chose the same name, and says when none is named", async () => {
+    audit("", [
+      entry(100, { actor: { kind: "user", name: "ann" } }),
+      entry(99, { action: "crd.changed", actor: { kind: "kubernetes", name: "ann" } }),
+      entry(98, { action: "crd.changed", actor: { kind: "kubernetes", name: "" } }),
+    ]);
+    expect(rowsOf(await table()).map((row) => row[2])).toEqual([
+      "ann",
+      "ann (kubernetes)",
+      "Not named (kubernetes)",
     ]);
   });
 

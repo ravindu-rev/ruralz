@@ -34,14 +34,15 @@ interface WhyProps {
   readonly reason?: string | undefined;
 }
 
-/** Why something is as it is, with the code that the documents explain. */
+/** Why something is as it is, with the code that the documents explain unless it ends with that. */
 export function Why({ code, reason }: WhyProps) {
   const text = reasonText(code, reason);
+  const beside = code !== undefined && !text.endsWith(`${code}.`);
   return (
     <>
       {text !== "" && <Identified text={text} />}
-      {text !== "" && code !== undefined && " "}
-      {code !== undefined && <code>{code}</code>}
+      {text !== "" && beside && " "}
+      {beside && <code>{code}</code>}
     </>
   );
 }

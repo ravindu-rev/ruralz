@@ -315,6 +315,15 @@ describe("an anchor set that the trust root signed", () => {
     await screen.findByText("Pending");
   });
 
+  test("that changes nothing says so", async () => {
+    const { user } = keys();
+    await user.click(await screen.findByRole("button", { name: "Upload an anchor set" }));
+    const dialog = await dialogOf("Upload an anchor set");
+    choose(dialog, signedOf({ ...trustOf().anchorSet, version: "2026-12-22T13:59:00Z" }));
+    await dialog.findByText("It changes");
+    expect(factsOf(await screen.findByRole("dialog"))).toMatchObject({ "It changes": "Nothing" });
+  });
+
   test("that Ruralz Control would refuse is told apart before", async () => {
     const { user } = keys(rotating);
     await user.click(await screen.findByRole("button", { name: "Upload an anchor set" }));
@@ -355,7 +364,7 @@ describe("an anchor set that the trust root signed", () => {
     await user.click(await screen.findByRole("button", { name: "Upload an anchor set" }));
     const dialog = await dialogOf("Upload an anchor set");
     choose(dialog, " ".repeat((2 << 20) + 1));
-    await dialog.findByText("A signed file holds at most 2.0 MiB, and this one 2.0 MiB.");
+    await dialog.findByText("A signed file holds at most 2.0 MiB, and this one slightly more.");
   });
 
   test("cannot be uploaded where no root is pinned", async () => {

@@ -1,9 +1,11 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
+import { render } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { digestOf } from "../test/fleet";
-import { reasonText } from "./Why";
+import { textOf } from "../test/render";
+import { reasonText, Why } from "./Why";
 
 /** A finding about a rendered Revision as a Node words it. */
 const found = (what: string, severity = "error", code = "RZ-CFG-026") =>
@@ -50,4 +52,13 @@ test.each<[string, string | undefined, string | undefined, string]>([
   ],
 ])("a reason %s", (_, code, reason, want) => {
   expect(reasonText(code, reason)).toBe(want);
+});
+
+test.each<[string, string | undefined, string]>([
+  ["after the reason", "RZ-CP-023: it is gone", "It is gone. RZ-CP-023"],
+  ["alone without a reason", undefined, "RZ-CP-023"],
+  ["no second time after a reason that ends with it", "it said RZ-CP-023", "It said RZ-CP-023."],
+])("the code stands %s", (_, reason, want) => {
+  const { container } = render(<Why code="RZ-CP-023" reason={reason} />);
+  expect(textOf(container)).toBe(want);
 });

@@ -25,6 +25,12 @@ export function sizeText(bytes: number): string {
   return unit === "bytes" ? countText(bytes, "byte") : `${size.toFixed(size < 10 ? 1 : 0)} ${unit}`;
 }
 
+/** Returns a size over a limit, never as the same text as the limit, however close it is. */
+export function overText(bytes: number, limit: number): string {
+  const text = sizeText(bytes);
+  return text === sizeText(limit) ? "slightly more" : text;
+}
+
 /** Returns how many of some requests failed, with their share, such as "12 (0.10%)". */
 export function shareText(count: number, all: number): string {
   return all === 0

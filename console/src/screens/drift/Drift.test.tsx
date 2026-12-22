@@ -96,6 +96,19 @@ describe("Drift", () => {
 
   test.each<[string, Drift, string[]]>([
     [
+      "a Node that refuses its assignment",
+      laggard({
+        code: "RZ-CFG-026",
+        detail: `the Node runs another Revision than the assigned one, which it refused: RZ-CFG-026: ${digestOf("a")}:1:9 error RZ-CFG-026 Upstream/orders spec.tls: no such file`,
+      }),
+      [
+        "Warning Laggard",
+        "Node eu-1Cluster prod-eu",
+        "The Node runs another Revision than the assigned one, which it refused: Upstream/orders spec.tls: no such file. RZ-CFG-026 Ruralz Control delivers the assignment again, once, then quarantines the Node.",
+        "Runs rev-bbbbbbbbbbbbCopyAssigned rev-aaaaaaaaaaaaCopy",
+      ],
+    ],
+    [
       "a failed build",
       {
         kind: "failed-build",
