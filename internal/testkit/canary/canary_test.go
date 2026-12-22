@@ -4,6 +4,7 @@
 package canary
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // Tests that every encoding is found at the right offset, with no false
@@ -202,9 +204,14 @@ func TestScanJSONSurrogatesAndShortEscapes(t *testing.T) {
 	}
 }
 
-func TestScanEmptyValue(t *testing.T) {
-	if got := (Canary{}).Scan("s", []byte("anything")); got != nil {
-		t.Fatalf("Scan with empty value = %v", got)
+func TestScanShortValue(t *testing.T) {
+	for _, v := range []string{"", "a"} {
+		if got := (Canary{Value: v}).Scan("s", []byte("anything")); got != nil {
+			t.Fatalf("Scan for the value %q = %v", v, got)
+		}
+	}
+	if got := (Canary{Value: "ab"}).Scan("s", []byte("ab")); len(got) != 1 || got[0].Encoding != EncodingRaw || got[0].Offset != 0 {
+		t.Fatalf("Scan for a value of two bytes = %v", got)
 	}
 }
 
@@ -241,6 +248,94 @@ func TestNoFalsePositives(t *testing.T) { // 10,000 random cases
 			t.Fatalf("case %d: false positive %v", i, got)
 		}
 	}
+}
+
+// TestScanMany scans random text, full of escapes and of the forms of
+// several values of different lengths, for all of them at once, with pieces
+// of every size down to the smallest, and finds what the definition of each
+// form says: a plain search of what the text decodes to from its start.
+func TestScanMany(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 7)) //nolint:gosec // G404: deterministic test data
+	cs := []Canary{{Value: fixedValue, Name: "a"}, {Value: "s%cr\\t", Name: "b"}, {Value: "aa", Name: "c"}, {Name: "none"}, {Value: "p\U0001F600ss", Name: "d"}}
+	forms := []func(string) string{
+		func(v string) string { return v },
+		func(v string) string { return percentAll(v, true) },
+		func(v string) string { return percentAll(v[:1], false) + v[1:] },
+		jsonEscapeAll,
+		func(v string) string { return v[:len(v)-1] + fmt.Sprintf(`\u%04x`, v[len(v)-1]) },
+		func(v string) string { return hex.EncodeToString([]byte(v)) },
+		func(v string) string { return base64.StdEncoding.EncodeToString([]byte("x" + v)) },
+	}
+	noise := []string{"a", "s", "%", "%4", "%61", `\`, `\\`, `\u00`, `\u0061`, `\ud83d`, `\"`, "p", " ", "\U0001F600", strings.Repeat("-", 40), strings.Repeat("z", 246)}
+	for i := range 2000 {
+		var b strings.Builder
+		for range 1 + rng.IntN(30) {
+			if c := cs[rng.IntN(len(cs))]; rng.IntN(3) == 0 && c.Value != "" {
+				b.WriteString(forms[rng.IntN(len(forms))](c.Value))
+			} else {
+				b.WriteString(noise[rng.IntN(len(noise))])
+			}
+		}
+		data := []byte(b.String())
+		var want []Finding
+		for _, c := range cs {
+			want = append(want, defined(c, data)...)
+		}
+		s := newScanner(cs)
+		s.piece = 1 + rng.IntN(400)
+		if got := s.scan("s", data); !slices.Equal(got, want) {
+			t.Fatalf("case %d: scan of %q = %v, want %v", i, data, got, want)
+		}
+	}
+}
+
+// defined returns the findings of c in data by the definition of each form.
+func defined(c Canary, data []byte) []Finding {
+	if c.Value == "" {
+		return nil
+	}
+	var out []Finding
+	add := func(encoding string, off int) {
+		out = append(out, Finding{Name: c.Name, Source: "s", Encoding: encoding, Offset: off})
+	}
+	search := func(encoding, form string, equal func(a, b string) bool) {
+		for off := 0; off+len(form) <= len(data); off++ {
+			if equal(string(data[off:off+len(form)]), form) {
+				add(encoding, off)
+			}
+		}
+	}
+	same := func(a, b string) bool { return a == b }
+	search(EncodingRaw, c.Value, same)
+	search(EncodingHex, hex.EncodeToString([]byte(c.Value)), strings.EqualFold)
+	url := base64Patterns([]byte(c.Value), base64.RawURLEncoding)
+	for i, std := range base64Patterns([]byte(c.Value), base64.RawStdEncoding) {
+		search(EncodingBase64, string(std), same)
+		if string(url[i]) != string(std) {
+			search(EncodingBase64URL, string(url[i]), same)
+		}
+	}
+	for encoding, dec := range map[string]decoder{EncodingURL: decodePercent, EncodingJSON: decodeJSON} {
+		var text []byte
+		var from, to []int
+		var buf [utf8.UTFMax]byte
+		for i := 0; i < len(data); {
+			n, consumed := dec(data, i, &buf)
+			for _, b := range buf[:n] {
+				text, from, to = append(text, b), append(from, i), append(to, i+consumed)
+			}
+			i += consumed
+		}
+		for i, j := 0, len(c.Value); j <= len(text); i, j = i+1, j+1 {
+			if string(text[i:j]) == c.Value && to[j-1]-from[i] > len(c.Value) {
+				add(encoding, from[i])
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Finding) int {
+		return cmp.Or(cmp.Compare(a.Offset, b.Offset), cmp.Compare(a.Encoding, b.Encoding))
+	})
+	return out
 }
 
 func TestScanDir(t *testing.T) {

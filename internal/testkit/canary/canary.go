@@ -14,6 +14,7 @@ package canary
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -97,54 +98,132 @@ func (f Finding) String() string {
 }
 
 // Scan returns every occurrence of the canary in data, ordered by offset
-// and then encoding. An empty canary value finds nothing.
+// and then encoding. A value of less than two bytes finds nothing: its forms
+// are anywhere.
 func (c Canary) Scan(source string, data []byte) []Finding {
-	v := []byte(c.Value)
-	if len(v) == 0 {
-		return nil
-	}
-	var out []Finding
-	add := func(enc string, off int) {
-		out = append(out, Finding{Name: c.Name, Source: source, Encoding: enc, Offset: off})
-	}
-	for _, off := range indexAll(data, v) {
-		add(EncodingRaw, off)
-	}
-	std := base64Patterns(v, base64.RawStdEncoding)
-	url := base64Patterns(v, base64.RawURLEncoding)
-	for i, p := range std {
-		for _, off := range indexAll(data, p) {
-			add(EncodingBase64, off)
-		}
-		if bytes.Equal(p, url[i]) {
+	return newScanner([]Canary{c}).scan(source, data)
+}
+
+// scanner finds the forms of many canaries in the same number of passes over
+// the data as those of one.
+type scanner struct {
+	cs []Canary
+	// plain are the raw values and their base64 forms, hex the hexadecimal
+	// ones in lower case, and values what escapes decode to.
+	plain, hex, values matcher
+	// longest is the length of the longest value, and piece how many decoded
+	// bytes unescape hands over at once.
+	longest, piece int
+}
+
+func newScanner(cs []Canary) *scanner {
+	s := &scanner{cs: cs, piece: pieceSize}
+	for i, c := range cs {
+		v := []byte(c.Value)
+		if len(v) < 2 {
 			continue
 		}
-		for _, off := range indexAll(data, url[i]) {
-			add(EncodingBase64URL, off)
+		s.longest = max(s.longest, len(v))
+		s.values.add(pattern{canary: i, text: v})
+		s.plain.add(pattern{canary: i, encoding: EncodingRaw, text: v})
+		std := base64Patterns(v, base64.RawStdEncoding)
+		for k, url := range base64Patterns(v, base64.RawURLEncoding) {
+			s.plain.add(pattern{canary: i, encoding: EncodingBase64, text: std[k]})
+			if !bytes.Equal(url, std[k]) {
+				s.plain.add(pattern{canary: i, encoding: EncodingBase64URL, text: url})
+			}
+		}
+		s.hex.add(pattern{canary: i, encoding: EncodingHex, text: []byte(hex.EncodeToString(v))})
+	}
+	return s
+}
+
+// scan returns every occurrence of each canary in data, those of one canary
+// together as Scan orders them.
+func (s *scanner) scan(source string, data []byte) []Finding {
+	if s.longest == 0 {
+		return nil
+	}
+	found := make([][]Finding, len(s.cs))
+	add := func(i int, encoding string, off int) {
+		found[i] = append(found[i], Finding{Name: s.cs[i].Name, Source: source, Encoding: encoding, Offset: off})
+	}
+	s.plain.search(data, false, func(p pattern, off int) { add(p.canary, p.encoding, off) })
+	s.hex.search(data, true, func(p pattern, off int) { add(p.canary, p.encoding, off) })
+	for _, form := range []struct {
+		encoding string
+		escape   byte
+		decode   decoder
+	}{
+		{EncodingURL, '%', decodePercent},
+		{EncodingJSON, '\\', decodeJSON},
+	} {
+		last := make([]int, len(s.cs)) // where the unit ends that the last match starts in
+		unescape(data, s.longest, max(s.piece, 2*s.longest+utf8.UTFMax), form.escape, form.decode, func(t decoded) {
+			s.values.search(t.text, false, func(p pattern, off int) {
+				end := off + len(p.text)
+				// A match without an escape is a raw finding.
+				if end > t.seen && t.to[end-1]-t.from[off] > len(p.text) && t.to[off] > last[p.canary] {
+					last[p.canary] = t.to[off]
+					add(p.canary, form.encoding, t.from[off])
+				}
+			})
+		})
+	}
+	for _, f := range found {
+		slices.SortFunc(f, func(a, b Finding) int {
+			return cmp.Or(cmp.Compare(a.Offset, b.Offset), cmp.Compare(a.Encoding, b.Encoding))
+		})
+	}
+	return slices.Concat(found...)
+}
+
+// pattern is bytes to look for: a form of a canary.
+type pattern struct {
+	canary   int // its index
+	encoding string
+	text     []byte
+}
+
+// matcher finds many patterns, each of two bytes at least, in one pass.
+type matcher struct {
+	// starts has the bit of each pair of bytes that a pattern starts with,
+	// and of the patterns by that pair.
+	starts [1 << 10]uint64
+	of     map[uint16][]pattern
+}
+
+func (m *matcher) add(p pattern) {
+	if m.of == nil {
+		m.of = map[uint16][]pattern{}
+	}
+	pair := uint16(p.text[0])<<8 | uint16(p.text[1])
+	m.starts[pair>>6] |= 1 << (pair & 63)
+	m.of[pair] = append(m.of[pair], p)
+}
+
+// search calls found with each pattern, at each offset where data holds it.
+// fold matches the letters A to F as a to f.
+func (m *matcher) search(data []byte, fold bool, found func(p pattern, off int)) {
+	var pair uint16
+	for i, b := range data {
+		if fold && 'A' <= b && b <= 'F' {
+			b |= 0x20
+		}
+		pair = pair<<8 | uint16(b)
+		if m.starts[pair>>6]&(1<<(pair&63)) == 0 || i == 0 {
+			continue
+		}
+		for _, p := range m.of[pair] {
+			rest := data[i-1:]
+			if len(rest) < len(p.text) {
+				continue
+			}
+			if rest = rest[:len(p.text)]; bytes.Equal(rest, p.text) || fold && bytes.EqualFold(rest, p.text) {
+				found(p, i-1)
+			}
 		}
 	}
-	for _, off := range indexAll(asciiLower(data), []byte(hex.EncodeToString(v))) {
-		add(EncodingHex, off)
-	}
-	for _, m := range scanEscaped(data, v, '%', decodePercent) {
-		add(EncodingURL, m)
-	}
-	for _, m := range scanEscaped(data, v, '\\', decodeJSON) {
-		add(EncodingJSON, m)
-	}
-	slices.SortFunc(out, func(a, b Finding) int {
-		if a.Offset != b.Offset {
-			return a.Offset - b.Offset
-		}
-		switch {
-		case a.Encoding < b.Encoding:
-			return -1
-		case a.Encoding > b.Encoding:
-			return 1
-		}
-		return 0
-	})
-	return out
 }
 
 // ScanDir scans every regular file under root (symbolic links are not
@@ -163,12 +242,13 @@ func ScanDir(root string, cs []Canary) ([]Finding, error) {
 		return nil, fmt.Errorf("canary: scan %s: %w", root, err)
 	}
 	found, errs := make([][]Finding, len(paths)), make([]error, len(paths))
+	forms := newScanner(cs)
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	for range min(len(paths), runtime.GOMAXPROCS(0)) {
 		wg.Go(func() {
 			for i := next.Add(1) - 1; i < int64(len(paths)); i = next.Add(1) - 1 {
-				found[i], errs[i] = scanFile(root, paths[i], cs)
+				found[i], errs[i] = forms.scanFile(root, paths[i])
 			}
 		})
 	}
@@ -179,8 +259,8 @@ func ScanDir(root string, cs []Canary) ([]Finding, error) {
 	return slices.Concat(found...), nil
 }
 
-// scanFile scans the file path under root for each of cs.
-func scanFile(root, path string, cs []Canary) ([]Finding, error) {
+// scanFile scans the file path under root.
+func (s *scanner) scanFile(root, path string) ([]Finding, error) {
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		return nil, err
@@ -189,26 +269,7 @@ func scanFile(root, path string, cs []Canary) ([]Finding, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []Finding
-	for _, c := range cs {
-		out = append(out, c.Scan(filepath.ToSlash(rel), data)...)
-	}
-	return out, nil
-}
-
-// indexAll returns the offsets of every (possibly overlapping) occurrence
-// of pat in data.
-func indexAll(data, pat []byte) []int {
-	var out []int
-	for start := 0; start+len(pat) <= len(data); {
-		i := bytes.Index(data[start:], pat)
-		if i < 0 {
-			break
-		}
-		out = append(out, start+i)
-		start += i + 1
-	}
-	return out
+	return s.scan(filepath.ToSlash(rel), data), nil
 }
 
 // base64Patterns returns, for each of the three byte alignments of v in the
@@ -231,149 +292,70 @@ func base64Patterns(v []byte, enc *base64.Encoding) [3][]byte {
 	return out
 }
 
-// asciiLower returns data with ASCII upper-case letters folded, copying
-// only when there is one to fold. Lengths and offsets are unchanged.
-func asciiLower(data []byte) []byte {
-	i := bytes.IndexFunc(data, func(r rune) bool { return 'A' <= r && r <= 'Z' })
-	if i < 0 {
-		return data
-	}
-	out := slices.Clone(data)
-	for j := i; j < len(out); j++ {
-		if b := out[j]; 'A' <= b && b <= 'Z' {
-			out[j] = b + 'a' - 'A'
-		}
-	}
-	return out
-}
+// maxEscape is the longest source form of one decoded byte, \uXXXX: a
+// surrogate pair, twice as long, stands for four bytes.
+const maxEscape = 6
 
-// maxEscape is the longest source form of one decoded byte (\uXXXX) and
-// maxUnit the longest escape unit (a \uXXXX\uXXXX surrogate pair).
-const (
-	maxEscape = 6
-	maxUnit   = 12
-)
-
-// scanEscaped returns the source offsets of the decoded matches of pat that
-// contain at least one escape (a match without one is a raw finding). A
-// matched span holds at most maxEscape source bytes per decoded byte, so
-// only windows of that radius around each escape byte are decoded; each
-// window also starts maxUnit bytes early so decoding is back on unit
-// boundaries before any match can start.
-func scanEscaped(data, pat []byte, esc byte, dec decoder) []int {
-	radius := maxEscape*len(pat) + maxUnit
-	var out []int
-	for from := 0; ; {
-		e := bytes.IndexByte(data[from:], esc)
-		if e < 0 {
-			break
-		}
-		lo := max(0, from+e-radius)
-		hi := min(len(data), from+e+radius)
-		// Merge the windows of the following escape bytes.
-		for {
-			n := bytes.IndexByte(data[min(hi, from+e+1):hi], esc)
-			if n < 0 {
-				break
-			}
-			next := min(hi, from+e+1) + n
-			e = next - from
-			hi = min(len(data), next+radius)
-		}
-		for _, m := range scanDecoded(data[lo:hi], pat, esc, dec) {
-			if m.escaped && (len(out) == 0 || out[len(out)-1] < lo+m.start) {
-				out = append(out, lo+m.start)
-			}
-		}
-		if hi == len(data) {
-			break
-		}
-		from = hi
-	}
-	return out
-}
+// pieceSize is how many decoded bytes a scan searches at once.
+const pieceSize = 64 << 10
 
 // decoder decodes one unit at data[i:]: it returns the decoded bytes and
 // the number of source bytes consumed (at least 1).
 type decoder func(data []byte, i int, out *[utf8.UTFMax]byte) (n, consumed int)
 
-// decodedMatch is one match of a pattern in the decoded stream.
-type decodedMatch struct {
-	start   int  // source offset of the first matched unit
-	escaped bool // the matched source span holds at least one escape
+// decoded is a piece of decoded data. The unit behind text[i] is the source
+// bytes from[i] to to[i].
+type decoded struct {
+	text     []byte
+	from, to []int
+	// seen is how many bytes at the start of text repeat the end of the
+	// piece before.
+	seen int
 }
 
-// scanDecoded runs a Knuth-Morris-Pratt search for pat over the stream dec
-// produces from data, remembering the source offset of the last len(pat)
-// decoded bytes in a ring so memory stays O(len(pat)). Bytes other than
-// esc are literal and bypass dec; while no prefix of pat is matched, the
-// scan skips to the next byte that can start a match or an escape.
-func scanDecoded(data, pat []byte, esc byte, dec decoder) []decodedMatch {
-	fail := failure(pat)
-	ring := make([]int, len(pat))
-	var out []decodedMatch
+// unescape decodes data and hands it to visit, in pieces of at most piece
+// decoded bytes, except where no escape is near: a value of at most longest
+// bytes with an escape in it spans at most maxEscape source bytes per byte,
+// so only that radius around each escape is decoded. Pieces that follow one
+// another overlap by one byte less than longest, so a value lies whole in
+// one of them.
+func unescape(data []byte, longest, piece int, esc byte, dec decoder, visit func(decoded)) {
+	radius := maxEscape * longest
+	var d decoded
 	var buf [utf8.UTFMax]byte
-	state, d := 0, 0
-	for i := 0; i < len(data); {
-		if state == 0 {
-			j := indexEither(data[i:], pat[0], esc)
-			if j < 0 {
-				break
+	next, literal := 0, 0 // where the last window and the last escape end
+	for {
+		e := bytes.IndexByte(data[next:], esc)
+		if e < 0 {
+			return
+		}
+		i, end := max(literal, next+e-radius), next+e+1
+		d.text, d.from, d.to, d.seen = d.text[:0], d.from[:0], d.to[:0], 0
+		for i < end {
+			n, consumed := 1, 1
+			if c := data[i]; c == esc {
+				n, consumed = dec(data, i, &buf)
+				literal = i + consumed
+				end = min(len(data), literal+radius)
+			} else {
+				buf[0] = c
 			}
-			i += j
-		}
-		n, consumed := 1, 1
-		if c := data[i]; c == esc {
-			n, consumed = dec(data, i, &buf)
-		} else {
-			buf[0] = c
-		}
-		for _, b := range buf[:n] {
-			ring[d%len(pat)] = i
-			for state > 0 && pat[state] != b {
-				state = fail[state-1]
+			for _, b := range buf[:n] {
+				d.text, d.from, d.to = append(d.text, b), append(d.from, i), append(d.to, i+consumed)
 			}
-			if pat[state] == b {
-				state++
+			i += consumed
+			if len(d.text)+utf8.UTFMax > piece {
+				visit(d)
+				d.seen = longest - 1
+				keep := len(d.text) - d.seen
+				d.text = append(d.text[:0], d.text[keep:]...)
+				d.from = append(d.from[:0], d.from[keep:]...)
+				d.to = append(d.to[:0], d.to[keep:]...)
 			}
-			if state == len(pat) {
-				start := ring[(d-len(pat)+1)%len(pat)]
-				out = append(out, decodedMatch{start: start, escaped: i+consumed-start > len(pat)})
-				state = fail[state-1]
-			}
-			d++
 		}
-		i += consumed
+		visit(d)
+		next = i
 	}
-	return out
-}
-
-// indexEither returns the index of the first a or b in data, or -1.
-func indexEither(data []byte, a, b byte) int {
-	i := bytes.IndexByte(data, a)
-	if i < 0 {
-		return bytes.IndexByte(data, b)
-	}
-	if j := bytes.IndexByte(data[:i], b); j >= 0 {
-		return j
-	}
-	return i
-}
-
-// failure computes the Knuth-Morris-Pratt failure function of pat.
-func failure(pat []byte) []int {
-	f := make([]int, len(pat))
-	k := 0
-	for i := 1; i < len(pat); i++ {
-		for k > 0 && pat[i] != pat[k] {
-			k = f[k-1]
-		}
-		if pat[i] == pat[k] {
-			k++
-		}
-		f[i] = k
-	}
-	return f
 }
 
 // decodePercent decodes one %XX escape, or passes one byte through.
