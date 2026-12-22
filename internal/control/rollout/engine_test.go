@@ -381,6 +381,45 @@ func TestLongOutage(t *testing.T) {
 	}
 }
 
+// TestSiteReturnsNodeByNode takes every Node of a Cluster away for longer
+// than an assignment and its retries take, at each stage of a Rollout, as an
+// uplink does that a site shares: its Nodes return within a minute of each
+// other, and the Rollout completes with every one of them.
+func TestSiteReturnsNodeByNode(t *testing.T) {
+	for _, nodes := range []int{2, 40} {
+		for batch := 1; batch <= 4; batch++ {
+			if nodes == 2 && batch > 1 {
+				continue // its strategy has one batch
+			}
+			t.Run(fmt.Sprintf("%d Nodes, batch %d", nodes, batch), func(t *testing.T) {
+				spec, atOnce := baked(10, 2*time.Minute), v1alpha1.RolloutStrategyAllAtOnce
+				if nodes == 2 {
+					spec = &v1alpha1.ClusterRollout{Strategy: &atOnce}
+				}
+				w, _ := servedWorld(t, nodes, spec)
+				b := w.build("prod", commit("b"), "content b")
+				w.until("dispatched", time.Hour, func() bool { r := w.last("eu"); return r.Digest == b && r.Dispatched == batch })
+				back := w.now().Add(20 * time.Minute)
+				for i, n := range w.of("eu") {
+					n.drop(back.Add(time.Duration(i) * time.Minute / time.Duration(nodes)))
+				}
+				w.until("paused", 10*time.Minute, w.is("eu", b, fleet.RolloutPaused))
+				w.until("complete", time.Hour, func() bool {
+					r := w.last("eu")
+					if r.Revert != nil {
+						t.Fatalf("the outage failed the Rollout: %s", r.Reason)
+					}
+					return r.State == fleet.RolloutComplete
+				})
+				w.pass(time.Minute)
+				if n := w.running("eu", b); n != nodes || len(w.quarantined("eu")) != 0 {
+					t.Errorf("%d of %d Nodes run the Revision, %v quarantined", n, nodes, w.quarantined("eu"))
+				}
+			})
+		}
+	}
+}
+
 // TestNodesThatLoseTheirStream quarantines the few Nodes that vanish when
 // they are sent the Revision, or crash each time, and completes without
 // them. A quarantined Node is sent nothing, so it stops crashing.

@@ -43,7 +43,8 @@ const (
 const (
 	// ReconnectGrace is how long after the streams' last disturbance, a
 	// replica lost or a leader elected, a missing Node may only be on its
-	// way to another replica.
+	// way to another replica, and after a Cluster had too few Nodes
+	// connected, only on its way back with the others.
 	ReconnectGrace = 5 * time.Minute
 	// lostAfter is how long a Node may be gone before it lags: what an
 	// assignment and its retries take to time out.
@@ -261,10 +262,8 @@ type machine struct {
 	acks  Acks
 	plan  fleet.Plan
 	nodes map[string]*Node
-	// members are those a dispatched Rollout has now, and few reports that
-	// they are fewer than it may run with.
+	// members are those a dispatched Rollout has now.
 	members []string
-	few     bool
 	d       Decision
 }
 
@@ -280,10 +279,11 @@ func (m *machine) wake(t time.Time) {
 	}
 }
 
-// steady reports whether the reconnect grace passed, so a missing Node is
-// gone, and else asks to be woken once it did.
+// steady reports whether the reconnect grace passed, since the streams were
+// disturbed and since the Cluster had too few Nodes connected, so a missing
+// Node is gone, and else asks to be woken once it did.
 func (m *machine) steady() bool {
-	end := m.in.Steady.Add(ReconnectGrace)
+	end := later(m.in.Steady, m.r.BackAt).Add(ReconnectGrace)
 	if m.in.Now.Before(end) {
 		m.wake(end)
 		return false
@@ -438,10 +438,16 @@ func (m *machine) dispatched() int {
 // gone for that long, and one whose NACK does not reproduce.
 //
 // While too few of the Cluster's Nodes are connected none is taken for
-// gone: they all left together, and the Rollout holds until they return.
+// gone: they all left together, and the Rollout holds until they return,
+// each at its own time.
 func (m *machine) observe() {
 	m.members = Remaining(m.plan, m.in.Nodes, m.in.Unserved)
-	m.few = !m.r.AnyMembers && m.tooFew(len(m.members))
+	if away := !m.r.AnyMembers && m.tooFew(len(m.members)); away != m.r.Away {
+		m.r.Away, m.d.Changed = away, true
+		if !away {
+			m.r.BackAt = m.in.Now.UTC()
+		}
+	}
 	end := m.dispatched()
 	for i, id := range m.plan.Nodes[:end] {
 		if n := m.nodes[id]; n != nil && m.delivers(n.Acked) && !m.acks.Acked.Has(i) {
@@ -487,7 +493,7 @@ func (m *machine) check(id string, acked, absent bool) {
 	}
 	connected := n != nil && n.Connected
 	switch {
-	case connected && n.Delivery == fleet.DeliveryLagging && m.delivers(n.Owed), (connected || !m.few) && m.evades(n):
+	case connected && n.Delivery == fleet.DeliveryLagging && m.delivers(n.Owed), m.evades(n):
 		reason, detail := fleet.QuarantineLagging, "it lost its stream each time it was sent the assignment"
 		switch k := m.nack(n); {
 		case connected && k != nil && k.Deterministic:
@@ -498,19 +504,23 @@ func (m *machine) check(id string, acked, absent bool) {
 			detail = "it acknowledged neither the assignment nor its retries"
 		}
 		m.quarantine(id, reason, detail)
-	case !connected && !absent && !m.few && !m.left(n) && m.lost(n):
+	case !connected && !absent && !m.left(n) && m.lost(n):
 		m.quarantine(id, fleet.QuarantineLagging, "it disconnected without acknowledging the assignment")
 	}
 }
 
 // evades reports whether a Node lets the Rollout's assignment go unanswered
-// by losing its stream, and else asks to be woken when that may hold.
+// by losing its stream, and else asks to be woken when that may hold. One
+// that is gone does not while it may only be on its way back.
 func (m *machine) evades(n *Node) bool {
 	if n == nil || !m.delivers(n.Asked) {
 		return false
 	}
 	is, end := n.unanswered(m.in.Now)
-	if !is && !end.IsZero() {
+	switch {
+	case is && !n.Connected:
+		return !m.r.Away && m.steady()
+	case !is && !end.IsZero():
 		m.wake(end)
 	}
 	return is
@@ -567,9 +577,9 @@ func (m *machine) left(n *Node) bool { return n != nil && !n.Connected && n.Drai
 
 // lost reports a Node that is gone for longer than an assignment and its
 // retries take, once the reconnect grace passed; until then it asks to be
-// woken.
+// woken. None is while the Cluster has too few.
 func (m *machine) lost(n *Node) bool {
-	if n != nil && n.Connected {
+	if m.r.Away || (n != nil && n.Connected) {
 		return false
 	}
 	from := m.r.BatchAt
@@ -725,7 +735,7 @@ func (m *machine) run() {
 		m.fail(k.Code, fmt.Sprintf("Node %s refused the Revision with %s, which reproduces from it", id, describe(k)))
 		return
 	}
-	if m.few {
+	if m.r.Away {
 		if m.steady() {
 			m.r.Short = true
 			m.pause("", m.fewReason(len(m.members)))
@@ -1000,7 +1010,7 @@ func (m *machine) paused() {
 	if !m.r.Short && m.r.PausedBy == "" {
 		m.expel()
 	}
-	if !m.r.Short || m.few {
+	if !m.r.Short || m.r.Away {
 		m.wait(m.r.Code, "%s", m.r.Reason)
 		return
 	}

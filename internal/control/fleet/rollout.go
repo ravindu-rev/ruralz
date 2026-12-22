@@ -86,6 +86,12 @@ type Rollout struct {
 	// Short reports a pause because too few of the Cluster's Nodes are
 	// connected, which ends once enough returned.
 	Short bool `json:"short,omitempty"`
+	// Away reports that, with a batch dispatched, too few of the Cluster's
+	// Nodes are connected, paused or not, and BackAt is when enough of them
+	// last were again, zero before: from then on the reconnect grace runs
+	// for those still gone, which left with the others.
+	Away   bool      `json:"away,omitempty"`
+	BackAt time.Time `json:"backAt,omitzero"`
 	// Code is the RZ code and Reason the text of what paused, reverted or
 	// failed the Rollout.
 	Code   string `json:"code,omitempty"`

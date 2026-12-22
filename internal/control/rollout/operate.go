@@ -34,9 +34,9 @@ func Pause(r fleet.Rollout, by string, now time.Time) (fleet.Rollout, error) {
 // for: it takes up its persisted plan in the state it was paused from. One
 // that a gate or the lagging threshold paused leaves both behind for the
 // batches dispatched, and one that waits for its Nodes to return, paused
-// or still pending, goes on with those connected. RZ-CP-006 for a revert
-// that awaits its approval, and RZ-CP-008 for a Rollout with nothing to
-// resume.
+// or still pending, goes on with those connected and gives the others no
+// grace. RZ-CP-006 for a revert that awaits its approval, and RZ-CP-008 for
+// a Rollout with nothing to resume.
 func Resume(r fleet.Rollout, now time.Time) (fleet.Rollout, error) {
 	switch {
 	case r.Revert != nil:
@@ -54,7 +54,7 @@ func Resume(r fleet.Rollout, now time.Time) (fleet.Rollout, error) {
 	}
 	switch {
 	case r.Short:
-		r.AnyMembers = true
+		r.AnyMembers, r.Away = true, false
 	case r.PausedBy == "":
 		r.Waived = r.Dispatched
 	}

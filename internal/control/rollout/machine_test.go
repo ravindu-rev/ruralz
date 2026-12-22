@@ -4,6 +4,7 @@
 package rollout
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1042,6 +1043,164 @@ func TestShortClusterHolds(t *testing.T) {
 	if s.in.Rollout.Members != 27 || !slices.Equal(s.batch(0), before) || !slices.Contains(s.in.Plan.Nodes, "node-9002") {
 		t.Errorf("the plan has %d members, want the canary and the 23 connected others", s.in.Rollout.Members)
 	}
+}
+
+// TestNodesThatLeftTogetherReturn takes every Node away from a Rollout for
+// an hour and has them return one after another: none counts as gone for
+// having left with the others, whatever the Rollout did meanwhile, until
+// the reconnect grace passed since half of them were back.
+func TestNodesThatLeftTogetherReturn(t *testing.T) {
+	sent := func(s *scene) {
+		s.in.Rollout.Strategy, s.in.Rollout.Spec = v1alpha1.RolloutStrategyAllAtOnce, nil
+		s.step()
+		for i := range s.in.Nodes {
+			s.in.Nodes[i].Asked, s.in.Nodes[i].AskedAt = s.target(), s.in.Now
+		}
+	}
+	tests := []struct {
+		name string
+		// set dispatches a batch before the Nodes leave.
+		set func(s *scene)
+		// back lets a Node that returned do its part.
+		back func(s *scene, id string)
+		// held is the state while they are gone, and then the one with half
+		// of them back.
+		held, then fleet.RolloutState
+		// fails is what the Rollout reverts for once the others are gone for
+		// good, empty when it only quarantines them.
+		fails string
+	}{
+		{
+			name: "sent the Revision", set: sent, back: func(s *scene, id string) { s.ack(id) },
+			held: fleet.RolloutPaused, then: fleet.RolloutProgressing, fails: "5 of the 10 Nodes of batch 1 lag",
+		},
+		{
+			// The last one keeps the batch waiting.
+			name: "acknowledged it, all but one", set: func(s *scene) {
+				sent(s)
+				s.ack(names(9)...)
+			}, back: func(s *scene, id string) { s.ack(id) },
+			held: fleet.RolloutPaused, then: fleet.RolloutProgressing, fails: "4 of the 10 Nodes of batch 1 lag",
+		},
+		{
+			name: "in a pause of an operator", set: func(s *scene) {
+				sent(s)
+				r, err := Pause(s.in.Rollout, "omar", s.in.Now)
+				if err != nil {
+					s.t.Fatal(err)
+				}
+				s.in.Rollout = r
+			}, back: func(s *scene, id string) { s.ack(id) },
+			held: fleet.RolloutPaused, then: fleet.RolloutPaused,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newScene(t, 10)
+			tt.set(s)
+			for i := range s.in.Nodes {
+				s.in.Nodes[i].Connected = false
+			}
+			s.step()
+			s.is(tt.held)
+			s.pass(time.Hour)
+			s.is(tt.held)
+
+			// The fifth of ten Nodes makes them enough again.
+			for _, id := range names(5) {
+				if s.in.Rollout.State != tt.held || !s.in.Rollout.Away {
+					t.Fatalf("with fewer than half of the Nodes back the Rollout is %+v", s.in.Rollout)
+				}
+				s.node(id).Connected = true
+				tt.back(s, id)
+				s.pass(time.Minute)
+			}
+			s.is(tt.then)
+			half := s.in.Now
+			s.pass(ReconnectGrace - time.Second)
+			s.is(tt.then)
+			if len(s.in.Quarantined) != 0 || s.in.Rollout.Revert != nil {
+				t.Fatalf("before the grace passed since %s the Rollout is %+v with %v quarantined", half, s.in.Rollout, s.in.Quarantined)
+			}
+			if !s.last.Wake.Equal(half.Add(ReconnectGrace)) {
+				t.Errorf("the next step is due at %s, want %s", s.last.Wake, half.Add(ReconnectGrace))
+			}
+			rest := names(10)[5:]
+			t.Run("in time", func(t *testing.T) {
+				s := &scene{t: t, in: s.in, states: slices.Clone(s.states)}
+				s.in.Nodes = slices.Clone(s.in.Nodes)
+				for _, id := range rest {
+					s.node(id).Connected = true
+					tt.back(s, id)
+				}
+				s.pass(time.Hour)
+				if len(s.in.Quarantined) != 0 || s.in.Rollout.Revert != nil {
+					t.Errorf("the Rollout is %+v with %v quarantined", s.in.Rollout, s.in.Quarantined)
+				}
+				if tt.then == fleet.RolloutProgressing {
+					s.is(fleet.RolloutComplete)
+				}
+			})
+			t.Run("never", func(t *testing.T) {
+				s := &scene{t: t, in: s.in, states: slices.Clone(s.states)}
+				s.in.Nodes = slices.Clone(s.in.Nodes)
+				s.pass(time.Second)
+				if tt.fails != "" {
+					if s.reason("", tt.fails); s.in.Rollout.Revert == nil {
+						t.Errorf("once the grace passed the Rollout is %+v", s.in.Rollout)
+					}
+					return
+				}
+				s.is(tt.then)
+				if held := slices.Sorted(maps.Keys(s.in.Quarantined)); !slices.Equal(held, rest) {
+					t.Errorf("%v are quarantined, want %v", held, rest)
+				}
+			})
+		})
+	}
+	t.Run("not while a Node keeps losing its stream", func(t *testing.T) {
+		// One Node of two is gone for good, and the other loses its stream
+		// each time it is sent the Revision, so the Cluster is short again
+		// and again.
+		s := newScene(t, 2)
+		sent(s)
+		crashes := s.node(names(2)[0])
+		for i := range s.in.Nodes {
+			s.in.Nodes[i].Connected = false
+		}
+		for i := 1; i <= 4; i++ {
+			s.pass(time.Minute)
+			crashes.Connected, crashes.ConnectedAt, crashes.Returns = true, s.in.Now, i
+			s.step()
+			if held := len(s.in.Quarantined) != 0; held != (i == 4) {
+				t.Fatalf("after %d returns %v are quarantined", i, s.in.Quarantined)
+			}
+			crashes.Connected = false
+			s.step()
+		}
+		if q := s.in.Quarantined[crashes.NodeID]; !strings.Contains(q.Detail, "lost its stream each time") {
+			t.Errorf("the Node that crashes is quarantined as %+v", q)
+		}
+	})
+	t.Run("not once an operator resumed the Rollout", func(t *testing.T) {
+		s := newScene(t, 10)
+		sent(s)
+		for i := range s.in.Nodes {
+			s.in.Nodes[i].Connected = false
+		}
+		s.pass(time.Hour)
+		s.is(fleet.RolloutPaused)
+		r, err := Resume(s.in.Rollout, s.in.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.in.Rollout = r
+		s.states = append(s.states, r.State)
+		s.step()
+		if s.reason("", "10 of the 10 Nodes of batch 1 lag"); s.in.Rollout.Revert == nil {
+			t.Errorf("the Rollout is %+v, want the batch failed at once", s.in.Rollout)
+		}
+	})
 }
 
 func TestRevert(t *testing.T) {
