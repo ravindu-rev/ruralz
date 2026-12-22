@@ -33,6 +33,8 @@
 #                  which pnpm installs from console/pnpm-lock.yaml; only
 #                  the node binary of the release archive is installed, and
 #                  pnpm is its native executable, which needs no Node.js
+#   helm           make lint and make integration: the lint and the render
+#                  tests of the chart in deploy/helm/
 #
 # Pins cover linux and darwin on amd64 and arm64. The SHA-256 values come
 # from each release's checksums file; shellcheck and TinyGo publish none,
@@ -53,6 +55,7 @@ SYFT_VERSION=1.52.0
 TINYGO_VERSION=0.45.0
 NODE_VERSION=26.15.1
 PNPM_VERSION=12.18.0
+HELM_VERSION=4.3.3
 
 # pin <tool> <os>-<arch> prints the SHA-256 of that tool's release asset.
 pin() {
@@ -97,6 +100,10 @@ pin() {
     "pnpm linux-arm64") echo 2e326930b9b670712df1c93849d725c85f6b897cdf9239ee724b587c50ddd5bc ;;
     "pnpm darwin-amd64") echo 0c27f789778383d617abec146293db8ad871de119d1747c6177c06363d9bc8fe ;;
     "pnpm darwin-arm64") echo 755615cb521051e182a8c1eb80478466b72d0652b2baa36515c99089daabc82e ;;
+    "helm linux-amd64") echo 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;;
+    "helm linux-arm64") echo 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;;
+    "helm darwin-amd64") echo 5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe ;;
+    "helm darwin-arm64") echo f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462 ;;
     *) echo "install-tools: no pinned $1 for $2" >&2; return 1 ;;
   esac
 }
@@ -151,6 +158,7 @@ current() {
     tinygo) "$bin/$1" version 2>&1 | grep -q "^tinygo version $2 " ;;
     node) "$bin/$1" --version 2>&1 | grep -qx "v$2" ;;
     pnpm) "$bin/$1" --version 2>&1 | grep -qx "$2" ;;
+    helm) "$bin/$1" version --template '{{.Version}}' 2>/dev/null | grep -qx "v$2" ;;
     *) return 1 ;;
   esac
 }
@@ -305,6 +313,14 @@ install_pnpm() {
     package/pnpm
 }
 
+install_helm() {
+  local plat
+  plat=$(platform)
+  install_archive helm "$HELM_VERSION" \
+    "https://get.helm.sh/helm-v$HELM_VERSION-$plat.tar.gz" \
+    "$plat/helm"
+}
+
 # install_protoc_plugin <tool> <module> <package> builds a protoc plugin from
 # the module at its go.mod version, which a dependency update moves, so the
 # check compares the installed binary's version with go.mod each time.
@@ -339,7 +355,7 @@ install_govulncheck() {
 # With no arguments install the tools of `make tools` (make lint, generate,
 # supply-chain, integration and console); otherwise only the named ones.
 tools=("$@")
-(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo node pnpm)
+(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo node pnpm helm)
 for tool in "${tools[@]}"; do
   case "$tool" in
     golangci-lint) install_golangci_lint ;;
@@ -355,6 +371,7 @@ for tool in "${tools[@]}"; do
     tinygo) install_tinygo ;;
     node) install_node ;;
     pnpm) install_pnpm ;;
+    helm) install_helm ;;
     *) echo "install-tools: unknown tool $tool" >&2; exit 2 ;;
   esac
 done

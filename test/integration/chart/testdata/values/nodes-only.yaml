@@ -1,0 +1,8 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# Nodes of a Ruralz Control that runs elsewhere.
+control:
+  enabled: false
+nodes:
+  config: ruralz-control://control.shop.example:8091

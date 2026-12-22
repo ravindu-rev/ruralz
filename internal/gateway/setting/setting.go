@@ -126,9 +126,10 @@ once at start:
   RURALZ_FETCH_ALLOW               addresses and CIDRs Bundle fetches may reach
   RURALZ_STATE_STORE_URL           State Store URL when the Gateway names none
   RURALZ_STATE_STORE_MAC_KEY_FILE  State Store entry MAC key: owned by you or
-                                   root, owner-only (0600 or 0400), 32 bytes
-                                   or more; one final newline is not part of
-                                   the key
+                                   root, owner-only (0600 or 0400; 0440 when
+                                   root owns it and you read it through its
+                                   group), 32 bytes or more; one final
+                                   newline is not part of the key
   RURALZ_ZONE                      failure zone of this Node, compared with
                                    the State Store zone maps: 1 to 63
                                    characters from [a-z0-9-] (default none)
@@ -202,7 +203,7 @@ var (
 	// the effective user or root.
 	ErrMACKeyOwner = errors.New("MAC key file must be owned by the effective user or root")
 	// ErrMACKeyMode reports a MAC key file readable or writable by group
-	// or others.
+	// or others, other than a file of root's that its group may read.
 	ErrMACKeyMode = errors.New("MAC key file must be accessible by its owner only")
 	// ErrMACKeyShort reports a MAC key below MinMACKeyBytes, not counting
 	// one final newline.

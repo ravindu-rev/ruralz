@@ -652,9 +652,10 @@ func CredentialBuckets() []string {
 
 // AutomationOperations are the operations a token that never expires may
 // be scoped to: the replacement Job's (docs/operations/01-deployment-topologies.md
-// "T4"), reading the trust root and replacing a voter.
+// "T4"), reading the trust root and replacing a voter, whose server ID it
+// learns from the list of replicas.
 func AutomationOperations() []string {
-	return []string{"trust.get", "replicas.create", "replicas.delete"}
+	return []string{"trust.get", "replicas.list", "replicas.create", "replicas.delete"}
 }
 
 // Grants returns a user's grants.

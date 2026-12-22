@@ -1,0 +1,177 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The Ruralz Gateway Nodes.
+*/ -}}
+{{- $name := printf "%s-nodes" .Release.Name }}
+{{- $labels := dict "root" . "component" "nodes" }}
+{{- $mode := include "ruralz.nodesMode" . }}
+{{- $admin := dict "root" . "name" (printf "%s-admin" $name) "dir" "/etc/ruralzd/admin" }}
+{{- $files := include "ruralz.secretKeys" (dict "root" . "name" (printf "%s-files" $name)) | fromJson }}
+{{- $settings := include "ruralz.secretKeys" (dict "root" . "name" (printf "%s-env" $name)) | fromJson }}
+{{- $rbac := .Values.nodes.rbac | default dict }}
+{{- /* Only what calls the Kubernetes API, or shows its token to Vault, gets one. */ -}}
+{{- $token := or (not (empty $rbac.discoveryNamespaces)) (not (empty $rbac.secretNames)) (eq "kubernetes" (get $settings "RURALZ_VAULT_AUTH" | b64dec)) }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  # The HorizontalPodAutoscaler owns the number of replicas. A pod that is
+  # not ready holds up no other.
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: {{ include "ruralz.zoneShare" . }}
+  selector:
+    matchLabels:
+      {{- include "ruralz.selector" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ruralz.selector" $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: {{ $token }}
+      # Above the 5 s of preStop and the 30 s within which a Drain exits.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        {{- include "ruralz.podSecurity" . | nindent 8 }}
+      topologySpreadConstraints:
+        {{- include "ruralz.spread" $labels | nindent 8 }}
+      containers:
+        - name: ruralzd
+          image: {{ include "ruralz.image" (dict "root" . "name" "ruralzd" "image" .Values.nodes.image) }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          securityContext:
+            {{- include "ruralz.containerSecurity" . | nindent 12 }}
+          envFrom:
+            - secretRef:
+                name: {{ $name }}-env
+                optional: true
+          env:
+            - name: RURALZ_CONFIG
+              value: {{ include "ruralz.nodesConfig" . | quote }}
+            - name: RURALZ_DATA_DIR
+              value: /var/lib/ruralz/data
+            - name: RURALZ_SECRET_ROOT
+              value: /etc/ruralz
+            {{- if not (hasKey $settings "RURALZ_ZONE") }}
+            # Empty, which means no zone, where the cluster does not copy
+            # the label of the Kubernetes node to its pods. ruralzd refuses
+            # a label outside [a-z0-9-]: the Secret above then names the
+            # zone.
+            - name: RURALZ_ZONE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['topology.kubernetes.io/zone']
+            {{- end }}
+            - name: GOMEMLIMIT
+              value: {{ include "ruralz.memoryLimit" .Values.nodes.resources.limits.memory }}
+            {{- if eq $mode "control" }}
+            - name: RURALZ_ENROLLMENT_TOKEN_FILE
+              value: /etc/ruralzd/enrollment/token
+            {{- else }}
+            {{- if hasKey $files "trust-policy.yaml" }}
+            - name: RURALZ_TRUST_POLICY_FILE
+              value: /etc/ruralzd/files/trust-policy.yaml
+            {{- end }}
+            {{- if hasKey $files "registry-auth.json" }}
+            - name: RURALZ_REGISTRY_AUTH_FILE
+              value: /etc/ruralzd/files/registry-auth.json
+            {{- end }}
+            {{- end }}
+            {{- if hasKey $files "state-store-mac-key" }}
+            - name: RURALZ_STATE_STORE_MAC_KEY_FILE
+              value: /etc/ruralzd/files/state-store-mac-key
+            {{- end }}
+            {{- with include "ruralz.adminEnv" $admin | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: https
+              containerPort: 8443
+            - name: admin
+              containerPort: 9901
+          {{- include "ruralz.probes" $admin | trim | nindent 10 }}
+          lifecycle:
+            # The EndpointSlices update meanwhile.
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            {{- toYaml .Values.nodes.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/ruralz
+            - name: secrets
+              mountPath: /etc/ruralz
+              readOnly: true
+            - name: files
+              mountPath: /etc/ruralzd/files
+              readOnly: true
+            - name: admin
+              mountPath: /etc/ruralzd/admin
+              readOnly: true
+            {{- if eq $mode "control" }}
+            - name: enrollment
+              mountPath: /etc/ruralzd/enrollment
+              readOnly: true
+            {{- end }}
+      volumes:
+        # The operator's Secrets: a pod starts without them, and the kubelet
+        # mounts them once they exist.
+        - name: secrets
+          secret:
+            secretName: {{ $name }}-secrets
+            optional: true
+            defaultMode: 288 # 0440
+        - name: files
+          secret:
+            secretName: {{ $name }}-files
+            optional: true
+            defaultMode: 288 # 0440
+        - name: admin
+          secret:
+            secretName: {{ $name }}-admin
+            optional: true
+            defaultMode: 288 # 0440
+        {{- if eq $mode "control" }}
+        # What a Node enrolls with. The pod waits for the fingerprints, which
+        # the bootstrap Job writes: without them it would not know whom to
+        # show its token to.
+        - name: enrollment
+          projected:
+            defaultMode: 288 # 0440
+            sources:
+              - serviceAccountToken:
+                  audience: ruralz-control
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: {{ .Release.Name }}-enrollment-pins
+                  items:
+                    - key: serverCaSha256
+                      path: serverCaSha256
+                    - key: trustRootSha256
+                      path: trustRootSha256
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "ruralz.selector" $labels | nindent 10 }}
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: {{ .Values.nodes.persistence.size }}

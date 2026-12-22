@@ -603,7 +603,7 @@ paths:
       x-ruralz-step-up: false
       responses:
         "200":
-          description: The deployment's trust.
+          description: The deployment's trust. The bootstrap credential reads the two fingerprints alone, every list being empty.
           content:
             application/json:
               schema:
@@ -1909,7 +1909,7 @@ components:
         never:
           type: boolean
           description: Issues a token without an end, limited to operations that x-ruralz-operations lists.
-          x-ruralz-operations: [trust.get, replicas.create, replicas.delete]
+          x-ruralz-operations: [trust.get, replicas.list, replicas.create, replicas.delete]
     TokenIssued:
       allOf:
         - $ref: "#/components/schemas/Token"

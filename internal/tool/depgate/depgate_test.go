@@ -341,6 +341,38 @@ func TestAnalyzeAWSDenylist(t *testing.T) {
 	}
 }
 
+// TestAnalyzeChartHelper: the Helm chart's helper links no Raft, no jwx and
+// no AWS SDK, at any major version or as a module below them, and links
+// client-go freely.
+func TestAnalyzeChartHelper(t *testing.T) {
+	kube := target{"ruralz-control-kube", "linux", "arm64"}
+	for _, tt := range []struct {
+		module string
+		denied bool
+	}{
+		{"github.com/hashicorp/raft", true},
+		{"github.com/hashicorp/raft-boltdb/v2", true},
+		{"github.com/lestrrat-go/jwx/v4", true},
+		{"github.com/aws/aws-sdk-go-v2/service/kms", true},
+		{"github.com/aws/smithy-go", true},
+		{"github.com/oschwald/maxminddb-golang/v2", true},
+		{"k8s.io/client-go", false},
+	} {
+		t.Run(tt.module, func(t *testing.T) {
+			got, err := analyze(kube, []goPackage{pkg(tt.module, mod(tt.module, "v9.0.0"))}, fakeFS(map[string][]legalText{tt.module: lic(mitText)}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case !tt.denied && len(got.findings) != 0:
+				t.Errorf("findings = %q, want none", got.findings)
+			case tt.denied && (len(got.findings) != 1 || !strings.HasPrefix(got.findings[0], "ruralz-control-kube linux/arm64: "+tt.module+": ")):
+				t.Errorf("findings = %q, want one for %s", got.findings, tt.module)
+			}
+		})
+	}
+}
+
 // TestAnalyzeGatewayOnly: only ruralzd links the MaxMind DB reader, which
 // the authz.geoip Filter alone uses; ruralz and ruralz-control linking it,
 // at any major version, is a finding.
@@ -691,7 +723,8 @@ func TestCompareSemver(t *testing.T) {
 }
 
 // TestTargets: every binary on every platform it ships for, the darwin
-// server archives (development only) included.
+// server archives (development only) included, and the Helm chart's helper
+// on the platforms of the ruralz-control image alone.
 func TestTargets(t *testing.T) {
 	n := map[string]int{}
 	var names []string
@@ -699,10 +732,13 @@ func TestTargets(t *testing.T) {
 		n[tg.binary]++
 		names = append(names, tg.name())
 	}
-	if n["ruralzd"] != 4 || n["ruralz-control"] != 4 || n["ruralz"] != 5 {
+	if n["ruralzd"] != 4 || n["ruralz-control"] != 4 || n["ruralz"] != 5 || n["ruralz-control-kube"] != 2 {
 		t.Errorf("targets per binary = %v", n)
 	}
-	for _, want := range []string{"ruralzd_linux_amd64", "ruralzd_linux_arm64", "ruralzd_darwin_arm64", "ruralzd_darwin_amd64", "ruralz_windows_amd64"} {
+	for _, want := range []string{
+		"ruralzd_linux_amd64", "ruralzd_linux_arm64", "ruralzd_darwin_arm64", "ruralzd_darwin_amd64", "ruralz_windows_amd64",
+		"ruralz-control-kube_linux_amd64", "ruralz-control-kube_linux_arm64",
+	} {
 		if !slices.Contains(names, want) {
 			t.Errorf("targets lack %s: %v", want, names)
 		}

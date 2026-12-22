@@ -22,16 +22,19 @@
 //	  - the ruralz jwx denylist: the offline Policy checks every binary
 //	    links import no module the CLI does not link, so the CLI links no
 //	    JOSE;
-//	  - the MaxMind DB reader denylist of ruralz and ruralz-control: only
-//	    ruralzd links github.com/oschwald/maxminddb-golang, which the
-//	    authz.geoip Filter alone uses;
+//	  - the Raft, jwx and AWS SDK denylists of ruralz-control-kube, the Helm
+//	    chart's helper, which opens no Control Store and runs neither a
+//	    Filter nor a signer;
+//	  - the MaxMind DB reader denylist of every binary but ruralzd, whose
+//	    authz.geoip Filter alone uses github.com/oschwald/maxminddb-golang;
 //	  - advisory version floors;
 //	  - no test support in any binary: this module's internal/testkit,
 //	    internal/tool and test/ trees and its "<name>test" packages, the
 //	    standard library's testing packages and the test-only modules.
 //
 // The targets are ruralzd and ruralz-control on linux/amd64, linux/arm64,
-// darwin/arm64 and darwin/amd64, and ruralz on those and windows/amd64.
+// darwin/arm64 and darwin/amd64, ruralz on those and windows/amd64, and
+// ruralz-control-kube on linux/amd64 and linux/arm64.
 // With -notices, once every gate passes, depgate writes each artifact's
 // THIRD_PARTY_LICENSES and NOTICE (ADR-0002 release audit) into
 // DIR/<binary>_<os>_<arch>/; DIR must be absent or empty. THIRD_PARTY_LICENSES

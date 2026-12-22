@@ -6,6 +6,7 @@ package control
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -63,12 +64,15 @@ type leaderStep struct {
 // trust root and the CAs come into being on the first serve of an empty
 // Control Store: a leader finds them missing only on that serve, or its
 // restart before they committed, as no replica joins before the CAs
-// exist.
+// exist. The bootstrap credential comes before the CAs, which wait for
+// it: a serve counts as the first until the replica holds its own peer
+// certificate, which the CAs bring, so whenever that serve stops, its
+// restart still creates the credential.
 func (r *replica) leaderWork(ctx context.Context) {
 	steps := []leaderStep{
 		{"pin the trust root", r.pinRoot},
-		{"create the CAs", r.bootstrapCAs},
 		{"create the bootstrap credential", r.bootstrapCredential},
+		{"create the CAs", r.bootstrapCAs},
 		{"keep an online key", r.ensureOnlineKey},
 		{"rewrap under the key-encryption key", r.rewrap},
 		{"commit the process configuration audit entry", r.flushConfigAudit},
@@ -214,8 +218,16 @@ func supplied(cfg *config.Config) map[string]pki.Supplied {
 }
 
 // bootstrapCAs creates or loads the CAs the Control Store lacks, then
-// wakes the renewal loop, which issues this replica's certificates.
+// wakes the renewal loop, which issues this replica's certificates. On the
+// first serve it waits for the bootstrap credential.
 func (r *replica) bootstrapCAs(ctx context.Context) error {
+	if r.first {
+		if has, err := r.access.HasBootstrap(); err != nil {
+			return err
+		} else if !has {
+			return errors.New("the bootstrap credential is not stored yet")
+		}
+	}
 	if err := r.ca.Bootstrap(ctx, supplied(r.start)); err != nil {
 		return err
 	}

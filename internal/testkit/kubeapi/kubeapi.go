@@ -1,0 +1,741 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// Package kubeapi is an in-memory Kubernetes API server for tests of the
+// Helm chart's helper (docs/operations/01-deployment-topologies.md "T4"):
+// the pods, Secrets and ConfigMaps of one namespace over TLS, as a client
+// in a pod reaches them. It keeps the API's own rules that such a client
+// depends on: a service account token names the caller, whose granted rules
+// admit or forbid each request; a list selects by label and pages by limit
+// and continue; a create refuses a name that exists, an update a stale
+// resourceVersion or a changed Secret type; and every failure is a Status
+// object with its reason. It answers the version and discovery requests
+// kubectl and Helm make before any other, so Helm's lookup reads it.
+//
+// It is plain JSON over net/http and links no Kubernetes module, which
+// stay in internal/kube.
+package kubeapi
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+)
+
+// Resources the server holds.
+const (
+	Pods       = "pods"
+	Secrets    = "secrets"
+	ConfigMaps = "configmaps"
+)
+
+// maxBody bounds a request body, as the API server's own limit does.
+const maxBody = 3 << 20
+
+// Options configure a Server.
+type Options struct {
+	// Namespace is the one namespace the server holds; "ruralz" when empty.
+	Namespace string
+	// Listener serves the API; nil listens on 127.0.0.1.
+	Listener net.Listener
+}
+
+// Rule grants verbs on a resource, on every object or on the named ones;
+// "*" matches every resource or verb.
+type Rule struct {
+	Resource string
+	Verbs    []string
+	Names    []string
+}
+
+// All is the rule that grants everything.
+func All() Rule { return Rule{Resource: "*", Verbs: []string{"*"}} }
+
+// Request is one request the server answered.
+type Request struct {
+	// Account is the service account that sent it, "" for an unknown token.
+	Account string
+	// Verb is the API verb: get, list, create or update.
+	Verb string
+	// Resource and Name are what it names; Name is empty for a list.
+	Resource string
+	Name     string
+	// Status is the HTTP status answered.
+	Status int
+	// UserAgent is the client's User-Agent.
+	UserAgent string
+}
+
+// Account is a service account and its token.
+type Account struct {
+	Name  string
+	Token string
+
+	s *Server
+}
+
+// Server is the fake API server. It is safe for concurrent use.
+type Server struct {
+	ns    string
+	ln    net.Listener
+	http  *http.Server
+	caPEM []byte
+	done  chan struct{}
+
+	mu       sync.Mutex
+	version  uint64
+	changed  chan struct{}
+	objects  map[string]map[string]map[string]any
+	accounts map[string]string
+	rules    map[string][]Rule
+	faults   []*fault
+	before   func(Request)
+	log      []Request
+}
+
+// fault is an injected failure.
+type fault struct {
+	verb, resource, name string
+	status, left         int
+}
+
+// New starts a server; Close stops it.
+func New(o Options) (*Server, error) {
+	if o.Namespace == "" {
+		o.Namespace = "ruralz"
+	}
+	ln := o.Listener
+	if ln == nil {
+		var err error
+		if ln, err = (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0"); err != nil {
+			return nil, fmt.Errorf("kubeapi: %w", err)
+		}
+	}
+	host, _, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		return nil, fmt.Errorf("kubeapi: %w", err)
+	}
+	ca, err := pki.NewCA(pki.CAOptions{CommonName: "Ruralz Test Kubernetes CA"})
+	if err != nil {
+		return nil, fmt.Errorf("kubeapi: %w", err)
+	}
+	leaf, err := ca.Server(host, "kubernetes.default.svc")
+	if err != nil {
+		return nil, fmt.Errorf("kubeapi: %w", err)
+	}
+	cert, err := tls.X509KeyPair(leaf.ChainPEM, leaf.KeyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("kubeapi: %w", err)
+	}
+	s := &Server{
+		ns: o.Namespace, ln: ln, caPEM: ca.CertPEM, done: make(chan struct{}),
+		objects:  map[string]map[string]map[string]any{Pods: {}, Secrets: {}, ConfigMaps: {}},
+		accounts: map[string]string{}, rules: map[string][]Rule{}, changed: make(chan struct{}),
+	}
+	s.http = &http.Server{
+		Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 10 * time.Second,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+	}
+	go func() {
+		defer close(s.done)
+		_ = s.http.ServeTLS(ln, "", "")
+	}()
+	return s, nil
+}
+
+// Close stops the server and waits for it.
+func (s *Server) Close() {
+	_ = s.http.Close()
+	<-s.done
+}
+
+// Changed returns a channel that is closed at the next change of an object.
+// A caller that mounts objects as the kubelet does takes it before it reads
+// them, so it misses none.
+func (s *Server) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changed
+}
+
+// change wakes the callers of Changed; the caller holds mu.
+func (s *Server) change() {
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
+// Namespace returns the server's namespace.
+func (s *Server) Namespace() string { return s.ns }
+
+// Env returns the environment variables the kubelet sets in every
+// container to name the API server.
+func (s *Server) Env() map[string]string {
+	host, port, _ := net.SplitHostPort(s.ln.Addr().String())
+	return map[string]string{"KUBERNETES_SERVICE_HOST": host, "KUBERNETES_SERVICE_PORT": port}
+}
+
+// CA returns the CA bundle of the API server, PEM.
+func (s *Server) CA() []byte { return slices.Clone(s.caPEM) }
+
+// Account returns the service account name with a new token, granted
+// rules; an account may hold several tokens, and its rules are the newest
+// call's.
+func (s *Server) Account(name string, rules ...Rule) Account {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	a := Account{Name: name, Token: "sa." + name + "." + hex.EncodeToString(b), s: s}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.accounts[a.Token], s.rules[name] = name, slices.Clone(rules)
+	return a
+}
+
+// WriteFiles writes the files the kubelet projects for the account into
+// dir: token, ca.crt and namespace.
+func (a Account) WriteFiles(dir string) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("kubeapi: %w", err)
+	}
+	for name, body := range map[string][]byte{"token": []byte(a.Token), "ca.crt": a.s.caPEM, "namespace": []byte(a.s.ns)} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			return fmt.Errorf("kubeapi: %w", err)
+		}
+	}
+	return nil
+}
+
+// Kubeconfig writes a kubeconfig file that reaches the server as the
+// account, as an operator's Helm does.
+func (a Account) Kubeconfig(path string) error {
+	b, err := json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "Config", "current-context": "test",
+		"clusters": []any{map[string]any{"name": "test", "cluster": map[string]any{
+			"server": "https://" + a.s.ln.Addr().String(), "certificate-authority-data": base64.StdEncoding.EncodeToString(a.s.caPEM),
+		}}},
+		"users":    []any{map[string]any{"name": a.Name, "user": map[string]any{"token": a.Token}}},
+		"contexts": []any{map[string]any{"name": "test", "context": map[string]any{"cluster": "test", "user": a.Name, "namespace": a.s.ns}}},
+	})
+	if err != nil {
+		return fmt.Errorf("kubeapi: %w", err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return fmt.Errorf("kubeapi: %w", err)
+	}
+	return nil
+}
+
+// Fail answers the next times requests of verb on resource, and on name
+// unless it is empty, with status.
+func (s *Server) Fail(times int, verb, resource, name string, status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.faults = append(s.faults, &fault{verb: verb, resource: resource, name: name, status: status, left: times})
+}
+
+// Before runs fn before each admitted request takes effect, outside the
+// server's lock, so fn can change an object between a client's read and
+// its write. fn runs on the request's goroutine; nil removes it.
+func (s *Server) Before(fn func(Request)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.before = fn
+}
+
+// Requests returns the requests answered so far.
+func (s *Server) Requests() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.log)
+}
+
+// Pod is a pod as tests set it: the metadata and status the chart's Jobs
+// read.
+type Pod struct {
+	Name   string
+	UID    string
+	IP     string
+	Labels map[string]string
+	// Ready sets the Ready condition, Deleting a deletion timestamp.
+	Ready, Deleting bool
+	// Init are its init containers' states.
+	Init []Container
+}
+
+// Container is the state of one init container: ended when Ended is set,
+// running when Running, else waiting. Last is the run before.
+type Container struct {
+	Name     string
+	Restarts int
+	Running  bool
+	Ended    *Ended
+	Last     *Ended
+}
+
+// Ended is an ended run of a container; At is when it ended, 1 December
+// 2026 when zero.
+type Ended struct {
+	Code    int
+	Message string
+	At      time.Time
+}
+
+// SetPod creates or replaces a pod.
+func (s *Server) SetPod(p Pod) {
+	meta := map[string]any{"name": p.Name, "uid": p.UID, "labels": p.Labels}
+	if p.Deleting {
+		meta["deletionTimestamp"] = "2026-12-01T00:00:00Z"
+	}
+	ended := func(e *Ended) map[string]any {
+		at := e.At
+		if at.IsZero() {
+			at = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		}
+		return map[string]any{"exitCode": e.Code, "message": e.Message, "finishedAt": at.UTC().Format(time.RFC3339)}
+	}
+	var init []map[string]any
+	for _, c := range p.Init {
+		state, last := map[string]any{}, map[string]any{}
+		switch {
+		case c.Ended != nil:
+			state["terminated"] = ended(c.Ended)
+		case c.Running:
+			state["running"] = map[string]any{}
+		default:
+			state["waiting"] = map[string]any{"reason": "PodInitializing"}
+		}
+		if c.Last != nil {
+			last["terminated"] = ended(c.Last)
+		}
+		init = append(init, map[string]any{"name": c.Name, "restartCount": c.Restarts, "state": state, "lastState": last})
+	}
+	status := map[string]any{"initContainerStatuses": init}
+	if p.IP != "" {
+		status["podIP"] = p.IP
+	}
+	ready := "False"
+	if p.Ready {
+		ready = "True"
+	}
+	status["conditions"] = []any{map[string]any{"type": "Ready", "status": ready}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.store(Pods, map[string]any{"metadata": meta, "status": status})
+}
+
+// SetData creates or replaces the Secret or ConfigMap name with data, as
+// an operator does.
+func (s *Server) SetData(resource, name string, data map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.store(resource, map[string]any{"metadata": map[string]any{"name": name}, "data": encodeData(resource, data)})
+}
+
+// Data returns the data of the Secret or ConfigMap name and whether it
+// exists.
+func (s *Server) Data(resource, name string) (map[string]string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.objects[resource][name]
+	if !ok {
+		return nil, false
+	}
+	out := map[string]string{}
+	data, _ := o["data"].(map[string]any)
+	for k, v := range data {
+		text, _ := v.(string)
+		if resource == Secrets {
+			b, _ := base64.StdEncoding.DecodeString(text)
+			text = string(b)
+		}
+		out[k] = text
+	}
+	return out, true
+}
+
+// Object returns the object name as the API serves it and whether it
+// exists.
+func (s *Server) Object(resource, name string) (map[string]any, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.objects[resource][name]
+	if !ok {
+		return nil, false
+	}
+	return clone(o), true
+}
+
+// Delete removes the object name.
+func (s *Server) Delete(resource, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.objects[resource], name)
+	s.change()
+}
+
+// encodeData returns data as the resource's JSON holds it.
+func encodeData(resource string, data map[string]string) map[string]any {
+	out := make(map[string]any, len(data))
+	for k, v := range data {
+		if resource == Secrets {
+			v = base64.StdEncoding.EncodeToString([]byte(v))
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// clone returns a deep copy of a JSON object.
+func clone(o map[string]any) map[string]any {
+	b, _ := json.Marshal(o)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// kindOf returns the kind of a resource's objects.
+func kindOf(resource string) string {
+	switch resource {
+	case Pods:
+		return "Pod"
+	case Secrets:
+		return "Secret"
+	default:
+		return "ConfigMap"
+	}
+}
+
+// store writes o, which names itself, giving it the server's fields; the
+// caller holds mu.
+func (s *Server) store(resource string, o map[string]any) map[string]any {
+	o = clone(o)
+	meta, _ := o["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	s.version++
+	o["apiVersion"], o["kind"] = "v1", kindOf(resource)
+	meta["namespace"], meta["resourceVersion"] = s.ns, strconv.FormatUint(s.version, 10)
+	if uid, _ := meta["uid"].(string); uid == "" {
+		if old, ok := s.objects[resource][name]; ok {
+			oldMeta, _ := old["metadata"].(map[string]any)
+			meta["uid"] = oldMeta["uid"]
+		} else {
+			meta["uid"] = resource + "-uid-" + strconv.FormatUint(s.version, 10)
+		}
+	}
+	if t, _ := o["type"].(string); resource == Secrets && t == "" {
+		o["type"] = "Opaque"
+	}
+	s.objects[resource][name] = o
+	s.change()
+	return o
+}
+
+// failure is an API error answer.
+type failure struct {
+	status int
+	reason string
+	text   string
+}
+
+func (f *failure) Error() string { return f.text }
+
+// reasonOf returns the Status reason of an HTTP status.
+func reasonOf(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "Unauthorized"
+	case http.StatusForbidden:
+		return "Forbidden"
+	case http.StatusNotFound:
+		return "NotFound"
+	case http.StatusConflict:
+		return "Conflict"
+	case http.StatusUnprocessableEntity:
+		return "Invalid"
+	case http.StatusBadRequest:
+		return "BadRequest"
+	case http.StatusTooManyRequests:
+		return "TooManyRequests"
+	default:
+		return "InternalError"
+	}
+}
+
+// fail returns an API error answer with the status's own reason.
+func fail(status int, format string, args ...any) *failure {
+	return &failure{status: status, reason: reasonOf(status), text: fmt.Sprintf(format, args...)}
+}
+
+// serve answers one request.
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	req := Request{UserAgent: r.UserAgent()}
+	status, body, err := s.answer(r, &req)
+	var f *failure
+	if errors.As(err, &f) {
+		status = f.status
+		body = map[string]any{
+			"kind": "Status", "apiVersion": "v1", "metadata": map[string]any{}, "status": "Failure",
+			"message": f.text, "reason": f.reason, "code": f.status,
+		}
+	}
+	req.Status = status
+	s.mu.Lock()
+	s.log = append(s.log, req)
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// served are the kinds of each API version the server says it serves, by
+// their plural: the ones it holds and those a chart installs besides, whose
+// objects it never finds. A plural that starts with "/" is cluster-scoped.
+func served() map[string]map[string]string {
+	return map[string]map[string]string{
+		"v1":             {ConfigMaps: "ConfigMap", Pods: "Pod", Secrets: "Secret", "serviceaccounts": "ServiceAccount", "services": "Service"},
+		"apps/v1":        {"statefulsets": "StatefulSet"},
+		"autoscaling/v2": {"horizontalpodautoscalers": "HorizontalPodAutoscaler"},
+		"batch/v1":       {"cronjobs": "CronJob", "jobs": "Job"},
+		"policy/v1":      {"poddisruptionbudgets": "PodDisruptionBudget"},
+		"rbac.authorization.k8s.io/v1": {
+			"rolebindings": "RoleBinding", "roles": "Role", "/clusterrolebindings": "ClusterRoleBinding", "/clusterroles": "ClusterRole",
+		},
+	}
+}
+
+// discovery returns the answer to a version or discovery request, and
+// whether path is one.
+func discovery(path string) (map[string]any, bool) {
+	switch path {
+	case "/version":
+		return map[string]any{"major": "1", "minor": "37", "gitVersion": "v1.37.4"}, true
+	case "/api":
+		return map[string]any{"kind": "APIVersions", "versions": []any{"v1"}}, true
+	case "/apis":
+		groups := []any{}
+		for gv := range served() {
+			if name, version, ok := strings.Cut(gv, "/"); ok {
+				v := map[string]any{"groupVersion": gv, "version": version}
+				groups = append(groups, map[string]any{"name": name, "versions": []any{v}, "preferredVersion": v})
+			}
+		}
+		return map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": groups}, true
+	}
+	gv := strings.TrimPrefix(strings.TrimPrefix(path, "/apis/"), "/api/")
+	kinds, ok := served()[gv]
+	if !ok {
+		return nil, false
+	}
+	var list []any
+	for plural, kind := range kinds {
+		name, cluster := strings.CutPrefix(plural, "/")
+		list = append(list, map[string]any{
+			"name": name, "singularName": strings.ToLower(kind), "namespaced": !cluster, "kind": kind,
+			"verbs": []any{"create", "get", "list", "update"},
+		})
+	}
+	return map[string]any{"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": gv, "resources": list}, true
+}
+
+// answer authenticates, authorizes and runs one request.
+func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, error) {
+	rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/namespaces/"+s.ns+"/")
+	req.Resource, req.Name, _ = strings.Cut(rest, "/")
+	s.mu.Lock()
+	_, known := s.objects[req.Resource]
+	req.Account = s.accounts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	s.mu.Unlock()
+	if req.Account == "" {
+		return 0, nil, fail(http.StatusUnauthorized, "Unauthorized")
+	}
+	// Every account may ask what the server serves.
+	if body, ok := discovery(r.URL.Path); ok && r.Method == http.MethodGet {
+		return http.StatusOK, body, nil
+	}
+	if !ok || !known || strings.Contains(req.Name, "/") {
+		return 0, nil, fail(http.StatusNotFound, "the server could not find the requested resource")
+	}
+	var body map[string]any
+	switch {
+	case r.Method == http.MethodGet && req.Name == "":
+		req.Verb = "list"
+	case r.Method == http.MethodGet:
+		req.Verb = "get"
+	case r.Method == http.MethodPost && req.Name == "":
+		req.Verb = "create"
+	case r.Method == http.MethodPut && req.Name != "":
+		req.Verb = "update"
+	default:
+		return 0, nil, fail(http.StatusMethodNotAllowed, "the server does not allow this method on the requested resource")
+	}
+	if req.Verb == "create" || req.Verb == "update" {
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			return 0, nil, fail(http.StatusUnsupportedMediaType, "content type %q", ct)
+		}
+		b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		if err != nil || len(b) > maxBody {
+			return 0, nil, fail(http.StatusRequestEntityTooLarge, "the request body is too large: %v", err)
+		}
+		if err := json.Unmarshal(b, &body); err != nil {
+			return 0, nil, fail(http.StatusBadRequest, "the request body: %v", err)
+		}
+		if req.Verb == "create" {
+			meta, _ := body["metadata"].(map[string]any)
+			req.Name, _ = meta["name"].(string)
+		}
+	}
+	if err := s.admit(*req); err != nil {
+		return 0, nil, err
+	}
+	s.mu.Lock()
+	before := s.before
+	s.mu.Unlock()
+	if before != nil {
+		before(*req)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch req.Verb {
+	case "list":
+		return s.list(r, req.Resource)
+	case "get":
+		o, ok := s.objects[req.Resource][req.Name]
+		if !ok {
+			return 0, nil, fail(http.StatusNotFound, "%s %q not found", req.Resource, req.Name)
+		}
+		return http.StatusOK, clone(o), nil
+	default:
+		return s.write(*req, body)
+	}
+}
+
+// admit applies the account's rules, then the injected failures.
+func (s *Server) admit(req Request) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	allowed := slices.ContainsFunc(s.rules[req.Account], func(r Rule) bool {
+		if r.Resource != "*" && r.Resource != req.Resource {
+			return false
+		}
+		if !slices.Contains(r.Verbs, "*") && !slices.Contains(r.Verbs, req.Verb) {
+			return false
+		}
+		// The API server knows no name when it authorizes a create or a list,
+		// so a rule limited to names never admits one.
+		if len(r.Names) == 0 {
+			return true
+		}
+		return req.Verb != "create" && req.Verb != "list" && slices.Contains(r.Names, req.Name)
+	})
+	if !allowed {
+		return fail(http.StatusForbidden, "%s %q is forbidden: User \"system:serviceaccount:%s:%s\" cannot %s resource %q in API group \"\" in the namespace %q",
+			req.Resource, req.Name, s.ns, req.Account, req.Verb, req.Resource, s.ns)
+	}
+	for _, f := range s.faults {
+		if f.left > 0 && f.verb == req.Verb && f.resource == req.Resource && (f.name == "" || f.name == req.Name) {
+			f.left--
+			return fail(f.status, "injected failure")
+		}
+	}
+	return nil
+}
+
+// list answers a list: the objects the label selector matches, by name, a
+// page of limit from the continue token's name; the caller holds mu.
+func (s *Server) list(r *http.Request, resource string) (int, map[string]any, error) {
+	q := r.URL.Query()
+	want := map[string]string{}
+	for term := range strings.SplitSeq(q.Get("labelSelector"), ",") {
+		if term == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(term, "=")
+		if !ok || strings.HasSuffix(k, "!") {
+			return 0, nil, fail(http.StatusBadRequest, "label selector %q: only key=value terms", term)
+		}
+		want[k] = strings.TrimPrefix(v, "=")
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	var names []string
+	for name, o := range s.objects[resource] {
+		meta, _ := o["metadata"].(map[string]any)
+		labels, _ := meta["labels"].(map[string]any)
+		match := name >= q.Get("continue")
+		for k, v := range want {
+			match = match && labels[k] == v
+		}
+		if match {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	meta := map[string]any{"resourceVersion": strconv.FormatUint(s.version, 10)}
+	if limit > 0 && len(names) > limit {
+		meta["continue"] = names[limit]
+		names = names[:limit]
+	}
+	items := make([]any, 0, len(names))
+	for _, name := range names {
+		items = append(items, clone(s.objects[resource][name]))
+	}
+	return http.StatusOK, map[string]any{"kind": kindOf(resource) + "List", "apiVersion": "v1", "metadata": meta, "items": items}, nil
+}
+
+// write runs a create or an update; the caller holds mu.
+func (s *Server) write(req Request, body map[string]any) (int, map[string]any, error) {
+	meta, _ := body["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	if name == "" || name != req.Name {
+		return 0, nil, fail(http.StatusBadRequest, "the name of the object (%q) does not match the name on the URL (%q)", name, req.Name)
+	}
+	if req.Resource == Pods {
+		return 0, nil, fail(http.StatusMethodNotAllowed, "pods are read only here")
+	}
+	data, _ := body["data"].(map[string]any)
+	for k, v := range data {
+		text, ok := v.(string)
+		if _, err := base64.StdEncoding.DecodeString(text); !ok || (req.Resource == Secrets && err != nil) {
+			return 0, nil, fail(http.StatusBadRequest, "data[%s]: not a value of a %s", k, kindOf(req.Resource))
+		}
+		if k == "" || strings.Trim(k, "-._abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" {
+			return 0, nil, fail(http.StatusUnprocessableEntity, "data[%s]: a valid config key must consist of alphanumeric characters, '-', '_' or '.'", k)
+		}
+	}
+	old, exists := s.objects[req.Resource][name]
+	if req.Verb == "create" {
+		if exists {
+			return 0, nil, &failure{status: http.StatusConflict, reason: "AlreadyExists", text: fmt.Sprintf("%s %q already exists", req.Resource, name)}
+		}
+		if rv, _ := meta["resourceVersion"].(string); rv != "" {
+			return 0, nil, fail(http.StatusBadRequest, "resourceVersion should not be set on objects to be created")
+		}
+		return http.StatusCreated, clone(s.store(req.Resource, body)), nil
+	}
+	if !exists {
+		return 0, nil, fail(http.StatusNotFound, "%s %q not found", req.Resource, name)
+	}
+	oldMeta, _ := old["metadata"].(map[string]any)
+	if rv, _ := meta["resourceVersion"].(string); rv != "" && rv != oldMeta["resourceVersion"] {
+		return 0, nil, fail(http.StatusConflict, "Operation cannot be fulfilled on %s %q: the object has been modified; please apply your changes to the latest version and try again", req.Resource, name)
+	}
+	if req.Resource == Secrets && body["type"] != old["type"] {
+		return 0, nil, fail(http.StatusUnprocessableEntity, "Secret %q is invalid: type: field is immutable", name)
+	}
+	return http.StatusOK, clone(s.store(req.Resource, body)), nil
+}

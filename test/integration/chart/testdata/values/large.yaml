@@ -1,0 +1,94 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# Five replicas during an upgrade, and up to 60 Nodes scaled by CPU and by
+# the Pods metrics an adapter serves, at the sizes of a load test.
+control:
+  replicas: 5
+  image:
+    tag: 0.3.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  partition: 4
+  resources:
+    requests:
+      cpu: 4
+      memory: 10Gi
+    limits:
+      cpu: 4
+      memory: 10Gi
+  persistence:
+    size: 100Gi
+nodes:
+  image:
+    tag: 0.2.0
+  resources:
+    requests:
+      cpu: 3500m
+      memory: 13Gi
+      ephemeral-storage: 1Gi
+    limits:
+      # null drops a default: these Nodes have no CPU limit.
+      cpu: null
+      memory: 13Gi
+  persistence:
+    size: 2.5Gi
+  autoscaling:
+    minReplicas: 12
+    maxReplicas: 60
+    metrics:
+      - type: Resource
+        resource:
+          name: cpu
+          target:
+            type: Utilization
+            averageUtilization: 53
+      - type: Pods
+        pods:
+          metric:
+            name: ruralz_listener_open_connections
+            selector:
+              matchLabels:
+                listener: https
+          target:
+            type: AverageValue
+            averageValue: 10000
+      - type: ContainerResource
+        containerResource:
+          name: memory
+          container: ruralzd
+          target:
+            type: Utilization
+            averageUtilization: 80
+      - type: Object
+        object:
+          describedObject:
+            apiVersion: networking.k8s.io/v1
+            kind: Ingress
+            name: shop
+          metric:
+            name: requests-per-second
+          target:
+            type: Value
+            value: 10k
+      - type: External
+        external:
+          metric:
+            name: queue_depth
+            selector:
+              matchExpressions:
+                - key: queue
+                  operator: In
+                  values: [orders]
+          target:
+            type: AverageValue
+            averageValue: "30"
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 0
+        selectPolicy: Max
+        policies:
+          - type: Percent
+            value: 100
+            periodSeconds: 15
+          - type: Pods
+            value: 8
+            periodSeconds: 15

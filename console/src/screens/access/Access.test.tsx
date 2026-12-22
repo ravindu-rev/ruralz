@@ -354,7 +354,7 @@ describe("issuing an API token", () => {
     expect(dialog.queryByLabelText("Days")).toBeNull();
     await user.click(dialog.getByRole("button", { name: "Issue token" }));
     const why =
-      "Only a token limited to trust.get, replicas.create and replicas.delete may never expire.";
+      "Only a token limited to trust.get, replicas.list, replicas.create and replicas.delete may never expire.";
     dialog.getByText(why);
     await user.selectOptions(dialog.getByLabelText("What it may call"), "some");
     await user.click(dialog.getByRole("checkbox", { name: "replicas.create" }));

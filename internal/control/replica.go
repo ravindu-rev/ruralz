@@ -261,12 +261,14 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 
 // identity reads or creates the replica's server ID and advertised
 // address, and reports whether this is the first serve of an empty data
-// directory: no Control Store and no join (docs/architecture/04-control-plane-and-gitops.md
+// directory: no join and no peer certificate (docs/architecture/04-control-plane-and-gitops.md
 // "Certificates and replica join"). The first serve needs
 // RURALZ_ADVERTISE and generates the server ID; later serves read both
 // from the data directory, whose peer certificate must name them, and a
 // RURALZ_ADVERTISE naming another address refuses the start. So does an
-// unfinished restore, whose directory is neither empty nor a replica's.
+// unfinished restore, whose directory is neither empty nor a replica's, and
+// a directory that a join left incomplete, or that lost its Control Store or
+// its server ID: serving it would start another deployment.
 func (r *replica) identity() (bool, error) {
 	if err := os.MkdirAll(r.dir.Root, nodedir.DirPerm); err != nil {
 		return false, refuse("%s: %w", EnvDataDir, err)
@@ -288,8 +290,13 @@ func (r *replica) identity() (bool, error) {
 	if err != nil {
 		return false, refuse("%w", err)
 	}
+	chain, err := r.dir.Chain(replicadir.Peer)
+	hasCert := err == nil
+	if err != nil && !errors.Is(err, replicadir.ErrNoCertificate) {
+		return false, refuse("%w", err)
+	}
 	if !hasID {
-		if hasStore || joined {
+		if hasStore || joined || hasCert {
 			return false, refuse("%s holds a Control Store or a join but no %s", r.dir.Root, replicadir.ServerIDFile)
 		}
 		if r.s.advertise == "" {
@@ -324,18 +331,22 @@ func (r *replica) identity() (bool, error) {
 	if joined {
 		r.joinPeer = joinPeer
 	}
-	if chain, err := r.dir.Chain(replicadir.Peer); err == nil {
+	switch {
+	case hasCert:
 		if err := checkPeerLeaf(chain[0], id, host); err != nil {
 			return false, refuse("the peer certificate in %s: %w", r.dir.Root, err)
 		}
-	} else if !errors.Is(err, replicadir.ErrNoCertificate) {
-		return false, refuse("%w", err)
-	} else if hasStore || joined {
-		return false, refuse("%s holds a Control Store or a join but no peer certificate", r.dir.Root)
+		if !hasStore && !joined {
+			return false, refuse("%s holds a peer certificate but no Control Store", r.dir.Root)
+		}
+		return false, nil
+	case joined:
+		return false, refuse("%s holds a join but no peer certificate", r.dir.Root)
 	}
-	// A first serve that stopped before its Control Store was written
-	// starts again as one.
-	return !hasStore && !joined, nil
+	// A first serve that stopped before it issued its own peer certificate,
+	// whether or not its Control Store was written, starts again as one: no
+	// replica can have joined it, which openStore checks.
+	return true, nil
 }
 
 // bind binds the four ports and returns the 8092 listener, which the
@@ -405,7 +416,31 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 		return fmt.Errorf("the Control Store: %w", err)
 	}
 	r.store = store
+	if first {
+		if err := r.checkAlone(); err != nil {
+			return err
+		}
+	}
 	return r.met.watchStore(store)
+}
+
+// checkAlone refuses a first serve over a Control Store that names other
+// replicas: the replica then lost its peer certificate, without which it
+// reaches none of them, and joins again on an empty data directory.
+func (r *replica) checkAlone() error {
+	alone := true
+	if err := r.store.View(func(v controlstore.View) {
+		alone = len(v.Pending()) == 0
+		for _, m := range v.Members() {
+			alone = alone && string(m.ServerID) == r.id
+		}
+	}); err != nil {
+		return err
+	}
+	if !alone {
+		return refuse("%s holds a Control Store with other replicas but no peer certificate", r.dir.Root)
+	}
+	return nil
 }
 
 // finalizeAudit is the audit entry of a version advance the timed soak

@@ -408,7 +408,7 @@ The access log `ai` object adds the virtual model, candidates, usage, cost, `pri
 
 ### Grafana dashboard pack
 
-Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the Helm chart from Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), with alert rules generated from the catalog. CI fails on a panel using an unlisted metric and parses every rule with a PromQL parser. The rules are one file per binary, `ruralz.rules.yaml` and `ruralz-control.rules.yaml`: `RuralzControlNoLeader` also pages when Prometheus scrapes no `ruralz_control_leader_info`, so a deployment without Ruralz Control leaves the second file out.
+Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the Helm chart from Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), with alert rules generated from the catalog. CI fails on a panel using an unlisted metric and parses every rule with a PromQL parser. The rules are one file per binary, `ruralz.rules.yaml` and `ruralz-control.rules.yaml`: `RuralzControlNoLeader` also pages when Prometheus scrapes no `ruralz_control_leader_info`, so a deployment without Ruralz Control leaves the second file out. The chart holds a byte-equal copy of every file of `deploy/grafana/`, each in a ConfigMap of its own ([Chart objects](../operations/01-deployment-topologies.md#chart-objects)), and ships those of Ruralz Control, dashboards and rules named `ruralz-control*`, only with a release that runs it.
 
 | Grafana dashboard | Main panels |
 |---|---|

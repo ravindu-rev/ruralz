@@ -3,6 +3,8 @@
 
 package main
 
+import "slices"
+
 // target is one binary built for one platform.
 type target struct {
 	binary, goos, goarch string
@@ -16,9 +18,11 @@ func (t target) name() string { return t.binary + "_" + t.goos + "_" + t.goarch 
 // (docs/engineering/01-tech-stack-and-libraries.md, "Static builds"): the
 // servers on linux/amd64 and linux/arm64 (production) and darwin/arm64 and
 // darwin/amd64 (development only, still released as archives), the CLI on
-// those plus windows/amd64.
+// those plus windows/amd64, and the Helm chart's helper on the two
+// platforms of the ruralz-control image, the only place it ships in.
 func targets() []target {
 	server := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "arm64"}, {"darwin", "amd64"}}
+	helper := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}}
 	cli := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "arm64"}, {"darwin", "amd64"}, {"windows", "amd64"}}
 	var out []target
 	for _, bin := range []string{"ruralzd", "ruralz-control"} {
@@ -29,8 +33,14 @@ func targets() []target {
 	for _, p := range cli {
 		out = append(out, target{"ruralz", p[0], p[1]})
 	}
+	for _, p := range helper {
+		out = append(out, target{chartHelper, p[0], p[1]})
+	}
 	return out
 }
+
+// chartHelper is the program the Helm chart runs beside ruralz-control.
+const chartHelper = "ruralz-control-kube"
 
 // allowedLicenses pass G2 without review.
 func allowedLicenses() []string {
@@ -160,11 +170,21 @@ func awsModules() []string {
 	return []string{"github.com/aws/aws-sdk-go-v2", "github.com/aws/smithy-go"}
 }
 
-// gatewayOnlyModules must never be linked into ruralz or ruralz-control:
-// the MaxMind DB reader serves the authz.geoip Filter, which only ruralzd
-// links, while the offline Policy checks every binary links import its
-// check package alone (docs/engineering/01-tech-stack-and-libraries.md,
-// "Library catalog" and "Dependency graph").
+// chartHelperModules must never be linked into the Helm chart's helper: it
+// reads a replica's data directory, redeems join tokens and calls port 8090
+// and the Kubernetes API, so it opens no Control Store and links none of the
+// JOSE and AWS modules of the Filters and the Revision signers
+// (docs/engineering/01-tech-stack-and-libraries.md, "Dependency graph").
+func chartHelperModules() []string {
+	return slices.Concat(raftModules(), jwxModules(), awsModules())
+}
+
+// gatewayOnlyModules must never be linked into any binary but ruralzd: the
+// MaxMind DB reader serves the authz.geoip Filter, which only ruralzd
+// links, while the offline Policy checks ruralz and ruralz-control link
+// import its check package alone
+// (docs/engineering/01-tech-stack-and-libraries.md, "Library catalog" and
+// "Dependency graph").
 func gatewayOnlyModules() []string {
 	return []string{"github.com/oschwald/maxminddb-golang"}
 }

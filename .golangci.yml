@@ -135,10 +135,10 @@ linters:
             - pkg: github.com/redis/rueidis
               desc: rueidis is wrapped by internal/statestore/redis
         kube:
-          files: ["$all", "!**/internal/kube/**"]
+          files: ["$all", "!**/internal/kube/**", "!**/test/integration/chart/**"]
           deny:
             - pkg: k8s.io/
-              desc: client-go is wrapped by internal/kube
+              desc: client-go is wrapped by internal/kube; the Helm chart's suite decodes what it renders into the k8s.io/api types
         gitclient:
           files: ["$all", "!**/internal/control/gitops/**", "!**/internal/testkit/gitserver/**"]
           deny:
@@ -384,6 +384,23 @@ linters:
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/gateway
               desc: Ruralz Control is never on the request path
+        # The Helm chart's helper runs in init containers and Jobs beside
+        # ruralz-control and shares the packages of the data directory and of
+        # joining with it, not the replica, its Control Store or its settings
+        # package, which links the signer SDKs.
+        charthelper:
+          files: ["**/internal/chart/**", "!$test"]
+          deny:
+            - pkg: github.com/ravindu-rev/ruralz/internal/control$
+              desc: the chart's helper runs no replica
+            - pkg: github.com/ravindu-rev/ruralz/internal/control/config
+              desc: links the signer SDKs; internal/chart reads the few settings it needs
+            - pkg: github.com/ravindu-rev/ruralz/internal/controlstore/
+              desc: the chart's helper opens no Control Store
+            - pkg: github.com/ravindu-rev/ruralz/internal/gateway
+              desc: the chart's helper is part of Ruralz Control
+            - pkg: github.com/ravindu-rev/ruralz/internal/cli
+              desc: the chart's helper is part of Ruralz Control
         cli:
           files: ["**/internal/cli/**"]
           deny:

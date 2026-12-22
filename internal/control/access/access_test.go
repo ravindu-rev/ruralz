@@ -586,8 +586,28 @@ func TestNeverExpiringScope(t *testing.T) {
 	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: []string{"replicas.delete", "access.users.create"}, Never: true}, admin()); codeOf(err) != CodeInvalid {
 		t.Errorf("a never-expiring token for Access = %v, want %s", err, CodeInvalid)
 	}
-	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: []string{"replicas.create", "replicas.delete"}, Never: true}, admin()); err != nil {
-		t.Errorf("the replacement Job's token = %v", err)
+	want := []string{"trust.get", "replicas.list", "replicas.create", "replicas.delete"}
+	if got := AutomationOperations(); !slices.Equal(got, want) {
+		t.Errorf("AutomationOperations = %v, want the replacement Job's %v", got, want)
+	}
+	job := []string{"replicas.list", "replicas.create", "replicas.delete"}
+	tok, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: job, Never: true}, admin())
+	if err != nil {
+		t.Fatalf("the replacement Job's token = %v", err)
+	}
+	p, err := r.d.AuthenticateBearer(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range job {
+		if !p.Admits(op) {
+			t.Errorf("the replacement Job's token does not admit %s", op)
+		}
+	}
+	for _, op := range []string{"replicas.transfer", "access.users.create", "audit.list"} {
+		if p.Admits(op) {
+			t.Errorf("the replacement Job's token admits %s", op)
+		}
 	}
 }
 

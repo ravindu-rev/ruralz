@@ -1,0 +1,108 @@
+{{- $release := .Release.Name }}
+{{- $namespace := .Release.Namespace }}
+{{- $mode := include "ruralz.nodesMode" . }}
+{{- $subject := printf "%s/%s-nodes" $namespace $release -}}
+Ruralz {{ .Chart.AppVersion }}, release {{ $release }} in namespace {{ $namespace }}.
+
+SECRETS
+
+The values hold no secret: create these Secrets in the namespace. A pod
+starts without an optional one and mounts it once it exists. After adding or
+removing a key of an -admin, -files or -env Secret run helm upgrade: what the
+chart sets in the pods depends on it.
+{{ if .Values.control.enabled }}
+  {{ $release }}-control-files (required)
+    The files control.config names under /etc/ruralz/files; the
+    ruralz-control pods wait for them.
+  {{ $release }}-control-replacement
+    Key token: the API token that replaces a lost volume, below.
+  {{ $release }}-control-admin
+    Admin port 9902: keys token, metrics-token, tls.crt, tls.key, ca.crt.
+  {{ $release }}-control-env
+    Environment variables of ruralz-control.
+{{- end }}
+  {{ $release }}-nodes-secrets
+    The files provider: file references read, under /etc/ruralz.
+  {{ $release }}-nodes-files
+{{- if eq $mode "control" }}
+    Key state-store-mac-key, under /etc/ruralzd/files.
+{{- else if eq $mode "oci" }}
+    Keys trust-policy.yaml, registry-auth.json and state-store-mac-key,
+    under /etc/ruralzd/files.
+{{- else }}
+    Keys bundle.yaml, trust-policy.yaml, registry-auth.json and
+    state-store-mac-key, under /etc/ruralzd/files.
+{{- end }}
+  {{ $release }}-nodes-admin
+    Admin port 9901: keys token, metrics-token, tls.crt, tls.key, ca.crt.
+  {{ $release }}-nodes-env
+    Environment variables of ruralzd.
+{{- if .Values.control.enabled }}
+
+FIRST ADMINISTRATORS
+
+Within 24 hours the bootstrap credential creates one admin and one
+security-admin at POST /api/v1/access/users of port 8090, the Service
+{{ $release }}-control-api. Read it with
+
+  kubectl -n {{ $namespace }} get secret {{ $release }}-control-bootstrap \
+    -o jsonpath='{.data.credential}' | base64 -d
+
+LOST VOLUMES
+
+The CronJob {{ $release }}-control-replacement replaces a replica that lost its
+volume, with an API token an admin issues without expiry for the operations
+trust.get, replicas.list, replicas.create and replicas.delete:
+
+  kubectl -n {{ $namespace }} create secret generic {{ $release }}-control-replacement \
+    --from-file=token=TOKEN_FILE
+
+Without the token its Jobs fail while a replica waits.
+{{- $admitted := false }}
+{{- range (get .Values.control.config "enrollment" | default dict).serviceAccounts }}
+{{- if has $subject .subjects }}
+{{- $admitted = true }}
+{{- end }}
+{{- end }}
+{{- if and (eq $mode "control") (not $admitted) }}
+
+ENROLLMENT
+
+No entry of control.config.enrollment.serviceAccounts admits the Nodes of
+this release, so none can enroll. Add one with your Cluster and the issuer
+of this Kubernetes cluster:
+
+  control:
+    config:
+      enrollment:
+        serviceAccounts:
+          - cluster: CLUSTER
+            issuer: https://ISSUER
+            audience: ruralz-control
+            subjects: [{{ $subject }}]
+{{- end }}
+
+STARTING OVER
+
+Uninstalling keeps the volumes and what the Jobs wrote. To begin with an
+empty Control Store, uninstall the release, then delete both, and replace
+the token of {{ $release }}-control-replacement after the next install:
+
+  kubectl -n {{ $namespace }} delete pvc \
+    -l app.kubernetes.io/name=ruralz,app.kubernetes.io/instance={{ $release }}
+  kubectl -n {{ $namespace }} delete configmap,secret \
+    -l app.kubernetes.io/instance={{ $release }},app.kubernetes.io/managed-by=ruralz-control-kube
+{{- else if eq $mode "control" }}
+
+ENROLLMENT
+
+The Nodes wait for the ConfigMap {{ $release }}-enrollment-pins with the
+fingerprints GET /api/v1/trust of the Ruralz Control they dial reports:
+
+  kubectl -n {{ $namespace }} create configmap {{ $release }}-enrollment-pins \
+    --from-literal=serverCaSha256=sha256:HEX \
+    --from-literal=trustRootSha256=sha256:HEX
+
+It admits them with an enrollment.serviceAccounts entry for the audience
+ruralz-control and the subject {{ $subject }}.
+{{- end }}

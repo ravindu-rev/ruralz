@@ -41,7 +41,7 @@ type Trust struct {
 func trustResource() resource {
 	return resource{
 		operations: []Operation{
-			{Name: "trust.get", Method: http.MethodGet, Path: "/api/v1/trust", Role: access.RoleViewer, Placing: Leader},
+			{Name: "trust.get", Method: http.MethodGet, Path: "/api/v1/trust", Role: access.RoleViewer, Bootstrap: true, Placing: Leader},
 			{Name: "trust.rotate", Method: http.MethodPost, Path: "/api/v1/trust/rotate", Role: access.RoleAdmin, Placing: Leader},
 			{Name: "trust.anchor-sets.create", Method: http.MethodPost, Path: "/api/v1/trust/anchor-sets", Role: access.RoleSecurityAdmin, StepUp: true, Placing: Leader},
 			{Name: "trust.root-links.create", Method: http.MethodPost, Path: "/api/v1/trust/root-links", Role: access.RoleSecurityAdmin, StepUp: true, Placing: Leader},
@@ -100,20 +100,32 @@ func (s *Server) custodian() (*keys.Custodian, error) {
 	return s.o.Trust.Keys, nil
 }
 
-// getTrust answers the deployment's trust.
-func (s *Server) getTrust(w http.ResponseWriter, _ *request) error {
-	return s.writeTrust(w, http.StatusOK)
-}
-
-// writeTrust answers the deployment's trust as it is now.
-func (s *Server) writeTrust(w http.ResponseWriter, status int) error {
-	c, err := s.custodian()
+// getTrust answers the deployment's trust. The bootstrap credential reads
+// the two fingerprints Nodes pin and nothing else
+// (docs/architecture/04-control-plane-and-gitops.md "Bootstrap credential").
+func (s *Server) getTrust(w http.ResponseWriter, req *request) error {
+	t, err := s.trust()
 	if err != nil {
 		return err
 	}
+	if req.principal.Kind == access.KindBootstrap {
+		t = trustView{
+			TrustRootFingerprint: t.TrustRootFingerprint, ServerCAFingerprint: t.ServerCAFingerprint,
+			Roots: []signed.Root{}, RootLinks: []signed.Envelope{}, OnlineKeys: []onlineKeyView{},
+		}
+	}
+	return writeJSON(w, http.StatusOK, t)
+}
+
+// trust returns the deployment's trust as it is now.
+func (s *Server) trust() (trustView, error) {
+	c, err := s.custodian()
+	if err != nil {
+		return trustView{}, err
+	}
 	t, err := c.Trust()
 	if err != nil {
-		return err
+		return trustView{}, err
 	}
 	out := trustView{
 		ServerCAFingerprint: t.ServerCAFingerprint, Roots: t.Chain.Roots, RootLinks: t.Links,
@@ -138,7 +150,7 @@ func (s *Server) writeTrust(w http.ResponseWriter, status int) error {
 	if next, ok := t.NextAnchorSet(policy); ok {
 		out.NextAnchorSet = &next
 	}
-	return writeJSON(w, status, out)
+	return out, nil
 }
 
 // rotateKey creates the next online key and answers its public half, for
@@ -230,7 +242,11 @@ func (s *Server) upload(w http.ResponseWriter, req *request, target func(signed.
 		}
 		return err
 	}
-	return s.writeTrust(w, http.StatusCreated)
+	t, err := s.trust()
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, t)
 }
 
 // digestEntry builds an audit entry of the request naming a digest.

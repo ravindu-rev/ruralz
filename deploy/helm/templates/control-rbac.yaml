@@ -1,0 +1,91 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The service account of ruralz-control and the rights of its CRD source: a
+Role in each bound namespace for the kinds of a Bundle, and a ClusterRole
+for the cluster-scoped Environment and Cluster kinds.
+*/ -}}
+{{- if .Values.control.enabled }}
+{{- $root := . }}
+{{- $name := printf "%s-control" .Release.Name }}
+{{- $labels := dict "root" . "component" "control" }}
+{{- $crd := .Values.control.config.crd | default dict }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+automountServiceAccountToken: false
+{{- $namespaces := list }}
+{{- range $crd.bindings }}
+{{- $namespaces = append $namespaces .namespace }}
+{{- end }}
+{{- range $namespace := $namespaces | uniq | sortAlpha }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-crds
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+rules:
+  - apiGroups: ["ruralz.io"]
+    resources: [gateways, routes, upstreams, policies, plugins, consumers, aiproviders, aimodels]
+    verbs: [list, watch]
+  - apiGroups: ["ruralz.io"]
+    resources: [gateways/status, routes/status, upstreams/status, policies/status, plugins/status, consumers/status, aiproviders/status, aimodels/status]
+    verbs: [update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-crds
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-crds
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $root.Release.Namespace }}
+{{- end }}
+{{- if and $crd.bindings $crd.controlKinds }}
+---
+# Cluster-scoped, so its name holds the release's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}-crds
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+rules:
+  - apiGroups: ["ruralz.io"]
+    resources: [environments, clusters]
+    verbs: [list, watch]
+  - apiGroups: ["ruralz.io"]
+    resources: [environments/status, clusters/status]
+    verbs: [update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}-crds
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ $name }}-crds
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

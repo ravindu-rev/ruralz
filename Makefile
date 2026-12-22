@@ -34,6 +34,7 @@ SYFT := $(BIN)/syft
 TINYGO := $(BIN)/tinygo
 NODE := $(BIN)/node
 PNPM := $(BIN)/pnpm
+HELM := $(BIN)/helm
 
 # The Go PDK, a module of its own.
 GO_PDK := sdk/go
@@ -51,7 +52,7 @@ RUST_TARGETS := wasm32-unknown-unknown wasm32v1-none
 # target with every feature a Plugin can enable.
 RUST_PDK_METADATA = (cd $(RUST_PDK) && cargo metadata --locked --format-version 1 --all-features $(addprefix --filter-platform ,$(RUST_TARGETS)))
 
-BINARIES := ruralzd ruralz-control ruralz
+BINARIES := ruralzd ruralz-control ruralz-control-kube ruralz
 # Production platforms of every binary, and the extra CLI platforms (ADR-0001).
 PLATFORMS := linux/amd64 linux/arm64
 CLI_PLATFORMS := darwin/arm64 darwin/amd64 windows/amd64
@@ -97,6 +98,14 @@ export BREAKING_MAIN
 # generated trees, and leaves out the hand-written tests beside them.
 PROTO_OUT := internal/gen/proto sdk/go/abi sdk/rust/src/abi
 PROTO_GENERATED := 'internal/gen/proto/*.pb.go' 'internal/gen/proto/*.connect.go' 'sdk/go/abi/*.go' 'sdk/rust/src/abi/*.rs'
+
+# The Helm chart (docs/operations/01-deployment-topologies.md, "T4"): its
+# copy of deploy/grafana, which Helm needs inside the chart and make
+# generate writes, and the values files of its tests, with each of which
+# make lint lints it.
+CHART := deploy/helm
+CHART_GRAFANA := $(CHART)/files/grafana
+CHART_VALUES := $(wildcard test/integration/chart/testdata/values/*.yaml)
 
 # make integration. RURALZ_TEST_STATESTORE (process, container or
 # process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
@@ -146,7 +155,7 @@ TEST_FLAGS ?=
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) ## Install the pinned, checksum-verified developer tools into bin/
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) $(HELM) ## Install the pinned, checksum-verified developer tools into bin/
 
 $(GOLANGCI_LINT): scripts/install-tools.sh
 	bash scripts/install-tools.sh golangci-lint
@@ -192,7 +201,10 @@ $(NODE): scripts/install-tools.sh
 $(PNPM): scripts/install-tools.sh
 	bash scripts/install-tools.sh pnpm
 
-lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate
+$(HELM): scripts/install-tools.sh
+	bash scripts/install-tools.sh helm
+
+lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(HELM) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate; and helm lint --strict on the chart with each test values file
 	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) fmt --diff ./...
 	$(GOLANGCI_LINT) run ./...
@@ -210,6 +222,7 @@ lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PRO
 	$(BUF) lint
 	go run ./internal/tool/bufcheck breaking -buf $(BUF) -main "$$BREAKING_MAIN"
 	go run ./internal/tool/bufcheck generate -buf $(BUF) $(addprefix -out ,$(PROTO_OUT))
+	for values in $(CHART_VALUES); do echo "helm lint $$values"; $(HELM) lint --strict --quiet $(CHART) --values "$$values"; done
 
 fmt: $(GOLANGCI_LINT) $(BUF) ## Rewrite files with gofumpt and goimports, the Rust workspaces with cargo fmt, and the protos with buf format
 	$(GOLANGCI_LINT) fmt ./...
@@ -223,17 +236,19 @@ dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main
 
 # Generated trees: the JSON Schema and the served-feature table
 # (schemagen), the alert rules and dashboards generated from the telemetry
-# catalog (telemetrygen), and the REST API's types and operations in Ruralz
-# Console (consolegen), whose stale copies the unit tests fail on; the
-# protobuf code, whose stale copy make lint fails on; and the legal
-# files each Plugin PDK publishes, the repository's LICENSE and depgate's
-# NOTICE and THIRD_PARTY_LICENSES, whose stale copies the unit tests and
-# make supply-chain fail on.
+# catalog (telemetrygen) with the chart's copy of deploy/grafana, and the
+# REST API's types and operations in Ruralz Console (consolegen), whose
+# stale copies the unit tests fail on; the protobuf code, whose stale copy
+# make lint fails on; and the legal files each Plugin PDK publishes, the
+# repository's LICENSE and depgate's NOTICE and THIRD_PARTY_LICENSES, whose
+# stale copies the unit tests and make supply-chain fail on.
 PDK_LEGAL := $(foreach pdk,$(GO_PDK) $(RUST_PDK),$(addprefix $(pdk)/,LICENSE NOTICE THIRD_PARTY_LICENSES))
-GENERATED := api/schema/ruralz internal/config/registry/planned_gen.go deploy/grafana console/src/api/schema.gen.ts $(PROTO_GENERATED) $(PDK_LEGAL)
+GENERATED := api/schema/ruralz internal/config/registry/planned_gen.go deploy/grafana $(CHART_GRAFANA) console/src/api/schema.gen.ts $(PROTO_GENERATED) $(PDK_LEGAL)
 
-generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, Ruralz Console's REST types, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
+generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, served-feature table, alert rules and dashboards, the chart's copy of deploy/grafana, Ruralz Console's REST types, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
 	go generate ./...
+	rm -rf $(CHART_GRAFANA)
+	cp -R deploy/grafana $(CHART_GRAFANA)
 	go run ./internal/tool/bufcheck generate -write -buf $(BUF) $(addprefix -out ,$(PROTO_OUT))
 	rm -rf $(DIST)/pdk-notices
 	go run ./internal/tool/depgate -gomod $(GO_PDK) -notices $(DIST)/pdk-notices/go
@@ -267,7 +282,7 @@ test: ## Unit tests: the race tests with cgo, then the shipped CGO_ENABLED=0 con
 # releasekit pdk-next reads the whole history and every tag, which a
 # contributor's shallow clone lacks, so it is skipped there; in CI a shallow
 # clone fails.
-supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the ruralzd Raft, ruralz jwx and ruralz and ruralz-control MaxMind DB reader denylists, no test support in a binary, advisory floors; then the modules and crates the Plugin PDKs ship, against the legal files they publish, and releasekit pdk-next: a changed PDK raises its version
+supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the Raft, jwx, AWS SDK and MaxMind DB reader denylists of the binaries that must not link them, no test support in a binary, advisory floors; then the modules and crates the Plugin PDKs ship, against the legal files they publish, and releasekit pdk-next: a changed PDK raises its version
 	go mod verify
 	$(GOVULNCHECK) ./...
 	go run ./internal/tool/depgate
@@ -281,9 +296,9 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 		go run ./internal/tool/releasekit pdk-next; \
 	fi
 
-# The promtool and tinygo of bin/ come first on PATH, for the alert rule
-# tests and the Go PDK's conformance guests.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) ## Integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests and the cosign interoperability test
+# The promtool, tinygo and helm of bin/ come first on PATH, for the alert
+# rule tests, the Go PDK's conformance guests and the chart's render tests.
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) ## Integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test and the Helm chart suite
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
 # Ruralz Console (docs/engineering/02-repository-layout-and-conventions.md,

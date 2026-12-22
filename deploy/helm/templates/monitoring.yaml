@@ -1,0 +1,43 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The Grafana dashboards and Prometheus rules of deploy/grafana, one ConfigMap
+a file, as the Grafana sidecar and a Prometheus rule sidecar pick them up.
+Every file under files/grafana is shipped, those of Ruralz Control, whose
+names start with ruralz-control, only when the release runs it: its rules
+also alert when no replica is scraped at all.
+*/ -}}
+{{- $root := . }}
+{{- range $path, $_ := .Files.Glob "files/grafana/dashboards/*.json" }}
+{{- if or $root.Values.control.enabled (not (hasPrefix "ruralz-control" (base $path))) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $root.Release.Name }}-dashboard-{{ base $path | trimSuffix ".json" }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" (dict "root" $root "component" "monitoring") | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  {{ base $path }}: |
+    {{- $root.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- range $path, $_ := .Files.Glob "files/grafana/rules/*.yaml" }}
+{{- if or $root.Values.control.enabled (not (hasPrefix "ruralz-control" (base $path))) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $root.Release.Name }}-rules-{{ base $path | trimSuffix ".yaml" | trimSuffix ".rules" }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" (dict "root" $root "component" "monitoring") | nindent 4 }}
+    prometheus_rule: "1"
+data:
+  {{ base $path }}: |
+    {{- $root.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- end }}

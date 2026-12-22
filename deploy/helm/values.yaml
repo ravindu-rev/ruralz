@@ -1,0 +1,90 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# Values of the ruralz chart (docs/operations/01-deployment-topologies.md,
+# "T4: Kubernetes with Helm, HPA and CRDs"). values.schema.json types every
+# one; an unknown key is refused. No value holds a secret: those come from
+# the Secrets the T4 section and the notes of an install name.
+
+# Ruralz Control, the StatefulSet <release>-control.
+control:
+  # false installs only Nodes; nodes.config is then required.
+  enabled: true
+  # Three voters, or five to survive two failures.
+  replicas: 3
+  image:
+    # Tag of ghcr.io/ravindu-rev/ruralz-control, with or without a digest:
+    # "0.2.0" or "0.2.0@sha256:<64 hex>". Empty is the chart's appVersion.
+    tag: ""
+  # Requests and limits of a replica. GOMEMLIMIT is 90% of the memory limit.
+  resources:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  persistence:
+    # Volume of the Control Store. It cannot change after the install.
+    size: 20Gi
+  # Only ordinals from this number on take a new version: to upgrade, set it
+  # to the number of replicas and lower it one at a time.
+  partition: 0
+  # The process configuration of ruralz-control, as in
+  # docs/architecture/04-control-plane-and-gitops.md, "Process
+  # configuration". Every file it names is a key of the Secret
+  # <release>-control-files, mounted at /etc/ruralz/files. The chart sets
+  # bootstrap.adminCredentialFile.
+  config:
+    # 32 random bytes, the same on every replica.
+    keyEncryptionKeyFile: /etc/ruralz/files/key-encryption-key
+    trust:
+      # The offline trust root's public key, PEM.
+      rootKeyFile: /etc/ruralz/files/trust-root.pem
+
+# Ruralz Gateway Nodes, the StatefulSet <release>-nodes.
+nodes:
+  # RURALZ_CONFIG, whose scheme selects the mode: ruralz-control://HOST:8091,
+  # oci://REPOSITORY:TAG, oci://REPOSITORY@sha256:<64 hex>, or the absolute
+  # path of a Bundle, such as /etc/ruralzd/files/bundle.yaml. Empty is this
+  # release's Ruralz Control.
+  config: ""
+  image:
+    # Tag of ghcr.io/ravindu-rev/ruralzd, as control.image.tag. An upgrade
+    # moves Ruralz Control first: pin the running version here until then.
+    tag: ""
+  # Requests and limits of a Node. GOMEMLIMIT is 90% of the memory limit.
+  resources:
+    requests:
+      cpu: "4"
+      memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 4Gi
+  persistence:
+    # Volume of RURALZ_DATA_DIR. It cannot change after the install.
+    size: 1Gi
+  # The HorizontalPodAutoscaler.
+  autoscaling:
+    # At least three, in two or more zones. A third of it, one zone's share,
+    # is what an update, an eviction or a scale-down takes at a time.
+    minReplicas: 3
+    maxReplicas: 6
+    # autoscaling/v2 MetricSpecs. 53% CPU leaves three zones room to lose
+    # one; use 40% with two zones and 60% with four.
+    metrics:
+      - type: Resource
+        resource:
+          name: cpu
+          target:
+            type: Utilization
+            averageUtilization: 53
+    # An autoscaling/v2 HorizontalPodAutoscalerBehavior. Without scaleDown
+    # the chart removes at most one zone's share every five minutes.
+    behavior: {}
+  rbac:
+    # Namespaces whose EndpointSlices the Nodes watch for Upstream discovery.
+    discoveryNamespaces: []
+    # Secrets of the release's namespace that provider: kubernetes references
+    # read; the Nodes can read no other.
+    secretNames: []

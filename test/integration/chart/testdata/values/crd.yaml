@@ -1,0 +1,21 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# Two namespaces whose objects are Environments' Bundles, the control kinds
+# read as objects too, and Nodes admitted by their service account.
+control:
+  config:
+    crd:
+      bindings:
+        - namespace: shop-staging
+          environment: staging
+        - namespace: shop-prod
+          environment: prod
+      controlKinds: true
+    enrollment:
+      serviceAccounts:
+        - cluster: prod-eu-west
+          issuer: https://kubernetes.default.svc
+          audience: ruralz-control
+          subjects: [edge/shop-nodes]
+          caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt

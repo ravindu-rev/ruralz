@@ -152,6 +152,33 @@ func TestFromDirWindowsNames(t *testing.T) {
 	}
 }
 
+// A Set holds the path of every binary asked for, and no other.
+func TestSetHoldsEveryBinary(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{Ruralzd, Ruralz, RuralzControl, RuralzControlKube}
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range names {
+		s, err := FromDir(dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{Ruralzd: s.Ruralzd, Ruralz: s.Ruralz, RuralzControl: s.RuralzControl, RuralzControlKube: s.RuralzControlKube}
+		for n, path := range got {
+			want := ""
+			if n == name {
+				want = filepath.Join(dir, n)
+			}
+			if path != want {
+				t.Errorf("FromDir(%s) holds %q for %s, want %q", name, path, n, want)
+			}
+		}
+	}
+}
+
 func TestBinDirShortCircuit(t *testing.T) { // RURALZ_TEST_BIN_DIR
 	dir := t.TempDir()
 	for _, n := range []string{"ruralzd", "ruralz"} {

@@ -1,0 +1,28 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The clients' way to the Nodes: a TCP load balancer. externalTrafficPolicy
+Local keeps the client's address, which source.ip and per-client limits
+read, and sends traffic only to Kubernetes nodes with a ready Node.
+*/ -}}
+{{- $labels := dict "root" . "component" "nodes" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-nodes
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    {{- include "ruralz.selector" $labels | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: https
+      port: 8443
+      targetPort: https

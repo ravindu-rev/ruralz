@@ -11,7 +11,9 @@
 //
 // On Linux, RunInNetNS re-executes a test inside a fresh network namespace
 // holding only a loopback interface, and AddDevice gives such a namespace
-// a non-loopback address. FreePort gives a test a loopback port for its
+// a non-loopback address. There, AddBridge and NewNetNS give the pods of a
+// test a network, and Spec.Container runs a process as a container runtime
+// runs a container's. FreePort gives a test a loopback port for its
 // processes, which on Linux no other socket takes until the test ends.
 package proc
 
@@ -50,14 +52,17 @@ type Spec struct {
 	// Name prefixes the log files, for example "node-3"; default the base
 	// name of Path.
 	Name string
-	// Path is the binary to run.
+	// Path is the binary to run, inside the container when there is one.
 	Path string
 	Args []string
 	// Env is the complete environment: nothing is inherited implicitly
 	// (nil means an empty environment).
 	Env []string
-	// Dir is the working directory; default the caller's.
+	// Dir is the working directory; default the caller's, or the root of the
+	// container.
 	Dir string
+	// Container, when set, runs the process in a container of its own.
+	Container *Container
 	// LogDir, when set, receives <Name>.out and <Name>.err (appended, so
 	// a restarted process keeps its earlier output).
 	LogDir string
@@ -77,6 +82,7 @@ type Spec struct {
 type Process struct {
 	name           string
 	cmd            *exec.Cmd
+	container      *Container
 	stdout, stderr *ring
 	// out is the read end of the stdout pipe, which copyOut reads into
 	// stdout until outDone closes. The Process reads stdout itself rather
@@ -116,11 +122,16 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 	if name == "" {
 		name = filepath.Base(s.Path)
 	}
+	if s.Container != nil {
+		if err := s.Container.check(); err != nil {
+			return nil, fmt.Errorf("proc: start %s: %w", name, err)
+		}
+	}
 	size := s.RingBytes
 	if size <= 0 {
 		size = DefaultRingBytes
 	}
-	p := &Process{name: name, done: make(chan struct{}), stdout: newRing(size), stderr: newRing(size)}
+	p := &Process{name: name, container: s.Container, done: make(chan struct{}), stdout: newRing(size), stderr: newRing(size)}
 	if s.LogDir != "" {
 		outPath := filepath.Join(s.LogDir, name+".out")
 		errPath := filepath.Join(s.LogDir, name+".err")
@@ -152,10 +163,20 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 	cmd.Stdout = outW
 	cmd.Stderr = p.stderr
 	cmd.SysProcAttr = sysProcAttr()
+	if s.Container != nil {
+		s.Container.attr(cmd.SysProcAttr)
+		if cmd.Dir == "" {
+			cmd.Dir = "/"
+		}
+	}
 	cmd.WaitDelay = WaitDelay
 	p.cmd = cmd
 	started := make(chan error, 1)
-	go p.run(started, outW)
+	if s.Container != nil {
+		onSpareThread(func() { p.run(started, outW) })
+	} else {
+		go p.run(started, outW)
+	}
 	if err := <-started; err != nil {
 		_ = out.Close()
 		p.stdout.closeFile()
@@ -169,11 +190,18 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 // start on started, starts copyOut and reaps the process, holding its OS
 // thread from the fork until the exit (see Start). It ends when the
 // process exits or fails to start. outW, the stdout pipe's write end,
-// belongs to the child once it started.
+// belongs to the child once it started. For a container the thread, which
+// onSpareThread gave the goroutine, moves into its namespaces first.
 func (p *Process) run(started chan<- error, outW *os.File) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	err := p.cmd.Start()
+	var err error
+	if p.container != nil {
+		err = p.container.enter()
+	}
+	if err == nil {
+		err = p.cmd.Start()
+	}
 	_ = outW.Close()
 	if err != nil {
 		started <- err

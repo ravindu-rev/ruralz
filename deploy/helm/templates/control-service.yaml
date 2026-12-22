@@ -1,0 +1,66 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The Services of ruralz-control: the REST API and Ruralz Console on 8090,
+the Control Stream on 8091 and the replicas' own addresses on 8092.
+*/ -}}
+{{- if .Values.control.enabled }}
+{{- $name := printf "%s-control" .Release.Name }}
+{{- $labels := dict "root" . "component" "control" }}
+# The REST API and Ruralz Console, for a load balancer or an Ingress that
+# passes TLS through or verifies the certificate of 8090.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ruralz.selector" $labels | nindent 4 }}
+  ports:
+    - name: api
+      port: 8090
+      targetPort: api
+---
+# The Control Stream: Nodes authenticate with mTLS, so a load balancer in
+# front passes TCP through.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-stream
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ruralz.selector" $labels | nindent 4 }}
+  ports:
+    - name: stream
+      port: 8091
+      targetPort: stream
+---
+# The replicas' addresses, those of pods that are not ready included: a
+# replica dials its peers before any of them is ready.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-peers
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "ruralz.selector" $labels | nindent 4 }}
+  ports:
+    - name: peer
+      port: 8092
+      targetPort: peer
+{{- end }}

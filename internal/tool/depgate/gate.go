@@ -192,6 +192,9 @@ func analyze(t target, pkgs []goPackage, read dirReader) (analysis, error) {
 			if t.binary == "ruralz" && denied(mod.Path, awsModules()) {
 				add(mod.Path, "ruralz never links the AWS SDK: the offline Policy checks it links import no module the CLI does not link (Dependency graph)")
 			}
+			if t.binary == chartHelper && denied(mod.Path, chartHelperModules()) {
+				add(mod.Path, "the Helm chart's helper links no Raft, jwx or AWS SDK: it opens no Control Store and runs neither a Filter nor a signer (Dependency graph)")
+			}
 			if t.binary != "ruralzd" && denied(mod.Path, gatewayOnlyModules()) {
 				add(mod.Path, "only ruralzd links the MaxMind DB reader: the authz.geoip Filter runs on Nodes alone, and its offline check imports no reader (Library catalog)")
 			}

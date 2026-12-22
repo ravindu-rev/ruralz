@@ -71,6 +71,114 @@ func TestIdentity(t *testing.T) {
 	}
 }
 
+// TestInitAfterAStop: an Init that stopped between its two files left the
+// address alone, and the next one replaces it.
+func TestInitAfterAStop(t *testing.T) {
+	d := Dir{Root: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(d.Root, AdvertiseFile), []byte("10.0.0.1:8092\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Init("01JRBPNC0000000000000000AA", "10.0.0.2:8092"); err != nil {
+		t.Fatalf("Init over an address without a server ID = %v", err)
+	}
+	if got, _, _ := d.Advertise(); got != "10.0.0.2:8092" {
+		t.Errorf("Advertise = %q, want the new address", got)
+	}
+}
+
+// TestResetJoin removes what every interrupted join or first serve left
+// and refuses a directory that holds a Control Store or a complete
+// identity.
+func TestResetJoin(t *testing.T) {
+	const id, addr = "01JRBPNC0000000000000000AA", "10.0.0.1:8092"
+	cert := func(t *testing.T, d Dir) {
+		t.Helper()
+		key, err := d.EnsureKey(Peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := selfSigned(t, key)
+		if err := errors.Join(d.WriteChain(Peer, [][]byte{c.Raw}), d.WritePeerCA(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := func(t *testing.T, d Dir) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Join(d.Root, "raft"), 0o700), os.WriteFile(filepath.Join(d.Root, "raft", "raft.db"), nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		steps  func(t *testing.T, d Dir)
+		joined bool
+		want   string // the refusal, "" when reset
+	}{
+		{name: "an empty directory", steps: func(*testing.T, Dir) {}},
+		{name: "a join stopped after its peer certificate", steps: cert},
+		{name: "a join stopped after its peer", steps: func(t *testing.T, d Dir) {
+			cert(t, d)
+			if err := d.SetJoinPeer("10.0.0.3:8092"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a first serve stopped before its Control Store", steps: func(t *testing.T, d Dir) {
+			if err := d.Init(id, addr); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a complete join", joined: true, want: "identity", steps: func(t *testing.T, d Dir) {
+			cert(t, d)
+			if err := errors.Join(d.SetJoinPeer("10.0.0.3:8092"), d.Init(id, addr)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a Control Store", want: "Control Store", steps: store},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Dir{Root: t.TempDir()}
+			api, err := d.EnsureKey(API)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.steps(t, d)
+			if got, err := d.Joined(); got != tc.joined || err != nil {
+				t.Errorf("Joined = %v, %v; want %v", got, err, tc.joined)
+			}
+			err = d.ResetJoin()
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("ResetJoin = %v, want a refusal naming %q", err, tc.want)
+				}
+				if got, _ := d.Joined(); got != tc.joined {
+					t.Errorf("the refused reset changed the directory")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, err := os.ReadDir(d.Root)
+			if err != nil || len(entries) != 1 || entries[0].Name() != string(API) {
+				t.Errorf("the directory holds %v after the reset, want only %s/: %v", entries, API, err)
+			}
+			if key, ok, err := d.Key(API); !ok || err != nil || !key.Equal(api) {
+				t.Errorf("the reset changed the 8090 key: %v", err)
+			}
+		})
+	}
+	d := Dir{Root: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(d.Root, ServerIDFile), []byte("not a ulid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Joined(); err == nil {
+		t.Error("Joined read a malformed server ID")
+	}
+	if err := d.ResetJoin(); err == nil {
+		t.Error("ResetJoin removed a malformed server ID instead of reporting it")
+	}
+}
+
 // TestCredential keeps a generated key, refuses a chain whose leaf
 // certifies another key, and reads back a stored chain and peer CA.
 func TestCredential(t *testing.T) {

@@ -1,0 +1,21 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The process configuration of ruralz-control: control.config with the
+chart's bootstrap credential. Each replica applies a change of the mounted
+file by itself.
+*/ -}}
+{{- if .Values.control.enabled }}
+{{- $bootstrap := dict "bootstrap" (dict "adminCredentialFile" "/etc/ruralz/bootstrap/credential") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-control
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" (dict "root" . "component" "control") | nindent 4 }}
+data:
+  ruralz-control.json: |
+    {{- mergeOverwrite (deepCopy .Values.control.config) $bootstrap | toPrettyJson | nindent 4 }}
+{{- end }}

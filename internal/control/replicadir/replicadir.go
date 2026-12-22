@@ -193,21 +193,62 @@ func (d Dir) UnfinishedRestore() (bool, error) {
 	return true, nil
 }
 
-// Init records a new replica's server ID and advertised address; both
-// files must be absent.
+// Init records a new replica's server ID and advertised address. The
+// server ID, written last, must be absent; an address without one is what
+// an Init that a stop interrupted left, and is replaced.
 func (d Dir) Init(serverID, advertise string) error {
 	if _, err := ulid.Parse(serverID); err != nil {
 		return fmt.Errorf("replicadir: server ID: %w", err)
 	}
-	for _, name := range []string{ServerIDFile, AdvertiseFile} {
-		if _, err := os.Stat(filepath.Join(d.Root, name)); err == nil {
-			return fmt.Errorf("replicadir: %s exists", name)
-		}
+	if _, err := os.Stat(filepath.Join(d.Root, ServerIDFile)); err == nil {
+		return fmt.Errorf("replicadir: %s exists", ServerIDFile)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("replicadir: %w", err)
 	}
 	if err := write(d.Root, AdvertiseFile, []byte(advertise+"\n")); err != nil {
 		return err
 	}
 	return write(d.Root, ServerIDFile, []byte(serverID+"\n"))
+}
+
+// Joined reports whether the directory holds a complete identity: a
+// server ID, which join writes last, and the peer certificate that names
+// it. A replica with one serves; it never joins again.
+func (d Dir) Joined() (bool, error) {
+	if _, ok, err := d.ServerID(); err != nil || !ok {
+		return false, err
+	}
+	if _, err := d.Chain(Peer); errors.Is(err, ErrNoCertificate) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ResetJoin removes what a join, or a first serve, that stopped before it
+// was complete left, so another join starts over as on an empty data
+// directory: the peer credential with the peer CA, the join peer, the
+// server ID and the address. The other credentials' keys stay. It refuses
+// a directory that holds a Control Store or a complete identity, which no
+// join may replace.
+func (d Dir) ResetJoin() error {
+	if has, err := d.HasControlStore(); err != nil {
+		return err
+	} else if has {
+		return fmt.Errorf("replicadir: %s holds a Control Store", d.Root)
+	}
+	if done, err := d.Joined(); err != nil {
+		return err
+	} else if done {
+		return fmt.Errorf("replicadir: %s holds the identity of a replica", d.Root)
+	}
+	for _, name := range []string{ServerIDFile, AdvertiseFile, JoinPeerFile, string(Peer)} {
+		if err := os.RemoveAll(filepath.Join(d.Root, name)); err != nil {
+			return fmt.Errorf("replicadir: %w", err)
+		}
+	}
+	return nil
 }
 
 // SetJoinPeer records the peer a joined replica reports to first.

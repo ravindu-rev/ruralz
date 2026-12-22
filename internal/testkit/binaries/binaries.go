@@ -12,7 +12,7 @@
 // scope"): the release flags plus the build tag TestClockTag, which picks
 // the commanded process clock in internal/clock and changes nothing else.
 // It is never released: release tooling refuses every binary built with a
-// tag. ruralz is never built with it. Set.TestClock reports which kind of
+// tag. No other binary is built with it. Set.TestClock reports which kind of
 // ruralzd a Set holds, read from the binary's build information for a
 // prebuilt one, so a suite run against a release build in
 // RURALZ_TEST_BIN_DIR skips the cases that need the controllable clock.
@@ -44,8 +44,9 @@ import (
 // Module is the Ruralz module path.
 const Module = "github.com/ravindu-rev/ruralz"
 
-// EnvBinDir names a directory holding prebuilt ruralzd and ruralz binaries
-// (for example dist/linux_amd64); Build uses them instead of building.
+// EnvBinDir names a directory holding prebuilt binaries, each under its
+// command's name (for example dist/linux_amd64); Build uses them instead of
+// building.
 const EnvBinDir = "RURALZ_TEST_BIN_DIR"
 
 // The build metadata Build sets.
@@ -57,8 +58,10 @@ const (
 
 // Binary names.
 const (
-	Ruralzd = "ruralzd"
-	Ruralz  = "ruralz"
+	Ruralzd           = "ruralzd"
+	Ruralz            = "ruralz"
+	RuralzControl     = "ruralz-control"
+	RuralzControlKube = "ruralz-control-kube"
 )
 
 // TestClockTag is the build tag of the controllable-clock ruralzd build;
@@ -68,8 +71,10 @@ const TestClockTag = "ruralz_testclock"
 
 // Set holds absolute paths of the built binaries; a binary not built is "".
 type Set struct {
-	Ruralzd string
-	Ruralz  string
+	Ruralzd           string
+	Ruralz            string
+	RuralzControl     string
+	RuralzControlKube string
 	// TestClock reports that Ruralzd is the controllable-clock build: it
 	// follows the process harness's clock commands on file descriptor 3
 	// and exits 2 when started without them.
@@ -82,7 +87,7 @@ type BuildOptions struct {
 	// ruralz.
 	Commands []string
 	// TestClock builds ruralzd as the controllable-clock test build, with
-	// the build tag TestClockTag; ruralz is built without it. With
+	// the build tag TestClockTag; the others are built without it. With
 	// RURALZ_TEST_BIN_DIR set, the prebuilt binaries are used whatever
 	// their kind, and Set.TestClock reports it.
 	TestClock bool
@@ -236,6 +241,10 @@ func collect(dir, goos string, cmds []string) (Set, error) {
 			s.Ruralzd = p
 		case Ruralz:
 			s.Ruralz = p
+		case RuralzControl:
+			s.RuralzControl = p
+		case RuralzControlKube:
+			s.RuralzControlKube = p
 		}
 	}
 	return s, nil

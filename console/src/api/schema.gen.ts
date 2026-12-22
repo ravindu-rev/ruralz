@@ -1442,7 +1442,7 @@ export const limits = {
   },
   TokenRequest: {
     days: { minimum: 1, maximum: 365, default: 90 },
-    never: { operations: ["trust.get", "replicas.create", "replicas.delete"] },
+    never: { operations: ["trust.get", "replicas.list", "replicas.create", "replicas.delete"] },
   },
   SigningKeyRequest: {
     publicKey: { maxLength: 65536 },

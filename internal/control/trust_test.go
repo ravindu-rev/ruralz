@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -485,6 +486,40 @@ func TestTrustAuthorization(t *testing.T) {
 	}
 	if rep := b.c.call(http.MethodGet, "/api/v1/trust", nil, nil); rep.code() != access.CodeAuthentication {
 		t.Errorf("no credential = %d %s", rep.status, rep.code())
+	}
+}
+
+// TestBootstrapCredentialReadsTheFingerprints: before anyone has an
+// account the bootstrap credential reads the two fingerprints that pin a
+// Node's first dial, and nothing else of the trust.
+func TestBootstrapCredentialReadsTheFingerprints(t *testing.T) {
+	h := newHarness(t)
+	root := newOfflineRoot(t)
+	n := h.firstServe(root.config())
+	b, err := os.ReadFile(filepath.Join(n.dir, bootstrapCredentialFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, c := bearer(strings.TrimSpace(string(b))), n.client(t)
+	rep := c.call(http.MethodGet, "/api/v1/trust", nil, cred)
+	var got map[string]any
+	rep.json(t, &got)
+	serverCA, _ := got["serverCaFingerprint"].(string)
+	want := map[string]any{
+		"trustRootFingerprint": root.id, "serverCaFingerprint": serverCA,
+		"roots": []any{}, "rootLinks": []any{}, "onlineKeys": []any{},
+	}
+	if rep.status != http.StatusOK || !strings.HasPrefix(serverCA, "sha256:") || !reflect.DeepEqual(got, want) {
+		t.Errorf("the bootstrap credential reads %d %s", rep.status, rep.body)
+	}
+	for _, path := range []string{"/api/v1/trust/rotate", "/api/v1/trust/anchor-sets", "/api/v1/trust/root-links"} {
+		if rep := c.post(path, []byte("{}"), cred); rep.code() != access.CodeDenied {
+			t.Errorf("the bootstrap credential at %s = %d %s", path, rep.status, rep.code())
+		}
+	}
+	reader := h.operator(t, h.bootstrap(t, n), "reader", access.RoleViewer)
+	if full := c.getTrust(reader.s.headers()); full.ServerCAFingerprint != serverCA || len(full.Roots) == 0 || full.next == nil {
+		t.Errorf("a viewer reads %+v, want the whole trust", full)
 	}
 }
 
