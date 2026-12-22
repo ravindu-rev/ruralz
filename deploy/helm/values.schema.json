@@ -58,14 +58,67 @@
               "description": "The Git source.",
               "type": "object",
               "additionalProperties": false,
+              "dependentRequired": {
+                "branch": [
+                  "url"
+                ],
+                "credentialsFile": [
+                  "url"
+                ],
+                "knownHostsFile": [
+                  "url"
+                ],
+                "caFile": [
+                  "url"
+                ],
+                "bundles": [
+                  "url"
+                ]
+              },
+              "if": {
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "knownHostsFile": false
+                }
+              },
+              "else": {
+                "if": {
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "pattern": "^([Ss][Ss][Hh]://|[^/]*[^/:]:/?[^/])"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "credentialsFile",
+                    "knownHostsFile"
+                  ],
+                  "properties": {
+                    "caFile": false
+                  }
+                }
+              },
               "properties": {
                 "url": {
                   "description": "Repository that holds control/ and the default Bundle in bundle/.",
-                  "type": "string"
+                  "$ref": "#/$defs/gitUrl"
                 },
                 "branch": {
-                  "description": "Its tracked branch.",
-                  "type": "string"
+                  "description": "Its tracked branch, main by default.",
+                  "$ref": "#/$defs/gitBranch"
                 },
                 "credentialsFile": {
                   "description": "SSH key or token file.",
@@ -90,18 +143,57 @@
                       "url",
                       "environments"
                     ],
+                    "if": {
+                      "required": [
+                        "url"
+                      ],
+                      "properties": {
+                        "url": {
+                          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "knownHostsFile": false
+                      }
+                    },
+                    "else": {
+                      "if": {
+                        "required": [
+                          "url"
+                        ],
+                        "properties": {
+                          "url": {
+                            "pattern": "^([Ss][Ss][Hh]://|[^/]*[^/:]:/?[^/])"
+                          }
+                        }
+                      },
+                      "then": {
+                        "required": [
+                          "credentialsFile",
+                          "knownHostsFile"
+                        ],
+                        "properties": {
+                          "caFile": false
+                        }
+                      }
+                    },
                     "properties": {
                       "url": {
                         "description": "Repository.",
-                        "type": "string"
+                        "$ref": "#/$defs/gitUrl"
                       },
                       "branch": {
-                        "description": "Its tracked branch.",
-                        "type": "string"
+                        "description": "Its tracked branch, main by default.",
+                        "$ref": "#/$defs/gitBranch"
                       },
                       "directory": {
-                        "description": "Directory of the Bundle in the repository.",
-                        "type": "string"
+                        "description": "Directory of the Bundle in the repository, bundle by default and . for the root.",
+                        "type": "string",
+                        "not": {
+                          "pattern": "^/|\\\\|//|/$|(^|/)\\.\\.(/|$)|(^|/)\\./|/\\.$|(^|/)\\.git(/|$)"
+                        }
                       },
                       "credentialsFile": {
                         "description": "SSH key or token file.",
@@ -120,7 +212,8 @@
                         "type": "array",
                         "items": {
                           "$ref": "#/$defs/name"
-                        }
+                        },
+                        "minItems": 1
                       }
                     }
                   }
@@ -141,7 +234,7 @@
                 "properties": {
                   "source": {
                     "description": "git.url or a git.bundles[].url.",
-                    "type": "string"
+                    "$ref": "#/$defs/gitUrl"
                   },
                   "secretFile": {
                     "description": "The HMAC secret.",
@@ -164,7 +257,7 @@
                   "host": {
                     "description": "Its host.",
                     "type": "string",
-                    "minLength": 1
+                    "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?$"
                   },
                   "credentialsFile": {
                     "description": "Its credentials.",
@@ -174,8 +267,108 @@
               }
             },
             "pluginTrustPolicy": {
-              "description": "The Control-mode Plugin trust policy.",
-              "type": "object"
+              "description": "The Control-mode Plugin trust policy, which the next root-signed anchor set carries to the Nodes.",
+              "type": "object",
+              "additionalProperties": false,
+              "if": {
+                "required": [
+                  "identities"
+                ],
+                "properties": {
+                  "identities": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "trustedRoot"
+                ]
+              },
+              "properties": {
+                "mode": {
+                  "description": "What becomes of an artifact no trusted signature covers; enforce by default.",
+                  "enum": [
+                    "enforce",
+                    "warn",
+                    "off"
+                  ]
+                },
+                "trustedRoot": {
+                  "description": "The Sigstore trusted root, its JSON object.",
+                  "type": "object"
+                },
+                "identities": {
+                  "description": "The keyless identities to trust.",
+                  "type": "array",
+                  "items": {
+                    "description": "An issuer and a subject, each as a text or as a pattern.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "allOf": [
+                      {
+                        "oneOf": [
+                          {
+                            "required": [
+                              "issuer"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "issuerPattern"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "oneOf": [
+                          {
+                            "required": [
+                              "subject"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "subjectPattern"
+                            ]
+                          }
+                        ]
+                      }
+                    ],
+                    "properties": {
+                      "issuer": {
+                        "description": "The issuer of the certificate's identity.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "issuerPattern": {
+                        "description": "A regular expression for the whole issuer.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "subject": {
+                        "description": "The certificate's subject.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "subjectPattern": {
+                        "description": "A regular expression for the whole subject.",
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                },
+                "keys": {
+                  "description": "The public keys to trust.",
+                  "type": "array",
+                  "items": {
+                    "description": "One key, PEM.",
+                    "type": "string",
+                    "pattern": "-----BEGIN PUBLIC KEY-----"
+                  }
+                }
+              }
             },
             "crd": {
               "description": "The CRD source.",
@@ -257,12 +450,12 @@
                       "issuer": {
                         "description": "The OIDC issuer URL of the Kubernetes cluster.",
                         "type": "string",
-                        "pattern": "^https://"
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]://(\\[[^\\]/?#@\\s\\x00-\\x1f\\x7f]+\\]|[^\\[/?#@:\\s\\x00-\\x1f\\x7f]+)(:(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?(/[^?#\\s\\x00-\\x1f\\x7f]*)?$"
                       },
                       "audience": {
                         "description": "The tokens' audience; the Nodes of this chart use ruralz-control.",
                         "type": "string",
-                        "minLength": 1
+                        "pattern": "^\\S(.*\\S)?$"
                       },
                       "subjects": {
                         "description": "Service accounts as NAMESPACE/NAME; the Nodes of this chart use NAMESPACE/<release>-nodes.",
@@ -270,7 +463,7 @@
                         "minItems": 1,
                         "items": {
                           "type": "string",
-                          "pattern": "^[^/]+/[^/]+$"
+                          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
                         }
                       },
                       "caFile": {
@@ -519,10 +712,34 @@
                   "description": "A Prometheus API.",
                   "type": "object",
                   "additionalProperties": false,
+                  "dependentRequired": {
+                    "caFile": [
+                      "url"
+                    ],
+                    "tokenFile": [
+                      "url"
+                    ]
+                  },
+                  "if": {
+                    "required": [
+                      "url"
+                    ],
+                    "properties": {
+                      "url": {
+                        "pattern": "^[Hh][Tt][Tt][Pp]://"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "caFile": false
+                    }
+                  },
                   "properties": {
                     "url": {
                       "description": "Its URL.",
-                      "type": "string"
+                      "type": "string",
+                      "pattern": "^([Hh][Tt][Tt][Pp][Ss]://(\\[[^\\]/?#@\\s\\x00-\\x1f\\x7f]+\\]|[^\\[/?#@:\\s\\x00-\\x1f\\x7f]+)(:(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?|[Hh][Tt][Tt][Pp]://([Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\\.[0-9.]+|\\[[0:]*:0*1\\])(:(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?)(/[^?#\\s\\x00-\\x1f\\x7f]*)?$"
                     },
                     "caFile": {
                       "description": "Its CA bundle; the system roots when unset.",
@@ -680,6 +897,21 @@
           "description": "Its ECDSA P-256 key, PEM.",
           "$ref": "#/$defs/path"
         }
+      }
+    },
+    "gitBranch": {
+      "description": "A branch, main by default.",
+      "type": "string",
+      "not": {
+        "pattern": "^-|^/|/$|//|\\.$|^@$|\\.\\.|@\\{|[ ~^:?*\\[\\\\\\x00-\\x1f\\x7f]|(^|/)\\.|\\.lock(/|$)"
+      }
+    },
+    "gitUrl": {
+      "description": "A repository without a password: https://HOST[:PORT]/PATH, ssh://[USER@]HOST[:PORT]/PATH or [USER@]HOST:PATH.",
+      "type": "string",
+      "pattern": "^(([Hh][Tt][Tt][Pp][Ss]://|[Ss][Ss][Hh]://([A-Za-z0-9_][A-Za-z0-9._-]*@)?)([A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?|\\[[^\\]/?#'\\s\\x00-\\x1f\\x7f]+\\])(:(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?/+[^/?#'\\s\\x00-\\x1f\\x7f][^?#'\\s\\x00-\\x1f\\x7f]*|([A-Za-z0-9_][A-Za-z0-9._-]*@)?([A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?|\\[[^\\]/?#'\\s\\x00-\\x1f\\x7f]+\\]):(/[^/'\\s\\x00-\\x1f\\x7f]|[^/'\\s\\x00-\\x1f\\x7f-])[^'\\s\\x00-\\x1f\\x7f]*)$",
+      "not": {
+        "pattern": "[:/]\\.\\.(/|$)"
       }
     },
     "image": {

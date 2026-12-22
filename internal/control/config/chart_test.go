@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -187,6 +188,158 @@ func TestChartSchemaValues(t *testing.T) {
 			for _, v := range got {
 				if _, err := Parse(t.Context(), []byte("keyEncryptionKeyFile: /kek\n"+fmt.Sprintf(tt.file, v)+"\n"), "c.yaml"); err != nil {
 					t.Errorf("Parse refuses %q, which the schema admits: %v", v, err)
+				}
+			}
+		})
+	}
+}
+
+// admits reports whether the text schema node admits v by its pattern, and
+// by the one it must not match.
+func admits(t *testing.T, node map[string]any, v string) bool {
+	t.Helper()
+	matches := func(n map[string]any) (match, ok bool) {
+		pattern, ok := n["pattern"].(string)
+		if !ok {
+			return false, false
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return re.MatchString(v), true
+	}
+	want, positive := matches(node)
+	never, _ := node["not"].(map[string]any)
+	bad, negative := matches(never)
+	if !positive && !negative {
+		t.Fatalf("no pattern in %v", node)
+	}
+	return (want || !positive) && (!bad || !negative)
+}
+
+// TestChartSchemaForms holds the form the schema demands of a text to the
+// one Parse does, so the chart refuses at install what ruralz-control would
+// refuse at start, and no value it takes.
+func TestChartSchemaForms(t *testing.T) {
+	const account = "enrollment: {serviceAccounts: [{cluster: prod, issuer: %s, audience: %s, subjects: [%s]}]}"
+	root := chartSchema(t)
+	tests := []struct {
+		name string
+		// setting is the path of the setting, "[]" for an entry of a list,
+		// and file a configuration with %s for its value.
+		setting        string
+		file           string
+		taken, refused []string
+	}{
+		{
+			name: "an https repository", setting: "git.url", file: "git: {url: %s}",
+			taken: []string{
+				"https://git.example/shop.git", "https://git.example:8443/team/shop.git", "HTTPS://git.example/shop", "https://192.0.2.7/shop",
+				"https://[2001:db8::7]:8443/shop", "https://git.example./shop", "https://git_1.example/a%20b", "https://git.example//shop/", "https://git.example/..shop",
+			},
+			refused: []string{
+				"http://git.example/shop", "git://git.example/shop", "file:///srv/shop.git", "/srv/shop.git", "shop", "https://git.example", "https://git.example/",
+				"https:///shop", "https://git..example/shop", "https://user@git.example/shop", "https://user:pw@git.example/shop", "https://git.example/shop?ref=main",
+				"https://git.example/shop#main", "https://git.example/shop#", "https://git example/shop", "https://git.example/a b", "https://git.example/shop'",
+				"https://git.example:0/shop", "https://git.example:65536/shop", "https://git.example/a/../b", "https://git.example/..",
+			},
+		},
+		{
+			name: "an SSH repository", setting: "git.url", file: "git: {url: %s, credentialsFile: /key, knownHostsFile: /hosts}",
+			taken: []string{
+				"ssh://git.example/shop.git", "ssh://git@git.example:2222/shop.git", "git@git.example:team/shop.git", "git.example:shop.git",
+				"git@git.example:/srv/shop.git", "git@[2001:db8::7]:shop.git", "git.example:~ada/shop",
+			},
+			refused: []string{
+				"ssh://git:pw@git.example/shop", "ssh://-oProxyCommand=x@git.example/shop", "ssh://git.example", "git@git.example:", "git@git.example:/",
+				"git@git.example:-shop", "-x@git.example:shop", "git@git.example:../shop", "git@git.example:a b",
+			},
+		},
+		{
+			name: "a Bundle's repository", setting: "git.bundles[].url", file: "git: {url: \"https://git.example/shop\", bundles: [{url: %s, environments: [prod]}]}",
+			taken:   []string{"https://git.example/pay.git"},
+			refused: []string{"pay", "https://git.example"},
+		},
+		{
+			name: "a branch", setting: "git.branch", file: "git: {url: \"https://git.example/shop\", branch: %s}",
+			taken: []string{"main", "release/1.2", "feature-x", "a@b", "a.b", "über"},
+			refused: []string{
+				"-x", "/x", "x/", "a//b", "x.", "@", "a..b", "a@{b", "a b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", `a\b`, ".x", "a/.b", "x.lock", "a.lock/b", "a\tb", "a\u007fb",
+			},
+		},
+		{
+			name: "a Bundle's branch", setting: "git.bundles[].branch", file: "git: {url: \"https://git.example/shop\", bundles: [{url: \"https://git.example/pay\", branch: %s, environments: [prod]}]}",
+			taken:   []string{"release/1.2"},
+			refused: []string{"a..b"},
+		},
+		{
+			name: "a Bundle's directory", setting: "git.bundles[].directory", file: "git: {url: \"https://git.example/shop\", bundles: [{url: \"https://git.example/pay\", directory: %s, environments: [prod]}]}",
+			taken:   []string{".", "bundle", "teams/shop/bundle", "a..b", "..a", ".github"},
+			refused: []string{"/srv", "..", "../x", "a/../b", "a/..", "./a", "a/", "a//b", "a/.", "a/./b", ".git", "a/.git/b", `a\b`},
+		},
+		{
+			name: "a webhook's source", setting: "webhooks[].source", file: "git: {url: \"https://git.example/shop\"}\nwebhooks: [{source: %s, secretFile: /s}]",
+			taken:   []string{"https://git.example/shop"},
+			refused: []string{"github"},
+		},
+		{
+			name: "a registry", setting: "registries[].host", file: "registries: [{host: %s}]",
+			taken: []string{"registry.example", "registry.example:5000", "registry.example:65535", "localhost:5000", "192.0.2.7", "192.0.2.7:5000", "[2001:db8::7]:5000"},
+			refused: []string{
+				"", "https://registry.example", "registry.example/team", "registry_1.example", "registry.example:0", "registry.example:05000", "registry.example:65536",
+				"-a.example", "registry.example.", "reg istry", "user@registry.example",
+			},
+		},
+		{
+			name: "a metrics store", setting: "metrics.prometheus.url", file: "metrics: {prometheus: {url: %s}}",
+			taken: []string{
+				"https://prometheus.example", "https://prometheus.example:9090/api", "https://[2001:db8::7]:9090", "http://127.0.0.1:9090", "http://localhost:9090/", "http://[::1]:9090",
+			},
+			refused: []string{
+				"http://prometheus.example", "http://192.0.2.7:9090", "https://user:pw@prometheus.example", "https://prometheus.example?x=1", "https://prometheus.example/#a",
+				"prometheus.example:9090", "https://", "https://prometheus.example:0", "ftp://prometheus.example",
+			},
+		},
+		{
+			name: "an issuer", setting: "enrollment.serviceAccounts[].issuer", file: fmt.Sprintf(account, "%s", "ruralz-control", "shop/nodes"),
+			taken:   []string{"https://oidc.example", "https://oidc.example:8443/id/2", "https://kubernetes.default.svc"},
+			refused: []string{"http://oidc.example", "https://", "https://user@oidc.example", "https://oidc.example?x", "https://oidc.example#x", "oidc.example"},
+		},
+		{
+			name: "an audience", setting: "enrollment.serviceAccounts[].audience", file: fmt.Sprintf(account, "\"https://oidc.example\"", "%s", "shop/nodes"),
+			taken:   []string{"ruralz-control", "Ruralz Control", "x"},
+			refused: []string{"", " ", " ruralz-control", "ruralz-control "},
+		},
+		{
+			name: "a subject", setting: "enrollment.serviceAccounts[].subjects[]", file: fmt.Sprintf(account, "\"https://oidc.example\"", "ruralz-control", "%s"),
+			taken:   []string{"shop/nodes", "shop/nodes.v2", "s/" + strings.Repeat("n", 64)},
+			refused: []string{"nodes", "shop/", "/nodes", "shop/nodes/x", "Shop/nodes", "shop/Nodes", "shop/-nodes", "shop/nodes.", strings.Repeat("s", 64) + "/nodes"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var keys []string
+			for part := range strings.SplitSeq(tt.setting, ".") {
+				key, item := strings.CutSuffix(part, "[]")
+				keys = append(keys, "properties", key)
+				if item {
+					keys = append(keys, "items")
+				}
+			}
+			node := at(root, chartConfig(root), keys...)
+			for want, values := range map[bool][]string{true: tt.taken, false: tt.refused} {
+				for _, v := range values {
+					quoted, err := json.Marshal(v)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := Parse(t.Context(), []byte("keyEncryptionKeyFile: /kek\n"+fmt.Sprintf(tt.file, quoted)+"\n"), "c.yaml"); (err == nil) != want {
+						t.Errorf("Parse takes %q: %v, want %t", v, err, want)
+					}
+					if got := admits(t, node, v); got != want {
+						t.Errorf("the schema admits %q: %t, want %t", v, got, want)
+					}
 				}
 			}
 		})

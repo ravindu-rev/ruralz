@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +83,18 @@ func TestRefusedValues(t *testing.T) {
 		{"no Node", []string{"--set", "nodes.autoscaling.minReplicas=0"}, "at '/nodes/autoscaling/minReplicas': minimum: got 0, want 1"},
 		{"no autoscaling metric", []string{"--set-json", "nodes.autoscaling.metrics=[]"}, "at '/nodes/autoscaling/metrics': minItems: got 0, want 1"},
 		{"a relative file", []string{"--set", "control.config.git.credentialsFile=git-token"}, "at '/control/config/git/credentialsFile': 'git-token' does not match pattern '^/'"},
+		{"a cleartext repository", []string{"--set", "control.config.git.url=http://git.example/shop"}, "at '/control/config/git/url': 'http://git.example/shop' does not match pattern"},
+		{"a branch without a repository", []string{"--set", "control.config.git.branch=main"}, "at '/control/config/git': properties 'url' required, if 'branch' exists"},
+		{"no branch name", []string{"--set", "control.config.git.url=https://git.example/shop,control.config.git.branch=a..b"}, "at '/control/config/git/branch': 'not' failed"},
+		{"an SSH repository without its files", []string{"--set", "control.config.git.url=git@git.example:shop"}, "at '/control/config/git': missing properties 'credentialsFile', 'knownHostsFile'"},
+		{"host keys for an https repository", []string{"--set", "control.config.git.url=https://git.example/shop,control.config.git.knownHostsFile=/etc/ruralz/files/hosts"}, "at '/control/config/git/knownHostsFile': false schema"},
+		{"a CA for an SSH repository of a Bundle", []string{"--set-json", `control.config.git={"url":"https://git.example/shop","bundles":[{"url":"ssh://git.example/pay","credentialsFile":"/k","knownHostsFile":"/h","caFile":"/c","environments":["pay"]}]}`}, "at '/control/config/git/bundles/0/caFile': false schema"},
+		{"a registry's URL", []string{"--set", "control.config.registries[0].host=https://registry.example"}, "at '/control/config/registries/0/host': 'https://registry.example' does not match pattern"},
+		{"an unknown mode of the Plugin trust policy", []string{"--set", "control.config.pluginTrustPolicy.mode=allow"}, "at '/control/config/pluginTrustPolicy/mode': value must be one of 'enforce', 'warn', 'off'"},
+		{"an identity without a trusted root", []string{"--set-json", `control.config.pluginTrustPolicy.identities=[{"issuer":"https://ci.example","subject":"release"}]`}, "at '/control/config/pluginTrustPolicy': missing property 'trustedRoot'"},
+		{"an identity with two issuers", []string{"--set-json", `control.config.pluginTrustPolicy={"trustedRoot":{},"identities":[{"issuer":"https://ci.example","issuerPattern":".*","subject":"release"}]}`}, "at '/control/config/pluginTrustPolicy/identities/0': 'oneOf' failed"},
+		{"a token without a metrics store", []string{"--set", "control.config.metrics.prometheus.tokenFile=/etc/ruralz/files/token"}, "at '/control/config/metrics/prometheus': properties 'url' required, if 'tokenFile' exists"},
+		{"a CA for a cleartext metrics store", []string{"--set", "control.config.metrics.prometheus.url=http://127.0.0.1:9090,control.config.metrics.prometheus.caFile=/etc/ruralz/files/ca.pem"}, "at '/control/config/metrics/prometheus/caFile': false schema"},
 		{"half a certificate", []string{"--set", "control.config.api.tlsCertFile=/etc/ruralz/files/tls.crt"}, "at '/control/config/api': properties 'tlsKeyFile' required, if 'tlsCertFile' exists"},
 		{"a driver no release serves", []string{"--set", "control.config.controlStore.driver=postgres"}, "at '/control/config/controlStore/driver': value must be 'raft'"},
 		{"a cleartext telemetry endpoint", []string{"--set", "control.config.telemetry.otlp.endpoint=http://otel:4317"}, "at '/control/config/telemetry/otlp/endpoint': 'http://otel:4317' does not match pattern '^https://'"},
@@ -376,7 +389,32 @@ func TestDocumentedValues(t *testing.T) {
 	}
 }
 
-// sample returns a value the schema node admits, holding every property.
+// admits reports whether the text schema node admits v: it matches the
+// node's pattern, and not the one the node excludes.
+func (s schemaNode) admits(v string) bool {
+	want, positive := s.node["pattern"].(string)
+	never, negative := s.at("not").node["pattern"].(string)
+	return (!positive || regexp.MustCompile(want).MatchString(v)) && (!negative || !regexp.MustCompile(never).MatchString(v))
+}
+
+// prune deletes the values that the node's rule for the others refuses:
+// those its branch for them sets to false.
+func (s schemaNode) prune(values map[string]any) {
+	for n := s.at(); n.node["if"] != nil; {
+		branch, rule := "then", n.at("if")
+		for _, k := range rule.properties() {
+			if v, _ := values[k].(string); !rule.at("properties", k).admits(v) {
+				branch = "else"
+			}
+		}
+		n = n.at(branch)
+		props, _ := n.node["properties"].(map[string]any)
+		maps.DeleteFunc(values, func(k string, _ any) bool { return props[k] == false })
+	}
+}
+
+// sample returns a value the schema node admits, holding every property
+// that one of its rules does not refuse beside the others.
 func sample(t *testing.T, s schemaNode) any {
 	t.Helper()
 	s = s.at()
@@ -389,27 +427,27 @@ func sample(t *testing.T, s schemaNode) any {
 		for _, k := range s.properties() {
 			out[k] = sample(t, s.at("properties", k))
 		}
+		s.prune(out)
 		return out
 	case "array":
 		return []any{sample(t, s.at("items"))}
 	case "boolean":
 		return true
 	case "string":
-		switch pattern, _ := s.node["pattern"].(string); {
-		case pattern == "^/":
-			return "/etc/ruralz/files/sample"
-		case pattern == "^https://":
-			return "https://sample.example"
-		case strings.Contains(pattern, "ns|us"):
-			return "36h"
-		case strings.Contains(pattern, "[^/]+/"):
-			return "sample/sample"
+		for _, v := range []string{"sample", "/etc/ruralz/files/sample", "https://sample.example", sampleRepository, "36h", "sample/sample"} {
+			if s.admits(v) {
+				return v
+			}
 		}
-		return "sample"
+		t.Fatalf("no sample of %v", s.node)
+		return nil
 	default:
 		return 7
 	}
 }
+
+// sampleRepository is the Git repository of the samples.
+const sampleRepository = "https://sample.example/sample.git"
 
 // TestRestartSettings changes every setting of the process configuration by
 // itself: the pods are replaced for exactly those ruralz-control applies
@@ -419,13 +457,21 @@ func TestRestartSettings(t *testing.T) {
 	annotation := func(m manifest) string {
 		return get[*appsv1.StatefulSet](t, m, release+"-control").Spec.Template.Annotations[checksum]
 	}
-	base := render(t, "")
+	// The repository whose webhooks a sample signs.
+	repository := []string{"--set", "control.config.git.url=" + sampleRepository}
+	base := render(t, "", repository...)
 	before := controlConfig(t, base)
 	settings := schema(t).at("properties", "control", "properties", "config")
 	changes := map[string]any{}
 	for _, name := range settings.properties() {
 		s := settings.at("properties", name)
-		if name != "bootstrap" {
+		switch name {
+		case "bootstrap":
+		case "pluginTrustPolicy":
+			// The rest of it is keys and a root, of which a sample is none.
+			changes[name] = map[string]any{"mode": sample(t, s.at("properties", "mode"))}
+			continue
+		default:
 			changes[name] = sample(t, s)
 		}
 		// A mapping whose settings go together changes as a whole.
@@ -443,7 +489,7 @@ func TestRestartSettings(t *testing.T) {
 	}
 	replaced := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(changes)) {
-		m := render(t, "", "--set-json", "control.config."+name+"="+canonical(t, changes[name]))
+		m := render(t, "", append(slices.Clone(repository), "--set-json", "control.config."+name+"="+canonical(t, changes[name]))...)
 		after := controlConfig(t, m)
 		restart := before.RestartChanges(after)
 		if got := annotation(m) != annotation(base); got != (len(restart) > 0) {

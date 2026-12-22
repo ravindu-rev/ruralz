@@ -95,7 +95,7 @@ func ParseRemote(raw string) (Remote, error) {
 	default:
 		return Remote{}, fmt.Errorf("scheme %q is not https or ssh", u.Scheme)
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if strings.ContainsAny(raw, "?#") {
 		return Remote{}, errors.New("a repository URL holds no query or fragment")
 	}
 	if p := u.Port(); p != "" {
@@ -196,8 +196,8 @@ func (c *Config) sources() error {
 		}
 	}
 	for i, e := range c.Sources.AllowUngated {
-		if !isLabel(e) {
-			return fmt.Errorf("sources.allowUngated[%d] %q is not an Environment name", i, e)
+		if err := netaddr.CheckLabel(e); err != nil {
+			return fmt.Errorf("sources.allowUngated[%d] %q is not an Environment name: %w", i, e, err)
 		}
 	}
 	return nil
@@ -239,8 +239,8 @@ func (c *Config) gitSources() error {
 			return fmt.Errorf("%s needs environments[]", name)
 		}
 		for _, e := range b.Environments {
-			if !isLabel(e) {
-				return fmt.Errorf("%s.environments: %q is not an Environment name", name, e)
+			if err := netaddr.CheckLabel(e); err != nil {
+				return fmt.Errorf("%s.environments: %q is not an Environment name: %w", name, e, err)
 			}
 			if other, ok := bound[e]; ok {
 				return fmt.Errorf("%s.environments: %s is already bound by %s, and an Environment has one source", name, e, other)
@@ -304,10 +304,4 @@ func checkBranch(b string) error {
 		return errors.New("not a branch name")
 	}
 	return nil
-}
-
-// isLabel reports whether s is an RFC 1123 label of 1 to 63 characters, the
-// form of every metadata.name.
-func isLabel(s string) bool {
-	return regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`).MatchString(s)
 }
