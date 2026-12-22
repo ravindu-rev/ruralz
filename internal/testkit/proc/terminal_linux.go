@@ -76,7 +76,7 @@ func control(file *os.File, f func(fd int) error) error {
 		return err
 	}
 	var failed error
-	if err := conn.Control(func(fd uintptr) { failed = f(int(fd)) }); err != nil { //nolint:gosec // G115: a file descriptor.
+	if err := conn.Control(func(fd uintptr) { failed = f(int(fd)) }); err != nil {
 		return err
 	}
 	return failed

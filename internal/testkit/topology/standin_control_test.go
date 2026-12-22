@@ -128,14 +128,14 @@ func runControlStandIn() int {
 		}
 		clk = c
 	}
-	config, err := os.ReadFile(os.Getenv(envConfig))
+	config, err := os.ReadFile(os.Getenv(envConfig)) //nolint:gosec // G703: the file the harness names.
 	if err != nil {
 		logf("%v", err)
 		return 2
 	}
 	logf("config %q advertise %q GOMAXPROCS %q loopback %q", config, os.Getenv(envAdvertise), os.Getenv("GOMAXPROCS"), os.Getenv(envBindLoopback))
 	if os.Getenv(envAdvertise) != "" {
-		if err := os.WriteFile(filepath.Join(os.Getenv(envDataDir), bootstrapFile), []byte(standinCredential+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(os.Getenv(envDataDir), bootstrapFile), []byte(standinCredential+"\n"), 0o600); err != nil { //nolint:gosec // G703: the data directory the harness names.
 			logf("%v", err)
 			return 2
 		}
