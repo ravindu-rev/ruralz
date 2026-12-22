@@ -779,6 +779,91 @@ func TestLaggingThreshold(t *testing.T) {
 	}
 }
 
+// TestRefusalsThatLag names the refusal of a Node that lags in the record of
+// the Rollout its batch fails: the refusal depends on the Node, so only the
+// threshold decides, and it still is what an operator has to look into.
+func TestRefusalsThatLag(t *testing.T) {
+	const code, detail = "RZ-CFG-026", "secret file db/password does not exist"
+	refuse := func(s *scene, ids ...string) {
+		for _, id := range ids {
+			s.refuse(id, code, false, "")
+			s.node(id).Nack.Detail, s.node(id).Delivery = detail, fleet.DeliveryLagging
+		}
+	}
+	refused := func(id string) string { return "; Node " + id + " refused the Revision with " + code + ": " + detail }
+	atOnce := func(t *testing.T, n int) *scene {
+		s := newScene(t, n)
+		s.in.Rollout.Strategy, s.in.Rollout.Spec = v1alpha1.RolloutStrategyAllAtOnce, nil
+		s.step()
+		return s
+	}
+	ends := func(t *testing.T, s *scene, code, reason string) {
+		t.Helper()
+		if s.reason(code, reason); s.in.Rollout.Revert == nil {
+			t.Error("the Rollout does not revert")
+		}
+		want := fleet.ReasonNodeNack
+		if code == "" {
+			want = fleet.ReasonRolledBack
+		}
+		if got := s.in.Rollout.ProgrammedReason(""); got != want {
+			t.Errorf("Programmed does not hold for %s, want %s", got, want)
+		}
+	}
+	t.Run("the whole canary", func(t *testing.T) {
+		s := newScene(t, 10)
+		s.step()
+		id := s.batch(0)[0]
+		refuse(s, id)
+		s.step()
+		s.outcome(0, fleet.GateFailed)
+		if want := "no Node acknowledged the Revision" + refused(id); s.in.Rollout.Gates[0].Reason != want {
+			t.Errorf("the gate failed since %q, want %q", s.in.Rollout.Gates[0].Reason, want)
+		}
+		ends(t, s, code, "the canary gate failed: no Node acknowledged the Revision"+refused(id))
+	})
+	t.Run("the only Node", func(t *testing.T) {
+		s := atOnce(t, 1)
+		refuse(s, s.batch(0)[0])
+		s.step()
+		ends(t, s, code, "no Node acknowledged the Revision"+refused(s.batch(0)[0]))
+	})
+	t.Run("the first of more than may lag, among others", func(t *testing.T) {
+		s := atOnce(t, 10)
+		ids := s.batch(0)
+		s.node(ids[0]).Owed, s.node(ids[0]).Delivery = s.target(), fleet.DeliveryLagging
+		refuse(s, ids[4], ids[2])
+		s.ack(ids[1], ids[3], ids[5], ids[6], ids[7], ids[8], ids[9])
+		s.step()
+		ends(t, s, code, "3 of the 10 Nodes of batch 1 lag"+refused(ids[2]))
+	})
+	t.Run("without autoRollback", func(t *testing.T) {
+		s := newScene(t, 10)
+		auto := false
+		s.in.Rollout.Spec.AutoRollback = &auto
+		s.step()
+		id := s.batch(0)[0]
+		refuse(s, id)
+		s.step()
+		s.is(fleet.RolloutPaused)
+		s.reason(code, "no Node acknowledged the Revision"+refused(id))
+		if got := s.in.Rollout.ProgrammedReason(""); got != fleet.ReasonNodeNack {
+			t.Errorf("Programmed does not hold for %s, want %s", got, fleet.ReasonNodeNack)
+		}
+	})
+	t.Run("not a refusal of an earlier assignment", func(t *testing.T) {
+		s := atOnce(t, 1)
+		id := s.batch(0)[0]
+		refuse(s, id)
+		s.node(id).Nack.Assignment = s.node(id).Acked
+		s.step()
+		ends(t, s, "", "no Node acknowledged the Revision")
+		if r := s.in.Rollout.Reason; strings.Contains(r, "refused") {
+			t.Errorf("the Rollout says %q", r)
+		}
+	})
+}
+
 func TestQuarantinesOfARollout(t *testing.T) {
 	tests := []struct {
 		name string

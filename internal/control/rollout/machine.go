@@ -650,6 +650,10 @@ type share struct {
 	// not ready for longer than an ACK timeout.
 	unready, overdue []string
 	samples          []Sample
+	// refusal is the NACK of the first member that lags since it refused the
+	// Revision, refuser; nil when none did.
+	refusal *fleet.NodeNack
+	refuser string
 }
 
 // share returns what batch b amounts to.
@@ -663,11 +667,23 @@ func (m *machine) share(b int) share {
 			s.waiting++
 		case standsFailed, standsLost:
 			s.lagging++
+			if id := m.plan.Nodes[i]; s.refusal == nil {
+				s.refusal, s.refuser = m.nack(m.nodes[id]), id
+			}
 		case standsAcked:
 			m.counted(&s, m.plan.Nodes[i], m.nodes[m.plan.Nodes[i]])
 		}
 	}
 	return s
+}
+
+// because returns the code and the reason of a Rollout that the members fail
+// by lagging: with the NACK of one that refused the Revision, else why alone.
+func (s share) because(why string) (code, reason string) {
+	if s.refusal == nil {
+		return "", why
+	}
+	return s.refusal.Code, fmt.Sprintf("%s; Node %s refused the Revision with %s", why, s.refuser, describe(s.refusal))
 }
 
 // lags reports whether a quarantine for reason counts toward the lagging
@@ -753,7 +769,7 @@ func (m *machine) run() {
 			lagging += len(s.overdue)
 		}
 		if b >= m.r.Waived && over(lagging, s.size) {
-			m.fail("", fmt.Sprintf("%d of the %d Nodes of batch %d lag", lagging, s.size, b+1))
+			m.fail(s.because(fmt.Sprintf("%d of the %d Nodes of batch %d lag", lagging, s.size, b+1)))
 			return
 		}
 	}
@@ -825,7 +841,7 @@ func (m *machine) gate(b int, s share) bool {
 	}
 	if m.r.Strategy != v1alpha1.RolloutStrategyCanary || len(m.plan.Nodes) == 0 {
 		if s.acked == 0 && s.lagging > 0 && b >= m.r.Waived {
-			m.fail("", "no Node acknowledged the Revision")
+			m.fail(s.because("no Node acknowledged the Revision"))
 			return false
 		}
 		return true
@@ -838,7 +854,8 @@ func (m *machine) gate(b int, s share) bool {
 		// A canary whose Nodes all refused or never took the Revision tells
 		// against it, while one whose Nodes all left tells nothing.
 		if b == 0 && s.lagging > 0 {
-			return m.failGate(b, s, "no Node acknowledged the Revision")
+			code, why := s.because("no Node acknowledged the Revision")
+			return m.failGate(b, s, code, why)
 		}
 		return m.thin(b, s, "no Node of it is left to count")
 	}
@@ -868,15 +885,15 @@ func (m *machine) judge(b int, s share) bool {
 		return false
 	}
 	if len(s.overdue) > 0 && b == 0 {
-		return m.failGate(b, s, fmt.Sprintf("canary Node %s is not ready", s.overdue[0]))
+		return m.failGate(b, s, "", fmt.Sprintf("canary Node %s is not ready", s.overdue[0]))
 	}
 	j := Judge(s.samples, m.r.Baseline)
 	if j.Outcome == fleet.GateFailed {
-		return m.failGate(b, s, j.Reason)
+		return m.failGate(b, s, "", j.Reason)
 	}
 	for _, g := range m.gates() {
 		if v, ok := m.reading(g.Name); ok && v.Broken != "" {
-			return m.failGate(b, s, fmt.Sprintf("the value %s of external gate %s does not hold", v.Broken, g.Name))
+			return m.failGate(b, s, "", fmt.Sprintf("the value %s of external gate %s does not hold", v.Broken, g.Name))
 		}
 	}
 	if m.in.Now.Before(end) {
@@ -942,14 +959,15 @@ func (m *machine) thin(b int, s share, why string) bool {
 	return true
 }
 
-// failGate ends the gate of batch b as failed and with it the Rollout.
-func (m *machine) failGate(b int, s share, why string) bool {
+// failGate ends the gate of batch b as failed and with it the Rollout; code
+// is that of a NACK it failed for.
+func (m *machine) failGate(b int, s share, code, why string) bool {
 	m.close(b, fleet.GateFailed, why, s)
 	what := "the canary gate"
 	if b > 0 {
 		what = fmt.Sprintf("the gate of batch %d", b+1)
 	}
-	m.fail("", what+" failed: "+why)
+	m.fail(code, what+" failed: "+why)
 	return false
 }
 
