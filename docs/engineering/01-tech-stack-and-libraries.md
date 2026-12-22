@@ -120,7 +120,7 @@ connect-go serves typed handlers, yet a Route matches arbitrary services by serv
 
 ### Control Store transport
 
-`raft.NetworkTransport` runs over a Ruralz mutual-TLS stream layer on `crypto/tls`, TLS 1.3 only, never the built-in TCP layer, so replication is encrypted; peers present Ruralz Control peer certificates and Node certificates are rejected. It listens on 8092, the Raft peer port of foundation pack section 8.4, which keeps Nodes off peer traffic in firewall rules, and names each connection's class by ALPN ([Replica roles](../architecture/04-control-plane-and-gitops.md#replica-roles)); `ruralz control join` adds a replica over it. Certificates belong to [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md).
+`raft.NetworkTransport` runs over a Ruralz mutual-TLS stream layer on `crypto/tls`, TLS 1.3 only, never the built-in TCP layer, so replication is encrypted; peers present Ruralz Control peer certificates and Node certificates are rejected. It listens on 8092, the Raft peer port of foundation pack section 8.4, which keeps Nodes off peer traffic in firewall rules, and names each connection's class by ALPN ([Replica roles](../architecture/04-control-plane-and-gitops.md#replica-roles)); `ruralz control join` adds a replica over it. Pipelined replication is off (`MaxRPCsInFlight` is 1): in hashicorp/raft v1.8.0 a newer term ends the pipeline's reader while its sender may still wait for it, and a leader that handed its leadership over would then never stop. Certificates belong to [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md).
 
 ### Dependency graph
 

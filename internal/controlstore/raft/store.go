@@ -295,7 +295,7 @@ func (s *Store) open() error {
 		controlstore.ClassForward: s.cfg.ForwardHandler,
 		controlstore.ClassJoin:    s.cfg.JoinHandler,
 	})
-	s.nt = hraft.NewNetworkTransportWithConfig(&hraft.NetworkTransportConfig{Stream: newStreamLayer(s.trans), MaxPool: 3, Timeout: ioTimeout, Logger: rlog})
+	s.nt = hraft.NewNetworkTransportWithConfig(&hraft.NetworkTransportConfig{Stream: newStreamLayer(s.trans), MaxPool: 3, MaxRPCsInFlight: maxRPCsInFlight, Timeout: ioTimeout, Logger: rlog})
 	existing, err := hraft.HasExistingState(s.logs, s.logs, s.snaps)
 	if err != nil {
 		return fmt.Errorf("controlstore: read raft state: %w", err)

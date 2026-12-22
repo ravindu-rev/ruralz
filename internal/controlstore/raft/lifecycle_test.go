@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	hraft "github.com/hashicorp/raft"
+
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 )
 
@@ -21,6 +23,17 @@ func versionOf(r *replica) controlstore.Version {
 	var v controlstore.Version
 	_ = r.store.View(func(view controlstore.View) { v, _ = view.Version() })
 	return v
+}
+
+// TestPipelinedReplicationOff: raft replicates one request at a time. A
+// newer term ends the reader of its pipeline while the sender may still
+// wait for it, so a leader that handed its leadership over could never
+// stop.
+func TestPipelinedReplicationOff(t *testing.T) {
+	r := newCluster(t).bootstrap()
+	if _, err := r.store.nt.AppendEntriesPipeline("r2", "127.0.0.1:1"); !errors.Is(err, hraft.ErrPipelineReplicationNotSupported) {
+		t.Errorf("AppendEntriesPipeline = %v, want %v", err, hraft.ErrPipelineReplicationNotSupported)
+	}
 }
 
 // TestTimedSoakFinalizes: with a timed soak the leader commits the

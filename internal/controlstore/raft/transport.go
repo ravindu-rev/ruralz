@@ -27,6 +27,14 @@ import (
 // real time.
 const ioTimeout = 10 * time.Second
 
+// maxRPCsInFlight turns off raft's pipelined replication. Its reader of
+// responses returns at a rejected append or at a newer term, as every
+// leadership transfer brings, and its sender may then wait for that reader
+// forever: the follower gets no more entries, and a stop, which waits for
+// the replication to end, never finishes. A replica commits few enough
+// entries for one request at a time.
+const maxRPCsInFlight = 1
+
 // TLSSource supplies this replica's 8092 credentials, read at every
 // handshake so a renewed peer certificate applies to new connections.
 type TLSSource interface {
