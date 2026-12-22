@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -265,6 +267,70 @@ func TestHotSwap(t *testing.T) {
 	}
 	if code := h.e.code; code != f2.pool.d.accounted {
 		t.Errorf("accounted code after retire = %d, want the new digest's alone", code)
+	}
+}
+
+// gatedRand is a host random source whose reads wait at a gate once it is
+// shut.
+type gatedRand struct {
+	shut          atomic.Bool
+	reached, open chan struct{}
+}
+
+func (g *gatedRand) Read(p []byte) (int, error) {
+	if g.shut.Load() {
+		g.reached <- struct{}{}
+		<-g.open
+	}
+	return zeroReader{}.Read(p)
+}
+
+// TestReleaseDuringAFill: a pool whose last Filter closes while the pool
+// manager makes an instance for it leaves the digest's runtime open until
+// that ended, which then closes the instance and the runtime and is no
+// failure.
+func TestReleaseDuringAFill(t *testing.T) {
+	gate := &gatedRand{reached: make(chan struct{}), open: make(chan struct{})}
+	h := newHarnessWith(t, func(o *Options) { o.Rand = gate })
+	g := ht.NewGuest("random_bytes")
+	g.Configure(ht.Check(g.Call("random_bytes", ht.I32Const(int32(ht.Scratch)), ht.I32Const(8)), 8), ht.I32Const(0))
+	g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	f := h.one(headersPlugin(g.Encode(), v1alpha1.CapabilityRandomRead), buildOpts{})
+	waitIdle(t, f.pool)
+	d := f.pool.d
+
+	gate.shut.Store(true)
+	drainIdle(f.pool)
+	<-gate.reached // the refill runs rz_configure
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d.rt == nil {
+		t.Error("the runtime closed under a fill")
+	}
+	if h.e.code != d.accounted {
+		t.Errorf("accounted code = %d during the fill, want the digest's %d", h.e.code, d.accounted)
+	}
+	gate.shut.Store(false)
+	close(gate.open)
+	held := func() (int64, int) {
+		h.e.mu.Lock()
+		defer h.e.mu.Unlock()
+		return h.e.code + h.e.reserved, len(h.e.digests)
+	}
+	for deadline := time.After(10 * time.Second); ; {
+		bytes, digests := held()
+		if bytes == 0 && digests == 0 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("after the fill %d bytes of %d digests are held, want none", bytes, digests)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if n := h.rec("pol").failureCount(CodeBackground); n != 0 || strings.Contains(h.logs.String(), "plugin instantiation failed") {
+		t.Errorf("the fill counted %d failures:\n%s", n, h.logs.String())
 	}
 }
 

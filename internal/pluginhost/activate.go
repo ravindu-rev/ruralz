@@ -247,8 +247,22 @@ func (e *Engine) retain(d *digestEntry) {
 	d.refs++
 }
 
-// drop releases a pool's hold on d: at the last one the digest's runtime
-// and cache close, which frees its code at the next garbage collection.
+// hold counts a fill's hold on d beside its pools', so that the last pool
+// to let go of d does not close the runtime the fill makes an instance in.
+// It is false once no pool holds d, whose runtime then closes.
+func (e *Engine) hold(d *digestEntry) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if d.refs == 0 {
+		return false
+	}
+	d.refs++
+	return true
+}
+
+// drop releases a pool's or a fill's hold on d: at the last one the
+// digest's runtime and cache close, which frees its code at the next
+// garbage collection.
 func (e *Engine) drop(ctx context.Context, d *digestEntry) {
 	e.mu.Lock()
 	d.refs--

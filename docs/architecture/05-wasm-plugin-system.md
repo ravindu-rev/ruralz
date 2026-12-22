@@ -404,7 +404,7 @@ A Plugin changes only through a new Revision, so every swap rides the Hot Reload
 4. **Warm.** Unchanged pools carry over ([Compile before swap](01-system-overview.md#compile-before-swap) step 3). Replacement pools warm to their predecessor's 1-minute peak busy count plus headroom (target), within share and swap headroom, auth and authz first; other new pools warm to 1, or 0 if they do not fit, never a NACK. Replaced pools trim idle instances to max(1, busy) (target). At boot `/readyz` turns 200 only after warming (pack section 8.5).
 5. **Swap.** One atomic snapshot swap publishes the new Filter Chains.
 6. **Serve pinned.** In-flight requests take later Phases, `onChunk` and `onLog` included, from their snapshot's pools, so none is dropped or sees two versions.
-7. **Retire.** At zero pinned requests, or when the K = 2 retired-snapshot limit (target) closes pinned streams, the pools no live snapshot holds close, and with a digest's last pool its runtime and compilation cache, which frees its code at the next garbage collection; a rollback recompiles from the artifact cache.
+7. **Retire.** At zero pinned requests, or when the K = 2 retired-snapshot limit (target) closes pinned streams, the pools no live snapshot holds close, and with a digest's last pool, once no fill makes an instance in it any more, its runtime and compilation cache, which frees its code at the next garbage collection; a rollback recompiles from the artifact cache.
 
 Warm minimums that can never fit the cap are RZ-CFG-052, which validation reports; other failures before step 5 NACK per [Failure semantics](#failure-semantics-and-the-rz-plg-registry).
 

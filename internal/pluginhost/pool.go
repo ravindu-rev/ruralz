@@ -328,9 +328,14 @@ func idleTarget(busy int) int { return max(1, ceilDiv(busy*idlePercent, 100)) }
 
 // fill creates instances until idle reaches its target, within N and the
 // Node cap; a fault refill takes the refill budget, and a failure marks
-// the pool degraded (RZ-PLG-008).
+// the pool degraded (RZ-PLG-008). It holds the digest, so a pool that
+// closes meanwhile leaves the runtime open until the fill ended.
 func (p *pool) fill(ctx context.Context) {
 	p.queued.Store(false)
+	if !p.e.hold(p.d) {
+		return
+	}
+	defer p.e.drop(ctx, p.d)
 	for {
 		p.mu.Lock()
 		if p.closed {
@@ -357,8 +362,11 @@ func (p *pool) fill(ctx context.Context) {
 			p.mu.Lock()
 			p.total--
 			p.configFailed = true
+			closed := p.closed
 			p.mu.Unlock()
-			p.failed(ctx, err)
+			if !closed && ctx.Err() == nil { // Else nobody waits for the instance any more.
+				p.failed(ctx, err)
+			}
 			return
 		}
 		p.mu.Lock()

@@ -250,7 +250,7 @@ type digestEntry struct {
 	cache  wazero.CompilationCache
 	// rt is the digest's runtime once a compile succeeded.
 	rt *runtimeEntry
-	// refs counts the pools holding the digest.
+	// refs counts the pools holding the digest, and the fills under way.
 	refs int
 	// accounted is the digest's accounted compiled code.
 	accounted int64
