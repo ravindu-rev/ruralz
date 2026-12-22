@@ -172,14 +172,20 @@ func (d *driver) walk(total time.Duration) {
 	}
 }
 
-// still waits until cond holds while the clock stands, for what raft, the
-// sockets and the disks alone decide.
-func (d *driver) still(t *testing.T, what string, cond func() bool) {
+// pace moves the clock no faster than real time until cond holds, for what
+// raft, the sockets and the disks decide: nothing that runs on the clock
+// outruns an election.
+func (d *driver) pace(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(realBound); !cond(); pause(time.Millisecond) {
-		if time.Now().After(deadline) {
+	last := time.Now()
+	for deadline := last.Add(realBound); !cond(); {
+		pause(time.Millisecond)
+		now := time.Now()
+		if now.After(deadline) {
 			t.Fatalf("%s: not within %s of real time", what, realBound)
 		}
+		d.Advance(now.Sub(last))
+		last = now
 	}
 }
 

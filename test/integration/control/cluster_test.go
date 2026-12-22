@@ -271,6 +271,26 @@ func (n *node) pin(to ...*replica) {
 	})
 }
 
+// moveTo ends the Node's stream and has it open its next one on a replica.
+func (n *node) moveTo(t *testing.T, r *replica) {
+	t.Helper()
+	x, id := n.s.tap, n.id()
+	had := len(x.streamsOf(id))
+	n.pin(r)
+	n.front.hangUp()
+	n.s.clk.until(t, "Node "+n.name+" to hold a stream on "+r.name, 0, func() bool {
+		all := x.streamsOf(id)
+		if len(all) == had {
+			return false
+		}
+		s := last(all)
+		return s.replica == r.name && s.ended.IsZero() && len(x.since(0, func(m message) bool { return m.stream == s.number && isReply(m) })) > 0
+	})
+}
+
+// last returns the last of a list, which holds one.
+func last[T any](all []T) T { return all[len(all)-1] }
+
 // start starts count new Nodes of the Cluster and waits until each serves.
 func (c *cluster) start(t *testing.T, count int) []*node {
 	t.Helper()

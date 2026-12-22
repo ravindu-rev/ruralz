@@ -318,7 +318,7 @@ func (d *deployment) join(t *testing.T, r *replica) {
 func (d *deployment) leader(t *testing.T) *replica {
 	t.Helper()
 	var leader *replica
-	d.clk.still(t, "a leader of "+d.name, func() bool {
+	d.clk.pace(t, "a leader of "+d.name, func() bool {
 		for _, r := range d.replicas {
 			if r.running.Load() && r.leads() {
 				leader = r
