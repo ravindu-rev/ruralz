@@ -600,6 +600,21 @@ func TestDispatchScalarConsts(t *testing.T) {
 	}
 }
 
+func TestPointerTokens(t *testing.T) {
+	// RFC 6901: "~" is written ~0 and "/" ~1, and a token that holds ~01
+	// is the name ~1.
+	for name, token := range map[string]string{
+		"spec": "spec", "": "", "a/b": "a~1b", "~": "~0", "~1": "~01", "/~/": "~1~0~1",
+	} {
+		if got := escapeToken(name); got != token {
+			t.Errorf("escapeToken(%q) = %q, want %q", name, got, token)
+		}
+		if got := unescapeToken(token); got != name {
+			t.Errorf("unescapeToken(%q) = %q, want %q", token, got, name)
+		}
+	}
+}
+
 func TestNumberKey(t *testing.T) {
 	// Number literals compare by value, exactly (not as doubles) and in
 	// linear time; an exponent of more than 18 digits, or a text that is

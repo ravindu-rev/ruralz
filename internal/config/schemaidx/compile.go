@@ -690,10 +690,14 @@ func (c *compiler) resolve(ref string) (any, string, error) {
 	return cur, ptr, nil
 }
 
+// escapeToken returns a member name as a JSON Pointer token (RFC 6901). An
+// index escapes thousands, so it builds no strings.Replacer, which takes
+// longer than the rest of the compile.
 func escapeToken(s string) string {
-	return strings.NewReplacer("~", "~0", "/", "~1").Replace(s)
+	return strings.ReplaceAll(strings.ReplaceAll(s, "~", "~0"), "/", "~1")
 }
 
+// unescapeToken returns the member name of a JSON Pointer token.
 func unescapeToken(s string) string {
-	return strings.NewReplacer("~1", "/", "~0", "~").Replace(s)
+	return strings.ReplaceAll(strings.ReplaceAll(s, "~1", "/"), "~0", "~")
 }
