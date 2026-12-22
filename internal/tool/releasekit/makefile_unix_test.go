@@ -175,14 +175,15 @@ func TestMakefileNamesTheArtifacts(t *testing.T) {
 
 // TestMakeReleaseImage: the image part builds the binary of every artifact,
 // those that only an image carries included, writes the notices once the
-// gates pass and builds each image into its layout. A release also pushes each by digest, reads it back and signs it,
-// once every image is pushed; without Docker a dry run records no image and
-// a release fails.
+// gates pass and builds each image into its layout, without BuildKit's
+// cache, whose layers keep the time of an earlier commit's build. A release
+// also pushes each by digest, reads it back and signs it, once every image
+// is pushed; without Docker a dry run records no image and a release fails.
 func TestMakeReleaseImage(t *testing.T) {
 	f := newMakeFixture(t)
 	epoch := strings.TrimSpace(gitIn(t, f.root, "log", "-1", "--format=%ct"))
 	build := func(image, more string) string {
-		return "docker buildx build --file deploy/container/Dockerfile --target " + image + " --platform linux/amd64,linux/arm64 --provenance=false --sbom=false" +
+		return "docker buildx build --no-cache --file deploy/container/Dockerfile --target " + image + " --platform linux/amd64,linux/arm64 --provenance=false --sbom=false" +
 			" --build-arg SOURCE_DATE_EPOCH=" + epoch + " --build-arg VERSION=0.2.0 --build-arg COMMIT=" + f.commit +
 			" --metadata-file dist/image-metadata/" + image + ".json --output type=oci,dest=dist/image/" + image + ",tar=false,rewrite-timestamp=true" + more + " ."
 	}

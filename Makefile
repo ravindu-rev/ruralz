@@ -332,7 +332,7 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 #            Docker is present, each image of IMAGES for linux/amd64 and
 #            linux/arm64 from its stage of deploy/container/Dockerfile with
 #            SOURCE_DATE_EPOCH at the commit time, timestamps rewritten and
-#            BuildKit's provenance and SBOM off, into the OCI layout
+#            BuildKit's cache, provenance and SBOM off, into the OCI layout
 #            IMAGE_DIR/<image>, which releasekit image checks. release also
 #            pushes them untagged by digest, checks that the registry holds
 #            each layout's index digest and signs those digests with cosign
@@ -427,7 +427,7 @@ release-image: release-binaries
 			outputs+=(--output "type=image,name=$$repository,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true,rewrite-timestamp=true"); same=$$metadata; \
 		fi; \
 		echo "image: building $$repository $(VERSION) for $$platforms at SOURCE_DATE_EPOCH=$$epoch"; \
-		docker buildx build $$builder --file deploy/container/Dockerfile --target $$image \
+		docker buildx build $$builder --no-cache --file deploy/container/Dockerfile --target $$image \
 			--platform "$$platforms" --provenance=false --sbom=false \
 			--build-arg SOURCE_DATE_EPOCH=$$epoch --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
 			--metadata-file "$$metadata" "$${outputs[@]}" .; \

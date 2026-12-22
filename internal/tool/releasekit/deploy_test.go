@@ -501,8 +501,10 @@ func dockerStages(t *testing.T, text string) map[string][]dockerInstruction {
 // digest-pinned golang:1.27.2-bookworm stage of the tech stack's CI
 // tooling row, named on a literal FROM line that Dependabot's docker
 // updates move, only the CA bundle, the entrypoint's composed
-// THIRD_PARTY_LICENSES and the empty data directory enter an image; each
-// binary's legal files sit under /usr/share/doc/<binary>/.
+// THIRD_PARTY_LICENSES, the LICENSE that stage writes anew and the empty
+// data directory enter an image; each binary's legal files sit under
+// /usr/share/doc/<binary>/. From the build context a final stage copies
+// only files of dist/, which the release writes after the commit.
 func TestDockerfile(t *testing.T) {
 	text := readRepo(t, "deploy/container/Dockerfile")
 	row := regexp.MustCompile("\\| `(golang:[^`]+)` image \\| Digest pinned in `deploy/container/Dockerfile`").
@@ -562,7 +564,7 @@ func checkFinalStage(t *testing.T, spec imageSpec, stage []dockerInstruction) {
 	for i, binary := range spec.Binaries {
 		notices := "dist/notices/" + binary + "_linux_${TARGETARCH}/"
 		wantCopies[imageBinary(binary)] = dockerCopy{Chmod: "0755", Src: "dist/linux_${TARGETARCH}/" + binary}
-		wantCopies[imageDoc(binary, licenseMember)] = dockerCopy{Chmod: "0644", Src: "LICENSE"}
+		wantCopies[imageDoc(binary, licenseMember)] = dockerCopy{From: "certs", Chmod: "0644", Src: "/work/LICENSE"}
 		wantCopies[imageDoc(binary, noticeMember)] = dockerCopy{Chmod: "0644", Src: notices + "NOTICE"}
 		third := dockerCopy{Chmod: "0644", Src: notices + "THIRD_PARTY_LICENSES"}
 		if i == 0 {
@@ -671,9 +673,9 @@ func TestDockerfileMakesTheDirectoriesFirst(t *testing.T) {
 
 // TestDockerfileNotices: the certs stage appends the CA bundle's notice,
 // with its MPL-2.0 source address, to the THIRD_PARTY_LICENSES of every
-// image's entrypoint under the same section rule, copies the CA bundle
-// anew, so its time is the build's and SOURCE_DATE_EPOCH clamps it, and
-// makes the data directory owner-only.
+// image's entrypoint under the same section rule, copies the CA bundle and
+// the checkout's LICENSE anew, so their time is the build's and
+// SOURCE_DATE_EPOCH clamps it, and makes the data directory owner-only.
 func TestDockerfileNotices(t *testing.T) {
 	text := readRepo(t, "deploy/container/Dockerfile")
 	wants := []string{
@@ -681,7 +683,9 @@ func TestDockerfileNotices(t *testing.T) {
 		"License: MPL-2.0 (certificate data)",
 		"https://sources.debian.org/src/ca-certificates/%s/",
 		"cat /usr/share/doc/ca-certificates/copyright",
-		"cp /etc/ssl/certs/ca-certificates.crt /work/ca-certificates.crt",
+		"cp /etc/ssl/certs/ca-certificates.crt /work/ca-certificates.crt;",
+		"COPY LICENSE /work/checkout/LICENSE\n",
+		"cp /work/checkout/LICENSE /work/LICENSE;",
 		"install -d -m 0700 /work/varlib/ruralz",
 	}
 	var entrypoints []string
@@ -699,7 +703,8 @@ func TestDockerfileNotices(t *testing.T) {
 
 // TestComposedNotices runs the certs stage's shell with stand-ins for the
 // base image's package database and files, so the text it appends is the
-// notice the audit reads, for the entrypoint of every image.
+// notice the audit reads, for the entrypoint of every image, and neither
+// the CA bundle nor LICENSE keeps the time of the file it is copied from.
 func TestComposedNotices(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {
@@ -721,6 +726,13 @@ func TestComposedNotices(t *testing.T) {
 	}
 	for _, spec := range imageSpecs() {
 		writeFile(t, filepath.Join(work, "root", "notices", spec.Name), "notices of "+spec.Binaries[0]+"\n")
+	}
+	writeFile(t, filepath.Join(work, "root", "checkout", licenseMember), "Apache License\n")
+	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	for _, p := range []string{filepath.Join(work, "base", "ca-certificates.crt"), filepath.Join(work, "root", "checkout", licenseMember)} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// The stage's own paths, moved below the test's directory.
 	script = strings.NewReplacer(
@@ -744,6 +756,15 @@ func TestComposedNotices(t *testing.T) {
 			if info, err := os.Stat(filepath.Join(work, "root", "dirs", spec.Name, filepath.FromSlash(dir))); err != nil || info.Mode() != fs.ModeDir|0o755 {
 				t.Errorf("%s: directory %s: %v %v, want mode 0755", spec.Name, dir, info, err)
 			}
+		}
+	}
+	for name, want := range map[string]string{licenseMember: "Apache License\n", "ca-certificates.crt": string(fixtureCABundle())} {
+		p := filepath.Join(work, "root", name)
+		if got := string(readBack(t, p)); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+		if info, err := os.Stat(p); err != nil || info.ModTime().Equal(old) {
+			t.Errorf("%s keeps the time of its source, %v (%v)", name, old, err)
 		}
 	}
 	if info, err := os.Stat(filepath.Join(work, "root", "varlib", "ruralz")); err != nil || info.Mode() != fs.ModeDir|0o700 {

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fixtureCAVersion is the ca-certificates version of the fixture image.
@@ -40,12 +41,13 @@ func caSection(version string) string {
 }
 
 // layerEntry is one entry of a fixture image layer; Name has no leading
-// slash, and a directory's ends in one.
+// slash, and a directory's ends in one. A zero ModTime is the commit time.
 type layerEntry struct {
 	Name     string
 	Type     byte
 	Mode     int64
 	UID, GID int
+	ModTime  time.Time
 	Data     []byte
 }
 
@@ -143,6 +145,9 @@ func layerTar(t *testing.T, entries []layerEntry) []byte {
 	tw := tar.NewWriter(&raw)
 	for _, e := range entries {
 		h := &tar.Header{Name: e.Name, Typeflag: e.Type, Mode: e.Mode, Uid: e.UID, Gid: e.GID, ModTime: fixtureTime(), Size: int64(len(e.Data))}
+		if !e.ModTime.IsZero() {
+			h.ModTime = e.ModTime
+		}
 		if e.Type != tar.TypeReg {
 			h.Size = 0
 		}

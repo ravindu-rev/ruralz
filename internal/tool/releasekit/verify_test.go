@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestVerifyRelease: a complete release directory and its images pass the
@@ -364,6 +365,21 @@ func TestVerifyImage(t *testing.T) {
 				s.Entries = slices.Delete(s.Entries, entryNamed(s, "var/lib/ruralz/"), entryNamed(s, "var/lib/ruralz/")+1)
 			},
 			"missing /var/lib/ruralz",
+		},
+		// BuildKit clamps the time of a file to the commit's and never raises
+		// it: a file kept from a checkout or a cached layer older than the
+		// commit gives the image another digest on another machine.
+		{
+			"file older than the commit", setEntry("usr/share/doc/ruralzd/LICENSE", func(e *layerEntry) { e.ModTime = fixtureTime().Add(-time.Hour) }),
+			"linux/arm64: /usr/share/doc/ruralzd/LICENSE is dated 2026-10-01T11:30:45Z, want the commit time 2026-10-01T12:30:45Z",
+		},
+		{
+			"directory newer than the commit", setEntry("usr/local/bin/", func(e *layerEntry) { e.ModTime = fixtureTime().Add(time.Second) }),
+			"/usr/local/bin is dated 2026-10-01T12:30:46Z, want the commit time 2026-10-01T12:30:45Z",
+		},
+		{
+			"data directory of a cached layer", setEntry("var/lib/ruralz/", func(e *layerEntry) { e.ModTime = fixtureTime().Add(-24 * time.Hour) }),
+			"/var/lib/ruralz is dated 2026-09-30T12:30:45Z, want the commit time 2026-10-01T12:30:45Z",
 		},
 		{"extra file", func(s *platformFixture) {
 			s.Entries = append(s.Entries, layerEntry{Name: "etc/passwd", Type: tar.TypeReg, Mode: 0o644, Data: []byte("root:x:0:0::/:/bin/sh\n")})

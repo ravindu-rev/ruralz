@@ -33,7 +33,7 @@ type manifest struct {
 	Version string `json:"version"`
 	Commit  string `json:"commit"`
 	// CommitTime is the commit's time in RFC 3339 UTC, the time of every
-	// archive entry.
+	// archive entry and of every file and directory of an image.
 	CommitTime string `json:"commitTime"`
 	// Toolchain is the go.mod toolchain every binary was built with.
 	Toolchain string `json:"toolchain"`

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The file system and configuration every image shares
@@ -192,7 +193,8 @@ func missingBinaries(spec imageSpec, binaries map[string]releasedBinary) []strin
 // bundle, LICENSE, NOTICE and THIRD_PARTY_LICENSES as built, the data
 // directory owner-only for 65532, every directory above them 0755 and
 // owned by root, so user 65532 reaches the files and writes none of the
-// directories, and no other file).
+// directories, each of these dated the commit time, so that a rebuild of
+// the commit gives the same digest, and no other file).
 func platformProblems(p *imagePlatform, platform string, spec imageSpec, m *manifest, repo repoFiles, binaries map[string]releasedBinary) []string {
 	var out []string
 	c := p.Config
@@ -213,6 +215,8 @@ func platformProblems(p *imagePlatform, platform string, spec imageSpec, m *mani
 		out = append(out, fmt.Sprintf("labels %s, want %s", jsonText(c.Config.Labels), jsonText(want)))
 	}
 
+	// A commit time that does not parse is a finding on the manifest.
+	committed, _ := parseCommitTime(m.CommitTime)
 	files := wantedImageFiles(spec, repo.license, binaries)
 	dirs := ancestors(append(slices.Collect(maps.Keys(files)), imageDataDir))
 	for _, name := range slices.Sorted(maps.Keys(p.Files)) {
@@ -236,6 +240,10 @@ func platformProblems(p *imagePlatform, platform string, spec imageSpec, m *mani
 			}
 		default:
 			out = append(out, fmt.Sprintf("unexpected %s", name))
+			continue
+		}
+		if !committed.IsZero() && !e.ModTime.Equal(committed) {
+			out = append(out, fmt.Sprintf("%s is dated %s, want the commit time %s", name, e.ModTime.UTC().Format(time.RFC3339), m.CommitTime))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {

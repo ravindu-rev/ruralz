@@ -12,7 +12,7 @@
 # `make release-dry-run` builds both from the repository root once it has
 # left dist/linux_<arch>/ and dist/notices/<binary>_linux_<arch>/:
 #
-#   docker buildx build -f deploy/container/Dockerfile --target <image> \
+#   docker buildx build --no-cache -f deploy/container/Dockerfile --target <image> \
 #     --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
 #     --build-arg SOURCE_DATE_EPOCH=<commit time> \
 #     --build-arg VERSION=<version> --build-arg COMMIT=<full commit> \
@@ -20,14 +20,18 @@
 #
 # Dockerfile.dockerignore limits the context to those inputs and LICENSE.
 # Nothing runs on the target platform, so a multi-platform build needs no
-# emulation. Every file an image holds is newer than the commit: the
-# context's were checked out or built after it, and the certs stage writes
-# its own, the CA bundle copied anew rather than kept with the base image's
-# time, which differs between its platform variants. rewrite-timestamp
-# clamps each to SOURCE_DATE_EPOCH, so a rebuild of the commit on either
-# build platform gives the same image digests. Each image holds, for its
-# binaries, ruralzd in the one and ruralz-control, ruralz and
-# ruralz-control-kube in the other,
+# emulation. rewrite-timestamp lowers a file's time to SOURCE_DATE_EPOCH and
+# never raises it, so every file an image holds is written after the commit:
+# those of dist/ are built from it, and the certs stage writes the others,
+# the CA bundle and LICENSE copied anew rather than kept with the time of
+# the base image, which differs between its platform variants, or of the
+# checkout, which may be older than the commit. --no-cache keeps out the
+# layers of an earlier commit's build, which hold that commit's time. So a
+# rebuild of the commit, from any checkout and on either build platform,
+# gives the same image digests, and the audit holds every file to the
+# commit time.
+# Each image holds, for its binaries, ruralzd in the one and ruralz-control,
+# ruralz and ruralz-control-kube in the other,
 #
 #   /usr/local/bin/<binary>                        the released binary
 #   /usr/share/doc/<binary>/LICENSE                the repository LICENSE
@@ -46,12 +50,13 @@
 # in the pods of Ruralz Control, and ruralz-control-kube, the helper of
 # deploy/helm, because it runs only there: no archive holds it.
 
-# The CA bundle, its notice, the directories and the data directory are the
-# same on every platform, so this stage runs on the build platform.
+# The CA bundle, its notice, LICENSE, the directories and the data directory
+# are the same on every platform, so this stage runs on the build platform.
 FROM --platform=$BUILDPLATFORM golang:1.27.2-bookworm@sha256:5cf287a799e6b94384bad13d16b14904c531f51ba65792237e122ce42b392f61 AS certs
 ARG TARGETARCH
 COPY dist/notices/ruralzd_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /work/notices/ruralzd
 COPY dist/notices/ruralz-control_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /work/notices/ruralz-control
+COPY LICENSE /work/checkout/LICENSE
 RUN set -eu; \
     version="$(dpkg-query --showformat='${Version}' --show ca-certificates)"; \
     mkdir -p /work/licenses; \
@@ -69,6 +74,7 @@ RUN set -eu; \
       } > "/work/licenses/$image"; \
     done; \
     cp /etc/ssl/certs/ca-certificates.crt /work/ca-certificates.crt; \
+    cp /work/checkout/LICENSE /work/LICENSE; \
     mkdir -p \
       /work/dirs/ruralzd/etc/ssl/certs \
       /work/dirs/ruralzd/usr/local/bin \
@@ -93,7 +99,7 @@ ARG COMMIT=unknown
 COPY --from=certs /work/dirs/ruralzd/ /
 COPY --from=certs --chmod=0644 /work/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --chmod=0755 dist/linux_${TARGETARCH}/ruralzd /usr/local/bin/ruralzd
-COPY --chmod=0644 LICENSE /usr/share/doc/ruralzd/LICENSE
+COPY --from=certs --chmod=0644 /work/LICENSE /usr/share/doc/ruralzd/LICENSE
 COPY --chmod=0644 dist/notices/ruralzd_linux_${TARGETARCH}/NOTICE /usr/share/doc/ruralzd/NOTICE
 COPY --from=certs --chmod=0644 /work/licenses/ruralzd /usr/share/doc/ruralzd/THIRD_PARTY_LICENSES
 COPY --from=certs --chown=65532:65532 /work/varlib/ /var/lib/
@@ -117,15 +123,15 @@ ARG COMMIT=unknown
 COPY --from=certs /work/dirs/ruralz-control/ /
 COPY --from=certs --chmod=0644 /work/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --chmod=0755 dist/linux_${TARGETARCH}/ruralz-control /usr/local/bin/ruralz-control
-COPY --chmod=0644 LICENSE /usr/share/doc/ruralz-control/LICENSE
+COPY --from=certs --chmod=0644 /work/LICENSE /usr/share/doc/ruralz-control/LICENSE
 COPY --chmod=0644 dist/notices/ruralz-control_linux_${TARGETARCH}/NOTICE /usr/share/doc/ruralz-control/NOTICE
 COPY --from=certs --chmod=0644 /work/licenses/ruralz-control /usr/share/doc/ruralz-control/THIRD_PARTY_LICENSES
 COPY --chmod=0755 dist/linux_${TARGETARCH}/ruralz /usr/local/bin/ruralz
-COPY --chmod=0644 LICENSE /usr/share/doc/ruralz/LICENSE
+COPY --from=certs --chmod=0644 /work/LICENSE /usr/share/doc/ruralz/LICENSE
 COPY --chmod=0644 dist/notices/ruralz_linux_${TARGETARCH}/NOTICE /usr/share/doc/ruralz/NOTICE
 COPY --chmod=0644 dist/notices/ruralz_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /usr/share/doc/ruralz/THIRD_PARTY_LICENSES
 COPY --chmod=0755 dist/linux_${TARGETARCH}/ruralz-control-kube /usr/local/bin/ruralz-control-kube
-COPY --chmod=0644 LICENSE /usr/share/doc/ruralz-control-kube/LICENSE
+COPY --from=certs --chmod=0644 /work/LICENSE /usr/share/doc/ruralz-control-kube/LICENSE
 COPY --chmod=0644 dist/notices/ruralz-control-kube_linux_${TARGETARCH}/NOTICE /usr/share/doc/ruralz-control-kube/NOTICE
 COPY --chmod=0644 dist/notices/ruralz-control-kube_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /usr/share/doc/ruralz-control-kube/THIRD_PARTY_LICENSES
 COPY --from=certs --chown=65532:65532 /work/varlib/ /var/lib/

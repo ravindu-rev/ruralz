@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The OCI image layout of an image build: `docker buildx build --output
@@ -200,6 +201,7 @@ type imageEntry struct {
 	Regular  bool
 	Mode     fs.FileMode
 	UID, GID int
+	ModTime  time.Time
 	Data     []byte
 }
 
@@ -289,7 +291,10 @@ func applyLayer(dir string, l ociDescriptor, files map[string]imageEntry, total 
 			}
 			continue
 		}
-		e := imageEntry{Mode: fs.FileMode(h.Mode & 0o7777), UID: h.Uid, GID: h.Gid, Dir: h.Typeflag == tar.TypeDir, Regular: h.Typeflag == tar.TypeReg}
+		e := imageEntry{
+			Mode: fs.FileMode(h.Mode & 0o7777), UID: h.Uid, GID: h.Gid, ModTime: h.ModTime,
+			Dir: h.Typeflag == tar.TypeDir, Regular: h.Typeflag == tar.TypeReg,
+		}
 		if e.Regular {
 			if *total += h.Size; *total > maxImageBytes {
 				return fmt.Errorf("image content exceeds %d bytes", maxImageBytes)
