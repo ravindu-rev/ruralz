@@ -7,6 +7,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -23,7 +24,8 @@ import (
 
 // envFake makes the test binary act as ruralz-control: it prints its
 // arguments and data directory, reports each SIGHUP, and exits at its
-// first SIGTERM, or at once with the code an "exit=N" argument names.
+// first SIGTERM, with the code a "term=N" argument names or 0, or at once
+// with the code an "exit=N" argument names.
 const envFake = "RURALZ_TEST_FAKE_CONTROL"
 
 func TestMain(m *testing.M) {
@@ -36,10 +38,14 @@ func TestMain(m *testing.M) {
 // fakeControl is the fake replica.
 func fakeControl() int {
 	fmt.Printf("args=%s\ndata=%s\n", strings.Join(os.Args[1:], ","), os.Getenv(EnvDataDir))
+	stopped := 0
 	for _, a := range os.Args[1:] {
 		if n, ok := strings.CutPrefix(a, "exit="); ok {
 			code, _ := strconv.Atoi(n)
 			return code
+		}
+		if n, ok := strings.CutPrefix(a, "term="); ok {
+			stopped, _ = strconv.Atoi(n)
 		}
 	}
 	sigs := make(chan os.Signal, 4)
@@ -51,7 +57,7 @@ func fakeControl() int {
 			continue
 		}
 		fmt.Println("term")
-		return 0
+		return stopped
 	}
 	return 1
 }
@@ -144,6 +150,46 @@ func TestServe(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("serve did not end after SIGINT")
+	}
+}
+
+// TestServeStopped stops ruralz as a process manager does, with a signal
+// that ends the invocation's context too (cli.Run): the exit code stays the
+// replica's, so a clean stop is a success.
+func TestServeStopped(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		sig  syscall.Signal
+		args []string
+		want int
+	}{
+		{"SIGTERM and a clean stop", syscall.SIGTERM, nil, command.ExitOK},
+		{"SIGINT and a clean stop", syscall.SIGINT, nil, command.ExitOK},
+		{"SIGTERM and a failed stop", syscall.SIGTERM, []string{"--", "term=1"}, command.ExitNegative},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o, signals := fakeOptions(t)
+			out := &lockedBuffer{}
+			var errOut bytes.Buffer
+			sio := command.NewIO(out, &errOut, []string{envFake + "=1"}, time.Now, "linux")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			done := make(chan int, 1)
+			go func() {
+				done <- command.Execute(ctx, sio, "ruralz", Specs(o), append([]string{"control", "serve", "--data-dir", t.TempDir()}, tt.args...))
+			}()
+			waitOutput(t, out, "ready")
+			cancel(command.Interrupted{Signal: tt.sig})
+			signals() <- tt.sig
+			select {
+			case code := <-done:
+				if code != tt.want || errOut.Len() > 0 {
+					t.Errorf("serve = %d with stderr %q, want %d and none", code, errOut.String(), tt.want)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatalf("serve did not end after %v", tt.sig)
+			}
+		})
 	}
 }
 

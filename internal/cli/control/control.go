@@ -245,18 +245,18 @@ func (c *serveCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	}
 }
 
-// exitOf maps the replica's exit to the CLI's: its own code, or 1 when a
-// signal ended it.
+// exitOf maps the replica's exit to the CLI's: its own code, 0 when it
+// stopped on a signal that ruralz passed to it, or 1 when a signal ended it.
 func exitOf(err error) error {
 	if err == nil {
-		return nil
+		return command.Pass(command.ExitOK)
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		if code := ee.ExitCode(); code >= 0 {
-			return command.Exit(code)
+			return command.Pass(code)
 		}
-		return command.Exit(command.ExitNegative)
+		return command.Pass(command.ExitNegative)
 	}
 	return command.NoResultf("%s: %w", binary, err)
 }

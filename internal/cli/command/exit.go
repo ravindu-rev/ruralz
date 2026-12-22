@@ -43,6 +43,10 @@ const signalExitBase = 128
 type ExitError struct {
 	// Code is the process exit code.
 	Code int
+	// Passed says that Code is the exit code of a program that the command
+	// ran and passed the invocation's signals to, so it stands after a
+	// signal too.
+	Passed bool
 	// Err is the cause printed on stderr, or nil.
 	Err error
 }
@@ -73,6 +77,11 @@ func (e *UsageError) Unwrap() error { return e.Err }
 
 // Exit returns an ExitError with code and nothing more to print.
 func Exit(code int) error { return &ExitError{Code: code} }
+
+// Pass returns an ExitError with the exit code of a program that the command
+// ran in its place, which the invocation's signals went to: 0 when a signal
+// stopped it as it should.
+func Pass(code int) error { return &ExitError{Code: code, Passed: true} }
 
 // Usagef returns a usage error with exit code 2 whose message is
 // fmt.Errorf(format, args...).
@@ -143,12 +152,16 @@ type ProblemDocument interface {
 	ProblemJSON() []byte
 }
 
-// Code maps a command's result to the exit code: a context canceled with
-// cause Interrupted exits by that signal whatever err is, 130 for SIGINT
-// and 143 for SIGTERM; nil is 0; an ExitError anywhere in err's chain
-// gives its code; an Interrupted in the chain exits by its signal;
-// anything else is 2.
+// Code maps a command's result to the exit code: a passed on ExitError
+// anywhere in err's chain gives its code; a context canceled with cause
+// Interrupted exits by that signal whatever else err is, 130 for SIGINT and
+// 143 for SIGTERM; nil is 0; any other ExitError in the chain gives its
+// code; an Interrupted in the chain exits by its signal; anything else is 2.
 func Code(ctx context.Context, err error) int {
+	ee, exits := errors.AsType[*ExitError](err)
+	if exits && ee.Passed {
+		return ee.Code
+	}
 	if ctx != nil {
 		if in, ok := interrupted(ctx); ok {
 			return in.Code()
@@ -157,7 +170,7 @@ func Code(ctx context.Context, err error) int {
 	if err == nil {
 		return ExitOK
 	}
-	if ee, ok := errors.AsType[*ExitError](err); ok {
+	if exits {
 		return ee.Code
 	}
 	if in, ok := errors.AsType[Interrupted](err); ok {

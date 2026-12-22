@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -99,6 +100,22 @@ func TestExitError(t *testing.T) {
 	}
 	if Code(context.Background(), Exit(1)) != 1 {
 		t.Error("Exit")
+	}
+	stopped, cancel := context.WithCancelCause(context.Background())
+	cancel(Interrupted{Signal: syscall.SIGTERM})
+	for _, c := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"no error", nil, ExitTerminated},
+		{"an exit code of the command", Exit(1), ExitTerminated},
+		{"a stopped program's 0", Pass(ExitOK), ExitOK},
+		{"a stopped program's 7", fmt.Errorf("serve: %w", Pass(7)), 7},
+	} {
+		if got := Code(stopped, c.err); got != c.want {
+			t.Errorf("Code after SIGTERM with %s = %d, want %d", c.name, got, c.want)
+		}
 	}
 }
 
