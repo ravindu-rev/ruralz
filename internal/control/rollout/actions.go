@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
@@ -578,8 +579,16 @@ func (e *Engine) RedeliverNode(ctx context.Context, id string, by Operator) erro
 }
 
 // redeliver writes a Node's re-delivery, over an earlier one: a stream acts
-// on every record once.
+// on every record once. It counts as ordered after the last one the Node
+// acknowledged and after the last failed re-hash, which replicas whose
+// clocks are ahead of this one's timed.
 func (c *change) redeliver(r fleet.Redelivery) {
+	if s, known := c.t.e.live.Node(r.NodeID); known {
+		r.At = later(r.At, s.RehashFailedAt)
+		if !r.At.After(s.RedeliveredAt) {
+			r.At = s.RedeliveredAt.Add(time.Nanosecond)
+		}
+	}
 	key := fleet.Key(r.Cluster, r.NodeID)
 	index := uint64(0)
 	if old := c.t.st.redeliveries.get(key); old != nil {

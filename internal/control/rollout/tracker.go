@@ -104,10 +104,12 @@ func (t *Term) note(cluster string, statuses []fleet.NodeStatus) []Node {
 			n = &tracked{cluster: cluster, acked: s.Acked}
 			t.tracked[s.NodeID] = n
 		}
+		ordered := false
 		if r := t.st.redeliveries.get(fleet.Key(cluster, s.NodeID)); r != nil {
 			n.again(&s, r.rec.At, t.now)
+			ordered = s.RedeliveredAt.Before(r.rec.At)
 		}
-		n.ask(&s, t.now)
+		n.ask(&s, ordered, t.now)
 		since(&n.unreadyAt, !s.Ready, t.now)
 		out[i] = Node{NodeStatus: s, Asked: n.asked, AskedAt: n.askedAt, Returns: n.returns, UnreadyAt: n.unreadyAt, AckedAt: n.ackedAt}
 	}
@@ -117,13 +119,15 @@ func (t *Term) note(cluster string, statuses []fleet.NodeStatus) []Node {
 
 // ask notes which assignment the Node was sent and has not acknowledged,
 // and how often it came back without doing so. A NACK tells of an
-// assignment that was sent and answered between two passes.
-func (n *tracked) ask(s *fleet.NodeStatus, now time.Time) {
+// assignment that was sent and answered between two passes. While a
+// re-delivery is ordered, the Node has to acknowledge its Snapshot, whatever
+// it acknowledged before.
+func (n *tracked) ask(s *fleet.NodeStatus, ordered bool, now time.Time) {
 	sent := s.Delivery == fleet.DeliverySent || s.Delivery == fleet.DeliveryLagging || s.Refused()
 	switch {
-	case sent && s.Owed != s.Acked && s.Owed != n.asked:
+	case sent && (ordered || s.Owed != s.Acked) && s.Owed != n.asked:
 		n.asked, n.askedAt, n.returns = s.Owed, now, 0
-	case n.asked == s.Acked:
+	case !ordered && n.asked == s.Acked:
 		n.asked, n.askedAt, n.returns = fleet.AssignmentRef{}, time.Time{}, 0
 	case !s.ConnectedAt.Equal(n.connectedAt):
 		n.returns++

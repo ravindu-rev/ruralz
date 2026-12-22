@@ -601,8 +601,10 @@ type rolloutServing struct {
 	plan        *fleet.PlanIndex
 	assignments map[uint64]controlstore.Assignment
 	quarantines map[string]fleet.Quarantine
-	// orders are the re-deliveries ordered, each by its modify index.
-	orders map[string]uint64
+	// orders are the re-deliveries ordered, each by its modify index, and
+	// ordered when.
+	orders  map[string]uint64
+	ordered map[string]time.Time
 	// promoted is the promoted digest, zero for none in this storeEpoch.
 	promoted controlstore.Digest
 	epoch    uint64
@@ -619,7 +621,7 @@ func (e *rolloutEnv) serving(cluster string) *rolloutServing {
 		}
 		s = &rolloutServing{
 			index: v.Index(), epoch: v.Epoch(), assignments: map[uint64]controlstore.Assignment{},
-			quarantines: map[string]fleet.Quarantine{}, orders: map[string]uint64{},
+			quarantines: map[string]fleet.Quarantine{}, orders: map[string]uint64{}, ordered: map[string]time.Time{},
 		}
 		var err error
 		var at uint64
@@ -637,7 +639,7 @@ func (e *rolloutEnv) serving(cluster string) *rolloutServing {
 		v.Records(fleet.BucketRedeliveries, fleet.Under(cluster), func(r controlstore.Record) bool {
 			var order fleet.Redelivery
 			err = errors.Join(err, json.Unmarshal(r.Value, &order))
-			s.orders[order.NodeID] = r.ModifyIndex
+			s.orders[order.NodeID], s.ordered[order.NodeID] = r.ModifyIndex, order.At
 			return true
 		})
 		e.must(err)
@@ -761,10 +763,12 @@ type rolloutNode struct {
 	want   fleet.AssignmentRef
 	wantOf string
 	msg    *rolloutMessage
-	// order is the re-delivery the stream acted on, and redo reports that
-	// the assignment goes out whatever the Node acknowledged.
-	order uint64
-	redo  bool
+	// order is the re-delivery the stream acted on, redo reports that the
+	// assignment goes out whatever the Node acknowledged, and ordered when
+	// that was asked for, zero without an order.
+	order   uint64
+	redo    bool
+	ordered time.Time
 	// admitted is when the replica has room for the stream's configuration,
 	// and retry when a message that a transient NACK answered goes out again.
 	admitted, retry time.Time
@@ -784,6 +788,7 @@ type rolloutMessage struct {
 	ref          fleet.AssignmentRef
 	rollout      string
 	forced       bool
+	ordered      time.Time
 	sent, answer time.Time
 }
 
@@ -840,7 +845,7 @@ func (n *rolloutNode) connect() {
 	if n.env.admission > 0 {
 		n.admitted = now.Add(time.Duration(n.env.rng.Int64N(int64(n.env.admission))))
 	}
-	n.want, n.msg, n.order, n.redo = fleet.AssignmentRef{}, nil, 0, false
+	n.want, n.msg, n.order, n.redo, n.ordered = fleet.AssignmentRef{}, nil, 0, false, time.Time{}
 	n.restart()
 }
 
@@ -903,7 +908,7 @@ func (n *rolloutNode) owe(s *rolloutServing) {
 		n.restart()
 	}
 	if order := s.orders[n.id]; order != 0 && order != n.order {
-		n.order, n.redo = order, true
+		n.order, n.redo, n.ordered = order, true, s.ordered[n.id]
 		n.restart()
 	}
 }
@@ -940,7 +945,8 @@ func (n *rolloutNode) deliver(now time.Time) {
 			case now.Before(m.sent.Add(controlstream.AckTimeout)):
 				return
 			}
-			n.msg, n.redo = nil, n.redo || m.forced
+			n.msg = nil
+			n.again(m)
 			if m.ref == n.want {
 				if n.timeouts++; n.timeouts > controlstream.AckRetries {
 					n.exhausted, n.lagging = true, true
@@ -959,8 +965,8 @@ func (n *rolloutNode) send(now time.Time) {
 	if n.first.IsZero() {
 		n.first = now
 	}
-	n.msg = &rolloutMessage{ref: n.want, rollout: n.wantOf, forced: n.redo, sent: now}
-	n.redo = false
+	n.msg = &rolloutMessage{ref: n.want, rollout: n.wantOf, forced: n.redo, ordered: n.ordered, sent: now}
+	n.redo, n.ordered = false, time.Time{}
 	switch n.mood {
 	case moodSilent:
 	case moodSlow:
@@ -972,6 +978,16 @@ func (n *rolloutNode) send(now time.Time) {
 	default:
 		// At once, or by the next time anybody looks.
 		n.msg.answer = now.Add(time.Duration(n.env.rng.IntN(2)) * shortTick)
+	}
+}
+
+// again keeps the order for a Snapshot that a message did not carry out.
+func (n *rolloutNode) again(m *rolloutMessage) {
+	if !m.forced {
+		return
+	}
+	if n.redo = true; n.ordered.IsZero() {
+		n.ordered = m.ordered
 	}
 }
 
@@ -1015,7 +1031,7 @@ func (n *rolloutNode) reply(m *rolloutMessage, now time.Time) {
 	}
 	n.msg, n.heard, st.LastSeen = nil, true, now
 	if code, deterministic := n.refuses(m); code != "" {
-		n.redo = n.redo || m.forced
+		n.again(m)
 		if m.ref != n.want {
 			return
 		}
@@ -1037,6 +1053,9 @@ func (n *rolloutNode) reply(m *rolloutMessage, now time.Time) {
 	}
 	n.accepted, n.acked[m.rollout] = m.ref, true
 	st.Acked, st.ActiveDigest, st.Nack = m.ref, m.ref.Digest, nil
+	if !m.ordered.IsZero() {
+		st.RedeliveredAt = m.ordered
+	}
 	st.Ready = n.env.outside.kinds[m.ref.Digest] != kindUnready
 	if m.ref == n.want {
 		n.restart()

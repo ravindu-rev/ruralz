@@ -74,6 +74,150 @@ func TestLaggardIsRedelivered(t *testing.T) {
 	}
 }
 
+// TestRedeliveryEndsWithItsSnapshot keeps the order of a re-delivery until
+// the Node acknowledged the Snapshot it asks for. A replica that has not
+// read the order yet reports the Node as one that has nothing left to
+// acknowledge.
+func TestRedeliveryEndsWithItsSnapshot(t *testing.T) {
+	w, a := servedWorld(t, 5, nil)
+	n := w.of("eu")[1]
+	key := fleet.Key("eu", n.status.NodeID)
+	n.unread, n.on[a] = true, fault{delay: 30 * time.Second}
+	if err := w.e.RedeliverNode(t.Context(), n.status.NodeID, operator("omar")); err != nil {
+		t.Fatal(err)
+	}
+	w.pass(5 * controlstream.AckTimeout)
+	if !w.recorded(fleet.BucketRedeliveries, key) {
+		t.Fatal("the order is gone before the Node was sent a Snapshot")
+	}
+	n.unread = false
+	w.until("sent", time.Minute, func() bool { return n.status.Delivery == fleet.DeliverySent })
+	w.pass(2 * w.every)
+	if !w.recorded(fleet.BucketRedeliveries, key) {
+		t.Error("the order is gone before the Node acknowledged its Snapshot")
+	}
+	w.until("acknowledged", time.Minute, func() bool { return n.status.Delivery == fleet.DeliverySettled })
+	w.pass(2 * w.every)
+	if w.recorded(fleet.BucketRedeliveries, key) {
+		t.Error("the order outlives the acknowledgment of its Snapshot")
+	}
+}
+
+// TestUntakenRedeliveryQuarantines holds back a Node that runs its Revision
+// and does not take the Snapshot it was ordered, however it fails to: every
+// new stream would send it that Snapshot again.
+func TestUntakenRedeliveryQuarantines(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		fault    fault
+		tampered bool
+		reason   fleet.QuarantineReason
+		detail   string
+	}{
+		{"it never answers", fault{silent: true}, false, fleet.QuarantineLagging, "it acknowledged neither the Snapshot that was ordered nor its retries"},
+		{"it refuses for now", fault{nack: "RZ-CFG-028"}, false, fleet.QuarantineLagging, "it answered the Snapshot that was ordered with RZ-CFG-028"},
+		{"it refuses for good", fault{nack: "RZ-CFG-028", claims: true}, false, fleet.QuarantineLagging, "it answered the Snapshot that was ordered with RZ-CFG-028"},
+		{"it loses its stream", fault{gone: true}, false, fleet.QuarantineLagging, "it lost its stream each time it was sent the Snapshot that was ordered"},
+		{"its configuration failed the re-hash", fault{gone: true}, true, fleet.QuarantineTampering, CodeTampered + ", and it lost its stream each time"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, a := servedWorld(t, 5, nil)
+			n := w.of("eu")[1]
+			id := n.status.NodeID
+			n.on[a] = tt.fault
+			if tt.tampered {
+				n.tamper()
+			} else if err := w.e.RedeliverNode(t.Context(), id, operator("omar")); err != nil {
+				t.Fatal(err)
+			}
+			w.until("quarantined", 2*lostAfter, func() bool { return len(w.quarantined("eu")) == 1 })
+			if q := w.quarantined("eu")[id]; q.Reason != tt.reason || !strings.Contains(q.Detail, tt.detail) {
+				t.Errorf("the quarantine is %+v, want %s: %s", q, tt.reason, tt.detail)
+			}
+			if w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", id)) {
+				t.Error("a quarantined Node is still ordered a Snapshot")
+			}
+			w.until("connected", 5*time.Minute, func() bool { return n.up })
+			at := n.status.ConnectedAt
+			w.pass(3 * lostAfter)
+			if !n.up || !n.status.ConnectedAt.Equal(at) || n.status.ActiveDigest != a {
+				t.Errorf("the quarantined Node was sent something: %+v", n.status)
+			}
+			if d := w.drifts(); (len(d) == 1 && d[0].Kind == DriftTampering && d[0].Quarantined) != tt.tampered {
+				t.Errorf("the Drift is %+v, tampered with: %t", d, tt.tampered)
+			}
+			// The Cluster's next assignment gives it another chance.
+			b := w.build("prod", commit("b"), "content b")
+			w.until("complete", time.Minute, w.is("eu", b, fleet.RolloutComplete))
+			w.pass(time.Minute)
+			if d := w.drifts(); w.running("eu", b) != 5 || len(w.quarantined("eu")) != 0 || len(d) != 0 {
+				t.Errorf("%d of 5 Nodes run the next Revision, and the Drift is %+v", w.running("eu", b), d)
+			}
+		})
+	}
+}
+
+// TestMendedNodeIsNotTamperedWithAgain: once a Node acknowledged the
+// Snapshot that answered its failed re-hash, a later order is no sign of it.
+func TestMendedNodeIsNotTamperedWithAgain(t *testing.T) {
+	w, _ := servedWorld(t, 5, nil)
+	n := w.of("eu")[1]
+	n.tamper()
+	w.pass(5 * time.Minute)
+	n.unread = true
+	if err := w.e.RedeliverNode(t.Context(), n.status.NodeID, operator("omar")); err != nil {
+		t.Fatal(err)
+	}
+	w.pass(time.Minute)
+	if d := w.drifts(); len(d) != 0 {
+		t.Errorf("the Drift of a mended Node that is sent a Snapshot again is %+v", d)
+	}
+}
+
+// TestOrdersUnderSkewedClocks carries out a re-delivery although the clock
+// of another replica, which timed what the order follows, is ahead of the
+// leader's.
+func TestOrdersUnderSkewedClocks(t *testing.T) {
+	const skew = 3 * time.Second
+	for _, tt := range []struct {
+		name  string
+		order func(t *testing.T, w *world, n *simNode)
+		drift []DriftKind
+	}{
+		{"the last order was the last leader's", func(t *testing.T, w *world, n *simNode) {
+			n.status.RedeliveredAt = w.now().Add(skew + w.every)
+			w.pass(w.every)
+			if err := w.e.RedeliverNode(t.Context(), n.status.NodeID, operator("omar")); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+		{"the re-hash failed on another replica's stream", func(_ *testing.T, w *world, n *simNode) {
+			n.tamper()
+			n.status.RehashFailedAt = w.now().Add(skew + w.every)
+		}, []DriftKind{DriftTampering}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, _ := servedWorld(t, 5, nil)
+			n := w.of("eu")[1]
+			n.unread = true
+			tt.order(t, w, n)
+			w.pass(5 * controlstream.AckTimeout)
+			var kinds []DriftKind
+			for _, d := range w.drifts() {
+				kinds = append(kinds, d.Kind)
+			}
+			if !w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", n.status.NodeID)) || !slices.Equal(kinds, tt.drift) {
+				t.Fatalf("before the Node was sent a Snapshot the Drift is %v, want %v and the order kept", kinds, tt.drift)
+			}
+			n.unread = false
+			w.pass(time.Minute)
+			if d := w.drifts(); w.recorded(fleet.BucketRedeliveries, fleet.Key("eu", n.status.NodeID)) || len(d) != 0 || n.redelivered == 0 {
+				t.Errorf("after the Snapshot the Drift is %+v, want none and no order", d)
+			}
+		})
+	}
+}
+
 // TestStubbornLaggardIsQuarantined quarantines a Node that a Snapshot did
 // not bring back, whatever it does instead.
 func TestStubbornLaggardIsQuarantined(t *testing.T) {
@@ -163,22 +307,48 @@ func TestLaggardThatRefuses(t *testing.T) {
 }
 
 // TestLaggardThatKeepsClaiming quarantines a Node that acknowledges every
-// Snapshot and still runs something else.
+// Snapshot and still runs something else. It is sent each assignment again
+// once, however soon after the re-delivery of another one it lags.
 func TestLaggardThatKeepsClaiming(t *testing.T) {
-	w, a := servedWorld(t, 5, nil)
-	b := w.build("prod", commit("b"), "content b")
-	w.until("complete", time.Minute, w.is("eu", b, fleet.RolloutComplete))
-	n := w.of("eu")[0]
-	from := w.now()
-	w.until("quarantined", 20*time.Minute, func() bool {
-		n.status.ActiveDigest = a
-		return len(w.quarantined("eu")) == 1
-	})
-	if took := w.now().Sub(from); took < lostAfter+controlstream.AckTimeout || took > lostAfter+controlstream.AckTimeout+30*time.Second {
-		t.Errorf("the Node was quarantined after %s, want %s after its re-delivery", took, lostAfter)
-	}
-	if e := w.entries("Node " + n.status.NodeID + " of Cluster eu: it runs"); len(e) == 0 || e[0].Action != audit.ActionNodeRedelivered {
-		t.Errorf("the Node was never sent its assignment again: %+v", e)
+	for _, tt := range []struct {
+		name   string
+		before bool
+	}{
+		{"it had no re-delivery", false},
+		{"it had one of the assignment before", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, a := servedWorld(t, 5, nil)
+			n := w.of("eu")[0]
+			if tt.before {
+				if err := w.e.RedeliverNode(t.Context(), n.status.NodeID, operator("omar")); err != nil {
+					t.Fatal(err)
+				}
+				w.pass(30 * time.Second)
+			}
+			b := w.build("prod", commit("b"), "content b")
+			w.until("complete", time.Minute, w.is("eu", b, fleet.RolloutComplete))
+			if tt.before == n.status.RedeliveredAt.IsZero() {
+				t.Fatalf("the Node acknowledged a re-delivery at %v", n.status.RedeliveredAt)
+			}
+			from := w.now()
+			w.until("quarantined", 20*time.Minute, func() bool {
+				n.status.ActiveDigest = a
+				return len(w.quarantined("eu")) == 1
+			})
+			if took := w.now().Sub(from); took < lostAfter+controlstream.AckTimeout || took > lostAfter+controlstream.AckTimeout+30*time.Second {
+				t.Errorf("the Node was quarantined after %s, want %s after its re-delivery", took, lostAfter)
+			}
+			again := 0
+			for _, e := range w.entries("Node " + n.status.NodeID + " of Cluster eu: it runs") {
+				if e.Action == audit.ActionNodeRedelivered {
+					again++
+				}
+			}
+			if again != 1 {
+				t.Errorf("the Node was sent its assignment again %d times, want once", again)
+			}
+		})
 	}
 }
 

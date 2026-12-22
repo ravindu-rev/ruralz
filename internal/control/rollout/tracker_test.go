@@ -18,21 +18,23 @@ func TestAsked(t *testing.T) {
 	ref := fleet.AssignmentRef{Epoch: 7, Seq: 5, Digest: digest("b")}
 	other := fleet.AssignmentRef{Epoch: 7, Seq: 4, Digest: digest("a")}
 	tests := []struct {
-		name   string
-		status fleet.NodeStatus
-		want   fleet.AssignmentRef
+		name    string
+		status  fleet.NodeStatus
+		ordered bool
+		want    fleet.AssignmentRef
 	}{
-		{"waiting for admission", fleet.NodeStatus{Delivery: fleet.DeliveryPending, Owed: ref}, fleet.AssignmentRef{}},
-		{"sent", fleet.NodeStatus{Delivery: fleet.DeliverySent, Owed: ref}, ref},
-		{"lagging", fleet.NodeStatus{Delivery: fleet.DeliveryLagging, Owed: ref}, ref},
-		{"refused", fleet.NodeStatus{Delivery: fleet.DeliveryPending, Owed: ref, Nack: &fleet.NodeNack{Assignment: ref}}, ref},
-		{"the one before refused", fleet.NodeStatus{Delivery: fleet.DeliveryPending, Owed: ref, Nack: &fleet.NodeNack{Assignment: other}}, fleet.AssignmentRef{}},
-		{"acknowledged", fleet.NodeStatus{Delivery: fleet.DeliverySettled, Owed: ref, Acked: ref}, fleet.AssignmentRef{}},
+		{"waiting for admission", fleet.NodeStatus{Delivery: fleet.DeliveryPending, Owed: ref}, false, fleet.AssignmentRef{}},
+		{"sent", fleet.NodeStatus{Delivery: fleet.DeliverySent, Owed: ref}, false, ref},
+		{"lagging", fleet.NodeStatus{Delivery: fleet.DeliveryLagging, Owed: ref}, false, ref},
+		{"refused", fleet.NodeStatus{Delivery: fleet.DeliveryPending, Owed: ref, Nack: &fleet.NodeNack{Assignment: ref}}, false, ref},
+		{"the one before refused", fleet.NodeStatus{Delivery: fleet.DeliveryPending, Owed: ref, Nack: &fleet.NodeNack{Assignment: other}}, false, fleet.AssignmentRef{}},
+		{"acknowledged", fleet.NodeStatus{Delivery: fleet.DeliverySettled, Owed: ref, Acked: ref}, false, fleet.AssignmentRef{}},
+		{"acknowledged and sent again", fleet.NodeStatus{Delivery: fleet.DeliverySent, Owed: ref, Acked: ref}, true, ref},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var n tracked
-			n.ask(&tt.status, now)
+			n.ask(&tt.status, tt.ordered, now)
 			if n.asked != tt.want || n.askedAt.IsZero() != (tt.want == fleet.AssignmentRef{}) {
 				t.Errorf("asked %+v at %v, want %+v", n.asked, n.askedAt, tt.want)
 			}

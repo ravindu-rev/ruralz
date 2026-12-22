@@ -268,18 +268,21 @@ type simNode struct {
 	// on is what goes wrong with a Revision.
 	on map[controlstore.Digest]fault
 	// stale keeps the Node on the anchor set it has, and behind on its
-	// Last-Known-Good.
-	stale, behind bool
+	// Last-Known-Good. unread keeps the orders of re-deliveries from its
+	// replica, as one that lags behind the leader has not read them yet.
+	stale, behind, unread bool
 	// rollout is the Rollout ID its counters count for.
 	rollout string
 	// sentAt is when the assignment was last sent and waits for its answer,
 	// zero while none does, tries how often, and firstAt since when.
 	// answerAt is when the Node answers it, retryAt when an assignment it
-	// refused for now is sent again, zero for never, and redelivered the
-	// re-delivery it acted on.
+	// refused for now is sent again, zero for never, redelivered the
+	// re-delivery its stream acted on, and orderedAt when that was ordered
+	// until the Node acknowledges its Snapshot.
 	sentAt, firstAt, answerAt, retryAt time.Time
 	tries                              int
 	redelivered                        uint64
+	orderedAt                          time.Time
 }
 
 // fault is what goes wrong when a Node is served a Revision, and once it
@@ -356,6 +359,12 @@ func (n *simNode) connect(phase time.Duration) {
 	n.beat, n.served = now.Add(phase), now
 	// The new stream sends what the last one was still waiting for.
 	n.status.Owed, n.status.Delivery, n.sentAt, n.retryAt, n.tries = fleet.AssignmentRef{}, fleet.DeliverySettled, time.Time{}, time.Time{}, 0
+	n.redelivered, n.orderedAt = 0, time.Time{}
+	if n.status.Acked.Digest != n.status.ActiveDigest {
+		// Its Hello names an assignment and another Revision than that one's,
+		// which acknowledges nothing.
+		n.status.Acked = fleet.AssignmentRef{}
+	}
 	n.status.RehashFailures, n.status.RehashFailedAt = 0, time.Time{}
 }
 
@@ -473,14 +482,16 @@ func (n *simNode) step(v controlstore.View, s *serving) {
 		w.t.Errorf("Node %s acknowledged assignment %d and is served %d: it refuses an older one", st.NodeID, st.Acked.Seq, ref.Seq)
 		return
 	}
-	_, order, ordered, err := fleet.Get[fleet.Redelivery](v, fleet.BucketRedeliveries, key)
+	order, index, ordered, err := fleet.Get[fleet.Redelivery](v, fleet.BucketRedeliveries, key)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	again := ordered && order != n.redelivered
+	again := ordered && index != n.redelivered && !n.unread
+	if again {
+		n.redelivered, n.orderedAt = index, order.At
+	}
 	switch {
 	case again || (st.Owed != ref && st.Acked != ref):
-		n.redelivered = max(n.redelivered, order)
 		w.verify(v, s, a)
 		// The NACK of before a re-delivery is reported until the Node answers.
 		if st.Owed != ref {
@@ -488,7 +499,7 @@ func (n *simNode) step(v controlstore.View, s *serving) {
 		}
 		st.Owed, n.tries, n.firstAt = ref, 0, now
 		n.send()
-	case st.Acked == ref && st.Delivery != fleet.DeliverySent:
+	case st.Acked == ref && st.Delivery != fleet.DeliverySent && n.orderedAt.IsZero():
 		st.Owed, st.Delivery, st.Nack = ref, fleet.DeliverySettled, nil
 	case n.sentAt.IsZero():
 		if !n.retryAt.IsZero() && !now.Before(n.retryAt) {
@@ -545,6 +556,9 @@ func (n *simNode) answer(v controlstore.View, a controlstore.Assignment, ref fle
 		return
 	}
 	st.Acked, st.Nack, st.Delivery, n.sentAt = ref, nil, fleet.DeliverySettled, time.Time{}
+	if !n.orderedAt.IsZero() {
+		st.RedeliveredAt, n.orderedAt = n.orderedAt, time.Time{}
+	}
 	if st.ActiveDigest != ref.Digest || n.rollout != a.RolloutID {
 		n.rollout = a.RolloutID
 		st.Counters = map[string]fleet.Counters{}

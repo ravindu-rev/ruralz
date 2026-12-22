@@ -217,10 +217,22 @@ func (t *Term) correct(c *change, n *Node, tr *tracked, o owed) {
 		}
 		return
 	}
-	if tr.laggingAt.IsZero() || t.isHeld(n.Cluster, n.NodeID, o) {
+	ordered := t.st.redeliveries.get(key)
+	evades, _ := n.unanswered(t.now)
+	evades = evades && n.Asked == tr.served && (n.Connected || n.Returns >= controlstream.AckRetries)
+	switch {
+	case t.isHeld(n.Cluster, n.NodeID, o):
+		return
+	case tr.laggingAt.IsZero():
+		if ordered != nil && n.ActiveDigest == o.digest && (evades || n.Connected && n.Delivery == fleet.DeliveryLagging) {
+			t.refuse(c, n, o)
+		}
 		return
 	}
-	ordered := t.st.redeliveries.get(key)
+	// A laggard has one re-delivery. One that acknowledged it, which ends
+	// the order, and is seen on another Revision no later than the longest a
+	// delivery takes had it as well.
+	again := ordered != nil || (!n.RedeliveredAt.Before(tr.servedAt) && tr.laggingAt.Before(n.RedeliveredAt.Add(2*lostAfter)))
 	from := later(tr.laggingAt, tr.servedAt)
 	if ordered != nil {
 		from = later(from, ordered.rec.At)
@@ -238,8 +250,6 @@ func (t *Term) correct(c *change, n *Node, tr *tracked, o owed) {
 	default:
 		stubborn = age >= 2*lostAfter
 	}
-	evades, _ := n.unanswered(t.now)
-	evades = evades && n.Asked == tr.served && (n.Connected || n.Returns >= controlstream.AckRetries)
 	why := "it runs " + running(n.ActiveDigest) + " instead of the assigned " + o.digest.String()
 	if n.Refused() {
 		why += ", which it answered with " + describe(n.Nack)
@@ -247,9 +257,26 @@ func (t *Term) correct(c *change, n *Node, tr *tracked, o owed) {
 	switch {
 	case n.Connected && stubborn, evades:
 		t.hold(c, n, o, fleet.QuarantineLaggard, why)
-	case n.Connected && age >= controlstream.AckTimeout && final && ordered == nil:
+	case n.Connected && age >= controlstream.AckTimeout && final && !again:
 		t.redeliver(c, n, why)
 	}
+}
+
+// refuse quarantines a Node that runs what it is served and does not take
+// it again, as a re-delivery ordered: each new stream would send it the
+// Snapshot anew.
+func (t *Term) refuse(c *change, n *Node, o owed) {
+	reason, detail := fleet.QuarantineLagging, "it lost its stream each time it was sent the Snapshot that was ordered"
+	switch {
+	case n.Connected && n.Refused():
+		detail = "it answered the Snapshot that was ordered with " + describe(n.Nack)
+	case n.Connected && n.Delivery == fleet.DeliveryLagging:
+		detail = "it acknowledged neither the Snapshot that was ordered nor its retries"
+	}
+	if _, damaged := t.tamperedAt(n.Cluster, n, o); damaged {
+		reason, detail = fleet.QuarantineTampering, "its configuration failed the re-hash, "+CodeTampered+", and "+detail
+	}
+	t.hold(c, n, o, reason, detail)
 }
 
 // running names what a Node runs.
@@ -301,10 +328,7 @@ func (t *Term) release(c *change, cluster string, nodes []Node, owes func(string
 		}
 	}
 	for _, h := range t.st.redeliveries.under(cluster) {
-		n := byID[h.rec.NodeID]
-		done := n != nil && n.Connected && n.Delivery == fleet.DeliverySettled && n.ActiveDigest == owes(h.rec.NodeID).digest &&
-			!t.now.Before(h.rec.At.Add(controlstream.AckTimeout))
-		if done || t.gone(cluster, h.rec.NodeID) {
+		if n := byID[h.rec.NodeID]; n != nil && !n.RedeliveredAt.Before(h.rec.At) || t.gone(cluster, h.rec.NodeID) {
 			drop(fleet.BucketRedeliveries, h.key, h.index)
 		}
 	}
@@ -388,7 +412,7 @@ func (t *Term) tamperedAt(cluster string, n *Node, o owed) (time.Time, bool) {
 		return h.rec.At, q.Reason == fleet.QuarantineTampering || !q.At.After(h.rec.At)
 	}
 	r := t.st.redeliveries.get(key)
-	return h.rec.At, r != nil && !r.rec.At.Before(h.rec.At)
+	return h.rec.At, r != nil && !r.rec.At.Before(h.rec.At) && n.RedeliveredAt.Before(h.rec.At)
 }
 
 // environmentOf returns the Environment a Cluster belongs to: its
