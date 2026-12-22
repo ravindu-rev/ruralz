@@ -56,7 +56,7 @@ func (s *Server) listRevocations(w http.ResponseWriter, req *request) error {
 	q := revocation.Query{Cluster: params.Get("cluster"), Type: params.Get("type"), After: params.Get("cursor"), Limit: limit}
 	known := true
 	if q.Cluster != "" {
-		if known, err = s.allowCluster(req, feeds, q.Cluster); err != nil {
+		if known, err = s.allowFeed(req, feeds, q.Cluster); err != nil {
 			return err
 		}
 		q.Covers = func(string) bool { return true }
@@ -115,7 +115,7 @@ func (s *Server) createRevocation(w http.ResponseWriter, req *request) error {
 	if in.Cluster == "" {
 		return errcode.Errorf(access.CodeInvalid, "cluster is required")
 	}
-	if _, err := s.allowCluster(req, feeds, in.Cluster); err != nil {
+	if _, err := s.allowFeed(req, feeds, in.Cluster); err != nil {
 		return err
 	}
 	e, created, err := feeds.Create(req.r.Context(), req.who(), in.Cluster, in.Item, in.Reason)
@@ -154,14 +154,14 @@ func (s *Server) revocationEntry(req *request) (*revocation.Service, string, err
 	if !ok {
 		return nil, "", fmt.Errorf("%w: revocation entry %s", access.ErrNotFound, id)
 	}
-	_, err = s.allowCluster(req, feeds, cluster)
+	_, err = s.allowFeed(req, feeds, cluster)
 	return feeds, id, err
 }
 
-// allowCluster checks that the principal's role covers a Cluster, and
+// allowFeed checks that the principal's role covers the Cluster of a feed, and
 // reports whether the Cluster exists, which only who holds the role for
 // every Cluster learns of one that does not.
-func (s *Server) allowCluster(req *request, feeds *revocation.Service, cluster string) (bool, error) {
+func (s *Server) allowFeed(req *request, feeds *revocation.Service, cluster string) (bool, error) {
 	env, known, err := feeds.Environment(cluster)
 	if err != nil {
 		return false, err

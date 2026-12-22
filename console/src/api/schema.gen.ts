@@ -15,6 +15,8 @@ export interface Problem {
   /** True when the operation needs a fresh TOTP code in X-Ruralz-TOTP. */
   stepUp?: boolean;
   diagnostics?: Diagnostics;
+  /** The Rollout that RZ-CP-006 holds for an approval. */
+  rollout?: string;
 }
 
 /** One configuration finding. */
@@ -870,6 +872,560 @@ export interface Sources {
   }[];
 }
 
+/** A length of time as a Bundle writes it, such as 30s or 10m. */
+export type Duration = string;
+
+/** The lowest schema level that serves a Revision, by apiVersion. */
+export type SchemaLevels = Readonly<Record<string, number>>;
+
+/** What a diff may change, as ruralz bundle diff names it. */
+export type ImpactClass = "ai" | "metadata" | "plugin" | "routing" | "security" | "traffic";
+
+/** The values of ImpactClass. */
+export const impactClassValues: readonly ImpactClass[] = [
+  "ai",
+  "metadata",
+  "plugin",
+  "routing",
+  "security",
+  "traffic",
+];
+
+/** What a diff changes. */
+export interface Impact {
+  impacts: readonly ImpactClass[];
+  /** True when the diff grants a Plugin a Capability. */
+  grantsCapability: boolean;
+  /**
+   * True when the diff cannot be told, as one of the two Revisions fails the validation of the
+   * running version.
+   */
+  unknown: boolean;
+}
+
+/** A status condition, as the CRDs carry them. */
+export interface Condition {
+  type: "Accepted" | "ResolvedRefs" | "Programmed";
+  status: "True" | "False";
+  /** One word, the type itself for a condition that holds. */
+  reason: string;
+  /** What does not hold. */
+  message?: string;
+}
+
+export interface Approval {
+  user: string;
+  at: DateTime;
+}
+
+/** The spec of an Environment. */
+export interface EnvironmentSpec {
+  /** The directory below overlays/; the Environment's name by default. */
+  overlay?: string;
+  promotion?: {
+    /** The Environment where a change completes first. */
+    from: string;
+    requireApproval?: boolean;
+  };
+  variables?: Readonly<Record<string, string>>;
+}
+
+/** The spec of a Cluster. */
+export interface ClusterSpec {
+  environment: string;
+  region?: string;
+  rollout?: ClusterRollout;
+}
+
+export type RolloutStrategy = "all-at-once" | "canary";
+
+/** The values of RolloutStrategy. */
+export const rolloutStrategyValues: readonly RolloutStrategy[] = [
+  "all-at-once",
+  "canary",
+];
+
+/** How Revisions reach a Cluster. */
+export interface ClusterRollout {
+  strategy?: RolloutStrategy;
+  canary?: {
+    percent?: number;
+    bake?: Duration;
+  };
+  autoRollback?: boolean;
+  gates?: readonly {
+    name: string;
+    prometheus: {
+      query: string;
+    };
+    /** Exactly one of max and min. */
+    threshold: {
+      max?: number;
+      min?: number;
+    };
+    interval: Duration;
+  }[];
+}
+
+export interface EnvironmentPage {
+  environments: readonly Environment[];
+  /** The cursor of the next page, missing on the last one. */
+  next?: string;
+}
+
+/** An Environment as it is defined and where its Clusters stand. */
+export interface Environment {
+  name: string;
+  spec: EnvironmentSpec;
+  /** The change its definition came with. */
+  source: Source;
+  /** When the definition took effect. */
+  at: DateTime;
+  /** The Revision recorded last, missing before the first. */
+  revision?: Digest;
+  /** Its Clusters in the order a promotion takes them. */
+  clusters: readonly {
+    name: string;
+    /** The Revision of the Cluster's last complete Rollout, missing before the first. */
+    promoted?: Digest;
+  }[];
+  /** True while the promoted Revisions of its Clusters differ. */
+  mixed: boolean;
+  /** The conditions of its newest change. */
+  conditions: readonly Condition[];
+  /** The promotions that did not end, and the last one when it stopped, newest first. */
+  promotions: readonly Promotion[];
+}
+
+export type EnvironmentDetail = Environment & {
+  /** The builds of its Bundle, newest first. */
+  builds: readonly {
+    id: string;
+    source: Source;
+    at: DateTime;
+    schemaLevels: SchemaLevels;
+    /** The Revision it recorded, missing for a build that failed. */
+    digest?: Digest;
+    /** The first error's code. */
+    code?: string;
+    /** True for a failure Ruralz Control tries again. */
+    retry?: boolean;
+    /** The findings, on the newest build only. */
+    diagnostics?: Diagnostics;
+  }[];
+};
+
+export interface ClusterPage {
+  clusters: readonly Cluster[];
+  /** The cursor of the next page, missing on the last one. */
+  next?: string;
+}
+
+/** A Cluster as it is defined and what its Nodes run. */
+export interface Cluster {
+  name: string;
+  environment: string;
+  spec: ClusterSpec;
+  /** The change its definition came with. */
+  source: Source;
+  /** When the definition took effect. */
+  at: DateTime;
+  /** The Rollout strategy in effect. */
+  strategy: RolloutStrategy;
+  /** The Revision of its last complete Rollout, missing before the first. */
+  promoted?: Digest;
+  /** The Revision its Nodes are assigned, missing for none. */
+  assigned?: Digest;
+  /** What the Nodes whose batch waits stay assigned while a Rollout is under way. */
+  base?: Digest;
+  /** The published Node count, missing while Ruralz Control withholds it. */
+  nodeCount?: number;
+  /** How many Nodes hold a Control Stream. */
+  connected: number;
+  /** How many of the connected Nodes run each Revision, the most first. */
+  running: readonly {
+    /** Missing for Nodes that run none. */
+    digest?: Digest;
+    nodes: number;
+  }[];
+  /** The Rollout under way. */
+  rollout?: Rollout;
+}
+
+export type ClusterDetail = Cluster & {
+  /**
+   * The Revisions that were complete in the Cluster last, newest first, to which a Rollout may
+   * return it.
+   */
+  targets: readonly {
+    digest: Digest;
+    /** The Rollout that completed it last. */
+    rollout: string;
+    at: DateTime;
+    source: Source;
+    /** True for a Revision that holds a revoked API key's hash, to which nothing returns. */
+    tombstoned: boolean;
+  }[];
+};
+
+export interface RevisionPage {
+  revisions: readonly Revision[];
+  /** The cursor of the next page, missing on the last one. */
+  next?: string;
+}
+
+/** A Revision as an Environment recorded it. */
+export interface Revision {
+  environment: string;
+  digest: Digest;
+  /** The short name, rev- and the digest's first 12 hexadecimal digits. */
+  id: string;
+  recordedAt: DateTime;
+  source: Source;
+  /** The online key that signed it, missing until Ruralz Control has. */
+  signingKeyId?: Fingerprint;
+  /** The length of its content. */
+  bytes: number;
+  schemaLevels: SchemaLevels;
+  /** What its diff from the Environment's Revision before it may change. */
+  impacts: readonly ImpactClass[];
+  /** True when that diff grants a Plugin a Capability. */
+  grantsCapability: boolean;
+  /** The Plugin and policy artifacts it names, by digest. */
+  artifacts: readonly string[];
+  /** Who signed those artifacts, as the online check found. */
+  signatures: readonly {
+    artifact: string;
+    /** The issuer and subject of a keyless signature, or key and the key's fingerprint. */
+    signers?: readonly string[];
+    /** Why no signature verified, which the mode warn lets pass. */
+    unverified?: string;
+  }[];
+  /** True while a Cluster's assignment or promotion names it. */
+  inUse: boolean;
+  /** True for a Revision that holds a revoked API key's hash, to which nothing returns. */
+  tombstoned: boolean;
+  conditions: readonly Condition[];
+}
+
+export type RevisionDetail = Revision & {
+  /** The Environments that recorded it, among those the caller's roles cover. */
+  environments: readonly string[];
+};
+
+export interface ResourcePage {
+  resources: readonly Resource[];
+  /** The cursor of the next page, missing on the last one. */
+  next?: string;
+}
+
+/** A Bundle resource in a Revision. */
+export interface Resource {
+  /** The resource in its canonical form, with apiVersion, kind, metadata and spec. */
+  resource: Readonly<Record<string, unknown>>;
+  conditions: readonly Condition[];
+}
+
+export interface PromotionPage {
+  promotions: readonly Promotion[];
+  /** The cursor of the next page, missing on the last one. */
+  next?: string;
+}
+
+/**
+ * awaiting-approval, queued and running lead to complete; stopped is one whose Rollout failed or
+ * went back, which a retry runs again; rejected and replaced end one that did not start.
+ */
+export type PromotionState =
+  | "awaiting-approval"
+  | "queued"
+  | "running"
+  | "complete"
+  | "stopped"
+  | "rejected"
+  | "replaced";
+
+/** The values of PromotionState. */
+export const promotionStateValues: readonly PromotionState[] = [
+  "awaiting-approval",
+  "queued",
+  "running",
+  "complete",
+  "stopped",
+  "rejected",
+  "replaced",
+];
+
+/**
+ * A Revision on its way through an Environment's Clusters, or definition changes that wait for an
+ * approval.
+ */
+export interface Promotion {
+  id: string;
+  kind: "revision" | "definitions";
+  /** Where a Revision is promoted. */
+  environment?: string;
+  /** The Revision. */
+  digest?: Digest;
+  /** The definitions that change. */
+  changes?: readonly {
+    kind: "Environment" | "Cluster";
+    name: string;
+    /** The new spec of an Environment. */
+    environment?: EnvironmentSpec;
+    /** The new spec of a Cluster. */
+    cluster?: ClusterSpec;
+    deleted?: boolean;
+    /** The gates that the change relaxes, by field. */
+    relaxes: readonly string[];
+  }[];
+  source: Source;
+  state: PromotionState;
+  /** Why it is not complete. */
+  reason?: string;
+  /** How many distinct approvers it needs, 0 for none. */
+  needs: number;
+  approvals: readonly Approval[];
+  /** The operator who retried it last, who may not approve it. */
+  requestedBy?: string;
+  at: DateTime;
+  updatedAt: DateTime;
+  /** When its first Rollout started. */
+  startedAt?: DateTime;
+}
+
+export type PromotionDetail = Promotion & {
+  /** What the Revision changes in each Cluster, while the promotion awaits an approval. */
+  impact?: readonly ({
+    cluster: string;
+    /** The Revision it replaces, missing for the Cluster's first. */
+    from?: Digest;
+  } & Impact)[];
+};
+
+export interface PromotionApproval {
+  /** The Revision the approver was shown; missing for definitions, which deliver none. */
+  digest?: Digest;
+}
+
+export interface PromotionRejection {
+  /** The Revision the approver was shown; missing for definitions, which deliver none. */
+  digest?: Digest;
+  reason?: string;
+}
+
+export interface RolloutPage {
+  rollouts: readonly Rollout[];
+  /** The cursor of the next page, missing on the last one. */
+  next?: string;
+}
+
+export type RolloutState =
+  | "pending"
+  | "canary"
+  | "progressing"
+  | "paused"
+  | "complete"
+  | "rolled-back"
+  | "failed";
+
+/** The values of RolloutState. */
+export const rolloutStateValues: readonly RolloutState[] = [
+  "pending",
+  "canary",
+  "progressing",
+  "paused",
+  "complete",
+  "rolled-back",
+  "failed",
+];
+
+/** The delivery of a Revision to a Cluster's Nodes. */
+export interface Rollout {
+  id: string;
+  cluster: string;
+  environment: string;
+  digest: Digest;
+  /** What a rollback delivers again, missing for the Cluster's first Rollout. */
+  previous?: Digest;
+  /** The promotion it belongs to. */
+  promotion?: string;
+  /** The operator who started it as a revert. */
+  startedBy?: string;
+  source: Source;
+  state: RolloutState;
+  strategy: RolloutStrategy;
+  at: DateTime;
+  updatedAt: DateTime;
+  /** When its first batch was dispatched. */
+  startedAt?: DateTime;
+  /** How many Nodes its plan has, 0 before it has one. */
+  nodes: number;
+  /** How many batches its plan has, 0 before it has one. */
+  batches: number;
+  /** How many batches receive the Revision. */
+  dispatched: number;
+  /** The state a paused Rollout returns to. */
+  pausedFrom?: RolloutState;
+  /** The operator who paused it, missing when Ruralz Control did. */
+  pausedBy?: string;
+  /** The code of what paused, reverted or failed it. */
+  code?: string;
+  reason?: string;
+  /**
+   * The return to the previous Revision, under way or done; the state stays until it ends in
+   * rolled-back or failed.
+   */
+  revert?: {
+    at: DateTime;
+    /** The operator who asked for it, missing when a gate did. */
+    by?: string;
+    /** The assignment sequence that delivers the previous Revision, missing before. */
+    seq?: number;
+    deliveredAt?: DateTime;
+  };
+  /** The approval that a revert waits for, or got. */
+  held?: {
+    reasons: readonly ("older-target" | "security-impact" | "capability-grant" | "unknown-impact")[];
+    /** How many distinct approvers release it. */
+    needs: number;
+    approvals?: readonly Approval[];
+  };
+}
+
+export type RolloutDetail = Rollout & {
+  /** The Cluster's spec.rollout as the Rollout follows it, missing for the defaults. */
+  spec?: ClusterRollout;
+  /** The 5xx rate that its gates compare with. */
+  baseline: {
+    requests: number;
+    serverErrors: number;
+    /** The Nodes on the previous Revision, or the Cluster's minutes before the Rollout. */
+    from?: "previous-revision" | "recent";
+  };
+  /** The batches, in order. */
+  plan: readonly {
+    nodes: number;
+    dispatched: boolean;
+    acked: number;
+    waiting: number;
+    lagging: number;
+    /** What its Nodes served with the Revision. */
+    requests: number;
+    serverErrors: number;
+    rejections: number;
+    /** When its gate window ends, missing while none is open. */
+    gateEndsAt?: DateTime;
+  }[];
+  /** What its gates decided, in order. */
+  gates: readonly {
+    /** The batch, counted from 0. */
+    batch: number;
+    outcome: "passed" | "thin" | "failed" | "no-value" | "waived";
+    reason?: string;
+    at: DateTime;
+    requests: number;
+    serverErrors: number;
+    rejections: number;
+    external?: readonly GateValue[];
+  }[];
+  /** What holds an active Rollout, missing when nothing does. */
+  waitsFor?: {
+    code?: string;
+    reason?: string;
+    /** The last values of its external gates in the open gate window. */
+    external: readonly GateValue[];
+  };
+  /** What a held revert changes. */
+  impact?: Impact;
+  /**
+   * The Nodes that refused the Revision, lag, are quarantined or did not answer, in that order, at
+   * most 1,000.
+   */
+  outstanding: readonly {
+    nodeId: string;
+    /** The batch, counted from 0. */
+    batch: number;
+    /** True for a Node outside the plan, which receives the Revision with the last batch. */
+    late?: boolean;
+    state: "queued" | "waiting" | "ack" | "nack" | "lagging" | "quarantined" | "absent" | "returned";
+    /** True when it counts toward its batch's lagging threshold. */
+    lagging?: boolean;
+    quarantine?: "lagging" | "nack" | "unreverted" | "laggard" | "tampering" | "operator";
+    /** The code of its refusal. */
+    code?: string;
+    detail?: string;
+    at?: DateTime;
+    connected: boolean;
+    ready: boolean;
+    /** The Revision it runs, missing for none. */
+    activeDigest?: Digest;
+  }[];
+  /** How many such Nodes there are. */
+  outstandingCount: number;
+};
+
+/** A value of an external gate. */
+export interface GateValue {
+  name: string;
+  /** The value as Prometheus writes it. */
+  value?: string;
+  /** True when it met the gate's threshold. */
+  holds: boolean;
+  /** Why the last query returned no value. */
+  error?: string;
+  at?: DateTime;
+}
+
+export interface RolloutRequest {
+  cluster: string;
+  digest: Digest;
+}
+
+export interface RolloutApproval {
+  /** The Revision the approver was shown. */
+  digest: Digest;
+}
+
+export interface RolloutRejection {
+  /** The Revision the operator was shown. */
+  digest: Digest;
+  reason?: string;
+}
+
+export interface DriftPage {
+  drift: readonly Drift[];
+  /** The cursor of the next page, missing on the last one. */
+  next?: string;
+}
+
+export interface Drift {
+  kind: "laggard" | "lkg" | "tampering" | "git-divergence" | "failed-build" | "schema-skew" | "version-skew" | "process-configuration";
+  severity: "warning" | "critical";
+  cluster?: string;
+  environment?: string;
+  nodeId?: string;
+  /** The replica that applies another process configuration than the leader. */
+  serverId?: string;
+  /** When it began, as far as the leader knows. */
+  since?: DateTime;
+  /** What runs, a Revision or a process configuration file. */
+  digest?: string;
+  /** What should. */
+  expected?: string;
+  code?: string;
+  detail: string;
+  /** True for a Node that receives no assignment for it. */
+  quarantined?: boolean;
+}
+
+export interface DriftRequest {
+  nodeId: string;
+  action: "redeliver" | "quarantine";
+  /** Why the Node is quarantined. */
+  reason?: string;
+}
+
 /** The bounds of what a request sends, by schema and member. */
 export const limits = {
   SessionRequest: {
@@ -1201,12 +1757,140 @@ export interface OperationTypes {
     answer?: never;
   };
   /**
+   * The Environments in force by name, with where their Clusters stand and the promotions under
+   * way.
+   */
+  "environments.list": {
+    query: {
+      /** The name after which the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+    };
+    answer: EnvironmentPage;
+  };
+  /** One Environment with its builds, newest first. */
+  "environments.get": {
+    path: {
+      name: string;
+    };
+    answer: EnvironmentDetail;
+  };
+  /** The Clusters in force by name, with what their Nodes are assigned and run. */
+  "clusters.list": {
+    query: {
+      /** The name after which the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+      /** Only those of this Environment. */
+      environment?: string;
+    };
+    answer: ClusterPage;
+  };
+  /** One Cluster with the Revisions a Rollout may return it to. */
+  "clusters.get": {
+    path: {
+      name: string;
+    };
+    answer: ClusterDetail;
+  };
+  /** The recorded Revisions, newest first. */
+  "revisions.list": {
+    query: {
+      /** Where the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+      /** Only those of this Environment. */
+      environment?: string;
+      /**
+       * The first 12 hexadecimal digits of a digest, what follows rev- in a Revision's short name.
+       */
+      digestPrefix?: string;
+    };
+    answer: RevisionPage;
+  };
+  /**
    * Push a source Bundle, which Ruralz Control renders for the Environment and records as a
    * Revision.
    */
   "revisions.push": {
     body: PushRequest;
     answer: PushedRevision;
+  };
+  /** One Revision as the Environment that recorded it last has it. */
+  "revisions.get": {
+    path: {
+      /** The Revision's full digest. */
+      digest: Digest;
+    };
+    query: {
+      /** The Environment whose record of the Revision is meant; the newest record by default. */
+      environment?: string;
+    };
+    answer: RevisionDetail;
+  };
+  /** A Revision's exact ruralz.canonical.v1 bytes, whose SHA-256 is its digest. */
+  "revisions.content": {
+    path: {
+      /** The Revision's full digest. */
+      digest: Digest;
+    };
+    query: {
+      /** The Environment whose record of the Revision is meant; the newest record by default. */
+      environment?: string;
+    };
+    answer: Readonly<Record<string, unknown>>;
+  };
+  /**
+   * The ruralz.diff.v1 diff to a Revision, from its Environment's Revision before it or from
+   * another one.
+   */
+  "revisions.diff": {
+    path: {
+      /** The Revision's full digest. */
+      digest: Digest;
+    };
+    query: {
+      /** The Environment whose record of the Revision is meant; the newest record by default. */
+      environment?: string;
+      /** The digest of the Revision to compare with, in place of the one before. */
+      from?: Digest;
+      /**
+       * The Environment whose record of the from Revision is meant; the newest record by default.
+       */
+      fromEnvironment?: string;
+    };
+    answer: Readonly<Record<string, unknown>>;
+  };
+  /** The Bundle resources in a Revision by kind and name, each in its canonical form. */
+  "revisions.resources.list": {
+    path: {
+      /** The Revision's full digest. */
+      digest: Digest;
+    };
+    query: {
+      /** The Environment whose record of the Revision is meant; the newest record by default. */
+      environment?: string;
+      /** Where the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+      /** Only the resources of this kind, such as Route. */
+      kind?: string;
+    };
+    answer: ResourcePage;
+  };
+  /** One Bundle resource in a Revision. */
+  "revisions.resources.get": {
+    path: {
+      /** The Revision's full digest. */
+      digest: Digest;
+      kind: string;
+      name: string;
+    };
+    query: {
+      /** The Environment whose record of the Revision is meant; the newest record by default. */
+      environment?: string;
+    };
+    answer: Resource;
   };
   /**
    * Commit an edit of an Environment's Bundle, its user as the author, and push it to a branch of
@@ -1268,6 +1952,138 @@ export interface OperationTypes {
    */
   "sources.list": {
     answer: Sources;
+  };
+  /**
+   * The promotions, newest first, both of Revisions and of definition changes that wait for an
+   * approval.
+   */
+  "promotions.list": {
+    query: {
+      /** Where the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+      /** Only those of this Environment. */
+      environment?: string;
+      state?: PromotionState;
+    };
+    answer: PromotionPage;
+  };
+  /**
+   * One promotion, with what its Revision changes in each Cluster while it waits for an approval.
+   */
+  "promotions.get": {
+    path: {
+      id: string;
+    };
+    answer: PromotionDetail;
+  };
+  /** Approve a promotion, once for every Cluster of its Environment. */
+  "promotions.approve": {
+    path: {
+      id: string;
+    };
+    body: PromotionApproval;
+    answer: Promotion;
+  };
+  /** Reject a promotion that did not start. */
+  "promotions.reject": {
+    path: {
+      id: string;
+    };
+    body: PromotionRejection;
+    answer: Promotion;
+  };
+  /**
+   * Run a stopped promotion again in the Clusters it did not complete; the user who asks may not
+   * approve it.
+   */
+  "promotions.retry": {
+    path: {
+      id: string;
+    };
+    answer: Promotion;
+  };
+  /** The Rollouts, newest first. */
+  "rollouts.list": {
+    query: {
+      /** Where the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+      /** Only those of this Cluster. */
+      cluster?: string;
+      /** Only those of this Environment. */
+      environment?: string;
+      state?: RolloutState;
+    };
+    answer: RolloutPage;
+  };
+  /** Return a Cluster to a Revision that was complete there before. */
+  "rollouts.start": {
+    body: RolloutRequest;
+    answer: Rollout;
+  };
+  /**
+   * Where one Rollout stands, with its batches and gates and the Nodes that keep it from going on.
+   */
+  "rollouts.get": {
+    path: {
+      id: string;
+    };
+    answer: RolloutDetail;
+  };
+  /** Pause a Rollout before its next batch. */
+  "rollouts.pause": {
+    path: {
+      id: string;
+    };
+    answer: Rollout;
+  };
+  /**
+   * Resume a paused Rollout, past the gate that paused it, or have one that waits for its Cluster's
+   * Nodes go on with those connected.
+   */
+  "rollouts.resume": {
+    path: {
+      id: string;
+    };
+    answer: Rollout;
+  };
+  /** Deliver a Rollout's previous Revision to every Node again. */
+  "rollouts.rollback": {
+    path: {
+      id: string;
+    };
+    answer: Rollout;
+  };
+  /** Release a held revert. */
+  "rollouts.approve": {
+    path: {
+      id: string;
+    };
+    body: RolloutApproval;
+    answer: Rollout;
+  };
+  /** Discard a revert that dispatched nothing yet, held or not, with its record. */
+  "rollouts.reject": {
+    path: {
+      id: string;
+    };
+    body: RolloutRejection;
+    answer?: never;
+  };
+  /** What differs between what runs and what its sources say, critical first. */
+  "drift.list": {
+    query: {
+      /** Where the page starts, from the previous page's next. */
+      cursor?: string;
+      limit?: number;
+    };
+    answer: DriftPage;
+  };
+  /** Send a Node its assignment again, or quarantine it. */
+  "drift.act": {
+    body: DriftRequest;
+    answer?: never;
   };
 }
 
@@ -1564,10 +2380,90 @@ export const operations: Readonly<Record<OperationName, Operation>> = {
     stepUp: true,
     public: false,
   },
+  "environments.list": {
+    method: "GET",
+    path: "/api/v1/environments",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "environments.get": {
+    method: "GET",
+    path: "/api/v1/environments/{name}",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "clusters.list": {
+    method: "GET",
+    path: "/api/v1/clusters",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "clusters.get": {
+    method: "GET",
+    path: "/api/v1/clusters/{name}",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "revisions.list": {
+    method: "GET",
+    path: "/api/v1/revisions",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
   "revisions.push": {
     method: "POST",
     path: "/api/v1/revisions",
     role: "editor",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "revisions.get": {
+    method: "GET",
+    path: "/api/v1/revisions/{digest}",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "revisions.content": {
+    method: "GET",
+    path: "/api/v1/revisions/{digest}/content",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "revisions.diff": {
+    method: "GET",
+    path: "/api/v1/revisions/{digest}/diff",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "revisions.resources.list": {
+    method: "GET",
+    path: "/api/v1/revisions/{digest}/resources",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "revisions.resources.get": {
+    method: "GET",
+    path: "/api/v1/revisions/{digest}/resources/{kind}/{name}",
+    role: "viewer",
     scoped: true,
     stepUp: false,
     public: false,
@@ -1618,6 +2514,126 @@ export const operations: Readonly<Record<OperationName, Operation>> = {
     path: "/api/v1/sources",
     role: "viewer",
     scoped: false,
+    stepUp: false,
+    public: false,
+  },
+  "promotions.list": {
+    method: "GET",
+    path: "/api/v1/promotions",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "promotions.get": {
+    method: "GET",
+    path: "/api/v1/promotions/{id}",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "promotions.approve": {
+    method: "POST",
+    path: "/api/v1/promotions/{id}/approve",
+    role: "approver",
+    scoped: true,
+    stepUp: true,
+    public: false,
+  },
+  "promotions.reject": {
+    method: "POST",
+    path: "/api/v1/promotions/{id}/reject",
+    role: "approver",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "promotions.retry": {
+    method: "POST",
+    path: "/api/v1/promotions/{id}/retry",
+    role: "operator",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "rollouts.list": {
+    method: "GET",
+    path: "/api/v1/rollouts",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "rollouts.start": {
+    method: "POST",
+    path: "/api/v1/rollouts",
+    role: "operator",
+    scoped: true,
+    stepUp: true,
+    public: false,
+  },
+  "rollouts.get": {
+    method: "GET",
+    path: "/api/v1/rollouts/{id}",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "rollouts.pause": {
+    method: "POST",
+    path: "/api/v1/rollouts/{id}/pause",
+    role: "operator",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "rollouts.resume": {
+    method: "POST",
+    path: "/api/v1/rollouts/{id}/resume",
+    role: "operator",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "rollouts.rollback": {
+    method: "POST",
+    path: "/api/v1/rollouts/{id}/rollback",
+    role: "operator",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "rollouts.approve": {
+    method: "POST",
+    path: "/api/v1/rollouts/{id}/approve",
+    role: "approver",
+    scoped: true,
+    stepUp: true,
+    public: false,
+  },
+  "rollouts.reject": {
+    method: "POST",
+    path: "/api/v1/rollouts/{id}/reject",
+    role: "operator",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "drift.list": {
+    method: "GET",
+    path: "/api/v1/drift",
+    role: "viewer",
+    scoped: true,
+    stepUp: false,
+    public: false,
+  },
+  "drift.act": {
+    method: "POST",
+    path: "/api/v1/drift",
+    role: "operator",
+    scoped: true,
     stepUp: false,
     public: false,
   },

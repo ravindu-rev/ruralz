@@ -841,7 +841,7 @@ Resources are `environments` and `clusters` (read only), `sources` (read only: t
 | `GET /api/v1/revocations/{entryId}` | One entry; its ID is its Cluster and sequence joined by a dot, such as `prod-eu.1799056830001`, and stays the same when the feed is signed anew | `security-admin` |
 | `DELETE /api/v1/revocations/{entryId}` | Removes a `kid` entry only; other entries expire or are collected, and naming one is `RZ-CP-025` | `security-admin` with step-up; audited as `credential.revoked` |
 | `POST /api/v1/rollouts/{id}/approve` | Releases a revert held by `RZ-CP-006` ([Rolling back in three steps](#rolling-back-in-three-steps)) | `approver` with step-up; audited |
-| `POST /api/v1/rollouts/{id}/reject` | Discards a held revert | `operator`; audited |
+| `POST /api/v1/rollouts/{id}/reject` | Discards a revert that dispatched nothing yet, held or not | `operator`; audited |
 | `DELETE /api/v1/replicas/{serverId}` | Removes a voter ([Removing a voter](#removing-a-voter)) | `admin` with step-up, or the replacement Job's scoped API token; audited |
 | `POST /api/v1/replicas/{serverId}/transfer` | Moves leadership off that replica ([Leadership transfer](#leadership-transfer)) | `admin`; audited |
 | `GET /api/v1/control-store` | Control Store version, reported binary versions and snapshots, soak start, timed finalize; the restore hold with each Cluster's adopted digests; the [restore](#backup-restore-and-postgres) and the retired deployments | `admin` |
@@ -878,6 +878,22 @@ The operation registry names every operation `<resource>.<verb>`: the `operation
 | `revocations.create`, `revocations.delete` | `POST /api/v1/revocations`, `DELETE /api/v1/revocations/{entryId}` | `security-admin` | Yes | Leader |
 | `backup.list` | `GET /api/v1/backup` | `admin` | No | Local |
 | `backup.create`, `backup.revocation-list` | `POST /api/v1/backup`, `GET /api/v1/backup/revocation-list` | `admin` | No | Leader |
+| `environments.list`, `environments.get` | `GET /api/v1/environments`, `/api/v1/environments/{name}` | `viewer` | No | Local |
+| `clusters.list`, `clusters.get` | `GET /api/v1/clusters`, `/api/v1/clusters/{name}` | `viewer` | No | Leader |
+| `revisions.list`, `revisions.get`, `revisions.content`, `revisions.diff` | `GET /api/v1/revisions`, `/api/v1/revisions/{digest}`, its `/content` and its `/diff` | `viewer` | No | Local |
+| `revisions.resources.list`, `revisions.resources.get` | `GET /api/v1/revisions/{digest}/resources`, `/api/v1/revisions/{digest}/resources/{kind}/{name}` | `viewer` | No | Local |
+| `promotions.list` | `GET /api/v1/promotions` | `viewer` | No | Local |
+| `promotions.get` | `GET /api/v1/promotions/{id}` | `viewer` | No | Leader |
+| `promotions.approve` | `POST /api/v1/promotions/{id}/approve` | `approver` | Yes | Leader |
+| `promotions.reject` | `POST /api/v1/promotions/{id}/reject` | `approver` | No | Leader |
+| `promotions.retry` | `POST /api/v1/promotions/{id}/retry` | `operator` | No | Leader |
+| `rollouts.list` | `GET /api/v1/rollouts` | `viewer` | No | Local |
+| `rollouts.get` | `GET /api/v1/rollouts/{id}` | `viewer` | No | Leader |
+| `rollouts.start` | `POST /api/v1/rollouts` | `operator` | Yes | Leader |
+| `rollouts.pause`, `rollouts.resume`, `rollouts.rollback`, `rollouts.reject` | `POST /api/v1/rollouts/{id}/pause`, `/resume`, `/rollback`, `/reject` | `operator` | No | Leader |
+| `rollouts.approve` | `POST /api/v1/rollouts/{id}/approve` | `approver` | Yes | Leader |
+| `drift.list` | `GET /api/v1/drift` | `viewer` | No | Leader |
+| `drift.act` | `POST /api/v1/drift` | `operator` | No | Leader |
 | `trust.get` | `GET /api/v1/trust` | `viewer` | No | Leader |
 | `trust.rotate` | `POST /api/v1/trust/rotate` | `admin` | No | Leader |
 | `trust.anchor-sets.create`, `trust.root-links.create` | `POST /api/v1/trust/anchor-sets`, `POST /api/v1/trust/root-links` | `security-admin` | Yes | Leader |
@@ -890,7 +906,7 @@ The operation registry names every operation `<resource>.<verb>`: the `operation
 | `changes.create` | `POST /api/v1/changes` | `editor` | No | Leader |
 | `revisions.push` | `POST /api/v1/revisions` | `editor` | No | Leader |
 
-An operation on an Environment, a Cluster or what belongs to one is scoped: a role bound to that Environment, to that Cluster or globally grants it, an Environment's binding covers its Clusters, and a list answers only what the caller's roles cover. Every other operation needs its role globally. Naming a Cluster that does not exist in an operation on `revocations` is 404 for a role bound globally; every other role gets the `RZ-CP-007` of a Cluster it does not cover. A problem document's status follows its code: 400 for `RZ-CP-025`, or 404 when what the request names does not exist and 409 when what it creates exists or has no room; 401 for `RZ-CP-026` and `RZ-CP-018`; 403 for `RZ-CP-007`; 409 when the current state refuses the request (`RZ-CP-005`, `RZ-CP-006`, `RZ-CP-008`, `RZ-CP-009`, `RZ-CP-012`, `RZ-CP-016`, `RZ-CP-017`, `RZ-CP-019`, `RZ-CP-021`, `RZ-CP-022` and `RZ-CP-023`); 422 for refused content, `RZ-CP-024` and `RZ-CFG` codes, with the `diagnostics` of `ruralz bundle validate --format json`; 502 for `RZ-CP-011`; 503 for `RZ-CP-004`, `RZ-CP-010` with `Retry-After`, `RZ-CP-013`, `RZ-CP-014` and `RZ-CP-020`; and 500 otherwise.
+An operation on an Environment, a Cluster or what belongs to one is scoped: a role bound to that Environment, to that Cluster or globally grants it, an Environment's binding covers its Clusters, and a list answers only what the caller's roles cover. A promotion of definitions is one decision, so reading or deciding it takes the role for every Environment and Cluster it changes, a Cluster that moves in both Environments. Every other operation needs its role globally. Naming an Environment or a Cluster that does not exist is 404 for a role bound globally; every other role gets the `RZ-CP-007` of one it does not cover. A problem document's status follows its code: 400 for `RZ-CP-025`, or 404 when what the request names does not exist and 409 when what it creates exists or has no room; 401 for `RZ-CP-026` and `RZ-CP-018`; 403 for `RZ-CP-007`; 409 when the current state refuses the request (`RZ-CP-005`, `RZ-CP-006`, `RZ-CP-008`, `RZ-CP-009`, `RZ-CP-012`, `RZ-CP-016`, `RZ-CP-017`, `RZ-CP-019`, `RZ-CP-021`, `RZ-CP-022` and `RZ-CP-023`); 422 for refused content, `RZ-CP-024` and `RZ-CFG` codes, with the `diagnostics` of `ruralz bundle validate --format json`; 502 for `RZ-CP-011`; 503 for `RZ-CP-004`, `RZ-CP-010` with `Retry-After`, `RZ-CP-013`, `RZ-CP-014` and `RZ-CP-020`; and 500 otherwise.
 
 A request's body holds at most 1 MiB, 96 MiB for `revisions.push`, 8 MiB for `changes.*` and 25 MiB for `hooks.git`, the most GitHub sends (target) ([source](https://docs.github.com/en/webhooks/webhook-events-and-payloads#payload-cap)), and arrives within 2 minutes (target); a longer one is 413 and a later one 400, both `RZ-CP-025`. The leader holds at most 192 MiB of bodies with source files at a time (target) and answers one that does not fit `RZ-CP-010`.
 
@@ -926,6 +942,24 @@ Ports: 8090 REST API, Ruralz Console and webhooks; 8091 Control Stream and [Plug
 | RZ-CP-024 | Anchor set or root link refused: its signature, order or content |
 | RZ-CP-025 | Invalid REST request: malformed JSON, an unknown field or a bad parameter (400) |
 | RZ-CP-026 | REST authentication failed: no, an invalid or an expired credential, or a locked sign-in (401) |
+
+### Fleet resources
+
+What the REST API answers about Environments, Clusters, Revisions, promotions, Rollouts and Drift, Planned (M2). A list holds up to `limit` items, 1 to 1,000 and 100 by default (target), after the `cursor` that the previous page's `next` gives; the last page has no `next`. Environments and Clusters come by name, Drift critical first and everything else newest first.
+
+| Resource | An answer holds | Parameters of the list |
+|---|---|---|
+| `environments` | The spec in force and the change it came with; the newest Revision; the promoted Revision of each Cluster, in the order a promotion takes them, and `mixed` while they differ; the [conditions](02-configuration-model.md#status-conditions-in-the-crd-path) of the newest change; the promotions that did not end, and the last one when it stopped. One Environment adds its builds, newest first, the newest with its diagnostics | None |
+| `clusters` | The spec in force and the change it came with; the Rollout strategy in effect; the promoted and the assigned Revision and, during a Rollout, the one the waiting batches keep; the published Node count, missing while withheld; how many Nodes are connected and what they run; the Rollout under way. One Cluster adds the Revisions a Rollout may return it to. Its history is `GET /api/v1/rollouts?cluster=NAME` | `environment` |
+| `revisions` | The source, signing key, size and schema levels; the impact classes of its diff from the Environment's Revision before it and whether that diff grants a Capability; the artifacts it names and who signed them; whether a Cluster uses it and whether it is tombstoned; its conditions. One Revision adds the Environments that recorded it | `environment`; `digestPrefix`, 12 hexadecimal digits, which answers at most two Revisions, each once |
+| `promotions` | The Revision or the definition changes with the gates they relax; the source with its authors; the state and why; how many approvers it needs, who approved and who asked for a retry. One that awaits approval adds what its Revision changes in each Cluster | `environment`, `state` |
+| `rollouts` | The Revision and the one it replaced; the state and why; the plan's size and progress; a revert's approvals. One Rollout adds its batches with their ACKs, gate windows and counters, every gate's result with the external values, what it waits for, what a held revert changes, and the Nodes that refused the Revision, lag, are quarantined or did not answer, at most 1,000 (target), and how many there are | `cluster`, `environment`, `state` |
+| `drift` | Each difference with its severity, its Node or replica, what runs and what should, its age and whether the Node is quarantined; also replicas that apply another process configuration than the leader | None |
+
+- Several Environments may record one digest. `environment` says whose record a single Revision means, its newest record by default. `/content` answers the exact `ruralz.canonical.v1` bytes, `/diff` the `ruralz.diff.v1` diff from the Environment's Revision before it, or from the digest in `from` as `fromEnvironment` recorded it, and `/resources` the Bundle resources in canonical form with their conditions, by kind and name, of one `kind` when it is given.
+- Approving and rejecting name the `digest` that the user was shown, so nobody decides on a Revision they did not see (`RZ-CP-008`); a promotion of definitions has none.
+- `POST /api/v1/rollouts` takes a `cluster` and a `digest`. A revert that `RZ-CP-006` holds is recorded all the same, and the problem document names it in `rollout`.
+- `POST /api/v1/drift` takes a `nodeId` and an `action`: `redeliver` sends the assignment again as a `Snapshot`, which ends a quarantine, and `quarantine`, with an optional `reason`, holds the Node back until the Cluster's next assignment or a re-delivery.
 
 ## Audit and security
 

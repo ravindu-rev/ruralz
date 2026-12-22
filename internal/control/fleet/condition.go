@@ -6,6 +6,8 @@ package fleet
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 )
@@ -52,6 +54,9 @@ const (
 	ReasonRolloutPaused       = "RolloutPaused"
 	ReasonRolledBack          = "RolledBack"
 	ReasonRolloutFailed       = "RolloutFailed"
+	// ReasonNodeNack is a Rollout that is paused, reverting or ended because
+	// a Node refused the Revision, which reproduces from it.
+	ReasonNodeNack = "NodeNack"
 )
 
 // The RZ-CFG codes whose findings are not simply an invalid spec.
@@ -120,56 +125,118 @@ func (c *Condition) fail(reason, message string) {
 // whose newest Rollout of the Revision is not complete says why it does not
 // hold.
 func Programmed(v controlstore.View, environment string, d controlstore.Digest) (Condition, error) {
-	c := holds(ConditionProgrammed)
-	clusters, err := ClustersOf(v, environment)
+	p, err := NewProgramming(v)
 	if err != nil {
-		return c, err
+		return holds(ConditionProgrammed), err
 	}
+	return p.Of(environment, d)
+}
+
+// Programming answers the Programmed conditions of many Revisions from one
+// read of the Clusters, and of each Cluster's Rollouts. It is valid as long
+// as the view it was made of, and for one goroutine.
+type Programming struct {
+	v        controlstore.View
+	clusters map[string][]string
+	rollouts map[string][]Rollout
+}
+
+// NewProgramming reads the Clusters.
+func NewProgramming(v controlstore.View) (*Programming, error) {
+	all, err := List[Cluster](v, BucketClusters, "")
+	if err != nil {
+		return nil, err
+	}
+	p := &Programming{v: v, clusters: map[string][]string{}, rollouts: map[string][]Rollout{}}
+	for _, c := range all {
+		p.clusters[c.Spec.Environment] = append(p.clusters[c.Spec.Environment], c.Name)
+	}
+	return p, nil
+}
+
+// Of returns the Programmed condition of a Revision of an Environment, as
+// Programmed says.
+func (p *Programming) Of(environment string, d controlstore.Digest) (Condition, error) {
+	clusters := p.clusters[environment]
 	if len(clusters) == 0 {
+		c := holds(ConditionProgrammed)
 		c.fail(ReasonRolloutPending, "Environment "+environment+" has no Cluster")
 		return c, nil
 	}
-	for _, cl := range clusters {
-		all, err := Rollouts(v, cl.Name)
-		if err != nil {
+	for _, cluster := range clusters {
+		if c, err := p.In(cluster, d); err != nil || c.Status != ConditionTrue {
 			return c, err
 		}
-		state := RolloutPending
-		for _, r := range all {
-			if r.Digest == d {
-				state = r.State
-				break
-			}
-		}
-		if state == RolloutComplete {
-			continue
-		}
-		reason := ReasonRolloutPending
-		switch state {
-		case RolloutPaused:
-			reason = ReasonRolloutPaused
-		case RolloutRolledBack:
-			reason = ReasonRolledBack
-		case RolloutFailed:
-			reason = ReasonRolloutFailed
-		case RolloutPending, RolloutCanary, RolloutProgressing, RolloutComplete:
-		}
-		c.fail(reason, "the Rollout to Cluster "+cl.Name+" is "+string(state))
-		return c, nil
 	}
+	return holds(ConditionProgrammed), nil
+}
+
+// In returns the Programmed condition of a Revision in one Cluster: whether
+// its newest Rollout there is complete.
+func (p *Programming) In(cluster string, d controlstore.Digest) (Condition, error) {
+	c := holds(ConditionProgrammed)
+	all, read := p.rollouts[cluster]
+	if !read {
+		var err error
+		if all, err = Rollouts(p.v, cluster); err != nil {
+			return c, err
+		}
+		p.rollouts[cluster] = all
+	}
+	newest := Rollout{State: RolloutPending}
+	if i := slices.IndexFunc(all, func(r Rollout) bool { return r.Digest == d }); i >= 0 {
+		newest = all[i]
+	}
+	reason, stopped := ReasonRolloutPending, newest.Revert != nil
+	switch newest.State {
+	case RolloutComplete:
+		return c, nil
+	case RolloutPaused:
+		reason, stopped = ReasonRolloutPaused, true
+	case RolloutRolledBack:
+		reason, stopped = ReasonRolledBack, true
+	case RolloutFailed:
+		reason, stopped = ReasonRolloutFailed, true
+	case RolloutPending, RolloutCanary, RolloutProgressing:
+	}
+	message := "the Rollout to Cluster " + cluster + " is " + string(newest.State)
+	// A record names a NACK by its code, and any other cause by none or by
+	// one of Ruralz Control's own.
+	if stopped && newest.Code != "" && !strings.HasPrefix(newest.Code, "RZ-CP-") {
+		reason, message = ReasonNodeNack, message+": "+newest.Reason
+	}
+	c.fail(reason, message)
 	return c, nil
+}
+
+// Rollouts returns a Cluster's Rollouts, newest first, read once.
+func (p *Programming) Rollouts(cluster string) ([]Rollout, error) {
+	if _, err := p.In(cluster, controlstore.Digest{}); err != nil {
+		return nil, err
+	}
+	return p.rollouts[cluster], nil
 }
 
 // Conditions returns the conditions of the change a build is of: Accepted
 // and ResolvedRefs from its findings, and Programmed, which a failed build
 // has no Revision for.
 func Conditions(v controlstore.View, b Build) ([]Condition, error) {
+	p, err := NewProgramming(v)
+	if err != nil {
+		return nil, err
+	}
+	return p.Conditions(b)
+}
+
+// Conditions returns the conditions of the change a build is of, as
+// Conditions says.
+func (p *Programming) Conditions(b Build) ([]Condition, error) {
 	out, err := SpecConditions(b.Diagnostics, nil)
 	if err != nil {
 		return nil, err
 	}
 	if b.Succeeded() {
-		c, err := Programmed(v, b.Environment, b.Digest)
+		c, err := p.Of(b.Environment, b.Digest)
 		return append(out, c), err
 	}
 	c := holds(ConditionProgrammed)

@@ -1172,7 +1172,7 @@ Related objects reach Kubernetes admission in any order, so admission enforces o
 |---|---|---|
 | `Accepted` | Schema and semantic checks pass | `InvalidSpec`, `GuardrailViolation` |
 | `ResolvedRefs` | Every reference resolves | `RefNotFound`, `PluginDigestMissing` |
-| `Programmed` | Its Revision's Rollout reached `complete` on every target Cluster | `RolloutPending` (`pending`, `canary` or `progressing`), `RolloutPaused` (`paused`), `RolledBack` (`rolled-back`), `RolloutFailed` (`failed`), `NodeNack` |
+| `Programmed` | Its Revision's Rollout reached `complete` on every target Cluster | `RolloutPending` (`pending`, `canary` or `progressing`), `RolloutPaused` (`paused`), `RolledBack` (`rolled-back`), `RolloutFailed` (`failed`); `NodeNack` in place of the last three, and while the Rollout reverts, when a Node's refusal that reproduces from the Revision caused it |
 
 A failing object blocks the namespace's Revision and Nodes keep the previous one; the REST API exposes the same conditions for Git sources.
 

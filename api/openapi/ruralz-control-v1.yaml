@@ -21,9 +21,14 @@ tags:
   - name: backup
   - name: trust
   - name: revocations
+  - name: environments
+  - name: clusters
   - name: revisions
   - name: changes
   - name: sources
+  - name: promotions
+  - name: rollouts
+  - name: drift
 paths:
   /api/v1/openapi.yaml:
     get:
@@ -784,7 +789,121 @@ paths:
           description: Removed.
         default:
           $ref: "#/components/responses/Problem"
+  /api/v1/environments:
+    get:
+      operationId: environments.list
+      tags: [environments]
+      summary: The Environments in force by name, with where their Clusters stand and the promotions under way.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/NameCursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of Environments, those the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/environments/{name}:
+    get:
+      operationId: environments.get
+      tags: [environments]
+      summary: One Environment with its builds, newest first.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The Environment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/clusters:
+    get:
+      operationId: clusters.list
+      tags: [clusters]
+      summary: The Clusters in force by name, with what their Nodes are assigned and run.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/NameCursor"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/OfEnvironment"
+      responses:
+        "200":
+          description: A page of Clusters, those the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/clusters/{name}:
+    get:
+      operationId: clusters.get
+      tags: [clusters]
+      summary: One Cluster with the Revisions a Rollout may return it to.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The Cluster.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterDetail"
+        default:
+          $ref: "#/components/responses/Problem"
   /api/v1/revisions:
+    get:
+      operationId: revisions.list
+      tags: [revisions]
+      summary: The recorded Revisions, newest first.
+      description: "With digestPrefix the answer has at most two Revisions, each once with its newest record, whatever limit says: rev-<12 hex> names the only one, and nothing when there are two."
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/OfEnvironment"
+        - name: digestPrefix
+          in: query
+          description: The first 12 hexadecimal digits of a digest, what follows rev- in a Revision's short name.
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{12}$"
+      responses:
+        "200":
+          description: A page of Revisions of the Environments the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevisionPage"
+        default:
+          $ref: "#/components/responses/Problem"
     post:
       operationId: revisions.push
       tags: [revisions]
@@ -807,6 +926,133 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PushedRevision"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}:
+    get:
+      operationId: revisions.get
+      tags: [revisions]
+      summary: One Revision as the Environment that recorded it last has it.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - $ref: "#/components/parameters/InEnvironment"
+      responses:
+        "200":
+          description: The Revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevisionDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}/content:
+    get:
+      operationId: revisions.content
+      tags: [revisions]
+      summary: A Revision's exact ruralz.canonical.v1 bytes, whose SHA-256 is its digest.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - $ref: "#/components/parameters/InEnvironment"
+      responses:
+        "200":
+          description: The content.
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}/diff:
+    get:
+      operationId: revisions.diff
+      tags: [revisions]
+      summary: The ruralz.diff.v1 diff to a Revision, from its Environment's Revision before it or from another one.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - $ref: "#/components/parameters/InEnvironment"
+        - name: from
+          in: query
+          description: The digest of the Revision to compare with, in place of the one before.
+          schema:
+            $ref: "#/components/schemas/Digest"
+        - name: fromEnvironment
+          in: query
+          description: The Environment whose record of the from Revision is meant; the newest record by default.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The diff.
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}/resources:
+    get:
+      operationId: revisions.resources.list
+      tags: [revisions]
+      summary: The Bundle resources in a Revision by kind and name, each in its canonical form.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - $ref: "#/components/parameters/InEnvironment"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: kind
+          in: query
+          description: Only the resources of this kind, such as Route.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: A page of resources.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourcePage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}/resources/{kind}/{name}:
+    get:
+      operationId: revisions.resources.get
+      tags: [revisions]
+      summary: One Bundle resource in a Revision.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/InEnvironment"
+      responses:
+        "200":
+          description: The resource.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Resource"
         default:
           $ref: "#/components/responses/Problem"
   /api/v1/changes:
@@ -952,6 +1198,341 @@ paths:
                 $ref: "#/components/schemas/Sources"
         default:
           $ref: "#/components/responses/Problem"
+  /api/v1/promotions:
+    get:
+      operationId: promotions.list
+      tags: [promotions]
+      summary: The promotions, newest first, both of Revisions and of definition changes that wait for an approval.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/OfEnvironment"
+        - name: state
+          in: query
+          schema:
+            $ref: "#/components/schemas/PromotionState"
+      responses:
+        "200":
+          description: A page of the promotions the caller's roles cover. One of definitions needs the role for every Environment and Cluster it changes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PromotionPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions/{id}:
+    get:
+      operationId: promotions.get
+      tags: [promotions]
+      summary: One promotion, with what its Revision changes in each Cluster while it waits for an approval.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The promotion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PromotionDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions/{id}/approve:
+    post:
+      operationId: promotions.approve
+      tags: [promotions]
+      summary: Approve a promotion, once for every Cluster of its Environment.
+      description: "RZ-CP-007 refuses an approver who authored the change or asked for the retry, and RZ-CP-008 another digest than the promotion's and a promotion that awaits no approval. A second approval of one approver counts once."
+      x-ruralz-role: approver
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromotionApproval"
+      responses:
+        "200":
+          description: The promotion with the approval.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Promotion"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions/{id}/reject:
+    post:
+      operationId: promotions.reject
+      tags: [promotions]
+      summary: Reject a promotion that did not start.
+      x-ruralz-role: approver
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromotionRejection"
+      responses:
+        "200":
+          description: The rejected promotion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Promotion"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions/{id}/retry:
+    post:
+      operationId: promotions.retry
+      tags: [promotions]
+      summary: Run a stopped promotion again in the Clusters it did not complete; the user who asks may not approve it.
+      description: "RZ-CP-008 refuses one that is not stopped or that a newer promotion followed."
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The promotion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Promotion"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts:
+    get:
+      operationId: rollouts.list
+      tags: [rollouts]
+      summary: The Rollouts, newest first.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: cluster
+          in: query
+          description: Only those of this Cluster.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/OfEnvironment"
+        - name: state
+          in: query
+          schema:
+            $ref: "#/components/schemas/RolloutState"
+      responses:
+        "200":
+          description: A page of the Rollouts of Clusters the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RolloutPage"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: rollouts.start
+      tags: [rollouts]
+      summary: Return a Cluster to a Revision that was complete there before.
+      description: "RZ-CP-006 records the Rollout and holds it for an approval, with its ID in the problem document's rollout. RZ-CP-016 refuses a Revision of another Environment, RZ-CP-017 one that is not among the Cluster's rollback targets, RZ-CP-023 a tombstoned one, RZ-CP-008 the one the Cluster serves already and any while a restore hold is in force, RZ-CP-009 a Cluster with an active Rollout, and RZ-CFG-024 a Revision a Node cannot serve."
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RolloutRequest"
+      responses:
+        "201":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}:
+    get:
+      operationId: rollouts.get
+      tags: [rollouts]
+      summary: Where one Rollout stands, with its batches and gates and the Nodes that keep it from going on.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RolloutDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/pause:
+    post:
+      operationId: rollouts.pause
+      tags: [rollouts]
+      summary: Pause a Rollout before its next batch.
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/resume:
+    post:
+      operationId: rollouts.resume
+      tags: [rollouts]
+      summary: Resume a paused Rollout, past the gate that paused it, or have one that waits for its Cluster's Nodes go on with those connected.
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/rollback:
+    post:
+      operationId: rollouts.rollback
+      tags: [rollouts]
+      summary: Deliver a Rollout's previous Revision to every Node again.
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/approve:
+    post:
+      operationId: rollouts.approve
+      tags: [rollouts]
+      summary: Release a held revert.
+      description: "RZ-CP-007 refuses the operator who started it and an author of its Revision's change, and RZ-CP-008 another digest than the Rollout's and a Rollout that awaits no approval. A second approval of one approver counts once."
+      x-ruralz-role: approver
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RolloutApproval"
+      responses:
+        "200":
+          description: The Rollout with the approval.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/reject:
+    post:
+      operationId: rollouts.reject
+      tags: [rollouts]
+      summary: Discard a revert that dispatched nothing yet, held or not, with its record.
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RolloutRejection"
+      responses:
+        "204":
+          description: Discarded.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/drift:
+    get:
+      operationId: drift.list
+      tags: [drift]
+      summary: What differs between what runs and what its sources say, critical first.
+      description: "An entry about a replica names no Environment and no Cluster, so it takes a global role to see."
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of the Drift the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriftPage"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: drift.act
+      tags: [drift]
+      summary: Send a Node its assignment again, or quarantine it.
+      description: "RZ-CP-008 refuses a revoked Node, one whose certificate a restore refuses and one of a Cluster without an assignment."
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DriftRequest"
+      responses:
+        "204":
+          description: Recorded.
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     session:
@@ -1019,6 +1600,51 @@ components:
       description: A commit of the tracked branch; its newest one by default.
       schema:
         $ref: "#/components/schemas/CommitID"
+    Cursor:
+      name: cursor
+      in: query
+      description: Where the page starts, from the previous page's next.
+      schema:
+        type: string
+    NameCursor:
+      name: cursor
+      in: query
+      description: The name after which the page starts, from the previous page's next.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 100
+    ID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    Digest:
+      name: digest
+      in: path
+      required: true
+      description: The Revision's full digest.
+      schema:
+        $ref: "#/components/schemas/Digest"
+    OfEnvironment:
+      name: environment
+      in: query
+      description: Only those of this Environment.
+      schema:
+        type: string
+    InEnvironment:
+      name: environment
+      in: query
+      description: The Environment whose record of the Revision is meant; the newest record by default.
+      schema:
+        type: string
   responses:
     Problem:
       description: An RFC 9457 problem document with an RZ-CP or RZ-CFG code.
@@ -1047,6 +1673,9 @@ components:
           description: True when the operation needs a fresh TOTP code in X-Ruralz-TOTP.
         diagnostics:
           $ref: "#/components/schemas/Diagnostics"
+        rollout:
+          type: string
+          description: The Rollout that RZ-CP-006 holds for an approval.
     Diagnostic:
       type: object
       description: One configuration finding.
@@ -2470,3 +3099,884 @@ components:
                 description: The first error's code of a change that applies nothing.
               diagnostics:
                 $ref: "#/components/schemas/Diagnostics"
+    Duration:
+      type: string
+      description: A length of time as a Bundle writes it, such as 30s or 10m.
+    SchemaLevels:
+      type: object
+      description: The lowest schema level that serves a Revision, by apiVersion.
+      additionalProperties:
+        type: integer
+    ImpactClass:
+      type: string
+      description: What a diff may change, as ruralz bundle diff names it.
+      enum: [ai, metadata, plugin, routing, security, traffic]
+    Impact:
+      type: object
+      description: What a diff changes.
+      required: [impacts, grantsCapability, unknown]
+      properties:
+        impacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImpactClass"
+        grantsCapability:
+          type: boolean
+          description: True when the diff grants a Plugin a Capability.
+        unknown:
+          type: boolean
+          description: True when the diff cannot be told, as one of the two Revisions fails the validation of the running version.
+    Condition:
+      type: object
+      description: A status condition, as the CRDs carry them.
+      required: [type, status, reason]
+      properties:
+        type:
+          type: string
+          enum: [Accepted, ResolvedRefs, Programmed]
+        status:
+          type: string
+          enum: ["True", "False"]
+        reason:
+          type: string
+          description: One word, the type itself for a condition that holds.
+        message:
+          type: string
+          description: What does not hold.
+    Approval:
+      type: object
+      required: [user, at]
+      properties:
+        user:
+          type: string
+        at:
+          type: string
+          format: date-time
+    EnvironmentSpec:
+      type: object
+      description: The spec of an Environment.
+      properties:
+        overlay:
+          type: string
+          description: The directory below overlays/; the Environment's name by default.
+        promotion:
+          type: object
+          required: [from]
+          properties:
+            from:
+              type: string
+              description: The Environment where a change completes first.
+            requireApproval:
+              type: boolean
+        variables:
+          type: object
+          additionalProperties:
+            type: string
+    ClusterSpec:
+      type: object
+      description: The spec of a Cluster.
+      required: [environment]
+      properties:
+        environment:
+          type: string
+        region:
+          type: string
+        rollout:
+          $ref: "#/components/schemas/ClusterRollout"
+    RolloutStrategy:
+      type: string
+      enum: [all-at-once, canary]
+    ClusterRollout:
+      type: object
+      description: How Revisions reach a Cluster.
+      properties:
+        strategy:
+          $ref: "#/components/schemas/RolloutStrategy"
+        canary:
+          type: object
+          properties:
+            percent:
+              type: integer
+            bake:
+              $ref: "#/components/schemas/Duration"
+        autoRollback:
+          type: boolean
+        gates:
+          type: array
+          items:
+            type: object
+            required: [name, prometheus, threshold, interval]
+            properties:
+              name:
+                type: string
+              prometheus:
+                type: object
+                required: [query]
+                properties:
+                  query:
+                    type: string
+              threshold:
+                type: object
+                description: Exactly one of max and min.
+                properties:
+                  max:
+                    type: number
+                  min:
+                    type: number
+              interval:
+                $ref: "#/components/schemas/Duration"
+    EnvironmentPage:
+      type: object
+      required: [environments]
+      properties:
+        environments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Environment"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Environment:
+      type: object
+      description: An Environment as it is defined and where its Clusters stand.
+      required: [name, spec, source, at, clusters, mixed, conditions, promotions]
+      properties:
+        name:
+          type: string
+        spec:
+          $ref: "#/components/schemas/EnvironmentSpec"
+        source:
+          description: The change its definition came with.
+          $ref: "#/components/schemas/Source"
+        at:
+          type: string
+          format: date-time
+          description: When the definition took effect.
+        revision:
+          description: The Revision recorded last, missing before the first.
+          $ref: "#/components/schemas/Digest"
+        clusters:
+          type: array
+          description: Its Clusters in the order a promotion takes them.
+          items:
+            type: object
+            required: [name]
+            properties:
+              name:
+                type: string
+              promoted:
+                description: The Revision of the Cluster's last complete Rollout, missing before the first.
+                $ref: "#/components/schemas/Digest"
+        mixed:
+          type: boolean
+          description: True while the promoted Revisions of its Clusters differ.
+        conditions:
+          type: array
+          description: The conditions of its newest change.
+          items:
+            $ref: "#/components/schemas/Condition"
+        promotions:
+          type: array
+          description: The promotions that did not end, and the last one when it stopped, newest first.
+          items:
+            $ref: "#/components/schemas/Promotion"
+    EnvironmentDetail:
+      allOf:
+        - $ref: "#/components/schemas/Environment"
+        - type: object
+          required: [builds]
+          properties:
+            builds:
+              type: array
+              description: The builds of its Bundle, newest first.
+              items:
+                type: object
+                required: [id, source, at, schemaLevels]
+                properties:
+                  id:
+                    type: string
+                  source:
+                    $ref: "#/components/schemas/Source"
+                  at:
+                    type: string
+                    format: date-time
+                  schemaLevels:
+                    $ref: "#/components/schemas/SchemaLevels"
+                  digest:
+                    description: The Revision it recorded, missing for a build that failed.
+                    $ref: "#/components/schemas/Digest"
+                  code:
+                    type: string
+                    description: The first error's code.
+                  retry:
+                    type: boolean
+                    description: True for a failure Ruralz Control tries again.
+                  diagnostics:
+                    description: The findings, on the newest build only.
+                    $ref: "#/components/schemas/Diagnostics"
+    ClusterPage:
+      type: object
+      required: [clusters]
+      properties:
+        clusters:
+          type: array
+          items:
+            $ref: "#/components/schemas/Cluster"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Cluster:
+      type: object
+      description: A Cluster as it is defined and what its Nodes run.
+      required: [name, environment, spec, source, at, strategy, connected, running]
+      properties:
+        name:
+          type: string
+        environment:
+          type: string
+        spec:
+          $ref: "#/components/schemas/ClusterSpec"
+        source:
+          description: The change its definition came with.
+          $ref: "#/components/schemas/Source"
+        at:
+          type: string
+          format: date-time
+          description: When the definition took effect.
+        strategy:
+          description: The Rollout strategy in effect.
+          $ref: "#/components/schemas/RolloutStrategy"
+        promoted:
+          description: The Revision of its last complete Rollout, missing before the first.
+          $ref: "#/components/schemas/Digest"
+        assigned:
+          description: The Revision its Nodes are assigned, missing for none.
+          $ref: "#/components/schemas/Digest"
+        base:
+          description: What the Nodes whose batch waits stay assigned while a Rollout is under way.
+          $ref: "#/components/schemas/Digest"
+        nodeCount:
+          type: integer
+          description: The published Node count, missing while Ruralz Control withholds it.
+        connected:
+          type: integer
+          description: How many Nodes hold a Control Stream.
+        running:
+          type: array
+          description: How many of the connected Nodes run each Revision, the most first.
+          items:
+            type: object
+            required: [nodes]
+            properties:
+              digest:
+                description: Missing for Nodes that run none.
+                $ref: "#/components/schemas/Digest"
+              nodes:
+                type: integer
+        rollout:
+          description: The Rollout under way.
+          $ref: "#/components/schemas/Rollout"
+    ClusterDetail:
+      allOf:
+        - $ref: "#/components/schemas/Cluster"
+        - type: object
+          required: [targets]
+          properties:
+            targets:
+              type: array
+              description: The Revisions that were complete in the Cluster last, newest first, to which a Rollout may return it.
+              items:
+                type: object
+                required: [digest, rollout, at, source, tombstoned]
+                properties:
+                  digest:
+                    $ref: "#/components/schemas/Digest"
+                  rollout:
+                    type: string
+                    description: The Rollout that completed it last.
+                  at:
+                    type: string
+                    format: date-time
+                  source:
+                    $ref: "#/components/schemas/Source"
+                  tombstoned:
+                    type: boolean
+                    description: True for a Revision that holds a revoked API key's hash, to which nothing returns.
+    RevisionPage:
+      type: object
+      required: [revisions]
+      properties:
+        revisions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Revision"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Revision:
+      type: object
+      description: A Revision as an Environment recorded it.
+      required: [environment, digest, id, recordedAt, source, bytes, schemaLevels, impacts, grantsCapability, artifacts, signatures, inUse, tombstoned, conditions]
+      properties:
+        environment:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+        id:
+          type: string
+          pattern: "^rev-[0-9a-f]{12}$"
+          description: The short name, rev- and the digest's first 12 hexadecimal digits.
+        recordedAt:
+          type: string
+          format: date-time
+        source:
+          $ref: "#/components/schemas/Source"
+        signingKeyId:
+          description: The online key that signed it, missing until Ruralz Control has.
+          $ref: "#/components/schemas/Fingerprint"
+        bytes:
+          type: integer
+          description: The length of its content.
+        schemaLevels:
+          $ref: "#/components/schemas/SchemaLevels"
+        impacts:
+          type: array
+          description: What its diff from the Environment's Revision before it may change.
+          items:
+            $ref: "#/components/schemas/ImpactClass"
+        grantsCapability:
+          type: boolean
+          description: True when that diff grants a Plugin a Capability.
+        artifacts:
+          type: array
+          description: The Plugin and policy artifacts it names, by digest.
+          items:
+            type: string
+        signatures:
+          type: array
+          description: Who signed those artifacts, as the online check found.
+          items:
+            type: object
+            required: [artifact]
+            properties:
+              artifact:
+                type: string
+              signers:
+                type: array
+                description: The issuer and subject of a keyless signature, or key and the key's fingerprint.
+                items:
+                  type: string
+              unverified:
+                type: string
+                description: Why no signature verified, which the mode warn lets pass.
+        inUse:
+          type: boolean
+          description: True while a Cluster's assignment or promotion names it.
+        tombstoned:
+          type: boolean
+          description: True for a Revision that holds a revoked API key's hash, to which nothing returns.
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+    RevisionDetail:
+      allOf:
+        - $ref: "#/components/schemas/Revision"
+        - type: object
+          required: [environments]
+          properties:
+            environments:
+              type: array
+              description: The Environments that recorded it, among those the caller's roles cover.
+              items:
+                type: string
+    ResourcePage:
+      type: object
+      required: [resources]
+      properties:
+        resources:
+          type: array
+          items:
+            $ref: "#/components/schemas/Resource"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Resource:
+      type: object
+      description: A Bundle resource in a Revision.
+      required: [resource, conditions]
+      properties:
+        resource:
+          type: object
+          description: The resource in its canonical form, with apiVersion, kind, metadata and spec.
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+    PromotionPage:
+      type: object
+      required: [promotions]
+      properties:
+        promotions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Promotion"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    PromotionState:
+      type: string
+      description: "awaiting-approval, queued and running lead to complete; stopped is one whose Rollout failed or went back, which a retry runs again; rejected and replaced end one that did not start."
+      enum: [awaiting-approval, queued, running, complete, stopped, rejected, replaced]
+    Promotion:
+      type: object
+      description: A Revision on its way through an Environment's Clusters, or definition changes that wait for an approval.
+      required: [id, kind, source, state, needs, approvals, at, updatedAt]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [revision, definitions]
+        environment:
+          type: string
+          description: Where a Revision is promoted.
+        digest:
+          description: The Revision.
+          $ref: "#/components/schemas/Digest"
+        changes:
+          type: array
+          description: The definitions that change.
+          items:
+            type: object
+            required: [kind, name, relaxes]
+            properties:
+              kind:
+                type: string
+                enum: [Environment, Cluster]
+              name:
+                type: string
+              environment:
+                description: The new spec of an Environment.
+                $ref: "#/components/schemas/EnvironmentSpec"
+              cluster:
+                description: The new spec of a Cluster.
+                $ref: "#/components/schemas/ClusterSpec"
+              deleted:
+                type: boolean
+              relaxes:
+                type: array
+                description: The gates that the change relaxes, by field.
+                items:
+                  type: string
+        source:
+          $ref: "#/components/schemas/Source"
+        state:
+          $ref: "#/components/schemas/PromotionState"
+        reason:
+          type: string
+          description: Why it is not complete.
+        needs:
+          type: integer
+          description: How many distinct approvers it needs, 0 for none.
+        approvals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Approval"
+        requestedBy:
+          type: string
+          description: The operator who retried it last, who may not approve it.
+        at:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          description: When its first Rollout started.
+    PromotionDetail:
+      allOf:
+        - $ref: "#/components/schemas/Promotion"
+        - type: object
+          properties:
+            impact:
+              type: array
+              description: What the Revision changes in each Cluster, while the promotion awaits an approval.
+              items:
+                allOf:
+                  - type: object
+                    required: [cluster]
+                    properties:
+                      cluster:
+                        type: string
+                      from:
+                        description: The Revision it replaces, missing for the Cluster's first.
+                        $ref: "#/components/schemas/Digest"
+                  - $ref: "#/components/schemas/Impact"
+    PromotionApproval:
+      type: object
+      additionalProperties: false
+      properties:
+        digest:
+          description: The Revision the approver was shown; missing for definitions, which deliver none.
+          $ref: "#/components/schemas/Digest"
+    PromotionRejection:
+      type: object
+      additionalProperties: false
+      properties:
+        digest:
+          description: The Revision the approver was shown; missing for definitions, which deliver none.
+          $ref: "#/components/schemas/Digest"
+        reason:
+          type: string
+    RolloutPage:
+      type: object
+      required: [rollouts]
+      properties:
+        rollouts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Rollout"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    RolloutState:
+      type: string
+      enum: [pending, canary, progressing, paused, complete, rolled-back, failed]
+    Rollout:
+      type: object
+      description: The delivery of a Revision to a Cluster's Nodes.
+      required: [id, cluster, environment, digest, source, state, strategy, at, updatedAt, nodes, batches, dispatched]
+      properties:
+        id:
+          type: string
+        cluster:
+          type: string
+        environment:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+        previous:
+          description: What a rollback delivers again, missing for the Cluster's first Rollout.
+          $ref: "#/components/schemas/Digest"
+        promotion:
+          type: string
+          description: The promotion it belongs to.
+        startedBy:
+          type: string
+          description: The operator who started it as a revert.
+        source:
+          $ref: "#/components/schemas/Source"
+        state:
+          $ref: "#/components/schemas/RolloutState"
+        strategy:
+          $ref: "#/components/schemas/RolloutStrategy"
+        at:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          description: When its first batch was dispatched.
+        nodes:
+          type: integer
+          description: How many Nodes its plan has, 0 before it has one.
+        batches:
+          type: integer
+          description: How many batches its plan has, 0 before it has one.
+        dispatched:
+          type: integer
+          description: How many batches receive the Revision.
+        pausedFrom:
+          description: The state a paused Rollout returns to.
+          $ref: "#/components/schemas/RolloutState"
+        pausedBy:
+          type: string
+          description: The operator who paused it, missing when Ruralz Control did.
+        code:
+          type: string
+          description: The code of what paused, reverted or failed it.
+        reason:
+          type: string
+        revert:
+          type: object
+          description: The return to the previous Revision, under way or done; the state stays until it ends in rolled-back or failed.
+          required: [at]
+          properties:
+            at:
+              type: string
+              format: date-time
+            by:
+              type: string
+              description: The operator who asked for it, missing when a gate did.
+            seq:
+              type: integer
+              description: The assignment sequence that delivers the previous Revision, missing before.
+            deliveredAt:
+              type: string
+              format: date-time
+        held:
+          type: object
+          description: The approval that a revert waits for, or got.
+          required: [reasons, needs]
+          properties:
+            reasons:
+              type: array
+              items:
+                type: string
+                enum: [older-target, security-impact, capability-grant, unknown-impact]
+            needs:
+              type: integer
+              description: How many distinct approvers release it.
+            approvals:
+              type: array
+              items:
+                $ref: "#/components/schemas/Approval"
+    RolloutDetail:
+      allOf:
+        - $ref: "#/components/schemas/Rollout"
+        - type: object
+          required: [baseline, plan, gates, outstanding, outstandingCount]
+          properties:
+            spec:
+              description: The Cluster's spec.rollout as the Rollout follows it, missing for the defaults.
+              $ref: "#/components/schemas/ClusterRollout"
+            baseline:
+              type: object
+              description: The 5xx rate that its gates compare with.
+              required: [requests, serverErrors]
+              properties:
+                requests:
+                  type: integer
+                serverErrors:
+                  type: integer
+                from:
+                  type: string
+                  description: The Nodes on the previous Revision, or the Cluster's minutes before the Rollout.
+                  enum: [previous-revision, recent]
+            plan:
+              type: array
+              description: The batches, in order.
+              items:
+                type: object
+                required: [nodes, dispatched, acked, waiting, lagging, requests, serverErrors, rejections]
+                properties:
+                  nodes:
+                    type: integer
+                  dispatched:
+                    type: boolean
+                  acked:
+                    type: integer
+                  waiting:
+                    type: integer
+                  lagging:
+                    type: integer
+                  requests:
+                    type: integer
+                    description: What its Nodes served with the Revision.
+                  serverErrors:
+                    type: integer
+                  rejections:
+                    type: integer
+                  gateEndsAt:
+                    type: string
+                    format: date-time
+                    description: When its gate window ends, missing while none is open.
+            gates:
+              type: array
+              description: What its gates decided, in order.
+              items:
+                type: object
+                required: [batch, outcome, at, requests, serverErrors, rejections]
+                properties:
+                  batch:
+                    type: integer
+                    description: The batch, counted from 0.
+                  outcome:
+                    type: string
+                    enum: [passed, thin, failed, no-value, waived]
+                  reason:
+                    type: string
+                  at:
+                    type: string
+                    format: date-time
+                  requests:
+                    type: integer
+                  serverErrors:
+                    type: integer
+                  rejections:
+                    type: integer
+                  external:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/GateValue"
+            waitsFor:
+              type: object
+              description: What holds an active Rollout, missing when nothing does.
+              required: [external]
+              properties:
+                code:
+                  type: string
+                reason:
+                  type: string
+                external:
+                  type: array
+                  description: The last values of its external gates in the open gate window.
+                  items:
+                    $ref: "#/components/schemas/GateValue"
+            impact:
+              description: What a held revert changes.
+              $ref: "#/components/schemas/Impact"
+            outstanding:
+              type: array
+              description: The Nodes that refused the Revision, lag, are quarantined or did not answer, in that order, at most 1,000.
+              items:
+                type: object
+                required: [nodeId, batch, state, connected, ready]
+                properties:
+                  nodeId:
+                    type: string
+                  batch:
+                    type: integer
+                    description: The batch, counted from 0.
+                  late:
+                    type: boolean
+                    description: True for a Node outside the plan, which receives the Revision with the last batch.
+                  state:
+                    type: string
+                    enum: [queued, waiting, ack, nack, lagging, quarantined, absent, returned]
+                  lagging:
+                    type: boolean
+                    description: True when it counts toward its batch's lagging threshold.
+                  quarantine:
+                    type: string
+                    enum: [lagging, nack, unreverted, laggard, tampering, operator]
+                  code:
+                    type: string
+                    description: The code of its refusal.
+                  detail:
+                    type: string
+                  at:
+                    type: string
+                    format: date-time
+                  connected:
+                    type: boolean
+                  ready:
+                    type: boolean
+                  activeDigest:
+                    description: The Revision it runs, missing for none.
+                    $ref: "#/components/schemas/Digest"
+            outstandingCount:
+              type: integer
+              description: How many such Nodes there are.
+    GateValue:
+      type: object
+      description: A value of an external gate.
+      required: [name, holds]
+      properties:
+        name:
+          type: string
+        value:
+          type: string
+          description: The value as Prometheus writes it.
+        holds:
+          type: boolean
+          description: True when it met the gate's threshold.
+        error:
+          type: string
+          description: Why the last query returned no value.
+        at:
+          type: string
+          format: date-time
+    RolloutRequest:
+      type: object
+      additionalProperties: false
+      required: [cluster, digest]
+      properties:
+        cluster:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+    RolloutApproval:
+      type: object
+      additionalProperties: false
+      required: [digest]
+      properties:
+        digest:
+          description: The Revision the approver was shown.
+          $ref: "#/components/schemas/Digest"
+    RolloutRejection:
+      type: object
+      additionalProperties: false
+      required: [digest]
+      properties:
+        digest:
+          description: The Revision the operator was shown.
+          $ref: "#/components/schemas/Digest"
+        reason:
+          type: string
+    DriftPage:
+      type: object
+      required: [drift]
+      properties:
+        drift:
+          type: array
+          items:
+            $ref: "#/components/schemas/Drift"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Drift:
+      type: object
+      required: [kind, severity, detail]
+      properties:
+        kind:
+          type: string
+          enum: [laggard, lkg, tampering, git-divergence, failed-build, schema-skew, version-skew, process-configuration]
+        severity:
+          type: string
+          enum: [warning, critical]
+        cluster:
+          type: string
+        environment:
+          type: string
+        nodeId:
+          type: string
+        serverId:
+          type: string
+          description: The replica that applies another process configuration than the leader.
+        since:
+          type: string
+          format: date-time
+          description: When it began, as far as the leader knows.
+        digest:
+          type: string
+          description: What runs, a Revision or a process configuration file.
+        expected:
+          type: string
+          description: What should.
+        code:
+          type: string
+        detail:
+          type: string
+        quarantined:
+          type: boolean
+          description: True for a Node that receives no assignment for it.
+    DriftRequest:
+      type: object
+      additionalProperties: false
+      required: [nodeId, action]
+      properties:
+        nodeId:
+          type: string
+        action:
+          type: string
+          enum: [redeliver, quarantine]
+        reason:
+          type: string
+          description: Why the Node is quarantined.

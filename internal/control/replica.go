@@ -236,8 +236,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
 		Trust:       rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
-		Revocations: r.revocations,
-		GitOps:      r.gitOps(),
+		Revocations: r.revocations, GitOps: r.gitOps(), Rollouts: r.rollouts, Live: r.live,
 	}); err != nil {
 		return nil, err
 	}

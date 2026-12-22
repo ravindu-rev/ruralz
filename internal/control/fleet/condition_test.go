@@ -81,7 +81,8 @@ func TestProgrammed(t *testing.T) {
 		name     string
 		clusters []string
 		// rollouts are CLUSTER STATE of d, oldest first, and one of the
-		// other Revision when a star follows.
+		// other Revision when a star follows. What stopped one follows a
+		// colon, after "revert " while it reverts.
 		rollouts []string
 		want     string
 	}{
@@ -97,6 +98,12 @@ func TestProgrammed(t *testing.T) {
 		{"rolled back", []string{"eu", "us"}, []string{"eu complete", "us rolled-back"}, "Programmed=RolledBack(the Rollout to Cluster us is rolled-back)"},
 		{"failed", []string{"eu", "us"}, []string{"eu failed", "us complete"}, "Programmed=RolloutFailed(the Rollout to Cluster eu is failed)"},
 		{"tried again", []string{"eu"}, []string{"eu failed", "eu complete"}, "Programmed=Programmed"},
+		{"paused by a NACK", []string{"eu"}, []string{"eu paused:RZ-PLG-004"}, "Programmed=NodeNack(the Rollout to Cluster eu is paused: refused with RZ-PLG-004)"},
+		{"rolled back by a NACK", []string{"eu"}, []string{"eu rolled-back:RZ-CFG-012"}, "Programmed=NodeNack(the Rollout to Cluster eu is rolled-back: refused with RZ-CFG-012)"},
+		{"failed by a NACK", []string{"eu"}, []string{"eu failed:RZ-CFG-012"}, "Programmed=NodeNack(the Rollout to Cluster eu is failed: refused with RZ-CFG-012)"},
+		{"reverting for a NACK", []string{"eu"}, []string{"eu canary:revert RZ-CFG-012"}, "Programmed=NodeNack(the Rollout to Cluster eu is canary: refused with RZ-CFG-012)"},
+		{"reverting for a gate", []string{"eu"}, []string{"eu canary:revert "}, "Programmed=RolloutPending(the Rollout to Cluster eu is canary)"},
+		{"paused for a revoked key", []string{"eu"}, []string{"eu paused:RZ-CP-023"}, "Programmed=RolloutPaused(the Rollout to Cluster eu is paused)"},
 	} {
 		store := controlstoretest.New(clk)
 		var ops []controlstore.Op
@@ -113,8 +120,15 @@ func TestProgrammed(t *testing.T) {
 		}
 		for i, r := range tt.rollouts {
 			cluster, state, _ := strings.Cut(r, " ")
+			state, code, _ := strings.Cut(state, ":")
 			state, of := strings.CutSuffix(state, "*")
 			rec := Rollout{ID: fmt.Sprintf("01J%023d", i), Cluster: cluster, Environment: "prod", Digest: d, State: RolloutState(state)}
+			if c, reverts := strings.CutPrefix(code, "revert "); reverts {
+				code, rec.Revert = c, &Revert{At: clk.Now()}
+			}
+			if rec.Code = code; code != "" {
+				rec.Reason = "refused with " + code
+			}
 			if of {
 				rec.Digest = other
 			}

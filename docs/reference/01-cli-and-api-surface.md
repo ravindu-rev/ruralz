@@ -548,20 +548,20 @@ flowchart LR
 
 ### REST API on 8090
 
-The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v1`, for Ruralz Console (`/console`), the CLI, CI and provisioning. [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#api-summary) owns the resource set; subpaths are proposed here (authoring: OQ-repository-layout-and-conventions-5). Reads need `viewer` unless noted. Everything is Planned (M2).
+The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v1`, for Ruralz Console (`/console`), the CLI, CI and provisioning. [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#api-summary) owns the resource set, each operation's role and step-up, and [what the fleet resources answer](../architecture/04-control-plane-and-gitops.md#fleet-resources). Reads need `viewer` unless noted. Everything is Planned (M2).
 
 | Path | Methods | Contents and actions | Write role |
 |---|---|---|---|
-| `/api/v1/environments`, `/api/v1/environments/{name}` | GET | `Environment` resources, promotion chain, conditions | Read only |
-| `/api/v1/clusters`, `/api/v1/clusters/{name}` | GET | `Cluster` resources, promoted digest, Node count, Rollout history | Read only |
-| `/api/v1/promotions`, `/api/v1/promotions/{id}` with `/approve`, `/reject`, `/retry` | GET, POST | Queued promotion records (source, Environment, digest) | `approver`; retry: `operator` |
-| `/api/v1/revisions`, `/api/v1/revisions/{digest}` with `/content`, `/diff` | GET, POST | Metadata, `ruralz.canonical.v1` content, `ruralz.diff.v1` diff; `?digestPrefix=<12 hex>&environment=NAME&limit=2` lookup, at most 2 matches; POST pushes a source Bundle | `editor` |
-| `/api/v1/revisions/{digest}/resources`, `/api/v1/revisions/{digest}/resources/{kind}/{name}` | GET | Bundle kinds inside a Revision | Read only |
-| `/api/v1/rollouts`, `/api/v1/rollouts/{id}` with `/pause`, `/resume`, `/rollback`, `/approve`, `/reject` | GET, POST | State, plan, batches, ACK and NACK codes, lagging Nodes; `/approve` releases and `/reject` discards a held revert | `operator`; approve: `approver` with step-up |
+| `/api/v1/environments`, `/api/v1/environments/{name}` | GET | `Environment` resources, promotion chain, each Cluster's promoted digest, open promotions, conditions; one Environment adds its builds | Read only |
+| `/api/v1/clusters`, `/api/v1/clusters/{name}` | GET | `Cluster` resources, promoted and assigned digests, Node count, what the Nodes run, the active Rollout; one Cluster adds its rollback targets; `?environment=NAME` | Read only |
+| `/api/v1/promotions`, `/api/v1/promotions/{id}` with `/approve`, `/reject`, `/retry` | GET, POST | Promotions of Revisions and of definition changes with source, state and approvals; `?environment=NAME&state=STATE`; one that awaits approval adds its impact per Cluster; approve and reject take the shown `digest` | `approver`, approve with step-up; retry: `operator` |
+| `/api/v1/revisions`, `/api/v1/revisions/{digest}` with `/content`, `/diff` | GET, POST | Metadata, `ruralz.canonical.v1` content, `ruralz.diff.v1` diff (`?from=DIGEST&fromEnvironment=NAME`); `?environment=NAME`; `?digestPrefix=<12 hex>&environment=NAME&limit=2` lookup, at most 2 matches; POST pushes a source Bundle | `editor` |
+| `/api/v1/revisions/{digest}/resources`, `/api/v1/revisions/{digest}/resources/{kind}/{name}` | GET | Bundle kinds inside a Revision, with conditions; `?kind=KIND` | Read only |
+| `/api/v1/rollouts`, `/api/v1/rollouts/{id}` with `/pause`, `/resume`, `/rollback`, `/approve`, `/reject` | GET, POST | State, plan, batches, ACK and NACK codes, lagging Nodes; `?cluster=NAME&environment=NAME&state=STATE`; POST starts a revert to `digest` in `cluster`; `/approve` releases and `/reject` discards a held revert | `operator`, start with step-up; approve: `approver` with step-up |
 | `/api/v1/nodes`, `/api/v1/nodes/{nodeId}` with `/revoke` | GET, POST | Digests, version, schema levels, readiness | `security-admin` |
 | `/api/v1/enrollment-tokens` | POST | One-time Enrollment token for one Cluster | `security-admin`, or a Cluster-scoped API token |
 | `/api/v1/trust` with `/rotate`, `/anchor-sets`, `/root-links` | GET, POST | The trust root's chain, the accepted anchor set, the online keys and the next anchor set to sign; create the next online key; upload a root-signed anchor set or root link | Rotate: `admin`; uploads: `security-admin` with step-up; GET also the chart's replacement Job token |
-| `/api/v1/drift` | GET, POST | Drift records; re-deliver, quarantine | `operator` |
+| `/api/v1/drift` | GET, POST | Drift, critical first; `redeliver` or `quarantine` as `action` on a `nodeId` | `operator` |
 | `/api/v1/audit` with `/verify`, `/export` | GET | Entries newest first, `limit` (1 to 1,000, default 100) at a time from the `cursor` the previous page's `next` gives, filtered by `action`, `actor`, `since` and `until`; chain verification; NDJSON export oldest first | `auditor`, also for reads |
 | `/api/v1/sources` | GET | The Git branches Ruralz Control follows, each with the Environments built from it, its newest commit and the failure of its last fetch; how the Environment and Cluster definitions stand: the change that applies, the promotion that holds what waits for approval, and the diagnostics of a refused change | Read only |
 | `/api/v1/changes` with `/files`, `/file`, `/validate` | GET, POST | Ruralz Console write-back to a Git branch of its own; the files of the Bundle an Environment is built from, at the tracked branch's newest commit or an earlier one, and one file's content; validation of an edit, which answers the diagnostics, digest and diff of its build and records nothing | `editor`; `/validate`: `viewer`, but `editor` with `online` |
@@ -588,9 +588,9 @@ The ten [Configuration model](../architecture/02-configuration-model.md#kind-cat
 
 Conventions:
 
-- Errors are RFC 9457 problem documents with `requestId`, which the `X-Request-Id` header of every answer carries, and an `RZ-CP` or `RZ-CFG` `code`; one that needs step-up adds `stepUp: true`.
+- Errors are RFC 9457 problem documents with `requestId`, which the `X-Request-Id` header of every answer carries, and an `RZ-CP` or `RZ-CFG` `code`; one that needs step-up adds `stepUp: true`, and `RZ-CP-006` for a held revert adds its Rollout as `rollout`.
 - Digests in paths and bodies are full `sha256:<64 hex>` values; only `digestPrefix` takes 12 hex characters. Unknown request fields are rejected: RZ-CFG-006 for Bundle fields, else 400 with `RZ-CP-025`, which also covers malformed JSON and bad parameters.
-- Collections list newest first, with a `next` cursor; Rollout, promotion and Node IDs are ULIDs.
+- Collections list `limit` items (1 to 1,000, default 100) with a `next` cursor, newest first, except Environments and Clusters by name and Drift by severity; Rollout, promotion and Node IDs are ULIDs.
 - A request's body holds at most 1 MiB (target), or what its operation's OpenAPI description says, and arrives within 2 minutes (target); a longer one is 413 ([API summary](../architecture/04-control-plane-and-gitops.md#api-summary)). A file's content is `text` when it is UTF-8, else `base64`.
 
 ### gRPC on 8091: `ruralz.control.v1.ControlStream`

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
@@ -29,10 +30,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/gitsig"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	revocations "github.com/ravindu-rev/ruralz/internal/control/revocation"
+	"github.com/ravindu-rev/ruralz/internal/control/rollout"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // componentSchemas is where the document's named schemas are, as a $ref
@@ -110,11 +113,17 @@ func schemaTypes() map[string]schemaType {
 			object{"environment": "prod", "base": commit, "files": edits, "message": "raise the limit"},
 		}},
 		"CheckedChange":      {value: checkedChange{}},
+		"ClusterDetail":      {value: clusterDetail{}},
+		"ClusterPage":        {value: clusterPage{}},
 		"ControlStore":       {value: controlStoreView{}},
 		"Diagnostic":         {forms: []any{least, full}},
 		"Diagnostics":        {forms: []any{[]diag.Diagnostic{}, []diag.Diagnostic{least, full}}},
+		"DriftPage":          {value: driftPage{}},
+		"DriftRequest":       {value: driftRequest{}, request: true},
 		"Enrolled":           {value: enrollAnswer{}},
 		"EnrollRequest":      {value: enrollRequest{}, request: true},
+		"EnvironmentDetail":  {value: environmentDetail{}},
+		"EnvironmentPage":    {value: environmentPage{}},
 		"Grant":              {value: access.Grant{}},
 		"HeldOnlineKey":      {value: onlineKeyView{}},
 		"JoinToken":          {value: joinTokenAnswer{}},
@@ -122,11 +131,18 @@ func schemaTypes() map[string]schemaType {
 		"OnlineKey":          {value: signed.OnlineKey{}},
 		"Principal":          {value: principalView{}},
 		"Problem":            {value: problemDoc{}},
+		"PromotionApproval":  {value: approvalRequest{}, request: true},
+		"PromotionDetail":    {value: promotionDetail{}},
+		"PromotionPage":      {value: promotionPage{}},
+		"PromotionRejection": {value: rejectRequest{}, request: true},
 		"PushRequest":        {request: true, read: readPush, forms: []any{object{"environment": "prod", "digest": digest, "files": files}}},
 		"PushedRevision":     {value: pushedRevision{}},
 		"ReplicaHealth":      {value: healthView{}},
+		"ResourcePage":       {value: resourcePage{}},
 		"RestoreHold":        {value: backup.Hold{}},
 		"RestoreHoldState":   {value: holdView{}},
+		"RevisionDetail":     {value: revisionDetail{}},
+		"RevisionPage":       {value: revisionPage{}},
 		"RevocationItem": {request: true, read: readItem, forms: []any{
 			object{"type": "jwt", "issuer": issuer, "jti": "a", "exp": instant, "subject": "bob"}, object{"type": "jwt", "issuer": issuer, "jti": "a", "exp": instant},
 			object{"type": "subject", "issuer": issuer, "subject": "bob", "cutOff": instant}, object{"type": "key", "issuer": issuer, "kid": "k1"},
@@ -135,6 +151,11 @@ func schemaTypes() map[string]schemaType {
 		}},
 		"RevocationRequest": {value: revocationRequest{}, request: true},
 		"Revocations":       {value: revocationList{}},
+		"RolloutApproval":   {value: approvalRequest{}, request: true},
+		"RolloutDetail":     {value: rolloutDetail{}},
+		"RolloutPage":       {value: rolloutPage{}},
+		"RolloutRejection":  {value: rejectRequest{}, request: true},
+		"RolloutRequest":    {value: startRequest{}, request: true},
 		"RootLink":          {value: signed.RootLink{}},
 		"Scope":             {value: access.Scope{}},
 		"Session":           {value: sessionAnswer{}},
@@ -165,6 +186,8 @@ func schemaTypes() map[string]schemaType {
 		"changes.file 200":           {value: fileContent{}},
 		"control-store.confirm 200":  {value: confirmAnswer{}},
 		"control-store.finalize 200": {value: finalizeAnswer{}},
+		"revisions.content 200":      {value: json.RawMessage{}},
+		"revisions.diff 200":         {value: json.RawMessage{}},
 	}
 }
 
@@ -937,8 +960,9 @@ func TestOpenAPILimits(t *testing.T) {
 		"TokenRequest/properties/days/maximum":              access.MaxTokenDays,
 		"TokenRequest/properties/days/minimum":              access.MinTokenDays,
 		"TokenRequest/properties/never/x-ruralz-operations": access.AutomationOperations(),
-		"UserRequest/properties/name/pattern":               access.UserNamePattern, "ValidateRequest/properties/files/maxItems": gitops.MaxFiles,
-		"ValidateRequest/properties/online/default": false,
+		"UserRequest/properties/name/pattern":               access.UserNamePattern,
+		"ValidateRequest/properties/files/maxItems":         gitops.MaxFiles,
+		"ValidateRequest/properties/online/default":         false,
 	}) {
 		t.Error(d)
 	}
@@ -948,18 +972,40 @@ func TestOpenAPILimits(t *testing.T) {
 // that the server knows.
 func TestOpenAPIEnums(t *testing.T) {
 	memberships := []string{membershipVoter, membershipNonVoter, membershipPending}
+	const rolloutDetail = "components/schemas/RolloutDetail/allOf/1/properties/"
 	for _, d := range valueDiffs(found(document(t), "enum"), map[string]any{
 		"components/schemas/AuditAction/enum":                                                   catalog.ControlAuditActions(),
 		"components/schemas/AuditRecord/properties/result/enum":                                 []string{audit.ResultSuccess, audit.ResultFailure},
+		"components/schemas/Condition/properties/status/enum":                                   []string{fleet.ConditionTrue, fleet.ConditionFalse},
+		"components/schemas/Condition/properties/type/enum":                                     []string{fleet.ConditionAccepted, fleet.ConditionResolvedRefs, fleet.ConditionProgrammed},
 		"components/schemas/Diagnostic/properties/severity/enum":                                []diag.Severity{diag.SeverityError, diag.SeverityWarning},
+		"components/schemas/Drift/properties/kind/enum":                                         []rollout.DriftKind{rollout.DriftLaggard, rollout.DriftLKG, rollout.DriftTampering, rollout.DriftGit, rollout.DriftBuild, rollout.DriftSchema, rollout.DriftBinary, rollout.DriftConfig},
+		"components/schemas/Drift/properties/severity/enum":                                     []rollout.Severity{rollout.SeverityWarning, rollout.SeverityCritical},
+		"components/schemas/DriftRequest/properties/action/enum":                                []string{actionRedeliver, actionQuarantine},
 		"components/schemas/HeldOnlineKey/allOf/1/properties/state/enum":                        []keys.KeyState{keys.KeyActive, keys.KeyPending, keys.KeyNew, keys.KeyRetiring},
+		"components/schemas/ImpactClass/enum":                                                   (^schemaidx.Impact(0)).Strings(),
 		"components/schemas/Principal/properties/kind/enum":                                     []string{access.KindSession, access.KindToken},
+		"components/schemas/Promotion/properties/changes/items/properties/kind/enum":            []v1alpha1.Kind{v1alpha1.KindEnvironment, v1alpha1.KindCluster},
+		"components/schemas/Promotion/properties/kind/enum":                                     []fleet.PromotionKind{fleet.PromotionRevision, fleet.PromotionDefinitions},
+		"components/schemas/PromotionState/enum":                                                promotionStates(),
 		"components/schemas/ReplicaHealth/properties/replicas/items/properties/membership/enum": memberships,
 		"components/schemas/Replicas/properties/replicas/items/properties/membership/enum":      memberships,
 		"components/schemas/RestoreHold/properties/reason/enum":                                 []string{backup.HoldReasonRestore, backup.HoldReasonRebuild},
 		"components/schemas/RevocationType/enum":                                                []revocation.Type{revocation.TypeJWT, revocation.TypeSubject, revocation.TypeKey, revocation.TypeAPIKey, revocation.TypeBasic, revocation.TypeCertificate},
 		"components/schemas/Role/enum":                                                          access.Roles(),
-		"components/schemas/Scope/properties/kind/enum":                                         []string{access.ScopeGlobal, access.ScopeEnvironment, access.ScopeCluster}, "components/schemas/SigningKey/properties/kind/enum": []string{gitsig.KindSSH, gitsig.KindOpenPGP},
+		"components/schemas/Rollout/properties/held/properties/reasons/items/enum":              []fleet.HeldReason{fleet.HeldOlderTarget, fleet.HeldSecurityImpact, fleet.HeldCapabilityGrant, fleet.HeldUnknownImpact},
+		rolloutDetail + "baseline/properties/from/enum":                                         []fleet.BaselineSource{fleet.BaselinePrevious, fleet.BaselineRecent},
+		rolloutDetail + "gates/items/properties/outcome/enum":                                   []fleet.GateOutcome{fleet.GatePassed, fleet.GateThin, fleet.GateFailed, fleet.GateNoValue, fleet.GateWaived},
+		rolloutDetail + "outstanding/items/properties/quarantine/enum": []fleet.QuarantineReason{
+			fleet.QuarantineLagging, fleet.QuarantineNack, fleet.QuarantineUnreverted, fleet.QuarantineLaggard, fleet.QuarantineTampering, fleet.QuarantineOperator,
+		},
+		rolloutDetail + "outstanding/items/properties/state/enum": []rollout.MemberState{
+			rollout.MemberQueued, rollout.MemberWaiting, rollout.MemberAck, rollout.MemberNack, rollout.MemberLagging, rollout.MemberQuarantined, rollout.MemberAbsent, rollout.MemberReturned,
+		},
+		"components/schemas/RolloutState/enum":                                         rolloutStates(),
+		"components/schemas/RolloutStrategy/enum":                                      []v1alpha1.RolloutStrategy{v1alpha1.RolloutStrategyAllAtOnce, v1alpha1.RolloutStrategyCanary},
+		"components/schemas/Scope/properties/kind/enum":                                []string{access.ScopeGlobal, access.ScopeEnvironment, access.ScopeCluster},
+		"components/schemas/SigningKey/properties/kind/enum":                           []string{gitsig.KindSSH, gitsig.KindOpenPGP},
 		"components/schemas/Source/properties/kind/enum":                               []fleet.SourceKind{fleet.SourceGit, fleet.SourcePush, fleet.SourceCRD},
 		"components/schemas/Sources/properties/definitions/items/properties/kind/enum": []fleet.SourceKind{fleet.SourceGit, fleet.SourceCRD},
 	}) {

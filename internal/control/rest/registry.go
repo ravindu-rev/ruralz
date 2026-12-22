@@ -62,6 +62,7 @@ func resources() []resource {
 		trustResource(),
 		revocationsResource(),
 		revisionsPushResource(), changesResource(), hooksResource(), sourcesResource(),
+		environmentsResource(), clustersResource(), revisionsResource(), promotionsResource(), rolloutsResource(), driftResource(),
 	}
 }
 

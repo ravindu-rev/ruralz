@@ -474,6 +474,11 @@ func ControlOperations() []string {
 		"session.get", "replicas.health",
 		"revocations.list", "revocations.get", "revocations.create", "revocations.delete",
 		"access.signing-keys.create", "access.signing-keys.delete",
+		"environments.list", "environments.get", "clusters.list", "clusters.get",
+		"revisions.list", "revisions.get", "revisions.content", "revisions.diff", "revisions.resources.list", "revisions.resources.get",
+		"promotions.list", "promotions.get", "promotions.approve", "promotions.reject", "promotions.retry",
+		"rollouts.list", "rollouts.get", "rollouts.start", "rollouts.pause", "rollouts.resume", "rollouts.rollback", "rollouts.approve", "rollouts.reject",
+		"drift.list", "drift.act",
 		"revisions.push", "changes.files", "changes.file", "changes.validate", "changes.create", "hooks.git", "sources.list",
 	}
 }

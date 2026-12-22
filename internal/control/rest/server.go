@@ -110,6 +110,8 @@ type Options struct {
 	Revocations *revocation.Service
 	// GitOps serves the sources of Revisions; nil serves none.
 	GitOps *GitOps
+	// Rollouts runs the Rollouts, promotions and Drift; nil serves none.
+	Rollouts Rollouts
 }
 
 // Server serves the REST API.
@@ -466,6 +468,9 @@ type problemDoc struct {
 	// Diagnostics are those of a refused Bundle or definition, as
 	// ruralz bundle validate --output json prints them.
 	Diagnostics json.RawMessage `json:"diagnostics,omitempty"`
+	// Rollout is the ID of the revert RZ-CP-006 recorded, which waits for an
+	// approval.
+	Rollout string `json:"rollout,omitempty"`
 }
 
 // diagnosed is an error that carries the diagnostics of a refused Bundle
@@ -483,6 +488,9 @@ func (s *Server) problem(w http.ResponseWriter, id string, status int, err error
 	var ds diagnosed
 	if errors.As(err, &ds) {
 		doc.Diagnostics = ds.Diagnostics()
+	}
+	if held := (*heldError)(nil); errors.As(err, &held) {
+		doc.Rollout = held.rollout
 	}
 	code, _ := errcode.CodeOf(err)
 	switch {
