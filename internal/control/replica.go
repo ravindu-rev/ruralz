@@ -422,8 +422,10 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 	if r.o.Raft != nil {
 		r.o.Raft(&rc)
 	}
-	if err := raft.InstallMetricSink(raft.NewMetricSink(r.met.commit)); err != nil {
-		return err
+	if !r.o.Embedded {
+		if err := raft.InstallMetricSink(raft.NewMetricSink(r.met.commit)); err != nil {
+			return err
+		}
 	}
 	store, err := raft.Open(rc)
 	if err != nil {

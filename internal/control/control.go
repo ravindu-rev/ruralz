@@ -10,6 +10,11 @@
 // loads, replica join and certificate renewal over 8092, the REST API on
 // 8090, the Control Stream on 8091 and port 9902. SIGTERM fails /readyz,
 // sends the Nodes to other replicas, transfers leadership and stops.
+//
+// Run is what ruralz-control calls. It is RunWith on the real machine, so
+// test/integration/control, which runs several replicas in one process
+// with a clock, listeners and registry roots of its own (Options), runs
+// what the binary runs.
 package control
 
 import (
@@ -20,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"time"
@@ -124,7 +130,7 @@ func loadSettings(getenv func(string) string) (settings, error) {
 }
 
 // Options are the process's dependencies; the zero value is the real
-// machine.
+// machine, with one replica in the process.
 type Options struct {
 	// Getenv reads the process settings; nil is os.Getenv.
 	Getenv func(string) string
@@ -144,6 +150,15 @@ type Options struct {
 	// Raft adjusts the Control Store configuration before it opens, such
 	// as tests shortening raft's timing.
 	Raft func(*raft.Config)
+	// Stream wraps the handler of 8091, below TLS, for a test that watches
+	// or faults what Nodes and the replica exchange; nil serves it as it
+	// is.
+	Stream func(http.Handler) http.Handler
+	// Embedded marks a replica that shares its process with others: it
+	// leaves hashicorp/raft's metric sink alone, a library global that
+	// every raft of the process reports to, so its
+	// ruralz_control_raft_commit_duration_seconds counts no commit.
+	Embedded bool
 	// ServiceAccountDir replaces kube.ServiceAccountDir, the service
 	// account of the replica's Pod (tests).
 	ServiceAccountDir string
@@ -192,15 +207,25 @@ func (o Options) reloadInterval() time.Duration {
 	return o.ReloadInterval
 }
 
-// Run starts a Ruralz Control replica and returns the process exit code
-// once it stops: ExitOK after SIGTERM or SIGINT, ExitRefused when it
-// refuses to start, ExitFailure when it fails while serving.
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, Options{})
+// stream wraps the handler of 8091.
+func (o Options) stream(h http.Handler) http.Handler {
+	if o.Stream == nil {
+		return h
+	}
+	return o.Stream(h)
 }
 
-// run is Run with dependencies.
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
+// Run starts a Ruralz Control replica and returns the process exit code
+// once it stops: ExitOK after SIGTERM or SIGINT, ExitRefused when it
+// refuses to start, ExitFailure when it fails while serving. The end of
+// ctx stops it as SIGTERM does.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return RunWith(ctx, args, stdout, stderr, Options{})
+}
+
+// RunWith is Run with the process's dependencies replaced, for a process
+// that runs several replicas.
+func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
 	if len(args) > 0 {
 		_, _ = fmt.Fprintf(stderr, "ruralz-control takes no flags or arguments; its settings are the RURALZ_* environment variables and the %s file\n", EnvConfig)
 		return ExitRefused

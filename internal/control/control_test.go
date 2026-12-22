@@ -78,6 +78,9 @@ type harness struct {
 	// pods is the Kubernetes cluster the replicas made next run in, nil for
 	// none.
 	pods *kubernetes
+	// tweak changes the options of the replicas that start next; nil
+	// changes nothing.
+	tweak func(*Options)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -145,7 +148,7 @@ func (n *node) advertise() string { return "127.0.0.1:" + n.peerPort }
 // clock, loopback ports with 8092 fixed, and fast raft timing.
 func (n *node) options() Options {
 	binary := n.h.binary
-	return Options{
+	o := Options{
 		Getenv: func(k string) string { return n.env[k] },
 		Clock:  n.h.clk,
 		Listen: func(ctx context.Context, port int, _ bool) (net.Listener, error) {
@@ -168,6 +171,10 @@ func (n *node) options() Options {
 		// The race detector makes the hashes of a real count take seconds.
 		PasswordIterations: 1000,
 	}
+	if n.h.tweak != nil {
+		n.h.tweak(&o)
+	}
+	return o
 }
 
 // start starts the replica and serves it until stopped.
@@ -452,8 +459,8 @@ func TestStartRefuses(t *testing.T) {
 		}
 	}
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--flag"}, io.Discard, &stderr, Options{}); code != ExitRefused || !strings.Contains(stderr.String(), "no flags or arguments") {
-		t.Errorf("run with an argument = %d, %s", code, stderr.String())
+	if code := RunWith(context.Background(), []string{"--flag"}, io.Discard, &stderr, Options{}); code != ExitRefused || !strings.Contains(stderr.String(), "no flags or arguments") {
+		t.Errorf("RunWith with an argument = %d, %s", code, stderr.String())
 	}
 }
 

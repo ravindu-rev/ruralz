@@ -67,7 +67,7 @@ func (r *replica) serveHTTP(retired bool) error {
 	// certificate and the Node CA verifying a client certificate when one
 	// is given, which a connection must not outlast; any other call is
 	// UNIMPLEMENTED.
-	r.stream = newServer(controlstream.RequireUnexpired(r.clk.Now, r.streamMux()), componentStream)
+	r.stream = newServer(controlstream.RequireUnexpired(r.clk.Now, r.o.stream(r.streamMux())), componentStream)
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
 	r.stream.Protocols, r.stream.HTTP2 = protos, controlstream.HTTP2()
