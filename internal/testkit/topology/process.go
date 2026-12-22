@@ -44,8 +44,9 @@ type Program struct {
 	// Output receives both in place of LogDir and of the process's own
 	// buffers, as a service manager's journal does.
 	Output *os.File
-	// Stdin is its standard input; nil is the null device.
-	Stdin *os.File
+	// Terminal is its standard input and standard error; nil is the null
+	// device and a log file.
+	Terminal *proc.Terminal
 }
 
 // Start starts a program of the topology, which runs until it exits, a test
@@ -69,7 +70,7 @@ func (t *Topology) launch(ctx context.Context, p Program) (*proc.Process, error)
 	if p.Successor && p.Output == nil {
 		return nil, fmt.Errorf("topology: %s leaves a successor and has no Program.Output: a pipe would end with it", p.Name)
 	}
-	spec := proc.Spec{Name: p.Name, Path: p.Path, Args: p.Args, Env: p.Env, LogDir: p.LogDir, Stdin: p.Stdin, Output: p.Output}
+	spec := proc.Spec{Name: p.Name, Path: p.Path, Args: p.Args, Env: p.Env, LogDir: p.LogDir, Terminal: p.Terminal, Output: p.Output}
 	if p.Container != nil {
 		c := *p.Container
 		c.NetNS = p.Host.netNS()

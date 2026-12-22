@@ -28,8 +28,9 @@ type Command struct {
 	// Dir is its working directory; default Topology.Dir.
 	Dir string
 	// Answers are what the operator types at the command's prompts, in
-	// order. With one, its standard input is a terminal, else the null
-	// device.
+	// order. With one, the operator sits at a terminal, the command's
+	// standard input and standard error; else its standard input is the
+	// null device.
 	Answers []Answer
 }
 
@@ -88,8 +89,7 @@ func (t *Topology) Ruralz(ctx context.Context, c Command) (CommandResult, error)
 		if term, err = proc.NewTerminal(); err != nil {
 			return res, fmt.Errorf("topology: %w", err)
 		}
-		defer func() { _ = term.Close() }()
-		spec.Stdin = term.File()
+		spec.Terminal = term
 	}
 	p, err := proc.Start(ctx, spec)
 	if err != nil {

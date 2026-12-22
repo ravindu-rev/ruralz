@@ -17,8 +17,8 @@
 // NetNSOptions.PID every process such a test leaves behind ends with it,
 // and Adopt takes over one that a script left. FreePort gives a test a
 // loopback port for its processes, which on Linux no other socket takes
-// until the test ends. NewTerminal gives a process a standard input that a
-// person types at.
+// until the test ends. NewTerminal gives a process a terminal that a person
+// sits at.
 package proc
 
 import (
@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,9 +71,11 @@ type Spec struct {
 	// NetNS, when set, is the network namespace the process runs in, with
 	// the files and the user of the caller; a Container names its own.
 	NetNS *NetNS
-	// Stdin is the process's standard input, such as a Terminal's; nil is
-	// the null device. The caller closes its copy once Start returned.
-	Stdin *os.File
+	// Terminal, when set, is the process's standard input and standard
+	// error, as those of a command that a person runs: the Process reads
+	// what it prints there as its standard error. One Terminal serves one
+	// process. Without one, standard input is the null device.
+	Terminal *Terminal
 	// Output, when set, takes standard output and standard error from the
 	// process and from whatever it starts, as a service manager's journal
 	// does: the rings and the log files stay empty, and a child that
@@ -105,13 +108,12 @@ type Process struct {
 	// nil without any.
 	enter          func() error
 	stdout, stderr *ring
-	// out is the read end of the stdout pipe, which copyOut reads into
-	// stdout until outDone closes; nil with Spec.Output. The Process reads
-	// stdout itself rather than through exec.Cmd, whose Wait waits for its
+	// streams are what the Process reads itself: the read end of the
+	// stdout pipe, unless Spec.Output is set, and the person's end of a
+	// Spec.Terminal. exec.Cmd does not, since its Wait waits for its
 	// copying goroutines: a held stdout (BlockStdout) would keep Wait, and
 	// so the release on exit, from ever returning.
-	out     *os.File
-	outDone chan struct{}
+	streams []*stream
 	done    chan struct{}
 	// Set by the reaper before done is closed.
 	state   *os.ProcessState
@@ -121,6 +123,29 @@ type Process struct {
 	// scanned counts the output bytes WaitOutput handed to its regexps,
 	// so tests can bound the cost of waiting on a chatty process.
 	scanned atomic.Int64
+}
+
+// stream is output that a Process reads into a ring until done closes.
+type stream struct {
+	from io.ReadCloser
+	into *ring
+	done chan struct{}
+}
+
+// copy reads the stream until it ends: at EOF once every writer closed it,
+// or when the reaper closes it.
+func (s *stream) copy() {
+	defer close(s.done)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := s.from.Read(buf)
+		if n > 0 {
+			_, _ = s.into.Write(buf[:n])
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 // Start starts the process. When ctx ends, the process (and its process
@@ -174,22 +199,24 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 	}
 	cmd.Dir = s.Dir
 	cmd.ExtraFiles = s.ExtraFiles
-	if s.Stdin != nil {
-		cmd.Stdin = s.Stdin
-	}
-	p.outDone = make(chan struct{})
-	var outW *os.File
+	// theirs are the ends of the streams that belong to the process once
+	// it started.
+	var theirs []*os.File
 	if s.Output != nil {
 		cmd.Stdout, cmd.Stderr = s.Output, s.Output
-		close(p.outDone)
 	} else {
-		if p.out, outW, err = os.Pipe(); err != nil {
+		out, outW, err := os.Pipe()
+		if err != nil {
 			p.stdout.closeFile()
 			p.stderr.closeFile()
 			return nil, fmt.Errorf("proc: start %s: %w", name, err)
 		}
-		cmd.Stdout = outW
-		cmd.Stderr = p.stderr
+		cmd.Stdout, cmd.Stderr = outW, p.stderr
+		p.streams, theirs = append(p.streams, &stream{from: out, into: p.stdout, done: make(chan struct{})}), append(theirs, outW)
+	}
+	if s.Terminal != nil {
+		cmd.Stdin, cmd.Stderr = s.Terminal.process, s.Terminal.process
+		p.streams, theirs = append(p.streams, &stream{from: s.Terminal, into: p.stderr, done: make(chan struct{})}), append(theirs, s.Terminal.process)
 	}
 	cmd.SysProcAttr = sysProcAttr()
 	if s.Container != nil {
@@ -202,13 +229,13 @@ func Start(ctx context.Context, s Spec) (*Process, error) {
 	p.cmd = cmd
 	started := make(chan error, 1)
 	if enter != nil {
-		onSpareThread(func() { p.run(started, outW) })
+		onSpareThread(func() { p.run(started, theirs) })
 	} else {
-		go p.run(started, outW)
+		go p.run(started, theirs)
 	}
 	if err := <-started; err != nil {
-		if p.out != nil {
-			_ = p.out.Close()
+		for _, s := range p.streams {
+			_ = s.from.Close()
 		}
 		p.stdout.closeFile()
 		p.stderr.closeFile()
@@ -233,13 +260,13 @@ func (s Spec) namespaces() (func() error, error) {
 }
 
 // run is the goroutine a Process owns: it starts the process, reports the
-// start on started, starts copyOut and reaps the process, holding its OS
+// start on started, starts to read its streams and reaps it, holding its OS
 // thread from the fork until the exit (see Start). It ends when the
-// process exits or fails to start. outW, the stdout pipe's write end, nil
-// with Spec.Output, belongs to the child once it started. For a process
-// with namespaces of its own the thread, which onSpareThread gave the
-// goroutine, moves into them first.
-func (p *Process) run(started chan<- error, outW *os.File) {
+// process exits or fails to start. theirs, the ends of the streams that the
+// process writes to, are closed here once it has them. For a process with
+// namespaces of its own the thread, which onSpareThread gave the goroutine,
+// moves into them first.
+func (p *Process) run(started chan<- error, theirs []*os.File) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var err error
@@ -249,35 +276,19 @@ func (p *Process) run(started chan<- error, outW *os.File) {
 	if err == nil {
 		err = p.cmd.Start()
 	}
-	if outW != nil {
-		_ = outW.Close()
+	for _, f := range theirs {
+		_ = f.Close()
 	}
 	if err != nil {
 		started <- err
 		return
 	}
 	p.proc = p.cmd.Process
-	if p.out != nil {
-		go p.copyOut()
+	for _, s := range p.streams {
+		go s.copy()
 	}
 	started <- nil
 	p.reap()
-}
-
-// copyOut reads the process's stdout into its ring until the pipe ends:
-// at EOF once every writer closed it, or when the reaper closes it.
-func (p *Process) copyOut() {
-	defer close(p.outDone)
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := p.out.Read(buf)
-		if n > 0 {
-			_, _ = p.stdout.Write(buf[:n])
-		}
-		if err != nil {
-			return
-		}
-	}
 }
 
 func openLog(path string) (*os.File, error) {
@@ -289,20 +300,21 @@ func openLog(path string) (*os.File, error) {
 }
 
 // reap waits for the process to exit and records how it ended. A stdout
-// still blocked (BlockStdout) is released once the process exited, and its
-// pipe read to its end within WaitDelay, as exec.Cmd bounds stderr: a
-// leftover child may hold the pipe open.
+// still blocked (BlockStdout) is released once the process exited, and each
+// stream read to its end within WaitDelay, as exec.Cmd bounds stderr: a
+// leftover child may hold it open.
 func (p *Process) reap() {
 	err := p.cmd.Wait()
 	p.stdout.release()
-	select {
-	case <-p.outDone:
-	case <-time.After(WaitDelay):
-		_ = p.out.Close()
-		<-p.outDone
-	}
-	if p.out != nil {
-		_ = p.out.Close()
+	late := time.After(WaitDelay)
+	for _, s := range p.streams {
+		select {
+		case <-s.done:
+			_ = s.from.Close()
+		case <-late:
+			_ = s.from.Close()
+			<-s.done
+		}
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) || errors.Is(err, exec.ErrWaitDelay) ||

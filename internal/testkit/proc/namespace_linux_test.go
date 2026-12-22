@@ -25,8 +25,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Tests for Spec.NetNS, NetNS.Do, NetNSOptions.PID, Adopt, Spec.Stdin,
-// Terminal and Spec.Output.
+// Tests for Spec.NetNS, NetNS.Do, NetNSOptions.PID, Adopt, Terminal and
+// Spec.Output.
 
 // linuxHelper is the child process of the tests that need Linux.
 func linuxHelper(ctx context.Context, mode string) {
@@ -42,10 +42,12 @@ func linuxHelper(ctx context.Context, mode string) {
 		}
 		_, _ = fmt.Fprintf(os.Stdout, "grandchild %d\n", gc.Process.Pid)
 		time.Sleep(time.Hour)
-	case "leave":
+	case "leave", "leave at the terminal":
 		// End and leave the grandchild behind, as a handover script does.
 		gc := grandchild(ctx, "trap")
-		gc.Stdout = os.Stdout
+		if gc.Stdout = os.Stdout; mode != "leave" {
+			gc.Stdout = os.Stderr
+		}
 		if err := gc.Start(); err != nil {
 			_, _ = os.Stderr.WriteString(err.Error())
 			os.Exit(2)
@@ -55,11 +57,13 @@ func linuxHelper(ctx context.Context, mode string) {
 		addrs, _ := net.InterfaceAddrs()
 		_, _ = fmt.Fprintln(os.Stdout, addrs)
 	case "prompt":
-		if _, err := unix.IoctlGetTermios(0, unix.TCGETS); err != nil {
-			_, _ = os.Stdout.WriteString("no terminal\n")
-			os.Exit(0)
+		for _, fd := range []int{0, 2} {
+			if _, err := unix.IoctlGetTermios(fd, unix.TCGETS); err != nil {
+				_, _ = fmt.Fprintf(os.Stdout, "no terminal %d\n", fd)
+				os.Exit(0)
+			}
 		}
-		_, _ = os.Stderr.WriteString("code: ")
+		_, _ = os.Stderr.WriteString("a line\ncode: ")
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		_, _ = fmt.Fprintf(os.Stdout, "typed %q\n", line)
 	default:
@@ -127,16 +131,16 @@ func TestKillReachesOtherGroups(t *testing.T) {
 	exited(t, gc)
 }
 
-// TestTerminal: a process with a Terminal as its standard input sees a
-// terminal and reads what the test types; one without sees none.
+// TestTerminal: a process with a Terminal has it as its standard input and
+// standard error, reads what the test types, and what it prints there is
+// its standard error as it wrote it; one without sees none.
 func TestTerminal(t *testing.T) {
 	term, err := NewTerminal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = term.Close() }()
 	s := helper("prompt")
-	s.Stdin = term.File()
+	s.Terminal, s.LogDir = term, t.TempDir()
 	p, err := Start(ctx(t), s)
 	if err != nil {
 		t.Fatal(err)
@@ -150,12 +154,51 @@ func TestTerminal(t *testing.T) {
 	if _, err := p.WaitOutput(ctx(t), regexp.MustCompile(`typed "123456\\n"\n`)); err != nil {
 		t.Error(err)
 	}
+	if code, err := p.Wait(ctx(t)); code != 0 || err != nil {
+		t.Errorf("Wait = %d, %v", code, err)
+	}
+	const printed = "a line\ncode: "
+	if _, stderr := p.Output(); string(stderr) != printed {
+		t.Errorf("standard error = %q, want %q", stderr, printed)
+	}
+	if b, err := os.ReadFile(filepath.Join(s.LogDir, p.Name()+".err")); err != nil || string(b) != printed {
+		t.Errorf("the log of standard error = %q, %v, want %q", b, err, printed)
+	}
+	if err := term.Type("late"); err == nil {
+		t.Error("the terminal of a process that ended is open")
+	}
 	bare, err := Start(ctx(t), helper("prompt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bare.WaitOutput(ctx(t), regexp.MustCompile("no terminal\n")); err != nil {
+	if _, err := bare.WaitOutput(ctx(t), regexp.MustCompile("no terminal 0\n")); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestTerminalLeftOpen: a child that outlives the process and holds its
+// terminal does not hold up the end of the process, nor does a start that
+// fails leave the terminal open.
+func TestTerminalLeftOpen(t *testing.T) {
+	term, err := NewTerminal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := helper("leave at the terminal")
+	s.Terminal = term
+	p, pid := startFor(t, s, `left (\d+)\n`)
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+	if code, err := p.Wait(ctx(t)); code != 0 || err != nil {
+		t.Errorf("Wait = %d, %v", code, err)
+	}
+	if term, err = NewTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Start(ctx(t), Spec{Path: filepath.Join(t.TempDir(), "gone"), Terminal: term}); err == nil {
+		t.Fatal("a missing binary started")
+	}
+	if err := term.Type("late"); err == nil {
+		t.Error("the terminal of a process that did not start is open")
 	}
 }
 
