@@ -7,7 +7,7 @@ import type { ControlStore, ReplicaHealth, Replicas } from "../../api/schema.gen
 import { settleAfter } from "../../app/resource";
 import { inMinutes } from "../../test/browser";
 import { global, healthOf, replicaOf } from "../../test/data";
-import { dialogOf, giveCode, openConsole, rowsOf, textOf } from "../../test/render";
+import { dialogOf, factsOf, giveCode, openConsole, rowsOf, textOf } from "../../test/render";
 import { FakeServer, refuse } from "../../test/server";
 import { digestText } from "../../ui/Digest";
 
@@ -67,6 +67,18 @@ describe("the replicas", () => {
       "101",
       "90",
       "sha256:abababababab…Copy",
+    ]);
+  });
+
+  test("have details without the indexes that one has not reported", async () => {
+    const { user, server } = settings("replicas", "admin");
+    const address = "control-b.example:8092";
+    server.on("replicas.list", () => ({ replicas: [{ ...replicaOf("b"), address }] }));
+    await user.click(await screen.findByRole("button", { name: "Details of control-b" }));
+    expect(screen.getAllByRole("definition").map(textOf).slice(0, 3)).toEqual([
+      address,
+      "Unknown",
+      "None",
     ]);
   });
 
@@ -236,6 +248,22 @@ describe("the Control Store", () => {
     screen.getByRole("button", {
       name: "Finalize the upgrade",
       description: "A condition fails.",
+    });
+  });
+
+  test("tells since when the conditions hold and when it finalizes on its own", async () => {
+    const { server } = settings("control-store", "admin");
+    server.on("control-store.get", () => ({
+      ...store,
+      target: "0.3",
+      ready: true,
+      heldSince: inMinutes(-60),
+      finalizesAt: inMinutes(23 * 60),
+    }));
+    await screen.findByText("Ready to finalize");
+    expect(factsOf()).toMatchObject({
+      "Conditions hold since": "2026-12-22 13:00:00 1 h ago",
+      "Finalizes on its own": "2026-12-23 13:00:00 in 23 h",
     });
   });
 

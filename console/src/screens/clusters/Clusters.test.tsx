@@ -213,6 +213,18 @@ describe("a Cluster", () => {
     expect(factsOf()).not.toHaveProperty("Revoked credentials");
   });
 
+  test("shows that a Revision reaches all of its Nodes at once", async () => {
+    cluster(
+      {
+        strategy: "all-at-once",
+        spec: { environment: "prod", rollout: { strategy: "all-at-once" } },
+      },
+      global("viewer"),
+    );
+    await tableOf("Rollouts to prod-eu, newest first");
+    expect(factsOf()).toMatchObject({ Strategy: "All at once" });
+  });
+
   test("leads those who may read it to its revocation list", async () => {
     cluster({}, inEnvironment("security-admin", "prod"));
     const link = await screen.findByRole("link", { name: "Revocation list" });

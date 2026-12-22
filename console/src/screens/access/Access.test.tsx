@@ -269,6 +269,18 @@ describe("the role bindings", () => {
     ]);
   });
 
+  test("that are refused say why and keep what was filled in", async () => {
+    const page = access("bindings");
+    const { user, server } = page;
+    server.on("access.bindings.create", () => refuse(400, "RZ-CP-025", "user cy has this role"));
+    await user.click(await screen.findByRole("button", { name: "Bind a role" }));
+    const dialog = await dialogOf("Bind a role");
+    await user.type(dialog.getByRole("combobox", { name: "User" }), "cy{Enter}");
+    await giveCode(page);
+    expect(textOf(await dialog.findByRole("alert"))).toContain("User cy has this role.");
+    expect(dialog.getByRole<HTMLInputElement>("combobox", { name: "User" }).value).toBe("cy");
+  });
+
   test("are deleted after a confirmation and a code", async () => {
     const page = access("bindings");
     const { user, server } = page;
@@ -378,6 +390,15 @@ describe("issuing an API token", () => {
     await user.selectOptions(dialog.getByLabelText("What it may call"), "some");
     dialog.getByText("Choose at least one operation.");
     expect(server.inputs("access.tokens.create")).toEqual([]);
+  });
+
+  test("that is refused says why, and shows no token", async () => {
+    const { page, user, server, dialog } = await issuing();
+    server.on("access.tokens.create", () => refuse(400, "RZ-CP-025", "user ann is gone"));
+    await user.click(dialog.getByRole("button", { name: "Issue token" }));
+    await giveCode(page);
+    expect(textOf(await dialog.findByRole("alert"))).toContain("User ann is gone.");
+    expect(screen.queryByText("rztoken1.abc")).toBeNull();
   });
 
   test("limits it to operations that its roles allow", async () => {

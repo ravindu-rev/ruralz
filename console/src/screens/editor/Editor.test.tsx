@@ -3,7 +3,7 @@
 
 import { act, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { Input } from "../../api/client";
+import type { Answer, Input } from "../../api/client";
 import type { CheckedChange, Diagnostic, EditedFile, Grant, WriteBack } from "../../api/schema.gen";
 import type { Content } from "../../app/drafts";
 import { inMinutes } from "../../test/browser";
@@ -94,6 +94,20 @@ class Branch {
       ? refuse(404, "RZ-CP-025", `commit ${String(wanted)} is not in the fetched history`)
       : { at: { environment, url, branch: "main", directory: "shop", tip, commit: id }, files };
   }
+}
+
+/** Returns the list of staging's files when the Bundle has more than it tells. */
+function cutShort(path: string): Answer<"changes.files"> {
+  return {
+    environment: "staging",
+    url,
+    branch: "main",
+    directory: "shop",
+    tip: commit("a"),
+    commit: commit("a"),
+    files: [{ path, bytes: 10 }],
+    truncated: true,
+  };
 }
 
 /** Opens the editor for dan, by default as an editor of prod. */
@@ -207,16 +221,7 @@ describe("the Bundle editor", () => {
   test("opens a file by its path when the list is cut short", async () => {
     const { server, user } = open();
     await screen.findByRole("region", { name: "Files" });
-    server.on("changes.files", () => ({
-      environment: "staging",
-      url,
-      branch: "main",
-      directory: "shop",
-      tip: commit("a"),
-      commit: commit("a"),
-      files: [{ path: "a.yaml", bytes: 1 }],
-      truncated: true,
-    }));
+    server.on("changes.files", () => cutShort("a.yaml"));
     await user.selectOptions(screen.getByLabelText("Environment"), "staging");
     const form = within(await screen.findByRole("form", { name: "Open a file by its path" }));
     form.getByText("The list ends after 1 file: the Bundle has more than 1.");
@@ -346,6 +351,52 @@ describe("an edit", () => {
     await screen.findByText("No file is edited.");
   });
 
+  test("that added a file is gone once it is deleted", async () => {
+    const { user } = open();
+    await user.click(await screen.findByRole("button", { name: "Add a file" }));
+    const dialog = await dialogOf("Add a file");
+    await user.type(dialog.getByLabelText("Path"), "new.yaml{Enter}");
+    await fieldOf("new.yaml");
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    screen.getByText("The Bundle has no such file.");
+    expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
+    expect(listed()).not.toContain("new.yaml");
+    await screen.findByText("No file is edited.");
+  });
+
+  test("puts no file at a path that Ruralz Control cannot read", async () => {
+    const { server, user } = open();
+    await screen.findByRole("region", { name: "Files" });
+    server.on("changes.files", () => cutShort("ruralz.yaml"));
+    await user.selectOptions(screen.getByLabelText("Environment"), "staging");
+    await screen.findByRole("form", { name: "Open a file by its path" });
+    await user.click(screen.getByRole("link", { name: "ruralz.yaml" }));
+    await fieldOf("ruralz.yaml");
+    // Only Ruralz Control knows whether a file that is not listed is there.
+    server.on("changes.file", () => refuse(503, "RZ-CP-004", "no leader"));
+    await user.click(screen.getByRole("button", { name: "Rename" }));
+    const dialog = await dialogOf("Rename ruralz.yaml");
+    await user.clear(dialog.getByLabelText("New path"));
+    await user.type(dialog.getByLabelText("New path"), "gateway.yaml");
+    await user.click(dialog.getByRole("button", { name: "Rename" }));
+    expect(textOf(await dialog.findByRole("alert"))).toContain("No leader.");
+    expect(listed()).toEqual(["ruralz.yaml 10 bytes"]);
+  });
+
+  test("takes no file that the browser cannot read, and says so", async () => {
+    const { user } = open("/editor/prod?file=ruralz.yaml");
+    await user.click(await screen.findByRole("button", { name: "Replace" }));
+    const dialog = await dialogOf("Replace ruralz.yaml");
+    const file = new File(["a"], "moved.yaml");
+    Object.defineProperty(file, "arrayBuffer", {
+      value: () => Promise.reject(new DOMException("The file is gone.", "NotFoundError")),
+    });
+    await user.upload(dialog.getByLabelText("A file of your device"), file);
+    await user.click(dialog.getByRole("button", { name: "Replace" }));
+    expect(textOf(await dialog.findByRole("alert"))).toContain("The file is gone.");
+    expect(listed()[2]).toBe("ruralz.yaml 10 bytes");
+  });
+
   test("renames a file, which deletes it at its old path and adds it at the new one", async () => {
     const { user } = open("/editor/prod?file=ruralz.yaml");
     await user.click(await screen.findByRole("button", { name: "Rename" }));
@@ -410,10 +461,14 @@ describe("an edit", () => {
     await type(shown, "ruralz.yaml", "x");
     await user.click(screen.getByRole("link", { name: "routes/orders.yaml" }));
     await type(shown, "routes/orders.yaml", "x");
-    await user.click(await screen.findByRole("button", { name: "Undo the edit of ruralz.yaml" }));
+    await user.click(await screen.findByRole("button", { name: "Undo every edit" }));
+    let dialog = await dialogOf("Undo every edit");
+    dialog.getByText("2 files of the Bundle of prod go back to what commit aaaaaaaaaaaa has.");
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Undo the edit of ruralz.yaml" }));
     expect(listed()[2]).toBe("ruralz.yaml 10 bytes");
     await user.click(screen.getByRole("button", { name: "Undo every edit" }));
-    let dialog = await dialogOf("Undo every edit");
+    dialog = await dialogOf("Undo every edit");
     dialog.getByText("1 file of the Bundle of prod goes back to what commit aaaaaaaaaaaa has.");
     await user.click(dialog.getByRole("button", { name: "Cancel" }));
     await user.click(screen.getByRole("button", { name: "Undo every edit" }));

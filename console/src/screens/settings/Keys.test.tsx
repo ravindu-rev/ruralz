@@ -315,6 +315,28 @@ describe("an anchor set that the trust root signed", () => {
     await screen.findByText("Pending");
   });
 
+  test("that removes a stolen key shows what it has every Node refuse", async () => {
+    const { user } = keys(rotating);
+    await user.click(await screen.findByRole("button", { name: "Upload an anchor set" }));
+    const dialog = await dialogOf("Upload an anchor set");
+    const version = "2026-12-22T13:59:00Z";
+    const removal = anchorSetOf("2", {
+      version,
+      storeEpoch: version,
+      serverCaFingerprint: digestOf("7"),
+      compromisedSince: inMinutes(-600),
+    });
+    choose(dialog, signedOf(removal));
+    await dialog.findByText("It changes");
+    expect(dialog.getAllByRole("listitem").map(textOf)).toEqual([
+      "Adds online key sha256:222222222222…Copy",
+      "Drops online key sha256:111111111111…Copy",
+      "Names another server CA",
+      "Has Nodes refuse what a key outside it signed after 2026-12-22 04:00:00 10 h ago",
+      "Opens a new store epoch, so everything is signed again",
+    ]);
+  });
+
   test("that changes nothing says so", async () => {
     const { user } = keys();
     await user.click(await screen.findByRole("button", { name: "Upload an anchor set" }));
