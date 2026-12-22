@@ -183,6 +183,17 @@ describe("the filter", () => {
     expect(screen.getByLabelText<HTMLInputElement>("Actor, whole name").value).toBe("");
   });
 
+  test("takes an actor as the list shows it, with its kind", async () => {
+    const helm = entry(99, { action: "crd.changed", actor: { kind: "kubernetes", name: "helm" } });
+    const { user, server, services } = audit("", [helm]);
+    expect(rowsOf(await table()).map((row) => row[2])).toEqual(["helm (kubernetes)"]);
+    const field = () => screen.getByLabelText<HTMLInputElement>("Actor, whole name");
+    await user.type(field(), "helm (kubernetes){Enter}");
+    expect(services.router.getSnapshot().search).toBe("?actor=helm");
+    expect(server.inputs("audit.list").at(-1)?.query).toEqual({ actor: "helm" });
+    expect(field().value).toBe("helm");
+  });
+
   test("stands in the fields when the address has one", async () => {
     const since = new Date(2026, 11, 22, 8).toISOString();
     audit(`?action=session.failed&actor=ann&since=${since}`, [entry(100)]);

@@ -30,6 +30,9 @@ import { fromLocalInput, toLocalInput, utcText } from "../../ui/timeText";
 /** How long reading and hashing the whole log may take, in milliseconds (target). */
 const verifyTimeout = 10 * 60_000;
 
+/** The kind that the list puts behind the name of an actor, which the log holds apart. */
+const shownKind = / \([a-z-]+\)$/;
+
 /** What selects entries, as it stands in the address. */
 interface Selected {
   readonly action: string;
@@ -145,7 +148,8 @@ function Filter({ selected }: { selected: Selected }) {
         until: from !== "" && to !== "" && to <= from ? "This is not after the start." : undefined,
       }}
       onSubmit={() => {
-        router.navigate(pathOf(["audit"], { action, actor: actor.trim(), since: from, until: to }));
+        const name = actor.trim().replace(shownKind, "");
+        router.navigate(pathOf(["audit"], { action, actor: name, since: from, until: to }));
       }}
     >
       <div className="row">

@@ -979,7 +979,7 @@ What Revocations, Access and the Audit log decide, Planned (M2):
 | Removing an entry | Asks without a typed name, since the entry can be added again, and warns while connected Nodes still see the key in its issuer's JWKS |
 | What keeps an entry from the Nodes | During the restore hold the screen says that no entry reaches a Node before the hold is confirmed. An entry that no online key can sign (`RZ-CP-014`) leads to Keys in Settings |
 | Commit signing keys | An `admin` registers a user's key from an SSH line or an OpenPGP block, and a private key is refused before anything is sent. Removing one asks without a typed name, since it can be registered again. The list of users counts the keys of each |
-| Actors in the Audit log | A user stands with their name alone and any other actor with its kind too, since a Kubernetes field manager chooses its own name and may take a user's. A change that names nobody, such as a deletion there, says so |
+| Actors in the Audit log | A user stands with their name alone and any other actor with its kind too, since a Kubernetes field manager chooses its own name and may take a user's. The filter takes a name with or without the kind. A change that names nobody, such as a deletion there, says so |
 
 ### Settings screen
 
