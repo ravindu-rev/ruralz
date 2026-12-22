@@ -14,7 +14,7 @@ test.each<[string, Revision["signatures"], string]>([
   [
     "everyone whose signature verified",
     [{ artifact, signers: ["https://issuer.example ci@acme.example", key] }],
-    `Signed by https://issuer.example ci@acme.exampleSigned by ${key}`,
+    "Signed by https://issuer.example ci@acme.exampleSigned by key sha256:222222222222…Copy",
   ],
   [
     "why none verified, which the mode warn lets pass",

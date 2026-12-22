@@ -8,7 +8,14 @@ import { global } from "../test/data";
 import { digestOf, inCluster, inEnvironment } from "../test/fleet";
 import { renderWith } from "../test/render";
 import { FakeServer } from "../test/server";
-import { ClusterName, EnvironmentName, PromotionName, RevisionName, RolloutName } from "./names";
+import {
+  ClusterName,
+  EnvironmentName,
+  NodeName,
+  PromotionName,
+  RevisionName,
+  RolloutName,
+} from "./names";
 import { toComparison, toEditor, toPromotions, toRevisions, toRollouts } from "./places";
 
 const id = "01J9ZK3M7Q8R2T4V6X8Y0A1B2C";
@@ -25,6 +32,9 @@ function linksFor(grant: Grant): Record<string, string | null> {
       </li>
       <li>
         <RolloutName id={`${id}-r`} environment="prod" cluster="prod-eu" />
+      </li>
+      <li>
+        <NodeName id={`${id}-n`} environment="prod" cluster="prod-eu" />
       </li>
       <li>
         <PromotionName id={`${id}-p`} environment="prod" />
@@ -45,7 +55,8 @@ function linksFor(grant: Grant): Record<string, string | null> {
     screen.queryAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]),
   );
   // Each name is there, whether it leads anywhere or not.
-  for (const text of ["prod", "prod-eu", `${id}-r`, `${id}-p`, `${id}-d`, "rev-aaaaaaaaaaaa"]) {
+  const ids = ["r", "n", "p", "d"].map((kind) => `${id}-${kind}`);
+  for (const text of ["prod", "prod-eu", ...ids, "rev-aaaaaaaaaaaa"]) {
     screen.getByText(text);
   }
   cleanup();
@@ -57,6 +68,7 @@ test("names lead to their screens for a user who may read them", () => {
     prod: "/console/environments/chain/prod",
     "prod-eu": "/console/clusters/prod-eu",
     [`${id}-r`]: `/console/rollouts/${id}-r`,
+    [`${id}-n`]: `/console/nodes/${id}-n`,
     [`${id}-p`]: `/console/environments/promotions/${id}-p`,
     [`${id}-d`]: `/console/environments/promotions/${id}-d`,
     "rev-aaaaaaaaaaaa": `/console/revisions/${encodeURIComponent(digestOf("a"))}?environment=prod`,
@@ -67,6 +79,7 @@ test("names are only texts where the roles of the user end", () => {
   // A role on the Cluster does not reach the Environment around it, nor its Revisions.
   expect(Object.keys(linksFor(inCluster("viewer", "prod-eu"))).sort()).toEqual([
     `${id}-d`,
+    `${id}-n`,
     `${id}-r`,
     "prod-eu",
   ]);

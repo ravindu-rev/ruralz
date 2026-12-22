@@ -23,6 +23,16 @@ export function toCluster(name: string): string {
   return pathOf(["clusters", name]);
 }
 
+/** The address of a Node. */
+export function toNode(id: string): string {
+  return pathOf(["nodes", id]);
+}
+
+/** The address of the Nodes of a Cluster, or in a state. */
+export function toNodes(query: Readonly<Record<string, string>>): string {
+  return pathOf(["nodes"], query);
+}
+
 /** The address of a Rollout. */
 export function toRollout(id: string): string {
   return pathOf(["rollouts", id]);

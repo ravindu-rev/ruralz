@@ -5,7 +5,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { Source } from "../api/schema.gen";
 import { digestOf, omit, sourceOf } from "../test/fleet";
-import { renderWith, textOf } from "../test/render";
+import { factsOf, renderWith, textOf } from "../test/render";
 import { Facts } from "../ui/Facts";
 import { SourceName, sourceFacts } from "./source";
 
@@ -43,15 +43,13 @@ test.each<[string, Source, string]>([
 
 describe("what there is to tell", () => {
   /** Returns the facts of a source by name. */
-  function factsOf(source: Source): Record<string, string> {
+  function toldOf(source: Source): Record<string, string> {
     renderWith(<Facts facts={sourceFacts(source)} />);
-    return Object.fromEntries(
-      screen.getAllByRole("term").map((term) => [textOf(term), textOf(term.nextElementSibling)]),
-    );
+    return factsOf();
   }
 
   test("of a commit is its repository, directory and authors", () => {
-    expect(factsOf(git)).toEqual({
+    expect(toldOf(git)).toEqual({
       Source: "Commit 0123456789ab Raise the timeout Copy",
       Repository: "https://git.shop.example/bundle.git",
       Directory: "prod",
@@ -62,7 +60,7 @@ describe("what there is to tell", () => {
   });
 
   test("of Kubernetes objects are the field managers, which nobody verifies", () => {
-    const facts = factsOf(crd);
+    const facts = toldOf(crd);
     expect(facts["Authors"]).toBe(
       "field manager kubectl Not verifiedfield manager helm Not verified",
     );
@@ -87,6 +85,6 @@ describe("what there is to tell", () => {
   });
 
   test("says when no author is named", () => {
-    expect(factsOf(omit(git, "authors"))["Authors"]).toBe("None named");
+    expect(toldOf(omit(git, "authors"))["Authors"]).toBe("None named");
   });
 });

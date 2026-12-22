@@ -8,7 +8,7 @@ import type { Target } from "../app/permissions";
 import { CopyButton } from "../ui/Copy";
 import { revisionText } from "../ui/Digest";
 import { Link } from "../ui/Link";
-import { toCluster, toEnvironment, toPromotion, toRevision, toRollout } from "./places";
+import { toCluster, toEnvironment, toNode, toPromotion, toRevision, toRollout } from "./places";
 
 interface NamedProps {
   readonly to: string;
@@ -42,15 +42,24 @@ export function ClusterName({ name, environment }: { name: string; environment: 
   );
 }
 
-/** What names a Rollout. */
-interface RolloutNameProps {
+/** What names a Node or a Rollout. */
+interface InClusterProps {
   readonly id: string;
   readonly environment: string;
   readonly cluster: string;
 }
 
+/** The node.id of a Node. */
+export function NodeName({ id, environment, cluster }: InClusterProps) {
+  return (
+    <Named to={toNode(id)} reads="nodes.get" target={{ environment, cluster }}>
+      <code>{id}</code>
+    </Named>
+  );
+}
+
 /** The ID of a Rollout. */
-export function RolloutName({ id, environment, cluster }: RolloutNameProps) {
+export function RolloutName({ id, environment, cluster }: InClusterProps) {
   return (
     <Named to={toRollout(id)} reads="rollouts.get" target={{ environment, cluster }}>
       <code>{id}</code>

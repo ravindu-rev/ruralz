@@ -86,23 +86,31 @@ export function actionsOf(rollout: Rollout): readonly RolloutAction[] {
   }
 }
 
+/** The code of a Revision that holds a revoked API key hash, which is never delivered again. */
+const tombstoned = "RZ-CP-023";
+
 /**
- * Returns why a user may not take an action that actionsOf names, by their roles or since the
- * revert is their own, or undefined.
+ * Returns why a user may not take an action that actionsOf names, by their roles, since the revert
+ * is their own or since the Revision before is never delivered again, or undefined.
  */
 export function rolloutRefusal(
   rollout: Rollout,
   action: RolloutAction,
   principal: Principal,
 ): string | undefined {
-  const { cluster, environment, source, held, startedBy } = rollout;
+  const { cluster, environment, source, held, startedBy, state, code } = rollout;
   const role = refusal(principal, `rollouts.${action}`, { cluster, environment });
-  if (role !== undefined || action !== "approve") {
+  if (role !== undefined) {
     return role;
   }
-  return ownRefusal(principal.user, {
-    source,
-    approvals: held?.approvals ?? [],
-    askedBy: startedBy,
-  });
+  if (action === "rollback" && state === "paused" && code === tombstoned) {
+    return "The Revision before holds a revoked API key hash, which is never delivered again.";
+  }
+  return action === "approve"
+    ? ownRefusal(principal.user, {
+        source,
+        approvals: held?.approvals ?? [],
+        askedBy: startedBy,
+      })
+    : undefined;
 }

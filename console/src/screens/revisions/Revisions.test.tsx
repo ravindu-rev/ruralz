@@ -15,16 +15,8 @@ import {
   revisionOf,
   sourceOf,
 } from "../../test/fleet";
-import { openConsole, rowsOf, textOf } from "../../test/render";
+import { factsOf, openConsole, rowsOf, tableOf, textOf } from "../../test/render";
 import { refuse } from "../../test/server";
-
-const tableOf = (name: string) => screen.findByRole("table", { name });
-
-/** Returns what the page tells by name. */
-const factsOf = () =>
-  Object.fromEntries(
-    screen.getAllByRole("term").map((term) => [textOf(term), textOf(term.nextElementSibling)]),
-  );
 
 /** Returns the parameters of a link's address. */
 const queryOf = (link: HTMLElement) =>

@@ -1,7 +1,7 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, screen, within } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { ClusterDetail, Grant } from "../../api/schema.gen";
 import { liveEvery } from "../../app/resource";
@@ -16,17 +16,16 @@ import {
   programmed,
   rolloutOf,
 } from "../../test/fleet";
-import { giveCode, openConsole, rowsOf, textOf } from "../../test/render";
+import {
+  dialogOf,
+  factsOf,
+  giveCode,
+  openConsole,
+  rowsOf,
+  tableOf,
+  textOf,
+} from "../../test/render";
 import { refuse } from "../../test/server";
-
-const dialogOf = async (name: string) => within(await screen.findByRole("dialog", { name }));
-const tableOf = (name: string) => screen.findByRole("table", { name });
-
-/** Returns what the page tells by name. */
-const factsOf = () =>
-  Object.fromEntries(
-    screen.getAllByRole("term").map((term) => [textOf(term), textOf(term.nextElementSibling)]),
-  );
 
 describe("the Clusters", () => {
   const eu = clusterOf("prod-eu", {

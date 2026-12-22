@@ -8,6 +8,7 @@ import { clustersScreen } from "./clusters";
 import { environmentsScreen } from "./environments";
 import { overviewScreen } from "./overview";
 import { revisionsScreen } from "./revisions";
+import { rolloutsScreen } from "./rollouts";
 import { settingsScreen } from "./settings";
 
 /** The screens of the Console, in the order of the navigation within their groups. */
@@ -15,6 +16,7 @@ export const screens: readonly Screen[] = [
   overviewScreen,
   environmentsScreen,
   revisionsScreen,
+  rolloutsScreen,
   clustersScreen,
   accessScreen,
   auditScreen,

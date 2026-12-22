@@ -3,12 +3,14 @@
 
 import { useId, useState, type ReactNode } from "react";
 
+/** The main action of a view, one that destroys something, or one within a row or a text. */
+export type Look = "plain" | "primary" | "danger" | "quiet";
+
 interface ButtonProps {
   readonly children: ReactNode;
   readonly onClick?: () => void;
   readonly type?: "button" | "submit";
-  /** The main action of a view, one that destroys something, or one within a row or a text. */
-  readonly look?: "plain" | "primary" | "danger" | "quiet";
+  readonly look?: Look;
   /** The accessible name where the text alone says too little, starting with the text. */
   readonly label?: string;
   /** Why the button does nothing now. It keeps its place in the tab order, to tell so. */

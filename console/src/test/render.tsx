@@ -57,3 +57,22 @@ export function rowsOf(table: HTMLElement): string[][] {
   const [, ...rows] = within(table).getAllByRole("row");
   return rows.map((row) => [...row.querySelectorAll("th, td")].map(textOf));
 }
+
+/** Waits for a dialog by its title, and returns the queries within it. */
+export async function dialogOf(name: string) {
+  return within(await screen.findByRole("dialog", { name }));
+}
+
+/** Waits for a table by its caption. */
+export function tableOf(name: string): Promise<HTMLElement> {
+  return screen.findByRole("table", { name });
+}
+
+/** Returns what the page tells by name, or a part of it. */
+export function factsOf(part: HTMLElement = document.body): Record<string, string> {
+  return Object.fromEntries(
+    within(part)
+      .getAllByRole("term")
+      .map((term) => [textOf(term), textOf(term.nextElementSibling)]),
+  );
+}

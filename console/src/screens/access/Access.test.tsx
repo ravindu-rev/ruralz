@@ -6,7 +6,7 @@ import { describe, expect, test } from "vitest";
 import type { Access, Binding, Grant, Role, Token } from "../../api/schema.gen";
 import { inMinutes } from "../../test/browser";
 import { global } from "../../test/data";
-import { giveCode, openConsole, rowsOf, textOf } from "../../test/render";
+import { dialogOf, giveCode, openConsole, rowsOf, textOf } from "../../test/render";
 import { FakeServer, refuse } from "../../test/server";
 import { rowsAtOnce } from "../../ui/Table";
 
@@ -55,8 +55,6 @@ function access(part: string, answer = data) {
   const server = new FakeServer().signIn("ann", [global("admin")]).on("access.get", () => answer);
   return openConsole(`/access/${part}`, server);
 }
-
-const dialogOf = async (name: string) => within(await screen.findByRole("dialog", { name }));
 
 describe("the users", () => {
   test("are shown with their account, roles and tokens", async () => {

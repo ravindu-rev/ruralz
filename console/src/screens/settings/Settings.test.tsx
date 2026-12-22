@@ -7,7 +7,7 @@ import type { ControlStore, ReplicaHealth, Replicas } from "../../api/schema.gen
 import { settleAfter } from "../../app/resource";
 import { inMinutes } from "../../test/browser";
 import { global, healthOf, replicaOf } from "../../test/data";
-import { giveCode, openConsole, rowsOf, textOf } from "../../test/render";
+import { dialogOf, giveCode, openConsole, rowsOf, textOf } from "../../test/render";
 import { FakeServer, refuse } from "../../test/server";
 
 const digest = `sha256:${"ab".repeat(32)}`;
@@ -46,7 +46,6 @@ function settings(part: string, role: "admin" | "viewer", health = healthOf(["a"
 }
 
 /** Returns the dialog of a name once it is open. */
-const dialogOf = async (name: string) => within(await screen.findByRole("dialog", { name }));
 
 describe("the replicas", () => {
   test("are shown to a viewer without what only an admin reads or does", async () => {

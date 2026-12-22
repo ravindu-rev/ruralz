@@ -24,3 +24,10 @@ export function sizeText(bytes: number): string {
   }
   return unit === "bytes" ? countText(bytes, "byte") : `${size.toFixed(size < 10 ? 1 : 0)} ${unit}`;
 }
+
+/** Returns how many of some requests failed, with their share, such as "12 (0.10%)". */
+export function shareText(count: number, all: number): string {
+  return all === 0
+    ? numberText(count)
+    : `${numberText(count)} (${((100 * count) / all).toFixed(2)}%)`;
+}

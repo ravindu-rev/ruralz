@@ -75,6 +75,15 @@ test("identifiers in a text are code", () => {
   expect(container.querySelectorAll("code")).toHaveLength(1);
 });
 
+test("digests in a text are short, and its times are the browser's", () => {
+  const { container } = render(
+    <Identified text={`it runs ${digest} since 2026-12-22T13:05:00.25Z`} />,
+  );
+  expect(textOf(container)).toBe("it runs sha256:0123456789ab…Copy since 2026-12-22 13:05:00");
+  expect(screen.getByText("sha256:0123456789ab…").title).toBe(digest);
+  screen.getByRole("button", { name: "Copy the digest" });
+});
+
 describe("a failure", () => {
   test("names the code and the request", () => {
     render(<Failure error={new ProblemError(problem)} title="Removing failed" />);

@@ -18,18 +18,18 @@ import {
   promotionOf,
   sourceOf,
 } from "../../test/fleet";
-import { giveCode, openConsole, rowsOf, textOf } from "../../test/render";
+import {
+  dialogOf,
+  factsOf,
+  giveCode,
+  openConsole,
+  rowsOf,
+  tableOf,
+  textOf,
+} from "../../test/render";
 import { refuse } from "../../test/server";
 
 const id = promotionOf().id;
-const dialogOf = async (name: string) => within(await screen.findByRole("dialog", { name }));
-const tableOf = (name: string) => screen.findByRole("table", { name });
-
-/** Returns what the page tells by name. */
-const factsOf = () =>
-  Object.fromEntries(
-    screen.getAllByRole("term").map((term) => [textOf(term), textOf(term.nextElementSibling)]),
-  );
 
 describe("the promotion chain", () => {
   const dev = environmentOf("dev", { clusters: [] });
