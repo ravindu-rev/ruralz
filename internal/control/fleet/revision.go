@@ -90,9 +90,10 @@ type RevisionMeta struct {
 	GrantsCapability bool `json:"grantsCapability,omitempty"`
 	// Bytes is the size of the canonical content.
 	Bytes int64 `json:"bytes"`
-	// Artifacts are the digests of the Plugin and policy artifacts the
-	// Revision names, which the Plugin pull relay keeps while it is
-	// recorded.
+	// Artifacts are the Plugin and policy artifacts the Revision names,
+	// each as REGISTRY/REPOSITORY@sha256:<64 hex> with the registry in lower
+	// case, sorted and once each: the Plugin pull relay serves and keeps
+	// them while the Revision is recorded.
 	Artifacts []string `json:"artifacts,omitempty"`
 }
 
