@@ -124,7 +124,9 @@ const (
 	ActorGit = "git"
 	// ActorKubernetes is who changed a Kubernetes object, by the field
 	// manager the Kubernetes API recorded, which names itself. The name is
-	// empty when nobody is known, as after a deletion.
+	// empty when nobody is known, as after a deletion. What Ruralz Control
+	// does with a set of objects is by the source that holds them, such as
+	// "namespace shop".
 	ActorKubernetes = "kubernetes"
 )
 

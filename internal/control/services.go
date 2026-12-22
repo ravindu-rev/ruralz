@@ -45,6 +45,7 @@ func (r *replica) buildServices() ([]service, error) {
 		r.revocationService,
 		r.streamService,
 		r.gitService,
+		r.crdService,
 		r.rolloutService,
 		r.relayService,
 	} {

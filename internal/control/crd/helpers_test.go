@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	applier "github.com/ravindu-rev/ruralz/internal/control/definition"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
@@ -265,9 +266,17 @@ type fakeBuilder struct {
 	// invalid returns the errors of a Bundle that does not validate, none
 	// for one that does.
 	invalid func(environment string, c Change) diag.List
-	// too is an error returned beside the builds that are recorded.
+	// too is an error returned beside the builds that are recorded, which
+	// are to be tried again then.
 	too   error
 	built int
+}
+
+// Stands implements Builder: a build is of its source and of what it read
+// of its Environment.
+func (b *fakeBuilder) Stands(env fleet.Environment, last fleet.Build, source fleet.Source) (bool, error) {
+	inputs, err := env.Inputs().Digest()
+	return last.ID != "" && last.Source.Change() == source.Change() && last.Source.Name == source.Name && last.Inputs == inputs, err
 }
 
 // Build implements Builder.
@@ -304,8 +313,22 @@ func (b *fakeBuilder) after(err error) {
 
 // record commits a build: of the Revision revisionOf names, or failed.
 func (b *fakeBuilder) record(ctx context.Context, environment string, src fleet.Source, diags diag.List) error {
+	var env fleet.Environment
+	if err := viewErr(b.r.store, func(v controlstore.View) (err error) {
+		env, _, _, err = fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, environment)
+		return err
+	}); err != nil {
+		return err
+	}
+	inputs, err := env.Inputs().Digest()
+	if err != nil {
+		return err
+	}
 	b.built++
-	rec := fleet.Build{ID: fmt.Sprintf("%08d", b.built), Environment: environment, Source: src, At: b.r.clk.Now(), Digest: revisionOf(environment, src.Ref)}
+	rec := fleet.Build{
+		ID: fmt.Sprintf("%08d", b.built), Environment: environment, Source: src, At: b.r.clk.Now(), Digest: revisionOf(environment, src.Ref),
+		Inputs: inputs, Retry: b.too != nil,
+	}
 	if diags.HasErrors() {
 		rec.Digest, rec.Code = controlstore.Digest{}, diags.FirstErrorCode()
 		rec.Diagnostics, _ = json.Marshal(diags)
@@ -336,26 +359,31 @@ func (b *fakeBuilder) called() []Change {
 	return slices.Clone(b.calls)
 }
 
-// fakeDefiner applies definitions, but those that relax a gate, which it
-// queues for approval.
-type fakeDefiner struct {
-	r *rig
+// definer is the applier of a replica, whose calls a test sees and fails.
+type definer struct {
+	*applier.Applier
 
 	mu    sync.Mutex
-	calls [][]fleet.DefinitionChange
+	calls []defined
 	errs  []error
-	// relaxes names the definitions whose change relaxes a gate.
-	relaxes map[string]bool
-	queued  int
-	// lost takes changes and applies nothing.
+	// lost takes a set and applies nothing.
 	lost bool
+	// before runs before the next set is applied.
+	before func()
+}
+
+// defined is a call of Define.
+type defined struct {
+	source   fleet.Source
+	changes  []fleet.DefinitionChange
+	findings diag.List
 }
 
 // Define implements Definer.
-func (d *fakeDefiner) Define(ctx context.Context, src fleet.Source, changes []fleet.DefinitionChange) error {
+func (d *definer) Define(ctx context.Context, src fleet.Source, changes []fleet.DefinitionChange, findings diag.List) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.calls = append(d.calls, changes)
+	d.calls = append(d.calls, defined{src, changes, findings})
 	if len(d.errs) > 0 {
 		err := d.errs[0]
 		d.errs = d.errs[1:]
@@ -366,35 +394,14 @@ func (d *fakeDefiner) Define(ctx context.Context, src fleet.Source, changes []fl
 	if d.lost {
 		return nil
 	}
-	var now, later []fleet.DefinitionChange
-	for _, c := range changes {
-		if d.relaxes[c.Name] {
-			c.Relaxes = []string{"requireApproval"}
-			later = append(later, c)
-		} else {
-			now = append(now, c)
-		}
+	if fn := d.before; fn != nil {
+		d.before = nil
+		fn()
 	}
-	ops, err := fleet.DefinitionOps(now, src, d.r.clk.Now())
-	if err != nil {
-		return err
-	}
-	if len(later) > 0 {
-		d.queued++
-		id := fmt.Sprintf("%08d", d.queued)
-		op, err := fleet.Put(fleet.BucketPromotions, id, fleet.Promotion{
-			ID: id, Kind: fleet.PromotionDefinitions, Source: src, Changes: later, State: fleet.PromotionAwaitingApproval, Needs: 2, At: d.r.clk.Now(),
-		}, controlstore.Cond{Absent: true})
-		if err != nil {
-			return err
-		}
-		ops = append(ops, op)
-	}
-	_, err = d.r.store.Propose(ctx, controlstore.Proposal{Ops: ops})
-	return err
+	return d.Applier.Define(ctx, src, changes, findings)
 }
 
-func (d *fakeDefiner) called() [][]fleet.DefinitionChange {
+func (d *definer) called() []defined {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.calls)
@@ -458,13 +465,18 @@ type rig struct {
 	store   *controlstoretest.Store
 	api     *fakeAPI
 	builder *fakeBuilder
-	definer *fakeDefiner
+	definer *definer
 	live    *fakeLive
 	logs    *logBuffer
 	w       *Watcher
 
+	// seen counts the definition.changed entries defines returned.
+	seen int
+
 	mu       sync.Mutex
 	settings config.CRD
+	// noGit says that no Git source defines Environments and Clusters.
+	noGit bool
 	// connects are the errors of the next Connects, and connected counts
 	// them all.
 	connects  []error
@@ -478,17 +490,24 @@ func newRig(t *testing.T, bindings ...string) *rig {
 	t.Helper()
 	clk := clocktest.New(testTime())
 	r := &rig{t: t, clk: clk, store: controlstoretest.New(clk), api: newFakeAPI(clk), live: &fakeLive{}, logs: &logBuffer{}}
-	r.builder, r.definer = &fakeBuilder{r: r}, &fakeDefiner{r: r, relaxes: map[string]bool{}}
+	r.builder, r.definer = &fakeBuilder{r: r}, &definer{Applier: applier.New(applier.Options{Store: r.store, Active: r.active, Clock: clk})}
 	r.bind(false, bindings...)
 	r.w = r.watcher()
 	t.Cleanup(r.unlead)
 	return r
 }
 
+// active reports the kinds of source that define Environments and Clusters.
+func (r *rig) active(kind fleet.SourceKind) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return kind == fleet.SourceCRD && r.settings.ControlKinds || kind == fleet.SourceGit && !r.noGit
+}
+
 // watcher returns a Watcher of the rig, as another replica's.
 func (r *rig) watcher() *Watcher {
 	return New(Options{
-		Store: r.store, Live: r.live, Clock: r.clk, Rand: zeroSource{},
+		Store: r.store, Active: r.active, Live: r.live, Clock: r.clk, Rand: zeroSource{},
 		Settings: func() config.CRD {
 			r.mu.Lock()
 			defer r.mu.Unlock()

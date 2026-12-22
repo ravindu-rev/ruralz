@@ -75,6 +75,9 @@ type harness struct {
 	// registryCAs verify the certificates of registries[]; nil is the
 	// system roots.
 	registryCAs *x509.CertPool
+	// pods is the Kubernetes cluster the replicas made next run in, nil for
+	// none.
+	pods *kubernetes
 }
 
 func newHarness(t *testing.T) *harness {
@@ -120,6 +123,9 @@ func (h *harness) newNode(extra string) *node {
 	_, n.peerPort, _ = net.SplitHostPort(n.peerLn.Addr().String())
 	n.writeConfig(extra)
 	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
+	if h.pods != nil {
+		h.pods.host(n)
+	}
 	return n
 }
 

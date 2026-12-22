@@ -444,34 +444,10 @@ func TestInvalidBundleWaitsForTheNextChange(t *testing.T) {
 	r.builds(2)
 }
 
-func TestBuildThatLacksAnArtifact(t *testing.T) {
-	// A build that failed for an artifact is not settled for good, as the
-	// artifact may come to be there: a new leader builds the set again, once.
-	for _, code := range []string{"RZ-CFG-028", "RZ-CFG-033", "RZ-CFG-054"} {
-		t.Run(code, func(t *testing.T) {
-			r := newRig(t, "shop: staging")
-			r.environment("staging")
-			r.api.put(v1alpha1.KindPlugin, "shop", "geo", `{}`, "kubectl")
-			r.builder.invalid = func(string, Change) diag.List {
-				return diag.List{{Code: code, Severity: diag.SeverityError, Message: "not found"}}
-			}
-			r.lead()
-			r.builds(1)
-			r.quiet()
-			r.builds(1)
-			r.unlead()
-			r.w = r.watcher()
-			r.lead()
-			r.builds(2)
-			r.quiet()
-			r.builds(2)
-		})
-	}
-}
-
 func TestBuildIsAskedForUntilTheArtifactIsThere(t *testing.T) {
 	// A Builder that records the failed build and returns an error too is
-	// called again with backoff. Meanwhile the objects say what is missing.
+	// called again with backoff, by a new leader at once. Meanwhile the
+	// objects say what is missing.
 	r := newRig(t, "shop: staging")
 	r.environment("staging")
 	r.api.put(v1alpha1.KindPlugin, "shop", "geo", `{}`, "kubectl")
@@ -482,6 +458,13 @@ func TestBuildIsAskedForUntilTheArtifactIsThere(t *testing.T) {
 	r.lead()
 	r.until("three attempts", func() bool { return len(r.builder.called()) >= 3 })
 	r.until("the condition", r.is(v1alpha1.KindPlugin, "geo", typeResolvedRefs, "False RefNotFound: Environment staging: RZ-CFG-028: not found"))
+	r.unlead()
+	before := len(r.builder.called())
+	r.w = r.watcher()
+	r.lead()
+	r.awaitDue(Window)
+	r.clk.Advance(Window)
+	r.wait("the new leader's attempt", func() bool { return len(r.builder.called()) == before+1 })
 	r.builder.mu.Lock()
 	r.builder.invalid = nil
 	r.builder.mu.Unlock()
@@ -681,6 +664,10 @@ func TestBuildEndsWithTheTerm(t *testing.T) {
 type builderFunc func(ctx context.Context, c Change) error
 
 func (f builderFunc) Build(ctx context.Context, c Change) error { return f(ctx, c) }
+
+func (f builderFunc) Stands(fleet.Environment, fleet.Build, fleet.Source) (bool, error) {
+	return false, nil
+}
 
 func TestUnreadableRecords(t *testing.T) {
 	// A record that does not decode stops the namespace's work with an error

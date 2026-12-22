@@ -31,18 +31,21 @@
 // # Building
 //
 // A Builder builds the set for every Environment the namespace is bound to
-// that has no build of it yet, or whose definition changed since. What it
-// cannot have, such as an artifact or a quorum, is tried again with
-// full-jitter backoff; a Bundle that does not validate is an outcome,
-// recorded as a failed build, and waits for the next change.
+// whose newest build does not stand for the set and the definition as they
+// are. What it cannot have, such as a signature or a quorum, is tried again
+// with full-jitter backoff, and so is a build whose online check failed, as
+// for an artifact the registry did not serve. A Bundle that fails a check
+// of its own is an outcome, recorded as a failed build, and waits for the
+// next change. Revisions is the Builder of a replica.
 //
 // # Definitions
 //
 // Environment and Cluster objects are one set too. It is checked as a
 // whole, and only a set without an error changes definitions, through a
-// Definer, which holds back what relaxes a gate for approval. The set
-// defines nothing another source defines, and deletes only what it
-// defined itself.
+// Definer, which holds back what relaxes a gate for approval and records
+// how the set stands, its errors included. The set defines nothing another
+// source that runs defines, takes over what one that stopped defined, and
+// deletes only what it defined itself.
 //
 // # Conditions
 //
@@ -67,6 +70,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
@@ -136,31 +140,43 @@ type Change struct {
 // shares. It is called for one namespace at a time, for different
 // namespaces at once.
 type Builder interface {
-	// Build builds, signs and records the Revision of each Environment of c
-	// and starts its promotion as for a commit, or records a failed build
-	// with the diagnostics of a Bundle that does not validate. It returns
-	// nil once the outcome of every one is committed as the newest build of
-	// its Environment. An error says that one could not be had, such as an
-	// artifact, a signature or a quorum, and Build is called again with the
-	// Environments that still lack theirs. A build that failed for an
-	// artifact is one of them: recorded, it tells the objects what is
-	// missing, and the error beside it asks for another try.
+	// Stands reports whether last, the newest build of env that no push
+	// made, is what building source for it now would record again.
+	Stands(env fleet.Environment, last fleet.Build, source fleet.Source) (bool, error)
+	// Build builds, signs and records the Revision of each Environment of c,
+	// from which its promotion starts as for a commit, or records a failed
+	// build with the diagnostics of a Bundle that does not validate. It
+	// returns nil once the outcome of every one is committed as the newest
+	// build of its Environment. An error says that one could not be had,
+	// such as a signature or a quorum, and Build is called again with the
+	// Environments that still lack theirs. A build whose online check failed
+	// (fleet.Build.Retry) is one of them: recorded, it tells the objects
+	// what is missing, and the error beside it asks for another try.
 	Build(ctx context.Context, c Change) error
 }
 
-// Definer applies changes to Environments and Clusters.
+// Definer applies the Environments and Clusters that objects define.
 type Definer interface {
-	// Define applies changes, which source made, as it does a commit's: it
-	// names in Relaxes the gates each one relaxes, queues those that relax
-	// any as a definitions promotion and commits the others
-	// (fleet.DefinitionOps) with their audit entries. It returns nil once
-	// all of that is committed.
-	Define(ctx context.Context, source fleet.Source, changes []fleet.DefinitionChange) error
+	// Define brings what is in force of source's kind to what its objects
+	// define. changes are all that differs, those that wait for approval or
+	// were rejected among them, with Relaxes empty: it names there the gates
+	// each one relaxes, queues those that relax any as a definitions
+	// promotion, once for one reference of the source and in place of what
+	// waited before, and commits the others with their audit entries. With
+	// findings, the errors of the objects, it applies nothing. It records
+	// how the set stands (fleet.Definitions), and returns nil once all of
+	// that is committed.
+	Define(ctx context.Context, source fleet.Source, changes []fleet.DefinitionChange, findings diag.List) error
 }
 
-// Options configure a Watcher; Live, Clock, Logger and Rand may be nil.
+// Options configure a Watcher; Active, Live, Clock, Logger and Rand may be
+// nil.
 type Options struct {
 	Store Store
+	// Active reports whether a kind of source defines Environments and
+	// Clusters at present: the objects take over the definitions of one that
+	// does not, and none of one that does. Nil is every kind.
+	Active func(fleet.SourceKind) bool
 	// Settings returns the crd settings of process configuration, read
 	// again whenever the Control Store changed, as every application of a
 	// new configuration is audited there.
@@ -179,6 +195,9 @@ type Options struct {
 	// Rand draws jitter; nil selects the math/rand/v2 global source. It is
 	// called from several goroutines at once.
 	Rand rand.Source
+	// Views check the objects of control kinds; nil is what this release
+	// serves, compiled for the first of them.
+	Views *schemaview.Set
 }
 
 // Watcher is the CRD source of a Ruralz Control replica.
@@ -190,6 +209,9 @@ type Watcher struct {
 
 // New returns the CRD source; it does nothing before Lead.
 func New(o Options) *Watcher {
+	if o.Active == nil {
+		o.Active = func(fleet.SourceKind) bool { return true }
+	}
 	if o.Clock == nil {
 		o.Clock = clock.Real()
 	}
@@ -200,6 +222,9 @@ func New(o Options) *Watcher {
 		o.Rand = globalSource{}
 	}
 	return &Watcher{o: o, max: limits{objects: MaxObjects, bytes: MaxBytes}, views: sync.OnceValues(func() (*schemaview.Set, error) {
+		if o.Views != nil {
+			return o.Views, nil
+		}
 		// Compiling the schemas takes a while and only control kinds need
 		// them.
 		idx, err := schemaidx.Embedded()

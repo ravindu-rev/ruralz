@@ -2,15 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package kubeapi is an in-memory Kubernetes API server for tests of the
-// Helm chart's helper (docs/operations/01-deployment-topologies.md "T4"):
-// the pods, Secrets and ConfigMaps of one namespace over TLS, as a client
-// in a pod reaches them. It keeps the API's own rules that such a client
-// depends on: a service account token names the caller, whose granted rules
-// admit or forbid each request; a list selects by label and pages by limit
-// and continue; a create refuses a name that exists, an update a stale
+// Helm chart's helper (docs/operations/01-deployment-topologies.md "T4") and
+// of CRD sources (docs/architecture/04-control-plane-and-gitops.md "CRD
+// sources"): the pods, Secrets and ConfigMaps of one namespace and the
+// custom objects of every namespace over TLS, as a client in a pod reaches
+// them. It keeps the API's own rules that such a client depends on: a
+// service account token names the caller, whose granted rules admit or
+// forbid each request; a list selects by label and pages by limit and
+// continue; a create refuses a name that exists, an update a stale
 // resourceVersion or a changed Secret type; and every failure is a Status
 // object with its reason. It answers the version and discovery requests
 // kubectl and Helm make before any other, so Helm's lookup reads it.
+//
+// Custom objects are listed, watched from a list's resourceVersion on, and
+// their conditions written by server-side apply; Apply and Remove change
+// them as kubectl does, with the generation, the managed fields and the
+// times the server sets. It checks none against its
+// CustomResourceDefinition.
 //
 // It is plain JSON over net/http and links no Kubernetes module, which
 // stay in internal/kube.
@@ -49,16 +57,25 @@ const (
 // maxBody bounds a request body, as the API server's own limit does.
 const maxBody = 3 << 20
 
+// errCut ends a request whose client went before its body was whole.
+var errCut = errors.New("kubeapi: the request body was cut off")
+
 // Options configure a Server.
 type Options struct {
 	// Namespace is the one namespace the server holds; "ruralz" when empty.
 	Namespace string
 	// Listener serves the API; nil listens on 127.0.0.1.
 	Listener net.Listener
+	// Kinds are the custom objects the server serves.
+	Kinds []Kind
+	// Now is the server's clock, by which it dates custom objects; nil is
+	// time.Now.
+	Now func() time.Time
 }
 
 // Rule grants verbs on a resource, on every object or on the named ones;
-// "*" matches every resource or verb.
+// "*" matches every resource or verb, and "*/status" the status of every
+// resource.
 type Rule struct {
 	Resource string
 	Verbs    []string
@@ -72,12 +89,18 @@ func All() Rule { return Rule{Resource: "*", Verbs: []string{"*"}} }
 type Request struct {
 	// Account is the service account that sent it, "" for an unknown token.
 	Account string
-	// Verb is the API verb: get, list, create or update.
+	// Verb is the API verb: get, list, create, update, watch or patch.
 	Verb string
-	// Resource and Name are what it names; Name is empty for a list.
+	// Resource and Name are what it names; Name is empty for a list and a
+	// watch. The status of a custom object is a resource of its own, such
+	// as routes/status.
 	Resource string
 	Name     string
-	// Status is the HTTP status answered.
+	// Namespace is that of a custom object, "" for a cluster-scoped one and
+	// for a resource of the server's own namespace.
+	Namespace string
+	// Status is the HTTP status answered, 0 for a request that its client
+	// ended before the body was whole, which nothing answers.
 	Status int
 	// UserAgent is the client's User-Agent.
 	UserAgent string
@@ -98,11 +121,18 @@ type Server struct {
 	http  *http.Server
 	caPEM []byte
 	done  chan struct{}
+	now   func() time.Time
+	// kinds are the custom kinds by group, version and plural.
+	kinds map[string]Kind
 
-	mu       sync.Mutex
-	version  uint64
-	changed  chan struct{}
-	objects  map[string]map[string]map[string]any
+	mu      sync.Mutex
+	version uint64
+	changed chan struct{}
+	// objects are by resource and name, custom ones by Kind.in.
+	objects map[string]map[string]map[string]any
+	// changes are the latest of custom objects, and watches those open.
+	changes  []change
+	watches  int
 	accounts map[string]string
 	rules    map[string][]Rule
 	faults   []*fault
@@ -144,8 +174,15 @@ func New(o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kubeapi: %w", err)
 	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	kinds := map[string]Kind{}
+	for _, k := range o.Kinds {
+		kinds[k.apiVersion()+"/"+k.Plural] = k
+	}
 	s := &Server{
-		ns: o.Namespace, ln: ln, caPEM: ca.CertPEM, done: make(chan struct{}),
+		ns: o.Namespace, ln: ln, caPEM: ca.CertPEM, done: make(chan struct{}), now: o.Now, kinds: kinds,
 		objects:  map[string]map[string]map[string]any{Pods: {}, Secrets: {}, ConfigMaps: {}},
 		accounts: map[string]string{}, rules: map[string][]Rule{}, changed: make(chan struct{}),
 	}
@@ -466,6 +503,8 @@ func reasonOf(status int) string {
 		return "NotFound"
 	case http.StatusConflict:
 		return "Conflict"
+	case http.StatusGone:
+		return "Gone"
 	case http.StatusUnprocessableEntity:
 		return "Invalid"
 	case http.StatusBadRequest:
@@ -482,32 +521,43 @@ func fail(status int, format string, args ...any) *failure {
 	return &failure{status: status, reason: reasonOf(status), text: fmt.Sprintf(format, args...)}
 }
 
+// statusOf returns the Status object of a failure.
+func statusOf(f *failure) map[string]any {
+	return map[string]any{
+		"kind": "Status", "apiVersion": "v1", "metadata": map[string]any{}, "status": "Failure",
+		"message": f.text, "reason": f.reason, "code": f.status,
+	}
+}
+
 // serve answers one request.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	req := Request{UserAgent: r.UserAgent()}
-	status, body, err := s.answer(r, &req)
+	code, body, err := s.answer(r, &req)
 	var f *failure
 	if errors.As(err, &f) {
-		status = f.status
-		body = map[string]any{
-			"kind": "Status", "apiVersion": "v1", "metadata": map[string]any{}, "status": "Failure",
-			"message": f.text, "reason": f.reason, "code": f.status,
-		}
+		code, body = f.status, statusOf(f)
 	}
-	req.Status = status
+	req.Status = code
 	s.mu.Lock()
 	s.log = append(s.log, req)
 	s.mu.Unlock()
+	if errors.Is(err, errCut) {
+		panic(http.ErrAbortHandler)
+	}
+	if c, ok := s.custom(r.URL.Path); ok && err == nil && req.Verb == "watch" {
+		s.watch(w, r, c)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
+	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
 }
 
 // served are the kinds of each API version the server says it serves, by
 // their plural: the ones it holds and those a chart installs besides, whose
 // objects it never finds. A plural that starts with "/" is cluster-scoped.
-func served() map[string]map[string]string {
-	return map[string]map[string]string{
+func (s *Server) served() map[string]map[string]string {
+	out := map[string]map[string]string{
 		"v1":             {ConfigMaps: "ConfigMap", Pods: "Pod", Secrets: "Secret", "serviceaccounts": "ServiceAccount", "services": "Service"},
 		"apps/v1":        {"statefulsets": "StatefulSet"},
 		"autoscaling/v2": {"horizontalpodautoscalers": "HorizontalPodAutoscaler"},
@@ -517,11 +567,22 @@ func served() map[string]map[string]string {
 			"rolebindings": "RoleBinding", "roles": "Role", "/clusterrolebindings": "ClusterRoleBinding", "/clusterroles": "ClusterRole",
 		},
 	}
+	for _, k := range s.kinds {
+		if out[k.apiVersion()] == nil {
+			out[k.apiVersion()] = map[string]string{}
+		}
+		plural := k.Plural
+		if k.Cluster {
+			plural = "/" + plural
+		}
+		out[k.apiVersion()][plural] = k.Kind
+	}
+	return out
 }
 
 // discovery returns the answer to a version or discovery request, and
 // whether path is one.
-func discovery(path string) (map[string]any, bool) {
+func (s *Server) discovery(path string) (map[string]any, bool) {
 	switch path {
 	case "/version":
 		return map[string]any{"major": "1", "minor": "37", "gitVersion": "v1.37.4"}, true
@@ -529,7 +590,7 @@ func discovery(path string) (map[string]any, bool) {
 		return map[string]any{"kind": "APIVersions", "versions": []any{"v1"}}, true
 	case "/apis":
 		groups := []any{}
-		for gv := range served() {
+		for gv := range s.served() {
 			if name, version, ok := strings.Cut(gv, "/"); ok {
 				v := map[string]any{"groupVersion": gv, "version": version}
 				groups = append(groups, map[string]any{"name": name, "versions": []any{v}, "preferredVersion": v})
@@ -538,7 +599,7 @@ func discovery(path string) (map[string]any, bool) {
 		return map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": groups}, true
 	}
 	gv := strings.TrimPrefix(strings.TrimPrefix(path, "/apis/"), "/api/")
-	kinds, ok := served()[gv]
+	kinds, ok := s.served()[gv]
 	if !ok {
 		return nil, false
 	}
@@ -557,22 +618,32 @@ func discovery(path string) (map[string]any, bool) {
 func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, error) {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/namespaces/"+s.ns+"/")
 	req.Resource, req.Name, _ = strings.Cut(rest, "/")
+	c, isCustom := s.custom(r.URL.Path)
+	if isCustom {
+		req.Resource, req.Name, req.Namespace = c.resource(), c.name, c.namespace
+	}
 	s.mu.Lock()
-	_, known := s.objects[req.Resource]
+	known := slices.Contains([]string{Pods, Secrets, ConfigMaps}, req.Resource)
 	req.Account = s.accounts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 	s.mu.Unlock()
 	if req.Account == "" {
 		return 0, nil, fail(http.StatusUnauthorized, "Unauthorized")
 	}
 	// Every account may ask what the server serves.
-	if body, ok := discovery(r.URL.Path); ok && r.Method == http.MethodGet {
+	if body, ok := s.discovery(r.URL.Path); ok && r.Method == http.MethodGet {
 		return http.StatusOK, body, nil
 	}
-	if !ok || !known || strings.Contains(req.Name, "/") {
+	if !isCustom && (!ok || !known || strings.Contains(req.Name, "/")) {
 		return 0, nil, fail(http.StatusNotFound, "the server could not find the requested resource")
 	}
 	var body map[string]any
 	switch {
+	case isCustom && r.Method == http.MethodGet && !c.status && c.name == "" && r.URL.Query().Get("watch") == "true":
+		req.Verb = "watch"
+	case isCustom && r.Method == http.MethodPatch && c.status:
+		req.Verb = "patch"
+	case isCustom && (r.Method != http.MethodGet || c.status):
+		return 0, nil, fail(http.StatusMethodNotAllowed, "the server does not allow this method on the requested resource")
 	case r.Method == http.MethodGet && req.Name == "":
 		req.Verb = "list"
 	case r.Method == http.MethodGet:
@@ -584,15 +655,22 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 	default:
 		return 0, nil, fail(http.StatusMethodNotAllowed, "the server does not allow this method on the requested resource")
 	}
-	if req.Verb == "create" || req.Verb == "update" {
-		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+	if req.Verb == "create" || req.Verb == "update" || req.Verb == "patch" {
+		want := "application/json"
+		if req.Verb == "patch" {
+			want = "application/apply-patch+yaml"
+		}
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, want) {
 			return 0, nil, fail(http.StatusUnsupportedMediaType, "content type %q", ct)
 		}
 		b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
-		if err != nil || len(b) > maxBody {
-			return 0, nil, fail(http.StatusRequestEntityTooLarge, "the request body is too large: %v", err)
+		if err != nil {
+			return 0, nil, errCut
 		}
-		if err := json.Unmarshal(b, &body); err != nil {
+		if len(b) > maxBody {
+			return 0, nil, fail(http.StatusRequestEntityTooLarge, "the request body is larger than %d bytes", maxBody)
+		}
+		if body, err = decode(b); err != nil {
 			return 0, nil, fail(http.StatusBadRequest, "the request body: %v", err)
 		}
 		if req.Verb == "create" {
@@ -611,9 +689,12 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if isCustom {
+		return s.answerCustom(r, *req, c, body)
+	}
 	switch req.Verb {
 	case "list":
-		return s.list(r, req.Resource)
+		return s.list(r, req.Resource, "v1", kindOf(req.Resource))
 	case "get":
 		o, ok := s.objects[req.Resource][req.Name]
 		if !ok {
@@ -629,19 +710,20 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 func (s *Server) admit(req Request) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, sub, _ := strings.Cut(req.Resource, "/")
 	allowed := slices.ContainsFunc(s.rules[req.Account], func(r Rule) bool {
-		if r.Resource != "*" && r.Resource != req.Resource {
+		if r.Resource != "*" && r.Resource != req.Resource && (sub == "" || r.Resource != "*/"+sub) {
 			return false
 		}
 		if !slices.Contains(r.Verbs, "*") && !slices.Contains(r.Verbs, req.Verb) {
 			return false
 		}
-		// The API server knows no name when it authorizes a create or a list,
-		// so a rule limited to names never admits one.
+		// The API server knows no name when it authorizes a create, a list or
+		// a watch, so a rule limited to names never admits one.
 		if len(r.Names) == 0 {
 			return true
 		}
-		return req.Verb != "create" && req.Verb != "list" && slices.Contains(r.Names, req.Name)
+		return req.Verb != "create" && req.Verb != "list" && req.Verb != "watch" && slices.Contains(r.Names, req.Name)
 	})
 	if !allowed {
 		return fail(http.StatusForbidden, "%s %q is forbidden: User \"system:serviceaccount:%s:%s\" cannot %s resource %q in API group \"\" in the namespace %q",
@@ -656,9 +738,10 @@ func (s *Server) admit(req Request) error {
 	return nil
 }
 
-// list answers a list: the objects the label selector matches, by name, a
-// page of limit from the continue token's name; the caller holds mu.
-func (s *Server) list(r *http.Request, resource string) (int, map[string]any, error) {
+// list answers a list of a collection's objects, of a kind: those the label
+// selector matches, by name, a page of limit from the continue token's name;
+// the caller holds mu.
+func (s *Server) list(r *http.Request, resource, apiVersion, kind string) (int, map[string]any, error) {
 	q := r.URL.Query()
 	want := map[string]string{}
 	for term := range strings.SplitSeq(q.Get("labelSelector"), ",") {
@@ -692,9 +775,9 @@ func (s *Server) list(r *http.Request, resource string) (int, map[string]any, er
 	}
 	items := make([]any, 0, len(names))
 	for _, name := range names {
-		items = append(items, clone(s.objects[resource][name]))
+		items = append(items, copied(s.objects[resource][name]))
 	}
-	return http.StatusOK, map[string]any{"kind": kindOf(resource) + "List", "apiVersion": "v1", "metadata": meta, "items": items}, nil
+	return http.StatusOK, map[string]any{"kind": kind + "List", "apiVersion": apiVersion, "metadata": meta, "items": items}, nil
 }
 
 // write runs a create or an update; the caller holds mu.

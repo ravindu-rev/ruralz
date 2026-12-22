@@ -194,9 +194,8 @@ func NewInCluster(o Options) (*Client, error) {
 	logger := o.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
-	} else {
-		klog.SetSlogLogger(logger)
 	}
+	klog.SetSlogLogger(logger)
 	clk := o.Clock
 	if clk == nil {
 		clk = clock.Real()

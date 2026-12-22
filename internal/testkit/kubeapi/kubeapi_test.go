@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -219,6 +220,38 @@ func TestFaultsAndHooks(t *testing.T) {
 	s.Delete(Secrets, "a")
 	if _, ok := s.Object(Secrets, "a"); ok {
 		t.Error("Delete kept the object")
+	}
+}
+
+// TestRequestBodies: a body past the limit is refused, and a request whose
+// client goes before its body is whole changes nothing and is answered by
+// nothing, so its record has no status.
+func TestRequestBodies(t *testing.T) {
+	s := newServer(t)
+	c := newClient(t, s, s.Account("job", All()).Token)
+	if status, _ := c.do(http.MethodPost, Secrets, object("large", "", map[string]any{"k": strings.Repeat("a", maxBody)})); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("a body past the limit = %d, want 413", status)
+	}
+	root := strings.TrimPrefix(c.root, "https://")
+	raw, err := (&tls.Dialer{Config: c.http.Transport.(*http.Transport).TLSClientConfig}).DialContext(t.Context(), "tcp", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := raw.(*tls.Conn)
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprintf(conn, "POST /api/v1/namespaces/%s/%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{", s.Namespace(), Secrets, root, c.tok); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	// The server ends the connection once it has the request on record.
+	if answered, _ := io.ReadAll(conn); len(answered) != 0 {
+		t.Errorf("a body that was cut off is answered with %q", answered)
+	}
+	log := s.Requests()
+	if len(log) != 2 || log[0].Status != http.StatusRequestEntityTooLarge || log[1] != (Request{Account: "job", Verb: "create", Resource: Secrets}) {
+		t.Errorf("the requests are %+v, want one answered with 413 and one with nothing", log)
 	}
 }
 

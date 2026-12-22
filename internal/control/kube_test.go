@@ -13,7 +13,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -48,10 +47,6 @@ type cluster struct {
 	mu sync.Mutex
 	// asked counts the requests by method and path, agents by user agent.
 	asked, agents map[string]int
-	// watches counts the watches that are open.
-	watches int
-	// status is the last status written to Route shop/orders.
-	status string
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -97,8 +92,7 @@ func (c *cluster) token(subject, audience string) string {
 	return input + "." + base64.RawURLEncoding.EncodeToString(append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...))
 }
 
-// serve is the API server: one Route in namespace shop, whose status takes
-// writes, no other object, and the keys of its tokens.
+// serve is the API server, asked for the keys of its tokens.
 func (c *cluster) serve(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	c.asked[r.Method+" "+r.URL.Path]++
@@ -110,48 +104,18 @@ func (c *cluster) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	const route = `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route","metadata":{"name":"orders","namespace":"shop","resourceVersion":"%s","generation":1,` +
-		`"creationTimestamp":"2027-01-04T09:00:00Z","managedFields":[{"manager":"kubectl","operation":"Update","time":"2027-01-04T09:00:00Z"}]},"spec":{}%s}`
-	switch path := r.URL.Path; {
-	case path == "/openid/v1/jwks":
-		point, err := c.key.PublicKey.Bytes()
-		if err != nil {
-			c.t.Error(err)
-		}
-		_, _ = fmt.Fprintf(w, `{"keys":[{"kty":"EC","crv":"P-256","use":"sig","kid":"k1","alg":"ES256","x":%q,"y":%q}]}`,
-			base64.RawURLEncoding.EncodeToString(point[1:33]), base64.RawURLEncoding.EncodeToString(point[33:]))
-	case r.Method == http.MethodPatch && path == "/apis/ruralz.io/v1alpha1/namespaces/shop/routes/orders/status":
-		var apply struct {
-			Status json.RawMessage `json:"status"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&apply); err != nil {
-			c.t.Error(err)
-		}
-		c.mu.Lock()
-		c.status = string(apply.Status)
-		c.mu.Unlock()
-		_, _ = fmt.Fprintf(w, route, "8", `,"status":`+string(apply.Status))
-	case r.URL.Query().Get("watch") != "":
-		c.mu.Lock()
-		c.watches++
-		c.mu.Unlock()
-		w.WriteHeader(http.StatusOK)
-		_ = http.NewResponseController(w).Flush()
-		<-r.Context().Done()
-		c.mu.Lock()
-		c.watches--
-		c.mu.Unlock()
-	case strings.HasPrefix(path, "/apis/ruralz.io/v1alpha1/namespaces/shop/"):
-		items := ""
-		if strings.HasSuffix(path, "/routes") {
-			items = fmt.Sprintf(route, "7", "")
-		}
-		_, _ = io.WriteString(w, `{"apiVersion":"ruralz.io/v1alpha1","kind":"List","metadata":{"resourceVersion":"7"},"items":[`+items+`]}`)
-	default:
+	if r.URL.Path != "/openid/v1/jwks" {
 		c.t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		w.WriteHeader(http.StatusNotFound)
+		return
 	}
+	point, err := c.key.PublicKey.Bytes()
+	if err != nil {
+		c.t.Error(err)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprintf(w, `{"keys":[{"kty":"EC","crv":"P-256","use":"sig","kid":"k1","alg":"ES256","x":%q,"y":%q}]}`,
+		base64.RawURLEncoding.EncodeToString(point[1:33]), base64.RawURLEncoding.EncodeToString(point[33:]))
 }
 
 // host makes n's replica run in a Pod of the cluster.

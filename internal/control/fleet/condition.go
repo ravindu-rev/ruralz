@@ -101,16 +101,12 @@ const (
 	codePlugin    = "RZ-CFG-021"
 )
 
-// IsArtifact reports a code for an artifact that is unavailable, not the
-// one named or not signed by a trusted key. All of that may mend while what
-// names the artifact stays as it is.
-func IsArtifact(code string) bool {
-	return slices.Contains([]string{"RZ-CFG-028", "RZ-CFG-033", "RZ-CFG-054"}, code)
-}
-
 // IsReference reports a code for what something names and is not there: a
-// resource or an artifact.
-func IsReference(code string) bool { return code == codeReference || IsArtifact(code) }
+// resource, or an artifact that is unavailable, not the one named or not
+// signed by a trusted key.
+func IsReference(code string) bool {
+	return slices.Contains([]string{codeReference, "RZ-CFG-028", "RZ-CFG-033", "RZ-CFG-054"}, code)
+}
 
 // Fault returns the condition an error of the checks keeps from holding,
 // and the reason.

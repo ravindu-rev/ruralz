@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"k8s.io/klog/v2"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -319,6 +322,32 @@ func TestNewInCluster(t *testing.T) {
 		if _, err := NewInCluster(broken.options()); err == nil {
 			t.Errorf("a broken %s was accepted", file)
 		}
+	}
+}
+
+// TestClientLogs has client-go write its own logs to the Logger of the
+// client, and nowhere without one.
+func TestClientLogs(t *testing.T) {
+	c := newCluster(t)
+	var out bytes.Buffer
+	o := c.options()
+	o.Logger = slog.New(slog.NewTextHandler(&out, nil))
+	if _, err := NewInCluster(o); err != nil {
+		t.Fatal(err)
+	}
+	if klog.Error("a watch broke"); !strings.Contains(out.String(), "a watch broke") {
+		t.Errorf("the Logger has %q, want client-go's line", out.String())
+	}
+	out.Reset()
+	o.Logger = nil
+	if _, err := NewInCluster(o); err != nil {
+		t.Fatal(err)
+	}
+	if klog.Error("a watch broke"); out.Len() != 0 {
+		t.Errorf("without a Logger, the one before has %q", out.String())
+	}
+	if klog.Background().Enabled() {
+		t.Error("without a Logger, client-go's lines go somewhere")
 	}
 }
 

@@ -49,7 +49,8 @@ import (
 )
 
 // trustedServe starts a first replica with a trust root and accepts the
-// anchor set that lists its online key, so that it signs.
+// anchor set that lists its online key, so that it signs, with the Plugin
+// trust policy of its configuration.
 func (h *harness) trustedServe(extra string) *node {
 	h.t.Helper()
 	root, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -76,7 +77,7 @@ func (h *harness) trustedServe(extra string) *node {
 	}
 	now := signed.Time{Time: h.clk.Now().UTC()}
 	set, err := signed.Sign(h.t.Context(), signed.KeySigner{Key: root}, signed.AnchorSet{
-		Version: now, StoreEpoch: now, OnlineKeys: online, ServerCAFingerprint: fingerprint,
+		Version: now, StoreEpoch: now, OnlineKeys: online, ServerCAFingerprint: fingerprint, PluginTrustPolicy: n.r.cfg.Load().PluginTrustPolicy,
 	})
 	if err != nil {
 		h.t.Fatal(err)

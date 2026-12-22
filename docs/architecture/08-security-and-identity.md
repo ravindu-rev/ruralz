@@ -814,7 +814,7 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `user.changed` | A local account is created, enrolled or deleted, or a commit signing key of one is registered or removed |
 | `rbac.binding.changed` | A role binding changes |
 | `source.changed`, `crd.changed` | A Git source, credential reference or CRD changes |
-| `definition.changed` | An Environment or Cluster definition is applied or deleted, or an error in `control/` keeps a change from applying |
+| `definition.changed` | An Environment or Cluster definition is applied or deleted, or an error in `control/` or in the `Environment` and `Cluster` objects keeps a change from applying |
 | `revision.recorded`, `revision.pushed` | A Revision is built and signed, or pushed by `ruralz bundle push` |
 | `revision.rejected` | Validation or a digest check fails, or `requireApproval` refuses a push |
 | `revision.tombstoned` | A Revision stops being a rollback target |

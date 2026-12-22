@@ -31,10 +31,10 @@ const componentGitOps = "gitops"
 // that any leader fetches anew.
 const gitDir = "git"
 
-// sources is what the sources of Revisions share: the client of the
-// registries[] allowlist, which the online check and the Plugin pull relay
-// fetch through, the Revision builder, the applier of Environments and
-// Clusters, and the Git source.
+// sources is what the sources of Revisions, Git, CRDs and pushes, share:
+// the client of the registries[] allowlist, which the online check and the
+// Plugin pull relay fetch through, the Revision builder, the applier of
+// Environments and Clusters, and the Git source.
 type sources struct {
 	registries  *registry.Client
 	builder     *builder.Builder

@@ -70,7 +70,7 @@ func (w *Watcher) newSource(api API, namespace string, environments []string) *s
 		d := &definitions{w: w, log: s.log}
 		s.act, s.judge = d.act, d.judge
 	} else {
-		b := &namespaceBuild{w: w, namespace: namespace, environments: environments, built: map[string]string{}}
+		b := &namespaceBuild{w: w, namespace: namespace, environments: environments}
 		s.act, s.judge = b.act, b.judge
 	}
 	return s
@@ -316,93 +316,74 @@ type namespaceBuild struct {
 	w            *Watcher
 	namespace    string
 	environments []string
-	// built holds, per Environment, the change and definition it was built
-	// for last: what keys are, a reference and what of the definition a
-	// build reads.
-	built map[string]string
 }
 
 // act builds the set for each Environment that lacks its build.
 func (b *namespaceBuild) act(ctx context.Context, t taken) error {
-	lacking := map[string]string{}
-	if err := viewErr(b.w.o.Store, func(v controlstore.View) error {
-		for _, name := range b.environments {
-			key, done, err := b.settled(v, name, t)
-			switch {
-			case err != nil:
-				return err
-			case done:
-				b.built[name] = key
-			case key != "":
-				lacking[name] = key
-			}
-		}
-		return nil
-	}); err != nil {
+	lacking, err := b.lacking(t)
+	if err != nil || len(lacking) == 0 {
 		return err
-	}
-	if len(lacking) == 0 {
-		return nil
 	}
 	files, err := assemble(ctx, t.entries)
 	if err != nil {
 		return err
 	}
-	c := Change{Source: t.source, Files: files}
-	for _, name := range b.environments {
-		if lacking[name] != "" {
-			c.Environments = append(c.Environments, name)
-		}
-	}
-	if err := b.w.o.Builder.Build(ctx, c); err != nil {
+	if err := b.w.o.Builder.Build(ctx, Change{Source: t.source, Environments: lacking, Files: files}); err != nil {
 		return fmt.Errorf("build: %w", err)
-	}
-	for name, key := range lacking {
-		b.built[name] = key
 	}
 	return nil
 }
 
-// settled reports whether an Environment has the outcome of building t,
-// and the key of that build; an Environment that is not defined yet has
-// none and waits. The outcome is the newest build of the Environment that
-// no push made, when it is of this set and committed after the definition.
-// One that failed for an artifact is tried again: once per term, and as
-// often as Build returns an error.
-func (b *namespaceBuild) settled(v controlstore.View, name string, t taken) (key string, done bool, err error) {
-	env, defined, ok, err := fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, name)
-	if err != nil || !ok {
-		return "", false, err
+// lacking returns the Environments without the outcome of building t, in
+// lexical order: the newest build that no push made does not stand for the
+// set, or its online check failed and may turn out otherwise by now. An
+// Environment that is not defined yet waits.
+func (b *namespaceBuild) lacking(t taken) ([]string, error) {
+	type bound struct {
+		env  fleet.Environment
+		last fleet.Build
 	}
-	reads, err := json.Marshal([]any{t.source.Ref, env.Spec.Overlay, env.Spec.Variables})
-	if err != nil {
-		return "", false, fmt.Errorf("the definition of %s: %w", name, err)
+	var defined []bound
+	if err := viewErr(b.w.o.Store, func(v controlstore.View) error {
+		for _, name := range b.environments {
+			env, _, ok, err := fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, name)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			last, _, err := newestBuild(v, name)
+			if err != nil {
+				return err
+			}
+			defined = append(defined, bound{env, last})
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	key = string(reads)
-	if b.built[name] == key {
-		return key, true, nil
+	var out []string
+	for _, d := range defined {
+		stands, err := b.w.o.Builder.Stands(d.env, d.last, t.source)
+		if err != nil {
+			return nil, err
+		}
+		if !stands || d.last.Retry {
+			out = append(out, d.env.Name)
+		}
 	}
-	last, ok, err := newestBuild(v, name)
-	if err != nil || !ok {
-		return key, false, err
-	}
-	return key, b.of(last.Build, t) && last.index > defined && !fleet.IsArtifact(last.Code), nil
+	return out, nil
 }
 
 // of reports a build of t.
 func (b *namespaceBuild) of(build fleet.Build, t taken) bool {
-	return build.Source.Kind == fleet.SourceCRD && build.Source.Name == b.namespace && build.Source.Ref == t.source.Ref
-}
-
-// indexedBuild is a build with the Raft index it committed at.
-type indexedBuild struct {
-	fleet.Build
-	index uint64
+	return build.Source.Change() == t.source.Change() && build.Source.Name == b.namespace
 }
 
 // newestBuild returns the newest build of an Environment's primary source:
 // any but a push.
-func newestBuild(v controlstore.View, environment string) (indexedBuild, bool, error) {
+func newestBuild(v controlstore.View, environment string) (fleet.Build, bool, error) {
 	var recs []controlstore.Record
 	v.Records(fleet.BucketBuilds, fleet.Under(environment), func(r controlstore.Record) bool {
 		recs = append(recs, r)
@@ -411,11 +392,11 @@ func newestBuild(v controlstore.View, environment string) (indexedBuild, bool, e
 	for _, r := range slices.Backward(recs) {
 		var b fleet.Build
 		if err := json.Unmarshal(r.Value, &b); err != nil {
-			return indexedBuild{}, false, fmt.Errorf("build %s: %w", r.Key, err)
+			return fleet.Build{}, false, fmt.Errorf("build %s: %w", r.Key, err)
 		}
 		if b.Source.Kind != fleet.SourcePush {
-			return indexedBuild{Build: b, index: r.ModifyIndex}, true, nil
+			return b, true, nil
 		}
 	}
-	return indexedBuild{}, false, nil
+	return fleet.Build{}, false, nil
 }

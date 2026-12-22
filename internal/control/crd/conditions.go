@@ -283,10 +283,10 @@ func (b *namespaceBuild) target(v controlstore.View, name string, t taken) (targ
 	if err != nil {
 		return tg, err
 	}
-	if ok && b.of(last.Build, t) {
-		tg.build = &last.Build
+	if ok && b.of(last, t) {
+		tg.build = &last
 		if !last.Succeeded() {
-			tg.problems = problemsOf(t.snapshot, last.Build)
+			tg.problems = problemsOf(t.snapshot, last)
 		}
 	}
 	current := tg.build != nil && tg.build.Succeeded()
