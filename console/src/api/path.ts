@@ -40,7 +40,7 @@ export function valueText(value: unknown): string {
   if (typeof value === "string" && bare.test(value) && !ambiguous.test(value)) {
     return value;
   }
-  return printable(JSON.stringify(value) ?? "null");
+  return printable(JSON.stringify(value ?? null));
 }
 
 /**
@@ -56,7 +56,7 @@ export function pathText(path: readonly unknown[]): string {
     } else if (typeof step === "object" && step !== null) {
       const [key = "item", value] = Object.entries(step)[0] ?? [];
       const plain = typeof value === "string" && bare.test(value);
-      text += `[${key}=${plain ? value : printable(JSON.stringify(value) ?? "null")}]`;
+      text += `[${key}=${plain ? value : printable(JSON.stringify(value ?? null))}]`;
     } else {
       text += `[${String(step)}]`;
     }

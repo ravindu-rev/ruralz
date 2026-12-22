@@ -53,6 +53,25 @@ export function Loaded<T>({ what, live, children }: LoadedProps<T>) {
   );
 }
 
+interface MoreOfProps<T> {
+  readonly live: LivePages<T>;
+  /** What to say beside the button that reads on. */
+  readonly text?: string;
+}
+
+/** The button that reads the next page of a list, while there is one. */
+export function MoreOf<T>({ live, text = "There are more." }: MoreOfProps<T>) {
+  return (
+    live.data?.next !== undefined && (
+      <More
+        text={live.error === undefined ? text : "The last read failed, as said above."}
+        busy={live.reading}
+        onMore={live.more}
+      />
+    )
+  );
+}
+
 interface ListedProps<T> {
   /** What is read, such as "the Rollouts". */
   readonly what: string;
@@ -63,19 +82,13 @@ interface ListedProps<T> {
 }
 
 /** Shows a list that the API answers in pages, with a button that reads the next one. */
-export function Listed<T>({ what, live, more = "There are more.", children }: ListedProps<T>) {
+export function Listed<T>({ what, live, more, children }: ListedProps<T>) {
   return (
     <Loaded what={what} live={live}>
-      {({ items, next }) => (
+      {({ items }) => (
         <>
           {children(items)}
-          {next !== undefined && (
-            <More
-              text={live.error === undefined ? more : "The last read failed, as said above."}
-              busy={live.reading}
-              onMore={live.more}
-            />
-          )}
+          <MoreOf live={live} {...(more !== undefined && { text: more })} />
         </>
       )}
     </Loaded>

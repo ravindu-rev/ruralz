@@ -18,6 +18,15 @@ export interface Action<O extends OperationName> {
   readonly error: Error | undefined;
 }
 
+/** How an action treats what the operation answers. */
+interface ActionOptions extends Pick<CallOptions, "timeout"> {
+  /**
+   * Takes a refusal that is an answer of its own, as of a revert that is recorded and waits for an
+   * approval, and returns whether it did, in which case it is no error.
+   */
+  readonly takes?: (error: Error) => boolean;
+}
+
 /**
  * Returns how to run an operation, with a TOTP code when it needs one, and calls done with its
  * answer. A call runs to its end when the component goes away, as a write cannot be taken back.
@@ -25,7 +34,7 @@ export interface Action<O extends OperationName> {
 export function useAction<O extends OperationName>(
   name: O,
   done: (answer: Answer<O>) => void,
-  options: Pick<CallOptions, "timeout"> = {},
+  { takes, ...options }: ActionOptions = {},
 ): Action<O> {
   const { client, stepUp } = useServices();
   const [state, setState] = useState<Pick<Action<O>, "busy" | "error">>({
@@ -41,7 +50,9 @@ export function useAction<O extends OperationName>(
       setState({ busy: false, error: undefined });
       done(answer);
     } catch (thrown) {
-      setState({ busy: false, error: thrown instanceof Cancelled ? undefined : asError(thrown) });
+      const error = asError(thrown);
+      const settled = error instanceof Cancelled || takes?.(error) === true;
+      setState({ busy: false, error: settled ? undefined : error });
     }
   };
   return {

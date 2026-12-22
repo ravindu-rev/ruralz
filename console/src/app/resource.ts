@@ -8,6 +8,9 @@ import type { OperationName } from "../api/schema.gen";
 import { useClient } from "./context";
 import { Store, useStore } from "./store";
 
+/** How often what changes by itself is read again, in milliseconds (target). */
+export const liveEvery = 10_000;
+
 /** The wait after the first of several failures, in milliseconds (target). */
 export const retryAfterFailure = 2_000;
 

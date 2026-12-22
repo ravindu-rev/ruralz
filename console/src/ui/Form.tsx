@@ -166,6 +166,68 @@ export function TextField({
   );
 }
 
+interface TextAreaFieldProps extends FieldProps {
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  /** How many lines are in view. */
+  readonly rows?: number;
+  /** Whether the text is one for a machine, shown in the font of code. */
+  readonly code?: boolean;
+}
+
+/** A text of several lines. */
+export function TextAreaField({
+  value,
+  onChange,
+  rows = 4,
+  code = false,
+  ...field
+}: TextAreaFieldProps) {
+  return (
+    <Field {...field}>
+      {(control) => (
+        <textarea
+          {...control}
+          value={value}
+          rows={rows}
+          onChange={(event) => {
+            onChange(event.target.value);
+          }}
+          autoComplete="off"
+          autoCapitalize={code ? "none" : undefined}
+          spellCheck={!code}
+          className={code ? "code" : undefined}
+        />
+      )}
+    </Field>
+  );
+}
+
+interface FileFieldProps extends FieldProps {
+  /** Called with the file the user chose, undefined once they chose none. */
+  readonly onChange: (file: File | undefined) => void;
+  /** The kinds of file the browser offers first, such as .json. */
+  readonly accept?: string;
+}
+
+/** A file of the user's device. */
+export function FileField({ onChange, accept, ...field }: FileFieldProps) {
+  return (
+    <Field {...field}>
+      {(control) => (
+        <input
+          {...control}
+          type="file"
+          accept={accept}
+          onChange={(event) => {
+            onChange(event.target.files?.[0]);
+          }}
+        />
+      )}
+    </Field>
+  );
+}
+
 interface SelectFieldProps<T extends string> extends FieldProps {
   readonly value: T;
   readonly onChange: (value: T) => void;

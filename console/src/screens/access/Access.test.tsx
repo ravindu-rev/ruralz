@@ -47,6 +47,7 @@ const data: Access = {
     },
     { ...token, id: "01JZXV5E2W8Q4N7M3K6T9R0PAD", expires: inMinutes(-1) },
   ],
+  signingKeys: [],
 };
 
 /** Opens a part of Access for ann, an admin. */
@@ -97,7 +98,7 @@ describe("the users", () => {
       created: inMinutes(-day),
       enrolled: true,
     }));
-    const { user } = access("users", { users, bindings: [], tokens: [] });
+    const { user } = access("users", { ...data, users });
     await screen.findByText(/^Showing 100 of 101\./);
     await user.click(screen.getByRole("button", { name: "Show more" }));
     expect(screen.getAllByRole("rowheader")).toHaveLength(rowsAtOnce + 1);

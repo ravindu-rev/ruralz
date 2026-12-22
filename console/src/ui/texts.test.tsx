@@ -5,10 +5,11 @@ import { act, render, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 import { ProblemError } from "../api/errors";
-import type { Problem } from "../api/schema.gen";
+import type { Diagnostic, Problem } from "../api/schema.gen";
 import type { Live } from "../app/resource";
 import { inMinutes, now } from "../test/browser";
 import { renderWith, textOf } from "../test/render";
+import { Diagnostics } from "./Diagnostics";
 import { Digest, digestText, revisionText } from "./Digest";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Facts } from "./Facts";
@@ -87,26 +88,92 @@ describe("a failure", () => {
     expect(textOf(screen.getByRole("alert"))).toBe("Ruralz Control cannot be reached.");
   });
 
-  test("lists every diagnostic with its place", () => {
-    const message = "is wrong";
-    const diagnostics = [
-      { code: "RZ-CFG-001", severity: "error", message, file: "a.yaml", line: 3, column: 5 },
-      { code: "RZ-CFG-002", severity: "warning", message, file: "b.yaml", hint: "Drop it." },
-      {
-        code: "RZ-CFG-003",
-        severity: "error",
-        message,
-        resource: { kind: "Route", name: "shop" },
-      },
-      { code: "RZ-CFG-004", severity: "error", message },
-    ] as const;
+  test("lists the diagnostics of a refused definition", () => {
+    const diagnostics = [{ code: "RZ-CFG-004", severity: "error", message: "is wrong" }] as const;
     render(<Failure error={new ProblemError({ ...problem, diagnostics })} />);
-    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      "RZ-CFG-001 a.yaml:3:5: is wrong",
-      "RZ-CFG-002 warning, b.yaml: is wrongDrop it.",
-      "RZ-CFG-003 Route shop: is wrong",
-      "RZ-CFG-004 is wrong",
-    ]);
+    expect(screen.getAllByRole("listitem").map(textOf)).toEqual(["Error RZ-CFG-004 is wrong"]);
+  });
+});
+
+describe("diagnostics", () => {
+  const found = (change: Partial<Diagnostic>): Diagnostic => ({
+    code: "RZ-CFG-009",
+    severity: "error",
+    message: "no such Upstream",
+    ...change,
+  });
+  const lines = () =>
+    screen
+      .getAllByRole("listitem")
+      .map((item) => [...item.querySelectorAll("p")].map((line) => textOf(line)));
+
+  test.each<[string, Partial<Diagnostic>, string[]]>([
+    ["nothing but a code", {}, ["Error RZ-CFG-009", "no such Upstream"]],
+    [
+      "a file, a line and a column",
+      { file: "routes/a.yaml", line: 3, column: 5 },
+      ["Error RZ-CFG-009 routes/a.yaml:3:5", "no such Upstream"],
+    ],
+    [
+      "a file alone, as a warning",
+      { file: "a.yaml", severity: "warning" },
+      ["Warning RZ-CFG-009 a.yaml", "no such Upstream"],
+    ],
+    [
+      "a resource and a field of it",
+      {
+        resource: { kind: "Route", name: "shop" },
+        path: ["spec", "steps", { name: "stock" }, "upstream"],
+      },
+      ["Error RZ-CFG-009 Route shop spec.steps[name=stock].upstream", "no such Upstream"],
+    ],
+    [
+      "an Environment, a hint and related places",
+      {
+        environment: "prod",
+        hint: 'did you mean "stock"?',
+        related: [{ file: "b.yaml", line: 7, message: "declared in" }, { file: "c.yaml" }],
+      },
+      [
+        "Error RZ-CFG-009 in Environment prod",
+        "no such Upstream",
+        'did you mean "stock"?',
+        "declared in b.yaml:7",
+        "See c.yaml",
+      ],
+    ],
+    [
+      "characters that hide",
+      { file: "a\u202eb.yaml", message: "bad\u200b name" },
+      ["Error RZ-CFG-009 a\\u202eb.yaml", "bad\\u200b name"],
+    ],
+  ])("have %s", (_, change, want) => {
+    render(<Diagnostics items={[found(change)]} />);
+    expect(lines()).toEqual([want]);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  test("lead to their places where the files are at hand", async () => {
+    const onOpen = vi.fn();
+    const related = [{ file: "b.yaml", message: "declared in" }];
+    render(
+      <Diagnostics
+        items={[found({ file: "a.yaml", line: 3, column: 5, related })]}
+        onOpen={onOpen}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Go to a.yaml:3:5" }));
+    expect(onOpen).toHaveBeenLastCalledWith({ file: "a.yaml", line: 3, column: 5 });
+    await userEvent.click(screen.getByRole("button", { name: "Go to b.yaml" }));
+    expect(onOpen).toHaveBeenLastCalledWith({ file: "b.yaml" });
+  });
+
+  test("that are many are shown in parts", async () => {
+    render(<Diagnostics items={Array.from({ length: 130 }, () => found({}))} />);
+    expect(screen.getAllByRole("listitem")).toHaveLength(100);
+    screen.getByText("Showing 100 of 130.");
+    await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(130);
   });
 });
 

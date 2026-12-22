@@ -6,9 +6,8 @@ import type { Client } from "../../api/client";
 import type { JoinToken, Replicas as ReplicaList } from "../../api/schema.gen";
 import { useAction } from "../../app/action";
 import { useRefusal, useServices } from "../../app/context";
-import { useAPI, useAPIs } from "../../app/resource";
+import { liveEvery, useAPI, useAPIs } from "../../app/resource";
 import { Led } from "../../control/Findings";
-import { healthEvery } from "../../control/health";
 import { Health } from "../../control/Replicas";
 import { Button } from "../../ui/Button";
 import { Confirm } from "../../ui/Confirm";
@@ -28,7 +27,7 @@ export function Replicas() {
 
 function ReplicaHealthOnly() {
   return (
-    <Led what="the replicas" live={useAPI("replicas.health", {}, healthEvery)}>
+    <Led what="the replicas" live={useAPI("replicas.health", {}, liveEvery)}>
       {(health) => <Health health={health} />}
     </Led>
   );
@@ -47,7 +46,7 @@ async function readReplicas(client: Client, signal: AbortSignal) {
 type Asked = { readonly kind: "transfer" | "remove"; readonly replica: Replica } | undefined;
 
 function OperatedReplicas() {
-  const live = useAPIs(readReplicas, healthEvery);
+  const live = useAPIs(readReplicas, liveEvery);
   const { notices } = useServices();
   const [token, setToken] = useState<JoinToken>();
   const [asked, setAsked] = useState<Asked>();

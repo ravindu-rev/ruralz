@@ -19,7 +19,7 @@ async function opened(path: string, grants: readonly Grant[], shown?: readonly S
     .signIn("ann", grants)
     .on("replicas.health", () => healthOf(["a", "b", "c"]))
     .on("audit.list", () => ({ entries: [] }))
-    .on("access.get", () => ({ users: [], bindings: [], tokens: [] }));
+    .on("access.get", () => ({ users: [], bindings: [], tokens: [], signingKeys: [] }));
   const page = openConsole(path, server, shown);
   await screen.findByRole("navigation", { name: "Screens" });
   return page;
@@ -31,15 +31,27 @@ const title = () => textOf(screen.getByRole("heading", { level: 1 }));
 describe("the navigation", () => {
   test.each<[string, readonly Grant[], string]>([
     ["a user without a role", [], "Overview"],
-    ["a viewer", [global("viewer")], "Overview Operations Settings"],
+    [
+      "a viewer",
+      [global("viewer")],
+      "Overview Delivery Environments Revisions Fleet Clusters Operations Settings",
+    ],
     [
       "a viewer of one Cluster",
       [{ role: "viewer", scope: { kind: "cluster", name: "prod-eu" } }],
-      "Overview",
+      "Overview Delivery Environments Revisions Fleet Clusters",
     ],
     ["an auditor", [global("auditor")], "Overview Security Audit log"],
-    ["an operator", [global("operator")], "Overview Operations Settings"],
-    ["an admin", [global("admin")], "Overview Security Access Audit log Operations Settings"],
+    [
+      "an operator",
+      [global("operator")],
+      "Overview Delivery Environments Revisions Fleet Clusters Operations Settings",
+    ],
+    [
+      "an admin",
+      [global("admin")],
+      "Overview Delivery Environments Revisions Fleet Clusters Security Access Audit log Operations Settings",
+    ],
   ])("of %s has only what their roles read", async (_, grants, want) => {
     await opened("/", grants);
     const navigation = screen.getByRole("navigation", { name: "Screens" });

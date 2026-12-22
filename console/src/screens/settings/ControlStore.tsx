@@ -6,9 +6,8 @@ import { sentence } from "../../api/errors";
 import type { ControlStore as Store, ReplicaHealth, RestoreHold } from "../../api/schema.gen";
 import { useAction } from "../../app/action";
 import { useRefusal, useServices } from "../../app/context";
-import { useAPI } from "../../app/resource";
+import { liveEvery, useAPI } from "../../app/resource";
 import { Led } from "../../control/Findings";
-import { healthEvery } from "../../control/health";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Confirm } from "../../ui/Confirm";
@@ -26,7 +25,7 @@ export function ControlStore() {
 /** What the replicas' health says of the Control Store. */
 function StoreOfHealth() {
   return (
-    <Led what="the Control Store" live={useAPI("replicas.health", {}, healthEvery)}>
+    <Led what="the Control Store" live={useAPI("replicas.health", {}, liveEvery)}>
       {({ version, hold }) => (
         <>
           <Hold hold={hold} />
@@ -38,7 +37,7 @@ function StoreOfHealth() {
 }
 
 function OperatedStore() {
-  const live = useAPI("control-store.get", {}, healthEvery);
+  const live = useAPI("control-store.get", {}, liveEvery);
   const { notices } = useServices();
   const [finalizing, setFinalizing] = useState<string>();
   return (

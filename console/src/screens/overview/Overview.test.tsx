@@ -4,7 +4,7 @@
 import { act, screen, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { Grant } from "../../api/schema.gen";
-import { healthEvery } from "../../control/health";
+import { liveEvery } from "../../app/resource";
 import { global, healthOf } from "../../test/data";
 import { renderWith, rowsOf } from "../../test/render";
 import { FakeServer, refuse } from "../../test/server";
@@ -40,11 +40,11 @@ test("the health is read again every 10 seconds", async () => {
   const { server } = overview([global("viewer")]);
   await screen.findByText(/^All 3 voters report/);
   server.on("replicas.health", () => refuse(503, "RZ-CP-004", "no leader"));
-  await act(() => vi.advanceTimersByTimeAsync(healthEvery));
+  await act(() => vi.advanceTimersByTimeAsync(liveEvery));
   await screen.findByText(/^No replica leads, so nobody can sign in/);
   expect(screen.queryByRole("table")).toBeNull();
   server.on("replicas.health", () => healthOf(["a", "b"]));
-  await act(() => vi.advanceTimersByTimeAsync(healthEvery));
+  await act(() => vi.advanceTimersByTimeAsync(liveEvery));
   await screen.findByText(/^All 2 voters report/);
 });
 

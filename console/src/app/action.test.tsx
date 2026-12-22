@@ -3,6 +3,7 @@
 
 import { screen, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import { ProblemError } from "../api/errors";
 import type { OperationName } from "../api/schema.gen";
 import { global } from "../test/data";
 import { giveCode, renderWith, textOf } from "../test/render";
@@ -151,4 +152,56 @@ test("a second click does nothing while the first runs", async () => {
   finish();
   await screen.findByRole("button", { name: "Transfer rests" });
   expect(onDone).toHaveBeenCalledTimes(1);
+});
+
+test("a refusal that is an answer of its own is no failure", async () => {
+  const taken: string[] = [];
+  function Start() {
+    const start = useAction("rollouts.start", onDone, {
+      takes: (error) => {
+        if (error instanceof ProblemError && error.rollout !== undefined) {
+          taken.push(error.rollout);
+          return true;
+        }
+        return false;
+      },
+    });
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            start.run({ body: { cluster: "prod-eu", digest: "sha256:0" } }, "Revert");
+          }}
+        >
+          Start {start.busy ? "runs" : "rests"}
+        </button>
+        <p>{start.error?.message ?? "No failure"}</p>
+        <StepUpDialog />
+      </>
+    );
+  }
+  onDone.mockClear();
+  let answers = [
+    refuse(409, "RZ-CP-006", "waits for another approver", { rollout: "r-1" }),
+    refuse(409, "RZ-CP-009", "another Rollout is active"),
+  ];
+  const server = new FakeServer().signIn("ann", [global("operator")]).on("rollouts.start", () => {
+    const [next, ...rest] = answers;
+    answers = rest;
+    return next ?? refuse(500, "RZ-CP-020", "no more answers");
+  });
+  const page = renderWith(<Start />, server);
+  await page.user.click(screen.getByRole("button", { name: "Start rests" }));
+  await giveCode(page);
+  await vi.waitFor(() => {
+    expect(taken).toEqual(["r-1"]);
+  });
+  await screen.findByRole("button", { name: "Start rests" });
+  screen.getByText("No failure");
+  await page.user.click(screen.getByRole("button", { name: "Start rests" }));
+  await giveCode(page);
+  await screen.findByText("Another Rollout is active.");
+  expect(taken).toEqual(["r-1"]);
+  expect(onDone).not.toHaveBeenCalled();
 });

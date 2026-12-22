@@ -27,6 +27,7 @@ body {
 
 h1,
 h2,
+h3,
 p,
 ul,
 dl,
@@ -46,8 +47,22 @@ h2 {
   line-height: 1.3;
 }
 
+h3 {
+  font-size: 0.875rem;
+  line-height: 1.3;
+}
+
 ul {
   padding-inline-start: 1.25rem;
+}
+
+pre {
+  margin: 0;
+}
+
+/* A long line wraps, so that no text needs a scroll bar of its own. */
+pre > code {
+  white-space: pre-wrap;
 }
 
 code,
@@ -438,15 +453,100 @@ main > [role="status"]:empty {
 
 .findings,
 .diagnostics,
-.lines {
+.changes,
+.lines,
+.links {
   padding: 0;
   list-style: none;
 }
 
-.findings {
+.findings,
+.diagnostics {
   display: flex;
   flex-direction: column;
   gap: calc(2 * var(--step));
+}
+
+/* A line of parts that wrap one by one. */
+.finding {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 calc(2 * var(--step));
+}
+
+/* The resources that differ, each with its fields under it. */
+.changes {
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.changes > li {
+  padding: calc(1.5 * var(--step)) calc(2 * var(--step));
+}
+
+.changes > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.changes .lines {
+  padding-inline-start: calc(4 * var(--step));
+}
+
+.change {
+  font-family: var(--code);
+  font-size: 0.8125rem;
+}
+
+.change.add {
+  color: var(--ok);
+}
+
+.change.remove {
+  color: var(--bad);
+}
+
+/* Two texts line by line. */
+.line-diff {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-collapse: collapse;
+  background: var(--surface);
+  font-family: var(--code);
+  font-size: 0.8125rem;
+}
+
+.line-diff td {
+  padding: 0 calc(2 * var(--step));
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+  white-space: pre-wrap;
+}
+
+.line-diff .numeric {
+  width: 1%;
+  color: var(--muted);
+  text-align: end;
+  user-select: none;
+}
+
+.line-diff .added {
+  background: var(--ok-back);
+}
+
+.line-diff .removed {
+  background: var(--bad-back);
+}
+
+.line-diff .added .numeric,
+.line-diff .removed .numeric {
+  color: inherit;
+}
+
+.line-diff .left td {
+  padding-block: var(--step);
+  background: var(--raised);
+  color: var(--muted);
 }
 
 .relative {
@@ -527,6 +627,27 @@ main > [role="status"]:empty {
 .facts dd ul {
   padding: 0;
   list-style: none;
+}
+
+/* The place of an Environment in the promotion chain, under the one that it takes changes from. */
+
+.link {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.depth {
+  flex: none;
+  align-self: stretch;
+  width: calc(4 * var(--step));
+}
+
+.depth:not(:has(+ .depth)) {
+  margin-inline: var(--step) var(--step);
+  width: calc(2 * var(--step));
+  height: 0.6em;
+  border: solid var(--edge);
+  border-width: 0 0 1px 1px;
 }
 
 /* Tables. */
@@ -720,7 +841,8 @@ legend {
 }
 
 input:not([type="checkbox"]),
-select {
+select,
+textarea {
   width: 100%;
   height: 1.875rem;
   padding: var(--step) calc(2 * var(--step));
@@ -731,12 +853,39 @@ select {
   font: inherit;
 }
 
-input.code {
+textarea {
+  height: auto;
+  min-height: 1.875rem;
+  resize: vertical;
+}
+
+input.code,
+textarea.code {
   font-family: var(--code);
 }
 
+textarea.code {
+  font-size: 0.8125rem;
+}
+
+/* The button of a file field sits in the field like any other. */
+input[type="file"] {
+  height: auto;
+}
+
+::file-selector-button {
+  margin-inline-end: calc(2 * var(--step));
+  padding: 0 calc(2 * var(--step));
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+}
+
 input[aria-invalid="true"],
-select[aria-invalid="true"] {
+select[aria-invalid="true"],
+textarea[aria-invalid="true"] {
   border-color: var(--bad);
   box-shadow: inset 0 0 0 1px var(--bad);
 }
@@ -787,6 +936,10 @@ input[type="checkbox"] {
 .row > .field {
   flex: 1 1 11rem;
   max-width: 24rem;
+}
+
+.row > fieldset {
+  flex: 1 1 18rem;
 }
 
 /* The last field of a line and the buttons after it, which wrap together. */

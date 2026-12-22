@@ -1,0 +1,209 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+import { urlOf } from "../../api/client";
+import type { RevisionDetail } from "../../api/schema.gen";
+import { usePages } from "../../app/pages";
+import { given, oneOf, useQuery } from "../../app/query";
+import { liveEvery, useAPI } from "../../app/resource";
+import { Conditions } from "../../control/Conditions";
+import { DiffView } from "../../control/DiffView";
+import { EnvironmentName } from "../../control/names";
+import { toComparison, toRevision } from "../../control/places";
+import { bundleKinds, resourcesOf } from "../../control/resource";
+import { Signers } from "../../control/Signers";
+import { sourceFacts } from "../../control/source";
+import { CopyButton } from "../../ui/Copy";
+import { sizeText } from "../../ui/count";
+import { revisionText } from "../../ui/Digest";
+import { Facts } from "../../ui/Facts";
+import { SelectField } from "../../ui/Form";
+import { Json } from "../../ui/Json";
+import { Link } from "../../ui/Link";
+import { Listed, Loaded } from "../../ui/Loaded";
+import { Page, Section } from "../../ui/Page";
+import { Table } from "../../ui/Table";
+import { Time } from "../../ui/Time";
+import { SigningKey, Use } from "./parts";
+
+const names = ["environment", "kind"] as const;
+
+/** One Revision as an Environment recorded it: where it comes from and what it changes and holds. */
+export function RevisionPage({ digest }: { digest: string }) {
+  const {
+    values: { environment },
+  } = useQuery(names);
+  const live = useAPI(
+    "revisions.get",
+    { path: { digest }, query: given({ environment }) },
+    liveEvery,
+  );
+  return (
+    <Page
+      title={`Revision ${revisionText(digest)}`}
+      up={{ to: "/revisions", text: "All Revisions" }}
+    >
+      <Loaded what="the Revision" live={live}>
+        {(revision) => (
+          <>
+            {revision.tombstoned && (
+              <p className="notice bad">
+                It holds the hash of a revoked API key, so no Cluster returns to it.
+              </p>
+            )}
+            <About revision={revision} />
+            <Section title="Conditions">
+              <Conditions conditions={revision.conditions} />
+            </Section>
+            <Changes revision={revision} />
+            {revision.artifacts.length > 0 && <Artifacts revision={revision} />}
+            <Resources revision={revision} />
+          </>
+        )}
+      </Loaded>
+    </Page>
+  );
+}
+
+function About({ revision }: { revision: RevisionDetail }) {
+  const { digest, environment, environments, source, bytes, schemaLevels } = revision;
+  const { signingKeyId, recordedAt, inUse, tombstoned } = revision;
+  const others = environments.filter((name) => name !== environment);
+  const content = urlOf("revisions.content", { path: { digest }, query: { environment } });
+  return (
+    <Facts
+      facts={[
+        {
+          name: "Digest",
+          value: (
+            <>
+              <code>{digest}</code> <CopyButton text={digest} what="the digest" />
+            </>
+          ),
+        },
+        { name: "Use", value: (inUse || tombstoned) && <Use revision={revision} /> },
+        { name: "Environment", value: <EnvironmentName name={environment} /> },
+        {
+          name: "Recorded by others",
+          value: others.length > 0 && (
+            <ul className="lines">
+              {others.map((name) => (
+                <li key={name}>
+                  <Link to={toRevision(digest, name)}>{name}</Link>
+                </li>
+              ))}
+            </ul>
+          ),
+        },
+        ...sourceFacts(source),
+        { name: "Signing key", value: <SigningKey id={signingKeyId} /> },
+        { name: "Recorded", value: <Time value={recordedAt} /> },
+        {
+          name: "Schema levels",
+          value: (
+            <ul className="lines">
+              {Object.entries(schemaLevels).map(([version, level]) => (
+                <li key={version}>
+                  <code>{version}</code> {level}
+                </li>
+              ))}
+            </ul>
+          ),
+        },
+        {
+          name: "Content",
+          value: (
+            <>
+              {sizeText(bytes)},{" "}
+              <a href={content} download={`${revisionText(digest)}.json`}>
+                download
+              </a>
+            </>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+/** What the Revision changed when it was built, which stays as it is. */
+function Changes({ revision }: { revision: RevisionDetail }) {
+  const { digest, environment } = revision;
+  const live = useAPI("revisions.diff", { path: { digest }, query: { environment } });
+  const compared = { from: "", fromEnvironment: "", to: digest, environment };
+  return (
+    <Section
+      title="Changes from the Revision before it"
+      actions={<Link to={toComparison(compared)}>Compare with another</Link>}
+    >
+      <Loaded what="the diff" live={live}>
+        {(document) => <DiffView document={document} />}
+      </Loaded>
+    </Section>
+  );
+}
+
+function Artifacts({ revision }: { revision: RevisionDetail }) {
+  return (
+    <Section title="Plugin and policy artifacts">
+      <Table
+        caption="Plugin and policy artifacts"
+        rows={revision.artifacts}
+        rowKey={(artifact) => artifact}
+        empty=""
+        columns={[
+          { name: "Artifact", names: true, cell: (artifact) => <code>{artifact}</code> },
+          {
+            name: "Signatures",
+            cell: (artifact) => <Signers revision={revision} artifact={artifact} />,
+          },
+        ]}
+      />
+    </Section>
+  );
+}
+
+/** The Bundle resources in the Revision as the Nodes read them. */
+function Resources({ revision: { digest, environment } }: { revision: RevisionDetail }) {
+  const { values, change } = useQuery(names);
+  const kind = oneOf(values.kind, bundleKinds);
+  const live = usePages(
+    "revisions.resources.list",
+    { path: { digest }, query: { environment, ...given({ kind }) } },
+    resourcesOf,
+  );
+  return (
+    <Section title="Resources">
+      <div className="row" role="group" aria-label="Filter the resources">
+        <SelectField
+          name="kind"
+          label="Kind"
+          value={kind ?? ""}
+          onChange={(value) => {
+            change({ kind: value });
+          }}
+          options={[
+            { value: "", text: "Any kind" },
+            ...bundleKinds.map((value) => ({ value, text: value })),
+          ]}
+        />
+      </div>
+      <Listed what="the resources" live={live}>
+        {(resources) => (
+          <Table
+            caption="Resources by kind and name"
+            rows={resources}
+            rowKey={(one) => `${one.kind}/${one.metadata.name}`}
+            rowName={(one) => `${one.kind} ${one.metadata.name}`}
+            empty={`It holds no ${kind ?? "resource"}.`}
+            columns={[
+              { name: "Kind", cell: (one) => one.kind },
+              { name: "Name", names: true, cell: (one) => one.metadata.name },
+            ]}
+            details={(one) => <Json value={one} />}
+          />
+        )}
+      </Listed>
+    </Section>
+  );
+}

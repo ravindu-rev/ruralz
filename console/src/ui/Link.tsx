@@ -10,17 +10,20 @@ interface LinkProps {
   readonly to: string;
   readonly children: ReactNode;
   readonly className?: string;
+  /** The accessible name where the text alone says too little, starting with the text. */
+  readonly label?: string;
   /** Whether it leads to the place that is shown. */
   readonly current?: boolean;
 }
 
 /** A link within the Console, which moves there without loading the page again. */
-export function Link({ to, children, className, current = false }: LinkProps) {
+export function Link({ to, children, className, label, current = false }: LinkProps) {
   const { router, notices } = useServices();
   return (
     <a
       href={hrefOf(to)}
       className={className}
+      aria-label={label}
       aria-current={current ? "page" : undefined}
       onClick={(event) => {
         // A click that asks for a new tab or window is the browser's.

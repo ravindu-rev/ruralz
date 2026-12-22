@@ -4,9 +4,7 @@
 import { ProblemError } from "../api/errors";
 import type { ReplicaHealth } from "../api/schema.gen";
 import type { Tone } from "../ui/Badge";
-
-/** How often what a screen shows of the replicas is read again, in milliseconds (target). */
-export const healthEvery = 10_000;
+import { countText } from "../ui/count";
 
 /** One thing the replicas' health says, for the operator. */
 export interface Finding {
@@ -78,9 +76,4 @@ export function findingsOf(health: ReplicaHealth): readonly Finding[] {
     });
   }
   return findings;
-}
-
-/** Returns a count with its noun, such as "1 replica" or "2 replicas". */
-export function countText(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

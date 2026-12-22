@@ -5,7 +5,15 @@ import { render, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, test, vi } from "vitest";
-import { CheckField, Choices, Form, SelectField, TextField } from "./Form";
+import {
+  CheckField,
+  Choices,
+  FileField,
+  Form,
+  SelectField,
+  TextAreaField,
+  TextField,
+} from "./Form";
 
 /** A form of a name and a color, both required. */
 function Example({ onSubmit }: { onSubmit: (values: string[]) => void }) {
@@ -98,6 +106,32 @@ test("a text field offers its suggestions", () => {
   );
   const list = screen.getByRole<HTMLInputElement>("combobox", { name: "Name" }).list;
   expect([...(list?.options ?? [])].map(({ value }) => value)).toEqual(["Ada", "Bo"]);
+});
+
+test("a text area takes several lines, and spelling is for people's texts", async () => {
+  const onChange = vi.fn();
+  const { rerender } = render(
+    <TextAreaField name="m" label="Message" value="" onChange={onChange} />,
+  );
+  const area = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  expect([area.rows, area.getAttribute("spellcheck")]).toEqual([4, "true"]);
+  await userEvent.click(area);
+  await userEvent.paste("one\ntwo");
+  expect(onChange).toHaveBeenCalledExactlyOnceWith("one\ntwo");
+  rerender(<TextAreaField name="m" label="Message" value="" onChange={onChange} rows={9} code />);
+  expect([area.rows, area.getAttribute("spellcheck"), area.className]).toEqual([
+    9,
+    "false",
+    "code",
+  ]);
+});
+
+test("a file field gives the file that is chosen", async () => {
+  const onChange = vi.fn();
+  render(<FileField name="f" label="Anchor set" accept=".json" onChange={onChange} />);
+  const file = new File(["{}"], "set.json", { type: "application/json" });
+  await userEvent.upload(screen.getByLabelText("Anchor set"), file);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(file);
 });
 
 test("a select field gives the chosen value", async () => {

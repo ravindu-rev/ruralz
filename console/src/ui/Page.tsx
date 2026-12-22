@@ -9,15 +9,22 @@ interface PageProps {
   readonly children: ReactNode;
   /** The buttons that act on the whole screen. */
   readonly actions?: ReactNode;
+  /** The list that a screen of one thing belongs to. */
+  readonly up?: { readonly to: string; readonly text: string };
 }
 
 /** A screen: its title, which names the browser's tab too, its buttons and its content. */
-export function Page({ title, children, actions }: PageProps) {
+export function Page({ title, children, actions, up }: PageProps) {
   useEffect(() => {
     document.title = `${title} - Ruralz Console`;
   }, [title]);
   return (
     <>
+      {up !== undefined && (
+        <p>
+          <Link to={up.to}>{up.text}</Link>
+        </p>
+      )}
       <div className="title">
         <h1 tabIndex={-1}>{title}</h1>
         {actions !== undefined && <div className="buttons">{actions}</div>}

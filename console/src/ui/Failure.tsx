@@ -3,7 +3,7 @@
 
 import type { ReactNode } from "react";
 import { ProblemError } from "../api/errors";
-import type { Diagnostic } from "../api/schema.gen";
+import { Diagnostics } from "./Diagnostics";
 
 interface FailureProps {
   readonly error: Error;
@@ -33,28 +33,4 @@ export function Failure({ error, title, children }: FailureProps) {
       {children}
     </div>
   );
-}
-
-/** The findings of a refused Bundle or definition. */
-export function Diagnostics({ items }: { items: readonly Diagnostic[] }) {
-  return (
-    <ul className="diagnostics">
-      {items.map((item, index) => (
-        <li key={index}>
-          <code>{item.code}</code> {item.severity === "warning" && "warning, "}
-          {placeOf(item)}
-          {item.message}
-          {item.hint !== undefined && <div className="hint">{item.hint}</div>}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** Names the file, line and column or the resource of a finding, followed by a colon. */
-function placeOf({ file, line, column, resource }: Diagnostic): string {
-  if (file !== undefined) {
-    return `${[file, line, column].filter((part) => part !== undefined).join(":")}: `;
-  }
-  return resource === undefined ? "" : `${resource.kind} ${resource.name}: `;
 }

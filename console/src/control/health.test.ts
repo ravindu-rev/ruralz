@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { ProblemError, UnreachableError } from "../api/errors";
 import type { ReplicaHealth } from "../api/schema.gen";
 import { healthOf, replicaOf } from "../test/data";
-import { countText, findingsOf, isLeaderless } from "./health";
+import { findingsOf, isLeaderless } from "./health";
 
 describe("the findings of the replicas' health", () => {
   const silent = { reporting: false, configMatches: false };
@@ -84,9 +84,4 @@ test("only RZ-CP-004 means that no replica leads", () => {
   expect(isLeaderless(refused("RZ-CP-010"))).toBe(false);
   expect(isLeaderless(new UnreachableError("gone"))).toBe(false);
   expect(isLeaderless(undefined)).toBe(false);
-});
-
-test("a count has its noun", () => {
-  expect(countText(1, "replica")).toBe("1 replica");
-  expect(countText(0, "replica")).toBe("0 replicas");
 });
