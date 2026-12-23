@@ -115,11 +115,31 @@ func (h *authH) Allow(s emit.Stripe) { h.p.Load().allow.word(s).Add(1) }
 // its first record.
 func (h *authH) Deny(_ emit.Stripe, code string) { h.p.Load().codes.inc(code) }
 
-// codeH is an emit.CodeCounter over a Node-wide code table.
-type codeH struct{ t *codeTable }
+// codeH is an emit.CodeCounter over a code table.
+type codeH struct{ p atomic.Pointer[codeTable] }
 
 // Inc implements emit.CodeCounter.
-func (h *codeH) Inc(_ emit.Stripe, code string) { h.t.inc(code) }
+func (h *codeH) Inc(_ emit.Stripe, code string) { h.p.Load().inc(code) }
+
+// eventsTarget is where one Policy's guest events go: the table of its
+// event names or, once folded, the one series of _overflow.
+type eventsTarget struct {
+	names  *codeTable
+	folded *slot
+}
+
+// eventsH is an emit.EventCounter.
+type eventsH struct{ p atomic.Pointer[eventsTarget] }
+
+// Add implements emit.EventCounter.
+func (h *eventsH) Add(s emit.Stripe, name string, n uint64) bool {
+	t := h.p.Load()
+	if t.folded != nil {
+		t.folded.word(s).Add(n)
+		return true
+	}
+	return t.names.add(name, n)
+}
 
 // retargeter is a handle that can be pointed at another group of the
 // same layout (a fold, or a rebind at Bind).
@@ -132,11 +152,13 @@ func (h *statusH) retarget(g *group)      { h.p.Store(&g.slots[0]) }
 func (h *attemptsH) retarget(g *group)    { h.p.Store(g.attempts) }
 func (h *listenerReqH) retarget(g *group) { h.p.Store(&g.slots[0]) }
 func (h *authH) retarget(g *group)        { h.p.Store(g.code.auth) }
+func (h *codeH) retarget(g *group)        { h.p.Store(g.code.table) }
+func (h *eventsH) retarget(g *group)      { h.p.Store(g.events) }
 
 // handleSet holds the handles of one plan's reference to one group: one
 // per label set for value layouts; the one block handle of the status,
-// attempts and listener-requests layouts; the allow counter then the auth
-// handle of the result-code layout.
+// attempts, listener-requests, code and events layouts; the allow counter
+// then the auth handle of the result-code layout.
 type handleSet []retargeter
 
 func (hs handleSet) counter(i int) *counterH    { return hs[i].(*counterH) }
@@ -146,6 +168,8 @@ func (hs handleSet) status() *statusH           { return hs[0].(*statusH) }
 func (hs handleSet) attempts() *attemptsH       { return hs[0].(*attemptsH) }
 func (hs handleSet) listenerReq() *listenerReqH { return hs[0].(*listenerReqH) }
 func (hs handleSet) auth() *authH               { return hs[1].(*authH) }
+func (hs handleSet) codes() *codeH              { return hs[0].(*codeH) }
+func (hs handleSet) events() *eventsH           { return hs[0].(*eventsH) }
 
 // newHandleSet returns handles targeting g.
 func newHandleSet(g *group) handleSet {
@@ -160,6 +184,10 @@ func newHandleSet(g *group) handleSet {
 		hs = handleSet{&listenerReqH{}}
 	case layoutResultCode:
 		hs = handleSet{&counterH{}, &authH{}}
+	case layoutCode:
+		hs = handleSet{&codeH{}}
+	case layoutEvents:
+		hs = handleSet{&eventsH{}}
 	case layoutValues:
 		hs = make(handleSet, g.n)
 		for i := range hs {
@@ -172,7 +200,7 @@ func newHandleSet(g *group) handleSet {
 				hs[i] = &counterH{i: i}
 			}
 		}
-	case layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed:
+	case layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 	}
 	hs.retarget(g)
 	return hs
@@ -196,6 +224,8 @@ type (
 	noopAuth     struct{}
 	noopAttempts struct{}
 	noopListener struct{}
+	noopCodes    struct{}
+	noopEvents   struct{}
 )
 
 // Add implements emit.Counter.
@@ -227,6 +257,12 @@ func (noopAttempts) Inc(emit.Stripe, int, int) {}
 
 // Inc implements emit.ListenerRequests.
 func (noopListener) Inc(emit.Stripe, int, int, int) {}
+
+// Inc implements emit.CodeCounter.
+func (noopCodes) Inc(emit.Stripe, string) {}
+
+// Add implements emit.EventCounter.
+func (noopEvents) Add(emit.Stripe, string, uint64) bool { return true }
 
 // noopListenerMetrics returns listener handles that record nothing.
 func noopListenerMetrics() *emit.ListenerMetrics {
@@ -294,6 +330,25 @@ func noopPolicyMetrics() *emit.PolicyMetrics {
 	}
 	for i := range m.StoreSkipped {
 		m.StoreSkipped[i] = noopCounter{}
+	}
+	m.Plugin = noopPluginMetrics()
+	return m
+}
+
+// noopPluginMetrics returns the Plugin handles of a Policy that runs no
+// Plugin; they record nothing.
+func noopPluginMetrics() emit.PluginMetrics {
+	m := emit.PluginMetrics{
+		PoolWait: noopHist{}, Failures: noopCodes{}, GuestEvents: noopEvents{}, MemoryReserved: noopGauge{},
+	}
+	for p := range m.CallDuration {
+		m.CallDuration[p], m.CallOverhead[p] = noopHist{}, noopHist{}
+	}
+	for i := range m.Instances {
+		m.Instances[i] = noopGauge{}
+	}
+	for i := range m.GuestLogs {
+		m.GuestLogs[i] = noopCounter{}
 	}
 	return m
 }

@@ -79,8 +79,7 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 			return command.NoResultf("trust policy %s: %w", policyPath, err)
 		}
 	}
-	reg := (&pushCommand{opts: c.opts}).registryOptions(creds)
-	repo, err := signing.NewRepository(signing.Reference{Registry: ref.Registry, Repository: ref.Repository}, reg)
+	repo, err := signing.NewRepository(ref, ociclient.RegistryOptions(c.opts.Registry, creds))
 	if err != nil {
 		return command.NoResultf("ruralz plugin inspect: %w", err)
 	}

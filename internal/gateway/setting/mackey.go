@@ -63,14 +63,14 @@ func (MACKey) LogValue() slog.Value { return slog.StringValue(redacted) }
 
 // readMACKey reads RURALZ_STATE_STORE_MAC_KEY_FILE at start: a regular
 // file (symbolic links followed) owned by the effective user or root
-// that grants nothing to group or others, of at most MaxMACKeyBytes
-// bytes. The key is the content without one final "\n" or "\r\n", so a
-// key written by a shell tool and the same key mounted without a newline
-// give every Node the same HMAC (a different key turns every shared
-// entry into a silent miss); it must then hold at least MinMACKeyBytes
-// bytes. The open never blocks on a FIFO or device, and the checks use
-// the opened file, so the checked file is the read file. Errors never
-// quote the content.
+// whose mode keeps it from other users (keyMode), of at most
+// MaxMACKeyBytes bytes. The key is the content without one final "\n" or
+// "\r\n", so a key written by a shell tool and the same key mounted
+// without a newline give every Node the same HMAC (a different key turns
+// every shared entry into a silent miss); it must then hold at least
+// MinMACKeyBytes bytes. The open never blocks on a FIFO or device, and
+// the checks use the opened file, so the checked file is the read file.
+// Errors never quote the content.
 func readMACKey(path string) (MACKey, error) {
 	f, err := openKeyFile(path)
 	if err != nil {
@@ -84,11 +84,12 @@ func readMACKey(path string) (MACKey, error) {
 	if !fi.Mode().IsRegular() {
 		return MACKey{}, fmt.Errorf("%w: %s has mode %v", ErrMACKeyFile, path, fi.Mode())
 	}
-	if err := checkOwner(fi, os.Geteuid()); err != nil {
+	euid := os.Geteuid()
+	if err := checkOwner(fi, euid); err != nil {
 		return MACKey{}, fmt.Errorf("%w: %s is %w", ErrMACKeyOwner, path, err)
 	}
-	if !ownerOnly(fi.Mode()) {
-		return MACKey{}, fmt.Errorf("%w: %s has mode %v; chmod 0600 or 0400", ErrMACKeyMode, path, fi.Mode().Perm())
+	if !keyMode(fi, euid) {
+		return MACKey{}, fmt.Errorf("%w: %s has mode %v; chmod 0600 or 0400, or 0440 when root owns it and ruralzd runs as another user", ErrMACKeyMode, path, fi.Mode().Perm())
 	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxMACKeyBytes+1))
 	if err != nil {

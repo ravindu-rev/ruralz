@@ -42,6 +42,9 @@ type Principal struct {
 	Operations []string
 	// CSRF is the value a session's writes must echo in X-Ruralz-CSRF.
 	CSRF string
+	// Expires is when the session or API token ends, zero for a token that
+	// never does.
+	Expires time.Time
 }
 
 // Allows reports whether the principal holds need in a scope covering s:
@@ -53,6 +56,25 @@ func (p Principal) Allows(need string, s Scope) bool {
 		}
 	}
 	return false
+}
+
+// AllowsIn reports whether the principal holds need for a Cluster of an
+// Environment, or for the Environment itself with an empty cluster: a
+// global grant covers every Environment, an Environment's grant its
+// Clusters, and a Cluster's grant that Cluster only.
+func (p Principal) AllowsIn(need, environment, cluster string) bool {
+	if environment != "" && p.Allows(need, Scope{Kind: ScopeEnvironment, Name: environment}) {
+		return true
+	}
+	if cluster != "" {
+		return p.Allows(need, Scope{Kind: ScopeCluster, Name: cluster})
+	}
+	return p.Allows(need, Global())
+}
+
+// AllowsAnywhere reports whether the principal holds need in any scope.
+func (p Principal) AllowsAnywhere(need string) bool {
+	return slices.ContainsFunc(p.Grants, func(g Grant) bool { return Includes(g.Role, need) })
 }
 
 // Admits reports whether a token's operation scope admits op; a principal
@@ -212,7 +234,7 @@ func (d *Directory) AuthenticateSession(secret string) (Principal, error) {
 	if err != nil {
 		return Principal{}, err
 	}
-	return Principal{Kind: KindSession, User: s.User, Grants: grants, CSRF: csrfValue(secret)}, nil
+	return Principal{Kind: KindSession, User: s.User, Grants: grants, CSRF: csrfValue(secret), Expires: s.Expires}, nil
 }
 
 // AuthenticateBearer resolves a bearer credential: an API token or the
@@ -258,13 +280,14 @@ func (d *Directory) AuthenticateBearer(credential string) (Principal, error) {
 			grants = append(grants, g)
 		}
 	}
-	return Principal{Kind: KindToken, User: t.User, TokenID: t.ID, Grants: grants, Operations: t.Operations}, nil
+	return Principal{Kind: KindToken, User: t.User, TokenID: t.ID, Grants: grants, Operations: t.Operations, Expires: t.Expires}, nil
 }
 
 // CreateBootstrap stores the bootstrap credential's hash, valid
-// BootstrapLifetime from now, with its audit entry; a stored credential
-// stays.
-func (d *Directory) CreateBootstrap(ctx context.Context, credential string, who Who) error {
+// BootstrapLifetime from now, with its audit entry and with whatever else a
+// first serve commits, all in one entry; a stored credential stays, and with
+// it none of the others is written again.
+func (d *Directory) CreateBootstrap(ctx context.Context, credential string, who Who, with ...controlstore.Op) error {
 	if !IsBootstrapCredential(credential) {
 		return fmt.Errorf("access: the bootstrap credential is %s and the base64url of 32 bytes", BootstrapPrefix)
 	}
@@ -276,7 +299,7 @@ func (d *Directory) CreateBootstrap(ctx context.Context, credential string, who 
 	if err != nil {
 		return err
 	}
-	if err := d.propose(ctx, []controlstore.Op{op}, e); err != nil && !errors.Is(err, controlstore.ErrRejected) {
+	if err := d.propose(ctx, append([]controlstore.Op{op}, with...), e); err != nil && !errors.Is(err, controlstore.ErrRejected) {
 		return err
 	}
 	return nil
@@ -393,11 +416,12 @@ func (d *Directory) Sweep(ctx context.Context) (int, error) {
 			return true
 		})
 	})
-	if len(ops) == 0 {
-		return 0, nil
+	n := 0
+	for batch := range slices.Chunk(ops, controlstore.MaxSweepOps) {
+		if err := d.propose(ctx, batch); err != nil {
+			return n, err
+		}
+		n += len(batch)
 	}
-	if err := d.propose(ctx, ops); err != nil {
-		return 0, err
-	}
-	return len(ops), nil
+	return n, nil
 }

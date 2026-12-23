@@ -52,7 +52,7 @@ A Node persists only its enrollment identity, Last-Known-Good, disposable caches
 | Streaming output-token counts | One per stream | Nothing | A crash skips settlement, leaving R charged |
 | Client connections and streams | 20,000 per Node (target) | Client reconnects | Drain sends GOAWAY and close 1001 first |
 | Control Stream session | One stream | `Hello` with the active digest | Ruralz Control answers with nothing, a delta or a snapshot |
-| Signed revocation list | One list, at most 100,000 entries per Cluster (target) | In Control mode the copy persisted under `${RURALZ_DATA_DIR}`, then the Control Stream; in file mode the watched entry file | A restart reloads the list, so a detached Node keeps its revocations; Planned (M2) |
+| Signed revocation list | One list, at most 100,000 entries per Cluster (target): 32 MiB in Control mode, 16 MiB in file mode (target) | In Control mode the copy persisted under `${RURALZ_DATA_DIR}`, then the Control Stream; in file mode the watched entry file | A restart reloads the list, so a detached Node keeps its revocations; Planned (M2) |
 | `auth.basic` success cache and username buckets | 10,000 and 100,000 entries (target) | Re-verification at the hash rate | No credential skips the hash; a 25 to 50 s ramp (hypothesis) refuses some callers with RZ-AUTH-007 |
 | Trace-sampling token buckets | Two per Node (target) | Refilled at start | At worst one burst of extra sampled traces |
 | Automatic persisted query cache | 32 MiB (target) | Clients re-register | Clients retry with the full document |
@@ -160,6 +160,8 @@ A Cluster SHOULD run at least three Nodes in at least two zones (target), sized 
 During a Ruralz Control outage or quorum loss ([Control plane and GitOps](04-control-plane-and-gitops.md#behavior-during-a-ruralz-control-outage)), running Nodes keep their active Revision and stay ready (reason `detached`); restarted Nodes wait up to 5 s for the Control Stream (target), then boot Last-Known-Good; Rollouts and Enrollment are held; the published Node count freezes.
 
 A Ruralz Control restart, failover or lost replica must not collapse the count: after a reconnect storm every stream is under 10 minutes old (target), and a near-zero count sends derived ceilings to the full limit, multiplying hot-key GCRA calls. Only qualified Nodes, keyed by `node.id` in committed state, missing three heartbeats (target) may lower it, and only once the replica holding their aggregates has been up and fresh for a 5-minute reconnect grace (target), the time every Node takes to reconnect after all replicas restart (target); a replica loss or leader failover restarts the grace.
+
+A Cluster without a published count, as at first and after a restore or a rebuild, gets one once the reconnect grace passed and 90% of its connected, ready Nodes that ACKed a Revision qualified (target). Until then the count is withheld, and Nodes keep the last one they know. A qualification outlives streams, replicas and leaders, but none recorded before a restore counts after it. A published count rises at most once per minute, by 10% compounded from where the rise began (target); a new leader starts the rise over from the committed count. A count never drops to zero, which a Node would take for its Cluster's size: it is withheld instead.
 
 New Nodes without Last-Known-Good stay not ready until they enroll (pack 8.11), so autoscaling adds nothing during a long outage; Clusters SHOULD keep 30% headroom above peak (target) (OQ-scalability-and-distributed-state-7).
 

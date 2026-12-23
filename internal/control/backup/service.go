@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -28,23 +29,9 @@ import (
 // CodeBackup is RZ-CP-015: a backup or restore failed.
 const CodeBackup = "RZ-CP-015"
 
-// Records of the Control Store this package keeps.
-const (
-	// bucketBackups holds the recorded backups, kept as long as the audit
-	// log keeps entries.
-	bucketBackups = "backups"
-	// BucketNodeRevocations holds the revoked Nodes, keyed by node.id,
-	// each a NodeRevocation; the Node revocation list reads it.
-	BucketNodeRevocations = "node-revocations"
-)
-
-// NodeRevocation is one revoked Node: its node.id and the serials of its
-// revoked certificates, lower-case hexadecimal.
-type NodeRevocation struct {
-	NodeID  string    `json:"nodeId"`
-	Serials []string  `json:"serials,omitempty"`
-	At      time.Time `json:"at"`
-}
+// bucketBackups holds the recorded backups by ID, kept as long as the
+// audit log keeps entries.
+const bucketBackups = "backups"
 
 // Record is one completed backup, as GET /api/v1/backup lists it.
 type Record struct {
@@ -225,6 +212,16 @@ type Result struct {
 	Manifest signed.Envelope
 }
 
+// uncoded returns the cause of a Control Store failure that carries this
+// package's code, so an error names RZ-CP-015 once.
+func uncoded(err error) error {
+	var e *controlstore.Error
+	if errors.As(err, &e) && e.Code() == CodeBackup && e.Unwrap() != nil {
+		return e.Unwrap()
+	}
+	return err
+}
+
 // countingWriter counts what it writes.
 type countingWriter struct {
 	w io.Writer
@@ -244,7 +241,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 func (p *Pending) Stream(ctx context.Context, w io.Writer, by string, entry func(Record) ([]byte, error)) (Result, error) {
 	cw := &countingWriter{w: w}
 	fail := func(err error) (Result, error) {
-		return Result{}, errcode.Wrap(CodeBackup, fmt.Errorf("backup %s: %w", p.header.ID, err))
+		return Result{}, errcode.Wrap(CodeBackup, fmt.Errorf("backup %s: %w", p.header.ID, uncoded(err)))
 	}
 	if _, err := cw.Write(p.head); err != nil {
 		return fail(err)
@@ -306,7 +303,8 @@ func (s *Service) record(ctx context.Context, rec Record, entry func(Record) ([]
 	return nil
 }
 
-// List returns the recorded backups, newest first.
+// List returns the recorded backups, newest first: by descending ID, a
+// ULID, which REST API cursors follow.
 func (s *Service) List() ([]Record, error) {
 	var out []Record
 	var decodeErr error
@@ -326,12 +324,7 @@ func (s *Service) List() ([]Record, error) {
 	if decodeErr != nil {
 		return nil, decodeErr
 	}
-	slices.SortFunc(out, func(a, b Record) int {
-		if c := b.At.Compare(a.At); c != 0 {
-			return c
-		}
-		return strings.Compare(b.ID, a.ID)
-	})
+	slices.SortFunc(out, func(a, b Record) int { return strings.Compare(b.ID, a.ID) })
 	return out, nil
 }
 
@@ -351,16 +344,19 @@ func (s *Service) Sweep(ctx context.Context, retention time.Duration) (int, erro
 	}); err != nil {
 		return 0, err
 	}
-	if len(ops) == 0 {
-		return 0, nil
-	}
-	if _, err := s.o.Store.Propose(ctx, controlstore.Proposal{Ops: ops}); err != nil {
+	n := 0
+	for batch := range slices.Chunk(ops, controlstore.MaxSweepOps) {
+		_, err := s.o.Store.Propose(ctx, controlstore.Proposal{Ops: batch})
 		if errors.Is(err, controlstore.ErrRejected) {
-			return 0, nil
+			// A record changed since the view; the next sweep takes it.
+			continue
 		}
-		return 0, err
+		if err != nil {
+			return n, err
+		}
+		n += len(batch)
 	}
-	return len(ops), nil
+	return n, nil
 }
 
 // RevocationList signs the Node revocation list at the applied index,
@@ -385,6 +381,10 @@ func (s *Service) RevocationList(ctx context.Context, entry func(signed.Revocati
 		return signed.Envelope{}, signed.RevocationList{}, errcode.Wrap(CodeBackup, fmt.Errorf("the Node revocation list: %w", err))
 	}
 	env, err := signed.Sign(ctx, signer, list)
+	if errors.Is(err, signed.ErrContent) {
+		// The list, not the key: more than a Signed object holds.
+		return signed.Envelope{}, signed.RevocationList{}, errcode.Wrap(CodeBackup, fmt.Errorf("the Node revocation list: %w", err))
+	}
 	if err != nil {
 		return signed.Envelope{}, signed.RevocationList{}, errcode.Wrap(keys.CodeKeyUnavailable, fmt.Errorf("sign the Node revocation list: %w", err))
 	}
@@ -398,27 +398,27 @@ func (s *Service) RevocationList(ctx context.Context, entry func(signed.Revocati
 	return env, list, nil
 }
 
-// revocationsOf fills a list's revoked node.ids and serials, sorted and
-// each once.
+// revocationsOf fills a list's revoked node.ids and serials from the
+// fleet's Node records, sorted and each once.
 func revocationsOf(v controlstore.View, list signed.RevocationList) (signed.RevocationList, error) {
+	nodes, err := fleet.List[fleet.Node](v, fleet.BucketNodes, "")
+	if err != nil {
+		return list, err
+	}
 	ids := map[string]bool{}
 	serials := map[string]bool{}
-	var err error
-	v.Records(BucketNodeRevocations, "", func(r controlstore.Record) bool {
-		var n NodeRevocation
-		if err = json.Unmarshal(r.Value, &n); err != nil {
-			err = fmt.Errorf("node revocation %s: %w", r.Key, err)
-			return false
+	for _, n := range nodes {
+		if n.RevokedAt.IsZero() {
+			continue
 		}
-		ids[n.NodeID] = true
+		ids[n.ID] = true
 		for _, sn := range n.Serials {
 			serials[sn] = true
 		}
-		return true
-	})
+	}
 	list.NodeIDs = sortedKeys(ids)
 	list.Serials = sortedKeys(serials)
-	return list, err
+	return list, nil
 }
 
 // sortedKeys returns a set's members sorted, never nil.

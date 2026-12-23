@@ -59,6 +59,8 @@ func TestLayoutNames(t *testing.T) {
 		{d.HandoverSocketPath(), filepath.Join(root, "handover.sock")},
 		{d.NodeIDPath(), filepath.Join(root, "identity", "node-id")},
 		{d.LKGPath(), filepath.Join(root, "lkg")},
+		{d.Path(IdentityFile), filepath.Join(root, "identity", "identity.json")},
+		{d.Path(NodeCountFile), filepath.Join(root, "node-count.json")},
 		{d.Path(OCICacheDir), filepath.Join(root, "cache", "oci", "sha256")},
 	} {
 		if tc.got != tc.want {

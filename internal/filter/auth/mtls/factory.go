@@ -37,7 +37,7 @@ type Factory struct {
 var _ filter.Factory = (*Factory)(nil)
 
 // NewFactory returns the auth.mtls Factory; revoker is consulted after
-// every verification (nil means identity.NopRevoker, the M1 wiring).
+// every verification (nil means identity.NopRevoker).
 func NewFactory(revoker identity.Revoker) *Factory {
 	return &Factory{revoker: revoker}
 }

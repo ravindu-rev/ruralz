@@ -155,40 +155,68 @@ flowchart LR
 
 Per [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), the Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz` and CRDs mirroring the ten kinds are Planned (M2), applied in [Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts) order; Gateway API conformance is deferred beyond M5, an adapter needing no kind change (OQ-vision-and-positioning-4). CRD `ruralz.io/v1alpha1` differs from Bundle `ruralz/v1alpha1` only in group ([Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping)).
 
-| Chart object | Rule |
-|---|---|
-| Values | `values.schema.json` holds the JSON Schema of every value, which Helm checks at install, upgrade, lint and template ([source](https://helm.sh/docs/topics/charts/#schema-files)), as two maps closed to unknown keys. `control`: `enabled`, `replicas`, `image.tag`, `persistence.size`, `partition` and `config`, the [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration) file, which holds the CRD bindings. `nodes`: `config`, the Node's `RURALZ_CONFIG`, whose scheme selects the mode; `image.tag`; `persistence.size`; `autoscaling`, whose `minReplicas`, `maxReplicas`, `metrics` and `behavior` pass to the HorizontalPodAutoscaler; and `rbac.discoveryNamespaces` |
-| `ruralz-control` StatefulSet | Three pods with volumes; `RollingUpdate` with a `partition`, the `control.partition` value, lowered one ordinal at a time from the highest, so only pods at or above it update ([source](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#partitions)). Each step first moves leadership off the pod it replaces (SIGTERM transfer or `POST /api/v1/replicas/{serverId}/transfer`) and ends once the new pod is ready on 9902 and caught up in Raft. A pod with a peer certificate runs `serve`. On an empty volume only ordinal 0 at first install (no marker ConfigMap, no peer on headless 8092) runs `serve`; any other pod waits not ready for a join token, from the bootstrap Job at install, else from the replacement Job, then runs `join` |
-| Bootstrap Secret and Job | The chart generates a one-time bootstrap credential Secret, imported as process configuration (`bootstrap.adminCredentialFile`) by ordinal 0's first `serve`; the bootstrap Job uses it to mint join tokens at `/api/v1/replicas` into Secrets ordinals 1 and 2 mount, writes the ConfigMap `<release>-enrollment-pins`, keys `serverCaSha256` and `trustRootSha256`, with the fingerprints of the 8091 server CA and the trust root it reads through the REST call of `ruralz node token`, which Node pods project beside their service account token ([Enrollment per topology](#enrollment-per-topology)), then writes the marker; the credential expires per Control plane's [Bootstrap credential](../architecture/04-control-plane-and-gitops.md#bootstrap-credential) |
-| Replacement Job | A CronJob runs it every minute (target), a no-op unless a `ruralz-control` pod waits on an empty volume after install. Its standing credential, in a Secret only it mounts, is an API token an `admin` issues under Access, without expiry, whose scope admits only `GET /api/v1/trust`, `POST /api/v1/replicas` and `DELETE /api/v1/replicas/{serverId}` for the voter advertising a waiting pod's address, standing in for step-up on the two replica calls. Each run also rewrites the `<release>-enrollment-pins` ConfigMap whenever the fingerprints `GET /api/v1/trust` reports differ from it, as after a rebuild. For a waiting pod, the Job removes that ordinal's old voter with `DELETE /api/v1/replicas/{serverId}`, refused with `RZ-CP-019` for the leader or without a majority, then mints a join token at `POST /api/v1/replicas` into the Secret the pod mounts; Ruralz Control audits each call |
-| `ruralz-control` Services | 8090 behind a load balancer or Ingress; 8091 as L4 passthrough for mTLS; headless 8092; the conversion webhook (port: OQ-deployment-topologies-13, `caBundle` from the server CA) only from `ruralz.io/v1beta1`, Planned (M3), as `conversion.strategy: None` needs none |
-| Node StatefulSet | `podManagementPolicy: Parallel`, so a not-ready pod blocks none; `RollingUpdate`, `maxUnavailable` matching the PodDisruptionBudget; a persistent `${RURALZ_DATA_DIR}` volume; in Control mode, a projected volume holding the service account token to enroll with, which `RURALZ_ENROLLMENT_TOKEN_FILE` names, and the bootstrap Job's fingerprint ConfigMap ([Enrollment per topology](#enrollment-per-topology)) |
-| Zone loss | Pods on unreachable nodes count until force-deleted or their nodes removed (`node.kubernetes.io/out-of-service` taint), their zonal volumes stuck; HPA reads them as idle on scale-up (below). The [stranded pod runbook](04-high-availability-and-disaster-recovery.md#stranded-pods-on-kubernetes) force-deletes them and releases their volumes; a Node replacement on a new volume enrolls with its projected token, and a `ruralz-control` one joins through the replacement Job |
-| Zone spread | `topologySpreadConstraints` on the zone label, `maxSkew: 1`, `whenUnsatisfiable: DoNotSchedule` |
-| Node Service | LoadBalancer for TCP 8080 and 8443; UDP 8443 (`http3: true`, Planned (M3)) needs a UDP balancer |
-| Probes | `/readyz` and `/healthz` on 9901, or 9902 for `ruralz-control` |
-| HorizontalPodAutoscaler | [Autoscaling signals](../architecture/11-scalability-and-distributed-state.md#autoscaling-signals) at their thresholds (target): CPU as a Resource metric, the rest as adapter Pods metrics, connections at 10,000 (target). `behavior.scaleDown` removes at most one zone's share per stabilized period (target); half-threshold scale-in is OQ-deployment-topologies-14. `minReplicas` holds the headroom and, without an adapter, peak connections / threshold; State Store shards bound `maxReplicas` ([Sizing defaults](#sizing-defaults)). As the Node count lags ([Warm-up](../architecture/11-scalability-and-distributed-state.md#warm-up)), Control-mode Clusters SHOULD declare per-Node ceilings c, below |
-| PodDisruptionBudgets | One `ruralz-control` pod; for Nodes, one zone's share at minimum scale (target) |
-| Termination | `terminationGracePeriodSeconds` per the [Drain timeline](02-zero-downtime-upgrades-and-hot-reload.md#drain-timeline-defaults) |
-| RBAC | Nodes: `get` and `watch` on own-namespace Secrets, only for `provider: kubernetes`; `list` and `watch` on `endpointslices.discovery.k8s.io` via a Role per Upstream namespace `nodes.rbac.discoveryNamespaces` names. `ruralz-control`: `list` and `watch` on `ruralz.io` CRDs in bound namespaces, reads of cluster-scoped `Environment` and `Cluster` CRDs, cluster-scoped CRD status updates, and reads of the service account issuer's discovery document and keys, which a default binding grants every service account ([source](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#service-account-issuer-discovery)). Bootstrap Job, in its namespace: `get` on the bootstrap Secret, `create` on token Secrets, the fingerprint ConfigMap and the marker. Replacement Job, in its namespace: `get` on its credential Secret, `list` on pods, `create` and `update` on token Secrets, `update` on the `<release>-enrollment-pins` ConfigMap. None reads Secrets cluster-wide |
+The chart, `deploy/helm/`, installs Ruralz Control and Nodes, or Nodes alone, as StatefulSets with separate image tags. It needs Kubernetes 1.30 or newer, whose kubelet runs a `preStop` sleep by default, the label `topology.kubernetes.io/zone` on every schedulable Kubernetes node, and a release name of at most 32 characters from `[a-z0-9-]` that starts with a letter, since every object name is built on it. Older Kubernetes versions weaken two rules: below 1.35 a pod does not carry the zone label of its Kubernetes node, so `RURALZ_ZONE` is empty, and below 1.37 a rolling update ignores `maxUnavailable` and replaces one Node at a time ([source](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/)). `ruralzd` never reads CRDs; without Ruralz Control, Nodes use T2.
 
-Declared ceilings bind healthy admission too (pack 8.8): pick c per limit between the bounds below, at least one token per window, and declare `requests` / `maxReplicas` only where that under-admission is acceptable, else narrow the HPA range to `minReplicas` / `maxReplicas` ≥ 0.5. A declared cap on the derived ceiling: OQ-deployment-topologies-22.
+#### Chart values
 
-```text
-Healthy Cell              each request first takes a local token at c: admits ≤ min(requests, N_serving × c)
-                          per window; a client pinned to one Node gets c                                (target)
-c = requests / N_max      fail-open ≤ requests; healthy ≥ N_min / N_max × requests, 20% at 6 of 30   (target)
-c = 2 × requests / N_min  healthy exact; fail-open ≤ 2 × N_max / N_min × requests, 10 × at 6 of 30   (target)
-Zone loss, 2 of 6 pods    4 survivors at x% CPU; HPA ratio 4x / (6 × 53%) > 1.1 only once x > 87.5%   (hypothesis)
+`values.schema.json` holds the JSON Schema of every value, which Helm checks at install, upgrade, lint and template ([source](https://helm.sh/docs/topics/charts/#schema-files)), as two maps closed to unknown keys, `control` and `nodes`, beside Helm's own `global`. The templates refuse what a schema cannot state: no `nodes.config` without `control.enabled`, a `maxReplicas` below `minReplicas`, a `control.config` without `trust.rootKeyFile` or with the `bootstrap.adminCredentialFile` the chart sets, and an `enrollment.serviceAccounts[]` entry that admits this release's Nodes for another audience than their tokens carry. No value holds a secret: the [Secrets](#chart-secrets-and-configmaps) below do.
+
+| Value | Default | Rule |
+|---|---|---|
+| `control.enabled` | `true` | `false` installs Nodes alone; `nodes.config` is then required |
+| `control.replicas` | 3 | Three voters, or five ([Sizing defaults](#sizing-defaults)) |
+| `control.image.tag`, `nodes.image.tag` | The chart's `appVersion` | A tag of `ghcr.io/ravindu-rev/ruralz-control` and `ghcr.io/ravindu-rev/ruralzd`, with or without a digest: `TAG` or `TAG@sha256:<64 hex>` |
+| `control.resources`, `nodes.resources` | 2 vCPU and 4 GiB; 4 vCPU and 4 GiB (hypothesis) | The container's `requests` and `limits`, which [Capacity planning](03-capacity-planning.md)'s formulas replace; the memory limit is required, and `GOMEMLIMIT` is 90% of it (target) |
+| `control.persistence.size`, `nodes.persistence.size` | 20 GiB (target); 1 GiB (hypothesis) | The volume of each pod, fixed at install: Kubernetes refuses a change of a StatefulSet's volume claim templates |
+| `control.partition` | 0 | Only ordinals from this number on take a new version |
+| `control.config` | `keyEncryptionKeyFile` and `trust.rootKeyFile`, under `/etc/ruralz/files` | The [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration) file, which holds the CRD bindings; the files it names are keys of `<release>-control-files` |
+| `nodes.config` | Empty: this release's Ruralz Control | The Nodes' `RURALZ_CONFIG`, whose scheme selects the mode ([Node process configuration](../architecture/04-control-plane-and-gitops.md#node-process-configuration)). With `control.enabled`, a `ruralz-control://` address names this release's Ruralz Control, its Service or a balancer before it, since the Nodes pin its fingerprints; Nodes of another deployment are a release of their own |
+| `nodes.autoscaling` | `minReplicas` 3, `maxReplicas` 6, CPU at 53% (target) | `minReplicas`, `maxReplicas`, `metrics` and `behavior` pass to the HorizontalPodAutoscaler |
+| `nodes.rbac.discoveryNamespaces[]` | Empty | The Upstream namespaces whose EndpointSlices the Nodes watch |
+| `nodes.rbac.secretNames[]` | Empty | The Secrets of the release's namespace that `provider: kubernetes` references read. The Nodes read no other, since those of Ruralz Control may share the namespace |
+
+A Control-mode release names at least its Git source and the entry that admits its own Nodes, whose service account is `<release>-nodes`:
+
+```yaml
+control:
+  config:
+    git:
+      url: https://git.example.com/shop/gateway.git
+      branch: main
+      credentialsFile: /etc/ruralz/files/git-token
+    enrollment:
+      serviceAccounts:
+        - cluster: prod-eu-west
+          issuer: https://oidc.example.com/clusters/eu-west
+          audience: ruralz-control
+          subjects: [ruralz/edge-nodes]   # release edge in namespace ruralz
 ```
 
-Once a second version is served, Planned (M3), non-storage-version CRD reads fail while every `ruralz-control` replica is down ([Migration tooling](../engineering/04-release-versioning-and-compatibility.md#migration-tooling)).
+#### Chart objects
 
-The chart deploys both Ruralz Control, as the StatefulSet above, and Nodes, with separate image tags and two upgrades, Ruralz Control first ([Upgrade order](../engineering/04-release-versioning-and-compatibility.md#upgrade-order)); its replicas roll one at a time through the partition, each step gated on leadership transfer and readiness. `ruralzd` never reads CRDs; without Ruralz Control, Nodes use T2. CRD kinds keep the Bundle kind names and join category `ruralz`, with short names `rz` plus the lower-case kind (`rzroute`, `rzaimodel`), except `rzgw` and `rzenv`.
+`<release>` is the release's name.
 
-Each Environment, whose Clusters share one Revision, has one primary source from [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration): a Bundle path in Git, or one bound namespace whose CRD objects are assembled into a Bundle; `ruralz bundle push` is an audited Drift exception ([other sources](../architecture/04-control-plane-and-gitops.md#ruralz-console-write-back-and-other-sources)). A namespace source is a normal source: each quiet object set builds the Environment's Revision, recorded with the object set's digest where a Git source records a commit, and promotes through `promotion.from` and `requireApproval` with the same gates and audit as a commit, so it never shows as Git divergence Drift.
+| Chart object | Rule |
+|---|---|
+| `ruralz-control` StatefulSet | `<release>-control`: a volume per pod, each pod advertising `<pod>.<release>-control-peers.<namespace>.svc:8092`. `podManagementPolicy: Parallel`, since a pod that waits for its join token is not ready and would otherwise keep Kubernetes from creating the replicas that can mint it ([source](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#parallel-pod-management)). `RollingUpdate` with `control.partition` as its `partition`, so only pods at or above it update ([source](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#partitions)). A change of a setting that applies at restart (`api`, `telemetry`, `controlStore.driver`, the key-encryption keys, `signer`) replaces the pods; each replica applies any other by itself |
+| `ruralz-control` Services | `<release>-control-api` for 8090, a load balancer or Ingress before it passing TLS through or verifying its certificate; `<release>-control-stream` for 8091, only L4 passthrough before it, for mTLS; headless `<release>-control-peers` for 8092, which publishes pods that are not ready, since replicas dial each other first. The conversion webhook (port: OQ-deployment-topologies-13, `caBundle` from the server CA) comes only from `ruralz.io/v1beta1`, Planned (M3), as `conversion.strategy: None` needs none |
+| Bootstrap Job | `<release>-control-bootstrap-<hash>`, a plain Job named by a hash of its spec, which Kubernetes does not change in place. It is no Helm hook: `helm install --wait` waits for the replicas, which wait for the Job's tokens |
+| Replacement Job | The CronJob `<release>-control-replacement`, every minute (target), with `concurrencyPolicy: Forbid`; each run ends within 5 minutes (target), and the next one is its retry |
+| Node StatefulSet | `<release>-nodes`: `podManagementPolicy: Parallel`, so a not-ready pod blocks none, and no `replicas`, which the HorizontalPodAutoscaler owns; `RollingUpdate`, `maxUnavailable` matching the PodDisruptionBudget; a persistent `${RURALZ_DATA_DIR}` volume; in Control mode, a projected volume with what the pod enrolls with, whose fingerprint ConfigMap the pod waits for ([Enrollment per topology](#enrollment-per-topology)). `RURALZ_ZONE` is the pod's zone label, unless `<release>-nodes-env` holds a `RURALZ_ZONE`, which then stands, even an empty one: a label with characters outside `[a-z0-9-]` needs one, since `ruralzd` refuses to start on it |
+| Zone loss | Pods on unreachable nodes count until force-deleted or their nodes removed (`node.kubernetes.io/out-of-service` taint), their zonal volumes stuck; HPA reads them as idle on scale-up (below). The [stranded pod runbook](04-high-availability-and-disaster-recovery.md#stranded-pods-on-kubernetes) force-deletes them and releases their volumes; a Node replacement on a new volume enrolls with its projected token, and a `ruralz-control` one joins through the replacement Job |
+| Zone spread | `topologySpreadConstraints` on the zone label, `maxSkew: 1`, `whenUnsatisfiable: DoNotSchedule`, and on the Kubernetes node's name as a preference |
+| Node Service | `<release>-nodes`: LoadBalancer for TCP 8080 and 8443, the ports the Bundle's listeners take, with `externalTrafficPolicy: Local`, so `source.ip` is the client's address and only Kubernetes nodes with a ready Node get traffic ([source](https://kubernetes.io/docs/tasks/access-application-cluster/create-external-load-balancer/#preserving-the-client-source-ip)); UDP 8443 (`http3: true`, Planned (M3)) needs a UDP balancer |
+| Probes | `/readyz` and `/healthz` on 9901, or 9902 for `ruralz-control`, over TLS once the pod's admin Secret holds a certificate; a pod that stopped accepting leaves its Services after two probes 2 s apart (target) |
+| HorizontalPodAutoscaler | [Autoscaling signals](../architecture/11-scalability-and-distributed-state.md#autoscaling-signals) at their thresholds (target): CPU as a Resource metric, the rest as adapter Pods metrics, connections at 10,000 (target). Without a `behavior.scaleDown` of its own, a release removes at most one zone's share per stabilized period of 5 minutes (target); half-threshold scale-in is OQ-deployment-topologies-14. `minReplicas` holds the headroom and, without an adapter, peak connections / threshold; State Store shards bound `maxReplicas` ([Sizing defaults](#sizing-defaults)). As the Node count lags ([Warm-up](../architecture/11-scalability-and-distributed-state.md#warm-up)), Control-mode Clusters SHOULD declare per-Node ceilings c, below |
+| PodDisruptionBudgets | One `ruralz-control` pod; for Nodes, one zone's share at minimum scale: a third of `minReplicas`, at least one (target) |
+| Termination | `terminationGracePeriodSeconds` 45 for Nodes, whose `preStop` sleeps 5 s, per the [Drain timeline](02-zero-downtime-upgrades-and-hot-reload.md#drain-timeline-defaults), and 30 for `ruralz-control`, above its 10 s [leadership transfer](../architecture/04-control-plane-and-gitops.md#leadership-transfer) (target) |
+| Pod security | Every pod meets the `restricted` Pod Security Standard ([source](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted)): user, group and `fsGroup` 65532, a read-only root filesystem, no privilege escalation, no capability, seccomp `RuntimeDefault`. A pod mounts a token of the Kubernetes API only when it uses one: the Jobs; `ruralz-control` with a CRD binding, or with an `enrollment.serviceAccounts[].caFile` under `/var/run/secrets/kubernetes.io/serviceaccount/`, which names the API server as the issuer; the Nodes with a `nodes.rbac` entry, or with `RURALZ_VAULT_AUTH` `kubernetes` in `<release>-nodes-env` |
+| Dashboards and rules | One ConfigMap per file of the [Grafana dashboard pack](../architecture/10-observability.md#grafana-dashboard-pack), labeled for the sidecars that load them: `grafana_dashboard: "1"` ([source](https://github.com/kiwigrid/k8s-sidecar)) and `prometheus_rule: "1"`. The files of Ruralz Control, named `ruralz-control*`, come only with `control.enabled`. A rules file is a Prometheus rule file, whose content is also the `spec` of a `PrometheusRule` object |
+| RBAC | Nodes: `get` and `watch` on the Secrets `nodes.rbac.secretNames` names, and `list` and `watch` on `endpointslices.discovery.k8s.io` through a Role in each namespace of `nodes.rbac.discoveryNamespaces`; nothing by default. `ruralz-control`: in each bound namespace, `list` and `watch` on `gateways`, `routes`, `upstreams`, `policies`, `plugins`, `consumers`, `aiproviders` and `aimodels` of `ruralz.io`, with `patch` on their status; with `crd.controlKinds`, a ClusterRole for the same on `environments` and `clusters`; and reads of the service account issuer's discovery document and keys, which a default binding grants every service account ([source](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#service-account-issuer-discovery)). Each Job, in the release's namespace: `list` on pods; `create` on Secrets and ConfigMaps, which RBAC cannot limit to a name; `get` and `update` on `<release>-control-join` and `<release>-enrollment-pins`; and on the marker `get`, the bootstrap Job also `update`. None reads Secrets cluster-wide, and a credential is mounted, never read through the API |
 
-*Figure 4: T4 in Control mode.*
+The data volume is mounted at `/var/lib/ruralz`, and `RURALZ_DATA_DIR` is `/var/lib/ruralz/data` on it, a directory each process creates readable by its user alone, since `fsGroup` opens the volume's root to the pods' group.
+
+*Figure 4: T4 in Control mode; dashed edges are off the request path.*
 
 ```mermaid
 flowchart TB
@@ -198,16 +226,18 @@ flowchart TB
     git["Git repository"]
     clients["API clients"]
     subgraph sys["Namespace for Ruralz"]
-        c0["ruralz-control ordinal 0: serve on an empty Control Store at first install only"]
-        cn["ruralz-control ordinals 1 and 2: join while no peer certificate, then serve"]
+        c0["ruralz-control ordinal 0: serves an empty volume at first install only"]
+        cn["ruralz-control ordinals 1 and 2: init containers volume and join, then serve"]
+        files["Operator's Secrets: files, admin credentials, environment"]
         bsec["Bootstrap Secret: one-time credential generated by the chart"]
-        job["Bootstrap Job: join tokens, fingerprint ConfigMap, then install marker"]
-        rjob["Replacement Job, run by a CronJob every minute: scoped API token, removes the old voter, mints a join token"]
+        job["Bootstrap Job: fingerprint ConfigMap, join tokens, then install marker"]
+        rjob["Replacement Job, run by a CronJob every minute: scoped API token, removes the lost replica, mints a join token"]
+        jsec["Join Secret: one token per pod"]
         c90["Service 8090: REST API and Ruralz Console"]
         c91["Service 8091: L4 passthrough for the Control Stream"]
         c92["Headless Service 8092: Raft peers"]
         cwh["Conversion webhook Service, port OQ-deployment-topologies-13, Planned (M3)"]
-        nst["StatefulSet ruralzd: Parallel, volume for RURALZ_DATA_DIR, zone spread"]
+        nst["StatefulSet of Nodes: Parallel, volume for RURALZ_DATA_DIR, zone spread"]
         sat["Projected volume: audience-bound, short-lived service account token and fingerprint ConfigMap"]
         hpa["HorizontalPodAutoscaler: CPU plus Pods metrics"]
         pdb["PodDisruptionBudgets"]
@@ -222,13 +252,16 @@ flowchart TB
     helm --> hpa
     crds --> k8s
     cr --> k8s
+    files -.-> c0
+    files -.->|"API token"| rjob
     bsec -.->|"process configuration at first serve"| c0
     bsec -.->|"credential"| job
-    job -.->|"POST /api/v1/replicas"| c90
-    job -.->|"join token"| cn
+    job -.->|"8090: GET /api/v1/trust, POST /api/v1/replicas"| c0
+    rjob -.->|"8090: GET /api/v1/replicas, DELETE the lost one, POST a token"| c0
+    job -.-> jsec
+    rjob -.->|"after volume loss"| jsec
+    jsec -.->|"join token"| cn
     job -.->|"server CA and trust root fingerprints"| sat
-    rjob -.->|"DELETE, then POST /api/v1/replicas"| c90
-    rjob -.->|"join token after volume loss"| cn
     cn -.->|"Join, then Raft"| c92
     c92 --> c0
     c90 --> c0
@@ -246,22 +279,106 @@ flowchart TB
     nst --> ss
 ```
 
+#### Chart Secrets and ConfigMaps
+
+Every Secret the operator creates but `<release>-control-files` is optional: a pod starts without it, and the kubelet mounts it once it exists. The `ruralz-control` pods wait for the files their configuration names. A process refuses to start on a setting whose file is missing, so the chart sets the variable that names a file of an `-admin` Secret or of `<release>-nodes-files` only for a key that Secret holds when Helm runs: `helm upgrade` follows an added or removed key. A variable the chart sets takes precedence over the same one of an `-env` Secret, except a `RURALZ_ZONE` that `<release>-nodes-env` holds when Helm runs.
+
+| Object | Written by | Holds |
+|---|---|---|
+| Secret `<release>-control-files` | The operator, required | At `/etc/ruralz/files` of the `ruralz-control` pods, the files `control.config` names: `key-encryption-key` and `trust-root.pem` by default, and those of Git, webhooks, registries, backups and the 8090 certificate |
+| Secret `<release>-control-replacement` | The operator | `token`: the API token of the replacement Job, which alone mounts it |
+| Secrets `<release>-control-admin` and `<release>-nodes-admin` | The operator | At `/etc/ruralz/admin` and `/etc/ruralzd/admin`, the [admin credentials](../architecture/08-security-and-identity.md#admin-ports) of 9902 and 9901: `token`, `metrics-token`, `tls.crt`, `tls.key` and `ca.crt`. Both ports accept a token only over TLS or from loopback, so a scraper of `/metrics` needs the certificate |
+| Secrets `<release>-control-env` and `<release>-nodes-env` | The operator | Environment variables, such as `RURALZ_LOG_LEVEL` and, for Nodes, `RURALZ_SECRET_*` and `RURALZ_VAULT_*` |
+| Secret `<release>-nodes-secrets` | The operator | At `/etc/ruralz`, the Nodes' `RURALZ_SECRET_ROOT`: the files `provider: file` references read |
+| Secret `<release>-nodes-files` | The operator | At `/etc/ruralzd/files`: `state-store-mac-key` and, in file mode, `trust-policy.yaml`, `registry-auth.json` and, for a `nodes.config` that names it, a rendered `bundle.yaml`, which a Secret bounds to 1 MiB ([source](https://kubernetes.io/docs/concepts/configuration/secret/#restriction-data-size)) |
+| Secret `<release>-control-bootstrap` | The chart | `credential`: the [bootstrap credential](../architecture/04-control-plane-and-gitops.md#bootstrap-credential), which an upgrade keeps |
+| Secret `<release>-control-join` | Both Jobs | Under each pod's name, its join token with the pod it was minted for |
+| ConfigMap `<release>-enrollment-pins` | Both Jobs, or the operator without `control.enabled` | `serverCaSha256` and `trustRootSha256`: the fingerprints of the 8091 server CA and the trust root |
+| ConfigMap `<release>-control-installed` | The bootstrap Job | The install marker: `installedAt` and, once every replica joined, `joined` |
+
+The last three are not the release's objects: like the volumes, they outlive an uninstall.
+
+#### Install and replacement of replicas
+
+The chart's helper, `ruralz-control-kube`, ships only in the `ruralz-control` image, which has no shell, beside `ruralz-control` and the `ruralz` CLI. It runs as the init containers `volume` and `join` of each `ruralz-control` pod and in both Jobs, so replicas join without an operator.
+
+| Step | Rule |
+|---|---|
+| `volume` | A data directory that holds a replica serves. An empty one serves only as the first replica of a deployment: ordinal 0, without the marker and with no other address of the headless Service answering on 8092; any other joins, as does one whose join did not complete. The container waits until every file exists that this start reads, creates the replica's 8090 key when the directory has none, and leaves its outcome with the SHA-256 fingerprint of the public key 8090 will serve in its termination message, which Kubernetes keeps in the pod's status |
+| `join` | Ends at once for a replica that serves. Any other waits, its pod not ready, for the pod's token in the mounted `<release>-control-join` and redeems it as `ruralz control join` does ([Certificates and replica join](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)). It uses no token within 1 minute of its expiry (target) and tries the same one again, after 1 s doubling to 30 s (target), while the leader is unreachable. A token the leader refuses ends the container with a failure and is never tried again: after its restart it waits for another, so each refused token costs one restart |
+| Bootstrap Job | Waits for ordinal 0, reads `GET /api/v1/trust` with the bootstrap credential, writes the fingerprint ConfigMap, mints one join token per further ordinal at `POST /api/v1/replicas` into the Secret their pods mount, and writes the marker. It stays until every replica joined, minting again for a token that expired or was refused, and a restarted run continues where the objects stand. Once Ruralz Control refuses the credential, which expires 24 hours after the first `serve` (target), it fails naming the pods that still wait, which the replacement Job then completes |
+| Replacement Job | Has nothing to do without the marker. Its API token, which an `admin` issues under Access without expiry, admits only `GET /api/v1/trust`, `GET` and `POST /api/v1/replicas` and `DELETE /api/v1/replicas/{serverId}`, the last without step-up ([Removing a voter](../architecture/04-control-plane-and-gitops.md#removing-a-voter)). Each run rewrites the fingerprint ConfigMap when Ruralz Control reports others, as after a rebuild. For each pod whose `volume` decided to join and whose token is absent, expired, refused or minted for an earlier pod, it finds the member or pending member at that pod's address, removes it, refused with `RZ-CP-019` for the leader or without a majority, and mints a token into the Secret. It never removes a member that reported to the leader after the pod's `volume` ended and within the last 30 s (target), which therefore runs. A pod that waits while the Job has no API token fails the run |
+
+A Job sends no credential before it knows its peer. It lists the `ruralz-control` pods through the Kubernetes API, which it trusts, and dials 8090 of a pod that serves, at its address over TLS 1.3. It accepts the peer only when its certificate's public key has the fingerprint that pod's `volume` reported, or when its chain ends in the server CA of the fingerprint ConfigMap: a renewal changes the key and keeps the CA, a rebuild changes the CA. Any replica answers, since followers forward, and Ruralz Control audits each token it mints and each removal.
+
+#### Operating a release
+
+| Operation | Steps |
+|---|---|
+| Install | Check the chart by the digest that the release notes name, with their verification steps, and apply the release's `ruralz-crds.yaml` when Ruralz Control is to read CRDs ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)). Create `<release>-control-files`, then run `helm install <release> oci://ghcr.io/ravindu-rev/charts/ruralz@sha256:<digest>`. Within 24 hours (target), create the [first administrators](#control-mode-bootstrap) with the credential of `<release>-control-bootstrap`; the `admin` then issues the replacement Job's token, which goes into `<release>-control-replacement`. Nodes become ready with their first delivery, so `--wait` waits for that too |
+| Upgrade | Ruralz Control first ([Upgrade order](../engineering/04-release-versioning-and-compatibility.md#upgrade-order)): pin `nodes.image.tag` to the running version, set `control.partition` to `control.replicas` and lower it one ordinal at a time. Each step moves leadership off the pod it replaces, by its SIGTERM or before it with `POST /api/v1/replicas/{serverId}/transfer`, and ends once the new pod is ready on 9902 and caught up in Raft. After finalize, set `nodes.image.tag` to the new version |
+| Change a Secret | The kubelet renews the mounted files by itself. A value that is read only at start, an environment variable included, takes `kubectl rollout restart`. A key added to an `-admin`, `-files` or `-env` Secret, or removed from it, takes `helm upgrade`, as what the chart sets in the pods depends on it |
+| Grow or shrink Ruralz Control | A larger `control.replicas` adds pods that join through the replacement Job. Before a smaller one, an `admin` removes the voters of the highest ordinals; their PersistentVolumeClaims are deleted after it |
+| Resize a volume | Resize each PersistentVolumeClaim, delete the StatefulSet with `kubectl delete --cascade=orphan`, which keeps its pods, and run `helm upgrade` with the new size, which creates it again |
+| Start over | A new deployment needs empty volumes and no marker. With the Nodes kept, scale the StatefulSet `<release>-control` to zero, delete its PersistentVolumeClaims, the bootstrap Job with its Secret, and what the Jobs wrote, the objects labeled `app.kubernetes.io/managed-by=ruralz-control-kube`, then run `helm upgrade`, which creates what is missing and restores the scale; a [rebuild from Git](04-high-availability-and-disaster-recovery.md#ruralz-control-rebuild-from-git) also sets `control.config.bootstrap.restoreHold`. Without the Nodes, uninstall the release, then delete its claims and what the Jobs wrote. Either way the replacement Job needs an API token of the new deployment |
+| Restore a backup | Scale the StatefulSet `<release>-control` to zero, delete its PersistentVolumeClaims, create ordinal 0's again, `data-<release>-control-0`, and run [`ruralz control restore`](04-high-availability-and-disaster-recovery.md#region-loss) in a pod with the image, user, configuration and files of the replicas' pods that mounts the claim at `/var/lib/ruralz`, with `--data-dir /var/lib/ruralz/data` and ordinal 0's advertised address. After `helm upgrade`, which restores the scale, ordinal 0 serves the restored Control Store, and the others join through the replacement Job once `<release>-control-replacement` holds a new API token, since a restore invalidates the old one. In a namespace that never held the release, create the marker with `joined` set to `true` before `helm install`, so no replica starts a deployment of its own |
+| Render without cluster access | `helm template`, and a GitOps tool that renders with it, cannot see what the cluster holds ([source](https://helm.sh/docs/chart_template_guide/functions_and_pipelines/#using-the-lookup-function)). Each rendering makes another bootstrap credential, so from the first sync on the tool keeps the live `data` of `<release>-control-bootstrap`, in Argo CD with `ignoreDifferences` and the sync option `RespectIgnoreDifferences=true` ([source](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/)). The variables that name the files of the `-admin` Secrets and of `<release>-nodes-files` go into the `-env` Secrets. Three things need a rendering with cluster access: admin TLS, which changes the probes; `RURALZ_VAULT_AUTH` `kubernetes` without a `nodes.rbac` entry, which needs the API token; and a `RURALZ_ZONE` in `<release>-nodes-env`, which the zone label otherwise overrides |
+
+#### Per-Node ceilings
+
+Declared ceilings bind healthy admission too (pack 8.8): pick c per limit between the bounds below, at least one token per window, and declare `requests` / `maxReplicas` only where that under-admission is acceptable, else narrow the HPA range to `minReplicas` / `maxReplicas` ≥ 0.5. A declared cap on the derived ceiling: OQ-deployment-topologies-22.
+
+```text
+Healthy Cell              each request first takes a local token at c: admits ≤ min(requests, N_serving × c)
+                          per window; a client pinned to one Node gets c                                (target)
+c = requests / N_max      fail-open ≤ requests; healthy ≥ N_min / N_max × requests, 20% at 6 of 30   (target)
+c = 2 × requests / N_min  healthy exact; fail-open ≤ 2 × N_max / N_min × requests, 10 × at 6 of 30   (target)
+Zone loss, 2 of 6 pods    4 survivors at x% CPU; HPA ratio 4x / (6 × 53%) > 1.1 only once x > 87.5%   (hypothesis)
+```
+
+#### CRD sources
+
+Each Environment, whose Clusters share one Revision, has one primary source from [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration): a Bundle path in Git, or one bound namespace whose CRD objects are assembled into a Bundle; `ruralz bundle push` is an audited Drift exception ([other sources](../architecture/04-control-plane-and-gitops.md#ruralz-console-write-back-and-other-sources)). A namespace source is a normal source: each quiet object set builds the Environment's Revision, recorded with the object set's digest where a Git source records a commit, and promotes through `promotion.from` and `requireApproval` with the same gates and audit as a commit, so it never shows as Git divergence Drift ([CRD sources](../architecture/04-control-plane-and-gitops.md#crd-sources)).
+
+CRD kinds keep the Bundle kind names and join category `ruralz`, with short names `rz` plus the lower-case kind (`rzroute`, `rzaimodel`), except `rzgw` and `rzenv`. Once a second version is served, Planned (M3), non-storage-version CRD reads fail while every `ruralz-control` replica is down ([Migration tooling](../engineering/04-release-versioning-and-compatibility.md#migration-tooling)).
+
 ### T5 and T6: VMs with systemd and edge sites
 
-**T5.** One `ruralzd` service per VM keeps `${RURALZ_DATA_DIR}` on local disk; two per network namespace: Not planned ([listeners](../architecture/11-scalability-and-distributed-state.md#so_reuseport-and-listeners)). Linux `ruralzd` archives ship `deploy/systemd/`:
+**T5.** One `ruralzd` service per VM keeps `${RURALZ_DATA_DIR}` on local disk; two per network namespace: Not planned ([listeners](../architecture/11-scalability-and-distributed-state.md#so_reuseport-and-listeners)). Linux `ruralzd` archives ship these files of `deploy/systemd/`:
 
 | File | Contents |
 |---|---|
 | `ruralzd.service` | `Type=notify`, `NotifyAccess=all`, user and group `ruralz`; data directory `/var/lib/ruralz` (`StateDirectory=`, mode 0700); settings from `/etc/ruralzd/ruralzd.env`; the admin token is the file `/etc/ruralzd/admin-token`, mode 0640 with group `ruralz`, outside `RURALZ_SECRET_ROOT`, never a systemd credential, which systemd hides from `ExecReload` processes and so from a handover successor; `ExecReload` runs the helper on `/usr/local/bin/ruralzd`; `TimeoutStartSec=90`, which reloads share, above the helper's wait; `TimeoutStopSec=40`; `KillMode=control-group`; `Restart=on-failure`, so a crash or SIGKILL boots Last-Known-Good; `WatchdogSec=30s` (target), which `ruralzd` answers with `WATCHDOG=1` ([Handover under systemd](02-zero-downtime-upgrades-and-hot-reload.md#handover-under-systemd)); `LimitNOFILE=65536`, above the connection ceilings ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)); hardening: no new privileges, only `CAP_NET_BIND_SERVICE`, `ProtectSystem=strict` with writes only to the data directory, and the kernel, device and namespace protections; systemd 247 or newer |
 | `ruralzd-handover` | `ruralzd-handover BINARY [TIMEOUT_SECONDS]`: starts `BINARY` in the unit's cgroup with the unit's environment; exits 0 once `holder.json` names it (it reads only `pid`), 1 if it exits first, and after 75 s (target) stops it with SIGTERM, then SIGKILL 10 s later, and exits 1; a usage error exits 2. It checks every 0.2 s and counts those sleeps, so a clock step never shortens the wait |
 | `ruralzd.sysusers` | The sysusers.d entry for `/etc/sysusers.d/ruralzd.conf`: `systemd-sysusers` creates the system user and group `ruralz`, with an automatic system ID, home `/var/lib/ruralz` and no login shell |
-| `ruralzd.env`, `99-ruralzd.conf` | Example `EnvironmentFile` for `/etc/ruralzd/ruralzd.env`, mode 0600: `RURALZ_CONFIG` and the optional M1 settings; sysctl `net.ipv4.tcp_migrate_req = 1` for `/etc/sysctl.d/` |
+| `ruralzd.env`, `99-ruralzd.conf` | Example `EnvironmentFile` for `/etc/ruralzd/ruralzd.env`, mode 0600: `RURALZ_CONFIG`, and commented out every other [process setting](../_meta/foundation-pack.md#2-canonical-names) a Node on a VM may need; sysctl `net.ipv4.tcp_migrate_req = 1` for `/etc/sysctl.d/` |
 
 The binary and the helper install as `/usr/local/bin/ruralzd` and `/usr/local/bin/ruralzd-handover`, `systemd-sysusers` creates the user from the sysusers.d entry, and the admin token file then takes the group `ruralz`. `systemctl reload ruralzd` after replacing the binary runs the [handover](02-zero-downtime-upgrades-and-hot-reload.md#handover-under-systemd); `systemctl stop` Drains both processes during one, so `TimeoutStopSec` MUST exceed the 30 s exit bound (target) ([Drain timeline](02-zero-downtime-upgrades-and-hot-reload.md#drain-timeline-defaults)).
 
-**T6.** A multi-Node site needs a local `redis` State Store; one Node MAY use `memory`. Nodes pull signed Revisions from a site mirror by default, verifying offline, or in Control mode dial 8091 when the uplink allows; certificates live 30 days (target), so a Node offline longer re-enrolls in the background on its return, with a fresh token, and a restarted detached Node keeps the revocations persisted in its data directory (pack 8.11).
+In Control mode `ruralzd.env` names Ruralz Control and the Enrollment token instead of a Bundle directory, `RURALZ_CONFIG=ruralz-control://HOST:8091` and `RURALZ_ENROLLMENT_TOKEN_FILE`, whose file takes mode 0640 with group `ruralz` outside `RURALZ_SECRET_ROOT` ([Node process configuration](../architecture/04-control-plane-and-gitops.md#node-process-configuration)); the unit, the handover and the stop are the same.
 
-Clusters of one Environment promote one at a time (OQ-control-plane-and-gitops-4), so one site stops the rest: an uplink lost mid-Rollout fails a multi-Node site's batch, stopping promotion until an `operator` retries; a canary gate under 200 requests (target) pauses. Intermittent or low-traffic sites, and Environments above 50 sites (hypothesis), SHOULD use file mode or several Environments (OQ-deployment-topologies-4):
+Ruralz Control replicas run on VMs too, one per host, alone or beside a Node. Linux `ruralz-control` archives ship the replica's files of `deploy/systemd/`:
+
+| File | Contents |
+|---|---|
+| `ruralz-control.service` | `Type=notify`; user and group `ruralz-control` and data directory `/var/lib/ruralz-control` (`StateDirectory=`, mode 0700), both apart from a Node's, so a `ruralzd` on the same host never reads the Control Store or its keys; settings from `/etc/ruralz-control/ruralz-control.env`, the [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration) `/etc/ruralz-control/ruralz-control.yaml` and the admin token `/etc/ruralz-control/admin-token`, mode 0640 with group `ruralz-control`; `ExecReload` sends the SIGHUP that reads the process configuration again; `TimeoutStartSec=90`; `TimeoutStopSec=30`, above the 10 s a leader may take to hand over and the 5 s its ports take to close (target); `KillMode=control-group`; `Restart=on-failure`, so a crash or SIGKILL restarts the replica on its Control Store; `WatchdogSec=30s` (target), which `ruralz-control` answers with `WATCHDOG=1` ([Readiness on port 9902](../architecture/04-control-plane-and-gitops.md#readiness-on-port-9902)); `LimitNOFILE=65536`, for a connection per Node beside the REST API, the peers and the Control Store's files; the hardening of `ruralzd.service` with no capability at all, since every port is above 1023; systemd 247 or newer |
+| `ruralz-control.sysusers` | The sysusers.d entry for `/etc/sysusers.d/ruralz-control.conf`: the system user and group `ruralz-control`, with an automatic system ID, home `/var/lib/ruralz-control` and no login shell |
+| `ruralz-control.env` | Example `EnvironmentFile` for `/etc/ruralz-control/ruralz-control.env`: `RURALZ_ADVERTISE`, which the first replica needs when it first starts, and the optional settings |
+
+The binary installs as `/usr/local/bin/ruralz-control`, and the process configuration and every file it names take the group `ruralz-control`. The first replica creates its Control Store when it first starts. A replica that joins one, and a restore, fill the data directory before that, as the service's user, since the files `ruralz control join` and `ruralz control restore` write there are for their owner alone:
+
+```bash
+install -d -o ruralz-control -g ruralz-control -m 0700 /var/lib/ruralz-control
+runuser -u ruralz-control -- ruralz control join --data-dir /var/lib/ruralz-control \
+  --advertise control-2.example.internal:8092 --join-token-file /etc/ruralz-control/join-token
+systemctl enable --now ruralz-control
+```
+
+`systemctl reload ruralz-control` applies a changed process configuration, as the file's change does by itself. `systemctl stop` and `systemctl restart` send SIGTERM, on which a leader hands its leadership over before its ports close; an upgrade replaces the binary and restarts one replica at a time ([Control plane upgrades](02-zero-downtime-upgrades-and-hot-reload.md#control-plane-upgrades)).
+
+**T6.** A multi-Node site needs a local `redis` State Store; one Node MAY use `memory`. Nodes pull signed Revisions from a site mirror by default, verifying offline, or in Control mode dial 8091 when the uplink allows; where a Plugin's `spec.image` names a mirror that CI does not reach, CI pushes with `--offline` and the Nodes alone check the Plugin; certificates live 30 days (target), so a Node offline longer re-enrolls in the background on its return, with a fresh token, and a restarted detached Node keeps the revocations persisted in its data directory (pack 8.11).
+
+Clusters of one Environment promote one at a time (OQ-control-plane-and-gitops-4), so one site stops the rest: a site whose uplink is lost mid-Rollout holds its Rollout `paused`, and one that is away when its turn comes `pending`, each until half of its Nodes are back ([Rollout plan, batches and gates](../architecture/04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)); a canary gate under 200 requests (target) pauses. `ruralz rollout resume` goes on without a site that is away: a pending Rollout completes, and the site's Nodes take the Revision on their return, without a canary, while a batch already sent fails and stops the promotion until an `operator` retries it. Intermittent or low-traffic sites, and Environments above 50 sites (hypothesis), SHOULD use file mode or several Environments (OQ-deployment-topologies-4):
 
 ```text
 Per canary Cluster   canary.bake + 3 batches × max(30 s, 3 × 15 s heartbeats) = bake + 135 s, plus ACKs (target)
@@ -270,7 +387,7 @@ Per canary Cluster   canary.bake + 3 batches × max(30 s, 3 × 15 s heartbeats) 
 
 ### T7 and T8: per-team and multi-cluster
 
-**T7.** A Bundle has one Gateway, so a team needing its own blast radius or pace needs its own Bundle and Clusters, under its own or a shared Ruralz Control. A shared one serves several Bundles through its [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration): `git.url`, `git.branch` and `git.credentialsFile` keep the repository holding `control/` and, in `bundle/`, the default Bundle; each `git.bundles[]` entry binds its `environments[]` to the Bundle in `directory` of the repository at `url` and `branch`, with the credentials in `credentialsFile`; and `webhooks[].source` names any of these repositories. RBAC binds each team's roles per Environment. Teams may instead share one Bundle with per-directory code owners and RBAC per Environment and Cluster.
+**T7.** A Bundle has one Gateway, so a team needing its own blast radius or pace needs its own Bundle and Clusters, under its own or a shared Ruralz Control. A shared one serves several Bundles through its [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration): `git.url`, `git.branch` and `git.credentialsFile` keep the repository holding `control/` and, in `bundle/`, the default Bundle; each `git.bundles[]` entry binds its `environments[]` to the Bundle in `directory` of the repository at `url` and `branch`, with a `credentialsFile`, `knownHostsFile` and `caFile` of its own; and `webhooks[].source` names any of these repositories. RBAC binds each team's roles per Environment. Teams may instead share one Bundle with per-directory code owners and RBAC per Environment and Cluster.
 
 **T8.** With `promotion.from: staging`, a commit reaches `prod` only after its `staging` Revision reached `complete` (pack 8.1). A Cell splits at whichever [Cell sizing](../architecture/11-scalability-and-distributed-state.md#cell-sizing) ceiling in [Sizing defaults](#sizing-defaults) saturates first.
 
@@ -329,7 +446,7 @@ A managed party (Ruralz Cloud, no milestone yet, OQ-vision-and-positioning-3, or
 - **One tenant per deployment** (pack section 1).
 - **Crossings.** Nodes dial 8091 over mTLS, opening no inbound port. The managed side dials the customer's forge (write credentials only for write-back) and Plugin registry (online Plugin check, and the pull-through relay Nodes pull Plugins through); the forge sends webhooks to 8090 (private forges and registries: OQ-deployment-topologies-10). Secrets and State Store data stay with the customer.
 - **Customer-held trust root.** The customer SHOULD keep the offline anchor-set key (OQ-deployment-topologies-9).
-- **Exit.** `ruralz control backup` and `restore` move to a self-hosted T3; Nodes re-enroll while serving.
+- **Exit.** The customer moves to a self-hosted T3 with `ruralz control backup` on the managed side and `ruralz control restore` on its own, by steps 3 to 8 of the [Region loss runbook](04-high-availability-and-disaster-recovery.md#region-loss), where its trust root signs the new anchor set and the retirement record. The managed side hands over the backup, its Node revocation list and the key-encryption key, which the restored deployment names in `previousKeyEncryptionKeyFile` beside a new one of the customer's; `backup.recipientFiles[]` SHOULD hold a public key of the customer's from the start. Nodes serve throughout: those the backup holds continue under their identity, and later ones re-enroll. The first Node that dials a managed replica again retires the managed deployment with that record ([A retired deployment](../architecture/04-control-plane-and-gitops.md#a-retired-deployment)).
 
 *Figure 6: T10 hybrid.*
 
@@ -385,7 +502,7 @@ Ports follow pack 8.4; Ruralz Control never dials a Node, and Nodes never dial e
 | 8443 TCP | `ruralzd` | Clients via the balancer | Client networks | TLS; Consumer credentials | |
 | 8443 UDP | `ruralzd` | HTTP/3 clients when `http3: true` | Client networks, UDP balancer; off in FIPS builds, Planned (M5) | QUIC; Consumer credentials | Planned (M3) |
 | 9901 TCP | `ruralzd` | Probes, scrapers, operators | Operator networks; binds all interfaces, so network policies SHOULD fence it | Only `/healthz` and `/readyz` unauthenticated ([Admin ports](../architecture/08-security-and-identity.md#admin-ports)) | |
-| 8090 TCP | `ruralz-control` | Operators, CI, forge webhooks | Operator networks; the forge | Sessions or tokens, RBAC, audit log; HMAC for webhooks | Planned (M2) |
+| 8090 TCP | `ruralz-control` | Operators, CI, forge webhooks; in T4 the chart's Jobs | Operator networks; the forge; in T4 the release's namespace | Sessions or tokens, RBAC, audit log; HMAC for webhooks | Planned (M2) |
 | 8091 TCP | `ruralz-control` | Every Node | Node networks, L4 passthrough | mTLS, per-Node certificates; for `Enroll`, a one-time token or, in T4, a projected service account token | Planned (M2) |
 | 8092 TCP | `ruralz-control` | Other replicas; relays and token `Join` pending OQ-control-plane-and-gitops-15 | Replica networks only; unused with `postgres` | mTLS peer certificates; Node certificates rejected | Planned (M2); relays Planned (M4) |
 | 9902 TCP | `ruralz-control` | Probes, scrapers, operators | As 9901 | As 9901 | Planned (M2) |
@@ -396,6 +513,7 @@ Ports follow pack 8.4; Ruralz Control never dials a Node, and Nodes never dial e
 | Pulls by digest | Nodes, CI, Ruralz Control | OCI registry or mirror | Revisions: T2, T6; Plugins: Nodes in file mode, Ruralz Control for the Nodes it relays to in Control mode |
 | Git reads, write-back pushes | Ruralz Control leader, CI | Git forge | T3, T4, T7 to T10 |
 | CRD watch and status; service account issuer discovery and keys; conversion webhook, Planned (M3) | Ruralz Control leader; API server | Kubernetes API or the cluster's OIDC issuer; `ruralz-control` | T4 |
+| Pod status, join tokens, fingerprints, install marker; REST calls that mint a token or remove a voter | The chart's Jobs | Kubernetes API; 8090 of the `ruralz-control` pods | T4 |
 | Secret, discovery reads | Nodes | Kubernetes API or Vault | Those providers |
 | Upstream calls, JWKS, telemetry | Nodes; Ruralz Control telemetry | Upstreams, IdPs, OpenTelemetry collector | All |
 
@@ -412,13 +530,13 @@ A file-mode Node needs no Enrollment: at first boot it creates `node.id` under `
 This order brings up T3, T4, T5 and T10; later Nodes repeat steps 6 to 8.
 
 1. **State Store.** Primary and replica with failover across zones, `noeviction` where limit keys live ([State Store availability](../architecture/11-scalability-and-distributed-state.md#state-store-availability)).
-2. **First replica.** `ruralz control serve` on an empty Control Store creates or loads the CAs and leads, with Git source and Plugin trust policy from [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration); after install, no replica of any ordinal does.
-3. **First administrators.** Steps 4 and 6 need an `admin` and a `security-admin`; creating the first uses the [bootstrap credential](../architecture/04-control-plane-and-gitops.md#bootstrap-credential): the chart's Secret in T4, else the `${RURALZ_DATA_DIR}/bootstrap-credential` file step 2 writes. Each account's person redeems its enrollment token at `POST /api/v1/access/enroll` with a password of their own and scans the TOTP enrollment the answer returns.
-4. **More replicas.** An `admin` gets a one-time join token from `POST /api/v1/replicas` or Ruralz Console; on the new host, `ruralz control join --peer <leader>:8092 --advertise <self>:8092 --join-token-file <file>` stores a peer certificate, then `serve` starts a voter once caught up. `join` runs only while the data directory lacks a peer certificate; after volume loss, `DELETE /api/v1/replicas/{serverId}` removes the old voter, then mint a token. In T4 the bootstrap Job mints the install's join tokens, and after volume loss the replacement Job does both.
+2. **First replica.** `ruralz control serve` on an empty Control Store creates or loads the CAs and leads, with the trust root's public key, Git source and Plugin trust policy from [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration); after install, no replica of any ordinal does.
+3. **First administrators and anchor set.** Steps 4 and 6 need an `admin` and a `security-admin`; creating the first uses the [bootstrap credential](../architecture/04-control-plane-and-gitops.md#bootstrap-credential): the chart's Secret in T4, else the `${RURALZ_DATA_DIR}/bootstrap-credential` file step 2 writes. Without `api.tlsCertFile`, the server CA issues the certificate of 8090: `ruralz` then takes `--ca-file` with a copy of a replica's `${RURALZ_DATA_DIR}/api/chain.pem`, which holds that CA, and other REST callers trust the same file. Each account's person redeems its enrollment token at `POST /api/v1/access/enroll` with a password of their own and scans the TOTP enrollment the answer returns. The deployment signs nothing (`RZ-CP-014`) before its first anchor set: the trust root's holder signs `nextAnchorSet` of `GET /api/v1/trust` offline with [`ruralz trust sign`](../reference/01-cli-and-api-surface.md#trust-root-verbs), and the `security-admin` uploads it in Ruralz Console Settings or at `POST /api/v1/trust/anchor-sets`.
+4. **More replicas.** An `admin` gets a one-time join token from `POST /api/v1/replicas` or Ruralz Console; on the new host, `ruralz control join --peer <leader>:8092 --advertise <self>:8092 --join-token-file <file>` stores a peer certificate, then `serve` starts a voter once caught up. `join` runs only while the data directory lacks a peer certificate; after volume loss, `DELETE /api/v1/replicas/{serverId}` removes the old voter, then mint a token. In T4 the bootstrap Job mints the install's join tokens, and after volume loss the replacement Job does both ([Install and replacement of replicas](#install-and-replacement-of-replicas)).
 5. **Environments and Clusters.** Commit `control/environments.yaml` and `control/clusters.yaml`; one Revision per Environment is signed.
 6. **Enrollment token.** A `security-admin` runs `ruralz node token --cluster prod-eu-west`: one-time, valid 1 hour (target), pinning the 8091 server CA and trust root. T4 pods need none: each enrolls with its projected service account token, pinned by the bootstrap Job's fingerprint ConfigMap ([Enrollment per topology](#enrollment-per-topology)).
 7. **Node start.** Started with `RURALZ_CONFIG=ruralz-control://HOST:8091` and `RURALZ_ENROLLMENT_TOKEN_FILE` naming the step 6 token ([Node process configuration](../architecture/04-control-plane-and-gitops.md#node-process-configuration)), the Node generates a key pair and calls `Enroll` on 8091.
-8. **First delivery.** It persists its identity, opens the Control Stream, activates its Cluster's Snapshot and ACKs; `/readyz` returns 200.
+8. **First delivery.** It persists its identity, opens the Control Stream, activates its Cluster's Snapshot and ACKs; `/readyz` returns 200. A Cluster's first Revision reaches all of its Nodes at once, whatever `Cluster.spec.rollout` says.
 
 *Figure 7: Control-mode bootstrap order.*
 
@@ -433,6 +551,7 @@ sequenceDiagram
     Op->>R1: ruralz control serve on an empty Control Store
     R1->>R1: generate CAs, elect itself leader
     Op->>R1: first admin and security-admin with the bootstrap credential
+    Op->>R1: first anchor set, signed offline by the trust root
     Op->>R1: POST /api/v1/replicas for a one-time join token
     Op->>R2: ruralz control join with peer, advertise and token file
     R2->>R1: Join over 8092, receive a peer certificate
@@ -458,11 +577,15 @@ sequenceDiagram
 | T4 | None: each pod presents its projected service account token, audience-bound, short-lived and refreshed by the kubelet ([source](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#serviceaccount-token-volume-projection)), which Ruralz Control verifies against the cluster's OIDC issuer, so no standing enrollment secret lives in the cluster (below) | Persistent volume per pod | Volume deleted; scale-in leftovers (OQ-deployment-topologies-3) |
 | T6 | The installer while the uplink works | Local disk | Offline beyond the certificate lifetime |
 | T9 | As T3 or T4, against the home Region | As T3 or T4 | Also after a restore without a revocation list |
-| T10 | Customer `security-admin` or job, on the managed side | Customer disks | Also on exit |
+| T10 | Customer `security-admin` or job, on the managed side | Customer disks | Also on exit, of a Node the backup does not hold |
 
-Ruralz Control trusts T4 pods through process configuration `enrollment.serviceAccounts[]`, applied on reload: each entry has a `cluster`, the OIDC `issuer` URL, an `audience`, the `subjects[]` it admits as `NAMESPACE/NAME` and an optional `caFile`, the CA bundle for reaching the issuer. A pod enrolls into the entry's Cluster when that issuer signed its token for that audience and one of those subjects. The pod's `RURALZ_ENROLLMENT_TOKEN_FILE` names its projected token, and the same projected volume carries the ConfigMap the bootstrap Job writes with the fingerprints of the 8091 server CA and the trust root, which pin the pod's first dial as a minted token's fingerprints do. That ConfigMap, `<release>-enrollment-pins`, holds the keys `serverCaSha256` and `trustRootSha256`, projected as files beside the token, and the Node reads them from the token file's directory; the bootstrap Job writes it, and the replacement Job's CronJob rewrites it whenever Ruralz Control serves other fingerprints, as after a rebuild.
+Ruralz Control trusts T4 pods through process configuration `enrollment.serviceAccounts[]`, applied on reload: each entry has a `cluster`, the OIDC `issuer` URL, an `audience`, the `subjects[]` it admits as `NAMESPACE/NAME` and an optional `caFile`, the CA bundle for reaching the issuer. A pod enrolls into the entry's Cluster when that issuer signed its token for that audience and one of those subjects; the chart's Nodes present tokens of the service account `<release>-nodes` for the audience `ruralz-control`. The pod's `RURALZ_ENROLLMENT_TOKEN_FILE` names its projected token, and the same projected volume carries the ConfigMap the bootstrap Job writes with the fingerprints of the 8091 server CA and the trust root, which pin the pod's first dial as a minted token's fingerprints do. That ConfigMap, `<release>-enrollment-pins`, holds the keys `serverCaSha256` and `trustRootSha256`, projected as files beside the token, and the Node reads them from the token file's directory; the bootstrap Job writes it, and the replacement Job's CronJob rewrites it whenever Ruralz Control serves other fingerprints, as after a rebuild. A release of Nodes alone gets the ConfigMap from the operator, with the fingerprints `GET /api/v1/trust` of the Ruralz Control its Nodes dial reports.
+
+Ruralz Control reads the keys of the cluster it runs in from that cluster's API server, as its own service account. The issuer of any other cluster must serve its discovery document and keys to Ruralz Control without credentials: a managed service's public issuer does, and for an API server that is its own issuer an administrator binds the ClusterRole `system:service-account-issuer-discovery` to the group `system:unauthenticated` ([source](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#service-account-issuer-discovery)); the entry's `caFile` then holds that cluster's CA. The two documents hold public keys only. The `audience` SHOULD name Ruralz Control alone, never the API server, so that a token taken from an `Enroll` opens nothing else.
 
 `Enroll` rate limits and lockouts are keyed by source address plus the token's Cluster: 10 failures in 10 minutes (target) lock out only that pair, so behind NAT (T10, many T4 clusters) one Cluster's Nodes share a limit and lockout while other Clusters behind the address keep theirs. Each Cluster's rate MUST cover its largest scale-out step per egress address, such as growing from 10 to 100 Nodes in 2 minutes, 90 Enrolls (target); mint tokens just in time and alert on RZ-CP-001 bursts. A serving Node refused with `RZ-CP-003`, after an expiry, restore or rebuild, re-enrolls in the background without leaving service ([HA and DR](04-high-availability-and-disaster-recovery.md#re-enrollment-after-a-restore-or-rebuild)).
+
+One source address may send 20 `Enroll` requests a second for a Cluster after a burst of 100 (target), so that step passes at once and a larger one at the leader's pace ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)). A Node refused for the rate tries again by itself. A job that mints more than 1,000 tokens an hour for one Cluster (target) needs a higher `enrollment.mintingQuota`, and a Cluster of more than 10,000 Nodes (target) a higher `enrollment.nodeCap` ([process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration)).
 
 ## Configuration delivery per topology
 
@@ -499,7 +622,7 @@ Starting points; [Capacity planning](03-capacity-planning.md) replaces them with
 | Ruralz Control replicas; relays per Region | ceil(N / 5,000) + 1 across zones, at least the voters, N counting relay-served Nodes; relays with N_region (hypothesis) | [Scaling Ruralz Control](../architecture/11-scalability-and-distributed-state.md#scaling-ruralz-control-and-the-state-store) |
 | Nodes per Ruralz Control deployment | 10,000, counting every Environment and relay-served Node (target) | [Heartbeat](../architecture/04-control-plane-and-gitops.md#heartbeat-and-backpressure) |
 | `${RURALZ_DATA_DIR}` volume | 1 GiB (hypothesis) | [Capacity planning](03-capacity-planning.md) |
-| Ruralz Control replica | 2 vCPU and 4 GiB (hypothesis) for Snapshots in flight, send queues, Raft log and Revisions | Same |
+| Ruralz Control replica | 2 vCPU and 4 GiB (hypothesis) for Snapshots in flight, send queues, Raft log and Revisions; a volume of 20 GiB (target) | Same |
 
 A first-order example, one Cell at the three-zone threshold. The planning throughput counts no State Store round trip, so each blocking `redis` call adds Capacity planning's per-call CPU, and 5,000 calls per second per Node (hypothesis) suits only unknown mixes:
 
@@ -532,7 +655,7 @@ One team's internal APIs in one Region, Planned (M2) for OCI pull.
 | Component | Count and placement | Notes |
 |---|---|---|
 | Nodes | Four VMs, two per zone, systemd (T5); peak CPU at most 40% each (target) | Last-Known-Good on local disk |
-| Configuration | CI: `ruralz bundle validate`, `ruralz bundle build` and `ruralz bundle push --oci <registry>/<repository>`, Sigstore-signed, each with `--env prod --environments control/environments.yaml`, which push needs to render without Ruralz Control | Nodes poll with jitter, pull by digest, verify offline |
+| Configuration | CI: `ruralz bundle validate`, `ruralz bundle build` and `ruralz bundle push --oci <registry>/<repository>:<tag>`, Sigstore-signed, each with `--env prod --environments control/environments.yaml`, which push needs to render without Ruralz Control | Nodes poll with jitter, pull by digest, verify offline |
 | State Store | `redis` primary and replica across zones | Rate Limits exact per Cell |
 | Load balancer | L4 on 8080 and 8443, `/readyz` checks on 9901 | TLS passthrough |
 

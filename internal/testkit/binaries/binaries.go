@@ -6,15 +6,15 @@
 // and -ldflags "-s -w -X ..."; the shipped binary is the stripped one), or
 // taken prebuilt from RURALZ_TEST_BIN_DIR.
 //
-// BuildOptions.TestClock builds ruralzd as the controllable-clock test
-// build the correctness suites drive
+// BuildOptions.TestClock builds ruralzd and ruralz-control as the
+// controllable-clock test builds the correctness suites drive
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope"): the release flags plus the build tag TestClockTag, which picks
 // the commanded process clock in internal/clock and changes nothing else.
-// It is never released: release tooling refuses every binary built with a
-// tag. ruralz is never built with it. Set.TestClock reports which kind of
-// ruralzd a Set holds, read from the binary's build information for a
-// prebuilt one, so a suite run against a release build in
+// They are never released: release tooling refuses every binary built with a
+// tag. No other binary is built with it. Set.TestClock reports which kind of
+// servers a Set holds, read from the binaries' build information for
+// prebuilt ones, so a suite run against a release build in
 // RURALZ_TEST_BIN_DIR skips the cases that need the controllable clock.
 //
 // Nothing is cached in package state: TestMain builds a Set and passes it
@@ -29,6 +29,7 @@
 package binaries
 
 import (
+	"cmp"
 	"context"
 	"debug/buildinfo"
 	"errors"
@@ -44,8 +45,9 @@ import (
 // Module is the Ruralz module path.
 const Module = "github.com/ravindu-rev/ruralz"
 
-// EnvBinDir names a directory holding prebuilt ruralzd and ruralz binaries
-// (for example dist/linux_amd64); Build uses them instead of building.
+// EnvBinDir names a directory holding prebuilt binaries, each under its
+// command's name (for example dist/linux_amd64); Build uses them instead of
+// building.
 const EnvBinDir = "RURALZ_TEST_BIN_DIR"
 
 // The build metadata Build sets.
@@ -57,22 +59,27 @@ const (
 
 // Binary names.
 const (
-	Ruralzd = "ruralzd"
-	Ruralz  = "ruralz"
+	Ruralzd           = "ruralzd"
+	Ruralz            = "ruralz"
+	RuralzControl     = "ruralz-control"
+	RuralzControlKube = "ruralz-control-kube"
 )
 
-// TestClockTag is the build tag of the controllable-clock ruralzd build;
-// it sits only on the pair of internal/clock files that picks the process
-// clock.
+// TestClockTag is the build tag of the controllable-clock builds of ruralzd
+// and ruralz-control; it sits only on the pair of internal/clock files that
+// picks the process clock.
 const TestClockTag = "ruralz_testclock"
 
 // Set holds absolute paths of the built binaries; a binary not built is "".
 type Set struct {
-	Ruralzd string
-	Ruralz  string
-	// TestClock reports that Ruralzd is the controllable-clock build: it
-	// follows the process harness's clock commands on file descriptor 3
-	// and exits 2 when started without them.
+	Ruralzd           string
+	Ruralz            string
+	RuralzControl     string
+	RuralzControlKube string
+	// TestClock reports that every server the Set holds, Ruralzd and
+	// RuralzControl, is the controllable-clock build: it follows the
+	// process harness's clock commands on file descriptor 3 and exits 2
+	// when started without them.
 	TestClock bool
 }
 
@@ -81,11 +88,16 @@ type BuildOptions struct {
 	// Commands lists the cmd/ directories to build; default ruralzd and
 	// ruralz.
 	Commands []string
-	// TestClock builds ruralzd as the controllable-clock test build, with
-	// the build tag TestClockTag; ruralz is built without it. With
-	// RURALZ_TEST_BIN_DIR set, the prebuilt binaries are used whatever
-	// their kind, and Set.TestClock reports it.
+	// TestClock builds ruralzd and ruralz-control as the controllable-clock
+	// test builds, with the build tag TestClockTag; the others are built
+	// without it. With RURALZ_TEST_BIN_DIR set, the prebuilt binaries are
+	// used whatever their kind, and Set.TestClock reports it.
 	TestClock bool
+	// Version is the version the binaries carry, such as that of a second
+	// build which a server under test is upgraded to; default
+	// DefaultVersion. A build with one is always made, as prebuilt binaries
+	// carry a version of their own.
+	Version string
 }
 
 // LDFlags returns the release -ldflags value: stripped (-s -w) with the
@@ -97,16 +109,17 @@ func LDFlags(version, commit, flavor string) string {
 }
 
 // Build compiles the commands under repoRoot/cmd into dir for the host
-// platform with CGO_ENABLED=0, -trimpath and LDFlags of DefaultVersion,
-// DefaultCommit and DefaultFlavor, and ruralzd also with the tag
-// TestClockTag when o.TestClock is set. When RURALZ_TEST_BIN_DIR is set,
-// the prebuilt binaries there are returned instead.
+// platform with CGO_ENABLED=0, -trimpath and LDFlags of o.Version,
+// DefaultCommit and DefaultFlavor, and ruralzd and ruralz-control also with
+// the tag TestClockTag when o.TestClock is set. When RURALZ_TEST_BIN_DIR is
+// set, the prebuilt binaries there are returned instead, unless o.Version
+// asks for others.
 func Build(ctx context.Context, repoRoot, dir string, o BuildOptions) (Set, error) {
 	cmds := o.Commands
 	if len(cmds) == 0 {
 		cmds = []string{Ruralzd, Ruralz}
 	}
-	if d := os.Getenv(EnvBinDir); d != "" {
+	if d := os.Getenv(EnvBinDir); d != "" && o.Version == "" {
 		return FromDir(d, cmds...)
 	}
 	for _, c := range cmds {
@@ -125,16 +138,16 @@ func Build(ctx context.Context, repoRoot, dir string, o BuildOptions) (Set, erro
 	if err := os.MkdirAll(out, 0o750); err != nil {
 		return Set{}, fmt.Errorf("binaries: %w", err)
 	}
-	base := []string{"build", "-trimpath", "-ldflags", LDFlags(DefaultVersion, DefaultCommit, DefaultFlavor), "-o", out + string(filepath.Separator)}
+	base := []string{"build", "-trimpath", "-ldflags", LDFlags(cmp.Or(o.Version, DefaultVersion), DefaultCommit, DefaultFlavor), "-o", out + string(filepath.Separator)}
 	goCmd, err := goCommand()
 	if err != nil {
 		return Set{}, err
 	}
 	// Build tags apply to a whole go build, so the controllable-clock
-	// ruralzd gets its own.
+	// servers get their own.
 	var tagged, plain []string
 	for _, c := range cmds {
-		if o.TestClock && c == Ruralzd {
+		if o.TestClock && onProcessClock(c) {
 			tagged = append(tagged, c)
 		} else {
 			plain = append(plain, c)
@@ -169,11 +182,16 @@ func Build(ctx context.Context, repoRoot, dir string, o BuildOptions) (Set, erro
 	return set, nil
 }
 
+// onProcessClock reports whether the command takes its clock from
+// clock.Process, so that TestClockTag changes it.
+func onProcessClock(cmd string) bool { return cmd == Ruralzd || cmd == RuralzControl }
+
 // FromDir returns the binaries named cmds in dir (with ".exe" when the
 // files carry it), failing when one is missing or not a regular file.
-// Set.TestClock reports whether the ruralzd there was built with
-// TestClockTag; a file without Go build information, such as a stand-in
-// script, counts as a build without it.
+// Set.TestClock reports whether the ruralzd and ruralz-control among them
+// were built with TestClockTag: a directory that mixes both kinds, whose
+// processes no one clock moves, and a file without Go build information,
+// such as a stand-in script, count as builds without it.
 func FromDir(dir string, cmds ...string) (Set, error) {
 	if len(cmds) == 0 {
 		cmds = []string{Ruralzd, Ruralz}
@@ -190,8 +208,13 @@ func FromDir(dir string, cmds ...string) (Set, error) {
 	if err != nil {
 		return Set{}, err
 	}
-	if s.Ruralzd != "" {
-		s.TestClock, _ = HasTestClock(s.Ruralzd)
+	for _, server := range []string{s.Ruralzd, s.RuralzControl} {
+		if server == "" {
+			continue
+		}
+		if s.TestClock, _ = HasTestClock(server); !s.TestClock {
+			break
+		}
 	}
 	return s, nil
 }
@@ -236,6 +259,10 @@ func collect(dir, goos string, cmds []string) (Set, error) {
 			s.Ruralzd = p
 		case Ruralz:
 			s.Ruralz = p
+		case RuralzControl:
+			s.RuralzControl = p
+		case RuralzControlKube:
+			s.RuralzControlKube = p
 		}
 	}
 	return s, nil

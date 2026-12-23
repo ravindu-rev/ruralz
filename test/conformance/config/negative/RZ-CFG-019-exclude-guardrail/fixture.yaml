@@ -1,4 +1,4 @@
 code: RZ-CFG-019
 stage: I
-binaries: [ruralz, ruralzd]
+binaries: [ruralz, ruralz-control, ruralzd]
 source: base

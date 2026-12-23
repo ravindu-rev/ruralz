@@ -41,6 +41,8 @@ type normShape struct {
 	routes    []string
 	upstreams []string
 	policies  []emit.PolicyShape
+	// plugins are the Plugins the plugin Policies name, sorted, each once.
+	plugins []string
 	// cached holds the Routes with a cache Policy (Shape.CachedRoutes).
 	cached map[string]bool
 	// mirrors are the Route mirrors (Shape.Mirrors), sorted by Route, then
@@ -50,8 +52,9 @@ type normShape struct {
 
 // normalize sorts every list by name bytes, sorts and deduplicates each
 // Policy's codes, and rejects empty, reserved and duplicate names, a
-// cached Route that is not a Route and a mirror of a Route that is not a
-// Route, so any permutation of a Shape admits identically. A cached Route
+// plugin Policy without a Plugin and another one with it, a cached Route
+// that is not a Route and a mirror of a Route that is not a Route, so any
+// permutation of a Shape admits identically. A cached Route
 // may repeat (a Route with cache Policies at two scopes): it is marked
 // once, as Policy codes are deduplicated.
 func normalize(s emit.Shape) (normShape, error) {
@@ -82,8 +85,19 @@ func normalize(s emit.Shape) (normShape, error) {
 		p.Codes = slices.Compact(slices.Sorted(slices.Values(p.Codes)))
 		n.policies[i] = p
 		names[i] = p.Name
+		if (p.Type == typePlugin) != (p.Plugin != "") {
+			return n, fmt.Errorf("%w: Policy %q of type %q names the Plugin %q", ErrShape, p.Name, p.Type, p.Plugin)
+		}
+		if p.Plugin != "" {
+			n.plugins = append(n.plugins, p.Plugin)
+		}
 	}
 	if _, err := sortedNames("Policy", names); err != nil {
+		return n, err
+	}
+	// Several Policies may run one Plugin.
+	slices.Sort(n.plugins)
+	if n.plugins, err = sortedNames("Plugin", slices.Compact(n.plugins)); err != nil {
 		return n, err
 	}
 	slices.SortFunc(n.policies, func(a, b emit.PolicyShape) int { return cmp.Compare(a.Name, b.Name) })
@@ -144,8 +158,9 @@ type budget struct {
 }
 
 // decide computes the admission of a normalized shape: listener families
-// first (never folded), then Policies, Routes and Upstreams in (kind
-// bytes, name bytes) order, each resource's families in catalog order.
+// first (never folded), then Plugins, Policies, Routes and Upstreams in
+// (kind bytes, name bytes) order, each resource's families in catalog
+// order.
 // It depends only on the shape and the limits.
 func (r *Registry) decide(n normShape) []unit {
 	b := &budget{
@@ -169,6 +184,7 @@ func (r *Registry) decide(n normShape) []unit {
 			units = append(units, u)
 		}
 	}
+	units = r.decideResources(b, units, rolePlugin, n.plugins, nil, 0)
 	for _, p := range n.policies {
 		for _, f := range r.fams {
 			if f.role != rolePolicy || !policyApplies(f, p.Type) {
@@ -178,10 +194,15 @@ func (r *Registry) decide(n normShape) []unit {
 			if len(u.phases) == 0 {
 				continue
 			}
-			if f.layout == layoutResultCode {
+			switch f.layout {
+			case layoutResultCode:
 				u.codes = p.Codes
 				u.fan = 1 + len(p.Codes)
-			} else {
+			case layoutCode:
+				u.fan = r.pluginCodeCapacity()
+			case layoutEvents:
+				u.fan = guestEventNames
+			case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 				u.fan = f.n * len(u.phases)
 			}
 			b.admit(&u)
@@ -214,7 +235,8 @@ func (r *Registry) decideMirrors(b *budget, units []unit, mirrors []emit.MirrorS
 	return units
 }
 
-// decideResources appends the units of the Routes or Upstreams in names.
+// decideResources appends the units of the Plugins, Routes or Upstreams in
+// names.
 // Only the Routes in cached get the Response Cache families' label sets
 // (cacheFamily): the others' cache handles stay no-ops and spend none of
 // those families' budget.
@@ -324,10 +346,12 @@ type Plan struct {
 	routes    map[string]*emit.RouteMetrics
 	upstreams map[string]*emit.UpstreamMetrics
 	policies  map[string]*emit.PolicyMetrics
-	mirrors   map[emit.MirrorShape]*emit.MirrorMetrics
-	entries   []*planEntry
-	folded    []int
-	binding   *Binding
+	// plugins are the metrics of the Policies that run each Plugin.
+	plugins map[string][]*emit.PolicyMetrics
+	mirrors map[emit.MirrorShape]*emit.MirrorMetrics
+	entries []*planEntry
+	folded  []int
+	binding *Binding
 }
 
 // planEntry is one plan's reference to one group.
@@ -354,6 +378,7 @@ func (r *Registry) Admit(s emit.Shape) (emit.Plan, error) {
 		routes:    make(map[string]*emit.RouteMetrics, len(n.routes)+1),
 		upstreams: make(map[string]*emit.UpstreamMetrics, len(n.upstreams)),
 		policies:  make(map[string]*emit.PolicyMetrics, len(n.policies)),
+		plugins:   make(map[string][]*emit.PolicyMetrics, len(n.plugins)),
 		mirrors:   make(map[emit.MirrorShape]*emit.MirrorMetrics, len(n.mirrors)),
 		folded:    make([]int, len(r.fams)),
 	}
@@ -369,7 +394,11 @@ func (r *Registry) Admit(s emit.Shape) (emit.Plan, error) {
 		p.upstreams[name] = noopUpstreamMetrics()
 	}
 	for _, pol := range n.policies {
-		p.policies[pol.Name] = noopPolicyMetrics()
+		m := noopPolicyMetrics()
+		p.policies[pol.Name] = m
+		if pol.Plugin != "" {
+			p.plugins[pol.Plugin] = append(p.plugins[pol.Plugin], m)
+		}
 	}
 	for _, m := range n.mirrors {
 		p.mirrors[m] = noopMirrorMetrics()
@@ -474,6 +503,10 @@ func (p *Plan) wire(u *unit, ph int8, hs handleSet) {
 		wireUpstream(p.upstreams[u.res], f.cat.Name, hs)
 	case rolePolicy:
 		wirePolicy(p.policies[u.res], f.cat.Name, ph, hs)
+	case rolePlugin:
+		for _, m := range p.plugins[u.res] {
+			wirePlugin(m, f.cat.Name, hs)
+		}
 	case roleNode:
 	}
 }

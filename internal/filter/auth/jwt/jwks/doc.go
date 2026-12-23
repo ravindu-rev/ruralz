@@ -23,8 +23,12 @@
 // keys of at least MinRSABits, ECDSA P-256 keys and Ed25519 keys, whose
 // "use", when present, is "sig" and whose "key_ops", when present, include
 // "verify". A key the identity.Revoker lists by (issuer, kid) is not
-// loaded. A document is a JWK Set of at most MaxKeys entries; one without
-// a usable key is a failed fetch. Keys are looked up by kid and family
+// loaded; one revoked while it is in use leaves the set at once, and the
+// Manager fetches its issuer again, as it does when the entry of a key it
+// left out is gone ("Revocation"). It reports to an identity.KeyRevoker
+// the revoked keys each issuer's last document still held. A document is a
+// JWK Set of at most MaxKeys entries; one without a usable key is a failed
+// fetch. Keys are looked up by kid and family
 // (Lookup), and the first of two keys sharing both wins; a token without
 // a kid tries every key of its family in document order (OfFamily), so
 // never more than MaxKeys.

@@ -863,6 +863,19 @@ type Deps struct {
 	// (internal/gateway/setting): 1 to 63 characters from [a-z0-9-], or
 	// empty, which labels every call's duration unknown (ZoneLabel).
 	Zone string
+	// NodeCount returns the Node count Ruralz Control publishes for the
+	// Node's Cluster, 0 without one; nil is file mode, which has none. The
+	// Response Cache memory rules divide each shard's store bytes by it,
+	// and the Manager's memory driver reasons follow it.
+	NodeCount func() int64
+}
+
+// Nodes returns the published Node count, 0 without one.
+func (d Deps) Nodes() int64 {
+	if d.NodeCount == nil {
+		return 0
+	}
+	return max(d.NodeCount(), 0)
 }
 
 // InFlight is the Node-wide ceiling on State Store calls in flight

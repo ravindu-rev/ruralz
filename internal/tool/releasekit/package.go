@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,7 +21,7 @@ import (
 // packageOptions are the flags of `releasekit package`.
 type packageOptions struct {
 	// root is the repository root: LICENSE, README.md, deploy/systemd/,
-	// api/schema/ and go.mod.
+	// api/ and go.mod.
 	root string
 	// dist holds <os>_<arch>/<binary> from `make build` and the dry run.
 	dist string
@@ -31,10 +32,15 @@ type packageOptions struct {
 	out string
 	// version and commit are the product version and full commit.
 	version, commit string
-	// image is the OCI layout of the image build, whose digests the
-	// manifest records; empty when the build made no image, which only a
-	// development build may lack.
+	// chart is the OCI layout of the chart from `releasekit chart`.
+	chart string
+	// image holds the OCI layout of each image build, <image name>/, whose
+	// digests the manifest records; empty when the build made no image,
+	// which only a development build may lack.
 	image string
+	// scorecard is the OpenSSF Scorecard result of the repository; empty
+	// when the build measured none, which only a development build may lack.
+	scorecard string
 }
 
 // packageDeps are what package reads besides files; tests replace them.
@@ -43,8 +49,9 @@ type packageDeps struct {
 	facts func(data []byte) (buildFacts, error)
 	// toolchain, when set, replaces go.mod's toolchain line.
 	toolchain string
-	// artifacts, when set, replaces artifacts().
-	artifacts []artifact
+	// artifacts and imageOnly, when set, replace artifacts() and
+	// imageArtifacts().
+	artifacts, imageOnly []artifact
 }
 
 // findingsError carries audit findings, which exit 1, apart from usage and
@@ -59,44 +66,64 @@ func (e *findingsError) Error() string {
 // repository NOTICE every artifact NOTICE starts with.
 type repoFiles struct {
 	license, readme, notice []byte
-	// systemd are deploy/systemd/ files, sorted by name.
-	systemd []member
+	// systemd are the deploy/systemd/ files of each binary, sorted by
+	// name.
+	systemd map[string][]member
 }
 
-// readRepoFiles reads LICENSE, README.md, NOTICE and deploy/systemd/.
-func readRepoFiles(root string) (repoFiles, error) {
+// readRepoLegal reads the repository's LICENSE and NOTICE alone, which the
+// PDK packages carry.
+func readRepoLegal(root string) (repoFiles, error) {
 	var r repoFiles
 	var err error
 	if r.license, err = os.ReadFile(filepath.Join(root, licenseMember)); err != nil { //nolint:gosec // A repository file under the root given on the command line.
 		return r, err
 	}
-	if r.notice, err = os.ReadFile(filepath.Join(root, noticeMember)); err != nil { //nolint:gosec // A repository file under the root given on the command line.
+	r.notice, err = os.ReadFile(filepath.Join(root, noticeMember)) //nolint:gosec // A repository file under the root given on the command line.
+	return r, err
+}
+
+// readRepoFiles reads LICENSE, README.md, NOTICE and deploy/systemd/.
+func readRepoFiles(root string) (repoFiles, error) {
+	r, err := readRepoLegal(root)
+	if err != nil {
 		return r, err
 	}
 	if r.readme, err = os.ReadFile(filepath.Join(root, readmeMember)); err != nil { //nolint:gosec // A repository file under the root given on the command line.
 		return r, err
 	}
-	// deploy/systemd holds exactly systemdFiles(), so an archive never
-	// ships a stray file or lacks one of the T5 table.
-	dir := filepath.Join(root, filepath.FromSlash(systemdDir))
+	r.systemd, err = readSystemd(filepath.Join(root, filepath.FromSlash(systemdDir)))
+	return r, err
+}
+
+// readSystemd reads the shipped files of deploy/systemd, by the binary
+// whose archives carry them. The directory holds exactly systemdFiles() of
+// each binary, so an archive never ships a stray file or lacks one of its
+// T5 table.
+func readSystemd(dir string) (map[string][]member, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return r, err
+		return nil, err
+	}
+	var shipped []string
+	out := map[string][]member{}
+	for _, binary := range serviceBinaries() {
+		for _, name := range systemdFiles(binary) {
+			data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // A shipped file of the repository root given on the command line.
+			if err != nil {
+				return nil, err
+			}
+			shipped = append(shipped, name)
+			out[binary] = append(out[binary], member{Path: path.Join(systemdDir, name), Mode: scriptMode(data), Data: data})
+		}
+		sortMembers(out[binary])
 	}
 	for _, e := range entries {
-		if !slices.Contains(systemdFiles(), e.Name()) || !e.Type().IsRegular() {
-			return r, fmt.Errorf("%s/%s is not one of the shipped files %s", systemdDir, e.Name(), strings.Join(systemdFiles(), ", "))
+		if !slices.Contains(shipped, e.Name()) || !e.Type().IsRegular() {
+			return nil, fmt.Errorf("%s/%s is not one of the shipped files %s", systemdDir, e.Name(), strings.Join(shipped, ", "))
 		}
 	}
-	for _, name := range systemdFiles() {
-		data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // A shipped file of the repository root given on the command line.
-		if err != nil {
-			return r, err
-		}
-		r.systemd = append(r.systemd, member{Path: path.Join(systemdDir, name), Mode: scriptMode(data), Data: data})
-	}
-	sortMembers(r.systemd)
-	return r, nil
+	return out, nil
 }
 
 // scriptMode is 0755 for a file starting with "#!" and 0644 otherwise, so
@@ -108,8 +135,72 @@ func scriptMode(data []byte) fs.FileMode {
 	return modeFile
 }
 
+// releasedBinary is one binary of a release with its legal files: what an
+// archive carries, and what every image holding the binary must hold for the
+// same platform.
+type releasedBinary struct {
+	binary, notice, thirdParty []byte
+	// info is the binary's build information, nil when it is no Go
+	// binary.
+	info *buildinfo.BuildInfo
+	// source names where it was read, in a finding: sourceArchive or
+	// sourceBuild.
+	source string
+}
+
+// Sources of a releasedBinary: the release's archive, or the build output
+// for a binary that only an image holds.
+const (
+	sourceArchive = "archive"
+	sourceBuild   = "build"
+)
+
+// buildReader reads the binaries that a build made, with the legal files
+// depgate wrote for them, and checks each against the release build rules.
+type buildReader struct {
+	// dist and notices are the directories of the -dist and -notices
+	// flags.
+	dist, notices string
+	// version, commit and toolchain are what every binary was built from.
+	version, commit, toolchain string
+	repo                       repoFiles
+	facts                      func(data []byte) (buildFacts, error)
+}
+
+// read reads one binary and its legal files. The problems say what stops
+// its release: a build that breaks the rules, and legal files that do not
+// cover it. A file that is missing is an error naming the step that writes
+// it.
+func (r buildReader) read(a artifact) (releasedBinary, []string, error) {
+	out := releasedBinary{source: sourceBuild}
+	legal := filepath.Join(r.notices, a.target())
+	for _, f := range []struct {
+		path, step string
+		data       *[]byte
+	}{
+		{filepath.Join(r.dist, a.distDir(), a.executable()), "make build and the dry run's darwin builds", &out.binary},
+		{filepath.Join(legal, noticeMember), "depgate -notices", &out.notice},
+		{filepath.Join(legal, thirdPartyMember), "depgate -notices", &out.thirdParty},
+	} {
+		var err error
+		if *f.data, err = os.ReadFile(f.path); err != nil {
+			return out, nil, fmt.Errorf("%s: %w (run %s first)", a.target(), err, f.step)
+		}
+	}
+	// A file that is no Go binary is a finding about the input, not a
+	// tool error.
+	facts, err := r.facts(out.binary)
+	if err != nil {
+		return out, []string{err.Error()}, nil //nolint:nilerr // the finding carries the error.
+	}
+	out.info = facts.Info
+	problems := buildProblems(facts, a, r.version, r.commit, r.toolchain)
+	return out, append(problems, legalProblems(out.notice, out.thirdParty, r.repo.notice, facts.Info)...), nil
+}
+
 // archiveMembers assembles the members of one archive: the binary, the
-// legal files and README.md, and deploy/systemd/ for linux ruralzd.
+// legal files and README.md, and for linux the binary's deploy/systemd/
+// files.
 func archiveMembers(a artifact, binary, notice, thirdParty []byte, repo repoFiles) []member {
 	ms := []member{
 		{Path: a.executable(), Mode: modeExec, Data: binary},
@@ -120,22 +211,22 @@ func archiveMembers(a artifact, binary, notice, thirdParty []byte, repo repoFile
 	}
 	if a.withSystemd() {
 		ms = append(ms, member{Path: "deploy/", Mode: modeDir}, member{Path: systemdDir + "/", Mode: modeDir})
-		ms = append(ms, repo.systemd...)
+		ms = append(ms, repo.systemd[a.Binary]...)
 	}
 	sortMembers(ms)
 	return ms
 }
 
-// schemaSources lists the JSON Schema files under api/schema/ruralz/ as
-// (asset name, slash source path): api/schema/ruralz/<apiversion>/<view>.schema.json
-// ships as ruralz-<apiversion>-<view>.schema.json.
-func schemaSources(root string) ([][2]string, error) {
+// schemaSources lists the JSON Schema files under api/schema/ruralz/ by
+// asset name: api/schema/ruralz/<apiversion>/<view>.schema.json ships as
+// ruralz-<apiversion>-<view>.schema.json.
+func schemaSources(root string) ([]fileAsset, error) {
 	base := filepath.Join(root, "api", "schema", "ruralz")
 	versions, err := os.ReadDir(base)
 	if err != nil {
 		return nil, err
 	}
-	var out [][2]string
+	var out []fileAsset
 	for _, v := range versions {
 		if !v.IsDir() {
 			continue
@@ -149,23 +240,72 @@ func schemaSources(root string) ([][2]string, error) {
 			if !ok || !f.Type().IsRegular() {
 				continue
 			}
-			out = append(out, [2]string{
-				fmt.Sprintf("ruralz-%s-%s.schema.json", v.Name(), view),
-				path.Join("api/schema/ruralz", v.Name(), f.Name()),
+			out = append(out, fileAsset{
+				Name:   fmt.Sprintf("ruralz-%s-%s.schema.json", v.Name(), view),
+				Source: path.Join("api/schema/ruralz", v.Name(), f.Name()),
 			})
 		}
 	}
 	if len(out) == 0 {
 		return nil, errors.New("no JSON Schema under api/schema/ruralz")
 	}
-	slices.SortFunc(out, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+	slices.SortFunc(out, func(a, b fileAsset) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
+// packageAssets writes a byte copy of each asset's source into the release
+// directory and returns their manifest entries.
+func packageAssets(o packageOptions, assets []fileAsset) ([]assetInfo, error) {
+	var out []assetInfo
+	for _, a := range assets {
+		data, err := os.ReadFile(filepath.Join(o.root, filepath.FromSlash(a.Source)))
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(o.out, a.Name), data, 0o600); err != nil { //nolint:gosec // The asset name is one of fileAssets() or built from file names under api/schema/ruralz.
+			return nil, err
+		}
+		out = append(out, assetInfo{Name: a.Name, Source: a.Source, Size: int64(len(data)), SHA256: sha256Hex(data)})
+	}
+	return out, nil
+}
+
+// packageImages returns the image plan of the release with the digests of
+// the layouts below o.image, or without digests when the build made no
+// image, which a release is refused for.
+func packageImages(o packageOptions) ([]imagePlan, error) {
+	plans := images(o.version)
+	if o.image == "" {
+		if versionKind(o.version) == kindRelease {
+			return nil, &findingsError{[]string{fmt.Sprintf("the release %s has no images: build them with Docker (make release-dry-run builds them when Docker is present)", o.version)}}
+		}
+		return plans, nil
+	}
+	var findings []string
+	for i, s := range imageSpecs() {
+		img, ordered, err := layoutImage(filepath.Join(o.image, s.Name))
+		var fe *findingsError
+		switch {
+		case errors.As(err, &fe):
+			findings = append(findings, fe.findings...)
+		case err != nil:
+			return nil, err
+		default:
+			plans[i] = plans[i].withDigests(img.Digest, ordered)
+		}
+	}
+	if len(findings) > 0 {
+		return nil, &findingsError{findings}
+	}
+	return plans, nil
+}
+
 // runPackage builds the release directory: one deterministic archive per
-// artifact, the JSON Schema assets and release-manifest.json with the
-// image digests. A binary that breaks the release build rules is a
-// finding; nothing is packaged for it. A release without an image is
+// artifact, the chart's archive, the JSON Schema files, the other file
+// assets, the OpenSSF Scorecard result and release-manifest.json with the
+// digests of the images and of the chart. A binary that breaks the release
+// build rules is a finding, one that only an image holds included; nothing
+// is packaged for it. A release without its images or its Scorecard is
 // refused.
 func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest, error) {
 	if err := checkVersion(o.version); err != nil {
@@ -174,30 +314,28 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 	if err := checkCommit(o.commit); err != nil {
 		return nil, err
 	}
-	plans := images(o.version)
-	if o.image == "" {
-		if versionKind(o.version) == kindRelease {
-			return nil, &findingsError{[]string{fmt.Sprintf("the release %s has no image: build it with Docker (make release-dry-run builds it when Docker is present)", o.version)}}
-		}
-	} else {
-		img, ordered, err := layoutImage(o.image)
-		if err != nil {
-			return nil, err
-		}
-		plans[0] = plans[0].withDigests(img.Digest, ordered)
+	plans, err := packageImages(o)
+	if err != nil {
+		return nil, err
 	}
 	toolchain := d.toolchain
 	if toolchain == "" {
-		var err error
 		if toolchain, err = readToolchain(o.root); err != nil {
 			return nil, err
 		}
 	}
-	arts := d.artifacts
+	arts, imageOnly := d.artifacts, d.imageOnly
 	if arts == nil {
 		arts = artifacts()
 	}
+	if imageOnly == nil {
+		imageOnly = imageArtifacts()
+	}
 	mtime, err := commitTime(ctx, d.git, o.root, o.commit)
+	if err != nil {
+		return nil, err
+	}
+	card, cardData, err := packageScorecard(o, mtime)
 	if err != nil {
 		return nil, err
 	}
@@ -212,38 +350,51 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 	m := &manifest{
 		Format: manifestFormat, Version: o.version, Commit: o.commit,
 		CommitTime: mtime.Format(time.RFC3339), Toolchain: toolchain,
-		Images: plans, Checksums: checksumsName, Signature: signatureName, Notes: notesName,
+		Images: plans, Scorecard: card, Checksums: checksumsName, Signature: signatureName, Notes: notesName,
+	}
+	builds := buildReader{
+		dist: o.dist, notices: o.notices, version: o.version, commit: o.commit, toolchain: toolchain, repo: repo, facts: d.facts,
 	}
 	var findings []string
-	for _, a := range arts {
-		info, problems, err := packageArtifact(o, d, a, toolchain, mtime, repo)
+	for _, a := range slices.Concat(arts, imageOnly) {
+		built, problems, err := builds.read(a)
 		if err != nil {
 			return nil, err
 		}
 		for _, p := range problems {
 			findings = append(findings, fmt.Sprintf("%s: %s", a.target(), p))
 		}
-		if len(problems) == 0 {
-			m.Archives = append(m.Archives, info)
+		// An image holds a binary without problems as the build made it.
+		if len(problems) > 0 || slices.Contains(imageOnly, a) {
+			continue
 		}
+		info, err := packageArtifact(o, a, built, mtime, repo)
+		if err != nil {
+			return nil, err
+		}
+		m.Archives = append(m.Archives, info)
 	}
 	if len(findings) > 0 {
 		return nil, &findingsError{findings}
 	}
+	if m.Chart, err = packageChart(o); err != nil {
+		return nil, err
+	}
 
-	sources, err := schemaSources(o.root)
+	schemas, err := schemaSources(o.root)
 	if err != nil {
 		return nil, err
 	}
-	for _, s := range sources {
-		data, err := os.ReadFile(filepath.Join(o.root, filepath.FromSlash(s[1])))
-		if err != nil {
+	if m.Schemas, err = packageAssets(o, schemas); err != nil {
+		return nil, err
+	}
+	if m.Files, err = packageAssets(o, fileAssets()); err != nil {
+		return nil, err
+	}
+	if card != nil {
+		if err := os.WriteFile(filepath.Join(o.out, card.Name), cardData, 0o600); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(o.out, s[0]), data, 0o600); err != nil { //nolint:gosec // The asset name is built from file names under api/schema/ruralz.
-			return nil, err
-		}
-		m.Schemas = append(m.Schemas, schemaInfo{Name: s[0], Source: s[1], Size: int64(len(data)), SHA256: sha256Hex(data)})
 	}
 
 	data, err := encodeManifest(m)
@@ -253,51 +404,23 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 	return m, os.WriteFile(filepath.Join(o.out, manifestName), data, 0o600)
 }
 
-// packageArtifact checks one binary and writes its archive. It returns the
-// archive's manifest entry, or the build problems that stop it.
-func packageArtifact(o packageOptions, d packageDeps, a artifact, toolchain string, mtime time.Time, repo repoFiles) (archiveInfo, []string, error) {
-	binary, err := os.ReadFile(filepath.Join(o.dist, a.distDir(), a.executable()))
-	if err != nil {
-		return archiveInfo{}, nil, fmt.Errorf("%s: %w (run make build and the dry run's darwin builds first)", a.target(), err)
-	}
-	// A file that is no Go binary is a finding about the input, not a
-	// tool error.
-	facts, factsErr := d.facts(binary)
-	var problems []string
-	if factsErr != nil {
-		problems = []string{factsErr.Error()}
-	} else {
-		problems = buildProblems(facts, a, o.version, o.commit, toolchain)
-	}
-	if len(problems) > 0 {
-		return archiveInfo{}, problems, nil
-	}
-	dir := filepath.Join(o.notices, a.target())
-	notice, err := os.ReadFile(filepath.Join(dir, noticeMember)) //nolint:gosec // depgate output under the notices directory given on the command line.
-	if err != nil {
-		return archiveInfo{}, nil, fmt.Errorf("%s: %w (run depgate -notices first)", a.target(), err)
-	}
-	thirdParty, err := os.ReadFile(filepath.Join(dir, thirdPartyMember)) //nolint:gosec // depgate output under the notices directory given on the command line.
-	if err != nil {
-		return archiveInfo{}, nil, fmt.Errorf("%s: %w (run depgate -notices first)", a.target(), err)
-	}
-	if problems := legalProblems(notice, thirdParty, repo.notice, facts.Info); len(problems) > 0 {
-		return archiveInfo{}, problems, nil
-	}
-
-	ms := archiveMembers(a, binary, notice, thirdParty, repo)
+// packageArtifact writes the archive of one checked binary and returns its
+// manifest entry.
+func packageArtifact(o packageOptions, a artifact, built releasedBinary, mtime time.Time, repo repoFiles) (archiveInfo, error) {
+	ms := archiveMembers(a, built.binary, built.notice, built.thirdParty, repo)
 	var buf bytes.Buffer
+	var err error
 	if a.OS == "windows" {
 		err = writeZip(&buf, ms, mtime)
 	} else {
 		err = writeTarGz(&buf, ms, mtime)
 	}
 	if err != nil {
-		return archiveInfo{}, nil, fmt.Errorf("%s: %w", a.target(), err)
+		return archiveInfo{}, fmt.Errorf("%s: %w", a.target(), err)
 	}
 	name := a.archiveName(o.version)
 	if err := os.WriteFile(filepath.Join(o.out, name), buf.Bytes(), 0o600); err != nil {
-		return archiveInfo{}, nil, err
+		return archiveInfo{}, err
 	}
 	info := archiveInfo{
 		Name: name, Binary: a.Binary, OS: a.OS, Arch: a.Arch, Support: a.Support,
@@ -306,5 +429,5 @@ func packageArtifact(o packageOptions, d packageDeps, a artifact, toolchain stri
 	for _, mb := range ms {
 		info.Entries = append(info.Entries, entryOf(mb))
 	}
-	return info, nil, nil
+	return info, nil
 }

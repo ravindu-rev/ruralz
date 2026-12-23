@@ -1,0 +1,26 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: v2
+name: ruralz
+description: Ruralz Gateway Nodes and Ruralz Control on Kubernetes
+type: application
+# Packaging a release sets both to the product version; the image tags
+# default to appVersion.
+version: 0.0.0-dev
+appVersion: 0.0.0-dev
+# 1.30 is the first version that runs the preStop sleep action by default.
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/ravindu-rev/ruralz
+sources:
+  - https://github.com/ravindu-rev/ruralz
+keywords:
+  - api-gateway
+  - gateway
+  - gitops
+maintainers:
+  - name: Revington
+    url: https://github.com/ravindu-rev
+annotations:
+  artifacthub.io/category: networking
+  artifacthub.io/license: Apache-2.0

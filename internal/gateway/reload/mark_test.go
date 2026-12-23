@@ -18,9 +18,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 )
 
-// signed returns a load of content whose OCI signature bound sequence seq
+// signedLoad returns a load of content whose OCI signature bound sequence seq
 // on the manifest named by manifest.
-func signed(content string, seq uint64, manifest string) source.Load {
+func signedLoad(content string, seq uint64, manifest string) source.Load {
 	ld := load(result(content))
 	ld.Verified = true
 	ld.Mark = &lkg.Mark{Environment: "prod", Sequence: seq, Manifest: revision.Sum([]byte(manifest))}
@@ -78,13 +78,13 @@ func TestStaleSequenceRefusedAtActivation(t *testing.T) {
 	r := newRig(t)
 	r.start()
 	r.booted()
-	r.l.Offer(signed("B", 7, "manifest B"))
+	r.l.Offer(signedLoad("B", 7, "manifest B"))
 	r.waitActive("B")
 	if held, ok := r.store.Held(); !ok || held.Sequence != 7 {
 		t.Fatalf("Held() = %+v, %v, want sequence 7", held, ok)
 	}
 
-	for i, ld := range []source.Load{signed("C", 6, "manifest C"), signed("C", 7, "manifest C")} {
+	for i, ld := range []source.Load{signedLoad("C", 6, "manifest C"), signedLoad("C", 7, "manifest C")} {
 		r.l.Offer(ld)
 		waitFor(t, "the refusal", func() bool { return r.metrics.rejections("RZ-CFG-033") == i+1 })
 		waitFor(t, "the loader to settle", r.settled)
@@ -101,7 +101,7 @@ func TestStaleSequenceRefusedAtActivation(t *testing.T) {
 			t.Errorf("rejection %d findings %s, want %q", i, got, want)
 		}
 	}
-	r.l.Offer(signed("D", 8, "manifest D"))
+	r.l.Offer(signedLoad("D", 8, "manifest D"))
 	r.waitActive("D")
 	waitFor(t, "the mark of D", func() bool {
 		m, ok, err := r.store.Mark()
@@ -116,11 +116,11 @@ func TestRenderedActiveRevisionRaisesTheMark(t *testing.T) {
 	r := newRig(t)
 	r.start()
 	r.booted()
-	r.l.Offer(signed("B", 7, "manifest B"))
+	r.l.Offer(signedLoad("B", 7, "manifest B"))
 	r.waitActive("B")
 	compiled := len(r.comp.calls())
 
-	again := signed("B", 9, "manifest B again")
+	again := signedLoad("B", 9, "manifest B again")
 	r.l.Offer(again)
 	waitFor(t, "the mark of the re-push", func() bool {
 		m, ok, err := r.store.Mark()
@@ -134,7 +134,7 @@ func TestRenderedActiveRevisionRaisesTheMark(t *testing.T) {
 		t.Fatalf("Held() = %+v, want %+v", held, *again.Mark)
 	}
 
-	r.l.Offer(signed("C", 8, "manifest C"))
+	r.l.Offer(signedLoad("C", 8, "manifest C"))
 	waitFor(t, "the refusal", func() bool { return r.metrics.rejections("RZ-CFG-033") == 1 })
 	waitFor(t, "the loader to settle", r.settled)
 	if r.active() != rev("B").Digest {
@@ -186,7 +186,7 @@ func TestMarkWrittenBeforeTheCandidate(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	b := signed("B", 7, "manifest B")
+	b := signedLoad("B", 7, "manifest B")
 	r.l.Offer(b)
 	r.waitActive("B")
 	waitFor(t, "lkg_write_failed", func() bool { return r.lkgStat.raised("lkg_write_failed") })

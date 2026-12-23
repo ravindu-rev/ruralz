@@ -6,8 +6,11 @@ package access
 import (
 	"crypto/rand"
 	"encoding/base32"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,7 +134,7 @@ func TestCreateUserAndLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(uri, "otpauth://totp/Ruralz%20Control:alice?") || !strings.Contains(uri, "issuer=Ruralz+Control") {
+	if !strings.HasPrefix(uri, "otpauth://totp/Ruralz%20Control:alice?") || !strings.Contains(uri, "issuer=Ruralz%20Control&") {
 		t.Errorf("otpauth URI = %s", uri)
 	}
 	secret := secretOf(t, uri)
@@ -174,6 +177,39 @@ func TestCreateUserAndLogin(t *testing.T) {
 	}
 	if n, err := r.d.Sweep(t.Context()); err != nil || n != 1 {
 		t.Errorf("Sweep = %d, %v", n, err)
+	}
+}
+
+// TestSweepTakesAnyBacklog: more expired sessions than one 1 MiB Raft
+// entry can delete, as a deployment without a leader for longer than a
+// session lives accumulates, are all deleted by one sweep, in several
+// entries.
+func TestSweepTakesAnyBacklog(t *testing.T) {
+	r := newRig(t)
+	const expired = 12000
+	var ops []controlstore.Op
+	for i := range expired {
+		b, err := json.Marshal(sessionRecord{User: "alice", Expires: r.clk.Now().Add(SessionLifetime)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops = append(ops, controlstore.Put{Bucket: bucketSessions, Key: fmt.Sprintf("%064x", i), Value: b})
+	}
+	for batch := range slices.Chunk(ops, 1000) {
+		if _, err := r.store.Propose(t.Context(), controlstore.Proposal{Ops: batch}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.clk.Advance(SessionLifetime)
+	before := r.store.Proposals
+	if n, err := r.d.Sweep(t.Context()); err != nil || n != expired {
+		t.Errorf("Sweep of %d expired sessions = %d, %v", expired, n, err)
+	}
+	if r.store.Proposals-before < 2 {
+		t.Errorf("the sweep took %d entries, want several", r.store.Proposals-before)
+	}
+	if n, err := r.d.Sweep(t.Context()); err != nil || n != 0 {
+		t.Errorf("a second sweep = %d, %v, want nothing left", n, err)
 	}
 }
 
@@ -229,6 +265,7 @@ func TestTokens(t *testing.T) {
 		"an unknown operation":     {User: "ci", Operations: []string{"nodes.erase"}},
 		"never without operations": {User: "ci", Never: true},
 		"too long":                 {User: "ci", Days: MaxTokenDays + 1},
+		"a negative lifetime":      {User: "ci", Days: -1},
 		"the unmatched pseudo-op":  {User: "ci", Operations: []string{"_unmatched"}},
 	} {
 		if _, _, err := r.d.CreateToken(t.Context(), spec, admin()); codeOf(err) != CodeInvalid {
@@ -272,6 +309,63 @@ func TestTokens(t *testing.T) {
 	}
 }
 
+// TestPrincipalExpires: a principal carries when its session or API token
+// ends, and nothing for a token that never does.
+func TestPrincipalExpires(t *testing.T) {
+	r := newRig(t)
+	uri, err := r.newUser(t, "ci", []Grant{{Role: RoleViewer, Scope: Global()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, _, ends, err := r.d.Login(t.Context(), "ci", "correct horse battery", r.code(secretOf(t, uri)), "10.0.0.3:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := r.d.AuthenticateSession(secret); err != nil || !p.Expires.Equal(ends) || !ends.Equal(r.clk.Now().Add(SessionLifetime)) {
+		t.Errorf("a session's principal ends at %s, %v, want %s", p.Expires, err, ends)
+	}
+	for name, tc := range map[string]struct {
+		spec TokenSpec
+		want time.Time
+	}{
+		"no lifetime given": {TokenSpec{User: "ci"}, r.clk.Now().Add(DefaultTokenDays * 24 * time.Hour)},
+		"the shortest":      {TokenSpec{User: "ci", Days: MinTokenDays}, r.clk.Now().Add(MinTokenDays * 24 * time.Hour)},
+		"the longest":       {TokenSpec{User: "ci", Days: MaxTokenDays}, r.clk.Now().Add(MaxTokenDays * 24 * time.Hour)},
+		"never, automation": {TokenSpec{User: "ci", Operations: []string{"replicas.delete"}, Never: true}, time.Time{}},
+	} {
+		tok, _, err := r.d.CreateToken(t.Context(), tc.spec, admin())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := r.d.AuthenticateBearer(tok); err != nil || !p.Expires.Equal(tc.want) {
+			t.Errorf("%s: the principal ends at %s, %v, want %s", name, p.Expires, err, tc.want)
+		}
+	}
+}
+
+// TestTokenWithoutGrants: the token of a user without bindings lists no
+// grants, as an empty array rather than null.
+func TestTokenWithoutGrants(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.newUser(t, "idle", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "idle"}, admin()); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.d.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"grants":[]`) || strings.Contains(string(b), "null") {
+		t.Errorf("the access state = %s", b)
+	}
+}
+
 // TestDeleteUser removes the account's bindings, tokens, sessions and
 // TOTP secret.
 func TestDeleteUser(t *testing.T) {
@@ -288,11 +382,14 @@ func TestDeleteUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := r.d.CreateSigningKey(t.Context(), "alice", sshKey(t), admin()); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.d.DeleteUser(t.Context(), "alice", admin()); err != nil {
 		t.Fatal(err)
 	}
 	v, _ := r.d.List()
-	if len(v.Users) != 0 || len(v.Bindings) != 0 || len(v.Tokens) != 0 {
+	if len(v.Users) != 0 || len(v.Bindings) != 0 || len(v.Tokens) != 0 || len(v.SigningKeys) != 0 {
 		t.Errorf("left behind %+v", v)
 	}
 	if _, err := r.d.AuthenticateSession(cookie); err == nil {
@@ -391,6 +488,42 @@ func TestRoles(t *testing.T) {
 	}
 }
 
+// TestAllowsIn: a global grant covers every Environment and Cluster, an
+// Environment's its Clusters, and a Cluster's neither its Environment nor
+// another Cluster.
+func TestAllowsIn(t *testing.T) {
+	global := Grant{Role: RoleViewer, Scope: Global()}
+	prod := Grant{Role: RoleOperator, Scope: Scope{Kind: ScopeEnvironment, Name: "prod"}}
+	eu := Grant{Role: RoleOperator, Scope: Scope{Kind: ScopeCluster, Name: "prod-eu"}}
+	for _, tc := range []struct {
+		name                       string
+		grant                      Grant
+		need, environment, cluster string
+		want                       bool
+	}{
+		{"global, a Cluster", global, RoleViewer, "prod", "prod-eu", true},
+		{"global, an Environment", global, RoleViewer, "prod", "", true},
+		{"global, another role", global, RoleOperator, "prod", "prod-eu", false},
+		{"an Environment's Cluster", prod, RoleOperator, "prod", "prod-eu", true},
+		{"the Environment", prod, RoleOperator, "prod", "", true},
+		{"an included role", prod, RoleViewer, "prod", "prod-us", true},
+		{"another Environment's Cluster", prod, RoleOperator, "staging", "staging-eu", false},
+		{"nothing named", prod, RoleOperator, "", "", false},
+		{"the Cluster", eu, RoleOperator, "prod", "prod-eu", true},
+		{"another Cluster", eu, RoleOperator, "prod", "prod-us", false},
+		{"the Cluster's Environment", eu, RoleOperator, "prod", "", false},
+	} {
+		p := Principal{Grants: []Grant{tc.grant}}
+		if got := p.AllowsIn(tc.need, tc.environment, tc.cluster); got != tc.want {
+			t.Errorf("%s: AllowsIn(%s, %q, %q) = %v, want %v", tc.name, tc.need, tc.environment, tc.cluster, got, tc.want)
+		}
+	}
+	p := Principal{Grants: []Grant{eu}}
+	if !p.AllowsAnywhere(RoleViewer) || p.AllowsAnywhere(RoleApprover) || (Principal{}).AllowsAnywhere(RoleViewer) {
+		t.Error("AllowsAnywhere does not follow the principal's grants")
+	}
+}
+
 // TestLoginFailuresReadAlike: a wrong password, a wrong code and a reused
 // code are the same failure, so the answer names no factor.
 func TestLoginFailuresReadAlike(t *testing.T) {
@@ -453,8 +586,28 @@ func TestNeverExpiringScope(t *testing.T) {
 	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: []string{"replicas.delete", "access.users.create"}, Never: true}, admin()); codeOf(err) != CodeInvalid {
 		t.Errorf("a never-expiring token for Access = %v, want %s", err, CodeInvalid)
 	}
-	if _, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: []string{"replicas.create", "replicas.delete"}, Never: true}, admin()); err != nil {
-		t.Errorf("the replacement Job's token = %v", err)
+	want := []string{"trust.get", "replicas.list", "replicas.create", "replicas.delete"}
+	if got := AutomationOperations(); !slices.Equal(got, want) {
+		t.Errorf("AutomationOperations = %v, want the replacement Job's %v", got, want)
+	}
+	job := []string{"replicas.list", "replicas.create", "replicas.delete"}
+	tok, _, err := r.d.CreateToken(t.Context(), TokenSpec{User: "job", Operations: job, Never: true}, admin())
+	if err != nil {
+		t.Fatalf("the replacement Job's token = %v", err)
+	}
+	p, err := r.d.AuthenticateBearer(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range job {
+		if !p.Admits(op) {
+			t.Errorf("the replacement Job's token does not admit %s", op)
+		}
+	}
+	for _, op := range []string{"replicas.transfer", "access.users.create", "audit.list"} {
+		if p.Admits(op) {
+			t.Errorf("the replacement Job's token admits %s", op)
+		}
 	}
 }
 

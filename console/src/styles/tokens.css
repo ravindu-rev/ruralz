@@ -1,0 +1,79 @@
+/*
+ * Copyright 2026 Revington
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The colors, sizes and fonts of Ruralz Console, for the light and the dark
+ * setting of the system. tokens.test.ts holds the contrast of every pair of
+ * colors that meet to WCAG 2.2 AA.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* What things stand on: the page, a surface on it, a header or hovered row. */
+  --page: #f4f5f7;
+  --surface: #ffffff;
+  --raised: #ebedf0;
+
+  /* Text, and text that matters less. */
+  --text: #1a1f25;
+  --muted: #535d69;
+
+  /* A line between things, and the edge of a control. */
+  --line: #d3d8de;
+  --edge: #78838f;
+
+  /* Links, the main action and the focus ring; text on the main action. */
+  --accent: #0b57a4;
+  --accent-strong: #08427d;
+  --on-accent: #ffffff;
+
+  /* States: text and edges, and the background of a message. */
+  --ok: #176b33;
+  --ok-back: #e6f4ea;
+  --warn: #7d4a00;
+  --warn-back: #fdf1dc;
+  --bad: #b01e14;
+  --bad-back: #fdebe9;
+  --info: #0b57a4;
+  --info-back: #e6f0fb;
+
+  --shade: rgb(15 20 26 / 45%);
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, sans-serif;
+  --code:
+    ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, "DejaVu Sans Mono", monospace;
+
+  /* The step that distances are multiples of, and the corner of a box. */
+  --step: 0.25rem;
+  --corner: 4px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #101317;
+    --surface: #181c21;
+    --raised: #232930;
+
+    --text: #e4e8ec;
+    --muted: #a3adb8;
+
+    --line: #343c45;
+    --edge: #7f8a96;
+
+    --accent: #74b4f7;
+    --accent-strong: #a3cdfa;
+    --on-accent: #0a1a2b;
+
+    --ok: #68cd86;
+    --ok-back: #14281b;
+    --warn: #e6b450;
+    --warn-back: #2d2310;
+    --bad: #ff938a;
+    --bad-back: #371a18;
+    --info: #74b4f7;
+    --info-back: #14263a;
+
+    --shade: rgb(0 0 0 / 60%);
+  }
+}

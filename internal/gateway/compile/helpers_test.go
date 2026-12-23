@@ -187,7 +187,7 @@ func (h *harness) mustCompile(res *pipeline.Result, prev *snapshot.Snapshot) *Co
 func (h *harness) rejects(res *pipeline.Result) []string {
 	h.t.Helper()
 	c, ds, err := h.compile(res, nil)
-	if err != nil || c != nil || len(ds) == 0 {
+	if (err != nil && !errors.Is(err, ErrTransient)) || c != nil || len(ds) == 0 {
 		h.t.Fatalf("Compile = %v, %v, %d findings; want findings alone", c, err, len(ds))
 	}
 	for _, d := range ds {

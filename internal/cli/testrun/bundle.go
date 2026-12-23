@@ -14,8 +14,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
+	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
-	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
@@ -44,10 +44,8 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 	if err != nil {
 		return command.NoResultf("build the configuration pipeline: %w", err)
 	}
-	if c.environments != "" {
-		if err := readEnvironments(ctx, p, c.environments); err != nil {
-			return err
-		}
+	if err := c.render.Load(ctx, p, restclient.Options{Stderr: sio.Stderr, Clock: lo.Clock}, c.render.Env); err != nil {
+		return err
 	}
 	if c.overrides != "" {
 		if err := launch.CheckOverrides(ctx, c.overrides); err != nil {
@@ -69,7 +67,7 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 	defer stopNotify(sigs)
 	sup := launch.NewSupervisor(ws, bin, lo, sigs, func(err error) { _ = errw.Line("ruralz test run: " + err.Error()) })
 	renderer := launch.NewRenderer(p, ws, launch.Request{
-		Source: c.bundle, Environments: c.environments, Environment: c.env,
+		Source: c.bundle, Environments: c.render.Source(c.render.Env), Environment: c.render.Env,
 		Variables: subst.Environ(sio.Environ), EphemeralPorts: true, Overrides: c.overrides,
 	})
 	err = c.launched(ctx, sio, launchParts{errw: errw, sup: sup, renderer: renderer, ws: ws, bin: bin, lo: lo}, files, out)
@@ -170,22 +168,6 @@ func checkSource(src string) error {
 	}
 	if !fi.IsDir() && !fi.Mode().IsRegular() {
 		return command.NoResultf("cannot read %s: neither a directory nor a regular file", src)
-	}
-	return nil
-}
-
-// readEnvironments reads the --environments file, refusing one that
-// cannot be read or declares no Environment, exit 2.
-func readEnvironments(ctx context.Context, p *pipeline.Pipeline, file string) error {
-	envs, err := p.ReadEnvironments(ctx, loader.Source{Path: file})
-	if err != nil {
-		if errors.Is(err, loader.ErrSource) {
-			return command.NoResultf("cannot read --environments %s: %w", file, err)
-		}
-		return err
-	}
-	if len(envs.FileOrder()) == 0 && !envs.Diagnostics().HasErrors() {
-		return command.NoResultf("no Environment in %s", file)
 	}
 	return nil
 }

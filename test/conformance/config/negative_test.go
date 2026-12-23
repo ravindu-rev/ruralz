@@ -193,10 +193,11 @@ func parseFixture(data []byte) (fixture, error) {
 // checkFixture checks a fixture's own files against the rules of the
 // suite and returns its problems: a directory negative/<code>-<slug>
 // naming the code; a registered offline code; a stage that raises it;
-// known binaries, the CLI's among them, only in-process paths for a code
-// reached through the stand-ins and never for another; ruralzd only
-// without an environments file, which a file-mode Node never reads; a
-// known source; and bundle/ as the only Bundle, with nothing else.
+// known binaries, ruralz and ruralz-control among them, which emit identical
+// diagnostics, only in-process paths for a code reached through the
+// stand-ins and never for another; ruralzd only without an environments
+// file, which a file-mode Node never reads; a known source; and bundle/ as
+// the only Bundle, with nothing else.
 func checkFixture(e *corpus.Entry, f fixture) []string {
 	var out []string
 	dir := path.Base(e.Name)
@@ -213,7 +214,11 @@ func checkFixture(e *corpus.Entry, f fixture) []string {
 	if len(f.stage) != 1 || !strings.Contains(stages, f.stage) {
 		out = append(out, fmt.Sprintf("stage %q does not raise %s (stages %s)", f.stage, f.code, stages))
 	}
-	cli := false
+	for _, b := range []string{binaryCLI, binaryControl} {
+		if !slices.Contains(f.binaries, b) && !slices.Contains(f.binaries, b+inProcessSuffix) {
+			out = append(out, fmt.Sprintf("every offline code is %s's: binaries names it", b))
+		}
+	}
 	for _, b := range f.binaries {
 		inProcess := strings.HasSuffix(b, inProcessSuffix)
 		switch {
@@ -224,13 +229,9 @@ func checkFixture(e *corpus.Entry, f fixture) []string {
 		case !usesStandIns(f.code) && inProcess:
 			out = append(out, fmt.Sprintf("%s needs no stand-in: name the binary %s", f.code, strings.TrimSuffix(b, inProcessSuffix)))
 		}
-		cli = cli || strings.TrimSuffix(b, inProcessSuffix) == binaryCLI
 		if strings.TrimSuffix(b, inProcessSuffix) == binaryNode && e.Environments != nil {
 			out = append(out, "ruralzd reads no environments file: a fixture it reports renders without one")
 		}
-	}
-	if !cli {
-		out = append(out, "every offline code is ruralz's: binaries names it")
 	}
 	if !slices.Contains(sources(), f.source) {
 		out = append(out, fmt.Sprintf("unknown source %q", f.source))
@@ -322,15 +323,8 @@ func TestGoldenNegative(t *testing.T) {
 				t.Error(p)
 			}
 			for _, p := range s.runners(t) {
-				if !runs(p, f.binaries) {
-					continue
-				}
-				o, err := p.validate(t.Context(), r)
-				if err != nil {
-					t.Fatalf("%s: %v", p.binary(), err)
-				}
-				if !bytes.Equal(o.text, ref.text) || !bytes.Equal(o.json, ref.json) {
-					t.Errorf("%s reports\n%s\nruralz reports\n%s", p.binary(), o.text, ref.text)
+				if runs(p, f.binaries) {
+					s.agree(t, p, r, ref)
 				}
 			}
 		})
@@ -524,11 +518,11 @@ func TestCheckFixture(t *testing.T) {
 		}
 		return e
 	}
-	ok := fixture{code: "RZ-CFG-005", stage: "F", binaries: []string{binaryCLI, binaryNode}, source: sourceBase}
+	ok := fixture{code: "RZ-CFG-005", stage: "F", binaries: []string{binaryCLI, binaryControl, binaryNode}, source: sourceBase}
 	if p := checkFixture(entry("negative/RZ-CFG-005-port", false), ok); len(p) > 0 {
 		t.Errorf("checkFixture(valid) = %q", p)
 	}
-	standIn := fixture{code: "RZ-CFG-030", stage: "D", binaries: []string{binaryCLI + inProcessSuffix}, source: sourceOverlay}
+	standIn := fixture{code: "RZ-CFG-030", stage: "D", binaries: []string{binaryCLI + inProcessSuffix, binaryControl + inProcessSuffix}, source: sourceOverlay}
 	if p := checkFixture(entry("negative/RZ-CFG-030-overlay", true), standIn); len(p) > 0 {
 		t.Errorf("checkFixture(stand-in) = %q", p)
 	}
@@ -547,7 +541,9 @@ func TestCheckFixture(t *testing.T) {
 		{"unknown binary", entry("negative/RZ-CFG-005-port", false), fixture{code: "RZ-CFG-005", stage: "F", binaries: []string{binaryCLI, "rz"}, source: sourceBase}, "unknown binary"},
 		{"stand-in by binary", entry("negative/RZ-CFG-025-x", false), fixture{code: "RZ-CFG-025", stage: "G", binaries: []string{binaryCLI}, source: sourceBase}, "in-process path"},
 		{"in-process without stand-in", entry("negative/RZ-CFG-005-port", false), fixture{code: "RZ-CFG-005", stage: "F", binaries: []string{binaryCLI + inProcessSuffix}, source: sourceBase}, "needs no stand-in"},
-		{"no CLI", entry("negative/RZ-CFG-005-port", false), fixture{code: "RZ-CFG-005", stage: "F", binaries: []string{binaryNode}, source: sourceBase}, "ruralz's"},
+		{"no CLI", entry("negative/RZ-CFG-005-port", false), fixture{code: "RZ-CFG-005", stage: "F", binaries: []string{binaryControl, binaryNode}, source: sourceBase}, "is ruralz's"},
+		{"no Ruralz Control", entry("negative/RZ-CFG-005-port", false), fixture{code: "RZ-CFG-005", stage: "F", binaries: []string{binaryCLI, binaryNode}, source: sourceBase}, "is ruralz-control's"},
+		{"no Ruralz Control with Environments", entry("negative/RZ-CFG-009-overlay", true), fixture{code: "RZ-CFG-009", stage: "C", binaries: []string{binaryCLI}, source: sourceEnvironments}, "is ruralz-control's"},
 		{"Node with Environments", entry("negative/RZ-CFG-005-port", true), ok, "environments file"},
 		{"source", entry("negative/RZ-CFG-005-port", false), fixture{code: "RZ-CFG-005", stage: "F", binaries: []string{binaryCLI}, source: "elsewhere"}, "unknown source"},
 		{"bundles", &corpus.Entry{Kind: corpus.Negative, Name: "negative/RZ-CFG-005-port"}, ok, "one Bundle"},

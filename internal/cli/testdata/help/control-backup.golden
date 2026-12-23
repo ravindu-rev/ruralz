@@ -1,0 +1,21 @@
+Usage: ruralz control backup [FLAGS]
+
+Snapshot the Control Store and Node revocation list.
+
+Takes a backup through POST /api/v1/backup: the Control Store at one
+index with every content object it references, which the leader
+encrypts with HPKE to every public key backup.recipientFiles[] names in
+its process configuration and signs with its online key. The command
+verifies the signature before it writes --output-file, as the private
+keys that decrypt backups stay offline. With --revocation-list-file it
+also writes the Node revocation list, revoked node.ids and certificate
+serials, which the online key signs too. An admin API token suffices;
+downloads are audited.
+
+Flags:
+  --ca-file PATH               Extra trust anchors for the REST API
+  --control URL                The REST API base, such as https://control.example:8090 (required)
+  --help                       Print this help
+  --output-file PATH           Where the backup goes (required)
+  --revocation-list-file PATH  Where the signed Node revocation list goes
+  --token-file PATH            The API token (required)

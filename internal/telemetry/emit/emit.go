@@ -279,6 +279,23 @@ const (
 	NumWriteKinds
 )
 
+// Plugin instance states, in catalog.PluginInstanceStates() order: idle,
+// busy.
+const (
+	PluginIdle = iota
+	PluginBusy
+	NumPluginStates
+)
+
+// Guest log results, in catalog.GuestLogResults() order: written,
+// truncated, dropped.
+const (
+	GuestLogWritten = iota
+	GuestLogTruncated
+	GuestLogDropped
+	NumGuestLogResults
+)
+
 // ListenerRequests counts ruralz_http_listener_requests_total.
 type ListenerRequests interface {
 	Inc(s Stripe, protocol int, status int, origin int)
@@ -321,6 +338,31 @@ type AuthDecisions interface {
 	Deny(s Stripe, code string)
 }
 
+// EventCounter counts ruralz_plugin_guest_events_total by the name the
+// guest gives.
+type EventCounter interface {
+	// Add adds n to name, whose series starts with its first Add; false
+	// when the Policy already counts its most names and name is none of
+	// them.
+	Add(s Stripe, name string, n uint64) bool
+}
+
+// PluginMetrics are a plugin Policy's handles of the ruralz_plugin_*
+// families. Instances and MemoryReserved are read, not recorded: the
+// Plugin host sets them from its pools before each collection.
+type PluginMetrics struct {
+	CallDuration [phase.Count]Histogram
+	CallOverhead [phase.Count]Histogram
+	PoolWait     Histogram
+	Failures     CodeCounter
+	Instances    [NumPluginStates]Gauge
+	GuestEvents  EventCounter
+	GuestLogs    [NumGuestLogResults]Counter
+	// MemoryReserved is the gauge of the Policy's Plugin, one for all the
+	// Policies that name it.
+	MemoryReserved Gauge
+}
+
 // PolicyMetrics are one Policy's handles. Families a Policy type never
 // records hold no-op handles.
 type PolicyMetrics struct {
@@ -335,6 +377,7 @@ type PolicyMetrics struct {
 	BucketEvictions   [NumBucketSegments]Counter
 	Quota             [NumQuotaResults]Counter
 	StoreSkipped      [NumSkipReasons]Counter
+	Plugin            PluginMetrics
 }
 
 // UpstreamAttempts counts ruralz_upstream_attempts_total.
@@ -431,8 +474,10 @@ type MirrorShape struct {
 
 // PolicyShape describes one Policy for admission.
 type PolicyShape struct {
-	Name    string
-	Type    string
+	Name string
+	Type string
+	// Plugin is the Plugin a plugin Policy runs, "" for every other type.
+	Plugin  string
 	Scopes  phase.ScopeSet
 	Phases  phase.Set
 	Codes   []string

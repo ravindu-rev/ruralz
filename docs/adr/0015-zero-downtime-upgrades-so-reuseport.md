@@ -40,7 +40,7 @@ Chosen option: "`SO_REUSEPORT` with CBPF steering, Drain and readiness gating", 
 | Readiness move | During the linger the holder closes idle admin connections and answers in-flight admin requests with `Connection: close`, so keep-alive health checkers reconnect to the new process and no probe sees the Drain's 503 | |
 | `net.ipv4.tcp_migrate_req` | Complements steering: handover hosts SHOULD set it, so closing migrates queued and in-progress handshakes | |
 | Shared Node-wide ceilings | The old process reports connections, in-flight units, buffered bytes, Plugin memory and RSS at acceptance and each second (target); the new one admits each ceiling minus that usage, under a soft memory limit (`debug.SetMemoryLimit`) of 90% of its cgroup's `memory.max` minus the old RSS (target), or `GOMEMLIMIT` minus the old RSS without a cgroup limit, restored once the old process is gone | |
-| Identity | At Drain start the old process sends a last `Heartbeat` with `draining`, closes its Control Stream and releases the file lock; the new one takes it, alone writes Last-Known-Good and, in Control mode, dials 8091, retrying `RZ-CP-002` while ready | |
+| Identity | At Drain start the old process sends a last `Heartbeat` with `draining`, closes its Control Stream and releases the file lock; the new one takes it, alone writes Last-Known-Good and, in Control mode, dials 8091 while ready, where its stream supersedes any the old process left ([ADR-0007](0007-control-stream-protocol.md)) | |
 | Drain | `/readyz` 503, stop accepting, then the K = 8 `http.Server` shards (target) of each client listener shut down one at a time across the 10 s window, each sending HTTP/2 GOAWAY on its connections, closing its idle HTTP/1.1 ones and giving its busy ones `Connection: close` on their next response, with jittered WebSocket 1001 and SSE ends. After SIGTERM: deadline 20 s after stop-accepting, exit within 30 s (target). After a handover: Drain from the linger's end, no accept window, deadline 20 s later, 23 s after steering (target) ([Drain timeline defaults](../operations/02-zero-downtime-upgrades-and-hot-reload.md#drain-timeline-defaults)) | WebSocket and SSE Planned (M3) |
 | QUIC | In-flight QUIC connections on UDP 8443 are lost and reconnect (OQ-system-overview-18) | Planned (M3) |
 | Kubernetes (T4) | preStop, Drain and a new Pod replace each Pod, `terminationGracePeriodSeconds` 45 s (target); the Cluster keeps serving, but this is no per-Node Zero-Downtime Upgrade | Planned (M2) |
@@ -67,7 +67,7 @@ sequenceDiagram
         Old->>K: close listeners after the 3 s linger
         Old->>CT: last Heartbeat with draining, stream closed
         Old-->>New: file lock released
-        New->>CT: dial 8091, retry RZ-CP-002 with backoff
+        New->>CT: dial 8091, superseding any old stream
         Old->>Old: Drain from the linger's end, GOAWAY, exit by the deadline
     end
 ```
@@ -75,11 +75,11 @@ sequenceDiagram
 ### Consequences
 
 - Good, because a refused new process, or one crashing before the holder closes its listeners, leaves the holder serving, and an N-1 binary beside N is a reverse handover (binary rollback).
+- Good, because the new process's Control Stream takes the place of the old one at once, so a handover lowers no `clusterNodeCount` and raises no derived per-Node ceiling; only restarts that outlast three heartbeats (target) need pacing ([Node count during upgrades](../operations/02-zero-downtime-upgrades-and-hot-reload.md#node-count-during-upgrades)).
 - Bad, because without `tcp_migrate_req` (Linux 5.14+, per network namespace) a handshake needing a second SYN-ACK retransmission can be reset (hypothesis).
 - Bad, because a new process crashing after the holder closes its listeners leaves the Node refusing connections until restarted, a Drain and restart.
 - Bad, because Node-local state such as token buckets restarts, admitting at most one extra ceiling per key (target) ([Stateless data plane](../architecture/11-scalability-and-distributed-state.md#stateless-data-plane)).
 - Bad, because the overlap needs about 0.6 GiB plus snapshots free (hypothesis) and State Store client limits covering both processes.
-- Bad, because a successor that a replica still holding the draining stream refuses with `RZ-CP-002` for more than three heartbeats (target) lowers `clusterNodeCount`, raising derived per-Node ceilings; derived-ceiling Clusters MUST pace upgrades ([Node count during upgrades](../operations/02-zero-downtime-upgrades-and-hot-reload.md#node-count-during-upgrades)).
 - Bad, because WebSocket, SSE and QUIC connections never migrate; clients reconnect over a 10 s jitter window (target).
 - Bad, because the in-place path is Linux-only and needs process-manager support such as a systemd unit.
 
@@ -115,5 +115,4 @@ sequenceDiagram
 
 - Owning document: [Zero-downtime upgrades and hot reload](../operations/02-zero-downtime-upgrades-and-hot-reload.md#in-place-handover), which owns the handover steps, Drain timeline, long-lived connections and rollback. See also [foundation pack section 7](../_meta/foundation-pack.md#7-technology-decisions-fixed-details-in-docsengineering01-tech-stack-and-librariesmd-and-adrs) and [SO_REUSEPORT and listeners](../architecture/11-scalability-and-distributed-state.md#so_reuseport-and-listeners), which rules out `SO_REUSEPORT` for scaling.
 - Related decisions: [ADR-0007](0007-control-stream-protocol.md) (Control Stream reconnect), [ADR-0009](0009-http-stack-net-http-quic-go.md) (`net/http` GOAWAY and QUIC loss) and [ADR-0016](0016-kubernetes-helm-and-crds.md) (Kubernetes packaging).
-- Open questions, neither blocking: OQ-zero-downtime-upgrades-and-hot-reload-5 and OQ-zero-downtime-upgrades-and-hot-reload-11.
 - Revisit when QUIC connection-ID steering is feasible (OQ-system-overview-18) or a measured handover failure rate justifies socket passing.

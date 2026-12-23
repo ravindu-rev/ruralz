@@ -92,9 +92,10 @@ type Config struct {
 	// Lock is released at the Drain's start; nil when the process holds
 	// no lock.
 	Lock Lock
-	// StopSource stops the configuration source at the Drain's start,
-	// without blocking: nothing activates afterwards and a pending
-	// Revision is dropped. nil without a source.
+	// StopSource stops the configuration source at the Drain's start:
+	// nothing activates afterwards and a pending Revision is dropped. It
+	// returns within a second, which the last Heartbeat of a Control-mode
+	// Node may take. nil without a source.
 	StopSource func()
 	// Connections returns the client connections open now
 	// (admission.ConnLimiter.Open): the deadline's record reports those

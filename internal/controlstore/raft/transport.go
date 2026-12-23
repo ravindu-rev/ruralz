@@ -27,6 +27,14 @@ import (
 // real time.
 const ioTimeout = 10 * time.Second
 
+// maxRPCsInFlight turns off raft's pipelined replication. Its reader of
+// responses returns at a rejected append or at a newer term, as every
+// leadership transfer brings, and its sender may then wait for that reader
+// forever: the follower gets no more entries, and a stop, which waits for
+// the replication to end, never finishes. A replica commits few enough
+// entries for one request at a time.
+const maxRPCsInFlight = 1
+
 // TLSSource supplies this replica's 8092 credentials, read at every
 // handshake so a renewed peer certificate applies to new connections.
 type TLSSource interface {
@@ -83,6 +91,9 @@ type transport struct {
 	clk       clock.Clock
 	rclk      clock.Clock
 	log       *slog.Logger
+	// connect opens the TCP connections dial makes, net.Dialer's own unless
+	// Config.Dial replaces it.
+	connect func(ctx context.Context, network, address string) (net.Conn, error)
 	// authz refuses a revoked server ID, and one neither a member nor
 	// pending once membership is known.
 	authz    func(controlstore.PeerIdentity) error
@@ -110,7 +121,8 @@ func newTransport(ln net.Listener, advertise string, src TLSSource, clk, rclk cl
 	ctx, cancel := context.WithCancel(context.Background())
 	return &transport{
 		ln: ln, advertise: advertise, src: src, clk: clk, rclk: rclk, log: log, authz: authz, handlers: handlers,
-		lim: newLimiters(rclk, PeerRate), ctx: ctx, cancel: cancel, raftCh: make(chan net.Conn),
+		connect: (&net.Dialer{}).DialContext,
+		lim:     newLimiters(rclk, PeerRate), ctx: ctx, cancel: cancel, raftCh: make(chan net.Conn),
 		conns: map[net.Conn]struct{}{}, heard: map[controlstore.ServerID]time.Time{},
 	}
 }
@@ -272,7 +284,11 @@ func (t *transport) dial(ctx context.Context, address string, class controlstore
 	if err != nil {
 		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: peer address %q: %w", address, err)
 	}
-	d := &tls.Dialer{Config: &tls.Config{
+	raw, err := t.connect(ctx, "tcp", address)
+	if err != nil {
+		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: dial %s: %w", address, err)
+	}
+	tc := tls.Client(raw, &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		MaxVersion: tls.VersionTLS13,
 		RootCAs:    t.src.PeerCAs(),
@@ -282,15 +298,10 @@ func (t *transport) dial(ctx context.Context, address string, class controlstore
 			return t.src.Certificate()
 		},
 		Time: t.clk.Now,
-	}}
-	c, err := d.DialContext(ctx, "tcp", address)
-	if err != nil {
+	})
+	if err := tc.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
 		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: dial %s: %w", address, err)
-	}
-	tc, ok := c.(*tls.Conn)
-	if !ok {
-		_ = c.Close()
-		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: dial %s: not a TLS connection", address)
 	}
 	cs := tc.ConnectionState()
 	fail := func(format string, args ...any) (*tls.Conn, controlstore.PeerIdentity, error) {

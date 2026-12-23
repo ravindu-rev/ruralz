@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/console"
+	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -41,43 +43,48 @@ const (
 // grpcUnimplemented is the gRPC status code UNIMPLEMENTED.
 const grpcUnimplemented = "12"
 
-// serveHTTP serves 8090, 8091 and 9902 on their bound listeners.
-func (r *replica) serveHTTP() error {
+// serveHTTP serves 8090, 8091 and 9902 on their bound listeners, and 9902
+// alone on a replica whose deployment is retired.
+func (r *replica) serveHTTP(retired bool) error {
 	newServer := func(h http.Handler, component string) *http.Server {
 		return &http.Server{
 			Handler: h, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
 			ErrorLog: slog.NewLogLogger(r.rt.ErrorLog(component), slog.LevelDebug),
 		}
 	}
-	// 8090: the REST API over TLS 1.3 (TB-6) with the server CA's
-	// certificate or the operator's.
-	r.api = newServer(r.rest, componentAPI)
+	// 8090: the REST API and Ruralz Console over TLS 1.3 (TB-6) with the
+	// server CA's certificate or the operator's.
+	api, err := withConsole(r.rest)
+	if err != nil {
+		return err
+	}
+	r.api = newServer(api, componentAPI)
 	r.api.TLSConfig = &tls.Config{
 		MinVersion:     tls.VersionTLS13,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.api.get() },
 	}
-	// 8091: the Control Stream arrives with its row; until then every RPC
-	// is UNIMPLEMENTED, over TLS 1.3 with the server CA's certificate and
-	// the Node CA verifying a client certificate when one is given.
-	r.stream = newServer(http.HandlerFunc(unimplemented), "stream")
+	// 8091: the services' paths over TLS 1.3 with the server CA's
+	// certificate and the Node CA verifying a client certificate when one
+	// is given, which a connection must not outlast; any other call is
+	// UNIMPLEMENTED.
+	r.stream = newServer(controlstream.RequireUnexpired(r.clk.Now, r.o.stream(r.streamMux())), componentStream)
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
-	r.stream.Protocols = protos
+	r.stream.Protocols, r.stream.HTTP2 = protos, controlstream.HTTP2()
 	r.stream.TLSConfig = &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
 			return &tls.Config{
 				MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2},
 				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.server.get() },
-				ClientAuth:     tls.VerifyClientCertIfGiven, ClientCAs: pool(&r.creds.nodePool), Time: r.clk.Now,
+				ClientAuth:     tls.VerifyClientCertIfGiven, ClientCAs: r.nodeCAs(), Time: r.clk.Now,
 			}, nil
 		},
 	}
 	r.admin = newServer(r.auth.Middleware(r.adminMux()), componentAdmin)
-	var adminTLS *tls.Config
 	if dir := r.s.admin.TLSDir; dir != "" {
 		var err error
-		if adminTLS, err = tlsconf.Admin(dir); err != nil {
+		if r.adminTLS, err = tlsconf.Admin(dir); err != nil {
 			return refuse("RURALZ_ADMIN_TLS_DIR: %w", err)
 		}
 	}
@@ -98,16 +105,39 @@ func (r *replica) serveHTTP() error {
 			}
 		})
 	}
-	serve(r.api, apiLn, true)
-	serve(r.stream, streamLn, true)
-	if adminTLS != nil {
-		r.admin.TLSConfig = adminTLS
+	if retired {
+		// Shutdown closes a listener only once Serve took it.
+		_, _ = apiLn.Close(), streamLn.Close()
+		r.endService(r.ctx)
+	} else {
+		serve(r.api, apiLn, true)
+		serve(r.stream, streamLn, true)
+	}
+	if r.adminTLS != nil {
+		// Serving completes the server's configuration, so it gets its own.
+		r.admin.TLSConfig = r.adminTLS.Clone()
 		serve(r.admin, adminLn, true)
 	} else {
 		serve(r.admin, adminLn, false)
 	}
-	r.bound.Store(true)
+	r.bound.Store(!retired)
 	return nil
+}
+
+// withConsole serves Ruralz Console's files under /console, which anyone
+// may read, and api, which authorizes every request, on every other path.
+func withConsole(api http.Handler) (http.Handler, error) {
+	files, err := console.New()
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if console.Serves(r.URL.Path) {
+			files.ServeHTTP(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}), nil
 }
 
 // unimplemented answers every gRPC call with UNIMPLEMENTED, trailers
@@ -115,7 +145,7 @@ func (r *replica) serveHTTP() error {
 func unimplemented(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/grpc")
 	w.Header().Set("Grpc-Status", grpcUnimplemented)
-	w.Header().Set("Grpc-Message", "the Control Stream is not in this build")
+	w.Header().Set("Grpc-Message", "unknown service")
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -135,10 +165,10 @@ func (r *replica) adminMux() http.Handler {
 	return mux
 }
 
-// readyz answers 200 once the Control Store loaded, 8090 and 8091 are
-// bound and the replica neither drains nor halted; never because of a
-// lost quorum or staleness.
-func (r *replica) readyz(w http.ResponseWriter, req *http.Request) {
+// readiness is the replica's /readyz state: ready once the Control Store
+// loaded, 8090 and 8091 are bound and the replica neither drains nor
+// halted; never not ready because of a lost quorum or staleness.
+func (r *replica) readiness() adminapi.Readyz {
 	var reasons []adminapi.ReadyReason
 	select {
 	case <-r.store.Ready():
@@ -149,15 +179,26 @@ func (r *replica) readyz(w http.ResponseWriter, req *http.Request) {
 		reasons = append(reasons, adminapi.ReadyReason{Reason: reasonHalted, Detail: err.Error()})
 	}
 	if !r.bound.Load() {
-		reasons = append(reasons, adminapi.ReadyReason{Reason: adminapi.ReasonListenersUnbound})
+		unbound := adminapi.ReadyReason{Reason: adminapi.ReasonListenersUnbound}
+		if r.retirement.over.Load() {
+			unbound.Detail = detailRetired
+		}
+		reasons = append(reasons, unbound)
 	}
 	if r.draining.Load() {
 		reasons = append(reasons, adminapi.ReadyReason{Reason: adminapi.ReasonDraining})
 	}
-	body := adminapi.Readyz{Status: "ready"}
-	code := http.StatusOK
 	if len(reasons) > 0 {
-		body, code = adminapi.Readyz{Status: "not_ready", Reasons: reasons}, http.StatusServiceUnavailable
+		return adminapi.Readyz{Status: "not_ready", Reasons: reasons}
+	}
+	return adminapi.Readyz{Status: "ready"}
+}
+
+// readyz answers the readiness, 200 when ready and 503 when not.
+func (r *replica) readyz(w http.ResponseWriter, req *http.Request) {
+	body, code := r.readiness(), http.StatusOK
+	if len(body.Reasons) > 0 {
+		code = http.StatusServiceUnavailable
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

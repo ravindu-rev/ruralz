@@ -25,8 +25,9 @@ func TestSBOMMerge(t *testing.T) {
 	plan := m.Images[0]
 	path := filepath.Join(fx.out, plan.SBOM)
 	first := readBack(t, path)
-	if _, err := runSBOM(sbomOptions{manifest: filepath.Join(fx.out, manifestName), scans: fx.writeScans(t, m)}); err != nil {
-		t.Fatal(err)
+	names, err := runSBOM(sbomOptions{manifest: filepath.Join(fx.out, manifestName), scans: fx.writeScans(t, m)})
+	if err != nil || strings.Join(names, " ") != "ruralzd_0.1.0_image.cdx.json ruralz-control_0.1.0_image.cdx.json" {
+		t.Fatalf("runSBOM = %q, %v, want one SBOM per image", names, err)
 	}
 	if again := readBack(t, path); !bytes.Equal(first, again) {
 		t.Error("merging the same scans twice gives different documents")
@@ -106,40 +107,45 @@ func TestSBOMMerge(t *testing.T) {
 	}
 }
 
-// TestSBOMFindings: a manifest without an image, a missing scan, a scan of
-// another image and a scan that is not CycloneDX 1.7 JSON are findings, and
-// no image SBOM is written.
+// TestSBOMFindings: a manifest without the images, a missing scan, a scan
+// of another image and a scan that is not CycloneDX 1.7 JSON are findings,
+// and no image SBOM is written, that of the other image included.
 func TestSBOMFindings(t *testing.T) {
 	cases := []struct {
 		name   string
 		change func(t *testing.T, fx *fixture, m *manifest, scans string)
 		want   string
 	}{
-		{"no image", func(t *testing.T, fx *fixture, _ *manifest, _ string) {
+		{"no images", func(t *testing.T, fx *fixture, _ *manifest, _ string) {
 			rewriteManifest(t, fx, func(m *manifest) { m.Images = images(m.Version) })
-		}, "records no image, so there is no image SBOM to write"},
+		}, "records no images, so there is no image SBOM to write"},
+		{"one image without its platforms", func(t *testing.T, fx *fixture, _ *manifest, _ string) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Images[1] = images(m.Version)[1] })
+		}, "lists no platform manifest of the image ghcr.io/ravindu-rev/ruralz-control"},
 		{"SBOM name", func(t *testing.T, fx *fixture, _ *manifest, _ string) {
 			rewriteManifest(t, fx, func(m *manifest) { m.Images[0].SBOM = "../image.cdx.json" })
 		}, `names the image SBOM "../image.cdx.json", want "ruralzd_0.1.0_image.cdx.json"`},
 		{"missing scan", func(_ *testing.T, _ *fixture, _ *manifest, scans string) {
-			_ = os.Remove(filepath.Join(scans, "linux_arm64.cdx.json"))
-		}, "no scan of the linux/arm64 image: Syft writes linux_arm64.cdx.json"},
+			_ = os.Remove(filepath.Join(scans, "ruralz-control", "linux_arm64.cdx.json"))
+		}, "ruralz-control: no scan of the linux/arm64 image: Syft writes linux_arm64.cdx.json"},
 		{"scan of another image", func(t *testing.T, _ *fixture, m *manifest, scans string) {
-			writeFile(t, filepath.Join(scans, "linux_amd64.cdx.json"), string(fakeScan(t, m.Images[0].Manifests[1].Digest, nil)))
-		}, "the linux/amd64 scan is of \"" + "sha256:"},
+			writeFile(t, filepath.Join(scans, "ruralzd", "linux_amd64.cdx.json"), string(fakeScan(t, m.Images[0].Manifests[1].Digest, nil)))
+		}, "ruralzd: the linux/amd64 scan is of \"" + "sha256:"},
 		{"scan version", func(t *testing.T, _ *fixture, m *manifest, scans string) {
 			doc := strings.Replace(string(fakeScan(t, m.Images[0].Manifests[0].Digest, nil)), `"specVersion":"1.7"`, `"specVersion":"1.6"`, 1)
-			writeFile(t, filepath.Join(scans, "linux_amd64.cdx.json"), doc)
+			writeFile(t, filepath.Join(scans, "ruralzd", "linux_amd64.cdx.json"), doc)
 		}, "the linux/amd64 scan is CycloneDX 1.6, want CycloneDX 1.7"},
 		{"scan not JSON", func(t *testing.T, _ *fixture, _ *manifest, scans string) {
-			writeFile(t, filepath.Join(scans, "linux_amd64.cdx.json"), "<bom/>")
+			writeFile(t, filepath.Join(scans, "ruralzd", "linux_amd64.cdx.json"), "<bom/>")
 		}, "scan linux_amd64.cdx.json is not a CycloneDX JSON document"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			fx := newFixture(t, "0.1.0")
 			m := fx.release(t)
-			_ = os.Remove(filepath.Join(fx.out, m.Images[0].SBOM))
+			for _, img := range m.Images {
+				_ = os.Remove(filepath.Join(fx.out, img.SBOM))
+			}
 			scans := fx.writeScans(t, m)
 			c.change(t, fx, m, scans)
 			_, err := runSBOM(sbomOptions{manifest: filepath.Join(fx.out, manifestName), scans: scans})
@@ -147,8 +153,10 @@ func TestSBOMFindings(t *testing.T) {
 			if !errors.As(err, &fe) || !hasFinding(fe.findings, c.want) {
 				t.Errorf("runSBOM = %v, want a finding %q", err, c.want)
 			}
-			if _, err := os.Stat(filepath.Join(fx.out, m.Images[0].SBOM)); !os.IsNotExist(err) {
-				t.Error("an image SBOM was written despite findings")
+			for _, img := range m.Images {
+				if _, err := os.Stat(filepath.Join(fx.out, img.SBOM)); !os.IsNotExist(err) {
+					t.Errorf("the image SBOM %s was written despite findings", img.SBOM)
+				}
 			}
 		})
 	}

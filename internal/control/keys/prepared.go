@@ -5,10 +5,6 @@ package keys
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,23 +30,11 @@ func PrepareOnlineKey(kek *KEK, now time.Time) (PreparedKey, error) {
 	if kek == nil {
 		return PreparedKey{}, errors.New("keys: no key-encryption key")
 	}
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return PreparedKey{}, fmt.Errorf("keys: generate the online key: %w", err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return PreparedKey{}, fmt.Errorf("keys: encode the online key: %w", err)
-	}
-	ok, err := signed.NewOnlineKey(&priv.PublicKey)
+	rec, _, err := newOnlineKey(kek, now)
 	if err != nil {
 		return PreparedKey{}, err
 	}
-	wrapped, err := kek.seal(purposeOnline, ok.KeyID, der)
-	if err != nil {
-		return PreparedKey{}, err
-	}
-	return PreparedKey{rec: onlineRecord{KeyID: ok.KeyID, PublicKey: ok.PublicKey, Wrapped: wrapped, KEK: kek.ID(), Created: now.UTC()}}, nil
+	return PreparedKey{rec: rec}, nil
 }
 
 // ParsePreparedKey reads a prepared key's JSON form strictly.
@@ -75,9 +59,7 @@ func ParsePreparedKey(b []byte) (PreparedKey, error) {
 func (p PreparedKey) MarshalJSON() ([]byte, error) { return json.Marshal(p.rec) }
 
 // Online returns the key's public half, as an anchor set lists it.
-func (p PreparedKey) Online() signed.OnlineKey {
-	return signed.OnlineKey{KeyID: p.rec.KeyID, PublicKey: p.rec.PublicKey}
-}
+func (p PreparedKey) Online() signed.OnlineKey { return p.rec.public() }
 
 // Check unwraps the key with kek, or previous when it wrapped the key,
 // and checks it is the key its ID names: a restore under another

@@ -4,6 +4,7 @@
 package redis
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,6 +133,31 @@ func TestStoreBudgetPerReading(t *testing.T) {
 	f.readingOf(1_000_000_001, time.Second)
 	if !f.d.AdmitStoreBytes(cacheKey(), 1) {
 		t.Fatal("the next reading did not refill the budget")
+	}
+}
+
+// TestStoreBudgetFollowsTheNodeCount checks rule 3 with a published Node
+// count: N_c is the count at each reading, and 1,000 for a published 0.
+func TestStoreBudgetFollowsTheNodeCount(t *testing.T) {
+	const maxMem = 10_000_000_000 // 2% per 10 s = 200,000,000 bytes
+	var nodes atomic.Int64
+	nodes.Store(100)
+	f := newFixture(t, fixtureOptions{
+		nodeCount: nodes.Load, fake: fakeOptions{info: memInfo(1_000_000_000, maxMem, noEviction)},
+	})
+	f.ready()
+	f.readingOf(1_000_000_000, 0)
+	if m := f.mem(); m.budget != 2_000_000 {
+		t.Fatalf("budget %d with 100 Nodes, want 2,000,000 bytes per reading", m.budget)
+	}
+	for i, tc := range []struct{ nodes, want int64 }{{400, 500_000}, {0, 200_000}, {50, 4_000_000}} {
+		nodes.Store(tc.nodes)
+		used := int64(1_000_000_001 + i)
+		f.srv.setInfo(memInfo(used, maxMem, noEviction))
+		f.readingOf(used, time.Second)
+		if m := f.mem(); m.budget != tc.want {
+			t.Fatalf("budget %d with a published count of %d, want %d", m.budget, tc.nodes, tc.want)
+		}
 	}
 }
 

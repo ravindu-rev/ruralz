@@ -20,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -35,6 +36,17 @@ type Source interface {
 	Fetch(ctx context.Context, image string, digest revision.Digest) ([]byte, error)
 }
 
+// Truster is implemented by a Source whose Plugin trust policy can change
+// while the Node runs, as each anchor set changes a Control-mode Node's:
+// Trusted returns nil when the artifact Fetch returned for digest passes
+// the policy in force, and otherwise fails as Fetch does. The Engine asks
+// at each activation that uses a Plugin it already loaded, so a publisher
+// the policy no longer trusts is refused at the next activation
+// (docs/architecture/08-security-and-identity.md "Revocation").
+type Truster interface {
+	Trusted(ctx context.Context, image string, digest revision.Digest) error
+}
+
 // Options configure an Engine. Every field may be left zero.
 type Options struct {
 	// Clock times calls, waits, breakers and limiters; nil uses
@@ -43,7 +55,8 @@ type Options struct {
 	// Logger receives guest logs and the host's own; nil discards them.
 	Logger *slog.Logger
 	// Status receives the degraded reasons plugin_pool_degraded,
-	// plugin_parked_bound_low and plugin_memlimit; nil reports none.
+	// plugin_parked_bound_low, plugin_memlimit and
+	// plugin_compiler_missing; nil reports none.
 	Status emit.NodeStatus
 	// Rand is the host random source of random_bytes, random_get and key
 	// signing; nil uses crypto/rand.
@@ -58,7 +71,16 @@ type Options struct {
 	// Measure returns the native code a compile mapped, for the measured
 	// overrun check; nil measures on Linux and nowhere else.
 	Measure func() (int64, bool)
+
+	// compiler reports whether wazero's compiler runs here; nil asks
+	// compilerSupported.
+	compiler func() bool
+	// compileIn compiles an artifact in a runtime; nil asks the runtime.
+	compileIn compileFunc
 }
+
+// compileFunc compiles an artifact in a runtime.
+type compileFunc func(ctx context.Context, rt wazero.Runtime, bin []byte) (wazero.CompiledModule, error)
 
 // Engine is the Node's Plugin host: the wazero runtimes and compiled code
 // of every Plugin artifact a live snapshot holds, the instance pools, the
@@ -76,7 +98,9 @@ type Engine struct {
 	source  Source
 	memLim  func() int64
 	measure func() (int64, bool)
-	started time.Time
+	// compileIn compiles an artifact in its digest's runtime.
+	compileIn compileFunc
+	started   time.Time
 	// supported is false when wazero's compiler does not run here: no
 	// Plugin activates.
 	supported bool
@@ -103,13 +127,19 @@ type Engine struct {
 	checksMu   sync.Mutex
 	checks     map[[32]byte]*configCheck
 	checkOrder [][32]byte
+
+	// published are the gauges the last PublishMetrics set.
+	publishMu sync.Mutex
+	published []emit.Gauge
 }
 
-// NewEngine returns an Engine; its pool manager starts with Run.
+// NewEngine returns an Engine; its pool manager starts with Run. On a
+// platform without wazero's compiler it reports plugin_compiler_missing
+// and activates no Plugin (docs/adr/0004-wasm-runtime-wazero.md).
 func NewEngine(o Options) *Engine {
 	e := &Engine{
 		clk: o.Clock, log: o.Logger, status: o.Status, rand: o.Rand, procs: o.Procs, source: o.Source,
-		memLim: o.MemLimit, measure: o.Measure,
+		memLim: o.MemLimit, measure: o.Measure, compileIn: o.compileIn,
 		digests: map[revision.Digest]*digestEntry{},
 		pools:   map[poolKey]*pool{},
 		checks:  map[[32]byte]*configCheck{},
@@ -134,8 +164,19 @@ func NewEngine(o Options) *Engine {
 	if e.measure == nil {
 		e.measure = measureCode
 	}
+	if e.compileIn == nil {
+		e.compileIn = func(ctx context.Context, rt wazero.Runtime, bin []byte) (wazero.CompiledModule, error) {
+			return rt.CompileModule(ctx, bin)
+		}
+	}
 	e.started = e.clk.Now()
-	e.supported = compilerSupported()
+	if o.compiler == nil {
+		o.compiler = compilerSupported
+	}
+	e.supported = o.compiler()
+	if e.status != nil && !e.supported {
+		e.status.SetDegraded(catalog.ReasonPluginCompilerMissing, "pluginhost", true)
+	}
 	// The work queue holds every pool at most once (pool.queued), and a
 	// Node holds few pools; its capacity only bounds a burst.
 	e.work = make(chan *pool, 4096)
@@ -155,8 +196,8 @@ func (e *Engine) managerWorkers() int { return max(1, e.procs/2) }
 // GOMAXPROCS/4).
 func (e *Engine) compileWorkers() int { return max(1, e.procs/4) }
 
-// Run serves the pool manager until ctx is done, then closes every pool
-// and runtime, and returns once its workers exited.
+// Run serves the pool manager until ctx is done, and returns once its
+// workers exited and every pool closed.
 func (e *Engine) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for range e.managerWorkers() {
@@ -221,10 +262,16 @@ type digestEntry struct {
 	cache  wazero.CompilationCache
 	// rt is the digest's runtime once a compile succeeded.
 	rt *runtimeEntry
-	// refs counts the pools holding the digest.
+	// refs counts what keeps the digest's runtime and cache open, because it
+	// works in them: the Builds and checks that looked the digest up, its
+	// pools, their fills and the compiles that were abandoned. The last to
+	// let go closes both, and nothing else does: wazero panics on a compile
+	// that ends in a closed cache.
 	refs int
-	// accounted is the digest's accounted compiled code.
+	// accounted is the digest's accounted compiled code, and counted reports
+	// that the Node's compiled code holds it, from its first pool on.
 	accounted int64
+	counted   bool
 	// ready closes once the first compile ended, with err its failure.
 	ready chan struct{}
 	err   error
@@ -321,7 +368,7 @@ func (e *Engine) compileOnce(ctx context.Context, d *digestEntry) (*runtimeEntry
 	}
 	done := make(chan result, 1)
 	go func() {
-		cm, err := rt.CompileModule(cctx, d.bin)
+		cm, err := e.compileIn(cctx, rt, d.bin)
 		done <- result{cm, err}
 	}()
 	timer := e.clk.NewTimer(coldCompileTimeout)
@@ -354,12 +401,14 @@ func (e *Engine) compileOnce(ctx context.Context, d *digestEntry) (*runtimeEntry
 	e.mu.Unlock()
 	keepSlot := !abandon
 	held = !keepSlot
+	e.hold(d) // the caller lets go of the digest before the compile ends
 	go func() {
 		r := <-done
 		if r.cm != nil {
 			_ = r.cm.Close(bg)
 		}
 		_ = rt.Close(bg)
+		e.drop(bg, d)
 		if keepSlot {
 			<-e.compile
 			return
@@ -382,25 +431,17 @@ func clip(s string) string {
 	return s[:limit] + "…"
 }
 
-// closeAll closes every pool and runtime at shutdown.
+// closeAll closes every pool at shutdown, whether or not its Filters did,
+// and with the pools the runtimes nothing works in any more.
 func (e *Engine) closeAll(ctx context.Context) {
 	e.mu.Lock()
-	pools := make([]*pool, 0, len(e.pools))
-	for _, p := range e.pools {
-		pools = append(pools, p)
-	}
+	pools := e.pools
+	e.pools = map[poolKey]*pool{}
 	e.mu.Unlock()
 	for _, p := range pools {
 		p.closeInstances(ctx)
+		e.letGo(ctx, p)
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for k, d := range e.digests {
-		d.close(ctx)
-		delete(e.digests, k)
-	}
-	e.pools = map[poolKey]*pool{}
-	e.code = 0
 }
 
 // close closes the digest's runtime and cache, whether or not ctx is

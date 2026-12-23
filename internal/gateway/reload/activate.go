@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -58,6 +59,14 @@ type candidate struct {
 	// activates and written to lkg/sequence.json before its candidate;
 	// nil for a watched directory and without OCI signatures.
 	seqMark *lkg.Mark
+	// delivery is what the Control Stream delivered, nil for any other
+	// Revision, and answered is set once its Done was called. record holds
+	// the signed objects of a Revision Ruralz Control assigned, without a
+	// promotion, and assignment is the content of its assignment.
+	delivery   *source.Delivery
+	answered   bool
+	record     *lkg.Record
+	assignment signed.Assignment
 }
 
 // candidateOf returns the candidate of a source load that holds a
@@ -186,6 +195,9 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	if l.cfg.Meter != nil && snap.Metrics != nil {
 		snap.Binding = l.cfg.Meter.Bind(snap.Metrics)
 	}
+	if l.cfg.Control != nil {
+		snap.Rollout = l.cfg.Control.Rollouts.Handle(c.assignment.RolloutID)
+	}
 	_, perr := l.cfg.Holder.Publish(snap)
 	if perr != nil {
 		l.mu.Unlock()
@@ -204,13 +216,14 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	if c.seqMark != nil {
 		l.cfg.LKG.Hold(*c.seqMark)
 	}
-	if l.next != nil && l.next.digest == c.digest {
+	if l.next != nil && l.next.digest == c.digest && l.next.delivery == nil {
 		l.next = nil
 	}
 	if deferred {
 		l.held = sws
 	}
-	l.setLKGBootLocked(c.origin == OriginLastKnownGood)
+	l.servedLocked(c, snap.Rollout)
+	l.setLKGBootLocked(c.origin == OriginLastKnownGood && !l.answered)
 	l.setHeaderLimitCappedLocked(snap.Gateway.Limits.HeaderLimitCapped)
 	l.mu.Unlock()
 	cmp.Activate()
@@ -232,6 +245,10 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	l.syncStatus(ctx)
 
 	l.recordActivation(ctx, c, prev, start, compiled, swapped, cmp)
+	// Step 5: the Ack, which means active, not durable.
+	l.mu.Lock()
+	c.answerLocked(source.Outcome{Active: true})
+	l.mu.Unlock()
 	// Step 6: the candidate, which file mode promotes to Last-Known-Good.
 	l.writeLKG(ctx)
 	return true
@@ -250,7 +267,7 @@ func (l *Loader) failed(ctx, actx context.Context, c *candidate, ds diag.List, e
 		return
 	case len(ds) > 0:
 		r = findingsRejection(c.digest, ds)
-		r.unavailable = errors.Is(err, compile.ErrArtifactsUnavailable)
+		r.passing = errors.Is(err, compile.ErrTransient)
 	case errors.Is(cause, errDeadline):
 		r = deadlineRejection(c.digest, l.deadline)
 	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
@@ -337,6 +354,9 @@ func (l *Loader) recordActivation(ctx context.Context, c *candidate, prev revisi
 		catalog.KeyRevision, c.digest.Short(), "digest", c.digest.String(), "origin", c.origin.String(),
 		"routes", c.routes(), "duration", (c.spent + swapped.Sub(start)).String(),
 	}
+	if id := c.assignment.RolloutID; id != "" {
+		attrs = append(attrs, "rollout", id)
+	}
 	if !prev.Digest.IsZero() {
 		attrs = append(attrs, "previous", prev.Digest.Short())
 	}
@@ -372,8 +392,9 @@ func (l *Loader) recordActivation(ctx context.Context, c *candidate, prev revisi
 }
 
 // setLKGBootLocked raises lkg_boot while the active Revision is
-// Last-Known-Good and clears it once a source Revision activates or a
-// source load renders the active Revision.
+// Last-Known-Good and clears it once a source Revision activates, a source
+// load renders the active Revision or, in Control mode, Ruralz Control
+// answers on the Control Stream.
 func (l *Loader) setLKGBootLocked(on bool) {
 	if l.lkgBoot == on {
 		return
@@ -428,6 +449,9 @@ func (l *Loader) lock() *nodedir.Lock {
 // yet: a failed write to retry, or a handover successor that took the
 // lock.
 func (l *Loader) lkgOwedLocked() bool {
+	if l.cfg.Control != nil {
+		return l.deliveryOwedLocked()
+	}
 	d := l.active.Digest
 	return !d.IsZero() && (l.lkgCandidate != d || l.lkgPointer != d || (l.seqMark != nil && !l.seqWritten))
 }
@@ -443,6 +467,10 @@ func (l *Loader) lkgOwedLocked() bool {
 // until it is held.
 func (l *Loader) writeLKG(ctx context.Context) {
 	lock := l.lock()
+	if l.cfg.Control != nil && lock != nil {
+		l.writeDelivered(ctx, lock)
+		return
+	}
 	l.mu.Lock()
 	rev, stopped, mark, markDone := l.active, l.stopped, l.seqMark, l.seqWritten
 	l.mu.Unlock()
@@ -462,21 +490,30 @@ func (l *Loader) writeLKG(ctx context.Context) {
 	if err == nil {
 		err = l.cfg.LKG.Write(lock, rev, true)
 	}
+	l.wroteLKG(ctx, rev.Digest, err, func() {
+		l.lkgCandidate, l.lkgPointer = rev.Digest, rev.Digest
+		l.metrics.RevisionInfo("lkg", rev.Digest.Short())
+	})
+}
+
+// wroteLKG records how a write of d under lkg/ ended: done runs under
+// Loader.mu after one that succeeded, and a failed one is due again after
+// lkg.RetryDelay.
+func (l *Loader) wroteLKG(ctx context.Context, d revision.Digest, err error, done func()) {
 	now := l.clk.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch {
 	case err == nil:
-		l.lkgCandidate, l.lkgPointer = rev.Digest, rev.Digest
+		done()
 		l.lkgFailures, l.lkgDue = 0, time.Time{}
-		l.metrics.RevisionInfo("lkg", rev.Digest.Short())
-		l.log.DebugContext(ctx, "Last-Known-Good written", catalog.KeyRevision, rev.Digest.Short())
+		l.log.DebugContext(ctx, "Last-Known-Good written", catalog.KeyRevision, d.Short())
 	case errors.Is(err, lkg.ErrNotHolder), errors.Is(err, nodedir.ErrReleased):
 	default:
 		l.lkgFailures++
 		wait := lkg.RetryDelay(l.lkgFailures)
 		l.lkgDue = now.Add(wait)
-		l.log.WarnContext(ctx, "Last-Known-Good write failed", catalog.KeyRevision, rev.Digest.Short(),
+		l.log.WarnContext(ctx, "Last-Known-Good write failed", catalog.KeyRevision, d.Short(),
 			catalog.KeyError, err.Error(), catalog.KeyReason, catalog.ReasonLKGWriteFailed.String(), "retry_in", wait.String())
 	}
 }
@@ -488,16 +525,22 @@ func (l *Loader) initPointers(ctx context.Context) {
 	if err != nil {
 		l.log.WarnContext(ctx, "Last-Known-Good pointers unreadable", catalog.KeyError, err.Error())
 	}
+	var candRecord, lastRecord *lkg.Record
+	if l.cfg.Control != nil {
+		candRecord, lastRecord = l.cfg.LKG.Records()
+	}
 	l.mu.Lock()
 	l.lkgCandidate, l.lkgPointer = cand, last
+	l.candidateRecord, l.lkgRecord = candRecord, lastRecord
+	if l.promotion == nil && lastRecord != nil && lastRecord.Promotion != nil {
+		l.promoted, l.promotion = last, lastRecord.Promotion
+	}
 	l.mu.Unlock()
 	if !last.IsZero() {
 		l.metrics.RevisionInfo("lkg", last.Short())
 	}
 }
 
-// gatewayOf returns the Gateway resource of c's Revision, the resource an
-// activation-wide finding names: a listener or the admin port.
 // markRefusal refuses, with RZ-CFG-033, a candidate whose OCI sequence
 // the mark the Node holds no longer admits: a pull bound against an
 // older mark while another Revision activated
@@ -525,6 +568,8 @@ func (l *Loader) markRefusal(c *candidate) (rejection, bool) {
 	}}), true
 }
 
+// gatewayOf returns the Gateway resource of c's Revision, the resource an
+// activation-wide finding names: a listener or the admin port.
 func gatewayOf(c *candidate) *diag.ResourceID {
 	if c == nil || c.res == nil || c.res.Validated == nil || c.res.Validated.Bundle == nil {
 		return nil

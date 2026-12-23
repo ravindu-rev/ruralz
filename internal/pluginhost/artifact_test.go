@@ -40,17 +40,26 @@ func TestCheckArtifact(t *testing.T) {
 		spec *v1alpha1.PluginSpec
 		code string
 		msg  string
+		// transient is set for a failure another release does not reproduce.
+		transient bool
 	}{
 		{name: "a guest that matches its spec", bin: continueGuest("log"), spec: headersSpec(v1alpha1.CapabilityLogWrite)},
 		{name: "a malformed binary is a compile error", bin: []byte("\x00asm\x01\x00\x00\x00\x01\xff"), spec: headersSpec(), code: CodeCompile},
 		{name: "not WebAssembly", bin: []byte("hello"), spec: headersSpec(), code: CodeCompile},
 		{name: "an import beyond the granted Capabilities", bin: continueGuest("log", "request_header_get"), spec: headersSpec(v1alpha1.CapabilityLogWrite), code: CodeCapability, msg: "request.headers.read"},
-		{name: "an import the host does not implement", bin: func() []byte {
+		{name: "a Host Function of a later ABI level", bin: func() []byte {
 			g := ht.NewGuest()
 			g.M.ImportFunc(ht.ABIModule, "http_call", ht.Sig(ht.Params(ht.I32), ht.I32))
 			g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
 			return g.Encode()
-		}(), spec: headersSpec(), code: CodeArtifact, msg: "ruralz.plugin.v1.http_call"},
+		}(), spec: headersSpec(), code: CodeArtifact, msg: "later ABI level than this release serves: it imports ruralz.plugin.v1.http_call", transient: true},
+		{name: "a Host Function of a later ABI level beside an import of another module", bin: func() []byte {
+			g := ht.NewGuest()
+			g.M.ImportFunc("env", "abort", ht.Sig(nil))
+			g.M.ImportFunc(ht.ABIModule, "http_call", ht.Sig(ht.Params(ht.I32), ht.I32))
+			g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+			return g.Encode()
+		}(), spec: headersSpec(), code: CodeArtifact, msg: "does not implement: env.abort, ruralz.plugin.v1.http_call"},
 		{name: "an import of another module", bin: func() []byte {
 			g := ht.NewGuest()
 			g.M.ImportFunc("env", "abort", ht.Sig(nil))
@@ -112,6 +121,9 @@ func TestCheckArtifact(t *testing.T) {
 			wantCode(t, err, tc.code)
 			if !strings.Contains(err.Error(), tc.msg) {
 				t.Errorf("checkArtifact = %q, want it to mention %q", err, tc.msg)
+			}
+			if IsTransient(err) != tc.transient {
+				t.Errorf("IsTransient(%v) = %v, want %v", err, IsTransient(err), tc.transient)
 			}
 		})
 	}

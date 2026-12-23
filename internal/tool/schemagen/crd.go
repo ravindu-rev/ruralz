@@ -1,0 +1,341 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/config/tree"
+)
+
+const (
+	// crdFile holds the CustomResourceDefinitions of the ten kinds, and
+	// checksFile the checks of the rendered view they do not hold. The
+	// second is Markdown, so kubectl applying the directory passes it over.
+	crdFile    = "ruralz-crds.yaml"
+	checksFile = "control-only-checks.md"
+
+	// bundleGroup and crdGroup are the two spellings of the API group: a
+	// CustomResourceDefinition group needs a dot
+	// (docs/architecture/02-configuration-model.md, "Kubernetes mapping").
+	bundleGroup = "ruralz"
+	crdGroup    = "ruralz.io"
+	crdCategory = "ruralz"
+)
+
+// crdKind is what a CustomResourceDefinition says of a kind beside its
+// schema.
+type crdKind struct {
+	plural, short string
+	// cluster is set for a kind that belongs to the control plane and not
+	// to one namespace's Bundle.
+	cluster bool
+	// columns are the printer columns before the conditions.
+	columns []crdColumn
+}
+
+// crdColumn is one additionalPrinterColumns entry.
+type crdColumn struct {
+	name, kind, path string
+}
+
+// crdKinds returns the names, scope and printer columns of every kind
+// (docs/adr/0016-kubernetes-helm-and-crds.md): short names are "rz" plus
+// the lower-case kind, except rzgw and rzenv.
+func crdKinds() map[string]crdKind {
+	return map[string]crdKind{
+		"Gateway":    {plural: "gateways", short: "rzgw"},
+		"Upstream":   {plural: "upstreams", short: "rzupstream", columns: []crdColumn{{"Protocol", "string", ".spec.protocol"}}},
+		"Plugin":     {plural: "plugins", short: "rzplugin", columns: []crdColumn{{"Image", "string", ".spec.image"}}},
+		"Policy":     {plural: "policies", short: "rzpolicy", columns: []crdColumn{{"Type", "string", ".spec.type"}}},
+		"Consumer":   {plural: "consumers", short: "rzconsumer", columns: []crdColumn{{"Tier", "string", ".spec.tier"}}},
+		"AIProvider": {plural: "aiproviders", short: "rzaiprovider", columns: []crdColumn{{"Dialect", "string", ".spec.dialect"}}},
+		"AIModel":    {plural: "aimodels", short: "rzaimodel", columns: []crdColumn{{"Strategy", "string", ".spec.strategy"}}},
+		"Route":      {plural: "routes", short: "rzroute"},
+		"Environment": {plural: "environments", short: "rzenv", cluster: true, columns: []crdColumn{
+			{"From", "string", ".spec.promotion.from"}, {"Approval", "boolean", ".spec.promotion.requireApproval"},
+		}},
+		"Cluster": {plural: "clusters", short: "rzcluster", cluster: true, columns: []crdColumn{
+			{"Environment", "string", ".spec.environment"}, {"Strategy", "string", ".spec.rollout.strategy"},
+		}},
+	}
+}
+
+// conditionColumns close the printer columns of every kind.
+func conditionColumns() []crdColumn {
+	return []crdColumn{
+		{"Accepted", "string", `.status.conditions[?(@.type=="Accepted")].status`},
+		{"Programmed", "string", `.status.conditions[?(@.type=="Programmed")].status`},
+		{"Age", "date", ".metadata.creationTimestamp"},
+	}
+}
+
+// crds writes the CustomResourceDefinitions of the kinds of the rendered
+// view, one YAML document per kind in the view's order, and the list of
+// the checks only Ruralz Control runs.
+func crds(view []byte) (manifests, list []byte, err error) {
+	var root struct {
+		Properties struct {
+			APIVersion struct {
+				Const string `json:"const"`
+			} `json:"apiVersion"`
+			Kind struct {
+				Enum []string `json:"enum"`
+			} `json:"kind"`
+		} `json:"properties"`
+		Defs map[string]any `json:"$defs"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(view))
+	dec.UseNumber()
+	if err := dec.Decode(&root); err != nil {
+		return nil, nil, err
+	}
+	group, version, ok := strings.Cut(root.Properties.APIVersion.Const, "/")
+	if !ok || group != bundleGroup {
+		return nil, nil, fmt.Errorf("the view's apiVersion %q is not %s/<version>", root.Properties.APIVersion.Const, bundleGroup)
+	}
+	kinds := crdKinds()
+	found := &checks{}
+	var docs []*tree.Node
+	for _, kind := range root.Properties.Kind.Enum {
+		k, ok := kinds[kind]
+		if !ok {
+			return nil, nil, fmt.Errorf("the kind %s has no CustomResourceDefinition names", kind)
+		}
+		delete(kinds, kind)
+		l := &lowering{defs: root.Defs, checks: found}
+		schema, err := l.resource(kind, version)
+		if err != nil {
+			return nil, nil, err
+		}
+		doc, err := yamlNode(crd(kind, k, version, schema))
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", kind, err)
+		}
+		docs = append(docs, doc)
+	}
+	if len(kinds) > 0 {
+		return nil, nil, fmt.Errorf("the rendered view has no kind %s", strings.Join(sortedKeys(kinds), ", "))
+	}
+	var out bytes.Buffer
+	out.WriteString(crdHeader)
+	if err := profile.EncodeWith(&out, docs, profile.EncodeOptions{Verbatim: true, YAML11: true}); err != nil {
+		return nil, nil, err
+	}
+	return out.Bytes(), found.markdown(), nil
+}
+
+const crdHeader = `# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# Code generated by schemagen from the rendered view of the configuration
+# schema. DO NOT EDIT. Regenerate with "go generate ./pkg/config/v1alpha1".
+---
+`
+
+// crd returns the CustomResourceDefinition of a kind around its schema.
+func crd(kind string, k crdKind, version string, schema map[string]any) map[string]any {
+	scope := "Namespaced"
+	if k.cluster {
+		scope = "Cluster"
+	}
+	var columns []any
+	for _, c := range append(append([]crdColumn{}, k.columns...), conditionColumns()...) {
+		columns = append(columns, map[string]any{"name": c.name, "type": c.kind, "jsonPath": c.path})
+	}
+	return map[string]any{
+		"apiVersion": "apiextensions.k8s.io/v1",
+		"kind":       "CustomResourceDefinition",
+		"metadata":   map[string]any{"name": k.plural + "." + crdGroup},
+		"spec": map[string]any{
+			"group": crdGroup,
+			"names": map[string]any{
+				"kind": kind, "listKind": kind + "List", "plural": k.plural, "singular": strings.ToLower(kind),
+				"shortNames": []any{k.short}, "categories": []any{crdCategory},
+			},
+			"scope": scope,
+			// One served version needs no conversion webhook.
+			"conversion": map[string]any{"strategy": "None"},
+			"versions": []any{map[string]any{
+				"name": version, "served": true, "storage": true,
+				"subresources":             map[string]any{"status": map[string]any{}},
+				"additionalPrinterColumns": columns,
+				"schema":                   map[string]any{"openAPIV3Schema": schema},
+			}},
+		},
+	}
+}
+
+// resource lowers the envelope of a kind. The API server owns apiVersion,
+// kind and metadata, of which a schema may constrain only the name.
+func (l *lowering) resource(kind, version string) (map[string]any, error) {
+	def, _ := l.defs[kind].(map[string]any)
+	props, _ := def["properties"].(map[string]any)
+	spec, _ := props["spec"].(map[string]any)
+	meta, _ := props["metadata"].(map[string]any)
+	if spec == nil || meta == nil {
+		return nil, fmt.Errorf("the rendered view has no definition %s with metadata and a spec", kind)
+	}
+	lowered, err := l.value(spec, kind+".spec", 1)
+	if err != nil {
+		return nil, err
+	}
+	object, err := l.inline(meta)
+	if err != nil {
+		return nil, fmt.Errorf("%s.metadata: %w", kind, err)
+	}
+	l.inside = nil
+	fields, _ := object["properties"].(map[string]any)
+	nameField, _ := fields["name"].(map[string]any)
+	if nameField == nil {
+		return nil, fmt.Errorf("%s.metadata has no name", kind)
+	}
+	name, err := l.value(nameField, kind+".metadata.name", 1)
+	if err != nil {
+		return nil, err
+	}
+	str := func(description string) map[string]any {
+		return map[string]any{"type": "string", "description": description}
+	}
+	return map[string]any{
+		"type":        "object",
+		"description": def["description"],
+		"required":    []any{"spec"},
+		"properties": map[string]any{
+			"apiVersion": str("The API version, " + crdGroup + "/" + version + "."),
+			"kind":       str("The kind, " + kind + "."),
+			"metadata":   map[string]any{"type": "object", "properties": map[string]any{"name": name}},
+			"spec":       lowered,
+			"status":     statusSchema(),
+		},
+	}, nil
+}
+
+// statusSchema is the status subresource of every kind: the conditions
+// Ruralz Control writes, in the shape of the Kubernetes Condition type
+// (docs/architecture/02-configuration-model.md, "Status conditions in the
+// CRD path").
+func statusSchema() map[string]any {
+	return map[string]any{
+		"type":        "object",
+		"description": "What Ruralz Control made of the object. Only Ruralz Control writes it.",
+		"properties": map[string]any{
+			"conditions": map[string]any{
+				"type":        "array",
+				"description": "The conditions Accepted, ResolvedRefs and Programmed.",
+				"items": map[string]any{
+					"type":     "object",
+					"required": []any{"lastTransitionTime", "message", "reason", "status", "type"},
+					"properties": map[string]any{
+						"type": map[string]any{
+							"type": "string", "maxLength": json.Number("316"),
+							"description": "The condition: Accepted, ResolvedRefs or Programmed.",
+						},
+						"status": map[string]any{
+							"type": "string", "enum": []any{"True", "False", "Unknown"},
+							"description": "Whether the condition holds.",
+						},
+						"reason": map[string]any{
+							"type": "string", "minLength": json.Number("1"), "maxLength": json.Number("1024"),
+							"pattern":     "^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$",
+							"description": "Why, as one word a program can match.",
+						},
+						"message": map[string]any{
+							"type": "string", "maxLength": json.Number("32768"),
+							"description": "Why, for a reader: the RZ code and text of the first diagnostics, or the state of the Rollout.",
+						},
+						"observedGeneration": map[string]any{
+							"type": "integer", "format": "int64", "minimum": json.Number("0"),
+							"description": "The metadata.generation of the object the condition describes.",
+						},
+						"lastTransitionTime": map[string]any{
+							"type": "string", "format": "date-time",
+							"description": "When the status last changed.",
+						},
+					},
+				},
+				"x-kubernetes-list-type":     "map",
+				"x-kubernetes-list-map-keys": []any{"type"},
+			},
+		},
+	}
+}
+
+// yamlNode converts a JSON value to the tree the YAML encoder writes, with
+// sorted keys.
+func yamlNode(v any) (*tree.Node, error) {
+	switch v := v.(type) {
+	case map[string]any:
+		n := &tree.Node{Kind: tree.KindMap}
+		for _, k := range sortedKeys(v) {
+			child, err := yamlNode(v[k])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", k, err)
+			}
+			n.Members = append(n.Members, tree.Member{Key: k, Value: child})
+		}
+		return n, nil
+	case []any:
+		n := &tree.Node{Kind: tree.KindList}
+		for _, e := range v {
+			child, err := yamlNode(e)
+			if err != nil {
+				return nil, err
+			}
+			n.Items = append(n.Items, child)
+		}
+		return n, nil
+	case string:
+		return &tree.Node{Kind: tree.KindString, Text: v}, nil
+	case bool:
+		return &tree.Node{Kind: tree.KindBool, Bool: v}, nil
+	case json.Number:
+		if strings.ContainsAny(v.String(), ".eE") {
+			return &tree.Node{Kind: tree.KindFloat, Text: v.String()}, nil
+		}
+		return &tree.Node{Kind: tree.KindInt, Text: v.String()}, nil
+	case nil:
+		return nil, errors.New("a null has no place in a CustomResourceDefinition")
+	default:
+		return nil, fmt.Errorf("a %T has no YAML form", v)
+	}
+}
+
+// markdown writes the control-only list: the checks the generator found in
+// the rendered view, those with one reason together, then the ones no
+// schema states.
+func (c *checks) markdown() []byte {
+	var b strings.Builder
+	b.WriteString(checksHeader)
+	rows := slices.Clone(c.rows)
+	slices.SortStableFunc(rows, func(x, y *check) int {
+		return cmp.Or(strings.Compare(x.why, y.why), strings.Compare(x.what, y.what))
+	})
+	for _, r := range rows {
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(r.what), cell("`"+strings.Join(r.fields, "`, `")+"`"), cell(r.why))
+	}
+	b.WriteString("| Every semantic check of the [configuration model](../../docs/architecture/02-configuration-model.md#semantic-validation) | " +
+		"Every kind | They read the whole Bundle, or the content of a document or an expression |\n")
+	return []byte(b.String())
+}
+
+// cell escapes text for one cell of a Markdown table.
+func cell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
+
+const checksHeader = `<!-- Code generated by schemagen from the rendered view of the configuration schema. DO NOT EDIT. -->
+
+# Checks only Ruralz Control runs
+
+The API server stores an object that passes the structural schema and the ` + "`x-kubernetes-validations`" + ` rules of ` + "`" + crdFile + "`" + `. Ruralz Control runs the checks below once it reads the object, and reports a failed one as a [status condition](../../docs/architecture/02-configuration-model.md#status-conditions-in-the-crd-path).
+
+| Check | Fields | Why the API server cannot run it |
+|---|---|---|
+`

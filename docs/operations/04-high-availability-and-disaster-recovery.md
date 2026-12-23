@@ -95,7 +95,7 @@ Rows are Planned in their component's milestone. "Traffic" means request handlin
 | FC-18 | Plugin crash: trap, timeout or memory cap | That Plugin's Routes | Instance discarded; `failureMode` decides (closed only for auth and authz); the Node survives; the memory cap refuses new instances | `RZ-PLG` counters; canary gate | Before `complete`, `ruralz rollout rollback`; after, `ruralz rollout start` of the replaced Revision (step-up TOTP; `RZ-CP-006` if `security`); file mode: CI pushes the old Revision again, signed at a new sequence; or roll forward |
 | FC-19 | DNS failure | Discovery Upstreams; Nodes resolving Ruralz Control or the State Store | Discovery keeps its last set, counting NXDOMAIN after 3 refreshes (target); failed dials detach or apply `failureMode` | Reason `discovery_stale` | Fix resolvers; short TTLs |
 | FC-20 | Bad Revision | Canary Nodes of one Cluster; all Nodes of a file-mode source | Gates fail: `rolled-back` or `paused` per `autoRollback` | Deterministic NACK; 5xx gate | As FC-18 |
-| FC-21 | Secret provider (`vault`, `kubernetes`) or Kubernetes API down | Restarting and new Nodes using them; `kubernetes` discovery | Running Nodes keep values; cold starts stay not ready; discovery keeps its last set | `/readyz` reason; `ruralz_upstream_degraded_info` | Recovery; TLS keys and `stateStore.url` on `file` or `env` |
+| FC-21 | Secret provider (`vault`, `kubernetes`) or Kubernetes API down | Restarting and new Nodes using them; `kubernetes` discovery; CRD sources; new Enrollments with a service account token | Running Nodes keep values; cold starts stay not ready; discovery keeps its last set; a bound namespace builds no new Revision; once the cached issuer keys expire, `Enroll` answers `RZ-CP-010` | `/readyz` reason; `ruralz_upstream_degraded_info` | Recovery; TLS keys and `stateStore.url` on `file` or `env` |
 
 ## Degraded modes
 
@@ -113,7 +113,7 @@ A detached Node serves its active Revision and stays ready indefinitely (pack 8.
 | Last-Known-Good accepted from a removed signing key after `compromisedSince` | Refused at boot until the Control Stream delivers | Emergency key removal costs restarts during an outage |
 | New Node, no Last-Known-Good | Not ready until it enrolls (pack 8.11) | Autoscaling adds nothing: hold 30% headroom (target); reschedulable Nodes MUST keep `${RURALZ_DATA_DIR}` persistent |
 | Detached beyond the 30-day certificate lifetime (target) | Keeps serving; on return `RZ-CP-003`, then re-enrolls in the background, still serving | Supply a fresh token; a T4 pod presents its projected token ([re-enrollment](#re-enrollment-after-a-restore-or-rebuild)) |
-| Restarted while detached | Keeps the revocation entries persisted in its data directory (pack 8.11); newer entries wait for the Control Stream | Rotate urgent revocations at the credential's source (IdP key, API key) |
+| Restarted while detached | Keeps the revocation entries persisted in its data directory (pack 8.11) and reports `revocation_sequence_gap`; newer entries wait for the Control Stream | Rotate urgent revocations at the credential's source (IdP key, API key) |
 
 In the new-Node row, headroom is a SHOULD; OCI seeding and Last-Known-Good in images are open in [OQ-high-availability-and-disaster-recovery-1](#open-questions).
 
@@ -180,7 +180,7 @@ Drain and restart   Z × (t_drain + (N / Z) / min(20 per s per leader, L_src × 
                     10,000 Nodes, 3 zones: 3 × (30 s + 167 s + 60 s) ≈ 13 minutes           (hypothesis)
 ```
 
-`Enroll` limits are keyed by source address plus the token's Cluster ([Enrollment per topology](01-deployment-topologies.md#enrollment-per-topology)); behind shared egress, each Cluster's limit MUST let L_src × A reach 20 per second (hypothesis).
+`Enroll` limits are keyed by source address plus the token's Cluster ([Enrollment per topology](01-deployment-topologies.md#enrollment-per-topology)): 20 requests a second after a burst of 100 (target), so behind shared egress one address already lets a Cluster re-enroll at the leader's rate. Every other limit in the way, such as a firewall's, MUST let L_src × A reach 20 per second (hypothesis) too.
 
 ## Backups
 
@@ -193,7 +193,7 @@ Drain and restart   Z × (t_drain + (N / Z) / min(20 per s per leader, L_src × 
 | Bundle and `control/` directory | Git | Forge replication or a fetchable mirror | Continuous |
 | Control Store, with Revision content, plans, audit segments, encrypted keys and CAs | Ruralz Control | `ruralz control backup`, copied off-cluster and to a second Region | Hourly (target) and before each upgrade |
 | Node revocation list | Control Store | `--revocation-list-file`, copied with the backup | With each backup |
-| Backup private keys, matching the operator public keys backups are encrypted to, which a restore supplies; offline trust-root key; SHOULD: CA keys and key-encryption key, so a rebuild keeps the 8091 server CA | Operator custody | Offline, never with backups | On rotation |
+| Backup private keys, matching the operator public keys backups are encrypted to; the key-encryption key, which opens the CA keys inside a backup; the offline trust-root key, which signs a restore's anchor set: a restore needs all three. SHOULD: CA keys, so a rebuild keeps the 8091 server CA | Operator custody | Offline, never with backups | On rotation |
 | Audit log | Control Store | Export (OQ-control-plane-and-gitops-12) to a separate system; MUST for multi-region, holding revocations after the newest backup | Continuous |
 | Signed Revisions and Plugins in OCI | Registry | Replication or a mirror, by digest | Continuous |
 | State Store data | State Store | Persistence for Quota or Token Budget windows over one day (SHOULD); never restore an old snapshot, which rewinds counters | Server setting |
@@ -204,7 +204,14 @@ Keep hourly backups 7 days and daily ones 90 days (target). The Control Store ho
 
 ### Taking and checking backups
 
-An external scheduler runs the backup with an `admin` API token (built-in scheduling: [OQ-high-availability-and-disaster-recovery-7](#open-questions)):
+Create each backup key pair once, on the offline host that keeps the private key, and name its public half in `backup.recipientFiles[]` on every replica:
+
+```bash
+openssl genpkey -algorithm X25519 -out backup-key.pem             # stays offline
+openssl pkey -in backup-key.pem -pubout -out backup-key.pub.pem   # a recipient file
+```
+
+An external scheduler runs the backup with an `admin`'s API token scoped to `backup.create` and `backup.revocation-list` (built-in scheduling: [OQ-high-availability-and-disaster-recovery-7](#open-questions)):
 
 ```bash
 ruralz control backup \
@@ -219,8 +226,9 @@ Rules:
 1. Copy each backup and its `.revoked` file to a second Region within 10 minutes of its start (hypothesis), as [RA-3](01-deployment-topologies.md#ra-3-multi-region-active-active-with-cells) requires for multi-region.
 2. Before a Ruralz Control upgrade, back up and pause `ruralz bundle push` until finalize ([upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades)); after finalize, rollback restores that backup.
 3. Restore with the binary minor that wrote the backup ([OQ-high-availability-and-disaster-recovery-8](#open-questions)).
-4. Verify each backup's signature at creation, as the private keys that decrypt it stay offline; monthly, restore the newest into an isolated scratch deployment with GD-9 (target), as an unrestored backup is unverified.
+4. Alert when `ruralz control backup` exits other than 0. It verifies the header, framing and signature before it writes the file, but only a restore verifies the content, as the private keys that decrypt it stay offline: monthly, restore the newest into an isolated scratch deployment with GD-9 (target).
 5. Measure freshness in the second Region, whose newest verified copy sets the Region-loss RPO: alert above 75 minutes, page at 2 hours (target).
+6. Keep a replaced backup private key or key-encryption key as long as any backup taken under it; a restore reads the replaced key-encryption key from `previousKeyEncryptionKeyFile`.
 
 ## Runbooks
 
@@ -228,7 +236,7 @@ Ruralz Control runbooks are Planned (M2), and relay and multi-region runbooks Pl
 
 ### Holding deliveries during recovery
 
-`ruralz control restore` always starts the restored deployment in the restore hold, and a rebuild's first `ruralz control serve` on an empty Control Store starts in it when process configuration sets `bootstrap.restoreHold: true`. The deployment adopts the digests its Nodes report and delivers nothing new until an `admin` with step-up TOTP confirms the hold with `ruralz control confirm`, Confirm in Ruralz Console Settings or `POST /api/v1/control-store/confirm`, audited; until then `GET /api/v1/control-store` shows the hold with each Cluster's adopted digests. Each Cluster's assignments follow the active digests its Nodes present in `Hello`, so no Snapshot, delta, promotion or new plan reaches a Node; Revisions built from Git only queue promotion records, and restored Rollouts dispatch nothing. The deployment also withholds `clusterNodeCount` from `HeartbeatReply` until qualification catches up, so each Node keeps its last count (pack 8.8) and derived ceilings keep the [frozen-count bound](#local-rate-limit-fallback).
+`ruralz control restore` always starts the restored deployment in the restore hold, and a rebuild's first `ruralz control serve` on an empty Control Store starts in it when process configuration sets `bootstrap.restoreHold: true`. The deployment adopts the digests its Nodes report and delivers nothing new until an `admin` with step-up TOTP confirms the hold with `ruralz control confirm`, Confirm in Ruralz Console Settings or `POST /api/v1/control-store/confirm`, audited; until then `GET /api/v1/control-store` shows the hold with each Cluster's adopted digest, the one most of its connected Nodes run, a tie going to its last `complete` Rollout. Each Cluster's assignments follow the active digests its Nodes present in `Hello`, so no Snapshot, delta, promotion, new plan or revocation entry reaches a Node, which goes on enforcing the revocations it holds; Revisions built from Git only queue promotion records, and restored Rollouts dispatch nothing. The deployment also withholds `clusterNodeCount` from `HeartbeatReply` until qualification catches up, so each Node keeps its last count (pack 8.8) and derived ceilings keep the [frozen-count bound](#local-rate-limit-fallback).
 
 Outside the hold, a plan whose members, even none, number below half the Node count committed when its Cluster's last Rollout reached `complete` (target) stays `pending` or `paused` until its Nodes return or an `operator` resumes it with `ruralz rollout resume` ([Rollout plan](../architecture/04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)), so returning Nodes meet the canary first, even when every Node of the Cluster left.
 
@@ -245,7 +253,8 @@ Before confirming the hold:
      --admin-token-file /run/secrets/ruralz-admin-token   # exit 0: the head is served
    ```
 
-4. Confirm the hold with `ruralz control confirm`, then check with `ruralz node list` that no active digest changed, and with `ruralz rollout status <cluster>` that each new Rollout starts with its canary.
+4. Add again, with `POST /api/v1/revocations`, each revocation entry made after the backup: the external audit export holds it as `credential.revoked`. Once the hold is confirmed, a Node takes the restored feed and drops every entry that is not in it, and the feed of a rebuild from Git starts empty.
+5. Confirm the hold with `ruralz control confirm`, then check with `ruralz node list` that no active digest changed, and with `ruralz rollout status <cluster>` that each new Rollout starts with its canary.
 
 ### Region loss
 
@@ -298,28 +307,41 @@ Non-home Region lost (FC-4):
    ```
 
 3. Expect up to R × each regional limit, plus one extra per open window for spend-bearing Quotas unless tenants are Region-pinned or quotas divided ([topologies](../architecture/11-scalability-and-distributed-state.md#topologies)).
-4. A running Rollout into the lost Cluster lags, then ends `rolled-back` or `paused` per `autoRollback`. A later promotion's plan for the lost Cluster stays `pending` until its Nodes return, then re-plans with them, canary first ([hold](#holding-deliveries-during-recovery)). While the Region is lost, never resume such a plan with `ruralz rollout resume`: it would complete without those Nodes, which would then activate its Revision without a canary.
+4. A running Rollout into the lost Cluster pauses, and a later promotion's plan for it stays `pending`, until its Nodes return ([Rollout plan](../architecture/04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)); a pending one re-plans with them, canary first ([hold](#holding-deliveries-during-recovery)). While the Region is lost, never resume such a plan with `ruralz rollout resume`: it would complete without those Nodes, which would then activate its Revision without a canary.
 5. Before the Region returns or its weight rises, check its Clusters with `ruralz rollout status <cluster>`, and revert any Rollout resumed during the loss (`ruralz rollout start` of the replaced Revision) unless it passed a canary elsewhere. Returning Nodes get their assigned Revision and an empty State Store; ramp weight back gradually, slow-starting 30 to 60 s (target).
 
 Home Region lost (FC-5), Planned (M4) for multi-region, or a single-Region total loss:
 
 1. Run non-home steps 1 to 3 and 5 for the home Region's Cells. Restore only if Rollouts, Enrollment, revocations or scale-out cannot wait.
-2. Keep the old replicas, a second, older deployment, from serving when their Region returns: scale their StatefulSet to zero or block 8090 to 8092 at the network or DNS until they hold the retirement record of step 3. The restored deployment sends that record to every Node with its anchor set; Nodes refuse the deployment it names and present the record in `Hello`, and an old replica or relay given a record naming its own deployment stops serving and sets `ruralz_control_retired_info` to 1, so the old replicas need no wipe.
-3. In the surviving Region, prepare a new online key with `ruralz control restore --prepare` on the newest backup, which also reads the old deployment's `storeEpoch` and 8091 server CA fingerprint from it and prints a retirement record naming them; the offline trust-root holder signs an anchor set holding the key, and the record with it.
-4. Before any Node reconnects, restore the newest copy with its revocation list and the signed retirement record (`--retirement-record`), which starts the [restore hold](#holding-deliveries-during-recovery). Its higher `storeEpoch` makes Nodes reject older assignments ([fencing](../architecture/04-control-plane-and-gitops.md#fencing-stale-replicas)), and they verify every signature ([ADR-0017](../adr/0017-artifact-signing.md)); it resets Raft membership to this voter and drops old peer certificates, cutting relays' 8092 feed.
+2. Keep the old replicas, a second, older deployment, from serving when their Region returns: scale their StatefulSet to zero or block 8090 to 8092 at the network or DNS until they hold the retirement record of step 3. The restored deployment sends that record to every Node with its anchor set; Nodes refuse the deployment it names and present the record in `Hello`, and an old replica or relay given a record naming its own deployment stops serving, stays not ready and sets `ruralz_control_retired_info` to 1 ([A retired deployment](../architecture/04-control-plane-and-gitops.md#a-retired-deployment)), so the old replicas need no wipe.
+3. In the surviving Region, prepare the restore of the newest backup with `ruralz control restore --prepare` into an empty data directory, on the host that will serve it. `RURALZ_CONFIG` names the replica's process configuration, whose `keyEncryptionKeyFile`, or `previousKeyEncryptionKeyFile`, is the key the backup was taken under. The command generates a new online key there and prints the anchor set that lists it and a retirement record, which names the old deployment by the `storeEpoch` and 8091 server CA fingerprint in the backup. The offline trust-root holder checks that the anchor set lists the key ID the command names on standard error, then signs both with `ruralz trust sign`.
 
    ```bash
+   export RURALZ_CONFIG=/etc/ruralz/ruralz-control.yaml
    ruralz control restore /backups/ruralz-control-2026-09-25T10.bak --prepare \
-     --data-dir /var/lib/ruralz-control --backup-key-file /run/secrets/backup-key   # step 3
-   ruralz control restore /backups/ruralz-control-2026-09-25T10.bak \
-     --data-dir /var/lib/ruralz-control \
-     --advertise control-b1.shop.example:8092 --anchor-set anchors.signed \
-     --retirement-record retirement.signed \
-     --backup-key-file /run/secrets/backup-key \
-     --revocation-list /backups/ruralz-control-2026-09-25T10.revoked
+     --data-dir /var/lib/ruralz-control --backup-key-file /run/secrets/backup-key > prepared.json
+   jq .anchorSet prepared.json > anchor-set.json
+   jq .retirementRecord prepared.json > retirement-record.json
+
+   # On the offline host that holds the trust root's key
+   ruralz trust sign anchor-set.json --root-key-file root.key --output-file anchor-set.signed
+   ruralz trust sign retirement-record.json --root-key-file root.key --output-file retirement-record.signed
    ```
 
-5. Recreate API tokens, then re-issue `ruralz node revoke` for each post-backup revocation in the external audit export; without it, those certificates stay valid until expiry.
+4. Before any Node reconnects, restore the newest copy with its revocation list and the signed retirement record (`--retirement-record`), which starts the [restore hold](#holding-deliveries-during-recovery), then start it. Its higher `storeEpoch` makes Nodes reject older assignments ([fencing](../architecture/04-control-plane-and-gitops.md#fencing-stale-replicas)), and they verify every signature ([ADR-0017](../adr/0017-artifact-signing.md)); it resets Raft membership to this voter and drops old peer certificates, cutting relays' 8092 feed. On T4 it runs in a pod on the volume of ordinal 0 ([Operating a release](01-deployment-topologies.md#operating-a-release)).
+
+   ```bash
+   ruralz control restore /backups/ruralz-control-2026-09-25T10.bak \
+     --data-dir /var/lib/ruralz-control --backup-key-file /run/secrets/backup-key \
+     --advertise control-b1.shop.example:8092 --anchor-set anchor-set.signed \
+     --retirement-record retirement-record.signed \
+     --revocation-list /backups/ruralz-control-2026-09-25T10.revoked
+   ruralz control serve --data-dir /var/lib/ruralz-control
+   ```
+
+   A refused restore exits 2 with `RZ-CP-015`, leaves the prepared key alone in the directory and can run again. After one that was killed, first remove everything there but `restore-online-key`.
+
+5. Sign in again, as accounts with their passwords and TOTP enrollments stay while sessions and API tokens do not. Recreate API tokens, then re-issue `ruralz node revoke` for each post-backup revocation of a Node in the external audit export, and add the post-backup revocation entries again ([hold](#holding-deliveries-during-recovery)); without it, those certificates stay valid until expiry and those credentials are accepted again.
 6. Add two voters (`ruralz control join`, then `ruralz control serve`); repoint forge webhooks, and make the host in Nodes' `RURALZ_CONFIG=ruralz-control://HOST:8091` resolve to the restored replicas. Re-join each relay from an empty data directory with a new relay-role token (OQ-control-plane-and-gitops-15), or point its Nodes at the restored replicas.
 7. Nodes enrolled after the backup lack Enrollment records, so `Hello` refuses them with `RZ-CP-003`, and they [re-enroll](#re-enrollment-after-a-restore-or-rebuild) in the background while serving.
 8. Run the [hold](#holding-deliveries-during-recovery) checks, then confirm it with `ruralz control confirm`.
@@ -328,8 +350,8 @@ Home Region lost (FC-5), Planned (M4) for multi-region, or a single-Region total
 
 For when every backup is lost or unusable. Git keeps configuration; Rollout history, users, bindings, Enrollments, unexported audit entries and `ruralz bundle push` or CRD Revisions are lost.
 
-1. Use the `ruralz-control` minor that built the served Revisions, per release and deployment records, so the tracked branch renders the digests Nodes serve. Start one replica with `ruralz control serve` on an empty data directory, with `bootstrap.restoreHold: true` in its process configuration so it starts in the [restore hold](#holding-deliveries-during-recovery), and with escrowed CAs or new ones; create the first `admin` and `security-admin` at `POST /api/v1/access` with the [bootstrap credential](../architecture/04-control-plane-and-gitops.md#bootstrap-credential).
-2. Upload an anchor set signed by the existing offline trust-root key, keeping one root chain; its higher `storeEpoch` lets Nodes accept the new, low sequences.
+1. Use the `ruralz-control` minor that built the served Revisions, per release and deployment records, so the tracked branch renders the digests Nodes serve. Start one replica with `ruralz control serve` on an empty data directory, with `bootstrap.restoreHold: true` in its process configuration so it starts in the [restore hold](#holding-deliveries-during-recovery), and with escrowed CAs or new ones; create the first `admin` and `security-admin` at `POST /api/v1/access` with the [bootstrap credential](../architecture/04-control-plane-and-gitops.md#bootstrap-credential). On T4 this is the Start over operation ([Operating a release](01-deployment-topologies.md#operating-a-release)).
+2. Take `nextAnchorSet` from `GET /api/v1/trust`, sign it with the existing offline trust-root key and `ruralz trust sign`, keeping one root chain, and upload it as a `security-admin` in Ruralz Console Settings or at `POST /api/v1/trust/anchor-sets`; its higher `storeEpoch` lets Nodes accept the new, low sequences.
 3. An `admin` creates at least two `approver` accounts with TOTP, bound per Environment, and registers commit-signing keys; an unsigned commit needs two approvers.
 4. Join two more replicas.
 5. [Re-enroll](#re-enrollment-after-a-restore-or-rebuild) every Node: holding no Enrollment record, the rebuilt deployment refuses each kept identity with `RZ-CP-003`, and each Node re-enrolls in the background while serving, keeping its count until qualification catches up.
@@ -339,8 +361,8 @@ For when every backup is lost or unusable. Git keeps configuration; Rollout hist
 
 A Node refused with `RZ-CP-003` keeps serving its active Revision, detached, and re-enrolls in the background. That covers every Node after a rebuild or list-less restore, Nodes enrolled after the restored backup, and Nodes back from beyond their certificate lifetime. The Node reads `RURALZ_ENROLLMENT_TOKEN_FILE` again and enrolls under a new `node.id` and key pair, as `Enroll` refuses an enrolled `node.id` (`RZ-CP-002`); it then switches to the new identity, keeping Last-Known-Good and its Node count.
 
-1. In T4 each pod presents its projected service account token, so nothing is minted. Elsewhere a `security-admin`, or a provisioning job with a Cluster-scoped API token, mints one-time tokens per Cluster with `ruralz node token`, under the minting quota and Node cap, and writes one into each Node's token file, in batches small enough to redeem within a token's 1-hour life (target).
-2. `Enroll` limits are keyed by source address plus the token's Cluster, so each Cluster's batch behind shared egress gets its own limit; the leader enrolls about 20 Nodes per second (hypothesis) ([RPO and RTO](#rpo-and-rto)).
+1. In T4 each pod presents its projected service account token, so nothing is minted. Elsewhere a `security-admin`, or a provisioning job with a Cluster-scoped API token, mints one-time tokens per Cluster with `ruralz node token`, under the minting quota and Node cap, and writes one into each Node's token file, in batches small enough to redeem within a token's 1-hour life (target). A Cluster of more Nodes than its quota allows an hour, 1,000 by default (target), needs a higher `enrollment.mintingQuota` meanwhile, which a reload applies. The identities the deployment refuses hold no place under the Node cap.
+2. `Enroll` limits are keyed by source address plus the token's Cluster, so each Cluster's batch behind shared egress gets its own limit; the leader enrolls about 20 Nodes per second (hypothesis) ([RPO and RTO](#rpo-and-rto)). A Node refused with `RZ-CP-010` tries again by itself.
 3. Follow progress with `ruralz node list --cluster NAME`: each Node appears under its new `node.id` with its active digest unchanged.
 
 A kept identity that pins a replaced 8091 server CA, after a rebuild without escrowed CAs, never reaches the rebuilt deployment to be refused (OQ-high-availability-and-disaster-recovery-12). Re-enroll those Nodes by Drain and restart, Cluster by Cluster and one zone at a time; traffic changes by the draining zone's capacity (target):
@@ -378,7 +400,7 @@ Use when a Cell's State Store deployment is lost, corrupted or configured with e
 ### Raft quorum loss and replica replacement
 
 1. If a majority of voters can return, restart them; the Control Store resumes with zero committed writes lost (target).
-2. To replace one voter after volume or zone loss, an `admin` runs `DELETE /api/v1/replicas/{serverId}` (step-up TOTP; refused for the leader, `RZ-CP-019`), mints a join token at `/api/v1/replicas`, and the new host runs `ruralz control join` then `ruralz control serve`; it votes after catch-up. On Kubernetes the chart's replacement Job makes both calls for a pod waiting on an empty volume, which then joins and serves ([T4](01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)).
+2. To replace one voter after volume or zone loss, an `admin` runs `DELETE /api/v1/replicas/{serverId}` (step-up TOTP; refused for the leader, `RZ-CP-019`), mints a join token at `/api/v1/replicas`, and the new host runs `ruralz control join` then `ruralz control serve`; it votes after catch-up. On Kubernetes the chart's replacement Job, given its API token in the Secret `<release>-control-replacement`, makes both calls for a pod waiting on an empty volume, which then joins and serves ([T4](01-deployment-topologies.md#install-and-replacement-of-replicas)).
 3. If no majority can return, restore the newest backup as in home Region steps 2 to 8, discarding committed writes a surviving minority still holds; the retirement record retires that minority.
 
 ### Stranded pods on Kubernetes
@@ -403,7 +425,7 @@ Game days rehearse the runbooks of this document. An operator runs each procedur
 | GD-5 | State Store rebuild | Delete the deployment with its data, keep it gone 60 s (target), then run the runbook: a `noeviction` replacement at the same URL; then rotate a `file` secret's URL to a second replacement in place, and change an `env` URL by a zone-by-zone Drain and restart | Traffic RTO met: `failureMode` throughout the outage, every Node serving GCRA within 10 s of the replacement accepting connections (target); counters start empty; `ruralz_state_writes_dropped_total` returns to baseline; no `state_store_eviction_policy` reason afterward | M1 |
 | GD-6 | Leader loss | Kill the leader mid-Rollout | Zero request errors; the Rollout resumes | Planned (M2) |
 | GD-7 | Quorum loss with restarts | Remove quorum, restart 10% of Nodes (target) | Restarts boot Last-Known-Good within 30 s (target) | Planned (M2) |
-| GD-8 | Replica replacement | Delete one voter's volume; on Kubernetes, its pod and PersistentVolumeClaim | Replaced with no quorum loss; on Kubernetes the replacement Job removes the old voter and mints the join token | Planned (M2) |
+| GD-8 | Replica replacement | Delete one voter's volume; on Kubernetes, with the replacement Job's API token in place, its pod and PersistentVolumeClaim | Replaced with no quorum loss; on Kubernetes the replacement Job removes the old voter and mints the join token | Planned (M2) |
 | GD-9 | Restore drill | Restore the newest backup into a scratch deployment production Nodes cannot resolve, then confirm its restore hold; anchor set per OQ-high-availability-and-disaster-recovery-10 | RPO and management RTO met; revocation list accepted; as GD-10 | Planned (M2) |
 | GD-10 | Rebuild from Git | Rebuild a staging Ruralz Control without backup, let every Node re-enroll in the background, then run the hold checks and confirm | Zero request errors; each Cluster adopts its Nodes' active digests, and no active digest changes before confirmation; no `HeartbeatReply` carries a count until qualification catches up, after which the published count drops at most 10% (target); no State client breaker opens | Planned (M2) |
 | GD-11 | External dependencies | Git, OCI registry and JWKS unreachable for 1 hour (target) | No request errors until cached keys expire, then `RZ-AUTH-006`; changes resume | Planned (M2) |

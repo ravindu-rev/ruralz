@@ -6,8 +6,8 @@
 // docs/architecture/08-security-and-identity.md "Operator identity, SSO
 // and RBAC"): local accounts with PBKDF2 passwords and RFC 6238 TOTP,
 // role bindings global or per Environment or Cluster, scoped expiring API
-// tokens, same-site sessions, and the one-time bootstrap credential of
-// the first serve. Every record lives in the Control Store; secrets are
+// tokens, same-site sessions, the public keys that sign users' commits,
+// and the one-time bootstrap credential of the first serve. Every record lives in the Control Store; secrets are
 // stored as hashes, and TOTP secrets sealed under the key-encryption key.
 // Each change commits with its audit entry in one entry.
 package access
@@ -134,8 +134,10 @@ const (
 const (
 	// SessionLifetime is a session's absolute lifetime.
 	SessionLifetime = 8 * time.Hour
-	// DefaultTokenDays and MaxTokenDays bound an API token's lifetime.
+	// DefaultTokenDays is the lifetime of an API token that asks for none;
+	// MinTokenDays and MaxTokenDays bound one that does.
 	DefaultTokenDays = 90
+	MinTokenDays     = 1
 	MaxTokenDays     = 365
 	// BootstrapLifetime is the bootstrap credential's validity.
 	BootstrapLifetime = 24 * time.Hour
@@ -301,8 +303,16 @@ func list[T any](d *Directory, bucket string) ([]T, error) {
 	return out, decodeErr
 }
 
+// Forms of the names that requests carry.
+const (
+	// UserNamePattern is a user name's form.
+	UserNamePattern = `^[a-z0-9][a-z0-9._-]{0,63}$`
+	// MaxScopeName bounds the name of a scope's Environment or Cluster.
+	MaxScopeName = 253
+)
+
 // userName is a user name's form.
-func userName() *regexp.Regexp { return regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`) }
+func userName() *regexp.Regexp { return regexp.MustCompile(UserNamePattern) }
 
 // checkGrant validates a grant's role and scope.
 func checkGrant(g Grant) error {
@@ -315,7 +325,7 @@ func checkGrant(g Grant) error {
 			return errcode.Errorf(CodeInvalid, "a global scope names nothing")
 		}
 	case ScopeEnvironment, ScopeCluster:
-		if g.Scope.Name == "" || len(g.Scope.Name) > 253 {
+		if g.Scope.Name == "" || len(g.Scope.Name) > MaxScopeName {
 			return errcode.Errorf(CodeInvalid, "a %s scope names one %s", g.Scope.Kind, g.Scope.Kind)
 		}
 	default:
@@ -461,8 +471,8 @@ func scopeText(s Scope) string {
 	return s.Kind + " " + s.Name
 }
 
-// DeleteUser deletes an account with its bindings, API tokens, sessions
-// and TOTP secret.
+// DeleteUser deletes an account with its bindings, API tokens, signing
+// keys, sessions and TOTP secret.
 func (d *Directory) DeleteUser(ctx context.Context, name string, who Who) error {
 	_, idx, ok, err := read[userRecord](d, bucketUsers, name)
 	if err != nil {
@@ -504,6 +514,21 @@ func (d *Directory) DeleteUser(ctx context.Context, name string, who Who) error 
 		if t.User == name {
 			ops = append(ops, controlstore.Delete{Bucket: bucketTokens, Key: t.ID})
 		}
+	}
+	signingKeys, err := d.SigningKeys()
+	if err != nil {
+		return err
+	}
+	for _, k := range signingKeys {
+		if k.User != name {
+			continue
+		}
+		ops = append(ops, controlstore.Delete{Bucket: bucketSigningKeys, Key: k.ID})
+		e, err := d.entry(who, audit.ActionUserChanged, signingKeyDeleted(k))
+		if err != nil {
+			return err
+		}
+		entries = append(entries, e)
 	}
 	_ = d.o.Store.View(func(v controlstore.View) {
 		v.Records(bucketSessions, "", func(r controlstore.Record) bool {
@@ -627,9 +652,10 @@ func CredentialBuckets() []string {
 
 // AutomationOperations are the operations a token that never expires may
 // be scoped to: the replacement Job's (docs/operations/01-deployment-topologies.md
-// "T4"), reading the trust root and replacing a voter.
+// "T4"), reading the trust root and replacing a voter, whose server ID it
+// learns from the list of replicas.
 func AutomationOperations() []string {
-	return []string{"trust.get", "replicas.create", "replicas.delete"}
+	return []string{"trust.get", "replicas.list", "replicas.create", "replicas.delete"}
 }
 
 // Grants returns a user's grants.
@@ -643,7 +669,8 @@ type TokenSpec struct {
 	Grants []Grant
 	// Operations, when set, are the only operations the token admits.
 	Operations []string
-	// Days is the lifetime, 1 to MaxTokenDays; zero is DefaultTokenDays.
+	// Days is the lifetime, MinTokenDays to MaxTokenDays; zero is
+	// DefaultTokenDays.
 	Days int
 	// Never issues a token without expiry, which needs Operations.
 	Never bool
@@ -690,10 +717,10 @@ func (d *Directory) CreateToken(ctx context.Context, spec TokenSpec, who Who) (s
 	case spec.Never && (len(spec.Operations) == 0 || slices.ContainsFunc(spec.Operations, func(op string) bool { return !slices.Contains(AutomationOperations(), op) })):
 		return "", Token{}, errcode.Errorf(CodeInvalid, "only a token scoped to %v may never expire", AutomationOperations())
 	case spec.Never:
-	case spec.Days < 0 || spec.Days > MaxTokenDays:
-		return "", Token{}, errcode.Errorf(CodeInvalid, "a token lives 1 to %d days", MaxTokenDays)
 	case spec.Days == 0:
 		expires = now.Add(DefaultTokenDays * 24 * time.Hour)
+	case spec.Days < MinTokenDays || spec.Days > MaxTokenDays:
+		return "", Token{}, errcode.Errorf(CodeInvalid, "a token lives %d to %d days", MinTokenDays, MaxTokenDays)
 	default:
 		expires = now.Add(time.Duration(spec.Days) * 24 * time.Hour)
 	}
@@ -726,9 +753,14 @@ func (d *Directory) CreateToken(ctx context.Context, spec TokenSpec, who Who) (s
 // enrolled reports whether the account has set its password.
 func (u userRecord) enrolled() bool { return len(u.Password.Hash) > 0 }
 
-// token returns a record's metadata.
+// token returns a record's metadata; a token without grants, one of a
+// user without bindings, lists none rather than null.
 func (t tokenRecord) token() Token {
-	return Token{ID: t.ID, User: t.User, Grants: t.Grants, Operations: t.Operations, Created: t.Created, Expires: t.Expires}
+	grants := t.Grants
+	if grants == nil {
+		grants = []Grant{}
+	}
+	return Token{ID: t.ID, User: t.User, Grants: grants, Operations: t.Operations, Created: t.Created, Expires: t.Expires}
 }
 
 // DeleteToken revokes an API token.
@@ -755,9 +787,10 @@ func (d *Directory) DeleteToken(ctx context.Context, id string, who Who) error {
 
 // View is the access state the Access resource shows, without secrets.
 type View struct {
-	Users    []UserView `json:"users"`
-	Bindings []Binding  `json:"bindings"`
-	Tokens   []Token    `json:"tokens"`
+	Users       []UserView   `json:"users"`
+	Bindings    []Binding    `json:"bindings"`
+	Tokens      []Token      `json:"tokens"`
+	SigningKeys []SigningKey `json:"signingKeys"`
 }
 
 // UserView is an account without its password or TOTP secret.
@@ -767,7 +800,7 @@ type UserView struct {
 	Enrolled bool      `json:"enrolled"`
 }
 
-// List returns the users, bindings and API tokens.
+// List returns the users, bindings, API tokens and signing keys.
 func (d *Directory) List() (View, error) {
 	users, err := list[userRecord](d, bucketUsers)
 	if err != nil {
@@ -781,7 +814,11 @@ func (d *Directory) List() (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	v := View{Users: []UserView{}, Bindings: bindings, Tokens: []Token{}}
+	signingKeys, err := d.SigningKeys()
+	if err != nil {
+		return View{}, err
+	}
+	v := View{Users: []UserView{}, Bindings: bindings, Tokens: []Token{}, SigningKeys: append([]SigningKey{}, signingKeys...)}
 	for _, u := range users {
 		v.Users = append(v.Users, UserView{Name: u.Name, Created: u.Created, Enrolled: u.enrolled()})
 	}

@@ -1,0 +1,125 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The replacement Job: every minute it looks for a ruralz-control pod that
+waits on an empty volume, removes the replica that held its address and
+gives it a join token, with the API token of the Secret
+<release>-control-replacement, which the operator creates and only this Job
+mounts.
+*/ -}}
+{{- if .Values.control.enabled }}
+{{- $name := printf "%s-control-replacement" .Release.Name }}
+{{- $labels := dict "root" . "component" "control-replacement" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+# create cannot be limited to a name; everything else is.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ .Release.Name }}-control-join]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ .Release.Name }}-enrollment-pins]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ .Release.Name }}-control-installed]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 60
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "ruralz.selector" $labels | nindent 8 }}
+    spec:
+      # The next minute's run is the retry.
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            {{- include "ruralz.selector" $labels | nindent 12 }}
+        spec:
+          serviceAccountName: {{ $name }}
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          securityContext:
+            {{- include "ruralz.podSecurity" . | nindent 12 }}
+          containers:
+            - name: replace
+              {{- include "ruralz.helper" . | nindent 14 }}
+              command: ["/usr/local/bin/ruralz-control-kube"]
+              args:
+                - replace
+                - --peers={{ .Release.Name }}-control-peers.$(POD_NAMESPACE).svc
+                - --credential=/etc/ruralz/replacement/token
+                {{- include "ruralz.jobFlags" . | nindent 16 }}
+              env:
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                {{- include "ruralz.logLevel" . | nindent 16 }}
+              resources:
+                {{- include "ruralz.jobResources" . | nindent 16 }}
+              volumeMounts:
+                - name: credential
+                  mountPath: /etc/ruralz/replacement
+                  readOnly: true
+          volumes:
+            - name: credential
+              secret:
+                secretName: {{ $name }}
+                optional: true
+                defaultMode: 288 # 0440
+{{- end }}

@@ -22,8 +22,8 @@ const (
 	supportDevelopment = "development"
 )
 
-// File names of the release directory besides the archives, their SBOMs
-// and the schema assets.
+// File names of the release directory besides the archives, the SBOMs, the
+// schema files and the file assets.
 const (
 	manifestName  = "release-manifest.json"
 	checksumsName = "SHA256SUMS"
@@ -48,39 +48,70 @@ const (
 	thirdPartyMember = "THIRD_PARTY_LICENSES"
 )
 
-// systemdDir is the repository directory that linux ruralzd archives
-// carry at the same path.
+// systemdDir is the repository directory whose files the linux archives of
+// the binaries that run as services carry at the same path.
 const systemdDir = "deploy/systemd"
 
-// systemdFiles are the files of systemdDir, exactly the T5 table of
-// docs/operations/01-deployment-topologies.md: the unit, its ExecReload
-// helper, the example EnvironmentFile, the sysctl settings and the
-// sysusers.d entry that creates the ruralz user.
-func systemdFiles() []string {
-	return []string{"99-ruralzd.conf", "ruralzd-handover", "ruralzd.env", "ruralzd.service", "ruralzd.sysusers"}
+// systemdFiles are the files of systemdDir that the linux archives of
+// binary carry, exactly its T5 table in
+// docs/operations/01-deployment-topologies.md: the unit, the example
+// EnvironmentFile and the sysusers.d entry that creates the unit's user;
+// for ruralzd also the ExecReload helper and the sysctl settings. The CLI
+// runs as no service and has none.
+func systemdFiles(binary string) []string {
+	switch binary {
+	case "ruralzd":
+		return []string{"99-ruralzd.conf", "ruralzd-handover", "ruralzd.env", "ruralzd.service", "ruralzd.sysusers"}
+	case "ruralz-control":
+		return []string{"ruralz-control.env", "ruralz-control.service", "ruralz-control.sysusers"}
+	default:
+		return nil
+	}
 }
 
-// artifact is one release archive: a binary built for one platform.
+// serviceBinaries are the binaries systemdFiles names files for.
+func serviceBinaries() []string { return []string{"ruralz-control", "ruralzd"} }
+
+// artifact is a binary of a release built for one platform: one archive, or
+// for imageArtifacts() a binary that only an image holds.
 type artifact struct {
 	Binary, OS, Arch, Support string
 }
 
 // artifacts lists the archives of a release
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Release
-// artifacts"): ruralzd for linux/amd64 and linux/arm64 and, for
-// development only, darwin/arm64 and darwin/amd64; ruralz for those and
-// windows/amd64. ruralz-control archives are Planned (M2).
+// artifacts"): ruralzd and ruralz-control for linux/amd64 and linux/arm64
+// and, for development only, darwin/arm64 and darwin/amd64; ruralz for
+// those and windows/amd64.
 func artifacts() []artifact {
 	return []artifact{
 		{"ruralzd", "linux", "amd64", supportProduction},
 		{"ruralzd", "linux", "arm64", supportProduction},
 		{"ruralzd", "darwin", "arm64", supportDevelopment},
 		{"ruralzd", "darwin", "amd64", supportDevelopment},
+		{"ruralz-control", "linux", "amd64", supportProduction},
+		{"ruralz-control", "linux", "arm64", supportProduction},
+		{"ruralz-control", "darwin", "arm64", supportDevelopment},
+		{"ruralz-control", "darwin", "amd64", supportDevelopment},
 		{"ruralz", "linux", "amd64", supportProduction},
 		{"ruralz", "linux", "arm64", supportProduction},
 		{"ruralz", "darwin", "arm64", supportProduction},
 		{"ruralz", "darwin", "amd64", supportProduction},
 		{"ruralz", "windows", "amd64", supportProduction},
+	}
+}
+
+// imageArtifacts lists the binaries a release ships in a container image
+// alone, one per platform of the images, which no archive carries:
+// ruralz-control-kube, the Helm chart's helper, which runs only in the pods
+// of Ruralz Control (docs/operations/01-deployment-topologies.md, "Install
+// and replacement of replicas"). It is admitted by the same build and legal
+// rules as an archive's binary, and the audit compares the images with the
+// build output.
+func imageArtifacts() []artifact {
+	return []artifact{
+		{"ruralz-control-kube", "linux", "amd64", supportProduction},
+		{"ruralz-control-kube", "linux", "arm64", supportProduction},
 	}
 }
 
@@ -108,17 +139,79 @@ func (a artifact) target() string { return a.Binary + "_" + a.OS + "_" + a.Arch 
 // distDir is the artifact's build output directory below dist/.
 func (a artifact) distDir() string { return a.OS + "_" + a.Arch }
 
-// withSystemd reports whether the archive carries deploy/systemd/: linux
-// ruralzd archives do (docs/operations/01-deployment-topologies.md, "T5
-// and T6").
-func (a artifact) withSystemd() bool { return a.Binary == "ruralzd" && a.OS == "linux" }
+// withSystemd reports whether the archive carries files of deploy/systemd/:
+// linux ruralzd and ruralz-control archives do
+// (docs/operations/01-deployment-topologies.md, "T5 and T6").
+func (a artifact) withSystemd() bool { return a.OS == "linux" && len(systemdFiles(a.Binary)) > 0 }
+
+// fileAsset is one file a release publishes as a byte copy of a repository
+// file, besides the JSON Schema files, which schemaSources finds.
+type fileAsset struct {
+	// Name is the file's name in the release directory and Source its
+	// repository path.
+	Name, Source string
+	// Title says what the file is, for the release notes.
+	Title string
+}
+
+// fileAssets lists the file assets of a release, by name
+// (docs/engineering/04-release-versioning-and-compatibility.md, "Release
+// artifacts"). The manifest, SHA256SUMS, the release notes and the audit
+// read this table, so another file asset is one more entry.
+func fileAssets() []fileAsset {
+	return []fileAsset{
+		{Name: "ruralz-control-v1.openapi.yaml", Source: "api/openapi/ruralz-control-v1.yaml", Title: "the OpenAPI 3.1 description of `/api/v1/`"},
+		{Name: "ruralz-crds.yaml", Source: "deploy/crds/ruralz-crds.yaml", Title: "the Kubernetes CustomResourceDefinitions of `ruralz.io`"},
+	}
+}
+
+// imageSpec is one container image of a release: what its final stage in
+// deploy/container/Dockerfile builds and the audit checks.
+type imageSpec struct {
+	// Name is the image's repository below imageRegistry, its final stage
+	// in the Dockerfile, its OCI title and its directory below the image
+	// build's output.
+	Name string
+	// Description is the OCI description.
+	Description string
+	// Binaries are the released linux binaries the image holds, each of
+	// artifacts() or imageArtifacts(); the first is its entrypoint.
+	Binaries []string
+	// Ports are the ports the image exposes, sorted.
+	Ports []string
+}
+
+// imageSpecs lists the container images of a release. The manifest, the
+// SBOMs, the release notes, the audit and the tags read this table, so
+// another image is one more entry beside its final stage in the Dockerfile
+// and its name in the Makefile's IMAGES.
+func imageSpecs() []imageSpec {
+	return []imageSpec{
+		{
+			Name: "ruralzd", Description: "Ruralz Gateway", Binaries: []string{"ruralzd"},
+			// Traffic, then the admin API.
+			Ports: []string{"8080/tcp", "8443/tcp", "9901/tcp"},
+		},
+		{
+			// `ruralz control serve` and `ruralz control join` run in the
+			// pods of Ruralz Control, as the Helm chart's helper does, so
+			// its image holds both too.
+			Name: "ruralz-control", Description: "Ruralz Control", Binaries: []string{"ruralz-control", "ruralz", "ruralz-control-kube"},
+			// The API with Ruralz Console, the Control Stream, the replicas'
+			// Raft and the admin API.
+			Ports: []string{"8090/tcp", "8091/tcp", "8092/tcp", "9902/tcp"},
+		},
+	}
+}
 
 // imagePlan is one container image of a release.
 type imagePlan struct {
 	// Repository is the image name, such as ghcr.io/ravindu-rev/ruralzd.
 	Repository string `json:"repository"`
-	// Binary is the binary the image runs.
-	Binary string `json:"binary"`
+	// Binary is the binary the image runs and Binaries every released
+	// binary it holds, that one first.
+	Binary   string   `json:"binary"`
+	Binaries []string `json:"binaries"`
 	// Dockerfile and Target select the build.
 	Dockerfile string `json:"dockerfile"`
 	Target     string `json:"target"`
@@ -146,30 +239,39 @@ type platformManifest struct {
 // recorded reports whether the build recorded the image.
 func (p imagePlan) recorded() bool { return p.Digest != "" }
 
-// imagePlatforms are the platforms of the ruralzd image, in the order the
+// imagePlatforms are the platforms of every image, in the order the
 // manifest lists their manifest digests.
 func imagePlatforms() []string { return []string{"linux/amd64", "linux/arm64"} }
 
-// images lists the container images of a release, without the digests a
-// build records: ruralzd for linux/amd64 and linux/arm64. The
-// ruralz-control image is Planned (M2).
-func images(version string) []imagePlan {
-	return []imagePlan{{
-		Repository: imageRegistry + "/ruralzd",
-		Binary:     "ruralzd",
+// plan is the image of a release of version, without the digests a build
+// records.
+func (s imageSpec) plan(version string) imagePlan {
+	return imagePlan{
+		Repository: imageRegistry + "/" + s.Name,
+		Binary:     s.Binaries[0],
+		Binaries:   s.Binaries,
 		Dockerfile: "deploy/container/Dockerfile",
-		Target:     "ruralzd",
+		Target:     s.Name,
 		Platforms:  imagePlatforms(),
 		Tags:       imageTags(version),
-		SBOM:       imageSBOMName(version),
+		SBOM:       s.sbomName(version),
 		Manifests:  []platformManifest{},
-	}}
+	}
 }
 
-// imageSBOMName is the image SBOM of a release:
-// ruralzd_<version>_image.cdx.json.
-func imageSBOMName(version string) string {
-	return fmt.Sprintf("ruralzd_%s_image%s", version, sbomSuffix)
+// sbomName is the image's SBOM: <name>_<version>_image.cdx.json.
+func (s imageSpec) sbomName(version string) string {
+	return fmt.Sprintf("%s_%s_image%s", s.Name, version, sbomSuffix)
+}
+
+// images lists the container images of a release in imageSpecs() order,
+// without the digests a build records.
+func images(version string) []imagePlan {
+	var out []imagePlan
+	for _, s := range imageSpecs() {
+		out = append(out, s.plan(version))
+	}
+	return out
 }
 
 // withDigests returns the plan with the digests an image build recorded.

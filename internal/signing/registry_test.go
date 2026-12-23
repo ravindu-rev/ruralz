@@ -4,6 +4,7 @@
 package signing
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -66,7 +68,7 @@ func credsFor(t *testing.T, host string, c Credential) *Credentials {
 // manifest's and the layer's descriptors.
 func artifact(ctx context.Context, t *testing.T, r *Repository, tag string, layer []byte) (Descriptor, Descriptor) {
 	t.Helper()
-	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(emptyConfig))
+	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(EmptyConfig))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,17 +320,18 @@ func issueToken(t *testing.T, s *ociregistry.Server, user, pass string) string {
 }
 
 // recorder is a TLS server that records the Authorization header of every
-// request and answers with body.
+// request and answers with status and body.
 type recorder struct {
-	srv  *httptest.Server
-	mu   sync.Mutex
-	auth []string
-	body []byte
+	srv    *httptest.Server
+	mu     sync.Mutex
+	auth   []string
+	status int
+	body   []byte
 }
 
 func startRecorder(t *testing.T, s *ociregistry.Server, body []byte) *recorder {
 	t.Helper()
-	rec := &recorder{body: body}
+	rec := &recorder{status: http.StatusOK, body: body}
 	leaf, err := s.CA().Server("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -341,6 +344,7 @@ func startRecorder(t *testing.T, s *ociregistry.Server, body []byte) *recorder {
 		rec.mu.Lock()
 		rec.auth = append(rec.auth, r.Header.Get("Authorization"))
 		rec.mu.Unlock()
+		w.WriteHeader(rec.status)
 		_, _ = w.Write(rec.body)
 	}))
 	rec.srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
@@ -411,6 +415,262 @@ func TestRedirectRules(t *testing.T) {
 	}
 }
 
+// TestAllowRedirect covers a client that follows redirects only to the
+// hosts it names. The blob store of a registry is asked, without the
+// registry's credential, although AllowHost admits no host; it serves
+// nothing but redirects, a token no more than on any other host. A redirect
+// elsewhere is never followed: that is ErrRedirect, not unavailability, and
+// names the host and why, without the rest of its signed URL.
+func TestAllowRedirect(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{Auth: ociregistry.AuthBasic, Users: map[string]string{"ci": "s3cret"}})
+	ctx, creds := t.Context(), credsFor(t, s.Host(), Credential{Username: "ci", Password: "s3cret"})
+	_, ld := artifact(ctx, t, newRepo(t, s, creds), "prod", []byte("x"))
+	store := startRecorder(t, s, []byte("x"))
+	host := strings.TrimPrefix(store.srv.URL, "https://")
+	s.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.Path, "/blobs/") || strings.Contains(req.URL.Path, "/manifests/") {
+			http.Redirect(w, req, store.srv.URL+"/object?signature=s1gned", http.StatusTemporaryRedirect)
+			return true
+		}
+		return false
+	})
+	named := func(hosts ...string) *Repository {
+		r, err := NewRepository(Reference{Registry: s.Host(), Repository: "acme/config"}, RegistryOptions{
+			Credentials: creds, RootCAs: s.RootCAs(), AllowHost: func(string) bool { return false },
+			AllowRedirect: func(hostport string) error {
+				if slices.Contains(hosts, hostport) {
+					return nil
+				}
+				return errors.New("nobody named it")
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	asked := func() []string {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return slices.Clone(store.auth)
+	}
+
+	r := named("another.example")
+	_, blob := r.FetchBlob(ctx, ld, MaxArtifactBytes)
+	_, resolve := r.Resolve(ctx, "prod")
+	for name, err := range map[string]error{"a blob": blob, "a tag": resolve} {
+		if !errors.Is(err, ErrRedirect) || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "to "+host+": nobody named it") {
+			t.Errorf("%s: %v, want ErrRedirect naming the store", name, err)
+		}
+		if strings.Contains(err.Error(), "s1gned") {
+			t.Errorf("%s: the error holds the store's signed URL: %v", name, err)
+		}
+	}
+	if got := asked(); len(got) != 0 {
+		t.Errorf("the store nobody named was asked %d times", len(got))
+	}
+
+	r = named(host)
+	if got, err := r.FetchBlob(ctx, ld, MaxArtifactBytes); err != nil || string(got) != "x" {
+		t.Errorf("a blob of the named store = %q, %v", got, err)
+	}
+	if got := asked(); len(got) != 1 || got[0] != "" {
+		t.Errorf("the named store was asked with the credentials %q, want once without any", got)
+	}
+	s.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="`+store.srv.URL+`/token",service="s"`)
+		w.WriteHeader(http.StatusUnauthorized)
+		return true
+	})
+	if _, err := r.FetchBlob(ctx, ld, MaxArtifactBytes); !errors.Is(err, ErrHostRefused) || len(asked()) != 1 {
+		t.Errorf("a token service on the named store: %v, want ErrHostRefused", err)
+	}
+}
+
+// TestErrorsLeaveSignedURLsOut: the address a registry redirects to can open
+// a blob store, so an error of a request there names the host without the
+// query of the address, whether the store answered or not.
+func TestErrorsLeaveSignedURLsOut(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	r := newRepo(t, s, nil)
+	_, ld := artifact(ctx, t, r, "prod", []byte("x"))
+	store := startRecorder(t, s, nil)
+	host := strings.TrimPrefix(store.srv.URL, "https://")
+	store.status = http.StatusForbidden
+	s.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.Path, "/blobs/") || strings.Contains(req.URL.Path, "/manifests/") {
+			http.Redirect(w, req, store.srv.URL+"/object?signature=s1gned", http.StatusTemporaryRedirect)
+			return true
+		}
+		return false
+	})
+	check := func(want error) {
+		t.Helper()
+		_, blob := r.FetchBlob(ctx, ld, MaxArtifactBytes)
+		_, resolve := r.Resolve(ctx, "prod")
+		for name, err := range map[string]error{"a blob": blob, "a tag": resolve} {
+			if !errors.Is(err, want) || strings.Contains(err.Error(), "s1gned") {
+				t.Errorf("%s: %v, want %v without the signature", name, err, want)
+			}
+		}
+		if !strings.Contains(resolve.Error(), "https://"+host+"/object") {
+			t.Errorf("the error does not name the store: %v", resolve)
+		}
+	}
+	check(ErrDenied)
+	store.srv.Close()
+	check(ErrUnavailable)
+}
+
+// TestAllowHost covers the host admission: a token service on another host
+// is asked, with the registry's credential, only when AllowHost admits it;
+// else the request is refused before it is sent, as ErrHostRefused and not
+// as unavailability. The registry itself needs no admission.
+func TestAllowHost(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	md, _ := artifact(ctx, t, newRepo(t, s, nil), "prod", []byte("x"))
+	tokens := startRecorder(t, s, []byte(`{"token":"from-the-token-service"}`))
+	s.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Header.Get("Authorization") == "Bearer from-the-token-service" {
+			return false
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="`+tokens.srv.URL+`/token",service="s"`)
+		w.WriteHeader(http.StatusUnauthorized)
+		return true
+	})
+	for name, tt := range map[string]struct {
+		allow bool
+		want  error
+	}{"admitted": {true, nil}, "not admitted": {false, ErrHostRefused}} {
+		tokens.mu.Lock()
+		tokens.auth = nil
+		tokens.mu.Unlock()
+		var asked []string
+		r, err := NewRepository(Reference{Registry: s.Host(), Repository: "acme/config"}, RegistryOptions{
+			RootCAs: s.RootCAs(), Credentials: credsFor(t, s.Host(), Credential{Username: "ci", Password: "s3cret"}),
+			AllowHost: func(host string) bool { asked = append(asked, host); return tt.allow },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.Resolve(ctx, "prod")
+		if !errors.Is(err, tt.want) || errors.Is(err, ErrUnavailable) || (tt.want == nil && got.Digest != md.Digest) {
+			t.Errorf("%s: Resolve = %+v, %v, want %v", name, got, err, tt.want)
+		}
+		for _, h := range asked {
+			if h != strings.TrimPrefix(tokens.srv.URL, "https://") {
+				t.Errorf("%s: AllowHost was asked about %s, want only the token service", name, h)
+			}
+		}
+		tokens.mu.Lock()
+		if n := len(tokens.auth); (n > 0) != tt.allow {
+			t.Errorf("%s: the token service got %d requests", name, n)
+		}
+		tokens.mu.Unlock()
+	}
+}
+
+// TestTransport covers a repository reached over the caller's transport,
+// as Ruralz Control's Plugin pull relay is: every call goes through it with
+// the user agent, a challenge is answered with no credential and no token
+// request, and a redirect is the registry's failed answer, never followed.
+func TestTransport(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	md, ld := artifact(ctx, t, newRepo(t, s, nil), "prod", []byte("content"))
+	var mu sync.Mutex
+	var auths, agents, hosts []string
+	base := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: s.RootCAs(), MinVersion: tls.VersionTLS12}}
+	t.Cleanup(base.CloseIdleConnections)
+	r, err := NewRepository(Reference{Registry: s.Host(), Repository: "acme/config"}, RegistryOptions{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			auths = append(auths, req.Header.Get("Authorization"))
+			agents = append(agents, req.UserAgent())
+			hosts = append(hosts, req.URL.Host)
+			mu.Unlock()
+			return base.RoundTrip(req)
+		}),
+		Credentials: credsFor(t, s.Host(), Credential{Username: "ci", Password: "s3cret"}),
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("the dialer of the client's own transport was used")
+			return nil, errors.New("unused")
+		},
+		UserAgent: "ruralzd/test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.FetchManifest(ctx, md); err != nil {
+		t.Fatalf("FetchManifest = %v", err)
+	}
+	if b, err := r.FetchBlob(ctx, ld, MaxArtifactBytes); err != nil || string(b) != "content" {
+		t.Fatalf("FetchBlob = %q, %v", b, err)
+	}
+	if _, err := r.Referrers(ctx, md, MediaTypeSigstoreBundle, 4); err != nil {
+		t.Fatalf("Referrers = %v", err)
+	}
+
+	elsewhere := startRecorder(t, s, []byte("content"))
+	for _, tt := range []struct {
+		name   string
+		answer func(w http.ResponseWriter, req *http.Request)
+		want   error // nil means an error of no other class
+	}{
+		{
+			name: "a basic challenge", want: ErrDenied,
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="relay"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			},
+		},
+		{
+			name: "a token challenge", want: ErrDenied,
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="`+elsewhere.srv.URL+`/token",service="relay"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			},
+		},
+		{
+			name: "a redirect",
+			answer: func(w http.ResponseWriter, req *http.Request) {
+				http.Redirect(w, req, elsewhere.srv.URL+"/object", http.StatusTemporaryRedirect)
+			},
+		},
+	} {
+		s.Intercept(func(w http.ResponseWriter, req *http.Request) bool { tt.answer(w, req); return true })
+		_, err := r.FetchBlob(ctx, ld, MaxArtifactBytes)
+		switch {
+		case err == nil:
+			t.Errorf("%s: FetchBlob passed", tt.name)
+		case tt.want != nil && !errors.Is(err, tt.want):
+			t.Errorf("%s: FetchBlob = %v, want %v", tt.name, err, tt.want)
+		case tt.want == nil && !strings.Contains(err.Error(), "status 307"):
+			t.Errorf("%s: FetchBlob = %v, want the redirect's status", tt.name, err)
+		}
+	}
+	elsewhere.mu.Lock()
+	defer elsewhere.mu.Unlock()
+	if n := len(elsewhere.auth); n != 0 {
+		t.Errorf("another host got %d requests", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i := range hosts {
+		if hosts[i] != s.Host() || auths[i] != "" || agents[i] != "ruralzd/test" {
+			t.Errorf("request %d to %s with Authorization %q by %q", i, hosts[i], auths[i], agents[i])
+		}
+	}
+}
+
+// roundTripFunc is a function as a transport.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+// RoundTrip implements http.RoundTripper.
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestUnavailable(t *testing.T) {
 	s := ociregistry.Start(t, ociregistry.Options{})
 	ctx := t.Context()
@@ -471,7 +731,7 @@ func TestNewRepositoryRefuses(t *testing.T) {
 // pushReferrer pushes a manifest of artifactType whose subject is subject.
 func pushReferrer(ctx context.Context, t *testing.T, r *Repository, subject Descriptor, artifactType, note string) Descriptor {
 	t.Helper()
-	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(emptyConfig))
+	cfg, err := r.PushBlob(ctx, MediaTypeEmpty, []byte(EmptyConfig))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,7 +848,7 @@ func TestWithinTimesOut(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		done <- r.within(t.Context(), 10*time.Second, func(ctx context.Context) error {
+		done <- r.Within(t.Context(), 10*time.Second, func(ctx context.Context) error {
 			_, err := r.Resolve(ctx, "prod")
 			return err
 		})
@@ -599,12 +859,95 @@ func TestWithinTimesOut(t *testing.T) {
 	clk.Advance(10 * time.Second)
 	err = <-done
 	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("within = %v, want ErrTimeout", err)
+		t.Fatalf("Within = %v, want ErrTimeout", err)
 	}
 	// A call that ends in time keeps its own result.
 	s.Intercept(nil)
-	err = r.within(t.Context(), 10*time.Second, func(context.Context) error { return io.EOF })
+	err = r.Within(t.Context(), 10*time.Second, func(context.Context) error { return io.EOF })
 	if !errors.Is(err, io.EOF) || errors.Is(err, ErrTimeout) {
-		t.Fatalf("within = %v, want io.EOF", err)
+		t.Fatalf("Within = %v, want io.EOF", err)
+	}
+}
+
+// failingWriter takes room bytes, then fails, as a full disk does.
+type failingWriter struct{ room int }
+
+// Write takes p while there is room.
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if len(p) > w.room {
+		return 0, io.ErrShortWrite
+	}
+	w.room -= len(p)
+	return len(p), nil
+}
+
+func TestWriteBlob(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	r := newRepo(t, s, nil)
+	ctx := t.Context()
+	content := []byte(strings.Repeat("w", 100<<10))
+	_, ld := artifact(ctx, t, r, "prod", content)
+
+	var got bytes.Buffer
+	if err := r.WriteBlob(ctx, ld, MaxArtifactBytes, &got); err != nil || !bytes.Equal(got.Bytes(), content) {
+		t.Fatalf("WriteBlob wrote %d bytes, %v, want the %d of the blob", got.Len(), err, len(content))
+	}
+	if err := r.WriteBlob(ctx, ld, int64(len(content))-1, io.Discard); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("over the limit: %v, want ErrTooLarge", err)
+	}
+	// A destination that fails is neither the registry's nor the blob's
+	// fault.
+	if err := r.WriteBlob(ctx, ld, MaxArtifactBytes, &failingWriter{room: 40 << 10}); !errors.Is(err, ErrSink) || errors.Is(err, ErrUnavailable) {
+		t.Errorf("a destination that fails: %v, want ErrSink", err)
+	}
+	s.Tamper(ld.Digest.String(), []byte(strings.Repeat("W", 100<<10)))
+	if err := r.WriteBlob(ctx, ld, MaxArtifactBytes, io.Discard); !errors.Is(err, ErrMismatch) {
+		t.Errorf("tampered blob: %v, want ErrMismatch", err)
+	}
+}
+
+// TestErrorAnswersNameTheirReason reads the OCI error format: a registry
+// that found its content wrong or too large says so by code, whatever the
+// status, and every error carries the registry's first code and message.
+func TestErrorAnswersNameTheirReason(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	r := newRepo(t, s, nil)
+	d := Descriptor{MediaType: MediaTypeImageManifest, Digest: revision.Sum([]byte("x")), Size: 1}
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       error
+		text       string
+	}{
+		{"digest", `{"errors":[{"code":"DIGEST_INVALID","message":"other content"}]}`, http.StatusBadGateway, ErrMismatch, "DIGEST_INVALID: other content"},
+		{"size", `{"errors":[{"code":"SIZE_INVALID","message":"too long"}]}`, http.StatusBadGateway, ErrTooLarge, "SIZE_INVALID: too long"},
+		{"denied", `{"errors":[{"code":"DENIED","message":"ghcr.io is not in registries[]"},{"code":"X"}]}`, http.StatusForbidden, ErrDenied, "DENIED: ghcr.io is not in registries[]"},
+		{"unknown", `{"errors":[{"code":"MANIFEST_UNKNOWN"}]}`, http.StatusNotFound, ErrNotFound, "MANIFEST_UNKNOWN"},
+		{"message alone", `{"errors":[{"message":"busy"}]}`, http.StatusServiceUnavailable, ErrUnavailable, "503: busy"},
+		{"control characters", `{"errors":[{"code":"DENIED","message":"a\u001b[31m\nb\u00e9"}]}`, http.StatusForbidden, ErrDenied, "DENIED: a[31mb"},
+		{"no error format", `{"error":"no"}`, http.StatusBadGateway, ErrUnavailable, "response status 502"},
+		{"no JSON", `<html>`, http.StatusNotFound, ErrNotFound, "response status 404"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+				return true
+			})
+			_, err := r.FetchManifest(t.Context(), d)
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.text) {
+				t.Errorf("FetchManifest = %v, want %v with %q", err, tc.want, tc.text)
+			}
+		})
+	}
+	// A long message is cut.
+	s.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"errors":[{"code":"DENIED","message":"`+strings.Repeat("m", 5000)+`"}]}`)
+		return true
+	})
+	if _, err := r.FetchManifest(t.Context(), d); !errors.Is(err, ErrDenied) || strings.Count(err.Error(), "m") > maxErrorMessage+20 {
+		t.Errorf("a long message: %v", err)
 	}
 }

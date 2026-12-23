@@ -12,6 +12,55 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
+// documentResource is the API's own description.
+func documentResource() resource {
+	return resource{
+		operations: []Operation{{Name: "openapi.get", Method: http.MethodGet, Path: "/api/v1/openapi.yaml", Role: access.RoleViewer, Scoped: true}},
+		handlers:   func(s *Server) map[string]handler { return map[string]handler{"openapi.get": s.openAPI} },
+	}
+}
+
+// sessionResource is signing in and out, and who a request acts as.
+func sessionResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "session.create", Method: http.MethodPost, Path: "/api/v1/session", Placing: Leader, Public: true},
+			{Name: "session.delete", Method: http.MethodDelete, Path: "/api/v1/session", Placing: Leader},
+			{Name: "session.get", Method: http.MethodGet, Path: "/api/v1/session"},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{"session.create": s.createSession, "session.delete": s.deleteSession, "session.get": s.getSession}
+		},
+	}
+}
+
+// accessResource is the users, role bindings, API tokens and commit
+// signing keys.
+func accessResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "access.get", Method: http.MethodGet, Path: "/api/v1/access", Role: access.RoleAdmin},
+			{Name: "access.users.create", Method: http.MethodPost, Path: "/api/v1/access/users", Role: access.RoleAdmin, StepUp: true, Placing: Leader, Bootstrap: true},
+			{Name: "access.enroll", Method: http.MethodPost, Path: "/api/v1/access/enroll", Placing: Leader, Public: true},
+			{Name: "access.users.delete", Method: http.MethodDelete, Path: "/api/v1/access/users/{name}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.bindings.create", Method: http.MethodPost, Path: "/api/v1/access/bindings", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.bindings.delete", Method: http.MethodDelete, Path: "/api/v1/access/bindings/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.tokens.create", Method: http.MethodPost, Path: "/api/v1/access/tokens", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.tokens.delete", Method: http.MethodDelete, Path: "/api/v1/access/tokens/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.signing-keys.create", Method: http.MethodPost, Path: "/api/v1/access/users/{name}/signing-keys", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.signing-keys.delete", Method: http.MethodDelete, Path: "/api/v1/access/users/{name}/signing-keys/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{
+				"access.get": s.getAccess, "access.users.create": s.createUser, "access.users.delete": s.deleteUser, "access.enroll": s.enroll,
+				"access.bindings.create": s.createBinding, "access.bindings.delete": s.deleteBinding,
+				"access.tokens.create": s.createToken, "access.tokens.delete": s.deleteToken,
+				"access.signing-keys.create": s.createSigningKey, "access.signing-keys.delete": s.deleteSigningKey,
+			}
+		},
+	}
+}
+
 // openAPI serves the OpenAPI document.
 func (s *Server) openAPI(w http.ResponseWriter, _ *request) error {
 	w.Header().Set("Content-Type", "application/yaml")
@@ -83,7 +132,30 @@ func (s *Server) deleteSession(w http.ResponseWriter, req *request) error {
 	return nil
 }
 
-// getAccess lists users, bindings and API tokens.
+// principalView is who a request acts as: the kind of its credential,
+// the user, the grants in effect, the operations an API token is limited
+// to, and when the credential ends.
+type principalView struct {
+	Kind       string         `json:"kind"`
+	User       string         `json:"user"`
+	Grants     []access.Grant `json:"grants"`
+	Operations []string       `json:"operations,omitempty"`
+	Expires    time.Time      `json:"expires,omitzero"`
+}
+
+// getSession answers any session or API token with its own user and
+// grants, which need no role: Ruralz Console offers what they allow,
+// while every operation still checks its own role.
+func (s *Server) getSession(w http.ResponseWriter, req *request) error {
+	p := req.principal
+	v := principalView{Kind: p.Kind, User: p.User, Grants: p.Grants, Operations: p.Operations, Expires: p.Expires}
+	if v.Grants == nil {
+		v.Grants = []access.Grant{}
+	}
+	return writeJSON(w, http.StatusOK, v)
+}
+
+// getAccess lists users, bindings, API tokens and signing keys.
 func (s *Server) getAccess(w http.ResponseWriter, _ *request) error {
 	v, err := s.o.Access.List()
 	if err != nil {
@@ -267,6 +339,33 @@ func (s *Server) createToken(w http.ResponseWriter, req *request) error {
 // deleteToken revokes an API token.
 func (s *Server) deleteToken(w http.ResponseWriter, req *request) error {
 	if err := s.o.Access.DeleteToken(req.r.Context(), req.r.PathValue("id"), req.who()); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// signingKeyRequest registers a commit signing key.
+type signingKeyRequest struct {
+	PublicKey string `json:"publicKey"`
+}
+
+// createSigningKey registers a public key that signs a user's commits.
+func (s *Server) createSigningKey(w http.ResponseWriter, req *request) error {
+	var in signingKeyRequest
+	if err := decode(req.r, &in); err != nil {
+		return err
+	}
+	k, err := s.o.Access.CreateSigningKey(req.r.Context(), req.r.PathValue("name"), in.PublicKey, req.who())
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, k)
+}
+
+// deleteSigningKey deletes a user's commit signing key.
+func (s *Server) deleteSigningKey(w http.ResponseWriter, req *request) error {
+	if err := s.o.Access.DeleteSigningKey(req.r.Context(), req.r.PathValue("name"), req.r.PathValue("id"), req.who()); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

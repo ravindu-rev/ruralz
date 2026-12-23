@@ -185,3 +185,44 @@ func TestAPIKeyHeaderPresence(t *testing.T) {
 		t.Fatalf("header = %v, %v", c.Header, err)
 	}
 }
+
+// TestDecodeClusterGates decodes the external gates of a Cluster's
+// Rollouts (docs/architecture/02-configuration-model.md "Cluster"): a
+// threshold of 0 stays distinct from an absent one, and no field holds the
+// store's address or credentials, which process configuration names.
+func TestDecodeClusterGates(t *testing.T) {
+	const doc = `{
+	  "environment": "prod",
+	  "rollout": {
+	    "strategy": "canary",
+	    "gates": [
+	      {"name": "checkout-errors", "prometheus": {"query": "sum(rate(checkout_errors_total[5m]))"}, "threshold": {"max": 0.5}, "interval": "30s"},
+	      {"name": "orders", "prometheus": {"query": "orders_per_second"}, "threshold": {"min": 0}, "interval": "1m"}
+	    ]
+	  }
+	}`
+	var c ClusterSpec
+	if err := json.Unmarshal([]byte(doc), &c); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Rollout.Gates) != 2 {
+		t.Fatalf("rollout.gates = %+v, want two", c.Rollout.Gates)
+	}
+	errs, orders := c.Rollout.Gates[0], c.Rollout.Gates[1]
+	if errs.Name != "checkout-errors" || errs.Prometheus.Query != "sum(rate(checkout_errors_total[5m]))" || time.Duration(errs.Interval) != 30*time.Second {
+		t.Errorf("gates[0] = %+v", errs)
+	}
+	if errs.Threshold.Max == nil || *errs.Threshold.Max != 0.5 || errs.Threshold.Min != nil {
+		t.Errorf("gates[0].threshold = %+v, want max 0.5 only", errs.Threshold)
+	}
+	if orders.Threshold.Min == nil || *orders.Threshold.Min != 0 || orders.Threshold.Max != nil {
+		t.Errorf("gates[1].threshold = %+v, want min 0 only", orders.Threshold)
+	}
+	for _, field := range []string{"url", "token", "caFile"} {
+		dec := json.NewDecoder(strings.NewReader(`{"query": "up", "` + field + `": "x"}`))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&PrometheusQuery{}); err == nil {
+			t.Errorf("prometheus.%s decoded; only the process configuration names the store", field)
+		}
+	}
+}

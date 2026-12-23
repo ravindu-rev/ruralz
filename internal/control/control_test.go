@@ -11,12 +11,15 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,6 +27,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
@@ -32,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // testStart is the store clock's start in these tests; certificates are
@@ -67,6 +72,20 @@ type harness struct {
 	clk   *clocktest.Fake
 	kek   string
 	token string
+	// binary is the product version of the replicas that start next, that
+	// of the test's build when empty.
+	binary string
+	// registryCAs verify the certificates of registries[]; nil is the
+	// system roots.
+	registryCAs *x509.CertPool
+	// pods is the Kubernetes cluster the replicas made next run in, nil for
+	// none.
+	pods *kubernetes
+	// tweak changes the options of the replicas that start next; nil
+	// changes nothing.
+	tweak func(*Options)
+	// settings are lines of every replica's configuration file.
+	settings string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -98,6 +117,9 @@ type node struct {
 	sigs     chan os.Signal
 	r        *replica
 	exit     chan int
+	// pod is the service account directory of the replica's Pod, "" outside
+	// Kubernetes.
+	pod string
 }
 
 // newNode prepares a replica with a fresh data directory, a configuration
@@ -109,14 +131,17 @@ func (h *harness) newNode(extra string) *node {
 	_, n.peerPort, _ = net.SplitHostPort(n.peerLn.Addr().String())
 	n.writeConfig(extra)
 	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
+	if h.pods != nil {
+		h.pods.host(n)
+	}
 	return n
 }
 
 // writeConfig writes the configuration file.
 func (n *node) writeConfig(extra string) {
 	n.h.t.Helper()
-	body := "keyEncryptionKeyFile: " + n.h.kek + "\n" + extra
-	if err := os.WriteFile(n.cfgFile, []byte(body), 0o600); err != nil {
+	body := "keyEncryptionKeyFile: " + n.h.kek + "\n" + n.h.settings + extra
+	if err := os.WriteFile(n.cfgFile, []byte(body), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		n.h.t.Fatal(err)
 	}
 }
@@ -127,7 +152,8 @@ func (n *node) advertise() string { return "127.0.0.1:" + n.peerPort }
 // options are the replica's dependencies: its settings, the harness's
 // clock, loopback ports with 8092 fixed, and fast raft timing.
 func (n *node) options() Options {
-	return Options{
+	binary := n.h.binary
+	o := Options{
 		Getenv: func(k string) string { return n.env[k] },
 		Clock:  n.h.clk,
 		Listen: func(ctx context.Context, port int, _ bool) (net.Listener, error) {
@@ -142,8 +168,18 @@ func (n *node) options() Options {
 		},
 		Raft: func(c *raft.Config) {
 			c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout, c.CommitTimeout = 100*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond, 5*time.Millisecond
+			if binary != "" {
+				c.BinaryVersion = binary
+			}
 		},
+		ServiceAccountDir: n.pod, RegistryCAs: n.h.registryCAs,
+		// The race detector makes the hashes of a real count take seconds.
+		PasswordIterations: 1000,
 	}
+	if n.h.tweak != nil {
+		n.h.tweak(&o)
+	}
+	return o
 }
 
 // start starts the replica and serves it until stopped.
@@ -219,6 +255,13 @@ func (n *node) issued() bool {
 // leads reports whether the replica leads past its Barrier.
 func (n *node) leads() bool { return n.r.store.LeaderInfo() == 1 }
 
+// credentialed reports whether the first serve recorded the bootstrap
+// credential, whose file it writes before.
+func (n *node) credentialed() bool {
+	has, err := n.r.access.HasBootstrap()
+	return err == nil && has
+}
+
 // auditActions returns the committed audit entries' actions and digests.
 func (n *node) audits() []audit.Entry {
 	var out []audit.Entry
@@ -275,7 +318,9 @@ func (h *harness) firstServe(extra string) *node {
 			h.t.Logf("replica log:\n%s", n.out.String())
 		}
 	})
-	waitFor(h.t, "the first replica to lead with its certificates", func() bool { return n.leads() && n.issued() })
+	waitFor(h.t, "the first replica to lead with its certificates and its bootstrap credential", func() bool {
+		return n.leads() && n.issued() && n.credentialed()
+	})
 	return n
 }
 
@@ -336,7 +381,7 @@ func TestFirstServe(t *testing.T) {
 	client := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, Time: h.clk.Now}, ForceAttemptHTTP2: true,
 	}}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[1].Addr().String()+"/ruralz.control.v1.ControlStream/Enroll", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[1].Addr().String()+"/ruralz.control.v1.Unknown/Call", nil)
 	req.Header.Set("Content-Type", "application/grpc")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -346,7 +391,7 @@ func TestFirstServe(t *testing.T) {
 	if resp.ProtoMajor != 2 || resp.Header.Get("Grpc-Status") != grpcUnimplemented {
 		t.Errorf("8091 answered %s with grpc-status %q", resp.Proto, resp.Header.Get("Grpc-Status"))
 	}
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[0].Addr().String()+"/api/v1/trust", nil)
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[0].Addr().String()+"/api/v1/nothing", nil)
 	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatalf("8090: %v", err)
@@ -419,8 +464,110 @@ func TestStartRefuses(t *testing.T) {
 		}
 	}
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--flag"}, io.Discard, &stderr, Options{}); code != ExitRefused || !strings.Contains(stderr.String(), "no flags or arguments") {
-		t.Errorf("run with an argument = %d, %s", code, stderr.String())
+	if code := RunWith(context.Background(), []string{"--flag"}, io.Discard, &stderr, Options{}); code != ExitRefused || !strings.Contains(stderr.String(), "no flags or arguments") {
+		t.Errorf("RunWith with an argument = %d, %s", code, stderr.String())
+	}
+}
+
+// TestRunTakesTheProcessClock: ruralz-control takes its process clock
+// before it reads a setting, ends with the documented exit code when there
+// is none, and runs on the one it gets: the server ID a first serve
+// generates carries that clock's time.
+func TestRunTakesTheProcessClock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+		want string
+	}{
+		{"test build without clock commands", clock.ErrNoCommandDescriptor, ExitRefused, "runs only under the test harness"},
+		{"wrapped missing descriptor", fmt.Errorf("start: %w", clock.ErrNoCommandDescriptor), ExitRefused, "runs only under the test harness"},
+		{"stream without start", clock.ErrNoStart, ExitFailure, "process clock: " + clock.ErrNoStart.Error()},
+		{"other clock failure", errors.New("clock socket closed"), ExitFailure, "process clock: clock socket closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "data")
+			t.Setenv(EnvDataDir, dir)
+			var stdout, stderr bytes.Buffer
+			code := runOnClock(t.Context(), nil, &stdout, &stderr, func() (clock.Clock, error) { return nil, tc.err })
+			if code != tc.code || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("runOnClock = %d, %q; want %d naming %q", code, stderr.String(), tc.code, tc.want)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the replica touched its data directory without a clock: %v", err)
+			}
+		})
+	}
+	t.Run("the clock it gets", func(t *testing.T) {
+		h := newHarness(t)
+		h.kek = filepath.Join(t.TempDir(), "absent") // the start is refused after the server ID is written
+		n := h.newNode("")
+		_ = n.peerLn.Close()
+		n.env[EnvAdvertise] = n.advertise()
+		for k, v := range n.env {
+			t.Setenv(k, v)
+		}
+		var stderr bytes.Buffer
+		if code := runOnClock(t.Context(), nil, io.Discard, &stderr, func() (clock.Clock, error) { return h.clk, nil }); code != ExitRefused || !strings.Contains(stderr.String(), "keyEncryptionKeyFile") {
+			t.Fatalf("runOnClock without a key-encryption key = %d, %q", code, stderr.String())
+		}
+		id, ok, err := replicadir.Dir{Root: n.dir}.ServerID()
+		if err != nil || !ok {
+			t.Fatalf("server ID: %v, %v", ok, err)
+		}
+		u, err := ulid.Parse(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !u.Time().Equal(testStart) {
+			t.Errorf("the server ID was generated at %v, want the process clock's %v", u.Time(), testStart)
+		}
+	})
+}
+
+// TestServeRefusesAnUnfinishedRestore: a directory that holds the online
+// key ruralz control restore --prepare generated neither bootstraps a new
+// deployment nor serves what a killed restore left beside the key, and
+// the refused start changes nothing there, so the restore can complete.
+func TestServeRefusesAnUnfinishedRestore(t *testing.T) {
+	h := newHarness(t)
+	for name, files := range map[string][]string{
+		"prepared": {"restore-online-key"},
+		"killed before the Control Store is written": {"content/objects/one", "raft/stable", "restore-online-key"},
+		"killed before the key is removed":           {"advertise", "peer/key.pem", "restore-online-key", "server-id", "snapshots/1-1-1/state.bin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := h.newNode("")
+			n.env[EnvAdvertise] = n.advertise()
+			for _, f := range files {
+				path := filepath.Join(n.dir, filepath.FromSlash(f))
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("kept"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := start(t.Context(), n.options(), io.Discard)
+			if exitOf(err) != ExitRefused || !strings.Contains(err.Error(), n.dir+" holds restore-online-key, the online key of an unfinished restore") {
+				t.Errorf("start = %v, want a refusal naming the unfinished restore", err)
+			}
+			var got []string
+			err = filepath.WalkDir(n.dir, func(path string, e fs.DirEntry, err error) error {
+				if err != nil || e.IsDir() {
+					return err
+				}
+				rel, err := filepath.Rel(n.dir, path)
+				got = append(got, filepath.ToSlash(rel))
+				return err
+			})
+			if err != nil || !slices.Equal(got, files) {
+				t.Errorf("the refused start left %v, %v, want %v", got, err, files)
+			}
+			if n.peerLn != nil {
+				_ = n.peerLn.Close()
+			}
+		})
 	}
 }
 

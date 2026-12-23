@@ -48,11 +48,12 @@ func standInCodes() []string { return []string{"RZ-CFG-025", "RZ-CFG-030"} }
 func usesStandIns(code string) bool { return slices.Contains(standInCodes(), code) }
 
 // standIns holds the schemas, views and converter registry of the
-// stand-in pipelines.
+// stand-in pipelines, and the views a binary serves without them.
 type standIns struct {
 	schemas *schemaidx.Set
 	views   *schemaview.Set
 	conv    *convert.Registry
+	served  *schemaview.Set
 }
 
 // newStandIns builds the stand-ins: the embedded ruralz/v1alpha1 schema,
@@ -90,7 +91,7 @@ func newStandIns() (*standIns, error) {
 	if err != nil {
 		return nil, err
 	}
-	si := &standIns{}
+	si := &standIns{served: hubViews}
 	if si.schemas, err = schemaidx.NewSet(hubIdx, idx); err != nil {
 		return nil, err
 	}

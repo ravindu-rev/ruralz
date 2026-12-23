@@ -36,6 +36,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,11 +153,23 @@ func run(t *testing.T, p *harness.Plugin, c string, req harness.Request, phases 
 	return out
 }
 
+// tick is one advance of the clock in runAdvancing: to a timer due by after
+// the previous one.
+type tick struct {
+	by time.Duration
+	// report, unless empty, is what the guest reports before the advance. A
+	// call that resumes arms its timer before the guest goes on.
+	report string
+}
+
+// reportWait bounds in real time how long a guest takes to report.
+const reportWait = time.Minute
+
 // runAdvancing runs case c through phases on p in a goroutine while, for
-// each wait in order, it waits until the base has a timer due that much
+// each tick in order, it waits until the base has a timer due that much
 // after the previous due time, the start for the first, and advances the
 // base to it: the Plugin limits fire only there.
-func runAdvancing(t *testing.T, p *harness.Plugin, base *clocktest.Fake, c string, waits []time.Duration, phases ...phase.Phase) call {
+func runAdvancing(t *testing.T, p *harness.Plugin, base *clocktest.Fake, c string, ticks []tick, phases ...phase.Phase) call {
 	t.Helper()
 	type result struct {
 		out call
@@ -168,10 +181,13 @@ func runAdvancing(t *testing.T, p *harness.Plugin, base *clocktest.Fake, c strin
 		done <- result{out, err}
 	}()
 	at := base.Now()
-	for _, w := range waits {
-		at = at.Add(w)
+	for _, k := range ticks {
+		at = at.Add(k.by)
 		if err := base.BlockUntilDue(t.Context(), at); err != nil {
 			t.Fatal(err)
+		}
+		if k.report != "" {
+			awaitReport(t, p, k.report)
 		}
 		base.Set(at)
 	}
@@ -180,6 +196,21 @@ func runAdvancing(t *testing.T, p *harness.Plugin, base *clocktest.Fake, c strin
 		t.Fatal(r.err)
 	}
 	return r.out
+}
+
+// awaitReport waits until the guest reported key.
+func awaitReport(t *testing.T, p *harness.Plugin, key string) {
+	t.Helper()
+	for deadline := time.After(reportWait); ; {
+		if slices.ContainsFunc(p.Logs(), func(l harness.Log) bool { return strings.HasPrefix(l.Text, key+"=") }) {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("the guest reported no %s within %s", key, reportWait)
+		case <-time.After(time.Millisecond):
+		}
+	}
 }
 
 // runCase sends one request of case c through phases on p.
@@ -403,11 +434,11 @@ func TestFaults(t *testing.T) {
 	eachFlavor(t, func(t *testing.T, f *flavor) {
 		for _, tc := range []struct {
 			name, code string
-			// waits are the advances of the base the case needs.
-			waits []time.Duration
+			// ticks are the advances of the base the case needs.
+			ticks []tick
 		}{
 			{name: "trap", code: pluginhost.CodeTrap},
-			{name: "deadline", code: pluginhost.CodeDeadline, waits: []time.Duration{pluginhost.DefaultTimeout}},
+			{name: "deadline", code: pluginhost.CodeDeadline, ticks: []tick{{by: pluginhost.DefaultTimeout}}},
 			{name: "memory", code: pluginhost.CodeMemory},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -417,7 +448,7 @@ func TestFaults(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer p.Close()
-				c := runAdvancing(t, p, base, tc.name, tc.waits, phase.OnRequestHeaders)
+				c := runAdvancing(t, p, base, tc.name, tc.ticks, phase.OnRequestHeaders)
 				outcome(t, c.results[0], filter.CannotDecide, tc.code)
 			})
 		}
@@ -439,7 +470,7 @@ func TestParkedCallStopsTheDeadline(t *testing.T) {
 		}
 		defer p.Close()
 		st.Delay(parked)
-		c := runAdvancing(t, p, base, "parked", []time.Duration{parked, pluginhost.DefaultTimeout}, phase.OnRequestHeaders)
+		c := runAdvancing(t, p, base, "parked", []tick{{by: parked}, {by: pluginhost.DefaultTimeout, report: "get"}}, phase.OnRequestHeaders)
 		c.want(t, map[string]string{"get": "!absent"})
 		outcome(t, c.results[0], filter.CannotDecide, pluginhost.CodeDeadline)
 	})

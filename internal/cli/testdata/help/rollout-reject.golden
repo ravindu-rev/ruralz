@@ -1,0 +1,25 @@
+Usage: ruralz rollout reject [FLAGS]
+
+Discard a queued promotion or held revert.
+
+Discards the promotion of a Revision that did not start yet, for all
+Clusters of its Environment, or a held revert of one Cluster, through
+POST /api/v1/promotions/{id}/reject, an approver action, or
+/api/v1/rollouts/{id}/reject, an operator action. The token needs the
+viewer role too, to show what is discarded.
+
+It first prints the record on standard error, as ruralz rollout approve
+does. On a terminal it asks before it discards what it printed; with
+--digest, which anything but a terminal needs, it does not ask. --reason
+is kept with the record and in the audit log.
+
+Flags:
+  --ca-file PATH          Extra trust anchors for the REST API
+  --control URL           The REST API base, such as https://control.example:8090 (required)
+  --digest sha256:DIGEST  The Revision decided on, by its full digest; required unless a person sees it on a terminal
+  --env NAME              The Environment whose promotion is meant (this or --rollout)
+  --help                  Print this help
+  --output text|json      Output format (text or json, default text)
+  --reason TEXT           Why, kept with the record
+  --rollout ROLLOUT_ID    The held revert (this or --env)
+  --token-file PATH       The API token (required)

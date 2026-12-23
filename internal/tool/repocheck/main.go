@@ -11,6 +11,8 @@
 //   - every RZ-<AREA>-<NNN> string literal is registered in internal/errcode;
 //   - pkg/ and api/schema import only the standard library and pkg/;
 //   - proto, Rust and TypeScript files carry the license header;
+//   - every PDK directory under sdk/ carries the LICENSE, NOTICE and
+//     THIRD_PARTY_LICENSES of its published package;
 //   - the no-license-check scan (ADR-0002, SM-1) finds no denylisted
 //     identifier, string or hostname outside the reviewed allowlist;
 //   - metric and span names come from internal/telemetry/catalog: no Go
@@ -20,9 +22,9 @@
 //   - docs/architecture/10-observability.md lists every catalog family with
 //     the same type, histogram set, unit and labels, and every degraded
 //     reason (the code gate), and every ruralz_* name and degraded reason
-//     under docs/architecture/ is in its catalog (the doc gate).
-//
-// The Ruralz Console placeholder check starts with internal/console (M2).
+//     under docs/architecture/ is in its catalog (the doc gate);
+//   - the page that stands in for Ruralz Console in internal/console/dist
+//     is the committed placeholder, never a build of the application.
 package main
 
 import (

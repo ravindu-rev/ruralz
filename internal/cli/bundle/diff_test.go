@@ -122,9 +122,9 @@ func TestDiffEnvironments(t *testing.T) {
 }
 
 // TestDiffEnvironmentRules: --env with --from-env or --to-env is a usage
-// error, an Environment flag needs --environments, Environment flags are a
-// usage error on a dump or admin side, and with --environments every
-// Bundle side needs an Environment.
+// error, an Environment flag needs --environments or --control, Environment
+// flags are a usage error on a dump or admin side, and with --environments
+// every Bundle side needs an Environment.
 func TestDiffEnvironmentRules(t *testing.T) {
 	dir := writeBundle(t, simpleBundle())
 	envs := envFile(t)
@@ -138,7 +138,7 @@ func TestDiffEnvironmentRules(t *testing.T) {
 			[]string{"--env", "prod", "--from-env", "staging", "--environments", envs, dir, dir},
 			"--env names the Environment of both sides; give it or --from-env and --to-env, not both",
 		},
-		{[]string{"--from-env", "prod", dir, dir}, "--from-env needs --environments: fetching Environments from Ruralz Control is Planned (M2)"},
+		{[]string{"--from-env", "prod", dir, dir}, "--from-env needs --environments, or --control and --token-file to read the Environment from Ruralz Control"},
 		{[]string{"--to-env", "", "--environments", envs, dir, dir}, "--to-env needs an Environment name"},
 		{[]string{"--environments", envs, dir, dir}, "--environments needs an Environment for FROM: give --env or --from-env"},
 		{[]string{"--from-env", "prod", "--environments", envs, dir, dir}, "--environments needs an Environment for TO: give --env or --to-env"},
@@ -156,21 +156,10 @@ func TestDiffEnvironmentRules(t *testing.T) {
 	run(t, "bundle", "diff", "--to-env", "prod", "--environments", envs, dump, dir).wantCode(t, "--to-env on the Bundle side of a dump", command.ExitNegative)
 }
 
-// TestDiffRevisionSources: a bare rev-<12 hex> or sha256:<64 hex> is a
-// Revision and an oci:// source an OCI Revision, each Planned (M2), exit
-// 2; anything else is a path, so ./rev-<12 hex> names a directory.
-func TestDiffRevisionSources(t *testing.T) {
+// TestDiffPathsLikeRevisions: anything but a bare rev-<12 hex> or
+// sha256:<64 hex> is a path, so ./rev-<12 hex> names a directory.
+func TestDiffPathsLikeRevisions(t *testing.T) {
 	dir := writeBundle(t, simpleBundle())
-	digest := "sha256:68f782530463d5c1f0e2b9a7c4d8e6f1a3b5c7d9e0f2a4b6c8d0e2f4a6b8c0d2"
-	for _, tc := range []struct{ from, msg string }{
-		{"rev-162af81f5de4", "FROM rev-162af81f5de4: a Revision source is Planned (M2) and not in this build"},
-		{digest, "FROM " + digest + ": a Revision source is Planned (M2) and not in this build"},
-		{"oci://registry.example/shop@" + digest, "FROM oci://registry.example/shop@" + digest + ": an OCI Revision source is Planned (M2) and not in this build"},
-	} {
-		run(t, "bundle", "diff", tc.from, dir).want(t, tc.from, command.ExitNoResult, "", "ruralz bundle diff: "+tc.msg+"\n")
-	}
-	run(t, "bundle", "diff", dir, "rev-162af81f5de4").want(t, "TO rev", command.ExitNoResult, "",
-		"ruralz bundle diff: TO rev-162af81f5de4: a Revision source is Planned (M2) and not in this build\n")
 	parent := t.TempDir()
 	revDir := filepath.Join(parent, "rev-162af81f5de4")
 	writeFiles(t, revDir, simpleBundle())

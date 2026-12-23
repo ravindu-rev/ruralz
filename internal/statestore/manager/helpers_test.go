@@ -311,11 +311,16 @@ type fixture struct {
 // newFixture returns a Manager over openers; cleanup closes it.
 func newFixture(t *testing.T, ops Openers) *fixture {
 	t.Helper()
+	return newFixtureWith(t, ops, statestore.Deps{})
+}
+
+// newFixtureWith is newFixture with deps, whose clock, status and logger
+// are the fixture's.
+func newFixtureWith(t *testing.T, ops Openers, deps statestore.Deps) *fixture {
+	t.Helper()
 	f := &fixture{clk: clocktest.New(epoch()), status: &nodeStatus{}, logs: &logRecorder{}}
-	f.m = New(t.Context(), Config{
-		Deps:    statestore.Deps{Clock: f.clk, Status: f.status, Logger: slog.New(f.logs)},
-		Openers: ops,
-	})
+	deps.Clock, deps.Status, deps.Logger = f.clk, f.status, slog.New(f.logs)
+	f.m = New(t.Context(), Config{Deps: deps, Openers: ops})
 	// t.Context is canceled before cleanups run: Close skips the flush.
 	t.Cleanup(func() { _ = f.m.Close(t.Context()) })
 	return f

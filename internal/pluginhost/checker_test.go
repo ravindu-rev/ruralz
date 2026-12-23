@@ -5,10 +5,12 @@ package pluginhost
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
@@ -81,6 +83,53 @@ func TestCheckerCanceled(t *testing.T) {
 	cancel()
 	if _, err := (Checker{}).Check(ctx, []hub.PluginCheck{checkPlugin("p", continueGuest(), headersSpec())}); err == nil {
 		t.Error("Check on a canceled context succeeded")
+	}
+}
+
+// TestCheckerCanceledWhileItCompiles: a check that is canceled while a Plugin
+// compiles returns at once, as when a Ruralz Control replica loses its
+// leadership, and the compile then ends without harm to the process.
+func TestCheckerCanceledWhileItCompiles(t *testing.T) {
+	gate := make(compileGate)
+	ctx, cancel := context.WithCancel(t.Context())
+	checked := make(chan error, 1)
+	go func() {
+		_, err := Checker{compileIn: gate.compile}.Check(ctx, []hub.PluginCheck{checkPlugin("p", continueGuest(), headersSpec())})
+		checked <- err
+	}()
+	c := <-gate
+	cancel()
+	if err := <-checked; !errors.Is(err, context.Canceled) {
+		t.Errorf("Check = %v, want context.Canceled", err)
+	}
+	close(c.open)
+	<-c.ended
+}
+
+// TestCheckerGivesACompileUp: a Plugin whose compile passes the cold
+// compilation limit in every attempt is a finding. The compiles still under
+// way when the check returns end without harm to the process.
+func TestCheckerGivesACompileUp(t *testing.T) {
+	gate, clk := make(compileGate), clocktest.New(epoch())
+	type result struct {
+		findings []hub.PluginFinding
+		err      error
+	}
+	checked := make(chan result, 1)
+	go func() {
+		found, err := Checker{Clock: clk, compileIn: gate.compile}.Check(t.Context(), []hub.PluginCheck{checkPlugin("slow", continueGuest(), headersSpec())})
+		checked <- result{found, err}
+	}()
+	first := gate.giveUp(t, clk)
+	close(gate.giveUp(t, clk).open) // It keeps the slot, so the third waits for its end.
+	third := gate.giveUp(t, clk)
+	r := <-checked
+	if r.err != nil || len(r.findings) != 1 || r.findings[0].Plugin != "slow" || r.findings[0].Code != CodeCompile {
+		t.Errorf("Check = %+v, %v, want one %s of the Plugin", r.findings, r.err, CodeCompile)
+	}
+	for _, c := range []gatedCompile{first, third} {
+		close(c.open)
+		<-c.ended
 	}
 }
 

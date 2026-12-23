@@ -20,8 +20,8 @@ import (
 	"time"
 )
 
-// Tests for each mode on live and new connections (black-hole stalls
-// without closing; reset yields ECONNRESET at the peer; upstream switch),
+// Tests for each mode on live and new connections (a black hole stalls them
+// and loses nothing; reset yields ECONNRESET at the peer; upstream switch),
 // the connection hooks, MaxConns overflow resets and goroutines returning
 // to baseline after Close, verified against a TCP echo server.
 
@@ -137,6 +137,16 @@ func mustEcho(t *testing.T, c net.Conn, msg, want string) time.Duration {
 		t.Fatalf("round trip %q = %q, %v; want %q", msg, got, err, want)
 	}
 	return d
+}
+
+// mustRead reads want off c.
+func mustRead(t *testing.T, c net.Conn, want string) {
+	t.Helper()
+	buf := make([]byte, len(want))
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != want {
+		t.Fatalf("read %q, %v; want %q", buf, err, want)
+	}
 }
 
 // readErr reads once with a timeout and returns the error.
@@ -336,30 +346,39 @@ func TestHoldKeepsReadingAndOrder(t *testing.T) {
 	h.release(t, 'C')
 }
 
-// TestHoldDroppedByBlackhole checks that Blackhole drops a held chunk, which
-// its later release never forwards: after Pass, the upstream sees only what
-// the client sent since.
-func TestHoldDroppedByBlackhole(t *testing.T) {
+// TestHoldThroughABlackhole checks that a chunk held as a black hole begins
+// stays queued through it, although its release comes meanwhile, and goes on
+// after it ahead of what the client sent since.
+func TestHoldThroughABlackhole(t *testing.T) {
 	e := startEcho(t, false)
 	h := &holdUpper{dir: Up}
 	p := start(t, Config{Upstream: e.addr(), ConnTap: h.hooks})
 	c := dial(t, p.Addr())
-	if _, err := c.Write([]byte("H")); err != nil {
-		t.Fatal(err)
+	send := func(s string) {
+		t.Helper()
+		if _, err := c.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "Hold to see "+s, func() bool { return h.saw(s) })
 	}
-	waitFor(t, "the held chunk queued", func() bool { return h.saw("H") && p.queuedUp.Load() == 1 })
+	send("H")
 	if err := p.SetMode(Blackhole{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "Blackhole to drop the held chunk", func() bool { return p.queuedUp.Load() == 0 })
 	h.release(t, 'H')
+	send("x")
+	send("I")
+	// The pump handled x before it read I, so a forwarded H or x would show
+	// by now.
+	if got := h.forwarded(); got != "" {
+		t.Fatalf("forwarded %q in the black hole", got)
+	}
 	if err := p.SetMode(Pass{}); err != nil {
 		t.Fatal(err)
 	}
-	mustEcho(t, c, "x", "x")
-	if got := h.forwarded(); got != "x" {
-		t.Errorf("forwarded %q upstream, want only x", got)
-	}
+	mustRead(t, c, "Hx")
+	h.release(t, 'I')
+	mustRead(t, c, "I")
 }
 
 // TestHoldBeforeHalfClose checks that a chunk held when its source ends is
@@ -507,7 +526,10 @@ func TestHeldConnectionReset(t *testing.T) {
 	}
 }
 
-func TestBlackhole(t *testing.T) { // Black-hole stalls without closing
+// TestBlackhole checks that a black hole stalls live and new connections
+// without closing them, and that both go on after it without a gap: what each
+// side sent meanwhile arrives first, as TCP sends lost segments again.
+func TestBlackhole(t *testing.T) {
 	e := startEcho(t, false)
 	p := start(t, Config{Upstream: e.addr()})
 	live := dial(t, p.Addr())
@@ -515,7 +537,13 @@ func TestBlackhole(t *testing.T) { // Black-hole stalls without closing
 	if err := p.SetMode(Blackhole{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := live.Write([]byte("lost")); err != nil {
+	if _, err := live.Write([]byte("late")); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	server := e.conns[0]
+	e.mu.Unlock()
+	if _, err := server.Write([]byte("pushed ")); err != nil {
 		t.Fatal(err)
 	}
 	if err := readErr(live, 300*time.Millisecond); !errors.Is(err, os.ErrDeadlineExceeded) {
@@ -524,7 +552,7 @@ func TestBlackhole(t *testing.T) { // Black-hole stalls without closing
 	// New connections are accepted but not dialed upstream.
 	before := e.accepted.Load()
 	fresh := dial(t, p.Addr())
-	if _, err := fresh.Write([]byte("also lost")); err != nil {
+	if _, err := fresh.Write([]byte("also late")); err != nil {
 		t.Fatal(err)
 	}
 	if err := readErr(fresh, 300*time.Millisecond); !errors.Is(err, os.ErrDeadlineExceeded) {
@@ -536,10 +564,70 @@ func TestBlackhole(t *testing.T) { // Black-hole stalls without closing
 	if err := p.SetMode(Pass{}); err != nil {
 		t.Fatal(err)
 	}
-	mustEcho(t, live, "found", "found")
+	mustRead(t, fresh, "also late")
 	mustEcho(t, fresh, "dialed", "dialed")
 	if e.accepted.Load() != before+1 {
 		t.Fatalf("held connection not dialed after Pass")
+	}
+	// The two directions go on on their own, so the echo of what the client
+	// sent may come before or after what the server pushed.
+	got := make([]byte, len("pushed late"))
+	_ = live.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadFull(live, got); err != nil || string(got) != "pushed late" && string(got) != "latepushed " {
+		t.Fatalf("after the black hole the live connection read %q, %v; want what both sides sent", got, err)
+	}
+	mustEcho(t, live, "found", "found")
+}
+
+// TestBlackholeFillsUp checks that a black hole keeps no more than
+// MaxQueuedBytes, and a chunk, of a connection: the rest waits with its sender
+// and arrives after it, on a live connection and on one accepted meanwhile.
+func TestBlackholeFillsUp(t *testing.T) {
+	e := startEcho(t, false)
+	p := start(t, Config{Upstream: e.addr(), MaxQueuedBytes: 1})
+	live := dial(t, p.Addr())
+	mustEcho(t, live, "x", "x")
+	if err := p.SetMode(Blackhole{}); err != nil {
+		t.Fatal(err)
+	}
+	fresh := dial(t, p.Addr())
+	sent := make([]byte, 16<<20) // more than the sockets' buffers take
+	for i := range sent {
+		sent[i] = byte(i % 251)
+	}
+	written := make(chan error, 2)
+	for _, c := range []*net.TCPConn{live, fresh} {
+		if err := c.SetWriteBuffer(chunkSize); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, err := c.Write(sent)
+			written <- err
+		}()
+	}
+	waitFor(t, "a queued chunk", func() bool { return p.queuedUp.Load() > 0 })
+	if n := p.queuedUp.Load(); n > chunkSize {
+		t.Errorf("the live connection holds %d bytes, want a chunk of at most %d", n, chunkSize)
+	}
+	select {
+	case err := <-written:
+		t.Fatalf("a write ended in the black hole: %v", err)
+	default:
+	}
+	if err := p.SetMode(Pass{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*net.TCPConn{live, fresh} {
+		got := make([]byte, len(sent))
+		_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
+		if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, sent) {
+			t.Errorf("after the black hole the connection read other bytes than it sent: %v", err)
+		}
+	}
+	for range 2 {
+		if err := <-written; err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -591,6 +679,34 @@ func TestSetUpstream(t *testing.T) { // Upstream switch (scripted failover)
 	if a.accepted.Load() != 1 || b.accepted.Load() != 1 {
 		t.Fatalf("upstreams accepted %d and %d connections, want one each", a.accepted.Load(), b.accepted.Load())
 	}
+}
+
+// TestSetUpstreams: connections take the upstreams in turn, pass one that
+// refuses them, and are reset once none is left; Conns names where each came
+// from and goes to.
+func TestSetUpstreams(t *testing.T) {
+	a, b := startEcho(t, false), startEcho(t, true)
+	gone := startEcho(t, false)
+	gone.close()
+	p := start(t, Config{Upstream: a.addr()})
+	p.SetUpstreams(a.addr(), gone.addr(), b.addr())
+	conns := make([]*net.TCPConn, 6)
+	for i, want := range []string{"abc", "ABC", "ABC", "abc", "ABC", "ABC"} {
+		conns[i] = dial(t, p.Addr())
+		mustEcho(t, conns[i], "abc", want)
+	}
+	infos := p.Conns()
+	if len(infos) != len(conns) {
+		t.Fatalf("Conns lists %d connections, want %d", len(infos), len(conns))
+	}
+	for i, to := range []string{a.addr(), b.addr(), b.addr(), a.addr(), b.addr(), b.addr()} {
+		if want := (ConnInfo{ID: uint64(i + 1), Client: conns[i].LocalAddr().String(), Upstream: to}); infos[i] != want {
+			t.Errorf("Conns()[%d] = %+v, want %+v", i, infos[i], want)
+		}
+	}
+	p.SetUpstreams(gone.addr(), gone.addr())
+	expectReset(t, p.Addr(), "no upstream left")
+	mustEcho(t, conns[0], "def", "def") // live connections keep their upstream
 }
 
 func TestMaxConnsOverflowResets(t *testing.T) { // MaxConns overflow resets

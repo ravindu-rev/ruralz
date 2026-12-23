@@ -45,7 +45,7 @@ func ParseReference(s string) (Reference, error) {
 	if !ok || reg == "" || rest == "" {
 		return Reference{}, fmt.Errorf("%w: want REGISTRY/REPOSITORY:TAG or REGISTRY/REPOSITORY@sha256:<64 hex>", ErrReference)
 	}
-	if err := checkRegistry(reg); err != nil {
+	if err := CheckRegistry(reg); err != nil {
 		return Reference{}, err
 	}
 	ref := Reference{Registry: reg}
@@ -92,9 +92,9 @@ func (r Reference) String() string {
 // Name returns REGISTRY/REPOSITORY, the reference without tag or digest.
 func (r Reference) Name() string { return r.Registry + "/" + r.Repository }
 
-// checkRegistry checks a registry host with an optional port: a DNS name
+// CheckRegistry checks a registry host with an optional port: a DNS name
 // or IP literal (IPv6 in brackets), no user information or path.
-func checkRegistry(reg string) error {
+func CheckRegistry(reg string) error {
 	u, err := url.Parse("oci://" + reg)
 	if err != nil || u.Host != reg || u.User != nil || u.Path != "" || u.Hostname() == "" || strings.HasSuffix(reg, ":") {
 		return fmt.Errorf("%w: registry %q is not a host with an optional port", ErrReference, reg)

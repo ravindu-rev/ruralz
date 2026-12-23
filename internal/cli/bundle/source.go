@@ -23,6 +23,16 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, min(limit, math.MaxInt64-1)+1))
 }
 
+// readFileLimited reads the file at path as readLimited does.
+func readFileLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: a Bundle the user names on the command line.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return readLimited(f, limit)
+}
+
 // stdinSource is a one-file Bundle of data, the bytes read from standard
 // input, whose file is named "-" in every diagnostic; a name without a
 // .yaml, .yml or .json extension reads as YAML.

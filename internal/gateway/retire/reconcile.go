@@ -321,7 +321,10 @@ func contain(log *slog.Logger, op string, f func()) {
 // re-load never sees a freed pointer again). It holds weak pointers only:
 // the runtime drops an entry once its snapshot is collected, so the set
 // never keeps a snapshot alive and stays as small as the snapshots some
-// caller still references.
+// caller still references. The runtime reaches the set from the cleanup of
+// each entry, so it is an object of its own: as a part of the Holder it
+// would keep the Holder, and all of a Node that ended, for as long as
+// anything of them references the last snapshot.
 type tombstones struct {
 	mu  sync.Mutex
 	set map[weak.Pointer[snapshot.Snapshot]]struct{}
@@ -331,9 +334,6 @@ type tombstones struct {
 func (ts *tombstones) add(s *snapshot.Snapshot) {
 	wp := weak.Make(s)
 	ts.mu.Lock()
-	if ts.set == nil {
-		ts.set = map[weak.Pointer[snapshot.Snapshot]]struct{}{}
-	}
 	ts.set[wp] = struct{}{}
 	ts.mu.Unlock()
 	runtime.AddCleanup(s, ts.drop, wp)

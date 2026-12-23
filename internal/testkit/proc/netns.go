@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -21,6 +22,9 @@ const (
 	// EnvNetNSUser is "1" in a child started with NetNSOptions.User and
 	// empty otherwise.
 	EnvNetNSUser = "RURALZ_TEST_NETNS_USER"
+	// EnvNetNSPID is "1" in a child started with NetNSOptions.PID and empty
+	// otherwise.
+	EnvNetNSPID = "RURALZ_TEST_NETNS_PID"
 )
 
 // ErrChildFailed reports that the RunInNetNS child test failed, ran no
@@ -73,12 +77,22 @@ type NetNSOptions struct {
 	// CAP_SYS_ADMIN gets CAP_NET_ADMIN over the new network namespace
 	// where the kernel admits unprivileged user namespaces.
 	User bool
+	// PID also makes the child the init process of a new PID namespace
+	// (CLONE_NEWPID), with a /proc of its own: whatever processes it leaves
+	// behind, those that left their parent included, become its children,
+	// which Adopt takes over, and end with it, however it ends.
+	PID bool
+	// Output receives the child's output as it writes it, such as the
+	// T.Output of the calling test, which then shows the child's subtests
+	// under -test.v. The error of a failed child leaves the output out then.
+	Output io.Writer
 }
 
 // NetNSChild reports whether this process is a RunInNetNS child. In the
-// child it brings the loopback interface up, failing t when that fails. A
-// child in a user namespace whose root holds no capability over the
-// network namespace, as Ubuntu's AppArmor leaves every unprivileged one
+// child it brings the loopback interface up, and with NetNSOptions.PID
+// mounts the /proc of its PID namespace, failing t when that fails. A child
+// in a user namespace whose root holds no capability over the namespaces,
+// as Ubuntu's AppArmor leaves every unprivileged one
 // (kernel.apparmor_restrict_unprivileged_userns=1), skips with
 // ErrNamespace in its reason: it could not have the namespaces, as when
 // clone(2) refuses them.
@@ -87,11 +101,15 @@ func NetNSChild(t testing.TB) bool {
 		return false
 	}
 	t.Helper()
-	if err := SetupNetNS(); err != nil {
+	err := SetupNetNS()
+	if err == nil && os.Getenv(EnvNetNSPID) == "1" {
+		err = setupPIDNS()
+	}
+	if err != nil {
 		if os.Getenv(EnvNetNSUser) == "1" && errors.Is(err, os.ErrPermission) {
-			t.Skipf("%v: the user namespace grants no capability over the network namespace: %v", ErrNamespace, err)
+			t.Skipf("%v: the user namespace grants no capability over them: %v", ErrNamespace, err)
 		}
-		t.Fatalf("proc: network namespace setup: %v", err)
+		t.Fatalf("proc: namespace setup: %v", err)
 	}
 	return true
 }
@@ -179,7 +197,7 @@ func (r *testResult) outcome(err error, tail []byte) (int, error) {
 	var ee *exec.ExitError
 	switch {
 	case errors.As(err, &ee):
-		return ee.ExitCode(), fmt.Errorf("%w: %s exited %d:\n%s", ErrChildFailed, r.name, ee.ExitCode(), tail)
+		return ee.ExitCode(), fmt.Errorf("%w: %s exited %d%s", ErrChildFailed, r.name, ee.ExitCode(), quoted(tail))
 	case err != nil:
 		return -1, fmt.Errorf("proc: run %s in a new network namespace: %w", r.name, err)
 	case r.noTests:
@@ -191,7 +209,16 @@ func (r *testResult) outcome(err error, tail []byte) (int, error) {
 		}
 		return 0, fmt.Errorf("%w: %s: %s", ErrChildSkipped, r.name, reason)
 	case !r.passed:
-		return 0, fmt.Errorf("%w: %s printed no PASS line:\n%s", ErrChildFailed, r.name, tail)
+		return 0, fmt.Errorf("%w: %s printed no PASS line%s", ErrChildFailed, r.name, quoted(tail))
 	}
 	return 0, nil
+}
+
+// quoted returns the end of a child's output as the end of an error, "" for
+// none.
+func quoted(tail []byte) string {
+	if len(tail) == 0 {
+		return ""
+	}
+	return ":\n" + string(tail)
 }

@@ -224,31 +224,55 @@ func (p Promotion) Validate() error {
 }
 
 // RevocationEntry is the signed content of a revocation entry: its
-// sequence and the revoked item in the REST API's form.
+// Cluster and storeEpoch, its sequence in that Cluster's feed and the
+// revoked item in the REST API's form. The Cluster and the epoch keep a
+// relay from passing off an entry of another Cluster, or of a deployment
+// a restore retired, as the one of its sequence.
 type RevocationEntry struct {
-	Sequence uint64          `json:"sequence"`
-	Item     json.RawMessage `json:"item"`
+	Cluster    string          `json:"cluster"`
+	StoreEpoch Time            `json:"storeEpoch"`
+	Sequence   uint64          `json:"sequence"`
+	Item       json.RawMessage `json:"item"`
 }
 
 // Validate checks the content.
 func (r RevocationEntry) Validate() error {
-	if b := bytes.TrimSpace(r.Item); r.Sequence == 0 || len(b) == 0 || b[0] != '{' {
-		return fmt.Errorf("%w: a revocation entry signs a sequence above 0 and an item object", ErrContent)
+	if b := bytes.TrimSpace(r.Item); r.Cluster == "" || r.StoreEpoch.IsZero() || r.Sequence == 0 || len(b) == 0 || b[0] != '{' {
+		return fmt.Errorf("%w: a revocation entry signs a Cluster, a storeEpoch, a sequence above 0 and an item object", ErrContent)
 	}
 	return nil
 }
 
-// HighWaterMark is the signed content of a revocation high-water mark.
+// HighWaterMark is the signed content of a revocation high-water mark: the
+// last sequence of the Cluster's feed at the issue time, in a storeEpoch.
 type HighWaterMark struct {
-	Sequence  uint64 `json:"sequence"`
-	Cluster   string `json:"cluster"`
-	IssueTime Time   `json:"issueTime"`
+	Sequence   uint64 `json:"sequence"`
+	Cluster    string `json:"cluster"`
+	StoreEpoch Time   `json:"storeEpoch"`
+	IssueTime  Time   `json:"issueTime"`
 }
 
 // Validate checks the content.
 func (h HighWaterMark) Validate() error {
-	if h.Cluster == "" || h.IssueTime.IsZero() {
-		return fmt.Errorf("%w: a high-water mark signs a Cluster and an issue time", ErrContent)
+	if h.Cluster == "" || h.StoreEpoch.IsZero() || h.IssueTime.IsZero() {
+		return fmt.Errorf("%w: a high-water mark signs a Cluster, a storeEpoch and an issue time", ErrContent)
+	}
+	return nil
+}
+
+// RevocationAck is the signed content of a Node's answer to a
+// RevocationUpdate, which the Node signs with its enrollment key: the
+// update's nonce and the sequence of its high-water mark, so no relay or
+// replica can forge the answer.
+type RevocationAck struct {
+	Nonce    []byte `json:"nonce"`
+	Sequence uint64 `json:"sequence"`
+}
+
+// Validate checks the content.
+func (a RevocationAck) Validate() error {
+	if len(a.Nonce) != 16 {
+		return fmt.Errorf("%w: a revocation acknowledgment signs a nonce of 16 bytes", ErrContent)
 	}
 	return nil
 }
@@ -280,7 +304,7 @@ func (m BackupManifest) Validate() error {
 // ruralz control backup writes beside a backup, which the online key
 // signs: the index and storeEpoch it was taken at, the revoked node.ids
 // and the revoked Node certificate serials, lower-case hexadecimal, each
-// sorted.
+// sorted and present though empty.
 type RevocationList struct {
 	Index      uint64   `json:"index"`
 	StoreEpoch Time     `json:"storeEpoch"`
@@ -295,6 +319,12 @@ func (l RevocationList) Validate() error {
 	}
 	if _, err := l.StoreEpoch.Nanos(); err != nil {
 		return fmt.Errorf("storeEpoch: %w", err)
+	}
+	// The same key signs the backup's manifest, which holds an index and a
+	// storeEpoch too, so content without the lists is not one that revokes
+	// nothing.
+	if l.NodeIDs == nil || l.Serials == nil {
+		return fmt.Errorf("%w: a revocation list holds nodeIds and serials, empty when nothing is revoked", ErrContent)
 	}
 	if !slices.IsSorted(l.NodeIDs) || !slices.IsSorted(l.Serials) {
 		return fmt.Errorf("%w: a revocation list's node.ids and serials are sorted", ErrContent)

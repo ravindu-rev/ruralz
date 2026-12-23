@@ -7,19 +7,25 @@
 // configuration file RURALZ_CONFIG names, which it reloads on SIGHUP or
 // when the file changes; it runs the Control Store over Raft on 8092,
 // with the CAs the first serve of an empty Control Store creates or
-// loads, replica join and certificate renewal over 8092, and port 9902.
-// The REST API on 8090 and the Control Stream on 8091 bind with their
-// certificates and answer 404 and UNIMPLEMENTED until their rows add
-// them. SIGTERM fails /readyz, transfers leadership and stops.
+// loads, replica join and certificate renewal over 8092, the REST API on
+// 8090, the Control Stream on 8091 and port 9902. SIGTERM fails /readyz,
+// sends the Nodes to other replicas, transfers leadership and stops.
+//
+// Run is what ruralz-control calls. It is RunWith on the real machine, so
+// test/integration/control, which runs several replicas in one process
+// with a clock, listeners and registry roots of its own (Options), runs
+// what the binary runs.
 package control
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"time"
@@ -124,7 +130,7 @@ func loadSettings(getenv func(string) string) (settings, error) {
 }
 
 // Options are the process's dependencies; the zero value is the real
-// machine.
+// machine, with one replica in the process.
 type Options struct {
 	// Getenv reads the process settings; nil is os.Getenv.
 	Getenv func(string) string
@@ -144,6 +150,25 @@ type Options struct {
 	// Raft adjusts the Control Store configuration before it opens, such
 	// as tests shortening raft's timing.
 	Raft func(*raft.Config)
+	// Stream wraps the handler of 8091, below TLS, for a test that watches
+	// or faults what Nodes and the replica exchange; nil serves it as it
+	// is.
+	Stream func(http.Handler) http.Handler
+	// Embedded marks a replica that shares its process with others: it
+	// leaves hashicorp/raft's metric sink alone, a library global that
+	// every raft of the process reports to, so its
+	// ruralz_control_raft_commit_duration_seconds counts no commit.
+	Embedded bool
+	// PasswordIterations replaces access.DefaultIterations, the PBKDF2
+	// iteration count of new passwords, for a test that signs many people
+	// in; zero keeps it.
+	PasswordIterations int
+	// ServiceAccountDir replaces kube.ServiceAccountDir, the service
+	// account of the replica's Pod (tests).
+	ServiceAccountDir string
+	// RegistryCAs verify the certificates of registries[]; nil uses the
+	// system roots.
+	RegistryCAs *x509.CertPool
 }
 
 // getenv returns the configured settings reader.
@@ -183,15 +208,46 @@ func (o Options) reloadInterval() time.Duration {
 	return o.ReloadInterval
 }
 
-// Run starts a Ruralz Control replica and returns the process exit code
-// once it stops: ExitOK after SIGTERM or SIGINT, ExitRefused when it
-// refuses to start, ExitFailure when it fails while serving.
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, Options{})
+// stream wraps the handler of 8091.
+func (o Options) stream(h http.Handler) http.Handler {
+	if o.Stream == nil {
+		return h
+	}
+	return o.Stream(h)
 }
 
-// run is Run with dependencies.
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
+// Run starts a Ruralz Control replica and returns the process exit code
+// once it stops: ExitOK after SIGTERM or SIGINT, ExitRefused when it
+// refuses to start, ExitFailure when it fails while serving. The end of
+// ctx stops it as SIGTERM does.
+//
+// It takes the process clock first (clock.Process), before anything opens a
+// descriptor or reads the time. A controllable-clock test build started
+// without the harness's command socket ends with ExitRefused, and one whose
+// command stream ends before its start with ExitFailure
+// (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
+// scope").
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runOnClock(ctx, args, stdout, stderr, clock.Process)
+}
+
+// runOnClock is Run on the clock that process returns.
+func runOnClock(ctx context.Context, args []string, stdout, stderr io.Writer, process func() (clock.Clock, error)) int {
+	clk, err := process()
+	if err != nil {
+		if errors.Is(err, clock.ErrNoCommandDescriptor) {
+			_, _ = fmt.Fprintf(stderr, "ruralz-control: %v: this controllable-clock test build runs only under the test harness\n", err)
+			return ExitRefused
+		}
+		_, _ = fmt.Fprintf(stderr, "ruralz-control: process clock: %v\n", err)
+		return ExitFailure
+	}
+	return RunWith(ctx, args, stdout, stderr, Options{Clock: clk})
+}
+
+// RunWith is Run with the process's dependencies replaced, for a process
+// that runs several replicas.
+func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
 	if len(args) > 0 {
 		_, _ = fmt.Fprintf(stderr, "ruralz-control takes no flags or arguments; its settings are the RURALZ_* environment variables and the %s file\n", EnvConfig)
 		return ExitRefused

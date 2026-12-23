@@ -4,15 +4,19 @@
 // Package replicadir is the data directory of a Ruralz Control replica,
 // RURALZ_DATA_DIR (docs/architecture/04-control-plane-and-gitops.md
 // "Certificates and replica join"). Beside the Control Store, which
-// internal/controlstore/raft keeps in raft/, snapshots/ and content/, it
-// holds the replica's server ID, its advertised peer address, the peer a
-// joined replica reports to until it knows the leader, and the replica's
-// local keys and certificates: the 8092 peer credential with the peer CA,
-// the 8091 server credential and, unless process configuration supplies
-// one, the 8090 credential. Keys are ECDSA P-256 PKCS #8 files readable
-// only by their user, and never leave the host; ruralz control serve and
-// ruralz control join write it, the latter only while it holds no peer
-// certificate.
+// internal/controlstore/raft keeps in raft/, snapshots/ and content/, and
+// the Plugin pull relay's cache, which internal/control/relay keeps in
+// relay/, it holds the replica's server ID, its advertised peer address,
+// the peer a joined replica reports to until it knows the leader, the
+// record that retired its deployment, if one did, and the replica's local
+// keys and certificates: the 8092 peer credential with the
+// peer CA, the 8091 server credential and, unless process configuration
+// supplies one, the 8090 credential. Keys are ECDSA P-256 PKCS #8 files
+// readable only by their user, and never leave the host; ruralz control
+// serve, ruralz control join and ruralz control restore write it, join only
+// while it holds no peer certificate. While a restore is prepared and not
+// complete it holds the restored deployment's online key, and no replica
+// starts from it.
 package replicadir
 
 import (
@@ -43,6 +47,13 @@ const (
 	// JoinPeerFile holds the peer ruralz control join redeemed its token
 	// at, which serve reports to until it knows the leader.
 	JoinPeerFile = "join-peer"
+	// PreparedKeyFile holds the online key ruralz control restore
+	// --prepare generated, wrapped under the key-encryption key, which the
+	// restore installs and removes last.
+	PreparedKeyFile = "restore-online-key"
+	// RetirementFile holds the retirement record a Node presented that names
+	// this replica's deployment, a signed object in JSON.
+	RetirementFile = "retirement-record.json"
 )
 
 // Kind is a local credential, a directory of the data directory.
@@ -173,16 +184,30 @@ func (d Dir) HasControlStore() (bool, error) {
 	return len(entries) > 0, nil
 }
 
-// Init records a new replica's server ID and advertised address; both
-// files must be absent.
+// UnfinishedRestore reports whether the directory holds a prepared online
+// key: a restore is prepared there, or was killed before its last step,
+// whatever else it left. Serving or joining there would put another
+// replica where the restored one goes.
+func (d Dir) UnfinishedRestore() (bool, error) {
+	if _, err := os.Lstat(filepath.Join(d.Root, PreparedKeyFile)); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("replicadir: %w", err)
+	}
+	return true, nil
+}
+
+// Init records a new replica's server ID and advertised address. The
+// server ID, written last, must be absent; an address without one is what
+// an Init that a stop interrupted left, and is replaced.
 func (d Dir) Init(serverID, advertise string) error {
 	if _, err := ulid.Parse(serverID); err != nil {
 		return fmt.Errorf("replicadir: server ID: %w", err)
 	}
-	for _, name := range []string{ServerIDFile, AdvertiseFile} {
-		if _, err := os.Stat(filepath.Join(d.Root, name)); err == nil {
-			return fmt.Errorf("replicadir: %s exists", name)
-		}
+	if _, err := os.Stat(filepath.Join(d.Root, ServerIDFile)); err == nil {
+		return fmt.Errorf("replicadir: %s exists", ServerIDFile)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("replicadir: %w", err)
 	}
 	if err := write(d.Root, AdvertiseFile, []byte(advertise+"\n")); err != nil {
 		return err
@@ -190,8 +215,60 @@ func (d Dir) Init(serverID, advertise string) error {
 	return write(d.Root, ServerIDFile, []byte(serverID+"\n"))
 }
 
+// Joined reports whether the directory holds a complete identity: a
+// server ID, which join writes last, and the peer certificate that names
+// it. A replica with one serves; it never joins again.
+func (d Dir) Joined() (bool, error) {
+	if _, ok, err := d.ServerID(); err != nil || !ok {
+		return false, err
+	}
+	if _, err := d.Chain(Peer); errors.Is(err, ErrNoCertificate) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ResetJoin removes what a join, or a first serve, that stopped before it
+// was complete left, so another join starts over as on an empty data
+// directory: the peer credential with the peer CA, the join peer, the
+// server ID and the address. The other credentials' keys stay. It refuses
+// a directory that holds a Control Store or a complete identity, which no
+// join may replace.
+func (d Dir) ResetJoin() error {
+	if has, err := d.HasControlStore(); err != nil {
+		return err
+	} else if has {
+		return fmt.Errorf("replicadir: %s holds a Control Store", d.Root)
+	}
+	if done, err := d.Joined(); err != nil {
+		return err
+	} else if done {
+		return fmt.Errorf("replicadir: %s holds the identity of a replica", d.Root)
+	}
+	for _, name := range []string{ServerIDFile, AdvertiseFile, JoinPeerFile, string(Peer)} {
+		if err := os.RemoveAll(filepath.Join(d.Root, name)); err != nil {
+			return fmt.Errorf("replicadir: %w", err)
+		}
+	}
+	return nil
+}
+
 // SetJoinPeer records the peer a joined replica reports to first.
 func (d Dir) SetJoinPeer(peer string) error { return write(d.Root, JoinPeerFile, []byte(peer+"\n")) }
+
+// Retirement returns the retirement record that names this replica's
+// deployment, as SetRetirement kept it; false when absent.
+func (d Dir) Retirement() ([]byte, bool, error) { return read(filepath.Join(d.Root, RetirementFile)) }
+
+// SetRetirement keeps a retirement record.
+func (d Dir) SetRetirement(record []byte) error {
+	if len(record) > maxFile {
+		return fmt.Errorf("replicadir: a retirement record of %d bytes", len(record))
+	}
+	return write(d.Root, RetirementFile, record)
+}
 
 // path returns a credential file's path.
 func (d Dir) path(k Kind, name string) string { return filepath.Join(d.Root, string(k), name) }

@@ -8,7 +8,9 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -75,6 +77,21 @@ func do(t *testing.T, c *http.Client, method, url string, body []byte, header ma
 	return answer{StatusCode: resp.StatusCode, Header: resp.Header}, b
 }
 
+// TestAddress: Options.Address is where the registry listens, and its
+// certificate names it.
+func TestAddress(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has every 127.0.0.0/8 address on its loopback interface")
+	}
+	s := Start(t, Options{Address: "127.0.0.7"})
+	if host, _, err := net.SplitHostPort(s.Host()); err != nil || host != "127.0.0.7" {
+		t.Fatalf("Host() = %q, want the address", s.Host())
+	}
+	if resp, _ := do(t, client(s), http.MethodGet, s.URL()+"/v2/", nil, nil); resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /v2/ = %d", resp.StatusCode)
+	}
+}
+
 func TestUploadAndManifest(t *testing.T) {
 	s := Start(t, Options{})
 	c := client(s)
@@ -116,6 +133,62 @@ func TestUploadAndManifest(t *testing.T) {
 	resp, body = do(t, c, http.MethodGet, base+"/manifests/v1", nil, nil)
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, manifest) || resp.Header.Get("Docker-Content-Digest") != DigestOf(manifest) {
 		t.Fatalf("GET manifest = %d %q", resp.StatusCode, body)
+	}
+}
+
+// TestMirror: a mirror serves what the repository held when it copied it,
+// the referrers included, beside what only the mirror holds, and follows a
+// tag that moved when it copies again.
+func TestMirror(t *testing.T) {
+	const repo = "acme/app"
+	origin, mirror := Start(t, Options{}), Start(t, Options{})
+	put := func(s *Server, tag, content string) string {
+		t.Helper()
+		d, err := s.PutManifest(repo, tag, MediaTypeImageManifest, []byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Digest
+	}
+	served := func(path string) (int, string) {
+		t.Helper()
+		resp, body := do(t, client(mirror), http.MethodGet, mirror.URL()+"/v2/"+repo+path, nil, nil)
+		return resp.StatusCode, string(body)
+	}
+	const one, two = `{"schemaVersion":2}`, `{"schemaVersion":2,"config":{}}`
+	first := put(origin, "live", one)
+	blob := origin.PutBlob(repo, "text/plain", []byte("content"))
+	signature := put(origin, "", `{"schemaVersion":2,"artifactType":"sig","subject":{"digest":"`+first+`"}}`)
+	put(mirror, "own", two)
+
+	for range 2 { // a second copy adds nothing
+		mirror.Mirror(origin, repo)
+	}
+	if status, body := served("/manifests/live"); status != http.StatusOK || body != one {
+		t.Errorf("GET the tag = %d %q", status, body)
+	}
+	if status, body := served("/blobs/" + blob.Digest); status != http.StatusOK || body != "content" {
+		t.Errorf("GET the blob = %d %q", status, body)
+	}
+	if status, _ := served("/manifests/own"); status != http.StatusOK {
+		t.Errorf("GET what only the mirror holds = %d", status)
+	}
+	if list := mirror.Referrers(repo, first); len(list) != 1 || list[0].Digest != signature || list[0].ArtifactType != "sig" {
+		t.Errorf("the referrers are %+v, want %s", list, signature)
+	}
+	second := put(origin, "live", two)
+	if _, body := served("/manifests/live"); body != one {
+		t.Errorf("the tag moved before the mirror copied it: %q", body)
+	}
+	mirror.Mirror(origin, repo)
+	if _, body := served("/manifests/live"); DigestOf([]byte(body)) != second {
+		t.Errorf("GET the tag that moved = %q", body)
+	}
+	if status, _ := served("/manifests/" + first); status != http.StatusOK {
+		t.Errorf("GET the manifest that the tag named before = %d", status)
+	}
+	if list := origin.Referrers(repo, first); len(list) != 1 {
+		t.Errorf("the registry's own referrers are %+v", list)
 	}
 }
 

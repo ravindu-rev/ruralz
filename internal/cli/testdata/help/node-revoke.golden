@@ -1,0 +1,19 @@
+Usage: ruralz node revoke NODE_ID [FLAGS]
+
+Revoke an enrollment identity.
+
+Revokes a Node's identity through POST /api/v1/nodes/{nodeId}/revoke, a
+security-admin action: Ruralz Control closes its stream and accepts its
+certificate no more, nor a renewal. The Node goes on serving its active
+Revision until it is stopped, and enrolls again only with a new token,
+under a new node.id. A Node that is revoked already stays as it is.
+
+Arguments:
+  NODE_ID  The Node, by its node.id
+
+Flags:
+  --ca-file PATH      Extra trust anchors for the REST API
+  --control URL       The REST API base, such as https://control.example:8090 (required)
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)
+  --token-file PATH   The API token (required)

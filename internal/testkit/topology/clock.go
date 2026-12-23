@@ -18,13 +18,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
-// Clock is the one controllable clock of a topology's Nodes
+// Clock is the one controllable clock of a topology's Nodes and replicas
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
-// scope"): it holds the command socket of every running Node process,
-// handover successors included, and keeps their clocks equal. Its methods
-// are safe for concurrent use; commands run one at a time.
+// scope"): it holds the command socket of every running process, handover
+// successors included, and keeps their clocks equal. Its methods are safe
+// for concurrent use; commands run one at a time.
 type Clock struct {
 	enabled bool
+	// behind is how far behind real time the first process starts.
+	behind time.Duration
 	// timeout bounds each answer when the caller's context has no earlier
 	// deadline; an answer normally takes milliseconds, so it only guards
 	// against a Node that hangs.
@@ -37,7 +39,7 @@ type Clock struct {
 	broken  error // a command a running Node did not answer in order
 }
 
-// member is one Node process's command socket.
+// member is one process's command socket.
 type member struct {
 	name    string
 	proc    *proc.Process
@@ -47,27 +49,27 @@ type member struct {
 	reading time.Time // its clock's last answer
 }
 
-func newClock(enabled bool, timeout time.Duration) *Clock {
-	return &Clock{enabled: enabled, timeout: timeout}
+func newClock(enabled bool, behind, timeout time.Duration) *Clock {
+	return &Clock{enabled: enabled, behind: behind, timeout: timeout}
 }
 
-// Now returns the clock's reading, the time every running Node's clock
-// shows; the zero time before the first Node process starts, and always
-// on a real-time topology.
+// Now returns the clock's reading, the time every running process's clock
+// shows; the zero time before the first process starts, and always on a
+// real-time topology.
 func (c *Clock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
 }
 
-// Advance moves the clock of every running Node forward by d and returns
-// once each Node answered that every timer due by the new time has fired;
-// a Node held by SIGSTOP catches up when resumed. What a fired timer
-// starts in a Node then happens in real time, so a test waits for its
-// effect with a condition poll. Advance fails on a real-time topology
-// (ErrNoTestClock), for a negative d, before the first Node process
-// starts, and when a running Node does not answer in time, which breaks
-// the clock for good; a Node that exited meanwhile leaves the clock.
+// Advance moves the clock of every running process forward by d and
+// returns once each answered that every timer due by the new time has fired;
+// one held by SIGSTOP catches up when resumed. What a fired timer starts in
+// a process then happens in real time, so a test waits for its effect with a
+// condition poll. Advance fails on a real-time topology (ErrNoTestClock), for
+// a negative d, before the first process starts, and when a running process
+// does not answer in time, which breaks the clock for good; a process that
+// exited meanwhile leaves the clock.
 func (c *Clock) Advance(ctx context.Context, d time.Duration) error {
 	if !c.enabled {
 		return ErrNoTestClock
@@ -81,7 +83,7 @@ func (c *Clock) Advance(ctx context.Context, d time.Duration) error {
 		return c.broken
 	}
 	if !c.set {
-		return errors.New("topology: the clock has no reading before a Node process starts")
+		return errors.New("topology: the clock has no reading before a process starts")
 	}
 	target := c.now.Add(d)
 	if err := c.advanceLocked(ctx, c.activeLocked(nil), d, target); err != nil {
@@ -95,9 +97,9 @@ func (c *Clock) Advance(ctx context.Context, d time.Duration) error {
 // the topology's time with the start command, which the process waits
 // for before it reads the time, so a process started while the clock
 // leads real time, as after a walk, arms no timer from an earlier time.
-// The first process's start, the real time of its attach, sets the
-// clock's reading. No advance runs between the reading and the start, as
-// both hold the clock.
+// The first process's start, the real time of its attach less what
+// Config.ClockBehind says, sets the clock's reading. No advance runs between
+// the reading and the start, as both hold the clock.
 func (c *Clock) attach(ctx context.Context, name string, p *proc.Process, conn net.Conn) error {
 	m := &member{name: name, proc: p, conn: conn, r: bufio.NewReaderSize(conn, clock.MaxCommandBytes)}
 	c.mu.Lock()
@@ -107,7 +109,7 @@ func (c *Clock) attach(ctx context.Context, name string, p *proc.Process, conn n
 	}
 	start := c.now
 	if !c.set {
-		start = time.Now().UTC().Round(0)
+		start = time.Now().Add(-c.behind).UTC().Round(0)
 	}
 	got, err := c.exchange(ctx, m, startLine(start))
 	if err == nil && !got.Equal(start) {
@@ -132,6 +134,20 @@ func (c *Clock) detach(p *proc.Process) {
 			return
 		}
 	}
+}
+
+// move gives the command socket of from, which has exited, to p, the process
+// that it left the socket to.
+func (c *Clock) move(from, p *proc.Process, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, m := range c.members {
+		if m.proc == from {
+			m.proc, m.name = p, name
+			return nil
+		}
+	}
+	return fmt.Errorf("topology: %s has left the clock, which %s should follow", from.Name(), name)
 }
 
 // hold makes advances skip p, which SIGSTOP is about to stop.

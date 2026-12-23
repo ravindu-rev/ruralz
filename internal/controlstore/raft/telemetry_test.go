@@ -14,7 +14,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
+	hraft "github.com/hashicorp/raft"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -61,6 +63,35 @@ func TestRaftLogsReachSlog(t *testing.T) {
 	quiet.Info("dropped")
 	if buf.Len() != 0 {
 		t.Errorf("a below-level record was written: %s", buf.String())
+	}
+}
+
+// TestRaftLogsRenderFormats: a value hashicorp/raft leaves to its logger to
+// format reaches slog as text, not as the format string and its operands.
+func TestRaftLogsRenderFormats(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value hclog.Format
+		want  string
+	}{
+		{"operands", hclog.Fmt("%d / %d", 3, 7), "3 / 7"},
+		{"the servers of a membership", hclog.Fmt("%+v", []hraft.Server{{ID: "a", Address: "127.0.0.1:1"}}), "[{Suffrage:Voter ID:a Address:127.0.0.1:1}]"},
+		{"no operand", hclog.Fmt("none"), "none"},
+		{"nothing", hclog.Format{}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			newRaftLogger(slog.New(slog.NewJSONHandler(&buf, nil))).Info("record", "value", tt.value)
+			var got struct {
+				Value any `json:"value"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Value != tt.want {
+				t.Errorf("the value reads %v, want %q", got.Value, tt.want)
+			}
+		})
 	}
 }
 

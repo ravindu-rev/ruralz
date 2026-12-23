@@ -335,7 +335,7 @@ func TestRunConsole(t *testing.T) {
 	if err != nil || len(findings) > 0 {
 		t.Fatalf("run = %q, %v", findings, err)
 	}
-	wantSummary := []string{goGatesLine, "depgate: G2 passes over the 9 npm packages Ruralz Console ships", "depgate: wrote THIRD_PARTY_LICENSES and NOTICE of 13 artifacts under " + dir}
+	wantSummary := []string{goGatesLine, "depgate: G2 passes over the 9 npm packages Ruralz Console ships", "depgate: wrote THIRD_PARTY_LICENSES and NOTICE of 15 artifacts under " + dir}
 	if !slices.Equal(summary, wantSummary) {
 		t.Errorf("summary = %q, want %q", summary, wantSummary)
 	}

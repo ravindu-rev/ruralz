@@ -154,7 +154,7 @@ func TestExportUsage(t *testing.T) {
 		{"an unknown format", []string{"swagger", dir}, `unsupported FORMAT "swagger" (want openapi, postman or dot)`},
 		{"no format", nil, "missing argument FORMAT"},
 		{"--environments without --env", []string{"openapi", dir, "--environments", envs}, "--environments needs --env: ruralz bundle export renders one Environment"},
-		{"--env without --environments", []string{"openapi", dir, "--env", "prod"}, "--env needs --environments: fetching Environments from Ruralz Control is Planned (M2)"},
+		{"--env without --environments", []string{"openapi", dir, "--env", "prod"}, "--env needs --environments, or --control and --token-file to read the Environment from Ruralz Control"},
 		{"an empty --environments", []string{"openapi", dir, "--environments", ""}, "--environments needs a file"},
 	}
 	for _, tc := range tests {

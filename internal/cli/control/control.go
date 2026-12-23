@@ -7,8 +7,7 @@
 // data directory, ruralz control join gets a new replica's peer
 // certificate before its first serve, and ruralz control restore restores
 // a backup into an empty one; the three run where ruralz-control is
-// built. ruralz control backup and finalize call the REST API; ruralz
-// control confirm is a Planned row of a later step.
+// built. ruralz control backup, finalize and confirm call the REST API.
 package control
 
 import (
@@ -50,7 +49,8 @@ const maxTokenFile = 64 << 10
 // Options are the verbs' dependencies; the zero value is the real
 // machine.
 type Options struct {
-	// Clock checks the leader's certificate in join; nil is
+	// Clock checks the leader's certificate in join and the REST API's in
+	// backup, finalize and confirm, and times a restore; nil is
 	// clock.Real().
 	Clock clock.Clock
 	// Executable returns the running ruralz, beside which serve looks for
@@ -87,7 +87,7 @@ func notPlanned() func(goos string) error {
 // table.
 func Specs(o Options) []command.Spec {
 	return []command.Spec{
-		{Path: []string{"control"}, Summary: "Run and join Ruralz Control replicas"},
+		{Path: []string{"control"}, Summary: "Run, join, back up and restore Ruralz Control"},
 		{
 			Path: []string{"control", "serve"}, Summary: "Launch a ruralz-control replica", Help: serveHelp, Platform: notPlanned(),
 			Args: []command.Arg{{Name: "ARG", Usage: "Passed to ruralz-control after --", Optional: true, Repeat: true}},
@@ -110,7 +110,10 @@ func Specs(o Options) []command.Spec {
 			Path: []string{"control", "finalize"}, Summary: "Finalize a Ruralz Control upgrade", Help: finalizeHelp,
 			New: func() command.Command { return &finalizeCommand{opts: o} },
 		},
-		{Path: []string{"control", "confirm"}, Summary: "Confirm the restore hold", Planned: "M2"},
+		{
+			Path: []string{"control", "confirm"}, Summary: "Confirm the restore hold", Help: confirmHelp,
+			New: func() command.Command { return &confirmCommand{opts: o} },
+		},
 	}
 }
 
@@ -124,12 +127,12 @@ code is the replica's.`
 
 // joinHelp is ruralz control join's help.
 const joinHelp = `Runs on a new replica's host before its first ruralz control serve, on a
-data directory that holds no peer certificate. It generates the replica's
-peer key there, redeems the one-time join token from --join-token-file at
---peer, the token's peer by default, pinned to the token's peer CA
-fingerprint, and stores the certificate chain, the peer CA and the
-server ID the leader assigned. --advertise is the replica's own peer
-address, which its certificate names.`
+data directory that holds neither a replica nor an unfinished restore. It
+generates the replica's peer key there, redeems the one-time join token
+from --join-token-file at --peer, the token's peer by default, pinned to
+the token's peer CA fingerprint, and stores the certificate chain, the
+peer CA and the server ID the leader assigned. --advertise is the
+replica's own peer address, which its certificate names.`
 
 // finalizeHelp is ruralz control finalize's help.
 const finalizeHelp = `Commits the Control Store's version advance through POST
@@ -140,20 +143,16 @@ Refused with RZ-CP-021, it exits 2 naming the conditions that fail.`
 
 // finalizeCommand is ruralz control finalize.
 type finalizeCommand struct {
-	opts                       Options
-	control, tokenFile, caFile string
+	opts Options
+	api  restclient.Flags
 }
 
 // Flags binds the flags.
-func (c *finalizeCommand) Flags(f *command.Flags) {
-	f.String(&c.control, "control", "URL", "", "The REST API base, such as https://control.example:8090 (required)", command.CompleteNone)
-	f.String(&c.tokenFile, "token-file", "PATH", "", "The API token (required)", command.CompleteFile)
-	f.String(&c.caFile, "ca-file", "PATH", "", "Extra trust anchors for the REST API", command.CompleteFile)
-}
+func (c *finalizeCommand) Flags(f *command.Flags) { c.api.Bind(f) }
 
 // Run finalizes.
 func (c *finalizeCommand) Run(ctx context.Context, sio command.IO, _ []string) error {
-	client, err := restclient.New(restclient.Config{URL: c.control, TokenFile: c.tokenFile, CAFile: c.caFile}, restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr})
+	client, err := c.api.Client(restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr, Clock: c.opts.Clock})
 	if err != nil {
 		return err
 	}
@@ -246,18 +245,18 @@ func (c *serveCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	}
 }
 
-// exitOf maps the replica's exit to the CLI's: its own code, or 1 when a
-// signal ended it.
+// exitOf maps the replica's exit to the CLI's: its own code, 0 when it
+// stopped on a signal that ruralz passed to it, or 1 when a signal ended it.
 func exitOf(err error) error {
 	if err == nil {
-		return nil
+		return command.Pass(command.ExitOK)
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		if code := ee.ExitCode(); code >= 0 {
-			return command.Exit(code)
+			return command.Pass(code)
 		}
-		return command.Exit(command.ExitNegative)
+		return command.Pass(command.ExitNegative)
 	}
 	return command.NoResultf("%s: %w", binary, err)
 }

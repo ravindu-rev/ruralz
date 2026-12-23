@@ -6,8 +6,11 @@ package telemetry
 import (
 	"fmt"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
 // Service is the binary a Runtime serves; it is the resource's
@@ -34,21 +37,37 @@ func (s Service) Name() string {
 	}
 }
 
+// Identity is who a Node is: what Enrollment decides about its telemetry.
+type Identity struct {
+	// NodeID is the service.instance.id and the node_id of every log line.
+	NodeID string
+	// Cluster and Environment are what the Node enrolled into; empty in
+	// file mode and before Enrollment.
+	Cluster, Environment string
+}
+
 // newResource returns the resource every provider shares: service.name,
-// service.version and service.instance.id, under the schema URL of the
-// semantic conventions the SDK uses, and nothing else (no detectors, never
-// the Revision; docs/architecture/10-observability.md "Telemetry
-// pipeline").
-func newResource(s Service, version, instance string) (*resource.Resource, error) {
+// service.version and service.instance.id, in Control mode the Cluster and
+// Environment, under the schema URL of the semantic conventions the SDK
+// uses, and nothing else (no detectors, never the Revision;
+// docs/architecture/10-observability.md "Telemetry pipeline").
+func newResource(s Service, version string, id Identity) (*resource.Resource, error) {
 	if s.Name() == "" {
 		return nil, fmt.Errorf("telemetry: unknown service %d", s)
 	}
-	if instance == "" {
+	if id.NodeID == "" {
 		return nil, fmt.Errorf("telemetry: %s has no instance ID", s.Name())
 	}
-	return resource.NewWithAttributes(semconv.SchemaURL,
+	attrs := []attribute.KeyValue{
 		semconv.ServiceName(s.Name()),
 		semconv.ServiceVersion(version),
-		semconv.ServiceInstanceID(instance),
-	), nil
+		semconv.ServiceInstanceID(id.NodeID),
+	}
+	if id.Cluster != "" {
+		attrs = append(attrs, attribute.String(catalog.AttrCluster, id.Cluster))
+	}
+	if id.Environment != "" {
+		attrs = append(attrs, attribute.String(catalog.AttrEnvironment, id.Environment))
+	}
+	return resource.NewWithAttributes(semconv.SchemaURL, attrs...), nil
 }

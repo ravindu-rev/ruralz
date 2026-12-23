@@ -243,6 +243,13 @@ func (p *Pipeline) ReadEnvironments(ctx context.Context, src loader.Source) (*lo
 	return p.loader.ReadEnvironments(ctx, src)
 }
 
+// ReadDefinitions reads the Environments and Clusters of a directory's
+// configuration files, such as the control/ of a Git source, with the rules
+// of an environments file (loader.Loader.ReadDefinitions).
+func (p *Pipeline) ReadDefinitions(ctx context.Context, src loader.Source) (*loader.Definitions, error) {
+	return p.loader.ReadDefinitions(ctx, src)
+}
+
 // Resolver returns stage I, whose Rows give the effective Filter Chain
 // table of render --effective from the chains of a run.
 func (p *Pipeline) Resolver() *precedence.Resolver { return p.resolver }

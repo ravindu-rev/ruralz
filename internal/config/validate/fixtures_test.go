@@ -51,6 +51,7 @@ func TestFixtures(t *testing.T) {
 		{"005-upstream-endpoints", "an http Upstream without endpoints or discovery; protocol ai needs none", []string{CodeSchema}},
 		{"005-endpoint-address", "Endpoint addresses that are not host:port", []string{CodeSchema}},
 		{"005-dns-discovery", "dns discovery without a valid service or port", []string{CodeSchema}},
+		{"005-kubernetes-discovery", "kubernetes discovery without a valid Service, namespace or port; a Service with a named or numeric port, in a namespace or the Node's own, accepted", []string{CodeSchema}},
 		{"005-upstream-tls", "an Upstream clientKey without clientCertificate", []string{CodeSchema}},
 		{"005-statestore-zones-host", "zone map hosts that are neither hostnames nor IP literals, in both maps", []string{CodeSchema}},
 		{"005-statestore-zones-duplicate", "a host named twice in one zone map after case folding or IP canonicalization; one host in both maps accepted", []string{CodeSchema}},

@@ -86,7 +86,7 @@ Each release, from `0.1.0` on, publishes these artifacts on the [releases page](
 | Checksums | `SHA256SUMS` over the release's archives, SBOMs, schema files, `release-manifest.json` and notes, signed in `SHA256SUMS.sigstore.json` | All |
 | Container image | `ghcr.io/ravindu-rev/ruralzd`, tagged `X.Y.Z` and `X.Y`; no `latest` | linux/amd64, linux/arm64 |
 
-Each archive holds the binary, `LICENSE`, `NOTICE`, this `README.md` and its own `THIRD_PARTY_LICENSES`; `ruralz-control` archives and image are Planned (M2). Every artifact is signed keylessly with Sigstore by the reusable workflow `release-build.yml` of the release run on `main`.
+Each archive holds the binary, `LICENSE`, `NOTICE`, this `README.md` and its own `THIRD_PARTY_LICENSES`; `ruralz-control` archives and image, the Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz` and the Kubernetes `ruralz-crds.yaml` are Planned (M2). Every artifact is signed keylessly with Sigstore by the reusable workflow `release-build.yml` of the release run on `main`.
 
 To install an archive, download it with `SHA256SUMS` and `SHA256SUMS.sigstore.json`, check the signature of `SHA256SUMS` with cosign 3.1.3 or newer on 3.x, then check the archive against `SHA256SUMS` and unpack it. cosign 2.6.5 or newer on 2.x also works with `--new-bundle-format` added; older versions have a verification bypass, GHSA-fx35-mq7g-6g98 ([source](https://github.com/sigstore/cosign/releases)).
 

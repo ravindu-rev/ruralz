@@ -474,7 +474,7 @@ func (v *SigstoreVerifier) VerifyReferrers(ctx context.Context, repo *Repository
 		return Result{}, errcode.Wrap(CodeSignature, fmt.Errorf("%w: the trust policy trusts no identity and no key", ErrUnsigned))
 	}
 	var res Result
-	err := repo.within(ctx, SignatureTimeout, func(ctx context.Context) error {
+	err := repo.Within(ctx, SignatureTimeout, func(ctx context.Context) error {
 		refs, err := repo.Referrers(ctx, subject, MediaTypeSigstoreBundle, MaxSignatures)
 		if err != nil {
 			return err

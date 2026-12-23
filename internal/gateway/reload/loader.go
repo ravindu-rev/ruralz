@@ -122,8 +122,9 @@ func (o Origin) String() string {
 	}
 }
 
-// Source is the file-mode configuration source (*source.Watcher), whose
-// Sink delivers each Load to Loader.Offer.
+// Source is the configuration source, whose Sink delivers each Load to
+// Loader.Offer: a watched directory (*source.Watcher), an OCI reference
+// (*source.OCI) or the Control Stream (*session.Session).
 type Source interface {
 	// Run watches the source until ctx ends or Stop is called.
 	Run(ctx context.Context) error
@@ -131,7 +132,7 @@ type Source interface {
 	Load(ctx context.Context) source.Load
 	// Reload loads the source at once.
 	Reload()
-	// Stop ends Run for good.
+	// Stop ends Run for good, within a second.
 	Stop()
 }
 
@@ -188,6 +189,9 @@ type Config struct {
 	Status emit.NodeStatus
 	// Notifier sends STATUS= after every readiness change; nil sends none.
 	Notifier StatusSyncer
+	// Control is set for a Control-mode Node, whose Source delivers
+	// Revisions Ruralz Control assigned; nil in file mode.
+	Control *Control
 	// RequestID returns the requestId of the /config/dump problem
 	// document (admin.RequestID); required.
 	RequestID func(*http.Request) string
@@ -251,6 +255,8 @@ type Loader struct {
 	// holds it.
 	seqMark    *lkg.Mark
 	seqWritten bool
+	// controlState is zero in file mode.
+	controlState
 	// holds counts the handover holds; activations wait while positive.
 	holds int
 	// stopped is set by Stop; closed when the retirer closed.
@@ -328,6 +334,9 @@ func New(cfg Config) (*Loader, error) {
 	if cfg.Deadline < 0 {
 		return nil, fmt.Errorf("%w: negative Deadline", ErrConfig)
 	}
+	if err := cfg.Control.check(); err != nil {
+		return nil, err
+	}
 	l := &Loader{
 		cfg: cfg, clk: cfg.Clock, log: cfg.Logger, rnd: cfg.Rand, deadline: cfg.Deadline, reqID: cfg.RequestID,
 		kick: make(chan struct{}, 1), booted: make(chan struct{}), changed: make(chan struct{}),
@@ -348,6 +357,11 @@ func New(cfg Config) (*Loader, error) {
 	l.metrics = nopMetrics()
 	if m := cfg.Metrics; m != nil {
 		fill(&l.metrics, *m)
+	}
+	if cfg.Control != nil {
+		// The Hello of a starting Node names Last-Known-Good (State), and
+		// it dials before Run: the boot waits for what the stream brings.
+		l.initPointers(context.Background())
 	}
 	return l, nil
 }
@@ -375,10 +389,18 @@ func (l *Loader) Run(ctx context.Context) error {
 		}
 		l.mu.Unlock()
 		wg.Wait()
+		// A delivery that never ran, or that a job queued again, ends here.
+		l.mu.Lock()
+		l.pendLocked(nil)
+		l.closed = true
+		l.mu.Unlock()
 	}()
 	l.initPointers(ctx)
 	l.checkFileLimit(ctx, 0)
 	l.mu.Lock()
+	if l.cfg.Control != nil {
+		l.rehashDue = l.clk.Now().Add(l.rehashEvery())
+	}
 	l.startJobLocked(jctx, &wg, l.boot)
 	l.mu.Unlock()
 	for {
@@ -406,8 +428,9 @@ func (l *Loader) Run(ctx context.Context) error {
 
 // plan answers the waiting probes and starts what is due, at most one
 // job: a handover Reload, the latest pending Revision once the retirer
-// allows it, a Last-Known-Good write, a source reload or the watcher. It
-// returns when it next has something due, zero for nothing.
+// allows it, the re-hash of a Control-mode Node, a Last-Known-Good write, a
+// source reload or the watcher. It returns when it next has something due,
+// zero for nothing.
 func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
 	holder := l.cfg.Lock != nil && l.cfg.Lock() != nil
 	now := l.clk.Now()
@@ -467,7 +490,16 @@ func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
 			l.waitRetirementLocked(ctx, wg)
 		default:
 			l.next = nil
-			l.startJobLocked(ctx, wg, func(ctx context.Context) { l.activate(ctx, c) })
+			l.startJobLocked(ctx, wg, func(ctx context.Context) { l.run(ctx, c) })
+			return due
+		}
+	}
+	if l.cfg.Control != nil {
+		if now.Before(l.rehashDue) {
+			due = earliest(due, l.rehashDue)
+		} else {
+			l.rehashDue = now.Add(l.rehashEvery())
+			l.startJobLocked(ctx, wg, l.rehash)
 			return due
 		}
 	}
@@ -509,7 +541,8 @@ func (l *Loader) waitRetirementLocked(ctx context.Context, wg *sync.WaitGroup) {
 		l.mu.Lock()
 		l.waiting = false
 		if errors.Is(err, retire.ErrClosed) {
-			l.closed, l.next = true, nil
+			l.closed = true
+			l.pendLocked(nil)
 		}
 		l.mu.Unlock()
 		l.wake()
@@ -602,11 +635,12 @@ func (l *Loader) Probe(ctx context.Context) error {
 	}
 }
 
-// Stop stops the source at a Drain's start, without blocking: nothing
-// activates afterwards, a pending Revision and every retry are dropped,
-// an activation still before its swap is abandoned and a handover
-// Reload fails with ErrStopped. The lock and Last-Known-Good pass to any
-// successor. It is idempotent.
+// Stop stops the source at a Drain's start, waiting for nothing but the
+// source's own Stop, which in Control mode says goodbye on the Control
+// Stream within a second: nothing activates afterwards, a pending Revision
+// and every retry are dropped, an activation still before its swap is
+// abandoned and a handover Reload fails with ErrStopped. The lock and
+// Last-Known-Good pass to any successor. It is idempotent.
 func (l *Loader) Stop() {
 	l.mu.Lock()
 	if l.stopped {
@@ -614,7 +648,8 @@ func (l *Loader) Stop() {
 		return
 	}
 	l.stopped = true
-	l.next, l.reloadDue = nil, time.Time{}
+	l.reloadDue = time.Time{}
+	l.pendLocked(nil)
 	if l.job != nil {
 		l.job.cancel(errStopped)
 	}

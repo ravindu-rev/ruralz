@@ -3,7 +3,10 @@ Usage: ruralz node <verb> [ARGS] [FLAGS]
 Operate Nodes.
 
 Verbs:
-  drain  Drain the local ruralzd
-  dump   Save /config/dump, secrets omitted
+  drain   Drain the local ruralzd
+  dump    Save /config/dump, secrets omitted
+  list    Nodes with active and Last-Known-Good digests
+  revoke  Revoke an enrollment identity
+  token   One-time Enrollment token
 
 Run 'ruralz node <verb> --help' for details.

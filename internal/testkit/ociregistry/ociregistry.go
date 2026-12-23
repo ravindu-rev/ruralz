@@ -31,16 +31,15 @@ package ociregistry
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -103,6 +102,10 @@ type Options struct {
 	// of the referrers list; 0 means one page, unless the request's n is
 	// smaller.
 	TagPageSize, ReferrersPageSize int
+	// Address is the IP address the registry listens on, such as one that
+	// the hosts of a test's network reach; empty is 127.0.0.1, which the
+	// certificate then names as localhost too.
+	Address string
 }
 
 // Descriptor is an OCI content descriptor.
@@ -151,19 +154,11 @@ type manifest struct {
 	content   []byte
 }
 
-// Start starts a registry over TLS on 127.0.0.1 with a certificate from a
-// new test CA, closed when tb ends.
+// Start starts a registry over TLS with a certificate from a new test CA,
+// closed when tb ends.
 func Start(tb testing.TB, opts Options) *Server {
 	tb.Helper()
 	ca, err := pki.NewCA(pki.CAOptions{CommonName: "ociregistry test CA"})
-	if err != nil {
-		tb.Fatal(err)
-	}
-	leaf, err := ca.Server("127.0.0.1", "localhost")
-	if err != nil {
-		tb.Fatal(err)
-	}
-	cert, err := leaf.TLSCertificate()
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -172,11 +167,9 @@ func Start(tb testing.TB, opts Options) *Server {
 		repos: map[string]*repository{}, tokens: map[string]string{},
 		uploads: map[string]*bytes.Buffer{}, tampered: map[string][]byte{},
 	}
-	s.srv = httptest.NewUnstartedServer(s)
-	// Handshakes that tests make fail on purpose are not log noise.
-	s.srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
-	s.srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-	s.srv.StartTLS()
+	if s.srv, err = ca.NewServer(tb.Context(), cmp.Or(opts.Address, "127.0.0.1"), s); err != nil {
+		tb.Fatal(err)
+	}
 	tb.Cleanup(s.srv.Close)
 	return s
 }
@@ -274,6 +267,33 @@ func (s *Server) Manifest(repo, digest string) ([]byte, bool) {
 	defer s.mu.Unlock()
 	m, ok := s.repo(repo).manifests[digest]
 	return bytes.Clone(m.content), ok
+}
+
+// Mirror copies the repository repo of from, as a mirror of that registry
+// does: its blobs, its manifests with their referrers and its tags, each of
+// which moves here where it moved there. What only this registry holds stays.
+func (s *Server) Mirror(from *Server, repo string) {
+	from.mu.Lock()
+	src := from.repo(repo)
+	manifests, tags, blobs := maps.Clone(src.manifests), maps.Clone(src.tags), maps.Clone(src.blobs)
+	referrers := make(map[string][]Descriptor, len(src.referrers))
+	for subject, list := range src.referrers {
+		referrers[subject] = slices.Clone(list)
+	}
+	from.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dst := s.repo(repo)
+	maps.Copy(dst.manifests, manifests)
+	maps.Copy(dst.tags, tags)
+	maps.Copy(dst.blobs, blobs)
+	for subject, list := range referrers {
+		for _, d := range list {
+			if !slices.ContainsFunc(dst.referrers[subject], func(x Descriptor) bool { return x.Digest == d.Digest }) {
+				dst.referrers[subject] = append(dst.referrers[subject], d)
+			}
+		}
+	}
 }
 
 // DigestOf returns "sha256:<64 hex>" of b.

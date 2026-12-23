@@ -325,6 +325,13 @@ func TestAddNodesRefuses(t *testing.T) {
 		{"MAC key without canary", func(o *NodeOptions) { o.MACKey = bytes.Repeat([]byte("k"), 32) }, "MACKey carries no canary"},
 		{"secret variable without canary", func(o *NodeOptions) { o.Env = []string{"RURALZ_SECRET_TOKEN=plain"} }, "RURALZ_SECRET_TOKEN carries no canary"},
 		{"unknown State Store", func(o *NodeOptions) { o.StateStoreURLs = map[string]string{refStoreURL: "nowhere"} }, `names no State Store "nowhere"`},
+		{"a host without a source", func(o *NodeOptions) { o.Host = &Host{} }, "are for a Node with Source"},
+		{"an enrollment token without a source", func(o *NodeOptions) { o.EnrollmentToken = "t" }, "are for a Node with Source"},
+		{"a source with a Bundle", func(o *NodeOptions) { o.Source, o.Host = "oci://registry.example/shop:prod", &Host{} }, "has no test render"},
+		{"a source without a host", func(o *NodeOptions) { *o = NodeOptions{Source: "ruralz-control://10.77.1.1:8091"} }, "on a Host of its own"},
+		{"an enrollment token the scan does not know", func(o *NodeOptions) {
+			*o = NodeOptions{Source: "ruralz-control://10.77.1.1:8091", Host: &Host{}, EnrollmentToken: "rznode1.t"}
+		}, "EnrollmentToken is no secret"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -339,6 +346,47 @@ func TestAddNodesRefuses(t *testing.T) {
 	}
 	if _, err := standinTopology(t).AddNodes(t.Context(), 0, NodeOptions{}); err == nil {
 		t.Error("AddNodes(0) succeeded")
+	}
+}
+
+// What needs ruralz, a host of its own or a network namespace says so.
+func TestHostsRefuse(t *testing.T) {
+	topo := standinTopology(t)
+	for _, tt := range []struct {
+		name string
+		do   func() error
+		want string
+	}{
+		{"a network on the machine's own", func() error { _, err := topo.AddNetwork("site"); return err }, "network namespace of its own"},
+		{"a command without ruralz", func() error { _, err := topo.Ruralz(t.Context(), Command{}); return err }, "Config.CLI is empty"},
+		{"a replica without ruralz", func() error { _, err := topo.AddReplica(ReplicaOptions{}); return err }, "Config.CLI is empty"},
+		{"a replica without a host", func() error {
+			_, err := standinTopology(t, func(c *Config) { c.CLI = c.Binary }).AddReplica(ReplicaOptions{Config: []byte("{}")})
+			return err
+		}, "ReplicaOptions.Host is nil"},
+		{"a replica without configuration", func() error {
+			_, err := standinTopology(t, func(c *Config) { c.CLI = c.Binary }).AddReplica(ReplicaOptions{Host: &Host{}})
+			return err
+		}, "ReplicaOptions.Config is empty"},
+		{"a file outside", func() error { _, err := topo.File("../kek", nil); return err }, "leaves the topology's directory"},
+	} {
+		if err := tt.do(); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s = %v, want an error naming %q", tt.name, err, tt.want)
+		}
+	}
+}
+
+// File keeps what a test hands to processes outside the leak scan, readable
+// only by the user.
+func TestFile(t *testing.T) {
+	topo := standinTopology(t)
+	path, err := topo.File("control/kek", []byte(topo.Canary()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 || !strings.HasPrefix(path, topo.Dir()) {
+		t.Errorf("File wrote %s with mode %v, %v", path, info, err)
 	}
 }
 
@@ -501,6 +549,8 @@ func TestNewRefusesBadConfig(t *testing.T) {
 		{"no digest", func(c *Config) { c.Digest = nil }},
 		{"negative ready timeout", func(c *Config) { c.ReadyTimeout = -1 }},
 		{"negative kill delay", func(c *Config) { c.KillAfter = -1 }},
+		{"negative clock lag", func(c *Config) { c.ClockBehind = -1 }},
+		{"missing ruralz", func(c *Config) { c.CLI = filepath.Join(t.TempDir(), "none") }},
 	} {
 		c := good
 		tt.mod(&c)

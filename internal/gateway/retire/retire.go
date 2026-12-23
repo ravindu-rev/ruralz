@@ -46,6 +46,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -181,7 +182,7 @@ type Holder struct {
 	onClosing   func(*snapshot.Snapshot)
 
 	ws    walkSet
-	freed tombstones
+	freed *tombstones // apart from the Holder, which its cleanups must not reach
 
 	mu       sync.Mutex
 	live     []*tracked // activation order, oldest first; the active one last
@@ -214,6 +215,7 @@ func New(cfg Config) *Holder {
 		status:      cfg.Status,
 		onClosing:   cfg.OnClosing,
 		changed:     make(chan struct{}),
+		freed:       &tombstones{set: map[weak.Pointer[snapshot.Snapshot]]struct{}{}},
 	}
 	if h.stripes <= 0 {
 		h.stripes = StripeCount()

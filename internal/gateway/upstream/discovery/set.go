@@ -15,13 +15,14 @@ import (
 type Endpoint struct {
 	// Identity is the stable name the balancer, health state and
 	// /debug/upstreams use: the configured address of a static Endpoint,
-	// ip:port of an A/AAAA answer, target:port (no trailing dot) of an SRV
-	// answer.
+	// ip:port of an A/AAAA answer or of a Service's Endpoint, target:port
+	// (no trailing dot) of an SRV answer.
 	Identity string
 	// Host is the name for the Host header and TLS ServerName when
 	// Upstream.spec.tls.sni is unset: the static host name, the SRV target
-	// (no trailing dot) or discovery.service for A/AAAA answers; "" for a
-	// static IP literal, whose IP is used instead.
+	// (no trailing dot), discovery.service for A/AAAA answers, or
+	// <service>.<namespace>.svc for a Service's Endpoint; "" for a static IP
+	// literal, whose IP is used instead.
 	Host string
 	// Port is the port dialed.
 	Port uint16
@@ -29,8 +30,8 @@ type Endpoint struct {
 	// them in this order within one 1 s budget. Empty for a static host
 	// name that has never resolved.
 	Addrs []netip.AddrPort
-	// Weight is endpoints[].weight, 1 for A/AAAA answers, or the SRV
-	// weight.
+	// Weight is endpoints[].weight, the SRV weight, or 1 for A/AAAA
+	// answers and a Service's Endpoints.
 	Weight uint32
 }
 
@@ -41,12 +42,13 @@ func (e *Endpoint) equal(o *Endpoint) bool {
 		e.Weight == o.Weight && slices.Equal(e.Addrs, o.Addrs)
 }
 
-// Status is the refresh state of a Source (the "source" object of
+// Status is the refresh state of a Provider (the "source" object of
 // /debug/upstreams).
 type Status struct {
-	// Type is "static" or "dns".
+	// Type is "static", "dns" or "kubernetes".
 	Type string
-	// LastRefresh is the end of the last refresh that got a good answer
+	// LastRefresh is the end of the last refresh that got a good answer,
+	// or when the Kubernetes API last told anything about the Service
 	// (zero: none yet).
 	LastRefresh time.Time
 	// Stale is true while the last refresh failed and the set is the last
@@ -54,7 +56,9 @@ type Status struct {
 	Stale bool
 	// Failures counts consecutive failed refreshes.
 	Failures int
-	// Err is the last refresh failure; nil after a good answer.
+	// Err is the last refresh failure; nil after a good answer, but for a
+	// Service that gives no Endpoint or more than are kept, where it says
+	// so while Stale is false.
 	Err error
 }
 
@@ -70,8 +74,8 @@ type Set struct {
 	// Status is the refresh state when the Set was published.
 	Status Status
 
-	key string  // Spec.key of the source that published it
-	src *Source // the Source that published it (nil for other Sets)
+	key   string    // Spec.key of the source that published it
+	owner *reporter // of the Provider that published it (nil for other Sets)
 }
 
 // Len returns the number of Endpoints; a nil Set has none.

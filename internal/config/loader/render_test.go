@@ -4,6 +4,7 @@
 package loader
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"testing/fstest"
 
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // overlayBundle returns a Bundle with an Upstream and two overlays.
@@ -375,15 +377,73 @@ func TestOneFileBundleHasNoOverlay(t *testing.T) {
 	}
 }
 
+// TestLoadApplied renders for an Environment that was read before, as
+// Ruralz Control does for the definitions it applies: the result and the
+// findings, their positions included, are those of a load that reads the
+// environments file itself.
+func TestLoadApplied(t *testing.T) {
+	l := newLoader(t, Options{})
+	m := overlayBundle()
+	m["variables.yaml"] = &fstest.MapFile{Data: []byte(strings.Replace(upstream("payments"), "payments.internal:80", "${PAYMENTS}", 1))}
+	for name, spec := range map[string]string{
+		"nothing written":              " {}",
+		"variables":                    "\n  variables:\n    PAYMENTS: \"pay:80\"",
+		"a variable of a similar name": "\n  variables:\n    PAYMENT: \"pay:80\"",
+		"an overlay":                   "\n  overlay: staging\n  variables:\n    PAYMENTS: \"pay:80\"",
+		"an overlay that is not there": "\n  variables:\n    PAYMENTS: \"pay:80\"\n  overlay: stagin",
+		"an empty overlay":             "\n  overlay: \"\"\n  variables:\n    PAYMENTS: \"pay:80\"",
+		"an overlay outside overlays/": "\n  overlay: ../prod",
+		"a promotion":                  "\n  promotion:\n    from: staging",
+	} {
+		file := environment("prod", spec)
+		want := loadEnv(t, l, m, file, "prod")
+		defs, err := l.ReadDefinitions(t.Context(), Source{FS: mapFS(map[string]string{"control/envs.yaml": file}), Path: "control"})
+		if err != nil || len(defs.All()) != 1 {
+			t.Fatalf("%s: ReadDefinitions = %+v, %v", name, defs.All(), err)
+		}
+		def := defs.All()[0]
+		var typed v1alpha1.EnvironmentSpec
+		if err := json.Unmarshal(def.Spec, &typed); err != nil {
+			t.Fatal(err)
+		}
+		env := AppliedEnvironment(def.Name, typed, def.Overlay)
+		got, err := l.Load(t.Context(), Request{Source: Source{FS: m, Path: "."}, Selected: env})
+		if err != nil {
+			t.Fatalf("%s: Load: %v", name, err)
+		}
+		lines := texts(want.Diagnostics)
+		for i := range lines {
+			lines[i] = strings.ReplaceAll(lines[i], "envs.yaml", "control/envs.yaml")
+		}
+		wantTexts(t, name, got.Diagnostics, lines...)
+		if got.Environment != want.Environment || got.Overlay != want.Overlay || got.Stopped != want.Stopped || !slices.Equal(dumpAll(got.Resources), dumpAll(want.Resources)) {
+			t.Errorf("%s: %+v, want %+v", name, got, want)
+		}
+		if env.From != "" != strings.Contains(spec, "from") {
+			t.Errorf("%s: From = %q", name, env.From)
+		}
+	}
+	// A definition that comes from no file has no place to point to.
+	r, err := l.Load(t.Context(), Request{Source: Source{FS: m, Path: "."}, Selected: AppliedEnvironment("prod", v1alpha1.EnvironmentSpec{Overlay: "prd", Variables: map[string]string{"PAYMENTS": "pay:80"}}, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTexts(t, "no file", r.Diagnostics, `- error RZ-CFG-009 Environment/prod spec.overlay: overlay directory "overlays/prd/" does not exist (did you mean "prod"?)`)
+}
+
 // TestLoadRequest covers the request rules: an Environment needs an
-// environments file (reading Environments from Ruralz Control is Planned
-// (M2)), and an environments file needs an Environment name.
+// environments file, an environments file needs an Environment name, and one
+// that was read before needs neither.
 func TestLoadRequest(t *testing.T) {
 	l := newLoader(t, Options{})
 	m := mapFS(minimal())
+	applied := AppliedEnvironment("prod", v1alpha1.EnvironmentSpec{}, nil)
 	for name, req := range map[string]Request{
-		"Environment without file": {Source: Source{FS: m, Path: "."}, Environment: "prod"},
-		"file without Environment": {Source: Source{FS: m, Path: "."}, Environments: Source{FS: m, Path: RootFile}},
+		"Environment without file":       {Source: Source{FS: m, Path: "."}, Environment: "prod"},
+		"file without Environment":       {Source: Source{FS: m, Path: "."}, Environments: Source{FS: m, Path: RootFile}},
+		"read before, and a name":        {Source: Source{FS: m, Path: "."}, Environment: "prod", Selected: applied},
+		"read before, and a file":        {Source: Source{FS: m, Path: "."}, Environments: Source{FS: m, Path: RootFile}, Selected: applied},
+		"read before, a file and a name": {Source: Source{FS: m, Path: "."}, Environments: Source{FS: m, Path: RootFile}, Environment: "prod", Selected: applied},
 	} {
 		if _, err := l.Load(t.Context(), req); !errors.Is(err, ErrOptions) {
 			t.Errorf("%s: error %v, want ErrOptions", name, err)

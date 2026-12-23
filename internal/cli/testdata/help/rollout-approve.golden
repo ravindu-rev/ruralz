@@ -1,0 +1,25 @@
+Usage: ruralz rollout approve [FLAGS]
+
+Approve a queued promotion or held revert.
+
+Approves the Revision that waits to be promoted to an Environment, for
+all its Clusters, or a held revert of one Cluster, through POST
+/api/v1/promotions/{id}/approve or /api/v1/rollouts/{id}/approve; an
+approver action with step-up, for which it prompts for a TOTP code on a
+terminal. The token needs the viewer role too, to show what is approved.
+
+It first prints the record on standard error: the source with its
+authors, the digest and what the Revision changes in each Cluster. On a
+terminal it approves the digest it printed; anywhere else --digest names
+it. Ruralz Control refuses the digest of a record that a newer change
+replaced, and an approver who authored the change (RZ-CP-007).
+
+Flags:
+  --ca-file PATH          Extra trust anchors for the REST API
+  --control URL           The REST API base, such as https://control.example:8090 (required)
+  --digest sha256:DIGEST  The Revision decided on, by its full digest; required unless a person sees it on a terminal
+  --env NAME              The Environment whose promotion is meant (this or --rollout)
+  --help                  Print this help
+  --output text|json      Output format (text or json, default text)
+  --rollout ROLLOUT_ID    The held revert (this or --env)
+  --token-file PATH       The API token (required)

@@ -6,6 +6,7 @@ package bundle
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
+	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 )
@@ -105,6 +108,78 @@ func TestBuildFails(t *testing.T) {
 	run(t, "bundle", "build", dir).want(t, "build", command.ExitNegative, "", typoLine+"\n")
 }
 
+// TestBuildEncodingLimit: a Bundle whose canonical encoding passes the
+// source limit, which no Node would accept as a Snapshot, fails with
+// RZ-CFG-001 although its source text is within it
+// (docs/architecture/04-control-plane-and-gitops.md "Flow control").
+func TestBuildEncodingLimit(t *testing.T) {
+	doc := gatewayDoc
+	for i := range 20 {
+		doc += fmt.Sprintf("---\n{apiVersion: ruralz/v1alpha1, kind: Upstream, metadata: {name: u%d}, spec: {protocol: http, endpoints: [{address: \"a:80\"}]}}\n", i)
+	}
+	dir := writeBundle(t, map[string]string{"ruralz.yaml": doc})
+	size := len(build(t, dir, "", "").Content)
+	for _, tt := range []struct {
+		limit, code int
+	}{{size, command.ExitOK}, {size - 1, command.ExitNegative}} {
+		if len(doc) > tt.limit {
+			t.Fatalf("the source has %d bytes and its encoding %d: the test needs a larger encoding", len(doc), size)
+		}
+		p, err := newPipelineWithLimits(loader.Limits{MaxSourceBytes: int64(tt.limit)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := testOptions()
+		o.pipelineFunc = func(Options) (*pipeline.Pipeline, error) { return p, nil }
+		r := execute(t, o, nil, "bundle", "build", dir)
+		r.wantCode(t, fmt.Sprintf("a limit of %d bytes", tt.limit), tt.code)
+		if tt.code != command.ExitOK && (r.stdout != "" || !strings.Contains(r.stderr, fmt.Sprintf("error RZ-CFG-001: the canonical encoding of the Bundle has %d bytes", size))) {
+			t.Errorf("stdout %q, stderr %q, want RZ-CFG-001", r.stdout, r.stderr)
+		}
+	}
+}
+
+// TestBuildForgeCI runs the two commands a forge's CI checks a pull request
+// with (docs/architecture/04-control-plane-and-gitops.md "Change detection
+// and pull request validation"): control/environments.yaml may hold
+// Clusters beside its Environments, validate reports a failure in any
+// Environment, and build gives each its Revision.
+func TestBuildForgeCI(t *testing.T) {
+	repo := t.TempDir()
+	write := func(name, text string) {
+		p := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range simpleBundle() {
+		write("bundle/"+name, text)
+	}
+	write("control/environments.yaml", docs(
+		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {TIMEOUT: 1s}\n",
+		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  promotion: {from: staging, requireApproval: true}\n  variables: {TIMEOUT: 2s}\n",
+		"apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
+	))
+	envs, dir := filepath.Join(repo, "control", "environments.yaml"), filepath.Join(repo, "bundle")
+	run(t, "bundle", "validate", "--environments", envs, dir).want(t, "validate", command.ExitOK, "", "")
+	for _, env := range []string{"staging", "prod"} {
+		d := build(t, dir, envs, env).Digest
+		run(t, "bundle", "build", "--env", env, "--environments", envs, dir).want(t, "build "+env, command.ExitOK, d.Short()+" "+d.String()+"\n", "")
+	}
+	write("control/environments.yaml", docs(
+		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {TIMEOUT: 1s}\n",
+		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  variables: {TIMEOUT: soon}\n",
+	))
+	r := run(t, "bundle", "validate", "--environments", envs, dir)
+	r.wantCode(t, "validate a change that breaks prod", command.ExitNegative)
+	if !strings.Contains(r.stdout, "prod") || strings.Contains(r.stdout, "staging") {
+		t.Errorf("stdout = %q, want a finding of prod alone", r.stdout)
+	}
+}
+
 // TestBuildOutputFile: --output-file receives the ruralz.canonical.v1
 // content, which hashes to the printed digest; a failed build writes none.
 func TestBuildOutputFile(t *testing.T) {
@@ -165,7 +240,7 @@ func TestBuildOnlineStage(t *testing.T) {
 // Plugin and checks it on the Plugin host, without a registry.
 func withPlugin(bin []byte) Options {
 	o := testOptions()
-	o.pipelineFunc = newPipeline
+	o.pipelineFunc = NewPipeline
 	o.fetchersFunc = func(context.Context) (ociclient.Fetchers, error) {
 		return ociclient.Fetchers{Plugins: staticPlugin(bin)}, nil
 	}

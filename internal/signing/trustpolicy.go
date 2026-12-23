@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // ErrTrustPolicyFile reports a trust policy file that cannot be used: one
@@ -121,11 +122,22 @@ func ParseTrustPolicyFile(ctx context.Context, data []byte, name string, readFil
 	case keyless:
 		return nil, fail("keyless identities need trustedRoot, a Sigstore trusted root JSON file")
 	}
-	if out.Revisions, err = policyOf(doc.Revisions, "revisions", false, tr, readFile); err != nil {
-		return nil, err
+	key := func(at, name string) (*PublicKey, error) {
+		raw, err := readFile(name)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", at, err)
+		}
+		pk, err := ParsePublicKey(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", at, name, err)
+		}
+		return pk, nil
 	}
-	if out.Plugins, err = policyOf(doc.Plugins, "plugins", true, tr, readFile); err != nil {
-		return nil, err
+	if out.Revisions, err = policyOf(doc.Revisions, "revisions", false, tr, key); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrTrustPolicyFile, err)
+	}
+	if out.Plugins, err = policyOf(doc.Plugins, "plugins", true, tr, key); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrTrustPolicyFile, err)
 	}
 	return out, nil
 }
@@ -166,9 +178,11 @@ func decodeTrustPolicy(ctx context.Context, data []byte, name string) (*trustPol
 	return &doc, nil
 }
 
-// policyOf converts one policy of the file, absent meaning enforce with
-// nothing trusted. warn is a mode of the Plugin trust policy only.
-func policyOf(d *policyDocument, member string, warnAllowed bool, tr *TrustedRoot, readFile func(string) ([]byte, error)) (Policy, error) {
+// policyOf converts one policy document, named member in its errors;
+// absent means enforce with nothing trusted. warn is a mode of the Plugin
+// trust policy only. key returns the trusted key an entry of keys names,
+// at being that entry's place.
+func policyOf(d *policyDocument, member string, warnAllowed bool, tr *TrustedRoot, key func(at, entry string) (*PublicKey, error)) (Policy, error) {
 	p := Policy{Mode: ModeEnforce}
 	if d == nil {
 		return p, nil
@@ -179,7 +193,7 @@ func policyOf(d *policyDocument, member string, warnAllowed bool, tr *TrustedRoo
 		p.Mode = ModeOff
 	case "warn":
 		if !warnAllowed {
-			return Policy{}, fmt.Errorf("%w: %s.mode warn is a mode of plugins only; want enforce or off", ErrTrustPolicyFile, member)
+			return Policy{}, fmt.Errorf("%s.mode warn is a mode of plugins only; want enforce or off", member)
 		}
 		p.Mode = ModeWarn
 	default:
@@ -187,36 +201,104 @@ func policyOf(d *policyDocument, member string, warnAllowed bool, tr *TrustedRoo
 		if warnAllowed {
 			want = "enforce, warn or off"
 		}
-		return Policy{}, fmt.Errorf("%w: %s.mode %q: want %s", ErrTrustPolicyFile, member, d.Mode, want)
+		return Policy{}, fmt.Errorf("%s.mode %q: want %s", member, d.Mode, want)
 	}
 	for _, id := range d.Identities {
 		p.Identities = append(p.Identities, Identity(id))
 	}
 	for i, k := range d.Keys {
+		at := fmt.Sprintf("%s.keys[%d]", member, i)
 		if k == "" {
-			return Policy{}, fmt.Errorf("%w: %s.keys[%d] is empty", ErrTrustPolicyFile, member, i)
+			return Policy{}, fmt.Errorf("%s is empty", at)
 		}
-		raw, err := readFile(k)
+		pk, err := key(at, k)
 		if err != nil {
-			return Policy{}, fmt.Errorf("%w: %s.keys[%d]: %w", ErrTrustPolicyFile, member, i, err)
+			return Policy{}, err
 		}
-		key, err := ParsePublicKey(raw)
-		if err != nil {
-			return Policy{}, fmt.Errorf("%w: %s.keys[%d] %s: %w", ErrTrustPolicyFile, member, i, k, err)
-		}
-		p.Keys = append(p.Keys, key)
+		p.Keys = append(p.Keys, pk)
 	}
 	if len(p.Identities) > 0 {
 		p.Root = tr
 	}
 	if _, err := NewSigstoreVerifier(p); err != nil {
-		return Policy{}, fmt.Errorf("%w: %s: %w", ErrTrustPolicyFile, member, err)
+		return Policy{}, fmt.Errorf("%s: %w", member, err)
 	}
 	return p, nil
 }
 
 // hasIdentities reports whether d names keyless identities.
 func hasIdentities(d *policyDocument) bool { return d != nil && len(d.Identities) > 0 }
+
+// pluginTrustMember names the Control-mode Plugin trust policy in errors.
+const pluginTrustMember = "pluginTrustPolicy"
+
+// maxPluginTrustDepth bounds the nesting of a Plugin trust policy, whose
+// deepest member is its Sigstore trusted root.
+const maxPluginTrustDepth = 32
+
+// pluginTrustDocument is the form of pluginTrustPolicy, decoded strictly:
+// the members of the trust policy file's plugins and the trusted root,
+// each key and the root itself in place of the path of its file.
+type pluginTrustDocument struct {
+	policyDocument
+	TrustedRoot json.RawMessage `json:"trustedRoot"`
+}
+
+// ParsePluginTrustPolicy decodes the Control-mode Plugin trust policy
+// (docs/architecture/08-security-and-identity.md "Signed Revisions and
+// Plugin artifacts"), the JSON object pluginTrustPolicy of an anchor set
+// and, before that, of Ruralz Control's process configuration: the mode,
+// identities[] and keys[] of plugins in the trust policy file, and
+// trustedRoot. An anchor set names no file of a Node, so a key is its PEM
+// text and the trusted root the Sigstore trusted root's JSON object. No
+// data, as of an anchor set without the member, enforces and trusts
+// nothing. An unknown member fails, since a later release could narrow a
+// policy with it. Every error matches ErrPolicy.
+func ParsePluginTrustPolicy(data []byte) (Policy, error) {
+	fail := func(err error) (Policy, error) {
+		return Policy{}, fmt.Errorf("%w: %s: %w", ErrPolicy, pluginTrustMember, err)
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return Policy{Mode: ModeEnforce}, nil
+	}
+	if err := jsonval.Validate(data, jsonval.ScanOptions{MaxDepth: maxPluginTrustDepth}); err != nil {
+		return fail(err)
+	}
+	if data[0] != '{' {
+		return fail(errors.New("not a JSON object"))
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var doc pluginTrustDocument
+	if err := dec.Decode(&doc); err != nil {
+		return fail(err)
+	}
+	var tr *TrustedRoot
+	switch {
+	case len(doc.TrustedRoot) > 0:
+		var err error
+		if tr, err = ParseTrustedRoot(doc.TrustedRoot); err != nil {
+			return fail(fmt.Errorf("trustedRoot: %w", err))
+		}
+	case len(doc.Identities) > 0:
+		return fail(errors.New("keyless identities need trustedRoot, a Sigstore trusted root"))
+	}
+	p, err := policyOf(&doc.policyDocument, pluginTrustMember, true, tr, func(at, text string) (*PublicKey, error) {
+		pk, err := ParsePublicKey([]byte(text))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", at, err)
+		}
+		return pk, nil
+	})
+	if err != nil {
+		if !errors.Is(err, ErrPolicy) {
+			err = fmt.Errorf("%w: %w", ErrPolicy, err)
+		}
+		return Policy{}, err
+	}
+	return p, nil
+}
 
 // validEnvironment reports whether s is an RFC 1123 label of 1 to 63
 // characters, the form of every metadata.name.

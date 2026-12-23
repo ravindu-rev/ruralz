@@ -34,16 +34,21 @@ const (
 	PayloadTypeInToto = "application/vnd.in-toto+json"
 )
 
-// Annotations of a signature referrer, as cosign writes them.
+// AnnotationCreated is the manifest annotation that holds the time an
+// artifact or a signature was pushed, in RFC 3339.
+const AnnotationCreated = "org.opencontainers.image.created"
+
+// Annotations of a signature referrer, as cosign writes them, beside
+// AnnotationCreated.
 const (
 	annotationBundleContent   = "dev.sigstore.bundle.content"
 	annotationBundlePredicate = "dev.sigstore.bundle.predicateType"
-	annotationCreated         = "org.opencontainers.image.created"
 	bundleContentDSSE         = "dsse-envelope"
 )
 
-// emptyConfig is the OCI empty descriptor's content.
-const emptyConfig = "{}"
+// EmptyConfig is the content of the OCI empty config, media type
+// MediaTypeEmpty.
+const EmptyConfig = "{}"
 
 // statement is the JSON of a signature statement.
 type statement struct {
@@ -114,7 +119,7 @@ func PushSignature(ctx context.Context, repo *Repository, subject Descriptor, bu
 	if int64(len(bundle)) > MaxSignatureBytes {
 		return Descriptor{}, fmt.Errorf("%w: a bundle of %d bytes, more than %d", ErrTooLarge, len(bundle), MaxSignatureBytes)
 	}
-	cfg, err := repo.PushBlob(ctx, MediaTypeEmpty, []byte(emptyConfig))
+	cfg, err := repo.PushBlob(ctx, MediaTypeEmpty, []byte(EmptyConfig))
 	if err != nil {
 		return Descriptor{}, err
 	}
@@ -131,7 +136,7 @@ func PushSignature(ctx context.Context, repo *Repository, subject Descriptor, bu
 		Annotations: map[string]string{
 			annotationBundleContent:   bundleContentDSSE,
 			annotationBundlePredicate: PredicateCosignSign,
-			annotationCreated:         created.UTC().Format(time.RFC3339),
+			AnnotationCreated:         created.UTC().Format(time.RFC3339),
 		},
 	}
 	content, err := json.Marshal(m)

@@ -67,6 +67,10 @@ type Config struct {
 	Address string
 	// Listener is the bound 8092 listener; the store closes it.
 	Listener net.Listener
+	// Dial opens the TCP connections to other replicas' 8092, of every
+	// class; nil is a net.Dialer. A test that cuts a replica off from the
+	// others replaces it.
+	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// TLS supplies the peer certificate and peer CA pool.
 	TLS TLSSource
 	// Bootstrap starts a single-voter cluster on an empty Control Store:
@@ -141,7 +145,7 @@ type Store struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
-	// futures counts the goroutines waiting on raft futures for callers.
+	// futures counts the raft calls under way, whose futures drain waits for.
 	futures sync.WaitGroup
 
 	fetchCh  chan struct{}
@@ -157,10 +161,11 @@ type Store struct {
 	halted      *controlstore.HaltError
 	// tunedCh is closed and replaced at each SetTimedSoak and
 	// SetAuditRetention, waking the leader loops that use them.
-	tunedCh     chan struct{}
-	closed      bool
-	futuresDone bool
-	live        map[controlstore.ServerID]liveReport
+	tunedCh chan struct{}
+	closed  bool
+	// drained is set once no raft call starts any more.
+	drained bool
+	live    map[controlstore.ServerID]liveReport
 
 	// soak and retention hold the timed soak and the audit retention,
 	// which a process configuration reload changes.
@@ -295,7 +300,10 @@ func (s *Store) open() error {
 		controlstore.ClassForward: s.cfg.ForwardHandler,
 		controlstore.ClassJoin:    s.cfg.JoinHandler,
 	})
-	s.nt = hraft.NewNetworkTransportWithConfig(&hraft.NetworkTransportConfig{Stream: newStreamLayer(s.trans), MaxPool: 3, Timeout: ioTimeout, Logger: rlog})
+	if s.cfg.Dial != nil {
+		s.trans.connect = s.cfg.Dial
+	}
+	s.nt = hraft.NewNetworkTransportWithConfig(&hraft.NetworkTransportConfig{Stream: newStreamLayer(s.trans), MaxPool: 3, MaxRPCsInFlight: maxRPCsInFlight, Timeout: ioTimeout, Logger: rlog})
 	existing, err := hraft.HasExistingState(s.logs, s.logs, s.snaps)
 	if err != nil {
 		return fmt.Errorf("controlstore: read raft state: %w", err)
@@ -513,10 +521,11 @@ func (s *Store) haltWith(h *controlstore.HaltError) {
 }
 
 // haltLoop shuts raft down once the replica halts; the FSM goroutine that
-// halts cannot, as raft's shutdown waits for it.
+// halts cannot, as raft's shutdown waits for it, and so does drain.
 func (s *Store) haltLoop() {
 	select {
 	case <-s.haltCh:
+		s.drain()
 		_ = s.r.Shutdown().Error()
 	case <-s.ctx.Done():
 	}
@@ -605,16 +614,13 @@ func (s *Store) Shutdown(ctx context.Context) error {
 		cancel()
 	}
 	s.cancel()
+	s.drain()
 	err := s.r.Shutdown().Error()
 	// The state machine stopped: persist what it applied, so a restart
 	// applies it again before any leader contact.
 	if perr := s.logs.persistApplied(s.machine.Index()); err == nil {
 		err = perr
 	}
-	s.mu.Lock()
-	s.futuresDone = true
-	s.mu.Unlock()
-	s.futures.Wait()
 	_ = s.nt.Close()
 	s.trans.close()
 	s.wg.Wait()
@@ -624,21 +630,20 @@ func (s *Store) Shutdown(ctx context.Context) error {
 	return err
 }
 
-// wait waits for a raft future or ctx. The goroutine reading the future
-// ends when it resolves, which raft guarantees by leadership loss within
-// its lease or by shutdown, and Shutdown waits for it.
-func (s *Store) wait(ctx context.Context, f hraft.Future) error {
+// wait makes a call of raft and waits for its future or ctx. The goroutine
+// reading the future ends when it resolves, and drain waits for it.
+func (s *Store) wait(ctx context.Context, call func() hraft.Future) error {
 	s.mu.Lock()
-	if s.futuresDone {
+	if s.drained {
 		s.mu.Unlock()
-		return f.Error()
+		return hraft.ErrRaftShutdown
 	}
 	s.futures.Add(1)
 	s.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
 		defer s.futures.Done()
-		done <- f.Error()
+		done <- call().Error()
 	}()
 	select {
 	case err := <-done:
@@ -646,6 +651,19 @@ func (s *Store) wait(ctx context.Context, f hraft.Future) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// drain refuses further raft calls and waits for the futures of the ones
+// under way. It comes before raft's shutdown, at which the loop of the
+// state machine ends without the committed entries still queued for it:
+// nobody would then resolve their futures. A running raft resolves every
+// future, at the latest when a leader without a quorum steps down after its
+// lease.
+func (s *Store) drain() {
+	s.mu.Lock()
+	s.drained = true
+	s.mu.Unlock()
+	s.futures.Wait()
 }
 
 // fsm adapts the Machine to raft.FSM and raft.ConfigurationStore.

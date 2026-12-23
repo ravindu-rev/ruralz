@@ -35,8 +35,8 @@ const (
 	// ActionTrustPolicyChanged: a trust policy, anchor set, root link or
 	// signing key changed.
 	ActionTrustPolicyChanged = "trust-policy.changed"
-	// ActionBackupCreated: a backup completed, or a Node revocation list
-	// was downloaded.
+	// ActionBackupCreated: a backup completed or failed, or a Node
+	// revocation list was downloaded.
 	ActionBackupCreated = "control.backup.created"
 	// ActionRestored: a restore completed; the entry is the restored audit
 	// log's fork record.
@@ -66,6 +66,46 @@ const (
 	ActionUserChanged = "user.changed"
 	// ActionBindingChanged: a role binding was created or deleted.
 	ActionBindingChanged = "rbac.binding.changed"
+	// ActionSourceChanged and ActionCRDChanged: a Git source, credential
+	// reference or CRD changed.
+	ActionSourceChanged = "source.changed"
+	ActionCRDChanged    = "crd.changed"
+	// ActionDefinitionChanged: an Environment or Cluster definition was
+	// applied or deleted.
+	ActionDefinitionChanged = "definition.changed"
+	// ActionRevisionRecorded, ActionRevisionPushed: a Revision was built
+	// and signed, or pushed by ruralz bundle push.
+	ActionRevisionRecorded = "revision.recorded"
+	ActionRevisionPushed   = "revision.pushed"
+	// ActionRevisionRejected: validation or a digest check failed.
+	ActionRevisionRejected = "revision.rejected"
+	// ActionRevisionTombstoned: a Revision stopped being a rollback
+	// target.
+	ActionRevisionTombstoned = "revision.tombstoned"
+	// ActionWritebackSubmitted: a Ruralz Console write-back was submitted.
+	ActionWritebackSubmitted = "writeback.submitted"
+	// ActionRolloutChanged: a promotion or Rollout changed state or was
+	// approved.
+	ActionRolloutChanged = "rollout.changed"
+	// ActionNodeTokenIssued: an Enrollment token was issued.
+	ActionNodeTokenIssued = "node.token.issued"
+	// ActionNodeEnrolled and ActionNodeRevoked: a Node enrolled, or
+	// ruralz node revoke ran.
+	ActionNodeEnrolled = "node.enrolled"
+	ActionNodeRevoked  = "node.revoked"
+	// ActionNodeQuarantined and ActionNodeRedelivered: a Node was
+	// quarantined, or its assignment was ordered sent again.
+	ActionNodeQuarantined = "node.quarantined"
+	ActionNodeRedelivered = "node.redelivered"
+	// ActionCredentialRevoked: a revocation entry was added, collected,
+	// removed by an operator or refused.
+	ActionCredentialRevoked = "credential.revoked" //nolint:gosec // G101: the name of an action, not a credential.
+	// ActionSignatureFailed: a signature failed at ingest, on a Node, or
+	// on an uploaded anchor set or root link.
+	ActionSignatureFailed = "signature.failed"
+	// ActionConfirmed: a restored Control Store was confirmed, which ends
+	// its restore hold.
+	ActionConfirmed = "control.confirmed"
 )
 
 // Actor kinds.
@@ -77,6 +117,17 @@ const (
 	ActorReplica = "replica"
 	// ActorJoinToken is a join token's redeemer, by token ID.
 	ActorJoinToken = "join-token"
+	// ActorNode is a Node, by node.id.
+	ActorNode = "node"
+	// ActorGit is a Git source, by the repository's URL without
+	// credentials.
+	ActorGit = "git"
+	// ActorKubernetes is who changed a Kubernetes object, by the field
+	// manager the Kubernetes API recorded, which names itself. The name is
+	// empty when nobody is known, as after a deletion. What Ruralz Control
+	// does with a set of objects is by the source that holds them, such as
+	// "namespace shop".
+	ActorKubernetes = "kubernetes"
 )
 
 // Results.

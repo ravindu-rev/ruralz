@@ -47,9 +47,10 @@ const (
 	RetryMax = 60 * time.Second
 )
 
-// maxPointerBytes bounds a pointer read; a pointer is one short JSON
-// object, so anything larger is malformed.
-const maxPointerBytes = 64 << 10
+// maxPointerBytes bounds a pointer read: a short JSON object, in Control
+// mode with three signed objects of at most MaxSigned payload bytes each,
+// so anything larger is malformed.
+const maxPointerBytes = 256 << 10
 
 // statusSource is the NodeStatus source of lkg_write_failed.
 const statusSource = "lkg"
@@ -91,6 +92,9 @@ type Pointer struct {
 	WrittenAt string `json:"writtenAt"`
 	// Version is the build version of the ruralzd that wrote it.
 	Version string `json:"version"`
+	// Delivery holds the signed objects that delivered the Revision to a
+	// Control-mode Node; nil in file mode.
+	Delivery *Record `json:"delivery,omitempty"`
 }
 
 // Entry is one Revision read from lkg/.
@@ -284,6 +288,11 @@ func (s *Store) pointer(name string) (revision.Digest, Pointer, error) {
 // write succeeds. A file the cleanup cannot delete is logged; the write
 // still succeeded.
 func (s *Store) Write(lock *nodedir.Lock, rev revision.Revision, promote bool) error {
+	return s.store(lock, rev, nil, promote)
+}
+
+// store is Write, with rec in the pointers when set.
+func (s *Store) store(lock *nodedir.Lock, rev revision.Revision, rec *Record, promote bool) error {
 	if lock == nil {
 		return ErrNotHolder
 	}
@@ -292,7 +301,7 @@ func (s *Store) Write(lock *nodedir.Lock, rev revision.Revision, promote bool) e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.write(lock, rev, promote); err != nil {
+	if err := s.write(lock, rev, rec, promote); err != nil {
 		if !errors.Is(err, nodedir.ErrReleased) {
 			s.setFailing(true)
 		}
@@ -303,26 +312,26 @@ func (s *Store) Write(lock *nodedir.Lock, rev revision.Revision, promote bool) e
 	return nil
 }
 
-// write writes the content file and the pointers.
-func (s *Store) write(lock *nodedir.Lock, rev revision.Revision, promote bool) error {
+// write writes the content file and the pointers. A candidate's record
+// holds no promotion.
+func (s *Store) write(lock *nodedir.Lock, rev revision.Revision, rec *Record, promote bool) error {
 	if err := lock.WriteFile(rel(ContentName(rev.Digest)), rev.Content); err != nil {
 		return fmt.Errorf("lkg: write the content of %s: %w", rev.Digest.Short(), err)
 	}
-	p, err := json.Marshal(Pointer{
-		Format: Format, Digest: rev.Digest.String(),
-		WrittenAt: s.clk.Now().UTC().Format(time.RFC3339Nano), Version: s.version,
-	})
-	if err != nil {
-		return fmt.Errorf("lkg: encode the pointer: %w", err)
-	}
-	p = append(p, '\n')
-	names := []string{CandidateFile}
-	if promote {
-		names = append(names, LKGFile)
-	}
-	for _, n := range names {
-		if err := lock.WriteFile(rel(n), p); err != nil {
-			return fmt.Errorf("lkg: write %s: %w", n, err)
+	for _, f := range []struct {
+		name string
+		rec  *Record
+		skip bool
+	}{{name: CandidateFile, rec: rec.WithPromotion(nil)}, {name: LKGFile, rec: rec, skip: !promote}} {
+		if f.skip {
+			continue
+		}
+		p, err := s.encodePointer(rev.Digest, f.rec)
+		if err != nil {
+			return err
+		}
+		if err := lock.WriteFile(rel(f.name), p); err != nil {
+			return fmt.Errorf("lkg: write %s: %w", f.name, err)
 		}
 	}
 	return nil

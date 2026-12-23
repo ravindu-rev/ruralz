@@ -4,7 +4,10 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,6 +75,11 @@ func TestBadRepo(t *testing.T) {
 		"console/app.ts:1: missing license header",
 		// A generated Rust file (gen.rs) needs none.
 		"sdk/rust/src/lib.rs:1: missing license header",
+		// The Go PDK, sdk/go, carries its legal files; sdk/doc is no package.
+		"sdk/rust/LICENSE: differs from the repository LICENSE; run make generate",
+		"sdk/rust/NOTICE: does not start with the repository NOTICE; run make generate",
+		"sdk/rust/THIRD_PARTY_LICENSES: missing: the published PDK carries it; run make generate",
+		"sdk/third/THIRD_PARTY_LICENSES: is not what depgate writes; run make generate",
 		// Checks (a) to (c); names_test.go and the catalog raise nothing.
 		`internal/telemetry/names.go:5: metric name "ruralz_http_requests_total": use the internal/telemetry/catalog constant`,
 		`internal/telemetry/names.go:7: span name "ruralz.filter.x"`,
@@ -96,6 +104,7 @@ func TestBadRepo(t *testing.T) {
 		"docs/architecture/02-other.md:3: ruralz_bogus_total is not in the metrics catalog",
 		"docs/architecture/02-other.md:5: degraded reason bogus_reason is not in the degraded states table",
 		"docs/architecture/02-other.md:8: degraded reason fixture_unknown is not in the degraded states table",
+		"internal/console/dist/index.html: not the placeholder page of Ruralz Console",
 	}
 	for _, w := range want {
 		found := false
@@ -123,6 +132,94 @@ func TestRepositoryIsClean(t *testing.T) {
 	}
 	for _, f := range findings {
 		t.Error(f)
+	}
+}
+
+// TestInstalledToolsAreNoPackages: a tool installed in bin/ with Go sources
+// of its own, as TinyGo's release tree has, is another module, so ./... of
+// the go command, vet and golangci-lint never enters it.
+func TestInstalledToolsAreNoPackages(t *testing.T) {
+	bin := filepath.Join("..", "..", "..", "bin")
+	tools, err := os.ReadDir(bin)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("no tools installed")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range tools {
+		if !d.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(bin, d.Name(), "go.mod")); err != nil {
+			t.Errorf("bin/%s has no go.mod: %v; scripts/install-tools.sh writes one", d.Name(), err)
+		}
+	}
+}
+
+// TestPlaceholder: the page is the placeholder in the working tree or,
+// under a local build of Ruralz Console, in what git would commit; a build
+// that is staged, and a page that is gone, are findings.
+func TestPlaceholder(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("..", "..", "console", "dist", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digestOf(page) != placeholderDigest {
+		// Ruralz Console is built here: take the page that git holds.
+		if page, err = staged(t.Context(), filepath.Join("..", "..", ".."), placeholderPage); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const built = "<!doctype html><title>Ruralz Console</title>"
+	for _, tc := range []struct {
+		name          string
+		staged, there string // Empty for none.
+		findings      int
+	}{
+		{"the placeholder, outside git", "", string(page), 0},
+		{"the placeholder, committed", string(page), string(page), 0},
+		{"a local build over the placeholder", string(page), built, 0},
+		{"a build that is staged", built, built, 1},
+		{"a build outside git", "", built, 1},
+		{"no page", "", "", 1},
+		{"a page removed from the working tree", string(page), "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			file := filepath.Join(root, filepath.FromSlash(placeholderPage))
+			if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			write := func(content string) {
+				if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.staged != "" {
+				write(tc.staged)
+				for _, args := range [][]string{{"init", "--quiet"}, {"add", "--force", placeholderPage}} {
+					cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...) //nolint:gosec // Fixed arguments in a temporary repository.
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("git %v: %v %s", args, err, out)
+					}
+				}
+			}
+			if tc.there != "" {
+				write(tc.there)
+			} else if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			// The page is checked because the package that embeds it is there.
+			r := &repo{root: root, files: []string{"internal/console/console.go"}}
+			got, err := checkPlaceholder(r)
+			if err != nil || len(got) != tc.findings {
+				t.Errorf("checkPlaceholder = %v, %v, want %d finding(s)", got, err, tc.findings)
+			}
+			if got, err := checkPlaceholder(&repo{root: t.TempDir()}); err != nil || len(got) != 0 {
+				t.Errorf("a tree without internal/console: %v, %v", got, err)
+			}
+		})
 	}
 }
 

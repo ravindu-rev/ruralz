@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-ruralz-pdk = { version = "{{.RustPDKVersion}}", features = ["allocator", "panic-handler"] }
+ruralz-pdk = { version = "={{.RustPDKVersion}}", features = ["allocator", "panic-handler"] }
 
 [profile.release]
 opt-level = "s"

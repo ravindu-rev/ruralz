@@ -187,6 +187,28 @@ func TestProcessTLSAndUsers(t *testing.T) {
 	}
 }
 
+// TestProcessTLSHosts checks Options.Hosts: the certificate serves the
+// further addresses and names beside the loopback ones.
+func TestProcessTLSHosts(t *testing.T) {
+	d := startHelper(t, Process, Options{TLS: true, Hosts: []string{"10.77.0.1", "state.example.internal"}})
+	for _, host := range []string{"127.0.0.1", "10.77.0.1", "state.example.internal"} {
+		cfg := d.ClientTLS()
+		cfg.ServerName = host
+		c, err := dialConn(t.Context(), d.Primary().Addr(), dialOptions{tls: cfg})
+		if err != nil {
+			t.Errorf("TLS for %s: %v", host, err)
+			continue
+		}
+		_ = c.Close()
+	}
+	other := d.ClientTLS()
+	other.ServerName = "10.77.0.2"
+	if c, err := dialConn(t.Context(), d.Primary().Addr(), dialOptions{tls: other}); err == nil {
+		_ = c.Close()
+		t.Error("TLS for a host the options do not name succeeded")
+	}
+}
+
 // TestProcessReplicaPromote checks Options.Replica and Promote: a replica
 // synced from the primary and promoted to primary, which the URL then
 // names; a second Promote finds no replica.

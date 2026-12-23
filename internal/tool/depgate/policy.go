@@ -3,6 +3,8 @@
 
 package main
 
+import "slices"
+
 // target is one binary built for one platform.
 type target struct {
 	binary, goos, goarch string
@@ -16,9 +18,11 @@ func (t target) name() string { return t.binary + "_" + t.goos + "_" + t.goarch 
 // (docs/engineering/01-tech-stack-and-libraries.md, "Static builds"): the
 // servers on linux/amd64 and linux/arm64 (production) and darwin/arm64 and
 // darwin/amd64 (development only, still released as archives), the CLI on
-// those plus windows/amd64.
+// those plus windows/amd64, and the Helm chart's helper on the two
+// platforms of the ruralz-control image, the only place it ships in.
 func targets() []target {
 	server := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "arm64"}, {"darwin", "amd64"}}
+	helper := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}}
 	cli := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "arm64"}, {"darwin", "amd64"}, {"windows", "amd64"}}
 	var out []target
 	for _, bin := range []string{"ruralzd", "ruralz-control"} {
@@ -29,8 +33,14 @@ func targets() []target {
 	for _, p := range cli {
 		out = append(out, target{"ruralz", p[0], p[1]})
 	}
+	for _, p := range helper {
+		out = append(out, target{chartHelper, p[0], p[1]})
+	}
 	return out
 }
+
+// chartHelper is the program the Helm chart runs beside ruralz-control.
+const chartHelper = "ruralz-control-kube"
 
 // allowedLicenses pass G2 without review.
 func allowedLicenses() []string {
@@ -86,6 +96,10 @@ func licenseOverrides() map[string]string {
 		// LICENSE is Apache-2.0; license.go is the Go source of the
 		// OpenAPI License object, not a license text.
 		"github.com/go-openapi/spec": "Apache-2.0",
+		// COPYING.md licenses the module by file: go-git links the root and
+		// internal/consts packages, whose files are BSD-3-Clause, and none
+		// of the MPL-2.0 ones.
+		"github.com/cyphar/filepath-securejoin": "BSD-3-Clause",
 		// LICENSE is Apache-2.0 and covers the code; LICENSE.docs, the
 		// CC-BY-SA-4.0 of the documentation, covers nothing a binary links.
 		"github.com/opencontainers/go-digest": "Apache-2.0",
@@ -113,9 +127,22 @@ func cryptoExceptions() map[string]string {
 		// The SigV4a key derivation of OPA's providers.aws.sign_req, a
 		// built-in outside the authz.opa allowlist (ADR-0019).
 		"github.com/open-policy-agent/opa": "accepted outside FIPS builds",
+		// go-git's SSH transport and its commit signatures link these into
+		// ruralz-control alone, which verifies OpenPGP commit signatures
+		// with go-crypto itself.
+		"github.com/go-git/go-git/v5":     "accepted outside FIPS builds",
+		"github.com/ProtonMail/go-crypto": "accepted outside FIPS builds",
+		"github.com/cloudflare/circl":     "accepted outside FIPS builds",
+		"github.com/skeema/knownhosts":    "accepted outside FIPS builds",
+		"github.com/xanzy/ssh-agent":      "accepted outside FIPS builds",
 		// azidentity's client certificate credential reads PKCS #12 files;
 		// the azure-key-vault signer links it into ruralz-control alone.
 		"github.com/Azure/azure-sdk-for-go/sdk/azidentity": "accepted outside FIPS builds",
+		// The SigV4a key derivation and Google's Secure Session Agent, which
+		// the SDKs of the aws-kms and gcp-kms signers link into
+		// ruralz-control alone.
+		"github.com/aws/aws-sdk-go-v2/internal/v4a": "accepted outside FIPS builds",
+		"github.com/google/s2a-go":                  "accepted outside FIPS builds",
 	}
 }
 
@@ -143,11 +170,21 @@ func awsModules() []string {
 	return []string{"github.com/aws/aws-sdk-go-v2", "github.com/aws/smithy-go"}
 }
 
-// gatewayOnlyModules must never be linked into ruralz or ruralz-control:
-// the MaxMind DB reader serves the authz.geoip Filter, which only ruralzd
-// links, while the offline Policy checks every binary links import its
-// check package alone (docs/engineering/01-tech-stack-and-libraries.md,
-// "Library catalog" and "Dependency graph").
+// chartHelperModules must never be linked into the Helm chart's helper: it
+// reads a replica's data directory, redeems join tokens and calls port 8090
+// and the Kubernetes API, so it opens no Control Store and links none of the
+// JOSE and AWS modules of the Filters and the Revision signers
+// (docs/engineering/01-tech-stack-and-libraries.md, "Dependency graph").
+func chartHelperModules() []string {
+	return slices.Concat(raftModules(), jwxModules(), awsModules())
+}
+
+// gatewayOnlyModules must never be linked into any binary but ruralzd: the
+// MaxMind DB reader serves the authz.geoip Filter, which only ruralzd
+// links, while the offline Policy checks ruralz and ruralz-control link
+// import its check package alone
+// (docs/engineering/01-tech-stack-and-libraries.md, "Library catalog" and
+// "Dependency graph").
 func gatewayOnlyModules() []string {
 	return []string{"github.com/oschwald/maxminddb-golang"}
 }

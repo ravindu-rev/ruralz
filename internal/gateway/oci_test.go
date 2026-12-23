@@ -76,4 +76,7 @@ func TestSourceName(t *testing.T) {
 	if got := sourceName(setting.Settings{Mode: setting.ModeFile, Config: "/srv/bundle"}); got != "/srv/bundle" {
 		t.Errorf("sourceName(file) = %q", got)
 	}
+	if got := sourceName(setting.Settings{Mode: setting.ModeControl, ControlAddress: "control.example:8091"}); got != "ruralz-control://control.example:8091" {
+		t.Errorf("sourceName(control) = %q", got)
+	}
 }

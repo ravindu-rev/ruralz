@@ -4,6 +4,7 @@
 package proc
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -105,11 +106,13 @@ func ifInfo(index int32, flags, change uint32) []byte {
 	return b
 }
 
-// newLink creates the link name of kind with the extra IFLA_INFO_* data.
-func newLink(name, kind string, data []byte) error {
+// newLink creates the link name of kind with the extra IFLA_INFO_* data and
+// more attributes of the link itself.
+func newLink(name, kind string, data []byte, attrs ...[]byte) error {
 	info := append(rtAttr(unix.IFLA_INFO_KIND, []byte(kind)), data...)
 	msg := append(ifInfo(0, 0, 0), rtAttr(unix.IFLA_IFNAME, append([]byte(name), 0))...)
 	msg = append(msg, rtAttr(unix.IFLA_LINKINFO, info)...)
+	msg = append(msg, bytes.Join(attrs, nil)...)
 	return netlinkDo(unix.RTM_NEWLINK, unix.NLM_F_CREATE|unix.NLM_F_EXCL, msg)
 }
 

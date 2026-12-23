@@ -281,8 +281,9 @@ func closeContained(log *slog.Logger, c io.Closer) {
 
 // Compile compiles one Revision. It returns the Compiled snapshot; or,
 // for a Revision a step of the validation gate refuses, that step's
-// findings, sorted as diagnostics, every one an RZ-CFG error; or an error
-// for ctx (the compile deadline), an Input without a Revision or a Gateway
+// findings, sorted as diagnostics, every one an RZ-CFG error, with
+// ErrTransient beside them when none reproduces from the Revision; or an
+// error for ctx (the compile deadline), an Input without a Revision or a Gateway
 // (ErrInput), or a fault of the release, such as an error without an RZ
 // code. A panic reaches the caller on its goroutine. On every outcome but
 // success the compile has closed what it opened, keeping the Filters the

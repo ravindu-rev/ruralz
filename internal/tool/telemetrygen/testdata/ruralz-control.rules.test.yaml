@@ -1,0 +1,556 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# promtool unit tests of the generated alert rules of Ruralz Control, run and
+# checked as ruralz.rules.test.yaml is: every alerted enumeration label set of
+# a Cluster exists at 0 from the moment a replica leads and raises nothing;
+# each rule fires on its event, including one recorded before the first scrape
+# of a new leader; a failover alone raises nothing; each burn-rate rule fires
+# at its page and ticket rates.
+#
+# Histogram bounds use the le form Prometheus 3 stores for both scrape
+# formats (30.0), whatever the text exposition printed.
+rule_files:
+  - ruralz-control.rules.yaml
+evaluation_interval: 1m
+tests:
+  # A leader whose Cluster has no event yet: every enumeration label set an
+  # alert rule references exists at 0. No rule fires.
+  - name: pre-created zero series raise nothing
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_leader_info{instance="c1",job="control"}'
+        values: '1x90'
+      - series: 'ruralz_control_leader_info{instance="c2",job="control"}'
+        values: '0x90'
+      - series: 'ruralz_control_leader_contact_age_seconds{instance="c1",job="control"}'
+        values: '0x90'
+      - series: 'ruralz_control_leader_contact_age_seconds{instance="c2",job="control"}'
+        values: '0.2x90'
+      - series: 'ruralz_control_cluster_nodes{instance="c1",job="control",cluster="prod"}'
+        values: '0x90'
+      - series: 'ruralz_control_rollouts_total{instance="c1",job="control",cluster="prod",state="complete"}'
+        values: '0x90'
+      - series: 'ruralz_control_rollouts_total{instance="c1",job="control",cluster="prod",state="rolled-back"}'
+        values: '0x90'
+      - series: 'ruralz_control_rollouts_total{instance="c1",job="control",cluster="prod",state="failed"}'
+        values: '0x90'
+      - series: 'ruralz_control_nacks_total{instance="c1",job="control",cluster="prod",kind="deterministic",code="RZ-CFG-027"}'
+        values: '0x90'
+      - series: 'ruralz_control_nacks_total{instance="c1",job="control",cluster="prod",kind="transient",code="RZ-CFG-027"}'
+        values: '0x90'
+      - series: 'ruralz_control_drift_nodes{instance="c1",job="control",cluster="prod",kind="laggard"}'
+        values: '0x90'
+      - series: 'ruralz_control_drift_nodes{instance="c1",job="control",cluster="prod",kind="lkg"}'
+        values: '0x90'
+      - series: 'ruralz_control_drift_nodes{instance="c1",job="control",cluster="prod",kind="tampering"}'
+        values: '0x90'
+      - series: 'ruralz_control_quarantined_nodes{instance="c1",job="control",cluster="prod"}'
+        values: '0x90'
+      - series: 'ruralz_control_git_divergence_seconds{instance="c1",job="control",cluster="prod"}'
+        values: '0x90'
+      - series: 'ruralz_control_audit_export_lag_entries{instance="c1",job="control"}'
+        values: '0x90'
+      - series: 'ruralz_control_revocation_entries{instance="c1",job="control"}'
+        values: '0x90'
+      - series: 'ruralz_control_revoked_keys_served{instance="c1",job="control"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RuralzControlNoLeader
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzControlReplicaStale
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzClusterNodesRising
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzTampering
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzRolloutFailed
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzNodeQuarantined
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzDriftPersistent
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzAuditExportLagging
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzRevokedKeyServed
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzControlNoLeader
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzControlReplicaStale
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzClusterNodesRising
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzTampering
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzRolloutFailed
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzNodeQuarantined
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzDriftPersistent
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzAuditExportLagging
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzRevokedKeyServed
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzControlNoLeader
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzControlReplicaStale
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzClusterNodesRising
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzTampering
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzRolloutFailed
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzNodeQuarantined
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzDriftPersistent
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzAuditExportLagging
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzRevokedKeyServed
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts: []
+
+  # One deployment loses its leader after 5 minutes and pages a minute later;
+  # another job, whose replica leads, does not.
+  - name: no leader
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_leader_info{instance="c1",job="control"}'
+        values: '1x5 0x20'
+      - series: 'ruralz_control_leader_info{instance="c2",job="control"}'
+        values: '0x25'
+      - series: 'ruralz_control_leader_info{instance="e1",job="control-eu"}'
+        values: '1x25'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RuralzControlNoLeader
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RuralzControlNoLeader
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RuralzControlNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: control
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: No Ruralz Control replica of control leads
+
+  # Prometheus scrapes Nodes but no replica: the leader series is absent, which
+  # pages after a minute, and without a job to name.
+  - name: no replica scraped
+    interval: 1m
+    input_series:
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="lkg_boot"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: RuralzControlNoLeader
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: RuralzControlNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: No Ruralz Control replica leads
+
+  # A replica that has not heard from a leader for over 10 s tickets at once.
+  - name: stale replica
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_leader_contact_age_seconds{instance="c1",job="control"}'
+        values: '0x20'
+      - series: 'ruralz_control_leader_contact_age_seconds{instance="c2",job="control"}'
+        values: '0 5 10 11x17'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RuralzControlReplicaStale
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RuralzControlReplicaStale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: c2
+              job: control
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              description: 'Stale replica: serves only Nodes without an active digest; at 30 s stale it sends Reconnect and its Nodes move'
+              summary: Ruralz Control replica c2 has not heard from a leader for over 10 s
+
+  # Four Nodes becoming six within an hour tickets; four becoming five, 25%,
+  # does not.
+  - name: rising Node count
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_cluster_nodes{instance="c1",job="control",cluster="prod"}'
+        values: '4x60 6x30'
+      - series: 'ruralz_control_cluster_nodes{instance="c1",job="control",cluster="edge"}'
+        values: '4x60 5x30'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: RuralzClusterNodesRising
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: RuralzClusterNodesRising
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              cluster: prod
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: The Node count of Cluster prod rose by more than 25% within an hour
+
+  # A tampered Node pages while it shows as Drift. A NACK of a Revision that
+  # fails verification counted before the first scrape (the series starts at 1)
+  # pages too, for an hour; a NACK with another code never does.
+  - name: tampering
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_drift_nodes{instance="c1",job="control",cluster="prod",kind="tampering"}'
+        values: '0 0 1x8 0x90'
+      - series: 'ruralz_control_nacks_total{instance="c1",job="control",cluster="edge",kind="deterministic",code="RZ-CFG-027"}'
+        values: '1x100'
+      - series: 'ruralz_control_nacks_total{instance="c1",job="control",cluster="lab",kind="transient",code="RZ-PLG-003"}'
+        values: '1x100'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RuralzTampering
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              cluster: edge
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: A Node of Cluster edge holds or was sent a Revision that does not match its signature or digest
+      - eval_time: 5m
+        alertname: RuralzTampering
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              cluster: prod
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: A Node of Cluster prod holds or was sent a Revision that does not match its signature or digest
+          - exp_labels:
+              severity: page
+              cluster: edge
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: A Node of Cluster edge holds or was sent a Revision that does not match its signature or digest
+      - eval_time: 70m
+        alertname: RuralzTampering
+        exp_alerts: []
+
+  # A Rollout that fails pages for 15 minutes, one that failed before the first
+  # scrape (the series starts at 1) included. A failover raises nothing by
+  # itself: the former leader's count is older than the window and the new
+  # leader's series starts at 0; a new leader that counted a failure before its
+  # first scrape pages.
+  - name: failed Rollouts
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_rollouts_total{instance="c1",job="control",cluster="prod",state="failed"}'
+        values: '0x4 1x40'
+      - series: 'ruralz_control_rollouts_total{instance="c1",job="control",cluster="edge",state="failed"}'
+        values: '1x45'
+      - series: 'ruralz_control_rollouts_total{instance="c1",job="control",cluster="prod",state="complete"}'
+        values: '1+1x45'
+      - series: 'ruralz_control_rollouts_total{instance="c2",job="control",cluster="prod",state="failed"}'
+        values: '_x45 0x20'
+      - series: 'ruralz_control_rollouts_total{instance="c2",job="control",cluster="edge",state="failed"}'
+        values: '_x45 1x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RuralzRolloutFailed
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              cluster: edge
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: A Rollout to Cluster edge failed
+      - eval_time: 7m
+        alertname: RuralzRolloutFailed
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              cluster: prod
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: A Rollout to Cluster prod failed
+          - exp_labels:
+              severity: page
+              cluster: edge
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: A Rollout to Cluster edge failed
+      - eval_time: 30m
+        alertname: RuralzRolloutFailed
+        exp_alerts: []
+      - eval_time: 47m
+        alertname: RuralzRolloutFailed
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              cluster: edge
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: A Rollout to Cluster edge failed
+      - eval_time: 64m
+        alertname: RuralzRolloutFailed
+        exp_alerts: []
+
+  # A quarantined Node tickets after 15 minutes.
+  - name: quarantined Nodes
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_quarantined_nodes{instance="c1",job="control",cluster="prod"}'
+        values: '0 0 1x30'
+      - series: 'ruralz_control_quarantined_nodes{instance="c1",job="control",cluster="edge"}'
+        values: '0x32'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RuralzNodeQuarantined
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RuralzNodeQuarantined
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              cluster: prod
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: Cluster prod has quarantined Nodes
+
+  # Lagging Nodes ticket after 30 minutes, and so does a Revision that left its
+  # branch head over an hour ago; a tampered Node has its own rule.
+  - name: persistent Drift
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_drift_nodes{instance="c1",job="control",cluster="prod",kind="laggard"}'
+        values: '0 0 1x120'
+      - series: 'ruralz_control_drift_nodes{instance="c1",job="control",cluster="lab",kind="tampering"}'
+        values: '1x120'
+      - series: 'ruralz_control_git_divergence_seconds{instance="c1",job="control",cluster="edge"}'
+        values: '0+60x120'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RuralzDriftPersistent
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: RuralzDriftPersistent
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              cluster: prod
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: 'Cluster prod does not run what Git declares: Nodes lag or run Last-Known-Good, or its Revision left the branch head over an hour ago'
+      - eval_time: 100m
+        alertname: RuralzDriftPersistent
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              cluster: prod
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: 'Cluster prod does not run what Git declares: Nodes lag or run Last-Known-Good, or its Revision left the branch head over an hour ago'
+          - exp_labels:
+              severity: ticket
+              cluster: edge
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: 'Cluster edge does not run what Git declares: Nodes lag or run Last-Known-Good, or its Revision left the branch head over an hour ago'
+
+  # More than 10,000 audit entries waiting for the audit sink ticket after 15
+  # minutes.
+  - name: lagging audit export
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_audit_export_lag_entries{instance="c1",job="control"}'
+        values: '0+1000x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RuralzAuditExportLagging
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: RuralzAuditExportLagging
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: More than 10,000 audit entries wait for the audit sink
+
+  # A Cluster's revocation feed past 80% of its cap tickets, and so does a
+  # revoked IdP key that its issuer still serves, at the first scrape.
+  - name: a filling revocation feed and a revoked key still served
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_revocation_entries{instance="c1",job="control"}'
+        values: '80000 80001'
+      - series: 'ruralz_control_revoked_keys_served{instance="c2",job="control"}'
+        values: '1x1'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzRevocationFeedFilling
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              summary: The revocation feed of a Cluster holds over 80% of the entries it may
+      - eval_time: 0m
+        alertname: RuralzRevokedKeyServed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              description: A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key
+              summary: An issuer still serves a revoked IdP key
+
+  # SLO-CP-1: every all-at-once Rollout to at most 100 Nodes over 30 s burns at
+  # 20 times the budget.
+  - name: SLO-CP-1 burn rate
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_rollout_duration_seconds_bucket{instance="c1",job="control",cluster="prod",strategy="all-at-once",size_class="le100",le="30.0"}'
+        values: '0x120'
+      - series: 'ruralz_control_rollout_duration_seconds_count{instance="c1",job="control",cluster="prod",strategy="all-at-once",size_class="le100"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: SLO-CP-1
+            exp_annotations:
+              dashboard: SLO burn rates
+              summary: SLO-CP-1 (All-at-once Rollouts to at most 100 Nodes within 30 s) burns its 30-day error budget 14 times too fast over 1h and 5m
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: SLO-CP-1
+            exp_annotations:
+              dashboard: SLO burn rates
+              summary: SLO-CP-1 (All-at-once Rollouts to at most 100 Nodes within 30 s) burns its 30-day error budget 6 times too fast over 6h and 30m
+  - name: SLO-CP-1 canary and larger Rollouts excluded
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_rollout_duration_seconds_bucket{instance="c1",job="control",cluster="prod",strategy="all-at-once",size_class="le100",le="30.0"}'
+        values: '0+1x120'
+      - series: 'ruralz_control_rollout_duration_seconds_count{instance="c1",job="control",cluster="prod",strategy="all-at-once",size_class="le100"}'
+        values: '0+1x120'
+      - series: 'ruralz_control_rollout_duration_seconds_bucket{instance="c1",job="control",cluster="prod",strategy="canary",size_class="le100",le="30.0"}'
+        values: '0x120'
+      - series: 'ruralz_control_rollout_duration_seconds_count{instance="c1",job="control",cluster="prod",strategy="canary",size_class="le100"}'
+        values: '0+1x120'
+      - series: 'ruralz_control_rollout_duration_seconds_bucket{instance="c1",job="control",cluster="prod",strategy="all-at-once",size_class="le1000",le="30.0"}'
+        values: '0x120'
+      - series: 'ruralz_control_rollout_duration_seconds_count{instance="c1",job="control",cluster="prod",strategy="all-at-once",size_class="le1000"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts: []
+
+  # SLO-CP-2: 5% of the REST API requests answered 5xx burns at 50 times the
+  # budget; 4xx answers count as served.
+  - name: SLO-CP-2 burn rate
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_api_requests_total{instance="c1",job="control",operation="revisions.list",status_class="2xx"}'
+        values: '0+90x120'
+      - series: 'ruralz_control_api_requests_total{instance="c1",job="control",operation="revisions.list",status_class="4xx"}'
+        values: '0+5x120'
+      - series: 'ruralz_control_api_requests_total{instance="c1",job="control",operation="revisions.list",status_class="5xx"}'
+        values: '0+5x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: SLO-CP-2
+            exp_annotations:
+              dashboard: SLO burn rates
+              summary: SLO-CP-2 (5xx responses of the REST API) burns its 30-day error budget 14 times too fast over 1h and 5m
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: SLO-CP-2
+            exp_annotations:
+              dashboard: SLO burn rates
+              summary: SLO-CP-2 (5xx responses of the REST API) burns its 30-day error budget 6 times too fast over 6h and 30m

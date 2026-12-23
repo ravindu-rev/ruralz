@@ -18,6 +18,42 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/signed"
 )
 
+// replicasResource is the replicas of the Control Store.
+func replicasResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "replicas.list", Method: http.MethodGet, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader},
+			{Name: "replicas.create", Method: http.MethodPost, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader, Bootstrap: true},
+			{Name: "replicas.delete", Method: http.MethodDelete, Path: "/api/v1/replicas/{serverId}", Role: access.RoleAdmin, StepUp: true, Placing: Leader, TokenStepUp: true},
+			{Name: "replicas.transfer", Method: http.MethodPost, Path: "/api/v1/replicas/{serverId}/transfer", Role: access.RoleAdmin, Placing: Leader},
+			{Name: "replicas.health", Method: http.MethodGet, Path: "/api/v1/replicas/health", Role: access.RoleViewer, Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{
+				"replicas.list": s.listReplicas, "replicas.create": s.createJoinToken, "replicas.delete": s.removeReplica,
+				"replicas.transfer": s.transferLeadership, "replicas.health": s.replicaHealth,
+			}
+		},
+	}
+}
+
+// controlStoreResource is the Control Store's version, upgrade state and
+// restore hold.
+func controlStoreResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "control-store.get", Method: http.MethodGet, Path: "/api/v1/control-store", Role: access.RoleAdmin, Placing: Leader},
+			{Name: "control-store.finalize", Method: http.MethodPost, Path: "/api/v1/control-store/finalize", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "control-store.confirm", Method: http.MethodPost, Path: "/api/v1/control-store/confirm", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{
+				"control-store.get": s.getControlStore, "control-store.finalize": s.finalize, "control-store.confirm": s.confirmHold,
+			}
+		},
+	}
+}
+
 // Membership states of a replica.
 const (
 	membershipVoter    = "voter"
@@ -43,6 +79,18 @@ type replicaView struct {
 // listReplicas lists the members and pending members with their reports;
 // it runs on the leader, which holds the reports.
 func (s *Server) listReplicas(w http.ResponseWriter, _ *request) error {
+	replicas, err := s.replicaViews()
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, struct {
+		Replicas []replicaView `json:"replicas"`
+	}{replicas})
+}
+
+// replicaViews returns the members and pending members by server ID, each
+// with the leader's newest report of it.
+func (s *Server) replicaViews() ([]replicaView, error) {
 	leaderID, _ := s.o.Store.Leader()
 	byID := map[string]*replicaView{}
 	var order []string
@@ -65,7 +113,7 @@ func (s *Server) listReplicas(w http.ResponseWriter, _ *request) error {
 			add(replicaView{ServerID: string(p.ServerID), Address: p.Address, Membership: membershipPending})
 		}
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	reports := s.o.Store.LiveReports()
 	leaderDigest := ""
@@ -88,9 +136,7 @@ func (s *Server) listReplicas(w http.ResponseWriter, _ *request) error {
 	for _, id := range order {
 		out = append(out, *byID[id])
 	}
-	return writeJSON(w, http.StatusOK, struct {
-		Replicas []replicaView `json:"replicas"`
-	}{out})
+	return out, nil
 }
 
 // joinTokenAnswer is a minted join token, shown once.
@@ -184,16 +230,19 @@ func (s *Server) getControlStore(w http.ResponseWriter, _ *request) error {
 	if err != nil {
 		return err
 	}
-	out := controlStoreView{FinalizeStatus: st}
+	out := controlStoreView{finalizeView: viewFinalize(st)}
 	var rec backup.Recovery
 	var recErr error
-	if err := s.o.Store.View(func(v controlstore.View) { rec, recErr = backup.RecoveryOf(v) }); err != nil {
+	if err := s.o.Store.View(func(v controlstore.View) {
+		if rec, recErr = backup.RecoveryOf(v); recErr == nil && rec.Hold != nil {
+			out.Hold, recErr = s.holdOf(v, *rec.Hold)
+		}
+	}); err != nil {
 		return err
 	}
 	if recErr != nil {
 		return recErr
 	}
-	out.Hold = rec.Hold
 	if r := rec.Restore; r != nil {
 		out.Restore = &restoreView{
 			At: r.At, Backup: r.Backup, BackupIndex: r.BackupIndex, RetiredStoreEpoch: r.RetiredStoreEpoch, StoreEpoch: r.StoreEpoch,
@@ -206,11 +255,21 @@ func (s *Server) getControlStore(w http.ResponseWriter, _ *request) error {
 	return writeJSON(w, http.StatusOK, out)
 }
 
+// recovery reads the restore hold, the restore and the retirement records.
+func (s *Server) recovery() (backup.Recovery, error) {
+	var rec backup.Recovery
+	var recErr error
+	if err := s.o.Store.View(func(v controlstore.View) { rec, recErr = backup.RecoveryOf(v) }); err != nil {
+		return backup.Recovery{}, err
+	}
+	return rec, recErr
+}
+
 // controlStoreView is the Control Store's state: the finalize status,
 // the restore hold, the restore and the retired deployments.
 type controlStoreView struct {
-	controlstore.FinalizeStatus
-	Hold    *backup.Hold  `json:"hold,omitempty"`
+	finalizeView
+	Hold    *holdView     `json:"hold,omitempty"`
 	Restore *restoreView  `json:"restore,omitempty"`
 	Retired []retiredView `json:"retired,omitempty"`
 }

@@ -441,7 +441,7 @@ func TestMirrorNeverDelaysOrFailsPrimary(t *testing.T) {
 			if got := readAll(t, r); got != "ok" || r.Header.Get("X-Got") != "order=42" {
 				t.Errorf("primary %q with X-Got %q, want ok and the whole body", got, r.Header.Get("X-Got"))
 			}
-			waitFor(t, "the mirror's request", func() bool { return shadow.hits.Load() == 1 })
+			waitFor(t, "the mirror's request and its body", func() bool { return shadow.hits.Load() == 1 && shadowBody.Load() != nil })
 			if n := counts[emit.MirrorSent].get() + counts[emit.MirrorFailed].get(); n != 0 {
 				t.Fatalf("the mirror ended before its Upstream answered: %d", n)
 			}

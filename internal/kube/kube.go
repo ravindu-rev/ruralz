@@ -1,14 +1,14 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package kube is the Node's Kubernetes API client
+// Package kube is the Kubernetes API client of a Node and of Ruralz Control
 // (docs/architecture/08-security-and-identity.md "Secrets",
 // docs/adr/0016-kubernetes-helm-and-crds.md): in-cluster configuration
 // only, the API server verified against the service account's CA and
 // authenticated with its projected token, which client-go reads again as
-// the kubelet rotates it, and typed clients of the API groups the Node
-// reads. client-go is confined to this package (depguard), and its klog
-// output goes to the Node's slog logger.
+// the kubelet rotates it, and clients of the API groups the two read.
+// client-go is confined to this package (depguard), and its klog output
+// goes to the process's slog logger.
 //
 // # Secrets
 //
@@ -24,6 +24,53 @@
 // resourceVersion expired reads the Secret again first. A failure to read
 // or watch is observed and retried with a delay doubling from RetryInitial
 // to RetryMax; an API server outage so leaves the last values serving.
+//
+// # List and watch
+//
+// Whole collections are followed by listing them once and watching them
+// from the list's resourceVersion (follow.go), as client-go's informers
+// do, without their object cache: the caller keeps only what it uses. A
+// watch that ends is opened again from the last resourceVersion seen,
+// which bookmarks move along while nothing changes, so a restarted API
+// server costs no list; an expired resourceVersion (410 Gone) lists again.
+// Each request is answered within RequestTimeout, lists are read in pages
+// of MaxBodyBytes at most, and a watch is replaced after 5 to 10 minutes,
+// or sooner when client-go's HTTP/2 pings find its connection dead. A
+// failure is told to the observer and tried again after the caller's
+// backoff.
+//
+// # EndpointSlices
+//
+// EndpointSlices follows the EndpointSlices of one Service at a time, those
+// whose label kubernetes.io/service-name names it, for kubernetes
+// discovery. It needs list and watch on endpointslices.discovery.k8s.io in
+// the Service's namespace, nothing on the Service itself. The first list
+// may be answered from the API server's watch cache.
+//
+// # Custom objects
+//
+// Objects follows the objects of one kind in one namespace, or one
+// cluster-scoped kind, for the CRD sources of Ruralz Control
+// (docs/architecture/04-control-plane-and-gitops.md "CRD sources"), and
+// writes their status conditions. It needs list and watch on the kind and
+// patch on its status subresource, and no right on anything else. Every
+// list is of the latest state, as the watch cache of another API server may
+// be behind what an earlier leader saw. Of an object it keeps what its
+// author wrote, its conditions, and what tells who changed it when: the
+// field managers the API server recorded, which name themselves; the API
+// server keeps no user's name. At most four pages are decoded at a time,
+// and a kind past the caller's limit is listed no further. A condition is
+// written by a server-side apply under the client's user agent, held to the
+// resourceVersion the condition is about.
+//
+// # Token issuer
+//
+// TokenIssuer is the API server as the issuer of its cluster's service
+// account tokens, which Ruralz Control verifies when a Node of that cluster
+// enrolls (docs/architecture/04-control-plane-and-gitops.md "Enrollment and
+// mTLS"). The API server publishes its key set to service accounts only by
+// default, so Ruralz Control asks it as its own; the issuer's name is the
+// one in that service account's token.
 package kube
 
 import (
@@ -59,10 +106,16 @@ const (
 	// watch is tried again, doubling from one to the other.
 	RetryInitial = 500 * time.Millisecond
 	RetryMax     = 10 * time.Second
-	// watchSeconds asks the API server to end each watch after 5 minutes,
-	// so a connection that silently died is replaced.
+	// watchSeconds asks the API server to end each watch of a Secret after
+	// 5 minutes, so a connection that silently died is replaced.
 	watchSeconds = 300
-	// userAgent names the Node to the API server.
+	// defaultQPS and defaultBurst limit the requests a client sends (target).
+	// client-go's own 5 a second would take a Node that follows hundreds of
+	// Services minutes to start; the API server's priority and fairness
+	// protects it from the sum of its clients.
+	defaultQPS   = 50
+	defaultBurst = 100
+	// userAgent names the process to the API server by default.
 	userAgent = "ruralzd"
 )
 
@@ -72,8 +125,8 @@ const (
 	envServicePort = "KUBERNETES_SERVICE_PORT"
 )
 
-// ErrNotInCluster reports a Node outside a Kubernetes Pod: the in-cluster
-// environment variables are unset.
+// ErrNotInCluster reports a process outside a Kubernetes Pod: the
+// in-cluster environment variables are unset.
 var ErrNotInCluster = errors.New("kube: not running in a Kubernetes Pod (" + envServiceHost + " and " + envServicePort + " unset)")
 
 // errBodyTooLarge reports a response body over MaxBodyBytes.
@@ -85,17 +138,19 @@ type Options struct {
 	LookupEnv func(string) (string, bool)
 	// ServiceAccountDir replaces ServiceAccountDir (tests).
 	ServiceAccountDir string
-	// Clock drives the retry delays; nil selects clock.Real().
+	// Clock drives the timeouts and retry delays; nil selects clock.Real().
 	Clock clock.Clock
 	// Logger receives client-go's own logs and the client's; nil discards
 	// them.
 	Logger *slog.Logger
-	// QPS limits the requests a second; zero is client-go's default and a
-	// negative value disables the limit (tests).
+	// UserAgent names the process to the API server; "" is ruralzd.
+	UserAgent string
+	// QPS limits the requests a second, in bursts of twice as many; zero is
+	// 50 and a negative value disables the limit (tests).
 	QPS float32
 }
 
-// Client is the Node's Kubernetes API client.
+// Client is the Kubernetes API client of the Pod the process runs in.
 type Client struct {
 	cfg       *rest.Config
 	namespace string
@@ -103,7 +158,7 @@ type Client struct {
 	log       *slog.Logger
 }
 
-// NewInCluster returns the client of the Pod the Node runs in: the API
+// NewInCluster returns the client of the Pod the process runs in: the API
 // server at KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT over
 // https, verified against the service account's ca.crt and authenticated
 // with its token, in the namespace of its namespace file. Outside a Pod it
@@ -139,26 +194,34 @@ func NewInCluster(o Options) (*Client, error) {
 	logger := o.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
-	} else {
-		klog.SetSlogLogger(logger)
 	}
+	klog.SetSlogLogger(logger)
 	clk := o.Clock
 	if clk == nil {
 		clk = clock.Real()
+	}
+	agent := o.UserAgent
+	if agent == "" {
+		agent = userAgent
+	}
+	qps, burst := o.QPS, int(2*o.QPS)
+	if qps == 0 {
+		qps, burst = defaultQPS, defaultBurst
 	}
 	cfg := &rest.Config{
 		Host:            "https://" + net.JoinHostPort(host, port),
 		TLSClientConfig: rest.TLSClientConfig{CAData: ca},
 		BearerTokenFile: filepath.Join(dir, "token"),
-		UserAgent:       userAgent,
-		QPS:             o.QPS,
+		UserAgent:       agent,
+		QPS:             qps,
+		Burst:           burst,
 		WarningHandler:  rest.NoWarnings{},
 		WrapTransport:   func(rt http.RoundTripper) http.RoundTripper { return capped{next: rt} },
 	}
 	return &Client{cfg: cfg, namespace: namespace, clock: clk, log: logger}, nil
 }
 
-// Namespace returns the Node's namespace.
+// Namespace returns the namespace of the Pod.
 func (c *Client) Namespace() string { return c.namespace }
 
 // capped caps the body of every response but a watch stream's at

@@ -157,6 +157,34 @@ func TestIrregularRejected(t *testing.T) {
 		"routes/pipe.yaml error RZ-CFG-001: not a regular file or directory: a Bundle holds only regular files and directories")
 }
 
+// TestNameNotUTF8 covers an entry whose name is not UTF-8, as an archive or
+// an old file system leaves it: RZ-CFG-001 at a file, and at a directory, in
+// which nothing is read. An overlay's is reported by the render that selects
+// it, and one that a .ruralzignore excludes or that is no configuration file
+// is none of the Bundle's.
+func TestNameNotUTF8(t *testing.T) {
+	m := mapFS(minimal())
+	for name, text := range map[string]string{
+		"routes/caf\xe9.yaml":            upstream("a"),
+		"d\xff\xfe/u.yaml":               upstream("b"),
+		"caf\xe9.txt":                    "not configuration",
+		"old/caf\xe9.yaml":               upstream("c"),
+		IgnoreFile:                       "old/caf*\n",
+		"overlays/prod/routes/\x80.json": "{}",
+	} {
+		m[name] = &fstest.MapFile{Data: []byte(text)}
+	}
+	const msg = " error RZ-CFG-001: name that is not UTF-8: a Bundle names its files and directories in UTF-8 (rename the entry, or exclude it with .ruralzignore)"
+	l := newLoader(t, Options{})
+	r := load(t, l, m)
+	wantTexts(t, "names", r.Diagnostics, "d\uFFFD"+msg, "routes/caf\uFFFD.yaml"+msg)
+	if got := ids(r.Resources); !slices.Equal(got, []string{"Gateway/edge"}) {
+		t.Errorf("resources = %q, want only the Gateway", got)
+	}
+	r = loadEnv(t, l, m, "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {}\n", "prod")
+	wantTexts(t, "names of an overlay", r.Diagnostics, "d\uFFFD"+msg, "overlays/prod/routes/\uFFFD.json"+msg, "routes/caf\uFFFD.yaml"+msg)
+}
+
 // TestSubmoduleRejected covers a Git submodule: a directory below the root
 // that holds .git is RZ-CFG-001 and none of its files is read; .git at the
 // root is the repository itself.

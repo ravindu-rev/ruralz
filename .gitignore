@@ -16,6 +16,12 @@ coverage.*
 # Rust: cargo build output of the PDK and the conformance guests
 target/
 
+# Ruralz Console: its dependencies, and its build, which make console
+# writes over the committed placeholder page that the Go build embeds
+node_modules/
+/internal/console/dist/*
+!/internal/console/dist/index.html
+
 # Local env
 .env
 .env.*

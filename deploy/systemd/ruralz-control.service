@@ -1,0 +1,95 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# ruralz-control.service: a Ruralz Control replica (ruralz-control) on a VM
+# with systemd, topology T5 (docs/operations/01-deployment-topologies.md,
+# "T5 and T6"). Needs systemd 247 or newer. Install from the linux
+# ruralz-control release archive:
+#
+#   /usr/local/bin/ruralz-control                the binary
+#   /etc/systemd/system/ruralz-control.service   this file
+#   /etc/sysusers.d/ruralz-control.conf          from ruralz-control.sysusers: the user ruralz-control
+#   /etc/ruralz-control/ruralz-control.env       from ruralz-control.env; sets RURALZ_ADVERTISE
+#   /etc/ruralz-control/ruralz-control.yaml      the process configuration
+#   /etc/ruralz-control/admin-token              the admin operator token, mode 0640
+#
+# then run `systemd-sysusers` to create the system user and group
+# ruralz-control, and `chgrp ruralz-control` on the admin token, the process
+# configuration and every file it names, so the service reads them.
+#
+# The first replica creates its Control Store when it first starts. A
+# replica that joins it, and a restore, fill the data directory before
+# that, as the service's user:
+#
+#   install -d -o ruralz-control -g ruralz-control -m 0700 /var/lib/ruralz-control
+#   runuser -u ruralz-control -- ruralz control join --data-dir /var/lib/ruralz-control ...
+#
+# `systemctl reload ruralz-control` reads the process configuration again,
+# as a change of the file does by itself. `systemctl stop` sends SIGTERM: a
+# leader hands its leadership over, then the replica closes its ports.
+
+[Unit]
+Description=Ruralz Control (ruralz-control)
+Documentation=https://github.com/ravindu-rev/ruralz/blob/main/docs/operations/01-deployment-topologies.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=notify
+User=ruralz-control
+Group=ruralz-control
+# The data directory, /var/lib/ruralz-control, owner-only: the Control Store
+# holds the CA keys and the online key, encrypted. A user of its own keeps
+# it from a ruralzd on the same host, which runs as ruralz.
+StateDirectory=ruralz-control
+StateDirectoryMode=0700
+Environment=RURALZ_DATA_DIR=/var/lib/ruralz-control
+Environment=RURALZ_CONFIG=/etc/ruralz-control/ruralz-control.yaml
+# The admin operator token of port 9902, which the group ruralz-control
+# reads.
+Environment=RURALZ_ADMIN_TOKEN_FILE=/etc/ruralz-control/admin-token
+EnvironmentFile=/etc/ruralz-control/ruralz-control.env
+ExecStart=/usr/local/bin/ruralz-control
+ExecReload=/bin/kill -HUP $MAINPID
+# READY=1 follows the newest snapshot's load, not a quorum (target).
+TimeoutStartSec=90
+# A leader hands over within 10 s and the ports close within 5 s of that
+# (target); stop waits longer.
+TimeoutStopSec=30
+# ruralz-control sends WATCHDOG=1 every 15 s while its admin server and its
+# Control Store each answered within the last 30 s (target); a replica that
+# stops sending is killed and, by Restart=on-failure, restarted.
+WatchdogSec=30s
+KillMode=control-group
+KillSignal=SIGTERM
+# A crash, SIGKILL or halt restarts the replica on the Control Store of its
+# data directory.
+Restart=on-failure
+# One connection per Node on 8091, plus the REST API, the peers and the
+# Control Store's files (target).
+LimitNOFILE=65536
+
+# Hardening. ruralz-control writes only under RURALZ_DATA_DIR and binds
+# ports 8090, 8091, 8092 and 9902, so it needs no capability.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

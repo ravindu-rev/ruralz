@@ -90,9 +90,16 @@ func logKey(k string) string {
 	return k
 }
 
-// logValue renders errors and values that format themselves.
+// logValue renders errors, values that format themselves, and hclog's
+// Format, a format string and its operands, which hashicorp/raft logs such
+// as the servers of a membership with.
 func logValue(v any) any {
 	switch x := v.(type) {
+	case hclog.Format:
+		if len(x) == 0 {
+			return ""
+		}
+		return fmt.Sprintf(fmt.Sprint(x[0]), x[1:]...)
 	case error:
 		return x.Error()
 	case fmt.Stringer:

@@ -67,7 +67,11 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 	if len(b.findings) > 0 {
 		b.findings.Sort()
 		// A Policy refused alike at two attachments is one finding.
-		return slices.CompactFunc(b.findings, sameFinding), nil
+		ds := slices.CompactFunc(b.findings, sameFinding)
+		if !b.reproduces {
+			return ds, ErrTransient
+		}
+		return ds, nil
 	}
 	b.invalidators()
 	b.listeners = b.compileListeners()

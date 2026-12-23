@@ -46,11 +46,16 @@ func (v View) Record(bucket, key string) (Record, bool) {
 // prefix, in key order, until fn returns false.
 func (v View) Records(bucket, prefix string, fn func(Record) bool) {
 	b := v.st.buckets[bucket]
-	keys := slices.Sorted(maps.Keys(b))
-	for _, k := range keys {
-		if !strings.HasPrefix(k, prefix) {
-			continue
+	// Only the keys fn gets are sorted, so reading one parent's records
+	// never pays for ordering every other's.
+	var keys []string
+	for k := range b {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
 		}
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
 		if !fn(*b[k]) {
 			return
 		}

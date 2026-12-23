@@ -6,21 +6,16 @@
 package config
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -101,35 +96,19 @@ func (b ruralzdBinary) boot(ctx context.Context, bundle string) ([]byte, error) 
 			"RURALZ_FETCH_ALLOW=" + fetchAllowLoopback,
 		},
 	}
-	var (
-		conn  net.Conn
-		child *os.File
-	)
-	if b.set.TestClock {
-		if conn, child, err = commandSocket(); err != nil {
-			return nil, err
-		}
-		defer func() { _ = conn.Close() }()
-		spec.ExtraFiles = []*os.File{child}
-	}
-	p, err := proc.Start(ctx, spec)
-	// The child has its own copy now; closing this one at once ends the
-	// socket when the child exits, so a dying ruralzd fails the clock's
-	// start rather than hanging it.
-	if child != nil {
-		_ = child.Close()
-	}
-	if err != nil {
+	p, clk, err := startServer(ctx, func(s proc.Spec) (*proc.Process, error) { return proc.Start(ctx, s) }, spec, cliEpoch())
+	if p == nil {
 		return nil, err
 	}
 	defer func() {
 		_ = p.Kill()
 		<-p.Done()
 	}()
-	if conn != nil {
-		if err := startClock(ctx, conn, cliEpoch()); err != nil {
-			return nil, fmt.Errorf("ruralzd on %s: %w%s", bundle, err, outputTail(p))
-		}
+	if err != nil {
+		return nil, fmt.Errorf("ruralzd on %s: %w%s", bundle, err, outputTail(p))
+	}
+	if clk != nil {
+		defer clk.close()
 	}
 	if _, err := p.WaitOutput(ctx, regexp.MustCompile(bootEnded())); err != nil {
 		return nil, fmt.Errorf("ruralzd on %s: %w%s", bundle, err, outputTail(p))
@@ -155,9 +134,7 @@ func TestBuiltRuralzdRunner(t *testing.T) {
 		}
 	}
 	if node == nil {
-		if builtBinaries.TestClock && !clockSockets {
-			t.Skip("the controllable-clock ruralzd starts only where a process inherits its clock socket")
-		}
+		skipUnstartable(t)
 		t.Fatal("the built ruralzd is not among the runners")
 	}
 	for _, name := range []string{"RZ-CFG-003-alias-expansion", "RZ-CFG-043-hot-key"} {
@@ -200,28 +177,6 @@ func TestBuiltRuralzdRunner(t *testing.T) {
 // maxRecordFindings is how many diagnostics a rejection record holds
 // before the rest go to debug records (internal/gateway/reload).
 const maxRecordFindings = 10
-
-// startClock starts the controllable-clock build's clock at at: the first
-// command on its socket (internal/clock.Commanded), answered with that
-// time.
-func startClock(ctx context.Context, conn net.Conn, at time.Time) error {
-	if d, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(d)
-	}
-	line := clock.CommandStart + " " + at.UTC().Format(clock.CommandTimeLayout)
-	if _, err := io.WriteString(conn, line+"\n"); err != nil {
-		return fmt.Errorf("start the clock: %w", err)
-	}
-	answer, err := bufio.NewReaderSize(conn, clock.MaxCommandBytes).ReadString('\n')
-	if err != nil {
-		return fmt.Errorf("start the clock: %w", err)
-	}
-	got, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(answer, "\n"))
-	if err != nil || !got.Equal(at) {
-		return fmt.Errorf("start the clock at %v: answered %q", at, answer)
-	}
-	return nil
-}
 
 // outputTail returns the end of p's output for an error message.
 func outputTail(p *proc.Process) string {

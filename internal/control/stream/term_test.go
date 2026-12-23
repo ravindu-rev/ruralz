@@ -1,0 +1,328 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package stream
+
+import (
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
+	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/enrolltoken"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+)
+
+// TestAuditorGroups: what a fleet reports of one Revision is one entry with
+// its first Nodes, whatever their number, and what the audit log does not
+// record is left out.
+func TestAuditorGroups(t *testing.T) {
+	a := newAuditor()
+	for i := range 100 {
+		a.add(event{Kind: eventNack, Cluster: prod, NodeID: fmt.Sprintf("n%03d", i), Code: codeSignature, Deterministic: true, Digest: digestText})
+	}
+	a.add(event{Kind: eventNack, Cluster: other, NodeID: "m1", Code: codeSignature, Deterministic: true, Digest: digestText})
+	a.add(event{Kind: eventRehash, Cluster: prod, NodeID: "m2", Code: codeDigest})
+	a.add(event{Kind: eventAck, Cluster: prod, NodeID: "m3", Code: codeSignature})
+	a.add(event{Kind: eventNack, Cluster: prod, NodeID: "m4", Code: codeCompileTimeout, Digest: digestText})
+	// A pair a stale replica sent again, below the one the Node accepted.
+	a.add(event{Kind: eventNack, Cluster: prod, NodeID: "m5", Code: codeSignature, Digest: digestText})
+	want := []struct {
+		action, target string
+		digests        []string
+	}{
+		{audit.ActionSignatureFailed, "Cluster prod: 100 reports refused a configuration message with " + codeSignature + "; Nodes n000, n001, n002, n003, n004 and others", []string{digestText}},
+		{audit.ActionSignatureFailed, "Cluster other: 1 reports refused a configuration message with " + codeSignature + "; Nodes m1", []string{digestText}},
+		{audit.ActionRevisionRejected, "Cluster prod: 1 reports failed the re-hash of a Node's configuration with " + codeDigest + "; Nodes m2", nil},
+		{audit.ActionSignatureFailed, "Cluster prod: 1 reports acknowledged revocations with a signature that does not verify; Nodes m3", nil},
+	}
+	got := a.take(testStart(), "replica-1")
+	if len(got) != len(want) {
+		t.Fatalf("%d entries, want %d: %+v", len(got), len(want), got)
+	}
+	for i, e := range got {
+		if e.Action != want[i].action || e.Target != want[i].target || !slices.Equal(e.Digests, want[i].digests) || e.Result != audit.ResultFailure ||
+			e.Actor != (audit.Actor{Kind: audit.ActorReplica, Name: "replica-1"}) || !e.Time.Equal(testStart()) {
+			t.Errorf("entry %d is %+v, want %+v", i, e, want[i])
+		}
+	}
+	if again := a.take(testStart(), "replica-1"); len(again) != 0 {
+		t.Errorf("the events are audited twice: %+v", again)
+	}
+}
+
+// TestAuditorIsBounded: past 64 groups the events of an interval are
+// gathered without their Revision, and none is lost.
+func TestAuditorIsBounded(t *testing.T) {
+	a := newAuditor()
+	const events = maxAuditKeys * 3
+	for i := range events {
+		a.add(event{Kind: eventNack, Cluster: prod, NodeID: "n", Code: codeDigest, Digest: controlstore.Sum([]byte{byte(i)}).String()})
+	}
+	got := a.take(testStart(), "replica-1")
+	if len(got) > maxAuditKeys+1 {
+		t.Errorf("%d entries, want at most %d", len(got), maxAuditKeys+1)
+	}
+	last := got[len(got)-1]
+	if len(last.Digests) != 0 || !strings.Contains(last.Target, fmt.Sprintf("%d reports", events-maxAuditKeys)) {
+		t.Errorf("the rest is %+v", last)
+	}
+}
+
+// TestNodeEventsAreAudited: the audit log records, within ten seconds and
+// once, the signatures and digests that failed on a Node, and no other
+// NACK.
+func TestNodeEventsAreAudited(t *testing.T) {
+	d := deploy(t, options{replicas: 2})
+	r := d.replicas[1]
+	ref := d.deliver(prod, d.revision(upstream("orders", "v1", 10)))
+	n, l := d.running(r, ref)
+	l.send(nackOf(nil, ref.Digest.String(), codeDigest, false, "the re-hash differs"))
+	got := l.take()
+	l.nack(got, codeSignature, true)
+	next := d.deliver(prod, d.revision(upstream("orders", "v2", 10)))
+	got = l.take()
+	l.nack(got, codeBadPlugin, true)
+	r.waitStatus(n, "the NACKs", func(st fleet.NodeStatus) bool { return st.Nack != nil && st.Nack.Assignment == next })
+	waitFor(t, "the leader to know them", func() bool { st := d.leader.known(n); return st.Nack != nil && st.Nack.Assignment == next })
+	if got := len(d.audits(audit.ActionSignatureFailed)) + len(d.audits(audit.ActionRevisionRejected)); got != 0 {
+		t.Errorf("%d entries before the interval passed", got)
+	}
+	d.gathered(2)
+	waitFor(t, "the audit entries", func() bool {
+		return len(d.audits(audit.ActionSignatureFailed)) == 1 && len(d.audits(audit.ActionRevisionRejected)) == 1
+	})
+	for action, code := range map[string]string{audit.ActionSignatureFailed: codeSignature, audit.ActionRevisionRejected: codeDigest} {
+		e := d.audits(action)[0]
+		if !strings.Contains(e.Target, code) || !strings.Contains(e.Target, n.id.NodeID) || !slices.Equal(e.Digests, []string{ref.Digest.String()}) || e.Actor.Name != string(d.leader.id) {
+			t.Errorf("%s is audited as %+v", action, e)
+		}
+	}
+	for range 3 {
+		l.until(d.clk.Now().Add(auditInterval))
+	}
+	if a, b := len(d.audits(audit.ActionSignatureFailed)), len(d.audits(audit.ActionRevisionRejected)); a != 1 || b != 1 {
+		t.Errorf("%d and %d entries later, want one of each", a, b)
+	}
+}
+
+// TestSweep: the leader deletes the Enrollment tokens past their hour and
+// the Nodes whose last certificate expired thirty days ago, and forgets
+// what those reported; every other record stays.
+func TestSweep(t *testing.T) {
+	d := deploy(t, options{})
+	r := d.replicas[0]
+	count := func(bucket string) int {
+		n := 0
+		d.view(func(v controlstore.View) {
+			v.Records(bucket, "", func(controlstore.Record) bool { n++; return true })
+		})
+		return n
+	}
+	tokens := make([]string, 0, sweepBatch+20)
+	d.limits.set(10_000, 10_000)
+	for range cap(tokens) {
+		tokens = append(tokens, d.mint(prod))
+	}
+	gone := d.newcomer(prod)
+	if _, err := r.redeem(gone, tokens[0]); err != nil {
+		t.Fatal(err)
+	}
+	revokedNode := d.node(prod)
+	if _, err := d.leader.s.Revoke(t.Context(), revokedNode.id.NodeID, auditRevoked); err != nil {
+		t.Fatal(err)
+	}
+	d.clk.Advance(sweepInterval)
+	fresh := d.mint(prod)
+	for at := d.clk.Now().Add(TokenLifetime - sweepInterval); d.clk.Now().Before(at); {
+		d.clk.Advance(sweepInterval)
+	}
+	// The leader looks at the time once a second.
+	waitFor(t, "the expired tokens to go", func() bool {
+		d.clk.Advance(tickInterval)
+		return count(fleet.BucketEnrollmentTokens) == 1
+	})
+	if rec := d.token(fresh); rec.ID == "" {
+		t.Error("a token that is still good was deleted")
+	}
+
+	expired := d.record(gone.id.NodeID).NotAfter
+	if !expired.Equal(d.record(revokedNode.id.NodeID).NotAfter) {
+		t.Fatal("the two certificates expire apart")
+	}
+	d.clk.Set(expired.Add(forgetAfter - pki.NodeLifetime/2))
+	kept := d.node(prod)
+	kept.open(r).sync()
+	waitFor(t, "the leader to know the Node", func() bool { return r.known(kept).Connected })
+	for at := expired.Add(forgetAfter - 3*sweepInterval); at.Before(expired.Add(forgetAfter)); at = at.Add(sweepInterval) {
+		d.clk.Set(at)
+		d.due(at.Add(tickInterval))
+	}
+	if d.record(gone.id.NodeID).ID == "" || d.record(revokedNode.id.NodeID).ID == "" {
+		t.Error("a Node went before thirty days passed since its certificate expired")
+	}
+	d.clk.Set(expired.Add(forgetAfter + sweepInterval))
+	waitFor(t, "the forgotten Nodes to go", func() bool {
+		d.clk.Advance(tickInterval)
+		return count(fleet.BucketNodes) == 1
+	})
+	if d.record(kept.id.NodeID).ID == "" {
+		t.Error("a Node with a certificate was deleted")
+	}
+	d.remove(fleet.BucketNodes, kept.id.NodeID)
+	for range 2 {
+		d.clk.Advance(sweepInterval)
+	}
+	waitFor(t, "the status of a Node without a record to go", func() bool {
+		d.clk.Advance(sweepInterval)
+		_, ok := r.s.Node(kept.id.NodeID)
+		return !ok
+	})
+}
+
+// TestCapacity: a Cluster's Nodes with a certificate count against its cap,
+// a place taken for a Node whose commit fails is given back, and records
+// that change are counted again within a minute, or a second at the cap.
+func TestCapacity(t *testing.T) {
+	d := deploy(t, options{})
+	c := &capacity{store: d.leader.store, clk: d.clk, log: slog.New(slog.DiscardHandler)}
+	d.node(prod)
+	d.node(other)
+	if !c.room(prod, 2) || c.room(prod, 1) {
+		t.Error("one Node of two does not leave one place")
+	}
+	release, ok := c.reserve(prod, 2)
+	if !ok || c.room(prod, 2) {
+		t.Error("the second place was not taken")
+	}
+	if _, ok := c.reserve(prod, 2); ok {
+		t.Error("a third Node of two")
+	}
+	release()
+	if _, ok := c.reserve(prod, 2); !ok {
+		t.Error("a place given back is not free")
+	}
+	if !c.room(other, 2) {
+		t.Error("another Cluster's place was taken")
+	}
+	// The reserved Node never came: the records decide at the next count.
+	d.clk.Advance(capacityFloor)
+	if !c.room(prod, 2) {
+		t.Error("at the cap the records are not counted again after a second")
+	}
+	d.node(prod)
+	if !c.room(prod, 3) {
+		t.Error("two Nodes of three")
+	}
+	n := d.node(prod)
+	if !c.room(prod, 3) {
+		t.Error("within a minute only this leader's own additions count")
+	}
+	d.clk.Advance(capacityAge)
+	if c.room(prod, 3) {
+		t.Error("three Nodes of three leave a place after a minute")
+	}
+	rec := d.record(n.id.NodeID)
+	rec.RevokedAt = d.clk.Now()
+	d.put(fleet.BucketNodes, n.id.NodeID, rec)
+	if c.room(prod, 3) {
+		t.Error("the records were counted twice within a second")
+	}
+	d.clk.Advance(capacityFloor)
+	if !c.room(prod, 3) {
+		t.Error("a revoked Node takes a place")
+	}
+	// A release after another count changes nothing.
+	release, _ = c.reserve(prod, 3)
+	d.clk.Advance(capacityAge)
+	if !c.room(prod, 3) {
+		t.Error("two Nodes of three")
+	}
+	release()
+	if c.room(prod, 2) {
+		t.Error("a place was given back twice")
+	}
+}
+
+// TestNackSeries: what the alert on tampering reads exists at 0 for every
+// Cluster from the moment the leader leads, for a Cluster defined later at
+// once, and for a deleted one no more; so do the connected Nodes on every
+// replica.
+func TestNackSeries(t *testing.T) {
+	d := deploy(t, options{replicas: 2})
+	leader, follower := d.replicas[0], d.replicas[1]
+	exists := func(cluster string) bool {
+		all := true
+		for _, kind := range catalog.NackKinds() {
+			v, ok := leader.series(catalog.ControlNacksTotal, cluster, kind, codeDigest)
+			all = all && ok && v == 0
+		}
+		return all
+	}
+	connected := func(r *replica, cluster string) bool {
+		v, ok := r.series(catalog.ControlConnectedNodes, cluster)
+		return ok && v == 0
+	}
+	if !exists(prod) || !exists(other) {
+		t.Error("a Cluster lacks its series when the leader leads")
+	}
+	if _, ok := follower.series(catalog.ControlNacksTotal, prod, nackTransient, codeDigest); ok {
+		t.Error("a follower exports the leader's series")
+	}
+	d.define("staging")
+	waitFor(t, "the series of the new Cluster", func() bool {
+		return exists("staging") && connected(leader, "staging") && connected(follower, "staging")
+	})
+	d.remove(fleet.BucketClusters, "staging")
+	waitFor(t, "the series of the deleted Cluster to go", func() bool {
+		_, nacks := leader.series(catalog.ControlNacksTotal, "staging", nackTransient, codeDigest)
+		_, nodes := follower.series(catalog.ControlConnectedNodes, "staging")
+		return !nacks && !nodes
+	})
+	d.lead(follower)
+	if v, ok := follower.series(catalog.ControlNacksTotal, prod, nackDeterministic, codeDigest); !ok || v != 0 {
+		t.Error("the next leader lacks the series")
+	}
+}
+
+// TestLeadershipIsNeeded: a replica that does not lead answers every kind of
+// request with RZ-CP-004.
+func TestLeadershipIsNeeded(t *testing.T) {
+	d := deploy(t, options{})
+	d.lead(nil)
+	for kind, h := range d.replicas[0].s.Status() {
+		raw, err := h(t.Context(), controlstore.PeerIdentity{Role: controlstore.RoleReplica}, []byte("{}"))
+		if err != nil || !strings.Contains(string(raw), controlstream.CodeNoLeader) {
+			t.Errorf("%s answers %s, %v", kind, raw, err)
+		}
+	}
+	if _, _, err := d.replicas[0].s.Mint(t.Context(), MintRequest{Cluster: prod, Audit: func(enrolltoken.Token) ([]byte, error) { return nil, nil }}); code(err) != controlstream.CodeNoLeader {
+		t.Errorf("Mint without leading: %v", err)
+	}
+}
+
+// TestUnregisteredNackCode: a code this release does not know counts as one
+// value, since Nodes choose it, and the Node's status keeps it.
+func TestUnregisteredNackCode(t *testing.T) {
+	d := deploy(t, options{replicas: 2})
+	r := d.replicas[1]
+	d.deliver(prod, d.revision(upstream("orders", "v1", 10)))
+	unknown := []string{"RZ-CFG-" + "997", "RZ-CFG-" + "998"}
+	for _, code := range unknown {
+		n := d.node(prod)
+		l := n.open(r)
+		l.nack(l.take(), code, true)
+		waitFor(t, "the leader to know the NACK", func() bool { st := d.leader.known(n); return st.Nack != nil && st.Nack.Code == code })
+		if _, ok := d.leader.series(catalog.ControlNacksTotal, prod, nackDeterministic, code); ok {
+			t.Errorf("%s has a series of its own", code)
+		}
+	}
+	d.leader.counts(float64(len(unknown)), catalog.ControlNacksTotal, prod, nackDeterministic, aggregate.Unmatched)
+}

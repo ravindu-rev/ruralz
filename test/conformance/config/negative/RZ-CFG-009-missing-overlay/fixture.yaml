@@ -1,4 +1,4 @@
 code: RZ-CFG-009
 stage: D
-binaries: [ruralz]
+binaries: [ruralz, ruralz-control]
 source: environments

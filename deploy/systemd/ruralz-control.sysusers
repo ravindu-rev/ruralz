@@ -1,0 +1,10 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# ruralz-control.sysusers: the sysusers.d(5) entry of ruralz-control.service,
+# installed as /etc/sysusers.d/ruralz-control.conf; `systemd-sysusers` (run
+# at boot, or by hand once after installing) creates the system user and
+# group ruralz-control that the unit runs as, with the data directory as
+# home and no login shell (docs/operations/01-deployment-topologies.md, "T5
+# and T6").
+u ruralz-control - "Ruralz Control" /var/lib/ruralz-control

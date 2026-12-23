@@ -199,18 +199,27 @@ func phaseNames(s phase.Set) string {
 
 // checkImports requires every import to be a Host Function or WASI shim
 // function the host implements, with its signature, and returns the
-// Capabilities they request.
+// Capabilities they request. A Plugin's ABI level follows from its
+// imports, and each new Host Function raises the level
+// (docs/engineering/04-release-versioning-and-compatibility.md "Plugin ABI
+// versioning"), so an artifact whose only unknown imports are functions of
+// the ABI's module needs a level above this Node's: a transient failure,
+// which another release does not reproduce. Any other unknown import is in
+// no release and is deterministic.
 func checkImports(info *moduleInfo) (capSet, error) {
 	var caps capSet
 	var unknown []string
+	later := true // every unknown import is a Host Function of a later level
 	for _, im := range info.imports {
 		if im.kind != externFunc {
 			unknown = append(unknown, im.module+"."+im.name)
+			later = false
 			continue
 		}
 		f, ok := lookupImport(im.module, im.name)
 		if !ok {
 			unknown = append(unknown, im.module+"."+im.name)
+			later = later && im.module == abiModule
 			continue
 		}
 		want := f.signature()
@@ -224,7 +233,11 @@ func checkImports(info *moduleInfo) (capSet, error) {
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
 		unknown = slices.Compact(unknown)
-		return 0, fail(CodeArtifact, "the Plugin artifact imports what the host does not implement: %s", strings.Join(clipList(unknown, 8), ", "))
+		names := strings.Join(clipList(unknown, 8), ", ")
+		if later {
+			return 0, failTransient(CodeArtifact, "the Plugin artifact needs a later ABI level than this release serves: it imports %s", names)
+		}
+		return 0, fail(CodeArtifact, "the Plugin artifact imports what the host does not implement: %s", names)
 	}
 	return caps, nil
 }

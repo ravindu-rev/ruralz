@@ -28,3 +28,5 @@ test/fixtures/openapi-corpus/**/data/** -text linguist-vendored
 api/schema/**/*.schema.json linguist-generated=true
 deploy/grafana/rules/*.yaml linguist-generated=true
 deploy/grafana/dashboards/*.json linguist-generated=true
+console/src/api/schema.gen.ts linguist-generated=true
+console/pnpm-lock.yaml linguist-generated=true

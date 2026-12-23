@@ -14,10 +14,11 @@
 // breaker and pool state survive Hot Reloads: the health Tracker (passive
 // ejection, active checks through the Node's Prober, stall and suspect),
 // the resilience Runtime (breaker, bulkhead, retry budget), the active
-// Endpoint source (static endpoints or discovery.type dns; kubernetes is
-// RZ-CFG-040 until M2), its published Endpoint table, one balancer per
-// algorithm the live snapshots use, and the TLS entries with their
-// connection pools.
+// Endpoint source (static endpoints or dns or kubernetes discovery), its
+// published Endpoint table, one balancer per algorithm the live snapshots
+// use, and the TLS entries with their connection pools. The Manager also
+// holds the EndpointSlice watches that kubernetes discovery shares, one per
+// Service.
 //
 // Compile builds a snapshot's Set off the request path: each Upstream's
 // settings from Upstream.spec with the schema defaults, a new source when
@@ -33,12 +34,13 @@
 // its degraded reasons. The Set is the snapshot's snapshot.LegRunner.
 //
 // Run drives the background work, every goroutine owned and joined: one
-// goroutine per active source that has names to resolve, whose changes
-// publish a new Endpoint table (the Tracker's list first, then every
+// goroutine per active source whose Endpoints can change, which publishes
+// each change as a new Endpoint table (the Tracker's list first, then every
 // balancer's, so selection and health always agree by identity) and
-// replan the budget; one rebuild goroutine per balancer whose rebuild is
-// due (balance.Balancer.NextRebuild: at most every 10 s), at most 8
-// building per Node (balance.BuildGate); and the Prober.
+// replans the budget; one per Service that kubernetes discovery follows;
+// one rebuild goroutine per balancer whose rebuild is due
+// (balance.Balancer.NextRebuild: at most every 10 s), at most 8 building
+// per Node (balance.BuildGate); and the Prober.
 //
 // # Connection pools
 //

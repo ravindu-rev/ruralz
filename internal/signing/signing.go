@@ -53,6 +53,9 @@ var (
 	// ErrRead reports content whose read failed before its end: the
 	// artifact is unavailable.
 	ErrRead = errors.New("signing: read artifact")
+	// ErrSink reports a destination that did not take the content read,
+	// such as a full disk.
+	ErrSink = errors.New("signing: write artifact")
 )
 
 // ParseDigest parses an expected digest: exactly "sha256:" followed by 64
@@ -131,7 +134,7 @@ func ReadArtifact(ctx context.Context, r io.Reader, want revision.Digest, limit 
 // stream is streamPlain with RZ-CFG-028 on every failure of the content:
 // a zero digest, an empty-read loop, a read error, excess bytes and a
 // mismatch. ErrLimit and ctx's errors pass without a code.
-func stream(ctx context.Context, r io.Reader, want revision.Digest, limit int64, sink *bytes.Buffer) error {
+func stream(ctx context.Context, r io.Reader, want revision.Digest, limit int64, sink io.Writer) error {
 	err := streamPlain(ctx, r, want, limit, sink)
 	if err == nil || errors.Is(err, ErrLimit) || (ctx.Err() != nil && errors.Is(err, ctx.Err())) {
 		return err
@@ -142,7 +145,8 @@ func stream(ctx context.Context, r io.Reader, want revision.Digest, limit int64,
 // streamPlain reads r up to limit+1 bytes, hashing and copying to sink
 // (when not nil), and verifies the sum, with errors that carry no RZ code:
 // the caller knows whether the content is a Revision or a Plugin artifact.
-func streamPlain(ctx context.Context, r io.Reader, want revision.Digest, limit int64, sink *bytes.Buffer) error {
+// An error of sink's is ErrSink.
+func streamPlain(ctx context.Context, r io.Reader, want revision.Digest, limit int64, sink io.Writer) error {
 	if limit <= 0 {
 		return ErrLimit
 	}
@@ -178,7 +182,9 @@ func streamPlain(ctx context.Context, r io.Reader, want revision.Digest, limit i
 			}
 			_, _ = h.Write(p[:n])
 			if sink != nil {
-				_, _ = sink.Write(p[:n])
+				if _, err := sink.Write(p[:n]); err != nil {
+					return fmt.Errorf("%w: %w", ErrSink, err)
+				}
 			}
 		}
 		if errors.Is(err, io.EOF) {

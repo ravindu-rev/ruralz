@@ -22,20 +22,28 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
 
-// The controllable-clock build exits 2 without its command socket, and
-// with it runs on the commanded clock from the start the harness sends
+// The controllable-clock builds exit 2 without their command socket, and
+// with it run on the commanded clock from the start the harness sends
 // first: a 10 s timer fires only once the harness advances the clock past
-// it. The test advances only once the probe wrote its build line, which
-// it writes after arming the timer: an advance before the timer is armed
-// would put the timer past it.
+// it.
 func TestTestClockBuildFollowsCommands(t *testing.T) {
 	t.Setenv(EnvBinDir, "")
-	set, err := Build(t.Context(), clockFixture(t), filepath.Join(t.TempDir(), "bin"), BuildOptions{TestClock: true, Commands: []string{Ruralzd}})
+	set, err := Build(t.Context(), clockFixture(t), filepath.Join(t.TempDir(), "bin"), BuildOptions{TestClock: true, Commands: []string{Ruralzd, RuralzControl}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	for name, server := range map[string]string{Ruralzd: set.Ruralzd, RuralzControl: set.RuralzControl} {
+		t.Run(name, func(t *testing.T) { followsCommands(t, server) })
+	}
+}
 
-	code, out := exitCode(t, set.Ruralzd)
+// followsCommands drives the probe at server through its clock commands. It
+// advances the clock only once the probe wrote its build line, which it
+// writes after arming the timer: an advance before the timer is armed would
+// put the timer past it.
+func followsCommands(t *testing.T, server string) {
+	t.Helper()
+	code, out := exitCode(t, server)
 	if code != 2 || !strings.Contains(out, "no clock command socket") {
 		t.Fatalf("started without descriptor 3: exit %d, output %q; want exit 2 naming the missing socket", code, out)
 	}
@@ -53,7 +61,7 @@ func TestTestClockBuildFollowsCommands(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	var stdout lockedBuffer
-	cmd := exec.CommandContext(t.Context(), set.Ruralzd) //nolint:gosec // G204: a binary this test built
+	cmd := exec.CommandContext(t.Context(), server)
 	cmd.ExtraFiles = []*os.File{nodeFile}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stdout

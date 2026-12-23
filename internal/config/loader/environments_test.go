@@ -168,6 +168,41 @@ func TestLongPromotionCycle(t *testing.T) {
 	}
 }
 
+// TestPromotionCyclesOf finds the cycles of Environments that no file
+// declares, whichever of them the walk starts at.
+func TestPromotionCyclesOf(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// from holds NAME-FROM pairs.
+		from string
+		want string
+	}{
+		{"chain", "a- b-a c-b", ""},
+		{"itself", "a-a b-a", "a -> a"},
+		{"two", "a-b b-a c-a d-c", "a -> b -> a|b -> a -> b"},
+		{"three, with a tail and another cycle", "a-b b-c c-a d-a e-d x-y y-x z-", "a -> b -> c -> a|b -> c -> a -> b|c -> a -> b -> c|x -> y -> x|y -> x -> y"},
+		{"nobody there", "a-gone", ""},
+	} {
+		from := map[string]string{}
+		for _, e := range strings.Fields(tc.from) {
+			name, to, _ := strings.Cut(e, "-")
+			from[name] = to
+		}
+		found := PromotionCycles(from)
+		var got []string
+		for _, name := range slices.Sorted(maps.Keys(found)) {
+			d := found[name]
+			if d.Code != CodeCycle || d.Severity != diag.SeverityError || d.File != "" || d.Resource == nil || d.Resource.Kind != "Environment" || d.Resource.Name != name || d.Path.String() != "spec.promotion.from" || d.Hint == "" {
+				t.Errorf("%s: the finding about %s is %+v", tc.name, name, d)
+			}
+			got = append(got, strings.TrimPrefix(d.Message, "promotion cycle: "))
+		}
+		if strings.Join(got, "|") != tc.want {
+			t.Errorf("%s: cycles %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestSelectMissing covers --env naming an Environment the file does not
 // declare: RZ-CFG-009 at the file, with the nearest name as the hint.
 func TestSelectMissing(t *testing.T) {

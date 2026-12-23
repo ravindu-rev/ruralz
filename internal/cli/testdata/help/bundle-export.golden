@@ -14,9 +14,12 @@ Arguments:
   DIR     Bundle directory or one-file Bundle (default .)
 
 Flags:
-  --env NAME           Render with this Environment's overlay and variables, read from --environments
+  --ca-file PATH       Extra trust anchors for --control
+  --control URL        The REST API base that --env is read from without --environments
+  --env NAME           Render with this Environment's overlay and variables, read from --environments, else from --control
   --environments FILE  Local Environment resources
   --help               Print this help
   --output yaml|json   Format of export openapi; postman always writes JSON and dot DOT text (yaml or json, default yaml)
   --output-file PATH   Write the document to PATH instead of standard output
   --route NAME         The Route of export dot
+  --token-file PATH    The API token of --control

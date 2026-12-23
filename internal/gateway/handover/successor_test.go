@@ -8,6 +8,7 @@ package handover
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
@@ -180,7 +181,7 @@ func (r *successorRig) releaseHolderLock() {
 // ready and gets accepted with u, from a holder without a watchdog.
 func (r *successorRig) gateToListening(u Usage) (*wire, <-chan runResult) {
 	r.t.Helper()
-	b, err := encode(acceptedMessage(u, 0))
+	b, err := encode(acceptedMessage(u, 0, nil))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -483,6 +484,34 @@ func TestSuccessorRecordsTheHolderWatchdog(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSuccessorTakesTheHolderNodeCount checks the published Node count of
+// accepted: the new process gets it before it listens, so before its first
+// request, and gets none from an accepted without one.
+func TestSuccessorTakesTheHolderNodeCount(t *testing.T) {
+	for _, tt := range []struct {
+		name, accepted string
+		want           []string
+	}{
+		{"a count", `{"type":"accepted","nodeCount":{"count":40}}`, []string{"nodecount:{40 false}", "bound:listen"}},
+		{"a stale count", `{"type":"accepted","nodeCount":{"count":7,"stale":true}}`, []string{"nodecount:{7 true}", "bound:listen"}},
+		{"none", `{"type":"accepted"}`, []string{"bound:listen"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newSuccessorRig(t, func(r *successorRig, c *SuccessorConfig) {
+				c.NodeCount = func(n NodeCount) { r.ev.add(fmt.Sprintf("nodecount:%v", n)) }
+			})
+			r.gateToListeningOn(tt.accepted)
+			if got := r.ev.all(); !slices.Equal(got, tt.want) {
+				t.Errorf("events %v, want %v", got, tt.want)
+			}
+		})
+	}
+	t.Run("file mode", func(t *testing.T) {
+		r := newSuccessorRig(t)
+		r.gateToListeningOn(`{"type":"accepted","nodeCount":{"count":40}}`)
+	})
 }
 
 // TestSuccessorRefusesAMalformedHolderWatchdog checks an accepted whose

@@ -14,8 +14,8 @@ import (
 
 // upstream checks the Upstream rules the Upstream layer would otherwise
 // refuse at activation (Traffic management "Service discovery"), each
-// RZ-CFG-005: an Endpoint source, Endpoint addresses, dns discovery and
-// the client TLS pair. The address, name and port rules are
+// RZ-CFG-005: an Endpoint source, Endpoint addresses, dns and kubernetes
+// discovery and the client TLS pair. The address, name and port rules are
 // internal/netaddr's, which the Upstream layer applies too. ring-hash
 // without hashKey is the schema's (stage F).
 func (u *unit) upstream() {
@@ -35,8 +35,13 @@ func (u *unit) upstream() {
 				"endpoint address "+quote(e.Address)+": "+err.Error(), "", nil)
 		}
 	}
-	if d := sp.Discovery; d != nil && d.Type == v1alpha1.DiscoveryTypeDNS {
-		u.dns(d)
+	if d := sp.Discovery; d != nil {
+		switch d.Type {
+		case v1alpha1.DiscoveryTypeDNS:
+			u.dns(d)
+		case v1alpha1.DiscoveryTypeKubernetes:
+			u.kubernetes(d)
+		}
 	}
 	if sp.TLS != nil {
 		u.clientPair(specPath(diag.Field("tls")), sp.TLS.ClientCertificate, sp.TLS.ClientKey)
@@ -50,12 +55,34 @@ func (u *unit) dns(d *v1alpha1.Discovery) {
 	if err := netaddr.CheckName(d.Service); err != nil {
 		u.report(CodeSchema, base.Append(diag.Field("service")), "dns discovery needs a service DNS name: "+err.Error(), "", nil)
 	}
-	at := base.Append(diag.Field("port"))
+	u.discoveryPort(d, netaddr.CheckPortName)
+}
+
+// kubernetes checks kubernetes discovery: the name of a Service, that of
+// its namespace unless it is the Node's own, and a port that is a number
+// from 1 to 65535 or the name of a port of the Service.
+func (u *unit) kubernetes(d *v1alpha1.Discovery) {
+	base := specPath(diag.Field("discovery"))
+	if err := netaddr.CheckLabel(d.Service); err != nil {
+		u.report(CodeSchema, base.Append(diag.Field("service")), "kubernetes discovery needs the name of a Service: "+err.Error(), "", nil)
+	}
+	if d.Namespace != "" {
+		if err := netaddr.CheckLabel(d.Namespace); err != nil {
+			u.report(CodeSchema, base.Append(diag.Field("namespace")), "discovery.namespace "+quote(d.Namespace)+": "+err.Error(), "", nil)
+		}
+	}
+	u.discoveryPort(d, netaddr.CheckServicePort)
+}
+
+// discoveryPort checks discovery.port: a number from 1 to 65535 or a name
+// that name accepts.
+func (u *unit) discoveryPort(d *v1alpha1.Discovery, name func(string) error) {
+	at := specPath(diag.Field("discovery"), diag.Field("port"))
 	switch p := d.Port; {
 	case p == nil:
-		u.report(CodeSchema, at, "dns discovery needs a port number or name", "", nil)
+		u.report(CodeSchema, at, string(d.Type)+" discovery needs a port number or name", "", nil)
 	case p.IsString:
-		if err := netaddr.CheckPortName(p.Str); err != nil {
+		if err := name(p.Str); err != nil {
 			u.report(CodeSchema, at, "discovery.port "+quote(p.Str)+": "+err.Error(), "", nil)
 		}
 	default:

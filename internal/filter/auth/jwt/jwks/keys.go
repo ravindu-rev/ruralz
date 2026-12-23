@@ -93,6 +93,9 @@ type Keys struct {
 	byFamily [numFamilies][]*Key
 	n        int
 	extra    int // keys the document held that are not usable
+	revoked  int // of them, the ones the Revoker lists
+	// kids names every key of the document, usable or not, once.
+	kids []string
 }
 
 // Errors of NewKeys; each failed document is a failed fetch.
@@ -114,6 +117,27 @@ var (
 // usable keys sharing a kid and family wins; the other counts as
 // unusable. Keys without a kid are all kept.
 func NewKeys(doc []byte, issuer string, revoker identity.Revoker, fetched time.Time, lifetime time.Duration) (*Keys, error) {
+	ks, err := readKeys(doc, issuer, revoker, fetched, lifetime)
+	if err == nil {
+		err = ks.usable()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ks, nil
+}
+
+// usable returns ErrNoUsableKeys for a set without a key.
+func (ks *Keys) usable() error {
+	if ks.n > 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %d keys, %d of them revoked", ErrNoUsableKeys, ks.extra, ks.revoked)
+}
+
+// readKeys is NewKeys for a caller that also asks which keys a document
+// without a usable one holds: the set may be empty.
+func readKeys(doc []byte, issuer string, revoker identity.Revoker, fetched time.Time, lifetime time.Duration) (*Keys, error) {
 	if len(doc) > MaxDocumentBytes {
 		return nil, fmt.Errorf("%w: %d bytes above %d", ErrTooLarge, len(doc), MaxDocumentBytes)
 	}
@@ -122,27 +146,61 @@ func NewKeys(doc []byte, issuer string, revoker identity.Revoker, fetched time.T
 		return nil, err
 	}
 	ks := &Keys{fetched: fetched, expires: fetched.Add(lifetime), byKID: make(map[kidFamily]*Key, len(elems))}
+	named := make(map[string]bool, len(elems))
 	for _, raw := range elems {
-		k, ok := usableKey(raw)
-		if !ok || (revoker != nil && k.ID != "" && revoker.RevokedKey(issuer, k.ID)) {
+		k, ok := readKey(raw)
+		if k.ID != "" && !named[k.ID] {
+			named[k.ID] = true
+			ks.kids = append(ks.kids, k.ID)
+		}
+		switch {
+		case revoker != nil && k.ID != "" && revoker.RevokedKey(issuer, k.ID):
 			ks.extra++
-			continue
+			ks.revoked++
+		case ok:
+			ks.keep(k)
+		default:
+			ks.extra++
 		}
-		if k.ID != "" {
-			at := kidFamily{k.ID, k.Family}
-			if _, dup := ks.byKID[at]; dup {
-				ks.extra++
-				continue
-			}
-			ks.byKID[at] = k
-		}
-		ks.byFamily[k.Family] = append(ks.byFamily[k.Family], k)
-		ks.n++
-	}
-	if ks.n == 0 {
-		return nil, fmt.Errorf("%w: %d keys, none usable", ErrNoUsableKeys, len(elems))
 	}
 	return ks, nil
+}
+
+// keep adds k to the set unless a key of its kid and family is in it.
+func (ks *Keys) keep(k *Key) {
+	if k.ID != "" {
+		at := kidFamily{k.ID, k.Family}
+		if _, dup := ks.byKID[at]; dup {
+			ks.extra++
+			return
+		}
+		ks.byKID[at] = k
+	}
+	ks.byFamily[k.Family] = append(ks.byFamily[k.Family], k)
+	ks.n++
+}
+
+// without returns the set less the keys whose kid revoked reports, and the
+// set itself when it holds none of them.
+func (ks *Keys) without(revoked func(kid string) bool) *Keys {
+	out := &Keys{
+		fetched: ks.fetched, expires: ks.expires, byKID: make(map[kidFamily]*Key, len(ks.byKID)),
+		extra: ks.extra, revoked: ks.revoked, kids: ks.kids,
+	}
+	for _, keys := range ks.byFamily {
+		for _, k := range keys {
+			if k.ID != "" && revoked(k.ID) {
+				out.extra++
+				out.revoked++
+				continue
+			}
+			out.keep(k)
+		}
+	}
+	if out.n == ks.n {
+		return ks
+	}
+	return out
 }
 
 // Fetched returns when the set was fetched.
@@ -274,47 +332,18 @@ func skip(s *jsonval.Scanner, t jsonval.Token) error {
 	return nil
 }
 
-// usableKey parses one JWK and returns it when auth.jwt may verify with it:
+// readKey parses one JWK and reports whether auth.jwt may verify with it:
 // a public key of a known family and size, whose use (when present) is
-// "sig" and whose key_ops (when present) include "verify".
-func usableKey(raw []byte) (*Key, bool) {
+// "sig" and whose key_ops (when present) include "verify". A key it may
+// not verify with still carries the kid it could read.
+func readKey(raw []byte) (*Key, bool) {
+	out := &Key{}
 	if raw == nil {
-		return nil, false
+		return out, false
 	}
 	k, err := jwk.ParseKey(raw)
 	if err != nil {
-		return nil, false
-	}
-	if use, ok := k.KeyUsage(); ok && use != string(jwk.ForSignature) {
-		return nil, false
-	}
-	if ops, ok := k.KeyOps(); ok && !slices.Contains(ops, jwk.KeyOpVerify) {
-		return nil, false
-	}
-	pub, err := jwk.Export[any](k)
-	if err != nil {
-		return nil, false
-	}
-	out := &Key{Public: pub}
-	switch p := pub.(type) {
-	case *rsa.PublicKey:
-		if p.N == nil || p.N.BitLen() < MinRSABits {
-			return nil, false
-		}
-		out.Family = FamilyRSA
-	case *ecdsa.PublicKey:
-		if p.Curve != elliptic.P256() {
-			return nil, false
-		}
-		out.Family = FamilyP256
-	case ed25519.PublicKey:
-		if len(p) != ed25519.PublicKeySize {
-			return nil, false
-		}
-		out.Family = FamilyEd25519
-	default:
-		// Private and symmetric keys, other curves and key types.
-		return nil, false
+		return out, false
 	}
 	if kid, ok := k.KeyID(); ok {
 		out.ID = kid
@@ -322,5 +351,36 @@ func usableKey(raw []byte) (*Key, bool) {
 	if alg, ok := k.Algorithm(); ok {
 		out.Alg = alg.String()
 	}
+	if use, ok := k.KeyUsage(); ok && use != string(jwk.ForSignature) {
+		return out, false
+	}
+	if ops, ok := k.KeyOps(); ok && !slices.Contains(ops, jwk.KeyOpVerify) {
+		return out, false
+	}
+	pub, err := jwk.Export[any](k)
+	if err != nil {
+		return out, false
+	}
+	switch p := pub.(type) {
+	case *rsa.PublicKey:
+		if p.N == nil || p.N.BitLen() < MinRSABits {
+			return out, false
+		}
+		out.Family = FamilyRSA
+	case *ecdsa.PublicKey:
+		if p.Curve != elliptic.P256() {
+			return out, false
+		}
+		out.Family = FamilyP256
+	case ed25519.PublicKey:
+		if len(p) != ed25519.PublicKeySize {
+			return out, false
+		}
+		out.Family = FamilyEd25519
+	default:
+		// Private and symmetric keys, other curves and key types.
+		return out, false
+	}
+	out.Public = pub
 	return out, true
 }

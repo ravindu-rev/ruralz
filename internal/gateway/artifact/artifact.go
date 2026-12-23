@@ -5,34 +5,42 @@
 // (docs/architecture/05-wasm-plugin-system.md "OCI artifact") and the
 // policy artifacts of authz.opa and authz.cedar Policies
 // (docs/architecture/08-security-and-identity.md "OPA and Cedar schemas"):
-// in file mode it fetches each by digest from the registry its reference
+// it fetches each by digest, in file mode from the registry its reference
 // names, with the Node's registry credentials and through the egress
-// guard, verifies it under the Plugin trust policy (signing.PullArtifact),
-// and keeps it in the disposable cache ${RURALZ_DATA_DIR}/cache/oci/sha256/
-// (docs/architecture/03-data-plane.md "Process model and state"). A cached
+// guard, and in Control mode through Ruralz Control's Plugin pull relay
+// (docs/architecture/04-control-plane-and-gitops.md "Plugin pull relay"),
+// verifies it under the Plugin trust policy (signing.PullArtifact), and
+// keeps it in the disposable cache ${RURALZ_DATA_DIR}/cache/oci/sha256/
+// (docs/architecture/03-data-plane.md "Durable and shared state"). A cached
 // artifact is verified again whenever it is read, every blob against its
 // digest and its Sigstore bundles under the trust policy in force, so a
 // restarted Node boots Last-Known-Good while the registry is down, and a
 // cache entry that fails any check is fetched again. After each
-// activation Retain drops the entries the active Revision does not name.
+// activation Retain drops the entries that neither the active Revision nor
+// the Revisions a restart boots name.
 package artifact
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -53,16 +61,54 @@ type Config struct {
 	// DataDir is ${RURALZ_DATA_DIR}; the cache lives under CacheDir in it.
 	// Required.
 	DataDir string
-	// Verifier checks signatures under the Plugin trust policy; nil when
-	// its mode is off, which the caller raises plugin_signature_off for.
+	// Verifier checks signatures under the Plugin trust policy in force
+	// until SetVerifier or Distrust; nil when its mode is off, which the
+	// caller raises plugin_signature_off for.
 	Verifier *signing.SigstoreVerifier
 	// Registry reaches each artifact's registry: credentials, roots, the
 	// egress-guarded dialer, user agent, proxy and clock.
 	Registry signing.RegistryOptions
+	// Relay, when set, is where every artifact is pulled from instead of
+	// its own registry, as a Control-mode Node does; Registry then gives
+	// only the user agent and the clock.
+	Relay *Relay
+	// Kept returns the references Retain keeps besides the active
+	// Revision's: the artifacts of the Revisions a restart boots; nil
+	// keeps no others.
+	Kept func() []string
 	// Logger records cache misses, write failures and signatures that do
 	// not pass under ModeWarn; nil discards them.
 	Logger *slog.Logger
 }
+
+// Relay is Ruralz Control's Plugin pull relay: a read-only OCI
+// distribution API that serves each artifact under the repository
+// relayref.Repository names, to enrolled Nodes only.
+type Relay struct {
+	// Address is the HOST:8091 of RURALZ_CONFIG. Required.
+	Address string
+	// Transport returns a transport to Address that presents the Node's
+	// certificate and pins Ruralz Control's server CA. Each pull takes one
+	// and closes its connections, so none outlives for long the identity
+	// it was opened with. Required.
+	Transport func() *http.Transport
+}
+
+// trust is a Plugin trust policy in force: its verifier, nil when its mode
+// is off, or why no artifact is trusted.
+type trust struct {
+	verifier *signing.SigstoreVerifier
+	err      error
+}
+
+// relayIdleTimeout closes a relay connection a pull left behind busy, one
+// that ended with a response unread, which the pull itself closes otherwise.
+const relayIdleTimeout = 10 * time.Second
+
+// maxPassed bounds how many digests a Store remembers as passed: far above
+// the artifacts of the Revisions a Node holds, and past it they are only
+// verified again.
+const maxPassed = 4096
 
 // kind is one kind of artifact the cache holds: its manifest layout, the
 // codes of its deterministic failures and the bound of its layers.
@@ -107,8 +153,15 @@ type Store struct {
 	cfg Config
 	dir string
 	log *slog.Logger
+	// trust is the Plugin trust policy in force, never nil.
+	trust atomic.Pointer[trust]
 	// mu serializes Retain against the cache writes of Fetch.
 	mu sync.RWMutex
+	// passed holds, by digest, the trust policy each artifact passed last,
+	// so an artifact is verified once per policy however many Policies of
+	// an activation use it.
+	passedMu sync.Mutex
+	passed   map[revision.Digest]*trust
 }
 
 var _ hub.PolicyArtifacts = (*Store)(nil)
@@ -118,11 +171,47 @@ func New(cfg Config) (*Store, error) {
 	if cfg.DataDir == "" {
 		return nil, fmt.Errorf("%w: DataDir is required", ErrConfig)
 	}
-	s := &Store{cfg: cfg, dir: filepath.Join(cfg.DataDir, filepath.FromSlash(CacheDir), "sha256"), log: cfg.Logger}
+	if r := cfg.Relay; r != nil && (r.Address == "" || r.Transport == nil) {
+		return nil, fmt.Errorf("%w: a Relay needs its Address and Transport", ErrConfig)
+	}
+	s := &Store{
+		cfg: cfg, dir: filepath.Join(cfg.DataDir, filepath.FromSlash(CacheDir), "sha256"), log: cfg.Logger,
+		passed: map[revision.Digest]*trust{},
+	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
+	s.SetVerifier(cfg.Verifier)
 	return s, nil
+}
+
+// SetVerifier puts another Plugin trust policy in force, as every anchor
+// set a Control-mode Node accepts does: v checks each artifact from the
+// next activation on, those already loaded included (Plugins.Trusted); nil
+// checks none, for a policy whose mode is off.
+func (s *Store) SetVerifier(v *signing.SigstoreVerifier) { s.trust.Store(&trust{verifier: v}) }
+
+// Distrust refuses every artifact, with cause, until SetVerifier: the
+// Plugin trust policy to follow is one this Node cannot use.
+func (s *Store) Distrust(cause error) { s.trust.Store(&trust{err: cause}) }
+
+// pass records that the artifact of digest d passed t.
+func (s *Store) pass(d revision.Digest, t *trust) {
+	s.passedMu.Lock()
+	defer s.passedMu.Unlock()
+	if len(s.passed) >= maxPassed {
+		clear(s.passed)
+	}
+	s.passed[d] = t
+}
+
+// passes reports whether the artifact of digest d passed the Plugin trust
+// policy in force.
+func (s *Store) passes(d revision.Digest) bool {
+	s.passedMu.Lock()
+	defer s.passedMu.Unlock()
+	t := s.passed[d]
+	return t != nil && t == s.trust.Load()
 }
 
 // Fetch returns the layers of the policy artifact ref names, in manifest
@@ -166,8 +255,42 @@ func (p Plugins) Fetch(ctx context.Context, image string, d revision.Digest) ([]
 	return layers[0].Data, nil
 }
 
+// Trusted implements pluginhost.Truster: nil when the Plugin artifact
+// image names, whose digest is d, passes the Plugin trust policy in force,
+// else what Fetch answers. The Plugin host asks before it uses a Plugin it
+// already loaded again, maybe under an earlier policy.
+func (p Plugins) Trusted(ctx context.Context, image string, d revision.Digest) error {
+	if p.s.passes(d) {
+		return nil
+	}
+	_, err := p.s.pull(ctx, image, d, pluginKind())
+	return err
+}
+
+// repository returns the repository the artifact r names is pulled from,
+// its own registry's or the relay's, and the function that ends the pull.
+func (s *Store) repository(r signing.Reference) (*signing.Repository, func(), error) {
+	if s.cfg.Relay == nil {
+		repo, err := signing.NewRepository(r, s.cfg.Registry)
+		return repo, func() {}, err
+	}
+	name, err := relayref.Repository(r.Registry, r.Repository)
+	if err != nil {
+		return nil, nil, err
+	}
+	t := s.cfg.Relay.Transport()
+	t.IdleConnTimeout = relayIdleTimeout
+	repo, err := signing.NewRepository(signing.Reference{Registry: s.cfg.Relay.Address, Repository: name},
+		signing.RegistryOptions{Transport: t, UserAgent: s.cfg.Registry.UserAgent, Clock: s.cfg.Registry.Clock})
+	if err != nil {
+		return nil, nil, err
+	}
+	return repo, t.CloseIdleConnections, nil
+}
+
 // pull returns the layers of the artifact of kind k that ref names, from
-// the cache or the registry; want, when set, is the digest ref must pin.
+// the cache, its registry or the relay; want, when set, is the digest ref
+// must pin.
 func (s *Store) pull(ctx context.Context, ref string, want revision.Digest, k kind) ([]signing.ArtifactLayer, error) {
 	r, err := signing.ParseReference(ref)
 	if err != nil {
@@ -179,19 +302,28 @@ func (s *Store) pull(ctx context.Context, ref string, want revision.Digest, k ki
 	case !want.IsZero() && r.Digest != want:
 		return nil, errcode.Wrap(k.code, fmt.Errorf("%s pins %s, not %s", ref, r.Digest, want))
 	}
-	if layers, ok := s.read(r.Digest, k); ok {
+	t := s.trust.Load()
+	if t.err != nil {
+		return nil, errcode.Wrap(cmp.Or(k.sigCode, k.code), fmt.Errorf("%s: %w", ref, t.err))
+	}
+	if layers, ok := s.read(t.verifier, r.Digest, k); ok {
+		s.pass(r.Digest, t)
 		return layers, nil
 	}
-	repo, err := signing.NewRepository(r, s.cfg.Registry)
+	repo, end, err := s.repository(r)
 	if err != nil {
 		return nil, errcode.Wrap(k.code, err)
 	}
+	defer end()
 	pulled, err := signing.PullArtifact(ctx, repo, signing.Descriptor{MediaType: signing.MediaTypeImageManifest, Digest: r.Digest},
 		signing.ArtifactOptions{
 			ArtifactLayout: k.layout, Code: k.code, SignatureCode: k.sigCode, SizeCode: k.sizeCode,
-			Verifier: s.cfg.Verifier, MaxBytes: k.maxBytes,
+			Verifier: t.verifier, MaxBytes: k.maxBytes,
 		})
 	if err != nil {
+		if _, coded := errcode.CodeOf(err); !coded && s.cfg.Relay != nil {
+			return nil, fmt.Errorf("through Ruralz Control's Plugin pull relay: %w", err)
+		}
 		return nil, err
 	}
 	if pulled.Unverified != nil {
@@ -199,14 +331,14 @@ func (s *Store) pull(ctx context.Context, ref string, want revision.Digest, k ki
 			"kind", k.name, "artifact", ref, catalog.KeyError, pulled.Unverified.Error())
 	}
 	s.write(ctx, pulled)
+	s.pass(r.Digest, t)
 	return pulled.Layers, nil
 }
 
 // read returns the cached artifact of kind k whose manifest is d when
-// every blob hashes to its digest, the layers fit k, and, under a
-// Verifier of mode enforce, a cached bundle still verifies; false is a
-// miss.
-func (s *Store) read(d revision.Digest, k kind) ([]signing.ArtifactLayer, bool) {
+// every blob hashes to its digest, the layers fit k, and, under a verifier
+// v of mode enforce, a cached bundle still verifies; false is a miss.
+func (s *Store) read(v *signing.SigstoreVerifier, d revision.Digest, k kind) ([]signing.ArtifactLayer, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	raw, ok := s.blob(d, signing.MaxArtifactBytes)
@@ -217,7 +349,7 @@ func (s *Store) read(d revision.Digest, k kind) ([]signing.ArtifactLayer, bool) 
 	if err != nil {
 		return nil, false
 	}
-	if v := s.cfg.Verifier; v != nil && v.Mode() == signing.ModeEnforce && !s.verified(v, d) {
+	if v != nil && v.Mode() == signing.ModeEnforce && !s.verified(v, d) {
 		return nil, false
 	}
 	out := make([]signing.ArtifactLayer, 0, len(descs))
@@ -354,13 +486,18 @@ func (s *Store) path(d revision.Digest) string {
 	return filepath.Join(s.dir, strings.TrimPrefix(d.String(), "sha256:"))
 }
 
-// Retain drops every cache entry no reference of refs keeps: the
-// manifests refs name, their layers, signature lists and bundles stay,
-// everything else is removed. The activation calls it with the Plugin
-// images and policy artifacts of the Revision it published, so the cache
-// holds what the active Revision, which file mode keeps as Last-Known-Good,
-// needs. Failures are logged; the cache is disposable.
+// Retain drops every cache entry no reference of refs or Config.Kept
+// keeps: the manifests they name, their layers, signature lists and
+// bundles stay, everything else is removed. The activation calls it with
+// the Plugin images and policy artifacts of the Revision it published;
+// Config.Kept adds those of the Revisions a restart boots meanwhile, so
+// neither a crash before the new Revision is written as Last-Known-Good
+// nor, in Control mode, a Last-Known-Good older than the active Revision
+// needs a pull. Failures are logged; the cache is disposable.
 func (s *Store) Retain(ctx context.Context, refs []string) {
+	if s.cfg.Kept != nil {
+		refs = append(slices.Clone(refs), s.cfg.Kept()...)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	keep := map[string]bool{}
@@ -390,6 +527,13 @@ func (s *Store) Retain(ctx context.Context, refs []string) {
 			}
 		}
 	}
+	s.passedMu.Lock()
+	for d := range s.passed {
+		if !keep[s.name(d)] {
+			delete(s.passed, d)
+		}
+	}
+	s.passedMu.Unlock()
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {

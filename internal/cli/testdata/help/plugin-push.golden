@@ -6,10 +6,12 @@ Builds the Plugin project DIR and publishes its module to REFERENCE, a
 repository and tag, as a signed Plugin artifact: the module as its one
 layer, and an ArtifactConfig of the Phases and Capabilities the module
 states, the project's configSchema and its PDK version. Signs with --key,
-else keyless, with the OIDC token of SIGSTORE_ID_TOKEN or GitHub Actions and
-the services of --signing-config, else of Sigstore's public-good instance,
-and verifies the signature under the plugins policy of the trust policy file
-before it uploads anything. Prints REFERENCE@sha256:<digest>.
+else keyless, with the OIDC token of SIGSTORE_ID_TOKEN, which GitLab CI's
+id_tokens sets, or of GitHub Actions, and the services of --signing-config,
+else of Sigstore's public-good instance, and verifies the signature under
+the plugins policy of the trust policy file before it uploads anything. The
+tag names the artifact once its signature is uploaded. Prints
+REFERENCE@sha256:<digest>.
 
 Arguments:
   REFERENCE  The repository and tag to publish to

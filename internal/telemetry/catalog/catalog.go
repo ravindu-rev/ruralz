@@ -65,6 +65,12 @@ const (
 	ClassUpstream
 	// ClassPolicy families fold per Policy.
 	ClassPolicy
+	// ClassPlugin families fold per Plugin.
+	ClassPlugin
+	// ClassNamed families of Ruralz Control start with a label that names
+	// one of its resources, a Cluster or an Environment: their label sets
+	// come and go with it and never fold.
+	ClassNamed
 )
 
 // Label is one label of a family.
@@ -143,6 +149,14 @@ const (
 	StateWritesDroppedTotal             = "ruralz_state_writes_dropped_total"
 	StateWriteQueueItems                = "ruralz_state_write_queue_items"
 	StateInflightCalls                  = "ruralz_state_inflight_calls"
+	PluginCallDurationSeconds           = "ruralz_plugin_call_duration_seconds"
+	PluginCallOverheadSeconds           = "ruralz_plugin_call_overhead_seconds"
+	PluginPoolWaitSeconds               = "ruralz_plugin_pool_wait_seconds"
+	PluginFailuresTotal                 = "ruralz_plugin_failures_total"
+	PluginPoolInstances                 = "ruralz_plugin_pool_instances"
+	PluginMemoryReservedBytes           = "ruralz_plugin_memory_reserved_bytes"
+	PluginGuestEventsTotal              = "ruralz_plugin_guest_events_total"
+	PluginGuestLogsTotal                = "ruralz_plugin_guest_logs_total"
 	ConfigRevisionInfo                  = "ruralz_config_revision_info"
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
@@ -153,6 +167,9 @@ const (
 	ConfigSecretRotationFailuresTotal   = "ruralz_config_secret_rotation_failures_total" //nolint:gosec // G101: a metric name, not a credential.
 	NodeDegradedInfo                    = "ruralz_node_degraded_info"
 	NodeBufferedBytes                   = "ruralz_node_buffered_bytes"
+	NodeRevocationMarkAgeSeconds        = "ruralz_node_revocation_mark_age_seconds"
+	NodeDetachedSeconds                 = "ruralz_node_detached_seconds"
+	NodeControlStreamReconnectsTotal    = "ruralz_node_control_stream_reconnects_total"
 	RuntimeGoroutines                   = "ruralz_runtime_goroutines"
 	RuntimeHeapBytes                    = "ruralz_runtime_heap_bytes"
 	RuntimeGCCyclesTotal                = "ruralz_runtime_gc_cycles_total"
@@ -220,6 +237,18 @@ func CacheRevalidationResults() []string { return []string{"refreshed", "ended",
 // no longer active; or was sent and ended without a response
 // (docs/architecture/09-traffic-management-and-resilience.md "Mirroring").
 func MirrorResults() []string { return []string{"sent", "dropped", "failed"} }
+
+// PluginInstanceStates returns the state values of
+// ruralz_plugin_pool_instances in label order: an instance waits for a
+// call, or serves one.
+func PluginInstanceStates() []string { return []string{"idle", "busy"} }
+
+// GuestLogResults returns the result values of
+// ruralz_plugin_guest_logs_total in label order: a guest log line was
+// written whole, written cut at the message limit, or dropped past the
+// call's or the Policy's limit
+// (docs/architecture/05-wasm-plugin-system.md "Default limits").
+func GuestLogResults() []string { return []string{"written", "truncated", "dropped"} }
 
 // LogSinks returns the sink values of ruralz_telemetry_logs_dropped_total
 // in label order: a log record reaches stdout and the OTLP log queue
@@ -297,6 +326,14 @@ func Families() []Family {
 		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []Label{{Name: "kind", Values: WriteKinds()}}, ClassListener, false},
 		{StateWriteQueueItems, Gauge, BoundsNone, "{items}", nil, ClassListener, false},
 		{StateInflightCalls, Gauge, BoundsNone, "{calls}", nil, ClassListener, false},
+		{PluginCallDurationSeconds, Histogram, BoundsFast, "s", []Label{pol, ph}, ClassPolicy, false},
+		{PluginCallOverheadSeconds, Histogram, BoundsFast, "s", []Label{pol, ph}, ClassPolicy, false},
+		{PluginPoolWaitSeconds, Histogram, BoundsFast, "s", []Label{pol}, ClassPolicy, false},
+		{PluginFailuresTotal, Counter, BoundsNone, "{failures}", []Label{pol, code}, ClassPolicy, false},
+		{PluginPoolInstances, Gauge, BoundsNone, "{instances}", []Label{pol, {Name: "state", Values: PluginInstanceStates()}}, ClassPolicy, false},
+		{PluginMemoryReservedBytes, Gauge, BoundsNone, "By", []Label{{Name: "plugin"}}, ClassPlugin, false},
+		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []Label{pol, {Name: "name"}}, ClassPolicy, false},
+		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []Label{pol, {Name: "result", Values: GuestLogResults()}}, ClassPolicy, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []Label{{Name: "revision"}, {Name: "role", Values: []string{"active", "lkg"}}}, ClassListener, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},
@@ -307,6 +344,9 @@ func Families() []Family {
 		{ConfigSecretRotationFailuresTotal, Counter, BoundsNone, "{failures}", []Label{{Name: "provider", Values: []string{"env", "file", "kubernetes", "vault"}}}, ClassListener, false},
 		{NodeDegradedInfo, Gauge, BoundsNone, "1", []Label{{Name: "reason", Values: ReasonNames()}}, ClassListener, false},
 		{NodeBufferedBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
+		{NodeRevocationMarkAgeSeconds, Gauge, BoundsNone, "s", nil, ClassListener, false},
+		{NodeDetachedSeconds, Gauge, BoundsNone, "s", nil, ClassListener, false},
+		{NodeControlStreamReconnectsTotal, Counter, BoundsNone, "{reconnects}", []Label{{Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{RuntimeGoroutines, Gauge, BoundsNone, "{goroutines}", nil, ClassListener, false},
 		{RuntimeHeapBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
 		{RuntimeGCCyclesTotal, Counter, BoundsNone, "{cycles}", nil, ClassListener, false},
@@ -337,7 +377,91 @@ const (
 	ControlAuthFailuresTotal         = "ruralz_control_auth_failures_total"
 	ControlAuditEventsTotal          = "ruralz_control_audit_events_total"
 	ControlAuditExportLagEntries     = "ruralz_control_audit_export_lag_entries"
+	ControlRetiredInfo               = "ruralz_control_retired_info"
+	ControlRelayRequestsTotal        = "ruralz_control_relay_requests_total"
+	ControlRelayFetchesTotal         = "ruralz_control_relay_fetches_total"
+	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
+	ControlRevocationEntries         = "ruralz_control_revocation_entries"
+	ControlRevokedKeysServed         = "ruralz_control_revoked_keys_served"
+	// GitOps and Rollouts.
+	ControlBuildFailuresTotal     = "ruralz_control_build_failures_total"
+	ControlGitFetchesTotal        = "ruralz_control_git_fetches_total"
+	ControlGitDivergenceSeconds   = "ruralz_control_git_divergence_seconds"
+	ControlRolloutsTotal          = "ruralz_control_rollouts_total"
+	ControlRolloutStateInfo       = "ruralz_control_rollout_state_info"
+	ControlRolloutDurationSeconds = "ruralz_control_rollout_duration_seconds"
+	ControlDriftNodes             = "ruralz_control_drift_nodes"
+	ControlQuarantinedNodes       = "ruralz_control_quarantined_nodes"
+	ControlClusterNodes           = "ruralz_control_cluster_nodes"
+	ControlSchemaSkewNodes        = "ruralz_control_schema_skew_nodes"
+	// The Control Stream.
+	ControlNacksTotal                      = "ruralz_control_nacks_total"
+	ControlEnrollmentsTotal                = "ruralz_control_enrollments_total"
+	ControlConnectedNodes                  = "ruralz_control_connected_nodes"
+	ControlStreamReconnectsTotal           = "ruralz_control_stream_reconnects_total"
+	ControlHeartbeatAggregatesDroppedTotal = "ruralz_control_heartbeat_aggregates_dropped_total"
 )
+
+// RelayKinds returns the kind values of the ruralz_control_relay_*
+// counters in label order: the objects the Plugin pull relay serves and
+// fetches (docs/architecture/04-control-plane-and-gitops.md "Plugin pull
+// relay").
+func RelayKinds() []string { return []string{"manifest", "blob", "referrers"} }
+
+// RelayRequestResults returns the result values of
+// ruralz_control_relay_requests_total in label order: the object was sent;
+// the Node, the name or the digest was refused; or the relay could not get
+// the object.
+func RelayRequestResults() []string { return []string{"served", "refused", "failed"} }
+
+// RelayFetchResults returns the result values of
+// ruralz_control_relay_fetches_total in label order: the registry sent the
+// object; holds none; refused the relay's credentials or is not in the
+// allowlist; could not answer; or sent content that is not what its digest
+// names or is past its limit.
+func RelayFetchResults() []string {
+	return []string{"fetched", "not_found", "denied", "unavailable", "invalid"}
+}
+
+// RolloutStates returns the state values of
+// ruralz_control_rollout_state_info in label order, the Rollout states of
+// foundation pack section 8.3. The last three are the states a Rollout
+// ends in, which ruralz_control_rollouts_total counts.
+func RolloutStates() []string {
+	return []string{"pending", "canary", "progressing", "paused", "complete", "rolled-back", "failed"}
+}
+
+// rolloutEndStates returns the states of RolloutStates a Rollout ends in.
+func rolloutEndStates() []string { return RolloutStates()[4:] }
+
+// RolloutStrategies returns the strategy values of
+// ruralz_control_rollout_duration_seconds in label order, those of
+// Cluster.spec.rollout.strategy.
+func RolloutStrategies() []string { return []string{"all-at-once", "canary"} }
+
+// RolloutSizeClasses returns the size_class values of
+// ruralz_control_rollout_duration_seconds in label order: a Rollout to at
+// most 100 Nodes, to at most 1,000 and to more.
+func RolloutSizeClasses() []string { return []string{"le100", "le1000", "gt1000"} }
+
+// NackKinds returns the kind values of ruralz_control_nacks_total in label
+// order: a NACK that reproduces from its Revision, and one that is retried.
+func NackKinds() []string { return []string{"deterministic", "transient"} }
+
+// DriftKinds returns the kind values of ruralz_control_drift_nodes in label
+// order (docs/architecture/04-control-plane-and-gitops.md "Drift
+// detection").
+func DriftKinds() []string { return []string{"laggard", "lkg", "tampering"} }
+
+// EnrollmentResults returns the result values of
+// ruralz_control_enrollments_total in label order: a certificate was
+// issued, an Enrollment was rejected, and a Node's identity was revoked.
+func EnrollmentResults() []string { return []string{"issued", "rejected", "revoked"} }
+
+// StreamAdmissions returns the result values of
+// ruralz_control_stream_reconnects_total in label order: a Control Stream
+// was accepted, or shed with a time to come back.
+func StreamAdmissions() []string { return []string{"accepted", "shed"} }
 
 // ControlOperations returns the operation registry of the REST API
 // (docs/architecture/04-control-plane-and-gitops.md "API summary"), the
@@ -349,8 +473,19 @@ func ControlOperations() []string {
 		"_unmatched", "openapi.get", "session.create", "session.delete",
 		"access.get", "access.users.create", "access.users.delete", "access.enroll", "access.bindings.create", "access.bindings.delete",
 		"access.tokens.create", "access.tokens.delete", "audit.list", "audit.verify", "audit.export",
-		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize",
+		"nodes.list", "nodes.get", "nodes.revoke", "enrollment-tokens.create",
+		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize", "control-store.confirm",
 		"backup.list", "backup.create", "backup.revocation-list",
+		"trust.get", "trust.rotate", "trust.anchor-sets.create", "trust.root-links.create",
+		"session.get", "replicas.health",
+		"revocations.list", "revocations.get", "revocations.create", "revocations.delete",
+		"access.signing-keys.create", "access.signing-keys.delete",
+		"environments.list", "environments.get", "clusters.list", "clusters.get",
+		"revisions.list", "revisions.get", "revisions.content", "revisions.diff", "revisions.resources.list", "revisions.resources.get",
+		"promotions.list", "promotions.get", "promotions.approve", "promotions.reject", "promotions.retry",
+		"rollouts.list", "rollouts.get", "rollouts.start", "rollouts.pause", "rollouts.resume", "rollouts.rollback", "rollouts.approve", "rollouts.reject",
+		"drift.list", "drift.act",
+		"revisions.push", "changes.files", "changes.file", "changes.validate", "changes.create", "hooks.git", "sources.list",
 	}
 }
 
@@ -361,7 +496,8 @@ func ControlAuditActions() []string {
 	return []string{
 		"session.created", "token.created", "session.failed", "session.revoked", "user.changed", "rbac.binding.changed",
 		"source.changed", "crd.changed", "revision.recorded", "revision.pushed", "revision.rejected", "revision.tombstoned",
-		"writeback.submitted", "rollout.changed", "node.token.issued", "node.enrolled", "node.revoked", "credential.revoked",
+		"writeback.submitted", "rollout.changed", "node.token.issued", "node.enrolled", "node.revoked", "node.quarantined",
+		"node.redelivered", "definition.changed", "credential.revoked", "control.confirmed",
 		"trust-policy.changed", "signature.failed", "control.backup.created", "control.restored", "control.config.applied",
 		"control.ca.created", "control.join-token.issued", "control.replica.joined", "control.replica.removed",
 		"control.leadership.transferred", "control.finalized", "sso.config.changed",
@@ -371,12 +507,20 @@ func ControlAuditActions() []string {
 // ControlLeaderFamilies returns the leader series (L) of ControlFamilies:
 // only the leader exports them, each term anew.
 func ControlLeaderFamilies() []string {
-	return []string{ControlAuditEventsTotal, ControlAuditExportLagEntries}
+	return []string{
+		ControlAuditEventsTotal, ControlAuditExportLagEntries, ControlBuildFailuresTotal, ControlGitDivergenceSeconds,
+		ControlGitFetchesTotal,
+		ControlRolloutsTotal, ControlRolloutStateInfo, ControlRolloutDurationSeconds, ControlDriftNodes,
+		ControlQuarantinedNodes, ControlClusterNodes, ControlSchemaSkewNodes, ControlNacksTotal, ControlEnrollmentsTotal,
+		ControlRevocationEntries, ControlRevokedKeysServed,
+	}
 }
 
 // ControlFamilies returns the families only ruralz-control exports, beside
 // ProcessFamilies.
 func ControlFamilies() []Family {
+	cluster := Label{Name: "cluster"}
+	code := Label{Name: "code", Code: true}
 	return []Family{
 		{ControlLeaderInfo, Gauge, BoundsNone, "1", nil, ClassListener, false},
 		{ControlLeaderContactAgeSeconds, Gauge, BoundsNone, "s", nil, ClassListener, false},
@@ -387,6 +531,27 @@ func ControlFamilies() []Family {
 		{ControlAuthFailuresTotal, Counter, BoundsNone, "{events}", nil, ClassListener, false},
 		{ControlAuditEventsTotal, Counter, BoundsNone, "{events}", []Label{{Name: "action", Values: ControlAuditActions()}, {Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{ControlAuditExportLagEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
+		{ControlRetiredInfo, Gauge, BoundsNone, "1", nil, ClassListener, false},
+		{ControlRelayRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayRequestResults()}}, ClassListener, false},
+		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
+		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
+		{ControlBuildFailuresTotal, Counter, BoundsNone, "{failures}", []Label{{Name: "environment"}, code}, ClassNamed, false},
+		{ControlGitFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
+		{ControlGitDivergenceSeconds, Gauge, BoundsNone, "s", []Label{cluster}, ClassNamed, false},
+		{ControlRolloutsTotal, Counter, BoundsNone, "{rollouts}", []Label{cluster, {Name: "state", Values: rolloutEndStates()}}, ClassNamed, false},
+		{ControlRolloutStateInfo, Gauge, BoundsNone, "1", []Label{cluster, {Name: "state", Values: RolloutStates()}}, ClassNamed, false},
+		{ControlRolloutDurationSeconds, Histogram, BoundsControl, "s", []Label{cluster, {Name: "strategy", Values: RolloutStrategies()}, {Name: "size_class", Values: RolloutSizeClasses()}}, ClassNamed, false},
+		{ControlDriftNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster, {Name: "kind", Values: DriftKinds()}}, ClassNamed, false},
+		{ControlQuarantinedNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
+		{ControlClusterNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
+		{ControlSchemaSkewNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
+		{ControlNacksTotal, Counter, BoundsNone, "{nacks}", []Label{cluster, {Name: "kind", Values: NackKinds()}, code}, ClassNamed, false},
+		{ControlEnrollmentsTotal, Counter, BoundsNone, "{enrollments}", []Label{{Name: "result", Values: EnrollmentResults()}}, ClassListener, false},
+		{ControlConnectedNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
+		{ControlStreamReconnectsTotal, Counter, BoundsNone, "{reconnects}", []Label{{Name: "result", Values: StreamAdmissions()}}, ClassListener, false},
+		{ControlHeartbeatAggregatesDroppedTotal, Counter, BoundsNone, "{aggregates}", nil, ClassListener, false},
+		{ControlRevocationEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
+		{ControlRevokedKeysServed, Gauge, BoundsNone, "{keys}", nil, ClassListener, false},
 	}
 }
 
@@ -454,10 +619,21 @@ const (
 	ReasonPluginPoolDegraded
 	ReasonPluginParkedBoundLow
 	ReasonPluginMemlimit
+	ReasonPluginCompilerMissing
 	// Artifact signing reasons (docs/adr/0017-artifact-signing.md).
 	ReasonRevisionSignatureOff
 	ReasonPluginSignatureOff
 	ReasonOCISequenceMarkInvalid
+	// Revocation reasons (docs/architecture/08-security-and-identity.md
+	// "Revocation").
+	ReasonRevocationSequenceGap
+	ReasonRevocationWriteFailed
+	ReasonRevocationFileStale
+	// Control mode reasons (docs/architecture/04-control-plane-and-gitops.md
+	// "Behavior during a Ruralz Control outage"; foundation pack section 8.8).
+	ReasonDetached
+	ReasonStateStoreMemoryMultiNode
+	ReasonNodeCountUnknown
 	NumReasons
 )
 
@@ -477,8 +653,9 @@ func ReasonNames() []string {
 		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
-		"plugin_parked_bound_low", "plugin_memlimit", "revision_signature_off", "plugin_signature_off",
-		"oci_sequence_mark_invalid",
+		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
+		"plugin_signature_off", "oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
+		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
 	}
 }
 
@@ -513,6 +690,10 @@ const (
 	SpanUpstreamPrefix = "ruralz.upstream."
 )
 
+// SpanRolloutBatch names the span of one batch of a Rollout: the spans of
+// Ruralz Control are outside the registered names.
+const SpanRolloutBatch = "rollout batch"
+
 // FilterSpanName returns "ruralz.filter.<policy>"; call it at snapshot
 // compile time only.
 func FilterSpanName(policy string) string { return SpanFilterPrefix + policy }
@@ -537,6 +718,27 @@ const (
 	AttrStateBatch    = "ruralz.state.batch"
 	AttrAttempt       = "ruralz.upstream.attempt"
 	AttrCompStep      = "ruralz.composition.step"
+
+	// Resource attributes of an enrolled Node, which the span of a batch of
+	// a Rollout has too.
+	AttrCluster     = "ruralz.cluster"
+	AttrEnvironment = "ruralz.environment"
+)
+
+// AttrNode is the span attribute key of a Control Stream RPC, beside
+// ruralz.cluster and ruralz.code: the node.id of the Node it served.
+const AttrNode = "ruralz.node"
+
+// AttrOperation is the span attribute key of a REST API request to Ruralz
+// Control: the name of its operation, of ControlOperations.
+const AttrOperation = "ruralz.operation"
+
+// Span attribute keys of a batch of a Rollout, beside ruralz.cluster,
+// ruralz.environment, ruralz.revision, ruralz.outcome and ruralz.code.
+const (
+	AttrRollout      = "ruralz.rollout"
+	AttrRolloutBatch = "ruralz.rollout.batch"
+	AttrRolloutNodes = "ruralz.rollout.nodes"
 )
 
 // Process log keys (snake_case; sloglint no-raw-keys).
@@ -571,6 +773,8 @@ const (
 	KeyTruncated    = "truncated"
 	KeyBytes        = "bytes"
 	KeyBound        = "bound"
+	KeyCluster      = "cluster"
+	KeySequence     = "sequence"
 	// Key custody of Ruralz Control: a key's ID, the root a root link
 	// follows, an anchor set's version and whether it opens a storeEpoch,
 	// an external key, a count of keys, and a key-encryption key's ID.
@@ -592,4 +796,10 @@ const (
 	KeySettings   = "settings"
 	KeyCredential = "credential"
 	KeyNotAfter   = "not_after"
+	// Git sources and Revision builds of Ruralz Control: an Environment, a
+	// repository's URL without credentials, a branch and a commit.
+	KeyEnvironment = "environment"
+	KeyRepository  = "repository"
+	KeyBranch      = "branch"
+	KeyCommit      = "commit"
 )

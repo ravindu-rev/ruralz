@@ -180,6 +180,8 @@ func waitOutput(t *testing.T, p *proc.Process, expr string) []string {
 // test, so a test checks the teardown's leak scan and failure evidence.
 type recordingTB struct {
 	testing.TB
+	// start is a clock reading that a test keeps for its cleanups.
+	start  time.Time
 	mu     sync.Mutex
 	errors []string
 }

@@ -182,7 +182,6 @@ type mark struct {
 type Sink struct {
 	out          io.Writer
 	level        slog.Level
-	nodeID       string
 	clock        clock.Clock
 	traceContext func(context.Context) ([16]byte, [8]byte, bool)
 	replace      func([]string, slog.Attr) slog.Attr
@@ -193,6 +192,7 @@ type Sink struct {
 	q        chan *entry
 	bytes    atomic.Int64
 	pool     sync.Pool
+	nodeID   atomic.Pointer[string]
 	revision atomic.Pointer[string]
 	creds    atomic.Pointer[credSet]
 	bridge   atomic.Pointer[bridgeBox]
@@ -233,7 +233,6 @@ func New(o Options) (*Sink, error) {
 	s := &Sink{
 		out:          o.Stdout,
 		level:        o.Level,
-		nodeID:       o.NodeID,
 		clock:        o.Clock,
 		traceContext: o.TraceContext,
 		replace:      o.ReplaceAttr,
@@ -257,6 +256,7 @@ func New(o Options) (*Sink, error) {
 	s.q = make(chan *entry, records)
 	s.pool.New = func() any { return new(entry) }
 	s.creds.Store(newCredSet(nil))
+	s.SetNodeID(o.NodeID)
 	s.batch = make([]byte, 0, s.batchMax+s.batchMax/4)
 	return s, nil
 }
@@ -282,6 +282,10 @@ func (s *Sink) Logger(component string) *slog.Logger { return slog.New(s.Handler
 func (s *Sink) ErrorLog(component string) slog.Handler {
 	return RateLimit(s.Handler(component), s.clock, ErrorLogRate)
 }
+
+// SetNodeID sets the ULID written as node_id on every record encoded from
+// now on, once a Node enrolls under another node.id; empty omits it.
+func (s *Sink) SetNodeID(id string) { s.nodeID.Store(&id) }
 
 // SetRevision sets the active Revision display ("rev-<12 hex>") written
 // as revision on later records; empty removes it.

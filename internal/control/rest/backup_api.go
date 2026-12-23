@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -17,16 +18,31 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
+// backupResource is the backups and Node revocation lists.
+func backupResource() resource {
+	return resource{
+		operations: []Operation{
+			{Name: "backup.list", Method: http.MethodGet, Path: "/api/v1/backup", Role: access.RoleAdmin},
+			{Name: "backup.create", Method: http.MethodPost, Path: "/api/v1/backup", Role: access.RoleAdmin, Placing: Leader},
+			{Name: "backup.revocation-list", Method: http.MethodGet, Path: "/api/v1/backup/revocation-list", Role: access.RoleAdmin, Placing: Leader},
+		},
+		handlers: func(s *Server) map[string]handler {
+			return map[string]handler{"backup.list": s.listBackups, "backup.create": s.createBackup, "backup.revocation-list": s.getRevocationList}
+		},
+	}
+}
+
 // HeaderBackupID names a streamed backup.
 const HeaderBackupID = "X-Ruralz-Backup-Id"
 
-// backupList is the recorded backups, newest first.
-type backupList struct {
+// backupPage is a page of the recorded backups, newest first.
+type backupPage struct {
 	Backups []backup.Record `json:"backups"`
+	Next    string          `json:"next,omitempty"`
 }
 
 // listBackups lists the recorded backups.
-func (s *Server) listBackups(w http.ResponseWriter, _ *request) error {
+func (s *Server) listBackups(w http.ResponseWriter, req *request) error {
 	b, err := s.backups()
 	if err != nil {
 		return err
@@ -35,10 +51,11 @@ func (s *Server) listBackups(w http.ResponseWriter, _ *request) error {
 	if err != nil {
 		return err
 	}
-	if recs == nil {
-		recs = []backup.Record{}
+	page, next, err := paged(req.r, recs, true, func(r backup.Record) string { return r.ID })
+	if err != nil {
+		return err
 	}
-	return writeJSON(w, http.StatusOK, backupList{Backups: recs})
+	return writeJSON(w, http.StatusOK, backupPage{Backups: page, Next: next})
 }
 
 // createBackup streams a new backup. What it needs is checked before the
@@ -60,6 +77,10 @@ func (s *Server) createBackup(w http.ResponseWriter, req *request) error {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "ruralz-control-"+h.ID+".bak"))
 	w.Header().Set(HeaderBackupID, h.ID)
 	w.WriteHeader(http.StatusOK)
+	// The status goes out before anything can fail, so the client, and the
+	// follower forwarding to it, meets a failure as an answer broken off
+	// and never as a replica that did not answer.
+	_ = http.NewResponseController(w).Flush()
 	actor := req.principal.Actor()
 	entry := func(rec backup.Record) ([]byte, error) {
 		return audit.Entry{
@@ -72,7 +93,7 @@ func (s *Server) createBackup(w http.ResponseWriter, req *request) error {
 		if e, eerr := s.entry(req, audit.ActionBackupCreated, "backup "+h.ID, audit.ResultFailure); eerr == nil {
 			_, _ = s.o.Store.Propose(context.WithoutCancel(req.r.Context()), controlstore.Proposal{Ops: []controlstore.Op{controlstore.AppendAudit{Entries: [][]byte{e}}}})
 		}
-		panic(http.ErrAbortHandler)
+		abort(w, err)
 	}
 	return nil
 }

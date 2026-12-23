@@ -151,9 +151,11 @@ type Registry struct {
 	limits  Limits
 	codes   []string
 	codeSet map[string]struct{}
-	logger  *slog.Logger
-	scope   string
-	start   time.Time
+	// pluginCodes are the codes a Plugin call can fail with.
+	pluginCodes []string
+	logger      *slog.Logger
+	scope       string
+	start       time.Time
 
 	fams   []*family
 	byName map[string]*family
@@ -179,7 +181,10 @@ type Registry struct {
 	// funcs are gauge functions read at collection, by family and label
 	// set; replaced copy-on-write (guarded by mu).
 	funcs map[funcKey]func() int64
-	rev   [2]revisionInfo
+	// before are the functions of OnCollect; replaced copy-on-write
+	// (guarded by mu).
+	before []func()
+	rev    [2]revisionInfo
 	// infos are the layoutInfo series by family index (guarded by mu).
 	infos map[int]infoSeries
 
@@ -260,6 +265,7 @@ func New(o Options) (*Registry, error) {
 		for _, c := range r.codes {
 			r.codeSet[c] = struct{}{}
 		}
+		r.pluginCodes = pluginCodesOf(r.codes)
 	}
 	r.start = r.clk.Now()
 	r.lastCollect = r.start
@@ -283,7 +289,7 @@ func New(o Options) (*Registry, error) {
 	}
 	for _, name := range o.LeaderOnly {
 		f := r.byName[name]
-		if f == nil || f.role != roleNode || len(f.fixed) != 1 {
+		if f == nil || (f.layout != layoutNamed && (f.role != roleNode || len(f.fixed) != 1)) {
 			return nil, fmt.Errorf("%w: leader-only %s is not a Node-wide family", errCatalog, name)
 		}
 		f.hidden = true
@@ -348,10 +354,10 @@ func (r *Registry) buildNode() error {
 			continue
 		}
 		switch f.layout {
-		case layoutRevisionInfo, layoutInfo, layoutComputed:
+		case layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 			continue
 		case layoutValues, layoutResultCode, layoutCode:
-		case layoutStatus, layoutListenerRequests, layoutAttempts:
+		case layoutStatus, layoutListenerRequests, layoutAttempts, layoutEvents:
 			return fmt.Errorf("%w: Node-wide %s has a resource layout", errCatalog, f.cat.Name)
 		}
 		striped := f.cat.Striped && r.stripes > 1
@@ -384,7 +390,7 @@ func (r *Registry) buildNode() error {
 	// The Node-wide gauges carry no labels: each is one series.
 	gauge := func(name string) emit.Gauge { return r.nodeGroup(name).shared.gauge(0) }
 	hist := func(name string, i int) emit.Histogram { return r.nodeGroup(name).shared.hist(i) }
-	n.NodeResponses = &codeH{t: r.nodeGroup(catalog.HTTPNodeResponsesTotal).code.table}
+	n.NodeResponses = r.nodeGroup(catalog.HTTPNodeResponsesTotal).shared.codes()
 	n.GatewayDurationSkipped = counter(catalog.HTTPGatewayDurationSkippedTotal, 0)
 	n.BufferedBytes = gauge(catalog.NodeBufferedBytes)
 	n.TapEventsDropped = counter(catalog.TapEventsDroppedTotal, 0)
@@ -405,7 +411,9 @@ func (r *Registry) buildNode() error {
 	n.State.InFlight = gauge(catalog.StateInflightCalls)
 	act := r.nodeGroup(catalog.ConfigActivationsTotal)
 	n.Config.Activated = act.shared.counter(0)
-	n.Config.Rejected = &codeH{t: act.code.table}
+	rejected := &codeH{}
+	rejected.retarget(act)
+	n.Config.Rejected = rejected
 	n.Config.RetiredSnapshots = gauge(catalog.ConfigRetiredSnapshots)
 	n.Config.EngineMemory = gauge(catalog.ConfigEngineMemoryBytes)
 	n.Config.EngineEntities = gauge(catalog.ConfigEngineEntities)
@@ -547,7 +555,8 @@ func (r *Registry) Gauge(name string, values ...string) (emit.Gauge, error) {
 // Lead starts a leadership term of the leader-only families names
 // (docs/architecture/10-observability.md "Control plane observability"):
 // each is exported again, its series anew at 0 with the term's start
-// time, and the handles already returned record into them.
+// time, and the handles already returned record into them. A named family
+// starts the term without a label set.
 func (r *Registry) Lead(names ...string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -556,6 +565,10 @@ func (r *Registry) Lead(names ...string) error {
 		f, err := r.leaderFamily(name)
 		if err != nil {
 			return err
+		}
+		if f.layout == layoutNamed {
+			f.named, f.hidden = nil, false
+			continue
 		}
 		old := f.fixed[0]
 		g := r.newGroup(f, groupSpec{key: old.key, striped: old.striped, start: now})
@@ -584,14 +597,14 @@ func (r *Registry) Unlead(names ...string) error {
 	return nil
 }
 
-// leaderFamily resolves a Node-wide family for Lead and Unlead; r.mu is
-// held.
+// leaderFamily resolves a Node-wide or a named family for Lead and Unlead;
+// r.mu is held.
 func (r *Registry) leaderFamily(name string) (*family, error) {
 	f := r.byName[name]
 	if f == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownFamily, name)
 	}
-	if f.role != roleNode || len(f.fixed) != 1 || f.layout != layoutValues {
+	if f.layout != layoutNamed && (f.role != roleNode || len(f.fixed) != 1 || f.layout != layoutValues) {
 		return nil, fmt.Errorf("%w: %s", ErrNotNodeFamily, name)
 	}
 	return f, nil
@@ -643,6 +656,23 @@ func (r *Registry) SetInfo(name string, values ...string) error {
 	}
 	r.infos[f.idx] = infoSeries{attrs: set, start: r.clk.Now()}
 	return nil
+}
+
+// OnCollect makes every collection call f first, on the collecting
+// goroutine: a component whose gauges show what it holds now, such as the
+// Plugin host's pools, sets them there. f must be fast, must not block and
+// must not collect.
+func (r *Registry) OnCollect(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.before = append(slices.Clone(r.before), f)
+}
+
+// beforeCollect returns the functions of OnCollect.
+func (r *Registry) beforeCollect() []func() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.before
 }
 
 // GaugeFunc makes one label set of a Node-wide gauge family read f at

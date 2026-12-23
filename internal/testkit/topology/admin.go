@@ -56,28 +56,28 @@ func (t *Topology) adminClient() *http.Client {
 	return t.admin
 }
 
-// Admin GETs path on the Node's admin port with the operator token. The
+// Admin GETs path on the server's admin port with the operator token. The
 // body is captured for the leak scan, except /debug/pprof/ profiles.
-func (n *Node) Admin(ctx context.Context, path string) (AdminResponse, error) {
-	return n.AdminAs(ctx, path, Operator)
+func (s *server) Admin(ctx context.Context, path string) (AdminResponse, error) {
+	return s.AdminAs(ctx, path, Operator)
 }
 
-// AdminAs GETs path on the Node's admin port presenting cred.
-func (n *Node) AdminAs(ctx context.Context, path string, cred Credential) (AdminResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.AdminURL()+path, nil)
+// AdminAs GETs path on the server's admin port presenting cred.
+func (s *server) AdminAs(ctx context.Context, path string, cred Credential) (AdminResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.AdminURL()+path, nil)
 	if err != nil {
 		return AdminResponse{}, fmt.Errorf("topology: %w", err)
 	}
 	switch cred {
 	case Operator:
-		req.Header.Set("Authorization", "Bearer "+n.operatorToken)
+		req.Header.Set("Authorization", "Bearer "+s.operatorToken)
 	case Metrics:
-		req.Header.Set("Authorization", "Bearer "+n.metricsToken)
+		req.Header.Set("Authorization", "Bearer "+s.metricsToken)
 	default:
 	}
-	resp, err := n.t.adminClient().Do(req)
+	resp, err := s.t.adminClient().Do(req)
 	if err != nil {
-		return AdminResponse{}, fmt.Errorf("topology: %s admin %s: %w", n.name, path, err)
+		return AdminResponse{}, fmt.Errorf("topology: %s admin %s: %w", s.name, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAdminBody+1))
@@ -85,34 +85,34 @@ func (n *Node) AdminAs(ctx context.Context, path string, cred Credential) (Admin
 		err = fmt.Errorf("body above %d bytes", maxAdminBody)
 	}
 	if err != nil {
-		return AdminResponse{}, fmt.Errorf("topology: %s admin %s: %w", n.name, path, err)
+		return AdminResponse{}, fmt.Errorf("topology: %s admin %s: %w", s.name, path, err)
 	}
 	if !strings.HasPrefix(path, "/debug/pprof/") {
-		if err := n.t.captures.add("admin-"+n.name, body); err != nil {
+		if err := s.t.captures.add("admin-"+s.name, body); err != nil {
 			return AdminResponse{}, err
 		}
 	}
 	return AdminResponse{Status: resp.StatusCode, Header: resp.Header, Body: body}, nil
 }
 
-// Readyz returns the Node's /readyz document and status.
-func (n *Node) Readyz(ctx context.Context) (adminapi.Readyz, int, error) {
-	resp, err := n.AdminAs(ctx, "/readyz", Anonymous)
+// Readyz returns the server's /readyz document and status.
+func (s *server) Readyz(ctx context.Context) (adminapi.Readyz, int, error) {
+	resp, err := s.AdminAs(ctx, "/readyz", Anonymous)
 	if err != nil {
 		return adminapi.Readyz{}, 0, err
 	}
 	var doc adminapi.Readyz
 	if err := json.Unmarshal(resp.Body, &doc); err != nil {
-		return adminapi.Readyz{}, resp.Status, fmt.Errorf("topology: %s /readyz body %q: %w", n.name, resp.Body, err)
+		return adminapi.Readyz{}, resp.Status, fmt.Errorf("topology: %s /readyz body %q: %w", s.name, resp.Body, err)
 	}
 	return doc, resp.Status, nil
 }
 
 // WaitReady waits, within Config.ReadyTimeout of real time, until the
-// Node's /readyz answers 200, as ruralz dev run --ready-timeout does; a
-// Node whose process exits first fails at once.
-func (n *Node) WaitReady(ctx context.Context) error {
-	return n.waitReadyz(ctx, "ready", func(_ adminapi.Readyz, status int) bool {
+// server's /readyz answers 200, as ruralz dev run --ready-timeout does; one
+// whose process exits first fails at once.
+func (s *server) WaitReady(ctx context.Context) error {
+	return s.waitReadyz(ctx, "ready", func(_ adminapi.Readyz, status int) bool {
 		return status == http.StatusOK
 	})
 }
@@ -128,16 +128,16 @@ func (n *Node) WaitRevision(ctx context.Context, testDigest string) error {
 }
 
 // waitReadyz polls /readyz until done holds.
-func (n *Node) waitReadyz(ctx context.Context, what string, done func(adminapi.Readyz, int) bool) error {
-	p := n.Process()
+func (s *server) waitReadyz(ctx context.Context, what string, done func(adminapi.Readyz, int) bool) error {
+	p := s.Process()
 	if p == nil {
 		return ErrNotRunning
 	}
-	ctx, cancel := context.WithTimeout(ctx, n.t.cfg.ReadyTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.t.cfg.ReadyTimeout)
 	defer cancel()
 	last := "no answer"
 	for {
-		doc, status, err := n.Readyz(ctx)
+		doc, status, err := s.Readyz(ctx)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			// The wait's own end cut this poll off; the last answer is
@@ -151,9 +151,9 @@ func (n *Node) waitReadyz(ctx context.Context, what string, done func(adminapi.R
 		}
 		select {
 		case <-p.Done():
-			return fmt.Errorf("topology: %s exited (%v) before it was %s; last /readyz: %s%s", n.name, p.State(), what, last, outputTail(p))
+			return fmt.Errorf("topology: %s exited (%v) before it was %s; last /readyz: %s%s", s.name, p.State(), what, last, outputTail(p))
 		case <-ctx.Done():
-			return fmt.Errorf("topology: %s not %s within %v; last /readyz: %s", n.name, what, n.t.cfg.ReadyTimeout, last)
+			return fmt.Errorf("topology: %s not %s within %v; last /readyz: %s", s.name, what, s.t.cfg.ReadyTimeout, last)
 		case <-time.After(PollInterval):
 		}
 	}

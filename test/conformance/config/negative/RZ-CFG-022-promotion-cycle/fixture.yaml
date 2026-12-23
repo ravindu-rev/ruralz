@@ -1,4 +1,4 @@
 code: RZ-CFG-022
 stage: C
-binaries: [ruralz]
+binaries: [ruralz, ruralz-control]
 source: environments

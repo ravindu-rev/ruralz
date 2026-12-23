@@ -88,6 +88,25 @@ func TestStudyCompileChecksContextPerFunctionWithTwoWorkers(t *testing.T) {
 	}
 }
 
+// TestStudyCompileInAClosedCachePanics: a compile that ends after its cache
+// closed panics where it runs, so the cache of a compile nobody waits for any
+// more stays open until it ended.
+func TestStudyCompileInAClosedCachePanics(t *testing.T) {
+	cache := wazero.NewCompilationCache()
+	rt := wazero.NewRuntimeWithConfig(t.Context(), studyConfig(cache))
+	defer func() { _ = rt.Close(context.Background()) }()
+	if err := cache.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("CompileModule in a closed cache did not panic")
+		}
+	}()
+	_, err := rt.CompileModule(t.Context(), manyFunctions(1, 7))
+	t.Logf("CompileModule in a closed cache = %v", err)
+}
+
 // TestStudyGuestLoopDoesNotHoldGarbageCollection: under
 // WithCloseOnContextDone, compiled loops leave native code at every loop
 // header to check the module's exit code in Go, so a garbage collection

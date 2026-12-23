@@ -10,3 +10,5 @@ internal/tool/repocheck/ enterpriseedition # The scan defines and tests its own 
 internal/tool/repocheck/ enterpriseonly # The scan defines and tests its own denylist.
 internal/tool/repocheck/ revington.co # The scan defines and tests its own denylist.
 internal/tool/depgate/ licensefile # The license gate (G2) reads the license files of dependencies.
+sdk/go/NOTICE revington.co # The repository NOTICE, which the published Go PDK carries.
+sdk/rust/NOTICE revington.co # The repository NOTICE, which the published Rust PDK carries.

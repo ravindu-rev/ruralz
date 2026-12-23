@@ -10,16 +10,18 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// TestPromtoolRules checks that the generated rules pass
+// TestPromtoolRules checks that both generated rule files pass
 // "promtool check rules" (every expression parses with the Prometheus PromQL
-// parser) and "promtool test rules" with testdata/ruralz.rules.test.yaml,
-// which pre-creates every degraded reason at 0 and holds series that already
-// count an event at the first scrape. Every dashboard panel expression must
+// parser) and "promtool test rules" with their test files under testdata,
+// which pre-create every alerted enumeration label set at 0 and hold series
+// that already count an event at the first scrape. Every dashboard panel
+// expression must
 // parse too: each becomes a recording rule of a scratch rule file.
 // `make integration` puts the pinned promtool of bin/ on PATH; without it
 // the test is skipped.
@@ -28,33 +30,25 @@ func TestPromtoolRules(t *testing.T) {
 	if err != nil {
 		t.Skip("promtool is not installed (make tools installs the pinned release into bin/)")
 	}
-	files, err := generate()
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
-	for _, f := range files {
-		if f.path == rulesFile {
-			if err := os.WriteFile(filepath.Join(dir, filepath.Base(rulesFile)), f.data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+	runs := [][]string{{"check", "rules", "dashboards.rules.yaml"}}
+	for _, f := range ruleFiles() {
+		tests, err := os.ReadFile(filepath.Join("testdata", testFile(f.path)))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	tests, err := os.ReadFile(filepath.Join("testdata", "ruralz.rules.test.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "ruralz.rules.test.yaml"), tests, 0o600); err != nil { //nolint:gosec // G703: a fixed name under t.TempDir.
-		t.Fatal(err)
+		if err := os.WriteFile(filepath.Join(dir, path.Base(f.path)), renderRules(f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, testFile(f.path)), tests, 0o600); err != nil { //nolint:gosec // G703: a fixed name under t.TempDir.
+			t.Fatal(err)
+		}
+		runs = append(runs, []string{"check", "rules", path.Base(f.path)}, []string{"test", "rules", testFile(f.path)})
 	}
 	if err := os.WriteFile(filepath.Join(dir, "dashboards.rules.yaml"), dashboardRecordingRules(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
-		{"check", "rules", filepath.Base(rulesFile)},
-		{"test", "rules", "ruralz.rules.test.yaml"},
-		{"check", "rules", "dashboards.rules.yaml"},
-	} {
+	for _, args := range runs {
 		cmd := exec.CommandContext(t.Context(), promtool, args...) //nolint:gosec // G204: promtool from PATH with fixed arguments.
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()

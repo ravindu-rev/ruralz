@@ -1,0 +1,13 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# File mode: Nodes that pull signed Revisions from an OCI registry, read two
+# Secrets with provider: kubernetes and discover the Upstreams of two
+# namespaces.
+control:
+  enabled: false
+nodes:
+  config: oci://registry.shop.example/shop/bundle:prod
+  rbac:
+    discoveryNamespaces: [shop, payments]
+    secretNames: [oidc-client, partner.keys]

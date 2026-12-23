@@ -192,6 +192,9 @@ func analyze(t target, pkgs []goPackage, read dirReader) (analysis, error) {
 			if t.binary == "ruralz" && denied(mod.Path, awsModules()) {
 				add(mod.Path, "ruralz never links the AWS SDK: the offline Policy checks it links import no module the CLI does not link (Dependency graph)")
 			}
+			if t.binary == chartHelper && denied(mod.Path, chartHelperModules()) {
+				add(mod.Path, "the Helm chart's helper links no Raft, jwx or AWS SDK: it opens no Control Store and runs neither a Filter nor a signer (Dependency graph)")
+			}
 			if t.binary != "ruralzd" && denied(mod.Path, gatewayOnlyModules()) {
 				add(mod.Path, "only ruralzd links the MaxMind DB reader: the authz.geoip Filter runs on Nodes alone, and its offline check imports no reader (Library catalog)")
 			}
@@ -492,10 +495,16 @@ type options struct {
 	// notices, when set, is the directory that receives each artifact's
 	// THIRD_PARTY_LICENSES and NOTICE once every gate passes.
 	notices string
+	// check, when set, is the PDK's package directory, whose committed
+	// NOTICE and THIRD_PARTY_LICENSES must be what -notices would write.
+	check string
 	// cargo, when set, names the `cargo metadata --format-version 1`
 	// output of a Rust PDK, "-" for standard input; the run gates that PDK
 	// instead of the Go binaries.
 	cargo string
+	// gomod, when set, is the directory of a Go PDK's module; the run gates
+	// that PDK instead of the Go binaries.
+	gomod string
 	// pnpm, when set, names the `pnpm licenses list --prod --json` output
 	// of Ruralz Console, "-" for standard input; the run gates its
 	// packages too, and ruralz-control, which embeds the Console, lists
@@ -503,9 +512,10 @@ type options struct {
 	pnpm string
 	// stdin is the standard input "-" reads.
 	stdin io.Reader
-	// list and std run the go command; tests replace them.
-	list func(ctx context.Context, dir string, t target) ([]goPackage, error)
-	std  func(ctx context.Context, dir string) (standardLibrary, error)
+	// list, listModule and std run the go command; tests replace them.
+	list       func(ctx context.Context, dir string, t target) ([]goPackage, error)
+	listModule func(ctx context.Context, dir string) ([]goPackage, error)
+	std        func(ctx context.Context, dir string) (standardLibrary, error)
 }
 
 // goGatesLine is the line a run prints when every Go gate passes.
@@ -516,6 +526,9 @@ const goGatesLine = "depgate: G2, G3, the Raft, jwx, AWS SDK and MaxMind DB read
 func run(ctx context.Context, o options) (findings, summary []string, err error) {
 	if o.cargo != "" {
 		return runCargo(o)
+	}
+	if o.gomod != "" {
+		return runGoModule(ctx, o)
 	}
 	if o.list == nil {
 		o.list = goList
@@ -543,10 +556,8 @@ func run(ctx context.Context, o options) (findings, summary []string, err error)
 		all = append(all, a.findings...)
 		results[t] = a
 	}
-	slices.Sort(all)
-	all = slices.Compact(all)
 	if len(all) > 0 {
-		return all, nil, nil
+		return sortedUnique(all), nil, nil
 	}
 	summary = []string{goGatesLine}
 	if o.pnpm != "" {
@@ -588,8 +599,15 @@ func readConsole(o options) (consoleResult, error) {
 	return analyzeConsole(entries, pol, readLegal, os.ReadFile)
 }
 
+// sortedUnique returns the findings in order, each once.
+func sortedUnique(findings []string) []string {
+	slices.Sort(findings)
+	return slices.Compact(findings)
+}
+
 // runCargo applies G2 to the crates a Rust PDK ships and, when asked and
-// the gate passed, writes the PDK package's notices.
+// the gate passed, writes the PDK package's notices or compares the
+// committed ones.
 func runCargo(o options) (findings, summary []string, err error) {
 	in, err := openInput(o.cargo, o.stdin)
 	if err != nil {
@@ -609,19 +627,40 @@ func runCargo(o options) (findings, summary []string, err error) {
 		return nil, nil, err
 	}
 	if len(res.findings) > 0 {
-		slices.Sort(res.findings)
-		return slices.Compact(res.findings), nil, nil
+		return sortedUnique(res.findings), nil, nil
 	}
-	summary = []string{fmt.Sprintf("depgate: G2 passes over the %d crates %s ships", len(res.crates), res.title)}
-	if o.notices == "" {
+	return finishPackage(o, res.title, fmt.Sprintf("depgate: G2 passes over the %d crates %s ships", len(res.crates), res.title),
+		func(notice string) packageNotices {
+			return packageNotices{thirdParty: renderCrateThirdParty(res), notice: renderCrateNotice(res, notice)}
+		})
+}
+
+// finishPackage ends a run over a PDK whose gates passed: it writes the
+// notices of the PDK's package with -notices, compares the ones committed
+// in its directory with -check, and returns the lines to print, passed
+// first.
+func finishPackage(o options, title, passed string, render func(notice string) packageNotices) (findings, summary []string, err error) {
+	summary = []string{passed}
+	if o.notices == "" && o.check == "" {
 		return nil, summary, nil
 	}
 	notice, err := os.ReadFile(filepath.Join(o.dir, "NOTICE"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading the repository NOTICE: %w", err)
 	}
-	if err := writeCrateNotices(o.notices, res, string(notice)); err != nil {
+	rendered := render(string(notice))
+	if o.check != "" {
+		stale, err := rendered.check(o.check)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(stale) > 0 {
+			return stale, nil, nil
+		}
+		return nil, append(summary, fmt.Sprintf("depgate: the committed THIRD_PARTY_LICENSES and NOTICE of %s in %s are current", title, o.check)), nil
+	}
+	if err := rendered.write(o.notices); err != nil {
 		return nil, nil, err
 	}
-	return nil, append(summary, fmt.Sprintf("depgate: wrote THIRD_PARTY_LICENSES and NOTICE of %s under %s", res.title, o.notices)), nil
+	return nil, append(summary, fmt.Sprintf("depgate: wrote THIRD_PARTY_LICENSES and NOTICE of %s under %s", title, o.notices)), nil
 }

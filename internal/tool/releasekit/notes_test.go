@@ -131,21 +131,38 @@ func TestEscapeMarkdown(t *testing.T) {
 	}
 }
 
-// sampleIndex and sampleManifests are the image digests of the sample
-// notes.
-const sampleIndex = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+// sampleIndex and sampleControlIndex are the index digests of the sample
+// notes' images, and sampleChartDigest the digest of their chart.
+const (
+	sampleIndex        = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	sampleControlIndex = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	sampleChartDigest  = "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+)
+
+func sampleChart(version string) chartInfo {
+	c := chartPlan(version)
+	c.Digest = sampleChartDigest
+	return c
+}
 
 func sampleImages(version string) []imagePlan {
-	return []imagePlan{images(version)[0].withDigests(sampleIndex, []platformManifest{
-		{Platform: "linux/amd64", Digest: "sha256:" + strings.Repeat("b", 64)},
-		{Platform: "linux/arm64", Digest: "sha256:" + strings.Repeat("c", 64)},
-	})}
+	plans := images(version)
+	for i, digests := range [][3]string{
+		{sampleIndex, "b", "c"}, {sampleControlIndex, "e", "f"},
+	} {
+		plans[i] = plans[i].withDigests(digests[0], []platformManifest{
+			{Platform: "linux/amd64", Digest: "sha256:" + strings.Repeat(digests[1], 64)},
+			{Platform: "linux/arm64", Digest: "sha256:" + strings.Repeat(digests[2], 64)},
+		})
+	}
+	return plans
 }
 
 func sampleNotes(version string) notesInput {
 	return notesInput{
 		Version: version, Commit: fixtureCommit, From: "v0.0.9",
-		Archives: artifacts(), Images: sampleImages(version),
+		Archives: artifacts(), Files: fileAssets(), Images: sampleImages(version), Chart: sampleChart(version),
+		PDKs:     []string{"Go `github.com/ravindu-rev/ruralz/sdk/go` v1.2.0", "Rust `ruralz-pdk` 1.1.0"},
 		Features: []noteItem{{Scope: "cli", Text: "add the version command", Hash: fixtureCommit}},
 		Schema:   []string{"`ruralz/v1alpha1`: no schema changes."},
 	}
@@ -155,10 +172,16 @@ func sampleNotes(version string) notesInput {
 // nothing after the verification steps, which name the signer, the release
 // run on main, and the oldest cosign releases it accepts.
 func TestRenderNotes(t *testing.T) {
-	got := renderNotes(sampleNotes("0.1.0"))
+	in := sampleNotes("0.1.0")
+	card, findings := parseScorecard([]byte(fixtureScorecard(t)))
+	if len(findings) > 0 {
+		t.Fatal(findings)
+	}
+	in.Scorecard = &card
+	got := renderNotes(in)
 	headings := []string{
 		"# Ruralz 0.1.0\n", "## Artifacts", "## Features", "## Fixes", "## Performance", "## Dependency updates",
-		"## Deprecations", "## Upgrade notes", "## Schema, Plugin ABI and Control Stream", "## Verification",
+		"## Deprecations", "## Upgrade notes", "## Schema, Plugin ABI and Control Stream", "## OpenSSF Scorecard", "## Verification",
 	}
 	last := -1
 	for _, h := range headings {
@@ -175,26 +198,54 @@ func TestRenderNotes(t *testing.T) {
 		"Release 0.1.0 of Ruralz, built from commit [`0123456789ab`]",
 		"changes since `v0.0.9`",
 		"| `ruralzd_0.1.0_darwin_arm64.tar.gz` | darwin/arm64 | Development only |",
+		"| `ruralz-control_0.1.0_linux_arm64.tar.gz` | linux/arm64 | Production |",
+		"| `ruralz-control_0.1.0_darwin_amd64.tar.gz` | darwin/amd64 | Development only |",
 		"| `ruralz_0.1.0_windows_amd64.zip` | windows/amd64 | Production |",
-		"Image `ghcr.io/ravindu-rev/ruralzd:0.1.0` and `ghcr.io/ravindu-rev/ruralzd:0.1` for linux/amd64 and linux/arm64; deployments should pin it by digest.",
+		"- Image `ghcr.io/ravindu-rev/ruralzd:0.1.0` and `ghcr.io/ravindu-rev/ruralzd:0.1` with `ruralzd` for linux/amd64 and linux/arm64; deployments should pin it by digest.",
+		"- Image `ghcr.io/ravindu-rev/ruralz-control:0.1.0` and `ghcr.io/ravindu-rev/ruralz-control:0.1` with `ruralz-control`, `ruralz` and `ruralz-control-kube`" +
+			" for linux/amd64 and linux/arm64; deployments should pin it by digest.",
+		"- Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz` at version `0.1.0`, whose image tags default to the same version; deployments should pin it by digest." +
+			" The chart is `ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest + "`.\n",
+		"the image SBOMs, the Helm chart `ruralz-0.1.0.tgz`, the JSON Schema files",
+		"`ruralz-control-v1.openapi.yaml`, the OpenAPI 3.1 description of `/api/v1/`," +
+			" `ruralz-crds.yaml`, the Kubernetes CustomResourceDefinitions of `ruralz.io`," +
+			" `scorecard.json`, the repository's OpenSSF Scorecard result, `release-manifest.json`",
+		"\nPlugin PDKs, which `ruralz plugin init` of this release pins: Go `github.com/ravindu-rev/ruralz/sdk/go` v1.2.0 and Rust `ruralz-pdk` 1.1.0.\n",
 		"- **cli:** add the version command ([`0123456789ab`](https://github.com/ravindu-rev/ruralz/commit/" + fixtureCommit + "))",
 		"## Fixes\n\nNone.\n",
 		"- `ruralz/v1alpha1`: no schema changes.",
+		"\n## OpenSSF Scorecard\n\nThe [OpenSSF Scorecard](https://github.com/ossf/scorecard) rates how the repository is developed, protected and released: **8.3 of 10**, ",
+		"/docs/checks.md#signed-releases) | 10 | 1 out of the last 1 releases have a total of 1 signed artifacts. |\n",
 		"cosign 3.1.3 or newer on 3.x, or 2.6.5 or newer on 2.x",
 		"GHSA-fx35-mq7g-6g98",
 		"by the reusable workflow `release-build.yml` of the release run on `refs/heads/main`",
 		"--certificate-identity https://github.com/ravindu-rev/ruralz/.github/workflows/release-build.yml@refs/heads/main \\\n",
 		"--certificate-oidc-issuer https://token.actions.githubusercontent.com",
 		"sha256sum --ignore-missing -c SHA256SUMS",
-		"`release-manifest.json`, which lists every archive's members and digests and the image digests, and `NOTES.md`.",
+		"`release-manifest.json`, which lists every archive's members and digests and the digests of the images and the chart, and `NOTES.md`.",
 		"The image index is `ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + "`; its SBOM is `ruralzd_0.1.0_image.cdx.json`.",
+		"The image index is `ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex + "`; its SBOM is `ruralz-control_0.1.0_image.cdx.json`.",
+		"\n3. Check the image `ghcr.io/ravindu-rev/ruralzd` by digest: its signature, then its provenance and SBOM attestations:\n",
+		"\n4. Check the image `ghcr.io/ravindu-rev/ruralz-control` by digest: its signature, then its provenance and SBOM attestations:\n",
 		"cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json --new-bundle-format \\\n",
 		"gh attestation verify ruralzd_0.1.0_linux_amd64.tar.gz --repo ravindu-rev/ruralz \\\n     --signer-workflow ravindu-rev/ruralz/.github/workflows/release-build.yml\n",
 		"--signer-workflow ravindu-rev/ruralz/.github/workflows/release-build.yml \\\n     --predicate-type https://cyclonedx.org/bom\n",
 		"cosign verify ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + " \\\n",
 		"cosign verify ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + " --new-bundle-format \\\n",
 		"gh attestation verify oci://ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + " --repo ravindu-rev/ruralz",
-		"xattr -d com.apple.quarantine ruralzd",
+		"cosign verify ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex + " \\\n",
+		"cosign verify ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex + " --new-bundle-format \\\n",
+		"gh attestation verify oci://ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex + " --repo ravindu-rev/ruralz",
+		"the SLSA Build Level 3 provenance of the archives, the images and the Helm chart and the CycloneDX SBOMs of the archives and the images are GitHub artifact attestations",
+		"\n5. Check the Helm chart `ghcr.io/ravindu-rev/charts/ruralz` by digest: its signature, then its provenance attestation:\n",
+		"cosign verify ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest + " \\\n",
+		"cosign verify ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest + " --new-bundle-format \\\n",
+		"cosign 2.x reads the Helm chart's signature only with `--new-bundle-format`:",
+		"gh attestation verify oci://ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest + " --repo ravindu-rev/ruralz \\\n" +
+			"     --signer-workflow ravindu-rev/ruralz/.github/workflows/release-build.yml\n   ```\n",
+		"Install the checked chart by the same digest, `helm install <release> oci://ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest + "`." +
+			" The file `ruralz-0.1.0.tgz`, which `SHA256SUMS` covers, is the archive of that chart.",
+		"`xattr -d com.apple.quarantine ruralz` (or `ruralzd` or `ruralz-control`)",
 		"A download with `curl` never carries the flag.",
 	} {
 		if !strings.Contains(got, want) {
@@ -210,7 +261,7 @@ func TestRenderNotes(t *testing.T) {
 
 // TestRenderNotesKinds: the first release lists the changes since the
 // first commit; a development build, a pre-release included, publishes no
-// image tag.
+// tag of an image or the chart.
 func TestRenderNotesKinds(t *testing.T) {
 	first := sampleNotes("0.1.0")
 	first.From = ""
@@ -219,16 +270,44 @@ func TestRenderNotesKinds(t *testing.T) {
 	}
 	for _, version := range []string{"0.0.0-dev", "0.1.0-rc.1"} {
 		dev := renderNotes(sampleNotes(version))
-		if !strings.Contains(dev, "Development build "+version+" of Ruralz") || !strings.Contains(dev, "no tag is published for a development build") {
-			t.Errorf("development notes of %s:\n%s", version, dev)
+		for _, want := range []string{
+			"Development build " + version + " of Ruralz",
+			"- Image `ghcr.io/ravindu-rev/ruralz-control` with `ruralz-control`, `ruralz` and `ruralz-control-kube`: no tag is published for a development build.",
+			"- Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz`, whose image tags default to `" + version + "`: no tag is published for a development build." +
+				" The chart is `ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest + "`.",
+		} {
+			if !strings.Contains(dev, want) {
+				t.Errorf("development notes of %s lack %q:\n%s", version, want, dev)
+			}
 		}
 	}
-	// A dry run without Docker records no image, so the notes give no
-	// image digest to verify.
+	// A dry run without Docker records no images, so the notes give no
+	// image digest to verify; the chart needs no Docker. Notes without a
+	// manifest know neither.
 	bare := sampleNotes("0.0.0-dev")
 	bare.Images = images("0.0.0-dev")
-	if got := renderNotes(bare); !strings.Contains(got, "3. This build recorded no image.") || strings.Contains(got, "cosign verify ghcr.io") {
-		t.Errorf("notes without an image:\n%s", got)
+	bare.PDKs = nil
+	if got := renderNotes(bare); !strings.Contains(got, "3. This build recorded no images.") || strings.Contains(got, "cosign verify ghcr.io/ravindu-rev/ruralz") || strings.Contains(got, "PDK") {
+		t.Errorf("notes without images and PDKs:\n%s", got)
+	} else if !strings.Contains(got, "\n4. Check the Helm chart `ghcr.io/ravindu-rev/charts/ruralz` by digest") {
+		t.Errorf("notes without images check no chart:\n%s", got)
+	}
+	if got := renderNotes(bare); !strings.Contains(got, "\n## OpenSSF Scorecard\n\nThis build measured no OpenSSF Scorecard.\n\n## Verification\n") || strings.Contains(got, scorecardName) {
+		t.Errorf("notes of a build that measured nothing:\n%s", got)
+	}
+	bare.Chart = chartPlan("0.0.0-dev")
+	if got := renderNotes(bare); strings.Contains(got, "\n4. ") || strings.Contains(got, "The chart is") ||
+		!strings.Contains(got, "- Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz`") {
+		t.Errorf("notes without a manifest:\n%s", got)
+	}
+}
+
+// TestJoinAnd: a list in prose.
+func TestJoinAnd(t *testing.T) {
+	for want, in := range map[string][]string{"": nil, "a": {"a"}, "a and b": {"a", "b"}, "a, b and c": {"a", "b", "c"}} {
+		if got := joinAnd(in); got != want {
+			t.Errorf("joinAnd(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -354,6 +433,7 @@ func TestRunNotesOnRepository(t *testing.T) {
 		"**cli:** --legacy-output; removed in 0.4.0",
 		"`ruralz/v1alpha1`: Kind `Upstream` added.", "`ruralz/v1alpha1`: `RouteSpec.retries` added.",
 		"`ruralz.plugin.v1`: not served by this release.", "`ruralz.control.v1`: not served by this release.",
+		"- Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz` at version `0.2.0`",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("notes lack %q:\n%s", want, got)
@@ -413,8 +493,10 @@ func TestRunNotesErrors(t *testing.T) {
 	}
 }
 
-// TestRunNotesManifest: with -manifest the notes name the image digests the
-// manifest records; a manifest of another version or commit is an error.
+// TestRunNotesManifest: with -manifest the notes name the image and chart
+// digests the manifest records and give the OpenSSF Scorecard result beside
+// it, when it records one, which has to be there; a manifest of another
+// version or commit is an error.
 func TestRunNotesManifest(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -425,7 +507,7 @@ func TestRunNotesManifest(t *testing.T) {
 	gitIn(t, dir, "add", ".")
 	gitIn(t, dir, "commit", "--quiet", "-m", "feat(config): add the schema")
 	head := gitIn(t, dir, "rev-parse", "HEAD")
-	m := &manifest{Format: manifestFormat, Version: "0.2.0", Commit: head, Images: sampleImages("0.2.0")}
+	m := &manifest{Format: manifestFormat, Version: "0.2.0", Commit: head, Images: sampleImages("0.2.0"), Chart: sampleChart("0.2.0")}
 	data, err := encodeManifest(m)
 	if err != nil {
 		t.Fatal(err)
@@ -440,12 +522,38 @@ func TestRunNotesManifest(t *testing.T) {
 	got := string(readBack(t, out))
 	for _, want := range []string{
 		"cosign verify ghcr.io/ravindu-rev/ruralzd@" + sampleIndex,
+		"cosign verify ghcr.io/ravindu-rev/ruralz-control@" + sampleControlIndex,
 		"The image index is `ghcr.io/ravindu-rev/ruralzd@" + sampleIndex + "`",
-		"Image `ghcr.io/ravindu-rev/ruralzd:0.2.0` and `ghcr.io/ravindu-rev/ruralzd:0.2` for",
+		"Image `ghcr.io/ravindu-rev/ruralzd:0.2.0` and `ghcr.io/ravindu-rev/ruralzd:0.2` with `ruralzd` for",
+		"cosign verify ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest,
+		"The chart is `ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest + "`",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("notes lack %q:\n%s", want, got)
 		}
+	}
+	if !strings.Contains(got, "\nThis build measured no OpenSSF Scorecard.\n") {
+		t.Errorf("the notes give a result the manifest does not record:\n%s", got)
+	}
+	m.Scorecard = &scorecardInfo{Name: scorecardName}
+	if data, err = encodeManifest(m); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, manifestPath, string(data))
+	if err := runNotes(t.Context(), o, runGit); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a recorded result that is not there: %v, want an error", err)
+	}
+	result := filepath.Join(filepath.Dir(manifestPath), scorecardName)
+	writeFile(t, result, "{}")
+	if err := runNotes(t.Context(), o, runGit); err == nil || !strings.Contains(err.Error(), "scorecard.json measures the repository") {
+		t.Errorf("a result of no repository: %v, want an error", err)
+	}
+	writeFile(t, result, fixtureScorecard(t))
+	if err := runNotes(t.Context(), o, runGit); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readBack(t, out)); !strings.Contains(got, "**8.3 of 10**, measured by Scorecard v5.7.0 on 2026-10-01 at commit") {
+		t.Errorf("the notes lack the recorded result:\n%s", got)
 	}
 	for name, change := range map[string]func(*manifest){
 		"version": func(m *manifest) { m.Version = "0.2.1" },

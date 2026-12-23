@@ -1,0 +1,22 @@
+THIRD_PARTY_LICENSES for example.com/pdk
+
+example.com/pdk is licensed under the Apache License,
+Version 2.0 (see LICENSE and NOTICE). A Plugin built with it links the
+third-party Go modules listed below, as `go list -deps -test=false` reports
+them for wasip1/wasm, and the standard library of the toolchain that builds the
+Plugin, which this module does not contain. Each section names a component,
+its license and where its source is available, then reproduces its license
+texts.
+
+Components:
+  example.com/Codec v1.2.0: MIT
+
+================================================================================
+example.com/Codec v1.2.0
+License: MIT
+Source: https://proxy.golang.org/example.com/!codec/@v/v1.2.0.zip
+--------------------------------------------------------------------------------
+LICENSE:
+
+Permission is hereby granted, free of charge
+

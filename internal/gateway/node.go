@@ -27,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
+	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -41,7 +42,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/gateway/replay"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
-	"github.com/ravindu-rev/ruralz/internal/gateway/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
@@ -50,6 +50,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/revocation"
+	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/secret/vault"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -81,6 +83,12 @@ const (
 	componentHandover    = "handover"
 	componentWatchdog    = "watchdog"
 	componentMirror      = "mirror"
+	componentRevocation  = "revocation"
+	componentKube        = "kube"
+	// In Control mode only.
+	componentEnrollment    = "enrollment"
+	componentControlStream = "control_stream"
+	componentNodeCount     = "node_count"
 )
 
 // handoverSupported reports whether a process that finds a live lock
@@ -99,7 +107,9 @@ type node struct {
 	log     *slog.Logger
 	rt      *telemetry.Runtime
 	dir     *nodedir.Dir
-	nodeID  ulid.ULID
+	// nodeID is the node.id of the data directory at start; id returns the
+	// one the Node has now.
+	nodeID ulid.ULID
 
 	// successor is set for a process that found a live lock holder at
 	// start: a handover's new process.
@@ -107,11 +117,25 @@ type node struct {
 	// lock is the data-directory lock as the Drain releases it.
 	lock *handover.Lock
 	// hosts are the hosts every listener and the admin port bind: none
-	// for every interface, LoopbackHosts under RURALZ_BIND_LOOPBACK.
+	// for every interface, LoopbackHosts under RURALZ_BIND_LOOPBACK, else
+	// the process's own.
 	hosts []string
+	// kube is the API client of the Pod the Node runs in, which kubernetes
+	// secretRefs and discovery share; without one, noKube says why.
+	kube   *kube.Client
+	noKube error
 
+	// revocations is the Node's revocation list, nil for a Node in file mode
+	// without RURALZ_REVOCATION_FILE; feed is the same list in Control mode,
+	// which the Control Stream session feeds, and nil in file mode.
+	revocations revocationList
+	feed        *revocation.Feed
+
+	// control is set in Control mode.
+	control   *controlMode
 	pipe      *pipeline.Pipeline
 	res       *resolver.Resolver
+	artifacts *artifact.Store
 	filters   *filter.Registry
 	stores    *manager.Manager
 	ups       *upstream.Manager
@@ -241,7 +265,7 @@ func (n *node) build(ctx context.Context, stdout io.Writer) *refusal {
 	n.log.InfoContext(ctx, "ruralzd starting", "version", info.Version, "commit", info.Commit, "flavor", info.Flavor,
 		catalog.KeyNodeID, n.nodeID.String(), "mode", s.Mode.String(), catalog.KeyPath, sourceName(s), "pid", n.p.pid)
 	for _, name := range s.Unused {
-		n.log.WarnContext(ctx, "process setting unused in file mode", "setting", name)
+		n.log.WarnContext(ctx, "process setting unused in this mode", "setting", name, "mode", s.Mode.String())
 	}
 	if r := n.buildIdentity(ctx); r != nil {
 		return r
@@ -277,6 +301,9 @@ func (n *node) buildIdentity(ctx context.Context) *refusal {
 		Root: s.SecretRoot, Protected: protected, LookupEnv: n.p.lookupEnv, Clock: n.clk,
 		Logger: n.rt.Logger(componentSecret), RotationFailures: meter.Node().Config.SecretRotationFail, Status: n.rt,
 	}
+	n.kube, n.noKube = kube.NewInCluster(kube.Options{
+		LookupEnv: n.p.lookupEnv, ServiceAccountDir: n.p.serviceAccountDir, Clock: n.clk, Logger: n.rt.Logger(componentKube),
+	})
 	if err := n.remoteProviders(&rcfg); err != nil {
 		return refuse("%s: %w", setting.EnvVaultAddr, err)
 	}
@@ -284,7 +311,10 @@ func (n *node) buildIdentity(ctx context.Context) *refusal {
 	if err != nil {
 		return refuse("%s: %w", setting.EnvSecretRoot, err)
 	}
-	if s.BindLoopback {
+	switch {
+	case len(n.p.hosts) > 0:
+		n.hosts = n.p.hosts
+	case s.BindLoopback:
 		n.hosts = listener.LoopbackHosts(ctx)
 	}
 	return nil
@@ -299,11 +329,10 @@ func (n *node) buildIdentity(ctx context.Context) *refusal {
 // cannot be read is that reason too. A Vault client the settings cannot
 // build is an error.
 func (n *node) remoteProviders(cfg *resolver.Config) error {
-	log := n.rt.Logger(componentSecret)
-	client, err := kube.NewInCluster(kube.Options{LookupEnv: n.p.lookupEnv, Clock: n.clk, Logger: log})
+	err := n.noKube
 	if err == nil {
 		var secrets *kube.Secrets
-		if secrets, err = client.Secrets(); err == nil {
+		if secrets, err = n.kube.Secrets(); err == nil {
 			cfg.Kubernetes = secrets
 		}
 	}
@@ -317,13 +346,32 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 	vc, err := vault.New(vault.Config{
 		Addr: v.Addr, AllowedPrefixes: v.AllowedPrefixes, Roots: v.Roots, Method: vault.Method(v.Auth), AuthPath: v.AuthPath, Role: v.Role,
 		RoleIDFile: v.RoleIDFile, SecretIDFile: v.SecretIDFile, TokenFile: v.TokenFile,
-		Clock: n.clk, Logger: log,
+		Clock: n.clk, Logger: n.rt.Logger(componentSecret),
 	})
 	if err != nil {
 		return err
 	}
 	cfg.Vault = vc
 	return nil
+}
+
+// upstreams returns the Upstream manager, whose dials go through guard.
+// Service discovery
+// (docs/architecture/09-traffic-management-and-resilience.md) of type
+// kubernetes watches EndpointSlices on the in-cluster API client of the Pod
+// the Node runs in; without one, as outside a Pod, its Upstreams are empty
+// and stale with the reason.
+func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
+	o := upstream.Options{Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), EndpointSlicesUnavailable: n.noKube}
+	if n.kube != nil {
+		slices, err := n.kube.EndpointSlices()
+		if err != nil {
+			o.EndpointSlicesUnavailable = err
+		} else {
+			o.EndpointSlices = slices
+		}
+	}
+	return upstream.NewManager(o)
 }
 
 // takeLock takes the data-directory lock, or finds a live holder: then the
@@ -373,26 +421,43 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("configuration pipeline: %w", err)
 	}
-	artifacts, err := n.artifactStore(ctx, guard)
+	if s.Mode == setting.ModeControl {
+		if r := n.buildControl(ctx); r != nil {
+			return r
+		}
+	}
+	n.artifacts, err = n.artifactStore(ctx, guard)
 	if err != nil {
 		return refuse("artifact store: %w", err)
 	}
-	n.filters, err = builtin.New(builtin.Options{
-		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, Guard: guard,
-		GeoIPDatabaseFile: s.GeoIPDatabaseFile, NodeID: n.nodeID.String(), CEL: celc, PluginSource: artifacts.Plugins(),
-	})
+	if r := n.buildRevocations(ctx); r != nil {
+		return r
+	}
+	filterOpts := builtin.Options{
+		Clock: clk, Logger: rt.Logger(componentFilter), Status: rt, Counter: meter.Counter, OnCollect: meter.OnCollect, Guard: guard,
+		Revoker: n.revoker(), GeoIPDatabaseFile: s.GeoIPDatabaseFile, CEL: celc, PluginSource: n.artifacts.Plugins(),
+		NodeID: func() string { return n.id().String() }, Environment: n.environment,
+	}
+	storeDeps := statestore.Deps{
+		Clock: clk, Metrics: &nm.State, Status: rt, NodeID: n.id().String(), MACKey: s.MACKey.Bytes(),
+		Logger: rt.Logger(componentStateStore), Zone: s.Zone,
+	}
+	if n.p.roots != nil {
+		filterOpts.TLS = tlsconf.Client(n.p.roots)
+	}
+	if n.control != nil {
+		n.trustPlugins(ctx, n.enrolled())
+		filterOpts.NodeCount, storeDeps.NodeCount = n.control.count, n.control.count.Nodes
+	}
+	n.filters, err = builtin.New(filterOpts) //nolint:contextcheck // the GeoIP database reads its file here and only logs with its context.
 	if err != nil {
 		return fail("filters: %w", err)
 	}
 	n.stores = manager.New(ctx, manager.Config{
-		Deps: statestore.Deps{
-			Clock: clk, Metrics: &nm.State, Status: rt, NodeID: n.nodeID.String(), MACKey: s.MACKey.Bytes(),
-			Logger: rt.Logger(componentStateStore), Zone: s.Zone,
-		},
-		Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
+		Deps: storeDeps, Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
 	})
 	n.onClose(func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
-	n.ups = upstream.NewManager(upstream.Options{Clock: clk, Guard: guard, Status: rt, Tracer: rt.Tracer()})
+	n.ups = n.upstreams(guard)
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	n.conns = admission.NewConnLimiter(admission.DefaultConnections)
 	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
@@ -414,7 +479,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		return fail("replay: %w", err)
 	}
 	compiler, err := compile.New(compile.Deps{
-		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: artifacts,
+		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
 		Secrets: n.res, LookupEnv: n.p.lookupEnv,
 		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: meter, Status: rt, Clock: clk,
 		Logger: rt.Logger(componentCompile), Replayer: replayer,
@@ -507,19 +572,23 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 	if n.successor {
 		boot = reload.BootSuccessor
 	}
-	loader, err = reload.New(reload.Config{
+	loader, err = reload.New(reload.Config{ //nolint:contextcheck // the loader reads its pointers here and only logs with its context.
 		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{
 			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget},
 		},
 		Meter: meter, Metrics: &meter.Node().Config, Status: rt, Notifier: n.notifier, RequestID: requestID,
-		Clock: clk, Rand: n.p.rand, Logger: rt.Logger(componentReload), FileLimit: n.p.fileLimit,
+		Control: n.reloadControl(),
+		Clock:   clk, Rand: n.p.rand, Logger: rt.Logger(componentReload), FileLimit: n.p.fileLimit,
 	})
 	if err != nil {
 		return fail("activation loader: %w", err)
 	}
 	n.loader = loader
+	if n.control != nil {
+		n.control.session.Attach(loader)
+	}
 	return nil
 }
 

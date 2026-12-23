@@ -1888,6 +1888,18 @@
           "$ref": "#/$defs/Canary",
           "description": "Canary configures the canary step."
         },
+        "gates": {
+          "description": "Gates are external gates, evaluated with the canary and batch gates against the Prometheus store the process configuration of Ruralz Control names.",
+          "items": {
+            "$ref": "#/$defs/RolloutGate"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "key": "name",
+            "type": "map"
+          },
+          "x-ruralz-since": 1
+        },
         "strategy": {
           "anyOf": [
             {
@@ -2279,7 +2291,7 @@
       "description": "Discovery finds Endpoints.",
       "properties": {
         "namespace": {
-          "description": "Namespace is the Kubernetes namespace.",
+          "description": "Namespace is the namespace of the Kubernetes Service, the Node's own by default; dns does not use it.",
           "type": "string"
         },
         "port": {
@@ -2291,10 +2303,10 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "Port is a port name or number."
+          "description": "Port is the port number the Endpoints listen on, or a name: for dns an SRV service, for kubernetes a port of the Service."
         },
         "service": {
-          "description": "Service is the service name.",
+          "description": "Service is the DNS name to look up for dns, and the name of the Service for kubernetes.",
           "type": "string"
         },
         "type": {
@@ -2440,6 +2452,53 @@
       "required": [
         "service"
       ],
+      "type": "object"
+    },
+    "GateThreshold": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "max"
+              ]
+            },
+            {
+              "required": [
+                "min"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "GateThreshold bounds the value of an external gate: exactly one of max and min.",
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Max is the highest value at which the gate holds.",
+          "x-ruralz-since": 1
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Min is the lowest value at which the gate holds.",
+          "x-ruralz-since": 1
+        }
+      },
       "type": "object"
     },
     "Gateway": {
@@ -4325,6 +4384,22 @@
       ],
       "type": "object"
     },
+    "PrometheusQuery": {
+      "additionalProperties": false,
+      "description": "PrometheusQuery is an instant query of a Prometheus HTTP API.",
+      "properties": {
+        "query": {
+          "description": "Query is a PromQL expression that returns one value; it is not empty.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
     "Promotion": {
       "additionalProperties": false,
       "description": "Promotion is the promotion path into an Environment.",
@@ -4771,6 +4846,47 @@
           }
         }
       },
+      "type": "object"
+    },
+    "RolloutGate": {
+      "additionalProperties": false,
+      "description": "RolloutGate is an external gate of a Rollout: it holds while the value of a Prometheus query stays within a threshold.",
+      "properties": {
+        "interval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Interval is how often the query runs while a gate window is open; less than 5s runs it every 5s.",
+          "x-ruralz-since": 1
+        },
+        "name": {
+          "description": "Name identifies the gate; it is not empty.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "prometheus": {
+          "$ref": "#/$defs/PrometheusQuery",
+          "description": "Prometheus is the query the gate evaluates.",
+          "x-ruralz-since": 1
+        },
+        "threshold": {
+          "$ref": "#/$defs/GateThreshold",
+          "description": "Threshold bounds the query's value: exactly one of max and min.",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "name",
+        "prometheus",
+        "threshold",
+        "interval"
+      ],
       "type": "object"
     },
     "RolloutStrategy": {

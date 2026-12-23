@@ -51,9 +51,9 @@ const (
 // codes").
 const (
 	// CodeArtifact is an artifact that is unavailable, does not hash to
-	// its digest, or disagrees with its Plugin.spec: ABI, exports, Phases,
-	// an import the host does not implement, or a declared memory above
-	// limits.memoryBytes.
+	// its digest, needs an ABI level above this release's, or disagrees with
+	// its Plugin.spec: ABI, exports, Phases, an import no release
+	// implements, or a declared memory above limits.memoryBytes.
 	CodeArtifact = "RZ-CFG-028"
 	// CodeSignature is a Plugin signature that fails verification.
 	CodeSignature = "RZ-CFG-033"
@@ -78,9 +78,10 @@ const (
 // failure is an activation failure: its RZ-CFG code and whether it is
 // transient, which a NACK carries beside the code and the file-mode loader
 // retries (docs/architecture/05-wasm-plugin-system.md "Failure semantics
-// and the RZ-PLG registry"): a registry outage, a timeout and Node-local
-// compiled-code pressure are transient, until the online stage reproduces
-// them; every other failure reproduces from the Revision.
+// and the RZ-PLG registry"): a registry outage, an ABI level above this
+// release's, a timeout and Node-local compiled-code pressure are transient,
+// until the online stage reproduces them; every other failure reproduces
+// from the Revision.
 type failure struct {
 	code      string
 	transient bool

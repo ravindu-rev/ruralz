@@ -39,16 +39,14 @@ downloads are audited.`
 
 // backupCommand is ruralz control backup.
 type backupCommand struct {
-	opts                       Options
-	control, tokenFile, caFile string
-	output, revocations        string
+	opts                Options
+	api                 restclient.Flags
+	output, revocations string
 }
 
 // Flags binds the flags.
 func (c *backupCommand) Flags(f *command.Flags) {
-	f.String(&c.control, "control", "URL", "", "The REST API base, such as https://control.example:8090 (required)", command.CompleteNone)
-	f.String(&c.tokenFile, "token-file", "PATH", "", "The API token (required)", command.CompleteFile)
-	f.String(&c.caFile, "ca-file", "PATH", "", "Extra trust anchors for the REST API", command.CompleteFile)
+	c.api.Bind(f)
 	f.OutputFile(&c.output, "Where the backup goes (required)")
 	f.String(&c.revocations, "revocation-list-file", "PATH", "", "Where the signed Node revocation list goes", command.CompleteFile)
 }
@@ -58,7 +56,7 @@ func (c *backupCommand) Run(ctx context.Context, sio command.IO, _ []string) err
 	if c.output == "" {
 		return command.Usagef("--output-file is required")
 	}
-	client, err := restclient.New(restclient.Config{URL: c.control, TokenFile: c.tokenFile, CAFile: c.caFile}, restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr})
+	client, err := c.api.Client(restclient.Options{Prompt: c.opts.Prompt, Stderr: sio.Stderr, Clock: c.opts.Clock})
 	if err != nil {
 		return err
 	}
@@ -155,7 +153,10 @@ and restores into --data-dir with this replica the one voter at
 --revocation-list, earlier Node certificates stay valid unless listed;
 without it, every Node re-enrolls. --retirement-record stores the signed
 retirement record. The restored deployment starts in the restore hold.
-Any refusal is RZ-CP-015.`
+
+A refusal is RZ-CP-015 and leaves the prepared key alone in --data-dir,
+so a corrected command runs again. Until the restore completes, ruralz
+control serve and join refuse that directory.`
 
 // restoreCommand is ruralz control restore.
 type restoreCommand struct {

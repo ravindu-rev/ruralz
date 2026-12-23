@@ -53,6 +53,12 @@ import (
 const (
 	GoPDKVersion   = "v1.0.0"
 	RustPDKVersion = "1.0.0"
+	// goPDKSum and goPDKModSum are the checksums that go.sum lists for the
+	// Go PDK at GoPDKVersion and for its go.mod, held to sdk/go by the
+	// package's tests: a Go scaffold builds at once, and with no other
+	// module than the one this CLI shipped with.
+	goPDKSum    = "h1:V9KqusybKzW9aCtwWZ3CeKoCvg3+/TInHD0JLpZOTds="
+	goPDKModSum = "h1:ottN2RNgT27vQZEthOCqFxbPvtd0yjfRKG+GobgI5xo="
 	// rustToolchain is the Rust release the PDK builds with, which a Rust
 	// scaffold pins.
 	rustToolchain = "1.100.1"
@@ -183,7 +189,10 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 	if entries, err := os.ReadDir(name); err == nil && len(entries) > 0 {
 		return command.NoResultf("%s exists and is not empty", name)
 	}
-	data := map[string]string{"Name": name, "GoPDKVersion": GoPDKVersion, "RustPDKVersion": RustPDKVersion, "RustToolchain": rustToolchain}
+	data := map[string]string{
+		"Name": name, "GoPDKVersion": GoPDKVersion, "GoPDKSum": goPDKSum, "GoPDKModSum": goPDKModSum,
+		"RustPDKVersion": RustPDKVersion, "RustToolchain": rustToolchain,
+	}
 	root := path.Join("scaffold", c.language)
 	var written []string
 	err := fs.WalkDir(scaffolds, root, func(p string, d fs.DirEntry, err error) error {

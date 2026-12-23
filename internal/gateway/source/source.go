@@ -16,8 +16,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
+	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -75,6 +77,8 @@ const (
 	TriggerSettled
 	// TriggerReload is Reload: SIGHUP, or the loader's retry of a load.
 	TriggerReload
+	// TriggerDelivery is a Snapshot or Delta of the Control Stream.
+	TriggerDelivery
 )
 
 // String names the trigger in logs.
@@ -88,6 +92,8 @@ func (t Trigger) String() string {
 		return "settled"
 	case TriggerReload:
 		return "reload"
+	case TriggerDelivery:
+		return "delivery"
 	default:
 		return "none"
 	}
@@ -117,6 +123,47 @@ type Load struct {
 	// nil for a watched directory and when the OCI Revision trust policy
 	// is off.
 	Mark *lkg.Mark
+	// Delivery is set in Control mode instead of Result: a verified
+	// Snapshot or Delta, whose content the loader takes through the
+	// pipeline when it activates it, unless the Node serves that Revision
+	// already.
+	Delivery *Delivery
+}
+
+// Delivery is a Revision Ruralz Control assigned to the Node
+// (docs/architecture/04-control-plane-and-gitops.md "Control Stream"), its
+// signatures, binding, sequence and digest verified (internal/gateway/session).
+type Delivery struct {
+	// Digest names the Revision and Content is its canonical content.
+	Digest  revision.Digest
+	Content []byte
+	// Assignment is the content of the signed assignment, and Record holds
+	// the signed objects lkg/ keeps beside the Revision.
+	Assignment signed.Assignment
+	Record     *lkg.Record
+	// Done receives what became of the delivery, exactly once. It is
+	// called on the loader's goroutines and under its lock, so it must
+	// neither block nor call the loader.
+	Done func(Outcome)
+}
+
+// Outcome is what became of a Delivery: active, rejected with a code, or
+// neither, when the Node stops or a newer delivery took its place.
+type Outcome struct {
+	// Active is set once the Node serves the Revision, which the Ack
+	// reports before the Revision is durable.
+	Active bool
+	// Code is the RZ code of the first error of a rejected Revision, ""
+	// otherwise.
+	Code string
+	// Transient is set for a rejection the Revision does not reproduce by
+	// itself: the validation gate's class in Control mode
+	// (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md
+	// "Validation gate").
+	Transient bool
+	// Detail holds the findings of the rejection, the errors first, one
+	// per line.
+	Detail string
 }
 
 // Unavailable reports a load whose source could not be read.

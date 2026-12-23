@@ -13,7 +13,8 @@ import (
 
 // TestChecksums: SHA256SUMS lists every other file of the release
 // directory, so its one signature covers every asset: the archives and
-// their SBOMs, the image SBOM, the schema files, release-manifest.json and
+// their SBOMs, the image SBOMs, the chart's archive, the schema files, the
+// other file assets, the OpenSSF Scorecard result, release-manifest.json and
 // NOTES.md, as sorted "<sha256>  <name>" lines that sha256sum -c reads.
 func TestChecksums(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
@@ -35,7 +36,10 @@ func TestChecksums(t *testing.T) {
 		}
 		names = append(names, name)
 	}
-	want := []string{manifestName, notesName, m.Images[0].SBOM}
+	want := []string{
+		manifestName, notesName, "ruralzd_0.1.0_image.cdx.json", "ruralz-control_0.1.0_image.cdx.json",
+		"ruralz-0.1.0.tgz", "ruralz-control-v1.openapi.yaml", "ruralz-crds.yaml", "scorecard.json",
+	}
 	for _, a := range m.Archives {
 		want = append(want, a.Name, a.SBOM)
 	}
@@ -54,16 +58,20 @@ func TestChecksums(t *testing.T) {
 		t.Errorf("the release directory holds %d files, want the %d SHA256SUMS lists and SHA256SUMS", len(entries), len(want))
 	}
 
-	// A development build without an image has no image SBOM to list.
+	// A development build without images has no image SBOM to list, and one
+	// that measured nothing no OpenSSF Scorecard result.
 	dev := newFixture(t, "0.0.0-dev")
-	dev.image = ""
+	dev.image, dev.scorecard = "", ""
 	dm := dev.release(t)
 	data, err = os.ReadFile(filepath.Join(dev.out, checksumsName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dm.Images[0].recorded() || strings.Contains(string(data), "_image.cdx.json") {
-		t.Errorf("a build without an image lists an image SBOM:\n%s", data)
+	if dm.imagesRecorded() || strings.Contains(string(data), "_image.cdx.json") {
+		t.Errorf("a build without images lists an image SBOM:\n%s", data)
+	}
+	if dm.Scorecard != nil || strings.Contains(string(data), scorecardName) {
+		t.Errorf("a build that measured nothing lists an OpenSSF Scorecard result:\n%s", data)
 	}
 }
 
@@ -84,12 +92,33 @@ func TestChecksumsFindings(t *testing.T) {
 		{"missing schema", func(_ *testing.T, fx *fixture, m *manifest) {
 			_ = os.Remove(filepath.Join(fx.out, m.Schemas[0].Name))
 		}, "ruralz-v1alpha1-authoring.schema.json is missing"},
+		{"changed file asset", func(t *testing.T, fx *fixture, m *manifest) {
+			writeFile(t, filepath.Join(fx.out, m.Files[0].Name), "tampered")
+		}, "ruralz-control-v1.openapi.yaml does not match its manifest SHA-256"},
+		{"missing file asset", func(_ *testing.T, fx *fixture, m *manifest) {
+			_ = os.Remove(filepath.Join(fx.out, m.Files[0].Name))
+		}, "ruralz-control-v1.openapi.yaml is missing"},
+		{"changed CRD file", func(t *testing.T, fx *fixture, _ *manifest) {
+			writeFile(t, filepath.Join(fx.out, "ruralz-crds.yaml"), "tampered")
+		}, "ruralz-crds.yaml does not match its manifest SHA-256"},
+		{"changed chart", func(t *testing.T, fx *fixture, _ *manifest) {
+			writeFile(t, filepath.Join(fx.out, "ruralz-0.1.0.tgz"), "tampered")
+		}, "ruralz-0.1.0.tgz does not match its manifest SHA-256"},
+		{"missing chart", func(_ *testing.T, fx *fixture, _ *manifest) {
+			_ = os.Remove(filepath.Join(fx.out, "ruralz-0.1.0.tgz"))
+		}, "ruralz-0.1.0.tgz is missing"},
+		{"changed Scorecard result", func(t *testing.T, fx *fixture, _ *manifest) {
+			writeFile(t, filepath.Join(fx.out, "scorecard.json"), "tampered")
+		}, "scorecard.json does not match its manifest SHA-256"},
+		{"missing Scorecard result", func(_ *testing.T, fx *fixture, _ *manifest) {
+			_ = os.Remove(filepath.Join(fx.out, "scorecard.json"))
+		}, "scorecard.json is missing"},
 		{"missing archive SBOM", func(_ *testing.T, fx *fixture, m *manifest) {
 			_ = os.Remove(filepath.Join(fx.out, m.Archives[3].SBOM))
 		}, "ruralzd_0.1.0_darwin_amd64.tar.gz.cdx.json is missing"},
 		{"missing image SBOM", func(_ *testing.T, fx *fixture, m *manifest) {
-			_ = os.Remove(filepath.Join(fx.out, m.Images[0].SBOM))
-		}, "ruralzd_0.1.0_image.cdx.json is missing"},
+			_ = os.Remove(filepath.Join(fx.out, m.Images[1].SBOM))
+		}, "ruralz-control_0.1.0_image.cdx.json is missing"},
 		{"missing notes", func(_ *testing.T, fx *fixture, _ *manifest) {
 			_ = os.Remove(filepath.Join(fx.out, notesName))
 		}, "NOTES.md is missing"},

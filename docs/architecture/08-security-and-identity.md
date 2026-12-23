@@ -97,7 +97,7 @@ flowchart LR
 | T21 | Residency violation in generation, caches or telemetry | TB-3, TB-4, TB-12 | [Compliance](#compliance) fail-closed rule; client steering residual |
 | T22 | Authentication skipped by `when` | TB-1 | [Authentication](#authentication) rule 1 |
 
-IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, and the leader's audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
+IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
 
 ## Transport security
 
@@ -109,9 +109,11 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Client, UDP 8443 | HTTP/3, TLS 1.3 | As above | Planned (M3) |
 | Client, 8080 | Cleartext, SHOULD serve only redirects or traffic behind a TLS-terminating load balancer | Consumer credentials | |
 | Upstream, `AIProvider`, State Store, OTLP (TB-3, TB-4, TB-12) | TLS 1.2 or newer with `Upstream.spec.tls`, an `https` URL, or `rediss://` with optional `stateStore.tls` (`stateStore.cache.tls` for the cache connection) for every State Store server, cluster node and sentinel; else cleartext | Server verified; optional client certificate; State Store credentials | |
-| Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); namespace-scoped service account | Planned (M2) |
+| Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds` ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | Planned (M2) |
 | OCI registry (TB-8) | TLS 1.2 or newer, never cleartext | Server verified against the system roots, which `SSL_CERT_FILE` and `SSL_CERT_DIR` extend on Linux; registry credentials, each sent only to its registry ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)) | Planned (M2) |
+| Git repository (TB-7) | HTTPS over TLS 1.2 or newer, or SSH, never cleartext ([Repositories and credentials](04-control-plane-and-gitops.md#repositories-and-credentials)) | Server verified against `caFile` or the system roots, or by a host key its `knownHostsFile` lists; a token or an SSH key, sent only to that server | Planned (M2) |
 | IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl` MUST be `https` (RZ-CFG-037) | Server verified | |
+| Metrics store of external Rollout gates (TB-12) | TLS 1.2 or newer; cleartext only to a loopback address | Server verified against `metrics.prometheus.caFile` or the system roots; optional bearer token ([Process configuration](04-control-plane-and-gitops.md#process-configuration)) | Planned (M2) |
 | Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server` and `auth.upstream-sigv4` `instance-metadata` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | Planned (M2) |
 | Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | 9902 Planned (M2) |
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | Planned (M2) |
@@ -376,7 +378,7 @@ This document authors both engine schemas ([ADR-0019](../adr/0019-expressions-au
 
 An `authz.opa` artifact's Rego module layers compile together, each named by its title, and its data layers follow OPA's bundle convention: a layer titled `a/b/data.json` holds a JSON object placed at `data.a.b`, one titled `data.json` an object at the root, and two layers that define one path are RZ-CFG-053. An `authz.cedar` artifact's Cedar layers form one policy set, each policy named `<title>:<index>`, and its data layers each hold a JSON array of Cedar entities, merged into one set, a uid two layers declare being RZ-CFG-053. A layer of an unknown media type or of the other engine's, and a missing, repeated or unclean title (absolute, empty segments, `.` or `..`), are RZ-CFG-054, as is an artifact without layers.
 
-A Node fetches a policy artifact at activation, in either file mode, from the registry its reference names, as it fetches a Plugin artifact ([WASM plugin system](05-wasm-plugin-system.md#oci-artifact)): with the credentials of `RURALZ_REGISTRY_AUTH_FILE`, every connection through the egress guard and `RURALZ_FETCH_ALLOW`, since a Bundle names these registries, and within the 64 MiB and 30 s fetch limits (target). It verifies the artifact under the `plugins` policy of `RURALZ_TRUST_POLICY_FILE`, which without the file trusts nothing, and keeps it in the disposable cache `${RURALZ_DATA_DIR}/cache/oci/sha256/` ([Data plane](03-data-plane.md#durable-and-shared-state)): a cached artifact is verified again whenever it is read, every blob against its digest and its Sigstore bundles under the trust policy in force, so a restarted Node boots Last-Known-Good while the registry is down; after each activation the cache keeps only the artifacts the active Revision names. A registry that does not answer is RZ-CFG-054 retried with backoff, as a missing secret is ([Sources, Last-Known-Good and Drain](03-data-plane.md#sources-last-known-good-and-drain)), while a digest mismatch or a signature that does not pass is a deterministic RZ-CFG-054. In Control mode the Node pulls through Ruralz Control's relay instead, as Plugins are ([WASM plugin system](05-wasm-plugin-system.md#oci-artifact)).
+A Node fetches a policy artifact at activation, in either file mode, from the registry its reference names, as it fetches a Plugin artifact ([WASM plugin system](05-wasm-plugin-system.md#oci-artifact)): with the credentials of `RURALZ_REGISTRY_AUTH_FILE`, every connection through the egress guard and `RURALZ_FETCH_ALLOW`, since a Bundle names these registries, and within the 64 MiB and 30 s fetch limits (target). It verifies the artifact under the `plugins` policy of `RURALZ_TRUST_POLICY_FILE`, which without the file trusts nothing, and keeps it in the disposable cache `${RURALZ_DATA_DIR}/cache/oci/sha256/` ([Data plane](03-data-plane.md#durable-and-shared-state)): a cached artifact is verified again whenever it is read, every blob against its digest and its Sigstore bundles under the trust policy in force, so a restarted Node boots Last-Known-Good while the registry is down; after each activation the cache keeps only the artifacts that the active Revision, the candidate and Last-Known-Good name. A registry that does not answer is RZ-CFG-054 retried with backoff, as a missing secret is ([Sources, Last-Known-Good and Drain](03-data-plane.md#sources-last-known-good-and-drain)), while a digest mismatch or a signature that does not pass is a deterministic RZ-CFG-054. In Control mode the Node pulls it through Ruralz Control's relay instead, as it pulls Plugins ([WASM plugin system](05-wasm-plugin-system.md#oci-artifact)), and verifies it under the anchor set's Plugin trust policy ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)).
 
 A Rego module or Cedar policy that fails to compile, inline or fetched, is RZ-CFG-053: in `ruralz bundle validate` (stage J) for an inline policy, and in the online stage for a fetched one. A policy artifact that is unavailable, mismatches its digest or fails signature verification is RZ-CFG-054, in the online stage. The online stage runs in `ruralz bundle build` and `ruralz bundle validate --online`, at Ruralz Control ingest and at Node activation, where either code is a NACK.
 
@@ -514,7 +516,7 @@ Components MUST follow rules 1 to 9, the Ruralz Control, Enrollment and Vault pa
 6. Every Node connection for the Bundle (`jwksUrl`, `tokenUrl`, the metadata server and IAM Service Account Credentials API of `auth.upstream-oauth2`, AWS STS and IMDSv2 of `auth.upstream-sigv4`, `baseUrl`, Endpoints, discovery results) refuses 0.0.0.0/8, ::/128, 127.0.0.0/8, ::1, 169.254.0.0/16, fe80::/10 and fd00:ec2::254, IPv4-mapped and NAT64 forms included, at connect time and on each redirect hop, unless `RURALZ_FETCH_ALLOW`, comma-separated addresses and CIDRs (an unparsable entry refuses start), holds them. It never follows `https` to `http` or a `tokenUrl` redirect, and ignores proxy variables unless the list holds `env-proxy`.
 7. Adding a `secretRef` or changing a secret's destination has diff impact `security`.
 8. Each `secretRef` use has one static destination, and a reference with two is RZ-CFG-041 in every binary ([Secret-to-destination binding](02-configuration-model.md#secret-to-destination-binding)); the State Store dialer dials only its URL's hosts and the servers their cluster or sentinels announce, the State Store's own members, which promotions and new shards add without a Revision.
-9. With `RURALZ_STATE_STORE_MAC_KEY_FILE` set (an absolute path outside the secret root to a regular file owned by the effective user or root, with no group or other permission bits, read at start), every opaque entry Nodes share through the State Store, Response Cache entries in M1, carries an HMAC-SHA-256 tag over key, field and value; a missing or wrong tag reads as a miss. Every stored entry records whether it carries a tag, so a Node without the key reads a tagged entry as a miss too, and a Cell's keyed and key-less Nodes never serve each other's entries. The key MUST hold at least 32 bytes after one final LF or CR LF is removed; generate it as text, such as `openssl rand -hex 32`, since a binary key ending in 0x0A loses that byte. Counters carry no tag, as State Store scripts cannot compute one; a new key turns entries into misses.
+9. With `RURALZ_STATE_STORE_MAC_KEY_FILE` set (an absolute path outside the secret root to a regular file owned by the effective user or root, with no group or other permission bits, except that a process of another user may read a file root owns through its group, as the kubelet mounts a Secret under a pod's `fsGroup`; read at start), every opaque entry Nodes share through the State Store, Response Cache entries in M1, carries an HMAC-SHA-256 tag over key, field and value; a missing or wrong tag reads as a miss. Every stored entry records whether it carries a tag, so a Node without the key reads a tagged entry as a miss too, and a Cell's keyed and key-less Nodes never serve each other's entries. The key MUST hold at least 32 bytes after one final LF or CR LF is removed; generate it as text, such as `openssl rand -hex 32`, since a binary key ending in 0x0A loses that byte. Counters carry no tag, as State Store scripts cannot compute one; a new key turns entries into misses.
 
 *Figure 3: secret resolution through `secretRef` on activation and rotation.*
 
@@ -584,24 +586,120 @@ Residuals (T1), accepted for M1: no lockout, but a flood shares the username's r
 
 ## Revocation
 
-Ruralz Control delivers one signed revocation list to every Node of a Cluster over the Control Stream. Nodes check it in memory and apply it outside the Revision digest, as pack 8.1 and 8.4 state. A file-mode Node reads its entries instead from `RURALZ_REVOCATION_FILE`, an absolute path to a JSON file of entries in the REST API's form ([API summary](04-control-plane-and-gitops.md#api-summary)), re-read on change; an invalid file keeps the last valid list. The file is unsigned, as the operator's filesystem is the trust root in file mode.
+Ruralz Control delivers one signed revocation list to every Node of a Cluster over the Control Stream. Nodes check it in memory and apply it outside the Revision digest, as pack 8.1 and 8.4 state. A file-mode Node reads its entries instead from the unsigned file `RURALZ_REVOCATION_FILE` names ([Revocation in file mode](#revocation-in-file-mode)).
 
 | What is revoked | Mechanism | Propagation | Planned |
 |---|---|---|---|
 | A JWT by `jti`; a subject's older tokens; an IdP key by (issuer, `kid`), forcing a JWKS refetch; an API key hash or `auth.basic` username; a client certificate by issuer and serial (per Policy: `config.crl`) | Signed entry, REST API; an unsigned entry in `RURALZ_REVOCATION_FILE` in file mode | 5 s or less at p99 with a fresh mark (target) | Planned (M2) |
 | An API key, file mode | Removed; CI and Hot Reload | No Ruralz target | |
 | An API key, Control mode | Removed; Rollout | 30 s or less at p95 for 100 Nodes, `all-at-once` (target) | Planned (M2) |
-| An Enrollment identity | `ruralz node revoke` | 5 s or less at p99 (target) | Planned (M2) |
+| An Enrollment identity | `ruralz node revoke`; a signed entry for each unexpired certificate of the Node, whose issuer is the Node CA | 5 s or less at p99 (target) | Planned (M2) |
 | An operator session or token | Raft-replicated set | 1 s or less on connected replicas (target) | Planned (M2) |
 | A Plugin publisher | Trust policy change; RZ-CFG-033 | Next activation | Planned (M2) |
 
-- **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update with an `Ack` it signs with its enrollment key, so no relay or replica can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
-- **API keys.** A Revision holding a revoked hash reaches only Nodes reporting a covering sequence. Ruralz Control keeps the last 10 `complete` Revisions per Cluster (target) as rollback targets; once the removing Revision is `complete`, it tombstones each older target holding the hash, so a rollback or revert to one is refused with RZ-CP-023, and it collects the entry when no Node reports such a digest.
-- **Expiry.** A `jti` entry MUST carry the token's `exp`, capped at the maximum lifetime, and expires then; a cut-off expires after that lifetime and meanwhile refuses the subject's tokens without `iat`.
+- **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, `storeEpoch`, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update it took whole with an `Ack` it signs with its enrollment key, so no relay or replica can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
+- **API keys.** A Revision holding a revoked hash, or declaring a revoked `auth.basic` username, reaches only Nodes reporting a covering sequence. Ruralz Control keeps the last 10 `complete` Revisions per Cluster (target) as rollback targets; once the removing Revision is `complete`, it tombstones each older target holding the hash, so a rollback or revert to one is refused with RZ-CP-023, and it collects the entry when no Node reports such a digest ([Collection](#collection-of-entries)).
+- **Expiry.** A `jti` entry MUST carry the token's `exp`, capped at the maximum lifetime, and expires then; a cut-off expires after that lifetime and meanwhile refuses the subject's tokens without `iat`. Each refuses for 60 s longer, the clock skew `auth.jwt` allows.
 - **Keys.** A `kid` entry never expires on its own, because a leaked key keeps minting fresh tokens. Nodes refuse to load a revoked (issuer, `kid`) from any JWKS fetch and report whether the issuer still serves it; while any Node sees it served, the Cluster is degraded and alerts. An operator MAY remove the entry; Ruralz Control collects it only after no Node has seen the key in that issuer's JWKS for the 6-hour key clamp plus the maximum lifetime, 30 hours (target). Both emit `credential.revoked`.
-- **Cap.** 100,000 entries per Cluster (target), 1,000 of them reserved for `kid` entries (target), alerting at 80% (target); at the cap a new entry is refused with RZ-CP-022 and audited. Tombstoning relieves API-key entries; replacing a subject's `jti` entries with one cut-off relieves the rest.
-- **Quorum loss.** A revoked session keeps reading until it expires, at most 12 hours (target).
+- **Cap.** 100,000 entries per Cluster (target), 1,000 of them reserved for `kid` entries (target), alerting at 80% (target); at the cap a new entry is refused with RZ-CP-022 and audited. Only entries that still refuse something count. Tombstoning relieves API-key entries; replacing a subject's `jti` entries with one cut-off relieves the rest, so a cut-off that outdates an entry is taken at the cap too.
+- **Quorum loss.** A revoked session keeps reading until it expires, at most 8 hours (target).
 - **Persistence.** A Control-mode Node persists the signed entries and high-water mark it holds under `${RURALZ_DATA_DIR}` (pack 8.11) and verifies them again when it reads them back at boot, so a restart while detached keeps enforcing them; until the Control Stream returns, the read-back mark ages into `revocation_sequence_gap`. A file-mode Node reads `RURALZ_REVOCATION_FILE` at boot.
+
+### Revocation items
+
+One JSON form names a revoked credential in a request to `POST /api/v1/revocations` and its answer ([API summary](04-control-plane-and-gitops.md#api-summary)), in a signed entry and in `RURALZ_REVOCATION_FILE`:
+
+| `type` | Members | Refuses | Until |
+|---|---|---|---|
+| `jwt` | `issuer`, `jti`, `exp`; optional `subject`, the token's `sub` | The issuer's token with that `jti` | 60 s after `exp` |
+| `subject` | `issuer`, `subject`, `cutOff` | The subject's tokens with an `iat` before `cutOff`, or without one | The maximum lifetime of 24 hours and 60 s after `cutOff` |
+| `key` | `issuer`, `kid` | The key, and every token it signed | An operator removes it, or it is collected |
+| `api-key` | `hash`: `sha256:` and 64 hex digits, as a Consumer holds it | The API key | It is collected |
+| `basic` | `username` | The `auth.basic` user, whatever the password | It is collected |
+| `certificate` | `issuer`, `serial`, `notAfter` | The client certificate | 60 s after `notAfter` |
+
+```json
+[
+  {"type": "jwt", "issuer": "https://idp.example.com", "jti": "8f14e45f", "exp": "2026-09-26T13:00:00Z", "subject": "u-1842"},
+  {"type": "subject", "issuer": "https://idp.example.com", "subject": "u-1842", "cutOff": "2026-09-26T12:00:00Z"},
+  {"type": "key", "issuer": "https://idp.example.com", "kid": "2026-09"},
+  {"type": "api-key", "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
+  {"type": "basic", "username": "partner-a"},
+  {"type": "certificate", "issuer": "CN=Partner CA,O=Example Ltd.,C=NZ", "serial": "1a2b3c", "notAfter": "2027-03-01T00:00:00Z"}
+]
+```
+
+An item holds the members of its type and no other; a text is 1 to 1,024 bytes (target) and a time is RFC 3339. In a REST request alone, a `subject` item may leave out `cutOff`, which then is the present time, and an `exp` more than 24 hours ahead is capped there. An `iat` counts whole seconds, so a token issued in the very second of the cut-off is refused too.
+
+A certificate's `issuer` is an RFC 4514 string ([source](https://www.rfc-editor.org/rfc/rfc4514)) of its issuer's name. It matches whichever end of the name comes first, and may hold the spaces, quotes and escapes that `openssl x509 -noout -issuer` prints, so what follows `issuer=` there goes into an item as it is, escaped as a JSON string. An attribute without an RFC 4514 short name, such as `emailAddress`, is refused unless it is written as its dotted object identifier with the value in `#` and hex form, as `openssl x509 -noout -issuer -nameopt RFC2253,oid,dump_all,dump_der` prints. The `serial` is hex, in either letter case and with or without colons and leading zeros.
+
+### The signed feed
+
+Every sequence of a Cluster's feed holds one signed entry, so a Node can tell that it lacks none. The signed content is `cluster`, `storeEpoch`, `sequence` and `item`, which ties an entry to its Cluster and epoch; why and by whom it was added stays in Ruralz Control. Two items that only Ruralz Control writes keep the sequences whole:
+
+- `{"type":"collected","through":N}` takes the place of an entry whose work is done, at that entry's sequence, and stands for every sequence up to N. Neighbors whose work is done share one, so a feed holds few records beside the entries that count.
+- `{"type":"removed","sequence":N}` takes the next sequence and ends the entry at N, for good, on the Nodes that hold it. It follows each entry that ends though it would not expire. It is collected itself after 24 hours, or once 1,000 newer ones follow it (target); a Node that lacks one by then is sent the whole feed.
+
+Sequences only rise, also in a Cluster deleted and defined again, after an online key rotation and in a new `storeEpoch`. A feed begins, and goes on in a new `storeEpoch`, above that epoch's time in Unix milliseconds. Whatever a Node holds of a deployment that a restore retired thus lies below the feed, and the Node is sent all of it.
+
+When the online key or the `storeEpoch` changes, the leader signs the whole feed anew beside the one in force and then puts it in force at once, so Nodes are served a whole feed at every moment. The old key retires only once no entry or mark names it. For a full feed that is 100,000 signatures: seconds with the `local` signer, minutes with an external one (hypothesis). Each replica answers Nodes from a copy in memory, at most 64 MiB for a full feed (target).
+
+### Collection of entries
+
+Ruralz Control replaces an entry once its work is done, audited as `credential.revoked`:
+
+| Entry | Collected |
+|---|---|
+| `jwt`, `subject`, `certificate` | A minute after it ends (target); a `jwt` entry that names its `subject` also once a cut-off of that subject refuses its token |
+| `key` | After the 30 hours above, all through which Nodes could see the key: they start again when the Cluster has no connected Node, and when a replica that holds Control Streams, the leader included, comes or goes |
+| `api-key` | An hour after it was added at the earliest (target), once the Cluster's last `complete` Revision does not hold the hash and no other Revision that can still reach a Node does |
+| `basic` | As `api-key`, but no Revision is tombstoned for it: the entry stays while a rollback target declares the user |
+
+The Revisions that can still reach a Node are the rollback targets without a tombstone, those recorded after the last `complete` one, those of an active Rollout, of a promotion that has not ended or that an `operator` may retry, and of a revert that began before the tombstone, and what each Node reports active or as Last-Known-Good. A Node with an unexpired certificate that has not reported since the leader's term began holds the `api-key` and `basic` entries of its Cluster back. A Revision that any Cluster of the Environment still uses is not tombstoned.
+
+A `basic` entry refuses the user whatever the password, and lasts until no rollback target declares the user. After a leaked password, the Consumer therefore gets another username.
+
+### What a Node enforces
+
+A Node holds the list as an exact set behind a Bloom filter. The filter has 20 bits an entry, rounded up to a power of two, so 2^21 bits (256 KiB) at the cap, and 7 probes; fewer than 2 in 10,000 credentials that are not revoked pass it (hypothesis), and only the exact set refuses. A lookup takes no lock and allocates nothing for a credential that is not listed. A full list takes at most 16 MiB, and with what a Control-mode Node keeps to prove its sequences, 32 MiB (target). Entries end by the Node's own clock.
+
+A Node enforces every entry that verifies, also behind a gap. It cannot show that it holds every revocation, and reports `revocation_sequence_gap`, in three cases:
+
+1. The newest mark is older than 30 s (target), or the Node has waited that long for its first one.
+2. An update left a sequence out, held an entry that does not verify, or brought only a mark that names a sequence the Node lacks. The Node sends no `Ack`, and the `revocationSeq` it reports stays before the first sequence it lacks, from which Ruralz Control sends the entries again.
+3. The Node has been behind its mark for 30 s (target).
+
+Within a `storeEpoch` a mark lowers neither the issue time nor the sequence in force: a replayed older one changes nothing, and the one in force goes on aging. A mark of a later `storeEpoch` begins the feed anew, while the entries held stay enforced until the new feed is complete; one of an earlier `storeEpoch` is refused. `revocationSeq` also falls when an anchor set drops the key that signed entries the Node holds, which stay enforced until Ruralz Control sends them signed anew.
+
+A `key` entry takes the key out of the JWKS cache and has the Node fetch the JWKS again at once, honoring `Retry-After`. The key's tokens are refused with RZ-AUTH-004 until the key left the cache and with RZ-AUTH-005 afterwards, since they then name no key the Node holds. A JWKS whose keys are all revoked counts as a failed fetch. Once the entry ends, the Node fetches the JWKS again at once and takes the key back.
+
+The Node appends each update, as it was signed, to `${RURALZ_DATA_DIR}/revocations.jsonl`: a header line, then one JSON object a line for each entry and mark.
+
+```json
+{"format": "ruralz.revocations.v1", "id": "01K63V5GQ9E2S7T4XN8WB0YRDM", "cluster": "prod-eu"}
+{"entry": {"payload": "<base64>", "keyId": "sha256:<64 hex>", "signature": "<base64>"}}
+{"mark": {"payload": "<base64>", "keyId": "sha256:<64 hex>", "signature": "<base64>"}}
+```
+
+Once the file is over 1 MiB and more than twice the size of the lines that count, the Node writes it again with those alone (target). Only the process that holds the data directory's lock writes it; the other one of a Zero-Downtime Upgrade reads what it appends, and all of it again once it knows the anchor set whose key signed a line it passed over. At boot every line is verified again with the online keys of the stored anchor set, about 5 s of one processor for a full list, spread over all of them (hypothesis); a line that does not verify is ignored, and Ruralz Control sends its entry again. While the file cannot be written, the Node enforces the entries all the same, reports `revocation_write_failed` and tries again every 10 s (target).
+
+### Revocation in file mode
+
+`RURALZ_REVOCATION_FILE` is an absolute path to a JSON file of entries, each an item and an optional `reason` of at most 1,024 bytes (target), a note for the file's readers. The file is unsigned, as the operator's filesystem is the trust root in file mode.
+
+```json
+{
+  "entries": [
+    {"item": {"type": "api-key", "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}, "reason": "leaked in a build log"},
+    {"item": {"type": "key", "issuer": "https://idp.example.com", "kid": "2026-09"}}
+  ]
+}
+```
+
+- **Limits.** At most 100,000 entries and 64 MiB (target). An unknown or repeated member, an invalid item or an item only the signed feed holds makes the whole file invalid, and the Node's log names the first such entry. An entry past its end is valid and refuses nothing.
+- **Changes.** The Node looks at the path every second (target), through symbolic links, so it takes up a file renamed into place and a Kubernetes volume update; a file written in place is read once a look sees no further change.
+- **An invalid file.** The last valid list stays enforced, and the Node reports `revocation_file_stale` until it reads a valid one. At start there is no valid list to keep, so a missing or invalid file refuses start (exit 2) rather than accept what the file revokes.
+- **Modes.** The setting holds for a Bundle directory and an `oci://` source alike. A Control-mode Node with it set refuses to start, since its revocations arrive in the signed feed.
 
 ## Plugin sandbox
 
@@ -631,12 +729,17 @@ Local accounts, TOTP, sessions and the seven roles follow [RBAC and SSO](04-cont
 - Passwords are 12 to 128 characters, stored as PBKDF2-HMAC-SHA-256 with a 16-byte salt and 600,000 iterations (target); TOTP is RFC 6238 with HMAC-SHA-1, 6 digits and a 30-second step, one step of drift either way, each code accepted once, its secret sealed under the key-encryption key. Sessions, API tokens, step-up and sign-in throttling follow [API summary](04-control-plane-and-gitops.md#api-summary).
 - An account's creator never learns its credentials: the account enrolls with its own password through a one-time enrollment token, and an API token carries only grants its issuer holds.
 - Nobody edits their own bindings or approves their own change.
+- An `admin` with step-up registers the public keys a user signs commits with, up to 16 per user (target): an SSH key in `authorized_keys` form or an ASCII-armored OpenPGP key. A key belongs to one user, is removed with them, and only proves [commit authorship](04-control-plane-and-gitops.md#commit-authorship); it opens nothing.
 - `auditor` reads the audit log without write roles; `viewer` gets none.
 - `ruralz bundle push` skips review, so it is off by default under `requireApproval`.
 
 ### Enrollment
 
-Tokens, the `Enroll` lockout and certificates follow [Enrollment and mTLS](04-control-plane-and-gitops.md#enrollment-and-mtls); private keys never leave the Node, and certificates name `node.id` and the Cluster, scoping delivery. Tokens are minted per Cluster, and expired Nodes re-enroll, since a grace window extends stolen identities. Kubernetes pods enroll with a projected, audience-bound, short-lived service account token, so no standing enrollment secret sits in the cluster: the pod's `RURALZ_ENROLLMENT_TOKEN_FILE` names the token, and the same projected volume carries a ConfigMap, written by the bootstrap Job, with the fingerprints of the 8091 server CA and the trust root. Ruralz Control verifies the token against an `enrollment.serviceAccounts[]` entry of its process configuration, applied on reload: the `cluster`, the `issuer` (the cluster's OIDC issuer URL), the `audience`, the `subjects[]` (`NAMESPACE/NAME`) and an optional `caFile`. A Node refused with `RZ-CP-003` re-enrolls in the background while it keeps serving.
+Tokens, the `Enroll` lockout and certificates follow [Enrollment and mTLS](04-control-plane-and-gitops.md#enrollment-and-mtls); private keys never leave the Node, and certificates name `node.id` and the Cluster, scoping delivery. Tokens are minted per Cluster, and expired Nodes re-enroll, since a grace window extends stolen identities. Kubernetes pods enroll with a projected, audience-bound, short-lived service account token, so no standing enrollment secret sits in the cluster: the pod's `RURALZ_ENROLLMENT_TOKEN_FILE` names the token, and the same projected volume carries a ConfigMap, written by the bootstrap Job, with the fingerprints of the 8091 server CA and the trust root. Ruralz Control verifies the token against an `enrollment.serviceAccounts[]` entry of its process configuration, applied on reload: the `cluster`, the `issuer` (the cluster's OIDC issuer URL), the `audience`, the `subjects[]` (`NAMESPACE/NAME`) and an optional `caFile`; Enrollment and mTLS states the checks and how the issuer's keys are fetched. Ruralz Control never sends its own service account token to an issuer, only to the API server of its own cluster. A Node refused with `RZ-CP-003` re-enrolls in the background while it keeps serving.
+
+### Backups
+
+A backup holds all the Control Store does: hashes of passwords and API tokens, sealed TOTP secrets, CA keys, the audit log and every Revision. It leaves Ruralz Control only encrypted to operator public keys whose private halves stay offline and signed by the online key, its CA and online keys wrapped once more under the key-encryption key ([Backup, restore and `postgres`](04-control-plane-and-gitops.md#backup-restore-and-postgres)). The recipients come from process configuration, never from a request, so a stolen `admin` credential downloads a file it cannot read, and each download is audited. A restore drops every session, API token and unredeemed token, needs an anchor set the offline root signed, and accepts earlier Node certificates only beside a signed Node revocation list.
 
 ### Signed Revisions and Plugin artifacts
 
@@ -646,7 +749,7 @@ Tokens, the `Enroll` lockout and certificates follow [Enrollment and mTLS](04-co
 |---|---|---|---|
 | Anchor sets | Online signing keys signed by the offline root, plus the Plugin trust policy | Enrollment and root-signed `TrustUpdate` | Always verified |
 | OCI Revision trust policy | Exact keyless issuer and subject pairs, or keys | `revisions` in the Node's `RURALZ_TRUST_POLICY_FILE` | `enforce` |
-| Plugin trust policy | Publisher identities or keys, for Plugin and OCI policy artifacts | Ruralz Control process configuration; `plugins` in the Node's `RURALZ_TRUST_POLICY_FILE` in file mode | `enforce`; `warn` in `ruralz dev run` |
+| Plugin trust policy | Publisher identities or keys, for Plugin and OCI policy artifacts | Control mode: Ruralz Control's process configuration, which the root signs into the anchor sets that Nodes apply; file mode: `plugins` in the Node's `RURALZ_TRUST_POLICY_FILE` | `enforce`; `warn` in `ruralz dev run` |
 
 Under `enforce`, an empty trust policy rejects everything (RZ-CFG-033, or RZ-CFG-054 for a policy artifact); identity patterns are opt-in. Verification is offline (pack 8.14); trust policies never live in a Bundle. Ruralz Control verifies commit signatures where approvals depend on authorship. After an emergency key removal, a Node refuses to boot a candidate or Last-Known-Good accepted from that key after `compromisedSince`, staying not ready until the Control Stream delivers; older ones boot.
 
@@ -661,6 +764,10 @@ Under `enforce`, an empty trust policy rejects everything (RZ-CFG-033, or RZ-CFG
 | `identities[]` | Trusted keyless identities, each an `issuer` and a `subject`, or, opted into, an `issuerPattern` and a `subjectPattern`, RE2 patterns that must match the whole value |
 | `keys[]` | Paths of trusted PEM public keys, relative ones resolving as `trustedRoot` does |
 
+In Control mode the Plugin trust policy is the `pluginTrustPolicy` of Ruralz Control's [process configuration](04-control-plane-and-gitops.md#process-configuration) and, from there, of the root-signed anchor set, one form for both: the `mode`, `identities[]` and `keys[]` of `plugins` above, and `trustedRoot`. Neither names a file of a Node, so each entry of `keys[]` is a PEM public key itself and `trustedRoot`, required with keyless identities, the Sigstore trusted root's JSON object. An unknown member is refused, since a later release could narrow a policy with it. `ruralz trust sign`, the process configuration and the upload of an anchor set refuse a policy no Node can use.
+
+A Node applies the policy of the anchor set it accepted last to every Plugin and policy artifact from the next activation on, those it already runs or caches included. Without the member, and before Enrollment, it enforces and trusts nothing. A policy the Node still cannot use, as one a newer release signed, does not refuse the anchor set, whose keys the Node needs: it refuses every Plugin (RZ-CFG-033) and policy artifact (RZ-CFG-054), naming the cause, until the next anchor set.
+
 A signature of an OCI artifact is in cosign's format, so a signature cosign writes verifies on a Node and one Ruralz writes verifies with cosign: a Sigstore bundle whose DSSE envelope holds an in-toto statement of predicate type `https://sigstore.dev/cosign/sign/v1` with an empty predicate, its one subject the artifact's manifest digest carrying the signed annotations, stored as a referrer of that manifest, an OCI image manifest of artifact type `application/vnd.dev.sigstore.bundle.v0.3+json` whose one layer is the bundle. A message signature over the manifest digest verifies too and signs no annotation; a statement of another predicate type, such as an attestation, signs nothing. A verifier lists only those referrers, in the registry's order, through the referrers API or, where a registry has none, the referrers tag schema, and tries the first 16, each referrer manifest and bundle fetched by digest and at most 1 MiB, within 10 s (target), inside the fetch's 64 MiB and 30 s (target). A keyless bundle verifies when the log key of the local Sigstore trusted root verifies its transparency-log inclusion proof and at least one trusted timestamp, the log's signed entry timestamp or a timestamp authority's, falls within its certificate, which chains to a trusted certificate authority and names a trusted identity: an exact issuer and subject, or, opted into, RE2 patterns that must match the whole value. A key-based bundle verifies against a trusted PEM public key, ECDSA on P-256, P-384 or P-521, Ed25519, or RSA of 2,048 bits or more, with no timestamp. Either fails before any timestamp is parsed when one of its RFC 3161 timestamps is not DER, as the bundle format encodes them: DER's tag and definite length forms, each in its fewest octets, with every constructed element's content made of whole elements that end where it ends, and nothing after the response. The BER decoder of `digitorus/pkcs7`, which sigstore-go's timestamp check links, re-parses the bytes an element claims past its parent's end and exhausts memory on a crafted timestamp of some hundred bytes at every version on the [version floor](../engineering/01-tech-stack-and-libraries.md#version-floor), fixed only in versions that declare `go 1.27` ([source](https://github.com/digitorus/pkcs7/commit/331d6d549abe)) ([source](https://github.com/digitorus/pkcs7/blob/d678ea5ea03f/go.mod)). Its cost still grows with how deep DER elements nest, so a timestamp whose elements nest deeper than 500 levels fails as one that is not DER does: 500 is the bound of the fixed decoder ([source](https://github.com/digitorus/pkcs7/commit/331d6d549abe)), far above the 18 levels a timestamp authority's response nests. No valid signature among those tried, none listed included, is RZ-CFG-033, or RZ-CFG-054 for a policy artifact; a registry that cannot answer, or the 10 s passing, is transient.
 
 An OCI Revision is an OCI image manifest of artifact type `application/vnd.ruralz.revision.v1` with the OCI empty config and one layer of media type `application/vnd.ruralz.canonical.v1+json` holding the Revision's `ruralz.canonical.v1` bytes, so the layer's digest is the Revision digest. The manifest annotation `org.opencontainers.image.created` makes every push a new manifest, and `oci://REPOSITORY@sha256:<64 hex>` names the manifest digest. A Node checks the layout and the signature before it reads the layer, within the 64 MiB and 30 s fetch limits (target), the content also within the size a Node accepts; a manifest of another layout, or content that does not hash to its layer digest or passes those sizes, is RZ-CFG-027.
@@ -670,6 +777,8 @@ With `--oci`, `ruralz bundle push` signs two annotations with the Revision: `rur
 A sequence equal to the mark passes only on the manifest whose digest the mark records, as a restart pulls that manifest again; on another manifest it is RZ-CFG-033, so two pushes that raced cannot replay each other. The mark rises only when a Revision activates, so one that fails activation leaves it. An absent file is mark 0; a file that does not parse, carries an unknown `format` or names another Environment than the trust policy refuses every OCI pull and raises the degraded reason `oci_sequence_mark_invalid` ([Degraded states](10-observability.md#degraded-states)).
 
 Registry credentials come from one file in the container credential file format: `RURALZ_REGISTRY_AUTH_FILE` on a file-mode Node, the standard file or `--registry-auth-file` in the CLI ([CLI and API surface](../reference/01-cli-and-api-surface.md#bundle-verbs-in-detail)). Its `auths` entries hold `auth` (base64 of `user:password`), `username` and `password`, `identitytoken` or `registrytoken`; `credHelpers` names a helper per registry host and `credsStore` one for every other host, a helper being the `docker-credential-<name>` executable on `PATH` run with `get`. A credential goes only to the registry host and port it is keyed by, and to the token service that registry's challenge names; the client drops `Authorization` once a redirect leaves the registry's origin, as to a blob store, follows at most 10 redirects and none from `https` to `http`. A file-mode Node's registry connections reach the registry `RURALZ_CONFIG` names, allowed as process configuration whatever its address; every redirect target and token realm goes through [Secrets](#secrets) rule 6 with `RURALZ_FETCH_ALLOW`, and proxy variables apply only with `env-proxy`.
+
+Ruralz Control reads the same format from the `credentialsFile` of each `registries[]` entry of its process configuration, for each repository it opens, and sends a credential only to that entry's own host. Its registry client dials no host that `registries[]` does not list, a registry's token service included, and follows a redirect only to a host the entry names in `redirectHosts[]`, without the credential ([process configuration](04-control-plane-and-gitops.md#process-configuration)). An error of any registry client names the host of a redirect without the query of its address, which can hold a signature that opens the blob store.
 
 ### Admin ports
 
@@ -687,11 +796,11 @@ Bearer tokens are compared in constant time over SHA-256 digests and accepted on
 
 ### Audit log
 
-Every state change is audited, Raft-committed before the write returns and hash-chained ([Audit and security](04-control-plane-and-gitops.md#audit-and-security)). The leader exports committed entries to the audit sink across TB-14, at least once and retried from the Control Store, so on failure the export lags and never drops ([Control plane observability](10-observability.md#control-plane-observability)). Chain heads MUST be exported off-box (OQ-control-plane-and-gitops-12); a restore appends a fork record.
+Every state change is audited, Raft-committed before the write returns and hash-chained ([Audit and security](04-control-plane-and-gitops.md#audit-and-security)). The leader exports committed entries to the audit sink across TB-14, at least once and retried from the Control Store, so on failure the export lags and never drops ([Control plane observability](10-observability.md#control-plane-observability)). Chain heads MUST be exported off-box (OQ-control-plane-and-gitops-12); a restore appends the fork record `control.restored`, which names the backup and its index, where the restored log leaves the old deployment's.
 
 ### Release supply chain
 
-[Release, versioning and compatibility](../engineering/04-release-versioning-and-compatibility.md) owns the release supply chain: signed images, a CycloneDX SBOM per artifact as an attestation, and SLSA Build Level 3 provenance.
+[Release, versioning and compatibility](../engineering/04-release-versioning-and-compatibility.md) owns the release supply chain: signed archives and images and, Planned (M2), a signed Helm chart, a CycloneDX SBOM per archive and image as an attestation, and SLSA Build Level 3 provenance.
 
 ## Compliance
 
@@ -702,21 +811,24 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `session.created`, `token.created` | An operator signs in; an API token is issued |
 | `session.failed` | Sign-in failures, aggregated per minute |
 | `session.revoked` | A session or token is revoked |
-| `user.changed` | A local account is created, enrolled or deleted |
+| `user.changed` | A local account is created, enrolled or deleted, or a commit signing key of one is registered or removed |
 | `rbac.binding.changed` | A role binding changes |
 | `source.changed`, `crd.changed` | A Git source, credential reference or CRD changes |
+| `definition.changed` | An Environment or Cluster definition is applied or deleted, or an error in `control/` or in the `Environment` and `Cluster` objects keeps a change from applying |
 | `revision.recorded`, `revision.pushed` | A Revision is built and signed, or pushed by `ruralz bundle push` |
-| `revision.rejected` | Validation or a digest check fails |
+| `revision.rejected` | Validation or a digest check fails, or `requireApproval` refuses a push |
 | `revision.tombstoned` | A Revision stops being a rollback target |
-| `writeback.submitted` | A Ruralz Console write-back is submitted |
-| `rollout.changed` | A Rollout changes state or is approved |
+| `writeback.submitted` | A Ruralz Console write-back is pushed or fails |
+| `rollout.changed` | A promotion or Rollout changes state or is approved |
 | `node.token.issued` | An Enrollment token is issued |
-| `node.enrolled` | A Node enrolls |
+| `node.enrolled` | A Node enrolls, or its certificate is renewed |
 | `node.revoked` | `ruralz node revoke` runs |
+| `node.quarantined`, `node.redelivered` | A Node is quarantined; its assignment is ordered sent again |
 | `credential.revoked` | A revocation entry is added, collected, removed by an operator or refused |
-| `trust-policy.changed` | A trust policy, anchor set or signing key changes |
-| `signature.failed` | A signature fails at ingest or on a Node |
-| `control.backup.created`, `control.restored` | A backup completes or is downloaded; a restore completes |
+| `trust-policy.changed` | The trust root is pinned, an online key is created or recorded, the key-encryption key is replaced, an anchor set or root link is accepted, or a Node presents a retirement record of this deployment |
+| `signature.failed` | A signature fails at ingest, on a Node, or on an uploaded anchor set or root link |
+| `control.backup.created`, `control.restored` | A backup completes or fails, or the Node revocation list is downloaded; a restore completes |
+| `control.confirmed` | An operator confirms a restored Control Store, which ends its restore hold |
 | `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |
 | `control.ca.created` | The first serve of an empty Control Store creates or loads a CA |
 | `control.join-token.issued` | A join token is minted |

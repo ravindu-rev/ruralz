@@ -18,11 +18,13 @@ const valid = `git:
   url: https://git.example/platform.git
   branch: main
   credentialsFile: /etc/ruralz/git-token
+  caFile: /etc/ruralz/git-ca.crt
   bundles:
-    - url: https://git.example/payments.git
+    - url: git@git.example:payments.git
       branch: main
       directory: bundle
-      credentialsFile: /etc/ruralz/payments-token
+      credentialsFile: /etc/ruralz/payments-key
+      knownHostsFile: /etc/ruralz/known_hosts
       environments: [payments-prod]
 webhooks:
   - source: https://git.example/platform.git
@@ -30,12 +32,13 @@ webhooks:
 registries:
   - host: ghcr.io
     credentialsFile: /etc/ruralz/ghcr
+    redirectHosts: [pkg-containers.githubusercontent.com]
 pluginTrustPolicy:
   mode: enforce
 crd:
   bindings:
-    - namespace: payments
-      environment: payments-prod
+    - namespace: checkout
+      environment: checkout-prod
 sources:
   allowUngated: [dev]
 enrollment:
@@ -87,8 +90,8 @@ func TestParse(t *testing.T) {
 		t.Errorf("Digest = %s", c.Digest)
 	}
 	if time.Duration(c.ControlStore.FinalizeAfter) != 48*time.Hour || c.AuditRetentionDays() != 30 || !c.Bootstrap.RestoreHold ||
-		c.Signer.Driver != "aws-kms" || c.SignerConfig().AWSKMS.Region != "eu-west-1" || c.CA.Peer == nil || c.CA.Node != nil ||
-		len(c.Git.Bundles) != 1 || c.Git.Bundles[0].Environments[0] != "payments-prod" || string(c.Enrollment.NodeCap) != "500" {
+		c.Signer.Driver != "aws-kms" || c.Signer.AWSKMS.Region != "eu-west-1" || c.CA.Peer == nil || c.CA.Node != nil ||
+		len(c.Git.Bundles) != 1 || c.Git.Bundles[0].Environments[0] != "payments-prod" || c.NodeCap("prod-eu") != 500 {
 		t.Errorf("Parse = %+v", c)
 	}
 	if c, err := Parse(t.Context(), []byte(`{"keyEncryptionKeyFile":"/k"}`), "c.json"); err != nil || c.AuditRetentionDays() != DefaultAuditRetentionDays {
@@ -111,6 +114,8 @@ func TestParseRefuses(t *testing.T) {
 		"an unknown signer":              {in: "keyEncryptionKeyFile: /k\nsigner:\n  driver: hsm\n", want: "signer.driver"},
 		"a CA without its key":           {in: "keyEncryptionKeyFile: /k\nca:\n  node:\n    certFile: /c\n", want: "ca.node needs"},
 		"a trust policy not a mapping":   {in: "keyEncryptionKeyFile: /k\npluginTrustPolicy: [1]\n", want: "not a mapping"},
+		"a trust policy that is invalid": {in: "keyEncryptionKeyFile: /k\npluginTrustPolicy:\n  mode: audit\n", want: `pluginTrustPolicy.mode "audit"`},
+		"a trust policy no Node can use": {in: "keyEncryptionKeyFile: /k\npluginTrustPolicy:\n  keys: [plugins.pem]\n", want: "pluginTrustPolicy.keys[0]"},
 		"a cleartext OTLP endpoint":      {in: "keyEncryptionKeyFile: /k\ntelemetry:\n  otlp:\n    endpoint: http://otel:4317\n", want: "telemetry.otlp.endpoint"},
 		"a cleartext audit sink":         {in: "keyEncryptionKeyFile: /k\naudit:\n  otlp:\n    endpoint: grpc://sink:4317\n", want: "audit.otlp.endpoint"},
 		"a bad OTLP endpoint":            {in: "keyEncryptionKeyFile: /k\ntelemetry:\n  otlp:\n    endpoint: otel:4317\n", want: "telemetry.otlp.endpoint"},

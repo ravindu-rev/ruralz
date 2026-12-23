@@ -55,7 +55,7 @@ const (
 
 // ErrNoCommandDescriptor reports that the process was started without its
 // clock command descriptor: CommandFD is not open, or is not a socket. A
-// ruralz_testclock build of ruralzd exits 2 then.
+// ruralz_testclock build of ruralzd or ruralz-control exits 2 then.
 var ErrNoCommandDescriptor = errors.New("clock: no clock command socket on file descriptor 3")
 
 // ErrNoStart reports that a process clock's command stream ended, or
@@ -64,8 +64,9 @@ var ErrNoStart = errors.New("clock: the command stream did not begin with start"
 
 // Commanded is a Clock that starts at a given time and moves only on
 // commands read from a stream, one line each, answered in order with one
-// line each: the clock of the controllable-clock ruralzd build, which
-// Process returns there, and of the process harness's stand-in Node.
+// line each: the clock of the controllable-clock builds of ruralzd and
+// ruralz-control, which Process returns there, and of the process
+// harness's stand-ins.
 //
 // "advance <duration>" moves the clock forward and answers with the new
 // time once every timer due by then has fired: timers fire in deadline

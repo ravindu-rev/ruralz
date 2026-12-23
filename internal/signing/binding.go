@@ -85,6 +85,22 @@ type Mark struct {
 	Manifest revision.Digest
 }
 
+// bindingOf returns what the valid signature s binds, or why it binds
+// nothing: it lacks one of the two annotations, or its sequence has
+// another form.
+func bindingOf(s Signature) (Binding, string) {
+	env, ok := s.Annotations[AnnotationEnvironment]
+	raw, hasSeq := s.Annotations[AnnotationSequence]
+	if !ok || !hasSeq || env == "" {
+		return Binding{}, "a signature without " + AnnotationEnvironment + " and " + AnnotationSequence
+	}
+	seq, err := ParseSequence(raw)
+	if err != nil {
+		return Binding{}, "a signature whose " + AnnotationSequence + " is not a sequence"
+	}
+	return Binding{Environment: env, Sequence: seq, Signer: s.Signer}, ""
+}
+
 // BindRevision returns the binding of the valid signature that names
 // environment, the Node's Environment, with the highest sequence, since a
 // manifest can carry several signatures. manifest is the digest of the
@@ -105,23 +121,17 @@ func BindRevision(valid []Signature, environment string, mark Mark, manifest rev
 	found := false
 	var others []string
 	for _, s := range valid {
-		env, ok := s.Annotations[AnnotationEnvironment]
-		raw, hasSeq := s.Annotations[AnnotationSequence]
-		if !ok || !hasSeq || env == "" {
-			others = append(others, "a signature without "+AnnotationEnvironment+" and "+AnnotationSequence)
+		b, reason := bindingOf(s)
+		if reason != "" {
+			others = append(others, reason)
 			continue
 		}
-		seq, err := ParseSequence(raw)
-		if err != nil {
-			others = append(others, "a signature whose "+AnnotationSequence+" is not a sequence")
+		if b.Environment != environment {
+			others = append(others, "Environment "+strconv.Quote(b.Environment))
 			continue
 		}
-		if env != environment {
-			others = append(others, "Environment "+strconv.Quote(env))
-			continue
-		}
-		if !found || seq > best.Sequence {
-			best, found = Binding{Environment: env, Sequence: seq, Signer: s.Signer}, true
+		if !found || b.Sequence > best.Sequence {
+			best, found = b, true
 		}
 	}
 	if !found {

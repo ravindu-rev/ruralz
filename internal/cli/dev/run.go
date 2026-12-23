@@ -5,7 +5,6 @@ package dev
 
 import (
 	"context"
-	"errors"
 	"os"
 	"runtime"
 	"syscall"
@@ -13,9 +12,10 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
+	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
 	"github.com/ravindu-rev/ruralz/internal/clock"
-	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
@@ -28,8 +28,9 @@ with a generated operator token. Once ruralzd is ready the command prints
 its Revision, admin URL, listeners and a ruralz dev tap command line, then
 polls DIR, the --environments and --secret-overrides files and the files
 these name, and swaps in a new test render once a change has settled;
-ruralzd Hot Reloads it. Ctrl-C stops ruralzd through a Drain, and a second
-Ctrl-C ends the Drain at once.`
+ruralzd Hot Reloads it. An Environment of Ruralz Control is read once, at
+the start. Ctrl-C stops ruralzd through a Drain, and a second Ctrl-C ends
+the Drain at once.`
 
 // workspacePrefix starts the name of dev run's private directory.
 const workspacePrefix = "ruralz-dev-"
@@ -55,8 +56,7 @@ func RunSpec(o Options) command.Spec {
 type runCommand struct {
 	opts         Options
 	flags        *command.Flags
-	env          string
-	environments string
+	bundle       envflags.Flags
 	overrides    string
 	ruralzd      string
 	output       string
@@ -68,9 +68,7 @@ type runCommand struct {
 // Flags binds the Bundle flags and the launcher's flags.
 func (c *runCommand) Flags(f *command.Flags) {
 	c.flags = f
-	f.String(&c.env, "env", "NAME", "",
-		"Render with this Environment's overlay and variables, read from --environments", command.CompleteNone)
-	f.String(&c.environments, "environments", "FILE", "", "Local Environment resources", command.CompleteFile)
+	c.bundle.Bind(f, envflags.Options{})
 	f.String(&c.overrides, "secret-overrides", "FILE", "",
 		"Local files replacing secretRefs: provider:name keys, file path values", command.CompleteFile)
 	f.Bool(&c.ephemeral, "ephemeral-ports", "Rewrite every listener port and admin.port to a free loopback port")
@@ -95,10 +93,8 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 	if err != nil {
 		return command.NoResultf("build the configuration pipeline: %w", err)
 	}
-	if c.environments != "" {
-		if err := readEnvironments(ctx, p, c.environments); err != nil {
-			return err
-		}
+	if err := c.bundle.Load(ctx, p, restclient.Options{Stderr: sio.Stderr, Clock: lo.Clock}, c.bundle.Env); err != nil {
+		return err
 	}
 	if c.overrides != "" {
 		if err := launch.CheckOverrides(ctx, c.overrides); err != nil {
@@ -122,7 +118,7 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 	errw := command.NewLineWriter(sio.Stderr)
 	r := &runner{
 		sio: sio, clock: lo.Clock, lo: lo, ws: ws, bin: bin, src: src,
-		environments: c.environments, overrides: c.overrides,
+		environments: c.bundle.File, overrides: c.overrides,
 		json:         c.output == "json",
 		readyTimeout: c.readyTimeout,
 		out:          command.NewLineWriter(sio.Stdout),
@@ -135,7 +131,7 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 	}
 	r.compact = !r.json && c.opts.isTerminalFunc()(sio.Stderr)
 	r.renderer = launch.NewRenderer(p, ws, launch.Request{
-		Source: src, Environments: c.environments, Environment: c.env,
+		Source: src, Environments: c.bundle.Source(c.bundle.Env), Environment: c.bundle.Env,
 		Variables:      subst.Environ(sio.Environ),
 		EphemeralPorts: c.ephemeral, Overrides: c.overrides, MemoryStateStore: c.memory,
 	})
@@ -144,24 +140,16 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 	return r.run(ctx)
 }
 
-// check refuses flag values the command cannot run with: an empty
-// --environments, --env given empty or without --environments,
-// --environments without --env, an empty --secret-overrides or --ruralzd,
-// and "-" as DIR, since the command watches its source.
+// check refuses flag values the command cannot run with: Bundle flags
+// that name no one Environment (envflags.Flags.Check, One), an empty
+// --secret-overrides or --ruralzd, and "-" as DIR, since the command
+// watches its source.
 func (c *runCommand) check(src string) error {
-	if c.flags.IsSet("environments") && c.environments == "" {
-		return command.Usagef("--environments needs a file")
+	if err := c.bundle.Check(false); err != nil {
+		return err
 	}
-	if c.flags.IsSet("env") {
-		if c.env == "" {
-			return command.Usagef("--env needs an Environment name")
-		}
-		if c.environments == "" {
-			return command.Usagef("--env needs --environments: fetching Environments from Ruralz Control is Planned (M2)")
-		}
-	}
-	if c.environments != "" && c.env == "" {
-		return command.Usagef("--environments needs --env: ruralz dev run renders one Environment")
+	if err := c.bundle.One("ruralz dev run"); err != nil {
+		return err
 	}
 	if c.flags.IsSet("secret-overrides") && c.overrides == "" {
 		return command.Usagef("--secret-overrides needs a file")
@@ -199,21 +187,4 @@ func newPipeline(clk clock.Clock) (*pipeline.Pipeline, error) {
 	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: clk.Now,
 	})
-}
-
-// readEnvironments reads the --environments file, refusing one that
-// cannot be read or declares no Environment, exit 2
-// (docs/reference/01-cli-and-api-surface.md "Global flags").
-func readEnvironments(ctx context.Context, p *pipeline.Pipeline, file string) error {
-	envs, err := p.ReadEnvironments(ctx, loader.Source{Path: file})
-	if err != nil {
-		if errors.Is(err, loader.ErrSource) {
-			return command.NoResultf("cannot read --environments %s: %w", file, err)
-		}
-		return err
-	}
-	if len(envs.FileOrder()) == 0 && !envs.Diagnostics().HasErrors() {
-		return command.NoResultf("no Environment in %s", file)
-	}
-	return nil
 }

@@ -4,17 +4,16 @@
 package topology
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
-	"sync"
-	"syscall"
+	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
@@ -23,7 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
-// Process settings the harness gives every Node (pack section 2).
+// Process settings the harness gives Nodes and replicas (pack section 2).
 //
 //nolint:gosec // G101: environment variable names, not credentials.
 const (
@@ -36,6 +35,9 @@ const (
 	envMACKeyFile       = "RURALZ_STATE_STORE_MAC_KEY_FILE"
 	envBindLoopback     = "RURALZ_BIND_LOOPBACK"
 	envFetchAllow       = "RURALZ_FETCH_ALLOW"
+	envEnrollmentToken  = "RURALZ_ENROLLMENT_TOKEN_FILE"
+	envStateStoreURL    = "RURALZ_STATE_STORE_URL"
+	envAdvertise        = "RURALZ_ADVERTISE"
 	// fetchAllowLoopback lets Nodes reach the loopback mocks, as ruralz
 	// dev run sets it.
 	fetchAllowLoopback = "127.0.0.0/8,::1"
@@ -44,8 +46,30 @@ const (
 // NodeOptions configure Nodes.
 type NodeOptions struct {
 	// Bundle is the rendered Bundle the Node serves, the YAML output of
-	// ruralz bundle render, holding exactly one Gateway. Required.
+	// ruralz bundle render, holding exactly one Gateway. Required without
+	// Source.
 	Bundle []byte
+	// Source is the Node's RURALZ_CONFIG in place of a test render of
+	// Bundle: ruralz-control://HOST:PORT, the address of a replica or a
+	// balancer, or an oci:// reference. The harness rewrites nothing that
+	// Ruralz Control or a registry delivers, so such a Node is added by
+	// itself and needs Host, where the ports of the Bundle are its own, and
+	// the test supplies the values of the Bundle's secret references through
+	// Env.
+	Source string
+	// Host is the host of a Network that a Node with Source runs on, on
+	// every interface, as in production.
+	Host *Host
+	// EnrollmentToken is what the file RURALZ_ENROLLMENT_TOKEN_FILE names
+	// holds at first, a secret Topology.Secret or a canary registered; a
+	// Node in Control mode has the file named with or without one.
+	EnrollmentToken string
+	// StateStore names the State Store (StartStateStore) whose URL a Node
+	// with Source gets in RURALZ_STATE_STORE_URL, through its own proxies.
+	StateStore string
+	// AdminPort is the admin.port of the Bundle that a Node with Source
+	// gets; 0 is DefaultAdminPort.
+	AdminPort int
 	// Secrets maps secretRef references, "provider:name" or
 	// "provider:name#key" as internal/secret.Ref prints them, to values,
 	// each carrying a canary (Topology.Canary, WithCanary,
@@ -78,72 +102,58 @@ type NodeOptions struct {
 }
 
 // Node is one ruralzd of the topology: its private directory, its test
-// render and its processes, a handover successor beside the holder
-// included. Its methods are safe for concurrent use.
+// render or the source of its configuration, and its processes, a handover
+// successor beside the holder included. Its methods are safe for concurrent
+// use.
 type Node struct {
-	t    *Topology
-	name string
+	server
 	opts NodeOptions
 
-	dir, configPath, dataDir, secretRoot, logDir, adminTLSDir string
-	tokenPath, metricsTokenPath, macKeyPath                   string
-	operatorToken, metricsToken                               string
-	gomaxprocs                                                int
+	configPath, secretRoot, macKeyPath, enrollmentPath string
 
-	mu         sync.Mutex
+	// Guarded by server.mu.
 	ports      map[string]int // listener name to port, kept across renders
-	adminPort  int
 	render     *Render
 	secrets    map[string][]byte // reference to value
 	storeURLs  map[string]string // reference to State Store URL
 	links      map[string]*storeLink
-	cur        *proc.Process // the process serving the Node
-	procs      []*proc.Process
 	successors int
 	snapshots  []byte // /debug/snapshots fetched at teardown
 }
 
 // AddNodes adds n Nodes on the same options, named node-1, node-2 and so
 // on in creation order, starts them and, unless o.NoWait, waits until each
-// is ready. With more than one Node in the topology, each new Node runs
-// with GOMAXPROCS max(1, CPUs / Nodes).
+// is ready. With more than one Node or replica in the topology, each new
+// Node runs with GOMAXPROCS max(1, CPUs / count).
 func (t *Topology) AddNodes(ctx context.Context, n int, o NodeOptions) ([]*Node, error) {
 	if n < 1 {
 		return nil, fmt.Errorf("topology: AddNodes(%d)", n)
 	}
-	if len(o.Bundle) == 0 {
-		return nil, errors.New("topology: NodeOptions.Bundle is empty")
-	}
-	if err := t.checkSecretEnv(slices.Concat(t.cfg.Env, o.Env)); err != nil {
+	if err := t.checkNodeOptions(n, o); err != nil {
 		return nil, err
-	}
-	if o.MACKey != nil && !t.canaries.carries(o.MACKey) {
-		return nil, errors.New("topology: NodeOptions.MACKey carries no canary from Topology.Canary")
 	}
 	t.mu.Lock()
 	if t.torn {
 		t.mu.Unlock()
-		return nil, errors.New("topology: torn down")
+		return nil, errTorn
 	}
 	first := len(t.nodes)
 	nodes := make([]*Node, n)
 	for i := range nodes {
 		nodes[i] = &Node{
-			t: t, name: "node-" + strconv.Itoa(first+i+1), opts: o,
+			server: server{t: t, name: "node-" + strconv.Itoa(first+i+1), host: o.Host}, opts: o,
 			ports: map[string]int{}, secrets: map[string][]byte{}, storeURLs: map[string]string{}, links: map[string]*storeLink{},
 		}
 	}
 	t.nodes = append(t.nodes, nodes...)
-	count := len(t.nodes)
+	count := len(t.nodes) + len(t.replicas)
 	t.mu.Unlock()
 	for _, node := range nodes {
-		if count > 1 {
-			node.gomaxprocs = max(1, runtime.NumCPU()/count)
-		}
+		node.gomaxprocs = share(count)
 		if err := node.prepare(ctx); err != nil {
 			return nil, err
 		}
-		if err := node.start(ctx); err != nil {
+		if err := node.Start(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -157,38 +167,35 @@ func (t *Topology) AddNodes(ctx context.Context, n int, o NodeOptions) ([]*Node,
 	return nodes, nil
 }
 
+// checkNodeOptions refuses options that n Nodes cannot run on.
+func (t *Topology) checkNodeOptions(n int, o NodeOptions) error {
+	switch {
+	case o.Source == "" && len(o.Bundle) == 0:
+		return errors.New("topology: NodeOptions.Bundle is empty")
+	case o.Source == "" && (o.Host != nil || o.EnrollmentToken != "" || o.StateStore != "" || o.AdminPort != 0):
+		return errors.New("topology: NodeOptions.Host, EnrollmentToken, StateStore and AdminPort are for a Node with Source")
+	case o.Source != "" && (len(o.Bundle) > 0 || len(o.Secrets) > 0 || len(o.StateStoreURLs) > 0):
+		return errors.New("topology: a Node with NodeOptions.Source has no test render of a Bundle, whose secret references the harness could supply")
+	case o.Source != "" && (n != 1 || o.Host == nil):
+		return errors.New("topology: a Node with NodeOptions.Source is added by itself, on a Host of its own")
+	case o.MACKey != nil && !t.canaries.carries(o.MACKey):
+		return errors.New("topology: NodeOptions.MACKey carries no canary from Topology.Canary")
+	case o.EnrollmentToken != "" && !t.canaries.carries([]byte(o.EnrollmentToken)):
+		return errors.New("topology: NodeOptions.EnrollmentToken is no secret that Topology.Secret or Topology.Canary registered")
+	}
+	return t.checkSecretEnv(slices.Concat(t.cfg.Env, o.Env))
+}
+
 // prepare creates the Node's directory, credentials, State Store links
 // and first test render.
 func (n *Node) prepare(ctx context.Context) error {
-	t := n.t
-	n.dir = filepath.Join(t.root, n.name)
+	if err := n.makeDirs("secrets"); err != nil {
+		return err
+	}
 	n.configPath = filepath.Join(n.dir, "bundle.yaml")
-	n.dataDir = filepath.Join(n.dir, "data")
 	n.secretRoot = filepath.Join(n.dir, "secrets")
-	n.logDir = filepath.Join(n.dir, "logs")
-	n.tokenPath = filepath.Join(n.dir, "admin-token")
-	n.metricsTokenPath = filepath.Join(n.dir, "metrics-token")
-	for _, d := range []string{n.dir, n.dataDir, n.secretRoot, n.logDir} {
-		if err := os.Mkdir(d, 0o700); err != nil {
-			return fmt.Errorf("topology: %s: %w", n.name, err)
-		}
-	}
-	var err error
-	if n.operatorToken, err = t.newCanary(); err != nil {
+	if err := n.writeAdmin(); err != nil {
 		return err
-	}
-	if n.metricsToken, err = t.newCanary(); err != nil {
-		return err
-	}
-	for path, v := range map[string]string{n.tokenPath: n.operatorToken, n.metricsTokenPath: n.metricsToken} {
-		if err := os.WriteFile(path, []byte(v+"\n"), 0o600); err != nil {
-			return fmt.Errorf("topology: %s: %w", n.name, err)
-		}
-	}
-	if !t.cfg.Transport.CleartextAdmin {
-		if err := n.writeAdminTLS(); err != nil {
-			return err
-		}
 	}
 	if n.opts.MACKey != nil {
 		n.macKeyPath = filepath.Join(n.dir, "mac-key")
@@ -196,238 +203,124 @@ func (n *Node) prepare(ctx context.Context) error {
 			return fmt.Errorf("topology: %s: %w", n.name, err)
 		}
 	}
+	if n.opts.Source != "" {
+		return n.prepareSource(ctx)
+	}
 	for ref, store := range n.opts.StateStoreURLs {
-		s, ok := t.stateStore(store)
-		if !ok {
-			return fmt.Errorf("topology: %s: secret %s names no State Store %q", n.name, ref, store)
-		}
-		link, err := s.link(ctx, n)
+		link, err := n.link(ctx, store)
 		if err != nil {
-			return err
+			return fmt.Errorf("secret %s: %w", ref, err)
 		}
 		n.mu.Lock()
-		n.links[store] = link
 		n.storeURLs[ref] = link.url
 		n.mu.Unlock()
 	}
-	_, err = n.Reload(ctx, n.opts.Bundle)
+	_, err := n.Reload(ctx, n.opts.Bundle)
 	return err
 }
 
-// writeAdminTLS writes RURALZ_ADMIN_TLS_DIR: a loopback server certificate
-// from the harness's CA, its key carrying a canary, and the CA as ca.crt,
-// which admits client certificates it issued.
-func (n *Node) writeAdminTLS() error {
-	n.adminTLSDir = filepath.Join(n.dir, "admin-tls")
-	if err := os.Mkdir(n.adminTLSDir, 0o700); err != nil {
-		return fmt.Errorf("topology: %s: %w", n.name, err)
-	}
-	leaf, err := n.t.ca.Server(loopbackHosts()...)
-	if err != nil {
-		return fmt.Errorf("topology: %s: %w", n.name, err)
-	}
-	for name, data := range map[string][]byte{
-		"tls.crt": leaf.CertPEM,
-		"tls.key": n.t.WithCanary(leaf.KeyPEM),
-		"ca.crt":  n.t.ca.CertPEM,
-	} {
-		if err := os.WriteFile(filepath.Join(n.adminTLSDir, name), data, 0o600); err != nil {
-			return fmt.Errorf("topology: %s: %w", n.name, err)
+// prepareSource prepares a Node whose configuration comes from
+// NodeOptions.Source.
+func (n *Node) prepareSource(ctx context.Context) error {
+	n.adminPort = cmp.Or(n.opts.AdminPort, DefaultAdminPort)
+	if strings.HasPrefix(n.opts.Source, "ruralz-control://") {
+		n.enrollmentPath = filepath.Join(n.dir, "enrollment-token")
+		if n.opts.EnrollmentToken != "" {
+			if err := n.SetEnrollmentToken(n.opts.EnrollmentToken); err != nil {
+				return err
+			}
 		}
 	}
+	if n.opts.StateStore == "" {
+		return nil
+	}
+	_, err := n.link(ctx, n.opts.StateStore)
+	return err
+}
+
+// link starts the Node's proxies in front of the State Store store.
+func (n *Node) link(ctx context.Context, store string) (*storeLink, error) {
+	s, ok := n.t.stateStore(store)
+	if !ok {
+		return nil, fmt.Errorf("topology: %s names no State Store %q", n.name, store)
+	}
+	l, err := s.link(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	n.links[store] = l
+	n.mu.Unlock()
+	return l, nil
+}
+
+// SetEnrollmentToken writes token, a secret Topology.Secret registered, to
+// the file RURALZ_ENROLLMENT_TOKEN_FILE names, as an operator does who gives
+// the Node a new one; the Node reads it at each Enrollment.
+func (n *Node) SetEnrollmentToken(token string) error {
+	if n.enrollmentPath == "" {
+		return fmt.Errorf("topology: %s is not in Control mode", n.name)
+	}
+	if !n.t.canaries.carries([]byte(token)) {
+		return fmt.Errorf("topology: %s: the enrollment token is no secret that Topology.Secret registered", n.name)
+	}
+	if err := replaceFile(n.enrollmentPath, []byte(token+"\n")); err != nil {
+		return fmt.Errorf("topology: %s: %w", n.name, err)
+	}
 	return nil
+}
+
+// replaceFile writes path, replacing it at once.
+func replaceFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // env returns the Node process's complete environment.
 func (n *Node) env() []string {
-	t := n.t
-	env := []string{
-		envConfig + "=" + n.configPath,
-		envDataDir + "=" + n.dataDir,
-		envSecretRoot + "=" + n.secretRoot,
-		envAdminTokenFile + "=" + n.tokenPath,
-		envMetricsTokenFile + "=" + n.metricsTokenPath,
-		envBindLoopback + "=true",
-		envFetchAllow + "=" + fetchAllowLoopback,
-		"SSL_CERT_FILE=" + t.bundle,
+	env := append(n.server.env(), envSecretRoot+"="+n.secretRoot)
+	if n.opts.Source == "" {
+		env = append(env, envConfig+"="+n.configPath, envBindLoopback+"=true", envFetchAllow+"="+fetchAllowLoopback)
+	} else {
+		env = append(env, envConfig+"="+n.opts.Source, envFetchAllow+"="+n.host.network.Prefix().String())
 	}
-	if n.adminTLSDir != "" {
-		env = append(env, envAdminTLSDir+"="+n.adminTLSDir)
+	if n.enrollmentPath != "" {
+		env = append(env, envEnrollmentToken+"="+n.enrollmentPath)
 	}
 	if n.macKeyPath != "" {
 		env = append(env, envMACKeyFile+"="+n.macKeyPath)
 	}
-	if n.gomaxprocs > 0 {
-		env = append(env, "GOMAXPROCS="+strconv.Itoa(n.gomaxprocs))
-	}
-	// Windows sockets need SYSTEMROOT; elsewhere it is unset.
-	if v := os.Getenv("SYSTEMROOT"); v != "" {
-		env = append(env, "SYSTEMROOT="+v)
-	}
 	n.mu.Lock()
+	if l := n.links[n.opts.StateStore]; n.opts.StateStore != "" && l != nil {
+		env = append(env, envStateStoreURL+"="+l.url)
+	}
 	extra := slices.Clone(n.opts.Env)
 	n.mu.Unlock()
-	env = append(env, t.cfg.Env...)
+	env = append(env, n.t.cfg.Env...)
 	return append(env, extra...)
 }
 
-// startProcess starts one process of the Node from binary, passes it its
-// clock command socket on a controllable-clock topology and attaches it to
-// the topology's clock.
-func (n *Node) startProcess(ctx context.Context, binary, name string) (*proc.Process, error) {
-	t := n.t
-	spec := proc.Spec{Name: name, Path: binary, Env: n.env(), LogDir: n.logDir}
-	var conn net.Conn
-	var child *os.File
-	if t.cfg.TestClock {
-		var err error
-		if conn, child, err = commandSocket(); err != nil {
-			return nil, err
-		}
-		spec.ExtraFiles = []*os.File{child}
-	}
-	p, err := proc.Start(t.ctx, spec) //nolint:contextcheck // The process outlives the call: it runs until the teardown cancels the topology's context.
-	// The child has its own copy now. Closing this one at once makes the
-	// socket end when the child exits, which tells a dying Node from a
-	// slow one.
-	if child != nil {
-		_ = child.Close()
-	}
-	if err != nil {
-		if conn != nil {
-			_ = conn.Close()
-		}
-		return nil, fmt.Errorf("topology: %w", err)
-	}
-	if conn != nil {
-		if err := t.clock.attach(ctx, name, p, conn); err != nil {
-			_ = p.Kill()
-			<-p.Done()
-			_ = conn.Close()
-			return nil, fmt.Errorf("%w%s", err, outputTail(p))
-		}
-	}
-	n.mu.Lock()
-	n.procs = append(n.procs, p)
-	n.mu.Unlock()
-	t.watchers.Add(1)
-	go func() {
-		defer t.watchers.Done()
-		<-p.Done()
-		t.clock.detach(p)
-	}()
-	return p, nil
-}
-
-// start starts the Node's serving process under the Node's name.
-func (n *Node) start(ctx context.Context) error {
-	p, err := n.startProcess(ctx, n.t.cfg.Binary, n.name)
-	if err != nil {
+// SetEnv replaces the settings of NodeOptions.Env, which the Node's next
+// Start or Handover gives its process.
+func (n *Node) SetEnv(env []string) error {
+	if err := n.t.checkSecretEnv(env); err != nil {
 		return err
 	}
 	n.mu.Lock()
-	n.cur = p
-	n.mu.Unlock()
+	defer n.mu.Unlock()
+	n.opts.Env = slices.Clone(env)
 	return nil
 }
 
-// Stop ends the Node's serving process as a process manager does: SIGTERM,
-// which starts its Drain, then, on a controllable-clock topology, the
-// topology's clock advanced DrainStep at a time until the process exits,
-// at most Config.KillAfter, and SIGKILL when it still runs Config.KillAfter
-// of real time after the SIGTERM. Advancing moves every Node's clock, as
-// the one clock does. It returns the process's exit code, -1 when a
-// signal ended it.
-func (n *Node) Stop(ctx context.Context) (int, error) {
-	p := n.Process()
-	if p == nil {
-		return -1, ErrNotRunning
-	}
-	n.t.drain(ctx, []*proc.Process{p})
-	return p.State().ExitCode(), nil
-}
-
-// Signal sends sig to the Node's serving process. SIGSTOP and SIGCONT keep
-// the clock consistent: a stopped Node misses advances and catches up when
-// resumed, so send them through Signal rather than to the process.
-func (n *Node) Signal(ctx context.Context, sig os.Signal) error {
-	p := n.Process()
-	if p == nil {
-		return ErrNotRunning
-	}
-	return n.t.signal(ctx, p, sig)
-}
-
-// signal sends sig to p, holding p's clock across SIGSTOP.
-func (t *Topology) signal(ctx context.Context, p *proc.Process, sig os.Signal) error {
-	if isStop(sig) {
-		t.clock.hold(p)
-	}
-	if err := p.Signal(sig); err != nil {
-		return fmt.Errorf("topology: %w", err)
-	}
-	if isCont(sig) {
-		return t.clock.release(ctx, p)
-	}
-	return nil
-}
-
-// drain stops ps together: SIGTERM, the clock advanced through their
-// Drain, SIGKILL at Config.KillAfter of real time (see Node.Stop).
-func (t *Topology) drain(ctx context.Context, ps []*proc.Process) {
-	if len(ps) == 0 {
-		return
-	}
-	killAt := time.Now().Add(t.cfg.KillAfter)
-	for _, p := range ps {
-		_ = p.Signal(syscall.SIGTERM)
-	}
-	if t.cfg.TestClock {
-		for advanced := time.Duration(0); advanced < t.cfg.KillAfter && !allDone(ps) && time.Now().Before(killAt); advanced += DrainStep {
-			if err := t.clock.Advance(ctx, DrainStep); err != nil {
-				break // a broken clock leaves the real-time bound
-			}
-			waitDone(ctx, ps, time.Now().Add(DrainStepWait))
-		}
-	}
-	waitDone(ctx, ps, killAt)
-	for _, p := range ps {
-		select {
-		case <-p.Done():
-		default:
-			_ = p.Kill()
-		}
-	}
-	for _, p := range ps {
-		<-p.Done()
-		t.clock.detach(p)
-	}
-}
-
-// allDone reports whether every process exited.
-func allDone(ps []*proc.Process) bool {
-	for _, p := range ps {
-		if p.State() == nil {
-			return false
-		}
-	}
-	return true
-}
-
-// waitDone waits until every process exited, deadline passed or ctx
-// ended.
-func waitDone(ctx context.Context, ps []*proc.Process, deadline time.Time) {
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	for _, p := range ps {
-		select {
-		case <-p.Done():
-		case <-timer.C:
-			return
-		case <-ctx.Done():
-			return
-		}
-	}
+// Start starts the Node's process again after Stop or a signal ended it, as
+// a process manager restarts it: the same directories, configuration and
+// environment, and the topology's clock. It returns once the process
+// started.
+func (n *Node) Start(ctx context.Context) error {
+	return n.start(ctx, Program{Path: n.t.cfg.Binary, Env: n.env()})
 }
 
 // Handover starts a successor process of the Node, as an in-place
@@ -441,7 +334,7 @@ func (n *Node) Handover(ctx context.Context) (*proc.Process, error) {
 	n.successors++
 	name := n.name + "-successor-" + strconv.Itoa(n.successors)
 	n.mu.Unlock()
-	return n.startProcess(ctx, n.t.cfg.Binary, name)
+	return n.launch(ctx, Program{Name: name, Path: n.t.cfg.Binary, Env: n.env()})
 }
 
 // WaitHolder waits, within Config.ReadyTimeout, until p holds the Node's
@@ -453,9 +346,7 @@ func (n *Node) WaitHolder(ctx context.Context, p *proc.Process) error {
 	for {
 		h, err := nodedir.ReadHolderAt(n.dataDir)
 		if err == nil && h.PID == p.PID() {
-			n.mu.Lock()
-			n.cur = p
-			n.mu.Unlock()
+			n.serves(p)
 			return nil
 		}
 		select {
@@ -478,6 +369,9 @@ func (n *Node) WaitHolder(ctx context.Context, p *proc.Process) error {
 // watcher's next poll, which the test reaches by advancing the clock 1 s,
 // or at once on SIGHUP; WaitRevision then waits for the activation.
 func (n *Node) Reload(ctx context.Context, rendered []byte) (*Render, error) {
+	if n.opts.Source != "" {
+		return nil, fmt.Errorf("topology: %s has no test render: its configuration comes from %s", n.name, n.opts.Source)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	r, err := n.renderBundle(ctx, rendered)
@@ -487,11 +381,7 @@ func (n *Node) Reload(ctx context.Context, rendered []byte) (*Render, error) {
 	if err := n.writeSecrets(r.Secrets); err != nil {
 		return nil, err
 	}
-	tmp := n.configPath + ".tmp"
-	if err := os.WriteFile(tmp, r.Bytes, 0o600); err != nil {
-		return nil, fmt.Errorf("topology: %s: %w", n.name, err)
-	}
-	if err := os.Rename(tmp, n.configPath); err != nil {
+	if err := replaceFile(n.configPath, r.Bytes); err != nil {
 		return nil, fmt.Errorf("topology: %s: %w", n.name, err)
 	}
 	n.render = r
@@ -499,16 +389,11 @@ func (n *Node) Reload(ctx context.Context, rendered []byte) (*Render, error) {
 	return r, nil
 }
 
-// Name returns the Node's name, such as "node-1".
-func (n *Node) Name() string { return n.name }
-
 // SecretRoot returns RURALZ_SECRET_ROOT.
 func (n *Node) SecretRoot() string { return n.secretRoot }
 
-// LogDir returns the directory of the Node's process logs.
-func (n *Node) LogDir() string { return n.logDir }
-
-// Render returns the current test render.
+// Render returns the current test render, nil for a Node with
+// NodeOptions.Source.
 func (n *Node) Render() *Render {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -516,8 +401,14 @@ func (n *Node) Render() *Render {
 }
 
 // TestDigest returns the current test render's digest, which the Node
-// reports.
-func (n *Node) TestDigest() string { return n.Render().TestDigest }
+// reports; "" without a test render.
+func (n *Node) TestDigest() string {
+	r := n.Render()
+	if r == nil {
+		return ""
+	}
+	return r.TestDigest
+}
 
 // Port returns the port of the listener name.
 func (n *Node) Port(name string) (int, bool) {
@@ -525,13 +416,6 @@ func (n *Node) Port(name string) (int, bool) {
 	defer n.mu.Unlock()
 	p, ok := n.ports[name]
 	return p, ok
-}
-
-// AdminPort returns the admin port.
-func (n *Node) AdminPort() int {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.adminPort
 }
 
 // Addr returns the loopback address of the listener name, "" for none.
@@ -547,6 +431,9 @@ func (n *Node) Addr(name string) string {
 // none.
 func (n *Node) URL(name string) string {
 	r := n.Render()
+	if r == nil {
+		return ""
+	}
 	for _, l := range r.Listeners {
 		if l.Name == name {
 			return l.Protocol + "://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(l.Port))
@@ -555,29 +442,12 @@ func (n *Node) URL(name string) string {
 	return ""
 }
 
-// AdminURL returns the admin port's base URL, https unless
-// Transport.CleartextAdmin.
-func (n *Node) AdminURL() string {
-	scheme := "https"
-	if n.adminTLSDir == "" {
-		scheme = "http"
-	}
-	return scheme + "://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(n.AdminPort()))
-}
-
-// OperatorToken returns the admin operator token (a canary).
-func (n *Node) OperatorToken() string { return n.operatorToken }
-
-// MetricsToken returns the admin metrics token (a canary).
-func (n *Node) MetricsToken() string { return n.metricsToken }
-
-// TokenFile returns RURALZ_ADMIN_TOKEN_FILE, for a ruralz command's
-// --admin-token-file.
-func (n *Node) TokenFile() string { return n.tokenPath }
-
 // SecretPath returns the file the test render maps the reference ref to.
 func (n *Node) SecretPath(ref string) (string, bool) {
 	r := n.Render()
+	if r == nil {
+		return "", false
+	}
 	for _, s := range r.Secrets {
 		if s.Ref == ref {
 			return s.Path, true
@@ -622,41 +492,4 @@ func (n *Node) RESPProxy(store string) ([]*respproxy.Proxy, bool) {
 		return nil, false
 	}
 	return slices.Clone(l.resp), true
-}
-
-// Process returns the process serving the Node, nil before the first
-// start.
-func (n *Node) Process() *proc.Process {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.cur
-}
-
-// Processes returns every process the Node started, handover successors
-// included, in start order.
-func (n *Node) Processes() []*proc.Process {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return slices.Clone(n.procs)
-}
-
-// outputTail returns the ends of p's standard output and error, for an
-// error message.
-func outputTail(p *proc.Process) string {
-	const keep = 4 << 10
-	stdout, stderr := p.Output()
-	var out string
-	for _, s := range []struct {
-		name string
-		b    []byte
-	}{{"stdout", stdout}, {"stderr", stderr}} {
-		if len(s.b) == 0 {
-			continue
-		}
-		if len(s.b) > keep {
-			s.b = s.b[len(s.b)-keep:]
-		}
-		out += "\n" + s.name + ":\n" + string(s.b)
-	}
-	return out
 }

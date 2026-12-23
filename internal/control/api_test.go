@@ -254,6 +254,7 @@ func (h *harness) bootstrap(t *testing.T, n *node) *bootstrapped {
 	if rep.status != http.StatusCreated {
 		t.Fatalf("login = %d %s", rep.status, rep.body)
 	}
+	n.flush(t)
 	h.nextStep()
 	tok := c.call(http.MethodPost, "/api/v1/access/tokens", map[string]any{"user": "root", "days": 1},
 		with(s.writes(), rest.HeaderTOTP, h.totpFor(t, root.TOTPURI)))
@@ -619,10 +620,10 @@ func TestRESTForwarding(t *testing.T) {
 	})
 }
 
-// TestAuditExport exports every committed entry to the audit sink in
-// order, advancing the mark and the lag gauge, and retries a partial
-// success until the sink accepts.
-func TestAuditExport(t *testing.T) {
+// auditSink starts an audit sink, and returns it with the lines of a
+// configuration file that name it.
+func auditSink(t *testing.T) (*otlpsink.Sink, string) {
+	t.Helper()
 	ca, err := pkiTest.NewCA(pkiTest.CAOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -644,8 +645,16 @@ func TestAuditExport(t *testing.T) {
 	if err := os.WriteFile(caFile, ca.CertPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return sink, "audit:\n  otlp:\n    endpoint: https://" + sink.Addr() + "\n    caFile: " + caFile + "\n"
+}
+
+// TestAuditExport exports every committed entry to the audit sink in
+// order, advancing the mark and the lag gauge, and retries a partial
+// success until the sink accepts.
+func TestAuditExport(t *testing.T) {
+	sink, settings := auditSink(t)
 	h := newHarness(t)
-	n := h.firstServe("audit:\n  otlp:\n    endpoint: https://" + sink.Addr() + "\n    caFile: " + caFile + "\n")
+	n := h.firstServe(settings)
 	exported := func() map[uint64]bool {
 		out := map[uint64]bool{}
 		for _, r := range sink.Logs() {

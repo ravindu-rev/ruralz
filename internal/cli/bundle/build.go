@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 )
 
@@ -34,7 +35,7 @@ func BuildSpec(o Options) command.Spec {
 // buildCommand is one run of ruralz bundle build.
 type buildCommand struct {
 	opts       Options
-	bundle     bundleFlags
+	bundle     envflags.Flags
 	registry   ociclient.Flags
 	offline    bool
 	outputFile string
@@ -44,7 +45,7 @@ type buildCommand struct {
 // Flags binds the Bundle flags, --offline, --output-file and --output text
 // or json.
 func (c *buildCommand) Flags(f *command.Flags) {
-	c.bundle.bind(f)
+	c.bundle.Bind(f, envflags.Options{})
 	c.registry.Bind(f)
 	f.Bool(&c.offline, "offline", "Skip the online stage: the Plugin and policy artifact checks")
 	f.OutputFile(&c.outputFile, "Write the canonical content (ruralz.canonical.v1) to PATH")
@@ -62,10 +63,10 @@ type buildResult struct {
 
 // Run builds the Revision.
 func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) error {
-	if err := c.bundle.check(); err != nil {
+	if err := c.bundle.Check(false); err != nil {
 		return err
 	}
-	if err := c.bundle.oneEnvironment("build"); err != nil {
+	if err := c.bundle.One("ruralz bundle build"); err != nil {
 		return err
 	}
 	opts := c.opts
@@ -80,10 +81,8 @@ func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	if err != nil {
 		return err
 	}
-	if c.bundle.hasEnvironments() {
-		if _, err := inv.readEnvironments(ctx, c.bundle.environments); err != nil {
-			return err
-		}
+	if err := inv.load(ctx, &c.bundle); err != nil {
+		return err
 	}
 	src, err := inv.source(args[0])
 	if err != nil {
@@ -106,7 +105,7 @@ func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) e
 		}
 	}
 	if c.output == outputJSON {
-		out := buildResult{Environment: c.bundle.env}
+		out := buildResult{Environment: c.bundle.Env}
 		if out.Diagnostics, err = diagnosticsJSON(res.Diagnostics); err != nil {
 			return command.NoResult(err)
 		}

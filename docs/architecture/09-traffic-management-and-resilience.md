@@ -61,11 +61,36 @@ flowchart TD
 |---|---|---|---|
 | Static | `endpoints[].address`, `weight` | Host names resolve every 30 s (target), keeping the last good answer | |
 | DNS | `discovery.type: dns`, `service`, `port` | Numeric `port`: A and AAAA; named: SRV `_<port>._tcp.<service>`. Every 30 s, 10% jitter (target) | |
-| Kubernetes | `discovery.type: kubernetes`, `service`, `namespace`, `port` | EndpointSlice watch (client: client-go) | Planned (M2) |
+| Kubernetes | `discovery.type: kubernetes`, `service`, `namespace`, `port` | List and watch of the Service's EndpointSlices (client: client-go), [below](#kubernetes-discovery) | Planned (M2) |
 
 Kubernetes discovery uses serving, non-terminating Endpoints, or terminating ones if all are ([source](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/)).
 
 On lookup failure or an unreachable Kubernetes API the Node keeps its last set, raises `ruralz_upstream_degraded_info` (reason `discovery_stale`) and retries with full-jitter backoff, 1 s to 60 s (target). NXDOMAIN or an empty answer counts as a failure until 3 consecutive refreshes repeat it (target); only an EndpointSlice with zero serving Endpoints empties the set at once (`RZ-UP-008`). Registry-specific clients are Not planned, each adding a dependency to every build; SRV-capable registries use `discovery.type: dns`.
+
+A Node compiling a Revision resolves its new sources before it activates, at most 8 at a time (target); a source that fails starts from the set the active Revision has, or empty, and never keeps the Revision from activating.
+
+### Kubernetes discovery
+
+`service` names a Service and `namespace` its namespace, the Node's own by default. The Node reads the EndpointSlices labeled `kubernetes.io/service-name` with that name, never the Service itself, so a Role with `list` and `watch` on `endpointslices.discovery.k8s.io` in the namespace is enough ([T4](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)).
+
+| Aspect | Rule |
+|---|---|
+| Eligible Endpoints | Those `serving` and not `terminating`; when the Service has none, the `terminating` ones still `serving`. An absent `ready` is true, an absent `terminating` false and an absent `serving` the value of `ready` ([source](https://github.com/kubernetes/api/blob/v0.37.4/discovery/v1/types.go)). `publishNotReadyAddresses` makes no Pod serving |
+| `port` | A name is that of a port of the Service, whose number may differ between Pods. A number is the TCP port the Pods listen on, as the EndpointSlices list it: the Service's `targetPort`, where that differs from its `port`. Other protocols are ignored, and an EndpointSlice without the port adds no Endpoint |
+| Identity and weight | `ip:port` on the Endpoint's first address, the only one the API gives a meaning ([source](https://github.com/kubernetes/api/blob/v0.37.4/discovery/v1/types.go)), with weight 1. An Endpoint in several EndpointSlices, as while the controller moves it, counts once, with the worse of its conditions |
+| Address families | `IPv4` and `IPv6` EndpointSlices both count. A Pod with one address of each on the port is one Endpoint, dialed on IPv4 first, so it takes one Pod's share of the load and one health verdict. `FQDN` EndpointSlices add nothing |
+| `Host` and SNI | The Endpoint authority is `<service>.<namespace>.svc:<port>`; `tls.sni` replaces its host in the TLS handshake |
+| Zones and topology hints | Not used (OQ-traffic-management-and-resilience-8) |
+
+The Upstreams and snapshots of a Node that name one Service share one list and one watch, whatever their ports. A Hot Reload that keeps the Service keeps its watch, and the last snapshot using the Service ends it. When the API server leaves a first list unanswered, the first lists of the next 5 s fail without a request (target), so an outage delays an activation once and not once per Service.
+
+EndpointSlice changes apply as they arrive, and EndpointSlices without an eligible Endpoint empty the set at once. A Service without any EndpointSlice, which does not exist or not yet, is an empty answer: a failure until 3 lists in a row, on the failure backoff, repeat it (target). The set is then empty and no longer stale, and the watch shows the Service when it returns.
+
+A watch reopens from the last resource version it saw, which bookmarks advance ([source](https://kubernetes.io/docs/reference/using-api/api-concepts/#watch-bookmarks)), so a restarted API server costs no list; an expired version, 410 Gone, lists again. Requests are answered within 5 s, lists come in pages of 4 MiB at most, first from the API server's watch cache, and each watch is replaced after 5 to 10 minutes (target). A Node sends at most 50 requests per second to the API server, in bursts of 100 (target).
+
+A Service contributes at most 10,000 Endpoints from at most 1,000 EndpointSlices (target), which bounds the Node's memory. A larger one serves the first of them by EndpointSlice name, the same on every Node, and is listed again at most every 30 s (target) once others may fit.
+
+Outside a Pod, or when its service account cannot be read, the Node has no Kubernetes client: the Revision activates, and the Upstream has no Endpoint and reason `discovery_stale`. `source.error` of [`/debug/upstreams`](03-data-plane.md#admin-endpoints) says why a source fails and, while it does not, why a Service gives no Endpoint, such as a `port` none listens on, or not all of them.
 
 ## Health checking and outlier detection
 

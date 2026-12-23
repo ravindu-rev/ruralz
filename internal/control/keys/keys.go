@@ -14,7 +14,9 @@
 // key, an emergency removal, makes the newest held key it lists active at
 // once; switching to a new key that an anchor set adds beside the active
 // one waits for the Nodes' acknowledgments, which the Control Stream
-// carries.
+// carries: the leader reads Pending, calls Activate once every connected
+// Node acknowledged the set, signs again what the old key signed, and
+// calls Retire once nothing names the old key.
 //
 // Every method that changes the Control Store takes the change's audit
 // entry, committed in the same Raft entry, as every state change is
@@ -27,12 +29,12 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +43,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -94,6 +97,10 @@ type Custodian struct {
 	o   Options
 	log *slog.Logger
 
+	// turn holds one token while a trust change reads what it checks and
+	// commits; see lock.
+	turn chan struct{}
+
 	mu    sync.Mutex
 	cache map[string]*ecdsa.PrivateKey
 }
@@ -109,7 +116,24 @@ func New(o Options) (*Custodian, error) {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
-	return &Custodian{o: o, log: o.Logger.With(slog.String(catalog.KeyComponent, "keys")), cache: map[string]*ecdsa.PrivateKey{}}, nil
+	return &Custodian{
+		o: o, log: o.Logger.With(slog.String(catalog.KeyComponent, "keys")), turn: make(chan struct{}, 1), cache: map[string]*ecdsa.PrivateKey{},
+	}, nil
+}
+
+// lock takes the custodian's turn to change the trust, or fails with ctx.
+// Such a change checks more than the records it writes, whose
+// preconditions alone would miss a change to the rest: an anchor set is
+// verified against the chain a root link moves, and a key is activated or
+// dropped by what the accepted anchor set lists. Only the leader commits,
+// so one replica's turn orders them all.
+func (c *Custodian) lock(ctx context.Context) (unlock func(), err error) {
+	select {
+	case c.turn <- struct{}{}:
+		return func() { <-c.turn }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // onlineRecord is one online key: its public half and, for a key the
@@ -122,6 +146,10 @@ type onlineRecord struct {
 	Wrapped   []byte    `json:"wrapped,omitempty"`
 	KEK       string    `json:"kek,omitempty"`
 	Created   time.Time `json:"created"`
+	// index is the record's create index in the Control Store. It orders
+	// the keys: replicas' clocks may disagree on Created, so a new
+	// leader's key could carry an earlier time than the key it replaces.
+	index uint64
 }
 
 // activeRecord names the active online key.
@@ -153,9 +181,13 @@ type state struct {
 	active      string
 	activeIndex uint64
 	online      map[string]onlineRecord
-	set         *signed.AnchorSet
-	accepted    uint64
-	epoch       uint64
+	// set is the accepted anchor set, signedSet its Signed form, accepted
+	// its version and setIndex the index it was accepted at.
+	set       *signed.AnchorSet
+	signedSet signed.Envelope
+	accepted  uint64
+	setIndex  uint64
+	epoch     uint64
 }
 
 // read takes the custodian's state from one view.
@@ -182,16 +214,16 @@ func (c *Custodian) read() (state, error) {
 				decodeErr = fmt.Errorf("keys: online key record %s: %w", r.Key, err)
 				return false
 			}
+			o.index = r.CreateIndex
 			st.online[o.KeyID] = o
 			return true
 		})
 		if a, ok := v.AnchorSet(); ok {
-			st.accepted = a.Version
-			set, err := acceptedSet(a)
+			set, env, err := acceptedSet(a)
 			if err != nil {
 				decodeErr = err
 			}
-			st.set = &set
+			st.set, st.signedSet, st.accepted, st.setIndex = &set, env, a.Version, a.Index
 		}
 		st.epoch = v.Epoch()
 	})
@@ -203,16 +235,16 @@ func (c *Custodian) read() (state, error) {
 
 // acceptedSet decodes an accepted anchor set, verified before the leader
 // proposed it.
-func acceptedSet(a controlstore.AnchorSet) (signed.AnchorSet, error) {
+func acceptedSet(a controlstore.AnchorSet) (signed.AnchorSet, signed.Envelope, error) {
 	env, err := signed.ParseEnvelope(a.Signed)
 	if err != nil {
-		return signed.AnchorSet{}, fmt.Errorf("keys: the accepted anchor set: %w", err)
+		return signed.AnchorSet{}, signed.Envelope{}, fmt.Errorf("keys: the accepted anchor set: %w", err)
 	}
 	var set signed.AnchorSet
 	if err := json.Unmarshal(env.Payload, &set); err != nil {
-		return signed.AnchorSet{}, fmt.Errorf("keys: the accepted anchor set: %w", err)
+		return signed.AnchorSet{}, signed.Envelope{}, fmt.Errorf("keys: the accepted anchor set: %w", err)
 	}
-	return set, nil
+	return set, env, nil
 }
 
 // propose commits ops with the audit entry, when there is one, in the
@@ -270,15 +302,32 @@ func (c *Custodian) RootChain() (signed.RootChain, []signed.Envelope, bool, erro
 	return st.chain.Chain, st.chain.Links, st.hasChain, nil
 }
 
+// AcceptedAnchorSet returns the accepted anchor set's content, and false
+// before one is accepted. Its Plugin trust policy is the one Nodes verify
+// under (docs/architecture/04-control-plane-and-gitops.md "Revision signing
+// and verification").
+func (c *Custodian) AcceptedAnchorSet() (signed.AnchorSet, bool, error) {
+	st, err := c.read()
+	if err != nil || st.set == nil {
+		return signed.AnchorSet{}, false, err
+	}
+	return *st.set, true, nil
+}
+
 // AcceptRootLink verifies a root link against the chain and stores the
 // chain it extends; a refused link is RZ-CP-024.
 func (c *Custodian) AcceptRootLink(ctx context.Context, link signed.Envelope, audit []byte) error {
+	unlock, err := c.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := c.read()
 	if err != nil {
 		return err
 	}
 	if !st.hasChain {
-		return errcode.Errorf(CodeTrustRefused, "no trust root is pinned")
+		return errcode.Errorf(CodeTrustRefused, "no trust root is pinned: trust.rootKeyFile names its public key")
 	}
 	next, l, err := st.chain.Chain.Extend(link)
 	if err != nil {
@@ -290,8 +339,8 @@ func (c *Custodian) AcceptRootLink(ctx context.Context, link signed.Envelope, au
 		return err
 	}
 	if err := c.propose(ctx, audit, p); err != nil {
-		if errors.Is(err, controlstore.ErrRejected) {
-			return errcode.Wrap(CodeTrustRefused, fmt.Errorf("root link: the chain changed meanwhile: %w", err))
+		if refusedEntry(err) {
+			return errcode.Wrap(CodeTrustRefused, fmt.Errorf("root link: %w", err))
 		}
 		return err
 	}
@@ -301,20 +350,31 @@ func (c *Custodian) AcceptRootLink(ctx context.Context, link signed.Envelope, au
 }
 
 // AcceptAnchorSet verifies an anchor set against the newest root, checks
-// its order against the accepted set and its server CA fingerprint, and
-// proposes it; a refused set is RZ-CP-024. When it does not list the
+// its order against the accepted set, its server CA fingerprint and its
+// Plugin trust policy's form, and proposes it; a refused set is RZ-CP-024.
+// When it does not list the
 // active key, the newest held key it lists becomes active in the same
 // entry: an emergency removal takes effect at once.
 func (c *Custodian) AcceptAnchorSet(ctx context.Context, env signed.Envelope, audit []byte) (signed.AnchorSet, error) {
+	unlock, err := c.lock(ctx)
+	if err != nil {
+		return signed.AnchorSet{}, err
+	}
+	defer unlock()
 	st, err := c.read()
 	if err != nil {
 		return signed.AnchorSet{}, err
 	}
 	if !st.hasChain {
-		return signed.AnchorSet{}, errcode.Errorf(CodeTrustRefused, "no trust root is pinned")
+		return signed.AnchorSet{}, errcode.Errorf(CodeTrustRefused, "no trust root is pinned: trust.rootKeyFile names its public key")
 	}
 	set, err := st.chain.Chain.OpenAnchorSet(env)
 	if err != nil {
+		return signed.AnchorSet{}, errcode.Wrap(CodeTrustRefused, fmt.Errorf("anchor set: %w", err))
+	}
+	// A Node that cannot use the set's Plugin trust policy trusts no
+	// Plugin, so a set with such a policy never reaches one.
+	if _, err := signing.ParsePluginTrustPolicy(set.PluginTrustPolicy); err != nil {
 		return signed.AnchorSet{}, errcode.Wrap(CodeTrustRefused, fmt.Errorf("anchor set: %w", err))
 	}
 	if c.o.ServerCA != nil {
@@ -332,14 +392,9 @@ func (c *Custodian) AcceptAnchorSet(ctx context.Context, env signed.Envelope, au
 		return signed.AnchorSet{}, fmt.Errorf("keys: encode the anchor set: %w", err)
 	}
 	ops := []controlstore.Op{controlstore.AcceptAnchorSet{AnchorSet: controlstore.AnchorSet{Version: version, Epoch: epoch, Signed: raw}}}
-	keys, _ := set.Keys()
-	if _, listed := keys[st.active]; !listed {
+	if !lists(set, st.active) {
 		if next := newestHeld(set, st.online); next != "" {
-			cond := controlstore.Cond{Absent: true}
-			if st.activeIndex != 0 {
-				cond = controlstore.Cond{Index: st.activeIndex}
-			}
-			p, err := put(bucketKeys, keyActive, activeRecord{KeyID: next}, cond)
+			p, err := put(bucketKeys, keyActive, activeRecord{KeyID: next}, unchanged(st.activeIndex))
 			if err != nil {
 				return signed.AnchorSet{}, err
 			}
@@ -347,7 +402,7 @@ func (c *Custodian) AcceptAnchorSet(ctx context.Context, env signed.Envelope, au
 		}
 	}
 	if err := c.propose(ctx, audit, ops...); err != nil {
-		if errors.Is(err, controlstore.ErrRejected) {
+		if refusedEntry(err) {
 			return signed.AnchorSet{}, errcode.Wrap(CodeTrustRefused, fmt.Errorf("anchor set: %w", err))
 		}
 		return signed.AnchorSet{}, err
@@ -356,74 +411,30 @@ func (c *Custodian) AcceptAnchorSet(ctx context.Context, env signed.Envelope, au
 	return set, nil
 }
 
+// refusedEntry reports whether the Control Store refused an entry for
+// what it holds: a precondition or an order it breaks, or an object too
+// large for one entry.
+func refusedEntry(err error) bool {
+	return errors.Is(err, controlstore.ErrRejected) || errors.Is(err, controlstore.ErrEntryTooLarge)
+}
+
 // newestHeld returns the ID of the newest key both set and the Control
 // Store hold, or "".
 func newestHeld(set signed.AnchorSet, online map[string]onlineRecord) string {
 	var best onlineRecord
 	for _, k := range set.OnlineKeys {
-		if r, ok := online[k.KeyID]; ok && (best.KeyID == "" || r.Created.After(best.Created)) {
+		if r, ok := online[k.KeyID]; ok && (best.KeyID == "" || older(best, r)) {
 			best = r
 		}
 	}
 	return best.KeyID
 }
 
-// Rotate creates the next online key and returns its public half for the
-// anchor set the offline root signs next: a new key the Control Store
-// holds, or, with an external signer, the key the signer now names, which
-// the operator created there. The active key does not change.
+// Rotate is CreateOnlineKey with a fixed audit entry: it creates the next
+// online key and returns its public half.
 func (c *Custodian) Rotate(ctx context.Context, audit []byte) (signed.OnlineKey, error) {
-	if c.o.External != nil {
-		ok, err := signed.NewOnlineKey(c.o.External.Public())
-		if err != nil {
-			return signed.OnlineKey{}, errcode.Wrap(CodeKeyUnavailable, fmt.Errorf("the external signer's key: %w", err))
-		}
-		return ok, c.record(ctx, onlineRecord{KeyID: ok.KeyID, PublicKey: ok.PublicKey, External: true, Created: c.o.Clock.Now().UTC()}, audit)
-	}
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return signed.OnlineKey{}, fmt.Errorf("keys: generate the online key: %w", err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return signed.OnlineKey{}, fmt.Errorf("keys: encode the online key: %w", err)
-	}
-	ok, err := signed.NewOnlineKey(&priv.PublicKey)
-	if err != nil {
-		return signed.OnlineKey{}, err
-	}
-	wrapped, err := c.o.KEK.seal(purposeOnline, ok.KeyID, der)
-	if err != nil {
-		return signed.OnlineKey{}, err
-	}
-	rec := onlineRecord{KeyID: ok.KeyID, PublicKey: ok.PublicKey, Wrapped: wrapped, KEK: c.o.KEK.ID(), Created: c.o.Clock.Now().UTC()}
-	if err := c.record(ctx, rec, audit); err != nil {
-		return signed.OnlineKey{}, err
-	}
-	c.mu.Lock()
-	c.cache[ok.KeyID] = priv
-	c.mu.Unlock()
-	return ok, nil
-}
-
-// record stores a new online key record; one already held stays.
-func (c *Custodian) record(ctx context.Context, rec onlineRecord, audit []byte) error {
-	st, err := c.read()
-	if err != nil {
-		return err
-	}
-	if _, ok := st.online[rec.KeyID]; ok {
-		return nil
-	}
-	p, err := put(bucketKeys, prefixOnline+rec.KeyID, rec, controlstore.Cond{Absent: true})
-	if err != nil {
-		return err
-	}
-	if err := c.propose(ctx, audit, p); err != nil {
-		return fmt.Errorf("keys: record online key %s: %w", rec.KeyID, err)
-	}
-	c.log.InfoContext(ctx, "online key created", slog.String(catalog.KeyKeyID, rec.KeyID), slog.Bool(catalog.KeyExternal, rec.External))
-	return nil
+	key, _, err := c.CreateOnlineKey(ctx, func(signed.OnlineKey) ([]byte, error) { return audit, nil })
+	return key.OnlineKey, err
 }
 
 // EnsureOnlineKey creates the first online key when the Control Store
@@ -433,14 +444,10 @@ func (c *Custodian) EnsureOnlineKey(ctx context.Context, audit []byte) (signed.O
 	if err != nil {
 		return signed.OnlineKey{}, err
 	}
-	var newest onlineRecord
-	for _, r := range st.online {
-		if newest.KeyID == "" || r.Created.After(newest.Created) {
-			newest = r
+	if recs := st.sorted(); len(recs) > 0 {
+		if newest := recs[len(recs)-1]; c.o.External == nil || newest.External {
+			return newest.public(), nil
 		}
-	}
-	if newest.KeyID != "" && (c.o.External == nil || newest.External) {
-		return signed.OnlineKey{KeyID: newest.KeyID, PublicKey: newest.PublicKey}, nil
 	}
 	return c.Rotate(ctx, audit)
 }
@@ -452,30 +459,131 @@ func (c *Custodian) OnlineKeys() ([]signed.OnlineKey, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	recs := make([]onlineRecord, 0, len(st.online))
-	for _, r := range st.online {
-		recs = append(recs, r)
-	}
-	sortByCreated(recs)
+	recs := st.sorted()
 	out := make([]signed.OnlineKey, len(recs))
 	for i, r := range recs {
-		out[i] = signed.OnlineKey{KeyID: r.KeyID, PublicKey: r.PublicKey}
+		out[i] = r.public()
 	}
 	return out, st.active, nil
 }
 
-// sortByCreated sorts records oldest first, then by key ID.
-func sortByCreated(recs []onlineRecord) {
-	for i := 1; i < len(recs); i++ {
-		for j := i; j > 0 && less(recs[j], recs[j-1]); j-- {
-			recs[j], recs[j-1] = recs[j-1], recs[j]
-		}
+// Pending returns the online key a rotation switches to: the newest held
+// key the accepted anchor set lists, when it is newer than the active key;
+// empty when no rotation waits. The leader activates it once every
+// connected Node acknowledged the accepted anchor set.
+func (c *Custodian) Pending() (string, error) {
+	st, err := c.read()
+	if err != nil {
+		return "", err
 	}
+	return st.pending(), nil
 }
 
-func less(a, b onlineRecord) bool {
-	if !a.Created.Equal(b.Created) {
-		return a.Created.Before(b.Created)
+// Activate makes a held key the accepted anchor set lists the active one,
+// which signs from then on; activating the active key changes nothing.
+func (c *Custodian) Activate(ctx context.Context, keyID string, audit []byte) error {
+	unlock, err := c.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := c.read()
+	if err != nil {
+		return err
+	}
+	if st.active == keyID {
+		return nil
+	}
+	if _, held := st.online[keyID]; !held || st.set == nil || !lists(*st.set, keyID) {
+		return errcode.Errorf(CodeKeyUnavailable, "online key %s is not both held and listed in the accepted anchor set", keyID)
+	}
+	p, err := put(bucketKeys, keyActive, activeRecord{KeyID: keyID}, unchanged(st.activeIndex))
+	if err != nil {
+		return err
+	}
+	if err := c.propose(ctx, audit, p); err != nil {
+		return fmt.Errorf("keys: activate online key %s: %w", keyID, err)
+	}
+	c.log.InfoContext(ctx, "online key activated", slog.String(catalog.KeyKeyID, keyID), slog.String(catalog.KeyPreviousKeyID, st.active))
+	return nil
+}
+
+// Retired returns the held online keys older than the active one, oldest
+// first, which a rotation left behind. The leader deletes each once no
+// Node reports a Revision it signed and no committed signature names it.
+func (c *Custodian) Retired() ([]string, error) {
+	st, err := c.read()
+	if err != nil {
+		return nil, err
+	}
+	active, held := st.online[st.active]
+	if !held {
+		return nil, nil
+	}
+	var out []string
+	for _, r := range st.sorted() {
+		if older(r, active) {
+			out = append(out, r.KeyID)
+		}
+	}
+	return out, nil
+}
+
+// Retire deletes the record of an online key that is not the active one,
+// after which no replica can sign with it again; retiring a key the
+// Control Store no longer holds changes nothing. The accepted anchor set
+// goes on listing the key until the offline root signs one that drops it.
+func (c *Custodian) Retire(ctx context.Context, keyID string, audit []byte) error {
+	unlock, err := c.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := c.read()
+	if err != nil {
+		return err
+	}
+	if st.active == keyID {
+		return errcode.Errorf(CodeKeyUnavailable, "online key %s is the active one", keyID)
+	}
+	if _, held := st.online[keyID]; !held {
+		return nil
+	}
+	// Putting the active record back unchanged, under its modify index,
+	// refuses the deletion when the active key moved meanwhile.
+	keep, err := put(bucketKeys, keyActive, activeRecord{KeyID: st.active}, unchanged(st.activeIndex))
+	if err != nil {
+		return err
+	}
+	if err := c.propose(ctx, audit, keep, controlstore.Delete{Bucket: bucketKeys, Key: prefixOnline + keyID}); err != nil {
+		return fmt.Errorf("keys: retire online key %s: %w", keyID, err)
+	}
+	c.mu.Lock()
+	delete(c.cache, keyID)
+	c.mu.Unlock()
+	c.log.InfoContext(ctx, "online key retired", slog.String(catalog.KeyKeyID, keyID))
+	return nil
+}
+
+// lists reports whether an anchor set lists a key.
+func lists(set signed.AnchorSet, keyID string) bool {
+	return slices.ContainsFunc(set.OnlineKeys, func(k signed.OnlineKey) bool { return k.KeyID == keyID })
+}
+
+// unchanged is the precondition that a record is still at the modify index
+// it was read at, zero for none.
+func unchanged(index uint64) controlstore.Cond {
+	if index == 0 {
+		return controlstore.Cond{Absent: true}
+	}
+	return controlstore.Cond{Index: index}
+}
+
+// older reports whether the Control Store recorded a before b; the key
+// IDs order two keys of one entry, so the order is total.
+func older(a, b onlineRecord) bool {
+	if a.index != b.index {
+		return a.index < b.index
 	}
 	return a.KeyID < b.KeyID
 }

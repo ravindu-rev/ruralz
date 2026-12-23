@@ -84,8 +84,9 @@ func (c change) String() string {
 // a dependency update (build(deps), Dependabot's included), each of which
 // changes what ships. Every other commit changes nothing: docs, test, ci
 // (Dependabot's ci(deps) action updates included), build of any other
-// scope, chore, refactor, revert, and a title that is no Conventional
-// Commits title.
+// scope (Dependabot's build(deps-dev) updates of Ruralz Console's
+// toolchain included), chore, refactor, revert, and a title that is no
+// Conventional Commits title.
 func commitChange(c commit) change {
 	t, ok := parseTitle(c.Subject)
 	switch {
@@ -258,11 +259,22 @@ type releaseTags struct {
 
 // previous is the highest release tag the commit contains besides its own:
 // the previous release.
-func (t releaseTags) previous() (releaseTag, bool) {
-	if len(t.before) == 0 {
+func (t releaseTags) previous() (releaseTag, bool) { return highestTag(t.before) }
+
+// unrelated are the release tags of commits that neither contain the
+// commit nor are contained in it.
+func (t releaseTags) unrelated() []releaseTag {
+	related := slices.Concat(t.at, t.before, t.after)
+	return slices.DeleteFunc(slices.Clone(t.all), func(r releaseTag) bool { return slices.Contains(related, r) })
+}
+
+// highestTag returns the tag of the highest version; ok is false without
+// tags.
+func highestTag(tags []releaseTag) (highest releaseTag, ok bool) {
+	if len(tags) == 0 {
 		return releaseTag{}, false
 	}
-	return slices.MaxFunc(t.before, func(a, b releaseTag) int { return compareVersions(a.Version, b.Version) }), true
+	return slices.MaxFunc(tags, func(a, b releaseTag) int { return compareVersions(a.Version, b.Version) }), true
 }
 
 // tagList lists the tags' names, in order.
@@ -278,12 +290,13 @@ func tagList(tags []releaseTag) string {
 // hide commits and tags.
 var errShallow = errors.New("the repository is a shallow clone: the release tags and commits need its whole history (git fetch --unshallow --tags)")
 
-// readReleaseTags reads every release tag of the repository, vX.Y.Z, with
-// the commit it names, sorted by version, and sorts them by their place
-// relative to commit: naming it, contained in it, or containing it. A
-// shallow clone, which hides commits and tags, is an error, as is a release
-// tag that names no commit.
-func readReleaseTags(ctx context.Context, git gitRunner, dir, commit string) (releaseTags, error) {
+// readReleaseTags reads every release tag of the repository, prefix and
+// vX.Y.Z, with the commit it names, sorted by version, and sorts them by
+// their place relative to commit: naming it, contained in it, or
+// containing it. An empty prefix reads the product's release tags and
+// goPDKTagPrefix the Go PDK's. A shallow clone, which hides commits and
+// tags, is an error, as is a release tag that names no commit.
+func readReleaseTags(ctx context.Context, git gitRunner, dir, prefix, commit string) (releaseTags, error) {
 	if err := checkCommit(commit); err != nil {
 		return releaseTags{}, err
 	}
@@ -307,7 +320,11 @@ func readReleaseTags(ctx context.Context, git gitRunner, dir, commit string) (re
 		if len(f) != 5 {
 			return releaseTags{}, fmt.Errorf("unexpected git for-each-ref line %q", line)
 		}
-		v, ok := parseReleaseTag(f[0])
+		name, ok := strings.CutPrefix(f[0], prefix)
+		if !ok {
+			continue
+		}
+		v, ok := parseReleaseTag(name)
 		if !ok {
 			continue
 		}
@@ -392,13 +409,14 @@ func (r nextResult) writeOutputs(w io.Writer) error {
 	return err
 }
 
-// appendOutputs appends the decision to the file path, created when absent.
-func (r nextResult) appendOutputs(path string) error {
+// appendOutputs appends the step outputs write writes to the file path,
+// created when absent.
+func appendOutputs(path string, write func(io.Writer) error) error {
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // The output file given on the command line, $GITHUB_OUTPUT in CI.
 	if err != nil {
 		return err
 	}
-	if err := r.writeOutputs(f); err != nil {
+	if err := write(f); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -419,7 +437,7 @@ func runNext(ctx context.Context, o nextOptions, git gitRunner) (nextResult, err
 	if err != nil {
 		return nextResult{}, err
 	}
-	tags, err := readReleaseTags(ctx, git, o.root, commit)
+	tags, err := readReleaseTags(ctx, git, o.root, "", commit)
 	if err != nil {
 		return nextResult{}, err
 	}
@@ -467,7 +485,7 @@ func runNext(ctx context.Context, o nextOptions, git gitRunner) (nextResult, err
 		r.Reason = plan.reason(since)
 	}
 	if o.outputs != "" {
-		if err := r.appendOutputs(o.outputs); err != nil {
+		if err := appendOutputs(o.outputs, r.writeOutputs); err != nil {
 			return nextResult{}, err
 		}
 	}

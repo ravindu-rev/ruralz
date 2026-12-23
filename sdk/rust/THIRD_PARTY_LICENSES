@@ -1,0 +1,12 @@
+THIRD_PARTY_LICENSES for ruralz-pdk 1.0.0
+
+ruralz-pdk 1.0.0 is licensed under the Apache License, Version 2.0
+(see LICENSE and NOTICE). A Plugin built with it links the third-party
+crates listed below: the packages its normal dependencies resolve to, as
+`cargo metadata` reports them, without proc-macro crates, build-dependencies,
+dev-dependencies and what only they reach, which never ship. Each section
+names a component, its license and where its source is available, then
+reproduces its license texts.
+
+Components:
+  None.

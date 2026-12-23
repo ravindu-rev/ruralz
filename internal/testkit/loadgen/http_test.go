@@ -92,6 +92,26 @@ func TestHTTPRequestShape(t *testing.T) {
 	}
 }
 
+// Each request carries HTTPConfig.Header.
+func TestHTTPHeader(t *testing.T) {
+	srv := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "k" {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	header := http.Header{"X-Api-Key": {"k"}}
+	tg := newTarget(t, HTTPConfig{URL: srv.url, Header: header})
+	header.Set("X-Api-Key", "changed")
+	for range 2 {
+		if resp := tg.Do(t.Context()); resp.Outcome != Success {
+			t.Errorf("a request with the header = %+v", resp)
+		}
+	}
+	if resp := newTarget(t, HTTPConfig{URL: srv.url}).Do(t.Context()); resp.Status != http.StatusUnauthorized {
+		t.Errorf("a request without the header = %+v", resp)
+	}
+}
+
 // An error response's problem document yields its RZ code.
 func TestHTTPProblemCode(t *testing.T) {
 	srv := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

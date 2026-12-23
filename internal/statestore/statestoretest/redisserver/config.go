@@ -34,6 +34,9 @@ type Options struct {
 	// rediss://, and Deployment.CAFile and ClientTLS trust the CA. Clients
 	// present no certificate (tls-auth-clients no).
 	TLS bool
+	// Hosts are further IP addresses and host names the TLS certificate
+	// serves, such as the address of a proxy in front of the servers.
+	Hosts []string
 	// Users are ACL users, of the sentinel too. The URLs, the admin
 	// connections, a replica's link to its primary and a sentinel's links
 	// to its servers authenticate as the first. Without a user named
@@ -65,7 +68,7 @@ type User struct {
 // validate checks o for kind k.
 func (o Options) validate(k Kind) error {
 	if k.Flavor() == FlavorContainer {
-		if o.TLS || len(o.Users) > 0 || o.Replica || o.Announce != nil || len(o.Config) > 0 {
+		if o.TLS || len(o.Hosts) > 0 || len(o.Users) > 0 || o.Replica || o.Announce != nil || len(o.Config) > 0 {
 			return fmt.Errorf("redisserver: %s runs its image as it is and takes no Options", k)
 		}
 		return nil

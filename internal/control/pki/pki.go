@@ -11,7 +11,9 @@
 // one entry. The leader issues every replica's 8092 peer certificate,
 // naming urn:ruralz:replica:<server ID> and its advertised host, and its
 // 8091 and 8090 server certificates, each valid LeafLifetime, for a key
-// that never leaves the replica.
+// that never leaves the replica; and every Node's client certificate,
+// naming urn:ruralz:node:<Cluster>:<node.id>, valid NodeLifetime, for a key
+// that never leaves the Node.
 package pki
 
 import (
@@ -19,10 +21,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -35,9 +35,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/capin"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/nodecert"
 )
 
 // The CA kinds.
@@ -56,7 +58,16 @@ const (
 	CALifetime = 10 * 365 * 24 * time.Hour
 	// LeafLifetime is a replica certificate's validity.
 	LeafLifetime = 90 * 24 * time.Hour
+	// NodeLifetime is a Node client certificate's validity.
+	NodeLifetime = 30 * 24 * time.Hour
 )
+
+// backdate is how long before its issue a certificate is valid, so a peer
+// whose clock runs behind the leader's accepts a new one.
+const backdate = time.Minute
+
+// IssuedAt returns when a certificate of this authority was issued.
+func IssuedAt(cert *x509.Certificate) time.Time { return cert.NotBefore.Add(backdate) }
 
 // purposeCA is the sealed-key purpose of CA keys.
 const purposeCA = "ca"
@@ -155,7 +166,7 @@ func (a *Authority) material(kind string, supplied map[string]Supplied) (*x509.C
 	now := a.clk.Now().UTC()
 	tmpl := &x509.Certificate{
 		SerialNumber: serial(), Subject: pkix.Name{CommonName: "Ruralz Control " + kind + " CA"},
-		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(CALifetime),
+		NotBefore: now.Add(-backdate), NotAfter: now.Add(CALifetime),
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign, BasicConstraintsValid: true, IsCA: true, MaxPathLenZero: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -269,10 +280,7 @@ func CAOf(v controlstore.View, kind string) (*x509.Certificate, error) {
 
 // Fingerprint returns sha256: and the hex SHA-256 of a certificate's DER
 // bytes, as tokens and anchor sets pin CAs.
-func Fingerprint(cert *x509.Certificate) string {
-	sum := sha256.Sum256(cert.Raw)
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
+func Fingerprint(cert *x509.Certificate) string { return capin.Fingerprint(cert.Raw) }
 
 // Pool returns a pool holding one CA.
 func (a *Authority) Pool(kind string) (*x509.CertPool, error) {
@@ -348,9 +356,45 @@ func (a *Authority) IssueServer(csrDER []byte, host string) ([]byte, error) {
 	return a.issue(KindServer, csrDER, host, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 }
 
-// issue signs a leaf with the kind's CA for a CSR holding an ECDSA P-256
-// key, valid LeafLifetime.
+// IssueNode issues the client certificate of the Node id names for its
+// CSR: client authentication and the Node's URI, its only name, valid
+// NodeLifetime.
+func (a *Authority) IssueNode(csrDER []byte, id nodecert.Identity) (*x509.Certificate, error) {
+	if err := id.Validate(); err != nil {
+		return nil, fmt.Errorf("pki: %w", err)
+	}
+	now := a.clk.Now().UTC()
+	der, err := a.sign(KindNode, csrDER, &x509.Certificate{
+		Subject:   pkix.Name{CommonName: id.NodeID},
+		NotBefore: now.Add(-backdate), NotAfter: now.Add(NodeLifetime),
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, URIs: []*url.URL{id.URI()},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParseCertificate(der)
+}
+
+// issue signs a replica's leaf with the kind's CA for a CSR, naming host
+// and uris, valid LeafLifetime.
 func (a *Authority) issue(kind string, csrDER []byte, host string, uris []*url.URL, eku []x509.ExtKeyUsage) ([]byte, error) {
+	now := a.clk.Now().UTC()
+	tmpl := &x509.Certificate{
+		Subject:   pkix.Name{CommonName: host},
+		NotBefore: now.Add(-backdate), NotAfter: now.Add(LeafLifetime),
+		ExtKeyUsage: eku, URIs: uris,
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		tmpl.IPAddresses = []net.IP{ip}
+	} else {
+		tmpl.DNSNames = []string{host}
+	}
+	return a.sign(kind, csrDER, tmpl)
+}
+
+// sign signs tmpl with the kind's CA for a CSR holding an ECDSA P-256 key,
+// taking nothing but the key from the CSR.
+func (a *Authority) sign(kind string, csrDER []byte, tmpl *x509.Certificate) ([]byte, error) {
 	csr, err := x509.ParseCertificateRequest(csrDER)
 	if err != nil {
 		return nil, fmt.Errorf("pki: the CSR: %w", err)
@@ -372,17 +416,7 @@ func (a *Authority) issue(kind string, csrDER []byte, host string, uris []*url.U
 	if !ok {
 		return nil, fmt.Errorf("%w: the %s CA's key", ErrNoCA, kind)
 	}
-	now := a.clk.Now().UTC()
-	tmpl := &x509.Certificate{
-		SerialNumber: serial(), Subject: pkix.Name{CommonName: host},
-		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(LeafLifetime),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: eku, URIs: uris,
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		tmpl.IPAddresses = []net.IP{ip}
-	} else {
-		tmpl.DNSNames = []string{host}
-	}
+	tmpl.SerialNumber, tmpl.KeyUsage = serial(), x509.KeyUsageDigitalSignature
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, csr.PublicKey, key)
 	if err != nil {
 		return nil, fmt.Errorf("pki: issue: %w", err)

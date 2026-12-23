@@ -23,6 +23,7 @@ func TestOptionsValidate(t *testing.T) {
 		{"everything on a process", Process, Options{TLS: true, Replica: true, Users: []User{{Name: "a", Password: "b"}}, Config: []string{"maxmemory 1mb"}}, true},
 		{"plain container", Dragonfly, Options{}, true},
 		{"TLS on a container", Redis8, Options{TLS: true}, false},
+		{"certificate hosts on a container", Redis8, Options{Hosts: []string{"10.77.0.1"}}, false},
 		{"users on a container", Valkey9, Options{Users: []User{{Name: "a", Password: "b"}}}, false},
 		{"announce on a container", Redis8Cluster, Options{Announce: func(int, string) string { return "" }}, false},
 		{"config on a container", Dragonfly, Options{Config: []string{"maxmemory 1mb"}}, false},

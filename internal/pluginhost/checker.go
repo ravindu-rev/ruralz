@@ -47,6 +47,9 @@ type Checker struct {
 	Logger *slog.Logger
 	// Rand feeds the throwaway keys and random_get; nil uses crypto/rand.
 	Rand io.Reader
+
+	// compileIn is Options.compileIn of the check's Engine.
+	compileIn compileFunc
 }
 
 // Compile-time check of the contract.
@@ -74,8 +77,14 @@ func (c Checker) Check(ctx context.Context, plugins []hub.PluginCheck) ([]hub.Pl
 	}
 	// NewEngine probes wazero's compiler once with a context of its own:
 	// the probe serves the Engine, not this check.
-	e := NewEngine(Options{Clock: c.Clock, Logger: c.Logger, Rand: c.Rand, Source: src}) //nolint:contextcheck // the compiler probe is the Engine's, not the check's
-	defer e.closeAll(context.WithoutCancel(ctx))
+	e := NewEngine(Options{Clock: c.Clock, Logger: c.Logger, Rand: c.Rand, Source: src, compileIn: c.compileIn})
+	// The holds end with the check, so Plugins of one digest compile it once.
+	var held []*digestEntry
+	defer func() {
+		for _, d := range held {
+			e.drop(ctx, d)
+		}
+	}()
 	var out []hub.PluginFinding
 	counted := map[revision.Digest]bool{}
 	var total int64
@@ -94,6 +103,7 @@ func (c Checker) Check(ctx context.Context, plugins []hub.PluginCheck) ([]hub.Pl
 			out = append(out, pluginFinding(p.Name, "", err))
 			continue
 		}
+		held = append(held, d)
 		if len(p.Configs) > 0 && !counted[d.digest] {
 			counted[d.digest] = true
 			total += d.accounted
@@ -164,7 +174,7 @@ func (c Checker) configure(ctx context.Context, e *Engine, p *hub.PluginCheck, d
 	}
 	pl.configBinding = &binding{
 		policy: cfg.Policy, plugin: p.Name, class: phase.ClassCustom, caps: parseCapabilities(p.Spec.Capabilities),
-		events: &eventNames{}, logs: &logLimiter{clk: e.clk}, logger: e.log, tel: nopTelemetry{},
+		events: &eventNames{}, logs: &logLimiter{clk: e.clk}, logger: e.log,
 	}
 	inst, err := pl.newInstance(ctx)
 	if err != nil {

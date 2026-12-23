@@ -252,6 +252,51 @@ func TestFilterRefusals(t *testing.T) {
 	}
 }
 
+// transientError is a refusal that says whether the Revision reproduces
+// it, as the Plugin host's do.
+type transientError struct{ transient bool }
+
+func (e transientError) Error() string   { return "the artifact is unavailable" }
+func (e transientError) Transient() bool { return e.transient }
+
+// TestTransientRefusals: ErrTransient accompanies the findings only when
+// the Revision reproduces none of them.
+func TestTransientRefusals(t *testing.T) {
+	outage := errcode.Wrap("RZ-CFG-028", transientError{transient: true})
+	for _, tc := range []struct {
+		name string
+		errs []error
+		want bool
+	}{
+		{name: "a registry outage", errs: []error{outage}, want: true},
+		{name: "a value only this Node resolves", errs: []error{errcode.Errorf("RZ-CFG-026", "the key does not parse")}, want: true},
+		{name: "a refused State Store URL", errs: []error{errcode.Errorf("RZ-CFG-042", "the URL is refused")}, want: true},
+		{name: "both", errs: []error{outage, errcode.Errorf("RZ-CFG-026", "the key does not parse")}, want: true},
+		{name: "an artifact that disagrees with its spec", errs: []error{errcode.Wrap("RZ-CFG-028", transientError{})}},
+		{name: "an error that does not say", errs: []error{errcode.Errorf("RZ-CFG-028", "the digest differs")}},
+		{name: "an outage beside a refused config", errs: []error{outage, errcode.Errorf("RZ-CFG-005", "the limit is refused")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.behave(v1alpha1.PolicyTypeHeaders, "hdr", behavior{err: tc.errs[0]})
+			if len(tc.errs) > 1 {
+				h.behave(v1alpha1.PolicyTypeRateLimit, "rl", behavior{err: tc.errs[1]})
+			}
+			c, ds, err := h.compile(h.validate(
+				gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), routeDoc("a", "/a", "orders", attach("hdr", "rl")),
+				policyDoc("hdr", "headers", headersConfig, ""), policyDoc("rl", "ratelimit", rateLimitConfig, ""),
+			), nil)
+			if c != nil || len(ds) != len(tc.errs) {
+				t.Fatalf("Compile = %v, %s, %v; want %d findings", c, text(ds), err, len(tc.errs))
+			}
+			if errors.Is(err, ErrTransient) != tc.want || (err != nil && !tc.want) {
+				t.Errorf("err = %v, want ErrTransient %v", err, tc.want)
+			}
+			assertAllClosed(t, h)
+		})
+	}
+}
+
 // TestFilterFaults covers what a Build cannot be refused with: an error
 // without an RZ code, an unregistered code, another area's code, a Build
 // returning neither a Filter nor an error, and a served Policy type

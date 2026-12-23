@@ -105,21 +105,35 @@ func runnablePaths() [][]string {
 		{"bundle", "diff"},
 		{"bundle", "export"},
 		{"bundle", "import"},
+		{"bundle", "push"},
 		{"bundle", "render"},
 		{"bundle", "validate"},
 		{"completion"},
+		{"control", "backup"},
+		{"control", "confirm"},
 		{"control", "finalize"},
 		{"control", "join"},
+		{"control", "restore"},
 		{"control", "serve"},
 		{"dev", "run"},
 		{"dev", "tap"},
 		{"node", "drain"},
 		{"node", "dump"},
+		{"node", "list"},
+		{"node", "revoke"},
+		{"node", "token"},
 		{"plugin", "build"},
 		{"plugin", "init"},
 		{"plugin", "inspect"},
 		{"plugin", "push"},
 		{"plugin", "test"},
+		{"rollout", "approve"},
+		{"rollout", "pause"},
+		{"rollout", "reject"},
+		{"rollout", "resume"},
+		{"rollout", "rollback"},
+		{"rollout", "start"},
+		{"rollout", "status"},
 		{"test", "run"},
 		{"trust", "sign"},
 		{"version"},
@@ -447,7 +461,7 @@ func TestGoldenHelp(t *testing.T) {
 		forms [][]string
 	}
 	cases := []form{{"root", [][]string{{"--help"}, {"-h"}, {"help"}}}}
-	for _, noun := range []string{"bundle", "control", "dev", "node", "plugin", "trust"} {
+	for _, noun := range []string{"bundle", "control", "dev", "node", "plugin", "rollout", "trust"} {
 		cases = append(cases, form{noun, [][]string{{noun, "--help"}, {"help", noun}}})
 	}
 	for _, p := range runnablePaths() {
@@ -505,7 +519,7 @@ func TestPlannedCommands(t *testing.T) {
 			t.Errorf("the root help lists the Planned %s", s.Name())
 		}
 	}
-	for noun, m := range map[string]string{"rollout": "M2", "ai": "M3"} {
+	for noun, m := range map[string]string{"ai": "M3"} {
 		r := execute(t, o, "linux", noun)
 		want := "ruralz " + noun + " is Planned (" + m + ") and not in this build\n"
 		if r.code != ExitNoResult || r.stderr != want {
@@ -514,9 +528,9 @@ func TestPlannedCommands(t *testing.T) {
 	}
 }
 
-// TestPlatformGates: dev run, control serve and control join are not
-// planned on Windows, node drain on macOS and Windows, each exiting 2 with
-// the reason; the others run there.
+// TestPlatformGates: dev run, control serve, control join and control
+// restore are not planned on Windows, node drain on macOS and Windows, each
+// exiting 2 with the reason; the others run there.
 func TestPlatformGates(t *testing.T) {
 	o := testOptions()
 	cases := []struct {
@@ -529,6 +543,7 @@ func TestPlatformGates(t *testing.T) {
 		{"windows", []string{"node", "drain"}, "ruralz node drain is not planned on windows: there is no ruralzd and no SIGTERM\n"},
 		{"windows", []string{"control", "serve"}, "ruralz control serve is not planned on windows: there is no ruralz-control build\n"},
 		{"windows", []string{"control", "join"}, "ruralz control join is not planned on windows: there is no ruralz-control build\n"},
+		{"windows", []string{"control", "restore"}, "ruralz control restore is not planned on windows: there is no ruralz-control build\n"},
 	}
 	for _, c := range cases {
 		r := execute(t, o, c.goos, c.args...)
@@ -538,6 +553,9 @@ func TestPlatformGates(t *testing.T) {
 	}
 	if r := execute(t, o, "windows", "version"); r.code != ExitOK {
 		t.Errorf("version on windows = exit %d, stderr %q", r.code, r.stderr)
+	}
+	if r := execute(t, o, "windows", "control", "backup"); r.code != ExitNoResult || !strings.Contains(r.stderr, "--output-file is required") {
+		t.Errorf("control backup on windows = exit %d, stderr %q", r.code, r.stderr)
 	}
 	if r := execute(t, o, "windows", "dev", "run", "--help"); r.code != ExitOK || !strings.HasPrefix(r.stdout, "Usage: ruralz dev run") {
 		t.Errorf("dev run --help on windows = exit %d, %q", r.code, r.stdout)
@@ -622,7 +640,7 @@ func TestVersionUsage(t *testing.T) {
 }
 
 // TestCompletionCoversRegistry: the script of each shell holds every noun,
-// verb and flag of the runnable commands, and no Planned noun.
+// verb and flag of the runnable commands, and no verb of a Planned noun.
 func TestCompletionCoversRegistry(t *testing.T) {
 	o := testOptions()
 	specs := Registry(o)
@@ -646,9 +664,9 @@ func TestCompletionCoversRegistry(t *testing.T) {
 				}
 			}
 		}
-		for _, planned := range []string{"rollout"} {
+		for _, planned := range []string{"cost", "models"} {
 			if strings.Contains(r.stdout, planned) {
-				t.Errorf("%s script completes the Planned noun %s", sh, planned)
+				t.Errorf("%s script completes the Planned ruralz ai %s", sh, planned)
 			}
 		}
 	}

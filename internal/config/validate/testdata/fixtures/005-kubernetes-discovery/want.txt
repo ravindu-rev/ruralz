@@ -1,0 +1,6 @@
+extra.yaml:32:14 error RZ-CFG-005 Upstream/service-dns-name spec.discovery.service: kubernetes discovery needs the name of a Service: a Kubernetes name holds only lower-case letters, digits and '-', and begins and ends with a letter or digit
+extra.yaml:42:5 error RZ-CFG-005 Upstream/service-missing spec.discovery.port: kubernetes discovery needs a port number or name
+extra.yaml:42:5 error RZ-CFG-005 Upstream/service-missing spec.discovery.service: kubernetes discovery needs the name of a Service: a Kubernetes name is 1 to 63 characters
+extra.yaml:43:16 error RZ-CFG-005 Upstream/service-missing spec.discovery.namespace: discovery.namespace "Shop": a Kubernetes name holds only lower-case letters, digits and '-', and begins and ends with a letter or digit
+extra.yaml:54:11 error RZ-CFG-005 Upstream/service-port-zero spec.discovery.port: discovery.port 0: the port is not from 1 to 65535
+extra.yaml:65:11 error RZ-CFG-005 Upstream/service-port-name spec.discovery.port: discovery.port "8080": a port name needs a letter; a port number is written without quotes

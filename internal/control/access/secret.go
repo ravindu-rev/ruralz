@@ -61,7 +61,8 @@ func (p passwordHash) verify(password string) bool {
 // TOTP (RFC 6238): HMAC-SHA-1, 6 digits, a 30-second step, one step of
 // drift either way, each code accepted once.
 const (
-	totpDigits     = 6
+	// TOTPDigits is how many digits a code has.
+	TOTPDigits     = 6
 	totpStep       = 30 * time.Second
 	totpSkew       = 1
 	totpSecretSize = 20
@@ -78,13 +79,13 @@ func totpCode(secret []byte, step int64) string {
 	sum := mac.Sum(nil)
 	off := sum[len(sum)-1] & 0x0f
 	v := binary.BigEndian.Uint32(sum[off:off+4]) & 0x7fffffff
-	return fmt.Sprintf("%0*d", totpDigits, v%1_000_000)
+	return fmt.Sprintf("%0*d", TOTPDigits, v%1_000_000)
 }
 
 // totpMatch returns the step within the skew whose code is code, and
 // false when none is.
 func totpMatch(secret []byte, code string, now time.Time) (int64, bool) {
-	if len(code) != totpDigits {
+	if len(code) != TOTPDigits {
 		return 0, false
 	}
 	step := now.Unix() / int64(totpStep/time.Second)
@@ -97,7 +98,8 @@ func totpMatch(secret []byte, code string, now time.Time) (int64, bool) {
 }
 
 // totpURI returns the otpauth URI of a user's secret, which an
-// authenticator app enrolls.
+// authenticator app enrolls. A space is %20 in the query too, because
+// authenticator apps show a plus sign as it stands.
 func totpURI(user string, secret []byte) string {
 	enc := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret)
 	q := url.Values{}
@@ -106,7 +108,7 @@ func totpURI(user string, secret []byte) string {
 	q.Set("algorithm", "SHA1")
 	q.Set("digits", "6")
 	q.Set("period", "30")
-	return "otpauth://totp/" + url.PathEscape(TOTPIssuer+":"+user) + "?" + q.Encode()
+	return "otpauth://totp/" + url.PathEscape(TOTPIssuer+":"+user) + "?" + strings.ReplaceAll(q.Encode(), "+", "%20")
 }
 
 // Credential formats.

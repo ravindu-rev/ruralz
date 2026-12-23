@@ -9,6 +9,7 @@ import (
 	"errors"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/export"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
@@ -55,7 +56,7 @@ func ExportSpec(o Options) command.Spec {
 type exportCommand struct {
 	opts       Options
 	f          *command.Flags
-	bundle     bundleFlags
+	bundle     envflags.Flags
 	route      string
 	outputFile string
 	output     string
@@ -65,7 +66,7 @@ type exportCommand struct {
 // or json.
 func (c *exportCommand) Flags(f *command.Flags) {
 	c.f = f
-	c.bundle.bind(f)
+	c.bundle.Bind(f, envflags.Options{})
 	f.String(&c.route, "route", "NAME", "", "The Route of export dot", command.CompleteNone)
 	f.OutputFile(&c.outputFile, "Write the document to PATH instead of standard output")
 	f.Enum(&c.output, "output", outputYAML, []string{outputYAML, outputJSON},
@@ -82,10 +83,8 @@ func (c *exportCommand) Run(ctx context.Context, sio command.IO, args []string) 
 	if err != nil {
 		return err
 	}
-	if c.bundle.hasEnvironments() {
-		if _, err := inv.readEnvironments(ctx, c.bundle.environments); err != nil {
-			return err
-		}
+	if err := inv.load(ctx, &c.bundle); err != nil {
+		return err
 	}
 	res, err := inv.p.Run(ctx, inv.request(loader.Source{Path: args[1]}, &c.bundle))
 	if err != nil {
@@ -122,7 +121,7 @@ func (c *exportCommand) Run(ctx context.Context, sio command.IO, args []string) 
 // and to postman only as json; one Environment, as for every Bundle
 // reader that renders one.
 func (c *exportCommand) exportCheck(format string) error {
-	if err := c.bundle.check(); err != nil {
+	if err := c.bundle.Check(false); err != nil {
 		return err
 	}
 	switch {
@@ -135,7 +134,7 @@ func (c *exportCommand) exportCheck(format string) error {
 	case c.f.IsSet("output") && format == exportPostman && c.output != outputJSON:
 		return command.Usagef("export postman writes JSON")
 	}
-	return c.bundle.oneEnvironment("export")
+	return c.bundle.One("ruralz bundle export")
 }
 
 // exportDocument returns the OpenAPI document of ops, as YAML or with

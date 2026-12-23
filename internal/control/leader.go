@@ -6,6 +6,7 @@ package control
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,8 +16,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
@@ -24,6 +27,7 @@ import (
 )
 
 // leaderLoop runs the leader's own work for each term this replica leads.
+// The leader series restart with a term and stop with it.
 func (r *replica) leaderLoop(ctx context.Context) {
 	for {
 		lead, err := r.store.AwaitLeadership(ctx)
@@ -31,15 +35,21 @@ func (r *replica) leaderLoop(ctx context.Context) {
 			return
 		}
 		term, cancel := context.WithCancel(ctx)
+		// They restart before the work that records into them.
+		if err := r.rt.Meter().Lead(catalog.ControlLeaderFamilies()...); err != nil {
+			r.log.ErrorContext(ctx, "leader series", slog.String(catalog.KeyError, err.Error()))
+		}
 		var wg sync.WaitGroup
 		wg.Go(func() { r.leaderWork(term) })
 		wg.Go(func() { r.auditServices(term) })
+		wg.Go(func() { r.leadUntilRetired(term) })
 		select {
 		case <-lead.Lost():
 		case <-ctx.Done():
 		}
 		cancel()
 		wg.Wait()
+		_ = r.rt.Meter().Unlead(catalog.ControlLeaderFamilies()...)
 	}
 }
 
@@ -54,12 +64,15 @@ type leaderStep struct {
 // trust root and the CAs come into being on the first serve of an empty
 // Control Store: a leader finds them missing only on that serve, or its
 // restart before they committed, as no replica joins before the CAs
-// exist.
+// exist. The bootstrap credential comes before the CAs, which wait for
+// it: a serve counts as the first until the replica holds its own peer
+// certificate, which the CAs bring, so whenever that serve stops, its
+// restart still creates the credential.
 func (r *replica) leaderWork(ctx context.Context) {
 	steps := []leaderStep{
 		{"pin the trust root", r.pinRoot},
-		{"create the CAs", r.bootstrapCAs},
 		{"create the bootstrap credential", r.bootstrapCredential},
+		{"create the CAs", r.bootstrapCAs},
 		{"keep an online key", r.ensureOnlineKey},
 		{"rewrap under the key-encryption key", r.rewrap},
 		{"commit the process configuration audit entry", r.flushConfigAudit},
@@ -125,8 +138,9 @@ func (r *replica) pinRoot(ctx context.Context) error {
 // bootstrapCredential stores, on the first serve of an empty Control
 // Store, the bootstrap credential's hash: the one
 // bootstrap.adminCredentialFile holds, else a new one written readable
-// only by its user to ${RURALZ_DATA_DIR}/bootstrap-credential. A restore
-// or a later serve never creates one.
+// only by its user to ${RURALZ_DATA_DIR}/bootstrap-credential. Under
+// bootstrap.restoreHold the same entry starts the restore hold. A restore
+// or a later serve never creates either.
 func (r *replica) bootstrapCredential(ctx context.Context) error {
 	if !r.first {
 		return nil
@@ -148,7 +162,15 @@ func (r *replica) bootstrapCredential(ctx context.Context) error {
 			return err
 		}
 	}
-	return r.access.CreateBootstrap(ctx, cred, access.Who{Actor: audit.Actor{Kind: audit.ActorReplica, Name: r.id}})
+	var with []controlstore.Op
+	if r.start.Bootstrap.RestoreHold {
+		hold, err := backup.RebuildHoldOp(r.clk.Now())
+		if err != nil {
+			return err
+		}
+		with = append(with, hold)
+	}
+	return r.access.CreateBootstrap(ctx, cred, access.Who{Actor: audit.Actor{Kind: audit.ActorReplica, Name: r.id}}, with...)
 }
 
 // bootstrapCredentialFile is where the first serve writes the bootstrap
@@ -196,8 +218,16 @@ func supplied(cfg *config.Config) map[string]pki.Supplied {
 }
 
 // bootstrapCAs creates or loads the CAs the Control Store lacks, then
-// wakes the renewal loop, which issues this replica's certificates.
+// wakes the renewal loop, which issues this replica's certificates. On the
+// first serve it waits for the bootstrap credential.
 func (r *replica) bootstrapCAs(ctx context.Context) error {
+	if r.first {
+		if has, err := r.access.HasBootstrap(); err != nil {
+			return err
+		} else if !has {
+			return errors.New("the bootstrap credential is not stored yet")
+		}
+	}
 	if err := r.ca.Bootstrap(ctx, supplied(r.start)); err != nil {
 		return err
 	}

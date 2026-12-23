@@ -18,8 +18,12 @@
 // them. The Rate Limit target runs the ratelimit Filter the snapshot
 // compiler builds from a Bundle on N simulated Nodes, each with its own
 // key table, through the Filter Chain executor over one shared State
-// Store. The Last-Known-Good target runs internal/gateway/source, reload
-// and lkg together over one data directory.
+// Store. The Rollout target runs the Rollout engine (internal/control/rollout)
+// over a Control Store in memory, with Clusters of Nodes simulated through
+// fleet.Live. The Last-Known-Good targets run internal/gateway/source, reload
+// and lkg together over one data directory, in Control mode with the Node's
+// session and identity (internal/gateway/session, enrollment) against a
+// scripted Ruralz Control on loopback TLS.
 //
 // The per-package targets stay as unit-level properties. A registry here
 // (requiredTargets) maps each row's Area to its target, and TestRequiredProperties
@@ -91,6 +95,8 @@ func requiredTargets() []target {
 		{Area: "Effective chain", Fuzz: "FuzzEffectiveChain"},
 		{Area: "Diff", Fuzz: "FuzzDiff"},
 		{Area: "Rate Limit", Fuzz: "FuzzRateLimit"},
+		{Area: "Rollout", Fuzz: "FuzzRollout"},
+		{Area: "Last-Known-Good, Control mode", Fuzz: "FuzzLastKnownGoodControlMode"},
 		{Area: "Last-Known-Good, file mode", Fuzz: "FuzzLastKnownGoodFileMode"},
 	}
 }

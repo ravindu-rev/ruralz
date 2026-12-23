@@ -385,6 +385,10 @@ type Validated struct {
 	Chains map[string]*Chain
 	// Revision is the canonical content and its digest.
 	Revision revision.Revision
+	// Level is the lowest schema level of the hub's apiVersion that serves
+	// every field the content writes: a Node that serves less refuses it
+	// (RZ-CFG-024).
+	Level int
 	// Secrets lists every secretRef use.
 	Secrets []SecretUse
 	// CEL lists every expression with its site.

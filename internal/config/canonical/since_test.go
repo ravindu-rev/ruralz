@@ -5,6 +5,7 @@ package canonical
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"strings"
 	"testing"
@@ -112,6 +113,43 @@ func TestSinceAboveLevel(t *testing.T) {
 	_, err = NewDecoder(idx, DecoderOptions{}).Decode(context.Background(), unknown, Source{})
 	if ds := DiagnosticsOf(err); codeOf(err) != CodeNewer || len(ds) != 1 || !strings.Contains(ds[0].Message, "unknown to test/v1 at schema level 2") {
 		t.Errorf("unknown field: error = %v", err)
+	}
+}
+
+// TestEncodeLevel: the content needs the highest level of the fields it
+// writes, fields left out at their defaults not counted, renders alike at
+// every level that serves them, and is refused at a lower one.
+func TestEncodeLevel(t *testing.T) {
+	enc := NewEncoder(syntheticIndex(t))
+	for _, tt := range []struct {
+		name, doc string
+		needs     int
+	}{
+		{"defaults", `{"kind": "Gateway", "metadata": {"name": "edge", "owner": "platform"}, "spec": {"mode": "fast", "tuning": {"depth": 3, "limits": {"b": 1, "a": 2.5}}}}`, 0},
+		{"one value of a list off its default", synthGateway, 1},
+		{"a level-0 field", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"port": 81}}`, 0},
+		{"a level-1 field", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"mode": "slow"}}`, 1},
+		{"a level-2 field", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"mode": "slow", "future": "x"}}`, 2},
+	} {
+		// A second resource makes the encode split its work.
+		b := bundleOf(t, tt.doc, `{"kind": "Route", "metadata": {"name": "r"}, "spec": {}}`)
+		var content []byte
+		for l := range 3 {
+			rev, needs, err := enc.EncodeLevel(t.Context(), b, Options{Level: l, Workers: 2})
+			if l < tt.needs {
+				if !errors.Is(err, ErrEncode) {
+					t.Errorf("%s at level %d: error = %v, want ErrEncode", tt.name, l, err)
+				}
+				continue
+			}
+			if err != nil || needs != tt.needs {
+				t.Errorf("%s at level %d: needs %d, %v, want %d", tt.name, l, needs, err, tt.needs)
+			}
+			if content == nil {
+				content = rev.Content
+			}
+			sameBytes(t, tt.name, rev.Content, content)
+		}
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
@@ -255,6 +256,10 @@ func newAllocNode(tb testing.TB) *allocNode {
 	if err != nil || len(ds) > 0 {
 		tb.Fatalf("compile allocBundle: %v %v", err, ds)
 	}
+	// A Control-mode Node also counts the request for its Rollout.
+	rollouts := rollout.New(meter.Stripes())
+	c.Snapshot.Rollout = rollouts.Handle("rollout")
+	rollouts.Activate(c.Snapshot.Rollout)
 	if _, err := holder.Publish(c.Snapshot); err != nil {
 		tb.Fatal(err)
 	}

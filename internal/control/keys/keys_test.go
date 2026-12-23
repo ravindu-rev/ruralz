@@ -8,9 +8,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -204,10 +207,38 @@ func TestFirstAnchorSet(t *testing.T) {
 	}
 }
 
+// TestAcceptedAnchorSet: AcceptedAnchorSet returns the accepted anchor set,
+// with the Plugin trust policy Nodes verify under, and none before one is
+// accepted.
+func TestAcceptedAnchorSet(t *testing.T) {
+	r := newRig(t, Options{ServerCA: func() (string, bool) { return fingerprint(), true }})
+	if _, ok, err := r.c.AcceptedAnchorSet(); ok || err != nil {
+		t.Fatalf("AcceptedAnchorSet before one is accepted = %v, %v", ok, err)
+	}
+	k1, err := r.c.EnsureOnlineKey(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := signed.Sign(t.Context(), signed.KeySigner{Key: r.root}, signed.AnchorSet{
+		Version: at(100), StoreEpoch: at(100), OnlineKeys: []signed.OnlineKey{k1}, ServerCAFingerprint: fingerprint(),
+		PluginTrustPolicy: []byte(`{"mode":"warn"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.AcceptAnchorSet(t.Context(), env, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := r.c.AcceptedAnchorSet()
+	if err != nil || !ok || string(got.PluginTrustPolicy) != `{"mode":"warn"}` || !got.Version.Equal(at(100).Time) {
+		t.Errorf("AcceptedAnchorSet = %+v, %v, %v", got, ok, err)
+	}
+}
+
 // TestAnchorSetRefusals: a set the root did not sign, one not above the
 // accepted version, one carrying an older epoch, one naming another
-// server CA and any set before a root is pinned are RZ-CP-024, and the
-// accepted set stays.
+// server CA, one whose Plugin trust policy no Node can use and any set
+// before a root is pinned are RZ-CP-024, and the accepted set stays.
 func TestAnchorSetRefusals(t *testing.T) {
 	r := newRig(t, Options{ServerCA: func() (string, bool) { return fingerprint(), true }})
 	k1, err := r.c.EnsureOnlineKey(t.Context(), nil)
@@ -222,11 +253,19 @@ func TestAnchorSetRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	policy, err := signed.Sign(t.Context(), signed.KeySigner{Key: r.root}, signed.AnchorSet{
+		Version: at(300), StoreEpoch: at(100), OnlineKeys: []signed.OnlineKey{k1}, ServerCAFingerprint: fingerprint(),
+		PluginTrustPolicy: json.RawMessage(`{"mode":"enforce","keys":["plugins.pem"]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, env := range map[string]signed.Envelope{
-		"signed by another key":    set(t, newKey(t), 300, 100, k1),
-		"not above the accepted":   set(t, r.root, 100, 100, k1),
-		"carrying an older epoch":  set(t, r.root, 300, 50, k1),
-		"naming another server CA": otherCA,
+		"signed by another key":                 set(t, newKey(t), 300, 100, k1),
+		"not above the accepted":                set(t, r.root, 100, 100, k1),
+		"carrying an older epoch":               set(t, r.root, 300, 50, k1),
+		"naming another server CA":              otherCA,
+		"a Plugin trust policy no Node can use": policy,
 	} {
 		if _, err := r.c.AcceptAnchorSet(t.Context(), env, nil); code(err) != CodeTrustRefused {
 			t.Errorf("%s: AcceptAnchorSet = %v, want RZ-CP-024", name, err)
@@ -289,6 +328,78 @@ func TestRotationAndEmergencyRemoval(t *testing.T) {
 	}
 }
 
+// TestPlannedRotation: a key an accepted anchor set adds is pending until
+// it is activated, and the old key is retired after it; neither the active
+// key nor one no set lists can be activated or retired out of turn.
+func TestPlannedRotation(t *testing.T) {
+	r := newRig(t, Options{})
+	if got, err := r.c.Pending(); err != nil || got != "" {
+		t.Errorf("Pending without an anchor set = %q, %v, want none", got, err)
+	}
+	k1, err := r.c.EnsureOnlineKey(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.AcceptAnchorSet(t.Context(), set(t, r.root, 100, 100, k1), nil); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.Advance(time.Hour)
+	k2, err := r.c.Rotate(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.c.Pending(); err != nil || got != "" {
+		t.Errorf("Pending before a set lists the new key = %q, %v, want none", got, err)
+	}
+	if err := r.c.Activate(t.Context(), k2.KeyID, nil); code(err) != CodeKeyUnavailable {
+		t.Errorf("Activate of a key no set lists = %v, want %s", err, CodeKeyUnavailable)
+	}
+	if _, err := r.c.AcceptAnchorSet(t.Context(), set(t, r.root, 200, 100, k1, k2), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.c.Pending(); err != nil || got != k2.KeyID {
+		t.Errorf("Pending = %q, %v, want %s", got, err, k2.KeyID)
+	}
+	if got, err := r.c.Retired(); err != nil || len(got) != 0 {
+		t.Errorf("Retired before the switch = %v, %v, want none", got, err)
+	}
+	if err := r.c.Activate(t.Context(), k2.KeyID, []byte(`{"action":"key.rotated"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.Activate(t.Context(), k2.KeyID, []byte(`{"action":"again"}`)); err != nil {
+		t.Errorf("Activate of the active key = %v, want nothing changed", err)
+	}
+	if s := signerID(t, r.c); s != k2.KeyID {
+		t.Errorf("after Activate the signer is %s, want %s", s, k2.KeyID)
+	}
+	if got, err := r.c.Pending(); err != nil || got != "" {
+		t.Errorf("Pending after the switch = %q, %v, want none", got, err)
+	}
+	if got, err := r.c.Retired(); err != nil || !slices.Equal(got, []string{k1.KeyID}) {
+		t.Errorf("Retired = %v, %v, want %s", got, err, k1.KeyID)
+	}
+	if err := r.c.Retire(t.Context(), k2.KeyID, nil); code(err) != CodeKeyUnavailable {
+		t.Errorf("Retire of the active key = %v, want %s", err, CodeKeyUnavailable)
+	}
+	for range 2 {
+		if err := r.c.Retire(t.Context(), k1.KeyID, []byte(`{"action":"key.rotated"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys, active, err := r.c.OnlineKeys()
+	if err != nil || len(keys) != 1 || keys[0].KeyID != k2.KeyID || active != k2.KeyID {
+		t.Errorf("OnlineKeys after Retire = %+v %s, %v, want %s alone", keys, active, err, k2.KeyID)
+	}
+	if got, err := r.c.Pending(); err != nil || got != "" {
+		t.Errorf("Pending while the set still lists the retired key = %q, %v, want none", got, err)
+	}
+	var audited int
+	_ = r.store.View(func(v controlstore.View) { audited = len(v.AuditEntries()) })
+	if audited != 2 {
+		t.Errorf("%d audit entries, want one for the switch and one for the retirement", audited)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 // signerID returns the key ID of c's signer.
@@ -345,6 +456,59 @@ func TestRootLink(t *testing.T) {
 	}
 	if _, err := r.c.AcceptAnchorSet(t.Context(), set(t, root2, 100, 100, k1), nil); err != nil {
 		t.Errorf("an anchor set by the new root = %v", err)
+	}
+}
+
+// TestRootLinksOf: a view gives the root links oldest first, as Nodes
+// receive them, and the index of the chain moves with each of them and with
+// nothing else.
+func TestRootLinksOf(t *testing.T) {
+	read := func(store *controlstoretest.Store) (links []signed.Envelope, index uint64) {
+		t.Helper()
+		var err error
+		if verr := store.View(func(v controlstore.View) { links, err = RootLinksOf(v); index = RootChainIndex(v) }); verr != nil || err != nil {
+			t.Fatal(verr, err)
+		}
+		return links, index
+	}
+	r := newRig(t, Options{})
+	links, pinned := read(r.store)
+	if len(links) != 0 || pinned == 0 {
+		t.Errorf("before a rotation there are %d links at index %d", len(links), pinned)
+	}
+	previous, want := r.root, []signed.Envelope{}
+	for i := range int64(3) {
+		next := newKey(t)
+		der, err := signed.PublicKeyDER(&next.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := signed.KeyID(&previous.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := signed.Sign(t.Context(), signed.KeySigner{Key: previous}, signed.RootLink{Version: at(50 + i), PreviousKeyID: id, RootKey: der})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.c.AcceptRootLink(t.Context(), link, nil); err != nil {
+			t.Fatal(err)
+		}
+		previous, want = next, append(want, link)
+		got, index := read(r.store)
+		if !reflect.DeepEqual(got, want) || index <= pinned {
+			t.Errorf("after link %d there are %d links at index %d, want %d after %d", i+1, len(got), index, len(want), pinned)
+		}
+		pinned = index
+	}
+	if _, err := r.c.EnsureOnlineKey(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, index := read(r.store); index != pinned {
+		t.Error("a new online key moved the chain's index")
+	}
+	if links, index := read(controlstoretest.New(r.clk)); len(links) != 0 || index != 0 {
+		t.Errorf("without a root there are %d links at index %d", len(links), index)
 	}
 }
 

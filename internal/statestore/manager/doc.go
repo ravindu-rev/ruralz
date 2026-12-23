@@ -80,9 +80,13 @@
 //
 // The Manager owns the State Store reasons of
 // docs/architecture/10-observability.md "Degraded states" and the
-// state_store cleartext hop count, derived from the snapshots' handles and
-// the drivers' Status after every change and at the status poll every 1 s:
-// state_store_memory_fallback while a snapshot uses the memory fallback,
+// state_store cleartext hop count, derived from the snapshots' handles, the
+// drivers' Status and the published Node count (statestore.Deps.NodeCount)
+// after every change of a handle and at the status poll every 1 s:
+// state_store_memory_fallback while a snapshot uses the memory fallback and
+// the Node has no published Node count, as in file mode;
+// state_store_memory_multi_node while a snapshot's main connection uses the
+// memory driver, declared or the fallback, and the Node count is above 1;
 // state_store_breaker_open while a driver reports a breaker that is not
 // closed, state_store_eviction_policy while a store a ratelimit or quota
 // Policy uses reports another maxmemory-policy than noeviction or a store
@@ -91,6 +95,7 @@
 // state_store_unauthenticated. Drivers report through Status and leave
 // these to the Manager. It logs a warning when the memory fallback starts,
 // since memory multiplies every Rate Limit and Quota by the Node count,
-// and when the Response Cache starts sharing the State Store that holds
-// limit keys.
+// when the memory driver starts serving a Cluster of several Nodes, and
+// when the Response Cache starts sharing the State Store that holds limit
+// keys.
 package manager

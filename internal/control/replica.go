@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,15 +29,20 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
+	"github.com/ravindu-rev/ruralz/internal/control/revocation"
+	"github.com/ravindu-rev/ruralz/internal/control/rollout"
 	"github.com/ravindu-rev/ruralz/internal/control/signer"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -48,6 +55,11 @@ const (
 	componentStore   = "controlstore"
 	componentAdmin   = "admin"
 	componentAPI     = "api"
+	componentCRD     = "crd"
+	componentKube    = "kube"
+	// componentWatchdog logs parts that stopped answering the service
+	// manager's watchdog.
+	componentWatchdog = "watchdog"
 )
 
 // stopBound bounds closing the HTTP servers once the Control Store
@@ -83,13 +95,28 @@ type replica struct {
 	exporter *auditexport.Exporter
 	auth     *adminauth.Authenticator
 	creds    *credentials
+	notifier *sdnotify.Notifier
 	met      metrics
+	services []service
+	// revocations are the revocation feeds, nodes enrolls and revokes the
+	// Nodes and live is what they report, both the Control Stream's,
+	// sources is what turns Git and the other sources into Revisions, and
+	// rollouts is the engine that runs Rollouts while this replica leads.
+	revocations *revocation.Service
+	nodes       rest.Nodes
+	live        fleet.Live
+	sources     sources
+	rollouts    *rollout.Engine
 	// first marks the first serve of an empty data directory.
 	first bool
 
 	api, stream, admin *http.Server
 	lns                []net.Listener
+	// adminTLS is 9902's TLS configuration, nil for cleartext.
+	adminTLS *tls.Config
 
+	// retirement ends the deployment once a restored one replaced it.
+	retirement *retirement
 	// up is set once start finished: the 8092 handlers, which raft may
 	// call while the store opens, refuse until then.
 	up       atomic.Bool
@@ -105,6 +132,9 @@ type replica struct {
 	// application not audited yet (guarded by mu).
 	mu           sync.Mutex
 	pendingAudit string
+	// kube is the client kubeClient made (guarded by kubeMu).
+	kubeMu sync.Mutex
+	kube   *kube.Client
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -115,6 +145,9 @@ type replica struct {
 // data directory, telemetry, listeners, Control Store, keys, CAs and the
 // HTTP servers. On error everything started is stopped.
 func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
+	// No option of the OpenTelemetry SDK comes from the environment
+	// (ADR-0018), and its constructors run below.
+	telemetry.ScrubOTELEnvironment()
 	s, err := loadSettings(o.getenv())
 	if err != nil {
 		return nil, err
@@ -129,7 +162,8 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	}
 	r := &replica{
 		o: o, s: s, clk: o.clock(), dir: replicadir.Dir{Root: s.dataDir}, start: cfg,
-		failed: make(chan error, 1), reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
+		retirement: newRetirement(),
+		failed:     make(chan error, 1), reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
 	}
 	r.cfg.Store(cfg)
 	r.ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
@@ -155,6 +189,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, refuse("telemetry: %w", err)
 	}
 	r.log = r.rt.Logger(componentControl)
+	watchdog := r.openNotifier(ctx)
 	if err := r.applyTelemetry(ctx, cfg); err != nil {
 		return nil, err
 	}
@@ -162,6 +197,9 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, err
 	}
 	if err := r.met.setDigest(cfg.Digest); err != nil {
+		return nil, err
+	}
+	if err := r.met.watchRetirement(&r.retirement.over); err != nil {
 		return nil, err
 	}
 	kek, err := keys.LoadKEK(cfg.KeyEncryptionKeyFile)
@@ -174,7 +212,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 			return nil, refuse("previousKeyEncryptionKeyFile: %w", err)
 		}
 	}
-	external, err := signer.Open(ctx, cfg.SignerConfig())
+	external, err := signer.Open(ctx, cfg.Signer)
 	if err != nil {
 		return nil, refuse("signer: %w", err)
 	}
@@ -199,7 +237,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	}
 	r.ca = pki.New(r.store, r.keys, r.clk, r.id)
 	r.joiner = join.New(r.store, leadership{r.store}, r.ca, r.clk)
-	r.access = access.New(access.Options{Store: r.store, Sealer: r.keys, Clock: r.clk})
+	r.access = access.New(access.Options{Store: r.store, Sealer: r.keys, Clock: r.clk, Iterations: o.PasswordIterations})
 	if r.exporter, err = auditExporter(cfg, r.id); err != nil {
 		return nil, refuse("%w", err)
 	}
@@ -207,14 +245,23 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Store: r.store, Signer: r.keys.Signer, Clock: r.clk,
 		Recipients: func() ([]backup.Recipient, error) { return backup.LoadRecipients(r.cfg.Load().Backup.RecipientFiles) },
 	})
+	retired, err := r.retiredAtStart()
+	if err != nil {
+		return nil, refuse("%w", err)
+	}
+	if r.services, err = r.buildServices(); err != nil {
+		return nil, err
+	}
 	if r.rest, err = rest.New(rest.Options{
-		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Clock: r.clk,
+		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Tracer: r.rt.Tracer(), Clock: r.clk,
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
+		Trust:       rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
+		Revocations: r.revocations, GitOps: r.gitOps(), Rollouts: r.rollouts, Nodes: r.nodes, Live: r.live,
 	}); err != nil {
 		return nil, err
 	}
 	r.creds.refreshPools(r.ca)
-	if err := r.serveHTTP(); err != nil {
+	if err := r.serveHTTP(retired); err != nil {
 		return nil, err
 	}
 	r.queueConfigAudit(cfg.Digest)
@@ -222,6 +269,11 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	r.wg.Go(func() { r.leaderLoop(r.ctx) })
 	r.wg.Go(func() { r.renewLoop(r.ctx) })
 	r.wg.Go(func() { r.reloadLoop(r.ctx) })
+	r.wg.Go(func() { r.watchRetirement(r.ctx) })
+	r.startServices()
+	if err := r.notifyReady(ctx, watchdog); err != nil {
+		return nil, err
+	}
 	r.log.InfoContext(ctx, "replica started",
 		slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise), slog.Bool(catalog.KeyFirstServe, first))
 	started = true
@@ -230,14 +282,22 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 
 // identity reads or creates the replica's server ID and advertised
 // address, and reports whether this is the first serve of an empty data
-// directory: no Control Store and no join (docs/architecture/04-control-plane-and-gitops.md
+// directory: no join and no peer certificate (docs/architecture/04-control-plane-and-gitops.md
 // "Certificates and replica join"). The first serve needs
 // RURALZ_ADVERTISE and generates the server ID; later serves read both
 // from the data directory, whose peer certificate must name them, and a
-// RURALZ_ADVERTISE naming another address refuses the start.
+// RURALZ_ADVERTISE naming another address refuses the start. So does an
+// unfinished restore, whose directory is neither empty nor a replica's, and
+// a directory that a join left incomplete, or that lost its Control Store or
+// its server ID: serving it would start another deployment.
 func (r *replica) identity() (bool, error) {
 	if err := os.MkdirAll(r.dir.Root, nodedir.DirPerm); err != nil {
 		return false, refuse("%s: %w", EnvDataDir, err)
+	}
+	if restoring, err := r.dir.UnfinishedRestore(); err != nil {
+		return false, refuse("%w", err)
+	} else if restoring {
+		return false, refuse("%s holds %s, the online key of an unfinished restore: complete it with ruralz control restore", r.dir.Root, replicadir.PreparedKeyFile)
 	}
 	id, hasID, err := r.dir.ServerID()
 	if err != nil {
@@ -251,8 +311,13 @@ func (r *replica) identity() (bool, error) {
 	if err != nil {
 		return false, refuse("%w", err)
 	}
+	chain, err := r.dir.Chain(replicadir.Peer)
+	hasCert := err == nil
+	if err != nil && !errors.Is(err, replicadir.ErrNoCertificate) {
+		return false, refuse("%w", err)
+	}
 	if !hasID {
-		if hasStore || joined {
+		if hasStore || joined || hasCert {
 			return false, refuse("%s holds a Control Store or a join but no %s", r.dir.Root, replicadir.ServerIDFile)
 		}
 		if r.s.advertise == "" {
@@ -287,18 +352,22 @@ func (r *replica) identity() (bool, error) {
 	if joined {
 		r.joinPeer = joinPeer
 	}
-	if chain, err := r.dir.Chain(replicadir.Peer); err == nil {
+	switch {
+	case hasCert:
 		if err := checkPeerLeaf(chain[0], id, host); err != nil {
 			return false, refuse("the peer certificate in %s: %w", r.dir.Root, err)
 		}
-	} else if !errors.Is(err, replicadir.ErrNoCertificate) {
-		return false, refuse("%w", err)
-	} else if hasStore || joined {
-		return false, refuse("%s holds a Control Store or a join but no peer certificate", r.dir.Root)
+		if !hasStore && !joined {
+			return false, refuse("%s holds a peer certificate but no Control Store", r.dir.Root)
+		}
+		return false, nil
+	case joined:
+		return false, refuse("%s holds a join but no peer certificate", r.dir.Root)
 	}
-	// A first serve that stopped before its Control Store was written
-	// starts again as one.
-	return !hasStore && !joined, nil
+	// A first serve that stopped before it issued its own peer certificate,
+	// whether or not its Control Store was written, starts again as one: no
+	// replica can have joined it, which openStore checks.
+	return true, nil
 }
 
 // bind binds the four ports and returns the 8092 listener, which the
@@ -333,12 +402,12 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 		TimedFinalizeAudit: r.finalizeAudit,
 		ConfigDigest:       func() string { return r.cfg.Load().Digest },
 		JoinHandler: func(ctx context.Context, c *raft.PeerConn) {
-			if r.up.Load() {
+			if r.up.Load() && !r.retirement.over.Load() {
 				r.joiner.Serve(ctx, c, c.RemoteAddr().String())
 			}
 		},
 		ForwardHandler: func(ctx context.Context, c *raft.PeerConn) {
-			if r.up.Load() {
+			if r.up.Load() && !r.retirement.over.Load() {
 				r.rest.ForwardHandler()(ctx, c)
 			}
 		},
@@ -356,8 +425,10 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 	if r.o.Raft != nil {
 		r.o.Raft(&rc)
 	}
-	if err := raft.InstallMetricSink(raft.NewMetricSink(r.met.commit)); err != nil {
-		return err
+	if !r.o.Embedded {
+		if err := raft.InstallMetricSink(raft.NewMetricSink(r.met.commit)); err != nil {
+			return err
+		}
 	}
 	store, err := raft.Open(rc)
 	if err != nil {
@@ -368,7 +439,31 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 		return fmt.Errorf("the Control Store: %w", err)
 	}
 	r.store = store
+	if first {
+		if err := r.checkAlone(); err != nil {
+			return err
+		}
+	}
 	return r.met.watchStore(store)
+}
+
+// checkAlone refuses a first serve over a Control Store that names other
+// replicas: the replica then lost its peer certificate, without which it
+// reaches none of them, and joins again on an empty data directory.
+func (r *replica) checkAlone() error {
+	alone := true
+	if err := r.store.View(func(v controlstore.View) {
+		alone = len(v.Pending()) == 0
+		for _, m := range v.Members() {
+			alone = alone && string(m.ServerID) == r.id
+		}
+	}); err != nil {
+		return err
+	}
+	if !alone {
+		return refuse("%s holds a Control Store with other replicas but no peer certificate", r.dir.Root)
+	}
+	return nil
 }
 
 // finalizeAudit is the audit entry of a version advance the timed soak
@@ -423,6 +518,7 @@ func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
 			return r.stop(ctx, nil, ExitOK)
 		case err := <-r.failed:
 			r.log.ErrorContext(ctx, "replica failed", slog.String(catalog.KeyError, err.Error()))
+			r.syncStatus(ctx)
 			return r.stop(ctx, nil, ExitFailure)
 		}
 	}
@@ -430,10 +526,17 @@ func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
 
 // stop drains the replica: /readyz fails at once, a leader transfers
 // leadership for up to the transfer wait, which a second SIGTERM or
-// SIGINT cuts short, then the listeners close and telemetry flushes.
+// SIGINT cuts short, then the listeners close and telemetry flushes. Only
+// a stop that was asked for sends STOPPING=1: a replica that failed keeps
+// its STATUS=, and the service manager restarts it.
 func (r *replica) stop(parent context.Context, sigs <-chan os.Signal, code int) int {
 	r.draining.Store(true)
+	// The Nodes go to other replicas at once, not after the transfer.
+	r.drainServices()
 	r.log.InfoContext(parent, "replica stopping")
+	if code == ExitOK {
+		r.deliver(parent, "STOPPING=1", r.notifier.Stopping)
+	}
 	ctx, release := r.stopContext(parent, sigs)
 	if err := r.store.Shutdown(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, controlstore.ErrClosed) {
 		r.log.WarnContext(ctx, "Control Store shutdown", slog.String(catalog.KeyError, err.Error()))

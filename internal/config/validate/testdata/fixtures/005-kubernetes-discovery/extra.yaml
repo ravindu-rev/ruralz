@@ -1,0 +1,65 @@
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: service-named-port
+spec:
+  protocol: http
+  discovery:
+    type: kubernetes
+    service: billing
+    namespace: shop
+    port: http
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: service-own-namespace
+spec:
+  protocol: http
+  discovery:
+    type: kubernetes
+    service: billing
+    port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: service-dns-name
+spec:
+  protocol: http
+  discovery:
+    type: kubernetes
+    service: billing.shop.svc
+    port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: service-missing
+spec:
+  protocol: http
+  discovery:
+    type: kubernetes
+    namespace: Shop
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: service-port-zero
+spec:
+  protocol: http
+  discovery:
+    type: kubernetes
+    service: billing
+    port: 0
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: service-port-name
+spec:
+  protocol: http
+  discovery:
+    type: kubernetes
+    service: billing
+    port: "8080"

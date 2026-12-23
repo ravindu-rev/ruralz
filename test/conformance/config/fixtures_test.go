@@ -70,22 +70,16 @@ func TestJSONSubset(t *testing.T) {
 			if i := slices.IndexFunc(js.Files, func(f corpus.File) bool { return f.Name == bundleRoot }); i < 0 || !bytes.HasPrefix(bytes.TrimSpace(js.Files[i].Data), []byte("{")) {
 				t.Error("json/ruralz.yaml does not hold JSON text for the YAML parser")
 			}
-			dir := s.corpusPath(e.Name)
-			for _, p := range s.runners(t) {
-				digests := map[string]string{}
-				for _, b := range []string{yaml.Name, js.Name} {
-					o, err := p.validate(t.Context(), run{bundle: filepath.Join(dir, b)})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if len(o.text) > 0 || o.digest == "" {
-						t.Fatalf("%s: %s/ renders\n%s", p.binary(), b, o.text)
-					}
-					digests[b] = o.digest
+			digests := map[string]string{}
+			for _, b := range []string{yaml.Name, js.Name} {
+				o := s.agreeAll(t, run{bundle: filepath.Join(s.corpusPath(e.Name), b)})
+				if len(o.text) > 0 || o.digest == "" {
+					t.Fatalf("%s/ renders\n%s", b, o.text)
 				}
-				if digests[yaml.Name] != digests[js.Name] {
-					t.Errorf("%s: yaml/ renders to %s, json/ to %s", p.binary(), digests[yaml.Name], digests[js.Name])
-				}
+				digests[b] = o.digest
+			}
+			if digests[yaml.Name] != digests[js.Name] {
+				t.Errorf("yaml/ renders to %s, json/ to %s", digests[yaml.Name], digests[js.Name])
 			}
 		})
 	}
@@ -190,18 +184,9 @@ func TestCRLF(t *testing.T) {
 			if !crlf {
 				t.Fatal("the Bundle holds no CR LF file under raw/")
 			}
-			for _, p := range s.runners(t) {
-				a, err := p.validate(t.Context(), run{bundle: src})
-				if err != nil {
-					t.Fatal(err)
-				}
-				b, err := p.validate(t.Context(), run{bundle: lf})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if (e.Kind == corpus.Golden) == (a.digest == "") || a.digest != b.digest || !bytes.Equal(a.text, b.text) || !bytes.Equal(a.json, b.json) {
-					t.Errorf("%s: CR LF renders %q\n%s\nLF renders %q\n%s", p.binary(), a.digest, a.text, b.digest, b.text)
-				}
+			a, b := s.agreeAll(t, run{bundle: src}), s.agreeAll(t, run{bundle: lf})
+			if (e.Kind == corpus.Golden) == (a.digest == "") || a.digest != b.digest || !bytes.Equal(a.text, b.text) || !bytes.Equal(a.json, b.json) {
+				t.Errorf("CR LF renders %q\n%s\nLF renders %q\n%s", a.digest, a.text, b.digest, b.text)
 			}
 		})
 	}
@@ -334,14 +319,8 @@ func TestCELCost(t *testing.T) {
 		if e == nil {
 			t.Fatalf("no %s entry", name)
 		}
-		for _, p := range s.runners(t) {
-			o, err := p.validate(t.Context(), run{bundle: filepath.Join(s.corpusPath(e.Name), corpus.BundleDir)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(o.text) > 0 || o.digest == "" {
-				t.Errorf("%s: %s reports\n%s", p.binary(), e.Name, o.text)
-			}
+		if o := s.agreeAll(t, run{bundle: filepath.Join(s.corpusPath(e.Name), corpus.BundleDir)}); len(o.text) > 0 || o.digest == "" {
+			t.Errorf("%s reports\n%s", e.Name, o.text)
 		}
 	}
 
@@ -355,10 +334,7 @@ func TestCELCost(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tmp, bundleRoot), []byte(strings.Replace(root, ceilingTerm, overCeiling, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o, err := cliPath{s}.validate(t.Context(), run{bundle: tmp})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := s.agreeAll(t, run{bundle: tmp})
 	if !bytes.Contains(o.text, []byte("RZ-CFG-015")) || !bytes.Contains(o.text, []byte("estimated cost 10003 exceeds 10000")) {
 		t.Errorf("cel-cost-ceiling and one comparison more report\n%s\nwant an estimate of 10003, three units above the ceiling", o.text)
 	}

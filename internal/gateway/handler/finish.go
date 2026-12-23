@@ -81,8 +81,9 @@ func (st *state) finish(ctx context.Context) {
 // ruralz_http_request_duration_seconds on the Route (or _unmatched),
 // ruralz_http_listener_requests_total with the response's origin,
 // ruralz_http_node_responses_total for a Node-generated response with a
-// code, and the body sizes. A request whose client went away before any
-// response has no status to count.
+// code, the body sizes, and in Control mode the counts of the Rollout that
+// assigned the snapshot's Revision, which Rollout gates read. A request
+// whose client went away before any response has no status to count.
 func (st *state) count(status int, end time.Time, dur time.Duration) {
 	h, s := st.h, st.stripe
 	rm := st.view.unmatched
@@ -92,6 +93,9 @@ func (st *state) count(status int, end time.Time, dur time.Duration) {
 	if status != 0 {
 		rm.Requests.Inc(s, status)
 		st.lm.Requests.Inc(s, protoIndex(st.r), status, emit.OriginOf(st.code, st.fromUpstream))
+	}
+	if c := st.snap.Rollout; c != nil {
+		c.Observe(s, status, st.x.Rejected())
 	}
 	if d := uint64(max(dur, 0)); st.decision.Sampled {
 		rm.Duration.RecordExemplar(s, d, emit.Exemplar{TraceID: st.decision.TraceID, SpanID: st.decision.ServerSpanID, Time: end})

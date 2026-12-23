@@ -9,6 +9,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/audit"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
@@ -43,13 +44,13 @@ func AuditSpec(o Options) command.Spec {
 // of --environments without --env.
 type auditCommand struct {
 	opts   Options
-	bundle bundleFlags
+	bundle envflags.Flags
 	output string
 }
 
 // Flags binds the Bundle flags and --output text or json.
 func (c *auditCommand) Flags(f *command.Flags) {
-	c.bundle.bind(f)
+	c.bundle.Bind(f, envflags.Options{})
 	f.Output(&c.output, outputText, outputText, outputJSON)
 }
 
@@ -57,7 +58,7 @@ func (c *auditCommand) Flags(f *command.Flags) {
 // when a finding is an error, an invalid Bundle's included, and 0
 // otherwise: warnings never change the code.
 func (c *auditCommand) Run(ctx context.Context, sio command.IO, args []string) error {
-	if err := c.bundle.check(); err != nil {
+	if err := c.bundle.Check(false); err != nil {
 		return err
 	}
 	inv, err := start(sio, c.opts)
@@ -96,14 +97,12 @@ func (c *auditCommand) Run(ctx context.Context, sio command.IO, args []string) e
 // of stages A to C first, naming no Environment, and then each
 // Environment's in file order, naming it; else the one run's.
 func (c *auditCommand) findings(ctx context.Context, inv *invocation, arg string) ([]audit.Finding, error) {
-	if c.bundle.hasEnvironments() {
-		if _, err := inv.readEnvironments(ctx, c.bundle.environments); err != nil {
-			return nil, err
-		}
+	if err := inv.load(ctx, &c.bundle); err != nil {
+		return nil, err
 	}
 	src := loader.Source{Path: arg}
-	if c.bundle.hasEnvironments() && c.bundle.env == "" {
-		res, err := inv.p.RunEach(ctx, pipeline.EachRequest{Source: src, Environments: c.bundle.envSource()})
+	if c.bundle.File != "" && c.bundle.Env == "" {
+		res, err := inv.p.RunEach(ctx, pipeline.EachRequest{Source: src, Environments: c.bundle.Source("")})
 		if err != nil {
 			return nil, sourceError(arg, err)
 		}

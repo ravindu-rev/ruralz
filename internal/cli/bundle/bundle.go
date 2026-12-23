@@ -4,25 +4,24 @@
 // Package bundle implements the ruralz bundle commands of
 // docs/reference/01-cli-and-api-surface.md ("Bundle verbs in detail",
 // "Global flags", "Output formats and exit codes"): ruralz bundle validate,
-// render, diff, build, export and audit, which run Bundles through the
-// configuration pipeline facade (internal/config/pipeline) with the
+// render, diff, build, push, export and audit, which run Bundles through
+// the configuration pipeline facade (internal/config/pipeline) with the
 // offline Policy checks every binary links (checks.Table()) and the CEL
 // compiler, so the CLI reports what Ruralz Control ingest and Node
 // activation report for the same overlay and variables, and ruralz bundle
 // import, which writes a Bundle from an OpenAPI document and runs it
-// through the same stages first. The M2 verb push is a table row marked
-// Planned.
+// through the same stages first.
 //
 // # Registration
 //
 // The package holds no state. Specs returns the rows of the bundle noun,
-// ValidateSpec, RenderSpec, DiffSpec, BuildSpec, ImportSpec, ExportSpec
-// and AuditSpec one command each; the root's command table (cli.Registry)
-// appends them and command.Execute dispatches them. Options carries the
-// dependencies: the clock of the
-// admin client's deadlines and of the pipeline's yield timer, the admin
-// client's randomness, the CLI's build version and standard input; the
-// zero value is the real machine. Each run builds one pipeline.
+// ValidateSpec, RenderSpec, DiffSpec, BuildSpec, PushSpec, ImportSpec,
+// ExportSpec and AuditSpec one command each; the root's command table
+// (cli.Registry) appends them and command.Execute dispatches them. Options
+// carries the dependencies: the clock of the admin client's deadlines, of
+// the pipeline's yield timer and of a push, the admin client's randomness,
+// the CLI's build version and standard input; the zero value is the real
+// machine. Each run builds one pipeline.
 //
 // # Sources and Bundle flags
 //
@@ -35,11 +34,12 @@
 // among them, are RZ-CFG-001.
 //
 // --env NAME renders with that Environment's spec.overlay and
-// spec.variables from the local --environments FILE; without --env and
-// without --environments the process environment supplies ${VAR} and no
-// overlay applies. --env without --environments exits 2, since fetching
-// Environments from Ruralz Control is Planned (M2), and so does an empty
-// value of either flag. A command that reads an --environments file that
+// spec.variables from the local --environments FILE or, without the file,
+// from the Ruralz Control that --control and --token-file name
+// (internal/cli/envflags); without --env and without --environments the
+// process environment supplies ${VAR} and no overlay applies. --env with
+// neither exits 2, and so does an empty value of either flag and a --control
+// that nothing is read from. A command that reads an --environments file that
 // declares no Environment exits 2 with "no Environment in FILE". With
 // --environments and no --env, ruralz bundle validate runs once per
 // Environment of the file in file order (pipeline.RunEach): the findings
@@ -89,13 +89,20 @@
 // Compares FROM with TO: a Bundle directory, a file that holds a
 // /config/dump document (a saved dump, JSON member dump) or else a rendered
 // Bundle (member bundle), an admin URL whose /config/dump the admin client
-// reads with the side's credentials (member admin), or "-" for at most one
-// side; a Revision or OCI source exits 2 as Planned (M2). --from-env and
-// --to-env stand in for --env per side; Environment flags are a usage
-// error on a dump or admin side, and with --environments every Bundle side
-// needs one. A dump's content must hash to its digest (RZ-CFG-027) and
-// decode at the schema levels this CLI serves (RZ-CFG-024). Both sides run
-// through the pipeline, a dump through canonical re-entry, and the diff
+// reads with the side's credentials (member admin), a Revision of the
+// Ruralz Control that --control names, as rev-<12 hex> or sha256:<64 hex>
+// (no member), an OCI Revision named oci://REPOSITORY@sha256:<64 hex> (no
+// member), or "-" for at most one side. --from-env and --to-env stand in for
+// --env per side; Environment flags are a usage error on a dump or admin
+// side, and with --environments every Bundle side needs one. A dump's
+// content must hash to its digest (RZ-CFG-027) and decode at the schema
+// levels this CLI serves (RZ-CFG-024), and so must a Revision's, which is
+// looked for in the Environment its flag names, or else names the side's
+// Environment where one alone recorded it. An OCI side is pulled by digest
+// and verified under the revisions policy of --trust-policy-file
+// (RZ-CFG-027, RZ-CFG-033), its signature binding the Environment its flag
+// names, or else naming the side's Environment. Both sides run through the
+// pipeline, a dump or a Revision through canonical re-entry, and the diff
 // engine (internal/config/diff) compares them; the command exits 0 without
 // changes, 1 with changes and 2 for errors, a side that fails on its
 // diagnostics included.
@@ -106,8 +113,33 @@
 // --output json an object with digest, revision, environment (with --env)
 // and diagnostics, a failed build leaving out digest and revision. The
 // online stage runs unless --offline is set, so a Bundle that holds a
-// Plugin exits 1 until the Plugin check ships. --output-file receives the
-// ruralz.canonical.v1 content, which hashes to the printed digest.
+// Plugin exits 1 when its artifact does not pass the Plugin check.
+// --output-file receives the ruralz.canonical.v1 content, which hashes to
+// the printed digest.
+//
+// # ruralz bundle push
+//
+// Renders the Bundle for the required --env, offline, and sends its source
+// files with the digest to the Ruralz Control that --control names, which
+// renders them too and records the Revision when both digests are equal. A
+// one-file Bundle is sent, and so rendered, as the ruralz.yaml of a
+// directory. It prints "rev-<12 hex> sha256:<64 hex>" and what the server's
+// online stage found on standard error, or with --output json an object with
+// digest, revision, environment, source, at and diagnostics. A Bundle that is
+// invalid here or there exits 1, and any other refusal 2.
+//
+// With --oci REFERENCE, a repository and tag, it instead publishes the
+// Revision as a signed OCI Revision for file-mode Nodes, once the online
+// stage passed, which --offline skips. The signature binds
+// the Environment and the next sequence of the repository
+// (signing.NextSequence), is made by --key or keyless, and verifies under
+// the revisions policy of the trust policy file before anything is
+// uploaded; the tag names the Revision last (ociclient.Publisher). It prints
+// "REFERENCE@sha256:<64 hex>", naming the manifest, or with --output json an
+// object with the members of ruralz bundle build and reference, manifest,
+// sequence, signature and signer. An invalid Bundle, one whose artifacts do
+// not pass the online stage included, and a signature that does not verify
+// exit 1.
 //
 // # ruralz bundle import
 //
@@ -147,7 +179,7 @@
 //
 // # Diagnostics and color
 //
-// render, build and diff print their diagnostics, errors and warnings
+// render, build, push and diff print their diagnostics, errors and warnings
 // alike, as text lines on standard error in every mode, diff prefixing each
 // line with "from: " or "to: " for its side. With --output json, a render
 // or diff that fails on diagnostics also prints them as one array on
@@ -164,13 +196,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
+	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
@@ -178,6 +213,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
+	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
 // Options are the dependencies of the bundle commands. The zero value is
@@ -195,21 +231,33 @@ type Options struct {
 	Version string
 	// Stdin is what a source "-" reads; nil is os.Stdin.
 	Stdin io.Reader
+	// Pipeline is the configuration pipeline of every run without an online
+	// stage, for a process that runs many commands: compiling one takes
+	// longer than most runs. Nil compiles one per run, as NewPipeline does.
+	Pipeline *pipeline.Pipeline
 
 	// terminal reports whether a stream is a terminal that takes ANSI
 	// color; nil is isTerminal. Tests set it.
 	terminal func(w io.Writer) bool
 	// pipelineFunc builds the configuration pipeline of one run; nil is
-	// newPipeline. Tests set it.
+	// NewPipeline. Tests set it.
 	pipelineFunc func(o Options) (*pipeline.Pipeline, error)
 	// artifacts and plugins fetch policy and Plugin artifacts for the
 	// online stage of a run that has one (ruralz bundle build, ruralz
-	// bundle validate --online); nil without one.
+	// bundle push --oci, ruralz bundle validate --online); nil without one.
 	artifacts hub.PolicyArtifacts
 	plugins   hub.PluginArtifacts
 	// env reads the environment and home directory the registry flags
 	// use; the zero Env reads the process's. Tests set it.
 	env ociclient.Env
+	// registry is the base of every registry connection of a push, of an
+	// online stage and of an OCI side of a diff, its root CAs and
+	// transport; the credentials and user agent come from the command.
+	// Tests set it.
+	registry signing.RegistryOptions
+	// http calls the Sigstore services and the CI's token service; nil is
+	// a client through the proxy variables. Tests set it.
+	http *http.Client
 	// fetchersFunc returns the online stage's artifact fetches; nil reads
 	// the registry flags (ociclient.Flags.Fetchers). Tests set it, so no
 	// test reaches a registry on the network.
@@ -222,7 +270,12 @@ func (o Options) fetchers(ctx context.Context, fl *ociclient.Flags) (ociclient.F
 	if o.fetchersFunc != nil {
 		return o.fetchersFunc(ctx)
 	}
-	return fl.Fetchers(ctx, o.env)
+	return fl.Fetchers(ctx, o.env, o.registry)
+}
+
+// api returns the dependencies of a REST API client of the command.
+func (o Options) api(sio command.IO) restclient.Options {
+	return restclient.Options{Stderr: sio.Stderr, Clock: o.Clock}
 }
 
 // timer returns the configured clock, or the real one.
@@ -250,17 +303,16 @@ func (o Options) isTerminalFunc() func(io.Writer) bool {
 }
 
 // Specs returns the rows of the bundle noun for the root's command table:
-// the noun description, ruralz bundle validate, render, diff, build,
-// import, export and audit, and push as a Planned row, which exits 2
-// naming its milestone and stays out of help and completion.
+// the noun description and ruralz bundle validate, render, diff, build,
+// push, import, export and audit.
 func Specs(o Options) []command.Spec {
 	return []command.Spec{
-		{Path: []string{"bundle"}, Summary: "Validate, render, diff, build, import, export and audit Bundles"},
+		{Path: []string{"bundle"}, Summary: "Validate, render, diff, build, push, import, export and audit Bundles"},
 		ValidateSpec(o),
 		RenderSpec(o),
 		DiffSpec(o),
 		BuildSpec(o),
-		{Path: []string{"bundle", "push"}, Summary: "Send source to Ruralz Control, or a signed Revision to OCI", Planned: "M2"},
+		PushSpec(o),
 		ImportSpec(o),
 		ExportSpec(o),
 		AuditSpec(o),
@@ -278,10 +330,10 @@ func dirArg() command.Arg {
 	}
 }
 
-// newPipeline builds the configuration pipeline every binary builds: the
+// NewPipeline builds the configuration pipeline every binary builds: the
 // offline Policy checks of checks.Table() and the CEL compiler, with
 // GOMAXPROCS workers per stage, as the CLI runs it.
-func newPipeline(o Options) (*pipeline.Pipeline, error) {
+func NewPipeline(o Options) (*pipeline.Pipeline, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
@@ -301,11 +353,15 @@ type invocation struct {
 	p    *pipeline.Pipeline
 }
 
-// start builds the pipeline of one run; a failure exits 2.
+// start builds the pipeline of one run, unless the options hold one for it;
+// a failure exits 2.
 func start(sio command.IO, o Options) (*invocation, error) {
+	if o.Pipeline != nil && o.artifacts == nil && o.plugins == nil {
+		return &invocation{sio: sio, opts: o, p: o.Pipeline}, nil
+	}
 	build := o.pipelineFunc
 	if build == nil {
-		build = newPipeline
+		build = NewPipeline
 	}
 	p, err := build(o)
 	if err != nil {
@@ -327,13 +383,13 @@ func (inv *invocation) lookupEnv(key string) (string, bool) {
 func (inv *invocation) variables() subst.Source { return subst.Environ(inv.sio.Environ) }
 
 // request returns the pipeline request of the Bundle src rendered as the
-// Bundle flags b say: for --env, that Environment of --environments, whose
-// spec.variables are the only ${VAR} values; without it, no overlay and the
-// process environment's values.
-func (inv *invocation) request(src loader.Source, b *bundleFlags) pipeline.Request {
+// Bundle flags b say, whose Environment load has read: for --env, that
+// Environment, whose spec.variables are the only ${VAR} values; without it,
+// no overlay and the process environment's values.
+func (inv *invocation) request(src loader.Source, b *envflags.Flags) pipeline.Request {
 	req := pipeline.Request{Source: src}
-	if b.env != "" {
-		req.Environments, req.Environment = b.envSource(), b.env
+	if b.Env != "" {
+		req.Environments, req.Environment = b.Source(b.Env), b.Env
 	} else {
 		req.Variables = inv.variables()
 	}
@@ -354,19 +410,13 @@ func (inv *invocation) source(arg string) (loader.Source, error) {
 	return stdinSource(data), nil
 }
 
-// readEnvironments reads the --environments file and refuses one that
-// declares no Environment (docs/reference/01-cli-and-api-surface.md
-// "Global flags"): no Environment passed its checks and the file holds no
-// error, which would explain the loss.
-func (inv *invocation) readEnvironments(ctx context.Context, file string) (*loader.Environments, error) {
-	envs, err := inv.p.ReadEnvironments(ctx, loader.Source{Path: file})
-	if err != nil {
-		return nil, sourceError("--environments "+file, err)
+// load reads the Environments the runs of a command use (envflags.Flags.
+// Load): those names, or without one the --env of b.
+func (inv *invocation) load(ctx context.Context, b *envflags.Flags, names ...string) error {
+	if len(names) == 0 {
+		names = []string{b.Env}
 	}
-	if len(envs.FileOrder()) == 0 && !envs.Diagnostics().HasErrors() {
-		return nil, command.NoResultf("no Environment in %s", file)
-	}
-	return envs, nil
+	return b.Load(ctx, inv.p, inv.opts.api(inv.sio), names...)
 }
 
 // sourceError maps an error of a pipeline call that read what names: a

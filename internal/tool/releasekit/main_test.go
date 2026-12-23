@@ -25,26 +25,36 @@ func TestRunUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{nil, "usage: releasekit next|image|package|sbom|notes|checksums|verify|latest|tag-image"},
+		{nil, "usage: releasekit next|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate"},
 		{[]string{"publish"}, `unknown command "publish"`},
 		{[]string{"next", "extra"}, "unexpected arguments"},
 		{[]string{"next", "-bogus"}, "flag provided but not defined: -bogus"},
 		{[]string{"image"}, "releasekit image: -dir is required"},
+		{[]string{"chart"}, "releasekit chart: -version is required"},
+		{[]string{"chart", "-version", "0.1.0", "-commit", fixtureCommit}, "releasekit chart: -out is required"},
+		{[]string{"push-chart"}, "releasekit push-chart: -chart is required"},
+		{[]string{"push-chart", "-chart", "absent"}, "releasekit push-chart: chart layout absent: open "},
+		{[]string{"scorecard"}, "releasekit scorecard: -result is required"},
+		{[]string{"scorecard", "-result", "testdata"}, "releasekit scorecard: read testdata: "},
 		{[]string{"sbom", "-manifest", "m"}, "releasekit sbom: -scans is required"},
 		{[]string{"package", "-dist", "d"}, "releasekit package: -notices is required"},
-		{[]string{"package", "-dist", "d", "-notices", "n", "-out", "o", "-version", "0.1.0"}, "-commit is required"},
+		{[]string{"package", "-dist", "d", "-notices", "n"}, "releasekit package: -chart is required"},
+		{[]string{"package", "-dist", "d", "-notices", "n", "-chart", "c", "-out", "o", "-version", "0.1.0"}, "-commit is required"},
 		{[]string{"package", "-bench", "b"}, "flag provided but not defined: -bench"},
 		{[]string{"checksums"}, "releasekit checksums: -dir is required"},
 		{[]string{"notes", "-version", "0.1.0", "-from", "root", "-to", "HEAD"}, "releasekit notes: -out is required"},
 		{[]string{"notes", "-skipped", "s"}, "flag provided but not defined: -skipped"},
 		{[]string{"verify"}, "releasekit verify: -manifest is required"},
+		{[]string{"verify", "-manifest", "m"}, "releasekit verify: -dist is required"},
+		{[]string{"verify", "-manifest", "m", "-dist", "d"}, "releasekit verify: -notices is required"},
+		{[]string{"verify", "-manifest", "m", "-dist", "d", "-notices", "n"}, "releasekit verify: -helm is required"},
 		{[]string{"verify", "-manifest", "m", "extra"}, "unexpected arguments"},
 		{[]string{"verify", "-bogus"}, "flag provided but not defined: -bogus"},
 		{[]string{"latest"}, "releasekit latest: -version is required"},
 		{[]string{"latest", "-version", "0.1.0-rc.1"}, `version "0.1.0-rc.1" is not a release X.Y.Z`},
 		{[]string{"latest", "-version", "0.1.0", "-repo", "not a repo"}, `repository "not a repo" is not owner/name`},
-		{[]string{"tag-image", "-version", "0.1.0"}, "releasekit tag-image: -digest is required"},
-		{[]string{"tag-image", "-version", "0.1.0", "-digest", "sha256:abc", "-check"}, `digest "sha256:abc" is not sha256:<64 hex>`},
+		{[]string{"tag-image", "-check"}, "releasekit tag-image: -manifest is required"},
+		{[]string{"tag-image", "-check", "-manifest", "absent.json"}, "releasekit tag-image: open absent.json"},
 	}
 	for _, c := range cases {
 		var stdout, stderr bytes.Buffer
@@ -67,9 +77,11 @@ func TestRunExitCodes(t *testing.T) {
 		code int
 		want string
 	}{
-		// The fixture's binaries are no Go binaries, which the audit finds.
-		{"verify findings", []string{"verify", "-C", fx.root, "-manifest", manifestPath}, 1, "not a Go binary"},
-		{"verify without a manifest", []string{"verify", "-C", fx.root, "-manifest", filepath.Join(fx.out, "absent.json")}, 2, "releasekit verify:"},
+		{
+			"verify without a manifest",
+			[]string{"verify", "-C", fx.root, "-manifest", filepath.Join(fx.out, "absent.json"), "-dist", fx.dist, "-notices", fx.notices, "-helm", "helm"},
+			2, "releasekit verify: open ",
+		},
 		{"checksums", []string{"checksums", "-dir", fx.out}, 0, ""},
 		{"checksums without a manifest", []string{"checksums", "-dir", t.TempDir()}, 2, "releasekit checksums:"},
 		{"notes with a bad version", []string{"notes", "-version", "v1", "-from", "root", "-to", "HEAD", "-out", filepath.Join(t.TempDir(), "n.md")}, 2, "leading v"},
@@ -82,11 +94,14 @@ func TestRunExitCodes(t *testing.T) {
 		}
 	}
 
-	// image prints the layout's index digest; sbom writes the image SBOM.
-	digest := fx.writeImage(t, nil)
+	// image prints one layout's index digest; sbom writes the image SBOMs.
+	img, err := readImage(fx.layout("ruralzd"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"image", "-dir", fx.image}, &stdout, &stderr, env); code != 0 || strings.TrimSpace(stdout.String()) != digest {
-		t.Errorf("image: exit %d, stdout %q, stderr %q; want 0 and %s", code, stdout.String(), stderr.String(), digest)
+	if code := run(t.Context(), []string{"image", "-dir", fx.layout("ruralzd")}, &stdout, &stderr, env); code != 0 || strings.TrimSpace(stdout.String()) != img.Digest {
+		t.Errorf("image: exit %d, stdout %q, stderr %q; want 0 and %s", code, stdout.String(), stderr.String(), img.Digest)
 	}
 	stdout.Reset()
 	stderr.Reset()
@@ -100,7 +115,8 @@ func TestRunExitCodes(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	scans := fx.writeScans(t, m)
-	if code := run(t.Context(), []string{"sbom", "-manifest", manifestPath, "-scans", scans}, &stdout, &stderr, env); code != 0 || !strings.Contains(stdout.String(), "ruralzd_0.1.0_image.cdx.json") {
+	if code := run(t.Context(), []string{"sbom", "-manifest", manifestPath, "-scans", scans}, &stdout, &stderr, env); code != 0 ||
+		!strings.Contains(stdout.String(), "wrote the image SBOMs ruralzd_0.1.0_image.cdx.json and ruralz-control_0.1.0_image.cdx.json") {
 		t.Errorf("sbom: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
@@ -109,8 +125,8 @@ func TestRunExitCodes(t *testing.T) {
 		t.Errorf("sbom without scans: exit %d, stderr %q; want 1", code, stderr.String())
 	}
 
-	// package through git: the fixture root as a repository, whose commit
-	// time dates the archives; the fake binaries are findings.
+	// chart and package through git: the fixture root as a repository, whose
+	// commit time dates the archives; the fake binaries are findings.
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -119,20 +135,36 @@ func TestRunExitCodes(t *testing.T) {
 	gitIn(t, pf.root, "add", ".")
 	gitIn(t, pf.root, "commit", "--quiet", "-m", "feat: fixture")
 	commit := gitIn(t, pf.root, "rev-parse", "HEAD")
+	chart := filepath.Join(t.TempDir(), "chart")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"chart", "-C", pf.root, "-version", "0.1.0", "-commit", commit, "-out", chart}, &stdout, &stderr, env); code != 0 {
+		t.Fatalf("chart: exit %d, stderr %q", code, stderr.String())
+	}
+	if c, err := readChart(chart); err != nil || strings.TrimSpace(stdout.String()) != c.digest {
+		t.Errorf("chart printed %q, want its digest, %v", stdout.String(), err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	writeFile(t, filepath.Join(pf.root, "deploy", "helm", "late.txt"), "not committed\n")
+	if code := run(t.Context(), []string{"chart", "-C", pf.root, "-version", "0.1.0", "-commit", commit, "-out", filepath.Join(t.TempDir(), "chart")}, &stdout, &stderr, env); code != 1 ||
+		!strings.Contains(stderr.String(), "does not hold: deploy/helm/late.txt") {
+		t.Errorf("chart of a changed checkout: exit %d, stderr %q; want 1", code, stderr.String())
+	}
 	stdout.Reset()
 	stderr.Reset()
 	code := run(t.Context(), []string{
-		"package", "-C", pf.root, "-dist", pf.dist, "-notices", pf.notices, "-out", pf.out, "-version", "0.1.0", "-commit", commit,
-		"-image", pf.image,
+		"package", "-C", pf.root, "-dist", pf.dist, "-notices", pf.notices, "-chart", chart, "-out", pf.out, "-version", "0.1.0", "-commit", commit,
+		"-image", pf.image, "-scorecard", pf.scorecard,
 	}, &stdout, &stderr, env)
 	if code != 1 || !strings.Contains(stderr.String(), "ruralzd_linux_amd64: not a Go binary") {
 		t.Errorf("package: exit %d, stderr %q; want 1 and the findings", code, stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = run(t.Context(), []string{"package", "-C", pf.root, "-dist", pf.dist, "-notices", pf.notices, "-out", filepath.Join(t.TempDir(), "out"), "-version", "0.1.0", "-commit", commit}, &stdout, &stderr, env)
-	if code != 1 || !strings.Contains(stderr.String(), "the release 0.1.0 has no image") {
-		t.Errorf("package of a release without an image: exit %d, stderr %q; want 1", code, stderr.String())
+	code = run(t.Context(), []string{"package", "-C", pf.root, "-dist", pf.dist, "-notices", pf.notices, "-chart", chart, "-out", filepath.Join(t.TempDir(), "out"), "-version", "0.1.0", "-commit", commit}, &stdout, &stderr, env)
+	if code != 1 || !strings.Contains(stderr.String(), "the release 0.1.0 has no images") {
+		t.Errorf("package of a release without images: exit %d, stderr %q; want 1", code, stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()

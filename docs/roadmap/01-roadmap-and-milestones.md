@@ -38,7 +38,7 @@ Pack name: **M2** WASM + Control/GitOps. M2 delivers differentiators (1) and (3)
 | Security | `authz.opa`, `authz.cedar` (authorization engines, engine configuration, engine memory; no Lua), `authz.geoip` refusing clients by country (MaxMind-format reader), `auth.upstream-sigv4`, `secretRef` `kubernetes` and `vault`, JWT signing, GCP authentication; signed revocation list and bloom filter: JWT by jti, subject's older tokens, IdP key, API key hash or `auth.basic` username, client certificate by issuer and serial; also revoked: API key in Control mode, Enrollment identity, operator session or token, Plugin publisher |
 | Traffic | Built-in client redirects, `Route.spec.redirect`; `Route` mirroring, `Route.spec.mirrors`; `kubernetes` discovery |
 | Kubernetes | Topology T4 Kubernetes (Helm, HPA, CRDs): CRD mirror in `ruralz.io/v1alpha1`, CRDs serve every served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)); `Cluster`; Ruralz Control, including the CRD path, one primary source per Environment, a Git path or one bound namespace; `x-ruralz-validations[].rule`; Helm chart in `deploy/`, deploying Ruralz Control and Nodes, with a values JSON Schema; only Ruralz Control watches CRDs (OQ-configuration-model-2, option (a)); no Gateway API conformance (deferred) |
-| Operations | Topologies T3 Cluster with Ruralz Control, T5 in Control mode, T6 edge, T7 per-team, T8 multi-cluster, T10 hybrid; degraded states `detached`, `plugin_pool_degraded`, `plugin_parked_bound_low`, `revision_signature_off`, `plugin_signature_off`, `revocation_sequence_gap`, `state_store_memory_multi_node`, `node_count_unknown` |
+| Operations | Topologies T3 Cluster with Ruralz Control, T5 in Control mode, T6 edge, T7 per-team, T8 multi-cluster, T10 hybrid; degraded states `detached`, `plugin_pool_degraded`, `plugin_parked_bound_low`, `revision_signature_off`, `plugin_signature_off`, `revocation_sequence_gap`, `revocation_write_failed`, `revocation_file_stale`, `state_store_memory_multi_node`, `node_count_unknown` |
 | Observability | Metrics `ruralz_plugin_*`, `ruralz_node_detached_seconds`, `ruralz_node_revocation_mark_age_seconds` and `ruralz_node_control_stream_reconnects_total` |
 | Quality | Container-free integration tests; fencing test; fuzzing of Control Stream decoding and Plugin Host Functions; non-Go license gate; OPA v1 gate G3 evidence; gRPC and GraphQL study (R-1), its measurements written into [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) and [Multi-protocol](../architecture/07-multi-protocol.md) |
 
@@ -50,7 +50,7 @@ Pack name: **M2** WASM + Control/GitOps. M2 delivers differentiators (1) and (3)
 4. Every Open question blocking an M2 feature is closed: every row whose Blocking column names M2.
 5. 100% of Feature Catalog rows tagged Planned (M2) are implemented (target), per SM-3.
 
-Measured and published at exit, not gating: the OpenSSF Scorecard of SM-12 (hypothesis).
+Measured and published with every release, not gating: the OpenSSF Scorecard of SM-12 (hypothesis) ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)).
 
 ## M3 AI gateway, gRPC, GraphQL, WebSocket and SSE
 

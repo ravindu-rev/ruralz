@@ -602,6 +602,26 @@ func TestPrepareErrorWithoutCodeIsAFault(t *testing.T) {
 	waitFor(t, "the fault", func() bool { return r.metrics.rejections("RZ-CFG-045") == 1 })
 }
 
+// TestPassingFindingsAreRetried checks that a compile whose every finding
+// is transient for a reason its code does not tell, as a Plugin artifact
+// whose registry did not answer, is retried with backoff.
+func TestPassingFindingsAreRetried(t *testing.T) {
+	r := newRig(t)
+	r.comp.script(rev("B").Digest, func(context.Context, compile.Input) (Compiled, diag.List, error) {
+		return nil, diag.List{finding("RZ-CFG-028", 7, "Plugin \"filter\": the artifact is unavailable")}, compile.ErrTransient
+	}, func(_ context.Context, in compile.Input) (Compiled, diag.List, error) {
+		return r.comp.make(in), nil, nil
+	})
+	r.start()
+	r.booted()
+	r.l.Offer(load(result("B")))
+	waitFor(t, "the rejection", func() bool { return r.metrics.rejections("RZ-CFG-028") == 1 })
+	r.idle()
+	r.armed(RetryMin)
+	r.clk.Advance(RetryMin)
+	r.waitActive("B")
+}
+
 // TestUnavailableArtifactIsRetried checks that a compile refused only for
 // policy artifacts whose registry did not answer is retried with backoff,
 // while the same RZ-CFG-054 for a deterministic failure is not.
@@ -633,7 +653,7 @@ func TestUnavailableArtifactIsRetried(t *testing.T) {
 	if (rejection{diags: diag.List{deterministic}}).transient() {
 		t.Error("a deterministic RZ-CFG-054 is transient")
 	}
-	if !(rejection{diags: diag.List{unavailable}, unavailable: true}).transient() {
+	if !(rejection{diags: diag.List{unavailable}, passing: true}).transient() {
 		t.Error("an unavailable artifact is not transient")
 	}
 }

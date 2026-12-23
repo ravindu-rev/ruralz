@@ -59,13 +59,8 @@ type markRecord struct {
 
 // auditServices runs the leader's audit work for one term: sealing,
 // counting committed entries, exporting to the audit sink, sweeping
-// expired credentials and auditing sign-in failures each minute. The
-// leader series restart for the term and stop with it.
+// expired credentials and auditing sign-in failures each minute.
 func (r *replica) auditServices(ctx context.Context) {
-	if err := r.rt.Meter().Lead(catalog.ControlLeaderFamilies()...); err != nil {
-		r.log.ErrorContext(ctx, "leader series", slog.String(catalog.KeyError, err.Error()))
-	}
-	defer func() { _ = r.rt.Meter().Unlead(catalog.ControlLeaderFamilies()...) }()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

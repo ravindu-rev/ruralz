@@ -8,9 +8,10 @@
 // being the only exceptions. The table holds every noun and verb of the
 // CLI command registry (docs/_meta/foundation-pack.md section 9) and the
 // reference's command table: the commands this build runs, from the noun
-// packages bundle, dev, node, plugin and test, version and completion, and every command
-// a later milestone builds as a Planned row, which exits 2 naming its
-// milestone and stays out of help and completion.
+// packages bundle, control, dev, node, plugin, rollout, testrun and trust,
+// version and completion, and every command a later milestone builds as a
+// Planned row, which exits 2 naming its milestone and stays out of help and
+// completion.
 //
 // The package holds no state: Registry builds the table per call, and Run
 // builds the invocation's streams, environment snapshot and clock, and a
@@ -30,6 +31,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/dev"
 	"github.com/ravindu-rev/ruralz/internal/cli/node"
 	"github.com/ravindu-rev/ruralz/internal/cli/plugin"
+	"github.com/ravindu-rev/ruralz/internal/cli/rollout"
 	"github.com/ravindu-rev/ruralz/internal/cli/testrun"
 	"github.com/ravindu-rev/ruralz/internal/cli/trust"
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -103,6 +105,7 @@ func Registry(o Options) []command.Spec {
 	co := o.Control
 	co.Clock = o.Clock
 	specs = append(specs, control.Specs(co)...)
+	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
 	specs = append(specs, plannedSpecs()...)
 	specs = append(specs, versionSpec(o))
 	comp := completion.Spec(Program, func() []command.Spec { return Registry(o) })
@@ -123,18 +126,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command.Execute(ctx, sio, Program, Registry(Options{}), args)
 }
 
-// plannedSpecs returns the commands of the nouns without a package in this
-// build, each a Planned row: ruralz rollout and ai
+// plannedSpecs returns the commands of the noun without a package in this
+// build, each a Planned row: ruralz ai
 // (docs/reference/01-cli-and-api-surface.md "Command table").
 func plannedSpecs() []command.Spec {
 	return []command.Spec{
-		{Path: []string{"rollout", "start"}, Summary: "Start a revert Rollout, print its ID", Planned: "M2"},
-		{Path: []string{"rollout", "status"}, Summary: "State, batches, ACKs, NACKs, lagging Nodes", Planned: "M2"},
-		{Path: []string{"rollout", "pause"}, Summary: "Enter paused", Planned: "M2"},
-		{Path: []string{"rollout", "resume"}, Summary: "Continue its persisted plan", Planned: "M2"},
-		{Path: []string{"rollout", "rollback"}, Summary: "Re-deliver the previous Revision", Planned: "M2"},
-		{Path: []string{"rollout", "approve"}, Summary: "Approve a queued promotion or held revert", Planned: "M2"},
-		{Path: []string{"rollout", "reject"}, Summary: "Discard a queued promotion or held revert", Planned: "M2"},
 		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: "M3"},
 		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: "M3"},
 	}

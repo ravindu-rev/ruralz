@@ -320,6 +320,9 @@ func (r *replica) handleStatus(ctx context.Context, from controlstore.PeerIdenti
 		}
 		return nil, r.commitConfigAudit(ctx, string(from.ServerID), req.Digest)
 	default:
+		if h := r.serviceStatus(kind); h != nil {
+			return h(ctx, from, payload)
+		}
 		return nil, errcode.Errorf(join.CodeRefused, "unknown status kind %q", kind)
 	}
 }

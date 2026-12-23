@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -83,8 +84,11 @@ type pool struct {
 
 	breaker *faultBreaker
 	queued  atomic.Bool
-	// observers are the Policies' telemetry of the pool.
-	observers []Telemetry
+	// holds is the pool's hold on its digest, under the Engine's mutex.
+	holds bool
+	// holders are the bindings of the Filters holding the pool, oldest
+	// first.
+	holders []*binding
 }
 
 // tokenBucket is a refill budget on the Node clock.
@@ -206,10 +210,7 @@ func (p *pool) acquire(ctx context.Context) (*instance, error) {
 	p.busy++
 	p.computing++
 	p.peaks.note(p.e.clk.Now(), p.computing, p.busy)
-	idle := len(p.idle)
-	busy := p.busy
 	p.mu.Unlock()
-	p.observe(idle, busy)
 	p.wake()
 	return inst, nil
 }
@@ -238,16 +239,28 @@ func (p *pool) release(ctx context.Context, inst *instance) {
 	p.mu.Lock()
 	p.busy--
 	p.computing--
-	closed := p.closed
 	p.mu.Unlock()
 	p.compute <- struct{}{}
-	if closed || inst.calls >= recycleAfter {
+	if inst.calls >= recycleAfter {
 		p.destroy(ctx, inst)
 		p.wake()
 		return
 	}
-	p.idle <- inst
-	p.observe(len(p.idle), p.busyCount())
+	p.rest(ctx, inst)
+}
+
+// rest makes inst idle, or destroys it in a pool that closed: closing takes
+// the mutex first, so it finds every instance that came to rest before.
+func (p *pool) rest(ctx context.Context, inst *instance) {
+	p.mu.Lock()
+	closed := p.closed
+	if !closed {
+		p.idle <- inst // never blocks: it takes the pool's N instances
+	}
+	p.mu.Unlock()
+	if closed {
+		p.destroy(ctx, inst)
+	}
 }
 
 // discard destroys an instance after a fault or a call the request
@@ -285,14 +298,6 @@ func (p *pool) destroy(ctx context.Context, inst *instance) {
 	p.total--
 	p.mu.Unlock()
 	p.e.unreserve(p.memBytes)
-	p.observe(len(p.idle), p.busyCount())
-}
-
-// busyCount returns busy.
-func (p *pool) busyCount() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.busy
 }
 
 // park moves a computing call to the parked set within the parked bound
@@ -338,9 +343,14 @@ func idleTarget(busy int) int { return max(1, ceilDiv(busy*idlePercent, 100)) }
 
 // fill creates instances until idle reaches its target, within N and the
 // Node cap; a fault refill takes the refill budget, and a failure marks
-// the pool degraded (RZ-PLG-008).
+// the pool degraded (RZ-PLG-008). It holds the digest, so a pool that
+// closes meanwhile leaves the runtime open until the fill ended.
 func (p *pool) fill(ctx context.Context) {
 	p.queued.Store(false)
+	if !p.e.hold(p.d) {
+		return
+	}
+	defer p.e.drop(ctx, p.d)
 	for {
 		p.mu.Lock()
 		if p.closed {
@@ -367,25 +377,22 @@ func (p *pool) fill(ctx context.Context) {
 			p.mu.Lock()
 			p.total--
 			p.configFailed = true
+			closed := p.closed
 			p.mu.Unlock()
-			p.failed(ctx, err)
+			if !closed && ctx.Err() == nil { // Else nobody waits for the instance any more.
+				p.failed(ctx, err)
+			}
 			return
 		}
 		p.mu.Lock()
 		p.capRefused = false
 		wasFailed := p.configFailed
 		p.configFailed = false
-		closed := p.closed
 		p.mu.Unlock()
 		if wasFailed {
 			p.e.poolHealthChanged()
 		}
-		if closed {
-			p.destroy(ctx, inst)
-			return
-		}
-		p.idle <- inst
-		p.observe(len(p.idle), p.busyCount())
+		p.rest(ctx, inst)
 	}
 }
 
@@ -393,27 +400,20 @@ func (p *pool) fill(ctx context.Context) {
 // RZ-PLG-008 counted on every Policy of the pool, logged, and the pool
 // degraded until an instance succeeds.
 func (p *pool) failed(ctx context.Context, err error) {
-	for _, t := range p.observersCopy() {
-		t.Failure(CodeBackground)
+	p.mu.Lock()
+	holders := slices.Clone(p.holders)
+	p.mu.Unlock()
+	counted := map[string]bool{}
+	for _, b := range slices.Backward(holders) {
+		if !counted[b.policy] {
+			counted[b.policy] = true
+			b.tel.failure(0, CodeBackground)
+		}
 	}
 	p.e.log.LogAttrs(ctx, slog.LevelWarn, "plugin instantiation failed",
-		slog.String(catalog.KeyPolicy, p.configBinding.policy), slog.String(catalog.KeyCode, CodeBackground),
+		slog.String(catalog.KeyPolicy, p.configurer().policy), slog.String(catalog.KeyCode, CodeBackground),
 		slog.String(catalog.KeyError, err.Error()))
 	p.e.poolHealthChanged()
-}
-
-// observe reports the instance counts to every Policy of the pool.
-func (p *pool) observe(idle, busy int) {
-	for _, t := range p.observersCopy() {
-		t.Instances(idle, busy)
-	}
-}
-
-// observersCopy returns the observers.
-func (p *pool) observersCopy() []Telemetry {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]Telemetry(nil), p.observers...)
 }
 
 // degraded reports a pool whose fault breaker is open or whose last
@@ -456,7 +456,6 @@ func (p *pool) warm(ctx context.Context, count int) (int, error) {
 		p.idle <- inst
 		made++
 	}
-	p.observe(len(p.idle), p.busyCount())
 	return made, nil
 }
 
@@ -511,26 +510,32 @@ type callResult struct {
 
 // invoke runs one Phase call: the fault breaker, an instance within the
 // wait, the call under its timer, the result's classification and the
-// instance's release.
+// instance's release. Every failure counts by its code, a call that never
+// reached the guest included; only a call its request ended does not.
 func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph phase.Phase, req *perRequest) callResult {
+	s := x.Stripe()
 	t0 := p.e.clk.Now()
 	ok, probe := p.breaker.allow()
 	if !ok {
+		b.tel.failure(s, CodeBreakerOpen)
 		return callResult{code: CodeBreakerOpen, err: errBreakerOpen}
 	}
 	inst, err := p.acquire(ctx)
-	wait := p.e.clk.Since(t0)
-	b.tel.Wait(wait)
+	b.tel.wait(s, p.e.clk.Since(t0))
 	if err != nil {
 		code := CodeNoInstance
 		if errors.Is(err, errCapRefused) {
 			code = CodeCapRefused
+		}
+		if ctx.Err() == nil {
+			b.tel.failure(s, code)
 		}
 		return callResult{code: code, err: err}
 	}
 	fn := inst.phases[ph]
 	if fn == nil {
 		p.release(ctx, inst)
+		b.tel.failure(s, CodeInvalidResult)
 		return callResult{code: CodeInvalidResult, err: fmt.Errorf("the guest exports no %s", phaseExport(ph))}
 	}
 	cctx, cancel := context.WithCancel(ctx)
@@ -557,9 +562,9 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 		p.release(ctx, inst)
 	}
 	t1 := p.e.clk.Now()
-	b.tel.Call(ph, t1.Sub(t0), t1.Sub(t0)-g1.Sub(g0))
-	if o.code != "" {
-		b.tel.Failure(o.code)
+	b.tel.call(s, ph, t1.Sub(t0), t1.Sub(t0)-g1.Sub(g0))
+	if o.code != "" && !o.discard {
+		b.tel.failure(s, o.code)
 	}
 	cr := callResult{result: o.result, code: o.code, err: o.err}
 	if o.code == "" && o.result == resultRespond {

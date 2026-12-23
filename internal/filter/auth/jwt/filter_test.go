@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/jwt/jwks"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -558,6 +559,16 @@ func TestRevokedToken(t *testing.T) {
 	wantDeny(t, fx.f.Handle(t.Context(), phase.OnRequestHeaders, x), x, auth.CodeInvalid)
 	if r.calls != calls {
 		t.Fatal("the Revoker was consulted before verification")
+	}
+}
+
+// TestTokenBoundsMatchRevocation checks that a revocation entry outlives
+// every token it refuses: the lifetime and skew entries expire by are the
+// ones the Filter accepts tokens by.
+func TestTokenBoundsMatchRevocation(t *testing.T) {
+	if MaxExpiry != revocation.MaxTokenLifetime || ClockSkew != revocation.ClockSkew {
+		t.Errorf("the Filter accepts exp up to %v ahead and %v late; entries expire by %v and %v",
+			MaxExpiry, ClockSkew, revocation.MaxTokenLifetime, revocation.ClockSkew)
 	}
 }
 

@@ -1,0 +1,150 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The release workflows.
+const (
+	releaseWorkflow      = ".github/workflows/release.yml"
+	releaseBuildWorkflow = ".github/workflows/release-build.yml"
+)
+
+// workflowJobs returns the text of each job of a workflow by job ID.
+func workflowJobs(t *testing.T, file string) map[string]string {
+	t.Helper()
+	_, text, ok := strings.Cut(readRepo(t, file), "\njobs:\n")
+	if !ok {
+		t.Fatalf("%s has no jobs", file)
+	}
+	jobs := map[string]string{}
+	at := regexp.MustCompile(`(?m)^  ([a-z-]+):$`).FindAllStringSubmatchIndex(text, -1)
+	for i, m := range at {
+		end := len(text)
+		if i+1 < len(at) {
+			end = at[i+1][0]
+		}
+		jobs[text[m[2]:m[3]]] = text[m[1]:end]
+	}
+	return jobs
+}
+
+// TestReleaseWorkflowJobs: the jobs of the release run in the documented
+// order, and each holds only the permissions its work needs: one that names
+// none has the workflow's contents: read, as the one that measures the
+// OpenSSF Scorecard. A PDK is published by the release workflow alone, whose
+// file crates.io trusts, before the release that pins it, and no job reads a
+// stored secret.
+func TestReleaseWorkflowJobs(t *testing.T) {
+	type job struct{ needs, permissions string }
+	for file, want := range map[string]map[string]job{
+		releaseWorkflow: {
+			"version": {},
+			"pr":      {"version", "contents: read"},
+			"build":   {"[version, pr]", "contents: read, id-token: write, attestations: write, packages: write"},
+			"tag":     {"[version, build]", "contents: write"},
+			"crate":   {"[version, build, tag]", "contents: read, id-token: write"},
+			"publish": {"[version, build, tag, crate]", "contents: write, packages: write"},
+		},
+		releaseBuildWorkflow: {
+			"image":           {"", "contents: read, id-token: write, packages: write"},
+			"chart":           {"", "contents: read, id-token: write, packages: write"},
+			"scorecard":       {},
+			"package":         {"[image, chart, scorecard]", "contents: read, id-token: write"},
+			"attest-archives": {"package", "contents: read, id-token: write, attestations: write"},
+			"attest-images":   {"package", "contents: read, id-token: write, attestations: write, packages: write"},
+			"attest-chart":    {"package", "contents: read, id-token: write, attestations: write, packages: write"},
+			"pdk":             {},
+		},
+	} {
+		jobs := workflowJobs(t, file)
+		if got, names := slices.Sorted(maps.Keys(jobs)), slices.Sorted(maps.Keys(want)); !slices.Equal(got, names) {
+			t.Errorf("%s: jobs %q, want %q", file, got, names)
+		}
+		for name, text := range jobs {
+			var got job
+			if m := regexp.MustCompile(`(?m)^    needs: (.*)$`).FindStringSubmatch(text); m != nil {
+				got.needs = m[1]
+			}
+			if m := regexp.MustCompile(`(?m)^    permissions:\n((?:      .*\n)+)`).FindStringSubmatch(text); m != nil {
+				got.permissions = strings.Join(strings.FieldsFunc(m[1], func(r rune) bool { return r == '\n' }), ",")
+				got.permissions = strings.TrimSpace(regexp.MustCompile(`,\s+`).ReplaceAllString(got.permissions, ", "))
+			}
+			if got != want[name] {
+				t.Errorf("%s: job %s has %+v, want %+v", file, name, got, want[name])
+			}
+			if publishes := strings.Contains(text, "publish-crate"); publishes != (name == "crate") {
+				t.Errorf("%s: job %s publishes the crate: %v", file, name, publishes)
+			}
+			if pushes := strings.Contains(text, "push_tag "); pushes != (name == "tag") {
+				t.Errorf("%s: job %s pushes tags: %v", file, name, pushes)
+			}
+		}
+		workflow := readRepo(t, file)
+		if !strings.Contains(workflow, "\npermissions:\n  contents: read\n\n") {
+			t.Errorf("%s: the workflow's own permissions are not contents: read", file)
+		}
+		for _, secret := range []string{"secrets.", "CARGO_REGISTRY_TOKEN"} {
+			if strings.Contains(workflow, secret) {
+				t.Errorf("%s names %s: a release uses the run's own identity alone", file, secret)
+			}
+		}
+	}
+}
+
+// TestReleasekitInvocations: every call of releasekit in the Makefile and
+// the workflows names a subcommand and flags it has, and every flag it
+// requires, so a renamed flag cannot wait for the next release to fail.
+func TestReleasekitInvocations(t *testing.T) {
+	flags := func(command string) (known map[string]bool) {
+		var help bytes.Buffer
+		if code := run(t.Context(), []string{command, "-h"}, &help, &help, testEnv(nil, nil)); code != 2 || strings.Contains(help.String(), "unknown command") {
+			return nil
+		}
+		known = map[string]bool{}
+		for _, m := range regexp.MustCompile(`(?m)^  -([a-zA-Z-]+).*\n\s+(.*)$`).FindAllStringSubmatch(help.String(), -1) {
+			known[m[1]] = strings.HasSuffix(m[2], "(required)")
+		}
+		return known
+	}
+	seen := map[string]bool{}
+	for _, file := range []string{"Makefile", releaseWorkflow, releaseBuildWorkflow} {
+		// A command ends at its line, its pipe or its $(...), so joined
+		// lines and variables hide no flag.
+		text := strings.ReplaceAll(readRepo(t, file), "\\\n", " ")
+		text = regexp.MustCompile(`\$\(([A-Z_]+)\)`).ReplaceAllString(text, "$1")
+		for _, m := range regexp.MustCompile(`go run \./internal/tool/releasekit ([a-z-]+)([^\n|;)]*)`).FindAllStringSubmatch(text, -1) {
+			known := flags(m[1])
+			if known == nil {
+				t.Errorf("%s: %q is no subcommand", file, m[0])
+				continue
+			}
+			seen[m[1]] = true
+			given := map[string]bool{}
+			for _, f := range regexp.MustCompile(`[\s+]-([a-zA-Z][a-zA-Z-]*)`).FindAllStringSubmatch(m[2], -1) {
+				given[f[1]] = true
+				if _, ok := known[f[1]]; !ok {
+					t.Errorf("%s: %q: releasekit %s has no flag -%s", file, strings.TrimSpace(m[0]), m[1], f[1])
+				}
+			}
+			for name, required := range known {
+				if required && !given[name] {
+					t.Errorf("%s: %q lacks the required -%s", file, strings.TrimSpace(m[0]), name)
+				}
+			}
+		}
+	}
+	for _, command := range strings.Split(strings.Fields(usage)[2], "|") {
+		if !seen[command] {
+			t.Errorf("nothing runs releasekit %s", command)
+		}
+	}
+}
