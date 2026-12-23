@@ -597,13 +597,19 @@ func TestStreamSpans(t *testing.T) {
 	g := h.enrolled(t, n, b.c.mint(bearer(b.adminToken)))
 	s := g.open(n)
 	_ = g.beat(s)
-	s.Close()
+	if err := s.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
 	span := func(name string) otlpsink.Span {
 		t.Helper()
 		var got []otlpsink.Span
 		waitFor(t, "the span "+name, func() bool {
-			h.clk.Advance(time.Second)
-			got = sink.FindSpans(func(s otlpsink.Span) bool { return s.Name() == name })
+			got = nil
+			for _, s := range spansOf(t, sink, n) {
+				if s.Name() == name {
+					got = append(got, s)
+				}
+			}
 			return len(got) > 0
 		})
 		if len(got) != 1 {
@@ -618,18 +624,21 @@ func TestStreamSpans(t *testing.T) {
 		return got[0]
 	}
 	enroll, stream := span("ControlStream/Enroll"), span("ControlStream/Stream")
-	if enroll.AttrString("rpc.response.status_code") != "OK" || stream.AttrString("rpc.response.status_code") != "CANCELLED" { //nolint:misspell // gRPC spells the status with two letters l.
-		t.Errorf("the RPCs ended with %s and %s", enroll.AttrString("rpc.response.status_code"), stream.AttrString("rpc.response.status_code"))
+	for _, s := range []otlpsink.Span{enroll, stream} {
+		if status := s.AttrString("rpc.response.status_code"); status != "OK" {
+			t.Errorf("%s ended with %s", s.Name(), status)
+		}
 	}
 	if enroll.TraceID() == stream.TraceID() {
 		t.Error("two RPCs share a trace")
 	}
-	waitFor(t, "the enrollment's log record", func() bool {
-		h.clk.Advance(time.Second)
-		return len(sink.FindLogs(func(l otlpsink.LogRecord) bool {
-			return l.Body() == "Node enrolled" && hex.EncodeToString(l.Proto.GetTraceId()) == enroll.TraceID() && hex.EncodeToString(l.Proto.GetSpanId()) == enroll.SpanID()
-		})) == 1
-	})
+	// A replica exports what is left as it stops.
+	n.stop()
+	if got := sink.FindLogs(func(l otlpsink.LogRecord) bool {
+		return l.Body() == "Node enrolled" && hex.EncodeToString(l.Proto.GetTraceId()) == enroll.TraceID() && hex.EncodeToString(l.Proto.GetSpanId()) == enroll.SpanID()
+	}); len(got) != 1 {
+		t.Errorf("%d log records of the enrollment name its span, want 1", len(got))
+	}
 }
 
 // TestNodesOnAFollower: a replica that joined a running deployment enrolls

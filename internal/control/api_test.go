@@ -254,6 +254,7 @@ func (h *harness) bootstrap(t *testing.T, n *node) *bootstrapped {
 	if rep.status != http.StatusCreated {
 		t.Fatalf("login = %d %s", rep.status, rep.body)
 	}
+	n.flush(t)
 	h.nextStep()
 	tok := c.call(http.MethodPost, "/api/v1/access/tokens", map[string]any{"user": "root", "days": 1},
 		with(s.writes(), rest.HeaderTOTP, h.totpFor(t, root.TOTPURI)))

@@ -49,13 +49,21 @@ func collector(t *testing.T) (sink *otlpsink.Sink, telemetry string) {
 	return sink, "telemetry:\n  otlp:\n    endpoint: https://" + sink.Addr() + "\n    caFile: " + caFile + "\n"
 }
 
-// spansOf exports what the replica n recorded and returns every span sink
-// has of it.
-func spansOf(t *testing.T, sink *otlpsink.Sink, n *node) []otlpsink.Span {
+// flush exports the spans the replica recorded so far. A test does so before
+// it moves the clock: a step starts the export of those queued, which the
+// same clock bounds, and so may end it.
+func (n *node) flush(t *testing.T) {
 	t.Helper()
 	if err := n.r.rt.Tracer().ForceFlush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// spansOf exports what the replica n recorded and returns every span sink
+// has of it.
+func spansOf(t *testing.T, sink *otlpsink.Sink, n *node) []otlpsink.Span {
+	t.Helper()
+	n.flush(t)
 	return sink.FindSpans(func(s otlpsink.Span) bool {
 		id, _ := otlpsink.ResourceAttr(s.Resource, "service.instance.id")
 		return otlpsink.ValueString(id) == n.r.id
@@ -74,8 +82,7 @@ func TestRESTSpans(t *testing.T) {
 	h := newHarness(t)
 	n1 := h.firstServe(telemetry)
 	b := h.bootstrap(t, n1)
-	// The joining replica moves the clock, which would end an export.
-	_ = spansOf(t, sink, n1)
+	n1.flush(t) // the joining replica moves the clock
 	n2 := h.follower(t, n1, telemetry)
 	for _, n := range []*node{n1, n2} {
 		if rep := n.client(t).call(http.MethodGet, "/console/", nil, nil); rep.status != http.StatusOK {
@@ -104,8 +111,7 @@ func TestRESTSpans(t *testing.T) {
 		break
 	}
 	spans := map[*node]otlpsink.Span{}
-	for _, n := range []*node{leader, follower} {
-		all := spansOf(t, sink, n)
+	for n, all := range map[*node][]otlpsink.Span{leader: spansOf(t, sink, leader), follower: spansOf(t, sink, follower)} {
 		for _, s := range all {
 			if s.TraceID() == trace {
 				spans[n] = s
