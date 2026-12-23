@@ -5,6 +5,7 @@ package rollout
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -278,6 +279,81 @@ func TestRolloutKeepsTheCount(t *testing.T) {
 	w.until("complete", time.Hour, w.is("eu", c, fleet.RolloutComplete))
 	if w.running("eu", c) != 20 {
 		t.Errorf("%d of 20 Nodes run the change", w.running("eu", c))
+	}
+}
+
+// TestHeldAgainst returns the Node count a plan is held against.
+func TestHeldAgainst(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		members   int
+		last      *fleet.Rollout
+		published uint32
+		want      uint32
+	}{
+		{"the last Rollout's count", 30, &fleet.Rollout{NodeCount: 20, Members: 40}, 50, 20},
+		{"the plan's size without one", 30, &fleet.Rollout{}, 50, 30},
+		{"the published count before the plan", 0, &fleet.Rollout{}, 50, 50},
+		{"the last plan's size once its Nodes left", 0, &fleet.Rollout{Members: 40}, 0, 40},
+		{"the last plan's size when fewer Nodes are counted yet", 0, &fleet.Rollout{Members: 40}, 5, 40},
+		{"the last plan's size when it is the larger", 30, &fleet.Rollout{Members: 40}, 0, 40},
+		{"the plan's size when the last one missed late Nodes", 30, &fleet.Rollout{Members: 1}, 0, 30},
+		{"the plan's size of the first Rollout", 30, nil, 50, 30},
+		{"the published count before the first plan", 0, nil, 50, 50},
+		{"none at all", 0, nil, 0, 0},
+	} {
+		if got := heldAgainst(fleet.Rollout{Members: tt.members}, tt.last, tt.published); got != tt.want {
+			t.Errorf("%s: the plan is held against %d Nodes, want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestLateNodesAreCounted holds a Rollout against every Node its plan has
+// where the Cluster has no Node count yet, although its first Rollout was
+// planned before most of them enrolled.
+func TestLateNodesAreCounted(t *testing.T) {
+	w, a := servedWorld(t, 1, baked(10, 2*time.Minute))
+	w.join("eu", 19)
+	w.until("late", time.Minute, func() bool { return w.running("eu", a) == 20 })
+	if r := w.last("eu"); r.Members != 1 || r.NodeCount != 0 {
+		t.Fatalf("the first Rollout completed with %d members and the count %d, want 1 and none", r.Members, r.NodeCount)
+	}
+	b := w.build("prod", commit("b"), "content b")
+	w.until("canary", time.Minute, w.is("eu", b, fleet.RolloutCanary))
+	back := w.now().Add(20 * time.Minute)
+	for _, n := range w.of("eu")[8:] {
+		n.drop(back)
+	}
+	w.until("paused", 10*time.Minute, w.is("eu", b, fleet.RolloutPaused))
+	if r := w.last("eu"); !r.Short || !strings.Contains(r.Reason, "8 Nodes are connected, fewer than half of the 20 the Cluster had") {
+		t.Errorf("the pause is %+v", r)
+	}
+	w.until("complete", time.Hour, w.is("eu", b, fleet.RolloutComplete))
+	if n := w.running("eu", b); w.now().Before(back) || n != 20 {
+		t.Errorf("the Rollout completed at %s with %d of 20 Nodes, want all of them, which return at %s", w.now(), n, back)
+	}
+}
+
+// TestNodesLeaveAYoungCluster holds the next Rollout of a Cluster whose Nodes
+// all left before any of them counted.
+func TestNodesLeaveAYoungCluster(t *testing.T) {
+	w, _ := servedWorld(t, 20, nil)
+	back := w.now().Add(30 * time.Minute)
+	for _, n := range w.of("eu") {
+		n.drop(back)
+	}
+	b := w.build("prod", commit("b"), "content b")
+	w.pass(20 * time.Minute)
+	r := w.last("eu")
+	if r.Digest != b || r.State != fleet.RolloutPending || w.counted() != 0 {
+		t.Fatalf("with the count %d the Cluster has the Rollout %+v", w.counted(), r)
+	}
+	if n := (*w.e.notes.Load())[r.ID]; n.Waiting != "0 Nodes are connected, fewer than half of the 20 the Cluster had" {
+		t.Errorf("the Rollout waits for %q", n.Waiting)
+	}
+	w.until("complete", time.Hour, w.is("eu", b, fleet.RolloutComplete))
+	if n := w.running("eu", b); n != 20 {
+		t.Errorf("%d of 20 Nodes run the change", n)
 	}
 }
 

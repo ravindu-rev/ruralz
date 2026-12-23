@@ -520,8 +520,8 @@ func TestDataLostInQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.until("resumed to the end", time.Minute, w.is("eu", b, fleet.RolloutComplete))
-	if q := w.quarantined(); len(q) != 3 || w.last("eu").NodeCount != 3 {
-		t.Fatalf("the Rollout ended with %d Nodes quarantined and a count of %d, want 3 of 3", len(q), w.last("eu").NodeCount)
+	if q := w.quarantined(); len(q) != 3 || w.last("eu").Members != 3 {
+		t.Fatalf("the Rollout ended with %d Nodes quarantined of the %d in its plan, want 3 of 3", len(q), w.last("eu").Members)
 	}
 	for _, n := range w.of("eu")[:2] {
 		n.reset()

@@ -110,9 +110,9 @@ type Rollout struct {
 	Held *Held `json:"held,omitempty"`
 	// Gates are what the gates of the batches decided, in batch order.
 	Gates []GateResult `json:"gates,omitempty"`
-	// NodeCount is the Cluster's Node count when the Rollout completed,
-	// zero when none was known: a later plan holds until its members reach
-	// half of it.
+	// NodeCount is the Cluster's Node count when the Rollout completed, the
+	// one known before while it was withheld, zero without any: a later plan
+	// holds until its members reach half of it.
 	NodeCount uint32 `json:"nodeCount,omitempty"`
 }
 

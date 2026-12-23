@@ -4,6 +4,7 @@
 package rollout
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
@@ -148,10 +149,11 @@ type Input struct {
 	// served to: their Cluster serves them nothing yet, or a quarantine
 	// keeps it from them.
 	Unserved map[string]bool
-	// Count is the Cluster's Node count when its last Rollout completed, or
-	// as good a one as is known, zero for none, and Published the one Ruralz
-	// Control publishes now, zero while it withholds it.
-	Count, Published uint32
+	// Known is the Cluster's Node count when its last Rollout completed, and
+	// Published the one Ruralz Control publishes now, zero while it withholds
+	// it. Count is what the plan is held against: Known, or as good a one as
+	// there is, zero for none.
+	Count, Known, Published uint32
 	// Levels are the schema levels the Revision needs, by apiVersion.
 	Levels map[string]uint32
 	// PreviousTombstoned and TargetTombstoned report that the previous
@@ -1039,10 +1041,9 @@ func (m *machine) paused() {
 // complete ends the Rollout with every Node that counts on its Revision.
 func (m *machine) complete() {
 	m.r.State = fleet.RolloutComplete
-	m.r.NodeCount = m.in.Published
-	if m.r.NodeCount == 0 {
-		m.r.NodeCount = m.in.Count
-	}
+	// While the count is withheld the one known before stays. The size of a
+	// plan never becomes one: late Nodes are not in it.
+	m.r.NodeCount = cmp.Or(m.in.Published, m.in.Known)
 	m.d.Deliver = DeliverAll
 }
 

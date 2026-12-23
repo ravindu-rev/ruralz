@@ -106,18 +106,33 @@ func (t *Term) input(ctx context.Context, h *held[fleet.Rollout]) (Input, error)
 	if n := t.st.counts.get(r.Cluster); n != nil {
 		in.Published = n.rec.Count
 	}
-	switch last := t.st.lastComplete(r.Cluster); {
-	case last != nil && last.NodeCount != 0:
-		in.Count = last.NodeCount
-	case r.Members != 0:
-		// No Rollout completed with a count: the plan says how many Nodes
-		// the Cluster had.
-		in.Count = uint32(r.Members) //nolint:gosec // G115: a count of Nodes.
-	default:
-		in.Count = in.Published
+	last := t.st.lastComplete(r.Cluster)
+	if last != nil {
+		in.Known = last.NodeCount
 	}
+	in.Count = heldAgainst(r, last, in.Published)
 	in.Readings = t.readings(ctx, r)
 	return in, nil
+}
+
+// heldAgainst returns the Node count the plan of r is held against: the one
+// that last, the Cluster's last complete Rollout, ended with. In the first
+// minutes of a Cluster it ended with none: then the size of the plan stands
+// in, and before the plan the count published now. The plan of last does so
+// too where it is larger, since the Nodes may have left after it, but never
+// alone: a Node that joined once it was made is late and not in it.
+func heldAgainst(r fleet.Rollout, last *fleet.Rollout, published uint32) uint32 {
+	if last != nil && last.NodeCount != 0 {
+		return last.NodeCount
+	}
+	count := published
+	if r.Members != 0 {
+		count = uint32(r.Members) //nolint:gosec // G115: a count of Nodes.
+	}
+	if last != nil {
+		count = max(count, uint32(last.Members)) //nolint:gosec // G115: a count of Nodes.
+	}
+	return count
 }
 
 // unserved returns the Nodes of a Cluster that acknowledged no Revision and

@@ -45,7 +45,7 @@ func newScene(t *testing.T, n int) *scene {
 			State: fleet.RolloutPending, Strategy: v1alpha1.RolloutStrategyCanary, Spec: canarySpec(10), At: start(),
 			Baseline: fleet.Baseline{Requests: 10000, ServerErrors: 50, From: fleet.BaselinePrevious},
 		},
-		Count: uint32(n), Published: uint32(n), //nolint:gosec // G115: a few Nodes.
+		Count: uint32(n), Known: uint32(n), Published: uint32(n), //nolint:gosec // G115: a few Nodes.
 	}}
 	for _, id := range names(n) {
 		s.in.Nodes = append(s.in.Nodes, Node{NodeStatus: fleet.NodeStatus{
@@ -486,6 +486,34 @@ func TestAllAtOnceNeedsNoWindow(t *testing.T) {
 	s.is(fleet.RolloutComplete)
 	if s.in.Rollout.NodeCount != 10 || len(s.in.Rollout.Gates) != 0 {
 		t.Errorf("completed with count %d and gates %v, want the count known before and none", s.in.Rollout.NodeCount, s.in.Rollout.Gates)
+	}
+}
+
+// TestCompletesWithANodeCount notes the published count with a complete
+// Rollout, or the one known before while it is withheld, and never the size
+// of a plan, which late Nodes are not in.
+func TestCompletesWithANodeCount(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		published, known uint32
+		want             uint32
+	}{
+		{"the published one", 12, 9, 12},
+		{"the one known before while it is withheld", 0, 9, 9},
+		{"none in the first minutes of a Cluster", 0, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newScene(t, 10)
+			s.in.Rollout.Strategy, s.in.Rollout.Spec = v1alpha1.RolloutStrategyAllAtOnce, nil
+			s.in.Published, s.in.Known = tt.published, tt.known
+			s.step()
+			s.ack(names(10)...)
+			s.step()
+			s.is(fleet.RolloutComplete)
+			if s.in.Rollout.NodeCount != tt.want {
+				t.Errorf("a Rollout of 10 Nodes completed with the count %d, want %d", s.in.Rollout.NodeCount, tt.want)
+			}
+		})
 	}
 }
 
