@@ -38,6 +38,9 @@ type packageOptions struct {
 	// digests the manifest records; empty when the build made no image,
 	// which only a development build may lack.
 	image string
+	// scorecard is the OpenSSF Scorecard result of the repository; empty
+	// when the build measured none, which only a development build may lack.
+	scorecard string
 }
 
 // packageDeps are what package reads besides files; tests replace them.
@@ -299,10 +302,11 @@ func packageImages(o packageOptions) ([]imagePlan, error) {
 
 // runPackage builds the release directory: one deterministic archive per
 // artifact, the chart's archive, the JSON Schema files, the other file
-// assets and release-manifest.json with the digests of the images and of the
-// chart. A binary that breaks the release build rules is a finding, one that
-// only an image holds included; nothing is packaged for it. A release
-// without its images is refused.
+// assets, the OpenSSF Scorecard result and release-manifest.json with the
+// digests of the images and of the chart. A binary that breaks the release
+// build rules is a finding, one that only an image holds included; nothing
+// is packaged for it. A release without its images or its Scorecard is
+// refused.
 func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest, error) {
 	if err := checkVersion(o.version); err != nil {
 		return nil, err
@@ -331,6 +335,10 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 	if err != nil {
 		return nil, err
 	}
+	card, cardData, err := packageScorecard(o, mtime)
+	if err != nil {
+		return nil, err
+	}
 	repo, err := readRepoFiles(o.root)
 	if err != nil {
 		return nil, err
@@ -342,7 +350,7 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 	m := &manifest{
 		Format: manifestFormat, Version: o.version, Commit: o.commit,
 		CommitTime: mtime.Format(time.RFC3339), Toolchain: toolchain,
-		Images: plans, Checksums: checksumsName, Signature: signatureName, Notes: notesName,
+		Images: plans, Scorecard: card, Checksums: checksumsName, Signature: signatureName, Notes: notesName,
 	}
 	builds := buildReader{
 		dist: o.dist, notices: o.notices, version: o.version, commit: o.commit, toolchain: toolchain, repo: repo, facts: d.facts,
@@ -382,6 +390,11 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 	}
 	if m.Files, err = packageAssets(o, fileAssets()); err != nil {
 		return nil, err
+	}
+	if card != nil {
+		if err := os.WriteFile(filepath.Join(o.out, card.Name), cardData, 0o600); err != nil {
+			return nil, err
+		}
 	}
 
 	data, err := encodeManifest(m)

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // goIn runs the go command in dir with extra environment and returns its
@@ -33,8 +34,9 @@ func goIn(t *testing.T, dir string, env []string, args ...string) string {
 // in the order of make release-dry-run without Docker: release-flag
 // binaries of four artifacts, one of each binary and of each executable
 // format, and of the chart's helper, which only an image holds, depgate's
-// notices, the chart, package, an SBOM per archive as Syft writes one,
-// notes, checksums and the audit, which finds nothing. It proves depgate and
+// notices, the chart, an OpenSSF Scorecard result as Scorecard writes one,
+// package, an SBOM per archive as Syft writes one, notes, checksums and the
+// audit, which finds nothing. It proves depgate and
 // releasekit agree on the notices and that the real deploy/systemd/ files
 // ship, each with its own binary. A stand-in renders the chart, whose
 // rendering by Helm the integration tests cover.
@@ -81,7 +83,16 @@ func TestReleaseFromRepository(t *testing.T) {
 	if _, err := runChart(t.Context(), chartOptions{root: root, version: version, commit: commit, out: chart}, runGit); err != nil {
 		t.Fatal(err)
 	}
-	m, err := runPackage(t.Context(), packageOptions{root: root, dist: dist, notices: notices, chart: chart, out: out, version: version, commit: commit},
+	made, err := commitTime(t.Context(), runGit, root, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := filepath.Join(dist, "scorecard", scorecardName)
+	writeFile(t, card, changedScorecard(t, func(doc map[string]any) {
+		doc["date"] = made.Add(time.Hour).Format(time.RFC3339)
+		doc["repo"].(map[string]any)["commit"] = commit
+	}))
+	m, err := runPackage(t.Context(), packageOptions{root: root, dist: dist, notices: notices, chart: chart, out: out, version: version, commit: commit, scorecard: card},
 		packageDeps{git: runGit, facts: readBuildFacts, toolchain: toolchain, artifacts: arts, imageOnly: imageOnly})
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +118,12 @@ func TestReleaseFromRepository(t *testing.T) {
 	}
 	for _, f := range findings {
 		t.Error(f)
+	}
+	if notes := string(readBack(t, filepath.Join(out, notesName))); !strings.Contains(notes, "\n## OpenSSF Scorecard\n\nThe [OpenSSF Scorecard]") {
+		t.Errorf("the notes lack the OpenSSF Scorecard:\n%s", notes)
+	}
+	if sums := string(readBack(t, filepath.Join(out, checksumsName))); !strings.Contains(sums, "  "+scorecardName+"\n") {
+		t.Errorf("%s does not cover %s:\n%s", checksumsName, scorecardName, sums)
 	}
 	for i, want := range []string{
 		"deploy/systemd/99-ruralzd.conf 0644 deploy/systemd/ruralzd-handover 0755 deploy/systemd/ruralzd.env 0644 deploy/systemd/ruralzd.service 0644 deploy/systemd/ruralzd.sysusers 0644",

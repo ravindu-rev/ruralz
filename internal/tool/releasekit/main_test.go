@@ -25,7 +25,7 @@ func TestRunUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{nil, "usage: releasekit next|image|chart|push-chart|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate"},
+		{nil, "usage: releasekit next|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate"},
 		{[]string{"publish"}, `unknown command "publish"`},
 		{[]string{"next", "extra"}, "unexpected arguments"},
 		{[]string{"next", "-bogus"}, "flag provided but not defined: -bogus"},
@@ -34,6 +34,8 @@ func TestRunUsage(t *testing.T) {
 		{[]string{"chart", "-version", "0.1.0", "-commit", fixtureCommit}, "releasekit chart: -out is required"},
 		{[]string{"push-chart"}, "releasekit push-chart: -chart is required"},
 		{[]string{"push-chart", "-chart", "absent"}, "releasekit push-chart: chart layout absent: open "},
+		{[]string{"scorecard"}, "releasekit scorecard: -result is required"},
+		{[]string{"scorecard", "-result", "testdata"}, "releasekit scorecard: read testdata: "},
 		{[]string{"sbom", "-manifest", "m"}, "releasekit sbom: -scans is required"},
 		{[]string{"package", "-dist", "d"}, "releasekit package: -notices is required"},
 		{[]string{"package", "-dist", "d", "-notices", "n"}, "releasekit package: -chart is required"},
@@ -153,7 +155,7 @@ func TestRunExitCodes(t *testing.T) {
 	stderr.Reset()
 	code := run(t.Context(), []string{
 		"package", "-C", pf.root, "-dist", pf.dist, "-notices", pf.notices, "-chart", chart, "-out", pf.out, "-version", "0.1.0", "-commit", commit,
-		"-image", pf.image,
+		"-image", pf.image, "-scorecard", pf.scorecard,
 	}, &stdout, &stderr, env)
 	if code != 1 || !strings.Contains(stderr.String(), "ruralzd_linux_amd64: not a Go binary") {
 		t.Errorf("package: exit %d, stderr %q; want 1 and the findings", code, stderr.String())

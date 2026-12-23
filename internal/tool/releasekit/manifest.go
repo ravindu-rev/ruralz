@@ -49,6 +49,9 @@ type manifest struct {
 	// Chart is the Helm chart: its archive, a file of the directory, and
 	// the OCI artifact the release workflow pushes.
 	Chart chartInfo `json:"chart"`
+	// Scorecard is the OpenSSF Scorecard result of the repository, a file
+	// of the directory; null when the build measured none.
+	Scorecard *scorecardInfo `json:"scorecard"`
 	// Checksums, Signature and Notes name the other files of the
 	// directory.
 	Checksums string `json:"checksums"`
@@ -95,6 +98,20 @@ type assetInfo struct {
 	Source string `json:"source"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
+}
+
+// scorecardInfo is the OpenSSF Scorecard result of the repository.
+type scorecardInfo struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+	// Score is the repository's score of 10, which the Scorecard release
+	// Tool measured at Date, in RFC 3339, on Commit, then the newest of the
+	// default branch: the release's, or a later one.
+	Score  float64 `json:"score"`
+	Tool   string  `json:"tool"`
+	Date   string  `json:"date"`
+	Commit string  `json:"commit"`
 }
 
 // imagesRecorded reports whether the build recorded the release's images:

@@ -76,9 +76,9 @@ func (l linuxBinaries) add(art artifact, got releasedBinary) {
 // and audit"): the manifest's fields, every archive's bytes, members,
 // timestamps, legal files and binary build, the build of every binary that
 // only an image holds, every SBOM, the chart, the schema files and the other
-// file assets, the image plan with its digests and, per platform, the images
-// themselves, SHA256SUMS, the notes, the signature when present, and no
-// stray file. It returns the findings.
+// file assets, the OpenSSF Scorecard result, the image plan with its digests
+// and, per platform, the images themselves, SHA256SUMS, the notes, the
+// signature when present, and no stray file. It returns the findings.
 func runVerify(ctx context.Context, o verifyOptions, d verifyDeps) ([]string, error) {
 	m, manifestData, err := loadManifest(o.manifest)
 	if err != nil {
@@ -190,6 +190,11 @@ func runVerify(ctx context.Context, o verifyOptions, d verifyDeps) ([]string, er
 		return nil, err
 	}
 	if err := verifyAssets(&a, dir, o.root, "file", m.Files, fileAssets()); err != nil {
+		return nil, err
+	}
+
+	// The OpenSSF Scorecard result.
+	if err := verifyScorecard(&a, dir, m, mtime); err != nil {
 		return nil, err
 	}
 

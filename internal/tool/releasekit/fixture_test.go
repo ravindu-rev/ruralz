@@ -69,16 +69,18 @@ spec:
 )
 
 // fixture is a repository root, build output, notices, the chart's and the
-// images' layouts for package, with a stub git, a stub Helm and stub build
-// facts.
+// images' layouts and an OpenSSF Scorecard result for package, with a stub
+// git, a stub Helm and stub build facts.
 type fixture struct {
 	root, dist, notices, out string
 	// chart is the OCI layout of the chart.
 	chart string
 	// image holds the OCI layout of each fixture image, <image name>/;
 	// empty packages none.
-	image   string
-	version string
+	image string
+	// scorecard is the OpenSSF Scorecard result; empty packages none.
+	scorecard string
+	version   string
 	// helm stands in for Helm.
 	helm helmRunner
 	// deps are the modules every fake binary links.
@@ -126,15 +128,15 @@ func thirdPartyText(goVersion string, deps []*debug.Module) string {
 }
 
 // newFixture lays out a repository, every artifact's fake binary and its
-// notices for version, those that only an image holds included, and the
-// layouts of its chart and images.
+// notices for version, those that only an image holds included, the layouts
+// of its chart and images and an OpenSSF Scorecard result.
 func newFixture(t *testing.T, version string) *fixture {
 	t.Helper()
 	base := t.TempDir()
 	fx := &fixture{
 		root: filepath.Join(base, "repo"), dist: filepath.Join(base, "dist"),
 		notices: filepath.Join(base, "dist", "notices"), out: filepath.Join(base, "release"),
-		version: version, helm: stubHelm,
+		scorecard: filepath.Join(base, "dist", "scorecard", scorecardName), version: version, helm: stubHelm,
 		deps:  []*debug.Module{{Path: "example.com/Upper/mod", Version: "v1.2.3+incompatible"}},
 		tweak: map[string]func(*buildFacts){},
 	}
@@ -169,9 +171,18 @@ func newFixture(t *testing.T, version string) *fixture {
 		writeFile(t, filepath.Join(fx.notices, a.target(), noticeMember), fixtureNotice+"\nThird-party notices\n")
 		writeFile(t, filepath.Join(fx.notices, a.target(), thirdPartyMember), thirdPartyText("go1.27.3", fx.deps))
 	}
+	writeFile(t, fx.scorecard, fixtureScorecard(t))
 	fx.writeChart(t)
 	fx.writeImages(t, "", nil)
 	return fx
+}
+
+// fixtureScorecard is a result as Scorecard 5.7.0 writes it, of every check
+// it runs, measured on fixtureCommit after it was made; the checks
+// Branch-Protection and Packaging have no result.
+func fixtureScorecard(t *testing.T) string {
+	t.Helper()
+	return string(readBack(t, filepath.Join("testdata", scorecardName)))
 }
 
 // writeChart packages the fixture's chart into a fresh layout.
@@ -286,7 +297,7 @@ func (fx *fixture) facts() func([]byte) (buildFacts, error) {
 func (fx *fixture) options() packageOptions {
 	return packageOptions{
 		root: fx.root, dist: fx.dist, notices: fx.notices, out: fx.out, version: fx.version, commit: fixtureCommit,
-		chart: fx.chart, image: fx.image,
+		chart: fx.chart, image: fx.image, scorecard: fx.scorecard,
 	}
 }
 

@@ -50,7 +50,7 @@ Pack name: **M2** WASM + Control/GitOps. M2 delivers differentiators (1) and (3)
 4. Every Open question blocking an M2 feature is closed: every row whose Blocking column names M2.
 5. 100% of Feature Catalog rows tagged Planned (M2) are implemented (target), per SM-3.
 
-Measured and published at exit, not gating: the OpenSSF Scorecard of SM-12 (hypothesis).
+Measured and published with every release, not gating: the OpenSSF Scorecard of SM-12 (hypothesis) ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)).
 
 ## M3 AI gateway, gRPC, GraphQL, WebSocket and SSE
 

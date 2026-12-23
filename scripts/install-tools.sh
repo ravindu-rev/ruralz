@@ -25,6 +25,8 @@
 #   promtool       make integration: the alert rule tests (from the
 #                  Prometheus release archive)
 #   cosign, syft   the release: keyless signing and CycloneDX SBOMs
+#   scorecard      the release: the repository's OpenSSF Scorecard; make
+#                  integration: the test that releasekit reads its result
 #   tinygo         make integration: builds the Go PDK's conformance guests
 #                  (the whole release tree in bin/tinygo-<version>/, run
 #                  through the bin/tinygo wrapper, since TinyGo finds its
@@ -57,6 +59,7 @@ TINYGO_VERSION=0.45.0
 NODE_VERSION=26.15.1
 PNPM_VERSION=12.18.0
 HELM_VERSION=4.3.3
+SCORECARD_VERSION=5.7.0
 
 # pin <tool> <os>-<arch> prints the SHA-256 of that tool's release asset.
 pin() {
@@ -105,6 +108,10 @@ pin() {
     "helm linux-arm64") echo 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;;
     "helm darwin-amd64") echo 5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe ;;
     "helm darwin-arm64") echo f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462 ;;
+    "scorecard linux-amd64") echo 3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3 ;;
+    "scorecard linux-arm64") echo 4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2 ;;
+    "scorecard darwin-amd64") echo d996794804b497d8bb267b8e7c6d5d91416437218cfbae97ecf85c7030c103dc ;;
+    "scorecard darwin-arm64") echo 5b9d68508787a16edadabc9559743d0ef8388b730dbccaaf3052788947050202 ;;
     *) echo "install-tools: no pinned $1 for $2" >&2; return 1 ;;
   esac
 }
@@ -160,6 +167,7 @@ current() {
     node) "$bin/$1" --version 2>&1 | grep -qx "v$2" ;;
     pnpm) "$bin/$1" --version 2>&1 | grep -qx "$2" ;;
     helm) "$bin/$1" version --template '{{.Version}}' 2>/dev/null | grep -qx "v$2" ;;
+    scorecard) "$bin/$1" version 2>&1 | grep -q "^GitVersion: *v$2\$" ;;
     *) return 1 ;;
   esac
 }
@@ -322,6 +330,14 @@ install_helm() {
     "$plat/helm"
 }
 
+install_scorecard() {
+  local plat
+  plat=$(platform)
+  install_archive scorecard "$SCORECARD_VERSION" \
+    "https://github.com/ossf/scorecard/releases/download/v$SCORECARD_VERSION/scorecard_${SCORECARD_VERSION}_${plat/-/_}.tar.gz" \
+    scorecard
+}
+
 # install_protoc_plugin <tool> <module> <package> builds a protoc plugin from
 # the module at its go.mod version, which a dependency update moves, so the
 # check compares the installed binary's version with go.mod each time.
@@ -373,6 +389,7 @@ for tool in "${tools[@]}"; do
     node) install_node ;;
     pnpm) install_pnpm ;;
     helm) install_helm ;;
+    scorecard) install_scorecard ;;
     *) echo "install-tools: unknown tool $tool" >&2; exit 2 ;;
   esac
 done

@@ -244,6 +244,8 @@ The rules of the helper, `ruralz-control-kube`, are unit tests of `internal/char
 
 The chart as a release packages it has its own integration test, in `internal/tool/releasekit`: the audit passes with the pinned Helm; `helm package` of the same version gives the same members but for the repository's `LICENSE` and `NOTICE`; `helm push` of the archive gives the same configuration and layer as the release's own push; and Helm pulls and renders the artifact by digest before it has a tag and by version once it has one, from an in-process registry over TLS that asks for a sign-in ([Packaging and audit](04-release-versioning-and-compatibility.md#packaging-and-audit)).
 
+Beside it, Planned (M2), a test runs the pinned Scorecard on a folder, without a network, and holds `releasekit` to the format it writes, so a new version of Scorecard cannot stop a release with a result nobody can read.
+
 ### Topology suite
 
 `test/integration/topologies`, Planned (M2), brings up and operates the [deployment topologies](../operations/01-deployment-topologies.md) that Ruralz Control or a registry mirror serves, with the built `ruralzd`, `ruralz-control` and `ruralz` and without containers. It proves that the shipped programs, their settings, files, exit codes and commands work together as the documents tell an operator to use them. A deployment comes up by the steps of [Control-mode bootstrap](../operations/01-deployment-topologies.md#control-mode-bootstrap), and what follows is what its people do: commits, `ruralz` commands, REST calls and signals, never a write into a data directory.
@@ -389,7 +391,7 @@ Static checks run in the `ci` job, block merge and enforce the [tech stack](01-t
 | Secret leak tests | A run's canary appears in any output the [process harness](#process-harness) captured | `integration` | M1 |
 | `ruralz bundle audit` | An unexpected finding on the golden corpus | `unit` | Planned (M2) |
 
-The Plugin ABI suite and Host Function fuzzing hunt sandbox escapes (SM-13: none unpatched after 30 days, target). No image scanner is selected: `0.1.0` ships none, and `govulncheck` covers the binaries.
+The Plugin ABI suite and Host Function fuzzing hunt sandbox escapes (SM-13: none unpatched after 30 days, target). No image scanner is selected: `0.1.0` ships none, and `govulncheck` covers the binaries. The OpenSSF Scorecard of the repository, Planned (M2), fails no build: every release measures and publishes it ([Release artifacts](04-release-versioning-and-compatibility.md#release-artifacts)).
 
 ## Plugin SDK and AI provider harnesses
 

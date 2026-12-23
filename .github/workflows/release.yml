@@ -15,9 +15,10 @@
 #               included), other build, chore, refactor and revert
 #               commits, the run ends here, successfully.
 #   2. PR       the PR pipeline, pr.yml, on the pushed commit.
-#   3. Build    release-build.yml: archives, images, the Helm chart, SBOMs,
-#               notes, checksums, keyless Sigstore signatures and
-#               attestations, and the packages of the Plugin PDKs, audited.
+#   3. Build    release-build.yml: archives, images, the Helm chart, the
+#               OpenSSF Scorecard of the repository, SBOMs, notes,
+#               checksums, keyless Sigstore signatures and attestations, and
+#               the packages of the Plugin PDKs, audited.
 #   4. Tag      the annotated, unsigned tag vX.Y.Z on the commit, pushed as
 #               GitHub Actions once the build passed, so a commit whose
 #               build fails leaves no tag behind; then, when no tag

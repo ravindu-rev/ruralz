@@ -45,8 +45,9 @@ func notesTitle(version string) string { return "# Ruralz " + version }
 type notesOptions struct {
 	root, version, from, to, out string
 	// manifest is the release directory's release-manifest.json, whose
-	// image and chart digests the verification steps name; empty lists the
-	// artifacts without digests.
+	// image and chart digests the verification steps name and beside which
+	// the OpenSSF Scorecard result lies; empty lists the artifacts without
+	// digests and no result.
 	manifest string
 }
 
@@ -168,6 +169,9 @@ type notesInput struct {
 	Files    []fileAsset
 	Images   []imagePlan
 	Chart    chartInfo
+	// Scorecard is the OpenSSF Scorecard result, nil when the build
+	// measured none.
+	Scorecard *scorecardResult
 	// PDKs are the Plugin PDKs the release's CLI pins, such as "Rust
 	// `ruralz-pdk` 1.0.0".
 	PDKs []string
@@ -267,7 +271,7 @@ func writeItems(b *strings.Builder, items []noteItem) {
 // docs/engineering/04-release-versioning-and-compatibility.md, "Release
 // artifacts": the artifacts, features, fixes, performance changes,
 // dependency updates, deprecations, upgrade notes, schema, ABI and Control
-// Stream changes, and verification steps.
+// Stream changes, the OpenSSF Scorecard, and verification steps.
 func renderNotes(in notesInput) string {
 	var b strings.Builder
 	b.WriteString(notesTitle(in.Version) + "\n\n")
@@ -291,6 +295,9 @@ func renderNotes(in notesInput) string {
 	files := ""
 	for _, f := range in.Files {
 		files += fmt.Sprintf("%s, %s, ", codeSpan(f.Name), f.Title)
+	}
+	if in.Scorecard != nil {
+		files += codeSpan(scorecardName) + ", the repository's OpenSSF Scorecard result, "
 	}
 	b.WriteString("\nEach archive holds the binary, `LICENSE`, `NOTICE`, `README.md` and its own `THIRD_PARTY_LICENSES`; " +
 		"linux `ruralzd` and `ruralz-control` archives add their files of `deploy/systemd/`. Each archive's CycloneDX 1.7 SBOM is `<archive>.cdx.json`. " +
@@ -348,6 +355,9 @@ func renderNotes(in notesInput) string {
 	for _, line := range in.Schema {
 		b.WriteString("- " + line + "\n")
 	}
+
+	b.WriteString("\n## OpenSSF Scorecard\n\n")
+	writeScorecard(&b, in.Scorecard)
 
 	b.WriteString("\n## Verification\n\n")
 	writeVerification(&b, in)
@@ -605,6 +615,11 @@ func runNotes(ctx context.Context, o notesOptions, git gitRunner) error {
 			return fmt.Errorf("%s describes %s at %s, not %s at %s", o.manifest, m.Version, m.Commit, o.version, toCommit)
 		}
 		in.Images, in.Chart = m.Images, m.Chart
+		if m.Scorecard != nil {
+			if in.Scorecard, err = readScorecard(o.manifest); err != nil {
+				return err
+			}
+		}
 	}
 	if fromCommit != "" {
 		in.From = o.from

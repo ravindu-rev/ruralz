@@ -39,9 +39,10 @@ func workflowJobs(t *testing.T, file string) map[string]string {
 
 // TestReleaseWorkflowJobs: the jobs of the release run in the documented
 // order, and each holds only the permissions its work needs: one that names
-// none has the workflow's contents: read. A PDK is published by the release
-// workflow alone, whose file crates.io trusts, before the release that pins
-// it, and no job reads a stored secret.
+// none has the workflow's contents: read, as the one that measures the
+// OpenSSF Scorecard. A PDK is published by the release workflow alone, whose
+// file crates.io trusts, before the release that pins it, and no job reads a
+// stored secret.
 func TestReleaseWorkflowJobs(t *testing.T) {
 	type job struct{ needs, permissions string }
 	for file, want := range map[string]map[string]job{
@@ -56,7 +57,8 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 		releaseBuildWorkflow: {
 			"image":           {"", "contents: read, id-token: write, packages: write"},
 			"chart":           {"", "contents: read, id-token: write, packages: write"},
-			"package":         {"[image, chart]", "contents: read, id-token: write"},
+			"scorecard":       {},
+			"package":         {"[image, chart, scorecard]", "contents: read, id-token: write"},
 			"attest-archives": {"package", "contents: read, id-token: write, attestations: write"},
 			"attest-images":   {"package", "contents: read, id-token: write, attestations: write, packages: write"},
 			"attest-chart":    {"package", "contents: read, id-token: write, attestations: write, packages: write"},

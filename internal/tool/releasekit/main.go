@@ -10,7 +10,8 @@
 //	releasekit image         -dir DIR [-metadata FILE]
 //	releasekit chart         [-C DIR] -version V -commit C -out DIR
 //	releasekit push-chart    -chart DIR [-registry URL]
-//	releasekit package       [-C DIR] -dist DIR -notices DIR -chart DIR -out DIR -version V -commit C [-image DIR]
+//	releasekit scorecard     -result FILE
+//	releasekit package       [-C DIR] -dist DIR -notices DIR -chart DIR -out DIR -version V -commit C [-image DIR] [-scorecard FILE]
 //	releasekit sbom          -manifest FILE -scans DIR
 //	releasekit notes         [-C DIR] -version V [-from REF] -to REF [-manifest FILE] -out FILE
 //	releasekit checksums     -dir DIR
@@ -58,6 +59,12 @@
 // without a tag, and prints <repository>@<digest>, the reference to sign;
 // tag-image tags it once the release is published.
 //
+// scorecard reads the OpenSSF Scorecard result that Scorecard wrote, with
+// its JSON format, about the repository on GitHub and prints its score. A
+// file that is none, one of another repository and one that lacks its score,
+// its commit or a check are findings, a low score and a check without a
+// result are not: what the token may not read has none.
+//
 // package writes, into an absent or empty -out, one deterministic archive
 // per artifact (sorted members, each dated the commit time, owner 0 without
 // names; tar.gz, or zip on Windows) named <binary>_<version>_<os>_<arch>,
@@ -67,13 +74,14 @@
 // of deploy/systemd/; then the archive of the chart's layout -chart, a byte
 // copy of each api/schema/ruralz/<apiVersion>/<view>.schema.json as
 // ruralz-<apiVersion>-<view>.schema.json and of each other file asset, such
-// as ruralz-control-v1.openapi.yaml, and release-manifest.json with the
-// digests of the chart and of each image's layout, -image/<image name>/. It
-// refuses a binary not built with the release flags, one that only an image
+// as ruralz-control-v1.openapi.yaml, one of the OpenSSF Scorecard result
+// -scorecard as scorecard.json, and release-manifest.json with the digests
+// of the chart and of each image's layout, -image/<image name>/. It refuses a binary not built with the release flags, one that only an image
 // holds included: the pinned toolchain without GOEXPERIMENT, CGO_ENABLED=0,
 // -trimpath, no build tags, -s -w, from the commit (and, for a release, from
-// a clean checkout of its tag); a chart of another version or commit; and a
-// release without its images.
+// a clean checkout of its tag); a chart of another version or commit; a
+// result measured before the commit was made; and a release without its
+// images or its result.
 //
 // sbom merges the CycloneDX 1.7 scans of each platform image,
 // -scans/<image name>/<os>_<arch>.cdx.json as Syft writes them, into the
@@ -88,12 +96,13 @@
 // performance, dependency updates,
 // deprecations (Deprecated: footers), upgrade notes (breaking titles and
 // BREAKING CHANGE: footers), schema, Plugin ABI and Control Stream changes,
-// and verification steps.
+// the OpenSSF Scorecard result beside -manifest, and verification steps.
 //
 // checksums writes SHA256SUMS (`sha256sum` format) over every other file
 // of the release directory (the archives and their SBOMs, the image SBOMs,
-// the chart's archive, the schema files and other file assets,
-// release-manifest.json and NOTES.md), once each file the manifest records
+// the chart's archive, the schema files and other file assets, the OpenSSF
+// Scorecard result, release-manifest.json and NOTES.md), once each file the
+// manifest records
 // matches its SHA-256 and no other file is present.
 //
 // verify audits the release directory of -manifest against the manifest
@@ -102,8 +111,8 @@
 // deploy/systemd/ equal to the repository's, NOTICE starting with the
 // repository NOTICE, THIRD_PARTY_LICENSES and the CycloneDX 1.7 SBOM
 // covering every module the binary links, each binary's release build,
-// the schema files and other file assets, SHA256SUMS, the notes, the image
-// plan with the image digests and, per platform, each image of the -image
+// the schema files and other file assets, the OpenSSF Scorecard result,
+// SHA256SUMS, the notes, the image plan with the image digests and, per platform, each image of the -image
 // layouts and its SBOM, a Sigstore bundle when present, and no stray file.
 // It reads a binary that only an image holds from the build output -dist and
 // its legal files from -notices. It opens the chart's archive: every file
@@ -208,7 +217,7 @@ func (e environ) github(api, repo string) (*github, error) {
 	return newGitHub(api, repo, e.token(), e.client)
 }
 
-const usage = "usage: releasekit next|image|chart|push-chart|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate [flags]"
+const usage = "usage: releasekit next|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate [flags]"
 
 // run dispatches a subcommand and returns the exit status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environ) int {
@@ -232,7 +241,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	var pno pdkNextOptions
 	var ppo pdkPackageOptions
 	var pco publishCrateOptions
-	var dir, version, api, repo, helm string
+	var dir, version, api, repo, helm, result string
 	// required flags, in the order a missing one is reported.
 	type flagRef struct {
 		name, usage string
@@ -265,6 +274,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	case "push-chart":
 		need(flagRef{"chart", "OCI layout of the chart", &pho.chart})
 		fs.StringVar(&pho.registry, "registry", "", "registry API root; default https:// and the chart repository's host")
+	case "scorecard":
+		need(flagRef{"result", "OpenSSF Scorecard result of the repository, as scorecard --format=json writes it", &result})
 	case "package":
 		fs.StringVar(&root, "C", ".", "repository root")
 		need(flagRef{"dist", "build output: <os>_<arch>/<binary>", &po.dist},
@@ -274,6 +285,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 			flagRef{"version", "product version without the leading v", &po.version},
 			flagRef{"commit", "full commit the binaries were built from", &po.commit})
 		fs.StringVar(&po.image, "image", "", "OCI layouts of the image builds, <image name>/, whose digests the manifest records; empty records no images, which only a development build may lack")
+		fs.StringVar(&po.scorecard, "scorecard", "", "OpenSSF Scorecard result of the repository, which the release directory carries; empty carries none, which only a development build may lack")
 	case "sbom":
 		need(flagRef{"manifest", "release-manifest.json of the release directory", &so.manifest},
 			flagRef{"scans", "Syft's CycloneDX scan of each platform image: <image name>/<os>_<arch>.cdx.json", &so.scans})
@@ -372,6 +384,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		if ref, err = runPushChart(ctx, pho, env.client); err == nil {
 			_, _ = fmt.Fprintln(stdout, ref)
 		}
+	case "scorecard":
+		var summary string
+		if summary, err = runScorecard(result); err == nil {
+			_, _ = fmt.Fprintf(stdout, "releasekit: %s\n", summary)
+		}
+		asFindings()
 	case "package":
 		po.root = root
 		var m *manifest
@@ -386,8 +404,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 				}
 				recorded = "the images " + strings.Join(digests, " and ")
 			}
-			_, _ = fmt.Fprintf(stdout, "releasekit: packaged %d archives, %d schema files, %d other files and the chart %s@%s of %s with %s into %s\n",
-				len(m.Archives), len(m.Schemas), len(m.Files), m.Chart.Repository, m.Chart.Digest, po.version, recorded, po.out)
+			measured := "no OpenSSF Scorecard"
+			if m.Scorecard != nil {
+				measured = fmt.Sprintf("the OpenSSF Scorecard of %.1f", m.Scorecard.Score)
+			}
+			_, _ = fmt.Fprintf(stdout, "releasekit: packaged %d archives, %d schema files, %d other files and the chart %s@%s of %s with %s and %s into %s\n",
+				len(m.Archives), len(m.Schemas), len(m.Files), m.Chart.Repository, m.Chart.Digest, po.version, recorded, measured, po.out)
 		}
 	case "sbom":
 		var names []string

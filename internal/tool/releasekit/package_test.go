@@ -106,7 +106,8 @@ func TestPackageDeterministic(t *testing.T) {
 
 // TestPackageManifest: the manifest records the version, commit, commit
 // time, toolchain, every member, the schema files, the other file assets,
-// the image plan and the chart, and nothing else.
+// the image plan, the chart and the OpenSSF Scorecard result, and nothing
+// else.
 func TestPackageManifest(t *testing.T) {
 	fx := newFixture(t, "0.2.1")
 	if _, err := runPackage(t.Context(), fx.options(), fx.pkgDeps()); err != nil {
@@ -133,15 +134,16 @@ func TestPackageManifest(t *testing.T) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	if want := []string{"archives", "chart", "checksums", "commit", "commitTime", "files", "format", "images", "notes", "schemas", "signature", "toolchain", "version"}; !slices.Equal(keys, want) {
+	if want := []string{"archives", "chart", "checksums", "commit", "commitTime", "files", "format", "images", "notes", "schemas", "scorecard", "signature", "toolchain", "version"}; !slices.Equal(keys, want) {
 		t.Errorf("manifest members %v, want %v", keys, want)
 	}
 	entries, err := os.ReadDir(fx.out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := len(m.Archives) + len(m.Schemas) + len(m.Files) + 2; len(entries) != want {
-		t.Errorf("package wrote %d files, want the %d archives, schema files and other file assets, the chart and the manifest", len(entries), want-2)
+	if want := len(m.Archives) + len(m.Schemas) + len(m.Files) + 3; len(entries) != want {
+		t.Errorf("package wrote %d files, want the %d archives, schema files and other file assets, the chart, the OpenSSF Scorecard result and the manifest",
+			len(entries), want-3)
 	}
 	copies := func(assets []assetInfo) []string {
 		var out []string

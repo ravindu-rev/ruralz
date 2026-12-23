@@ -35,6 +35,7 @@ TINYGO := $(BIN)/tinygo
 NODE := $(BIN)/node
 PNPM := $(BIN)/pnpm
 HELM := $(BIN)/helm
+SCORECARD := $(BIN)/scorecard
 
 # The Go PDK, a module of its own.
 GO_PDK := sdk/go
@@ -123,26 +124,30 @@ INTEGRATION_TIMEOUT ?= 30m
 # THIRD_PARTY_LICENSES, which the archives and the images ship; IMAGE_DIR
 # each image build's OCI layout, SBOM_DIR Syft's scan of each platform
 # image, both in a directory of the image's name, CHART_DIR the OCI layout
-# of the Helm chart and PDK_DIR the packages of the Plugin PDKs.
-# RELEASE_PART=image runs steps 1 and 2 (binaries, notices, images),
-# RELEASE_PART=chart step 3, RELEASE_PART=package steps 4 to 6 on what the
-# image and chart parts left in dist/ and RELEASE_PART=pdk step 7, as the
-# image, chart, package and pdk jobs of release-build.yml do; empty runs
-# every step. An empty NOTES_FROM starts the notes at the previous release
-# of NOTES_TO, the highest vX.Y.Z tag it contains besides its own, or at the
-# repository root for the first release (root names it too). These inputs
-# can come from workflow inputs, so recipes read them from the environment.
+# of the Helm chart, SCORECARD_DIR the OpenSSF Scorecard result and PDK_DIR
+# the packages of the Plugin PDKs. RELEASE_PART=image runs steps 1 and 2
+# (binaries, notices, images), RELEASE_PART=chart step 3,
+# RELEASE_PART=scorecard step 4, RELEASE_PART=package steps 5 to 7 on what
+# those parts left in dist/ and RELEASE_PART=pdk step 8, as the jobs of
+# those names in release-build.yml do; empty runs every step. An empty
+# NOTES_FROM starts the notes at the previous release of NOTES_TO, the
+# highest vX.Y.Z tag it contains besides its own, or at the repository root
+# for the first release (root names it too). These inputs can come from
+# workflow inputs, so recipes read them from the environment.
 RELEASE_DIR ?= $(DIST)/release
 NOTICES_DIR ?= $(DIST)/notices
 IMAGE_DIR ?= $(DIST)/image
 SBOM_DIR ?= $(DIST)/sbom
 CHART_DIR ?= $(DIST)/chart
+SCORECARD_DIR ?= $(DIST)/scorecard
 PDK_DIR ?= $(DIST)/pdk
 # The container images, each a final stage of deploy/container/Dockerfile
 # and an entry of releasekit's imageSpecs, which its tests hold equal.
 IMAGES := ruralzd ruralz-control
 IMAGE_REGISTRY := ghcr.io/ravindu-rev
 IMAGE_PLATFORMS := linux/amd64 linux/arm64
+# The repository on GitHub whose OpenSSF Scorecard a release publishes.
+SCORECARD_REPO := github.com/ravindu-rev/ruralz
 # The placeholder that make console overwrites with Ruralz Console's build,
 # and the license list pnpm reports for depgate.
 CONSOLE_INDEX := internal/console/dist/index.html
@@ -158,7 +163,7 @@ TEST_FLAGS ?=
 
 .PHONY: help tools lint fmt dco generate build test supply-chain integration \
 	console release-dry-run release release-binaries release-image release-chart \
-	release-package release-pdk clean
+	release-scorecard release-package release-pdk clean
 
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -211,6 +216,9 @@ $(PNPM): scripts/install-tools.sh
 
 $(HELM): scripts/install-tools.sh
 	bash scripts/install-tools.sh helm
+
+$(SCORECARD): scripts/install-tools.sh
+	bash scripts/install-tools.sh scorecard
 
 lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(HELM) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate; and helm lint --strict on the chart with each test values file
 	$(GOLANGCI_LINT) config verify
@@ -305,9 +313,10 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 		go run ./internal/tool/releasekit pdk-next; \
 	fi
 
-# The promtool, tinygo and helm of bin/ come first on PATH, for the alert
-# rule tests, the Go PDK's conformance guests and the chart's render tests.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) ## Integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test and the Helm chart suite
+# The promtool, tinygo, helm and scorecard of bin/ come first on PATH, for
+# the alert rule tests, the Go PDK's conformance guests, the chart's render
+# tests and the test that releasekit reads what Scorecard writes.
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) ## Integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
 # Ruralz Console (docs/engineering/02-repository-layout-and-conventions.md,
@@ -328,7 +337,7 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 	go test ./internal/console
 
 # The release (docs/engineering/04-release-versioning-and-compatibility.md,
-# "Packaging and audit"), in four parts that release-dry-run and release
+# "Packaging and audit"), in five parts that release-dry-run and release
 # run in order, or one of them with RELEASE_PART:
 #   image    the binaries of every release platform (the servers also for
 #            darwin, development only), ruralz-control with Ruralz Console
@@ -350,11 +359,19 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 #            chart untagged by digest with releasekit push-chart, as the
 #            user and with the token of GITHUB_ACTOR and GH_TOKEN, since
 #            Helm pushes only under a tag, and signs the digest with cosign.
+#   scorecard
+#            every check of the pinned Scorecard on the repository
+#            SCORECARD_REPO, which it reads through the GitHub API with the
+#            token of GH_TOKEN or GITHUB_TOKEN, into SCORECARD_DIR, then
+#            releasekit scorecard, which refuses what is no result of that
+#            repository; its score stops nothing. Without a token the dry
+#            run records no result.
 #   package  releasekit package (archives, the chart, schema files and
-#            other file assets, release-manifest.json with the digests of
-#            the images and the chart); Syft's SBOM of each archive and
-#            scan of each platform image, which releasekit sbom merges into
-#            the SBOM of each image; releasekit notes, releasekit
+#            other file assets, the OpenSSF Scorecard result,
+#            release-manifest.json with the digests of the images and the
+#            chart); Syft's SBOM of each archive and scan of each platform
+#            image, which releasekit sbom merges into the SBOM of each
+#            image; releasekit notes, releasekit
 #            checksums, releasekit verify of the directory, the images and,
 #            with the pinned Helm, the chart, and sha256sum -c. release
 #            then signs SHA256SUMS with cosign and audits again.
@@ -369,14 +386,14 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 # linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64 (development
 # only), ruralz for those and windows/amd64 (ruralz.exe), and for linux
 # ruralz-control-kube, which only the ruralz-control image carries.
-release_parts = $(if $(RELEASE_PART),release-$(RELEASE_PART),release-image release-chart release-package release-pdk)
+release_parts = $(if $(RELEASE_PART),release-$(RELEASE_PART),release-image release-chart release-scorecard release-package release-pdk)
 
-release-dry-run: ## The release without publishing or signing: binaries, notices, images (with Docker), the Helm chart, archives, SBOMs, notes, checksums, audit, and the packages of the Plugin PDKs; RELEASE_PART=image|chart|package|pdk runs one part
-	case "$(RELEASE_PART)" in "" | image | chart | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, package or pdk" >&2; exit 2 ;; esac
+release-dry-run: ## The release without publishing or signing: binaries, notices, images (with Docker), the Helm chart, the OpenSSF Scorecard (with a token in GH_TOKEN), archives, SBOMs, notes, checksums, audit, and the packages of the Plugin PDKs; RELEASE_PART=image|chart|scorecard|package|pdk runs one part
+	case "$(RELEASE_PART)" in "" | image | chart | scorecard | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, scorecard, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=dry-run
 
 release: ## The release build of release-build.yml: the dry run's steps with the images and the Helm chart pushed untagged by digest, cosign signing their digests and SHA256SUMS, a second audit and crates.io's answer on the crate; RELEASE_PART as for release-dry-run
-	case "$(RELEASE_PART)" in "" | image | chart | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, package or pdk" >&2; exit 2 ;; esac
+	case "$(RELEASE_PART)" in "" | image | chart | scorecard | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, scorecard, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=release
 
 # The binaries of step 1. Once Ruralz Console exists, ruralz-control embeds
@@ -465,13 +482,29 @@ release-chart:
 		$(COSIGN) sign --yes "$$ref"; \
 	fi
 
-# Steps 4 to 6 of the release; run through release-dry-run or release.
+# Step 4 of the release; run through release-dry-run or release. Scorecard
+# exits with a failure also when a single check has no result, so the recipe
+# only prints its status: releasekit scorecard decides by the file.
+release-scorecard:
+	rm -f $(SCORECARD_DIR)/scorecard.json
+	if [[ -z "$${GH_TOKEN:-$${GITHUB_TOKEN:-}}" ]]; then \
+		if [[ "$(RELEASE_MODE)" == release ]]; then echo "release: no GH_TOKEN: the release measures its repository through the GitHub API" >&2; exit 1; fi; \
+		echo "release-dry-run: skip the OpenSSF Scorecard: no GH_TOKEN for the GitHub API, so no result is recorded, which package refuses for a release"; \
+		exit 0; \
+	fi; \
+	bash scripts/install-tools.sh scorecard; \
+	mkdir -p $(SCORECARD_DIR); \
+	$(SCORECARD) --repo=$(SCORECARD_REPO) --format=json --show-details --output $(SCORECARD_DIR)/scorecard.json || echo "scorecard: exit status $$?"; \
+	go run ./internal/tool/releasekit scorecard -result $(SCORECARD_DIR)/scorecard.json
+
+# Steps 5 to 7 of the release; run through release-dry-run or release.
 release-package:
 	bash scripts/install-tools.sh syft helm
 	rm -rf $(RELEASE_DIR) $(SBOM_DIR)
 	images=; if [[ -d $(IMAGE_DIR) ]]; then images=$(IMAGE_DIR); fi; \
+	card=; if [[ -f $(SCORECARD_DIR)/scorecard.json ]]; then card=$(SCORECARD_DIR)/scorecard.json; fi; \
 	go run ./internal/tool/releasekit package -dist $(DIST) -notices $(NOTICES_DIR) -chart $(CHART_DIR) -out $(RELEASE_DIR) \
-		-version $(VERSION) -commit $(COMMIT) $${images:+-image "$$images"}
+		-version $(VERSION) -commit $(COMMIT) $${images:+-image "$$images"} $${card:+-scorecard "$$card"}
 	export SYFT_CHECK_FOR_APP_UPDATE=false; \
 	for a in $(RELEASE_DIR)/*.tar.gz $(RELEASE_DIR)/*.zip; do \
 		[[ -e $$a ]] || continue; \
@@ -501,7 +534,7 @@ release-package:
 			-dist $(DIST) -notices $(NOTICES_DIR) -helm $(HELM) $${images:+-image "$$images"}; \
 	fi
 
-# Step 7 of the release; run through release-dry-run or release. A dry run
+# Step 8 of the release; run through release-dry-run or release. A dry run
 # packages the PDKs as the checkout holds them, a release only what its
 # commit holds. The Go PDK's package is a module proxy: GOPROXY can name
 # file://$(PDK_DIR)/go.

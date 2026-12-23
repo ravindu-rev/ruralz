@@ -46,7 +46,7 @@ make console                                    # and, for a change to Ruralz Co
 | `make console` | `console` | Ruralz Console in `console/`: the frozen pnpm install, the licenses of the npm packages it ships, `tsc`, ESLint, the Prettier check, Vitest, the Vite build into `internal/console/dist/` and the tests of its Go handler; `make build` then embeds that build, and `make clean` puts the committed placeholder page back |
 | `make generate` | None | `go generate ./...`, the copy of `deploy/grafana` into the Helm chart (`deploy/helm/files/grafana`) and `buf generate`, then fails if the generated JSON Schema, served-feature table, alert rules, Grafana dashboards (`deploy/grafana`), the chart's copy of them, Ruralz Console's REST types (`console/src/api/schema.gen.ts`) or protobuf code (`internal/gen/proto`) differ from the index |
 | `make build` | None | Every binary, `ruralz-control-kube` included, for linux/amd64 and linux/arm64, the CLI also for darwin and windows, with `CGO_ENABLED=0`, `-trimpath` and `-s -w` into `dist/` |
-| `make release-dry-run`, `make release` | None: the release | Release packaging (archives, images, the Helm chart and the Plugin PDKs) without signing, then with keyless signing; `RELEASE_PART=image`, `chart`, `package` or `pdk` runs one part |
+| `make release-dry-run`, `make release` | None: the release | Release packaging (archives, images, the Helm chart, the OpenSSF Scorecard and the Plugin PDKs) without signing, then with keyless signing; `RELEASE_PART=image`, `chart`, `scorecard`, `package` or `pdk` runs one part |
 
 ## Code conventions
 

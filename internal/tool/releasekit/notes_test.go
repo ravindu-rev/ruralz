@@ -172,10 +172,16 @@ func sampleNotes(version string) notesInput {
 // nothing after the verification steps, which name the signer, the release
 // run on main, and the oldest cosign releases it accepts.
 func TestRenderNotes(t *testing.T) {
-	got := renderNotes(sampleNotes("0.1.0"))
+	in := sampleNotes("0.1.0")
+	card, findings := parseScorecard([]byte(fixtureScorecard(t)))
+	if len(findings) > 0 {
+		t.Fatal(findings)
+	}
+	in.Scorecard = &card
+	got := renderNotes(in)
 	headings := []string{
 		"# Ruralz 0.1.0\n", "## Artifacts", "## Features", "## Fixes", "## Performance", "## Dependency updates",
-		"## Deprecations", "## Upgrade notes", "## Schema, Plugin ABI and Control Stream", "## Verification",
+		"## Deprecations", "## Upgrade notes", "## Schema, Plugin ABI and Control Stream", "## OpenSSF Scorecard", "## Verification",
 	}
 	last := -1
 	for _, h := range headings {
@@ -202,11 +208,14 @@ func TestRenderNotes(t *testing.T) {
 			" The chart is `ghcr.io/ravindu-rev/charts/ruralz@" + sampleChartDigest + "`.\n",
 		"the image SBOMs, the Helm chart `ruralz-0.1.0.tgz`, the JSON Schema files",
 		"`ruralz-control-v1.openapi.yaml`, the OpenAPI 3.1 description of `/api/v1/`," +
-			" `ruralz-crds.yaml`, the Kubernetes CustomResourceDefinitions of `ruralz.io`, `release-manifest.json`",
+			" `ruralz-crds.yaml`, the Kubernetes CustomResourceDefinitions of `ruralz.io`," +
+			" `scorecard.json`, the repository's OpenSSF Scorecard result, `release-manifest.json`",
 		"\nPlugin PDKs, which `ruralz plugin init` of this release pins: Go `github.com/ravindu-rev/ruralz/sdk/go` v1.2.0 and Rust `ruralz-pdk` 1.1.0.\n",
 		"- **cli:** add the version command ([`0123456789ab`](https://github.com/ravindu-rev/ruralz/commit/" + fixtureCommit + "))",
 		"## Fixes\n\nNone.\n",
 		"- `ruralz/v1alpha1`: no schema changes.",
+		"\n## OpenSSF Scorecard\n\nThe [OpenSSF Scorecard](https://github.com/ossf/scorecard) rates how the repository is developed, protected and released: **8.3 of 10**, ",
+		"/docs/checks.md#signed-releases) | 10 | 1 out of the last 1 releases have a total of 1 signed artifacts. |\n",
 		"cosign 3.1.3 or newer on 3.x, or 2.6.5 or newer on 2.x",
 		"GHSA-fx35-mq7g-6g98",
 		"by the reusable workflow `release-build.yml` of the release run on `refs/heads/main`",
@@ -282,6 +291,9 @@ func TestRenderNotesKinds(t *testing.T) {
 		t.Errorf("notes without images and PDKs:\n%s", got)
 	} else if !strings.Contains(got, "\n4. Check the Helm chart `ghcr.io/ravindu-rev/charts/ruralz` by digest") {
 		t.Errorf("notes without images check no chart:\n%s", got)
+	}
+	if got := renderNotes(bare); !strings.Contains(got, "\n## OpenSSF Scorecard\n\nThis build measured no OpenSSF Scorecard.\n\n## Verification\n") || strings.Contains(got, scorecardName) {
+		t.Errorf("notes of a build that measured nothing:\n%s", got)
 	}
 	bare.Chart = chartPlan("0.0.0-dev")
 	if got := renderNotes(bare); strings.Contains(got, "\n4. ") || strings.Contains(got, "The chart is") ||
@@ -482,8 +494,9 @@ func TestRunNotesErrors(t *testing.T) {
 }
 
 // TestRunNotesManifest: with -manifest the notes name the image and chart
-// digests the manifest records; a manifest of another version or commit is
-// an error.
+// digests the manifest records and give the OpenSSF Scorecard result beside
+// it, when it records one, which has to be there; a manifest of another
+// version or commit is an error.
 func TestRunNotesManifest(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -518,6 +531,29 @@ func TestRunNotesManifest(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("notes lack %q:\n%s", want, got)
 		}
+	}
+	if !strings.Contains(got, "\nThis build measured no OpenSSF Scorecard.\n") {
+		t.Errorf("the notes give a result the manifest does not record:\n%s", got)
+	}
+	m.Scorecard = &scorecardInfo{Name: scorecardName}
+	if data, err = encodeManifest(m); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, manifestPath, string(data))
+	if err := runNotes(t.Context(), o, runGit); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a recorded result that is not there: %v, want an error", err)
+	}
+	result := filepath.Join(filepath.Dir(manifestPath), scorecardName)
+	writeFile(t, result, "{}")
+	if err := runNotes(t.Context(), o, runGit); err == nil || !strings.Contains(err.Error(), "scorecard.json measures the repository") {
+		t.Errorf("a result of no repository: %v, want an error", err)
+	}
+	writeFile(t, result, fixtureScorecard(t))
+	if err := runNotes(t.Context(), o, runGit); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readBack(t, out)); !strings.Contains(got, "**8.3 of 10**, measured by Scorecard v5.7.0 on 2026-10-01 at commit") {
+		t.Errorf("the notes lack the recorded result:\n%s", got)
 	}
 	for name, change := range map[string]func(*manifest){
 		"version": func(m *manifest) { m.Version = "0.2.1" },

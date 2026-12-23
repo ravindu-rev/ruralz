@@ -25,8 +25,9 @@
 #                pinned Node.js and pnpm it installs
 #   integration  make integration: the integration-tagged tests, with a
 #                local redis-server, the runner's Docker, both PDKs'
-#                toolchains, which the Plugin ABI suite requires, and the
-#                pinned Helm, which renders the chart
+#                toolchains, which the Plugin ABI suite requires, the
+#                pinned Helm, which renders the chart, and the pinned
+#                Scorecard, whose output the release tooling reads
 # Every job but console installs the Rust toolchain
 # sdk/rust/rust-toolchain.toml pins with the runner's rustup.
 #   pr           passes only when the four passed; the one required status

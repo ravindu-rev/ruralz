@@ -29,8 +29,8 @@ type releaseFile struct {
 // releaseFiles lists every file of a release directory that SHA256SUMS
 // covers, so its one signature covers every asset: the archives and their
 // SBOMs, the image SBOMs when the build recorded the images, the chart's
-// archive, the schema files, the other file assets, release-manifest.json
-// and NOTES.md
+// archive, the schema files, the other file assets, the OpenSSF Scorecard
+// result when the build measured one, release-manifest.json and NOTES.md
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Release
 // artifacts"). The manifest's own digest is filled by the caller.
 func releaseFiles(m *manifest) []releaseFile {
@@ -45,6 +45,9 @@ func releaseFiles(m *manifest) []releaseFile {
 		if img.recorded() {
 			out = append(out, releaseFile{name: img.SBOM})
 		}
+	}
+	if m.Scorecard != nil {
+		out = append(out, releaseFile{name: m.Scorecard.Name, sha256: m.Scorecard.SHA256})
 	}
 	slices.SortFunc(out, func(a, b releaseFile) int { return strings.Compare(a.name, b.name) })
 	return out

@@ -41,6 +41,12 @@ func TestVerifyRelease(t *testing.T) {
 	if got := dev.verify(t); len(got) != 0 {
 		t.Errorf("a development build without images: findings %q", got)
 	}
+	unmeasured := newFixture(t, "0.0.0-dev")
+	unmeasured.scorecard = ""
+	unmeasured.release(t)
+	if got := unmeasured.verify(t); len(got) != 0 {
+		t.Errorf("a development build without an OpenSSF Scorecard result: findings %q", got)
+	}
 	// Image layouts given for a build that recorded none are a finding.
 	dev.image = layouts
 	if got := dev.verify(t); !hasFinding(got, "the manifest records no images, but -image names the layouts in") {
@@ -249,6 +255,35 @@ func TestVerifyFindings(t *testing.T) {
 		{"CRD source", func(t *testing.T, fx *fixture) {
 			writeFile(t, filepath.Join(fx.root, "deploy", "crds", "ruralz-crds.yaml"), "kind: CustomResourceDefinition\n")
 		}, "file ruralz-crds.yaml is not a byte copy of deploy/crds/ruralz-crds.yaml"},
+		{"release without a Scorecard result", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Scorecard = nil })
+			_ = os.Remove(filepath.Join(fx.out, "scorecard.json"))
+			fx.resum(t)
+		}, "the release 0.1.0 has no OpenSSF Scorecard result: a release measures its repository"},
+		{"Scorecard result the manifest lacks", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Scorecard = nil })
+		}, "unexpected scorecard.json in the release directory"},
+		{"Scorecard result missing", func(_ *testing.T, fx *fixture) {
+			_ = os.Remove(filepath.Join(fx.out, "scorecard.json"))
+		}, "scorecard.json is missing"},
+		{"Scorecard result with another score", func(t *testing.T, fx *fixture) {
+			rewriteJSON(t, filepath.Join(fx.out, "scorecard.json"), func(doc map[string]any) { doc["score"] = 9.9 })
+		}, `manifest OpenSSF Scorecard result {"name":"scorecard.json","size":`},
+		{"manifest with another score", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Scorecard.Score = 9.9 })
+			fx.resum(t)
+		}, `"score":9.9,"tool":"v5.7.0","date":"2026-10-01T13:05:10Z","commit":"` + fixtureCommit + `"}, want {"name":"scorecard.json"`},
+		{"Scorecard result of another repository", func(t *testing.T, fx *fixture) {
+			rewriteJSON(t, filepath.Join(fx.out, "scorecard.json"), func(doc map[string]any) {
+				doc["repo"].(map[string]any)["name"] = "github.com/ossf/scorecard"
+			})
+		}, `scorecard.json measures the repository "github.com/ossf/scorecard", want "github.com/ravindu-rev/ruralz"`},
+		{"Scorecard result of an earlier build", func(t *testing.T, fx *fixture) {
+			rewriteJSON(t, filepath.Join(fx.out, "scorecard.json"), func(doc map[string]any) { doc["date"] = "2026-10-01T14:30:44+02:00" })
+		}, "scorecard.json was measured at 2026-10-01T12:30:44Z, before the release's commit of 2026-10-01T12:30:45Z: measure the repository again"},
+		{"Scorecard result under another name", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Scorecard.Name = "../scorecard.json" })
+		}, `manifest names the OpenSSF Scorecard result "../scorecard.json", want "scorecard.json"`},
 		{"go.mod toolchain", func(t *testing.T, fx *fixture) {
 			writeFile(t, filepath.Join(fx.root, "go.mod"), "module m\n\ngo 1.26.0\n\ntoolchain go1.27.4\n")
 		}, `manifest toolchain "go1.27.3", want go.mod's "go1.27.4"`},

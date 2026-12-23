@@ -16,8 +16,9 @@ import (
 )
 
 // makeFixture is a small repository with the real Makefile, whose recipes
-// run stand-ins for go, cargo, docker, cosign, syft and pnpm that log their
-// command lines. One whose command line holds the variable FAIL fails.
+// run stand-ins for go, cargo, docker, cosign, syft, scorecard and pnpm that
+// log their command lines. One whose command line holds the variable FAIL
+// fails.
 type makeFixture struct {
 	t *testing.T
 	// root is the repository, at commit, and bin the stand-ins' directory;
@@ -90,7 +91,7 @@ for ((i = 0; i < $#; i++)); do
 	case "${args[i]}" in
 	-notices) notices=${args[i + 1]} ;;
 	-dir) dir=${args[i + 1]} ;;
-	-o | -out) out=${args[i + 1]} ;;
+	-o | -out | --output) out=${args[i + 1]} ;;
 	--target-dir) target=${args[i + 1]} ;;
 	cyclonedx-json@1.7=*) last=${args[i]#*=} ;;
 	esac
@@ -104,6 +105,7 @@ case "$line" in
 "go run ./internal/tool/releasekit package "*) mkdir -p "$out"; echo a >"$out/a.tar.gz"; echo z >"$out/z.zip" ;;
 "go run ./internal/tool/releasekit checksums "*) cd "$dir" && sha256sum a.tar.gz z.zip >SHA256SUMS ;;
 "go run ./internal/tool/releasekit pdk-package "*) mkdir -p "$out"; echo c >"$out/ruralz-pdk-1.0.0.crate" ;;
+"scorecard "*) [[ -n "${NO_RESULT:-}" ]] || echo '{}' >"$out" ;;
 "cargo metadata "*) echo '{}' ;;
 "go run ./internal/tool/depgate "*)
 	[[ "$line" != *" -cargo - "* ]] || cat >/dev/null
@@ -155,7 +157,7 @@ func wantCommands(t *testing.T, got, want []string) {
 }
 
 // TestMakefileNamesTheArtifacts holds the Makefile's images, platforms,
-// chart and PDKs to the artifact tables.
+// chart, PDKs and measured repository to the artifact tables.
 func TestMakefileNamesTheArtifacts(t *testing.T) {
 	makefile := readRepo(t, "Makefile")
 	var images []string
@@ -164,12 +166,15 @@ func TestMakefileNamesTheArtifacts(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"IMAGES": strings.Join(images, " "), "IMAGE_REGISTRY": imageRegistry, "IMAGE_PLATFORMS": strings.Join(imagePlatforms(), " "),
-		"CHART": chartSource, "GO_PDK": goPDKDir, "RUST_PDK": rustPDKDir,
+		"CHART": chartSource, "GO_PDK": goPDKDir, "RUST_PDK": rustPDKDir, "SCORECARD_REPO": strings.TrimPrefix(repoURL, "https://"),
 	} {
 		m := regexp.MustCompile(`(?m)^` + name + ` := (.*)$`).FindStringSubmatch(makefile)
 		if m == nil || m[1] != want {
 			t.Errorf("Makefile: %s is %q, want %q", name, m, want)
 		}
+	}
+	if repoURL != "https://"+scorecardRepo {
+		t.Errorf("the OpenSSF Scorecard measures %s, but the notes link to %s", scorecardRepo, repoURL)
 	}
 }
 
@@ -327,11 +332,57 @@ func TestMakeReleaseChart(t *testing.T) {
 	wantCommands(t, got, []string{pack})
 }
 
+// TestMakeReleaseScorecard: with a token the scorecard part runs every check
+// of the pinned Scorecard on the repository and lets releasekit judge what it
+// wrote, whatever its exit status: a single check without a result fails it.
+// The result of an earlier build never stands in for one that Scorecard did
+// not write. Without a token a dry run skips the part and a release fails.
+func TestMakeReleaseScorecard(t *testing.T) {
+	f := newMakeFixture(t)
+	const (
+		measure = "scorecard --repo=github.com/ravindu-rev/ruralz --format=json --show-details --output dist/scorecard/scorecard.json"
+		judge   = "go run ./internal/tool/releasekit scorecard -result dist/scorecard/scorecard.json"
+		part    = "RELEASE_PART=scorecard"
+	)
+	result := filepath.Join(f.root, "dist", "scorecard", scorecardName)
+	for _, target := range []string{"release-dry-run", "release"} {
+		for _, token := range []string{"GH_TOKEN=t", "GITHUB_TOKEN=t"} {
+			got, _ := f.make(true, []string{token}, target, part)
+			wantCommands(t, got, []string{measure, judge})
+			if _, err := os.Stat(result); err != nil {
+				t.Errorf("%s with %s: %v", target, token, err)
+			}
+		}
+	}
+	got, out := f.make(true, []string{"GH_TOKEN=t", "FAIL=scorecard --repo"}, "release", part)
+	wantCommands(t, got, []string{measure, judge})
+	if !strings.Contains(out, "scorecard: exit status 1\n") {
+		t.Errorf("a failure of Scorecard goes unsaid: %s", out)
+	}
+	got, _ = f.make(false, []string{"GH_TOKEN=t", "FAIL=releasekit scorecard"}, "release", part)
+	wantCommands(t, got, []string{measure, judge})
+
+	f.make(true, []string{"GH_TOKEN=t", "NO_RESULT=1"}, "release", part)
+	if _, err := os.Stat(result); !os.IsNotExist(err) {
+		t.Errorf("releasekit judged the result of an earlier build: %v", err)
+	}
+	f.make(true, []string{"GH_TOKEN=t"}, "release-dry-run", part)
+	if got, out := f.make(true, nil, "release-dry-run", part); len(got) != 0 || !strings.Contains(out, "release-dry-run: skip the OpenSSF Scorecard: no GH_TOKEN") {
+		t.Errorf("a dry run without a token ran %q: %s", got, out)
+	}
+	if _, err := os.Stat(result); !os.IsNotExist(err) {
+		t.Errorf("a dry run that measured nothing leaves the result of an earlier one: %v", err)
+	}
+	if got, out := f.make(false, nil, "release", part); len(got) != 0 || !strings.Contains(out, "release: no GH_TOKEN: the release measures its repository") {
+		t.Errorf("a release without a token ran %q: %s", got, out)
+	}
+}
+
 // TestMakeReleaseParts: without a part every one runs, in the order in
 // which each finds what the others wrote.
 func TestMakeReleaseParts(t *testing.T) {
 	f := newMakeFixture(t)
-	got, _ := f.make(true, []string{"NO_DOCKER=1"}, "release-dry-run")
+	got, _ := f.make(true, []string{"NO_DOCKER=1", "GH_TOKEN=t"}, "release-dry-run")
 	var steps []string
 	for _, c := range got {
 		if command, ok := strings.CutPrefix(c, "go run ./internal/tool/"); ok && !strings.Contains(c, "depgate -gomod") && !strings.Contains(c, "depgate -cargo") {
@@ -339,14 +390,16 @@ func TestMakeReleaseParts(t *testing.T) {
 		}
 	}
 	wantCommands(t, steps, []string{
-		"depgate -notices", "releasekit chart", "releasekit package", "releasekit notes", "releasekit checksums", "releasekit verify", "releasekit pdk-package",
+		"depgate -notices", "releasekit chart", "releasekit scorecard", "releasekit package", "releasekit notes", "releasekit checksums", "releasekit verify",
+		"releasekit pdk-package",
 	})
 }
 
 // TestMakeReleasePackage: the package part packages, scans every archive
 // and each platform of every image, writes the notes and checksums and
 // audits with the pinned Helm; a release signs SHA256SUMS and audits again.
-// Without image layouts nothing is said of images.
+// Without image layouts nothing is said of images, and without an OpenSSF
+// Scorecard result nothing of one.
 func TestMakeReleasePackage(t *testing.T) {
 	f := newMakeFixture(t)
 	const (
@@ -380,8 +433,9 @@ func TestMakeReleasePackage(t *testing.T) {
 		}
 	}
 	const verify = audit + " -image dist/image"
+	writeFile(t, filepath.Join(f.root, "dist", "scorecard", scorecardName), "{}\n")
 	got, _ = f.make(true, env, "release", "RELEASE_PART=package")
-	wantCommands(t, got, slices.Concat([]string{pack + " -image dist/image"}, archives, scans,
+	wantCommands(t, got, slices.Concat([]string{pack + " -image dist/image -scorecard dist/scorecard/scorecard.json"}, archives, scans,
 		[]string{kit + "sbom -manifest " + manifest + " -scans dist/sbom"}, rest, []string{
 			verify, "cosign sign-blob --yes --bundle dist/release/SHA256SUMS.sigstore.json dist/release/SHA256SUMS", verify,
 		}))
@@ -493,7 +547,7 @@ func TestMakeReleasePDK(t *testing.T) {
 	wantCommands(t, inPipeOrder(got), append(steps(""), "go run ./internal/tool/releasekit publish-crate -check -crate dist/pdk/ruralz-pdk-1.0.0.crate"))
 
 	for _, target := range []string{"release", "release-dry-run"} {
-		if got, out := f.make(false, nil, target, "RELEASE_PART=crate"); len(got) != 0 || !strings.Contains(out, "RELEASE_PART=crate is not image, chart, package or pdk") {
+		if got, out := f.make(false, nil, target, "RELEASE_PART=crate"); len(got) != 0 || !strings.Contains(out, "RELEASE_PART=crate is not image, chart, scorecard, package or pdk") {
 			t.Errorf("%s with an unknown part ran %q: %s", target, got, out)
 		}
 	}
