@@ -334,6 +334,19 @@ func (r *rig) advance(t *testing.T, d time.Duration) {
 	r.clk.Advance(d)
 }
 
+// pollBoth moves the clock on to the next poll of the two repositories of a
+// test, once each waits for it: one that is still at the fetch before would
+// poll only later.
+func (r *rig) pollBoth(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
+	defer cancel()
+	if err := r.clk.BlockUntilAllDue(ctx, r.clk.Now().Add(PollInterval), 2); err != nil {
+		t.Fatalf("a repository does not wait for its next poll: %v", err)
+	}
+	r.clk.Advance(PollInterval)
+}
+
 // TestController follows a repository: it applies control/, builds every
 // Environment with its own variables at each commit a poll finds, and
 // records the source and who changed what.
@@ -474,14 +487,14 @@ func TestBundleSources(t *testing.T) {
 	// Broken definitions are recorded and change nothing; every Environment
 	// still builds under the ones in force.
 	broken := r.commit(t, "break control", map[string]string{"control/payments.yaml": strings.Replace(paymentsDoc, "variables:", "variable:", 1)})
-	r.advance(t, PollInterval)
+	r.pollBoth(t)
 	r.built(t, "prod", broken)
 	r.await(t, "the refused definitions", func(v controlstore.View) bool {
 		d, _, err := fleet.DefinitionsOf(v, fleet.SourceGit)
 		return err == nil && d.Code == "RZ-CFG-006" && d.InForce == first && d.Source.Ref == broken
 	})
 	next := commitText(t, payments, "next", map[string]string{"deploy/edge/upstreams.yaml": strings.ReplaceAll(upstreamDoc, "${ORDERS_ADDR}", "orders:80")})
-	r.advance(t, PollInterval)
+	r.pollBoth(t)
 	if b := r.built(t, "payments", next); !b.Succeeded() {
 		t.Errorf("payments built %+v", b)
 	}
@@ -526,18 +539,16 @@ func TestMissingOverlay(t *testing.T) {
 	recorded("an overlay that is not there", 1, finding(11, "production"))
 	// The lines move, and the finding of the next build with them.
 	r.commit(t, "comment", map[string]string{environments: "# The Environments.\n" + devDoc + "---\n" + doc("  overlay: production\n")})
-	r.advance(t, PollInterval)
+	r.pollBoth(t)
 	r.await(t, "the overlay's new place", func(v controlstore.View) bool {
 		e, _, _, err := fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, "payments")
 		return err == nil && e.OverlayAt != nil && e.OverlayAt.Line == 12
 	})
 	r.commit(t, "its own name", map[string]string{environments: "# The Environments.\n" + devDoc + "---\n" + doc("  overlay: payments\n")})
-	r.due(t, PollInterval)
-	r.advance(t, PollInterval)
+	r.pollBoth(t)
 	recorded("the overlay of its own name", 2, finding(12, "payments"))
 	r.commit(t, "name none", map[string]string{environments: devDoc + "---\n" + doc("")})
-	r.due(t, PollInterval)
-	r.advance(t, PollInterval)
+	r.pollBoth(t)
 	recorded("no overlay named", 3, "")
 }
 

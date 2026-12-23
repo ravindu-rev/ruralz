@@ -733,3 +733,31 @@ func TestBlockUntilDueWaitsForTheTimerDueThen(t *testing.T) {
 		t.Fatalf("BlockUntilDue after cancel = %v, want context.Canceled", err)
 	}
 }
+
+// BlockUntilAllDue returns once as many timers are due at its time as it was
+// asked for, however many others are armed.
+func TestBlockUntilAllDueWaitsForEveryTimer(t *testing.T) {
+	f := New(epoch())
+	at := epoch().Add(time.Minute)
+	f.NewTimer(time.Minute)
+	f.NewTimer(2 * time.Minute)
+	errc := make(chan error, 1)
+	go func() { errc <- f.BlockUntilAllDue(t.Context(), at, 2) }()
+	waitFor(t, "BlockUntilAllDue to block", func() bool { return waiting(f) })
+	f.NewTimer(time.Hour)
+	waitFor(t, "BlockUntilAllDue to block again", func() bool { return waiting(f) })
+	select {
+	case err := <-errc:
+		t.Fatalf("BlockUntilAllDue returned %v with one of two timers due at %v", err, at)
+	default:
+	}
+	f.NewTimerAt(at)
+	if err := returned(t, errc); err != nil {
+		t.Fatalf("BlockUntilAllDue = %v, want nil", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.BlockUntilAllDue(ctx, at, 3); !errors.Is(err, context.Canceled) {
+		t.Fatalf("BlockUntilAllDue after cancel = %v, want context.Canceled", err)
+	}
+}

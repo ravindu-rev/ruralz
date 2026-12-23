@@ -175,9 +175,22 @@ func (f *Fake) BlockUntil(ctx context.Context, n int) error {
 // BlockUntilDue before that Advance, which then fires the timer, however
 // many other timers come and go meanwhile.
 func (f *Fake) BlockUntilDue(ctx context.Context, at time.Time) error {
+	return f.BlockUntilAllDue(ctx, at, 1)
+}
+
+// BlockUntilAllDue is BlockUntilDue for n timers due at at. Where several
+// goroutines arm one each for the same time, the first timer says nothing
+// about the others: an Advance would leave those behind.
+func (f *Fake) BlockUntilAllDue(ctx context.Context, at time.Time, n int) error {
 	for {
 		f.mu.Lock()
-		if slices.ContainsFunc(f.timers, func(ft *fakeTimer) bool { return ft.at.Equal(at) }) {
+		due := 0
+		for _, ft := range f.timers {
+			if ft.at.Equal(at) {
+				due++
+			}
+		}
+		if due >= n {
 			f.mu.Unlock()
 			return nil
 		}
@@ -194,8 +207,8 @@ func (f *Fake) BlockUntilDue(ctx context.Context, at time.Time) error {
 	}
 }
 
-// changedLocked wakes the BlockUntil and BlockUntilDue callers after the
-// armed timers changed; the caller holds f.mu.
+// changedLocked wakes the BlockUntil, BlockUntilDue and BlockUntilAllDue
+// callers after the armed timers changed; the caller holds f.mu.
 func (f *Fake) changedLocked() {
 	if f.changed != nil {
 		close(f.changed)
