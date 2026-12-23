@@ -702,6 +702,42 @@ func TestDefinitionsPromotion(t *testing.T) {
 	w.until("complete", time.Minute, w.is("eu", b, fleet.RolloutComplete))
 }
 
+// TestCommitThatDropsAnExternalGate: once the dropped gate is approved, the
+// commit that dropped it still rolls out behind it, and the next one does
+// not. The plan beside the gate goes with it, as the Cluster's settings are
+// one change.
+func TestCommitThatDropsAnExternalGate(t *testing.T) {
+	w, m, _ := gatedWorld(t, gated(5*time.Minute, time.Minute, "latency"), func(string, time.Time) (float64, error) { return 0.5, nil })
+	s := commit("b")
+	after := v1alpha1.ClusterSpec{Environment: "prod", Rollout: baked(50, 5*time.Minute)}
+	p := w.definitions(s, fleet.DefinitionChange{Kind: v1alpha1.KindCluster, Name: "eu", Cluster: &after, Relaxes: []string{"spec.rollout.gates[latency]"}})
+	if _, err := w.e.ApprovePromotion(t.Context(), p.ID, controlstore.Digest{}, operator("bob")); err != nil {
+		t.Fatal(err)
+	}
+	b := w.build("prod", s, "content b")
+	w.until("canary", time.Minute, w.is("eu", b, fleet.RolloutCanary))
+	if r := w.last("eu"); r.Spec == nil || len(r.Spec.Gates) != 1 || w.reach(r) != 6 {
+		t.Errorf("the commit that dropped its external gate rolls out to %d of 60 Nodes under %+v", w.reach(r), r.Spec)
+	}
+	w.until("complete", time.Hour, w.is("eu", b, fleet.RolloutComplete))
+	asked := len(m.asked["query_latency"])
+	if g := w.last("eu").Gates; asked == 0 || len(g) == 0 || len(g[0].External) != 1 {
+		t.Errorf("the external gate was asked %d times and decided %+v", asked, g)
+	}
+	c := w.build("prod", commit("c"), "content c")
+	w.until("canary", time.Minute, w.is("eu", c, fleet.RolloutCanary))
+	if r := w.last("eu"); len(r.Spec.Gates) != 0 || w.reach(r) != 30 {
+		t.Errorf("the next commit rolls out to %d of 60 Nodes under %+v, want 30 without a gate", w.reach(r), r.Spec)
+	}
+	w.until("complete", time.Hour, w.is("eu", c, fleet.RolloutComplete))
+	if n := len(m.asked["query_latency"]); n != asked {
+		t.Errorf("the dropped gate was asked %d times more", n-asked)
+	}
+	if e := w.entries("Cluster eu: applied, relaxing spec.rollout.gates[latency]"); len(e) != 1 || e[0].Actor.Name != "bob" {
+		t.Errorf("the approval is audited as %+v", e)
+	}
+}
+
 // TestDefinitionsOfANewerCommit replaces definitions that await approval
 // once the same source asks for others.
 func TestDefinitionsOfANewerCommit(t *testing.T) {

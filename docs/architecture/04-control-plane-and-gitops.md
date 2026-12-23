@@ -262,9 +262,11 @@ At each new commit, the leader applies what `control/` defines before it builds 
 | Change | Applies |
 |---|---|
 | One that relaxes no gate, such as a new Environment or Cluster, an overlay, variables or a Rollout plan | At once |
-| Dropping `promotion.requireApproval`; dropping or changing `promotion.from`; moving a Cluster to another Environment; deleting an Environment that has either gate; deleting a Cluster whose Environment has one or is another's `promotion.from` | After approval |
+| Dropping `promotion.requireApproval`; dropping or changing `promotion.from`; loosening an [external gate](#rollout-plan-batches-and-gates) of a Cluster; moving a Cluster to another Environment; deleting an Environment that has either promotion gate; deleting a Cluster that has an external gate, or whose Environment has a promotion gate or is another's `promotion.from` | After approval |
 | One that, without a change that waits, would leave a reference to a missing Environment or a promotion cycle | With the change that waits |
 | Any, at a commit where `control/` has an error such as RZ-CFG-006 or RZ-CFG-009 | Not at all: the definitions in force stay, and the errors are recorded and audited |
+
+An external gate is loosened when no entry left in `rollout.gates[]` is as strict: the same query, an `interval` no longer and a `threshold` no wider. Every one is when the strategy becomes `all-at-once`, which runs none, so an entry under it is no gate yet. Another `name` changes nothing about a gate.
 
 What waits is one promotion of kind `definitions`, approved or rejected as a Revision's is, by approvers who did not author the change. A newer commit's replaces it, one with nothing left to change is withdrawn, and a rejected one is asked for again only by a newer commit. The commit itself still builds, and promotes under the definitions in force.
 

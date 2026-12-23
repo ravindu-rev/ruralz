@@ -1343,7 +1343,10 @@ export interface Promotion {
     /** The new spec of a Cluster. */
     cluster?: ClusterSpec;
     deleted?: boolean;
-    /** The gates that the change relaxes, by field. */
+    /**
+     * The gates that the change relaxes, by field, an external gate with its name as in
+     * spec.rollout.gates[errors].
+     */
     relaxes: readonly string[];
   }[];
   source: Source;

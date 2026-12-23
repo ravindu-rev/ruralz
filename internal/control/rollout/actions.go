@@ -459,19 +459,22 @@ func (e *Engine) ApprovePromotion(ctx context.Context, id string, d controlstore
 }
 
 // define applies the definition changes of an approved promotion, each
-// audited, and returns it complete. It keeps the Environments as they were:
-// the commit that relaxed a gate promotes under the one before.
+// audited, and returns it complete. It keeps the Environments as they were,
+// and the Clusters whose external gates it loosens: the commit that relaxed a
+// gate meets the one before.
 func (c *change) define(p fleet.Promotion) (fleet.Promotion, error) {
 	t := c.t
 	p.Changes = slices.Clone(p.Changes)
 	for i := range p.Changes {
 		d := &p.Changes[i]
-		if d.Kind != v1alpha1.KindEnvironment {
-			continue
-		}
-		if old := t.st.environments.get(d.Name); old != nil {
+		if old := t.st.environments.get(d.Name); d.Kind == v1alpha1.KindEnvironment && old != nil {
 			before := old.rec.Spec
 			d.Before = &before
+		}
+		if old := t.st.clusters.get(d.Name); d.Kind == v1alpha1.KindCluster && d.Cluster != nil && old != nil {
+			if before := old.rec.Spec; len(fleet.Loosened(before, *d.Cluster)) > 0 {
+				d.BeforeCluster = &before
+			}
 		}
 	}
 	ops, err := fleet.DefinitionOps(p.Changes, p.Source, t.now)

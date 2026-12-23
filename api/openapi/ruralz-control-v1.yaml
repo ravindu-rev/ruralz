@@ -3903,7 +3903,7 @@ components:
                 type: boolean
               relaxes:
                 type: array
-                description: The gates that the change relaxes, by field.
+                description: The gates that the change relaxes, by field, an external gate with its name as in spec.rollout.gates[errors].
                 items:
                   type: string
         source:

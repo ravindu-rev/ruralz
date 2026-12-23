@@ -125,6 +125,50 @@ func (c Cluster) AutoRollback() bool {
 	return c.Spec.Rollout == nil || c.Spec.Rollout.AutoRollback == nil || *c.Spec.Rollout.AutoRollback
 }
 
+// MinGateInterval is the shortest interval of an external gate (target): a
+// shorter one runs as this.
+const MinGateInterval = 5 * time.Second
+
+// GateInterval returns how often an external gate's query runs: its
+// interval, at least MinGateInterval.
+func GateInterval(g v1alpha1.RolloutGate) time.Duration {
+	return max(MinGateInterval, time.Duration(g.Interval))
+}
+
+// ExternalGates returns the external gates that hold the Cluster's Rollouts:
+// those of spec.rollout.gates[], and none under all-at-once, which has no
+// gate window to run them in.
+func (c Cluster) ExternalGates() []v1alpha1.RolloutGate {
+	if c.Strategy() != v1alpha1.RolloutStrategyCanary {
+		return nil
+	}
+	return c.Spec.Rollout.Gates
+}
+
+// Loosened returns the names of the external gates that hold a Cluster's
+// Rollouts as was and not as is, the zero spec for a deleted Cluster: no
+// gate of is asks the same query as often and holds for no more values.
+// Another name for a gate changes nothing about it.
+func Loosened(was, is v1alpha1.ClusterSpec) []string {
+	left := Cluster{Spec: is}.ExternalGates()
+	var out []string
+	for _, g := range (Cluster{Spec: was}).ExternalGates() {
+		if !slices.ContainsFunc(left, func(h v1alpha1.RolloutGate) bool { return asStrict(h, g) }) {
+			out = append(out, g.Name)
+		}
+	}
+	return out
+}
+
+// asStrict reports whether the external gate h stops every Rollout that g
+// stops.
+func asStrict(h, g v1alpha1.RolloutGate) bool {
+	most, least := g.Threshold.Max, g.Threshold.Min
+	return h.Prometheus.Query == g.Prometheus.Query && GateInterval(h) <= GateInterval(g) &&
+		(most == nil || h.Threshold.Max != nil && *h.Threshold.Max <= *most) &&
+		(least == nil || h.Threshold.Min != nil && *h.Threshold.Min >= *least)
+}
+
 // ClustersOf returns the Clusters of an Environment in lexical order, the
 // order a promotion takes them in.
 func ClustersOf(v controlstore.View, environment string) ([]Cluster, error) {
@@ -137,9 +181,9 @@ func ClustersOf(v controlstore.View, environment string) ([]Cluster, error) {
 
 // DefinitionChange is one change to an Environment or a Cluster: its new
 // spec, or its deletion when neither spec is set. Relaxes names the gates
-// the change relaxes, such as dropping requireApproval or promotion.from or
-// moving a Cluster; one that relaxes any is flagged security and applies
-// only after approval.
+// the change relaxes, such as dropping requireApproval, promotion.from or an
+// external gate or moving a Cluster; one that relaxes any is flagged
+// security and applies only after approval.
 type DefinitionChange struct {
 	Kind        v1alpha1.Kind             `json:"kind"`
 	Name        string                    `json:"name"`
@@ -153,10 +197,12 @@ type DefinitionChange struct {
 	// authors of the change, they are the Authors of the Environment.
 	Rebuilds bool     `json:"rebuilds,omitempty"`
 	Authors  []Author `json:"authors,omitempty"`
-	// Before is the spec an applied change to an Environment replaced,
-	// nil before it applied: the commit that made the change promotes
-	// under it, never under the gates it relaxed.
-	Before *v1alpha1.EnvironmentSpec `json:"before,omitempty"`
+	// Before is the spec an applied change to an Environment replaced, and
+	// BeforeCluster that of a Cluster whose external gates it loosened, nil
+	// before it applied: the commit that made the change promotes and rolls
+	// out under them, never under the gates it relaxed.
+	Before        *v1alpha1.EnvironmentSpec `json:"before,omitempty"`
+	BeforeCluster *v1alpha1.ClusterSpec     `json:"beforeCluster,omitempty"`
 }
 
 // Definitions is how the Environments and Clusters of one kind of source

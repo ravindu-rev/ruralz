@@ -78,7 +78,8 @@ type changeView struct {
 	Environment *v1alpha1.EnvironmentSpec `json:"environment,omitempty"`
 	Cluster     *v1alpha1.ClusterSpec     `json:"cluster,omitempty"`
 	Deleted     bool                      `json:"deleted,omitempty"`
-	// Relaxes are the gates it relaxes, such as requireApproval.
+	// Relaxes are the gates it relaxes, by field, such as
+	// spec.promotion.requireApproval.
 	Relaxes []string `json:"relaxes"`
 }
 

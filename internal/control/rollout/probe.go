@@ -254,7 +254,7 @@ func (t *Term) readings(ctx context.Context, r fleet.Rollout) []Reading {
 			q = &gateProbe{}
 			p.gates[g.Name] = q
 		}
-		due := q.started.Add(interval(g))
+		due := q.started.Add(fleet.GateInterval(g))
 		switch {
 		case q.started.IsZero():
 			due = t.now

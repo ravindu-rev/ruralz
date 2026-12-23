@@ -508,6 +508,32 @@ func TestChangeThatRelaxesAGateWaits(t *testing.T) {
 	}
 }
 
+func TestLoosenedExternalGateWaits(t *testing.T) {
+	// A Cluster object that drops an external gate waits for its approval as
+	// an Environment object does that drops a promotion gate, while one that
+	// makes the gate stricter applies.
+	const spec = `{"environment":"prod","rollout":{"strategy":"canary","gates":[%s]}}`
+	gate := func(most string) string {
+		return `{"name":"errors","prometheus":{"query":"e"},"threshold":{"max":` + most + `},"interval":"30s"}`
+	}
+	r := newControlRig(t)
+	r.api.put(v1alpha1.KindEnvironment, "", "prod", `{}`, "kubectl")
+	r.api.put(v1alpha1.KindCluster, "", "prod-eu", fmt.Sprintf(spec, gate("0.5")), "kubectl")
+	r.lead()
+	r.defines("Environment/prod", "Cluster/prod-eu")
+	r.api.put(v1alpha1.KindCluster, "", "prod-eu", fmt.Sprintf(spec, gate("0.1")), "kubectl")
+	r.defines("Cluster/prod-eu")
+	r.api.put(v1alpha1.KindCluster, "", "prod-eu", fmt.Sprintf(spec, ""), "kubectl")
+	r.says(v1alpha1.KindCluster, "prod-eu", typeProgrammed, "False RolloutPending: The change relaxes a gate and awaits approval")
+	ps := r.promotions()
+	if len(ps) != 1 || ps[0].State != fleet.PromotionAwaitingApproval || !slices.Equal(ps[0].Changes[0].Relaxes, []string{"spec.rollout.gates[errors]"}) {
+		t.Fatalf("the promotions are %+v, want one of prod-eu that waits", ps)
+	}
+	r.end(ps[0], fleet.PromotionComplete)
+	r.says(v1alpha1.KindCluster, "prod-eu", typeProgrammed, "True Programmed")
+	r.still()
+}
+
 func TestChangeTakenBackIsWithdrawn(t *testing.T) {
 	// Taking a change back that waits for approval withdraws it, though the
 	// set then changes nothing.

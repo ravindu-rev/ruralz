@@ -242,13 +242,15 @@ const (
 	gateApproval = "spec.promotion.requireApproval"
 	gateFrom     = "spec.promotion.from"
 	gateCluster  = "spec.environment"
+	gateExternal = "spec.rollout.gates"
 )
 
 // relaxes names the gates c relaxes, by the field that holds each: an
 // Environment that drops requireApproval, or drops or changes
-// promotion.from, and a Cluster that moves. A deletion counts as dropping
-// what it deletes, for a Cluster when a gate depends on its Environment, so
-// deleting and declaring anew never does what one change may not.
+// promotion.from, and a Cluster that moves or loosens an external gate, which
+// is named. A deletion counts as dropping what it deletes, for a Cluster also
+// when a gate depends on its Environment, so deleting and declaring anew
+// never does what one change may not.
 func relaxes(inForce Set, c fleet.DefinitionChange) []string {
 	var out []string
 	if c.Kind == v1alpha1.KindCluster {
@@ -256,8 +258,15 @@ func relaxes(inForce Set, c fleet.DefinitionChange) []string {
 		if !ok {
 			return nil
 		}
-		if c.Cluster != nil && c.Cluster.Environment != was.Environment || c.Cluster == nil && inForce.gated(was.Environment) {
+		is := v1alpha1.ClusterSpec{}
+		if c.Cluster != nil {
+			is = *c.Cluster
+		}
+		if c.Cluster != nil && is.Environment != was.Environment || c.Cluster == nil && inForce.gated(was.Environment) {
 			out = append(out, gateCluster)
+		}
+		for _, name := range fleet.Loosened(was, is) {
+			out = append(out, gateExternal+"["+name+"]")
 		}
 		return out
 	}

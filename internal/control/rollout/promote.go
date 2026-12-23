@@ -114,17 +114,36 @@ func (t *Term) abandon(ctx context.Context, env string) (bool, error) {
 // those in force, except for the commit that relaxed them, which promotes
 // under the ones before it.
 func (t *Term) gatesOf(def fleet.Environment, s fleet.Source) fleet.Environment {
-	for _, h := range t.st.promotions.under("") {
-		if h.rec.Kind != fleet.PromotionDefinitions || h.rec.State != fleet.PromotionComplete || h.rec.Source.Change() != s.Change() {
-			continue
-		}
-		for _, c := range h.rec.Changes {
-			if c.Kind == v1alpha1.KindEnvironment && c.Name == def.Name && c.Before != nil {
-				def.Spec = *c.Before
-			}
+	for _, c := range t.approved(s) {
+		if c.Kind == v1alpha1.KindEnvironment && c.Name == def.Name && c.Before != nil {
+			def.Spec = *c.Before
 		}
 	}
 	return def
+}
+
+// settingsOf returns a Cluster with the Rollout settings a change meets:
+// those in force, except for the commit that loosened an external gate,
+// which rolls out under the ones before it.
+func (t *Term) settingsOf(cluster fleet.Cluster, s fleet.Source) fleet.Cluster {
+	for _, c := range t.approved(s) {
+		if c.Kind == v1alpha1.KindCluster && c.Name == cluster.Name && c.BeforeCluster != nil {
+			cluster.Spec.Rollout = c.BeforeCluster.Rollout
+		}
+	}
+	return cluster
+}
+
+// approved returns the definition changes of a commit that were held for an
+// approval and got it.
+func (t *Term) approved(s fleet.Source) []fleet.DefinitionChange {
+	var out []fleet.DefinitionChange
+	for _, h := range t.st.promotions.under("") {
+		if h.rec.Kind == fleet.PromotionDefinitions && h.rec.State == fleet.PromotionComplete && h.rec.Source.Change() == s.Change() {
+			out = append(out, h.rec.Changes...)
+		}
+	}
+	return out
 }
 
 // promoted returns an Environment's last complete promotion of a Revision,
@@ -440,7 +459,7 @@ func (t *Term) welcome(ctx context.Context, def fleet.Environment) (bool, error)
 
 // launch records the pending Rollout of a promotion in a Cluster.
 func (t *Term) launch(ctx context.Context, cluster fleet.Cluster, p fleet.Promotion) error {
-	r, err := t.newRollout(cluster, p.Digest, p.Source)
+	r, err := t.newRollout(t.settingsOf(cluster, p.Source), p.Digest, p.Source)
 	if err != nil {
 		return err
 	}

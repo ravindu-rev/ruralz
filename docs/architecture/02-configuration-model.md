@@ -652,7 +652,7 @@ spec:
         interval: 30s              # required
 ```
 
-`rollout.gates[]` adds external gates to the canary and batch gates: Ruralz Control runs each `prometheus.query` every `interval`, at most once in 5 s (target), against the Prometheus store its process configuration names, so Git never holds the store's credentials, and the gate holds while the value stays at most `threshold.max` or at least `threshold.min` ([Rollout plan, batches and gates](04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)).
+`rollout.gates[]` adds external gates to the canary and batch gates: Ruralz Control runs each `prometheus.query` every `interval`, at most once in 5 s (target), against the Prometheus store its process configuration names, so Git never holds the store's credentials, and the gate holds while the value stays at most `threshold.max` or at least `threshold.min` ([Rollout plan, batches and gates](04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)). Dropping or loosening a gate takes an approval ([Applying definitions](04-control-plane-and-gitops.md#applying-definitions)).
 
 All Clusters of an Environment converge on the same Revision; during a canary Rollout they briefly differ. The first Rollout of a Cluster reaches every Node at once under `canary` too, since they serve nothing yet. With `autoRollback: true` a deterministic NACK, failed gate or lagging threshold ends a Rollout in `rolled-back`; with `false` it enters `paused` (foundation pack section 8.3). In CRD form the name collides with Kubernetes clusters (OQ-configuration-model-3). Enrollment and Rollout semantics belong to [Control plane and GitOps](04-control-plane-and-gitops.md).
 

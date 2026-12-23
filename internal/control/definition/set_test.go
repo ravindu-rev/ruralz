@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
@@ -36,6 +37,19 @@ type (
 	envs     = map[string]v1alpha1.EnvironmentSpec
 	clusters = map[string]v1alpha1.ClusterSpec
 )
+
+// guarded is a Cluster of an Environment whose canary has an external gate
+// for each name, which holds up to most.
+func guarded(environment string, most float64, names ...string) v1alpha1.ClusterSpec {
+	s := v1alpha1.RolloutStrategyCanary
+	c := v1alpha1.ClusterSpec{Environment: environment, Rollout: &v1alpha1.ClusterRollout{Strategy: &s}}
+	for _, name := range names {
+		c.Rollout.Gates = append(c.Rollout.Gates, v1alpha1.RolloutGate{
+			Name: name, Prometheus: v1alpha1.PrometheusQuery{Query: name}, Threshold: v1alpha1.GateThreshold{Max: &most}, Interval: v1alpha1.Duration(time.Minute),
+		})
+	}
+	return c
+}
 
 // fleetOf is the definitions most cases start from: dev alone, staging, and
 // prod behind both gates. No Environment names its overlay.
@@ -73,7 +87,8 @@ func text(cs []fleet.DefinitionChange) string {
 
 // TestSplit names what applies at once and what waits for approval: what
 // relaxes a gate, in one change or by deleting, and what would not hold
-// without it.
+// without it. Beside fleetOf there is lab, whose Cluster has two external
+// gates.
 func TestSplit(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -103,6 +118,17 @@ func TestSplit(t *testing.T) {
 		{"a Cluster of a promotion.from deleted", func(s Set) { delete(s.Clusters, "staging-1") }, "", "-staging-1[spec.environment]"},
 		{"a Cluster no gate depends on deleted", func(s Set) { delete(s.Clusters, "dev-1") }, "-dev-1", ""},
 		{"an Environment without gates deleted", func(s Set) { delete(s.Clusters, "dev-1"); delete(s.Environments, "dev") }, "-dev-1 -dev", ""},
+		{"an external gate added", func(s Set) { s.Clusters["lab-1"] = guarded("lab", 1, "errors", "latency", "load") }, "+lab-1", ""},
+		{"external gates tightened", func(s Set) { s.Clusters["lab-1"] = guarded("lab", 0.5, "errors", "latency") }, "+lab-1", ""},
+		{"an external gate dropped", func(s Set) { s.Clusters["lab-1"] = guarded("lab", 1, "latency") }, "", "+lab-1[spec.rollout.gates[errors]]"},
+		{"external gates loosened", func(s Set) { s.Clusters["lab-1"] = guarded("lab", 2, "errors", "latency") }, "", "+lab-1[spec.rollout.gates[errors] spec.rollout.gates[latency]]"},
+		{"external gates under a strategy without a window", func(s Set) {
+			c, s1 := guarded("lab", 1, "errors", "latency"), v1alpha1.RolloutStrategyAllAtOnce
+			c.Rollout.Strategy = &s1
+			s.Clusters["lab-1"] = c
+		}, "", "+lab-1[spec.rollout.gates[errors] spec.rollout.gates[latency]]"},
+		{"a Cluster with external gates deleted", func(s Set) { delete(s.Clusters, "lab-1") }, "", "-lab-1[spec.rollout.gates[errors] spec.rollout.gates[latency]]"},
+		{"a Cluster with external gates moved and one dropped", func(s Set) { s.Clusters["lab-1"] = guarded("dev", 1, "errors") }, "", "+lab-1[spec.environment spec.rollout.gates[latency]]"},
 		{
 			"prod deleted", func(s Set) { delete(s.Clusters, "prod-1"); delete(s.Environments, "prod") }, "",
 			"-prod-1[spec.environment] -prod[spec.promotion.requireApproval spec.promotion.from]",
@@ -123,6 +149,7 @@ func TestSplit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := fleetOf()
+			s.Environments["lab"], s.Clusters["lab-1"] = env("", false), guarded("lab", 1, "errors", "latency")
 			next := with(s, tc.change)
 			if b := next.broken(); len(b) > 0 {
 				t.Fatalf("the case itself is broken: %+v", b)

@@ -111,6 +111,53 @@ func TestClusterDefaults(t *testing.T) {
 	}
 }
 
+// TestLoosened names the external gates that a changed definition no longer
+// holds a Cluster to.
+func TestLoosened(t *testing.T) {
+	gate := func(name, query string, most, least *float64, every time.Duration) v1alpha1.RolloutGate {
+		return v1alpha1.RolloutGate{
+			Name: name, Prometheus: v1alpha1.PrometheusQuery{Query: query}, Threshold: v1alpha1.GateThreshold{Max: most, Min: least}, Interval: v1alpha1.Duration(every),
+		}
+	}
+	v := func(f float64) *float64 { return &f }
+	under := func(s v1alpha1.RolloutStrategy, gates ...v1alpha1.RolloutGate) v1alpha1.ClusterSpec {
+		return v1alpha1.ClusterSpec{Environment: "prod", Rollout: &v1alpha1.ClusterRollout{Strategy: &s, Gates: gates}}
+	}
+	const canary, atOnce = v1alpha1.RolloutStrategyCanary, v1alpha1.RolloutStrategyAllAtOnce
+	errors, share := gate("errors", "e", v(0.5), nil, 30*time.Second), gate("share", "s", nil, v(0.9), 30*time.Second)
+	was := under(canary, errors, share)
+	for _, tt := range []struct {
+		name string
+		was  v1alpha1.ClusterSpec
+		is   v1alpha1.ClusterSpec
+		want []string
+	}{
+		{"nothing changed", was, was, nil},
+		{"one more gate", was, under(canary, errors, share, gate("new", "n", v(1), nil, time.Minute)), nil},
+		{"another name", was, under(canary, share, gate("failures", "e", v(0.5), nil, 30*time.Second)), nil},
+		{"a lower maximum", was, under(canary, share, gate("errors", "e", v(0.1), nil, 30*time.Second)), nil},
+		{"a higher minimum", was, under(canary, errors, gate("share", "s", nil, v(0.99), 30*time.Second)), nil},
+		{"a shorter interval", was, under(canary, share, gate("errors", "e", v(0.5), nil, 10*time.Second)), nil},
+		{"one dropped", was, under(canary, share), []string{"errors"}},
+		{"all dropped", was, under(canary), []string{"errors", "share"}},
+		{"no Rollout settings left", was, v1alpha1.ClusterSpec{Environment: "prod"}, []string{"errors", "share"}},
+		{"the Cluster deleted", was, v1alpha1.ClusterSpec{}, []string{"errors", "share"}},
+		{"a strategy that runs none", was, under(atOnce, errors, share), []string{"errors", "share"}},
+		{"another query", was, under(canary, share, gate("errors", "vector(0)", v(0.5), nil, 30*time.Second)), []string{"errors"}},
+		{"a higher maximum", was, under(canary, share, gate("errors", "e", v(0.6), nil, 30*time.Second)), []string{"errors"}},
+		{"a lower minimum", was, under(canary, errors, gate("share", "s", nil, v(0.8), 30*time.Second)), []string{"share"}},
+		{"the other bound", was, under(canary, share, gate("errors", "e", nil, v(0.5), 30*time.Second)), []string{"errors"}},
+		{"a longer interval", was, under(canary, share, gate("errors", "e", v(0.5), nil, time.Minute)), []string{"errors"}},
+		{"an interval that runs as the shortest one", under(canary, gate("errors", "e", v(1), nil, time.Second)), under(canary, gate("errors", "e", v(1), nil, MinGateInterval)), nil},
+		{"gates that never ran", under(atOnce, errors, share), under(atOnce), nil},
+		{"gates that run from now on", under(atOnce, errors), under(canary, errors), nil},
+	} {
+		if got := Loosened(tt.was, tt.is); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: Loosened = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestEnvironmentPromotion(t *testing.T) {
 	yes, no := true, false
 	cases := []struct {

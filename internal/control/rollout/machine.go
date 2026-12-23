@@ -924,7 +924,7 @@ func (m *machine) judge(b int, s share) bool {
 		if ok && v.Error == "" && !v.At.Before(end) {
 			continue
 		}
-		deadline := end.Add(max(valueWait, 3*interval(g)))
+		deadline := end.Add(max(valueWait, 3*fleet.GateInterval(g)))
 		if m.in.Now.Before(deadline) {
 			m.wake(deadline)
 			m.wait("", "external gate %s has no value yet", g.Name)
@@ -1217,13 +1217,3 @@ func compare(a, b string) int {
 		return 0
 	}
 }
-
-// interval returns how often an external gate's query runs: its interval,
-// at least MinInterval.
-func interval(g v1alpha1.RolloutGate) time.Duration {
-	return max(MinInterval, time.Duration(g.Interval))
-}
-
-// MinInterval is the shortest interval of an external gate (target): a
-// shorter one runs as this.
-const MinInterval = 5 * time.Second
