@@ -547,7 +547,7 @@ A restored Control Store may be older than what Nodes run, and one rebuilt from 
 | Most Nodes run | Ruralz Control |
 |---|---|
 | The Revision of the Cluster's last `complete` Rollout, or none | Signs its assignment and promotion for the current `storeEpoch`, an empty `Delta` for each Node that runs it |
-| Another recorded Revision | Records it as a `complete` Rollout, adopted, and assigns and promotes it the same way; a pending Rollout then reverts to it |
+| Another recorded Revision | Records it as a `complete` Rollout, adopted, with the Nodes a plan would have now as its count, and assigns and promotes it the same way; a pending Rollout then reverts to it |
 | A Revision that is not recorded | Assigns nothing, so each Node keeps what it runs, until the Revision is recorded or another Rollout starts |
 
 No Rollout starts in a Cluster before this is settled. A Rollout that the backup holds as `canary` or `progressing` goes on with its plan, and one an `operator` paused during the hold delivers nothing until it is resumed or rolled back. A Node whose identity the restore refuses counts as gone, since it returns under another `node.id`.

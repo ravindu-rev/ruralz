@@ -574,8 +574,35 @@ func TestRestoreWaitsForReconnectingNodes(t *testing.T) {
 		}
 	})
 	w.pass(2 * time.Minute)
-	if r := w.last("eu"); r.Digest != b || r.Previous != a || r.NodeCount != 7 || w.promotedDigest("eu") != b {
+	if r := w.last("eu"); r.Digest != b || r.Previous != a || r.NodeCount != 10 || w.promotedDigest("eu") != b {
 		t.Errorf("the Cluster did not adopt what most of its Nodes run: %+v\n%s", r, w.describe())
+	}
+}
+
+// TestAdoptedRolloutCountsEveryNode holds the first Rollout after a restore
+// against every Node of the Cluster, also those that ran another Revision
+// than the adopted one.
+func TestAdoptedRolloutCountsEveryNode(t *testing.T) {
+	w, _ := servedWorld(t, 10, baked(60, 2*time.Minute))
+	old := w.backup()
+	b := w.build("prod", commit("b"), "content b")
+	w.until("a canary on six Nodes", time.Minute, func() bool { return w.running("eu", b) == 6 })
+	w.restore(old, true)
+	w.confirm()
+	w.until("the adopted Revision on every Node", 10*time.Minute, func() bool { return w.is("eu", b, fleet.RolloutComplete)() && w.running("eu", b) == 10 })
+	c := w.build("prod", commit("c"), "content c")
+	w.until("canary", time.Minute, w.is("eu", c, fleet.RolloutCanary))
+	back := w.now().Add(20 * time.Minute)
+	for _, n := range w.of("eu")[4:] {
+		n.drop(back)
+	}
+	w.until("paused", 10*time.Minute, w.is("eu", c, fleet.RolloutPaused))
+	if r := w.last("eu"); !r.Short || !strings.Contains(r.Reason, "4 Nodes are connected, fewer than half of the 10 the Cluster had") {
+		t.Errorf("the pause is %+v", r)
+	}
+	w.until("complete", time.Hour, w.is("eu", c, fleet.RolloutComplete))
+	if n := w.running("eu", c); n != 10 {
+		t.Errorf("%d of 10 Nodes run the change", n)
 	}
 }
 

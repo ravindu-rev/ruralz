@@ -186,7 +186,8 @@ func (t *Term) adopt(ctx context.Context, cluster string, last *fleet.Rollout) (
 	if last != nil {
 		known = last.Digest
 	}
-	run, on := fleet.MostRun(statuses(t.nodesOf(cluster)), known)
+	nodes := t.nodesOf(cluster)
+	run, on := fleet.MostRun(statuses(nodes), known)
 	if on == 0 || run == known {
 		return last == nil, nil
 	}
@@ -210,8 +211,10 @@ func (t *Term) adopt(ctx context.Context, cluster string, last *fleet.Rollout) (
 	r := fleet.Rollout{
 		ID: id, Cluster: cluster, Environment: env, Digest: run, Previous: known, Source: meta.Source,
 		State: fleet.RolloutComplete, Strategy: def.rec.Strategy(), Spec: def.rec.Spec.Rollout, At: t.now, UpdatedAt: t.now,
-		Seq: seq, FirstSeq: seq, NodeCount: uint32(on), //nolint:gosec // G115: a count of Nodes.
-		Reason: "adopted: its Nodes ran it already",
+		Seq: seq, FirstSeq: seq, Reason: "adopted: its Nodes ran it already",
+		// No Node counts yet after a restore: those a plan made now would
+		// have stand in, whichever Revision each of them runs.
+		NodeCount: uint32(len(Members(nodes, nil))), //nolint:gosec // G115: a count of Nodes.
 	}
 	c := t.change()
 	c.put(fleet.BucketRollouts, fleet.Key(cluster, id), r, 0)
