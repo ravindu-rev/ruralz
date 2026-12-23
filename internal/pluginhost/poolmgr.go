@@ -41,18 +41,9 @@ type poolSpec struct {
 func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	key := poolKey{digest: s.digest.digest, config: configHash(s.conf.input), pages: s.pages, timeout: s.timeout}
 	e.mu.Lock()
-	if p, ok := e.pools[key]; ok {
-		p.mu.Lock()
-		closed := p.closed
-		if !closed {
-			p.refs++
-			p.hold(s.binding)
-		}
-		p.mu.Unlock()
-		if !closed {
-			e.mu.Unlock()
-			return p, nil
-		}
+	if p, ok := e.pools[key]; ok && p.join(s.binding) {
+		e.mu.Unlock()
+		return p, nil
 	}
 	newCode := int64(0)
 	if !s.digest.counted {
@@ -92,6 +83,13 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 		return nil, warmError(s.policy, err)
 	}
 	e.mu.Lock()
+	if made, ok := e.pools[key]; ok && made.join(s.binding) {
+		e.mu.Unlock()
+		// A Build beside this one made the pool of the same key first.
+		p.closeInstances(ctx)
+		e.letGo(ctx, p)
+		return made, nil
+	}
 	e.pools[key] = p
 	e.mu.Unlock()
 	e.checkMemLimit()
@@ -104,6 +102,19 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 		prev.trim(ctx)
 	}
 	return p, nil
+}
+
+// join adds a Filter with binding b to the pool; false when it closed.
+// Callers hold e.mu.
+func (p *pool) join(b *binding) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	p.refs++
+	p.hold(b)
+	return true
 }
 
 // peakBusy returns the pool's 1-minute peaks.

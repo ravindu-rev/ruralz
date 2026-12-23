@@ -505,6 +505,53 @@ func TestStopBeforeTheFiltersClose(t *testing.T) {
 	}
 }
 
+// TestParallelBuildsShareAPool: Policies of equal digest, config and limits
+// share one pool though they are built at the same time, as the Filters of a
+// snapshot are.
+func TestParallelBuildsShareAPool(t *testing.T) {
+	gate, building := make(compileGate), make(chan struct{}, 4)
+	h := newHarnessWith(t, func(o *Options) {
+		o.compileIn = gate.compile
+		// A Build measures before its compile, once it found no pool.
+		o.Measure = func() (int64, bool) { building <- struct{}{}; return 0, true }
+	})
+	p := headersPlugin(continueGuest())
+	p.name = "p"
+	built := make(chan *Filter)
+	for _, policy := range []string{"one", "two"} {
+		p.policy = policy
+		b := h.bundleOf(p)
+		go func() {
+			f, err := h.build(b, policy, buildOpts{})
+			if err != nil {
+				t.Error(err)
+			}
+			built <- f
+		}()
+	}
+	<-building
+	<-building
+	for range 2 {
+		close((<-gate).open)
+	}
+	one, two := <-built, <-built
+	if one == nil || two == nil {
+		t.FailNow()
+	}
+	if one.pool != two.pool || len(h.e.pools) != 1 {
+		t.Errorf("the Filters share a pool: %v, among %d pools, want one", one.pool == two.pool, len(h.e.pools))
+	}
+	for i, f := range []*Filter{one, two} {
+		if r := handle(f, phase.OnRequestHeaders, exchange(nil)); r.Outcome != filter.Continue {
+			t.Errorf("Handle of Filter %d = %+v, want Continue", i, r)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.waitNothingLeft()
+}
+
 // TestUnavailableArtifact: a fetch failure fails the Build with
 // RZ-CFG-028; without a source it is transient.
 func TestUnavailableArtifact(t *testing.T) {
