@@ -6,7 +6,7 @@
 # (docs/engineering/04-release-versioning-and-compatibility.md, "Release
 # artifacts" and "Packaging and audit"), one final stage each: released
 # linux binaries on an empty base, with only the CA bundle taken from a
-# digest-pinned golang:1.27.2-bookworm stage
+# digest-pinned golang:1.27.4-bookworm stage
 # (docs/engineering/01-tech-stack-and-libraries.md, "Static builds" and
 # "CI tooling"), whose literal FROM line Dependabot's docker updates move.
 # `make release-dry-run` builds both from the repository root once it has
@@ -52,7 +52,7 @@
 
 # The CA bundle, its notice, LICENSE, the directories and the data directory
 # are the same on every platform, so this stage runs on the build platform.
-FROM --platform=$BUILDPLATFORM golang:1.27.2-bookworm@sha256:5cf287a799e6b94384bad13d16b14904c531f51ba65792237e122ce42b392f61 AS certs
+FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS certs
 ARG TARGETARCH
 COPY dist/notices/ruralzd_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /work/notices/ruralzd
 COPY dist/notices/ruralz-control_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /work/notices/ruralz-control
