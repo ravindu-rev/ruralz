@@ -239,15 +239,28 @@ func (p *pool) release(ctx context.Context, inst *instance) {
 	p.mu.Lock()
 	p.busy--
 	p.computing--
-	closed := p.closed
 	p.mu.Unlock()
 	p.compute <- struct{}{}
-	if closed || inst.calls >= recycleAfter {
+	if inst.calls >= recycleAfter {
 		p.destroy(ctx, inst)
 		p.wake()
 		return
 	}
-	p.idle <- inst
+	p.rest(ctx, inst)
+}
+
+// rest makes inst idle, or destroys it in a pool that closed: closing takes
+// the mutex first, so it finds every instance that came to rest before.
+func (p *pool) rest(ctx context.Context, inst *instance) {
+	p.mu.Lock()
+	closed := p.closed
+	if !closed {
+		p.idle <- inst // never blocks: it takes the pool's N instances
+	}
+	p.mu.Unlock()
+	if closed {
+		p.destroy(ctx, inst)
+	}
 }
 
 // discard destroys an instance after a fault or a call the request
@@ -375,16 +388,11 @@ func (p *pool) fill(ctx context.Context) {
 		p.capRefused = false
 		wasFailed := p.configFailed
 		p.configFailed = false
-		closed := p.closed
 		p.mu.Unlock()
 		if wasFailed {
 			p.e.poolHealthChanged()
 		}
-		if closed {
-			p.destroy(ctx, inst)
-			return
-		}
-		p.idle <- inst
+		p.rest(ctx, inst)
 	}
 }
 

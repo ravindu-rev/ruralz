@@ -552,6 +552,35 @@ func TestParallelBuildsShareAPool(t *testing.T) {
 	h.waitNothingLeft()
 }
 
+// TestInstanceComesBackToAClosingPool: an instance whose call ends while its
+// pool closes is destroyed, so its memory is no longer reserved.
+func TestInstanceComesBackToAClosingPool(t *testing.T) {
+	h := newHarness(t)
+	f := h.one(headersPlugin(continueGuest()), buildOpts{})
+	p := f.pool
+	inst, err := p.acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.compute <- struct{}{} // The release waits for a free place, past its accounting.
+	released := make(chan struct{})
+	go func() {
+		p.release(context.Background(), inst)
+		close(released)
+	}()
+	eventually(t, "the call is over", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.busy == 0
+	})
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-p.compute
+	<-released
+	h.waitNothingLeft()
+}
+
 // TestUnavailableArtifact: a fetch failure fails the Build with
 // RZ-CFG-028; without a source it is transient.
 func TestUnavailableArtifact(t *testing.T) {
