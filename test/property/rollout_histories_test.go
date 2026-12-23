@@ -29,9 +29,9 @@ func rolloutHistories() []rolloutHistory {
 	return []rolloutHistory{
 		// Every arrow of the state table, one reason at least for each.
 		{
-			name: "a first change completes under canary", nodes: twenty,
-			script: s.build(kindSound).wait(10 * time.Minute),
-			makes:  []arrow{{noRollout, pending}, {pending, canary}, {canary, progressing}, {progressing, complete}},
+			name: "a first change completes at once and the next under canary", nodes: twenty,
+			script: s.build(kindSound).wait(5 * time.Minute).build(kindSound).wait(10 * time.Minute),
+			makes:  []arrow{{noRollout, pending}, {pending, progressing}, {progressing, complete}, {pending, canary}, {canary, progressing}},
 		},
 		{
 			name: "a change completes all at once", nodes: four, setup: setupAllAtOnce,
@@ -74,14 +74,14 @@ func rolloutHistories() []rolloutHistory {
 			makes:  []arrow{{progressing, rolledBack}},
 		},
 		{
-			name: "a first change fails after its canary set activated it", nodes: twenty,
-			script: s.build(kindErring).wait(10 * time.Minute),
-			makes:  []arrow{{canary, failed}},
+			name: "a first change fails after some Nodes activated it", nodes: twenty,
+			script: s.one(moodSilent).one(moodSilent).one(moodSilent).build(kindSound).wait(15 * time.Minute),
+			makes:  []arrow{{progressing, failed}},
 		},
 		{
 			name: "a first change that nobody activated ends rolled-back", nodes: twenty,
 			script: s.build(kindBroken).wait(10 * time.Minute),
-			makes:  []arrow{{canary, rolledBack}},
+			makes:  []arrow{{progressing, rolledBack}},
 		},
 		{
 			name: "a canary's revert is not acknowledged", nodes: twenty, setup: setupServed | setupHalf,
@@ -278,8 +278,8 @@ func rolloutHistories() []rolloutHistory {
 		},
 		{
 			name: "a first change that failed is built again", nodes: twenty,
-			script: s.build(kindErring).wait(10 * time.Minute).every(moodSilent).build(kindAgain).wait(30 * time.Minute),
-			makes:  []arrow{{canary, failed}},
+			script: s.one(moodSilent).one(moodSilent).one(moodSilent).build(kindSound).wait(15 * time.Minute).every(moodSilent).build(kindAgain).wait(30 * time.Minute),
+			makes:  []arrow{{progressing, failed}, {canary, failed}},
 		},
 		{
 			name: "a stopped promotion is retried", nodes: twenty, setup: setupServed,

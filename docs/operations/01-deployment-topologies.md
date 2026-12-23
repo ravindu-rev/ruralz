@@ -536,7 +536,7 @@ This order brings up T3, T4, T5 and T10; later Nodes repeat steps 6 to 8.
 5. **Environments and Clusters.** Commit `control/environments.yaml` and `control/clusters.yaml`; one Revision per Environment is signed.
 6. **Enrollment token.** A `security-admin` runs `ruralz node token --cluster prod-eu-west`: one-time, valid 1 hour (target), pinning the 8091 server CA and trust root. T4 pods need none: each enrolls with its projected service account token, pinned by the bootstrap Job's fingerprint ConfigMap ([Enrollment per topology](#enrollment-per-topology)).
 7. **Node start.** Started with `RURALZ_CONFIG=ruralz-control://HOST:8091` and `RURALZ_ENROLLMENT_TOKEN_FILE` naming the step 6 token ([Node process configuration](../architecture/04-control-plane-and-gitops.md#node-process-configuration)), the Node generates a key pair and calls `Enroll` on 8091.
-8. **First delivery.** It persists its identity, opens the Control Stream, activates its Cluster's Snapshot and ACKs; `/readyz` returns 200.
+8. **First delivery.** It persists its identity, opens the Control Stream, activates its Cluster's Snapshot and ACKs; `/readyz` returns 200. A Cluster's first Revision reaches all of its Nodes at once, whatever `Cluster.spec.rollout` says.
 
 *Figure 7: Control-mode bootstrap order.*
 

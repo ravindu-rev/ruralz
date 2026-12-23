@@ -4009,6 +4009,7 @@ components:
         state:
           $ref: "#/components/schemas/RolloutState"
         strategy:
+          description: The strategy it follows, all-at-once for the first one of a Cluster.
           $ref: "#/components/schemas/RolloutStrategy"
         at:
           type: string

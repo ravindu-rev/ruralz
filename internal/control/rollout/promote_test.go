@@ -433,18 +433,21 @@ func TestNewerChangeWaitsForTheRunningPromotion(t *testing.T) {
 		w.cluster(c, "prod", baked(50, 2*time.Minute))
 		w.join(c, 4)
 	}
+	first := w.build("prod", commit("first"), "content first") // at once: they serve nothing yet
+	w.until("the first one complete", time.Minute, w.is("eu", first, fleet.RolloutComplete))
+	w.until("its promotion complete", time.Minute, w.moved("prod", fleet.PromotionComplete))
 	a := w.build("prod", commit("a"), "content a")
 	w.until("canary", time.Minute, w.is("ap", a, fleet.RolloutCanary))
 	w.build("prod", commit("b"), "content b")
 	c := w.build("prod", commit("c"), "content c")
 	w.pass(30 * time.Second)
 	ps := w.promotions("prod")
-	if len(ps) != 2 || ps[0].State != fleet.PromotionRunning || ps[1].State != fleet.PromotionQueued || ps[1].Digest != c {
+	if len(ps) != 3 || ps[1].State != fleet.PromotionRunning || ps[2].State != fleet.PromotionQueued || ps[2].Digest != c {
 		t.Fatalf("the promotions are %+v", ps)
 	}
 	w.until("complete in the last Cluster", 20*time.Minute, w.is("eu", a, fleet.RolloutComplete))
 	w.until("the newer one complete", 20*time.Minute, w.is("eu", c, fleet.RolloutComplete))
-	if ra, re := w.rollouts("ap"), w.rollouts("eu"); len(ra) != 2 || len(re) != 2 || re[1].Digest != a {
+	if ra, re := w.rollouts("ap"), w.rollouts("eu"); len(ra) != 3 || len(re) != 3 || re[1].Digest != a {
 		t.Errorf("the Clusters ran %d and %d Rollouts, want both changes in both", len(ra), len(re))
 	}
 }

@@ -45,8 +45,10 @@ type Rollout struct {
 	// one was started by an operator.
 	Promotion string `json:"promotion,omitempty"`
 	// Source is the change the Revision came from.
-	Source   Source                   `json:"source"`
-	State    RolloutState             `json:"state"`
+	Source Source       `json:"source"`
+	State  RolloutState `json:"state"`
+	// Strategy is that of the Cluster when the Rollout was recorded, and
+	// all-at-once from its first batch on when the Cluster served nothing.
 	Strategy v1alpha1.RolloutStrategy `json:"strategy"`
 	// StartedBy is the operator who started it, empty for a promotion's.
 	StartedBy string    `json:"startedBy,omitempty"`

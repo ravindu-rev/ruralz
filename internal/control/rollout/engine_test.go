@@ -73,19 +73,46 @@ func TestFirstRollout(t *testing.T) {
 	}
 }
 
+// TestFirstRolloutOfACanaryCluster delivers the first Revision to every Node
+// that enrolled before it, in any strategy: they serve nothing, and wait for
+// no gate that asks for requests. The next Revision has its canary.
+func TestFirstRolloutOfACanaryCluster(t *testing.T) {
+	w := newWorld(t)
+	w.environment("prod", nil)
+	w.cluster("eu", "prod", baked(10, 15*time.Minute))
+	for _, n := range w.join("eu", 40) {
+		n.rps = 0
+	}
+	w.pass(time.Minute)
+	a := w.build("prod", commit("a"), "content a")
+	w.until("complete", time.Minute, w.is("eu", a, fleet.RolloutComplete))
+	if r := w.last("eu"); r.Strategy != v1alpha1.RolloutStrategyAllAtOnce || r.Members != 40 || len(r.Gates) != 0 || w.running("eu", a) != 40 {
+		t.Errorf("%d of 40 Nodes run the first Revision after %+v", w.running("eu", a), r)
+	}
+	b := w.build("prod", commit("b"), "content b")
+	w.until("canary", time.Minute, w.is("eu", b, fleet.RolloutCanary))
+	w.pass(time.Minute)
+	if r := w.last("eu"); r.Strategy != v1alpha1.RolloutStrategyCanary || w.running("eu", b) != 4 {
+		t.Errorf("%d of 40 Nodes run the second Revision in %+v, want its canary set of 4", w.running("eu", b), r)
+	}
+}
+
 // TestRolloutAfterAFailedFirst: a Cluster whose first Rollout failed serves
-// nothing, so the Nodes which that one did not reach are not late: they are
-// members of the next, whose canary set is its share of them all.
+// its Revision where a Node took it, so the next one has its canary. The
+// Nodes that refused it have nothing to acknowledge before that one: they
+// are not late, but members, and the canary set is its share of them all.
 func TestRolloutAfterAFailedFirst(t *testing.T) {
 	w := newWorld(t)
 	w.environment("prod", nil)
 	w.cluster("eu", "prod", baked(10, time.Minute))
 	w.join("eu", 40)
 	a := w.build("prod", commit("a"), "content a")
-	w.all(a, fault{errors: 500})
+	for _, n := range w.of("eu")[:6] {
+		n.on[a] = fault{nack: "RZ-CFG-026"}
+	}
 	w.until("failed", time.Hour, w.is("eu", a, fleet.RolloutFailed))
-	if n := w.running("eu", a); n != 4 {
-		t.Fatalf("%d Nodes run the Revision that failed, want its canary set of 4", n)
+	if n := w.running("eu", a); n != 34 {
+		t.Fatalf("%d Nodes run the Revision that failed, want those that did not refuse it, 34", n)
 	}
 	b := w.build("prod", commit("b"), "content b")
 	w.until("in canary", time.Minute, w.is("eu", b, fleet.RolloutCanary))

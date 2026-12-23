@@ -144,6 +144,28 @@ func (c *cluster) publish(t *testing.T, message string, files map[string]string)
 	return c.built(t, commit)
 }
 
+// declare publishes the Cluster's definition and no Revision: its Environment
+// lacks the variables the Bundle asks for, so it does not build yet.
+func (c *cluster) declare(t *testing.T) {
+	t.Helper()
+	variables := c.variables
+	c.variables = nil
+	path, content := c.definition()
+	c.variables = variables
+	c.d.commit(t, map[string]string{path: content}, "Declare "+c.name)
+	c.d.announce(t)
+	type defined struct {
+		Name string `json:"name"`
+	}
+	c.d.clk.until(t, "the Cluster "+c.name+" to be defined", 0, func() bool {
+		var v struct {
+			Clusters []defined `json:"clusters"`
+		}
+		c.d.staff.ops.call(t, http.MethodGet, "/api/v1/clusters", nil, &v)
+		return slices.Contains(v.Clusters, defined{c.name})
+	})
+}
+
 // release publishes a Revision whose answers name it as release.
 func (c *cluster) release(t *testing.T, release string) string {
 	t.Helper()
@@ -183,6 +205,7 @@ type rolloutView struct {
 	Previous   string    `json:"previous"`
 	StartedBy  string    `json:"startedBy"`
 	State      string    `json:"state"`
+	Strategy   string    `json:"strategy"`
 	StartedAt  time.Time `json:"startedAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 	Nodes      int       `json:"nodes"`

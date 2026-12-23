@@ -320,6 +320,9 @@ func (m *machine) pending() {
 		m.wait(CodeSkew, "%s", why)
 		return
 	}
+	if m.first() {
+		m.r.Strategy = v1alpha1.RolloutStrategyAllAtOnce
+	}
 	m.replace(NewPlan(m.r, members))
 	m.r.State = fleet.RolloutProgressing
 	if m.r.Strategy == v1alpha1.RolloutStrategyCanary {
@@ -327,6 +330,15 @@ func (m *machine) pending() {
 	}
 	m.r.StartedAt = m.in.Now.UTC()
 	m.dispatch()
+}
+
+// first reports whether the Cluster serves nothing yet: no Rollout completed
+// there and no Node runs a Revision. A canary protects nothing then, and
+// keeps the other Nodes from their first Revision until its gate passed,
+// which it does not where nobody sends requests to a Cluster that is not
+// ready.
+func (m *machine) first() bool {
+	return m.r.Previous.IsZero() && !slices.ContainsFunc(m.in.Nodes, func(n Node) bool { return acknowledged(&n) })
 }
 
 // tooFew reports whether n members number below half the Cluster's Node

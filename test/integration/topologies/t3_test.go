@@ -93,10 +93,6 @@ func TestT3(t *testing.T) {
 				"control/clusters.yaml":     cluster(euWest, prod, withCanary),
 			})
 			first = d.revision(t, prod, commit)
-			// A Cluster without a Node completes a Rollout at once, so its
-			// Nodes start with the Revision: one of a canary, whose gate
-			// asks for requests, would keep it from the others.
-			d.reaches(t, brisk, euWest, first, complete)
 		})
 		step(t, "6 and 7 Enrollment token and Node start", func(t *testing.T) {
 			for range 3 {

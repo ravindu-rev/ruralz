@@ -258,6 +258,9 @@ func (w *rolloutWatch) caused(a arrow, was, r fleet.Rollout, s *rolloutStory) {
 	)
 	switch a {
 	case arrow{pending, canary}, arrow{pending, progressing}:
+		if w.servesNothing(r.Cluster) {
+			s.spec.canary = false // a canary protects nothing there
+		}
 		if s.spec.canary != (a.to == canary) {
 			w.fail("rollout %s goes to %s under the strategy canary: %v", r.ID, a.to, s.spec.canary)
 		}
@@ -286,6 +289,20 @@ func (w *rolloutWatch) caused(a arrow, was, r fleet.Rollout, s *rolloutStory) {
 		w.gated(r, s)
 		w.acknowledged(r, s)
 	}
+}
+
+// servesNothing reports whether no Rollout completed in a Cluster and none
+// of its Nodes runs a Revision, so its next Rollout is its first.
+func (w *rolloutWatch) servesNothing(cluster string) bool {
+	if _, ok := w.complete[cluster]; ok {
+		return false
+	}
+	for _, n := range w.env.live.Nodes(cluster) {
+		if !n.ActiveDigest.IsZero() || n.Acked.Seq != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // members returns the members a plan of a Cluster made now has: its

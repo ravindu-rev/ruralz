@@ -1478,30 +1478,60 @@ func TestFirstRolloutHasNothingToRevertTo(t *testing.T) {
 	})
 }
 
-// TestFirstRolloutUnderCanary: in a Cluster's first Rollout nobody but the
-// canary set acknowledged any Revision, which makes no other Node late: the
-// Cluster is not short of Nodes, and a plan made again has them all.
+// TestFirstRolloutUnderCanary: a canary protects nothing in a Cluster that
+// serves nothing, so its first Rollout reaches every Node at once and no gate
+// holds it. A Cluster that serves something keeps its canary: one with a
+// previous Revision, and one whose Nodes run a Revision that completed no
+// Rollout there.
 func TestFirstRolloutUnderCanary(t *testing.T) {
-	first := func(t *testing.T) *scene {
+	// first is a Cluster without a Revision under a canary with an external
+	// gate, whose first runs Nodes run one that completed no Rollout.
+	first := func(t *testing.T, runs int) *scene {
 		s := newScene(t, 40)
-		s.in.Rollout.Previous, s.in.Rollout.Baseline = controlstore.Digest{}, fleet.Baseline{}
+		s.in.Rollout.Previous, s.in.Rollout.Baseline, s.in.Rollout.Spec = controlstore.Digest{}, fleet.Baseline{}, gated(15*time.Minute, time.Minute, "latency")
+		s.in.Unserved = map[string]bool{}
 		for i := range s.in.Nodes {
 			n := &s.in.Nodes[i]
-			n.ActiveDigest, n.Acked = controlstore.Digest{}, fleet.AssignmentRef{}
+			if n.ActiveDigest, n.Acked = digest("x"), (fleet.AssignmentRef{}); i >= runs {
+				n.ActiveDigest, s.in.Unserved[n.NodeID] = controlstore.Digest{}, true
+			}
 		}
-		s.canary(healthy())
 		return s
 	}
-	t.Run("its gates go on once the canary set acknowledged", func(t *testing.T) {
-		s := first(t)
-		s.pass(15 * time.Minute)
+	t.Run("reaches every Node at once", func(t *testing.T) {
+		s := first(t, 0)
+		s.step()
 		s.is(fleet.RolloutProgressing)
-		if s.in.Rollout.Dispatched != 2 {
-			t.Errorf("%d batches are dispatched, want the second one", s.in.Rollout.Dispatched)
+		if r := s.in.Rollout; r.Strategy != v1alpha1.RolloutStrategyAllAtOnce || r.Members != 40 || r.Batches != 1 || r.Dispatched != 1 {
+			t.Errorf("the first Rollout is %+v, want one batch of every Node", r)
+		}
+		s.ack(names(40)...)
+		s.step()
+		s.is(fleet.RolloutComplete)
+		if want := []fleet.RolloutState{fleet.RolloutPending, fleet.RolloutProgressing, fleet.RolloutComplete}; !slices.Equal(s.states, want) || len(s.in.Rollout.Gates) != 0 {
+			t.Errorf("states = %v past the gates %+v, want %v and none", s.states, s.in.Rollout.Gates, want)
+		}
+	})
+	t.Run("a Cluster with a previous Revision keeps its canary", func(t *testing.T) {
+		s := first(t, 0)
+		s.in.Rollout.Previous = digest("a")
+		s.step()
+		s.is(fleet.RolloutCanary)
+		if r := s.in.Rollout; r.Strategy != v1alpha1.RolloutStrategyCanary || len(s.batch(0)) != 4 {
+			t.Errorf("the canary set of %s has %d Nodes, want 4", r.Strategy, len(s.batch(0)))
+		}
+	})
+	t.Run("a Node that runs a Revision keeps the canary", func(t *testing.T) {
+		s := first(t, 1)
+		s.step()
+		s.is(fleet.RolloutCanary)
+		if r := s.in.Rollout; r.Members != 40 || len(s.batch(0)) != 4 {
+			t.Errorf("the canary set is %d of %d Nodes, want 4 of 40", len(s.batch(0)), r.Members)
 		}
 	})
 	t.Run("a plan made again keeps the Nodes that acknowledged nothing", func(t *testing.T) {
-		s := first(t)
+		s := first(t, 1)
+		s.canary(healthy())
 		rest := slices.DeleteFunc(names(40), func(id string) bool { return slices.Contains(s.batch(0), id) })
 		for _, id := range rest[:25] {
 			s.node(id).Connected = false

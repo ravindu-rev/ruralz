@@ -456,6 +456,7 @@ After an emergency removal the key that is left signs at once, and after a new `
 |---|---|
 | Members | Connected Nodes without those that drain or are late. A Node is late while the Cluster serves it a Revision and it has yet to ACK its first one. It is not late when no Node ACKed any, or when none is served to it, as before the Cluster's first Rollout completed or while a quarantine keeps the Revision from it. Once the plan dispatched, its connected Nodes stay members. ACKs commit as bitmaps every 250 ms (target) |
 | `all-at-once` | One batch, no gate window; it fails too when Nodes lag and none ACKed |
+| First Rollout | `all-at-once` whatever `strategy` says, as its record then reads: while no Rollout completed in the Cluster and no Node there runs a Revision, a canary protects nothing, and no request reaches its Nodes for a gate to count |
 | Canary set | `canary.percent` of members rounded up, at least one, by stable hash of `node.id` and Rollout ID |
 | Canary gate | For `canary.bake`: no deterministic NACK, every canary Node ACKed and ready, 5xx ratio at most 1 percentage point above baseline (target) |
 | Batches | 25%, 25%, then 50% of the rest (target); under `canary`, each gated for max(30 s, 3 × `heartbeatInterval`) (target) |

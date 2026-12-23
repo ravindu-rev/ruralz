@@ -328,12 +328,12 @@ func (n *node) rolloutOf(d controlstore.Digest) fleet.Rollout {
 }
 
 // TestRolloutsReachNodes: a build rolls out over the Control Stream to a
-// Cluster of living Nodes. One outside the canary set gets nothing before
-// its batch, however often it reconnects; every Node then runs the Revision
-// and keeps it as its Last-Known-Good. A canary that answers with errors
-// goes back to the previous Revision before another Node runs the new one,
-// and a Node that refuses a Revision whose NACK does not reproduce is
-// quarantined alone.
+// Cluster of living Nodes. The first one reaches them all at once. After it,
+// one outside the canary set gets nothing before its batch, however often it
+// reconnects; every Node then runs the Revision and keeps it as its
+// Last-Known-Good. A canary that answers with errors goes back to the
+// previous Revision before another Node runs the new one, and a Node that
+// refuses a Revision whose NACK does not reproduce is quarantined alone.
 func TestRolloutsReachNodes(t *testing.T) {
 	h := newHarness(t)
 	n := h.trustedServe("")
@@ -384,38 +384,41 @@ func TestRolloutsReachNodes(t *testing.T) {
 	running := func(d controlstore.Digest) []*player {
 		return slices.DeleteFunc(slices.Clone(nodes), func(p *player) bool { active, _, _, _ := p.runs(); return active != d })
 	}
-	// complete rolls a Revision out to every Node, the canary set first, and
-	// waits until each keeps it as its Last-Known-Good.
-	complete := func(d controlstore.Digest, during func(canary *player)) {
+	// complete waits until every Node keeps a Revision as its
+	// Last-Known-Good, once its Rollout completed.
+	complete := func(d controlstore.Digest) fleet.Rollout {
 		t.Helper()
-		until("the canary Node to run the Revision", d, func(r fleet.Rollout) bool { return r.State == fleet.RolloutCanary && len(running(d)) == 1 })
-		during(running(d)[0])
-		if r := until("the Rollout to end", d, ended); r.State != fleet.RolloutComplete {
+		r := until("the Rollout to end", d, ended)
+		if r.State != fleet.RolloutComplete {
 			t.Fatalf("the Rollout is %s: %s", r.State, r.Reason)
 		}
 		until("every Node to keep it", d, func(fleet.Rollout) bool {
 			return !slices.ContainsFunc(nodes, func(p *player) bool { _, lkg, _, _ := p.runs(); return lkg != d })
 		})
+		return r
 	}
 
 	first := n.buildShop(80)
-	complete(first, func(*player) {})
+	if r := complete(first); r.Batches != 1 || r.Members != len(nodes) || r.Strategy != v1alpha1.RolloutStrategyAllAtOnce || len(r.Gates) != 0 {
+		t.Errorf("the first Rollout is %+v, want one batch of every Node, which served nothing before", r)
+	}
 	second := n.buildShop(81)
-	complete(second, func(canary *player) {
-		for _, p := range nodes {
-			for range 2 {
-				if p == canary {
-					break
-				}
-				_, _, _, before := p.runs()
-				p.drop()
-				until("the Node to come back", second, func(fleet.Rollout) bool { _, _, _, now := p.runs(); return now > before })
+	until("the canary Node to run the Revision", second, func(r fleet.Rollout) bool { return r.State == fleet.RolloutCanary && len(running(second)) == 1 })
+	canaryNode := running(second)[0]
+	for _, p := range nodes {
+		for range 2 {
+			if p == canaryNode {
+				break
 			}
+			_, _, _, before := p.runs()
+			p.drop()
+			until("the Node to come back", second, func(fleet.Rollout) bool { _, _, _, now := p.runs(); return now > before })
 		}
-		if r := n.rolloutOf(second); r.State != fleet.RolloutCanary || len(running(second)) != 1 {
-			t.Errorf("after the reconnects the Rollout is %s and %d Nodes run its Revision, want the canary Node alone", r.State, len(running(second)))
-		}
-	})
+	}
+	if r := n.rolloutOf(second); r.State != fleet.RolloutCanary || len(running(second)) != 1 {
+		t.Errorf("after the reconnects the Rollout is %s and %d Nodes run its Revision, want the canary Node alone", r.State, len(running(second)))
+	}
+	complete(second)
 	for _, p := range nodes {
 		if _, _, ran, _ := p.runs(); !slices.Equal(ran, []controlstore.Digest{first, second}) {
 			t.Errorf("Node %s ran %v, want each Revision once", p.id, ran)

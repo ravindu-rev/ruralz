@@ -1421,6 +1421,7 @@ export interface Rollout {
   startedBy?: string;
   source: Source;
   state: RolloutState;
+  /** The strategy it follows, all-at-once for the first one of a Cluster. */
   strategy: RolloutStrategy;
   at: DateTime;
   updatedAt: DateTime;

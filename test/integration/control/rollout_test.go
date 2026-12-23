@@ -29,6 +29,7 @@ func TestRollouts(t *testing.T) {
 	s := newSite(t)
 	d := s.bringUp(t, "fleet", "")
 	s.commit(t, map[string]string{"bundle/ruralz.yaml": s.bundle()}, "Add the Bundle")
+	t.Run("a first release", func(t *testing.T) { firstRelease(t, d) })
 	t.Run("in batches", func(t *testing.T) { batches(t, d) })
 	t.Run("a canary others join", func(t *testing.T) { joined(t, d) })
 	t.Run("rolled back in three steps", func(t *testing.T) { threeSteps(t, d) })
@@ -182,6 +183,37 @@ func (d *deployment) detail(t *testing.T, id string) rolloutDetail {
 	var v rolloutDetail
 	d.staff.ops.call(t, http.MethodGet, "/api/v1/rollouts/"+id, nil, &v)
 	return v
+}
+
+// firstRelease: Nodes that enrolled before their Cluster has a Revision wait
+// for it, not ready, and it reaches all of them at once under the canary
+// strategy too: they serve nothing that a canary set protects, and no request
+// reaches them for its gate to count.
+func firstRelease(t *testing.T, d *deployment) {
+	c := d.newCluster("fresh", "{strategy: canary, canary: {percent: 25, bake: 15m}}")
+	c.declare(t)
+	for range 3 {
+		c.newNode(t).start(t)
+	}
+	d.clk.until(t, "every Node to hold a stream", 0, func() bool {
+		return !slices.ContainsFunc(c.nodes, func(n *node) bool { return !n.attached(0) })
+	})
+	for _, n := range c.nodes {
+		if n.ready() {
+			t.Errorf("Node %s is ready without a Revision", n.name)
+		}
+	}
+	first := c.release(t, "r1")
+	v := d.detail(t, c.reaches(t, first, "complete").ID)
+	if v.Strategy != "all-at-once" || v.Nodes != 3 || v.Batches != 1 || len(v.Gates) != 0 {
+		t.Errorf("the first Rollout reads %+v, want one batch of 3 Nodes without a gate", v)
+	}
+	d.clk.until(t, "every Node to serve the first release", 0, func() bool { return ready(c.nodes) && serve(c.nodes, "r1") })
+	second := c.release(t, "r2")
+	if v := c.reaches(t, second, "canary"); v.Strategy != "canary" || v.Batches < 2 {
+		t.Errorf("the second Rollout reads %+v, want its canary", v)
+	}
+	c.stop(t)
 }
 
 // batches: under the canary strategy a Revision goes to a canary set first,
