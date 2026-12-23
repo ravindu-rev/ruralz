@@ -224,7 +224,7 @@ func TestT3(t *testing.T) {
 
 	step(t, "the Node count", func(t *testing.T) {
 		// It counts a Node that stayed connected for ten minutes.
-		d.publishes(t, euWest, 3)
+		d.publishes(t, 3)
 		r.degrades(t, realTime, nil, nodes...)
 		// Three Nodes admit up to twice the limit between them while they
 		// cannot ask the State Store.
@@ -304,6 +304,10 @@ func TestT3(t *testing.T) {
 		d.serve(t, d.replicas...)
 		d.voters(t, 3)
 		d.security.runs(t, "node", "revoke", nodeID(t, gone)) // or a Rollout waits for it
+		// The count drops to the two that stayed once the replicas have been
+		// back for five minutes, and stays there until the new Node has been
+		// connected for ten.
+		d.publishes(t, 2)
 		nodes = append(nodes, added)
 		next := d.revision(t, prod, commit)
 		d.reaches(t, fast, euWest, next, complete)
@@ -321,13 +325,13 @@ func TestT3(t *testing.T) {
 		d.reaches(t, brisk, euWest, next, complete)
 		r.serves(t, realTime, next, nodes...)
 		r.degrades(t, brisk, []string{memoryMultiNode}, nodes...)
-		// Every Node counts for itself, up to the ceiling that two
-		// counted Nodes leave it, the whole limit.
-		d.publishes(t, euWest, 2)
+		// Every Node counts for itself, up to the ceiling that the three
+		// Nodes, all counted by now, leave it.
+		d.publishes(t, 3)
 		r.atMinute(t, func() {
 			for _, n := range nodes {
-				if got := r.admits(t, n, burstPath, key, 2*sharedLimit); got != sharedLimit {
-					t.Errorf("%s admits %d requests of a limit of %d on its own, want its ceiling %[3]d", n.Name(), got, sharedLimit)
+				if got, want := r.admits(t, n, burstPath, key, 2*sharedLimit), 2*sharedLimit/3; got != want {
+					t.Errorf("%s admits %d requests of a limit of %d on its own, want its ceiling %d", n.Name(), got, sharedLimit, want)
 				}
 			}
 		})

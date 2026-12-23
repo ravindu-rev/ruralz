@@ -7,6 +7,7 @@ package topologies_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -131,19 +132,22 @@ func (d *deployment) promotes(t *testing.T, env, digest, state string) promotion
 	return found
 }
 
-// publishes waits until Ruralz Control publishes a Node count of n for
-// cluster, and every Node had a heartbeat answered with it.
-func (d *deployment) publishes(t *testing.T, cluster string, n int) {
+// publishes waits until Ruralz Control publishes a Node count of n for the
+// Cluster euWest, and every Node had a heartbeat answered with it.
+func (d *deployment) publishes(t *testing.T, n int) {
 	t.Helper()
-	d.r.until(t, fast, fmt.Sprintf("the Node count of %s is %d", cluster, n), func() error {
+	d.r.until(t, fast, fmt.Sprintf("the Node count of %s is %d", euWest, n), func() error {
 		var c struct {
 			Count *int `json:"nodeCount"`
 		}
-		if _, err := d.ask(t.Context(), call{method: http.MethodGet, path: "/api/v1/clusters/" + cluster, as: d.admin}, &c); err != nil {
+		if _, err := d.ask(t.Context(), call{method: http.MethodGet, path: "/api/v1/clusters/" + euWest, as: d.admin}, &c); err != nil {
 			return err
 		}
-		if c.Count == nil || *c.Count != n {
-			return fmt.Errorf("it is %v", c.Count)
+		switch {
+		case c.Count == nil:
+			return errors.New("it is withheld")
+		case *c.Count != n:
+			return fmt.Errorf("it is %d", *c.Count)
 		}
 		return nil
 	})
