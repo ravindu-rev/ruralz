@@ -80,9 +80,9 @@ var (
 	ErrInvalidManifest = errors.New("signing: not a valid manifest")
 	// ErrTimeout reports a call that ran past its deadline: transient.
 	ErrTimeout = errors.New("signing: deadline passed")
-	// ErrRedirect reports a redirect answered to a client that follows
-	// none (RegistryOptions.NoRedirects).
-	ErrRedirect = errors.New("signing: the registry answered with a redirect, and none is followed")
+	// ErrRedirect reports a redirect to a host RegistryOptions.AllowRedirect
+	// does not admit: it was not followed.
+	ErrRedirect = errors.New("signing: the registry answered with a redirect that is not followed")
 	// ErrHostRefused reports a request to a host RegistryOptions.AllowHost
 	// does not admit, such as a token service: it was not sent.
 	ErrHostRefused = errors.New("signing: the host is not allowed")
@@ -138,18 +138,21 @@ type RegistryOptions struct {
 	// DialContext dials connections, such as an egress guard's dialer;
 	// nil uses a net.Dialer with a 10 s connect timeout.
 	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
-	// NoRedirects refuses every redirect a registry answers with
-	// ErrRedirect, in place of following it.
-	NoRedirects bool
+	// AllowRedirect, when set, admits the host and port of each redirect a
+	// registry answers with, and says why it refuses one, which is then
+	// ErrRedirect; nil follows every redirect. A host it admits serves
+	// redirects alone: AllowHost decides on every other request to it.
+	AllowRedirect func(hostport string) error
 	// AllowHost, when set, admits each host and port other than the
 	// repository's registry a request goes to, such as the token service a
 	// registry's challenge names. A request to any other host is refused
-	// before it is sent, with ErrHostRefused.
+	// before it is sent, with ErrHostRefused. It does not apply to a
+	// redirect.
 	AllowHost func(hostport string) bool
 	// Transport, when set, carries every request instead of a transport
 	// NewRepository builds: a registry that knows its client by the
 	// certificate of the connection, as Ruralz Control's Plugin pull relay
-	// knows a Node. Credentials, RootCAs, Proxy, DialContext, NoRedirects
+	// knows a Node. Credentials, RootCAs, Proxy, DialContext, AllowRedirect
 	// and AllowHost do not apply then: no credential is looked up, no token
 	// service is asked and no redirect is followed, so nothing leaves that
 	// connection.
@@ -165,8 +168,10 @@ type RegistryOptions struct {
 // or newer with the server certificate verified; there is no cleartext
 // registry connection. A credential is sent only to its registry host:
 // the client drops Authorization once a redirect leaves the registry's
-// origin, follows at most 10 redirects, or none under NoRedirects, and
-// never from https to http. Repository is safe for concurrent use.
+// origin, follows at most 10 redirects, only to the hosts AllowRedirect
+// admits, and never from https to http. An error names the host a request
+// went to and leaves the query of its address out, which can carry the
+// signature that opens a blob store. Repository is safe for concurrent use.
 type Repository struct {
 	ref    Reference
 	client remote.Client
@@ -235,10 +240,7 @@ func registryClient(host string, o RegistryOptions) remote.Client {
 		MaxIdleConnsPerHost:    4,
 		IdleConnTimeout:        90 * time.Second,
 	}
-	httpClient := &http.Client{Transport: transport, CheckRedirect: checkRedirect}
-	if o.NoRedirects {
-		httpClient.CheckRedirect = refuseRedirect
-	}
+	httpClient := &http.Client{Transport: transport, CheckRedirect: checkRedirect(o.AllowRedirect)}
 	if o.AllowHost != nil {
 		httpClient.Transport = &hostGuard{next: transport, registry: host, allow: o.AllowHost}
 	}
@@ -280,27 +282,31 @@ func (c *certificateClient) Do(req *http.Request) (*http.Response, error) {
 	return c.c.Do(req)
 }
 
-// checkRedirect follows at most maxRedirects redirects and never one from
-// https to http; the auth client drops credentials once a redirect leaves
-// the registry's origin.
-func checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= maxRedirects {
-		return fmt.Errorf("signing: stopped after %d redirects", maxRedirects)
+// checkRedirect follows at most maxRedirects redirects, never one from
+// https to http, and only to a host allow admits, any when it is nil; the
+// auth client drops credentials once a redirect leaves the registry's
+// origin.
+func checkRedirect(allow func(hostport string) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("signing: stopped after %d redirects", maxRedirects)
+		}
+		if req.URL.Scheme != "https" {
+			return fmt.Errorf("signing: refusing a redirect to %s, which is not https", req.URL.Host)
+		}
+		if allow == nil {
+			return nil
+		}
+		if err := allow(req.URL.Host); err != nil {
+			return fmt.Errorf("%w: to %s: %w", ErrRedirect, req.URL.Host, err)
+		}
+		return nil
 	}
-	if req.URL.Scheme != "https" {
-		return fmt.Errorf("signing: refusing a redirect to %s, which is not https", req.URL.Redacted())
-	}
-	return nil
-}
-
-// refuseRedirect refuses every redirect, naming only its host, since a
-// blob store's URL can carry a signature that grants access.
-func refuseRedirect(req *http.Request, _ []*http.Request) error {
-	return fmt.Errorf("%w: to %s", ErrRedirect, req.URL.Host)
 }
 
 // hostGuard refuses, before it is sent, a request to a host that is
-// neither the repository's registry nor admitted by allow.
+// neither the repository's registry nor admitted by allow. A redirect
+// passed checkRedirect already.
 type hostGuard struct {
 	next     http.RoundTripper
 	registry string
@@ -309,7 +315,8 @@ type hostGuard struct {
 
 // RoundTrip implements http.RoundTripper.
 func (g *hostGuard) RoundTrip(req *http.Request) (*http.Response, error) {
-	if host := req.URL.Host; !strings.EqualFold(host, g.registry) && !g.allow(host) {
+	redirected := req.Response != nil // which net/http sets then
+	if host := req.URL.Host; !redirected && !strings.EqualFold(host, g.registry) && !g.allow(host) {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
@@ -628,6 +635,7 @@ func (r *Repository) classify(op string, err error) error {
 	if err == nil {
 		return nil
 	}
+	err = withoutQuery(err)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("signing: %s: %w", op, err)
 	}
@@ -662,6 +670,41 @@ func (r *Repository) classify(op string, err error) error {
 	default:
 		return fmt.Errorf("%w: %s: %w", ErrUnavailable, op, err)
 	}
+}
+
+// queryless is an error whose text leaves out the query of the address its
+// request went to.
+type queryless struct {
+	err  error
+	text string
+}
+
+func (e *queryless) Error() string { return e.text }
+
+func (e *queryless) Unwrap() error { return e.err }
+
+// withoutQuery returns err without the query of the address it names: a
+// blob store's, to which a registry redirected the request, can carry the
+// signature that grants access to it.
+func withoutQuery(err error) error {
+	text := err.Error()
+	cut := func(address string) {
+		if path, query, ok := strings.Cut(address, "?"); ok && query != "" {
+			text = strings.ReplaceAll(text, address, path)
+		}
+	}
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		cut(failed.URL)
+	}
+	var answered *errcode.ErrorResponse
+	if errors.As(err, &answered) && answered.URL != nil {
+		cut(answered.URL.String())
+	}
+	if text == err.Error() {
+		return err
+	}
+	return &queryless{err: err, text: text}
 }
 
 // Within runs fn under a deadline of d on the repository's clock; the

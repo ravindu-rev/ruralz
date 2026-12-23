@@ -61,8 +61,9 @@ func (g *gateway) pull(n *node, ref string, key *signing.PublicKey) (string, err
 
 // TestPluginPullRelay: an enrolled Node pulls the signed Plugin a Revision
 // of its Environment names from a replica on 8091, though the replica alone
-// holds the credentials of the registry. The replica's cache serves it while
-// the registry is away, after a restart too. The artifacts of another
+// holds the credentials of the registry, which redirects each blob to the
+// store that its entry names. The replica's cache serves it while the
+// registry is away, after a restart too. The artifacts of another
 // Environment, a client without a certificate and a revoked Node get
 // nothing.
 func TestPluginPullRelay(t *testing.T) {
@@ -94,9 +95,20 @@ func TestPluginPullRelay(t *testing.T) {
 	}
 	geo, staged := push("geo"), push("staged geo")
 
+	store := ociregistry.Start(t, ociregistry.Options{})
+	store.Mirror(reg, "acme/geo")
+	reg.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, "/blobs/") || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		http.Redirect(w, r, store.URL()+r.URL.Path, http.StatusTemporaryRedirect) //nolint:gosec // G710: the test registry redirects to the test's own store.
+		return true
+	})
+
 	h := newHarness(t)
 	h.registryCAs = reg.RootCAs()
-	n := h.firstServe("registries: [{host: \"" + reg.Host() + "\", credentialsFile: " + file + "}]\n")
+	h.registryCAs.AppendCertsFromPEM(store.CA().CertPEM)
+	n := h.firstServe("registries: [{host: \"" + reg.Host() + "\", credentialsFile: " + file + ", redirectHosts: [\"" + store.Host() + "\"]}]\n")
 	b := h.bootstrap(t, n)
 	n.defineShop(t)
 	n.openEpoch(t)
@@ -118,6 +130,9 @@ func TestPluginPullRelay(t *testing.T) {
 		}
 	}
 	expect("with the registry up")
+	if len(store.Requests()) == 0 {
+		t.Error("the replica fetched no blob from the store")
+	}
 	reg.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return true

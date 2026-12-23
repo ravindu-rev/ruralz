@@ -5,10 +5,11 @@
 // registries[] of its process configuration lists
 // (docs/architecture/04-control-plane-and-gitops.md "Process
 // configuration" and "Building and recording a Revision"). It dials no
-// other host, sends a registry only the credentials of that registry's own
-// entry and follows no redirect. The builder's online checks fetch Plugin
-// and policy artifacts through it, and the Plugin pull relay opens its
-// repositories with it.
+// other host but those an entry names in redirectHosts[], and those only for
+// the redirects of that registry, and sends a registry only the credentials
+// of that registry's own entry, a redirect none. The builder's online checks
+// fetch Plugin and policy artifacts through it, and the Plugin pull relay
+// opens its repositories with it.
 package registry
 
 import (
@@ -118,10 +119,11 @@ func (c *Client) remember(r signing.Reference, s *Signatures) {
 // Repository returns the repository of a registry that registries[] lists,
 // its host matched without regard to case and its port included, and an
 // error matching ErrNotAllowed for any other. The repository refuses every
-// redirect, and every request to a host registries[] does not list: a
-// registry whose token service runs on another host needs that host listed
-// too. The credentials are those the entry's credentialsFile holds for this
-// registry; an entry without one pulls anonymously.
+// redirect to a host that the entry's redirectHosts[] does not name, and
+// every other request to a host registries[] does not list: a registry whose
+// token service runs on another host needs that host listed too. The
+// credentials are those the entry's credentialsFile holds for this registry;
+// an entry without one pulls anonymously.
 func (c *Client) Repository(registry, repository string) (*signing.Repository, error) {
 	entries := c.o.Registries()
 	e, ok := entry(entries, registry)
@@ -136,10 +138,22 @@ func (c *Client) Repository(registry, repository string) (*signing.Repository, e
 		}
 	}
 	return signing.NewRepository(signing.Reference{Registry: strings.ToLower(registry), Repository: repository}, signing.RegistryOptions{
-		Credentials: creds, RootCAs: c.o.RootCAs, Proxy: c.o.Proxy, NoRedirects: true,
-		AllowHost: func(hostport string) bool { _, ok := entry(entries, hostport); return ok },
-		UserAgent: "ruralz-control/" + buildinfo.Get().Version, Clock: c.o.Clock,
+		Credentials: creds, RootCAs: c.o.RootCAs, Proxy: c.o.Proxy,
+		AllowRedirect: func(hostport string) error { return redirect(e, hostport) },
+		AllowHost:     func(hostport string) bool { _, ok := entry(entries, hostport); return ok },
+		UserAgent:     "ruralz-control/" + buildinfo.Get().Version, Clock: c.o.Clock,
 	})
+}
+
+// redirect returns why the registry of an entry may not redirect a download
+// to host, nil when redirectHosts[] names it. The address of a redirect may
+// spell the port of https out, which the setting may leave out.
+func redirect(e config.Registry, host string) error {
+	plain := func(h string) string { return strings.TrimSuffix(strings.ToLower(h), ":443") }
+	if slices.ContainsFunc(e.RedirectHosts, func(h string) bool { return plain(h) == plain(host) }) {
+		return nil
+	}
+	return fmt.Errorf("redirectHosts[] of registries[] entry %s does not name it", e.Host)
 }
 
 // entry returns the entry of registries[] that lists host.

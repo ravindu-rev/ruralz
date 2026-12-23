@@ -299,6 +299,11 @@ func TestChartSchemaForms(t *testing.T) {
 			},
 		},
 		{
+			name: "a registry's redirect host", setting: "registries[].redirectHosts[]", file: "registries: [{host: registry.example, redirectHosts: [%s]}]",
+			taken:   []string{"blobs.example", "blobs.example:8443", "192.0.2.7", "[2001:db8::7]:443"},
+			refused: []string{"", "https://blobs.example", "blobs.example/x", "*.blobs.example", "blobs.example:0"},
+		},
+		{
 			name: "a metrics store", setting: "metrics.prometheus.url", file: "metrics: {prometheus: {url: %s}}",
 			taken: []string{
 				"https://prometheus.example", "https://prometheus.example:9090/api", "https://[2001:db8::7]:9090", "http://127.0.0.1:9090", "http://localhost:9090/", "http://[::1]:9090",

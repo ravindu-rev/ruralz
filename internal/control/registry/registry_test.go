@@ -141,7 +141,75 @@ func TestCredentials(t *testing.T) {
 	}
 }
 
-// TestNoOtherHost follows no redirect to a blob store and asks a token
+// TestRedirectHosts follows a registry to the blob store its entry names,
+// however the address spells the port, without the entry's credentials. A
+// store that no entry names, or only another registry's, is not asked, and
+// the error says which setting names it.
+func TestRedirectHosts(t *testing.T) {
+	ctx := t.Context()
+	s := ociregistry.Start(t, ociregistry.Options{Auth: ociregistry.AuthBasic, Users: map[string]string{"ci": "s3cret"}})
+	store := ociregistry.Start(t, ociregistry.Options{})
+	path := credentials(t, s.Host(), "ci", "s3cret")
+	creds, err := signing.ReadCredentialFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := signing.NewRepository(signing.Reference{Registry: s.Host(), Repository: "acme/plugins"}, signing.RegistryOptions{Credentials: creds, RootCAs: s.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := signingtest.NewKey(t)
+	ref := s.Host() + "/acme/plugins@" + pluginartifact.Push(ctx, t, repo, []byte("bin"), pluginartifact.Options{Sign: k}).Digest.String()
+	store.Mirror(s, "acme/plugins")
+	s.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, "/blobs/") || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		http.Redirect(w, r, store.URL()+r.URL.Path+"?signature=s1gned", http.StatusTemporaryRedirect) //nolint:gosec // G710: the test registry redirects to the test's own store.
+		return true
+	})
+	set := &settings{policy: trustPolicy(t, k)}
+	c := set.client(s)
+	c.o.RootCAs.AppendCertsFromPEM(store.CA().CertPEM)
+
+	for _, hosts := range [][]string{nil, {"other.example"}} {
+		set.registries = []config.Registry{
+			{Host: s.Host(), CredentialsFile: path, RedirectHosts: hosts}, {Host: "registry.example", RedirectHosts: []string{store.Host()}},
+		}
+		_, err := c.Plugins().Fetch(ctx, ref)
+		if !errors.Is(err, signing.ErrRedirect) || !strings.Contains(err.Error(), "to "+store.Host()+": redirectHosts[] of registries[] entry "+s.Host()+" does not name it") {
+			t.Errorf("redirectHosts %v: Fetch = %v, want ErrRedirect that names the setting", hosts, err)
+		}
+	}
+	if n := len(store.Requests()); n != 0 {
+		t.Errorf("a store no entry names got %d requests", n)
+	}
+	set.registries = []config.Registry{{Host: s.Host(), CredentialsFile: path, RedirectHosts: []string{"other.example", store.Host()}}}
+	if got, err := c.Plugins().Fetch(ctx, ref); err != nil || string(got) != "bin" {
+		t.Errorf("Fetch through the store its entry names = %q, %v", got, err)
+	}
+	asked := store.Requests()
+	if len(asked) == 0 {
+		t.Error("the store was never asked")
+	}
+	for _, r := range asked {
+		if r.Authorization != "" {
+			t.Errorf("%s %s reached the store with the registry's credential", r.Method, r.Path)
+		}
+	}
+	for host, named := range map[string]string{"blobs.example:443": "Blobs.Example", "BLOBS.example": "blobs.example:443", "blobs.example:8443": "blobs.example:8443"} {
+		if err := redirect(config.Registry{RedirectHosts: []string{named}}, host); err != nil {
+			t.Errorf("a redirect to %s with %s named: %v", host, named, err)
+		}
+	}
+	for _, host := range []string{"blobs.example:8443", "x.blobs.example", "blobs.example.evil.example"} {
+		if err := redirect(config.Registry{RedirectHosts: []string{"blobs.example"}}, host); err == nil {
+			t.Errorf("a redirect to %s is followed though only blobs.example is named", host)
+		}
+	}
+}
+
+// TestNoOtherHost follows no redirect to a host nobody named and asks a token
 // service on another host only when registries[] lists that host.
 func TestNoOtherHost(t *testing.T) {
 	s := ociregistry.Start(t, ociregistry.Options{})

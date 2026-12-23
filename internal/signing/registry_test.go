@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -319,17 +320,18 @@ func issueToken(t *testing.T, s *ociregistry.Server, user, pass string) string {
 }
 
 // recorder is a TLS server that records the Authorization header of every
-// request and answers with body.
+// request and answers with status and body.
 type recorder struct {
-	srv  *httptest.Server
-	mu   sync.Mutex
-	auth []string
-	body []byte
+	srv    *httptest.Server
+	mu     sync.Mutex
+	auth   []string
+	status int
+	body   []byte
 }
 
 func startRecorder(t *testing.T, s *ociregistry.Server, body []byte) *recorder {
 	t.Helper()
-	rec := &recorder{body: body}
+	rec := &recorder{status: http.StatusOK, body: body}
 	leaf, err := s.CA().Server("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -342,6 +344,7 @@ func startRecorder(t *testing.T, s *ociregistry.Server, body []byte) *recorder {
 		rec.mu.Lock()
 		rec.auth = append(rec.auth, r.Header.Get("Authorization"))
 		rec.mu.Unlock()
+		w.WriteHeader(rec.status)
 		_, _ = w.Write(rec.body)
 	}))
 	rec.srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
@@ -412,41 +415,112 @@ func TestRedirectRules(t *testing.T) {
 	}
 }
 
-// TestNoRedirects covers a client that follows no redirect: the blob
-// store a registry redirects to is never asked, and the refusal is
-// ErrRedirect, not unavailability, naming the store's host without the
-// rest of its signed URL.
-func TestNoRedirects(t *testing.T) {
-	s := ociregistry.Start(t, ociregistry.Options{})
-	ctx := t.Context()
-	_, ld := artifact(ctx, t, newRepo(t, s, nil), "prod", []byte("x"))
+// TestAllowRedirect covers a client that follows redirects only to the
+// hosts it names. The blob store of a registry is asked, without the
+// registry's credential, although AllowHost admits no host; it serves
+// nothing but redirects, a token no more than on any other host. A redirect
+// elsewhere is never followed: that is ErrRedirect, not unavailability, and
+// names the host and why, without the rest of its signed URL.
+func TestAllowRedirect(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{Auth: ociregistry.AuthBasic, Users: map[string]string{"ci": "s3cret"}})
+	ctx, creds := t.Context(), credsFor(t, s.Host(), Credential{Username: "ci", Password: "s3cret"})
+	_, ld := artifact(ctx, t, newRepo(t, s, creds), "prod", []byte("x"))
 	store := startRecorder(t, s, []byte("x"))
+	host := strings.TrimPrefix(store.srv.URL, "https://")
 	s.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
 		if strings.Contains(req.URL.Path, "/blobs/") || strings.Contains(req.URL.Path, "/manifests/") {
-			http.Redirect(w, req, store.srv.URL+"/object?signature=s3cret", http.StatusTemporaryRedirect)
+			http.Redirect(w, req, store.srv.URL+"/object?signature=s1gned", http.StatusTemporaryRedirect)
 			return true
 		}
 		return false
 	})
-	r, err := NewRepository(Reference{Registry: s.Host(), Repository: "acme/config"}, RegistryOptions{RootCAs: s.RootCAs(), NoRedirects: true})
-	if err != nil {
-		t.Fatal(err)
+	named := func(hosts ...string) *Repository {
+		r, err := NewRepository(Reference{Registry: s.Host(), Repository: "acme/config"}, RegistryOptions{
+			Credentials: creds, RootCAs: s.RootCAs(), AllowHost: func(string) bool { return false },
+			AllowRedirect: func(hostport string) error {
+				if slices.Contains(hosts, hostport) {
+					return nil
+				}
+				return errors.New("nobody named it")
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
 	}
+	asked := func() []string {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return slices.Clone(store.auth)
+	}
+
+	r := named("another.example")
 	_, blob := r.FetchBlob(ctx, ld, MaxArtifactBytes)
 	_, resolve := r.Resolve(ctx, "prod")
 	for name, err := range map[string]error{"a blob": blob, "a tag": resolve} {
-		if !errors.Is(err, ErrRedirect) || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), strings.TrimPrefix(store.srv.URL, "https://")) {
+		if !errors.Is(err, ErrRedirect) || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "to "+host+": nobody named it") {
 			t.Errorf("%s: %v, want ErrRedirect naming the store", name, err)
 		}
-		if strings.Contains(err.Error(), "s3cret") {
+		if strings.Contains(err.Error(), "s1gned") {
 			t.Errorf("%s: the error holds the store's signed URL: %v", name, err)
 		}
 	}
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if len(store.auth) != 0 {
-		t.Errorf("the store got %d requests, want none", len(store.auth))
+	if got := asked(); len(got) != 0 {
+		t.Errorf("the store nobody named was asked %d times", len(got))
 	}
+
+	r = named(host)
+	if got, err := r.FetchBlob(ctx, ld, MaxArtifactBytes); err != nil || string(got) != "x" {
+		t.Errorf("a blob of the named store = %q, %v", got, err)
+	}
+	if got := asked(); len(got) != 1 || got[0] != "" {
+		t.Errorf("the named store was asked with the credentials %q, want once without any", got)
+	}
+	s.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="`+store.srv.URL+`/token",service="s"`)
+		w.WriteHeader(http.StatusUnauthorized)
+		return true
+	})
+	if _, err := r.FetchBlob(ctx, ld, MaxArtifactBytes); !errors.Is(err, ErrHostRefused) || len(asked()) != 1 {
+		t.Errorf("a token service on the named store: %v, want ErrHostRefused", err)
+	}
+}
+
+// TestErrorsLeaveSignedURLsOut: the address a registry redirects to can open
+// a blob store, so an error of a request there names the host without the
+// query of the address, whether the store answered or not.
+func TestErrorsLeaveSignedURLsOut(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	r := newRepo(t, s, nil)
+	_, ld := artifact(ctx, t, r, "prod", []byte("x"))
+	store := startRecorder(t, s, nil)
+	host := strings.TrimPrefix(store.srv.URL, "https://")
+	store.status = http.StatusForbidden
+	s.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.Path, "/blobs/") || strings.Contains(req.URL.Path, "/manifests/") {
+			http.Redirect(w, req, store.srv.URL+"/object?signature=s1gned", http.StatusTemporaryRedirect)
+			return true
+		}
+		return false
+	})
+	check := func(want error) {
+		t.Helper()
+		_, blob := r.FetchBlob(ctx, ld, MaxArtifactBytes)
+		_, resolve := r.Resolve(ctx, "prod")
+		for name, err := range map[string]error{"a blob": blob, "a tag": resolve} {
+			if !errors.Is(err, want) || strings.Contains(err.Error(), "s1gned") {
+				t.Errorf("%s: %v, want %v without the signature", name, err, want)
+			}
+		}
+		if !strings.Contains(resolve.Error(), "https://"+host+"/object") {
+			t.Errorf("the error does not name the store: %v", resolve)
+		}
+	}
+	check(ErrDenied)
+	store.srv.Close()
+	check(ErrUnavailable)
 }
 
 // TestAllowHost covers the host admission: a token service on another host

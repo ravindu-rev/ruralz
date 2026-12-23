@@ -194,6 +194,14 @@ func (c *Config) sources() error {
 		if slices.ContainsFunc(c.Registries[:i], func(o Registry) bool { return strings.EqualFold(o.Host, r.Host) }) {
 			return fmt.Errorf("registries[%d].host %q is listed twice", i, r.Host)
 		}
+		for j, h := range r.RedirectHosts {
+			if err := signing.CheckRegistry(h); err != nil {
+				return fmt.Errorf("registries[%d].redirectHosts[%d]: %w", i, j, err)
+			}
+			if slices.ContainsFunc(r.RedirectHosts[:j], func(o string) bool { return strings.EqualFold(o, h) }) {
+				return fmt.Errorf("registries[%d].redirectHosts[%d] %q is listed twice", i, j, h)
+			}
+		}
 	}
 	for i, e := range c.Sources.AllowUngated {
 		if err := netaddr.CheckLabel(e); err != nil {

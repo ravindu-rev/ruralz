@@ -178,6 +178,8 @@ func TestParseRefusesSources(t *testing.T) {
 		"a webhook without git.url":       {"webhooks:\n  - source: https://git.example/platform.git\n    secretFile: /s\n", "webhooks[0].source"},
 		"a registry with a path":          {"registries:\n  - host: ghcr.io/acme\n", "registries[0].host"},
 		"a registry without a host":       {"registries:\n  - credentialsFile: /c\n", "registries[0].host"},
+		"a redirect to an address":        {"registries:\n  - host: ghcr.io\n    redirectHosts: [blobs.example, \"https://store.example\"]\n", "registries[0].redirectHosts[1]"},
+		"a redirect host listed twice":    {"registries:\n  - host: ghcr.io\n    redirectHosts: [blobs.example, Blobs.example]\n", `registries[0].redirectHosts[1] "Blobs.example" is listed twice`},
 		"a registry listed twice":         {"registries:\n  - host: ghcr.io\n  - host: GHCR.io\n", `registries[1].host "GHCR.io" is listed twice`},
 		"an ungated source's name":        {"sources:\n  allowUngated: [\"*\"]\n", `sources.allowUngated[0] "*" is not an Environment name`},
 	} {

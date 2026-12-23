@@ -32,6 +32,7 @@ webhooks:
 registries:
   - host: ghcr.io
     credentialsFile: /etc/ruralz/ghcr
+    redirectHosts: [pkg-containers.githubusercontent.com]
 pluginTrustPolicy:
   mode: enforce
 crd:

@@ -102,10 +102,12 @@ type Webhook struct {
 	SecretFile string `json:"secretFile"`
 }
 
-// Registry is one allowlisted registry.
+// Registry is one allowlisted registry. RedirectHosts are the hosts that it
+// may redirect a download to, such as its blob store.
 type Registry struct {
-	Host            string `json:"host"`
-	CredentialsFile string `json:"credentialsFile"`
+	Host            string   `json:"host"`
+	CredentialsFile string   `json:"credentialsFile"`
+	RedirectHosts   []string `json:"redirectHosts"`
 }
 
 // CRD is the CRD source.
