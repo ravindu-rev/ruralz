@@ -7,9 +7,10 @@
 // (a State Store) and injects faults on live and new connections:
 //
 //   - Pass forwards bytes unchanged.
-//   - Blackhole keeps sockets open, reads and discards, never forwards;
-//     connections accepted meanwhile are not dialed upstream until the
-//     mode changes.
+//   - Blackhole keeps sockets open and forwards nothing. What the peers
+//     send meanwhile goes on once the mode changes, since TCP sends the
+//     segments a network lost again: a stream has no gap. Connections
+//     accepted meanwhile are dialed upstream only then.
 //   - Reset sends RST (SO_LINGER 0) on existing and new connections.
 //
 // SetUpstream switches new connections to another upstream (scripted State
@@ -43,7 +44,8 @@ const (
 	DefaultMaxConns    = 16384
 	DefaultDialTimeout = 5 * time.Second
 	// DefaultMaxQueuedBytes bounds the bytes a direction holds queued
-	// behind a held chunk; reading pauses while it is full.
+	// behind a held chunk or in a black hole; reading pauses while it is
+	// full.
 	DefaultMaxQueuedBytes = 4 << 20
 	// chunkSize is the read buffer per direction.
 	chunkSize = 32 << 10
@@ -80,7 +82,8 @@ type Mode interface{ mode() }
 // Pass forwards bytes unchanged.
 type Pass struct{}
 
-// Blackhole keeps sockets open, reads and discards, and never forwards.
+// Blackhole keeps sockets open and forwards nothing; what it kept back goes
+// on once the mode changes to Pass.
 type Blackhole struct{}
 
 // Reset resets existing and new connections with RST (SO_LINGER 0).
@@ -122,10 +125,11 @@ type TapFunc func(dir Direction, b []byte)
 // them, so a held chunk delays the chunks behind it but not their reads,
 // and the holds of pipelined chunks run side by side, never one after
 // another. release may be called from any goroutine, also after the
-// connection ended; calls after the first do nothing. A chunk the mode
-// drops (Blackhole) or the connection's end discards is never forwarded,
-// held or not. Hold runs synchronously on the direction's goroutine before
-// the tap sees the chunk; b must not be retained.
+// connection ended; calls after the first do nothing. A released chunk
+// still waits for the end of a black hole, and one the connection's end
+// discards is never forwarded, held or not. Hold runs synchronously on the
+// direction's goroutine before the tap sees the chunk; b must not be
+// retained.
 type HoldFunc func(dir Direction, b []byte, release func()) bool
 
 // ConnHooks are one connection's own hooks, which Config.ConnTap returns;
@@ -160,8 +164,8 @@ type Config struct {
 	// client connection.
 	DialTimeout time.Duration
 	// MaxQueuedBytes bounds the bytes each direction holds queued behind a
-	// held chunk; reading from that side pauses while it is full. Default
-	// DefaultMaxQueuedBytes.
+	// held chunk or in a black hole; reading from that side pauses while it
+	// is full, and the peer's writes wait. Default DefaultMaxQueuedBytes.
 	MaxQueuedBytes int
 	// Mode is the initial mode; default Pass.
 	Mode Mode
@@ -425,8 +429,8 @@ type conn struct {
 	cancelDial context.CancelFunc // ends an upstream dial in progress
 	up, down   *pump
 
-	// kept are the client bytes hold read once the mode had left
-	// Blackhole, forwarded first after the dial; only run touches them.
+	// kept are the client bytes hold read before the dial, forwarded first
+	// after it; only run touches them.
 	kept []byte
 }
 
@@ -582,12 +586,10 @@ func (c *conn) run(ctx context.Context) {
 	<-downDone
 }
 
-// hold reads and discards client bytes while the mode is Blackhole and
-// nothing was dialed; it reports whether to dial. Like the pumps, it
-// treats bytes by the mode when it has read them: a poke's past deadline
-// readies the blocked read, but bytes that arrive before that read runs
-// are returned instead of the timeout, and once the mode has left
-// Blackhole they are kept for the upstream.
+// hold keeps the connection open while the mode is Blackhole and nothing was
+// dialed, and the bytes its client sends, at most MaxQueuedBytes, for the
+// upstream; it reports whether to dial. A client that closes meanwhile never
+// reaches the upstream.
 func (c *conn) hold() bool {
 	pm := c.up
 	for {
@@ -604,15 +606,17 @@ func (c *conn) hold() bool {
 		case Pass:
 			return true
 		}
+		if len(c.kept) >= c.p.cfg.MaxQueuedBytes {
+			if !pm.wait() {
+				return false
+			}
+			continue
+		}
 		if !pm.armRead(seen) {
 			continue
 		}
 		n, err := c.client.Read(pm.buf)
-		if n > 0 {
-			if _, pass := c.mode().(Pass); pass {
-				c.kept = append(c.kept, pm.buf[:n]...)
-			}
-		}
+		c.kept = append(c.kept, pm.buf[:n]...)
 		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
 			return false
 		}
@@ -737,9 +741,6 @@ func (pm *pump) run() {
 		case Reset:
 			pm.c.reset()
 			return
-		case Blackhole:
-			pm.queue = nil
-			pm.setQueued(0)
 		case Pass:
 			if err := pm.flush(); err != nil {
 				pm.c.abortFrom(err)
@@ -783,20 +784,18 @@ func (pm *pump) run() {
 	}
 }
 
-// handle forwards or queues one chunk under Pass and drops it under
-// Blackhole; the connection's Hold sees every chunk forwarded or queued,
-// as it is read.
+// handle forwards one chunk, or queues it behind a held one and under
+// Blackhole; the connection's Hold sees it as it is read. Under Reset the
+// loop ends the connection.
 func (pm *pump) handle(b []byte) error {
-	if _, pass := pm.c.mode().(Pass); !pass {
-		// Blackhole drops; Reset is handled by the loop.
-		return nil
-	}
 	h := pm.holdOf(b)
-	if err := pm.flush(); err != nil {
-		return err
-	}
-	if h == nil && len(pm.queue) == 0 {
-		return pm.forward(b)
+	if _, pass := pm.c.mode().(Pass); pass {
+		if err := pm.flush(); err != nil {
+			return err
+		}
+		if h == nil && len(pm.queue) == 0 {
+			return pm.forward(b)
+		}
 	}
 	pm.enqueue(b, h)
 	return nil
