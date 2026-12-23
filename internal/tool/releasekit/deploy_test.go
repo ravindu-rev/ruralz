@@ -672,7 +672,8 @@ func TestDockerfileMakesTheDirectoriesFirst(t *testing.T) {
 }
 
 // TestDockerfileNotices: the certs stage appends the CA bundle's notice,
-// with its MPL-2.0 source address, to the THIRD_PARTY_LICENSES of every
+// with its MPL-2.0 source address in Debian's snapshot archive, which has
+// every version of the package, to the THIRD_PARTY_LICENSES of every
 // image's entrypoint under the same section rule, copies the CA bundle and
 // the checkout's LICENSE anew, so their time is the build's and
 // SOURCE_DATE_EPOCH clamps it, and makes the data directory owner-only.
@@ -681,7 +682,7 @@ func TestDockerfileNotices(t *testing.T) {
 	wants := []string{
 		"'" + sectionRule + "'",
 		"License: MPL-2.0 (certificate data)",
-		"https://sources.debian.org/src/ca-certificates/%s/",
+		"https://snapshot.debian.org/package/ca-certificates/%s/",
 		"cat /usr/share/doc/ca-certificates/copyright",
 		"cp /etc/ssl/certs/ca-certificates.crt /work/ca-certificates.crt;",
 		"COPY LICENSE /work/checkout/LICENSE\n",

@@ -59,7 +59,7 @@ func caNotice() *regexp.Regexp {
 	return regexp.MustCompile(`^\n` + regexp.QuoteMeta(sectionRule) + `\n` +
 		`ca-certificates (\S+) \(Debian\): ` + regexp.QuoteMeta(imageCABundle) + `\n` +
 		`License: MPL-2\.0 \(certificate data\)\n` +
-		`Source: https://sources\.debian\.org/src/ca-certificates/(\S+)/\n` +
+		`Source: https://snapshot\.debian\.org/package/ca-certificates/(\S+)/\n` +
 		`MPL-2\.0 Source Code Form: the Source address above\.\n` +
 		`-+\ncopyright:\n\n\S`)
 }

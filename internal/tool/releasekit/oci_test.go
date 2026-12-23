@@ -20,7 +20,7 @@ import (
 )
 
 // fixtureCAVersion is the ca-certificates version of the fixture image.
-const fixtureCAVersion = "20230311+deb12u1"
+const fixtureCAVersion = "20250419~deb12u2"
 
 // fixtureCABundle is a CA bundle of two PEM certificates.
 func fixtureCABundle() []byte {
@@ -34,7 +34,7 @@ func caSection() string {
 	return "\n" + sectionRule + "\n" +
 		"ca-certificates " + fixtureCAVersion + " (Debian): /etc/ssl/certs/ca-certificates.crt\n" +
 		"License: MPL-2.0 (certificate data)\n" +
-		"Source: https://sources.debian.org/src/ca-certificates/" + fixtureCAVersion + "/\n" +
+		"Source: https://snapshot.debian.org/package/ca-certificates/" + fixtureCAVersion + "/\n" +
 		"MPL-2.0 Source Code Form: the Source address above.\n" +
 		strings.Repeat("-", 80) + "\n" +
 		"copyright:\n\nFormat: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"

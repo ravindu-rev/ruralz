@@ -52,6 +52,9 @@
 
 # The CA bundle, its notice, LICENSE, the directories and the data directory
 # are the same on every platform, so this stage runs on the build platform.
+# The notice names the package's source in Debian's snapshot archive, which
+# keeps every version: sources.debian.org has none of the security suite,
+# from which the image takes the package.
 FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS certs
 ARG TARGETARCH
 COPY dist/notices/ruralzd_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /work/notices/ruralzd
@@ -66,7 +69,7 @@ RUN set -eu; \
         printf '\n%s\n' '================================================================================'; \
         printf 'ca-certificates %s (Debian): /etc/ssl/certs/ca-certificates.crt\n' "$version"; \
         printf 'License: MPL-2.0 (certificate data)\n'; \
-        printf 'Source: https://sources.debian.org/src/ca-certificates/%s/\n' "$version"; \
+        printf 'Source: https://snapshot.debian.org/package/ca-certificates/%s/\n' "$version"; \
         printf 'MPL-2.0 Source Code Form: the Source address above.\n'; \
         printf '%s\n' '--------------------------------------------------------------------------------'; \
         printf 'copyright:\n\n'; \
