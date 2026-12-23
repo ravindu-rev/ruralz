@@ -100,6 +100,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	if err != nil {
 		return nil, err
 	}
+	defer e.drop(ctx, d) // the pool holds it by then
 	if err := addRevisionCode(env.Shared, d); err != nil {
 		return nil, err
 	}

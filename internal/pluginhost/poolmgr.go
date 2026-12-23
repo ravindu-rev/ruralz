@@ -55,7 +55,7 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 		}
 	}
 	newCode := int64(0)
-	if s.digest.refs == 0 {
+	if !s.digest.counted {
 		newCode = s.digest.accounted
 	}
 	e.mu.Unlock()
@@ -66,7 +66,6 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.retain(s.digest)
 	b := boundsOf(s.n, e.procs, 0, s.state)
 	p := &pool{
 		e: e, key: key, d: s.digest, rt: rt,
@@ -75,6 +74,7 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 		idle: make(chan *instance, s.n), compute: make(chan struct{}, b.compute),
 		refs: 1,
 	}
+	e.retain(p)
 	p.hold(s.binding)
 	for range b.compute {
 		p.compute <- struct{}{}
@@ -88,7 +88,7 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	}
 	if _, err := p.warm(ctx, count); err != nil {
 		p.closeInstances(ctx)
-		e.drop(ctx, s.digest)
+		e.letGo(ctx, p)
 		return nil, warmError(s.policy, err)
 	}
 	e.mu.Lock()
@@ -182,7 +182,7 @@ func (e *Engine) releasePool(ctx context.Context, p *pool, b *binding) {
 		return
 	}
 	p.closeInstances(ctx)
-	e.drop(ctx, p.d)
+	e.letGo(ctx, p)
 	e.poolHealthChanged()
 	e.checkMemLimit()
 	if e.status != nil {

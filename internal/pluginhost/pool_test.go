@@ -313,24 +313,195 @@ func TestReleaseDuringAFill(t *testing.T) {
 	}
 	gate.shut.Store(false)
 	close(gate.open)
-	held := func() (int64, int) {
-		h.e.mu.Lock()
-		defer h.e.mu.Unlock()
-		return h.e.code + h.e.reserved, len(h.e.digests)
+	h.waitNothingLeft()
+	if n := h.rec("pol").failureCount(CodeBackground); n != 0 || strings.Contains(h.logs.String(), "plugin instantiation failed") {
+		t.Errorf("the fill counted %d failures:\n%s", n, h.logs.String())
 	}
-	for deadline := time.After(10 * time.Second); ; {
-		bytes, digests := held()
-		if bytes == 0 && digests == 0 {
-			break
-		}
+}
+
+// eventually waits until ok, for what another goroutine does.
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.After(10 * time.Second); !ok(); {
 		select {
 		case <-deadline:
-			t.Fatalf("after the fill %d bytes of %d digests are held, want none", bytes, digests)
+			t.Fatalf("waited too long until %s", what)
 		case <-time.After(time.Millisecond):
 		}
 	}
-	if n := h.rec("pol").failureCount(CodeBackground); n != 0 || strings.Contains(h.logs.String(), "plugin instantiation failed") {
-		t.Errorf("the fill counted %d failures:\n%s", n, h.logs.String())
+}
+
+// left returns the accounted code and memory the Engine holds and how many
+// digests it has loaded.
+func (h *harness) left() (bytes int64, digests int) {
+	h.e.mu.Lock()
+	defer h.e.mu.Unlock()
+	return h.e.code + h.e.reserved, len(h.e.digests)
+}
+
+// waitNothingLeft waits until the Engine holds neither memory nor a digest.
+func (h *harness) waitNothingLeft() {
+	h.t.Helper()
+	eventually(h.t, "the Engine holds nothing", func() bool {
+		bytes, digests := h.left()
+		return bytes == 0 && digests == 0
+	})
+}
+
+// TestReleaseDuringABuild: a Build holds the runtime it found, so the last
+// Filter of an older snapshot may close before the new pool holds it: the
+// runtime stays open, is neither fetched nor compiled again, and closes with
+// the new Filter.
+func TestReleaseDuringABuild(t *testing.T) {
+	var old *Filter
+	measured := 0
+	h := newHarnessWith(t, func(o *Options) {
+		o.Measure = func() (int64, bool) {
+			// Each Build that makes a pool measures before it asks for the
+			// runtime and once it has it: the last is the second Build's.
+			if measured++; measured == 4 {
+				if err := old.Close(); err != nil {
+					t.Error(err)
+				}
+			}
+			return 0, true
+		}
+	})
+	p := headersPlugin(continueGuest())
+	old = h.one(p, buildOpts{})
+	waitIdle(t, old.pool)
+	d := old.pool.d
+	p.config = map[string]any{"another": "pool"}
+	next := h.one(p, buildOpts{})
+	if measured != 4 || !old.pool.closed {
+		t.Fatalf("the Builds measured %d times and the old pool closed: %v", measured, old.pool.closed)
+	}
+	if next.pool.d != d || h.src.fetches != 1 {
+		t.Errorf("the new pool runs the loaded digest: %v, after %d fetches, want one", next.pool.d == d, h.src.fetches)
+	}
+	if r := handle(next, phase.OnRequestHeaders, exchange(nil)); r.Outcome != filter.Continue {
+		t.Errorf("Handle on the new pool = %+v, want Continue", r)
+	}
+	if h.e.code != d.accounted {
+		t.Errorf("accounted code = %d, want the digest's %d once", h.e.code, d.accounted)
+	}
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitNothingLeft()
+}
+
+// TestRefusedBuildLetsGo: a Build that is refused once it loaded the artifact
+// keeps neither the artifact nor a runtime, while one refused beside a live
+// pool leaves that pool as it is.
+func TestRefusedBuildLetsGo(t *testing.T) {
+	h := newHarness(t)
+	excess := headersPlugin(continueGuest("request_header_set"))
+	excess.name, excess.policy = "p", "pol"
+	_, err := h.build(h.bundleOf(excess), excess.policy, buildOpts{})
+	wantCode(t, err, CodeCapability)
+	if bytes, digests := h.left(); bytes != 0 || digests != 0 {
+		t.Errorf("a refused Build leaves %d bytes of %d digests", bytes, digests)
+	}
+	granted := excess
+	granted.caps = []v1alpha1.Capability{v1alpha1.CapabilityRequestHeadersWrite}
+	live := h.one(granted, buildOpts{})
+	_, err = h.build(h.bundleOf(excess), excess.policy, buildOpts{previous: live})
+	wantCode(t, err, CodeCapability)
+	if r := handle(live, phase.OnRequestHeaders, exchange(nil)); r.Outcome != filter.Continue {
+		t.Errorf("Handle on the live pool after the refusal = %+v, want Continue", r)
+	}
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitNothingLeft()
+}
+
+// TestAbandonedCompile: a compile past the cold compilation limit is given up
+// after its retries as a transient failure. One may run on beside the next,
+// and another keeps the compile slot until it ended. Each holds the digest
+// meanwhile, whose cache it compiles into, and the next Build then loads and
+// compiles the artifact anew.
+func TestAbandonedCompile(t *testing.T) {
+	gate := make(compileGate)
+	h := newHarnessWith(t, func(o *Options) { o.compileIn = gate.compile })
+	p := headersPlugin(continueGuest())
+	p.name, p.policy = "p", "pol"
+	b := h.bundleOf(p)
+	failed := make(chan error, 1)
+	go func() {
+		_, err := h.build(b, p.policy, buildOpts{})
+		failed <- err
+	}()
+	first := gate.giveUp(t, h.clk)
+	close(gate.giveUp(t, h.clk).open) // It keeps the slot, so the third waits for its end.
+	third := gate.giveUp(t, h.clk)
+	err := <-failed
+	wantCode(t, err, CodeCompile)
+	if !IsTransient(err) || !errors.Is(err, errCompileDeadline) {
+		t.Errorf("Build = %v, want a transient failure for the cold compilation limit", err)
+	}
+	h.e.mu.Lock()
+	abandoned := h.e.abandoned
+	h.e.mu.Unlock()
+	if slots := len(h.e.compile); abandoned != 1 || slots != 1 {
+		t.Errorf("%d compiles run on abandoned and %d in the slot, want one each", abandoned, slots)
+	}
+	if _, digests := h.left(); digests != 1 {
+		t.Errorf("%d digests are held while compiles of one run, want 1", digests)
+	}
+	close(first.open)
+	close(third.open)
+	h.waitNothingLeft()
+
+	go func() { close((<-gate).open) }()
+	f := h.mustBuild(b, p.policy, buildOpts{})
+	if r := handle(f, phase.OnRequestHeaders, exchange(nil)); r.Outcome != filter.Continue || h.src.fetches != 2 {
+		t.Errorf("Handle after the next Build = %+v with %d fetches, want Continue with 2", r, h.src.fetches)
+	}
+}
+
+// TestStopWhileAPluginCompiles: an Engine that stops while an activation
+// compiles a Plugin leaves the cache open until the compile ended in it, which
+// nobody waits for once the activation is canceled.
+func TestStopWhileAPluginCompiles(t *testing.T) {
+	gate := make(compileGate)
+	h := newHarnessWith(t, func(o *Options) { o.compileIn = gate.compile })
+	p := headersPlugin(continueGuest())
+	p.name, p.policy = "p", "pol"
+	ctx, cancel := context.WithCancel(t.Context())
+	failed := make(chan error, 1)
+	go func() {
+		_, err := h.buildIn(ctx, h.bundleOf(p), p.policy, buildOpts{})
+		failed <- err
+	}()
+	c := <-gate
+	h.e.closeAll(t.Context())
+	cancel()
+	if err := <-failed; !errors.Is(err, context.Canceled) {
+		t.Errorf("Build = %v, want context.Canceled", err)
+	}
+	close(c.open)
+	<-c.ended
+	h.waitNothingLeft()
+}
+
+// TestStopBeforeTheFiltersClose: an Engine that stops closes the pools of
+// Filters still open, and their runtimes with them, once: the Filters may
+// close after that.
+func TestStopBeforeTheFiltersClose(t *testing.T) {
+	h := newHarness(t)
+	f := h.one(headersPlugin(continueGuest()), buildOpts{})
+	waitIdle(t, f.pool)
+	h.e.closeAll(t.Context())
+	h.waitNothingLeft()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.e.mu.Lock()
+	defer h.e.mu.Unlock()
+	if refs := f.pool.d.refs; refs != 0 || h.e.code != 0 {
+		t.Errorf("after the stop and the Close the digest has %d holds and the Engine %d bytes of code, want none", refs, h.e.code)
 	}
 }
 

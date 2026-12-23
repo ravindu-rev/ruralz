@@ -128,7 +128,9 @@ const fixedMemory = 512 << 20
 // digest and signature, the structure check and the Plugin.spec checks
 // run before any compile, and the digest's accounted compiled code is
 // recorded. An entry already loaded must still pass the trust policy in
-// force (Truster). The entry's refs count its pools; a new entry has none.
+// force (Truster). The entry is held from the lookup on, and the caller
+// drops it when it is done with it: until its own pool holds the entry
+// too, nothing else may, as when an older snapshot's last pool closes.
 func (e *Engine) digest(ctx context.Context, name string, spec *v1alpha1.PluginSpec, pages uint32) (*digestEntry, *artifact, error) {
 	if !e.supported {
 		return nil, nil, failTransient(CodeArtifact, "Plugin %q: wazero's compiler does not run on this platform", name)
@@ -142,37 +144,47 @@ func (e *Engine) digest(ctx context.Context, name string, spec *v1alpha1.PluginS
 	if !ok {
 		entry = &digestEntry{digest: d, ready: make(chan struct{})}
 		e.digests[d] = entry
-		e.mu.Unlock()
-		entry.err = e.load(ctx, entry, spec.Image)
-		close(entry.ready)
-		if entry.err != nil {
+	}
+	entry.refs++
+	e.mu.Unlock()
+	a, err := e.loaded(ctx, entry, ok, spec, pages)
+	if err != nil {
+		e.drop(ctx, entry)
+		return nil, nil, rename(err, name)
+	}
+	return entry, a, nil
+}
+
+// loaded returns the checked artifact of an entry the caller holds: it
+// loads a new one, and waits for the caller that loads one it found.
+func (e *Engine) loaded(ctx context.Context, d *digestEntry, found bool, spec *v1alpha1.PluginSpec, pages uint32) (*artifact, error) {
+	if !found {
+		d.err = e.load(ctx, d, spec.Image)
+		close(d.ready)
+		if d.err != nil {
+			// The next Build loads it anew.
 			e.mu.Lock()
-			if e.digests[d] == entry {
-				delete(e.digests, d)
+			if e.digests[d.digest] == d {
+				delete(e.digests, d.digest)
 			}
 			e.mu.Unlock()
 		}
 	} else {
-		e.mu.Unlock()
 		select {
-		case <-entry.ready:
+		case <-d.ready:
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
-	if entry.err != nil {
-		return nil, nil, rename(entry.err, name)
+	if d.err != nil {
+		return nil, d.err
 	}
-	if ok {
-		if err := e.trusted(ctx, d, spec.Image); err != nil {
-			return nil, nil, rename(err, name)
+	if found {
+		if err := e.trusted(ctx, d.digest, spec.Image); err != nil {
+			return nil, err
 		}
 	}
-	a, err := checkArtifact(entry.bin, spec, pages)
-	if err != nil {
-		return nil, nil, rename(err, name)
-	}
-	return entry, a, nil
+	return checkArtifact(d.bin, spec, pages)
 }
 
 // rename prefixes an activation failure with the Plugin's name, keeping
@@ -236,20 +248,34 @@ func imageDigest(image string) (revision.Digest, error) {
 	return revision.Digest{}, errors.New("the image has no @sha256 digest")
 }
 
-// retain counts a pool's hold on d, adding its accounted code to the
-// Node's on the first hold.
-func (e *Engine) retain(d *digestEntry) {
+// retain counts the hold of the new pool p on its digest. The first one adds
+// the accounted code to the Node's, where it stays until the runtime closes.
+func (e *Engine) retain(p *pool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if d.refs == 0 {
+	d := p.d
+	if !d.counted {
+		d.counted = true
 		e.code += d.accounted
 	}
 	d.refs++
+	p.holds = true
 }
 
-// hold counts a fill's hold on d beside its pools', so that the last pool
-// to let go of d does not close the runtime the fill makes an instance in.
-// It is false once no pool holds d, whose runtime then closes.
+// letGo ends the hold of p on its digest, once: when its last Filter closes,
+// or before that at shutdown.
+func (e *Engine) letGo(ctx context.Context, p *pool) {
+	e.mu.Lock()
+	held := p.holds
+	p.holds = false
+	e.mu.Unlock()
+	if held {
+		e.drop(ctx, p.d)
+	}
+}
+
+// hold counts the hold of a fill, or of an abandoned compile, on d. It is
+// false once nothing else holds d, whose runtime then closes.
 func (e *Engine) hold(d *digestEntry) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -260,15 +286,17 @@ func (e *Engine) hold(d *digestEntry) bool {
 	return true
 }
 
-// drop releases a pool's or a fill's hold on d: at the last one the
-// digest's runtime and cache close, which frees its code at the next
-// garbage collection.
+// drop releases one hold on d: at the last one the digest's runtime and
+// cache close, which frees its code at the next garbage collection.
 func (e *Engine) drop(ctx context.Context, d *digestEntry) {
 	e.mu.Lock()
 	d.refs--
 	last := d.refs == 0
 	if last {
-		e.code -= d.accounted
+		if d.counted {
+			d.counted = false
+			e.code -= d.accounted
+		}
 		if e.digests[d.digest] == d {
 			delete(e.digests, d.digest)
 		}

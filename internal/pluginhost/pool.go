@@ -84,6 +84,8 @@ type pool struct {
 
 	breaker *faultBreaker
 	queued  atomic.Bool
+	// holds is the pool's hold on its digest, under the Engine's mutex.
+	holds bool
 	// holders are the bindings of the Filters holding the pool, oldest
 	// first.
 	holders []*binding

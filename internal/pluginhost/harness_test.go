@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tetratelabs/wazero"
+
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
@@ -251,6 +253,40 @@ type harness struct {
 	telMu  sync.Mutex
 }
 
+// compileGate stands before the compiles of an Engine or a Checker: each
+// waits there until the test opens it, and then runs to its end whatever
+// became of its context, as a function in progress does.
+type compileGate chan gatedCompile
+
+// gatedCompile is one compile at a compileGate.
+type gatedCompile struct {
+	// stopped closes once nobody waits for the compile any more.
+	stopped <-chan struct{}
+	open    chan struct{}
+	ended   chan struct{}
+}
+
+func (g compileGate) compile(ctx context.Context, rt wazero.Runtime, bin []byte) (wazero.CompiledModule, error) {
+	c := gatedCompile{stopped: ctx.Done(), open: make(chan struct{}), ended: make(chan struct{})}
+	g <- c
+	<-c.open
+	defer close(c.ended)
+	return rt.CompileModule(context.WithoutCancel(ctx), bin)
+}
+
+// giveUp returns the next compile once it is past the cold compilation limit
+// and given up, while it runs on.
+func (g compileGate) giveUp(t *testing.T, clk *clocktest.Fake) gatedCompile {
+	t.Helper()
+	c := <-g
+	if err := clk.BlockUntilDue(t.Context(), clk.Now().Add(coldCompileTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(coldCompileTimeout)
+	<-c.stopped
+	return c
+}
+
 // newHarness returns a running Engine with four processors.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
@@ -371,6 +407,12 @@ type buildOpts struct {
 // build builds the Filter of Policy name in b.
 func (h *harness) build(b *hub.Bundle, name string, o buildOpts) (*Filter, error) {
 	h.t.Helper()
+	return h.buildIn(context.Background(), b, name, o)
+}
+
+// buildIn is build in ctx.
+func (h *harness) buildIn(ctx context.Context, b *hub.Bundle, name string, o buildOpts) (*Filter, error) {
+	h.t.Helper()
 	r, ok := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: name})
 	if !ok {
 		h.t.Fatalf("no Policy %q", name)
@@ -385,7 +427,7 @@ func (h *harness) build(b *hub.Bundle, name string, o buildOpts) (*Filter, error
 		StateStore: o.store, Enqueuer: o.enqueue, StateStoreTimeout: 50 * time.Millisecond,
 		Limits: o.limits, Clock: h.clk, Logger: h.e.log, Previous: o.previous, Metrics: h.rec(name).handles(),
 	}
-	f, err := Factory{Engine: h.e, Environment: o.env}.Build(context.Background(), env)
+	f, err := Factory{Engine: h.e, Environment: o.env}.Build(ctx, env)
 	if err != nil {
 		return nil, err
 	}
