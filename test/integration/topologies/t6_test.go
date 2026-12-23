@@ -577,10 +577,16 @@ func (c *pipeline) push(t *testing.T, env, tag string, v release) pushed {
 	t.Helper()
 	bundle := filepath.Dir(c.r.file(t, "ci/"+c.name+"/bundle/ruralz.yaml", []byte(v.bundle())))
 	ref := c.to.Host() + "/" + shopRepository + ":" + tag
-	res, err := c.r.Ruralz(t.Context(), topology.Command{Args: []string{
+	args := []string{
 		"bundle", "push", bundle, "--env", env, "--environments", c.environmentsFile, "--oci", ref, "--key", c.keyFile,
 		"--trust-policy-file", c.policyFile, "--registry-auth-file", c.to.authFile,
-	}})
+	}
+	if v.plugin != "" {
+		// Its image names the mirror of the site, which CI does not reach:
+		// the Nodes there check the Plugin.
+		args = append(args, "--offline")
+	}
+	res, err := c.r.Ruralz(t.Context(), topology.Command{Args: args})
 	if err != nil {
 		t.Fatal(err)
 	}

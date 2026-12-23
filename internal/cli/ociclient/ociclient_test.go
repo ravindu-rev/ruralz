@@ -67,7 +67,7 @@ func TestFetchersSettings(t *testing.T) {
 		{"plugins off", Flags{trustFile: write(t, dir, "off.yaml", "plugins: {mode: off}\n")}, nil, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			fs, err := tt.fl.Fetchers(t.Context(), env(tt.vars, home))
+			fs, err := tt.fl.Fetchers(t.Context(), env(tt.vars, home), signing.RegistryOptions{})
 			if !tt.ok {
 				var ee *command.ExitError
 				if !errors.As(err, &ee) || ee.Code != command.ExitNoResult {

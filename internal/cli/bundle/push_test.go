@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,9 +18,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pluginartifact"
 )
 
 // Tests of ruralz bundle push --oci (docs/reference/01-cli-and-api-
@@ -54,15 +57,18 @@ func newOCIFixture(t *testing.T, o ociregistry.Options) *ociFixture {
 		Home:      func() (string, error) { return home, nil },
 	}
 	f.keyF = writeFile(t, "key.pem", string(f.key.PKCS8PEM(t)))
-	f.trust = trustFile(t, "revisions", f.key)
+	f.trust = trustFile(t, f.key, "revisions")
 	return f
 }
 
-// trustFile writes a trust policy file whose member policy trusts key.
-func trustFile(t *testing.T, member string, key *signingtest.Key) string {
+// trustFile writes a trust policy file whose policies members trust key.
+func trustFile(t *testing.T, key *signingtest.Key, members ...string) string {
 	t.Helper()
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"pub.pem": string(key.PublicKeyPEM(t)), "trust.yaml": member + ":\n  keys: [pub.pem]\n"})
+	dir, policies := t.TempDir(), ""
+	for _, m := range members {
+		policies += m + ":\n  keys: [pub.pem]\n"
+	}
+	writeFiles(t, dir, map[string]string{"pub.pem": string(key.PublicKeyPEM(t)), "trust.yaml": policies})
 	return filepath.Join(dir, "trust.yaml")
 }
 
@@ -286,7 +292,7 @@ func TestPushUploadsNothing(t *testing.T) {
 		}
 	})
 	t.Run("a signature the policy does not verify", func(t *testing.T) {
-		other := trustFile(t, "revisions", signingtest.NewKey(t))
+		other := trustFile(t, signingtest.NewKey(t), "revisions")
 		args := f.args(dir, "prod", "prod")
 		args[len(args)-1] = other
 		r := execute(t, f.opts, nil, args...)
@@ -312,6 +318,56 @@ func TestPushUploadsNothing(t *testing.T) {
 	})
 	if n := f.uploads(); n != 0 {
 		t.Errorf("the registry got %d writes, want none", n)
+	}
+}
+
+// TestPushRunsTheOnlineStage: a push checks the Plugins of the Bundle as a
+// Node activates them, under the plugins policy of its trust policy file,
+// before it signs or uploads anything; --offline publishes without that.
+func TestPushRunsTheOnlineStage(t *testing.T) {
+	f := newOCIFixture(t, ociregistry.Options{})
+	f.opts.pipelineFunc, f.trust = NewPipeline, trustFile(t, f.key, "revisions", "plugins")
+	const plugins = "acme/plugins"
+	repo, err := signing.NewRepository(signing.Reference{Registry: f.reg.Host(), Repository: plugins}, signing.RegistryOptions{RootCAs: f.reg.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bundle returns a Bundle whose Plugin is a guest signed by key; result
+	// tells one guest from the other.
+	bundle := func(key *signingtest.Key, result int32, hostFunctions ...string) string {
+		guest := ht.NewGuest(hostFunctions...)
+		guest.Phase("rz_on_request_headers", nil, ht.I32Const(result))
+		d := pluginartifact.Push(t.Context(), t, repo, guest.Encode(), pluginartifact.Options{Sign: key})
+		files := simpleBundle()
+		files["plugins.yaml"] = regexp.MustCompile(`image: .*`).ReplaceAllString(pluginDoc, "image: "+f.reg.Host()+"/"+plugins+"@"+d.Digest.String())
+		return writeBundle(t, files)
+	}
+	sound, stranger, excess := bundle(f.key, 0), bundle(signingtest.NewKey(t), 1), bundle(f.key, 0, "request_header_set")
+	before := f.uploads()
+
+	for _, tc := range []struct{ name, dir, code string }{
+		{"a Plugin nobody trusted signed", stranger, "RZ-CFG-033"},
+		{"a Plugin that asks for more than its Capabilities", excess, "RZ-CFG-050"},
+	} {
+		r := execute(t, f.opts, nil, f.args(tc.dir, "prod", "prod")...)
+		if r.code != command.ExitNegative || r.stdout != "" || !strings.Contains(r.stderr, " error "+tc.code+" Plugin/geo ") {
+			t.Errorf("%s: push = exit %d, %q, %q, want 1 for %s", tc.name, r.code, r.stdout, r.stderr, tc.code)
+		}
+		r = execute(t, f.opts, nil, append(f.args(tc.dir, "prod", "prod"), "--output", "json")...)
+		if r.code != command.ExitNegative || !strings.Contains(r.stdout, `"code": "`+tc.code+`"`) || strings.Contains(r.stdout, `"digest"`) {
+			t.Errorf("%s: push --output json = exit %d, %s", tc.name, r.code, r.stdout)
+		}
+	}
+	if n := f.uploads() - before; n != 0 {
+		t.Errorf("the refused pushes made %d writes, want none", n)
+	}
+
+	f.push(t, sound, "prod", "prod")
+	f.clk.Advance(time.Second)
+	r := execute(t, f.opts, nil, append(f.args(excess, "prod", "prod"), "--offline")...)
+	r.wantCode(t, "push --offline", command.ExitOK)
+	if r.stderr != "" {
+		t.Errorf("push --offline printed %q", r.stderr)
 	}
 }
 
@@ -361,6 +417,7 @@ func TestPushUsage(t *testing.T) {
 		{"neither --control nor --oci", []string{dir, "--env", "prod", "--environments", f.envs}, true, "one of --control, which sends the Bundle to Ruralz Control, and --oci is required"},
 		{"--control beside --oci and a file", oci(f.ref("prod"), "--control", "https://control.example:8090"), true, "--control serves --env without --environments"},
 		{"--key without --oci", []string{dir, "--env", "prod", "--environments", f.envs, "--key", f.keyF}, true, "--key serves --oci"},
+		{"--offline without --oci", []string{dir, "--env", "prod", "--environments", f.envs, "--offline"}, true, "--offline serves --oci"},
 		{"--trust-policy-file without --oci", []string{dir, "--env", "prod", "--environments", f.envs, "--trust-policy-file", f.trust}, true, "--trust-policy-file serves --oci"},
 		{"an empty REFERENCE", oci(""), true, "REFERENCE: "},
 		{"a REFERENCE without a tag", oci(f.reg.Host() + "/" + revisionRepo), true, "REFERENCE: signing: not an OCI artifact reference: "},
@@ -368,7 +425,7 @@ func TestPushUsage(t *testing.T) {
 		{"--signing-config beside --key", oci(f.ref("prod"), "--key", f.keyF, "--signing-config", "x.json"), true, "--signing-config configures keyless signing"},
 		{"no trust policy", oci(f.ref("prod"), "--key", f.keyF), false, "no trust policy can verify the signature: name a revisions policy with --trust-policy-file or RURALZ_TRUST_POLICY_FILE"},
 		{
-			"a trust policy of plugins alone", oci(f.ref("prod"), "--key", f.keyF, "--trust-policy-file", trustFile(t, "plugins", f.key)), false,
+			"a trust policy of plugins alone", oci(f.ref("prod"), "--key", f.keyF, "--trust-policy-file", trustFile(t, f.key, "plugins")), false,
 			"name a revisions policy",
 		},
 		{"a key file that is not there", oci(f.ref("prod"), "--key", filepath.Join(dir, "none.pem"), "--trust-policy-file", f.trust), false, "none.pem"},
@@ -422,7 +479,7 @@ func TestDiffOCIRevision(t *testing.T) {
 		}
 	})
 	t.Run("under a policy that trusts another key", func(t *testing.T) {
-		r := execute(t, f.opts, nil, "bundle", "diff", oci, oci, "--trust-policy-file", trustFile(t, "revisions", signingtest.NewKey(t)))
+		r := execute(t, f.opts, nil, "bundle", "diff", oci, oci, "--trust-policy-file", trustFile(t, signingtest.NewKey(t), "revisions"))
 		if r.code != command.ExitNoResult || !strings.HasPrefix(r.stderr, "from: "+oci+" error RZ-CFG-033: signing: no valid signature") {
 			t.Errorf("diff = exit %d, %q, %q", r.code, r.stdout, r.stderr)
 		}

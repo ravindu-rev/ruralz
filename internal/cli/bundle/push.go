@@ -25,7 +25,9 @@ an Environment that requires approval unless its process configuration allows
 one. Prints rev-<12 hex> and the full digest.
 
 With --oci, renders the Bundle for --env and publishes its Revision to
-REFERENCE, a repository and tag, for file-mode Nodes. The signature binds the
+REFERENCE, a repository and tag, for file-mode Nodes. The online stage runs
+first, as in ruralz bundle build, unless --offline is set: a Plugin or policy
+artifact that does not pass stops the push. The signature binds the
 Environment and a sequence, one more than the highest the repository's tags
 carry for it, so a Node refuses an older Revision: to roll back, push that
 Revision again. Signs with --key, else keyless, with the OIDC token of
@@ -33,8 +35,7 @@ SIGSTORE_ID_TOKEN, which GitLab CI's id_tokens sets, or of GitHub Actions, and
 the services of --signing-config, else of Sigstore's public-good instance, and
 verifies the signature under the revisions policy of --trust-policy-file
 before it uploads anything. The tag names the Revision once its signature is
-uploaded. Prints REFERENCE@sha256:<digest>. The online stage does not run:
-run ruralz bundle build first.`
+uploaded. Prints REFERENCE@sha256:<digest>.`
 
 // PushSpec returns the ruralz bundle push command.
 func PushSpec(o Options) command.Spec {
@@ -55,15 +56,17 @@ type pushCommand struct {
 	registry ociclient.Flags
 	signing  ociclient.SigningFlags
 	oci      string
+	offline  bool
 	output   string
 }
 
-// Flags binds the Bundle flags, --oci with its registry and signing flags,
-// and --output text or json.
+// Flags binds the Bundle flags, --oci with --offline and its registry and
+// signing flags, and --output text or json.
 func (c *pushCommand) Flags(f *command.Flags) {
 	c.f = f
 	c.bundle.Bind(f, envflags.Options{Control: "that receives the Bundle without --oci, and that --env is read from without --environments"})
 	f.String(&c.oci, "oci", "REFERENCE", "", "Publish the signed Revision to this repository and tag", command.CompleteNone)
+	f.Bool(&c.offline, "offline", "With --oci, skip the online stage: the Plugin and policy artifact checks")
 	c.registry.Bind(f)
 	c.signing.Bind(f)
 	f.Output(&c.output, outputText, outputText, outputJSON)
@@ -71,7 +74,7 @@ func (c *pushCommand) Flags(f *command.Flags) {
 
 // ociFlags are the flags that serve --oci only.
 func ociFlags() []string {
-	return []string{"key", "signing-config", "trust-policy-file", "registry-auth-file"}
+	return []string{"offline", "key", "signing-config", "trust-policy-file", "registry-auth-file"}
 }
 
 // pushResult is the JSON output of ruralz bundle push --oci: a push that
@@ -113,10 +116,11 @@ func (c *pushCommand) Run(ctx context.Context, sio command.IO, args []string) er
 	return c.pushControl(ctx, sio, args[0])
 }
 
-// pushOCI renders the Bundle dir names for --env, signs its Revision with
-// the next sequence of the repository --oci names and publishes it there.
-// Everything the command line names is checked before the Bundle is read,
-// and the Bundle before a registry is called.
+// pushOCI renders the Bundle dir names for --env, checks its artifacts in
+// the online stage, signs its Revision with the next sequence of the
+// repository --oci names and publishes it there. Everything the command line
+// names is checked before the Bundle is read, and the whole Bundle before
+// the repository is.
 func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) error {
 	ref, err := ociclient.ParsePushReference(c.oci)
 	if err != nil {
@@ -147,7 +151,16 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 		return command.NoResult(err)
 	}
 
-	inv, err := start(sio, c.opts)
+	opts := c.opts
+	if !c.offline {
+		opts.env = env
+		f, err := opts.fetchers(ctx, &c.registry)
+		if err != nil {
+			return err
+		}
+		opts.artifacts, opts.plugins = f.Policies, f.Plugins
+	}
+	inv, err := start(sio, opts)
 	if err != nil {
 		return err
 	}
@@ -158,7 +171,9 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 	if err != nil {
 		return err
 	}
-	res, err := inv.p.Run(ctx, inv.request(src, &c.bundle))
+	req := inv.request(src, &c.bundle)
+	req.Online = !c.offline
+	res, err := inv.p.Run(ctx, req)
 	if err != nil {
 		return sourceError(dir, err)
 	}

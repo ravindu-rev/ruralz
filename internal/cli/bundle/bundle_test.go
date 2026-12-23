@@ -174,6 +174,7 @@ func TestFlags(t *testing.T) {
 			{"environments", ""},
 			{"key", ""},
 			{"oci", ""},
+			{"offline", ""},
 			{"output", "text"},
 			{"registry-auth-file", ""},
 			{"signing-config", ""},

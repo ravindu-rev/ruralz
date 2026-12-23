@@ -9,7 +9,9 @@ an Environment that requires approval unless its process configuration allows
 one. Prints rev-<12 hex> and the full digest.
 
 With --oci, renders the Bundle for --env and publishes its Revision to
-REFERENCE, a repository and tag, for file-mode Nodes. The signature binds the
+REFERENCE, a repository and tag, for file-mode Nodes. The online stage runs
+first, as in ruralz bundle build, unless --offline is set: a Plugin or policy
+artifact that does not pass stops the push. The signature binds the
 Environment and a sequence, one more than the highest the repository's tags
 carry for it, so a Node refuses an older Revision: to roll back, push that
 Revision again. Signs with --key, else keyless, with the OIDC token of
@@ -17,8 +19,7 @@ SIGSTORE_ID_TOKEN, which GitLab CI's id_tokens sets, or of GitHub Actions, and
 the services of --signing-config, else of Sigstore's public-good instance, and
 verifies the signature under the revisions policy of --trust-policy-file
 before it uploads anything. The tag names the Revision once its signature is
-uploaded. Prints REFERENCE@sha256:<digest>. The online stage does not run:
-run ruralz bundle build first.
+uploaded. Prints REFERENCE@sha256:<digest>.
 
 Arguments:
   DIR  Bundle directory, one-file Bundle, or - for standard input (default .)
@@ -31,6 +32,7 @@ Flags:
   --help                     Print this help
   --key PATH                 Sign with this key: cosign's encrypted key file, its password in COSIGN_PASSWORD, or an unencrypted PKCS #8 ECDSA P-256 key (default: keyless)
   --oci REFERENCE            Publish the signed Revision to this repository and tag
+  --offline                  With --oci, skip the online stage: the Plugin and policy artifact checks
   --output text|json         Output format (text or json, default text)
   --registry-auth-file PATH  Registry credentials in the container credential file format, in place of the standard file
   --signing-config PATH      The Sigstore signing configuration keyless signing uses (default: Sigstore's public-good instance)

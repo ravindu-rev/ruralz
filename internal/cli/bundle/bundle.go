@@ -129,15 +129,17 @@
 // invalid here or there exits 1, and any other refusal 2.
 //
 // With --oci REFERENCE, a repository and tag, it instead publishes the
-// Revision as a signed OCI Revision for file-mode Nodes. The signature binds
+// Revision as a signed OCI Revision for file-mode Nodes, once the online
+// stage passed, which --offline skips. The signature binds
 // the Environment and the next sequence of the repository
 // (signing.NextSequence), is made by --key or keyless, and verifies under
 // the revisions policy of the trust policy file before anything is
 // uploaded; the tag names the Revision last (ociclient.Publisher). It prints
 // "REFERENCE@sha256:<64 hex>", naming the manifest, or with --output json an
 // object with the members of ruralz bundle build and reference, manifest,
-// sequence, signature and signer. An invalid Bundle and a signature that
-// does not verify exit 1.
+// sequence, signature and signer. An invalid Bundle, one whose artifacts do
+// not pass the online stage included, and a signature that does not verify
+// exit 1.
 //
 // # ruralz bundle import
 //
@@ -242,15 +244,16 @@ type Options struct {
 	pipelineFunc func(o Options) (*pipeline.Pipeline, error)
 	// artifacts and plugins fetch policy and Plugin artifacts for the
 	// online stage of a run that has one (ruralz bundle build, ruralz
-	// bundle validate --online); nil without one.
+	// bundle push --oci, ruralz bundle validate --online); nil without one.
 	artifacts hub.PolicyArtifacts
 	plugins   hub.PluginArtifacts
 	// env reads the environment and home directory the registry flags
 	// use; the zero Env reads the process's. Tests set it.
 	env ociclient.Env
-	// registry is the base of every registry connection of a push and of
-	// an OCI side of a diff, its root CAs and transport; the credentials
-	// and user agent come from the command. Tests set it.
+	// registry is the base of every registry connection of a push, of an
+	// online stage and of an OCI side of a diff, its root CAs and
+	// transport; the credentials and user agent come from the command.
+	// Tests set it.
 	registry signing.RegistryOptions
 	// http calls the Sigstore services and the CI's token service; nil is
 	// a client through the proxy variables. Tests set it.
@@ -267,7 +270,7 @@ func (o Options) fetchers(ctx context.Context, fl *ociclient.Flags) (ociclient.F
 	if o.fetchersFunc != nil {
 		return o.fetchersFunc(ctx)
 	}
-	return fl.Fetchers(ctx, o.env)
+	return fl.Fetchers(ctx, o.env, o.registry)
 }
 
 // api returns the dependencies of a REST API client of the command.

@@ -285,7 +285,7 @@ func TestRegistryOptions(t *testing.T) {
 	if o := RegistryOptions(signing.RegistryOptions{Proxy: direct}, nil); reflect.ValueOf(o.Proxy).Pointer() == fromEnvironment {
 		t.Error("RegistryOptions replaced the base's proxy function")
 	}
-	fs, err := (&Flags{}).Fetchers(t.Context(), env(nil, t.TempDir()))
+	fs, err := (&Flags{}).Fetchers(t.Context(), env(nil, t.TempDir()), signing.RegistryOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

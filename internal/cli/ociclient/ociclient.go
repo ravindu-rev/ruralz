@@ -8,12 +8,13 @@
 // under ~/.docker, through the credential helpers it names); the
 // --trust-policy-file flag, a file in the RURALZ_TRUST_POLICY_FILE form
 // that defaults to that setting; and the Plugin and policy artifact
-// fetches the online stage of ruralz bundle build and ruralz bundle
-// validate --online runs, verified under that file's plugins policy, which
-// trusts nothing without the file; its mode warn lets an artifact whose
-// signature does not pass through, as on a Node. It also holds what ruralz
-// plugin push and ruralz bundle push --oci share: the --key and
-// --signing-config flags (SigningFlags) and the signed upload (Publisher).
+// fetches the online stage of ruralz bundle build, ruralz bundle push --oci
+// and ruralz bundle validate --online runs, verified under that file's
+// plugins policy, which trusts nothing without the file; its mode warn lets
+// an artifact whose signature does not pass through, as on a Node. It also
+// holds what ruralz plugin push and ruralz bundle push --oci share: the
+// --key and --signing-config flags (SigningFlags) and the signed upload
+// (Publisher).
 // Each credential goes only to the registry host it is keyed by, and every
 // registry connection goes through the proxy variables.
 package ociclient
@@ -79,13 +80,14 @@ type Fetchers struct {
 	Plugins hub.PluginArtifacts
 }
 
-// Fetchers returns the online stage's artifact fetches: the credentials of
-// --registry-auth-file, else of the standard file, and the plugins policy
-// of --trust-policy-file, else of RURALZ_TRUST_POLICY_FILE. A missing
+// Fetchers returns the online stage's artifact fetches over connections as
+// base says: the credentials of --registry-auth-file, else of the standard
+// file, and the plugins policy of --trust-policy-file, else of
+// RURALZ_TRUST_POLICY_FILE. A missing
 // --registry-auth-file, a credential or trust policy file that cannot be
 // read, and a trust policy that does not compile exit 2; a missing
 // standard credential file means anonymous pulls.
-func (fl *Flags) Fetchers(ctx context.Context, env Env) (Fetchers, error) {
+func (fl *Flags) Fetchers(ctx context.Context, env Env, base signing.RegistryOptions) (Fetchers, error) {
 	creds, err := fl.Credentials(env)
 	if err != nil {
 		return Fetchers{}, err
@@ -100,7 +102,7 @@ func (fl *Flags) Fetchers(ctx context.Context, env Env) (Fetchers, error) {
 			return Fetchers{}, command.NoResultf("trust policy %s: %w", path, err)
 		}
 	}
-	f := &fetcher{verifier: v, opts: RegistryOptions(signing.RegistryOptions{}, creds)}
+	f := &fetcher{verifier: v, opts: RegistryOptions(base, creds)}
 	return Fetchers{Policies: f, Plugins: pluginFetcher{f}}, nil
 }
 
