@@ -468,3 +468,6 @@ formatters:
   settings:
     goimports:
       local-prefixes: [github.com/ravindu-rev/ruralz]
+  exclusions:
+    # The installed tools: TinyGo's tree there holds its own Go sources.
+    paths: ["^bin/"]
