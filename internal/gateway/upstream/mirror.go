@@ -161,7 +161,9 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 		}
 	}()
 	vars := mirrorVars(r, ep.identity, u.name)
-	if err != nil {
+	// Once the headers arrived the attempt and leg deadlines stop applying,
+	// and the body is read under ctx alone.
+	if resp, err = answered(actx, dl, resp, err); err != nil {
 		kind, hcause := classify(actx, err)
 		if resilience.Canceled(actx) {
 			if tracked {
@@ -185,9 +187,6 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 		result = resilience.BreakerResult(failed, o, ejected, total)
 		return fmt.Errorf("upstream: mirror leg: %w", err)
 	}
-	// Headers arrived: the attempt and leg deadlines stop applying, and the
-	// body is read under ctx alone.
-	dl.Stop()
 	if tracked {
 		ha.Headers(m.clk.Now())
 	}

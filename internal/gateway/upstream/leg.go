@@ -489,10 +489,30 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 		ex.Leave(m.clk.Now())
 	}
 	end.conn = ls.conn.Swap(nil)
-	if err != nil {
+	if resp, err = answered(actx, end.dl, resp, err); err != nil {
 		return ls.onError(ctx, actx, a, err, &end, tracked, ep.identity)
 	}
 	return ls.onResponse(ctx, sctx, a, resp, &end, tracked, ep.identity)
+}
+
+// answered settles the round trip of an attempt whose context is actx and
+// whose deadline is dl. A response stops the attempt and leg deadlines, so
+// a slow body is not cut (only the Route timeout bounds it). One that comes
+// once actx has ended is no response, and the attempt fails with the reason
+// actx ended: a server that sees its client leave ends the exchange its own
+// way, net/http with an empty 200, and the transport may still read that
+// while it closes the connection
+// (docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
+func answered(actx context.Context, dl *resilience.Deadline, resp *http.Response, err error) (*http.Response, error) {
+	if err != nil {
+		return nil, err
+	}
+	dl.Stop()
+	if actx.Err() == nil {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+	return nil, fmt.Errorf("upstream: the attempt ended before its response: %w", context.Cause(actx))
 }
 
 // traced returns the request context of the attempt whose span context is
@@ -684,12 +704,10 @@ func (ls *legState) breakerResult(o resilience.Outcome) resilience.LegResult {
 	return resilience.BreakerResult(ls.failed, o, ejected, total)
 }
 
-// onResponse handles an attempt that got response headers.
+// onResponse handles an attempt that got response headers in time
+// (answered).
 func (ls *legState) onResponse(ctx, sctx context.Context, a *resilience.Attempt, resp *http.Response, end *attemptEnd, tracked bool, endpoint string) (step, *snapshot.UpstreamResponse, error) {
 	u := ls.u
-	// Headers arrived: the attempt and leg deadlines stop applying, so a
-	// slow body is not cut (only the Route timeout bounds it).
-	end.dl.Stop()
 	now := ls.now()
 	if tracked {
 		ls.ha.Headers(now)
@@ -761,6 +779,7 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 	rec := end.rec
 	fb := &rec.body
 	fb.rc, fb.resp, fb.end, fb.ex, fb.clk = resp.Body, resp, end, ls.o.Excluder, ls.u.rt.m.clk
+	fb.sized = resp.ContentLength >= 0 || resp.Body == http.NoBody
 	resp.Body = fb
 	ls.fleg.Response = resp
 	var replace *filter.Response
@@ -1107,10 +1126,16 @@ type finalBody struct {
 	// closed is set by the first Close, which recycles the request's
 	// header.
 	closed atomic.Bool
+	// sized reports a body whose end is known before it comes: one of a
+	// declared length, or none.
+	sized bool
+	// cut is the error of a body that was cut off (cutOff).
+	cut error
 }
 
 // Read reads the response body, as Upstream I/O; the first error (io.EOF
-// included) ends the attempt.
+// included) ends the attempt. The end of a body that was cut off is an
+// error, never io.EOF.
 func (b *finalBody) Read(p []byte) (int, error) {
 	if b.ex != nil {
 		b.ex.Enter(b.clk.Now())
@@ -1121,6 +1146,9 @@ func (b *finalBody) Read(p []byte) (int, error) {
 	}
 	if err != nil {
 		if errors.Is(err, io.EOF) {
+			if cut := b.cutOff(); cut != nil {
+				err = cut
+			}
 			// net/http has completed the trailer section: drop the
 			// undeclared fields the response's Connection field names.
 			httpfield.StripNamed(b.resp.Trailer, b.end.connOpts)
@@ -1128,6 +1156,21 @@ func (b *finalBody) Read(p []byte) (int, error) {
 		b.finish()
 	}
 	return n, err
+}
+
+// cutOff returns, at the body's end, why the body is not whole, nil for a
+// whole one: the attempt's context had ended by then, because the Route
+// deadline passed or the client left, and the response declared no length.
+// A server that sees its client leave ends such a body as if it were
+// complete, and the transport may still read that end while it closes the
+// connection, so only the context tells the two apart
+// (docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
+func (b *finalBody) cutOff() error {
+	// The end of the attempt ends its context too.
+	if b.cut == nil && !b.sized && !b.done.Load() && b.end.rec.Err() != nil {
+		b.cut = fmt.Errorf("upstream: the response body was cut off: %w", context.Cause(b.end.rec))
+	}
+	return b.cut
 }
 
 // Close closes the response body and ends the attempt; the first Close

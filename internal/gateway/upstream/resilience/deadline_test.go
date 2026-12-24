@@ -152,6 +152,19 @@ func TestWithDeadline(t *testing.T) {
 			t.Fatal("fire after Stop canceled the context")
 		}
 	})
+	t.Run("Stop ends the context of a deadline that has fired", func(t *testing.T) {
+		clk := newClock()
+		ctx, d := WithDeadline(context.Background(), clk, clk.Now().Add(time.Second), ErrAttemptTimeout)
+		defer d.Cancel()
+		// The timer's goroutine decided and has not canceled yet.
+		d.state.Store(deadlineFired)
+		if d.Stop() {
+			t.Fatal("Stop after the deadline reported not fired")
+		}
+		if !errors.Is(context.Cause(ctx), ErrAttemptTimeout) {
+			t.Fatalf("cause %v once Stop returned, want %v", context.Cause(ctx), ErrAttemptTimeout)
+		}
+	})
 	t.Run("a passed deadline fires at once", func(t *testing.T) {
 		clk := newClock()
 		ctx, d := WithDeadline(context.Background(), clk, clk.Now(), ErrLegTimeout)

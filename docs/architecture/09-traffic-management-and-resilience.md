@@ -127,6 +127,8 @@ Each bound clamps those below:
 
 Only attempt, leg or Route deadlines yield kind `timeout`, so a black-holed dial fails fast as `connect` and retries elsewhere. After commit only the Route `timeout` and the idle limit below bound the body: an SSE or `ai` Upstream's `timeout: 3s` never ends a stream. gRPC sends the remaining deadline as `grpc-timeout`.
 
+What an Endpoint sends after a bound has passed or the client has left does not count, because a server that sees its client leave may still answer with an empty 200 or end a body as if it were whole. An attempt whose response headers the Node had not read by then is a `timeout`, or no Upstream outcome when the client left. A body without a declared length that ends after that point ends the stream with `RZ-UP-009`, so neither the client nor the Response Cache takes it for whole.
+
 The defaults follow. A static default is a schema default; a computed default, the Route and Upstream `timeout` and `retries.perTryTimeout`, is a runtime rule kept out of the canonical form, as are the CEL defaults of `retryOn` and `failureWhen` ([Canonical form and Revision](02-configuration-model.md#canonical-form-and-revision)):
 
 | Field | Default |
