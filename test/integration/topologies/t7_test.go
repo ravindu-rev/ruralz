@@ -123,6 +123,9 @@ func TestT7(t *testing.T) {
 			m.node = d.node(t, place{cluster: m.cluster, net: cell})
 		}
 		for _, m := range teams {
+			// Its first Rollout ends here, so that a later step finds
+			// in its history only what the commits since then did.
+			d.reaches(t, brisk, m.cluster, m.served, complete)
 			r.serves(t, realTime, m.served, m.node)
 			r.answers(t, m.release.key, "1", m.node)
 			// The one commit it has is that of its own Bundle.
