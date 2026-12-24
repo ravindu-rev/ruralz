@@ -4,6 +4,7 @@
 package mockcontrol
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -51,6 +52,7 @@ type Server struct {
 	onEnroll func(req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error)
 	enrolls  []*controlv1.EnrollRequest
 	refusal  error
+	refused  map[string]error
 	leaf     *tls.Certificate
 	leafOf   *CA
 }
@@ -60,7 +62,7 @@ func Serve(tb testing.TB, a *Authority) *Server {
 	tb.Helper()
 	ln, err := new(net.ListenConfig).Listen(tb.Context(), "tcp", "127.0.0.1:0")
 	check(tb, err)
-	s := &Server{Authority: a, Address: ln.Addr().String(), ln: &listener{Listener: ln, conns: map[net.Conn]struct{}{}}, mux: http.NewServeMux(), streams: make(chan *Stream, 64)}
+	s := &Server{Authority: a, Address: ln.Addr().String(), ln: &listener{Listener: ln, conns: map[net.Conn]struct{}{}}, mux: http.NewServeMux(), streams: make(chan *Stream, 64), refused: map[string]error{}}
 	s.mux.Handle(controlstream.NewHandler(s.handler()))
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
@@ -133,6 +135,14 @@ func (s *Server) Refuse(err error) {
 	s.refusal = err
 }
 
+// RefuseNode refuses every new stream of the Node nodeID with err, as Ruralz
+// Control does once it revoked the Node; every other Node may open one.
+func (s *Server) RefuseNode(nodeID string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refused[nodeID] = err
+}
+
 // Down starts an outage: every connection ends and new ones are closed at
 // once.
 func (s *Server) Down() { s.ln.down() }
@@ -201,7 +211,7 @@ func (h handler) Enroll(_ context.Context, _ string, req *controlv1.EnrollReques
 // ends it.
 func (h handler) Stream(ctx context.Context, peer controlstream.Peer, ss controlstream.ServerStream) error {
 	h.s.mu.Lock()
-	refusal := h.s.refusal
+	refusal := cmp.Or(h.s.refusal, h.s.refused[peer.NodeID])
 	h.s.mu.Unlock()
 	if refusal != nil {
 		return refusal

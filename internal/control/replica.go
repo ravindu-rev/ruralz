@@ -518,7 +518,7 @@ func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
 			return r.stop(ctx, nil, ExitOK)
 		case err := <-r.failed:
 			r.log.ErrorContext(ctx, "replica failed", slog.String(catalog.KeyError, err.Error()))
-			r.syncStatus(ctx)
+			r.deliver(ctx, "STATUS=", r.notifier.Failed)
 			return r.stop(ctx, nil, ExitFailure)
 		}
 	}

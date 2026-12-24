@@ -135,5 +135,5 @@ flowchart LR
 ## More information
 
 - Owning document: [Security and identity](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts); mechanisms in [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#revision-signing-and-verification) and [WASM plugin system](../architecture/05-wasm-plugin-system.md#signing-and-verification).
-- Licenses: sigstore-go v1.3.0 ([source](https://github.com/sigstore/sigstore-go/releases/tag/v1.3.0)) and oras-go v2.7.0 ([source](https://github.com/oras-project/oras-go/releases/tag/v2.7.0)) are Apache-2.0.
+- Licenses: sigstore-go v1.3.0 ([source](https://github.com/sigstore/sigstore-go/releases/tag/v1.3.0)) and oras-go v2.7.1 ([source](https://github.com/oras-project/oras-go/releases/tag/v2.7.1)) are Apache-2.0.
 - Related decisions: [ADR-0007](0007-control-stream-protocol.md) (NACKs), [ADR-0005](0005-plugin-abi-v1.md), [ADR-0001](0001-implementation-language-go.md) (FIPS build).

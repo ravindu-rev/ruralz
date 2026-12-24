@@ -80,6 +80,9 @@ type Notifier struct {
 	gate   gate
 	status string // the last STATUS= value the service manager received
 	sent   bool   // whether a STATUS= value was received at all
+	// failure is the STATUS= of the process's failure (Failed), which
+	// replaces the one of the readiness; nil before.
+	failure *string
 }
 
 // New returns a Notifier for the socket o names, held when o.Held.
@@ -135,14 +138,21 @@ func (n *Notifier) MainPID(ctx context.Context, pid int) error {
 func (n *Notifier) SyncStatus(ctx context.Context) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.gate != gateOpen {
-		return nil
+	return n.syncLocked(ctx)
+}
+
+// Failed sends the STATUS= of a process that failed when it differs from
+// the last one the service manager received, and keeps it: STATUS= follows
+// no later readiness change, so the reason of the failure stays while the
+// process stops and once it exited. A send that fails leaves it to the
+// next SyncStatus. Watchdog pings go on.
+func (n *Notifier) Failed(ctx context.Context) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if status, ok := n.currentLocked(); ok {
+		n.failure = &status
 	}
-	status, ok := n.currentLocked()
-	if !ok || (n.sent && status == n.status) {
-		return nil
-	}
-	return n.sendLocked(ctx, status, true)
+	return n.syncLocked(ctx)
 }
 
 // Stopping sends STOPPING=1 with STATUS=draining, at the start of a Drain
@@ -175,13 +185,30 @@ func (n *Notifier) Mute() {
 	n.gate = gateMuted
 }
 
-// currentLocked returns the STATUS= value of the current readiness, or
-// false without a readiness source.
-func (n *Notifier) currentLocked() (string, bool) {
-	if n.readiness == nil {
-		return "", false
+// syncLocked sends the current STATUS= when the service manager did not
+// receive it last.
+func (n *Notifier) syncLocked(ctx context.Context) error {
+	if n.gate != gateOpen {
+		return nil
 	}
-	return StatusOf(n.readiness()), true
+	status, ok := n.currentLocked()
+	if !ok || (n.sent && status == n.status) {
+		return nil
+	}
+	return n.sendLocked(ctx, status, true)
+}
+
+// currentLocked returns the STATUS= value of the process's failure, or else
+// of the current readiness; false without a readiness source.
+func (n *Notifier) currentLocked() (string, bool) {
+	switch {
+	case n.failure != nil:
+		return *n.failure, true
+	case n.readiness == nil:
+		return "", false
+	default:
+		return StatusOf(n.readiness()), true
+	}
 }
 
 // sendLocked sends the assignments and, with withStatus, STATUS=status

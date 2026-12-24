@@ -257,7 +257,7 @@ func TestRolloutsRunOnTheLeader(t *testing.T) {
 	}
 	d := n.build("content a")
 	waitFor(t, "the Rollout to complete", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		rs := n.rollouts()
 		return len(rs) == 1 && rs[0].State == fleet.RolloutComplete
 	})
@@ -269,7 +269,7 @@ func TestRolloutsRunOnTheLeader(t *testing.T) {
 		t.Error("the Rollout is not audited")
 	}
 	waitFor(t, "the Rollout metrics", func() bool {
-		h.clk.Advance(5 * time.Second)
+		h.walk(5 * time.Second)
 		_, body := n.admin(t, "/metrics", true)
 		return strings.Contains(body, `ruralz_control_rollouts_total{cluster="eu",state="complete"} 1`) &&
 			strings.Contains(body, `ruralz_control_rollouts_total{cluster="eu",state="failed"} 0`) &&
@@ -305,7 +305,7 @@ func TestRolloutBatchesAreTraced(t *testing.T) {
 	n := h.trustedServe(telemetry)
 	n.build("content a")
 	waitFor(t, "the span of the only batch", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		return len(sink.Spans()) > 0
 	})
 	r := n.rollouts()[0]
@@ -366,19 +366,27 @@ func TestRolloutsSeeNodesAndReplicas(t *testing.T) {
 	}
 	n2.start()
 	waitFor(t, "the newer replica's report", func() bool {
-		h.clk.Advance(raft.ReportInterval)
+		h.walk(raft.ReportInterval)
 		return n1.r.newestBinary() == controlstore.Version{Major: 0, Minor: 3}
 	})
 
-	// The engine that leads keeps the view it was built with; another one
-	// shows what the service hands an engine.
-	n1.r.live = oneNode{fleet.NodeStatus{NodeID: "node-1", Cluster: "eu", Connected: true, BinaryVersion: "0.1.0"}}
-	if _, err := n1.r.rolloutService(); err != nil {
+	// The engine that leads goes on with the Nodes there are. Another one, of
+	// what the service hands an engine, sees a Node of an older version.
+	o, err := n1.r.rolloutOptions()
+	if err != nil {
 		t.Fatal(err)
 	}
-	term := n1.r.rollouts.Begin()
+	if o.Live != n1.r.live {
+		t.Errorf("an engine sees the Nodes of %T, want those of the replica's Control Stream", o.Live)
+	}
+	o.Live = oneNode{fleet.NodeStatus{NodeID: "node-1", Cluster: "eu", Connected: true, BinaryVersion: "0.1.0"}}
+	engine, err := rollout.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := engine.Begin()
 	defer term.End()
-	drift, err := n1.r.rollouts.Drift(t.Context())
+	drift, err := engine.Drift(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

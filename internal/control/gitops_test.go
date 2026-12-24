@@ -131,14 +131,14 @@ func TestGitOps(t *testing.T) {
 	// The definitions apply before the offline root signs the online key, and
 	// Revisions wait for it.
 	waitFor(t, "the definitions", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		return n1.hasAudit(audit.ActionDefinitionChanged, "")
 	})
 	if last := lastBuild(n1, "prod"); last.ID != "" {
 		t.Errorf("a build without a signing key is recorded: %+v", last)
 	}
 	n1.anchor(t, root)
-	one := n1.built(t, first, func() { h.clk.Advance(time.Second) })
+	one := n1.built(t, first, func() { h.walk(time.Second) })
 	if !one.Succeeded() {
 		t.Fatalf("the first commit gave %+v", one)
 	}
@@ -211,15 +211,15 @@ func TestGitOps(t *testing.T) {
 
 	// Without one, the next poll finds the commit.
 	third := commit(origin, timeout("5s"))
-	if three := n1.built(t, third, func() { h.clk.Advance(10 * time.Second) }); !three.Succeeded() {
+	if three := n1.built(t, third, func() { h.walk(10 * time.Second) }); !three.Succeeded() {
 		t.Errorf("the polled commit gave %+v", three)
 	}
 	bad := commit(origin, map[string]string{"bundle/ruralz.yaml": gitBundle + "nonsense: true\n"})
-	if b := n1.built(t, bad, func() { h.clk.Advance(10 * time.Second) }); b.Succeeded() || b.Code != "RZ-CFG-006" {
+	if b := n1.built(t, bad, func() { h.walk(10 * time.Second) }); b.Succeeded() || b.Code != "RZ-CFG-006" {
 		t.Errorf("a broken commit gave %+v", b)
 	}
 	waitFor(t, "the metrics of the fetches and the failed build", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		_, m := n1.admin(t, "/metrics", true)
 		return strings.Contains(m, `ruralz_control_build_failures_total{code="RZ-CFG-006",environment="prod"} 1`) &&
 			strings.Contains(m, `ruralz_control_git_fetches_total{result="success"}`) && !strings.Contains(m, `ruralz_control_git_fetches_total{result="success"} 0`) &&
@@ -231,7 +231,7 @@ func TestGitOps(t *testing.T) {
 	settings = strings.TrimSuffix(settings, "}\n") + ", bundles: [{url: \"" + remote.URL("pay") + "\", " + access + ", directory: ., environments: [prod]}]}\n"
 	n1.writeConfig(settings)
 	n1.sigs <- syscall.SIGHUP
-	four := n1.built(t, paid, func() { h.clk.Advance(time.Second) })
+	four := n1.built(t, paid, func() { h.walk(time.Second) })
 	if !four.Succeeded() || four.Source.Name != remote.URL("pay") || four.Source.Path != "." {
 		t.Errorf("the other repository gave %+v", four)
 	}
@@ -247,7 +247,7 @@ func TestGitOps(t *testing.T) {
 	}
 	n2.start()
 	waitFor(t, "the second replica to vote and serve 8090", func() bool {
-		h.clk.Advance(raft.ReportInterval)
+		h.walk(raft.ReportInterval)
 		voters := 0
 		_ = n1.r.store.View(func(v controlstore.View) {
 			for _, m := range v.Members() {

@@ -117,7 +117,7 @@ func (k *kubernetes) tells(plural, namespace, name, typ, want string) {
 func (h *harness) soon(what string, cond func() bool) {
 	h.t.Helper()
 	waitFor(h.t, what, func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		return cond()
 	})
 }
@@ -127,7 +127,7 @@ func (h *harness) reads(what, want string, read func() string) {
 	h.t.Helper()
 	got := ""
 	for deadline := time.Now().Add(waitBound); ; pause() {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		if got = read(); got == want {
 			return
 		}

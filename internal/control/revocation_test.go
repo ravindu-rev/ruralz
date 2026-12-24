@@ -96,7 +96,7 @@ func (h *harness) revocable(t *testing.T) (*bootstrapped, *rootHolder) {
 		n.define(t, cluster, environment)
 	}
 	waitFor(t, "the feeds of the Clusters", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		return !slices.ContainsFunc([]string{"prod-eu", "prod-us", "dev-1"}, func(cluster string) bool {
 			_, _, ok := n.r.revocations.Since(cluster, 0)
 			return !ok
@@ -306,7 +306,7 @@ func TestRESTRevocations(t *testing.T) {
 
 	// Its state tells how full a feed is and how old its mark.
 	waitFor(t, "a fresh mark", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		st := sec.list(t, "?cluster=prod-eu").Clusters[0]
 		return st.MarkAgeSeconds < 10 && st.MarkIssuedAt.After(testStart)
 	})
@@ -315,7 +315,7 @@ func TestRESTRevocations(t *testing.T) {
 		t.Errorf("state = %+v", st)
 	}
 	waitFor(t, "the leader's gauges", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		_, metrics := n.admin(t, "/metrics", true)
 		return strings.Contains(metrics, "ruralz_control_revocation_entries 3\n") && strings.Contains(metrics, "ruralz_control_revoked_keys_served 0\n")
 	})
@@ -453,7 +453,7 @@ func (b *bootstrapped) follower(t *testing.T) *node {
 	}
 	n2.start()
 	waitFor(t, "the follower to vote and serve 8090", func() bool {
-		h.clk.Advance(raft5s())
+		h.walk(raft5s())
 		voters := 0
 		_ = b.n.r.store.View(func(v controlstore.View) {
 			for _, m := range v.Members() {
@@ -493,7 +493,7 @@ func TestRevocationsOnAFollower(t *testing.T) {
 		return m
 	}
 	waitFor(t, "the entry in the follower's copy", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		return newest(n2).Sequence == bob.Sequence
 	})
 	entries, _, _ := n2.r.revocations.Since("prod-eu", bob.Sequence-1)
@@ -505,7 +505,7 @@ func TestRevocationsOnAFollower(t *testing.T) {
 	// status messages can bring a later one.
 	first := newest(n2)
 	waitFor(t, "a later mark on the follower", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		return newest(n2).IssueTime.After(first.IssueTime.Add(20 * time.Second))
 	})
 	if m := newest(n2); m.Sequence != bob.Sequence {
@@ -522,7 +522,7 @@ func TestRevocationsOnAFollower(t *testing.T) {
 		t.Errorf("the next leader signed at sequence %d, want %d", carol.Sequence, bob.Sequence+1)
 	}
 	waitFor(t, "the next leader's mark on the replica that led before", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		m := newest(n1)
 		return m.Sequence == carol.Sequence && m.IssueTime.After(last.IssueTime.Time)
 	})

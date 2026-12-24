@@ -167,7 +167,7 @@ func TestRESTReplicaHealth(t *testing.T) {
 	viewer := h.scopedUser(t, b, "vic", access.Grant{Role: access.RoleViewer, Scope: access.Global()})
 	var got healthAnswer
 	waitFor(t, "the leader's own report", func() bool {
-		h.clk.Advance(raft5s())
+		h.walk(raft5s())
 		got = healthAnswer{}
 		rep := b.c.call(http.MethodGet, "/api/v1/replicas/health", nil, viewer.headers())
 		if rep.status != http.StatusOK {

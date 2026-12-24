@@ -433,6 +433,34 @@ func TestListKeysChanged(t *testing.T) {
 	}
 }
 
+// TestListKeysChangedFirst checks that the signal comes before the change:
+// a caller whose lookup shows a newly revoked key finds the channel that it
+// took before closed, however long the list is.
+func TestListKeysChangedFirst(t *testing.T) {
+	l := newList(clocktest.New(t0()))
+	key := func(kid string) Item { return Item{Type: TypeKey, Issuer: "iss", KID: kid} }
+	bulk := make([]Item, 20_000)
+	for i := range bulk {
+		bulk[i] = key("bulk-" + strconv.Itoa(i))
+	}
+	l.replace(entriesOf(bulk...))
+	for i := range 20 {
+		kid := "new-" + strconv.Itoa(i)
+		changed := l.KeysChanged()
+		var adding sync.WaitGroup
+		adding.Go(func() { l.add(entriesOf(key(kid))) })
+		for !l.RevokedKey("iss", kid) {
+			runtime.Gosched()
+		}
+		select {
+		case <-changed:
+		default:
+			t.Errorf("%s is revoked and its signal has not come", kid)
+		}
+		adding.Wait()
+	}
+}
+
 // TestRevokedKeysServed covers the keys a Node reports as still served:
 // what each JWKS held at its last fetch, once each and in order, as long
 // as they are revoked.

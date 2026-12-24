@@ -7,6 +7,7 @@ package gateway
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
@@ -40,10 +42,35 @@ func denyGuest() []byte {
 	return g.Encode()
 }
 
-// passGuest is a Plugin that lets every request on.
-func passGuest() []byte {
-	g := ht.NewGuest()
-	g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+// What holdGuest logs.
+const (
+	instanceMade = "holdGuest: instance made"
+	callHeld     = "holdGuest: call held"
+)
+
+// holdGuest is a Plugin that lets every request on, but holds a call and its
+// instance until the Node's clock moves. It logs instanceMade when a pool
+// makes an instance, and callHeld once a move of the clock ends the call.
+func holdGuest() []byte {
+	const count, start = 0, 1 // The locals.
+	info := ht.I32Const(int32(pluginv1.Level_LEVEL_INFO))
+	g := ht.NewGuest("clock_now", "log")
+	now := ht.Code(ht.Check(g.Call("clock_now", ht.Addr(ht.Scratch)), 0), ht.Addr(ht.Scratch), ht.I64Load(0))
+	g.Configure(ht.Check(g.Call("log", info, g.Str(instanceMade)), 0), ht.I32Const(0))
+	g.Phase("rz_on_request_headers", []ht.Locals{{N: 1, Type: ht.I32}, {N: 1, Type: ht.I64}},
+		now, ht.LocalSet(start),
+		ht.Check(g.Call("log", info, g.Str(callHeld)), 0),
+		ht.Loop(ht.BlockEmpty),
+		// A call may look at the clock 1,000 times. The count between two
+		// looks takes tens of milliseconds, so they last longer than any
+		// wait of these tests.
+		ht.I32Const(1_500_000), ht.LocalSet(count),
+		ht.Loop(ht.BlockEmpty),
+		ht.LocalGet(count), ht.I32Const(1), ht.Op(ht.OpI32Sub), ht.LocalTee(count), ht.BrIf(0),
+		ht.End(),
+		now, ht.LocalGet(start), ht.Op(ht.OpI64Eq), ht.BrIf(0),
+		ht.End(),
+		ht.I32Const(0))
 	return g.Encode()
 }
 
@@ -86,6 +113,8 @@ type pluginBundle struct {
 	// limits are the Plugin's and nodeCap the Gateway's
 	// limits.maxPluginMemoryBytes, "" for the defaults.
 	limits, nodeCap string
+	// capabilities are what the Plugin may use, "" for response.send.
+	capabilities string
 	// policies is how many Policies run the Plugin, each with a config of its
 	// own, which gives it a pool of its own.
 	policies int
@@ -112,7 +141,7 @@ func (b pluginBundle) write(t *testing.T, f fixture) {
 		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+
 		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
 		"---\napiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata:\n  name: guest\nspec:\n  image: "+b.image+
-		"\n  abi: ruralz.plugin.v1\n  phases: [onRequestHeaders]\n  capabilities: [response.send]"+limits+"\n"+
+		"\n  abi: ruralz.plugin.v1\n  phases: [onRequestHeaders]\n  capabilities: ["+cmp.Or(b.capabilities, "response.send")+"]"+limits+"\n"+
 		policies.String()+
 		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: orders\n  policies:\n"+attached.String())
 }
@@ -300,21 +329,33 @@ func TestRunHolderReportsPluginMemory(t *testing.T) {
 func TestRunHolderGivesBackPluginMemory(t *testing.T) {
 	const pools, instance = 4, float64(pluginhost.DefaultMemoryBytes)
 	signer := signingtest.NewKey(t)
-	s, image := pushPlugin(t, passGuest(), signer)
+	s, image := pushPlugin(t, holdGuest(), signer)
 	f := newFixture(t, upstreamServer(t).Listener.Addr().String())
 	// Two instances are a pool's share of the cap: the one a call takes and
 	// the idle one the pool manager makes beside it.
-	pluginBundle{image: image, nodeCap: "128Mi", policies: pools}.write(t, f)
+	pluginBundle{image: image, nodeCap: "128Mi", capabilities: "clock.read, log.write", policies: pools}.write(t, f)
 	holder := startNode(t, pluginEnv(t, f, signer), func(p *process) { p.roots = s.RootCAs() })
 	holder.serving()
-	ctx := t.Context()
-	holder.poll("two instances in every pool", time.Second, func() bool {
-		if code, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/a", false); code != http.StatusOK {
-			t.Fatalf("GET /a = %d %q, want 200", code, body)
-		}
-		_, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.adminPort)+admin.PathMetrics, true)
-		return strings.HasSuffix(linesOf(body, "ruralz_plugin_memory_reserved_bytes{"), " 1.34217728e+08")
-	})
+	served := make(chan string, 1)
+	go func() {
+		c := client()
+		c.Timeout = realBound // The request is open while the pools fill.
+		code, _, body := getWith(t.Context(), c, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/a", false)
+		served <- strconv.Itoa(code) + " " + body
+	}()
+	for i := range pools {
+		// The request passes one Policy after the other. Its call holds an
+		// instance of the Policy's pool for as long as the pool manager
+		// takes to make the other one.
+		holder.still("two instances in pool "+strconv.Itoa(i), func() bool {
+			logs := holder.logs.String()
+			return strings.Count(logs, callHeld) == i+1 && strings.Count(logs, instanceMade) == pools+i+1
+		})
+		holder.clk.Advance(time.Millisecond)
+	}
+	if got := <-served; got != "200 orders:/a" {
+		t.Fatalf("GET /a = %q, want the Upstream's answer", got)
+	}
 
 	succ, accepted := acceptedPeer(t, f)
 	if got := accepted["pluginMemoryBytes"]; got != 2*pools*instance {

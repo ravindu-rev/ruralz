@@ -99,6 +99,20 @@ func (m *manager) queued() []string {
 	return got[:len(got)-1]
 }
 
+// stopped checks that the notifications since the last read are those of a
+// stop that a signal started: STOPPING=1 with STATUS=draining. A status sync
+// under way when the stop starts can name the drain just before.
+func (m *manager) stopped() {
+	m.t.Helper()
+	got := m.queued()
+	if len(got) > 1 && got[0] == "STATUS=draining" {
+		got = got[1:]
+	}
+	if len(got) != 1 || got[0] != "STOPPING=1\nSTATUS=draining" {
+		m.t.Errorf("notifications of a stop = %q, want STOPPING=1 with STATUS=draining", got)
+	}
+}
+
 // managed returns a first replica the manager m starts, with a 30-second
 // watchdog, not started yet.
 func (h *harness) managed(m *manager) *node {
@@ -106,6 +120,23 @@ func (h *harness) managed(m *manager) *node {
 	n := h.newNode("")
 	n.env[EnvAdvertise], n.env["NOTIFY_SOCKET"], n.env["WATCHDOG_USEC"] = n.advertise(), m.path, "30000000"
 	return n
+}
+
+// fail makes the replica fail and returns it once it exited.
+func (n *node) fail() *replica {
+	n.h.t.Helper()
+	r := n.r
+	r.failed <- errors.New("a listener failed")
+	select {
+	case code := <-n.exit:
+		if code != ExitFailure {
+			n.h.t.Errorf("exit = %d, want %d", code, ExitFailure)
+		}
+	case <-time.After(waitBound):
+		n.h.t.Fatal("the replica did not stop")
+	}
+	n.r = nil
+	return r
 }
 
 // TestNotifyServiceManager: a replica started by systemd sends READY=1
@@ -143,9 +174,7 @@ func TestNotifyServiceManager(t *testing.T) {
 		t.Errorf("after half the watchdog interval = %q, want WATCHDOG=1", s)
 	}
 	n.stop()
-	if got := m.queued(); len(got) != 1 || got[0] != "STOPPING=1\nSTATUS=draining" {
-		t.Errorf("notifications of a stop = %q, want STOPPING=1 with STATUS=draining", got)
-	}
+	m.stopped()
 }
 
 // TestNotifyRetired: a replica whose deployment is retired tells the service
@@ -165,9 +194,7 @@ func TestNotifyRetired(t *testing.T) {
 		t.Errorf("a retired replica sent %q", got)
 	}
 	n.stop()
-	if got := m.queued(); len(got) != 1 || got[0] != "STOPPING=1\nSTATUS=draining" {
-		t.Errorf("notifications of a retired replica's stop = %q", got)
-	}
+	m.stopped()
 }
 
 // TestNotifyFailure: a replica that fails sends no STOPPING=1, so the
@@ -177,20 +204,34 @@ func TestNotifyFailure(t *testing.T) {
 	n := h.managed(m)
 	n.start()
 	m.until("WATCHDOG=1")
-	n.r.failed <- errors.New("a listener failed")
-	select {
-	case code := <-n.exit:
-		if code != ExitFailure {
-			t.Errorf("exit = %d, want %d", code, ExitFailure)
-		}
-	case <-time.After(waitBound):
-		t.Fatal("the replica did not stop")
-	}
-	n.r = nil
+	n.fail()
 	for _, s := range m.queued() {
 		if strings.Contains(s, "STOPPING=1") || strings.Contains(s, "draining") {
 			t.Errorf("a failed replica sent %q", s)
 		}
+	}
+}
+
+// TestNotifyFailureKeepsStatus: the last STATUS= of a replica that failed is
+// the readiness it failed with. Neither the drain of its stop replaces it nor
+// a status sync that comes after the failure, as one does when the Control
+// Store loads or the deployment retires while the replica stops.
+func TestNotifyFailureKeepsStatus(t *testing.T) {
+	h, m := newHarness(t), newManager(t)
+	n := h.managed(m)
+	n.start()
+	waitFor(t, "the replica to be ready", func() bool { return len(n.r.readiness().Reasons) == 0 })
+	n.r.bound.Store(false)
+	r := n.fail()
+	r.syncStatus(t.Context())
+	last := ""
+	for _, s := range m.queued() {
+		if _, status, ok := strings.Cut(s, "STATUS="); ok {
+			last = status
+		}
+	}
+	if want := "not ready: " + adminapi.ReasonListenersUnbound; last != want {
+		t.Errorf("the last STATUS= of a failed replica = %q, want %q", last, want)
 	}
 }
 

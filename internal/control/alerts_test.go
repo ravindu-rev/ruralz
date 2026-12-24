@@ -175,7 +175,7 @@ func TestAlertedSeriesStartAtZero(t *testing.T) {
 		var missing []string
 		deadline := time.Now().Add(waitBound)
 		for {
-			h.clk.Advance(time.Second)
+			h.walk(time.Second)
 			if missing = leader.missing(t, all); len(missing) == 0 {
 				return
 			}
