@@ -49,15 +49,19 @@ const (
 // here 10 s, plus 5 s), whose expiry resets the HTTP/2 stream or closes
 // the HTTP/1.1 connection, the 504 RZ-UP-003 an Upstream that never
 // answers gets at the Route timeout, and the 5 s pre-routing write
-// deadline. The Go runtime
-// enforces socket deadlines on the real clock in every build, so the
-// controllable-clock build changes nothing here. Afterwards no request
-// holds a pin: every blocked handler was freed. The test is not parallel
-// with the suite's other tests: it runs before them, so no flood shares
-// the machine with its real-time measurements, while its own cases run in
-// parallel.
+// deadline. The Go runtime enforces socket deadlines on the real clock in
+// every build, so the controllable-clock build changes nothing here. The
+// cases share a Node whose clock stands still, for a move of it would spend
+// the budgets of every other case's request, such as the connectTimeout of
+// a dial: the case that moves a clock has a Node of its own. Afterwards no
+// request holds a pin: every blocked handler was freed. The test is not
+// parallel with the suite's other tests: it runs before them, so no flood
+// shares the machine with its real-time measurements, while its own cases
+// run in parallel.
 func TestTimeouts(t *testing.T) {
 	g := startGateway(t, bundleOptions{routeTimeout: "10s"})
+	moved := startGateway(t, bundleOptions{routeTimeout: "10s"})
+	began := g.top.Now()
 	t.Run("deadlines", func(t *testing.T) {
 		for _, c := range []struct {
 			name string
@@ -82,7 +86,7 @@ func TestTimeouts(t *testing.T) {
 			{"response-write/h2", func(t *testing.T, g *gateway) {
 				caseWriteH2(t, g, h2TLS, "/deadline/"+bBig+"?size=67108864", routeDeadline+routeGrace)
 			}},
-			{"route-timeout", caseRouteTimeout},
+			{"route-timeout", func(t *testing.T, _ *gateway) { caseRouteTimeout(t, moved) }},
 			{"pre-routing-write/h2c", func(t *testing.T, g *gateway) { caseWriteH2(t, g, h2c, "/no-route", preRoutingWrite) }},
 			{"pre-routing-write/h2", func(t *testing.T, g *gateway) { caseWriteH2(t, g, h2TLS, "/no-route", preRoutingWrite) }},
 		} {
@@ -92,6 +96,16 @@ func TestTimeouts(t *testing.T) {
 			})
 		}
 	})
+	if now := g.top.Now(); g.top.TestClock() && !now.Equal(began) {
+		t.Errorf("a case moved the clock of the Node the cases share by %v: that spends the budgets of their requests", now.Sub(began))
+	}
+	wantNoPins(t, g)
+	wantNoPins(t, moved)
+}
+
+// wantNoPins checks that no request holds a snapshot of g's Node.
+func wantNoPins(t *testing.T, g *gateway) {
+	t.Helper()
 	snaps := struct {
 		Snapshots []adminapi.SnapshotInfo `json:"snapshots"`
 	}{}
