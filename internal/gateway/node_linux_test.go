@@ -182,6 +182,11 @@ func client() *http.Client {
 // get sends GET url, with the admin token when token is set, and returns
 // the status, the Ruralz-Version header and the body; 0 when it fails.
 func get(ctx context.Context, url string, token bool) (int, string, string) {
+	return getWith(ctx, client(), url, token)
+}
+
+// getWith is get with the client c.
+func getWith(ctx context.Context, c *http.Client, url string, token bool) (int, string, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, "", err.Error()
@@ -189,7 +194,7 @@ func get(ctx context.Context, url string, token bool) (int, string, string) {
 	if token {
 		req.Header.Set("Authorization", "Bearer "+testToken)
 	}
-	resp, err := client().Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return 0, "", err.Error()
 	}
