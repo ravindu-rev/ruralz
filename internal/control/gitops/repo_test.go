@@ -8,12 +8,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/control/config"
@@ -573,6 +576,82 @@ func TestHangUp(t *testing.T) {
 	}
 	if origin.Tip("ruralz/staging/9") != "" {
 		t.Error("the refused push made a branch")
+	}
+}
+
+// TestPushWithoutAReport: a server that answers a push without a report on
+// its branch has not said that it took it. The push has succeeded once the
+// server has the branch at the commit, and is sent again when it has not, a
+// bounded number of times.
+func TestPushWithoutAReport(t *testing.T) {
+	for name, answer := range map[string]string{
+		"an empty answer":             "",
+		"a report without the branch": "000eunpack ok\n0000",
+	} {
+		for _, tt := range []struct {
+			name string
+			// takes is the push that takes effect, 0 for none, and late has it
+			// do so only as the next session starts.
+			takes  int
+			late   bool
+			pushes int
+		}{
+			{"taken", 1, false, 1},
+			{"taken late", 1, true, 1},
+			{"taken the second time", 2, false, 2},
+			{"never taken", 0, false, maxSessions},
+		} {
+			t.Run(name+", "+tt.name, func(t *testing.T) {
+				s := gitserver.Start(t, options())
+				origin := s.Create("shop")
+				base := commitText(t, origin, "base", map[string]string{"bundle/ruralz.yaml": "gateway"})
+				r := NewRepo(t.TempDir(), overHTTPS(t, s, "shop"), nil)
+				var (
+					mu     sync.Mutex
+					pushes int
+					kept   *http.Request
+				)
+				s.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+					mu.Lock()
+					defer mu.Unlock()
+					if !strings.HasSuffix(req.URL.Path, "/git-receive-pack") {
+						if kept != nil && req.URL.Query().Get("service") == "git-receive-pack" {
+							s.Answer(httptest.NewRecorder(), kept)
+							kept = nil
+						}
+						return false
+					}
+					body, err := io.ReadAll(req.Body)
+					if err != nil {
+						t.Errorf("read the push: %v", err)
+					}
+					req.Body = io.NopCloser(bytes.NewReader(body))
+					if pushes++; pushes == tt.takes && tt.late {
+						kept = req
+					} else if pushes == tt.takes {
+						s.Answer(httptest.NewRecorder(), req)
+					}
+					_, _ = io.WriteString(w, answer)
+					return true
+				})
+				who := gitsig.Identity{Name: "alice", Email: "alice@ruralz.invalid"}
+				draft := Draft{Base: base, Directory: "bundle", Files: []EditedFile{{Path: "a.yaml", Data: []byte("a")}}, Branch: "ruralz/staging/1", Author: who, Committer: who, Message: "Edit"}
+				id, _, err := r.Propose(t.Context(), draft, func(string, string) error { return nil })
+				switch tip := origin.Tip(draft.Branch); {
+				case tt.takes == 0:
+					if codeOf(err) != CodeWriteBack || !strings.Contains(err.Error(), errHungUp.Error()) || tip != "" {
+						t.Errorf("Propose = %v, and the branch is at %q, want RZ-CP-012 and no branch", err, tip)
+					}
+				case err != nil || tip != id:
+					t.Errorf("Propose = %s, %v, and the branch is at %q", id, err, tip)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if pushes != tt.pushes {
+					t.Errorf("%d pushes, want %d", pushes, tt.pushes)
+				}
+			})
+		}
 	}
 }
 

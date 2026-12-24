@@ -121,8 +121,9 @@ func (r *Repo) Propose(ctx context.Context, d Draft, record func(commit, tip str
 	return id.String(), tip, nil
 }
 
-// push sends the objects of a commit and creates branch at it. A push whose
-// answer was lost has succeeded when the server has the branch at commit.
+// push sends the objects of a commit and creates branch at it. A push that
+// the server did not report on, because its answer was lost, was empty or
+// left the branch out, has succeeded when the server has the branch at commit.
 func (r *Repo) push(ctx context.Context, branch string, commit plumbing.Hash, objects *memory.Storage) error {
 	name := plumbing.NewBranchReferenceName(branch)
 	var err error
@@ -180,7 +181,11 @@ func (r *Repo) send(ctx context.Context, name plumbing.ReferenceName, commit plu
 		return true, err
 	}
 	defer func() { _ = s.Close() }()
-	if _, ok := refs.References[name.String()]; ok {
+	if at, ok := refs.References[name.String()]; ok {
+		if at == commit {
+			// An earlier session's push got through after all.
+			return true, nil
+		}
 		return true, errors.New("the branch exists")
 	}
 	var hashes []plumbing.Hash
@@ -197,11 +202,13 @@ func (r *Repo) send(ctx context.Context, name plumbing.ReferenceName, commit plu
 	req.Packfile = io.NopCloser(&pack)
 	report, err := s.ReceivePack(ctx, req)
 	switch {
-	case err == nil:
-		return true, nil
-	case report != nil:
+	case report != nil && report.Error() != nil:
 		return true, l.fail(ctx, err)
-	case ctx.Err() == nil && l.hungUp(err):
+	case report != nil && slices.ContainsFunc(report.CommandStatuses, func(c *packp.CommandStatus) bool { return c.ReferenceName == name }):
+		return true, nil
+	case ctx.Err() == nil && (err == nil || l.hungUp(err)):
+		// go-git returns no error for an answer that is empty or tells
+		// nothing of the branch.
 		return false, errHungUp
 	}
 	return false, l.fail(ctx, err)
