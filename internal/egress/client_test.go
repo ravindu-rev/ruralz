@@ -705,16 +705,12 @@ func TestClientEnvProxy(t *testing.T) {
 	}
 }
 
-// TestClientTimeout blocks the handler until the test releases it, so only
-// ClientOptions.Timeout can end the fetch.
+// TestClientTimeout blocks the handler until the test releases it, also
+// once the client left, which net/http would answer with an empty 200, so
+// only ClientOptions.Timeout can end the fetch.
 func TestClientTimeout(t *testing.T) {
 	release := make(chan struct{})
-	s := newTLSServer(t, func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	})
+	s := newTLSServer(t, func(http.ResponseWriter, *http.Request) { <-release })
 	defer close(release)
 	c := loopbackGuard(t).Client(ClientOptions{TLS: rootsFor(s.Server), Timeout: 100 * time.Millisecond})
 	defer c.CloseIdleConnections()

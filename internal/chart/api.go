@@ -121,7 +121,7 @@ func (a *restAPI) callPod(ctx context.Context, pod replicaPod, method, path stri
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	b, err := readAnswer(ctx, resp.Body)
 	if err != nil {
 		return err
 	}
@@ -143,6 +143,18 @@ func (a *restAPI) callPod(ctx context.Context, pod replicaPod, method, path stri
 		return fmt.Errorf("the answer to %s %s: %w", method, path, err)
 	}
 	return nil
+}
+
+// readAnswer returns an answer that came before ctx ended, up to a byte over
+// maxAnswer. A server that sees its client leave may still answer with an
+// empty 200, which would pass for the success of a call that reads no
+// document, such as the removal of a replica.
+func readAnswer(ctx context.Context, body io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(body, maxAnswer+1))
+	if err == nil {
+		err = ctx.Err()
+	}
+	return b, err
 }
 
 // tls returns the client configuration of a dial of pod: TLS 1.3 to a peer

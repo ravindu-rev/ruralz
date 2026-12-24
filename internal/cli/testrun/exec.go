@@ -83,7 +83,10 @@ func (t *target) run(ctx context.Context, files []*caseFile, report func(result)
 	return failed, nil
 }
 
-// runCase sends c and returns its failures; none when it passed.
+// runCase sends c and returns its failures; none when it passed. What
+// comes once RequestTimeout has passed never passes a case: a server that
+// sees its client leave may answer with an empty 200 or end a body as if it
+// were whole.
 func (t *target) runCase(ctx context.Context, c *testCase) []string {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
@@ -92,16 +95,22 @@ func (t *target) runCase(ctx context.Context, c *testCase) []string {
 		return []string{err.Error()}
 	}
 	resp, err := t.client.Do(req)
+	if err == nil {
+		defer func() { _ = resp.Body.Close() }()
+		err = ctx.Err()
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return []string{"no response within " + command.FormatDuration(RequestTimeout)}
 		}
 		return []string{"request failed: " + err.Error()}
 	}
-	defer func() { _ = resp.Body.Close() }()
 	var body []byte
 	if c.exp.hasJSON || c.exp.bodyContains != nil {
-		if body, err = io.ReadAll(resp.Body); err != nil {
+		if body, err = io.ReadAll(resp.Body); err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
 			return []string{"reading the response body failed: " + err.Error()}
 		}
 	}

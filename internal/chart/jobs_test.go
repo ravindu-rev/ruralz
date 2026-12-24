@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -484,6 +485,19 @@ func TestCallAsksTheNextReplica(t *testing.T) {
 	}
 	if _, err := (&restAPI{p: a.p, credential: restKey, pods: pods[:1]}).trust(t.Context()); err == nil || !strings.Contains(err.Error(), errNoReplica.Error()) {
 		t.Errorf("without a replica = %v", err)
+	}
+}
+
+// TestLateAnswerIsNoAnswer: an answer that comes once its call has ended, as
+// the empty 200 of a server that saw its client leave, is none.
+func TestLateAnswerIsNoAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	if b, err := readAnswer(ctx, strings.NewReader("{}")); err != nil || string(b) != "{}" {
+		t.Errorf("an answer in time = %q, %v", b, err)
+	}
+	cancel()
+	if b, err := readAnswer(ctx, http.NoBody); !errors.Is(err, context.Canceled) {
+		t.Errorf("an answer after the end of its call = %q, %v, want %v", b, err, context.Canceled)
 	}
 }
 

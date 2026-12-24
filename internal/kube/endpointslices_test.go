@@ -317,7 +317,12 @@ func (r *recorder) want(parts ...string) {
 // a row waits n minutes.
 func (c *cluster) followSlices(t *testing.T, start Start) *recorder {
 	t.Helper()
-	e := c.endpointSlices(t)
+	return followOrders(t, c.endpointSlices(t), start)
+}
+
+// followOrders is followSlices on e.
+func followOrders(t *testing.T, e *EndpointSlices, start Start) *recorder {
+	t.Helper()
 	r := &recorder{t: t, ch: make(chan string, 64)}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -528,6 +533,43 @@ func TestFollowReplacesAWatchThatNeverEnds(t *testing.T) {
 	c.waitAsked(t, "watch 7", "watch 7")
 	c.advance(t, RequestTimeout)
 	r.want("failed", "timed out")
+}
+
+// lateAnswer is a transport that answers a request only once it has ended,
+// with the empty 200 net/http writes for a handler that returned without
+// an answer when its client left: the transport hands that back when it
+// races the end of the request. waiting receives a value as a request
+// starts to wait.
+type lateAnswer struct{ waiting chan struct{} }
+
+// RoundTrip implements http.RoundTripper.
+func (a lateAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	a.waiting <- struct{}{}
+	<-r.Context().Done()
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: http.NoBody, Request: r}, nil
+}
+
+func TestFollowFailsWhenAWatchOpensLate(t *testing.T) {
+	// A watch whose answer comes past RequestTimeout did not open, which is
+	// a failure that waits its backoff, not a watch that ended at once.
+	c := newCluster(t)
+	client, err := NewInCluster(c.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := lateAnswer{waiting: make(chan struct{}, 8)}
+	client.cfg.WrapTransport = func(http.RoundTripper) http.RoundTripper { return late }
+	e, err := client.EndpointSlices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := followOrders(t, e, Start{State: "7"})
+	for n := range 2 {
+		<-late.waiting
+		c.advance(t, RequestTimeout)
+		r.want("failed", "timed out")
+		c.advance(t, time.Duration(n+1)*time.Minute)
+	}
 }
 
 // advanceToTimer moves the clock on by at least d, until the one timer

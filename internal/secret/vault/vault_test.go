@@ -340,6 +340,29 @@ func TestReadFailures(t *testing.T) {
 	}
 }
 
+// roundTripper is a transport over a function.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestLateAnswerIsNoAnswer checks that an answer which comes once its
+// request has ended is none, although an empty 200 reads as a secret
+// without values, which a watch would take for its new content.
+func TestLateAnswerIsNoAnswer(t *testing.T) {
+	h := newHarness(t, MethodToken)
+	h.c.hc.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	})
+	ctx, cancel := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer cancel()
+	if e, err := h.c.Read(ctx, "secret/data/app"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Read = %+v, %v, want %v", e, err, context.DeadlineExceeded)
+	}
+	if _, err := h.c.do(ctx, http.MethodGet, "auth/token/lookup-self", "tok", nil, "vault token lookup"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("do = %v, want %v", err, context.DeadlineExceeded)
+	}
+}
+
 func TestReadBoundsPaths(t *testing.T) {
 	// A reference reads only under an allowed prefix, segment-aligned, and
 	// never a path with a segment naming Vault's own mounts, wherever a

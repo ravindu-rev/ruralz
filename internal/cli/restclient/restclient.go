@@ -72,7 +72,8 @@ type Options struct {
 	// Stderr receives the prompt; nil discards it.
 	Stderr io.Writer
 	// Clock checks the validity of an https Control's certificate, times a
-	// silent download and reads a Retry-After date; nil is clock.Real().
+	// call and a silent download and reads a Retry-After date; nil is
+	// clock.Real().
 	Clock clock.Clock
 	// AnswerTimeout bounds how long an answer takes to begin; zero is
 	// DefaultAnswerTimeout. A call that has Ruralz Control work first, such
@@ -155,7 +156,7 @@ func New(cfg Config, o Options) (*Client, error) {
 	}
 	return &Client{
 		base: base, token: token, prompt: prompt, clk: clk,
-		http: &http.Client{Transport: tr, Timeout: DefaultTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
 }
 
@@ -310,9 +311,19 @@ func unanswered(ctx context.Context, method, path string, err error) error {
 	}
 }
 
-// call sends one request.
+// errUnfinished reports a call without a whole answer after DefaultTimeout.
+var errUnfinished = fmt.Errorf("no whole answer within %v", DefaultTimeout)
+
+// call sends one request and reads its answer, within DefaultTimeout. An
+// answer that comes once the call has ended is none: a server that sees its
+// client leave may end the answer there as if it were whole, or answer
+// with an empty 200, which would look like a success.
 func (c *Client) call(ctx context.Context, method, path string, body []byte, totp string, out any) error {
-	req, err := c.request(ctx, method, path, bytes.NewReader(body))
+	cctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	limit := c.clk.AfterFunc(DefaultTimeout, func() { cancel(errUnfinished) })
+	defer limit.Stop()
+	req, err := c.request(cctx, method, path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -328,6 +339,9 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, tot
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err == nil {
+		err = context.Cause(cctx)
+	}
 	if err != nil {
 		return unanswered(ctx, method, path, err)
 	}
@@ -347,8 +361,9 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, tot
 
 // Download sends one request without a body and streams a 2xx answer
 // into w, however long it takes while bytes keep arriving: an answer
-// silent for DefaultTimeout fails, and so does one the server breaks off.
-// It returns the answer's headers.
+// silent for DefaultTimeout fails, and so does one the server breaks off
+// and one whose end comes once ctx has ended, which may only look whole
+// (call). It returns the answer's headers.
 func (c *Client) Download(ctx context.Context, method, path string, w io.Writer) (http.Header, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -356,8 +371,7 @@ func (c *Client) Download(ctx context.Context, method, path string, w io.Writer)
 	if err != nil {
 		return nil, err
 	}
-	stream := &http.Client{Transport: c.http.Transport, CheckRedirect: c.http.CheckRedirect}
-	resp, err := stream.Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, unanswered(ctx, method, path, err)
 	}
@@ -368,10 +382,11 @@ func (c *Client) Download(ctx context.Context, method, path string, w io.Writer)
 	}
 	idle := c.clk.AfterFunc(DefaultTimeout, func() { cancel(errSilent) })
 	defer idle.Stop()
-	if _, err := io.Copy(w, &idleReader{r: resp.Body, idle: idle}); err != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			err = cause
-		}
+	_, err = io.Copy(w, &idleReader{r: resp.Body, idle: idle})
+	if cause := context.Cause(ctx); cause != nil {
+		err = cause
+	}
+	if err != nil {
 		return nil, command.NoResultf("%s %s: the answer broke off: %w", method, path, err)
 	}
 	return resp.Header, nil

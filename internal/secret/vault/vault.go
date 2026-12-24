@@ -340,7 +340,9 @@ func seconds(n int64) time.Duration {
 
 // do sends one request within RequestTimeout and decodes a 2xx answer;
 // what names the request in errors. tok, when not "", is sent as
-// X-Vault-Token.
+// X-Vault-Token. An answer that comes once the request has ended is none:
+// a server that sees its client leave may answer with an empty 200, which
+// would read as a secret without values or a token that never expires.
 func (c *Client) do(ctx context.Context, method, path, tok string, body any, what string) (*envelope, error) {
 	rctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
@@ -363,19 +365,25 @@ func (c *Client) do(ctx context.Context, method, path, tok string, body any, wha
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	unanswered := func(err error) error {
+		if ctx.Err() == nil && rctx.Err() != nil {
+			return fmt.Errorf("%s: the request timed out", what)
+		}
+		return fmt.Errorf("%s: %w", what, err)
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		if ctx.Err() == nil && rctx.Err() != nil {
-			return nil, fmt.Errorf("%s: the request timed out", what)
-		}
-		return nil, fmt.Errorf("%s: %w", what, err)
+		return nil, unanswered(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
 	defer clear(raw)
+	if err == nil {
+		err = rctx.Err()
+	}
+	if err != nil {
+		return nil, unanswered(err)
+	}
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return nil, fmt.Errorf("%s: %w", what, ErrRedirect)

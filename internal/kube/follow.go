@@ -271,7 +271,12 @@ func (col *collection[T]) stream(ctx context.Context, c *Client, state *string, 
 	seconds := int64(limit / time.Second)
 	opening := c.clock.AfterFunc(RequestTimeout, func() { cancel(ErrTimeout) })
 	w, err := col.watch(wctx, metav1.ListOptions{ResourceVersion: *state, AllowWatchBookmarks: true, TimeoutSeconds: &seconds})
-	opening.Stop()
+	if !opening.Stop() && err == nil {
+		// An answer past RequestTimeout opens nothing: a server that sees
+		// its client leave may still answer with an empty 200.
+		w.Stop()
+		err = ErrTimeout
+	}
 	if err != nil {
 		if expired(err) {
 			return false, errExpired

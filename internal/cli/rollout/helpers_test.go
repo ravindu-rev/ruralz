@@ -150,21 +150,23 @@ func posts(c *resttest.Control) []resttest.Request {
 	return slices.DeleteFunc(c.Requests(), func(r resttest.Request) bool { return strings.HasPrefix(r.Line, "GET ") })
 }
 
-// follow runs ruralz rollout status --wait on a clock that moves on by a
-// second whenever the command sleeps.
+// sleeper is a clock that stands still while the command works and moves on
+// a second at a time while it sleeps, so a request takes no time, whatever
+// timers bound it, and a --timeout that passes ends the sleep on its second.
+type sleeper struct{ *clocktest.Fake }
+
+// Sleep moves the clock on by d, or until ctx is done.
+func (s sleeper) Sleep(ctx context.Context, d time.Duration) error {
+	for end := s.Now().Add(d); ctx.Err() == nil && s.Now().Before(end); {
+		s.Advance(min(time.Second, end.Sub(s.Now())))
+	}
+	return ctx.Err()
+}
+
+// follow runs ruralz rollout status --wait on clk as a sleeper.
 func follow(ctx context.Context, t *testing.T, clk *clocktest.Fake, c *resttest.Control, args ...string) result {
 	t.Helper()
-	running, ended := context.WithCancel(ctx)
-	done := make(chan result, 1)
-	go func() {
-		defer ended()
-		done <- runIn(ctx, Options{Clock: clk}, c, append([]string{"status", "--wait"}, args...)...)
-	}()
-	// The --timeout and the sleep between two polls are the timers.
-	for clk.BlockUntil(running, 2) == nil {
-		clk.Advance(time.Second)
-	}
-	return <-done
+	return runIn(ctx, Options{Clock: sleeper{clk}}, c, append([]string{"status", "--wait"}, args...)...)
 }
 
 // indented returns a JSON document as --output json prints it.
