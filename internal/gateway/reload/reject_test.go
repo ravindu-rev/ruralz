@@ -512,10 +512,11 @@ func TestCompileDeadline(t *testing.T) {
 		t.Fatal("rejected before the deadline")
 	}
 	r.clk.Advance(time.Millisecond)
-	waitFor(t, "the deadline rejection", func() bool { return r.metrics.rejections("RZ-CFG-044") == 1 })
+	// The record follows the count.
+	waitFor(t, "the deadline rejection", func() bool { return len(r.logs.find("revision rejected")) != 0 })
 	recs := r.logs.find("revision rejected")
-	if len(recs) != 1 || recs[0].attrs["retry_in"] == nil {
-		t.Fatalf("records %+v, want a retried rejection", recs)
+	if n := r.metrics.rejections("RZ-CFG-044"); n != 1 || len(recs) != 1 || recs[0].attrs["retry_in"] == nil {
+		t.Fatalf("%d rejections, records %+v, want one that is retried", n, recs)
 	}
 	r.armed(RetryMin)
 	r.clk.Advance(RetryMin)
