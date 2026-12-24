@@ -53,7 +53,8 @@ type KeyRevoker interface {
 	Revoker
 	// KeysChanged returns a channel closed when the revoked keys next
 	// change. A caller takes it before it reads RevokedKey, so no change
-	// is missed.
+	// is missed. It closes before RevokedKey shows the change: whoever
+	// reads a change finds every channel taken before it closed.
 	KeysChanged() <-chan struct{}
 	// ObserveKeys records the revoked keys, by kid, that the issuer's JWKS
 	// at url held at its last successful fetch; none forgets the JWKS.

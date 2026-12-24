@@ -126,9 +126,9 @@ type entry struct {
 	refs       int
 	next       time.Time // when the next fetch is due
 	inflight   bool
-	raced      bool      // the revoked keys changed during the fetch in flight
-	retryAfter time.Time // no fetch before
-	failing    bool      // the last fetch failed; jwks_stale is raised
+	changed    <-chan struct{} // closed once the revoked keys changed since the fetch in flight began
+	retryAfter time.Time       // no fetch before
+	failing    bool            // the last fetch failed; jwks_stale is raised
 	removed    bool
 	// kids names the keys of the last document read, and revoked the ones
 	// of them that were revoked at the last look.
@@ -241,6 +241,9 @@ func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan s
 		}
 		slots <- struct{}{}
 		e.inflight = true
+		if m.follow != nil {
+			e.changed = m.follow.KeysChanged()
+		}
 		e.nudgeAt.Store(now.Add(RefreshInterval).UnixNano())
 		started = append(started, e)
 	}
@@ -260,9 +263,9 @@ func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan s
 // applyRevoked takes the keys revoked since they were fetched out of the
 // sets in use, and schedules a fetch of every Source that held one, whose
 // issuer has replaced it or still serves it, and of every Source that left
-// a key out whose entry is gone. It returns the channel closed at the next
-// change of the revoked keys; nil, which never fires, when there is none
-// to follow.
+// a key out whose entry is gone; complete does so for a fetch in flight. It
+// returns the channel closed at the next change of the revoked keys; nil,
+// which never fires, when there is none to follow.
 func (m *Manager) applyRevoked(ctx context.Context) <-chan struct{} {
 	if m.follow == nil {
 		return nil
@@ -282,10 +285,7 @@ func (m *Manager) applyRevoked(ctx context.Context) <-chan struct{} {
 			}
 			e.keys.Store(ks)
 		}
-		switch differs := m.lookAt(ctx, e); {
-		case e.inflight:
-			e.raced = true
-		case evicted || differs:
+		if differs := m.lookAt(ctx, e); !e.inflight && (evicted || differs) {
 			e.fetchAt(now)
 		}
 	}
@@ -333,6 +333,19 @@ func (e *entry) fetchAt(now time.Time) {
 	}
 	if now.Before(e.next) {
 		e.next = now
+	}
+}
+
+// raced reports whether the revoked keys changed since e's fetch in flight
+// began. Callers hold m.mu and ask it after they looked at the revoked keys:
+// a change they saw has closed the channel by then, and Run applies one that
+// they did not see.
+func (e *entry) raced() bool {
+	select {
+	case <-e.changed:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -449,11 +462,11 @@ func (m *Manager) complete(ctx context.Context, e *entry, r result) {
 				slog.String(catalog.KeyError, r.err.Error()))
 		}
 	}
-	if e.raced && r.keys != nil && (r.keys.revoked > 0 || len(e.revoked) > 0) {
+	if e.raced() && r.keys != nil && (r.keys.revoked > 0 || len(e.revoked) > 0) {
 		// The document may be older than the change: ask once more.
 		e.fetchAt(m.clock.Now())
 	}
-	e.raced = false
+	e.changed = nil
 	close(e.done)
 	e.done = make(chan struct{})
 }

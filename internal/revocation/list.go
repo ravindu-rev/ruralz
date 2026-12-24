@@ -86,14 +86,16 @@ func (l *List) add(entries []entry) bool {
 	return true
 }
 
-// publishLocked puts t in use, and signals KeysChanged when it revokes
-// other IdP keys than the table before it. Callers hold mu.
+// publishLocked puts t in use, after it signaled KeysChanged when t revokes
+// other IdP keys than the table before it: a lookup that shows the change
+// comes after its signal, and a caller the signal woke gets the next channel
+// only once t is in use. Callers hold mu.
 func (l *List) publishLocked(t *table) {
-	old := l.cur.Swap(t)
-	if !sameKeys(old, t) {
+	if !sameKeys(l.cur.Load(), t) {
 		close(l.changed)
 		l.changed = make(chan struct{})
 	}
+	l.cur.Store(t)
 }
 
 // sameKeys reports whether two tables revoke the same IdP keys.

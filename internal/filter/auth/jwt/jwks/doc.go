@@ -25,13 +25,14 @@
 // "verify". A key the identity.Revoker lists by (issuer, kid) is not
 // loaded; one revoked while it is in use leaves the set at once, and the
 // Manager fetches its issuer again, as it does when the entry of a key it
-// left out is gone ("Revocation"). It reports to an identity.KeyRevoker
-// the revoked keys each issuer's last document still held. A document is a
-// JWK Set of at most MaxKeys entries; one without a usable key is a failed
-// fetch. Keys are looked up by kid and family
-// (Lookup), and the first of two keys sharing both wins; a token without
-// a kid tries every key of its family in document order (OfFamily), so
-// never more than MaxKeys.
+// left out is gone ("Revocation"). When either happens while a document is
+// on its way, the Manager asks the issuer once more, since that document may
+// be older than the change. It reports to an identity.KeyRevoker the revoked
+// keys each issuer's last document still held. A document is a JWK Set of at
+// most MaxKeys entries; one without a usable key is a failed fetch. Keys are
+// looked up by kid and family (Lookup), and the first of two keys sharing
+// both wins; a token without a kid tries every key of its family in document
+// order (OfFamily), so never more than MaxKeys.
 //
 // # Lifetime and refresh
 //

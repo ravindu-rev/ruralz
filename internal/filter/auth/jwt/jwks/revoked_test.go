@@ -27,6 +27,13 @@ type keyRevoker struct {
 	keys    revoked
 	changed chan struct{}
 	served  map[Source][]string
+	// looks counts the Manager's looks at the revoked keys of a Source.
+	looks int
+	// held keeps KeysChanged waiting until it closes, and holdNext becomes
+	// held with the next change (hold).
+	held, holdNext chan struct{}
+	// asked, when set, runs after each answer of RevokedKey.
+	asked func(kid string)
 }
 
 var _ identity.KeyRevoker = (*keyRevoker)(nil)
@@ -43,15 +50,47 @@ func (r *keyRevoker) set(iss, kid string, on bool) {
 	r.keys[[2]string{iss, kid}] = on
 	close(r.changed)
 	r.changed = make(chan struct{})
+	r.held, r.holdNext = r.holdNext, nil
+}
+
+// hold keeps the Manager from applying the next change until apply is
+// called: the Manager asks KeysChanged first, which waits.
+func (r *keyRevoker) hold(t *testing.T) (apply func()) {
+	t.Helper()
+	held := make(chan struct{})
+	apply = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(apply)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holdNext = held
+	return apply
+}
+
+// looked returns how often the Manager looked at the revoked keys of a
+// Source.
+func (r *keyRevoker) looked() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.looks
 }
 
 func (r *keyRevoker) RevokedKey(iss, kid string) bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.keys.RevokedKey(iss, kid)
+	on, asked := r.keys.RevokedKey(iss, kid), r.asked
+	r.mu.Unlock()
+	if asked != nil {
+		asked(kid)
+	}
+	return on
 }
 
 func (r *keyRevoker) KeysChanged() <-chan struct{} {
+	r.mu.Lock()
+	held := r.held
+	r.mu.Unlock()
+	if held != nil {
+		<-held
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.changed
@@ -60,6 +99,7 @@ func (r *keyRevoker) KeysChanged() <-chan struct{} {
 func (r *keyRevoker) ObserveKeys(issuer, url string, kids []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.looks++
 	src := Source{Issuer: issuer, URL: url}
 	if len(kids) == 0 {
 		delete(r.served, src)
@@ -197,31 +237,86 @@ func TestRevokedKeysLeaveNone(t *testing.T) {
 
 // TestRevokedKeyInFlight checks a key revoked while its document is on
 // its way: the set that arrives does not hold it, and the issuer is asked
-// once more, since the document may be older than the entry.
+// once more, since the document may be older than the entry, whichever of
+// the two the Manager takes first.
 func TestRevokedKeyInFlight(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		documentFirst bool
+	}{
+		{"the entry first", false},
+		{"the document first", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, mockidp.Config{})
+			jwksDoc := h.idp.JWKS()
+			arrived, release := make(chan struct{}, 1), make(chan struct{})
+			var fetches atomic.Int64
+			srv := h.tlsServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(jwksDoc)
+				if fetches.Add(1) == 1 {
+					w.(http.Flusher).Flush()
+					arrived <- struct{}{}
+					<-release
+				}
+			}))
+			deliver := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(deliver)
+			r := h.follow()
+			src := Source{Issuer: "https://slow.example", URL: srv.URL}
+			hs := h.m.Acquire([]Source{src})
+			<-arrived
+			rs, _ := h.idp.Key(mockidp.RS256)
+			apply, looks := r.hold(t), r.looked()
+			r.set(src.Issuer, rs.ID, true)
+			if tt.documentFirst {
+				deliver()
+				waitFor(t, "the first set", func() bool { return hs[0].Keys() != nil })
+				apply()
+			} else {
+				apply()
+				waitFor(t, "the entry to be applied", func() bool { return r.looked() > looks })
+				deliver()
+			}
+			waitFor(t, "the second fetch", func() bool { return fetches.Load() == 2 })
+			h.waitTimer()
+			if fetches.Load() != 2 || !r.serves(src, rs.ID) {
+				t.Errorf("fetches = %d and %v reported; want 2 and the revoked key", fetches.Load(), r.served)
+			}
+			if holds(hs[0], rs, FamilyRSA) {
+				t.Error("a key revoked while it was fetched is in use")
+			}
+		})
+	}
+}
+
+// TestRestoredKeyInFlight checks a key whose entry is removed while its
+// document is read: the set that arrives lacks the key, and the issuer is
+// asked once more, which brings it back.
+func TestRestoredKeyInFlight(t *testing.T) {
 	h := newHarness(t, mockidp.Config{})
-	jwksDoc := h.idp.JWKS()
-	arrived, release := make(chan struct{}, 8), make(chan struct{})
-	var fetches atomic.Int64
-	srv := h.tlsServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(jwksDoc)
-		if fetches.Add(1) == 1 {
-			w.(http.Flusher).Flush()
-			arrived <- struct{}{}
-			<-release
-		}
-	}))
-	r := h.follow()
-	src := Source{Issuer: "https://slow.example", URL: srv.URL}
-	hs := h.m.Acquire([]Source{src})
-	<-arrived
 	rs, _ := h.idp.Key(mockidp.RS256)
-	r.set(src.Issuer, rs.ID, true)
-	close(release)
-	waitFor(t, "the second fetch", func() bool { return fetches.Load() == 2 && r.serves(src, rs.ID) })
-	waitFor(t, "the set", func() bool { return hs[0].Keys() != nil })
+	r := newKeyRevoker()
+	r.set(h.src.Issuer, rs.ID, true)
+	apply := r.hold(t)
+	restore := sync.OnceFunc(func() { r.set(h.src.Issuer, rs.ID, false) })
+	r.asked = func(kid string) {
+		if kid == rs.ID {
+			restore()
+		}
+	}
+	h.m.revoker, h.m.follow = r, r
+	h.run(h.m)
+	hs := h.m.Acquire([]Source{h.src})
+	waitFor(t, "the first set", func() bool { return hs[0].Keys() != nil })
 	if holds(hs[0], rs, FamilyRSA) {
-		t.Fatal("a key revoked while it was fetched is in use")
+		t.Fatal("the first set holds a key that was revoked when it was read")
+	}
+	apply()
+	waitFor(t, "the restored key", func() bool { return holds(hs[0], rs, FamilyRSA) })
+	h.waitTimer()
+	if h.fetches() != 2 || !r.serves(h.src) {
+		t.Errorf("fetches = %d and %v reported; want 2 and none", h.fetches(), r.served)
 	}
 }
 
