@@ -370,15 +370,23 @@ func TestRolloutsSeeNodesAndReplicas(t *testing.T) {
 		return n1.r.newestBinary() == controlstore.Version{Major: 0, Minor: 3}
 	})
 
-	// The engine that leads keeps the view it was built with; another one
-	// shows what the service hands an engine.
-	n1.r.live = oneNode{fleet.NodeStatus{NodeID: "node-1", Cluster: "eu", Connected: true, BinaryVersion: "0.1.0"}}
-	if _, err := n1.r.rolloutService(); err != nil {
+	// The engine that leads goes on with the Nodes there are. Another one, of
+	// what the service hands an engine, sees a Node of an older version.
+	o, err := n1.r.rolloutOptions()
+	if err != nil {
 		t.Fatal(err)
 	}
-	term := n1.r.rollouts.Begin()
+	if o.Live != n1.r.live {
+		t.Errorf("an engine sees the Nodes of %T, want those of the replica's Control Stream", o.Live)
+	}
+	o.Live = oneNode{fleet.NodeStatus{NodeID: "node-1", Cluster: "eu", Connected: true, BinaryVersion: "0.1.0"}}
+	engine, err := rollout.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := engine.Begin()
 	defer term.End()
-	drift, err := n1.r.rollouts.Drift(t.Context())
+	drift, err := engine.Drift(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
