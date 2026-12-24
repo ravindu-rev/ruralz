@@ -64,7 +64,9 @@ func OwnRetirement(v controlstore.View, env signed.Envelope) (bool, error) {
 
 // present checks the retirement records of a Hello. One that names this
 // deployment ends its service at once, on this replica, and on every other
-// as soon as the leader committed it.
+// as soon as the leader committed it. The leader is given it only once
+// Options.OnRetired heard of it: this replica learns of a committed record
+// from its Control Store too, and would retire without that call.
 func (s *Service) present(records []signed.Envelope, node, source string) error {
 	var own *signed.Envelope
 	var readErr error
@@ -87,11 +89,11 @@ func (s *Service) present(records []signed.Envelope, node, source string) error 
 	if own == nil {
 		return nil
 	}
+	s.retire(own)
 	select {
 	case s.presented <- presented{Record: *own, NodeID: node, Source: source}:
 	default:
 	}
-	s.retire(own)
 	return errcode.Wrap(controlstream.CodeNoLeader, errRetired)
 }
 

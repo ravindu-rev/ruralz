@@ -1121,7 +1121,7 @@ A retirement record that the trust root signed and that names a deployment retir
 |---|---|
 | 8090 and 8091 | Closed. Every Control Stream ends with `RZ-CP-004`, and the requests in flight have 10 s (target) to end |
 | The other replicas | The replica sends the record to the leader, again every 5 s (target) until the Control Store holds it. The leader commits it once, audited as `trust-policy.changed`, and with that every other replica is retired too |
-| The data directory | Keeps the record as `retirement-record.json`, so a replica that stops before a leader committed it, as in a minority, starts retired and sends it again |
+| The data directory | Keeps a record that a Node presented, in `retirement-record.json` and before the leader is sent it, so a replica that stops before a leader committed it, as in a minority, starts retired and sends it again |
 | 8092 and 9902 | Serve on, but the replica takes no forwarded request and lets no replica join. `/readyz` answers 503 with `listeners_unbound`, whose `detail` names the retirement, and the gauge `ruralz_control_retired_info` is 1 |
 | The leader | Once the Control Store holds the record, it polls no Git source, builds no Revision, moves no Rollout and writes no CRD status: the restored deployment does |
 

@@ -122,6 +122,30 @@ func TestPresentedRetirement(t *testing.T) {
 	}
 }
 
+// TestRetirementIsKeptBeforeTheLeaderHasIt: OnRetired hears of a presented
+// record before the leader is given it. A replica retires on a record its
+// Control Store holds too, so a leader that commits at once would otherwise
+// leave out the call, and with it the record's copy in the data directory.
+func TestRetirementIsKeptBeforeTheLeaderHasIt(t *testing.T) {
+	d := deploy(t, options{})
+	record := d.own()
+	var s *Service
+	waiting := -1
+	o := d.leader.s.o
+	o.OnRetired = func(signed.Envelope) { waiting = len(s.presented) }
+	// Without Run nobody takes the record to the leader.
+	s = must(New(o))(t)
+	if err := s.present([]signed.Envelope{record}, "n", "127.0.0.1:1"); code(err) != controlstream.CodeNoLeader {
+		t.Errorf("a retired replica answers %v", err)
+	}
+	if waiting != 0 {
+		t.Errorf("%d records on their way as OnRetired was called, want 0", waiting)
+	}
+	if n := len(s.presented); n != 1 {
+		t.Errorf("%d records on their way afterwards, want 1", n)
+	}
+}
+
 // TestOtherRetirementRecords: the records of the deployments before this
 // one, and one no trust root of this one signed, change nothing.
 func TestOtherRetirementRecords(t *testing.T) {
