@@ -131,6 +131,46 @@ func TestServer(t *testing.T) {
 	s.NoStream(t)
 }
 
+// TestServerRefusesOneNode: RefuseNode refuses the streams of one Node, and
+// another one opens its own.
+func TestServerRefusesOneNode(t *testing.T) {
+	a := NewAuthority(t, clocktest.New(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)), "prod", "prod")
+	s := Serve(t, a)
+	enrolled := func(nodeID string) *controlstream.Client {
+		t.Helper()
+		key := NewKey(t)
+		csr, err := nodecert.Request(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := node(t, s, nil).Enroll(t.Context(), &controlv1.EnrollRequest{Token: a.Token(t), NodeId: nodeID, Csr: csr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return node(t, s, &tls.Certificate{Certificate: resp.GetCertificateChain(), PrivateKey: key})
+	}
+	otherNode := ulid.ULID{5: 2}.String()
+	revoked, other := enrolled(testNode), enrolled(otherNode)
+	s.RefuseNode(testNode, errcode.Errorf(controlstream.CodeIdentity, "revoked"))
+
+	cs, err := revoked.Open(t.Context(), &controlv1.Hello{})
+	if err == nil {
+		_, err = cs.Receive()
+		cs.Close()
+	}
+	if !isCode(err, controlstream.CodeIdentity) {
+		t.Errorf("the refused Node's stream answers %v, want %s", err, controlstream.CodeIdentity)
+	}
+	s.NoStream(t)
+	if cs, err = other.Open(t.Context(), &controlv1.Hello{}); err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if st := s.Accept(t); st.Peer.NodeID != otherNode {
+		t.Errorf("a stream of %s, want the other Node's", st.Peer.NodeID)
+	}
+}
+
 // isCode reports whether err carries an RZ code.
 func isCode(err error, code string) bool {
 	got, ok := errcode.CodeOf(err)

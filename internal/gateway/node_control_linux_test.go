@@ -635,10 +635,11 @@ func TestRunControlModeReenrolls(t *testing.T) {
 	n.eventually("/readyz ready", r.ready)
 
 	mockcontrol.WriteToken(t, r.token, r.Token(t))
-	r.Refuse(errcode.Errorf(controlstream.CodeIdentity, "the certificate is revoked"))
-	st.End(errcode.Errorf(controlstream.CodeIdentity, "the certificate is revoked"))
+	// The Node goes on dialing with the identity it has until it enrolled.
+	revoked := errcode.Errorf(controlstream.CodeIdentity, "the certificate is revoked")
+	r.RefuseNode(former, revoked)
+	st.End(revoked)
 	n.eventually("the second Enrollment", func() bool { return len(r.Enrollments()) == 2 })
-	r.Refuse(nil)
 	st = r.accept(n)
 	if st.Peer.NodeID == former || st.Peer.NodeID != r.nodeID() {
 		t.Errorf("the Node dials as %s after %s, identity.json names %s", st.Peer.NodeID, former, r.nodeID())
