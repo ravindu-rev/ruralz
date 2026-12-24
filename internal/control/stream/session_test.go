@@ -339,7 +339,11 @@ func TestNewerStreamOnAnotherReplica(t *testing.T) {
 	next := n.open(b)
 	waitFor(t, "the leader to know the newer stream", func() bool { return d.leader.known(n).Replica == b.id })
 	waitFor(t, "the new replica to learn since when the Node is connected", func() bool { return b.status(n).ConnectedAt.Equal(start) })
-	d.clk.Advance(reportInterval)
+	// The clock stops at the report: the end has half a second to reach the
+	// Node before the stream is reset.
+	at := start.Add(reportInterval)
+	d.due(at)
+	d.clk.Set(at)
 	l.refused(controlstream.CodeNodeTaken)
 	next.quiet()
 	waitFor(t, "the older stream's end to be reported", func() bool {
