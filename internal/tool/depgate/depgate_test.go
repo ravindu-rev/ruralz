@@ -576,29 +576,30 @@ func TestAnalyzeTestSupport(t *testing.T) {
 
 // TestTestingLinkedThroughItsLinkers checks the one exception to the
 // standard library test support denial: testing linked because only
-// packages of a testingLinkers module, go-abnf, import it passes, and the
-// same package imported by any other package too is denied.
+// packages of a testingLinkers module, hashicorp/raft, import it passes,
+// and the same package imported by any other package is denied, go-abnf,
+// which imported it before v0.5.5, included.
 func TestTestingLinkedThroughItsLinkers(t *testing.T) {
 	read := fakeFS(map[string][]legalText{
+		"github.com/hashicorp/raft":   lic(mplText),
 		"github.com/pandatix/go-abnf": lic(mitText),
-		"example.com/other":           lic(mitText),
 	})
+	raft := pkg("github.com/hashicorp/raft", mod("github.com/hashicorp/raft", "v1.8.0"))
+	raft.Imports = []string{"testing"}
 	abnf := pkg("github.com/pandatix/go-abnf", mod("github.com/pandatix/go-abnf", "v0.5.3"))
 	abnf.Imports = []string{"testing"}
-	other := pkg("example.com/other", mod("example.com/other", "v1.0.0"))
-	other.Imports = []string{"testing"}
 	std := goPackage{ImportPath: "testing", Standard: true}
 	cases := []struct {
 		name   string
 		pkgs   []goPackage
 		denied bool
 	}{
-		{"only go-abnf imports testing", []goPackage{abnf, std}, false},
-		{"another module imports testing too", []goPackage{abnf, other, std}, true},
-		{"only another module imports testing", []goPackage{other, std}, true},
+		{"only hashicorp/raft imports testing", []goPackage{raft, std}, false},
+		{"another module imports testing too", []goPackage{raft, abnf, std}, true},
+		{"only another module imports testing", []goPackage{abnf, std}, true},
 	}
 	for _, c := range cases {
-		got, err := analyze(target{"ruralzd", "linux", "amd64"}, c.pkgs, read)
+		got, err := analyze(target{"ruralz-control", "linux", "amd64"}, c.pkgs, read)
 		if err != nil {
 			t.Fatal(err)
 		}
