@@ -55,7 +55,7 @@
 # The notice names the package's source in Debian's snapshot archive, which
 # keeps every version: sources.debian.org has none of the security suite,
 # from which the image takes the package.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS certs
+FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS certs
 ARG TARGETARCH
 COPY dist/notices/ruralzd_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /work/notices/ruralzd
 COPY dist/notices/ruralz-control_linux_${TARGETARCH}/THIRD_PARTY_LICENSES /work/notices/ruralz-control
