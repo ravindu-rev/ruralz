@@ -131,6 +131,14 @@ const (
 	NumRevalidationResults
 )
 
+// Mirror results: sent, dropped, failed (catalog.MirrorResults).
+const (
+	MirrorSent = iota
+	MirrorDropped
+	MirrorFailed
+	NumMirrorResults
+)
+
 // Rate limit results: allow, deny_local, deny_global, fail_open,
 // fail_closed, allow_local (a local-only entry or a localOnly Policy).
 const (
@@ -225,8 +233,9 @@ const (
 )
 
 // State Store op labels, in catalog.Ops() order: gcra, quota, cache_get,
-// script_multi, pipeline, cache_set, cache_invalidate, refund. They index
-// StateMetrics; statestore.OpKind.Label and RoundTrip.Label map onto them.
+// script_multi, pipeline, cache_set, cache_invalidate, refund, plugin_get,
+// plugin_incr. They index StateMetrics; statestore.OpKind.Label and
+// RoundTrip.Label map onto them.
 const (
 	StateOpGCRA = iota
 	StateOpQuota
@@ -236,6 +245,8 @@ const (
 	StateOpCacheSet
 	StateOpCacheInvalidate
 	StateOpRefund
+	StateOpPluginGet
+	StateOpPluginIncr
 	NumStateOps
 )
 
@@ -259,12 +270,30 @@ const (
 )
 
 // Post-commit write kinds, in catalog.WriteKinds() order: refund,
-// cache_set, cache_invalidate.
+// cache_set, cache_invalidate, plugin_incr.
 const (
 	WriteRefund = iota
 	WriteCacheSet
 	WriteCacheInvalidate
+	WritePluginIncr
 	NumWriteKinds
+)
+
+// Plugin instance states, in catalog.PluginInstanceStates() order: idle,
+// busy.
+const (
+	PluginIdle = iota
+	PluginBusy
+	NumPluginStates
+)
+
+// Guest log results, in catalog.GuestLogResults() order: written,
+// truncated, dropped.
+const (
+	GuestLogWritten = iota
+	GuestLogTruncated
+	GuestLogDropped
+	NumGuestLogResults
 )
 
 // ListenerRequests counts ruralz_http_listener_requests_total.
@@ -295,11 +324,43 @@ type RouteMetrics struct {
 	Revalidations [NumRevalidationResults]Counter
 }
 
+// MirrorMetrics are one Route mirror's handles: ruralz_upstream_mirrors_total
+// by the Mirror* result, for the Route and the mirror's Upstream (folded
+// mirrors share _overflow).
+type MirrorMetrics struct {
+	Results [NumMirrorResults]Counter
+}
+
 // AuthDecisions counts ruralz_auth_decisions_total: allow with no code,
 // deny with the RZ code.
 type AuthDecisions interface {
 	Allow(s Stripe)
 	Deny(s Stripe, code string)
+}
+
+// EventCounter counts ruralz_plugin_guest_events_total by the name the
+// guest gives.
+type EventCounter interface {
+	// Add adds n to name, whose series starts with its first Add; false
+	// when the Policy already counts its most names and name is none of
+	// them.
+	Add(s Stripe, name string, n uint64) bool
+}
+
+// PluginMetrics are a plugin Policy's handles of the ruralz_plugin_*
+// families. Instances and MemoryReserved are read, not recorded: the
+// Plugin host sets them from its pools before each collection.
+type PluginMetrics struct {
+	CallDuration [phase.Count]Histogram
+	CallOverhead [phase.Count]Histogram
+	PoolWait     Histogram
+	Failures     CodeCounter
+	Instances    [NumPluginStates]Gauge
+	GuestEvents  EventCounter
+	GuestLogs    [NumGuestLogResults]Counter
+	// MemoryReserved is the gauge of the Policy's Plugin, one for all the
+	// Policies that name it.
+	MemoryReserved Gauge
 }
 
 // PolicyMetrics are one Policy's handles. Families a Policy type never
@@ -316,6 +377,7 @@ type PolicyMetrics struct {
 	BucketEvictions   [NumBucketSegments]Counter
 	Quota             [NumQuotaResults]Counter
 	StoreSkipped      [NumSkipReasons]Counter
+	Plugin            PluginMetrics
 }
 
 // UpstreamAttempts counts ruralz_upstream_attempts_total.
@@ -362,6 +424,11 @@ type ConfigMetrics struct {
 	ActivationDuration func(stage string, sizeClass string) Histogram
 	RetiredSnapshots   Gauge
 	RetirementEnded    Counter
+	// EngineMemory and EngineEntities are the active snapshot's
+	// authz.opa and authz.cedar engines: estimated compiled memory and
+	// Cedar entities.
+	EngineMemory   Gauge
+	EngineEntities Gauge
 	// RevisionInfo sets the at most two ruralz_config_revision_info series.
 	RevisionInfo       func(role string, display string)
 	SecretRotationFail func(provider string) Counter
@@ -394,12 +461,23 @@ type Shape struct {
 	// label sets; every other Route's RouteMetrics.Cache and Revalidations
 	// hold no-op handles.
 	CachedRoutes []string
+	// Mirrors are the Route mirrors, each named by its Route (one of
+	// Routes) and the Upstream it copies requests to: each gets the label
+	// sets of ruralz_upstream_mirrors_total.
+	Mirrors []MirrorShape
+}
+
+// MirrorShape names one Route mirror for admission.
+type MirrorShape struct {
+	Route, Upstream string
 }
 
 // PolicyShape describes one Policy for admission.
 type PolicyShape struct {
-	Name    string
-	Type    string
+	Name string
+	Type string
+	// Plugin is the Plugin a plugin Policy runs, "" for every other type.
+	Plugin  string
 	Scopes  phase.ScopeSet
 	Phases  phase.Set
 	Codes   []string
@@ -413,6 +491,8 @@ type Plan interface {
 	Route(name string) *RouteMetrics
 	Upstream(name string) *UpstreamMetrics
 	Policy(name string) *PolicyMetrics
+	// Mirror returns the handles of the mirror of route to upstream.
+	Mirror(route, upstream string) *MirrorMetrics
 }
 
 // Binding tracks which label sets a snapshot references.

@@ -46,6 +46,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -181,7 +182,7 @@ type Holder struct {
 	onClosing   func(*snapshot.Snapshot)
 
 	ws    walkSet
-	freed tombstones
+	freed *tombstones // apart from the Holder, which its cleanups must not reach
 
 	mu       sync.Mutex
 	live     []*tracked // activation order, oldest first; the active one last
@@ -214,6 +215,7 @@ func New(cfg Config) *Holder {
 		status:      cfg.Status,
 		onClosing:   cfg.OnClosing,
 		changed:     make(chan struct{}),
+		freed:       &tombstones{set: map[weak.Pointer[snapshot.Snapshot]]struct{}{}},
 	}
 	if h.stripes <= 0 {
 		h.stripes = StripeCount()
@@ -322,6 +324,30 @@ func (h *Holder) Pin(stripe emit.Stripe, rec *snapshot.PinnedRequest) *snapshot.
 		}
 		h.wake()
 	}
+}
+
+// PinLeg pins s once more for rec on stripe, for a mirror leg of a request
+// that holds its own pin on s, and reports whether it did; rec follows the
+// rules of Pin. The leg's pin keeps the snapshot, retired by a Hot Reload
+// meanwhile or not, alive for as long as the leg runs, and the ending
+// protocol ends the leg with the request's other work
+// (docs/architecture/03-data-plane.md "Why no in-flight request is
+// dropped"). The request's pin keeps the count above zero while PinLeg
+// runs, so a retired snapshot is never freed under it. Past the Drain
+// deadline it pins nothing, and the leg is dropped. Unpin releases the
+// pin.
+func (h *Holder) PinLeg(s *snapshot.Snapshot, stripe emit.Stripe, rec *snapshot.PinnedRequest) bool {
+	if s == nil || h.drained.Load() {
+		return false
+	}
+	s.Pins.Add(int(stripe), rec)
+	if !h.drained.Load() {
+		return true
+	}
+	// The first EndAll ran meanwhile and may have walked past rec.
+	h.Unpin(s, stripe, rec)
+	h.wake()
+	return false
 }
 
 // Unpin releases the pin Pin returned, with the same stripe and record,

@@ -5,8 +5,8 @@
 // (docs/reference/01-cli-and-api-surface.md "Local ruralzd launched by the
 // CLI"): it finds the ruralzd binary, renders a Bundle into a private test
 // render, runs ruralzd on it, awaits its readiness and each activation, and
-// stops it. ruralz dev run drives it today; ruralz test run --bundle, Planned
-// (M2), takes the same parts.
+// stops it. ruralz dev run and ruralz test run --bundle drive it, each
+// child under a Supervisor.
 //
 // # Binary
 //
@@ -56,7 +56,7 @@
 // RURALZ_ADMIN_TLS_DIR and RURALZ_ADMIN_METRICS_TOKEN_FILE removed, so its
 // admin port serves plain HTTP on loopback, where the generated token works.
 //
-// AwaitReady polls the admin port's /readyz every 0.5 s (target) until it
+// A Supervisor's AwaitReady polls the admin port's /readyz every 0.5 s (target) until it
 // answers 200, within the ready timeout counted from the launch; when the
 // timeout passes first it returns the last answer's reasons, and a child
 // that exits first ends the wait at once. AwaitActive polls /readyz after a
@@ -107,6 +107,9 @@ const (
 	SecretDir = "secrets"
 	// TokenFile is the file RURALZ_ADMIN_TOKEN_FILE names.
 	TokenFile = "admin-token"
+	// TrustPolicyFile is the trust policy file ruralz dev run gives the
+	// child, its Plugin trust policy in mode warn.
+	TrustPolicyFile = "trust-policy.json"
 )
 
 // Options are the launcher's dependencies. The zero value is the real

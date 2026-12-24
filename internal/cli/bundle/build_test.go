@@ -4,7 +4,9 @@
 package bundle
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,7 +14,11 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
+	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 )
 
 // Tests of ruralz bundle build (docs/reference/01-cli-and-api-surface.md
@@ -102,6 +108,78 @@ func TestBuildFails(t *testing.T) {
 	run(t, "bundle", "build", dir).want(t, "build", command.ExitNegative, "", typoLine+"\n")
 }
 
+// TestBuildEncodingLimit: a Bundle whose canonical encoding passes the
+// source limit, which no Node would accept as a Snapshot, fails with
+// RZ-CFG-001 although its source text is within it
+// (docs/architecture/04-control-plane-and-gitops.md "Flow control").
+func TestBuildEncodingLimit(t *testing.T) {
+	doc := gatewayDoc
+	for i := range 20 {
+		doc += fmt.Sprintf("---\n{apiVersion: ruralz/v1alpha1, kind: Upstream, metadata: {name: u%d}, spec: {protocol: http, endpoints: [{address: \"a:80\"}]}}\n", i)
+	}
+	dir := writeBundle(t, map[string]string{"ruralz.yaml": doc})
+	size := len(build(t, dir, "", "").Content)
+	for _, tt := range []struct {
+		limit, code int
+	}{{size, command.ExitOK}, {size - 1, command.ExitNegative}} {
+		if len(doc) > tt.limit {
+			t.Fatalf("the source has %d bytes and its encoding %d: the test needs a larger encoding", len(doc), size)
+		}
+		p, err := newPipelineWithLimits(loader.Limits{MaxSourceBytes: int64(tt.limit)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := testOptions()
+		o.pipelineFunc = func(Options) (*pipeline.Pipeline, error) { return p, nil }
+		r := execute(t, o, nil, "bundle", "build", dir)
+		r.wantCode(t, fmt.Sprintf("a limit of %d bytes", tt.limit), tt.code)
+		if tt.code != command.ExitOK && (r.stdout != "" || !strings.Contains(r.stderr, fmt.Sprintf("error RZ-CFG-001: the canonical encoding of the Bundle has %d bytes", size))) {
+			t.Errorf("stdout %q, stderr %q, want RZ-CFG-001", r.stdout, r.stderr)
+		}
+	}
+}
+
+// TestBuildForgeCI runs the two commands a forge's CI checks a pull request
+// with (docs/architecture/04-control-plane-and-gitops.md "Change detection
+// and pull request validation"): control/environments.yaml may hold
+// Clusters beside its Environments, validate reports a failure in any
+// Environment, and build gives each its Revision.
+func TestBuildForgeCI(t *testing.T) {
+	repo := t.TempDir()
+	write := func(name, text string) {
+		p := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range simpleBundle() {
+		write("bundle/"+name, text)
+	}
+	write("control/environments.yaml", docs(
+		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {TIMEOUT: 1s}\n",
+		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  promotion: {from: staging, requireApproval: true}\n  variables: {TIMEOUT: 2s}\n",
+		"apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
+	))
+	envs, dir := filepath.Join(repo, "control", "environments.yaml"), filepath.Join(repo, "bundle")
+	run(t, "bundle", "validate", "--environments", envs, dir).want(t, "validate", command.ExitOK, "", "")
+	for _, env := range []string{"staging", "prod"} {
+		d := build(t, dir, envs, env).Digest
+		run(t, "bundle", "build", "--env", env, "--environments", envs, dir).want(t, "build "+env, command.ExitOK, d.Short()+" "+d.String()+"\n", "")
+	}
+	write("control/environments.yaml", docs(
+		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {TIMEOUT: 1s}\n",
+		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  variables: {TIMEOUT: soon}\n",
+	))
+	r := run(t, "bundle", "validate", "--environments", envs, dir)
+	r.wantCode(t, "validate a change that breaks prod", command.ExitNegative)
+	if !strings.Contains(r.stdout, "prod") || strings.Contains(r.stdout, "staging") {
+		t.Errorf("stdout = %q, want a finding of prod alone", r.stdout)
+	}
+}
+
 // TestBuildOutputFile: --output-file receives the ruralz.canonical.v1
 // content, which hashes to the printed digest; a failed build writes none.
 func TestBuildOutputFile(t *testing.T) {
@@ -130,19 +208,49 @@ func TestBuildOutputFile(t *testing.T) {
 }
 
 // TestBuildOnlineStage: without --offline the online stage runs, failing
-// each Plugin with RZ-CFG-028 until fetching Plugin artifacts ships, so a
-// Bundle with a Plugin exits 1 and prints no digest; --offline skips it,
-// and a Bundle without Plugins passes it.
+// a Plugin whose artifact cannot be fetched with RZ-CFG-028, so a Bundle
+// with a Plugin exits 1 and prints no digest; --offline skips it, and a
+// Bundle without Plugins passes it. A fetched artifact meets the Plugin
+// host a Node runs: one its Plugin.spec admits builds, one importing a
+// Host Function spec.capabilities does not grant fails with RZ-CFG-050.
 func TestBuildOnlineStage(t *testing.T) {
 	files := simpleBundle()
 	files["plugins.yaml"] = pluginDoc
 	dir := writeBundle(t, files)
 	run(t, "bundle", "build", dir).want(t, "build", command.ExitNegative, "",
-		`plugins.yaml:1:1 error RZ-CFG-028 Plugin/geo: Plugin "geo" cannot be checked online: fetching Plugin artifacts by digest is Planned (M2)`+"\n")
+		`plugins.yaml:6:10 error RZ-CFG-028 Plugin/geo spec.image: Plugin "geo" cannot be fetched: this run has no registry access`+"\n")
 	rev := build(t, dir, "", "")
 	run(t, "bundle", "build", "--offline", dir).want(t, "build --offline", command.ExitOK, rev.Digest.Short()+" "+rev.Digest.String()+"\n", "")
 	run(t, "bundle", "build", writeBundle(t, simpleBundle())).wantCode(t, "build without Plugins", command.ExitOK)
+
+	headers := ht.NewGuest()
+	headers.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	execute(t, withPlugin(headers.Encode()), nil, "bundle", "build", dir).
+		want(t, "build with a fetched Plugin", command.ExitOK, rev.Digest.Short()+" "+rev.Digest.String()+"\n", "")
+	writer := ht.NewGuest("request_header_set")
+	writer.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	r := execute(t, withPlugin(writer.Encode()), nil, "bundle", "build", dir)
+	r.wantCode(t, "build with a Capability excess", command.ExitNegative)
+	if !strings.Contains(r.stderr, "plugins.yaml:9:17 error RZ-CFG-050 Plugin/geo spec.capabilities:") {
+		t.Errorf("stderr = %q, want RZ-CFG-050 at spec.capabilities", r.stderr)
+	}
 }
+
+// withPlugin returns options whose online stage fetches bin for every
+// Plugin and checks it on the Plugin host, without a registry.
+func withPlugin(bin []byte) Options {
+	o := testOptions()
+	o.pipelineFunc = NewPipeline
+	o.fetchersFunc = func(context.Context) (ociclient.Fetchers, error) {
+		return ociclient.Fetchers{Plugins: staticPlugin(bin)}, nil
+	}
+	return o
+}
+
+// staticPlugin fetches one binary for every image.
+type staticPlugin []byte
+
+func (s staticPlugin) Fetch(context.Context, string) ([]byte, error) { return s, nil }
 
 // TestBuildStandardInput: "-" builds the one-file Bundle read from
 // standard input; its Revision equals the directory's.

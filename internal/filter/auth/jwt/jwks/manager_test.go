@@ -240,6 +240,22 @@ func TestRetryAfterDefersFetches(t *testing.T) {
 	waitFor(t, "the deferred fetch", func() bool { return hd.Keys() != nil })
 }
 
+// TestRefreshOnTime checks that a key set is refreshed at half its
+// lifetime, whatever passes as the loop arms the timer for it.
+func TestRefreshOnTime(t *testing.T) {
+	h := newHarness(t, mockidp.Config{})
+	clk := &clocktest.Held{Fake: h.clk}
+	h.m.clock = clk
+	h.run(h.m)
+	h.acquire(h.src)
+	h.waitTimer()
+	// The loop looks at what is due once more, held up for half the
+	// lifetime of an hour as it did.
+	clk.Hold(1, 30*time.Minute)
+	h.m.signal()
+	waitFor(t, "the refresh", func() bool { return h.fetches() == 2 })
+}
+
 // TestNudgeRateLimit checks that an unknown kid triggers "at most one
 // refresh per issuer per 30 s": a nudge within RefreshInterval of the
 // last fetch fetches nothing, a later one fetches at once, and a nudge

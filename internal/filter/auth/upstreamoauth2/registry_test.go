@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -76,23 +77,20 @@ func TestSingleFlight(t *testing.T) {
 }
 
 // TestRefreshAtTwoThirds checks that a token is refreshed in the
-// background at two thirds of its lifetime (target), counted from the
+// background at two thirds of its expires_in (target), counted from the
 // request that obtained it, and that requests then send the new token.
 func TestRefreshAtTwoThirds(t *testing.T) {
 	h := running(t, issue(300))
 	b := h.build(testPolicy, h.config())
 	r, auth := handle(t.Context(), b)
 	wantBearer(t, r, auth, "tok-1")
-	if at, _ := entryState(b.e); !at.Equal(testStart().Add(200 * time.Second)) {
-		t.Fatalf("refresh at %v, want two thirds of 300 s after the fetch", at.Sub(testStart()))
+	if c := b.credential(t); !c.Expires.Equal(testStart().Add(300 * time.Second)) {
+		t.Fatalf("token expires %v after the fetch, want its expires_in of 300 s", c.Expires.Sub(testStart()))
 	}
 	h.advanceArmed(200 * time.Second)
 	h.waitFetches(2)
 	r, auth = handle(t.Context(), b)
 	wantBearer(t, r, auth, "tok-2")
-	if at, _ := entryState(b.e); !at.Equal(testStart().Add(400 * time.Second)) {
-		t.Errorf("next refresh at %v, want 400 s", at.Sub(testStart()))
-	}
 	if c := h.ts.count(); c != 2 {
 		t.Errorf("token server got %d requests, want 2", c)
 	}
@@ -138,11 +136,6 @@ func TestFailedRefreshKeepsToken(t *testing.T) {
 	r, auth = handle(t.Context(), b)
 	wantBearer(t, r, auth, "tok-1")
 	retry := testStart().Add(200*time.Second + 100*time.Second - 100*time.Second/3)
-	at, lastErr := entryState(b.e)
-	var se *statusError
-	if !at.Equal(retry) || !errors.As(lastErr, &se) || se.code != "server_error" {
-		t.Fatalf("after the failed refresh: retry at %v, failure %v; want %v and status 500", at.Sub(testStart()), lastErr, retry.Sub(testStart()))
-	}
 	if n := b.failures.n.Load(); n != 1 {
 		t.Errorf("refresh failures = %d, want 1", n)
 	}
@@ -150,8 +143,9 @@ func TestFailedRefreshKeepsToken(t *testing.T) {
 		t.Errorf("token age after the failed refresh = %d s, want 200", got)
 	}
 	logs := h.logs.Bytes()
-	if bytes.Count(logs, []byte(msgFetchFailed)) != 1 || !bytes.Contains(logs, []byte(testPolicy)) {
-		t.Errorf("logs = %s, want one warning naming the Policy", logs)
+	failure := (&statusError{status: http.StatusInternalServerError, code: "server_error"}).Error()
+	if bytes.Count(logs, []byte(upstreamcred.MsgFetchFailed)) != 1 || !bytes.Contains(logs, []byte(testPolicy)) || !bytes.Contains(logs, []byte(failure)) {
+		t.Errorf("logs = %s, want one warning naming the Policy and the status 500 with its error code", logs)
 	}
 	h.ts.setResponder(issue(300))
 	h.advanceArmed(retry.Sub(h.clk.Now()))
@@ -199,14 +193,11 @@ func TestTokenExpiredOnArrival(t *testing.T) {
 	h.clk.Advance(time.Second)
 	g.open()
 	res := await(t, ch, "request whose token expired in flight")
-	wantUndecided(t, res.r, errExpired)
-	if tok := b.e.tok.Load(); tok != nil {
-		t.Error("an expired token was stored")
-	}
+	wantUndecided(t, res.r, upstreamcred.ErrExpired)
 }
 
 // TestHoldoffAfterFailure checks that a failing token endpoint gets at
-// most one fetch per MinFetchInterval: a miss within it of a failed fetch
+// most one fetch per upstreamcred.MinFetchInterval: a miss within it of a failed fetch
 // fails at once with RZ-AUTH-020, naming the failure, and the first miss
 // after it fetches again.
 func TestHoldoffAfterFailure(t *testing.T) {
@@ -218,16 +209,16 @@ func TestHoldoffAfterFailure(t *testing.T) {
 	if !errors.As(r.Err, &se) || se.status != http.StatusUnauthorized {
 		t.Fatalf("first miss = %v, want the 401", r.Err)
 	}
-	h.clk.Advance(MinFetchInterval - time.Nanosecond)
+	h.clk.Advance(upstreamcred.MinFetchInterval - time.Nanosecond)
 	r, _ = handle(t.Context(), b)
-	wantUndecided(t, r, errHoldoff)
+	wantUndecided(t, r, upstreamcred.ErrHoldoff)
 	if !errors.As(r.Err, &se) || h.ts.count() != 1 {
 		t.Fatalf("miss in the hold-off = %v after %d requests; want the 401 again without a request", r.Err, h.ts.count())
 	}
 	h.clk.Advance(time.Nanosecond)
 	r, _ = handle(t.Context(), b)
 	wantUndecided(t, r, nil)
-	if errors.Is(r.Err, errHoldoff) || h.ts.count() != 2 {
+	if errors.Is(r.Err, upstreamcred.ErrHoldoff) || h.ts.count() != 2 {
 		t.Fatalf("miss after the hold-off = %v after %d requests; want a new fetch", r.Err, h.ts.count())
 	}
 	// A fetch counts its failure after its waiters are released.
@@ -249,7 +240,7 @@ func TestWaiterContextEnds(t *testing.T) {
 	h.ts.waitArrival(t, 1)
 	cancel()
 	res := await(t, ch, "canceled waiter")
-	wantUndecided(t, res.r, errWait)
+	wantUndecided(t, res.r, upstreamcred.ErrWait)
 	if !errors.Is(res.r.Err, context.Canceled) {
 		t.Errorf("error = %v, want the context's", res.r.Err)
 	}
@@ -262,94 +253,6 @@ func TestWaiterContextEnds(t *testing.T) {
 	}
 }
 
-// TestScheduleTimes checks the schedule rules: a refresh at two thirds of
-// the lifetime and a retry at two thirds of what is left, both at least
-// MinFetchInterval after the fetch started, and no retry once the held
-// token expires first.
-func TestScheduleTimes(t *testing.T) {
-	t0 := testStart()
-	tok := func(expires time.Duration) *token { return &token{obtained: t0, expires: t0.Add(expires)} }
-	for _, tc := range []struct {
-		name          string
-		start, expire time.Duration
-		want          time.Duration
-	}{
-		{"two thirds", 0, 300 * time.Second, 200 * time.Second},
-		{"floor", 0, time.Second, MinFetchInterval},
-		{"no lifetime", 0, 0, MinFetchInterval},
-		{"later start", 10 * time.Second, 40 * time.Second, 30 * time.Second},
-	} {
-		if got := refreshTime(t0.Add(tc.start), t0.Add(tc.expire)); !got.Equal(t0.Add(tc.want)) {
-			t.Errorf("refreshTime %s = %v, want %v", tc.name, got.Sub(t0), tc.want)
-		}
-	}
-	for _, tc := range []struct {
-		name       string
-		now, start time.Duration
-		cur        *token
-		want       time.Duration
-		none       bool
-	}{
-		{"no token", 200 * time.Second, 200 * time.Second, nil, 0, true},
-		{"expired", 300 * time.Second, 299 * time.Second, tok(300 * time.Second), 0, true},
-		{"two thirds left", 200 * time.Second, 200 * time.Second, tok(300 * time.Second), 200*time.Second + 100*time.Second - 100*time.Second/3, false},
-		{"floor", 290 * time.Second, 290 * time.Second, tok(291200 * time.Millisecond), 291 * time.Second, false},
-		{"floor past expiry", 299500 * time.Millisecond, 299500 * time.Millisecond, tok(300 * time.Second), 0, true},
-		{"slow fetch", 250 * time.Second, 248 * time.Second, tok(300 * time.Second), 250*time.Second + 50*time.Second - 50*time.Second/3, false},
-	} {
-		got := retryTime(t0.Add(tc.now), t0.Add(tc.start), tc.cur)
-		switch {
-		case tc.none && !got.IsZero():
-			t.Errorf("retryTime %s = %v, want none", tc.name, got.Sub(t0))
-		case !tc.none && !got.Equal(t0.Add(tc.want)):
-			t.Errorf("retryTime %s = %v, want %v", tc.name, got.Sub(t0), tc.want)
-		}
-	}
-}
-
-// TestRunLifecycle checks the component contract: one Run at a time; on
-// cancel Run cancels its running fetch and returns only after the fetch
-// goroutine exited, the waiting request fails with RZ-AUTH-020, a later
-// miss fails at once without a request, and a new Run serves again.
-func TestRunLifecycle(t *testing.T) {
-	g := newGate(t)
-	h := running(t, held(g, issue(300)))
-	b := h.build(testPolicy, h.config())
-	ch := handleAsync(t.Context(), b)
-	// The fetch at the server proves the first Run active. The second
-	// gets an ended context, so a Run that wrongly started returns.
-	h.ts.waitArrival(t, 1)
-	ended, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := h.reg.Run(ended); !errors.Is(err, ErrRunning) {
-		t.Fatalf("second Run = %v, want ErrRunning", err)
-	}
-	if err := h.stop(); err != nil {
-		t.Fatalf("Run = %v, want nil", err)
-	}
-	if n := h.fetched.Load(); n != 1 {
-		t.Fatalf("Run returned with %d finished fetches, want 1", n)
-	}
-	res := await(t, ch, "waiter at shutdown")
-	wantUndecided(t, res.r, context.Canceled)
-	if n := b.failures.n.Load(); n != 0 {
-		t.Errorf("the fetch canceled by shutdown counted %d failures, want 0", n)
-	}
-	r, _ := handle(t.Context(), b)
-	wantUndecided(t, r, errStopped)
-	if c := h.ts.count(); c != 1 {
-		t.Errorf("token server got %d requests after Run returned, want 1", c)
-	}
-	h.ts.setResponder(issue(300))
-	h.start()
-	r, auth := handle(t.Context(), b)
-	wantBearer(t, r, auth, "tok-2")
-	var c filter.Component = h.reg
-	if c.Name() != ComponentName {
-		t.Errorf("Name = %q", c.Name())
-	}
-}
-
 // TestMissBeforeRun checks that a miss before Run starts leaves its fetch
 // pending, Run starts it, and its token then serves without another fetch.
 func TestMissBeforeRun(t *testing.T) {
@@ -358,7 +261,7 @@ func TestMissBeforeRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	r, _ := handle(ctx, b)
-	wantUndecided(t, r, errWait)
+	wantUndecided(t, r, upstreamcred.ErrWait)
 	if c := h.ts.count(); c != 0 {
 		t.Fatalf("token server got %d requests before Run", c)
 	}
@@ -371,26 +274,20 @@ func TestMissBeforeRun(t *testing.T) {
 	}
 }
 
-// TestEntrySharing checks the entry key: Filters of the same Policy and
-// fetch parameters, such as those of consecutive snapshots, share one
-// token; changed parameters get another; the entry lives until its last
-// Filter closes, and a Policy built again afterwards fetches anew. Close
-// is idempotent.
+// TestEntrySharing checks the entry key of a token: Filters of the same
+// Policy and fetch parameters, such as those of consecutive snapshots,
+// share one token, changed scopes get another, the token lives until the
+// Policy's last Filter closes, and a Policy built again afterwards fetches
+// anew. Close is idempotent.
 func TestEntrySharing(t *testing.T) {
 	h := running(t, issue(300))
 	b1 := h.build(testPolicy, h.config())
 	r, auth := handle(t.Context(), b1)
 	wantBearer(t, r, auth, "tok-1")
 	b2 := h.build(testPolicy, h.config())
-	if b2.e != b1.e {
-		t.Fatal("equal Policy and config got a second entry")
-	}
 	r, auth = handle(t.Context(), b2)
 	wantBearer(t, r, auth, "tok-1")
 	b3 := h.build(testPolicy, h.config(func(c *v1alpha1.AuthUpstreamOAuth2Config) { c.Scopes = []string{"orders.read"} }))
-	if b3.e == b1.e {
-		t.Fatal("changed scopes share the entry")
-	}
 	r, auth = handle(t.Context(), b3)
 	wantBearer(t, r, auth, "tok-2")
 	if err := b1.Close(); err != nil {
@@ -402,15 +299,6 @@ func TestEntrySharing(t *testing.T) {
 	r, auth = handle(t.Context(), b2)
 	wantBearer(t, r, auth, "tok-1")
 	_ = b2.Close()
-	b1.e.mu.Lock()
-	closed := b1.e.closed
-	b1.e.mu.Unlock()
-	h.reg.mu.Lock()
-	_, kept := h.reg.entries[b1.e.key]
-	h.reg.mu.Unlock()
-	if kept || !closed {
-		t.Fatal("the last Close left the entry in the registry")
-	}
 	b4 := h.build(testPolicy, h.config())
 	r, auth = handle(t.Context(), b4)
 	wantBearer(t, r, auth, "tok-3")
@@ -449,7 +337,7 @@ func TestCloseCancelsFetch(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	r, _ := handle(ctx, b)
-	wantUndecided(t, r, errWait)
+	wantUndecided(t, r, upstreamcred.ErrWait)
 	h.ts.waitArrival(t, 1)
 	_ = b.Close()
 	select {
@@ -458,12 +346,6 @@ func TestCloseCancelsFetch(t *testing.T) {
 		t.Fatal("Close did not cancel the fetch")
 	}
 	h.waitFetches(1)
-	if tok := b.e.tok.Load(); tok != nil {
-		t.Error("a closed entry stored a token")
-	}
-	if n := len(h.reg.list()); n != 0 {
-		t.Errorf("registry holds %d entries after the last Close", n)
-	}
 	if n := b.failures.n.Load(); n != 0 {
 		t.Errorf("a canceled fetch of a closed entry counted %d failures", n)
 	}

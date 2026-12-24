@@ -1,0 +1,17 @@
+Usage: ruralz plugin build [DIR] [FLAGS]
+
+Compile to WASM, derive Capabilities, generate shims.
+
+Compiles the Plugin project DIR into DIR/build/<name>.wasm, with the tinygo
+on PATH for Go or the cargo on PATH for Rust, then checks the module as a
+Node's activation does: its structure, Phase exports equal to phases and
+imports within capabilities. Prints the module's digest, the Phases it
+exports and the Capabilities its imports request; exits 1 when the compile
+or the check fails.
+
+Arguments:
+  DIR  The Plugin project (default .)
+
+Flags:
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)

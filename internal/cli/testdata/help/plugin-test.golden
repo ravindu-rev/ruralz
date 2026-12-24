@@ -1,0 +1,16 @@
+Usage: ruralz plugin test [DIR] [FLAGS]
+
+Test on ruralzd's wazero host.
+
+Builds the Plugin project DIR, then runs the case files of its tests/
+directory, format ruralz.plugintest.v1, on the same wazero host and limits
+as ruralzd, each case a fresh Plugin with its config, secrets, clock and
+State Store. Prints one line per case and a summary; exits 0 when every
+case passed and 1 when any failed.
+
+Arguments:
+  DIR  The Plugin project (default .)
+
+Flags:
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)

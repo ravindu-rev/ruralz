@@ -334,14 +334,14 @@ func (t *Tracker) recountLocked(now int64) (changed bool) {
 	if m := t.metrics.Load(); m != nil && m.HealthyEndpoints != nil {
 		m.HealthyEndpoints.Set(int64(eligible))
 	}
-	t.armLocked(now, next)
+	t.armLocked(next)
 	changed = healthy != t.healthy || total != t.total
 	t.healthy, t.total = healthy, total
 	return changed
 }
 
 // armLocked arms the expiry timer for at (0: none); t.mu is held.
-func (t *Tracker) armLocked(now, at int64) {
+func (t *Tracker) armLocked(at int64) {
 	if t.closed || at == t.expiryAt {
 		return
 	}
@@ -352,12 +352,12 @@ func (t *Tracker) armLocked(now, at int64) {
 		}
 		return
 	}
-	d := time.Duration(at - now)
+	due := t.base.Add(time.Duration(at))
 	if t.expiry == nil {
-		t.expiry = t.clk.AfterFunc(d, t.onExpiry)
+		t.expiry = t.clk.AfterFuncAt(due, t.onExpiry)
 		return
 	}
-	t.expiry.Reset(d)
+	t.expiry.ResetAt(due)
 }
 
 // onExpiry runs when the earliest ejection ends.

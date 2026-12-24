@@ -48,6 +48,26 @@ type Options struct {
 	// that left them out would pass Bundles the others refuse. A type
 	// without a check is absent from the map; an empty map has none.
 	Checks hub.Checks
+	// Engines are the offline sides of authz.opa and authz.cedar: each
+	// binary passes internal/filter/builtin/checks.Engines(), so
+	// internal/config never imports an engine. Stage I asks them which
+	// inline policies read the request body, stage J compiles inline
+	// policies and the online stage policy artifacts. Required, as Checks
+	// is; an empty map has none, and a Bundle running an engine type
+	// without its Engine is a fault.
+	Engines hub.Engines
+	// ConfigSchemas compiles Plugin configSchemas for stage H: each binary
+	// passes internal/filter/builtin/checks.ConfigSchemas(). Required, as
+	// Checks is.
+	ConfigSchemas hub.ConfigSchemas
+	// PolicyArtifacts fetches policy artifacts for the online stage; nil
+	// fails every Policy naming a bundle there with RZ-CFG-054.
+	PolicyArtifacts hub.PolicyArtifacts
+	// PluginArtifacts fetches Plugin artifacts for the online stage, and
+	// Plugins checks them as a Node activates them (pluginhost.Checker);
+	// without both the stage fails every Plugin with RZ-CFG-028.
+	PluginArtifacts hub.PluginArtifacts
+	Plugins         hub.PluginChecker
 	// CEL is the CEL compiler (internal/cel in every binary): stage I asks
 	// it which authz.cel rules read the request body, and stage J compiles
 	// every expression with it. Required.
@@ -89,6 +109,11 @@ type Pipeline struct {
 	reg        *registry.Registry
 	conv       *convert.Registry
 	cel        expr.Compiler
+	engines    hub.Engines
+	artifacts  hub.PolicyArtifacts
+	pluginArts hub.PluginArtifacts
+	plugins    hub.PluginChecker
+	body       phaseOracle
 	loader     *loader.Loader
 	defaults   *defaults.Stage
 	validator  *validate.Validator
@@ -103,7 +128,8 @@ type Pipeline struct {
 
 // New returns a Pipeline. It compiles the embedded schemas when o leaves
 // them nil, which takes a while, and builds every stage once. It fails
-// with an error wrapping ErrOptions for a missing CEL compiler or Checks,
+// with an error wrapping ErrOptions for a missing CEL compiler, Checks,
+// Engines or ConfigSchemas,
 // a nil check, a negative limit, worker count or yield time, and options
 // the stages refuse together.
 func New(o Options) (*Pipeline, error) {
@@ -112,11 +138,17 @@ func New(o Options) (*Pipeline, error) {
 		return nil, fmt.Errorf("%w: CEL is required: every binary passes its CEL compiler", ErrOptions)
 	case o.Checks == nil:
 		return nil, fmt.Errorf("%w: Checks is required: every binary passes checks.Table()", ErrOptions)
+	case o.Engines == nil:
+		return nil, fmt.Errorf("%w: Engines is required: every binary passes checks.Engines()", ErrOptions)
+	case o.ConfigSchemas == nil:
+		return nil, fmt.Errorf("%w: ConfigSchemas is required: every binary passes checks.ConfigSchemas()", ErrOptions)
 	case o.Workers < 0 || o.YieldAfter < 0:
 		return nil, fmt.Errorf("%w: Workers %d and YieldAfter %v must not be negative", ErrOptions, o.Workers, o.YieldAfter)
 	}
 	p := &Pipeline{
 		schemas: o.Schemas, views: o.Views, reg: o.Registry, conv: o.Converters, cel: o.CEL,
+		engines: o.Engines, artifacts: o.PolicyArtifacts, pluginArts: o.PluginArtifacts, plugins: o.Plugins,
+		body:    phaseOracle{cel: o.CEL, engines: o.Engines},
 		workers: o.Workers, now: o.Now, yieldAfter: cmp.Or(o.YieldAfter, loader.DefaultYieldAfter),
 	}
 	if p.workers == 0 {
@@ -155,12 +187,13 @@ func New(o Options) (*Pipeline, error) {
 	}
 	p.hub = p.defaults.HubIndex()
 	if p.validator, err = validate.New(validate.Options{
-		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
+		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas,
+		MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	if p.resolver, err = precedence.New(p.reg, precedence.Options{
-		Body: o.CEL, MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
+		Body: p.body, MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
@@ -208,6 +241,13 @@ func (p *Pipeline) Parse(ctx context.Context, src loader.Source) (*loader.Bundle
 // a file that cannot be read, or ctx's.
 func (p *Pipeline) ReadEnvironments(ctx context.Context, src loader.Source) (*loader.Environments, error) {
 	return p.loader.ReadEnvironments(ctx, src)
+}
+
+// ReadDefinitions reads the Environments and Clusters of a directory's
+// configuration files, such as the control/ of a Git source, with the rules
+// of an environments file (loader.Loader.ReadDefinitions).
+func (p *Pipeline) ReadDefinitions(ctx context.Context, src loader.Source) (*loader.Definitions, error) {
+	return p.loader.ReadDefinitions(ctx, src)
 }
 
 // Resolver returns stage I, whose Rows give the effective Filter Chain

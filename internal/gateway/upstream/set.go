@@ -152,7 +152,7 @@ type Upstream struct {
 	// activation; nil when the source is unchanged. fresh marks the first
 	// source of a new runtime, which Compile installs once resolved.
 	// Guarded by Manager.mu.
-	pending *discovery.Source
+	pending discovery.Provider
 	fresh   bool
 }
 

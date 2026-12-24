@@ -40,11 +40,11 @@ Each need maps to one of the four differentiators or to the core gateway:
 | Persona | Audience | Need | Ruralz answer |
 |---|---|---|---|
 | Platform engineer running many Clusters | operators, architects | One control plane for many Clusters and Environments, driven from Git | Ruralz Control and Ruralz Console with RBAC, audit log and Drift, Planned (M2) |
-| API team lead evaluating a gateway | evaluators, architects | Production features without per-feature licensing or an expiry date | Every capability in the [Feature Catalog](../features/01-feature-catalog.md), free and self-hosted, Planned (M1) to Planned (M5) |
+| API team lead evaluating a gateway | evaluators, architects | Production features without per-feature licensing or an expiry date | Every capability in the [Feature Catalog](../features/01-feature-catalog.md), free and self-hosted, including those Planned (M2) to Planned (M5) |
 | AI platform engineer | ai-platform-engineers | Model routing, Provider Fallback, token limits and cost attribution for LLM traffic | `AIProvider`, `AIModel`, Token Budget in the State Store, Semantic Cache, Planned (M3) |
 | Plugin author | plugin-authors | Custom logic in a familiar language without rebuilding the gateway | Plugin ABI v1, deny-by-default Capabilities, `ruralz plugin init` and `ruralz plugin test`, Planned (M2) |
-| Security engineer | security-engineers | Secrets out of configuration, auditable changes, signed artifacts, FIPS | `secretRef`, Planned (M1); Capabilities, audit log, Revision and Plugin signing ([ADR-0017](../adr/0017-artifact-signing.md)), Planned (M2); FIPS build and Ruralz Console SSO/SAML, Planned (M5) |
-| Contributor | contributors | A project whose license will not change under them | DCO, no CLA, Apache-2.0 everywhere ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)), Planned (M0) |
+| Security engineer | security-engineers | Secrets out of configuration, auditable changes, signed artifacts, FIPS | `secretRef`; Capabilities, audit log, Revision and Plugin signing ([ADR-0017](../adr/0017-artifact-signing.md)), Planned (M2); FIPS build and Ruralz Console SSO/SAML, Planned (M5) |
+| Contributor | contributors | A project whose license will not change under them | DCO, no CLA, Apache-2.0 everywhere ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)) |
 
 ## Positioning
 
@@ -67,11 +67,11 @@ Everything is free. The groups below show the breadth; the [Feature Catalog](../
 
 | Capability group | In Ruralz | Milestone |
 |---|---|---|
-| Authentication | Core `Policy` types `auth.jwt`, `auth.api-key`, `auth.basic` and `auth.mtls`, with multiple identity providers per Route | Planned (M1) |
-| Rate Limits and Quotas | `ratelimit` and `quota`: local token bucket plus GCRA in the State Store ([ADR-0008](../adr/0008-rate-limiting-local-bucket-and-gcra.md)) | Planned (M1) |
-| IP filtering and GeoIP | Built-in `authz.ip`, Planned (M1), and `authz.geoip`, Planned (M2); a release that does not serve `authz.geoip` rejects it with RZ-CFG-040 ([pack section 10](../_meta/foundation-pack.md#10-policy-type-registry)) | Planned (M1) to Planned (M2) |
-| Authorization engines | `authz.cel`, Planned (M1); `authz.opa` and `authz.cedar`, Planned (M2) ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)) | Planned (M1) to Planned (M2) |
-| Bundle and Plugin tooling | CLI commands ([pack section 9](../_meta/foundation-pack.md#9-cli-command-registry)): `ruralz node dump`, Planned (M1); `ruralz bundle import openapi`, `ruralz bundle export`, `ruralz test run`, `ruralz plugin init`, Planned (M2); serving OpenAPI documents per OQ-vision-and-positioning-11 | Planned (M1) to Planned (M2) |
+| Authentication | Core `Policy` types `auth.jwt`, `auth.api-key`, `auth.basic` and `auth.mtls`, with multiple identity providers per Route | M1 |
+| Rate Limits and Quotas | `ratelimit` and `quota`: local token bucket plus GCRA in the State Store ([ADR-0008](../adr/0008-rate-limiting-local-bucket-and-gcra.md)) | M1 |
+| IP filtering and GeoIP | Built-in `authz.ip` and, Planned (M2), `authz.geoip`; a release that does not serve `authz.geoip` rejects it with RZ-CFG-040 ([pack section 10](../_meta/foundation-pack.md#10-policy-type-registry)) | M1 to Planned (M2) |
+| Authorization engines | `authz.cel`; `authz.opa` and `authz.cedar`, Planned (M2) ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)) | M1 to Planned (M2) |
+| Bundle and Plugin tooling | CLI commands ([pack section 9](../_meta/foundation-pack.md#9-cli-command-registry)): `ruralz node dump`; `ruralz bundle import openapi`, `ruralz bundle export`, `ruralz test run`, `ruralz plugin init`, Planned (M2); serving OpenAPI documents per OQ-vision-and-positioning-11 | M1 to Planned (M2) |
 | Control plane | Ruralz Control, Ruralz Console, RBAC, audit log, Drift, canary Rollouts | Planned (M2) |
 | AI/LLM gateway | `AIProvider`, `AIModel`, Provider Fallback, Token Budget (`ai.token-budget`), Semantic Cache, cost attribution | Planned (M3) |
 | Streaming protocols | gRPC, GraphQL federation, WebSocket, SSE, HTTP/3 | Planned (M3) |
@@ -122,7 +122,7 @@ These principles bind every Ruralz document; [System Overview](../architecture/0
 | P2 | The gateway stands alone | Ruralz Gateway serves traffic from a Bundle directory or an OCI pull, with no control plane present. Ruralz Control is never on an enrolled Node's serving path; in Control mode, a Node without Last-Known-Good stays not ready until it enrolls and receives its first Revision ([pack section 8.11](../_meta/foundation-pack.md#811-node-durable-state)), and seeding from an OCI-published Revision during an outage is [OQ-system-overview-12](../architecture/01-system-overview.md#open-questions). |
 | P3 | No control-plane or peer dependency on the request path | No request waits on Ruralz Control, the Control Store or another Node's process; each Policy makes at most one blocking, timed State Store round trip before the response is committed, with usage settlement and cache stores asynchronous, bounded and droppable. Other remote calls, such as a Semantic Cache embedding call to an `AIProvider`, are declared on the Policy with a timeout and `failureMode` (P9). |
 | P4 | Nodes are disposable | Nodes hold no durable state beyond their enrollment identity, Last-Known-Good configuration and disposable Plugin caches, and join or leave a Cluster without coordinating with other Nodes. Enrollment is one-time and off the request path (file mode, including OCI pulls, needs none), and per-Node Rate Limit ceilings come from the Policy or a Node count Ruralz Control publishes, never from peers. |
-| P5 | Git is the source of truth | A declarative Bundle renders into one immutable, content-addressed Revision per Environment, loaded from a directory or OCI digest in file mode or delivered as a Rollout with ACK/NACK in Control mode. When Ruralz Control manages a Cluster, anything that differs from Git is reported as Drift. |
+| P5 | Git is the source of truth | A declarative Bundle renders into one immutable, content-addressed Revision per Environment, loaded from a directory or OCI digest in file mode or delivered as a Rollout with ACK/NACK in Control mode. When Ruralz Control manages a Cluster, anything that differs from its Environment's primary source, Git or a bound namespace, is reported as Drift. |
 | P6 | Custom code is sandboxed | Plugins run in a WASM sandbox with deny-by-default Capabilities and declared limits (`memoryBytes`, `timeout`; further limits are owned by [WASM plugin system](../architecture/05-wasm-plugin-system.md)); within them, a faulty Plugin fails its own Filter, not the Node. A Node-wide cap on aggregate Plugin memory, Gateway `spec.limits.maxPluginMemoryBytes` ([pack section 8.11](../_meta/foundation-pack.md#811-node-durable-state)), refuses new instances when reached and never crashes the Node. |
 | P7 | Protocols are native | Every protocol maps onto the same `Route`, `Policy` and Filter Chain model through a documented Phase mapping: a session maps to the request Phases, each message to `onChunk`, and inapplicable Phases are skipped and listed in [Multi-protocol](../architecture/07-multi-protocol.md). No protocol is a separate product or edition. |
 | P8 | AI traffic is API traffic | LLM providers are Upstreams behind `AIProvider` and `AIModel`, governed by the same Policies, Consumers and State Store as other traffic. A Token Budget atomically reserves estimated prompt tokens plus an output cap (the client's `max_tokens`, else `AIModel` `limits.maxOutputTokens`, which a Token-Budgeted `AIModel` MUST set, written into the upstream request's output-token limit), admits only when the remaining budget covers the full reservation, and settles with authoritative provider-reported usage ([ADR-0014](../adr/0014-ai-api-surface.md), [pack section 8.9](../_meta/foundation-pack.md#89-token-budgets-adr-0014)). |
@@ -133,7 +133,7 @@ These principles bind every Ruralz document; [System Overview](../architecture/0
 
 ### License and ownership
 
-All Ruralz components are Apache-2.0: `ruralzd`, `ruralz-control`, Ruralz Console, the `ruralz` CLI, SDKs, the Helm chart and the documentation, in the monorepo `github.com/ravindu-rev/ruralz`. The copyright line is "Copyright 2026 Revington", and "Ruralz" is a trademark of Revington (revington.co). [ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md) records this as repository policy, Planned (M0).
+All Ruralz components are Apache-2.0: `ruralzd`, `ruralz-control`, Ruralz Console, the `ruralz` CLI, SDKs, the Helm chart and the documentation, in the monorepo `github.com/ravindu-rev/ruralz`. The copyright line is "Copyright 2026 Revington", and "Ruralz" is a trademark of Revington (revington.co). [ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md) records this as repository policy.
 
 ### No feature gating
 
@@ -165,7 +165,7 @@ Within `M0` to `M5`, Ruralz deliberately does not attempt the following:
 4. **No LLM application platform.** Ruralz governs AI traffic; it hosts no models, retrieval pipelines or evaluations.
 5. **No durable event storage.** Kafka, NATS and MQTT Routes (Planned (M4)) mediate and govern traffic; they do not replace a broker.
 6. **No curated WAF rule sets.** Ruralz bundles no OWASP rule set; WAF engines integrate as Plugins.
-7. **No Kubernetes Gateway API conformance**, deferred by [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md) (proposed); a Helm chart and CRDs mirroring the kinds are Planned (M2).
+7. **No Kubernetes Gateway API conformance**, deferred by [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md); a Helm chart and CRDs mirroring the kinds are Planned (M2).
 8. **No feature or edition tiers.** Every public build, including the FIPS build (Planned (M5)), has the same features (P1), and no capability is limited by Node count.
 
 ## Success metrics
@@ -174,13 +174,13 @@ Every metric is measured from public data or CI.
 
 | ID | Metric | How it is measured | Value | Milestone |
 |---|---|---|---|---|
-| SM-1 | Features behind a license key or edition | The no-license-check scan of every pull request and release, and the release audit of every tag | 0 features (target) | Planned (M0), permanent |
-| SM-2 | Feature Catalog rows with a milestone or a reasoned `Not planned` | Count in the [Feature Catalog](../features/01-feature-catalog.md) | 100% of rows (target) | Planned (M1) |
-| SM-3 | Feature Catalog rows implemented at their milestone's exit | Feature Catalog status after each milestone | 100% of rows tagged that milestone or earlier and not marked `Not planned` (target) | Planned (M1) to Planned (M5) |
-| SM-8 | OpenAPI 3.x documents imported by `ruralz bundle import openapi` that validate and render without manual edits | Public OpenAPI corpus in the monorepo, run in CI | 90% or more (target) | Planned (M2) |
+| SM-1 | Features behind a license key or edition | The no-license-check scan of every pull request and release, and the release audit of every tag | 0 features (target) | M0, permanent |
+| SM-2 | Feature Catalog rows with a milestone or a reasoned `Not planned` | Count in the [Feature Catalog](../features/01-feature-catalog.md) | 100% of rows (target) | M1 |
+| SM-3 | Feature Catalog rows implemented at their milestone's exit | Feature Catalog status after each milestone | 100% of rows tagged that milestone or earlier and not marked `Not planned` (target) | M1 to Planned (M5) |
+| SM-8 | OpenAPI 3.x documents imported by `ruralz bundle import openapi` that validate and render without manual edits | Public OpenAPI corpus in the monorepo, `test/fixtures/openapi-corpus/`, run in CI ([OpenAPI import](../reference/01-cli-and-api-surface.md#openapi-import)) | 90% or more (target) | Planned (M2) |
 | SM-10 | Token Budget overshoot under concurrent streaming | The Token Budget property test ([Required properties](../engineering/03-testing-and-quality-strategy.md#required-properties)) on this scenario: B = 1,000,000 tokens, 200 concurrent streams, 2,000-token prompts, `max_tokens` = 4,096, reservations per P8; the provider reports prompt usage 2% above the gateway estimate and drops usage on 5% of streams | Overshoot at most the sum of per-stream estimate error, and 1% of B or less (hypothesis) | Planned (M3) |
 | SM-11 | Prompt Cache marker preservation on native passthrough | Conformance tests for `cache_control` and equivalents | 100% of test cases (target) | Planned (M3) |
-| SM-12 | Supply-chain posture | Signed images and SBOM per release; OpenSSF Scorecard | 100% of releases signed from M1 (target); Scorecard 8.0 or higher from M2 (hypothesis) | Planned (M1) to Planned (M2) |
+| SM-12 | Supply-chain posture | Signed images, SBOM and OpenSSF Scorecard of each release ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)) | 100% of releases signed from M1 (target); Scorecard 8.0 or higher from M2 (hypothesis) | M1 to Planned (M2) |
 | SM-13 | Unpatched Plugin sandbox escapes | Security advisories log | 0 older than 30 days (target) | Planned (M2) |
 | SM-14 | External contributors with merged DCO-signed commits | Git history, excluding Revington employees | 50 or more (hypothesis) | Planned (M3) |
 | SM-15 | Production adopters who publicly reference Ruralz | Public adopters file with verified entries | 25 or more (hypothesis) | Planned (M4) |

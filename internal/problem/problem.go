@@ -103,6 +103,8 @@ func Title(code string, status int) string {
 		return "Internal fault"
 	case "RZ-RT-026":
 		return "Range not satisfiable from cache"
+	case "RZ-RT-027":
+		return "Redirect location invalid"
 	}
 	if t := http.StatusText(status); t != "" {
 		return t

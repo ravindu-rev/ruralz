@@ -100,8 +100,7 @@ var ErrOptions = errors.New("tracing: invalid options")
 // concurrent use; its caps survive Hot Reloads because one Tracer lives
 // as long as the Node.
 type Tracer struct {
-	provider *sdktrace.TracerProvider
-	tracer   trace.Tracer
+	provider atomic.Pointer[provider]
 	proc     *Processor
 	src      source
 	clock    clock.Clock
@@ -116,6 +115,13 @@ type Tracer struct {
 }
 
 var _ emit.Tracer = (*Tracer)(nil)
+
+// provider is the tracer provider of one resource, with the tracer spans
+// start from.
+type provider struct {
+	*sdktrace.TracerProvider
+	tracer trace.Tracer
+}
 
 // New returns a Tracer with no exporter: decisions and propagation work at
 // once, spans start once SetExporter installs one. Shutdown releases it.
@@ -157,15 +163,24 @@ func New(o Options) (*Tracer, error) {
 		DroppedExportError: o.Counters.DroppedExportError,
 		OnExport:           o.OnExport,
 	})
-	t.provider = sdktrace.NewTracerProvider(
+	t.SetResource(res)
+	return t, nil
+}
+
+// SetResource makes later spans carry res: it replaces the tracer provider
+// over the same processor, queue and exporter, so nothing queued is lost
+// and no counter resets. Spans already started keep the resource they
+// started under. The replaced provider is left to the garbage collector:
+// shutting it down would stop the processor its successor uses.
+func (t *Tracer) SetResource(res *resource.Resource) {
+	p := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
 		sdktrace.WithIDGenerator(&IDGenerator{src: &t.src}),
 		sdktrace.WithRawSpanLimits(SpanLimits()),
 		sdktrace.WithSpanProcessor(t.proc),
 	)
-	t.tracer = t.provider.Tracer(ScopeName, trace.WithSchemaURL(semconv.SchemaURL))
-	return t, nil
+	t.provider.Store(&provider{TracerProvider: p, tracer: p.Tracer(ScopeName, trace.WithSchemaURL(semconv.SchemaURL))})
 }
 
 // SetExporter installs e, or none when nil, and returns the previous
@@ -182,7 +197,7 @@ func (t *Tracer) SetExporter(e sdktrace.SpanExporter) sdktrace.SpanExporter {
 func (t *Tracer) SpansEnabled() bool { return t.enabled.Load() }
 
 // ForceFlush exports every ended span now, bounded by ctx.
-func (t *Tracer) ForceFlush(ctx context.Context) error { return t.provider.ForceFlush(ctx) }
+func (t *Tracer) ForceFlush(ctx context.Context) error { return t.provider.Load().ForceFlush(ctx) }
 
 // Shutdown stops span creation, flushes the queued spans within ctx, stops
 // the processor's worker and shuts the current exporter down. When ctx is
@@ -200,7 +215,7 @@ func (t *Tracer) Shutdown(ctx context.Context) error {
 	// Processor.Shutdown is idempotent, so the provider's call to it
 	// returns at once; a context without cancellation lets the provider
 	// mark itself shut down even when ctx is done.
-	if err := errors.Join(perr, t.provider.Shutdown(context.WithoutCancel(ctx))); err != nil {
+	if err := errors.Join(perr, t.provider.Load().Shutdown(context.WithoutCancel(ctx))); err != nil {
 		return fmt.Errorf("tracing: shutdown: %w", err)
 	}
 	return nil
@@ -216,15 +231,7 @@ func (t *Tracer) Shutdown(ctx context.Context) error {
 // the combined value when a request carries several tracestate field
 // lines that are valid together.
 func (t *Tracer) Decide(h http.Header, ratio float64, d *emit.Decision) {
-	*d = emit.Decision{}
-	var flags byte
-	if vs := h[HeaderTraceparent]; len(vs) == 1 {
-		if tid, pid, fl, ok := ParseTraceparent(vs[0]); ok {
-			d.TraceID, d.ParentSpanID, d.Remote, flags = tid, pid, true, fl
-			d.TraceState = tracestate(h)
-		}
-	}
-	if d.Remote {
+	if flags, ok := extract(h, d); ok {
 		t.src.spanID(&d.ServerSpanID)
 		if flags&FlagSampled == 0 {
 			return
@@ -247,6 +254,22 @@ func (t *Tracer) Decide(h http.Header, ratio float64, d *emit.Decision) {
 	}
 }
 
+// extract fills d with the client's trace context and returns its flags,
+// when h holds one valid traceparent, and else with nothing.
+func extract(h http.Header, d *emit.Decision) (flags byte, ok bool) {
+	*d = emit.Decision{}
+	vs := h[HeaderTraceparent]
+	if len(vs) != 1 {
+		return 0, false
+	}
+	tid, pid, flags, ok := ParseTraceparent(vs[0])
+	if !ok {
+		return 0, false
+	}
+	d.TraceID, d.ParentSpanID, d.Remote, d.TraceState = tid, pid, true, tracestate(h)
+	return flags, true
+}
+
 // since is the cap clock: the time since the Tracer was built.
 func (t *Tracer) since() time.Duration { return t.clock.Now().Sub(t.epoch) }
 
@@ -263,7 +286,7 @@ func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method strin
 	}
 	pctx := trace.ContextWithSpan(ctx, &serverParent{d: d})
 	name, original := normalizeMethod(method)
-	sctx, sdk := t.tracer.Start(pctx, name, t.serverOpts...) //nolint:spancheck // returned as emit.Span; the caller ends it
+	sctx, sdk := t.provider.Load().tracer.Start(pctx, name, t.serverOpts...) //nolint:spancheck // returned as emit.Span; the caller ends it
 	s := newSpan(kindServer, sdk, d.ServerSpanID)
 	s.method = name
 	s.serverStart(original, &a)
@@ -337,8 +360,8 @@ func (*Tracer) ContextWithSpan(ctx context.Context, s emit.Span) context.Context
 
 // start starts a child span of the recording span in ctx.
 func (t *Tracer) start(ctx context.Context, name string, k spanKind, opts []trace.SpanStartOption) (context.Context, *span) {
-	sctx, sdk := t.tracer.Start(ctx, name, opts...)          //nolint:spancheck // returned as emit.Span; the caller ends it
-	return sctx, newSpan(k, sdk, sdk.SpanContext().SpanID()) //nolint:spancheck // the caller ends the returned span
+	sctx, sdk := t.provider.Load().tracer.Start(ctx, name, opts...) //nolint:spancheck // returned as emit.Span; the caller ends it
+	return sctx, newSpan(k, sdk, sdk.SpanContext().SpanID())        //nolint:spancheck // the caller ends the returned span
 }
 
 // Inject replaces the client's traceparent and tracestate on an outgoing

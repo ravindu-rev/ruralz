@@ -5,6 +5,7 @@ package telemetry
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,33 +49,45 @@ func TestScrubOTELEnvironment(t *testing.T) {
 }
 
 // TestResourceHoldsOnlyTheService checks the resource: service.name,
-// service.version and service.instance.id under the v1.43.0 schema, and
-// nothing else.
+// service.version, service.instance.id and an enrolled Node's Cluster and
+// Environment under the v1.43.0 schema, and nothing else.
 func TestResourceHoldsOnlyTheService(t *testing.T) {
-	res, err := newResource(ServiceGateway, "1.2.3", testNodeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.SchemaURL() != semconv.SchemaURL {
-		t.Errorf("schema = %q", res.SchemaURL())
-	}
-	want := []attribute.KeyValue{
+	service := []attribute.KeyValue{
 		semconv.ServiceInstanceID(testNodeID),
 		semconv.ServiceName("ruralzd"),
 		semconv.ServiceVersion("1.2.3"),
 	}
-	if got := res.Attributes(); len(got) != len(want) {
-		t.Fatalf("attributes = %v, want %v", got, want)
+	for _, tc := range []struct {
+		name string
+		id   Identity
+		want []attribute.KeyValue
+	}{
+		{name: "file mode, or not enrolled", id: Identity{NodeID: testNodeID}, want: service},
+		{name: "Control mode", id: Identity{NodeID: testNodeID, Cluster: "prod-eu", Environment: "prod"}, want: append(slices.Clone(service),
+			attribute.String("ruralz.cluster", "prod-eu"), attribute.String("ruralz.environment", "prod"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := newResource(ServiceGateway, "1.2.3", tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.SchemaURL() != semconv.SchemaURL {
+				t.Errorf("schema = %q", res.SchemaURL())
+			}
+			if got := res.Attributes(); len(got) != len(tc.want) {
+				t.Fatalf("attributes = %v, want %v", got, tc.want)
+			}
+			for _, kv := range tc.want {
+				if v, ok := res.Set().Value(kv.Key); !ok || v != kv.Value {
+					t.Errorf("%s = %v, want %v", kv.Key, v, kv.Value)
+				}
+			}
+		})
 	}
-	for _, kv := range want {
-		if v, ok := res.Set().Value(kv.Key); !ok || v != kv.Value {
-			t.Errorf("%s = %v, want %v", kv.Key, v, kv.Value)
-		}
-	}
-	if _, err := newResource(Service(9), "1", testNodeID); err == nil {
+	if _, err := newResource(Service(9), "1", Identity{NodeID: testNodeID}); err == nil {
 		t.Error("unknown service accepted")
 	}
-	if _, err := newResource(ServiceGateway, "1", ""); err == nil {
+	if _, err := newResource(ServiceGateway, "1", Identity{}); err == nil {
 		t.Error("empty instance ID accepted")
 	}
 	if ServiceControl.Name() != "ruralz-control" {

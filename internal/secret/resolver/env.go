@@ -15,7 +15,6 @@ var (
 	errEnvName  = errors.New("env name must be " + EnvStateStoreURL + " or start with " + EnvSecretPrefix)
 	errEnvUnset = errors.New("environment variable is not set")
 	errEnvEmpty = errors.New("environment variable is empty")
-	errPlanned  = errors.New("provider Planned (M2), not supported by this Node")
 	errProvider = errors.New("unknown provider")
 )
 

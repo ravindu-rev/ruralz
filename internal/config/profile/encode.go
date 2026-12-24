@@ -29,6 +29,9 @@ type EncodeOptions struct {
 	// --api-version" rewrites, whose "${VAR}" and "$${" text must stay as
 	// authored.
 	Verbatim bool
+	// YAML11 also quotes the words a YAML 1.1 reader, such as kubectl,
+	// takes for booleans: y, yes, n, no, on and off in any case.
+	YAML11 bool
 }
 
 // Encode writes docs as a restricted-profile YAML stream: block style with
@@ -224,7 +227,7 @@ func (e *yamlEncoder) str(s string) {
 		e.fail()
 		return
 	}
-	if plainSafe(s) {
+	if plainSafe(s) && (!e.opts.YAML11 || !yaml11Bool(s)) {
 		e.w.WriteString(s)
 		return
 	}
@@ -296,6 +299,16 @@ func plainSafe(s string) bool {
 		return false
 	}
 	return true
+}
+
+// yaml11Bool reports a word YAML 1.1 reads as a boolean and YAML 1.2 as a
+// string.
+func yaml11Bool(s string) bool {
+	switch strings.ToLower(s) {
+	case "y", "yes", "n", "no", "on", "off":
+		return true
+	}
+	return false
 }
 
 func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }

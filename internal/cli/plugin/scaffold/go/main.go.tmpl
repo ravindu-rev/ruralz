@@ -1,0 +1,19 @@
+// Command {{.Name}} is a Ruralz Plugin built with the Go PDK and TinyGo.
+package main
+
+import "github.com/ravindu-rev/ruralz/sdk/go/pdk"
+
+func init() {
+	// The Policy's config, canonical JSON; returning an error refuses it.
+	pdk.SetConfigure(func(config []byte) error { return nil })
+}
+
+// main is never called: the host calls the Phase exports.
+func main() {}
+
+// OnRequestHeaders runs in onRequestHeaders.
+//
+//go:wasmexport rz_on_request_headers
+func OnRequestHeaders() int32 {
+	return pdk.Continue
+}

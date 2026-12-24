@@ -1,0 +1,36 @@
+[
+  {
+    "code": "RZ-CFG-012",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "tls",
+      "caCertificate"
+    ],
+    "message": "invalid secret reference: secretRef needs key; write it as {secretRef: {provider, name, key}}"
+  },
+  {
+    "code": "RZ-CFG-012",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 33,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "billing"
+    },
+    "path": [
+      "spec",
+      "tls",
+      "caCertificate"
+    ],
+    "message": "invalid secret reference: secretRef needs key; write it as {secretRef: {provider, name, key}}"
+  }
+]

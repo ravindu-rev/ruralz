@@ -24,8 +24,8 @@ const (
 	// storeSharePct of maxmemory per slow reading interval, divided by N_c.
 	storeSharePct = 2
 	maxStoreRate  = 4 << 20
-	// countlessNodes is N_c without a published Node count, which no M1
-	// Node has (the count arrives with Control mode in M2).
+	// countlessNodes is N_c without a published Node count, as in file
+	// mode.
 	countlessNodes = 1000
 )
 
@@ -91,8 +91,9 @@ func parseInfo(s string) reading {
 
 // observe applies one reading taken at now: the growth since the previous
 // reading blocks or clears stores, the next reading is due in the slow or
-// fast interval, and the store budget refills for that interval.
-func (m *memory) observe(now time.Time, r reading, slow, fast time.Duration) {
+// fast interval, and the store budget refills for that interval, shared
+// among nodes, the published Node count, or 1,000 Nodes when it is 0.
+func (m *memory) observe(now time.Time, r reading, slow, fast time.Duration, nodes int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.read && r.max > 0 {
@@ -110,7 +111,10 @@ func (m *memory) observe(now time.Time, r reading, slow, fast time.Duration) {
 	// Bytes per second: storeSharePct of maxmemory per slow interval,
 	// divided by N_c, at most 4 MiB.
 	slowSec := max(int64(slow/time.Second), 1)
-	rate := min(r.max*storeSharePct/100/slowSec/countlessNodes, maxStoreRate)
+	if nodes <= 0 {
+		nodes = countlessNodes
+	}
+	rate := min(r.max*storeSharePct/100/slowSec/nodes, maxStoreRate)
 	m.read, m.next = true, now.Add(every)
 	m.used, m.max, m.policy = r.used, r.max, r.policy
 	m.budget = rate * int64(every) / int64(time.Second)

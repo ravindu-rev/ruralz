@@ -80,8 +80,9 @@ type Options struct {
 	Logger *slog.Logger
 	// Status receives jwks_stale; nil records nothing.
 	Status emit.NodeStatus
-	// Revoker is consulted on every key load; nil means
-	// identity.NopRevoker.
+	// Revoker is consulted on every key load, and followed when it is an
+	// identity.KeyRevoker: its revoked keys leave the sets in use at once.
+	// Nil means identity.NopRevoker.
 	Revoker identity.Revoker
 }
 
@@ -93,6 +94,9 @@ type Manager struct {
 	log     *slog.Logger
 	status  emit.NodeStatus
 	revoker identity.Revoker
+	// follow is revoker when its revoked keys change while the Node runs;
+	// nil otherwise.
+	follow identity.KeyRevoker
 	// wake has room for one signal: a new due fetch, a nudge or a
 	// completed fetch.
 	wake    chan struct{}
@@ -122,9 +126,13 @@ type entry struct {
 	refs       int
 	next       time.Time // when the next fetch is due
 	inflight   bool
+	raced      bool      // the revoked keys changed during the fetch in flight
 	retryAfter time.Time // no fetch before
 	failing    bool      // the last fetch failed; jwks_stale is raised
 	removed    bool
+	// kids names the keys of the last document read, and revoked the ones
+	// of them that were revoked at the last look.
+	kids, revoked []string
 	// done is closed when the next fetch completes (or the entry is
 	// removed), then replaced.
 	done chan struct{}
@@ -159,6 +167,7 @@ func New(o Options) *Manager {
 	if m.revoker == nil {
 		m.revoker = identity.NopRevoker{}
 	}
+	m.follow, _ = m.revoker.(identity.KeyRevoker)
 	return m
 }
 
@@ -179,20 +188,23 @@ func (m *Manager) Run(ctx context.Context) error {
 		wg.Wait()
 		m.client.CloseIdleConnections()
 	}()
+	changed := m.applyRevoked(ctx)
 	for {
-		wait, timed := m.dispatch(ctx, &wg, slots)
+		next := m.dispatch(ctx, &wg, slots)
 		var (
 			t  clock.Timer
 			tc <-chan time.Time
 		)
-		if timed {
-			t = m.clock.NewTimer(wait)
+		if !next.IsZero() {
+			t = m.clock.NewTimerAt(next)
 			tc = t.C()
 		}
 		select {
 		case <-ctx.Done():
 		case <-m.wake:
 		case <-tc:
+		case <-changed:
+			changed = m.applyRevoked(ctx)
 		}
 		if t != nil {
 			t.Stop()
@@ -204,13 +216,12 @@ func (m *Manager) Run(ctx context.Context) error {
 }
 
 // dispatch starts the due fetches that fit in the free slots, in due order,
-// and returns the delay until the next entry not yet due (timed false when
-// none). Due entries left without a slot wait for a completion's wake.
-func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}) (wait time.Duration, timed bool) {
+// and returns when the next entry not yet due is; zero when none. Due
+// entries left without a slot wait for a completion's wake.
+func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}) (earliest time.Time) {
 	m.mu.Lock()
 	now := m.clock.Now()
 	var due []*entry
-	var earliest time.Time
 	for _, e := range m.entries {
 		switch {
 		case e.inflight:
@@ -243,10 +254,86 @@ func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan s
 			m.signal()
 		}()
 	}
-	if earliest.IsZero() {
-		return 0, false
+	return earliest
+}
+
+// applyRevoked takes the keys revoked since they were fetched out of the
+// sets in use, and schedules a fetch of every Source that held one, whose
+// issuer has replaced it or still serves it, and of every Source that left
+// a key out whose entry is gone. It returns the channel closed at the next
+// change of the revoked keys; nil, which never fires, when there is none
+// to follow.
+func (m *Manager) applyRevoked(ctx context.Context) <-chan struct{} {
+	if m.follow == nil {
+		return nil
 	}
-	return earliest.Sub(now), true
+	// The channel comes first: a change behind it is seen by the next call.
+	changed := m.follow.KeysChanged()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.clock.Now()
+	for _, e := range m.entries {
+		evicted := false
+		if held := e.keys.Load(); held != nil {
+			ks := held.without(m.revokedOf(e))
+			evicted = ks != held
+			if ks.Len() == 0 {
+				ks = nil
+			}
+			e.keys.Store(ks)
+		}
+		switch differs := m.lookAt(ctx, e); {
+		case e.inflight:
+			e.raced = true
+		case evicted || differs:
+			e.fetchAt(now)
+		}
+	}
+	return changed
+}
+
+// revokedOf reports the revoked kids of e's issuer.
+func (m *Manager) revokedOf(e *entry) func(kid string) bool {
+	return func(kid string) bool { return m.revoker.RevokedKey(e.src.Issuer, kid) }
+}
+
+// lookAt notes which keys of e's last document are revoked, reports them,
+// since the issuer serves them still, and returns whether they are others
+// than before. Callers hold m.mu.
+func (m *Manager) lookAt(ctx context.Context, e *entry) (differs bool) {
+	revoked := m.revokedOf(e)
+	before := e.revoked
+	e.revoked = nil
+	for _, kid := range e.kids {
+		if revoked(kid) {
+			e.revoked = append(e.revoked, kid)
+		}
+	}
+	if m.follow != nil {
+		m.follow.ObserveKeys(e.src.Issuer, e.src.URL, e.revoked)
+	}
+	if slices.Equal(before, e.revoked) {
+		return false
+	}
+	if n := len(e.revoked); n > 0 {
+		m.log.WarnContext(ctx, "an issuer serves revoked keys, which are not loaded", slog.String(catalog.KeyComponent, componentName),
+			slog.String(catalog.KeyReference, e.where), slog.Int(catalog.KeyCount, n))
+	} else {
+		m.log.InfoContext(ctx, "an issuer serves no revoked key any more", slog.String(catalog.KeyComponent, componentName),
+			slog.String(catalog.KeyReference, e.where))
+	}
+	return true
+}
+
+// fetchAt makes e due at now, or as soon as its Retry-After allows, unless
+// it is due earlier. Callers hold m.mu.
+func (e *entry) fetchAt(now time.Time) {
+	if now.Before(e.retryAfter) {
+		now = e.retryAfter
+	}
+	if now.Before(e.next) {
+		e.next = now
+	}
 }
 
 // signal wakes Run without blocking.
@@ -257,7 +344,8 @@ func (m *Manager) signal() {
 	}
 }
 
-// result is one fetch's outcome.
+// result is one fetch's outcome: err, or the keys of the document, which
+// may hold none that is usable.
 type result struct {
 	keys       *Keys
 	err        error
@@ -285,7 +373,7 @@ func (m *Manager) fetch(ctx context.Context, e *entry) result {
 	if err != nil {
 		return result{err: e.fetchError(err)}
 	}
-	ks, err := NewKeys(doc, e.src.Issuer, m.revoker, m.clock.Now(), Lifetime(resp.Header))
+	ks, err := readKeys(doc, e.src.Issuer, m.revoker, m.clock.Now(), Lifetime(resp.Header))
 	if err != nil {
 		return result{err: e.fetchError(err)}
 	}
@@ -313,15 +401,25 @@ func newEntry(s Source, now time.Time) *entry {
 }
 
 // complete records a fetch's outcome: a new key set refreshes at half its
-// lifetime; a failure keeps the last set, raises jwks_stale and retries
-// after RetryInterval or Retry-After, whichever is later. A fetch ended by
-// Run's shutdown records nothing.
+// lifetime; a failure, a document without a usable key included, keeps the
+// last set, raises jwks_stale and retries after RetryInterval or
+// Retry-After, whichever is later. A fetch ended by Run's shutdown records
+// nothing.
 func (m *Manager) complete(ctx context.Context, e *entry, r result) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e.inflight = false
 	if e.removed {
 		return
+	}
+	if r.keys != nil {
+		// A key may have been revoked while its document was on its way.
+		r.keys = r.keys.without(m.revokedOf(e))
+		e.kids = r.keys.kids
+		m.lookAt(ctx, e)
+		if err := r.keys.usable(); err != nil {
+			r.err = e.fetchError(err)
+		}
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -351,6 +449,11 @@ func (m *Manager) complete(ctx context.Context, e *entry, r result) {
 				slog.String(catalog.KeyError, r.err.Error()))
 		}
 	}
+	if e.raced && r.keys != nil && (r.keys.revoked > 0 || len(e.revoked) > 0) {
+		// The document may be older than the change: ask once more.
+		e.fetchAt(m.clock.Now())
+	}
+	e.raced = false
 	close(e.done)
 	e.done = make(chan struct{})
 }
@@ -505,5 +608,8 @@ func (h *Handle) Release() {
 	if e.failing {
 		e.failing = false
 		m.setStale(e, false)
+	}
+	if m.follow != nil {
+		m.follow.ObserveKeys(e.src.Issuer, e.src.URL, nil)
 	}
 }

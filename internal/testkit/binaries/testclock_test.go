@@ -13,13 +13,15 @@ import (
 )
 
 // Tests for the controllable-clock build (BuildOptions.TestClock): the tag
-// reaches ruralzd and only ruralzd, Set.TestClock and FromDir report it,
-// and the build compiles the repository's real internal/clock pair
+// reaches ruralzd and ruralz-control and nothing else, Set.TestClock and
+// FromDir report it, and the build compiles the repository's real
+// internal/clock pair
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope").
 
-// clockProbe is the fixture ruralzd: it starts as ruralzd's Run does, with
-// the process clock first and exit 2 without it, then waits for a 10 s
+// clockProbe is the fixture ruralzd and ruralz-control: it starts as their
+// Run does, with the process clock first and exit 2 without it, then waits
+// for a 10 s
 // timer that only the harness's clock commands fire. The test build arms
 // the timer before it writes its build line, so a harness that advances
 // the clock once it read the line never arms the timer past an advance.
@@ -100,7 +102,10 @@ func clockFixture(t *testing.T) string {
 	if copied < 2 {
 		t.Fatalf("copied %d internal/clock sources, want the clock and its process pair", copied)
 	}
-	for name, src := range map[string]string{"cmd/ruralzd/main.go": clockProbe, "cmd/ruralz/main.go": cliProbe} {
+	for name, src := range map[string]string{"cmd/ruralzd/main.go": clockProbe, "cmd/ruralz-control/main.go": clockProbe, "cmd/ruralz/main.go": cliProbe} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(filepath.FromSlash(name))), 0o750); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte(src), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -108,56 +113,79 @@ func clockFixture(t *testing.T) string {
 	return root
 }
 
-func TestBuildTestClockTagsRuralzdOnly(t *testing.T) {
+// everyCommand are the fixture's commands.
+func everyCommand() []string { return []string{Ruralzd, RuralzControl, Ruralz} }
+
+func TestBuildTestClockTagsTheServersOnly(t *testing.T) {
 	t.Setenv(EnvBinDir, "")
 	root := clockFixture(t)
 	dir := filepath.Join(t.TempDir(), "testclock")
-	set, err := Build(t.Context(), root, dir, BuildOptions{TestClock: true})
+	set, err := Build(t.Context(), root, dir, BuildOptions{TestClock: true, Commands: everyCommand()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !set.TestClock {
 		t.Fatal("Set.TestClock = false for a TestClock build")
 	}
-	if got := settings(t, set.Ruralzd)["-tags"]; got != TestClockTag {
-		t.Errorf("ruralzd -tags = %q, want %q", got, TestClockTag)
+	for name, server := range map[string]string{Ruralzd: set.Ruralzd, RuralzControl: set.RuralzControl} {
+		s := settings(t, server)
+		if s["-tags"] != TestClockTag {
+			t.Errorf("%s -tags = %q, want %q", name, s["-tags"], TestClockTag)
+		}
+		// The release flags stay.
+		if s["CGO_ENABLED"] != "0" || s["-trimpath"] != "true" {
+			t.Errorf("%s build settings = %v", name, s)
+		}
+		if ok, err := HasTestClock(server); err != nil || !ok {
+			t.Errorf("HasTestClock(%s) = %v, %v; want true", name, ok, err)
+		}
 	}
 	if got := settings(t, set.Ruralz)["-tags"]; got != "" {
 		t.Errorf("ruralz -tags = %q, want none", got)
 	}
-	// The release flags stay.
-	if s := settings(t, set.Ruralzd); s["CGO_ENABLED"] != "0" || s["-trimpath"] != "true" {
-		t.Errorf("ruralzd build settings = %v", s)
-	}
 	if got := run(t, set.Ruralz); got != "ruralz testclock false" {
 		t.Errorf("ruralz output = %q, want the release clock", got)
-	}
-	if ok, err := HasTestClock(set.Ruralzd); err != nil || !ok {
-		t.Errorf("HasTestClock(ruralzd) = %v, %v; want true", ok, err)
 	}
 	if ok, err := HasTestClock(set.Ruralz); err != nil || ok {
 		t.Errorf("HasTestClock(ruralz) = %v, %v; want false", ok, err)
 	}
-	if got, err := FromDir(dir); err != nil || !got.TestClock || got.Ruralzd != set.Ruralzd {
-		t.Errorf("FromDir(testclock build) = %+v, %v; want TestClock", got, err)
+	if got, err := FromDir(dir, everyCommand()...); err != nil || got != set {
+		t.Errorf("FromDir(testclock build) = %+v, %v; want %+v", got, err, set)
 	}
 
-	release, err := Build(t.Context(), root, filepath.Join(t.TempDir(), "release"), BuildOptions{})
+	release, err := Build(t.Context(), root, filepath.Join(t.TempDir(), "release"), BuildOptions{Commands: everyCommand()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if release.TestClock {
 		t.Error("Set.TestClock = true for a release build")
 	}
-	if got := settings(t, release.Ruralzd)["-tags"]; got != "" {
-		t.Errorf("release ruralzd -tags = %q, want none", got)
+	for name, server := range map[string]string{Ruralzd: release.Ruralzd, RuralzControl: release.RuralzControl} {
+		if got := settings(t, server)["-tags"]; got != "" {
+			t.Errorf("release %s -tags = %q, want none", name, got)
+		}
+		// Without the tag Process is the real clock: no descriptor needed.
+		if got := run(t, server); got != "testclock false" {
+			t.Errorf("release %s output = %q", name, got)
+		}
 	}
-	// Without the tag Process is the real clock: no descriptor needed.
-	if got := run(t, release.Ruralzd); got != "testclock false" {
-		t.Errorf("release ruralzd output = %q", got)
-	}
-	if got, err := FromDir(filepath.Dir(release.Ruralzd)); err != nil || got.TestClock {
+	if got, err := FromDir(filepath.Dir(release.Ruralzd), everyCommand()...); err != nil || got.TestClock {
 		t.Errorf("FromDir(release build) = %+v, %v; want no TestClock", got, err)
+	}
+	// No one clock moves the processes of a directory that mixes both.
+	mixed := t.TempDir()
+	for name, from := range map[string]string{Ruralzd: set.Ruralzd, RuralzControl: release.RuralzControl} {
+		if err := os.Symlink(from, filepath.Join(mixed, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		cmds []string
+		want bool
+	}{{[]string{Ruralzd}, true}, {[]string{RuralzControl}, false}, {[]string{Ruralzd, RuralzControl}, false}} {
+		if got, err := FromDir(mixed, tc.cmds...); err != nil || got.TestClock != tc.want {
+			t.Errorf("FromDir(both kinds, %v) = %+v, %v; want TestClock %v", tc.cmds, got, err, tc.want)
+		}
 	}
 	if _, err := HasTestClock(filepath.Join(root, "go.mod")); err == nil {
 		t.Error("HasTestClock(not a Go binary) = nil error")
@@ -170,11 +198,11 @@ func TestBuildTestClockTagsRuralzdOnly(t *testing.T) {
 func TestBinDirTakesEitherBuild(t *testing.T) {
 	t.Setenv(EnvBinDir, "")
 	root := clockFixture(t)
-	tagged, err := Build(t.Context(), root, filepath.Join(t.TempDir(), "testclock"), BuildOptions{TestClock: true})
+	tagged, err := Build(t.Context(), root, filepath.Join(t.TempDir(), "testclock"), BuildOptions{TestClock: true, Commands: everyCommand()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := Build(t.Context(), root, filepath.Join(t.TempDir(), "release"), BuildOptions{})
+	release, err := Build(t.Context(), root, filepath.Join(t.TempDir(), "release"), BuildOptions{Commands: everyCommand()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,11 +213,11 @@ func TestBinDirTakesEitherBuild(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(EnvBinDir, filepath.Dir(tt.set.Ruralzd))
 			// Nothing is built: the repository root does not exist.
-			got, err := Build(t.Context(), filepath.Join(t.TempDir(), "no-repo"), t.TempDir(), BuildOptions{TestClock: true})
+			got, err := Build(t.Context(), filepath.Join(t.TempDir(), "no-repo"), t.TempDir(), BuildOptions{TestClock: true, Commands: everyCommand()})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Ruralzd != tt.set.Ruralzd || got.TestClock != tt.set.TestClock {
+			if got != tt.set {
 				t.Errorf("Build with %s = %+v, want %+v", EnvBinDir, got, tt.set)
 			}
 		})

@@ -6,6 +6,7 @@ package aggregate
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -31,9 +32,11 @@ const (
 )
 
 // groupKey identifies a group within its family: the resource (or
-// listener) name, and the Phase for per-Phase Policy families (-1 else).
+// listener) name, the mirror Upstream of a Route mirror family ("" else),
+// and the Phase for per-Phase Policy families (-1 else).
 type groupKey struct {
 	res   string
+	sub   string
 	phase int8
 }
 
@@ -64,8 +67,10 @@ type group struct {
 	ex     []exemplarSlot
 	// code is the code dimension of result-code and code layouts.
 	code *codeGroup
-	// attempts is the target of emit.UpstreamAttempts handles.
+	// attempts is the target of emit.UpstreamAttempts handles, events that
+	// of emit.EventCounter ones.
 	attempts *attemptsTarget
+	events   *eventsTarget
 	shared   handleSet
 
 	// Lifecycle, guarded by Registry.mu.
@@ -97,24 +102,27 @@ func (c *colState) add(u uint64) float64 {
 	return c.tot
 }
 
-// codeGroup is the code dimension of a group.
+// codeGroup is the code dimension of a group, or the event names of a
+// layoutEvents one.
 type codeGroup struct {
 	table *codeTable
+	// label is the label the table's values take, code or name.
+	label string
 	// base are the attributes every code label set shares.
 	base []attribute.KeyValue
 	// list are the pre-created codes, kept to rebuild the group.
 	list []string
+	// zero exports a value from its first record even at 0: a guest's
+	// event name, which no list creates up front.
+	zero bool
 	// auth is the target of emit.AuthDecisions handles.
 	auth *authTarget
 }
 
 // compareGroups orders a family's groups for export: by resource name,
-// then Phase.
+// then mirror Upstream, then Phase.
 func compareGroups(a, b *group) int {
-	if c := cmp.Compare(a.key.res, b.key.res); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.key.phase, b.key.phase)
+	return cmp.Or(cmp.Compare(a.key.res, b.key.res), cmp.Compare(a.key.sub, b.key.sub), cmp.Compare(a.key.phase, b.key.phase))
 }
 
 // groupSpec is what a new group needs besides its family.
@@ -135,12 +143,20 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 		qpos:    -1,
 	}
 	g.n = f.n
-	if f.layout == layoutAttempts {
+	switch {
+	case f.layout == layoutAttempts:
 		g.n = numClasses + len(f.enums[1].Values) - 1
+	case f.layout == layoutEvents && s.key.res == Overflow:
+		// The names of folded Policies are not kept apart: they would be
+		// unbounded together.
+		g.n = 1
 	}
 	base := make([]attribute.KeyValue, 0, 4)
 	if f.resLabel != "" {
 		base = append(base, attribute.String(f.resLabel, s.key.res))
+	}
+	if f.subLabel != "" {
+		base = append(base, attribute.String(f.subLabel, s.key.sub))
 	}
 	if s.key.phase >= 0 {
 		base = append(base, attribute.String(labelPhase, f.phase[s.key.phase]))
@@ -190,20 +206,43 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 		t := newCodeTable(f.cat.Name, codes, capacity, r.validCode, r.logger)
 		g.code = &codeGroup{
 			table: t,
+			label: labelCode,
 			base:  slices.Concat(base, []attribute.KeyValue{attribute.String(labelResult, f.result[1])}),
 			list:  s.codes,
 			auth:  &authTarget{allow: g.slots[0], codes: t},
 		}
 	case layoutCode:
+		codes, capacity := r.codes, r.nodeCodeCapacity()
+		if f.role != roleNode {
+			codes, capacity = r.pluginCodes, r.pluginCodeCapacity()
+		}
 		g.code = &codeGroup{
-			table: newCodeTable(f.cat.Name, r.codes, r.nodeCodeCapacity(), r.validCode, r.logger),
+			table: newCodeTable(f.cat.Name, codes, capacity, r.validCode, r.logger),
+			label: labelCode,
 			base:  base,
 		}
-	case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutComputed:
+	case layoutEvents:
+		g.events = &eventsTarget{}
+		if g.n > 0 {
+			g.events.folded = &g.slots[0]
+			break
+		}
+		anyName := func(string) bool { return true }
+		g.code = &codeGroup{
+			table: newCodeTable(f.cat.Name, nil, guestEventNames, anyName, nil),
+			label: labelName,
+			base:  base,
+			zero:  true,
+		}
+		g.events.names = g.code.table
+	case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 	}
 	g.sets = g.n
-	if f.layout == layoutResultCode {
+	switch {
+	case f.layout == layoutResultCode:
 		g.sets += len(s.codes)
+	case g.code != nil && f.role != roleNode:
+		g.sets += int(g.code.table.max)
 	}
 	g.ceil = g.n * f.seriesPerSet()
 	if g.code != nil {
@@ -219,6 +258,11 @@ const codeSpare = 16
 // has no registered code list.
 const dynamicCodes = 256
 
+// guestEventNames is how many event names one Policy's guest counts, the
+// Plugin ABI's limit (docs/architecture/05-wasm-plugin-system.md "Host
+// Function table").
+const guestEventNames = 16
+
 // nodeCodeCapacity is the capacity of a Node-wide code table: every
 // registered code, or dynamicCodes without a list.
 func (r *Registry) nodeCodeCapacity() int {
@@ -226,6 +270,29 @@ func (r *Registry) nodeCodeCapacity() int {
 		return dynamicCodes
 	}
 	return len(r.codes)
+}
+
+// pluginCodeCapacity is the capacity of a plugin Policy's code table:
+// every registered code of the areas a Plugin call fails with, or
+// codeSpare without a list.
+func (r *Registry) pluginCodeCapacity() int {
+	if r.codes == nil {
+		return codeSpare
+	}
+	return len(r.pluginCodes)
+}
+
+// pluginCodesOf returns the codes a Plugin call can fail with: those of
+// the Plugin and State Store areas (docs/architecture/05-wasm-plugin-
+// system.md "Failure semantics and the RZ-PLG registry").
+func pluginCodesOf(codes []string) []string {
+	var out []string
+	for _, c := range codes {
+		if strings.HasPrefix(c, "RZ-PLG-") || strings.HasPrefix(c, "RZ-STS-") {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // setLabels returns the enumeration attributes of fixed label set i.
@@ -248,7 +315,10 @@ func (f *family) setLabels(i int) []attribute.KeyValue {
 			attribute.String(labelResult, f.result[0]),
 			attribute.String(labelCode, ""),
 		}
-	case layoutValues, layoutStatus, layoutListenerRequests, layoutCode, layoutRevisionInfo, layoutComputed:
+	case layoutEvents:
+		// The one series of the _overflow group.
+		return []attribute.KeyValue{attribute.String(labelName, Overflow)}
+	case layoutValues, layoutStatus, layoutListenerRequests, layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 	}
 	vals := f.labelValues(i)
 	kv := make([]attribute.KeyValue, len(vals))

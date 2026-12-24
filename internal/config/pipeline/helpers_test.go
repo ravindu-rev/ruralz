@@ -60,12 +60,32 @@ func newPipeline(t testing.TB, o Options) *Pipeline {
 	if o.Checks == nil {
 		o.Checks = hub.Checks{}
 	}
+	if o.Engines == nil {
+		o.Engines = hub.Engines{}
+	}
+	if o.ConfigSchemas == nil {
+		o.ConfigSchemas = acceptSchemas{}
+	}
 	p, err := New(o)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	return p
 }
+
+// acceptSchemas is a hub.ConfigSchemas whose every configSchema compiles
+// and accepts every config: internal/config never imports the binaries'
+// compiler (internal/filter/builtin/checks.ConfigSchemas).
+type acceptSchemas struct{}
+
+func (acceptSchemas) Compile(map[string]any) (hub.ConfigSchema, []hub.SchemaIssue) {
+	return acceptSchema{}, nil
+}
+
+// acceptSchema accepts every value.
+type acceptSchema struct{}
+
+func (acceptSchema) Validate(any) (string, bool) { return "", true }
 
 // gatewayDoc is ruralz.yaml of the test Bundles: one http listener.
 const gatewayDoc = `apiVersion: ruralz/v1alpha1

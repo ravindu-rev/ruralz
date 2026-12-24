@@ -25,8 +25,9 @@ const phasesDoc = "docs/architecture/07-multi-protocol.md#filter-chain-applicabi
 // phasesBundle renders the Bundle of the Phase mapping: a Route whose
 // effective Filter Chain subscribes every M1 Phase, to an Upstream that
 // answers 503 to a case's first attempt and 200 to the retry, and OTLP
-// trace export to sink. The Route timeout runs on the Node clock, which
-// the test moves while the request runs, so it is set well beyond it.
+// trace export to sink. The Route timeout and the connectTimeout run on
+// the Node clock, which the test moves while the request runs, so both are
+// set well beyond it.
 func phasesBundle(o *origin, sink *otlpsink.Sink, apiKey string) []byte {
 	return fmt.Appendf(nil, `apiVersion: ruralz/v1alpha1
 kind: Gateway
@@ -123,6 +124,7 @@ metadata:
   name: phases
 spec:
   protocol: http
+  connectTimeout: %s
   endpoints:
     - address: "%s"
   retries:
@@ -146,7 +148,7 @@ spec:
     - name: ph-body
   upstreams:
     - name: phases
-`, sink.URL(), apiKeyHash(apiKey), o.addr(upH1))
+`, sink.URL(), apiKeyHash(apiKey), originConnectTimeout, o.addr(upH1))
 }
 
 // phaseCall is one ruralz.filter span as the Phase mapping reads it.

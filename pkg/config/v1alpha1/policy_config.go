@@ -67,6 +67,57 @@ type AuthMTLSConfig struct {
 	CRL *SecretValue `json:"crl,omitempty"`
 }
 
+// JWTSignAlgorithm is the JWS algorithm of an auth.jwt-sign Policy
+// (RFC 7518, RFC 8037).
+type JWTSignAlgorithm string
+
+// JWT signing algorithms.
+const (
+	// JWTSignAlgorithmRS256 is RSASSA-PKCS1-v1_5 with SHA-256, signed with an RSA key of 2,048 bits or more.
+	JWTSignAlgorithmRS256 JWTSignAlgorithm = "RS256"
+	// JWTSignAlgorithmPS256 is RSASSA-PSS with SHA-256 and MGF1 with SHA-256, signed with an RSA key of 2,048 bits or more.
+	JWTSignAlgorithmPS256 JWTSignAlgorithm = "PS256"
+	// JWTSignAlgorithmES256 is ECDSA with SHA-256, signed with a P-256 key.
+	JWTSignAlgorithmES256 JWTSignAlgorithm = "ES256"
+	// JWTSignAlgorithmEdDSA is EdDSA, signed with an Ed25519 key.
+	JWTSignAlgorithmEdDSA JWTSignAlgorithm = "EdDSA"
+)
+
+// AuthJWTSignConfig is the config of an auth.jwt-sign Policy, which signs
+// JWTs into the buffered Upstream response in onResponse: exactly one of
+// paths, whose matched JSON objects each become a compact JWS of those
+// claims, and claims, which builds one token's claims, written at target.
+// target with paths, or claims without target, is RZ-CFG-005.
+// +ruralz:policyType=auth.jwt-sign
+// +ruralz:exactlyOneOf=paths,claims
+type AuthJWTSignConfig struct {
+	// Paths are body dot paths, applied in order: each JSON object a path matches is replaced by a compact JWS whose claims are that object; a match that is not an object fails the Policy.
+	// +ruralz:minItems=1
+	// +ruralz:list=atomic
+	// +ruralz:since=1
+	Paths []string `json:"paths,omitempty"`
+	// Claims builds the claims of one token from response, consumer and auth: a map, written as JSON.
+	// +ruralz:cel=response,consumer,auth:dyn
+	// +ruralz:since=1
+	Claims string `json:"claims,omitempty"`
+	// Target is the body dot path where the token claims builds is written, creating missing objects; required with claims, and not allowed with paths.
+	// +ruralz:since=1
+	Target string `json:"target,omitempty"`
+	// SigningKey is the private key the Node signs with: a JWK or an unencrypted PEM key that fits algorithm.
+	// +ruralz:required
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	SigningKey SecretValue `json:"signingKey"`
+	// Algorithm is the JWS algorithm: RS256, PS256, ES256 or EdDSA.
+	// +ruralz:required
+	// +ruralz:since=1
+	Algorithm JWTSignAlgorithm `json:"algorithm"`
+	// KeyID is the kid header of every token the Policy signs; absent, tokens carry no kid.
+	// +ruralz:since=1
+	KeyID string `json:"keyId,omitempty"`
+}
+
 // CertificateSubject names a certificate by exactly one of subject or
 // uriSan, a non-empty string.
 // +ruralz:exactlyOneOf=subject,uriSan
@@ -89,17 +140,92 @@ type AuthzCELConfig struct {
 	Rule string `json:"rule"`
 }
 
-// AuthzOPAConfig is the config of an authz.opa Policy; its fields await
-// OQ-security-and-identity-13.
+// AuthzOPAConfig is the config of an authz.opa Policy: exactly one of an
+// inline Rego module and a signed OCI policy artifact pinned by digest, the
+// query that decides, inline data beside a module only, and readsBody
+// beside a bundle only; any other combination is RZ-CFG-005.
 // +ruralz:policyType=authz.opa
-// +ruralz:open
-type AuthzOPAConfig struct{}
+// +ruralz:exactlyOneOf=module,bundle
+// +ruralz:atMostOneOf=data,bundle
+// +ruralz:atMostOneOf=readsBody,module
+type AuthzOPAConfig struct {
+	// Module is an inline Rego module, compiled with the Revision; it may read only allowlisted pure built-ins, and a module that fails to compile is RZ-CFG-053.
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Module string `json:"module,omitempty"`
+	// Bundle is an OCI policy artifact holding Rego modules and data, pinned by digest, as in registry.example/policies/orders:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy (RZ-CFG-054).
+	// +ruralz:pattern=^[^\s@]+/[^\s@]+@sha256:[0-9a-f]{64}$
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Bundle string `json:"bundle,omitempty"`
+	// Query is the Rego reference that decides, such as data.ruralz.allow: only true allows, and false, undefined or a value that is not a boolean denies.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Query string `json:"query"`
+	// Data is an inline JSON document served as data, beside module only.
+	// +ruralz:since=1
+	Data map[string]any `json:"data,omitempty"`
+	// ReadsBody declares that the bundle's Rego reads input.request.body, so the Policy decides in onRequestBody, where the decoded request body is a gate; beside bundle only, since an inline module is analyzed instead.
+	// +ruralz:since=1
+	ReadsBody *bool `json:"readsBody,omitempty"`
+}
 
-// AuthzCedarConfig is the config of an authz.cedar Policy; its fields await
-// OQ-security-and-identity-13.
+// AuthzCedarConfig is the config of an authz.cedar Policy: exactly one of
+// inline Cedar policy text and a signed OCI policy artifact pinned by
+// digest, inline entities beside the policy text only, and readsBody beside
+// a bundle only; any other combination is RZ-CFG-005.
 // +ruralz:policyType=authz.cedar
-// +ruralz:open
-type AuthzCedarConfig struct{}
+// +ruralz:exactlyOneOf=policies,bundle
+// +ruralz:atMostOneOf=entities,bundle
+// +ruralz:atMostOneOf=readsBody,policies
+type AuthzCedarConfig struct {
+	// Policies is inline Cedar policy text, parsed with the Revision; text that fails to parse is RZ-CFG-053.
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Policies string `json:"policies,omitempty"`
+	// Bundle is an OCI policy artifact holding Cedar policies and entities, pinned by digest, as in registry.example/policies/orders:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy (RZ-CFG-054).
+	// +ruralz:pattern=^[^\s@]+/[^\s@]+@sha256:[0-9a-f]{64}$
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Bundle string `json:"bundle,omitempty"`
+	// Entities are inline Cedar entities, beside policies only.
+	// +ruralz:list=atomic
+	// +ruralz:since=1
+	Entities []CedarEntity `json:"entities,omitempty"`
+	// ReadsBody declares that the bundle's policies read context.request.body, so the Policy decides in onRequestBody, where the decoded request body is a gate; beside bundle only, since inline policies are analyzed instead.
+	// +ruralz:since=1
+	ReadsBody *bool `json:"readsBody,omitempty"`
+}
+
+// CedarEntity is one Cedar entity in Cedar's entity JSON form: its uid,
+// its attributes and its parents.
+type CedarEntity struct {
+	// UID names the entity.
+	// +ruralz:required
+	// +ruralz:since=1
+	UID CedarEntityUID `json:"uid"`
+	// Attrs are the entity's attributes in Cedar's JSON value form: an entity reference is written {"__entity": {"type": ..., "id": ...}} and an extension value {"__extn": {"fn": ..., "arg": ...}}.
+	// +ruralz:since=1
+	Attrs map[string]any `json:"attrs,omitempty"`
+	// Parents are the entities this one is a member of.
+	// +ruralz:list=atomic
+	// +ruralz:since=1
+	Parents []CedarEntityUID `json:"parents,omitempty"`
+}
+
+// CedarEntityUID names a Cedar entity by its type and id.
+type CedarEntityUID struct {
+	// Type is the entity type, such as Ruralz::Consumer or a namespaced type of the policies.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Type string `json:"type"`
+	// ID is the entity id.
+	// +ruralz:required
+	// +ruralz:since=1
+	ID string `json:"id"`
+}
 
 // AuthzIPConfig is the config of an authz.ip Policy. Both lists empty is
 // RZ-CFG-005.
@@ -495,23 +621,71 @@ type Replace struct {
 	Literal *bool `json:"literal,omitempty"`
 }
 
+// OAuth2GrantType is how an auth.upstream-oauth2 Policy obtains its token.
+type OAuth2GrantType string
+
+// OAuth2 grant types.
+const (
+	// OAuth2GrantClientCredentials is the client credentials grant (RFC 6749) with clientId and clientSecret.
+	OAuth2GrantClientCredentials OAuth2GrantType = "client-credentials"
+	// OAuth2GrantJWTBearer is the JWT bearer grant (RFC 7523): an assertion signed with serviceAccountKey.
+	OAuth2GrantJWTBearer OAuth2GrantType = "jwt-bearer"
+	// OAuth2GrantMetadataServer asks the Compute Engine or GKE metadata server for a token of the workload's service account.
+	OAuth2GrantMetadataServer OAuth2GrantType = "metadata-server"
+	// OAuth2GrantTokenExchange exchanges subjectToken at a Security Token Service (RFC 8693).
+	OAuth2GrantTokenExchange OAuth2GrantType = "token-exchange"
+)
+
 // AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy.
+// The fields each grantType takes, which the type's check holds it to
+// (RZ-CFG-005), are those its field descriptions name.
 // +ruralz:policyType=auth.upstream-oauth2
-// +ruralz:open
+// +ruralz:requiredIf=tokenUrl,grantType=jwt-bearer
+// +ruralz:requiredIf=serviceAccountKey,grantType=jwt-bearer
+// +ruralz:requiredIf=tokenUrl,grantType=token-exchange
+// +ruralz:requiredIf=subjectToken,grantType=token-exchange
+// +ruralz:requiredIf=workloadIdentityProvider,grantType=token-exchange
 type AuthUpstreamOAuth2Config struct {
-	// TokenURL is the token endpoint and the only destination of clientSecret; it MUST be https (RZ-CFG-037).
-	// +ruralz:required
+	// GrantType is how the token is obtained: client-credentials, jwt-bearer, metadata-server or token-exchange.
+	// +ruralz:since=1
+	// +ruralz:default=client-credentials
 	// +ruralz:impact=security
-	TokenURL string `json:"tokenUrl"`
-	// ClientID is the OAuth2 client identifier.
-	// +ruralz:required
-	ClientID string `json:"clientId"`
-	// ClientSecret is the OAuth2 client secret.
-	// +ruralz:required
+	GrantType *OAuth2GrantType `json:"grantType,omitempty"`
+	// TokenURL is the token endpoint and the only destination of clientSecret and subjectToken; it MUST be https (RZ-CFG-037). Required by every grantType but metadata-server, which takes none.
+	// +ruralz:impact=security
+	TokenURL *string `json:"tokenUrl,omitempty"`
+	// ClientID is the OAuth2 client identifier; client-credentials only, and required there.
+	ClientID *string `json:"clientId,omitempty"`
+	// ClientSecret is the OAuth2 client secret; client-credentials only, and required there.
 	// +ruralz:secret
 	// +ruralz:impact=security
-	ClientSecret SecretValue `json:"clientSecret"`
-	// Scopes are the requested scopes.
+	ClientSecret *SecretValue `json:"clientSecret,omitempty"`
+	// ServiceAccountKey is a service-account JSON key, which signs the jwt-bearer assertion and never leaves the Node; jwt-bearer only, and required there.
+	// +ruralz:since=1
+	// +ruralz:secret
+	// +ruralz:impact=security
+	ServiceAccountKey *SecretValue `json:"serviceAccountKey,omitempty"`
+	// SubjectToken is the token token-exchange exchanges, such as a projected Kubernetes service account token, sent only to the origin of tokenUrl; token-exchange only, and required there.
+	// +ruralz:since=1
+	// +ruralz:secret
+	// +ruralz:impact=security
+	SubjectToken *SecretValue `json:"subjectToken,omitempty"`
+	// SubjectTokenType is the RFC 8693 type of subjectToken; token-exchange only.
+	// +ruralz:since=1
+	// +ruralz:default=urn:ietf:params:oauth:token-type:jwt
+	SubjectTokenType *string `json:"subjectTokenType,omitempty"`
+	// WorkloadIdentityProvider is the full resource name of the workload identity provider, sent as the exchange's audience; token-exchange only, and required there.
+	// +ruralz:since=1
+	// +ruralz:impact=security
+	WorkloadIdentityProvider string `json:"workloadIdentityProvider,omitempty"`
+	// ServiceAccount is the email of the service account token-exchange impersonates for its access token, or for an ID token; token-exchange only.
+	// +ruralz:since=1
+	// +ruralz:impact=security
+	ServiceAccount string `json:"serviceAccount,omitempty"`
+	// Audience requests an ID token for this audience instead of an access token for scopes; jwt-bearer, metadata-server, and token-exchange with serviceAccount.
+	// +ruralz:since=1
+	Audience string `json:"audience,omitempty"`
+	// Scopes are the requested scopes of an access token; not with audience.
 	// +ruralz:list=set
 	Scopes []string `json:"scopes,omitempty"`
 	// Timeout bounds a token fetch.
@@ -530,8 +704,30 @@ const (
 	SigV4PayloadUnsigned SigV4Payload = "unsigned"
 )
 
-// AuthUpstreamSigV4Config is the config of an auth.upstream-sigv4 Policy.
+// SigV4Credentials selects the source of the credentials an
+// auth.upstream-sigv4 Policy signs with.
+type SigV4Credentials string
+
+// SigV4 credential sources.
+const (
+	// SigV4CredentialsStatic signs with static keys.
+	SigV4CredentialsStatic SigV4Credentials = "static"
+	// SigV4CredentialsWebIdentity exchanges a projected token at AWS STS
+	// for a role's credentials.
+	SigV4CredentialsWebIdentity SigV4Credentials = "web-identity"
+	// SigV4CredentialsInstanceMetadata obtains the instance's credentials
+	// from IMDSv2.
+	SigV4CredentialsInstanceMetadata SigV4Credentials = "instance-metadata"
+)
+
+// AuthUpstreamSigV4Config is the config of an auth.upstream-sigv4 Policy:
+// the region and service it signs for, its payload mode, and its
+// credential source with the fields that source takes. A field the source
+// does not take, or one it requires and misses, is RZ-CFG-005.
 // +ruralz:policyType=auth.upstream-sigv4
+// +ruralz:requiredIf=accessKeyId,credentials=static
+// +ruralz:requiredIf=secretAccessKey,credentials=static
+// +ruralz:requiredIf=roleArn,credentials=web-identity
 type AuthUpstreamSigV4Config struct {
 	// Region is the AWS region.
 	// +ruralz:required
@@ -542,6 +738,34 @@ type AuthUpstreamSigV4Config struct {
 	// Payload is signed or unsigned.
 	// +ruralz:default=signed
 	Payload *SigV4Payload `json:"payload,omitempty"`
+	// Credentials is the source of the credentials the Node signs with: static keys, web-identity at AWS STS or the instance's credentials from IMDSv2, which works only where RURALZ_FETCH_ALLOW holds its link-local address.
+	// +ruralz:required
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Credentials SigV4Credentials `json:"credentials"`
+	// AccessKeyID is the access key ID of static keys; with static only.
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	AccessKeyID string `json:"accessKeyId,omitempty"`
+	// SecretAccessKey is the secret access key of static keys, which never leaves the Node; with static only.
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	SecretAccessKey *SecretValue `json:"secretAccessKey,omitempty"`
+	// SessionToken is the session token of temporary static keys, sent only to the Upstream the Policy signs for; optional, with static only.
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	SessionToken *SecretValue `json:"sessionToken,omitempty"`
+	// RoleARN is the role web-identity assumes at AWS STS; with web-identity only.
+	// +ruralz:minLength=1
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	RoleARN string `json:"roleArn,omitempty"`
+	// WebIdentityTokenFile is the projected token web-identity reads before each exchange; absent, the EKS path /var/run/secrets/eks.amazonaws.com/serviceaccount/token. With web-identity only.
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	WebIdentityTokenFile string `json:"webIdentityTokenFile,omitempty"`
 }
 
 // AITokenBudgetConfig is the config of an ai.token-budget Policy.

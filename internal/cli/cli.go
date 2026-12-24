@@ -8,9 +8,10 @@
 // being the only exceptions. The table holds every noun and verb of the
 // CLI command registry (docs/_meta/foundation-pack.md section 9) and the
 // reference's command table: the commands this build runs, from the noun
-// packages bundle, dev and node, version and completion, and every command
-// a later milestone builds as a Planned row, which exits 2 naming its
-// milestone and stays out of help and completion.
+// packages bundle, control, dev, node, plugin, rollout, testrun and trust,
+// version and completion, and every command a later milestone builds as a
+// Planned row, which exits 2 naming its milestone and stays out of help and
+// completion.
 //
 // The package holds no state: Registry builds the table per call, and Run
 // builds the invocation's streams, environment snapshot and clock, and a
@@ -26,8 +27,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
+	"github.com/ravindu-rev/ruralz/internal/cli/control"
 	"github.com/ravindu-rev/ruralz/internal/cli/dev"
 	"github.com/ravindu-rev/ruralz/internal/cli/node"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin"
+	"github.com/ravindu-rev/ruralz/internal/cli/rollout"
+	"github.com/ravindu-rev/ruralz/internal/cli/testrun"
+	"github.com/ravindu-rev/ruralz/internal/cli/trust"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
 
@@ -68,6 +74,15 @@ type Options struct {
 	// Dev holds the launcher's and the signals' dependencies of ruralz dev
 	// run; its Clock, Rand and Version come from these Options.
 	Dev dev.Options
+	// Test holds those of ruralz test run --bundle; its Clock, Rand and
+	// Version come from these Options.
+	Test testrun.Options
+	// Plugin holds those of the plugin commands; its Clock comes from these
+	// Options.
+	Plugin plugin.Options
+	// Control holds those of ruralz control serve and join; its Clock
+	// comes from these Options.
+	Control control.Options
 }
 
 // Registry returns the command table of ruralz: the rows of every noun,
@@ -80,6 +95,17 @@ func Registry(o Options) []command.Spec {
 	d.Clock, d.Rand, d.Version = o.Clock, o.Rand, o.Version
 	specs = append(specs, dev.Specs(d)...)
 	specs = append(specs, node.Specs(node.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version})...)
+	tr := o.Test
+	tr.Clock, tr.Rand, tr.Version = o.Clock, o.Rand, o.Version
+	specs = append(specs, testrun.Specs(tr)...)
+	po := o.Plugin
+	po.Clock = o.Clock
+	specs = append(specs, plugin.Specs(po)...)
+	specs = append(specs, trust.Specs(trust.Options{Clock: o.Clock})...)
+	co := o.Control
+	co.Clock = o.Clock
+	specs = append(specs, control.Specs(co)...)
+	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
 	specs = append(specs, plannedSpecs()...)
 	specs = append(specs, versionSpec(o))
 	comp := completion.Spec(Program, func() []command.Spec { return Registry(o) })
@@ -100,29 +126,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command.Execute(ctx, sio, Program, Registry(Options{}), args)
 }
 
-// plannedSpecs returns the commands of the nouns without a package in this
-// build, each a Planned row: ruralz test, rollout, plugin, ai and control
+// plannedSpecs returns the commands of the noun without a package in this
+// build, each a Planned row: ruralz ai
 // (docs/reference/01-cli-and-api-surface.md "Command table").
 func plannedSpecs() []command.Spec {
 	return []command.Spec{
-		{Path: []string{"test", "run"}, Summary: "Run request and expected-response cases", Planned: "M2"},
-		{Path: []string{"rollout", "start"}, Summary: "Start a revert Rollout, print its ID", Planned: "M2"},
-		{Path: []string{"rollout", "status"}, Summary: "State, batches, ACKs, NACKs, lagging Nodes", Planned: "M2"},
-		{Path: []string{"rollout", "pause"}, Summary: "Enter paused", Planned: "M2"},
-		{Path: []string{"rollout", "resume"}, Summary: "Continue its persisted plan", Planned: "M2"},
-		{Path: []string{"rollout", "rollback"}, Summary: "Re-deliver the previous Revision", Planned: "M2"},
-		{Path: []string{"rollout", "approve"}, Summary: "Approve a queued promotion or held revert", Planned: "M2"},
-		{Path: []string{"rollout", "reject"}, Summary: "Discard a queued promotion or held revert", Planned: "M2"},
-		{Path: []string{"plugin", "init"}, Summary: "Scaffold a Plugin with tests (plugin generator)", Planned: "M2"},
-		{Path: []string{"plugin", "build"}, Summary: "Compile to WASM, derive Capabilities, generate shims", Planned: "M2"},
-		{Path: []string{"plugin", "test"}, Summary: "Test on ruralzd's wazero host", Planned: "M2"},
-		{Path: []string{"plugin", "push"}, Summary: "Publish to OCI and sign", Planned: "M2"},
-		{Path: []string{"plugin", "inspect"}, Summary: "ABI, Phases, Capabilities, digest, signatures", Planned: "M2"},
 		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: "M3"},
 		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: "M3"},
-		{Path: []string{"control", "serve"}, Summary: "Launch a ruralz-control replica", Planned: "M2"},
-		{Path: []string{"control", "join"}, Summary: "Get a new replica's peer certificate", Planned: "M2"},
-		{Path: []string{"control", "backup"}, Summary: "Snapshot the Control Store and Node revocation list", Planned: "M2"},
-		{Path: []string{"control", "restore"}, Summary: "Restore into an empty deployment", Planned: "M2"},
 	}
 }

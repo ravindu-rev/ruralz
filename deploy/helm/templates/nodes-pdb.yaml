@@ -1,0 +1,19 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+Evictions take at most one zone's share of the Nodes at minimum scale.
+*/ -}}
+{{- $labels := dict "root" . "component" "nodes" }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}-nodes
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  maxUnavailable: {{ include "ruralz.zoneShare" . }}
+  selector:
+    matchLabels:
+      {{- include "ruralz.selector" $labels | nindent 6 }}

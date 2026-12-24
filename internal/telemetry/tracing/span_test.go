@@ -153,7 +153,7 @@ func TestTracerShutdownDoneContext(t *testing.T) {
 	}
 	// The provider is shut down too: it hands no later span to the
 	// processor.
-	_, late := tr.tracer.Start(context.Background(), "late")
+	_, late := tr.provider.Load().tracer.Start(context.Background(), "late")
 	late.End()
 	if got := c.spans.Load(); got != 1 {
 		t.Fatalf("span reached the processor after Shutdown: spans_total %d", got)

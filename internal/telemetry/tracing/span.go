@@ -42,6 +42,8 @@ const (
 	matchAttrs    = 4
 	filterAttrs   = 10
 	upstreamAttrs = 7
+	rpcAttrs      = 9
+	requestAttrs  = 14
 )
 
 // spanKind selects the attribute and status rules of a span.
@@ -52,6 +54,8 @@ const (
 	kindMatch
 	kindFilter
 	kindUpstream
+	kindRPC
+	kindRequest
 )
 
 // span is the emit.Span of a sampled request: the SDK span plus a buffer
@@ -84,6 +88,14 @@ type (
 		span
 		buf [upstreamAttrs]attribute.KeyValue
 	}
+	rpcSpan struct {
+		span
+		buf [rpcAttrs]attribute.KeyValue
+	}
+	requestSpan struct {
+		span
+		buf [requestAttrs]attribute.KeyValue
+	}
 )
 
 // newSpan returns a span of kind k over sdk with an empty buffer: one
@@ -105,6 +117,14 @@ func newSpan(k spanKind, sdk trace.Span, id [8]byte) *span {
 		s = &b.span
 	case kindUpstream:
 		b := &upstreamSpan{}
+		b.attrs = b.buf[:0]
+		s = &b.span
+	case kindRPC:
+		b := &rpcSpan{}
+		b.attrs = b.buf[:0]
+		s = &b.span
+	case kindRequest:
+		b := &requestSpan{}
 		b.attrs = b.buf[:0]
 		s = &b.span
 	}
@@ -153,7 +173,7 @@ func (s *span) End(status int, code, errorType string) {
 	case kindUpstream:
 		// Status Error for 4xx, 5xx or an error.
 		failed = failed || status >= 400
-	case kindMatch, kindFilter:
+	case kindMatch, kindFilter, kindRPC, kindRequest:
 	}
 	if errorType != "" {
 		s.put(semconv.ErrorTypeKey.String(errorType))
@@ -169,11 +189,11 @@ func (s *span) End(status int, code, errorType string) {
 }
 
 // put buffers kv, replacing an earlier value of the same key. A string
-// value is cut to MaxAttributeValueLen bytes first.
+// value is made what an attribute may hold first.
 func (s *span) put(kv attribute.KeyValue) {
 	if kv.Value.Type() == attribute.STRING {
-		if v := kv.Value.AsString(); len(v) > MaxAttributeValueLen {
-			kv.Value = attribute.StringValue(cutUTF8(v, MaxAttributeValueLen))
+		if v := kv.Value.AsString(); fitValue(v) != v {
+			kv.Value = attribute.StringValue(fitValue(v))
 		}
 	}
 	for i := range s.attrs {
@@ -325,6 +345,14 @@ func attrOf(key string, v slog.Value) (attribute.KeyValue, bool) {
 	default: // slog.KindAny, slog.KindLogValuer after Resolve
 		return attribute.String(key, v.String()), true
 	}
+}
+
+// fitValue returns v as at most MaxAttributeValueLen bytes of UTF-8, with
+// U+FFFD in place of each run of other bytes. A client chooses the bytes of
+// its headers, and OTLP holds UTF-8 alone: one value that is not would keep
+// a whole batch from being exported. A value that fits costs no allocation.
+func fitValue(v string) string {
+	return cutUTF8(strings.ToValidUTF8(cutUTF8(v, MaxAttributeValueLen), "\uFFFD"), MaxAttributeValueLen)
 }
 
 // cutUTF8 returns the longest prefix of v of at most n bytes that does not

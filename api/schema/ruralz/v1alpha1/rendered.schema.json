@@ -579,6 +579,83 @@
       ],
       "type": "object"
     },
+    "AuthJWTSignConfig": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "paths"
+              ]
+            },
+            {
+              "required": [
+                "claims"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "AuthJWTSignConfig is the config of an auth.jwt-sign Policy, which signs JWTs into the buffered Upstream response in onResponse: exactly one of paths, whose matched JSON objects each become a compact JWS of those claims, and claims, which builds one token's claims, written at target. target with paths, or claims without target, is RZ-CFG-005.",
+      "properties": {
+        "algorithm": {
+          "$ref": "#/$defs/JWTSignAlgorithm",
+          "description": "Algorithm is the JWS algorithm: RS256, PS256, ES256 or EdDSA.",
+          "x-ruralz-since": 1
+        },
+        "claims": {
+          "description": "Claims builds the claims of one token from response, consumer and auth: a map, written as JSON.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-cel": {
+            "result": "dyn",
+            "variables": [
+              "response",
+              "consumer",
+              "auth"
+            ]
+          },
+          "x-ruralz-since": 1
+        },
+        "keyId": {
+          "description": "KeyID is the kid header of every token the Policy signs; absent, tokens carry no kid.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "paths": {
+          "description": "Paths are body dot paths, applied in order: each JSON object a path matches is replaced by a compact JWS whose claims are that object; a match that is not an object fails the Policy.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "atomic"
+          },
+          "x-ruralz-since": 1
+        },
+        "signingKey": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SigningKey is the private key the Node signs with: a JWK or an unencrypted PEM key that fits algorithm.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
+        "target": {
+          "description": "Target is the body dot path where the token claims builds is written, creating missing objects; required with claims, and not allowed with paths.",
+          "type": "string",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "signingKey",
+        "algorithm"
+      ],
+      "type": "object"
+    },
     "AuthMTLSConfig": {
       "additionalProperties": false,
       "description": "AuthMTLSConfig is the config of an auth.mtls Policy.",
@@ -616,22 +693,124 @@
       "type": "object"
     },
     "AuthUpstreamOAuth2Config": {
-      "description": "AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy.",
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "jwt-bearer"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "tokenUrl"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "jwt-bearer"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "serviceAccountKey"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "token-exchange"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "tokenUrl"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "token-exchange"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "subjectToken"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "token-exchange"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "workloadIdentityProvider"
+            ]
+          }
+        }
+      ],
+      "description": "AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy. The fields each grantType takes, which the type's check holds it to (RZ-CFG-005), are those its field descriptions name.",
       "properties": {
+        "audience": {
+          "description": "Audience requests an ID token for this audience instead of an access token for scopes; jwt-bearer, metadata-server, and token-exchange with serviceAccount.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
         "clientId": {
-          "description": "ClientID is the OAuth2 client identifier.",
+          "description": "ClientID is the OAuth2 client identifier; client-credentials only, and required there.",
           "type": "string"
         },
         "clientSecret": {
           "$ref": "#/$defs/SecretValue",
-          "description": "ClientSecret is the OAuth2 client secret.",
+          "description": "ClientSecret is the OAuth2 client secret; client-credentials only, and required there.",
           "x-ruralz-impact": [
             "security"
           ],
           "x-ruralz-secret": true
         },
+        "grantType": {
+          "$ref": "#/$defs/OAuth2GrantType",
+          "default": "client-credentials",
+          "description": "GrantType is how the token is obtained: client-credentials, jwt-bearer, metadata-server or token-exchange.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
         "scopes": {
-          "description": "Scopes are the requested scopes.",
+          "description": "Scopes are the requested scopes of an access token; not with audience.",
           "items": {
             "type": "string"
           },
@@ -640,30 +819,132 @@
             "type": "set"
           }
         },
+        "serviceAccount": {
+          "description": "ServiceAccount is the email of the service account token-exchange impersonates for its access token, or for an ID token; token-exchange only.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
+        "serviceAccountKey": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "ServiceAccountKey is a service-account JSON key, which signs the jwt-bearer assertion and never leaves the Node; jwt-bearer only, and required there.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
+        "subjectToken": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SubjectToken is the token token-exchange exchanges, such as a projected Kubernetes service account token, sent only to the origin of tokenUrl; token-exchange only, and required there.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
+        "subjectTokenType": {
+          "default": "urn:ietf:params:oauth:token-type:jwt",
+          "description": "SubjectTokenType is the RFC 8693 type of subjectToken; token-exchange only.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
         "timeout": {
           "$ref": "#/$defs/Duration",
           "default": "2s",
           "description": "Timeout bounds a token fetch."
         },
         "tokenUrl": {
-          "description": "TokenURL is the token endpoint and the only destination of clientSecret; it MUST be https (RZ-CFG-037).",
+          "description": "TokenURL is the token endpoint and the only destination of clientSecret and subjectToken; it MUST be https (RZ-CFG-037). Required by every grantType but metadata-server, which takes none.",
           "type": "string",
           "x-ruralz-impact": [
             "security"
           ]
+        },
+        "workloadIdentityProvider": {
+          "description": "WorkloadIdentityProvider is the full resource name of the workload identity provider, sent as the exchange's audience; token-exchange only, and required there.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
         }
       },
-      "required": [
-        "tokenUrl",
-        "clientId",
-        "clientSecret"
-      ],
       "type": "object"
     },
     "AuthUpstreamSigV4Config": {
       "additionalProperties": false,
-      "description": "AuthUpstreamSigV4Config is the config of an auth.upstream-sigv4 Policy.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "credentials": {
+                "const": "static"
+              }
+            },
+            "required": [
+              "credentials"
+            ]
+          },
+          "then": {
+            "required": [
+              "accessKeyId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "credentials": {
+                "const": "static"
+              }
+            },
+            "required": [
+              "credentials"
+            ]
+          },
+          "then": {
+            "required": [
+              "secretAccessKey"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "credentials": {
+                "const": "web-identity"
+              }
+            },
+            "required": [
+              "credentials"
+            ]
+          },
+          "then": {
+            "required": [
+              "roleArn"
+            ]
+          }
+        }
+      ],
+      "description": "AuthUpstreamSigV4Config is the config of an auth.upstream-sigv4 Policy: the region and service it signs for, its payload mode, and its credential source with the fields that source takes. A field the source does not take, or one it requires and misses, is RZ-CFG-005.",
       "properties": {
+        "accessKeyId": {
+          "description": "AccessKeyID is the access key ID of static keys; with static only.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "credentials": {
+          "$ref": "#/$defs/SigV4Credentials",
+          "description": "Credentials is the source of the credentials the Node signs with: static keys, web-identity at AWS STS or the instance's credentials from IMDSv2, which works only where RURALZ_FETCH_ALLOW holds its link-local address.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
         "payload": {
           "$ref": "#/$defs/SigV4Payload",
           "default": "signed",
@@ -673,14 +954,48 @@
           "description": "Region is the AWS region.",
           "type": "string"
         },
+        "roleArn": {
+          "description": "RoleARN is the role web-identity assumes at AWS STS; with web-identity only.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
+        "secretAccessKey": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SecretAccessKey is the secret access key of static keys, which never leaves the Node; with static only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
         "service": {
           "description": "Service is the AWS service name.",
           "type": "string"
+        },
+        "sessionToken": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SessionToken is the session token of temporary static keys, sent only to the Upstream the Policy signs for; optional, with static only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
+        "webIdentityTokenFile": {
+          "description": "WebIdentityTokenFile is the projected token web-identity reads before each exchange; absent, the EKS path /var/run/secrets/eks.amazonaws.com/serviceaccount/token. With web-identity only.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
         }
       },
       "required": [
         "region",
-        "service"
+        "service",
+        "credentials"
       ],
       "type": "object"
     },
@@ -710,8 +1025,73 @@
       "type": "object"
     },
     "AuthzCedarConfig": {
-      "description": "AuthzCedarConfig is the config of an authz.cedar Policy; its fields await OQ-security-and-identity-13.",
-      "properties": {},
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "policies"
+              ]
+            },
+            {
+              "required": [
+                "bundle"
+              ]
+            }
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "entities",
+              "bundle"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "readsBody",
+              "policies"
+            ]
+          }
+        }
+      ],
+      "description": "AuthzCedarConfig is the config of an authz.cedar Policy: exactly one of inline Cedar policy text and a signed OCI policy artifact pinned by digest, inline entities beside the policy text only, and readsBody beside a bundle only; any other combination is RZ-CFG-005.",
+      "properties": {
+        "bundle": {
+          "description": "Bundle is an OCI policy artifact holding Cedar policies and entities, pinned by digest, as in registry.example/policies/orders:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy (RZ-CFG-054).",
+          "pattern": "^[^\\s@]+/[^\\s@]+@sha256:[0-9a-f]{64}$",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
+        "entities": {
+          "description": "Entities are inline Cedar entities, beside policies only.",
+          "items": {
+            "$ref": "#/$defs/CedarEntity"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "atomic"
+          },
+          "x-ruralz-since": 1
+        },
+        "policies": {
+          "description": "Policies is inline Cedar policy text, parsed with the Revision; text that fails to parse is RZ-CFG-053.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "readsBody": {
+          "description": "ReadsBody declares that the bundle's policies read context.request.body, so the Policy decides in onRequestBody, where the decoded request body is a gate; beside bundle only, since inline policies are analyzed instead.",
+          "type": "boolean",
+          "x-ruralz-since": 1
+        }
+      },
       "type": "object"
     },
     "AuthzGeoIPConfig": {
@@ -801,8 +1181,76 @@
       "type": "object"
     },
     "AuthzOPAConfig": {
-      "description": "AuthzOPAConfig is the config of an authz.opa Policy; its fields await OQ-security-and-identity-13.",
-      "properties": {},
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "module"
+              ]
+            },
+            {
+              "required": [
+                "bundle"
+              ]
+            }
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "data",
+              "bundle"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "readsBody",
+              "module"
+            ]
+          }
+        }
+      ],
+      "description": "AuthzOPAConfig is the config of an authz.opa Policy: exactly one of an inline Rego module and a signed OCI policy artifact pinned by digest, the query that decides, inline data beside a module only, and readsBody beside a bundle only; any other combination is RZ-CFG-005.",
+      "properties": {
+        "bundle": {
+          "description": "Bundle is an OCI policy artifact holding Rego modules and data, pinned by digest, as in registry.example/policies/orders:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy (RZ-CFG-054).",
+          "pattern": "^[^\\s@]+/[^\\s@]+@sha256:[0-9a-f]{64}$",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
+        "data": {
+          "description": "Data is an inline JSON document served as data, beside module only.",
+          "type": "object",
+          "x-ruralz-since": 1
+        },
+        "module": {
+          "description": "Module is an inline Rego module, compiled with the Revision; it may read only allowlisted pure built-ins, and a module that fails to compile is RZ-CFG-053.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "query": {
+          "description": "Query is the Rego reference that decides, such as data.ruralz.allow: only true allows, and false, undefined or a value that is not a boolean denies.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "readsBody": {
+          "description": "ReadsBody declares that the bundle's Rego reads input.request.body, so the Policy decides in onRequestBody, where the decoded request body is a gate; beside bundle only, since an inline module is analyzed instead.",
+          "type": "boolean",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "query"
+      ],
       "type": "object"
     },
     "BasicCredential": {
@@ -964,6 +1412,59 @@
         "crypto.use"
       ],
       "type": "string"
+    },
+    "CedarEntity": {
+      "additionalProperties": false,
+      "description": "CedarEntity is one Cedar entity in Cedar's entity JSON form: its uid, its attributes and its parents.",
+      "properties": {
+        "attrs": {
+          "description": "Attrs are the entity's attributes in Cedar's JSON value form: an entity reference is written {\"__entity\": {\"type\": ..., \"id\": ...}} and an extension value {\"__extn\": {\"fn\": ..., \"arg\": ...}}.",
+          "type": "object",
+          "x-ruralz-since": 1
+        },
+        "parents": {
+          "description": "Parents are the entities this one is a member of.",
+          "items": {
+            "$ref": "#/$defs/CedarEntityUID"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "atomic"
+          },
+          "x-ruralz-since": 1
+        },
+        "uid": {
+          "$ref": "#/$defs/CedarEntityUID",
+          "description": "UID names the entity.",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "uid"
+      ],
+      "type": "object"
+    },
+    "CedarEntityUID": {
+      "additionalProperties": false,
+      "description": "CedarEntityUID names a Cedar entity by its type and id.",
+      "properties": {
+        "id": {
+          "description": "ID is the entity id.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "type": {
+          "description": "Type is the entity type, such as Ruralz::Consumer or a namespaced type of the policies.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "type": "object"
     },
     "Certificate": {
       "additionalProperties": false,
@@ -1148,6 +1649,18 @@
         "canary": {
           "$ref": "#/$defs/Canary",
           "description": "Canary configures the canary step."
+        },
+        "gates": {
+          "description": "Gates are external gates, evaluated with the canary and batch gates against the Prometheus store the process configuration of Ruralz Control names.",
+          "items": {
+            "$ref": "#/$defs/RolloutGate"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "key": "name",
+            "type": "map"
+          },
+          "x-ruralz-since": 1
         },
         "strategy": {
           "$ref": "#/$defs/RolloutStrategy",
@@ -1505,15 +2018,15 @@
       "description": "Discovery finds Endpoints.",
       "properties": {
         "namespace": {
-          "description": "Namespace is the Kubernetes namespace.",
+          "description": "Namespace is the namespace of the Kubernetes Service, the Node's own by default; dns does not use it.",
           "type": "string"
         },
         "port": {
           "$ref": "#/$defs/IntOrString",
-          "description": "Port is a port name or number."
+          "description": "Port is the port number the Endpoints listen on, or a name: for dns an SRV service, for kubernetes a port of the Service."
         },
         "service": {
-          "description": "Service is the service name.",
+          "description": "Service is the DNS name to look up for dns, and the name of the Service for kubernetes.",
           "type": "string"
         },
         "type": {
@@ -1647,6 +2160,39 @@
       ],
       "type": "object"
     },
+    "GateThreshold": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "max"
+              ]
+            },
+            {
+              "required": [
+                "min"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "GateThreshold bounds the value of an external gate: exactly one of max and min.",
+      "properties": {
+        "max": {
+          "description": "Max is the highest value at which the gate holds.",
+          "type": "number",
+          "x-ruralz-since": 1
+        },
+        "min": {
+          "description": "Min is the lowest value at which the gate holds.",
+          "type": "number",
+          "x-ruralz-since": 1
+        }
+      },
+      "type": "object"
+    },
     "Gateway": {
       "additionalProperties": false,
       "description": "Gateway holds listeners, TLS, admin, telemetry, global limits, the State Store connection and Gateway-scoped Policies. Exactly one per Bundle, in ruralz.yaml.",
@@ -1731,7 +2277,7 @@
           ]
         },
         "trustedProxies": {
-          "description": "TrustedProxies are CIDRs whose forwarding headers set source.ip; default empty. Planned (M1).",
+          "description": "TrustedProxies are CIDRs whose forwarding headers set source.ip; default empty.",
           "items": {
             "type": "string"
           },
@@ -2120,6 +2666,16 @@
       ],
       "type": "object"
     },
+    "JWTSignAlgorithm": {
+      "description": "JWTSignAlgorithm is the JWS algorithm of an auth.jwt-sign Policy (RFC 7518, RFC 8037).",
+      "enum": [
+        "RS256",
+        "PS256",
+        "ES256",
+        "EdDSA"
+      ],
+      "type": "string"
+    },
     "Limits": {
       "additionalProperties": false,
       "description": "Limits are Node-wide limits. Limits count bytes after content decoding.",
@@ -2192,7 +2748,7 @@
         },
         "proxyProtocol": {
           "default": false,
-          "description": "ProxyProtocol, when true, requires PROXY protocol v2 on this listener. Planned (M1).",
+          "description": "ProxyProtocol, when true, requires PROXY protocol v2 on this listener.",
           "type": "boolean",
           "x-ruralz-impact": [
             "security"
@@ -2353,6 +2909,16 @@
         "model"
       ],
       "type": "object"
+    },
+    "OAuth2GrantType": {
+      "description": "OAuth2GrantType is how an auth.upstream-oauth2 Policy obtains its token.",
+      "enum": [
+        "client-credentials",
+        "jwt-bearer",
+        "metadata-server",
+        "token-exchange"
+      ],
+      "type": "string"
     },
     "OAuthClient": {
       "additionalProperties": false,
@@ -2590,7 +3156,7 @@
     },
     "PluginSpec": {
       "additionalProperties": false,
-      "description": "PluginSpec is the spec of a Plugin. Planned (M2).",
+      "description": "PluginSpec is the spec of a Plugin.",
       "properties": {
         "abi": {
           "$ref": "#/$defs/PluginABI",
@@ -2777,6 +3343,25 @@
             "properties": {
               "config": {
                 "$ref": "#/$defs/AuthMTLSConfig"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "auth.jwt-sign"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "$ref": "#/$defs/AuthJWTSignConfig"
               }
             }
           }
@@ -3213,6 +3798,7 @@
         "auth.api-key",
         "auth.basic",
         "auth.mtls",
+        "auth.jwt-sign",
         "authz.cel",
         "authz.opa",
         "authz.cedar",
@@ -3263,6 +3849,22 @@
       "required": [
         "currency",
         "version"
+      ],
+      "type": "object"
+    },
+    "PrometheusQuery": {
+      "additionalProperties": false,
+      "description": "PrometheusQuery is an instant query of a Prometheus HTTP API.",
+      "properties": {
+        "query": {
+          "description": "Query is a PromQL expression that returns one value; it is not empty.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "query"
       ],
       "type": "object"
     },
@@ -3534,6 +4136,22 @@
       ],
       "type": "string"
     },
+    "RedirectQuery": {
+      "description": "RedirectQuery is what a redirect does with the request's query.",
+      "enum": [
+        "keep",
+        "drop"
+      ],
+      "type": "string"
+    },
+    "RedirectScheme": {
+      "description": "RedirectScheme is the scheme of a redirect's Location.",
+      "enum": [
+        "http",
+        "https"
+      ],
+      "type": "string"
+    },
     "Replace": {
       "additionalProperties": false,
       "description": "Replace rewrites matches in the strings at a body path, or in the raw body. A pattern over 1 KiB, or one that is not valid RE2 unless literal is true, is RZ-CFG-005.",
@@ -3591,6 +4209,40 @@
           }
         }
       },
+      "type": "object"
+    },
+    "RolloutGate": {
+      "additionalProperties": false,
+      "description": "RolloutGate is an external gate of a Rollout: it holds while the value of a Prometheus query stays within a threshold.",
+      "properties": {
+        "interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Interval is how often the query runs while a gate window is open; less than 5s runs it every 5s.",
+          "x-ruralz-since": 1
+        },
+        "name": {
+          "description": "Name identifies the gate; it is not empty.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "prometheus": {
+          "$ref": "#/$defs/PrometheusQuery",
+          "description": "Prometheus is the query the gate evaluates.",
+          "x-ruralz-since": 1
+        },
+        "threshold": {
+          "$ref": "#/$defs/GateThreshold",
+          "description": "Threshold bounds the query's value: exactly one of max and min.",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "name",
+        "prometheus",
+        "threshold",
+        "interval"
+      ],
       "type": "object"
     },
     "RolloutStrategy": {
@@ -3694,6 +4346,145 @@
       },
       "type": "object"
     },
+    "RouteMirror": {
+      "additionalProperties": false,
+      "description": "RouteMirror sends a copy of a sampled share of a Route's requests to one Upstream: what the upstreams leg's first attempt sends after its onUpstreamRequest Policies, with no Policy or retry of its own, its response discarded. A mirror never delays or fails the request it copies.",
+      "properties": {
+        "maxInFlight": {
+          "default": 1000,
+          "description": "MaxInFlight bounds the copies in flight to this Upstream on each Node; a copy past it is dropped.",
+          "minimum": 1,
+          "type": "integer",
+          "x-ruralz-since": 1
+        },
+        "percent": {
+          "default": 100,
+          "description": "Percent is the share of the Route's requests copied, from 0 to 100.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer",
+          "x-ruralz-since": 1
+        },
+        "upstream": {
+          "description": "Upstream is the metadata.name of the Upstream the copies go to.",
+          "type": "string",
+          "x-ruralz-ref": "Upstream",
+          "x-ruralz-since": 1
+        }
+      },
+      "required": [
+        "upstream"
+      ],
+      "type": "object"
+    },
+    "RouteRedirect": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "path",
+              "prefix"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "locationExpression",
+              "scheme"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "locationExpression",
+              "host"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "locationExpression",
+              "path"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "locationExpression",
+              "prefix"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "locationExpression",
+              "query"
+            ]
+          }
+        }
+      ],
+      "description": "RouteRedirect answers a Route's requests with a redirect. Its Location is the request URL with scheme, host, path or prefix and query applied, or the URI locationExpression builds, which excludes those fields.",
+      "properties": {
+        "host": {
+          "description": "Host replaces the request's host and port: a DNS name or an IP address, IPv6 in brackets, with an optional port; default the request's host.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "locationExpression": {
+          "description": "LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. A runtime failure or an invalid Location answers 500 RZ-RT-027.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-cel": {
+            "result": "string",
+            "variables": [
+              "request",
+              "source",
+              "route",
+              "consumer",
+              "auth",
+              "now"
+            ]
+          },
+          "x-ruralz-since": 1
+        },
+        "path": {
+          "description": "Path replaces the request's path: it starts with /, holds no ? or #, and passes the hardening of the client path with no . or .. segment.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "prefix": {
+          "description": "Prefix replaces the match.path.prefix the request matched, under the rules of path; only on a Route whose match.path is a prefix.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "query": {
+          "$ref": "#/$defs/RedirectQuery",
+          "default": "keep",
+          "description": "Query keeps or drops the request's query.",
+          "x-ruralz-since": 1
+        },
+        "scheme": {
+          "$ref": "#/$defs/RedirectScheme",
+          "description": "Scheme replaces the request's scheme; default the request's.",
+          "x-ruralz-since": 1
+        },
+        "status": {
+          "default": 302,
+          "description": "Status is the redirect status: 301, 302, 307 or 308.",
+          "maximum": 308,
+          "minimum": 301,
+          "type": "integer",
+          "x-ruralz-since": 1
+        }
+      },
+      "type": "object"
+    },
     "RouteSpec": {
       "additionalProperties": false,
       "allOf": [
@@ -3708,15 +4499,20 @@
               "required": [
                 "composition"
               ]
+            },
+            {
+              "required": [
+                "redirect"
+              ]
             }
           ]
         }
       ],
-      "description": "RouteSpec is the spec of a Route.",
+      "description": "RouteSpec is the spec of a Route. It sets exactly one of upstreams, composition and redirect.",
       "properties": {
         "composition": {
           "$ref": "#/$defs/Composition",
-          "description": "Composition calls several Upstreams per request; mutually exclusive with upstreams.",
+          "description": "Composition calls several Upstreams per request; exactly one of upstreams, composition and redirect is set.",
           "x-ruralz-impact": [
             "routing"
           ]
@@ -3749,6 +4545,22 @@
             "routing"
           ]
         },
+        "mirrors": {
+          "description": "Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams.",
+          "items": {
+            "$ref": "#/$defs/RouteMirror"
+          },
+          "type": "array",
+          "x-ruralz-impact": [
+            "routing",
+            "traffic"
+          ],
+          "x-ruralz-list": {
+            "key": "upstream",
+            "type": "map"
+          },
+          "x-ruralz-since": 1
+        },
         "policies": {
           "description": "Policies attaches Route-scoped Policies in authored order.",
           "items": {
@@ -3760,6 +4572,14 @@
             "type": "orderedMap"
           }
         },
+        "redirect": {
+          "$ref": "#/$defs/RouteRedirect",
+          "description": "Redirect answers every request with a redirect after the onRequestHeaders Policies, instead of forwarding it; exactly one of upstreams, composition and redirect is set.",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-since": 1
+        },
         "timeout": {
           "$ref": "#/$defs/Duration",
           "description": "Timeout is the whole-request deadline.",
@@ -3768,7 +4588,7 @@
           ]
         },
         "upstreams": {
-          "description": "Upstreams are weighted legs; required unless composition is set.",
+          "description": "Upstreams are weighted legs; exactly one of upstreams, composition and redirect is set.",
           "items": {
             "$ref": "#/$defs/RouteUpstream"
           },
@@ -3820,20 +4640,56 @@
     },
     "SecretRef": {
       "additionalProperties": false,
-      "description": "SecretRef points to a secret held outside the Bundle.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "kubernetes"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "then": {
+            "required": [
+              "key"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "vault"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "then": {
+            "required": [
+              "key"
+            ]
+          }
+        }
+      ],
+      "description": "SecretRef points to a secret held outside the Bundle. A kubernetes or vault reference without key is RZ-CFG-005: a Secret or a Vault secret holds several entries.",
       "properties": {
         "key": {
-          "description": "Key selects a JSON member, Secret data key or Vault field; unused for env.",
+          "description": "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env.",
           "type": "string"
         },
         "name": {
-          "description": "Name is the variable, absolute file path, Kubernetes Secret or Vault path.",
+          "description": "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app.",
           "minLength": 1,
           "type": "string"
         },
         "provider": {
           "$ref": "#/$defs/SecretProvider",
-          "description": "Provider resolves the secret: env and file are Planned (M1), kubernetes and vault Planned (M2)."
+          "description": "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
         }
       },
       "required": [
@@ -3872,6 +4728,15 @@
         }
       },
       "type": "object"
+    },
+    "SigV4Credentials": {
+      "description": "SigV4Credentials selects the source of the credentials an auth.upstream-sigv4 Policy signs with.",
+      "enum": [
+        "static",
+        "web-identity",
+        "instance-metadata"
+      ],
+      "type": "string"
     },
     "SigV4Payload": {
       "description": "SigV4Payload selects whether the payload is signed.",
@@ -3928,7 +4793,7 @@
         "topology": {
           "$ref": "#/$defs/StateStoreTopology",
           "default": "standalone",
-          "description": "Topology applies to redis only. Planned (M1)."
+          "description": "Topology applies to redis only."
         },
         "url": {
           "$ref": "#/$defs/SecretValue",

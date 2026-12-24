@@ -15,6 +15,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
+	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
@@ -23,16 +25,20 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
 // diffHelp is the paragraph of ruralz bundle diff --help.
 const diffHelp = `FROM and TO are each a Bundle directory, a rendered Bundle file, a saved
 ruralz node dump file, an admin URL such as https://node-a.example:9901 whose
-/config/dump is read, or - for standard input (one side at most). Both sides run
+/config/dump is read, a Revision of the Ruralz Control that --control names, as
+rev-<12 hex> or sha256:<64 hex>, an OCI Revision as
+oci://REPOSITORY@sha256:<64 hex>, verified under the revisions policy of
+--trust-policy-file, or - for standard input (one side at most). Both sides run
 through the configuration pipeline and compare as validated states. --from-env
-and --to-env stand in for --env on one side. Exits 0 without changes, 1 with
-changes and 2 for errors. Revision sources (rev-<12 hex>, sha256:<64 hex>,
-oci://) are Planned (M2).`
+and --to-env stand in for --env on one side; a Revision is then looked for in
+that Environment, and an OCI Revision's signature must bind it. Exits 0 without
+changes, 1 with changes and 2 for errors.`
 
 // DiffSpec returns the ruralz bundle diff command.
 func DiffSpec(o Options) command.Spec {
@@ -41,7 +47,7 @@ func DiffSpec(o Options) command.Spec {
 		Summary: "Compare FROM with TO",
 		Help:    diffHelp,
 		Args: []command.Arg{
-			{Name: "FROM", Usage: "Bundle directory or file, saved dump, admin URL, or -", Complete: command.CompleteFile},
+			{Name: "FROM", Usage: "Bundle directory or file, saved dump, admin URL, Revision, OCI Revision, or -", Complete: command.CompleteFile},
 			{Name: "TO", Usage: "Same forms as FROM", Complete: command.CompleteFile},
 		},
 		New: func() command.Command { return &diffCommand{opts: o} },
@@ -50,22 +56,26 @@ func DiffSpec(o Options) command.Spec {
 
 // diffCommand is one run of ruralz bundle diff.
 type diffCommand struct {
-	opts    Options
-	f       *command.Flags
-	bundle  bundleFlags
-	fromEnv string
-	toEnv   string
-	admin   adminclient.Flags
-	output  string
+	opts     Options
+	f        *command.Flags
+	bundle   envflags.Flags
+	fromEnv  string
+	toEnv    string
+	registry ociclient.Flags
+	admin    adminclient.Flags
+	output   string
 }
 
-// Flags binds the Bundle flags, --from-env and --to-env, the admin flags
-// with per-side credentials and --timeout, and --output text or json.
+// Flags binds the Bundle flags, --from-env and --to-env, the registry and
+// trust policy flags of an OCI side, the admin flags with per-side
+// credentials and --timeout, whose --ca-file serves the REST API too, and
+// --output text or json.
 func (c *diffCommand) Flags(f *command.Flags) {
 	c.f = f
-	c.bundle.bind(f)
+	c.bundle.Bind(f, envflags.Options{Control: "that Revisions, and Environments without --environments, are read from", SharedCAFile: true})
 	f.String(&c.fromEnv, "from-env", "NAME", "", "Environment of FROM, in place of --env", command.CompleteNone)
 	f.String(&c.toEnv, "to-env", "NAME", "", "Environment of TO, in place of --env", command.CompleteNone)
+	c.registry.Bind(f)
 	c.admin.Bind(f, adminclient.FlagOptions{Timeout: true, Sides: []string{sideFrom, sideTo}})
 	f.Output(&c.output, outputText, outputText, outputJSON)
 }
@@ -87,7 +97,8 @@ const (
 	kindPath sourceKind = iota
 	// kindAdmin is an admin URL, starting with http:// or https://.
 	kindAdmin
-	// kindRevision is a bare rev-<12 hex> or sha256:<64 hex>.
+	// kindRevision is a Revision of Ruralz Control, a bare rev-<12 hex> or
+	// sha256:<64 hex>.
 	kindRevision
 	// kindOCI is an OCI Revision, starting with oci://.
 	kindOCI
@@ -102,7 +113,7 @@ func classify(arg string) sourceKind {
 	switch {
 	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
 		return kindAdmin
-	case strings.HasPrefix(lower, "oci://"):
+	case strings.HasPrefix(lower, ociScheme):
 		return kindOCI
 	}
 	if _, err := revision.ParseDisplay(arg); err == nil {
@@ -125,12 +136,15 @@ type side struct {
 	// --from-env, --to-env or --env; both empty without one.
 	env, envFlag string
 	// origin is what the side was read from, once known: a Bundle (a
-	// directory or a rendered Bundle file), a saved dump or a Node.
+	// directory or a rendered Bundle file), a saved dump or a Node; none
+	// for a Revision, from Ruralz Control or a registry.
 	origin diff.Origin
 	// src is the Bundle of a Bundle side.
 	src loader.Source
 	// client reads the /config/dump of an admin side.
 	client *adminclient.Client
+	// ref is the reference of an OCI side, pinned by digest.
+	ref signing.Reference
 	// dump, rs and files are a decoded /config/dump document.
 	dump  canonical.Dump
 	rs    []tree.Resource
@@ -146,6 +160,23 @@ func (s *side) failed() bool {
 	return s.res == nil || s.res.Validated == nil || s.diags.HasErrors()
 }
 
+// ociScheme starts an OCI Revision source, in any case.
+const ociScheme = "oci://"
+
+// parseOCI reads the reference of an OCI side, which names its manifest by
+// digest: a tag may name another Revision by the time it is read.
+func (s *side) parseOCI() error {
+	ref, err := signing.ParseReference(s.arg[len(ociScheme):])
+	if err != nil {
+		return command.Usagef("%s %s: %v", s.label, s.arg, err)
+	}
+	if ref.Digest.IsZero() {
+		return command.Usagef("%s %s: an OCI Revision is named by the digest ruralz bundle push printed, oci://REPOSITORY@sha256:<64 hex>", s.label, s.arg)
+	}
+	s.ref = ref
+	return nil
+}
+
 // diffSide returns the side as the diff engine compares it.
 func (s *side) diffSide() diff.Side {
 	return diff.Side{State: s.res.Validated, Origin: s.origin, Location: s.arg, Environment: s.env}
@@ -153,19 +184,32 @@ func (s *side) diffSide() diff.Side {
 
 // Run compares FROM with TO.
 func (c *diffCommand) Run(ctx context.Context, sio command.IO, args []string) error {
-	if err := c.checkFlags(); err != nil {
+	sides := []*side{c.newSide(sideFrom, "FROM", args[0]), c.newSide(sideTo, "TO", args[1])}
+	if err := c.checkFlags(sides); err != nil {
 		return err
 	}
-	sides := []*side{c.newSide(sideFrom, "FROM", args[0]), c.newSide(sideTo, "TO", args[1])}
 	if args[0] == stdinName && args[1] == stdinName {
 		return command.Usagef("FROM and TO both read standard input; at most one side may be -")
 	}
+	var revisions *revisionPuller
 	for _, s := range sides {
 		switch s.kind {
 		case kindRevision:
-			return command.NoResultf("%s %s: a Revision source is Planned (M2) and not in this build", s.label, s.arg)
+			// The client checks the URL and reads the token before anything
+			// else is read.
+			if _, err := c.bundle.Client(c.opts.api(sio)); err != nil {
+				return err
+			}
 		case kindOCI:
-			return command.NoResultf("%s %s: an OCI Revision source is Planned (M2) and not in this build", s.label, s.arg)
+			if err := s.parseOCI(); err != nil {
+				return err
+			}
+			if revisions == nil {
+				var err error
+				if revisions, err = newRevisionPuller(ctx, sio, c.opts, &c.registry); err != nil {
+					return err
+				}
+			}
 		case kindAdmin:
 			if s.envFlag != "" {
 				return command.Usagef("%s names the Environment of a Bundle side, and %s is an admin URL", s.envFlag, s.label)
@@ -207,26 +251,138 @@ func (c *diffCommand) Run(ctx context.Context, sio command.IO, args []string) er
 		return err
 	}
 	for _, s := range sides {
-		if err := inv.runSide(ctx, s, c.bundle.envSource()); err != nil {
+		switch s.kind {
+		case kindOCI:
+			err = inv.runOCISide(ctx, s, revisions)
+		case kindRevision:
+			err = c.runRevisionSide(ctx, inv, s)
+		case kindPath, kindAdmin:
+			err = inv.runSide(ctx, s, c.bundle.Source(s.env))
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return c.compare(ctx, inv, sides[0], sides[1])
 }
 
-// checkFlags refuses an empty Environment flag, an Environment flag
-// without --environments, and --env beside --from-env or --to-env.
-func (c *diffCommand) checkFlags() error {
-	if err := c.bundle.check(); err != nil {
+// checkFlags refuses an empty Environment flag, --env beside --from-env or
+// --to-env, an Environment flag of a Bundle side with nothing that says what
+// the Environment holds, a Revision without --control, and the REST API
+// flags when neither side reads anything from Ruralz Control. An OCI side's
+// flag names the Environment its signature binds, and a Revision's the one
+// it is looked for in.
+func (c *diffCommand) checkFlags(sides []*side) error {
+	c.bundle.API.CAFile = c.admin.CAFile()
+	if err := c.bundle.CheckFile(); err != nil {
 		return err
+	}
+	for _, fl := range []struct{ name, value string }{{"env", c.bundle.Env}, {"from-env", c.fromEnv}, {"to-env", c.toEnv}} {
+		if err := c.bundle.CheckName(fl.name, fl.value); err != nil {
+			return err
+		}
 	}
 	if c.f.IsSet("env") && (c.f.IsSet("from-env") || c.f.IsSet("to-env")) {
 		return command.Usagef("--env names the Environment of both sides; give it or --from-env and --to-env, not both")
 	}
-	if err := c.bundle.checkEnvFlag("from-env", c.fromEnv); err != nil {
+	called := false
+	for _, s := range sides {
+		switch {
+		case s.kind == kindRevision:
+			if c.bundle.API.URL == "" {
+				return command.Usagef("%s %s: a Revision is read from Ruralz Control, which --control and --token-file name", s.label, s.arg)
+			}
+			called = true
+		case s.kind != kindOCI && s.envFlag != "":
+			if err := c.bundle.Needs(s.envFlag); err != nil {
+				return err
+			}
+			called = called || c.bundle.File == ""
+		}
+	}
+	if !called {
+		return c.bundle.API.Unused("a Revision, and an Environment flag without --environments")
+	}
+	return nil
+}
+
+// revisionPuller pulls OCI Revisions as the sides of a diff.
+type revisionPuller struct {
+	registry signing.RegistryOptions
+	// verifier checks signatures under the revisions policy of the trust
+	// policy file at path; nil when the policy's mode is off.
+	verifier *signing.SigstoreVerifier
+	path     string
+}
+
+// newRevisionPuller returns the puller of the registry flags fl: their
+// credentials and the revisions policy of their trust policy file. A
+// policy that trusts nothing exits 2 before any request, as it would
+// refuse every Revision; one of mode off checks no signature, as on a
+// Node.
+func newRevisionPuller(ctx context.Context, sio command.IO, o Options, fl *ociclient.Flags) (*revisionPuller, error) {
+	env := o.registryEnv(sio)
+	creds, err := fl.Credentials(env)
+	if err != nil {
+		return nil, err
+	}
+	policy, path, err := fl.RevisionsPolicy(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	p := &revisionPuller{registry: ociclient.RegistryOptions(o.registry, creds), path: path}
+	if policy.Mode == signing.ModeOff {
+		return p, nil
+	}
+	if policy.Empty() {
+		return nil, command.NoResultf("no trust policy can verify an OCI Revision: name a revisions policy with --trust-policy-file or %s", ociclient.EnvTrustPolicyFile)
+	}
+	if p.verifier, err = signing.NewSigstoreVerifier(policy); err != nil {
+		return nil, command.NoResultf("trust policy %s: %w", path, err)
+	}
+	return p, nil
+}
+
+// runOCISide pulls the OCI Revision of s by digest, verifies it, and
+// re-enters its canonical content into the pipeline. With an Environment
+// flag a valid signature must bind that Environment; without one, the
+// Environment its valid signatures bind, when they bind one, becomes the
+// side's. A Revision that does not verify, or whose content does not
+// match, fails the side with the diagnostic a Node refuses it with; a
+// registry that cannot answer exits 2.
+func (inv *invocation) runOCISide(ctx context.Context, s *side, p *revisionPuller) error {
+	repo, err := signing.NewRepository(s.ref, p.registry)
+	if err != nil {
+		return command.NoResultf("%s %s: %w", s.label, s.arg, err)
+	}
+	if p.verifier == nil {
+		_, _ = fmt.Fprintf(inv.sio.Stderr, "%s: %s: warning: its signature is not checked: the revisions policy of %s has mode off\n", s.name, s.arg, p.path)
+	}
+	pulled, err := signing.PullRevision(ctx, repo, signing.Descriptor{Digest: s.ref.Digest}, signing.PullOptions{
+		Verifier: p.verifier, Environment: s.env, AnyEnvironment: s.env == "", MaxContentBytes: inv.p.Limits().MaxSourceBytes,
+	})
+	if err != nil {
+		var refusal *errcode.Error
+		if !errors.As(err, &refusal) {
+			return command.NoResultf("%s %s: %w", s.label, s.arg, err)
+		}
+		s.diags = diag.List{{
+			Code: refusal.Code, Severity: diag.SeverityError, Location: diag.Location{File: s.arg},
+			Message: strings.TrimPrefix(refusal.Error(), refusal.Code+": "),
+		}}
+		return nil
+	}
+	if s.env == "" {
+		if b := signing.Bindings(pulled.Signatures); len(b) == 1 {
+			s.env = b[0].Environment
+		}
+	}
+	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: pulled.Content, Digest: pulled.Revision, Name: s.arg})
+	if err != nil {
 		return err
 	}
-	return c.bundle.checkEnvFlag("to-env", c.toEnv)
+	s.res, s.diags = res, res.Diagnostics
+	return nil
 }
 
 // newSide returns the side name of argument arg, with its Environment:
@@ -241,17 +397,17 @@ func (c *diffCommand) newSide(name, label, arg string) *side {
 	case c.f.IsSet(own):
 		s.env, s.envFlag = value, "--"+own
 	case c.f.IsSet("env"):
-		s.env, s.envFlag = c.bundle.env, "--env"
+		s.env, s.envFlag = c.bundle.Env, "--env"
 	}
 	return s
 }
 
 // checkEnvironments applies the Environment rules once every side is
 // classified: an Environment flag on a dump side is a usage error, and
-// with --environments every Bundle side needs an Environment, whose file
-// must declare one.
+// with --environments every Bundle side needs an Environment. It then reads
+// the Environments the Bundle sides name.
 func (c *diffCommand) checkEnvironments(ctx context.Context, inv *invocation, sides []*side) error {
-	read := false
+	var names []string
 	for _, s := range sides {
 		switch s.origin {
 		case diff.OriginDump:
@@ -259,19 +415,19 @@ func (c *diffCommand) checkEnvironments(ctx context.Context, inv *invocation, si
 				return command.Usagef("%s names the Environment of a Bundle side, and %s %s is a /config/dump document", s.envFlag, s.label, s.arg)
 			}
 		case diff.OriginBundle:
-			if c.bundle.hasEnvironments() && s.env == "" {
+			if c.bundle.File != "" && s.env == "" {
 				return command.Usagef("--environments needs an Environment for %s: give --env or --%s-env", s.label, s.name)
 			}
-			read = read || s.env != ""
+			if s.env != "" {
+				names = append(names, s.env)
+			}
 		case diff.OriginNone, diff.OriginAdmin:
 		}
 	}
-	if read {
-		if _, err := inv.readEnvironments(ctx, c.bundle.environments); err != nil {
-			return err
-		}
+	if len(names) == 0 {
+		return nil
 	}
-	return nil
+	return inv.load(ctx, &c.bundle, names...)
 }
 
 // readPathSide reads a path side: a directory is a Bundle side; a file,

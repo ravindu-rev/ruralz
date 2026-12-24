@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/overlay"
@@ -67,6 +68,9 @@ type walker struct {
 	stop *diag.Diagnostic
 	// rootIgnored reports that a .ruralzignore excludes ruralz.yaml.
 	rootIgnored bool
+	// plain walks a directory that is not a Bundle: overlays/ is a
+	// directory like any other.
+	plain bool
 }
 
 // isConfig reports whether a file name has a configuration extension.
@@ -109,6 +113,16 @@ func entryDiagnostic(rel string, t fs.FileMode) diag.Diagnostic {
 	}
 	d.Message = "not a regular file or directory: a Bundle holds only regular files and directories"
 	return d
+}
+
+// nameDiagnostic is the RZ-CFG-001 of an entry whose name is not UTF-8,
+// which a source tree, a diagnostic in JSON and io/fs cannot name.
+func nameDiagnostic(rel string) diag.Diagnostic {
+	return diag.Diagnostic{
+		Code: CodeLimit, Severity: diag.SeverityError, Location: diag.Location{File: strings.ToValidUTF8(rel, "\uFFFD")},
+		Message: "name that is not UTF-8: a Bundle names its files and directories in UTF-8",
+		Hint:    "rename the entry, or exclude it with " + IgnoreFile,
+	}
 }
 
 // submoduleDiagnostic is the RZ-CFG-001 of a Git submodule: a directory
@@ -278,13 +292,15 @@ func (w *walker) walk(dir, owner string) error {
 			}
 			continue
 		}
-		if dir == "" && name == OverlayDir && t.IsDir() {
+		if dir == "" && name == OverlayDir && t.IsDir() && !w.plain {
 			if err := w.walkOverlays(); err != nil {
 				return err
 			}
 			continue
 		}
 		switch {
+		case !utf8.ValidString(name):
+			w.problem(owner, nameDiagnostic(rel))
 		case t.IsDir():
 			if err := w.walk(rel, owner); err != nil {
 				return err

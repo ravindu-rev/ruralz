@@ -1,0 +1,524 @@
+syntax = "proto3";
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// Package ruralz.control.v1 is the Control Stream: the protocol between
+// Ruralz Control and its Nodes (docs/architecture/04-control-plane-and-gitops.md
+// "Control Stream", ADR-0007). Additive changes stay in this package; a
+// breaking change needs ruralz.control.v2
+// (docs/engineering/04-release-versioning-and-compatibility.md "Control
+// Stream versioning").
+
+package ruralz.control.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1;controlv1";
+
+// ControlStream is the service every Node dials on port 8091, in gRPC mode;
+// Ruralz Control never dials a Node. Enroll authenticates with a token over
+// server-authenticated TLS with a pinned server CA; Stream needs a valid,
+// unrevoked Node certificate over mTLS, the only source of node.id.
+service ControlStream {
+  // Enroll redeems a one-time Enrollment token for the Node's identity in
+  // its Cluster, consuming the token. Ruralz Control refuses a rejected
+  // token with RZ-CP-001, an enrolled node.id with RZ-CP-002, any Enroll
+  // with RZ-CP-004 while it has no leader, and one over the rate of its
+  // source and Cluster with RZ-CP-010.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+
+  // Stream is the Node's one bidirectional stream: configuration, the
+  // promoted digest, trust anchors and revocations down; Hello, ACK, NACK and
+  // heartbeats up. Ruralz Control refuses one without a valid, unrevoked
+  // Node certificate with RZ-CP-003, ends one that a newer stream of the
+  // same node.id supersedes with RZ-CP-002, and sheds excess ones with
+  // Reconnect or RZ-CP-010.
+  rpc Stream(stream StreamRequest) returns (stream StreamResponse);
+}
+
+// Signed carries one signed object: a Revision record, an assignment, a
+// promotion, an anchor set, a root link, a retirement record, a revocation
+// entry, a high-water mark or a Node's answer to a RevocationUpdate. A
+// receiver verifies payload's bytes before it parses them, so a field a
+// newer leader adds never breaks an older Node's verification.
+message Signed {
+  // The RFC 8785 canonical JSON of the object's signed content.
+  bytes payload = 1;
+
+  // The signing key's ID: sha256: and the 64 lower-case hex digits of the
+  // SHA-256 of its DER SubjectPublicKeyInfo.
+  string key_id = 2;
+
+  // The ASN.1 DER ECDSA P-256 signature over the SHA-256 of payload.
+  bytes signature = 3;
+}
+
+// ErrorDetail is the error detail of every Enroll and Stream error, and
+// the reason of a refused renewal.
+message ErrorDetail {
+  // The registered RZ code, such as RZ-CP-003.
+  string code = 1;
+
+  // Human-readable detail.
+  string detail = 2;
+}
+
+// EnrollRequest is the request of Enroll.
+message EnrollRequest {
+  // The content of the file RURALZ_ENROLLMENT_TOKEN_FILE names: the
+  // one-time token that `ruralz node token` minted for one Cluster, or a
+  // Kubernetes pod's projected service account token.
+  string token = 1;
+
+  // The node.id the Node generated at first boot, a ULID.
+  string node_id = 2;
+
+  // The Node's product version, such as 0.2.0.
+  string version = 3;
+
+  // The highest schema level the Node serves for each apiVersion, keyed by
+  // apiVersion, such as ruralz/v1alpha1.
+  map<string, uint32> schema_levels = 4;
+
+  // The PKCS #10 certificate request, DER, for the key pair the Node
+  // generated and keeps.
+  bytes csr = 5;
+}
+
+// EnrollResponse is the response of Enroll: the Node's identity, which it
+// persists under ${RURALZ_DATA_DIR}/identity/.
+message EnrollResponse {
+  // The name of the Cluster the Node enrolled in, which its certificate
+  // names and its Revisions' signatures must name.
+  string cluster = 1;
+
+  // The name of the Environment of that Cluster, which its Revisions'
+  // signatures must name.
+  string environment = 2;
+
+  // The Node's certificate chain, DER, leaf first.
+  repeated bytes certificate_chain = 3;
+
+  // The 8091 server CA certificate, DER, whose SHA-256 is the token's
+  // server CA fingerprint.
+  bytes server_ca = 4;
+
+  // The first key of the offline trust root's chain, a DER
+  // SubjectPublicKeyInfo. The Node finds the key its token pins there or
+  // in root_links, and trusts only what follows from that key.
+  bytes trust_root = 5;
+
+  // Every root link after trust_root, oldest first, each signed by the
+  // root before it; the last names the newest root, which signs
+  // anchor_set.
+  repeated Signed root_links = 6;
+
+  // The newest anchor set, signed by the newest root.
+  Signed anchor_set = 7;
+
+  // Every retirement record the deployment holds, oldest first, signed by
+  // a root of the chain.
+  repeated Signed retirement_records = 8;
+}
+
+// StreamRequest is one message a Node sends on Stream.
+message StreamRequest {
+  // The message; the first on every stream is a Hello.
+  oneof message {
+    // Opens the stream.
+    Hello hello = 1;
+
+    // Answers a configuration message the Node activated, or a TrustUpdate
+    // or RevocationUpdate it accepted.
+    Ack ack = 2;
+
+    // Answers a configuration message or TrustUpdate the Node rejected.
+    Nack nack = 3;
+
+    // Reports the Node's state every heartbeat interval.
+    Heartbeat heartbeat = 4;
+
+    // Asks for a renewed Node certificate.
+    RenewRequest renew_request = 5;
+  }
+}
+
+// StreamResponse is one message Ruralz Control sends on Stream.
+message StreamResponse {
+  // The message.
+  oneof message {
+    // Delivers a Revision's whole content, in chunks.
+    Snapshot snapshot = 1;
+
+    // Delivers a Revision as resource changes to the Node's active one.
+    Delta delta = 2;
+
+    // Answers a Heartbeat.
+    HeartbeatReply heartbeat_reply = 3;
+
+    // Delivers a root-signed anchor set.
+    TrustUpdate trust_update = 4;
+
+    // Delivers signed revocation entries and the high-water mark.
+    RevocationUpdate revocation_update = 5;
+
+    // Answers a RenewRequest.
+    RenewResponse renew_response = 6;
+
+    // Asks the Node to close the stream and dial again.
+    Reconnect reconnect = 7;
+  }
+}
+
+// Hello is the first message of every stream. Ruralz Control compares it
+// with the committed assignment for the Node and answers with nothing, a
+// Delta or a Snapshot; a Hello matching the pending assignment's digest,
+// store_epoch and assignment_seq is that assignment's Ack. It names neither
+// node.id nor Cluster, which the Node certificate alone does.
+message Hello {
+  // The digest of the Node's active Revision, sha256:<64 hex>; empty when
+  // the Node has none.
+  string active_digest = 1;
+
+  // The digest of the Node's Last-Known-Good Revision, sha256:<64 hex>;
+  // empty when it has none.
+  string lkg_digest = 2;
+
+  // The Node's product version, such as 0.2.0. Ruralz Control treats a
+  // Hello without a valid one as the first ruralz.control.v1 release.
+  string binary_version = 3;
+
+  // The highest schema level the Node serves for each apiVersion, keyed by
+  // apiVersion, such as ruralz/v1alpha1.
+  map<string, uint32> schema_levels = 4;
+
+  // The nonce of the last configuration message the Node received; empty
+  // when it has received none.
+  bytes last_nonce = 5;
+
+  // The store_epoch of the highest assignment the Node accepted: the
+  // version of the anchor set that opened that epoch.
+  google.protobuf.Timestamp store_epoch = 6;
+
+  // The assignment_seq of the highest assignment the Node accepted within
+  // store_epoch.
+  uint64 assignment_seq = 7;
+
+  // The version of the newest anchor set the Node holds, its root signing
+  // time. An older one than Ruralz Control holds gets a TrustUpdate first.
+  google.protobuf.Timestamp anchor_set_version = 8;
+
+  // The highest revocation sequence the Node holds; Ruralz Control sends
+  // the entries after it.
+  uint64 revocation_seq = 9;
+
+  // The retirement records the Node holds, oldest first. A replica or relay
+  // given one that names its own deployment stops serving.
+  repeated Signed retirement_records = 10;
+}
+
+// Snapshot delivers the assigned Revision's ruralz.canonical.v1 content in
+// chunks. A chunked Snapshot is one configuration message: every chunk
+// carries its nonce, and the Node verifies, compiles and swaps once the last
+// chunk arrived, answering with Ack, or with Nack while it keeps its active
+// Revision.
+message Snapshot {
+  // The configuration message's 128-bit random nonce, 16 bytes.
+  bytes nonce = 1;
+
+  // The byte offset of chunk in the content.
+  uint64 offset = 2;
+
+  // The length of the whole content in bytes.
+  uint64 total_bytes = 3;
+
+  // The content's bytes from offset, at most 1 MiB (target).
+  bytes chunk = 4;
+
+  // The signed assignment. The chunk at offset 0 carries it, signature and
+  // promotion for the whole configuration message; later chunks leave them
+  // unset.
+  Signed assignment = 5;
+
+  // The signed Revision record.
+  Signed signature = 6;
+
+  // The Cluster's signed promotion; unset while the Cluster has none.
+  Signed promotion = 7;
+}
+
+// Delta delivers the assigned Revision as changes to the Node's active
+// Revision, when the change encodes within 1 MiB (target). The Node applies
+// every op to base_digest's content; a result that does not hash to the
+// assigned digest is a Nack with RZ-CFG-027, after which the next delivery
+// is a Snapshot. Empty ops carry only new signatures.
+message Delta {
+  // The configuration message's 128-bit random nonce, 16 bytes.
+  bytes nonce = 1;
+
+  // The digest of the Revision the ops apply to, sha256:<64 hex>: the
+  // Node's active Revision.
+  string base_digest = 2;
+
+  // The resource changes, in order.
+  repeated DeltaOp ops = 3;
+
+  // The signed assignment.
+  Signed assignment = 4;
+
+  // The signed Revision record.
+  Signed signature = 5;
+
+  // The Cluster's signed promotion; unset while the Cluster has none.
+  Signed promotion = 6;
+}
+
+// DeltaOp changes one resource of the ruralz.canonical.v1 content, named by
+// kind and name.
+message DeltaOp {
+  // The resource's kind, such as Route.
+  string kind = 1;
+
+  // The resource's metadata.name.
+  string name = 2;
+
+  // What the op does to the resource.
+  oneof change {
+    // The resource's new canonical form, its RFC 8785 JSON object as the
+    // ruralz.canonical.v1 content holds it: it replaces the resource, or
+    // adds it when absent.
+    bytes replace = 3;
+
+    // Deletes the resource.
+    google.protobuf.Empty delete = 4;
+  }
+}
+
+// Ack answers a configuration message the Node activated: active, not
+// durable. It counts per (node.id, store_epoch, assignment_seq), not per
+// stream, and a stale nonce changes nothing. It also answers a TrustUpdate
+// or RevocationUpdate the Node accepted.
+message Ack {
+  // The nonce of the message it answers.
+  bytes nonce = 1;
+
+  // The digest of the Revision the Node activated, sha256:<64 hex>.
+  string digest = 2;
+
+  // The store_epoch of the assignment the Node activated.
+  google.protobuf.Timestamp store_epoch = 3;
+
+  // The assignment_seq of the assignment the Node activated.
+  uint64 assignment_seq = 4;
+
+  // For a RevocationUpdate, the Node's signature with its enrollment key
+  // over the update's nonce and its high-water mark's sequence, so no relay
+  // or replica can forge the answer; unset otherwise.
+  Signed signature = 5;
+}
+
+// Nack answers a configuration message or TrustUpdate the Node rejected
+// before any swap; the Node keeps its active Revision. One with RZ-CFG-027
+// and no nonce reports that the Node's own hourly (target) re-hash of its
+// active or Last-Known-Good form mismatched, and the next delivery is a
+// Snapshot.
+message Nack {
+  // The nonce of the message it answers; empty for a failed re-hash.
+  bytes nonce = 1;
+
+  // The digest of the Revision the Node rejected, sha256:<64 hex>.
+  string digest = 2;
+
+  // The registered RZ code of the rejection, such as RZ-CFG-027.
+  string code = 3;
+
+  // Whether the rejection reproduces from the Revision.
+  NackClass class = 4;
+
+  // Human-readable detail, truncated to 4 KiB (target).
+  string detail = 5;
+}
+
+// NackClass classifies a Nack (foundation pack section 8.3).
+enum NackClass {
+  // No class: a Nack names one, and Ruralz Control counts an unset one as
+  // transient, like a deterministic claim it cannot reproduce.
+  NACK_CLASS_UNSPECIFIED = 0;
+
+  // An RZ-CFG error that reproduces from the Revision: once Ruralz Control
+  // reproduces it, it fails the Rollout gate at once.
+  NACK_CLASS_DETERMINISTIC = 1;
+
+  // A fetch, resource or timeout failure: Ruralz Control retries the Node
+  // with backoff, then marks it lagging and quarantines it.
+  NACK_CLASS_TRANSIENT = 2;
+}
+
+// Heartbeat reports the Node's state every heartbeat interval, 15 s
+// (target); it feeds Rollout gates and Drift, and three missed (target)
+// mean the Node is disconnected.
+message Heartbeat {
+  // The digest of the Node's active Revision, sha256:<64 hex>; empty when
+  // the Node has none.
+  string active_digest = 1;
+
+  // The digest of the Node's Last-Known-Good Revision, sha256:<64 hex>;
+  // empty when it has none.
+  string lkg_digest = 2;
+
+  // The highest schema level the Node serves for each apiVersion, keyed by
+  // apiVersion, such as ruralz/v1alpha1.
+  map<string, uint32> schema_levels = 3;
+
+  // Whether the Node is ready: its /readyz returns 200.
+  bool ready = 4;
+
+  // Whether the Node is draining.
+  bool draining = 5;
+
+  // The highest revocation sequence the Node holds.
+  uint64 revocation_seq = 6;
+
+  // The ID of the key that signed the Node's active Revision; empty when
+  // it has none.
+  string active_signing_key_id = 7;
+
+  // The ID of the key that signed the Node's Last-Known-Good Revision;
+  // empty when it has none.
+  string lkg_signing_key_id = 8;
+
+  // The counts since the Node activated each Rollout's Revision, keyed by
+  // rolloutId, cumulative, so a lost heartbeat loses no count. A Node
+  // reports the Rollouts of its active Revision and the one before it.
+  map<string, RolloutCounters> rollout_counters = 9;
+
+  // The IdP keys that a revocation entry the Node holds refuses and that
+  // their issuer's JWKS still served at the Node's last fetch.
+  repeated ServedKey revoked_keys_served = 10;
+}
+
+// RolloutCounters are a Node's request counts since it activated a
+// Rollout's Revision; Rollout gates read them.
+message RolloutCounters {
+  // Requests answered.
+  uint64 requests = 1;
+
+  // Answers with a 5xx status.
+  uint64 server_errors = 2;
+
+  // Requests a Policy rejected.
+  uint64 rejections = 3;
+}
+
+// ServedKey names one IdP signing key.
+message ServedKey {
+  // The issuer whose JWKS serves the key.
+  string issuer = 1;
+
+  // The key's kid.
+  string kid = 2;
+}
+
+// HeartbeatReply answers a Heartbeat. A Node promotes its candidate to
+// Last-Known-Good whenever its active digest equals the Cluster's promoted
+// digest.
+message HeartbeatReply {
+  // The Cluster's published Node count, clusterNodeCount: its qualified
+  // Nodes. Absent while Ruralz Control withholds it; the Node then keeps
+  // its last count.
+  optional uint32 cluster_node_count = 1;
+
+  // How often the Node sends a Heartbeat: 15 s (target), which Ruralz
+  // Control MAY raise under load, never for active-set Nodes.
+  google.protobuf.Duration heartbeat_interval = 2;
+
+  // The Cluster's signed promotion; unset while the Cluster has none.
+  Signed promotion = 3;
+}
+
+// TrustUpdate delivers a root-signed anchor set, fenced only by its version;
+// it counts toward the one unacknowledged configuration message per Node,
+// and the Node answers with Ack or Nack.
+message TrustUpdate {
+  // The message's 128-bit random nonce, 16 bytes.
+  bytes nonce = 1;
+
+  // The newest anchor set, signed by the newest root.
+  Signed anchor_set = 2;
+
+  // Every root link the deployment retains, oldest first. The Node applies
+  // those after its own newest root; one whose root is not in the chain
+  // re-enrolls.
+  repeated Signed root_links = 3;
+
+  // Every retirement record the deployment holds, oldest first.
+  repeated Signed retirement_records = 4;
+}
+
+// RevocationUpdate delivers leader-signed revocation entries and the Cluster's
+// high-water mark, outside the Revision digest; an update without entries
+// is a mark-only update, every 10 s (target). It has its own window of one
+// unacknowledged update, so a pending Snapshot never delays a revocation,
+// and the Node answers with an Ack it signs.
+message RevocationUpdate {
+  // The message's 128-bit random nonce, 16 bytes.
+  bytes nonce = 1;
+
+  // The revocation entries after the Node's highest sequence, in order,
+  // each signed with its sequence and its revoked item in the REST API's
+  // form, or an item that says which entries the leader removed or
+  // collected, so no sequence is ever missing without the leader's word. An
+  // update that does not fit the message cap continues in the next.
+  repeated Signed entries = 2;
+
+  // The Cluster's high-water mark: its sequence, Cluster and issue time.
+  Signed high_water_mark = 3;
+}
+
+// RenewRequest asks for a renewed Node certificate keeping node.id and the
+// Cluster, at two thirds of its lifetime; a replica forwards it to the
+// leader, which refuses a revoked identity with RZ-CP-003.
+message RenewRequest {
+  // The PKCS #10 certificate request, DER, for the Node's next key pair.
+  bytes csr = 1;
+}
+
+// RenewResponse answers a RenewRequest with the renewed certificate, or
+// says why there is none.
+message RenewResponse {
+  // The renewed certificate chain, DER, leaf first; empty when refused.
+  repeated bytes certificate_chain = 1;
+
+  // Why the leader issued none, such as RZ-CP-004 while there is no leader,
+  // after which the Node asks again with backoff. A revoked identity also
+  // ends the stream with RZ-CP-003.
+  ErrorDetail error = 2;
+}
+
+// Reconnect asks the Node to close the stream and dial again after
+// retry_after, with full jitter.
+message Reconnect {
+  // How long the Node waits before it dials again.
+  google.protobuf.Duration retry_after = 1;
+
+  // Why Ruralz Control asks.
+  ReconnectReason reason = 2;
+}
+
+// ReconnectReason says why Ruralz Control sent a Reconnect.
+enum ReconnectReason {
+  // No reason given.
+  RECONNECT_REASON_UNSPECIFIED = 0;
+
+  // The replica is draining.
+  RECONNECT_REASON_DRAIN = 1;
+
+  // The replica's token bucket on new streams is empty.
+  RECONNECT_REASON_SHED = 2;
+
+  // The replica has been stale, without word from a leader, for 30 s
+  // (target).
+  RECONNECT_REASON_REBALANCE = 3;
+}

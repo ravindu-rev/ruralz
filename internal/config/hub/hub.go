@@ -308,6 +308,11 @@ type SecretUse struct {
 // DestinationLocal marks a secret that is never transmitted.
 const DestinationLocal = "local"
 
+// DestinationUpstreamPrefix starts the destination of an
+// auth.upstream-sigv4 sessionToken: "upstream:" and the names of the
+// Upstreams the Policy signs for, sorted and joined by commas.
+const DestinationUpstreamPrefix = "upstream:"
+
 // DestinationStateStore is the destination of stateStore.url and
 // stateStore.cache.url: the State Store the URL itself names, which the
 // dialer alone connects to.
@@ -320,6 +325,36 @@ const DestinationStateStore = "state-store"
 // start when unknown). It never resolves secrets, compiles CEL (stage J
 // does) or opens a connection.
 type PolicyCheck func(r *Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic))
+
+// ConfigSchemas compiles the JSON Schema of Plugin configSchemas: stage H
+// refuses a configSchema no Node compiles and checks each plugin Policy's
+// config against its Plugin's, with RZ-CFG-021. Each binary passes
+// internal/filter/builtin/checks.ConfigSchemas(), which compiles under the
+// rules of validation.json-schema's schemas, so internal/config never
+// imports internal/filter. Implementations are safe for concurrent use.
+type ConfigSchemas interface {
+	// Compile compiles doc, a configSchema whose marked fields
+	// configschema.Waive set to true. It returns nil and the issues, at
+	// JSON Pointers into doc, when doc does not compile.
+	Compile(doc map[string]any) (ConfigSchema, []SchemaIssue)
+}
+
+// ConfigSchema is a compiled configSchema, safe for concurrent use.
+type ConfigSchema interface {
+	// Validate validates v, a decoded config with json.Number numbers. On
+	// failure it returns the JSON Pointer, into the compiled document, of
+	// the keyword of the first failing leaf, "" for the root.
+	Validate(v any) (keywordLocation string, ok bool)
+}
+
+// SchemaIssue is one reason a configSchema does not compile.
+type SchemaIssue struct {
+	// Pointer is the RFC 6901 JSON Pointer of the offending location in
+	// the document; "" is the document itself.
+	Pointer string
+	// Message is one line of operator-facing text.
+	Message string
+}
 
 // Checks maps a Policy type to its offline check; a type without one is
 // absent. Each binary passes internal/filter/builtin/checks.Table() to the
@@ -350,8 +385,17 @@ type Validated struct {
 	Chains map[string]*Chain
 	// Revision is the canonical content and its digest.
 	Revision revision.Revision
+	// Level is the lowest schema level of the hub's apiVersion that serves
+	// every field the content writes: a Node that serves less refuses it
+	// (RZ-CFG-024).
+	Level int
 	// Secrets lists every secretRef use.
 	Secrets []SecretUse
 	// CEL lists every expression with its site.
 	CEL []CELUse
+	// Engines holds the compiled engine of each authz.opa and authz.cedar
+	// Policy some effective chain runs, by Policy name: from its inline
+	// policies at stage J, and from its policy artifact at the online
+	// stage. A Node compiles a bundle's engine at activation instead.
+	Engines map[string]*CompiledEngine
 }

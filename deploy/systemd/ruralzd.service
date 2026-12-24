@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # ruralzd.service: Ruralz Gateway (ruralzd) on a VM with systemd, topology
-# T5, in file mode (docs/operations/01-deployment-topologies.md, "T5 and
-# T6"). Needs systemd 247 or newer. Install from the linux ruralzd release
-# archive:
+# T5, in file or Control mode (docs/operations/01-deployment-topologies.md,
+# "T5 and T6"). Needs systemd 247 or newer. Install from the linux ruralzd
+# release archive:
 #
 #   /usr/local/bin/ruralzd                 the binary
 #   /usr/local/bin/ruralzd-handover        deploy/systemd/ruralzd-handover

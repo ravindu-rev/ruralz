@@ -205,13 +205,19 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		}
 		a.when = prg
 	}
-	if a.pol.Spec.Type == v1alpha1.PolicyTypeTransformResponse && scope != phase.ScopeUpstream {
+	switch {
+	case a.pol.Spec.Type == v1alpha1.PolicyTypeTransformResponse && scope != phase.ScopeUpstream:
 		needs, err := b.c.reg.TransformBody(registry.Attachment{Policy: a.pol, Config: a.res.Config, Scope: scope}, b.c.d.CEL)
 		if err != nil {
 			a.failed = &refusal{res: a.res, path: specPath("config"), err: fmt.Errorf("compile: body need of Policy %q: %w", a.key.policy, err)}
 			return
 		}
 		a.readsResponse = needs || (a.when != nil && a.when.Refs().ResponseBody)
+	case a.pol.Spec.Type == v1alpha1.PolicyTypeAuthJWTSign:
+		// auth.jwt-sign signs into the whole Upstream response body at every
+		// attachment (docs/architecture/02-configuration-model.md "Body
+		// buffering and limits").
+		a.readsResponse = true
 	}
 	fac, ok := b.c.d.Filters.Factory(a.pol.Spec.Type)
 	if !ok {
@@ -234,6 +240,7 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		Metrics: a.metrics, Status: b.c.d.Status, Clock: b.c.clk, Logger: b.c.log,
 		Shared: b.shared, Replayer: b.c.d.Replayer,
 		Previous: b.carry.previous(a),
+		Engine:   b.engines[a.key.policy],
 	}
 	f, err := fac.Build(ctx, env)
 	switch {
@@ -259,7 +266,22 @@ func (b *build) refuse(r refusal) error {
 		return fmt.Errorf("compile: %s/%s %s: %w", r.res.Kind, r.res.Name, r.path, r.err)
 	}
 	b.findings = append(b.findings, b.loc.finding(code, r.res, r.path, r.err))
+	if !transient(code, r.err) {
+		b.reproduces = true
+	}
 	return nil
+}
+
+// transient reports whether a refusal depends on this Node and the
+// moment instead of the Revision: an error of its chain says so, as the
+// Plugin host's do, or its code stands for a value only this Node resolves
+// (validation gate step 9).
+func transient(code string, err error) bool {
+	if code == codeSecret || code == codeStoreURL {
+		return true
+	}
+	var t interface{ Transient() bool }
+	return errors.As(err, &t) && t.Transient()
 }
 
 // findingCode returns the code of err's outermost errcode.Error when it is
@@ -289,5 +311,13 @@ func celError(iss []expr.Issue) error {
 	return errcode.Errorf(code, "%s", iss[0].Message)
 }
 
-// codeCEL is RZ-CFG-014: a CEL syntax, type or unavailable-variable error.
-const codeCEL = "RZ-CFG-014"
+const (
+	// codeCEL is RZ-CFG-014: a CEL syntax, type or unavailable-variable
+	// error.
+	codeCEL = "RZ-CFG-014"
+	// codeSecret is a value that does not resolve, or does not serve, on
+	// this Node.
+	codeSecret = "RZ-CFG-026" //nolint:gosec // G101: an RZ code, not a credential.
+	// codeStoreURL is a State Store URL the transport rules refuse.
+	codeStoreURL = "RZ-CFG-042"
+)

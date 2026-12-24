@@ -124,18 +124,24 @@ spec:
   protocol: grpc
   endpoints: [{address: up.internal:80}]
 `, []string{`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "grpc" is not served by this release (Planned (M3))`}},
-		{"kubernetes discovery and messaging", `apiVersion: ruralz/v1alpha1
+		{"messaging", `apiVersion: ruralz/v1alpha1
 kind: Upstream
 metadata: {name: up}
 spec:
   protocol: kafka
-  discovery: {type: kubernetes, service: orders}
+  discovery: {type: kubernetes, service: orders, port: broker}
   messaging: {topic: orders}
 `, []string{
 			`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`,
-			`gw.yaml:6:21 error RZ-CFG-040 Upstream/up spec.discovery.type: type "kubernetes" is not served by this release (Planned (M2))`,
 			`gw.yaml:7:14 error RZ-CFG-040 Upstream/up spec.messaging: field "messaging" is not served by this release (Planned (M4))`,
 		}},
+		{"served kubernetes discovery", `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
+spec:
+  protocol: http
+  discovery: {type: kubernetes, service: orders, namespace: shop, port: http}
+`, nil},
 		{"served upstream", `apiVersion: ruralz/v1alpha1
 kind: Upstream
 metadata: {name: up}
@@ -143,11 +149,11 @@ spec:
   protocol: http
   discovery: {type: dns, service: orders.internal, port: 80}
 `, nil},
-		{"plugin kind", `apiVersion: ruralz/v1alpha1
+		{"a served Plugin kind", `apiVersion: ruralz/v1alpha1
 kind: Plugin
 metadata: {name: p}
 spec: {image: "registry.example/p@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
-`, []string{`gw.yaml:2:7 error RZ-CFG-040 Plugin/p kind: kind "Plugin" is not served by this release (Planned (M2))`}},
+`, nil},
 		{"ai provider kind", `apiVersion: ruralz/v1alpha1
 kind: AIProvider
 metadata: {name: p}
@@ -161,9 +167,9 @@ spec: {}
 		// Policy types are CheckServed's.
 		{"unserved policy type", `apiVersion: ruralz/v1alpha1
 kind: Policy
-metadata: {name: geo}
+metadata: {name: guard}
 spec:
-  type: authz.geoip
+  type: ai.guardrail
   config: {}
 `, nil},
 	}

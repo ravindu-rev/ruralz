@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
 // env is a fake environment for Load.
@@ -102,7 +103,7 @@ func (e env) without(names ...string) env {
 // TestLoadValid covers every setting's valid form.
 func TestLoadValid(t *testing.T) {
 	f := newFixture(t)
-	s, err := Load(nil, f.env().with(
+	s, err := Load(t.Context(), nil, f.env().with(
 		EnvLogLevel, "debug",
 		EnvFetchAllow, " 127.0.0.1/32, ::1 ,env-proxy,10.0.0.0/8,::ffff:10.0.0.1",
 		EnvAdminTokenFile, filepath.Join(f.base, "admin", "token"),
@@ -112,6 +113,8 @@ func TestLoadValid(t *testing.T) {
 		EnvStateStoreURL, "redis://user:pw@127.0.0.1:6379",
 		EnvZone, "eu-west-1a",
 		EnvBindLoopback, "true",
+		EnvGeoIPDatabaseFile, filepath.Join(f.base, "geoip", ".", "GeoLite2-Country.mmdb"),
+		EnvRevocationFile, filepath.Join(f.base, "revoked")+"//entries.json",
 	).lookup)
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +132,8 @@ func TestLoadValid(t *testing.T) {
 		MACKeyFile:            f.key,
 		Zone:                  "eu-west-1a",
 		BindLoopback:          true,
+		GeoIPDatabaseFile:     filepath.Join(f.base, "geoip", "GeoLite2-Country.mmdb"),
+		RevocationFile:        filepath.Join(f.base, "revoked", "entries.json"),
 	}
 	key := s.MACKey
 	s.MACKey = MACKey{}
@@ -143,13 +148,14 @@ func TestLoadValid(t *testing.T) {
 // TestLoadDefaults covers the defaults: only RURALZ_CONFIG set; relative
 // paths of RURALZ_CONFIG and RURALZ_DATA_DIR are made absolute.
 func TestLoadDefaults(t *testing.T) {
-	s, err := Load(nil, env{EnvConfig: "/srv/bundle"}.lookup)
+	s, err := Load(t.Context(), nil, env{EnvConfig: "/srv/bundle"}.lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.Mode != ModeFile || s.Config != "/srv/bundle" || s.DataDir != DefaultDataDir ||
 		s.LogLevel != LogInfo || s.SecretRoot != DefaultSecretRoot || s.MACKey.IsSet() ||
-		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.BindLoopback {
+		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.BindLoopback ||
+		s.GeoIPDatabaseFile != "" || s.RevocationFile != "" {
 		t.Fatalf("Load = %+v", s)
 	}
 	if DefaultDataDir != nodedir.DefaultRoot {
@@ -159,7 +165,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err = Load([]string{}, env{EnvConfig: "bundle/./x", EnvDataDir: "data", EnvLogLevel: ""}.lookup)
+	s, err = Load(t.Context(), []string{}, env{EnvConfig: "bundle/./x", EnvDataDir: "data", EnvLogLevel: ""}.lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +200,14 @@ func TestLoadExit2(t *testing.T) {
 	if err := os.Symlink(groupReadable, linkToGroup); err != nil {
 		t.Fatal(err)
 	}
+	registryAuth := filepath.Join(f.base, "config.json")
+	writeFile(t, registryAuth, `{"auths": {"registry.example": {"auth": "dXNlcjpwYXNz"}}}`, 0o600)
+	insideAuth := filepath.Join(f.root, "config.json")
+	writeFile(t, insideAuth, `{"auths": {"registry.example": {"auth": "dXNlcjpwYXNz"}}}`, 0o600)
+	trustPolicy := filepath.Join(f.base, "trust.yaml")
+	writeFile(t, trustPolicy, "environment: prod\nplugins: {mode: warn}\n", 0o600)
+	badTrustPolicy := filepath.Join(f.base, "bad-trust.yaml")
+	writeFile(t, badTrustPolicy, "environment: prod\nregistry: example.com\n", 0o600)
 	linkToGood := filepath.Join(f.base, "keys", "goodlink.key")
 	if err := os.Symlink(f.key, linkToGood); err != nil {
 		t.Fatal(err)
@@ -258,9 +272,40 @@ func TestLoadExit2(t *testing.T) {
 		// RURALZ_CONFIG.
 		{name: "config unset", env: good.without(EnvConfig), setting: EnvConfig, want: ErrRequired},
 		{name: "config empty", env: good.with(EnvConfig, ""), setting: EnvConfig, want: ErrRequired},
-		{name: "config oci", env: good.with(EnvConfig, "oci://registry.example/bundles/shop:1"), setting: EnvConfig, want: ErrPlanned, msg: "Planned (M2): oci:// selects OCI pull mode"},
-		{name: "config OCI uppercase", env: good.with(EnvConfig, "OCI://registry.example/x"), setting: EnvConfig, want: ErrPlanned, msg: "Planned (M2)"},
-		{name: "config control", env: good.with(EnvConfig, "ruralz-control://control.example:8091"), setting: EnvConfig, want: ErrPlanned, msg: "Planned (M2): ruralz-control:// selects Control mode"},
+		// RURALZ_CONFIG with oci:// selects OCI file mode and names a tag or
+		// a digest (docs/operations/01-deployment-topologies.md "T1 and T2").
+		{name: "config oci tag", env: good.with(EnvConfig, "oci://registry.example/bundles/shop:1"), want: nil},
+		{name: "config OCI uppercase", env: good.with(EnvConfig, "OCI://registry.example/x:prod"), want: nil},
+		{name: "config oci digest", env: good.with(EnvConfig, "oci://registry.example:5000/x@sha256:"+strings.Repeat("ab", 32)), want: nil},
+		{name: "config oci without tag or digest", env: good.with(EnvConfig, "oci://registry.example/x"), setting: EnvConfig, want: ErrOCIReference},
+		{name: "config oci without repository", env: good.with(EnvConfig, "oci://registry.example"), setting: EnvConfig, want: ErrOCIReference},
+		{name: "config oci display-form digest", env: good.with(EnvConfig, "oci://registry.example/x@rev-0123456789ab"), setting: EnvConfig, want: ErrOCIReference},
+		// RURALZ_CONFIG with ruralz-control:// selects Control mode and
+		// names the address to dial (docs/architecture/04-control-plane-and-gitops.md
+		// "Node process configuration").
+		{name: "config control", env: good.with(EnvConfig, "ruralz-control://control.example:8091"), want: nil},
+		{name: "config control uppercase scheme", env: good.with(EnvConfig, "RURALZ-CONTROL://control.example:8091"), want: nil},
+		{name: "config control IPv6", env: good.with(EnvConfig, "ruralz-control://[2001:db8::1]:8091"), want: nil},
+		{name: "config control without a port", env: good.with(EnvConfig, "ruralz-control://control.example"), setting: EnvConfig, want: ErrControlAddress, msg: "a host and a port"},
+		{name: "config control without a host", env: good.with(EnvConfig, "ruralz-control://:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "its host"},
+		{name: "config control empty", env: good.with(EnvConfig, "ruralz-control://"), setting: EnvConfig, want: ErrControlAddress},
+		{name: "config control with a path", env: good.with(EnvConfig, "ruralz-control://control.example:8091/prod"), setting: EnvConfig, want: ErrControlAddress, msg: "its port"},
+		{name: "config control with a user", env: good.with(EnvConfig, "ruralz-control://user@control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "its host"},
+		{name: "config control port 0", env: good.with(EnvConfig, "ruralz-control://control.example:0"), setting: EnvConfig, want: ErrControlAddress, msg: "from 1 to 65535"},
+		{name: "config control port above 65535", env: good.with(EnvConfig, "ruralz-control://control.example:65536"), setting: EnvConfig, want: ErrControlAddress, msg: "from 1 to 65535"},
+		{name: "enrollment token relative in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvEnrollmentTokenFile, "enroll.token"), setting: EnvEnrollmentTokenFile, want: ErrNotAbsolute},
+		{name: "enrollment token inside root in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvEnrollmentTokenFile, filepath.Join(f.root, "enroll")), setting: EnvEnrollmentTokenFile, want: ErrInsideSecretRoot},
+		// RURALZ_OCI_POLL_INTERVAL: a duration from 10s to 1h.
+		{name: "oci poll interval 10s", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvOCIPollInterval, "10s"), want: nil},
+		{name: "oci poll interval 1h", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvOCIPollInterval, "1h"), want: nil},
+		{name: "oci poll interval 9s", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvOCIPollInterval, "9s"), setting: EnvOCIPollInterval, want: ErrOCIPollInterval, msg: `"9s"`},
+		{name: "oci poll interval over an hour", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvOCIPollInterval, "61m"), setting: EnvOCIPollInterval, want: ErrOCIPollInterval},
+		{name: "oci poll interval without a unit", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvOCIPollInterval, "60"), setting: EnvOCIPollInterval, want: ErrOCIPollInterval},
+		// RURALZ_REGISTRY_AUTH_FILE: an absolute path read at start in OCI
+		// file mode.
+		{name: "registry auth file", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvRegistryAuthFile, registryAuth), want: nil},
+		{name: "registry auth file relative", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvRegistryAuthFile, "config.json"), setting: EnvRegistryAuthFile, want: ErrNotAbsolute},
+		{name: "registry auth file unreadable", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvRegistryAuthFile, filepath.Join(f.base, "none", "config.json")), setting: EnvRegistryAuthFile, want: signing.ErrCredentialFile},
 		{name: "config https", env: good.with(EnvConfig, "https://example.com/bundle"), setting: EnvConfig, want: ErrSource, msg: `scheme "https"`},
 		{name: "config file URL", env: good.with(EnvConfig, "file:///srv/bundle"), setting: EnvConfig, want: ErrSource},
 		{name: "config path with ://", env: good.with(EnvConfig, "/srv/a://b"), want: nil},
@@ -294,6 +339,10 @@ func TestLoadExit2(t *testing.T) {
 		{name: "admin token inside root", env: good.with(EnvAdminTokenFile, filepath.Join(f.root, "admin.token")), setting: EnvAdminTokenFile, want: ErrInsideSecretRoot},
 		{name: "metrics token inside root", env: good.with(EnvAdminMetricsTokenFile, filepath.Join(f.root, "sub", "..", "m.token")), setting: EnvAdminMetricsTokenFile, want: ErrInsideSecretRoot},
 		{name: "enrollment token inside root", env: good.with(EnvEnrollmentTokenFile, filepath.Join(f.root, "enroll")), setting: EnvEnrollmentTokenFile, want: ErrInsideSecretRoot},
+		// The registry credentials are the Node's own secret, so no
+		// secretRef may read them, in OCI file mode or not.
+		{name: "registry auth file inside root", env: good.with(EnvConfig, "oci://registry.example/x:prod", EnvRegistryAuthFile, insideAuth), setting: EnvRegistryAuthFile, want: ErrInsideSecretRoot},
+		{name: "unused registry auth file inside root", env: good.with(EnvRegistryAuthFile, insideAuth), setting: EnvRegistryAuthFile, want: ErrInsideSecretRoot},
 		// RURALZ_FETCH_ALLOW.
 		{name: "fetch allow host name", env: good.with(EnvFetchAllow, "localhost"), setting: EnvFetchAllow, want: ErrFetchAllow, msg: `entry 1 ("localhost")`},
 		{name: "fetch allow bad prefix", env: good.with(EnvFetchAllow, "127.0.0.1/8,10.0.0.0/33"), setting: EnvFetchAllow, want: ErrFetchAllow, msg: "entry 2"},
@@ -347,8 +396,35 @@ func TestLoadExit2(t *testing.T) {
 		{name: "bind loopback yes", env: good.with(EnvBindLoopback, "yes"), setting: EnvBindLoopback, want: ErrBindLoopback},
 		{name: "bind loopback padded", env: good.with(EnvBindLoopback, " true"), setting: EnvBindLoopback, want: ErrBindLoopback},
 		{name: "bind loopback long echo bounded", env: good.with(EnvBindLoopback, strings.Repeat("t", 200)), setting: EnvBindLoopback, want: ErrBindLoopback, msg: `..."`},
-		// M2 settings only warn.
-		{name: "M2 settings set", env: good.with(EnvTrustPolicyFile, "p", EnvEnrollmentTokenFile, "/run/enroll", EnvRegistryAuthFile, "a"), want: nil},
+		// Settings of another mode only warn.
+		{name: "settings of another mode set", env: good.with(EnvTrustPolicyFile, trustPolicy, EnvEnrollmentTokenFile, "/run/enroll", EnvRegistryAuthFile, registryAuth), want: nil},
+		// RURALZ_GEOIP_DATABASE_FILE: an absolute path, which need not
+		// exist yet and may lie inside the secret root, since the database
+		// holds no credential.
+		{name: "geoip database absolute", env: good.with(EnvGeoIPDatabaseFile, filepath.Join(f.base, "none", "GeoLite2-Country.mmdb")), want: nil},
+		{name: "geoip database inside root", env: good.with(EnvGeoIPDatabaseFile, filepath.Join(f.root, "GeoLite2-Country.mmdb")), want: nil},
+		{name: "geoip database empty is unset", env: good.with(EnvGeoIPDatabaseFile, ""), want: nil},
+		{name: "geoip database relative", env: good.with(EnvGeoIPDatabaseFile, "GeoLite2-Country.mmdb"), setting: EnvGeoIPDatabaseFile, want: ErrNotAbsolute, msg: `"GeoLite2-Country.mmdb"`},
+		{name: "geoip database dot relative", env: good.with(EnvGeoIPDatabaseFile, "./geoip/db.mmdb"), setting: EnvGeoIPDatabaseFile, want: ErrNotAbsolute},
+		// RURALZ_REVOCATION_FILE: an absolute path, for a Node in file mode
+		// alone; it may lie inside the secret root, since digests and names
+		// are no credentials. The Node's start reads it.
+		{name: "revocation file absolute", env: good.with(EnvRevocationFile, filepath.Join(f.base, "none", "revoked.json")), want: nil},
+		{name: "revocation file inside root", env: good.with(EnvRevocationFile, filepath.Join(f.root, "revoked.json")), want: nil},
+		{name: "revocation file empty is unset", env: good.with(EnvRevocationFile, ""), want: nil},
+		{name: "revocation file with an oci source", env: good.with(EnvConfig, "oci://registry.example/acme/config:prod", EnvRevocationFile, filepath.Join(f.base, "revoked.json")), want: nil},
+		{name: "revocation file relative", env: good.with(EnvRevocationFile, "revoked.json"), setting: EnvRevocationFile, want: ErrNotAbsolute, msg: `"revoked.json"`},
+		{name: "revocation file in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvRevocationFile, filepath.Join(f.base, "revoked.json")), setting: EnvRevocationFile, want: ErrRevocationFileControlMode, msg: EnvRevocationFile + ": " + ErrRevocationFileControlMode.Error()},
+		// RURALZ_TRUST_POLICY_FILE: an absolute path read at start; a file
+		// that cannot be used, or the setting in Control mode, refuses
+		// start (docs/architecture/08-security-and-identity.md "Signed
+		// Revisions and Plugin artifacts").
+		{name: "trust policy file", env: good.with(EnvTrustPolicyFile, trustPolicy), want: nil},
+		{name: "trust policy file empty is unset", env: good.with(EnvTrustPolicyFile, ""), want: nil},
+		{name: "trust policy file relative", env: good.with(EnvTrustPolicyFile, "trust.yaml"), setting: EnvTrustPolicyFile, want: ErrNotAbsolute},
+		{name: "trust policy file missing", env: good.with(EnvTrustPolicyFile, filepath.Join(f.base, "none", "trust.yaml")), setting: EnvTrustPolicyFile, want: signing.ErrTrustPolicyFile},
+		{name: "trust policy file with an unknown key", env: good.with(EnvTrustPolicyFile, badTrustPolicy), setting: EnvTrustPolicyFile, want: signing.ErrTrustPolicyFile, msg: `unknown field "registry"`},
+		{name: "trust policy file in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvTrustPolicyFile, trustPolicy), setting: EnvTrustPolicyFile, want: ErrTrustPolicyControlMode, msg: EnvTrustPolicyFile + ": " + ErrTrustPolicyControlMode.Error()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -405,7 +481,7 @@ func loadWithin(t *testing.T, args []string, lookup func(string) (string, bool))
 	}
 	done := make(chan result, 1)
 	go func() {
-		s, err := Load(args, lookup)
+		s, err := Load(t.Context(), args, lookup)
 		done <- result{s, err}
 	}()
 	timer := time.NewTimer(loadDeadline)
@@ -449,7 +525,7 @@ func TestMACKeyFinalNewline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(f.base, "keys", fmt.Sprintf("nl%d.key", i))
 			writeFile(t, path, tc.content, 0o600)
-			s, err := Load(nil, f.env().with(EnvStateStoreMACKeyFile, path).lookup)
+			s, err := Load(t.Context(), nil, f.env().with(EnvStateStoreMACKeyFile, path).lookup)
 			if tc.want != nil {
 				if !errors.Is(err, tc.want) || !strings.Contains(fmt.Sprint(err), tc.msg) {
 					t.Fatalf("Load err = %v, want %v with %q", err, tc.want, tc.msg)
@@ -479,7 +555,7 @@ func mustAbs(t *testing.T, p string) string {
 // each as its own *Error naming its setting.
 func TestLoadReportsEverySetting(t *testing.T) {
 	f := newFixture(t)
-	_, err := Load(nil, env{
+	_, err := Load(t.Context(), nil, env{
 		EnvLogLevel:             "loud",
 		EnvSecretRoot:           f.root,
 		EnvDataDir:              filepath.Join(f.root, "d"),
@@ -503,30 +579,116 @@ func TestLoadReportsEverySetting(t *testing.T) {
 	}
 }
 
-// TestUnusedM2Settings covers M2 settings: a set one is reported for a
-// warn log, by name only.
-func TestUnusedM2Settings(t *testing.T) {
-	s, err := Load(nil, env{
+// TestUnusedSettings covers the settings a directory source does not use:
+// a set one is reported for a warn log, by name only. A directory source
+// uses the trust policy file, whose plugins member governs policy
+// artifacts.
+func TestUnusedSettings(t *testing.T) {
+	trust := filepath.Join(t.TempDir(), "trust.json")
+	writeFile(t, trust, `{"environment": "prod"}`, 0o600)
+	s, err := Load(t.Context(), nil, env{
 		EnvConfig:              "/srv/b",
-		EnvTrustPolicyFile:     "/etc/trust.json",
+		EnvTrustPolicyFile:     trust,
 		EnvEnrollmentTokenFile: "enroll.token",
 		EnvRegistryAuthFile:    "",
 	}.lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{EnvTrustPolicyFile, EnvEnrollmentTokenFile}; !slices.Equal(s.Unused, want) {
+	if want := []string{EnvEnrollmentTokenFile}; !slices.Equal(s.Unused, want) {
 		t.Fatalf("Unused = %v, want %v", s.Unused, want)
+	}
+	if s.TrustPolicy == nil || s.TrustPolicy.Environment != "prod" {
+		t.Errorf("TrustPolicy = %+v, want the file's Environment prod", s.TrustPolicy)
 	}
 	if s.EnrollmentTokenFile != mustAbs(t, "enroll.token") {
 		t.Errorf("EnrollmentTokenFile = %q", s.EnrollmentTokenFile)
 	}
 }
 
+// TestOCIMode covers OCI file mode: the oci:// reference, the poll
+// interval and the registry credentials it uses. A directory source uses
+// the trust policy file and the credentials too, for policy artifacts,
+// and reports the poll interval unused.
+func TestOCIMode(t *testing.T) {
+	dir := t.TempDir()
+	trust := filepath.Join(dir, "trust.json")
+	writeFile(t, trust, `{"environment": "prod"}`, 0o600)
+	creds := filepath.Join(dir, "config.json")
+	writeFile(t, creds, `{"auths": {"registry.example": {"auth": "dXNlcjpwYXNz"}}}`, 0o600)
+	e := env{
+		EnvConfig:           "oci://registry.example/acme/config:prod",
+		EnvTrustPolicyFile:  trust,
+		EnvRegistryAuthFile: creds,
+		EnvOCIPollInterval:  "30s",
+	}
+	s, err := Load(t.Context(), nil, e.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Mode != ModeOCI || s.Config != "" || s.OCI.String() != "registry.example/acme/config:prod" || s.OCIPollInterval != 30*time.Second {
+		t.Fatalf("Settings = mode %v, config %q, OCI %q, interval %v", s.Mode, s.Config, s.OCI.String(), s.OCIPollInterval)
+	}
+	if s.RegistryCredentials == nil || s.RegistryAuthFile != creds || s.TrustPolicy == nil || s.TrustPolicy.Environment != "prod" {
+		t.Fatalf("Settings = credentials %v (%q), trust policy %+v", s.RegistryCredentials != nil, s.RegistryAuthFile, s.TrustPolicy)
+	}
+	if len(s.Unused) != 0 {
+		t.Errorf("Unused = %v in OCI file mode, want none", s.Unused)
+	}
+	e[EnvConfig] = "/srv/bundle"
+	s, err = Load(t.Context(), nil, e.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{EnvOCIPollInterval}; s.Mode != ModeFile || !slices.Equal(s.Unused, want) {
+		t.Fatalf("mode %v, Unused = %v, want %v", s.Mode, s.Unused, want)
+	}
+	if s.RegistryCredentials == nil {
+		t.Error("a directory source did not read the registry credentials, which policy artifacts use")
+	}
+}
+
+// TestControlMode covers Control mode: the address to dial and the
+// Enrollment token file, the registry credentials neither read nor used,
+// and the file-mode settings reported unused.
+func TestControlMode(t *testing.T) {
+	dir := t.TempDir()
+	token := filepath.Join(dir, "enroll-token")
+	e := env{
+		EnvConfig:              "ruralz-control://control.shop.example:08091",
+		EnvEnrollmentTokenFile: token,
+		EnvRegistryAuthFile:    filepath.Join(dir, "missing.json"),
+		EnvOCIPollInterval:     "30s",
+	}
+	s, err := Load(t.Context(), nil, e.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Mode != ModeControl || s.Config != "" || s.ControlAddress != "control.shop.example:8091" || s.EnrollmentTokenFile != token {
+		t.Fatalf("Settings = mode %v, config %q, address %q, token file %q", s.Mode, s.Config, s.ControlAddress, s.EnrollmentTokenFile)
+	}
+	if s.RegistryCredentials != nil {
+		t.Error("a Control-mode Node read registry credentials; it pulls through Ruralz Control")
+	}
+	if want := []string{EnvRegistryAuthFile, EnvOCIPollInterval}; !slices.Equal(s.Unused, want) {
+		t.Errorf("Unused = %v, want %v", s.Unused, want)
+	}
+	if !slices.Contains(s.Protected(), ProtectedPath{EnvEnrollmentTokenFile, token}) {
+		t.Errorf("Protected() = %v lacks the token file", s.Protected())
+	}
+	delete(e, EnvEnrollmentTokenFile)
+	if s, err = Load(t.Context(), nil, e.lookup); err != nil || s.EnrollmentTokenFile != "" {
+		t.Errorf("Load without a token file = %q, %v; identity/ may hold a valid identity", s.EnrollmentTokenFile, err)
+	}
+}
+
 // TestProtected covers the protected path list handed to the secret
 // resolver.
 func TestProtected(t *testing.T) {
-	s := Settings{DataDir: "/d", AdminTLSDir: "/t", AdminTokenFile: "/a", AdminMetricsTokenFile: "/m", MACKeyFile: "/k", EnrollmentTokenFile: "/e"}
+	s := Settings{
+		DataDir: "/d", AdminTLSDir: "/t", AdminTokenFile: "/a", AdminMetricsTokenFile: "/m", MACKeyFile: "/k",
+		EnrollmentTokenFile: "/e", RegistryAuthFile: "/r",
+	}
 	got := s.Protected()
 	want := []ProtectedPath{
 		{EnvDataDir, "/d"},
@@ -535,6 +697,7 @@ func TestProtected(t *testing.T) {
 		{EnvAdminMetricsTokenFile, "/m"},
 		{EnvStateStoreMACKeyFile, "/k"},
 		{EnvEnrollmentTokenFile, "/e"},
+		{EnvRegistryAuthFile, "/r"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Protected = %v", got)
@@ -548,7 +711,7 @@ func TestProtected(t *testing.T) {
 // of the key or of Settings (the redaction marker "[REDACTED]").
 func TestMACKeyRedacted(t *testing.T) {
 	f := newFixture(t)
-	s, err := Load(nil, f.env().with(EnvStateStoreMACKeyFile, f.key).lookup)
+	s, err := Load(t.Context(), nil, f.env().with(EnvStateStoreMACKeyFile, f.key).lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +774,7 @@ func TestExitCode(t *testing.T) {
 		t.Error("usage error text")
 	}
 	if !strings.HasPrefix(Usage, "usage: ruralzd\n") || !strings.Contains(Usage, EnvStateStoreMACKeyFile) || !strings.Contains(Usage, EnvZone) ||
-		!strings.Contains(Usage, EnvBindLoopback) {
+		!strings.Contains(Usage, EnvBindLoopback) || !strings.Contains(Usage, EnvGeoIPDatabaseFile) || !strings.Contains(Usage, EnvRevocationFile) {
 		t.Error("Usage text")
 	}
 }
@@ -635,14 +798,14 @@ func TestLoadOSEnvironment(t *testing.T) {
 	for _, name := range []string{
 		EnvConfig, EnvDataDir, EnvLogLevel, EnvSecretRoot, EnvFetchAllow,
 		EnvAdminTokenFile, EnvAdminMetricsTokenFile, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvZone,
-		EnvBindLoopback, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile,
+		EnvBindLoopback, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvRevocationFile,
 	} {
 		t.Setenv(name, "")
 	}
 	t.Setenv(EnvConfig, "/srv/os-bundle")
 	t.Setenv(EnvZone, "lab-a")
 	t.Setenv(EnvBindLoopback, "true")
-	s, err := Load(nil, nil)
+	s, err := Load(t.Context(), nil, nil)
 	if err != nil || s.Config != "/srv/os-bundle" || s.Zone != "lab-a" || !s.BindLoopback {
 		t.Fatalf("Load = %+v, %v", s, err)
 	}
@@ -724,7 +887,7 @@ func FuzzZoneMatchesSchema(f *testing.F) {
 		}
 		n := utf8.RuneCountInString(v)
 		schemaOK := pattern.MatchString(v) && n >= minLen && n <= maxLen
-		s, err := Load(nil, env{EnvConfig: "/srv/bundle", EnvZone: v}.lookup)
+		s, err := Load(t.Context(), nil, env{EnvConfig: "/srv/bundle", EnvZone: v}.lookup)
 		if (err == nil) != schemaOK {
 			t.Fatalf("RURALZ_ZONE=%q: Load error %v, schema accepts %v", v, err, schemaOK)
 		}

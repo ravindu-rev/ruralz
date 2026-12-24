@@ -28,7 +28,10 @@ func checked() []v1alpha1.PolicyType {
 	return []v1alpha1.PolicyType{
 		v1alpha1.PolicyTypeAuthJWT,
 		v1alpha1.PolicyTypeAuthAPIKey,
+		v1alpha1.PolicyTypeAuthJWTSign,
 		v1alpha1.PolicyTypeAuthzCEL,
+		v1alpha1.PolicyTypeAuthzOPA,
+		v1alpha1.PolicyTypeAuthzCedar,
 		v1alpha1.PolicyTypeAuthzIP,
 		v1alpha1.PolicyTypeAuthzGeoIP,
 		v1alpha1.PolicyTypeRateLimit,
@@ -38,13 +41,14 @@ func checked() []v1alpha1.PolicyType {
 		v1alpha1.PolicyTypeTransformRequest,
 		v1alpha1.PolicyTypeTransformResponse,
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2,
+		v1alpha1.PolicyTypeAuthUpstreamSigV4,
 	}
 }
 
 // TestTableTypes: the table holds a non-nil check for exactly the types
-// with registered config rules, authz.geoip's although its Filter is not
-// served in M1 (configuration model, "Semantic validation"), and none for
-// a type whose rules are the schema's or another stage's.
+// with registered config rules (configuration model, "Semantic
+// validation"), and none for a type whose rules are the schema's or
+// another stage's.
 func TestTableTypes(t *testing.T) {
 	tab := Table()
 	got := slices.Sorted(maps.Keys(tab))
@@ -61,11 +65,8 @@ func TestTableTypes(t *testing.T) {
 			t.Errorf("Table()[%s]: not a registered Policy type", typ)
 		}
 	}
-	if reg.Served(v1alpha1.PolicyTypeAuthzGeoIP) || tab[v1alpha1.PolicyTypeAuthzGeoIP] == nil {
-		t.Error("authz.geoip: its check must run from M1, before its Filter is served")
-	}
 	for _, typ := range []v1alpha1.PolicyType{
-		v1alpha1.PolicyTypeAuthBasic, v1alpha1.PolicyTypeAuthMTLS, v1alpha1.PolicyTypeAuthUpstreamSigV4,
+		v1alpha1.PolicyTypeAuthBasic, v1alpha1.PolicyTypeAuthMTLS,
 		v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeCache, v1alpha1.PolicyTypePlugin,
 	} {
 		if _, ok := tab[typ]; ok {
@@ -112,7 +113,12 @@ func TestTableWiresEachType(t *testing.T) {
 			{Issuer: "https://idp.example", JWKSURL: "http://idp.example/jwks", Audiences: []string{"api"}},
 		}}, "RZ-CFG-037"},
 		v1alpha1.PolicyTypeAuthAPIKey: {&v1alpha1.AuthAPIKeyConfig{Header: str("host")}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAuthJWTSign: {&v1alpha1.AuthJWTSignConfig{
+			Paths: []string{"a..b"}, Algorithm: v1alpha1.JWTSignAlgorithmES256,
+		}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeAuthzCEL:   {&v1alpha1.AuthzCELConfig{}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAuthzOPA:   {&v1alpha1.AuthzOPAConfig{Module: "package ruralz", Query: "input.allow"}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAuthzCedar: {&v1alpha1.AuthzCedarConfig{}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeAuthzIP:    {&v1alpha1.AuthzIPConfig{Allow: []string{"office"}}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeAuthzGeoIP: {&v1alpha1.AuthzGeoIPConfig{Allow: []v1alpha1.CountryCode{}}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeRateLimit: {&v1alpha1.RateLimitConfig{Limits: []v1alpha1.RateLimit{
@@ -127,8 +133,13 @@ func TestTableWiresEachType(t *testing.T) {
 			{Pattern: "(", Replacement: "x"},
 		}}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeTransformResponse: {&v1alpha1.TransformResponseConfig{ContentType: str("not a media type")}, "RZ-CFG-005"},
-		v1alpha1.PolicyTypeAuthUpstreamOAuth2: {&v1alpha1.AuthUpstreamOAuth2Config{ //nolint:gosec // G101: a test token endpoint, not a credential.
-			TokenURL: "https://idp.example/token", ClientID: "c", Timeout: &zero,
+		v1alpha1.PolicyTypeAuthUpstreamOAuth2: {&v1alpha1.AuthUpstreamOAuth2Config{
+			TokenURL: str("https://idp.example/token"), ClientID: str("c"),
+			ClientSecret: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderEnv, Name: "RURALZ_SECRET_OAUTH"}},
+			Timeout:      &zero,
+		}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAuthUpstreamSigV4: {&v1alpha1.AuthUpstreamSigV4Config{
+			Region: "us-east-1.example", Service: "s3", Credentials: v1alpha1.SigV4CredentialsInstanceMetadata,
 		}, "RZ-CFG-005"},
 	}
 	tab := Table()
@@ -178,6 +189,7 @@ func deniedModules() []string {
 		"golang.org/x/sys",
 		"github.com/hashicorp/raft",
 		"github.com/coreos/go-oidc",
+		"github.com/oschwald/maxminddb-golang", // the authz.geoip Filter's, whose check lives apart
 	}
 }
 
@@ -233,5 +245,21 @@ func TestTableLinksOnlyCLIModules(t *testing.T) {
 				t.Errorf("links module %s (package %s), which cmd/ruralz must not link", m, denied[m])
 			}
 		})
+	}
+}
+
+// TestEngines: Engines holds the offline side of exactly the two policy
+// engine types, each new per call.
+func TestEngines(t *testing.T) {
+	es := Engines()
+	got := slices.Sorted(maps.Keys(es))
+	want := []v1alpha1.PolicyType{v1alpha1.PolicyTypeAuthzCedar, v1alpha1.PolicyTypeAuthzOPA}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Engines() types = %v, want %v", got, want)
+	}
+	for typ, e := range es {
+		if e == nil {
+			t.Errorf("Engines()[%s] is nil", typ)
+		}
 	}
 }

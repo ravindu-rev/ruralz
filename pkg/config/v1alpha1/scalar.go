@@ -251,20 +251,24 @@ const (
 	SecretProviderFile SecretProvider = "file"
 	// SecretProviderKubernetes reads a Secret in the Node's namespace; key is the data key.
 	SecretProviderKubernetes SecretProvider = "kubernetes"
-	// SecretProviderVault reads the secret path name from Vault; key is the field.
+	// SecretProviderVault reads the Vault API path name; key is the string field.
 	SecretProviderVault SecretProvider = "vault"
 )
 
-// SecretRef points to a secret held outside the Bundle.
+// SecretRef points to a secret held outside the Bundle. A kubernetes or
+// vault reference without key is RZ-CFG-005: a Secret or a Vault secret
+// holds several entries.
+// +ruralz:requiredIf=key,provider=kubernetes
+// +ruralz:requiredIf=key,provider=vault
 type SecretRef struct {
-	// Provider resolves the secret: env and file are Planned (M1), kubernetes and vault Planned (M2).
+	// Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault.
 	// +ruralz:required
 	Provider SecretProvider `json:"provider"`
-	// Name is the variable, absolute file path, Kubernetes Secret or Vault path.
+	// Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app.
 	// +ruralz:required
 	// +ruralz:minLength=1
 	Name string `json:"name"`
-	// Key selects a JSON member, Secret data key or Vault field; unused for env.
+	// Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env.
 	Key string `json:"key,omitempty"`
 }
 

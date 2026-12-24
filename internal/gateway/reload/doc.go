@@ -48,15 +48,16 @@
 // error, the number of diagnostics and up to ten of them, the rest at
 // debug, counts once in ruralz_config_activations_total with that code,
 // parse and schema failures included, and becomes lastRejected of
-// /debug/snapshots. A source load whose every failure is transient in the
-// validation gate (RZ-CFG-026, RZ-CFG-039, RZ-CFG-042, RZ-CFG-044) is
-// retried with full-jitter backoff from 1 s to 60 s (target) until it
-// activates or the source changes; a retry that fails again logs at info
-// and counts nothing more. While no Revision is active, /readyz names the
-// unresolved secretRef values and unbound listeners of the boot load
-// being retried; once one is active, a newer one that fails never changes
-// readiness. A load that renders the active Revision activates nothing,
-// counts nothing and logs at debug.
+// /debug/snapshots. A file-mode load whose every failure is transient in
+// the validation gate (RZ-CFG-026, RZ-CFG-039, RZ-CFG-042, RZ-CFG-044, and
+// what the compile marks so, compile.ErrTransient, as an artifact whose
+// registry did not answer) is retried with full-jitter backoff from 1 s to
+// 60 s (target) until it activates or the source changes; a retry that
+// fails again logs at info and counts nothing more. While no Revision is
+// active, /readyz names the unresolved secretRef values and unbound
+// listeners of the boot load being retried; once one is active, a newer
+// one that fails never changes readiness. A load that renders the active
+// Revision activates nothing, counts nothing and logs at debug.
 //
 // # Pending Revisions
 //
@@ -85,6 +86,32 @@
 // a newer holder candidate, and TookLock starts the source watcher once
 // the process holds the lock.
 //
+// # Control mode
+//
+// With Config.Control the source is the Control Stream
+// (docs/architecture/04-control-plane-and-gitops.md "Control Stream"): it
+// delivers Revisions already verified (source.Delivery), whose content the
+// activation takes through the pipeline first. Each delivery is answered
+// once: active right after the swap and before the candidate is durable,
+// rejected with the code, class and findings a Nack carries, or neither
+// when a newer delivery or a Drain took its place. The Node never retries
+// one, since Ruralz Control does. A delivery of the Revision the Node
+// serves already, as a key rotation or another Rollout sends, activates
+// nothing: it renews the signed objects beside the Revision and starts the
+// Rollout's counts (internal/gateway/rollout). State returns the Revisions
+// a Hello and a Heartbeat report.
+//
+// lkg/ holds the signed objects beside each Revision, and only the
+// promoted digest becomes Last-Known-Good: once the active Revision is the
+// one the newest promotion names (Promote), whichever came first. A
+// Revision read from lkg/ boots only when its signatures verify
+// (RZ-CFG-033). lkg_boot also ends when Ruralz Control answers on the
+// Control Stream (SourceAnswered). Every hour (target) the Node hashes its
+// active form in memory and the forms lkg/ names, reports each digest that
+// no longer matches (Control.Mismatch), writes a damaged file of the active
+// Revision again from memory, and never writes a form damaged in memory,
+// which the Snapshot that reconciles it replaces.
+//
 // # Last-Known-Good
 //
 // Only the lock holder writes lkg/ (internal/gateway/lkg). A failed write
@@ -100,7 +127,8 @@
 // a running activation, its candidate write included, then holds every
 // later one. Stop, the Drain's StopSource, stops the source: nothing
 // activates afterwards, the pending Revision is dropped and an activation
-// still before its swap is abandoned.
+// still before its swap is abandoned. In Control mode the source sends its
+// last Heartbeat and closes its stream first, within a second.
 //
 // # Watchdog
 //

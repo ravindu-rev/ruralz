@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,6 +22,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
 )
 
 // Tests for the root: the command table against the CLI command registry
@@ -34,6 +39,10 @@ const referenceDoc = "../../docs/reference/01-cli-and-api-surface.md"
 
 // packDoc is the foundation pack, read in place.
 const packDoc = "../../docs/_meta/foundation-pack.md"
+
+// roadmapDoc holds the milestones not yet exited, the one in progress
+// first.
+const roadmapDoc = "../../docs/roadmap/01-roadmap-and-milestones.md"
 
 // testVersion is the CLI build version of the tests.
 const testVersion = "0.4.0"
@@ -87,18 +96,48 @@ func TestRegistryIsValid(t *testing.T) {
 	}
 }
 
-// m1Paths are the runnable commands of milestone M1.
-func m1Paths() [][]string {
+// runnablePaths are the runnable commands: the rows of the reference's
+// command table that carry no Planned tag of their own, and the commands
+// of the milestone in progress this build already runs, whose rows keep
+// their tag until the milestone exits.
+func runnablePaths() [][]string {
 	return [][]string{
+		{"bundle", "audit"},
 		{"bundle", "build"},
 		{"bundle", "diff"},
+		{"bundle", "export"},
+		{"bundle", "import"},
+		{"bundle", "push"},
 		{"bundle", "render"},
 		{"bundle", "validate"},
 		{"completion"},
+		{"control", "backup"},
+		{"control", "confirm"},
+		{"control", "finalize"},
+		{"control", "join"},
+		{"control", "restore"},
+		{"control", "serve"},
 		{"dev", "run"},
 		{"dev", "tap"},
 		{"node", "drain"},
 		{"node", "dump"},
+		{"node", "list"},
+		{"node", "revoke"},
+		{"node", "token"},
+		{"plugin", "build"},
+		{"plugin", "init"},
+		{"plugin", "inspect"},
+		{"plugin", "push"},
+		{"plugin", "test"},
+		{"rollout", "approve"},
+		{"rollout", "pause"},
+		{"rollout", "reject"},
+		{"rollout", "resume"},
+		{"rollout", "rollback"},
+		{"rollout", "start"},
+		{"rollout", "status"},
+		{"test", "run"},
+		{"trust", "sign"},
 		{"version"},
 	}
 }
@@ -112,9 +151,11 @@ func specIndex(specs []command.Spec) map[string]command.Spec {
 	return out
 }
 
-// TestRegistryRunsTheM1Commands pins the runnable commands: exactly the
-// Planned (M1) rows of the reference's command table.
-func TestRegistryRunsTheM1Commands(t *testing.T) {
+// TestRegistryRunsTheReleasedCommands pins the runnable commands: exactly
+// the rows of the reference's command table that carry no Planned tag of
+// their own, and the commands of the milestone in progress already built
+// (runnablePaths).
+func TestRegistryRunsTheReleasedCommands(t *testing.T) {
 	var got [][]string
 	for _, s := range Registry(testOptions()) {
 		if s.New != nil {
@@ -122,51 +163,217 @@ func TestRegistryRunsTheM1Commands(t *testing.T) {
 		}
 	}
 	slices.SortFunc(got, slices.Compare)
-	if want := m1Paths(); !slices.EqualFunc(got, want, slices.Equal) {
+	if want := runnablePaths(); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("runnable commands = %q, want %q", got, want)
 	}
 }
 
-// referenceRow is one row of the reference's command table.
-type referenceRow struct {
-	command   string // "ruralz bundle export openapi"
-	purpose   string // backticks removed
-	milestone string // the first Planned (Mx) of the Planned column
+// status is the Planned cell of a command row. An empty cell is a command
+// the release runs; a cell that opens with Planned (Mn) is a command not
+// built yet, recognized as Planned at Mn; a cell of later parts only, each
+// "<part> Planned (Mn)", is a command the release runs whose parts are
+// planned. Parts after the first follow "; ", as in "Planned (M2);
+// TypeScript Planned (M3)" or "Revision sources Planned (M2)".
+type status struct {
+	runs      bool   // the cell carries no Planned tag of the command's own
+	milestone string // "M2" of the command's own Planned (M2); empty when it runs
 }
 
-// referenceRows parses the "### Command table" section of the reference.
-func referenceRows(t *testing.T) []referenceRow {
+// parseStatus reads the Planned cell of a command row.
+func parseStatus(cell string) (status, error) {
+	cell = strings.TrimSpace(cell)
+	st := status{runs: true}
+	if cell == "" {
+		return st, nil
+	}
+	own := regexp.MustCompile(`^Planned \((M[0-9])\)$`)
+	part := regexp.MustCompile(`^\S.* Planned \(M[0-9]\)$`)
+	for i, p := range strings.Split(cell, "; ") {
+		if m := own.FindStringSubmatch(p); m != nil && i == 0 {
+			st = status{milestone: m[1]}
+			continue
+		}
+		if !part.MatchString(p) || strings.Count(p, "Planned (") != 1 {
+			return status{}, fmt.Errorf("the Planned cell %q is neither empty, Planned (Mn) nor later parts each tagged Planned (Mn)", cell)
+		}
+	}
+	return st, nil
+}
+
+// checkStatus checks the registered command s against the status of its
+// row: a row without a Planned tag of its own runs it, and a Planned (Mn)
+// tag leaves it Planned at Mn.
+//
+// current is the milestone in progress: a command of that milestone may
+// already run, since its row keeps the Planned tag until the milestone
+// exits, while a command of a later milestone never runs.
+func checkStatus(st status, s command.Spec, current string) error {
+	switch {
+	case st.runs:
+		if s.New == nil {
+			return errors.New("does not run, but its row carries no Planned tag of its own")
+		}
+	case s.New != nil && st.milestone == current:
+	case s.New != nil:
+		return fmt.Errorf("runs, but its row is Planned (%s), after %s, the milestone in progress", st.milestone, current)
+	case s.Planned != st.milestone:
+		return fmt.Errorf("is Planned (%s), but its row is Planned (%s)", s.Planned, st.milestone)
+	}
+	return nil
+}
+
+// milestoneInProgress returns the roadmap's milestone in progress: "Mn" of
+// its first "## Mn " heading, or "" when it holds none.
+func milestoneInProgress(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(referenceDoc)
+	data, err := os.ReadFile(roadmapDoc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, ok := strings.Cut(string(data), "### Command table\n")
-	if !ok {
-		t.Fatal("the reference has no Command table section")
+	if m := regexp.MustCompile(`(?m)^## (M[0-9]+) `).FindSubmatch(data); m != nil {
+		return string(m[1])
 	}
-	section, _, _ = strings.Cut(section, "\n### ")
-	planned := regexp.MustCompile(`Planned \((M\d)\)`)
-	var rows []referenceRow
+	return ""
+}
+
+// commandRow is one row of a command table: the reference's command table
+// or the CLI command registry of the foundation pack.
+type commandRow struct {
+	command string // "ruralz bundle export openapi"
+	purpose string // backticks removed
+	status  status // the last cell
+}
+
+// commandRows parses the command table in section: its lines of exactly
+// columns cells whose first cell is a ruralz command. doc names the
+// document in failures.
+func commandRows(t *testing.T, doc, section string, columns int) []commandRow {
+	t.Helper()
+	var rows []commandRow
 	for _, line := range strings.Split(section, "\n") {
 		cells := strings.Split(strings.Trim(line, "|"), "|")
-		if len(cells) != 4 || !strings.HasPrefix(strings.TrimSpace(cells[0]), "`ruralz ") {
+		cmd := strings.Trim(strings.TrimSpace(cells[0]), "`")
+		if len(cells) != columns || !strings.HasPrefix(cmd, Program+" ") {
 			continue
 		}
-		m := planned.FindStringSubmatch(cells[3])
-		if m == nil {
-			t.Fatalf("row %q has no milestone", line)
+		st, err := parseStatus(cells[columns-1])
+		if err != nil {
+			t.Fatalf("%s: row %q: %v", doc, line, err)
 		}
-		rows = append(rows, referenceRow{
-			command:   strings.Trim(strings.TrimSpace(cells[0]), "`"),
-			purpose:   strings.ReplaceAll(strings.TrimSpace(cells[1]), "`", ""),
-			milestone: m[1],
+		rows = append(rows, commandRow{
+			command: cmd,
+			purpose: strings.ReplaceAll(strings.TrimSpace(cells[1]), "`", ""),
+			status:  st,
 		})
 	}
 	if len(rows) < 30 {
-		t.Fatalf("parsed %d rows of the command table", len(rows))
+		t.Fatalf("%s: parsed %d rows of the command table", doc, len(rows))
 	}
 	return rows
+}
+
+// docSection returns the text of the document doc after its heading line,
+// up to next, the start of the following heading.
+func docSection(t *testing.T, doc, heading, next string) string {
+	t.Helper()
+	data, err := os.ReadFile(doc) //nolint:gosec // G304: a fixed document of the repository.
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(data), heading+"\n")
+	if !ok {
+		t.Fatalf("%s has no %q section", doc, heading)
+	}
+	section, _, _ = strings.Cut(section, next)
+	return section
+}
+
+// referenceRows parses the "### Command table" section of the reference.
+func referenceRows(t *testing.T) []commandRow {
+	t.Helper()
+	return commandRows(t, referenceDoc, docSection(t, referenceDoc, "### Command table", "\n### "), 4)
+}
+
+// packRows parses the "## 9. CLI command registry" section of the
+// foundation pack.
+func packRows(t *testing.T) []commandRow {
+	t.Helper()
+	return commandRows(t, packDoc, docSection(t, packDoc, "## 9. CLI command registry", "\n## "), 3)
+}
+
+// TestParseStatus reads the Planned cells of command rows: empty, a
+// Planned (Mn) tag of the command's own, alone or before tagged later
+// parts, or tagged later parts only; anything else fails.
+func TestParseStatus(t *testing.T) {
+	runs := status{runs: true}
+	tests := []struct {
+		name string
+		cell string
+		want status
+		err  bool
+	}{
+		{name: "an empty cell", cell: "", want: runs},
+		{name: "a cell of spaces", cell: "  ", want: runs},
+		{name: "a Planned tag", cell: " Planned (M2) ", want: status{milestone: "M2"}},
+		{name: "a Planned tag before later parts", cell: "Planned (M2); TypeScript Planned (M3); C# Planned (M4)", want: status{milestone: "M2"}},
+		{name: "a Planned tag of an exited milestone", cell: "Planned (M1)", want: status{milestone: "M1"}},
+		{name: "a later part of a command that runs", cell: "Revision sources Planned (M2)", want: runs},
+		{name: "later parts of a command that runs", cell: "Revision sources Planned (M2); OCI sources Planned (M3)", want: runs},
+		{name: "a word", cell: "Shipped", err: true},
+		{name: "a release", cell: "0.1.0", err: true},
+		{name: "a release before later parts", cell: "0.1.0; Revision sources Planned (M2)", err: true},
+		{name: "a bare milestone", cell: "M1", err: true},
+		{name: "a part without a tag", cell: "Revision sources", err: true},
+		{name: "a Planned tag run into later text", cell: "Planned (M2) HTTP", err: true},
+		{name: "a later part without a tag", cell: "Planned (M2); TypeScript", err: true},
+		{name: "a second tag of the command's own", cell: "Planned (M2); Planned (M3)", err: true},
+		{name: "a tag of the command's own after a part", cell: "Revision sources Planned (M2); Planned (M3)", err: true},
+		{name: "a part of two tags", cell: "Planned (M2) Planned (M3)", err: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseStatus(tc.cell)
+			if (err != nil) != tc.err || got != tc.want {
+				t.Errorf("parseStatus(%q) = %+v, %v; want %+v, error %v", tc.cell, got, err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
+// TestCheckStatus: a row without a Planned tag of its own needs a runnable
+// command, and a Planned (Mn) row a command Planned at Mn, whichever
+// milestone Mn is.
+func TestCheckStatus(t *testing.T) {
+	runs := command.Spec{Path: []string{"bundle", "build"}, New: func() command.Command { return nil }}
+	plannedM2 := command.Spec{Path: []string{"bundle", "push"}, Planned: "M2"}
+	tests := []struct {
+		name string
+		st   status
+		spec command.Spec
+		want string // a substring of the error; empty for none
+	}{
+		{name: "an untagged row whose command runs", st: status{runs: true}, spec: runs},
+		{name: "an untagged row whose command is Planned", st: status{runs: true}, spec: plannedM2, want: "does not run, but its row carries no Planned tag of its own"},
+		{name: "a Planned row whose command is Planned at its milestone", st: status{milestone: "M2"}, spec: plannedM2},
+		{name: "a row of the milestone in progress whose command already runs", st: status{milestone: "M2"}, spec: runs},
+		{name: "a row of a later milestone whose command runs", st: status{milestone: "M3"}, spec: runs, want: "runs, but its row is Planned (M3), after M2, the milestone in progress"},
+		{name: "a Planned (M1) row whose command runs", st: status{milestone: "M1"}, spec: runs, want: "runs, but its row is Planned (M1), after M2, the milestone in progress"},
+		{name: "a Planned row whose command is Planned at another milestone", st: status{milestone: "M3"}, spec: plannedM2, want: "is Planned (M2), but its row is Planned (M3)"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkStatus(tc.st, tc.spec, "M2")
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("checkStatus() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("checkStatus() = %v, want an error containing %q", err, tc.want)
+			}
+		})
+	}
 }
 
 // specPath returns the table path of a reference command: its noun and
@@ -181,12 +388,13 @@ func specPath(command string) string {
 
 // TestRegistryMatchesReference checks every row of the reference's command
 // table against the table: the command is registered, runnable exactly
-// when the row is Planned (M1), else Planned with the row's milestone, and
-// a command that one row describes alone has the row's purpose as its
-// summary.
+// when the row's Planned cell carries no tag of the command's own, else
+// Planned at the milestone of that Planned (Mn) tag, and a command that
+// one row describes alone has the row's purpose as its summary.
 func TestRegistryMatchesReference(t *testing.T) {
 	specs := specIndex(Registry(testOptions()))
 	rows := referenceRows(t)
+	current := milestoneInProgress(t)
 	perPath := map[string]int{}
 	for _, r := range rows {
 		perPath[specPath(r.command)]++
@@ -198,11 +406,8 @@ func TestRegistryMatchesReference(t *testing.T) {
 			t.Errorf("%s is not registered", r.command)
 			continue
 		}
-		switch {
-		case r.milestone == "M1" && s.New == nil:
-			t.Errorf("%s is Planned (M1) but not runnable", r.command)
-		case r.milestone != "M1" && s.Planned != r.milestone:
-			t.Errorf("%s: Planned %q, want %q", r.command, s.Planned, r.milestone)
+		if err := checkStatus(r.status, s, current); err != nil {
+			t.Errorf("%s %v", r.command, err)
 		}
 		if perPath[p] == 1 && s.Summary != r.purpose {
 			t.Errorf("%s: summary %q, want the reference's purpose %q", r.command, s.Summary, r.purpose)
@@ -212,41 +417,31 @@ func TestRegistryMatchesReference(t *testing.T) {
 		if s.IsNoun() {
 			continue
 		}
-		if !slices.ContainsFunc(rows, func(r referenceRow) bool { return specPath(r.command) == name }) {
+		if !slices.ContainsFunc(rows, func(r commandRow) bool { return specPath(r.command) == name }) {
 			t.Errorf("ruralz %s is registered but the reference's command table lacks it", name)
 		}
 	}
 }
 
 // TestRegistryCoversThePack checks that the table holds every command of
-// the CLI command registry (foundation pack section 9) and only its nouns.
+// the CLI command registry (foundation pack section 9), runnable exactly
+// when the row's Planned cell carries no tag of the command's own, else
+// Planned at the milestone of that Planned (Mn) tag, and only the
+// registry's nouns.
 func TestRegistryCoversThePack(t *testing.T) {
-	data, err := os.ReadFile(packDoc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, section, ok := strings.Cut(string(data), "## 9. CLI command registry\n")
-	if !ok {
-		t.Fatal("the foundation pack has no CLI command registry")
-	}
-	section, _, _ = strings.Cut(section, "\n## ")
 	specs := specIndex(Registry(testOptions()))
-	n := 0
-	for _, line := range strings.Split(section, "\n") {
-		cells := strings.Split(strings.Trim(line, "|"), "|")
-		cmd := strings.Trim(strings.TrimSpace(cells[0]), "`")
-		if len(cells) != 3 || !strings.HasPrefix(cmd, Program+" ") {
+	current := milestoneInProgress(t)
+	for _, r := range packRows(t) {
+		s, ok := specs[specPath(r.command)]
+		if !ok {
+			t.Errorf("%s of the CLI command registry is not registered", r.command)
 			continue
 		}
-		n++
-		if _, ok := specs[specPath(cmd)]; !ok {
-			t.Errorf("%s of the CLI command registry is not registered", cmd)
+		if err := checkStatus(r.status, s, current); err != nil {
+			t.Errorf("%s of the CLI command registry %v", r.command, err)
 		}
 	}
-	if n < 30 {
-		t.Fatalf("parsed %d commands of the CLI command registry", n)
-	}
-	nouns := []string{"bundle", "rollout", "plugin", "ai", "dev", "node", "control", "test"}
+	nouns := []string{"bundle", "rollout", "plugin", "ai", "dev", "node", "control", "test", "trust"}
 	for name := range specs {
 		word, _, two := strings.Cut(name, " ")
 		if two && !slices.Contains(nouns, word) {
@@ -268,10 +463,10 @@ func TestGoldenHelp(t *testing.T) {
 		forms [][]string
 	}
 	cases := []form{{"root", [][]string{{"--help"}, {"-h"}, {"help"}}}}
-	for _, noun := range []string{"bundle", "dev", "node"} {
+	for _, noun := range []string{"bundle", "control", "dev", "node", "plugin", "rollout", "trust"} {
 		cases = append(cases, form{noun, [][]string{{noun, "--help"}, {"help", noun}}})
 	}
-	for _, p := range m1Paths() {
+	for _, p := range runnablePaths() {
 		cases = append(cases, form{strings.Join(p, "-"), [][]string{
 			append(slices.Clone(p), "--help"),
 			append([]string{"help"}, p...),
@@ -326,7 +521,7 @@ func TestPlannedCommands(t *testing.T) {
 			t.Errorf("the root help lists the Planned %s", s.Name())
 		}
 	}
-	for noun, m := range map[string]string{"test": "M2", "rollout": "M2", "plugin": "M2", "ai": "M3", "control": "M2"} {
+	for noun, m := range map[string]string{"ai": "M3"} {
 		r := execute(t, o, "linux", noun)
 		want := "ruralz " + noun + " is Planned (" + m + ") and not in this build\n"
 		if r.code != ExitNoResult || r.stderr != want {
@@ -335,8 +530,9 @@ func TestPlannedCommands(t *testing.T) {
 	}
 }
 
-// TestPlatformGates: dev run is not planned on Windows, node drain on
-// macOS and Windows, each exiting 2 with the reason; the others run there.
+// TestPlatformGates: dev run, control serve, control join and control
+// restore are not planned on Windows, node drain on macOS and Windows, each
+// exiting 2 with the reason; the others run there.
 func TestPlatformGates(t *testing.T) {
 	o := testOptions()
 	cases := []struct {
@@ -347,6 +543,9 @@ func TestPlatformGates(t *testing.T) {
 		{"windows", []string{"dev", "run"}, "ruralz dev run is not planned on windows: there is no ruralzd build; use WSL\n"},
 		{"darwin", []string{"node", "drain"}, "ruralz node drain is not planned on darwin: it needs /proc/locks\n"},
 		{"windows", []string{"node", "drain"}, "ruralz node drain is not planned on windows: there is no ruralzd and no SIGTERM\n"},
+		{"windows", []string{"control", "serve"}, "ruralz control serve is not planned on windows: there is no ruralz-control build\n"},
+		{"windows", []string{"control", "join"}, "ruralz control join is not planned on windows: there is no ruralz-control build\n"},
+		{"windows", []string{"control", "restore"}, "ruralz control restore is not planned on windows: there is no ruralz-control build\n"},
 	}
 	for _, c := range cases {
 		r := execute(t, o, c.goos, c.args...)
@@ -357,30 +556,51 @@ func TestPlatformGates(t *testing.T) {
 	if r := execute(t, o, "windows", "version"); r.code != ExitOK {
 		t.Errorf("version on windows = exit %d, stderr %q", r.code, r.stderr)
 	}
+	if r := execute(t, o, "windows", "control", "backup"); r.code != ExitNoResult || !strings.Contains(r.stderr, "--output-file is required") {
+		t.Errorf("control backup on windows = exit %d, stderr %q", r.code, r.stderr)
+	}
 	if r := execute(t, o, "windows", "dev", "run", "--help"); r.code != ExitOK || !strings.HasPrefix(r.stdout, "Usage: ruralz dev run") {
 		t.Errorf("dev run --help on windows = exit %d, %q", r.code, r.stdout)
 	}
 }
 
+// servedLevel returns the schema level of ruralz/v1alpha1 the embedded
+// schema serves, its maximum x-ruralz-since.
+func servedLevel(t *testing.T) int {
+	t.Helper()
+	set, err := schemaidx.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, ok := set.Index("ruralz/v1alpha1")
+	if !ok {
+		t.Fatal("the embedded schemas serve no ruralz/v1alpha1")
+	}
+	return idx.Level()
+}
+
 // TestVersionText checks the text form: aligned lines, the Version option
-// replacing the build version, and the schema levels as
-// <apiVersion>=<level>.
+// replacing the build version, the schema levels as <apiVersion>=<level>:
+// level 1, which the fields added since 0.1.0's level 0 carry, and the
+// contracts of the release.
 func TestVersionText(t *testing.T) {
 	r := execute(t, testOptions(), "linux", "version")
 	bi := buildinfo.Get()
-	want := "version:      " + testVersion + "\n" +
-		"commit:       " + bi.Commit + "\n" +
-		"flavor:       " + bi.Flavor + "\n" +
-		"apiVersions:  ruralz/v1alpha1\n" +
-		"schemaLevels: ruralz/v1alpha1=0\n"
+	want := "version:       " + testVersion + "\n" +
+		"commit:        " + bi.Commit + "\n" +
+		"flavor:        " + bi.Flavor + "\n" +
+		"apiVersions:   ruralz/v1alpha1\n" +
+		fmt.Sprintf("schemaLevels:  ruralz/v1alpha1=%d\n", servedLevel(t)) +
+		"pluginAbi:     ruralz.plugin.v1\n" +
+		"controlStream: ruralz.control.v1\n"
 	if r.code != ExitOK || r.stdout != want || r.stderr != "" {
 		t.Fatalf("version = exit %d\n%s\nstderr %q\nwant\n%s", r.code, r.stdout, r.stderr, want)
 	}
 }
 
 // TestVersionJSON checks the JSON form: version, commit, flavor,
-// apiVersions and schemaLevels in that order, and no pluginAbi or
-// controlStream, which this build does not serve.
+// apiVersions, schemaLevels, pluginAbi and controlStream in that order, the
+// last two the protobuf packages of the contracts.
 func TestVersionJSON(t *testing.T) {
 	r := execute(t, testOptions(), "linux", "version", "--output", "json")
 	if r.code != ExitOK || r.stderr != "" {
@@ -394,15 +614,16 @@ func TestVersionJSON(t *testing.T) {
 		t.Errorf("version = %s, apiVersions = %s", got["version"], got["apiVersions"])
 	}
 	var levels map[string]int
-	if err := json.Unmarshal(got["schemaLevels"], &levels); err != nil || len(levels) != 1 || levels["ruralz/v1alpha1"] != 0 {
-		t.Errorf("schemaLevels = %s, %v; want {\"ruralz/v1alpha1\": 0}", got["schemaLevels"], err)
+	if want := servedLevel(t); json.Unmarshal(got["schemaLevels"], &levels) != nil || len(levels) != 1 || levels["ruralz/v1alpha1"] != want {
+		t.Errorf("schemaLevels = %s; want {\"ruralz/v1alpha1\": %d}", got["schemaLevels"], want)
 	}
-	for _, absent := range []string{"pluginAbi", "controlStream"} {
-		if _, ok := got[absent]; ok {
-			t.Errorf("%s is printed, but this build serves no such contract", absent)
-		}
+	if want := `"` + string(pluginv1.File_ruralz_plugin_v1_abi_proto.Package()) + `"`; string(got["pluginAbi"]) != want {
+		t.Errorf("pluginAbi = %s, want %s", got["pluginAbi"], want)
 	}
-	order := []string{`"version"`, `"commit"`, `"flavor"`, `"apiVersions"`, `"schemaLevels"`}
+	if want := `"` + string(controlv1.File_ruralz_control_v1_control_stream_proto.Package()) + `"`; string(got["controlStream"]) != want {
+		t.Errorf("controlStream = %s, want %s", got["controlStream"], want)
+	}
+	order := []string{`"version"`, `"commit"`, `"flavor"`, `"apiVersions"`, `"schemaLevels"`, `"pluginAbi"`, `"controlStream"`}
 	last := -1
 	for _, k := range order {
 		i := strings.Index(r.stdout, k)
@@ -424,7 +645,7 @@ func TestVersionUsage(t *testing.T) {
 }
 
 // TestCompletionCoversRegistry: the script of each shell holds every noun,
-// verb and flag of the runnable commands, and no Planned noun.
+// verb and flag of the runnable commands, and no verb of a Planned noun.
 func TestCompletionCoversRegistry(t *testing.T) {
 	o := testOptions()
 	specs := Registry(o)
@@ -448,9 +669,9 @@ func TestCompletionCoversRegistry(t *testing.T) {
 				}
 			}
 		}
-		for _, planned := range []string{"rollout", "plugin", "control"} {
+		for _, planned := range []string{"cost", "models"} {
 			if strings.Contains(r.stdout, planned) {
-				t.Errorf("%s script completes the Planned noun %s", sh, planned)
+				t.Errorf("%s script completes the Planned ruralz ai %s", sh, planned)
 			}
 		}
 	}

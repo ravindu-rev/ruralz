@@ -1,0 +1,20 @@
+Usage: ruralz node token [FLAGS]
+
+One-time Enrollment token.
+
+Mints an Enrollment token that admits one Node into the Cluster, once and
+for a limited time, through POST /api/v1/enrollment-tokens, a
+security-admin action. The token pins the certificate authority and the
+trust root of Ruralz Control for the Node's first connection. It is a
+secret, shown once: a Node reads it from the file that
+RURALZ_ENROLLMENT_TOKEN_FILE names, which --output-file writes for its
+owner alone. It never belongs in a Bundle.
+
+Flags:
+  --ca-file PATH      Extra trust anchors for the REST API
+  --cluster NAME      The Cluster the Node joins (required)
+  --control URL       The REST API base, such as https://control.example:8090 (required)
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)
+  --output-file PATH  Write the token to PATH, for its owner alone, instead of standard output
+  --token-file PATH   The API token (required)

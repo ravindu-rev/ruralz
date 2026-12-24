@@ -6,10 +6,8 @@
 package dev
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
-	debugbuildinfo "debug/buildinfo"
 	"fmt"
 	"io"
 	"math"
@@ -26,6 +24,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
@@ -72,112 +71,11 @@ func runTests(m *testing.M) int {
 	return m.Run()
 }
 
-// binaryVersion returns the build version the linker set in the Go
-// binary at path (internal/buildinfo's version), DefaultVersion when the
-// build information names none.
-func binaryVersion(t *testing.T, path string) string {
-	t.Helper()
-	info, err := debugbuildinfo.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const marker = "/internal/buildinfo.version="
-	for _, s := range info.Settings {
-		if s.Key != "-ldflags" {
-			continue
-		}
-		for _, f := range strings.Fields(s.Value) {
-			if _, v, ok := strings.Cut(f, marker); ok {
-				return v
-			}
-		}
-	}
-	return binaries.DefaultVersion
-}
-
-// nodeClock drives the child's clock over its command socket; the
-// launcher closes the test's copy of the child's end once the child holds
-// it, so the socket ends when the child exits.
-type nodeClock struct {
-	conn net.Conn
-	r    *bufio.Reader
-	gone bool
-	// started is set once the start's answer was read, before the first
-	// advance's.
-	started bool
-}
-
-// commandSocket returns a connected stream socket pair: the test's end,
-// and the child's, which the launcher passes as file descriptor 3. The
-// test's end carries the start command first, at the real time of the
-// call, which the child reads before its first reading.
-func commandSocket(t *testing.T) (*nodeClock, *os.File) {
-	t.Helper()
-	syscall.ForkLock.RLock()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	if err == nil {
-		syscall.CloseOnExec(fds[0])
-		syscall.CloseOnExec(fds[1])
-	}
-	syscall.ForkLock.RUnlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := os.NewFile(uintptr(fds[0]), "clock-test")
-	conn, err := net.FileConn(f)
-	_ = f.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	child := os.NewFile(uintptr(fds[1]), "clock-child")
-	t.Cleanup(func() { _ = conn.Close(); _ = child.Close() })
-	if _, err := io.WriteString(conn, clock.CommandStart+" "+time.Now().UTC().Format(clock.CommandTimeLayout)+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	return &nodeClock{conn: conn, r: bufio.NewReaderSize(conn, clock.MaxCommandBytes)}, child
-}
-
-// advance moves the child's clock by d and waits for its answer, under a
-// real-time deadline, and reports whether the child answered, the proof
-// that its clock moved; a child that has exited answers nothing, which ends
-// the clock for good.
-func (c *nodeClock) advance(t *testing.T, d time.Duration) bool {
-	t.Helper()
-	if c.gone {
-		return false
-	}
-	_ = c.conn.SetDeadline(time.Now().Add(30 * time.Second))
-	if _, err := io.WriteString(c.conn, clock.CommandAdvance+" "+d.String()+"\n"); err != nil {
-		c.gone = true
-		return false
-	}
-	if !c.started {
-		line, err := c.r.ReadString('\n')
-		if err != nil {
-			c.gone = true
-			return false
-		}
-		if strings.HasPrefix(line, clock.AnswerError) {
-			t.Fatalf("the child's clock refused its start: %s", line)
-		}
-		c.started = true
-	}
-	line, err := c.r.ReadString('\n')
-	if err != nil {
-		c.gone = true
-		return false
-	}
-	if strings.HasPrefix(line, clock.AnswerError) {
-		t.Fatalf("the child's clock refused advance %v: %s", d, line)
-	}
-	return true
-}
-
 // devRun is one ruralz dev run with the real ruralzd.
 type devRun struct {
 	t     *testing.T
 	clk   *clocktest.Fake
-	node  *nodeClock
+	node  *launchtest.NodeClock
 	inv   *invocation
 	sigs  chan (chan<- os.Signal)
 	tmp   string
@@ -194,10 +92,10 @@ func startDevRun(t *testing.T, mutate func(*Options), args ...string) *devRun {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	clk := clocktest.New(epoch())
-	node, child := commandSocket(t)
+	node, child := launchtest.CommandSocket(t)
 	d := &devRun{t: t, clk: clk, node: node, tmp: tmp, sigs: make(chan (chan<- os.Signal), 1)}
 	o := testOptions(clk)
-	o.Version = binaryVersion(t, builtRuralzd.Ruralzd)
+	o.Version = launchtest.BinaryVersion(t, builtRuralzd.Ruralzd)
 	o.Launch.ExtraFiles = []*os.File{child}
 	o.Notify = func(c chan<- os.Signal, _ ...os.Signal) { d.sigs <- c }
 	o.StopNotify = func(chan<- os.Signal) {}
@@ -213,7 +111,7 @@ func startDevRun(t *testing.T, mutate func(*Options), args ...string) *devRun {
 	return d
 }
 
-// step is how far one drive step moves both clocks.
+// step is how far one step of drive and expire moves both clocks.
 const step = 100 * time.Millisecond
 
 // The Drain of ruralzd (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md
@@ -222,14 +120,33 @@ const (
 	// oneSignalDeadline is the Drain deadline of one SIGTERM, counted from
 	// it: the 5 s accept window, then 20 s from the stop of accepting.
 	oneSignalDeadline = 25 * time.Second
-	// jumpRecord is the message of the record ruralzd logs once a second
-	// stop signal has jumped its Drain to its deadline.
-	jumpRecord = "drain jumped to its deadline"
+	// drainRecord is the message of the record ruralzd logs as its Drain
+	// starts, and jumpRecord of the one it logs once a second stop signal
+	// has jumped the Drain to its deadline.
+	drainRecord = "drain started"
+	jumpRecord  = "drain jumped to its deadline"
 )
 
-// drive advances the CLI's clock and the child's in steps until cond
-// holds, under a real-time deadline.
+// drive walks the CLI's clock and the child's with real time until cond
+// holds, under a real-time deadline. It never walks faster: what the CLI
+// waits for meanwhile, such as an activation, has the time the ready
+// timeout gives it.
 func (d *devRun) drive(what string, cond func() bool) {
+	d.t.Helper()
+	d.advanceEvery(step, what, cond)
+}
+
+// expire moves both clocks 50 times faster than real time until cond
+// holds, for a timeout of the CLI that has to pass: how far the child came
+// by then changes nothing.
+func (d *devRun) expire(what string, cond func() bool) {
+	d.t.Helper()
+	d.advanceEvery(step/50, what, cond)
+}
+
+// advanceEvery moves both clocks by step, then waits every of real time,
+// until cond holds, under a real-time deadline.
+func (d *devRun) advanceEvery(every time.Duration, what string, cond func() bool) {
 	d.t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for !cond() {
@@ -237,8 +154,8 @@ func (d *devRun) drive(what string, cond func() bool) {
 			d.t.Fatalf("timed out waiting for %s\n--- stdout ---\n%s\n--- stderr ---\n%s", what, d.inv.stdout, d.inv.stderr)
 		}
 		d.clk.Advance(step)
-		d.node.advance(d.t, step)
-		time.Sleep(2 * time.Millisecond)
+		d.node.Advance(d.t, step)
+		time.Sleep(every)
 	}
 }
 
@@ -267,7 +184,7 @@ func (d *devRun) driveNodeBelow(what string, limit time.Duration, cond func() bo
 			d.t.Fatalf("timed out waiting for %s, the child's clock moved %v\n--- stdout ---\n%s\n--- stderr ---\n%s",
 				what, moved, d.inv.stdout, d.inv.stderr)
 		}
-		if moved+time.Second < limit && d.node.advance(d.t, time.Second) {
+		if moved+time.Second < limit && d.node.Advance(d.t, time.Second) {
 			moved += time.Second
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -297,10 +214,9 @@ func (d *devRun) awaitLog(what, text string) {
 
 // waitServing waits in real time, moving neither clock, until the child
 // logs its first Revision active and a listener serving, in the JSON or
-// the short form. Its start is real work, and drive moves the command's
-// clock 50 times faster than real time, so driving meanwhile could run the
-// command's ready timeout out on the test clock before a slow start
-// answered, as on a loaded CI runner.
+// the short form. Its start is real work the command's ready timeout
+// bounds, so the clocks stand still until then, however long a loaded
+// machine takes.
 func (d *devRun) waitServing() {
 	d.t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
@@ -534,7 +450,8 @@ func TestRunRejectedReload(t *testing.T) {
 		"      port: 8080\n  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_UNSET_IN_TEST}}\n", 1)
 	writeFile(t, dir, "bundle.yaml", broken)
 	before := d.inv.stdout.String()
-	d.drive("the rejection", func() bool { return strings.Contains(d.inv.stdout.String(), "rejected, still serving ") })
+	d.drive("ruralzd to refuse the render", func() bool { return strings.Contains(d.inv.stderr.String(), "RZ-CFG-026") })
+	d.expire("the rejection", func() bool { return strings.Contains(d.inv.stdout.String(), "rejected, still serving ") })
 	if added := strings.TrimPrefix(d.inv.stdout.String(), before); added != "rejected, still serving "+r.revision+"\n" {
 		t.Errorf("after the broken edit: %q", added)
 	}
@@ -593,7 +510,7 @@ func TestRunReadyTimeout(t *testing.T) {
 	// clock past the timeout, which a slow machine would otherwise reach
 	// before the Node logs it.
 	waitFor(t, "the rejection", func() bool { return strings.Contains(d.inv.stderr.String(), "RZ-CFG-026") })
-	d.drive("the timeout", func() bool {
+	d.expire("the timeout", func() bool {
 		return strings.Contains(d.inv.stderr.String(), "ruralzd is not ready after 3s: ") || d.exited()
 	})
 	d.driveNode("the stop", d.exited)
@@ -645,8 +562,10 @@ func TestRunExitBound(t *testing.T) {
 func TestRunVersionMismatch(t *testing.T) {
 	src := writeFile(t, t.TempDir(), "bundle.yaml", devBundle(upstream(t), "one"))
 	d := startDevRun(t, func(o *Options) { o.Version = "9.9.9" }, src, "--ephemeral-ports")
-	d.drive("the refusal", d.exited)
-	want := "is version " + binaryVersion(t, builtRuralzd.Ruralzd) + ", but this ruralz is 9.9.9"
+	d.waitServing()
+	d.drive("the refusal", func() bool { return strings.Contains(d.inv.stderr.String(), drainRecord) })
+	d.driveNode("the stop", d.exited)
+	want := "is version " + launchtest.BinaryVersion(t, builtRuralzd.Ruralzd) + ", but this ruralz is 9.9.9"
 	if code := d.inv.wait(t); code != command.ExitNoResult || !strings.Contains(d.inv.stderr.String(), want) {
 		t.Errorf("dev run = exit %d\n%s", code, d.inv.stderr)
 	}
@@ -792,7 +711,7 @@ func TestTapRealNode(t *testing.T) {
 // before that advance is answered, as when the child exits then.
 func commandedChild(t *testing.T, exitAt time.Duration) (*devRun, *clock.Commanded) {
 	t.Helper()
-	node, child := commandSocket(t)
+	node, child := launchtest.CommandSocket(t)
 	raw, err := child.SyscallConn()
 	if err != nil {
 		t.Fatal(err)

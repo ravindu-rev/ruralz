@@ -10,16 +10,17 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"path"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fixtureCAVersion is the ca-certificates version of the fixture image.
-const fixtureCAVersion = "20230311+deb12u1"
+const fixtureCAVersion = "20250419~deb12u2"
 
 // fixtureCABundle is a CA bundle of two PEM certificates.
 func fixtureCABundle() []byte {
@@ -28,30 +29,31 @@ func fixtureCABundle() []byte {
 }
 
 // caSection is the CA bundle's section the image build appends to the
-// binary's THIRD_PARTY_LICENSES (deploy/container/Dockerfile).
-func caSection(version string) string {
+// entrypoint's THIRD_PARTY_LICENSES (deploy/container/Dockerfile).
+func caSection() string {
 	return "\n" + sectionRule + "\n" +
-		"ca-certificates " + version + " (Debian): /etc/ssl/certs/ca-certificates.crt\n" +
+		"ca-certificates " + fixtureCAVersion + " (Debian): /etc/ssl/certs/ca-certificates.crt\n" +
 		"License: MPL-2.0 (certificate data)\n" +
-		"Source: https://sources.debian.org/src/ca-certificates/" + version + "/\n" +
+		"Source: https://snapshot.debian.org/package/ca-certificates/" + fixtureCAVersion + "/\n" +
 		"MPL-2.0 Source Code Form: the Source address above.\n" +
 		strings.Repeat("-", 80) + "\n" +
 		"copyright:\n\nFormat: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
 }
 
 // layerEntry is one entry of a fixture image layer; Name has no leading
-// slash, and a directory's ends in one.
+// slash, and a directory's ends in one. A zero ModTime is the commit time.
 type layerEntry struct {
 	Name     string
 	Type     byte
 	Mode     int64
 	UID, GID int
+	ModTime  time.Time
 	Data     []byte
 }
 
-// imageSpec is what one fixture platform image holds; a mutation changes
-// it before it is written.
-type imageSpec struct {
+// platformFixture is what one fixture platform image holds; a mutation
+// changes it before it is written.
+type platformFixture struct {
 	Platform string
 	Entries  []layerEntry
 	Config   map[string]any
@@ -60,15 +62,23 @@ type imageSpec struct {
 }
 
 // configOf returns the config member of an image configuration.
-func (s *imageSpec) configOf() map[string]any { return s.Config["config"].(map[string]any) }
+func (s *platformFixture) configOf() map[string]any { return s.Config["config"].(map[string]any) }
 
-// fixtureImageSpec is the image the Dockerfile builds for platform from
-// the fixture's linux ruralzd binary and notices.
-func (fx *fixture) fixtureImageSpec(t *testing.T, platform string) *imageSpec {
+// imageSpecNamed returns the image of imageSpecs() named name.
+func imageSpecNamed(t *testing.T, name string) imageSpec {
+	t.Helper()
+	i := slices.IndexFunc(imageSpecs(), func(s imageSpec) bool { return s.Name == name })
+	if i < 0 {
+		t.Fatalf("no image %s", name)
+	}
+	return imageSpecs()[i]
+}
+
+// platformFixture is the platform image that the Dockerfile's final stage
+// of spec builds from the fixture's linux binaries and notices.
+func (fx *fixture) platformFixture(t *testing.T, spec imageSpec, platform string) *platformFixture {
 	t.Helper()
 	arch := strings.TrimPrefix(platform, "linux/")
-	notices := filepath.Join(fx.notices, "ruralzd_linux_"+arch)
-	tpl := append(readBack(t, filepath.Join(notices, thirdPartyMember)), caSection(fixtureCAVersion)...)
 	dir := func(name string) layerEntry { return layerEntry{Name: name, Type: tar.TypeDir, Mode: 0o755} }
 	file := func(name string, mode int64, data []byte) layerEntry {
 		return layerEntry{Name: name, Type: tar.TypeReg, Mode: mode, Data: data}
@@ -76,20 +86,34 @@ func (fx *fixture) fixtureImageSpec(t *testing.T, platform string) *imageSpec {
 	entries := []layerEntry{
 		dir("etc/"), dir("etc/ssl/"), dir("etc/ssl/certs/"),
 		file("etc/ssl/certs/ca-certificates.crt", 0o644, fixtureCABundle()),
-		dir("usr/"), dir("usr/local/"), dir("usr/local/bin/"),
-		file("usr/local/bin/ruralzd", 0o755, readBack(t, filepath.Join(fx.dist, "linux_"+arch, "ruralzd"))),
-		dir("usr/share/"), dir("usr/share/doc/"), dir("usr/share/doc/ruralzd/"),
-		file("usr/share/doc/ruralzd/LICENSE", 0o644, readBack(t, filepath.Join(fx.root, licenseMember))),
-		file("usr/share/doc/ruralzd/NOTICE", 0o644, readBack(t, filepath.Join(notices, noticeMember))),
-		file("usr/share/doc/ruralzd/THIRD_PARTY_LICENSES", 0o644, tpl),
-		dir("var/"), dir("var/lib/"),
-		{Name: "var/lib/ruralz/", Type: tar.TypeDir, Mode: 0o700, UID: imageUID, GID: imageUID},
+		dir("usr/"), dir("usr/local/"), dir("usr/local/bin/"), dir("usr/share/"), dir("usr/share/doc/"),
 	}
+	for i, binary := range spec.Binaries {
+		notices := filepath.Join(fx.notices, binary+"_linux_"+arch)
+		thirdParty := readBack(t, filepath.Join(notices, thirdPartyMember))
+		if i == 0 {
+			thirdParty = append(thirdParty, caSection()...)
+		}
+		doc := "usr/share/doc/" + binary + "/"
+		entries = append(entries,
+			file("usr/local/bin/"+binary, 0o755, readBack(t, filepath.Join(fx.dist, "linux_"+arch, binary))),
+			dir(doc),
+			file(doc+licenseMember, 0o644, readBack(t, filepath.Join(fx.root, licenseMember))),
+			file(doc+noticeMember, 0o644, readBack(t, filepath.Join(notices, noticeMember))),
+			file(doc+thirdPartyMember, 0o644, thirdParty))
+	}
+	entries = append(entries,
+		dir("var/"), dir("var/lib/"),
+		layerEntry{Name: "var/lib/ruralz/", Type: tar.TypeDir, Mode: 0o700, UID: imageUID, GID: imageUID})
 	labels := map[string]any{}
-	for k, v := range imageLabels(fx.version, fixtureCommit) {
+	for k, v := range imageLabels(spec, fx.version, fixtureCommit) {
 		labels[k] = v
 	}
-	return &imageSpec{
+	ports := map[string]any{}
+	for _, p := range spec.Ports {
+		ports[p] = map[string]any{}
+	}
+	return &platformFixture{
 		Platform: platform,
 		Entries:  entries,
 		Config: map[string]any{
@@ -98,8 +122,8 @@ func (fx *fixture) fixtureImageSpec(t *testing.T, platform string) *imageSpec {
 			"created":      "2026-10-01T12:30:45Z",
 			"config": map[string]any{
 				"User":         imageUser,
-				"ExposedPorts": map[string]any{"8080/tcp": map[string]any{}, "8443/tcp": map[string]any{}, "9901/tcp": map[string]any{}},
-				"Entrypoint":   []any{imageBinary},
+				"ExposedPorts": ports,
+				"Entrypoint":   []any{imageBinary(spec.Binaries[0])},
 				"Labels":       labels,
 			},
 		},
@@ -121,6 +145,9 @@ func layerTar(t *testing.T, entries []layerEntry) []byte {
 	tw := tar.NewWriter(&raw)
 	for _, e := range entries {
 		h := &tar.Header{Name: e.Name, Typeflag: e.Type, Mode: e.Mode, Uid: e.UID, Gid: e.GID, ModTime: fixtureTime(), Size: int64(len(e.Data))}
+		if !e.ModTime.IsZero() {
+			h.ModTime = e.ModTime
+		}
 		if e.Type != tar.TypeReg {
 			h.Size = 0
 		}
@@ -164,7 +191,7 @@ func mustJSON(t *testing.T, v any) []byte {
 // specs, as docker buildx --output type=oci,tar=false does, and returns
 // the index digest. extra adds descriptors to the index, such as an
 // attestation manifest.
-func writeImageLayout(t *testing.T, layout string, specs []*imageSpec, extra ...ociDescriptor) string {
+func writeImageLayout(t *testing.T, layout string, specs []*platformFixture, extra ...ociDescriptor) string {
 	t.Helper()
 	var manifests []map[string]any
 	for _, s := range specs {
@@ -204,21 +231,23 @@ func writeImageLayout(t *testing.T, layout string, specs []*imageSpec, extra ...
 	return idx.Digest
 }
 
-// writeImage writes the fixture's image layout into a fresh directory,
-// after mutate (when set) changed each platform's spec, and records it as
-// the fixture's image.
-func (fx *fixture) writeImage(t *testing.T, mutate func(*imageSpec)) string {
+// writeImages writes the layout of every fixture image into a fresh
+// directory, after mutate (when set) changed each platform's spec of the
+// image name, and records them as the fixture's images.
+func (fx *fixture) writeImages(t *testing.T, name string, mutate func(*platformFixture)) {
 	t.Helper()
-	var specs []*imageSpec
-	for _, p := range imagePlatforms() {
-		s := fx.fixtureImageSpec(t, p)
-		if mutate != nil {
-			mutate(s)
-		}
-		specs = append(specs, s)
-	}
 	fx.image = filepath.Join(t.TempDir(), "image")
-	return writeImageLayout(t, fx.image, specs)
+	for _, spec := range imageSpecs() {
+		var platforms []*platformFixture
+		for _, p := range imagePlatforms() {
+			s := fx.platformFixture(t, spec, p)
+			if mutate != nil && spec.Name == name {
+				mutate(s)
+			}
+			platforms = append(platforms, s)
+		}
+		writeImageLayout(t, fx.layout(spec.Name), platforms)
+	}
 }
 
 // fakeScan is a CycloneDX 1.7 scan of one platform image as Syft writes
@@ -257,12 +286,14 @@ func (fx *fixture) modulePurls() []string {
 }
 
 // writeScans writes a fake scan of each platform image the manifest
-// records into a fresh directory and returns it.
+// records into a fresh directory, one directory per image, and returns it.
 func (fx *fixture) writeScans(t *testing.T, m *manifest) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "scans")
-	for _, pm := range m.Images[0].Manifests {
-		writeFile(t, filepath.Join(dir, scanName(pm.Platform)), string(fakeScan(t, pm.Digest, fx.modulePurls())))
+	for i, spec := range imageSpecs() {
+		for _, pm := range m.Images[i].Manifests {
+			writeFile(t, filepath.Join(dir, spec.Name, scanName(pm.Platform)), string(fakeScan(t, pm.Digest, fx.modulePurls())))
+		}
 	}
 	return dir
 }
@@ -271,8 +302,11 @@ func (fx *fixture) writeScans(t *testing.T, m *manifest) string {
 // index order, and every blob checked against its descriptor.
 func TestReadImage(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
-	digest := fx.writeImage(t, nil)
-	img, err := readImage(fx.image)
+	layout := filepath.Join(t.TempDir(), "ruralzd")
+	digest := writeImageLayout(t, layout, []*platformFixture{
+		fx.platformFixture(t, imageSpecNamed(t, "ruralzd"), "linux/amd64"), fx.platformFixture(t, imageSpecNamed(t, "ruralzd"), "linux/arm64"),
+	})
+	img, err := readImage(layout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,28 +320,28 @@ func TestReadImage(t *testing.T) {
 	if other := img.descriptorOf("linux/s390x"); other.Digest != "" {
 		t.Errorf("descriptorOf(linux/s390x) = %+v, want none", other)
 	}
-	p, err := readPlatform(fx.image, d)
+	p, err := readPlatform(layout, d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if e := p.Files[imageDataDir]; !e.Dir || e.Mode != 0o700 || e.UID != imageUID {
 		t.Errorf("%s = %+v", imageDataDir, e)
 	}
-	if !bytes.Equal(p.Files[imageBinary].Data, []byte("fake:ruralzd:linux:arm64")) || p.Config.Config.User != imageUser {
+	if !bytes.Equal(p.Files[imageBinary("ruralzd")].Data, []byte("fake:ruralzd:linux:arm64")) || p.Config.Config.User != imageUser {
 		t.Errorf("platform image = %+v", p.Config)
 	}
 
 	// A tampered blob, a second index entry and a non-index top level are
 	// errors.
-	blob := filepath.Join(fx.image, "blobs", "sha256", strings.TrimPrefix(img.Manifests[0].Digest, "sha256:"))
+	blob := filepath.Join(layout, "blobs", "sha256", strings.TrimPrefix(img.Manifests[0].Digest, "sha256:"))
 	writeFile(t, blob, "tampered")
 	if d := img.descriptorOf("linux/amd64"); d.Digest != "" {
-		if _, err := readPlatform(fx.image, d); err == nil || !strings.Contains(err.Error(), "does not match its descriptor") {
+		if _, err := readPlatform(layout, d); err == nil || !strings.Contains(err.Error(), "does not match its descriptor") {
 			t.Errorf("tampered manifest: %v", err)
 		}
 	}
-	writeFile(t, filepath.Join(fx.image, "index.json"), `{"schemaVersion":2,"manifests":[]}`)
-	if _, err := readImage(fx.image); err == nil || !strings.Contains(err.Error(), "names 0 manifests") {
+	writeFile(t, filepath.Join(layout, "index.json"), `{"schemaVersion":2,"manifests":[]}`)
+	if _, err := readImage(layout); err == nil || !strings.Contains(err.Error(), "names 0 manifests") {
 		t.Errorf("empty index.json: %v", err)
 	}
 }
@@ -317,7 +351,7 @@ func TestReadImage(t *testing.T) {
 // container sees the layers.
 func TestApplyLayer(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
-	fx.writeImage(t, func(s *imageSpec) {
+	fx.writeImages(t, "ruralzd", func(s *platformFixture) {
 		upper := []layerEntry{
 			{Name: "etc/ssl/certs/.wh.ca-certificates.crt", Type: tar.TypeReg, Mode: 0o644},
 			{Name: "usr/share/doc/ruralzd/.wh..wh..opq", Type: tar.TypeReg, Mode: 0o644},
@@ -325,22 +359,22 @@ func TestApplyLayer(t *testing.T) {
 		}
 		s.Layers = [][]layerEntry{s.Entries, upper}
 	})
-	img, err := readImage(fx.image)
+	img, err := readImage(fx.layout("ruralzd"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := img.descriptorOf("linux/amd64")
-	p, err := readPlatform(fx.image, d)
+	p, err := readPlatform(fx.layout("ruralzd"), d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := p.Files[imageCABundle]; ok {
 		t.Error("the whiteout left the CA bundle")
 	}
-	if _, ok := p.Files[imageDocDir+"/"+noticeMember]; ok {
+	if _, ok := p.Files[imageDoc("ruralzd", noticeMember)]; ok {
 		t.Error("the opaque whiteout left NOTICE")
 	}
-	if e := p.Files[imageDocDir+"/"+licenseMember]; string(e.Data) != "replaced" || e.Mode != 0o600 {
+	if e := p.Files[imageDoc("ruralzd", licenseMember)]; string(e.Data) != "replaced" || e.Mode != 0o600 {
 		t.Errorf("LICENSE = %+v, want the upper layer's", e)
 	}
 }
@@ -350,31 +384,34 @@ func TestApplyLayer(t *testing.T) {
 // an extra attestation manifest is a finding.
 func TestRunImage(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
-	digest := fx.writeImage(t, nil)
-	got, err := runImage(imageOptions{dir: fx.image})
+	spec := imageSpecNamed(t, "ruralz-control")
+	both := []*platformFixture{fx.platformFixture(t, spec, "linux/amd64"), fx.platformFixture(t, spec, "linux/arm64")}
+	layout := filepath.Join(t.TempDir(), spec.Name)
+	digest := writeImageLayout(t, layout, both)
+	got, err := runImage(imageOptions{dir: layout})
 	if err != nil || got != digest {
 		t.Fatalf("runImage = %q, %v; want %s", got, err, digest)
 	}
 	meta := filepath.Join(t.TempDir(), "metadata.json")
 	writeFile(t, meta, `{"buildx.build.ref":"builder/builder0/x","containerimage.digest":"`+digest+`"}`)
-	if got, err := runImage(imageOptions{dir: fx.image, metadata: meta}); err != nil || got != digest {
+	if got, err := runImage(imageOptions{dir: layout, metadata: meta}); err != nil || got != digest {
 		t.Errorf("runImage with the pushed digest = %q, %v", got, err)
 	}
 	other := "sha256:" + strings.Repeat("0", 64)
 	writeFile(t, meta, `{"containerimage.digest":"`+other+`"}`)
 	var fe *findingsError
-	if _, err := runImage(imageOptions{dir: fx.image, metadata: meta}); !errors.As(err, &fe) || !hasFinding(fe.findings, "the build pushed the image index \""+other+"\"") {
+	if _, err := runImage(imageOptions{dir: layout, metadata: meta}); !errors.As(err, &fe) || !hasFinding(fe.findings, "the build pushed the image index \""+other+"\"") {
 		t.Errorf("another pushed digest: %v", err)
 	}
 
 	one := filepath.Join(t.TempDir(), "one")
-	writeImageLayout(t, one, []*imageSpec{fx.fixtureImageSpec(t, "linux/amd64")})
+	writeImageLayout(t, one, both[:1])
 	if _, err := runImage(imageOptions{dir: one}); !errors.As(err, &fe) || !hasFinding(fe.findings, "holds the platforms [linux/amd64], want [linux/amd64 linux/arm64]") {
 		t.Errorf("one platform: %v", err)
 	}
 	attested := filepath.Join(t.TempDir(), "attested")
 	att := writeBlob(t, attested, ociManifestType, []byte(`{"schemaVersion":2}`))
-	writeImageLayout(t, attested, []*imageSpec{fx.fixtureImageSpec(t, "linux/amd64"), fx.fixtureImageSpec(t, "linux/arm64")}, att)
+	writeImageLayout(t, attested, both, att)
 	if _, err := runImage(imageOptions{dir: attested}); !errors.As(err, &fe) || !hasFinding(fe.findings, "unknown/unknown") {
 		t.Errorf("an attestation manifest: %v", err)
 	}
@@ -383,34 +420,31 @@ func TestRunImage(t *testing.T) {
 	}
 }
 
-// TestImageLabelsMatchDockerfile: the labels the audit wants are the
-// Dockerfile's LABEL instruction, with the VERSION and COMMIT build
-// arguments.
+// TestImageLabelsMatchDockerfile: the labels the audit wants are the LABEL
+// instruction of each image's final stage, with the VERSION and COMMIT
+// build arguments.
 func TestImageLabelsMatchDockerfile(t *testing.T) {
-	var label string
-	for _, in := range dockerfile(t, readRepo(t, "deploy/container/Dockerfile")) {
-		if in.Cmd == "LABEL" {
-			label = in.Args
-		}
-	}
-	want := imageLabels("${VERSION}", "${COMMIT}")
-	var keys []string
-	for _, kv := range regexp.MustCompile(`(\S+)="([^"]*)"`).FindAllStringSubmatch(label, -1) {
-		keys = append(keys, kv[1])
-		if w, found := want[kv[1]]; !found || kv[2] != w {
-			t.Errorf("Dockerfile LABEL %s=%q, want %q", kv[1], kv[2], w)
-		}
-	}
-	slices.Sort(keys)
-	var wantKeys []string
-	for k := range want {
-		wantKeys = append(wantKeys, k)
-	}
-	slices.Sort(wantKeys)
-	if !slices.Equal(keys, wantKeys) {
-		t.Errorf("Dockerfile labels %v, want %v", keys, wantKeys)
-	}
-	if path.Base(imageBinary) != "ruralzd" {
-		t.Errorf("image binary %s", imageBinary)
+	stages := dockerStages(t, readRepo(t, "deploy/container/Dockerfile"))
+	for _, spec := range imageSpecs() {
+		t.Run(spec.Name, func(t *testing.T) {
+			var label string
+			for _, in := range stages[spec.Name] {
+				if in.Cmd == "LABEL" {
+					label += " " + in.Args
+				}
+			}
+			want := imageLabels(spec, "${VERSION}", "${COMMIT}")
+			var keys []string
+			for _, kv := range regexp.MustCompile(`(\S+)="([^"]*)"`).FindAllStringSubmatch(label, -1) {
+				keys = append(keys, kv[1])
+				if w, found := want[kv[1]]; !found || kv[2] != w {
+					t.Errorf("Dockerfile LABEL %s=%q, want %q", kv[1], kv[2], w)
+				}
+			}
+			slices.Sort(keys)
+			if wantKeys := slices.Sorted(maps.Keys(want)); !slices.Equal(keys, wantKeys) {
+				t.Errorf("Dockerfile labels %v, want %v", keys, wantKeys)
+			}
+		})
 	}
 }

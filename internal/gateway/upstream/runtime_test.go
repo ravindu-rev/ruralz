@@ -141,7 +141,9 @@ func TestCompileRejects(t *testing.T) {
 	grpc := newUpstream("orders", "10.0.0.1:80")
 	grpc.Spec.Protocol = v1alpha1.UpstreamProtocolGRPC
 	kube := newUpstream("orders")
-	kube.Spec.Discovery = &v1alpha1.Discovery{Type: v1alpha1.DiscoveryTypeKubernetes, Service: "orders", Port: &v1alpha1.IntOrString{Int: 80}}
+	kube.Spec.Discovery = &v1alpha1.Discovery{Type: v1alpha1.DiscoveryTypeKubernetes, Service: "orders.shop.svc", Port: &v1alpha1.IntOrString{Int: 80}}
+	unknown := newUpstream("orders")
+	unknown.Spec.Discovery = &v1alpha1.Discovery{Type: "consul", Service: "orders", Port: &v1alpha1.IntOrString{Int: 80}}
 	ring := newUpstream("orders", "10.0.0.1:80")
 	ring.Spec.LoadBalancing = &v1alpha1.LoadBalancing{Algorithm: ptr(v1alpha1.LoadBalancingRingHash)}
 	addr := newUpstream("orders", "not-an-address")
@@ -155,7 +157,8 @@ func TestCompileRejects(t *testing.T) {
 		code string
 	}{
 		{"grpc protocol", grpc, "RZ-CFG-040"},
-		{"kubernetes discovery", kube, "RZ-CFG-040"},
+		{"kubernetes discovery of a DNS name", kube, "RZ-CFG-005"},
+		{"unknown discovery", unknown, "RZ-CFG-005"},
 		{"ring-hash without hashKey", ring, "RZ-CFG-005"},
 		{"invalid address", addr, "RZ-CFG-005"},
 		{"dns without port", noPort, "RZ-CFG-005"},

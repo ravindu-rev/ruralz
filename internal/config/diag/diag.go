@@ -123,6 +123,52 @@ func (p Path) Append(elems ...PathElem) Path {
 	return append(append(out, p...), elems...)
 }
 
+// PointerPath converts an RFC 6901 JSON Pointer into doc, a decoded JSON
+// tree, to a key-aware path: a token that steps into an array is an
+// index, every other a member name, so a member named "0" stays a name.
+// A pointer that leaves doc keeps naming members.
+func PointerPath(doc any, ptr string) Path {
+	if ptr == "" {
+		return nil
+	}
+	var out Path
+	cur := doc
+	for _, tok := range strings.Split(strings.TrimPrefix(ptr, "/"), "/") {
+		tok = strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+		switch c := cur.(type) {
+		case []any:
+			if i, err := strconv.Atoi(tok); err == nil && i >= 0 && i < len(c) {
+				out = append(out, Index(i))
+				cur = c[i]
+				continue
+			}
+			out = append(out, Field(tok))
+			cur = nil
+		case map[string]any:
+			out = append(out, Field(tok))
+			cur = c[tok]
+		default:
+			out = append(out, Field(tok))
+			cur = nil
+		}
+	}
+	return out
+}
+
+// InstancePath converts an instance path of doc, member names and decimal
+// array indexes, to a key-aware path as PointerPath does.
+func InstancePath(doc any, at []string) Path {
+	if len(at) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, tok := range at {
+		b.WriteByte('/')
+		b.WriteString(strings.ReplaceAll(strings.ReplaceAll(tok, "~", "~0"), "/", "~1"))
+	}
+	return PointerPath(doc, b.String())
+}
+
 // isFieldName reports whether s matches [A-Za-z_$][A-Za-z0-9_$-]*.
 func isFieldName(s string) bool {
 	if s == "" {
@@ -448,6 +494,39 @@ func WriteJSON(w io.Writer, l List) error {
 // (docs/architecture/03-data-plane.md "Activation"), and UnmarshalJSON
 // reads it back.
 func (d Diagnostic) MarshalJSON() ([]byte, error) { return marshal(d.jsonForm()) }
+
+// codeLimit is RZ-CFG-001, the code of every limit a run passes.
+const codeLimit = "RZ-CFG-001"
+
+// Compact returns l as WriteJSON's array on one line, for a record of
+// Ruralz Control: nil for an empty list. Findings past maxBytes are left
+// out, and a last RZ-CFG-001 says how many, an error when any of l is one.
+func (l List) Compact(maxBytes int) (json.RawMessage, error) {
+	if len(l) == 0 {
+		return nil, nil
+	}
+	out := []byte{'['}
+	for i, d := range l {
+		b, err := d.MarshalJSON()
+		if err != nil {
+			return nil, err
+		}
+		if len(out)+len(b) > maxBytes {
+			last := Diagnostic{Code: codeLimit, Message: fmt.Sprintf("too many diagnostics to record: %d of %d are left out", len(l)-i, len(l))}
+			if last.Severity = SeverityWarning; l.HasErrors() {
+				last.Severity = SeverityError
+			}
+			if b, err = last.MarshalJSON(); err != nil {
+				return nil, err
+			}
+			return append(append(out, b...), ']'), nil
+		}
+		if out = append(out, b...); i < len(l)-1 {
+			out = append(out, ',')
+		}
+	}
+	return append(out, ']'), nil
+}
 
 // UnmarshalJSON reads one member of the JSON form, as WriteJSON and
 // MarshalJSON write it. A member the form never holds, a severity other

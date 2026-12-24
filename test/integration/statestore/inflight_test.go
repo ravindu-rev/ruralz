@@ -6,12 +6,10 @@
 package statestore
 
 import (
-	"net/http"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 )
 
@@ -23,12 +21,11 @@ const inFlightCeiling = 8192
 
 // The burst's deadlines, above the time a loaded runner takes to answer
 // its 8,448 requests once the replies pass, the Upstream's connections
-// opened as they go: under the default 15 s Route timeout and the
-// harness's 20 s client bound the burst depended on the runner's speed,
-// and the Route deadline reset the streams of the slowest requests.
+// opened as they go: the default 15 s Route timeout would reset the
+// slowest ones there.
 const (
-	inFlightRouteTimeout  = "60s"
-	inFlightClientTimeout = 90 * time.Second
+	inFlightRouteTimeout = "60s"
+	inFlightBurstTimeout = 90 * time.Second
 )
 
 // TestInFlightCeiling checks the 8,192-call ceiling: with the counting
@@ -37,7 +34,8 @@ const (
 // touching the network, RZ-STS-004 under failureMode closed, counted as a
 // skipped call; once the replies pass, the held calls complete.
 func TestInFlightCeiling(t *testing.T) {
-	e := newEnv(t, envOptions{})
+	answer := []byte("admitted")
+	e := newEnv(t, envOptions{upstream: mockup.Behavior{Body: answer}})
 	// The Upstream's bulkhead takes the whole burst once the replies
 	// pass.
 	e.start(bundle{
@@ -49,60 +47,32 @@ func TestInFlightCeiling(t *testing.T) {
 	e.warmUp("/limited", "x-client", "hot")
 	m := e.meter("main")
 	before := e.metrics()
-	release := m.hold(queueHold)
-	defer release()
-	client := h2cClient(e, inFlightClientTimeout)
 
 	const over = 256
 	total := inFlightCeiling + over
-	var skipped, admitted atomic.Int64
-	var failed atomic.Value
-	var wg sync.WaitGroup
+	b := openBurst(e, total, inFlightBurstTimeout)
+	b.admitted = answer
+	release := m.hold(queueHold)
+	defer release()
 	start := time.Now()
-	for range total {
-		wg.Go(func() {
-			r, err := e.send(client, http.MethodGet, "/limited", nil, "x-client", "hot")
-			switch {
-			case err != nil:
-				failed.CompareAndSwap(nil, err)
-			case r.status == http.StatusServiceUnavailable && r.code == "RZ-STS-004":
-				skipped.Add(1)
-			case r.status == http.StatusOK:
-				admitted.Add(1)
-			default:
-				failed.CompareAndSwap(nil, statusError{r})
-			}
-			e.top.Capture("inflight-client", r.body)
-		})
-	}
-	e.waitFor("the calls past the ceiling to be skipped", func() bool { return skipped.Load() >= over })
+	b.send("/limited", "x-client", "hot")
+	e.waitFor("the calls past the ceiling to be skipped", func() bool { return b.skipped.Load() >= over || b.failed.Load() != nil })
 	if since := time.Since(start); since > queueHold-time.Second {
 		t.Fatalf("the burst took %v, too long for the held replies", since)
 	}
-	if got := admitted.Load(); got != 0 {
+	if got := b.passed.Load(); got != 0 {
 		t.Errorf("%d requests completed while their replies were held", got)
 	}
 	release()
-	wg.Wait()
-	if err, _ := failed.Load().(error); err != nil {
-		t.Fatalf("a request failed: %v", err)
+	b.readers.Wait()
+	if err := b.failed.Load(); err != nil {
+		t.Fatalf("a request failed: %v", *err)
 	}
-	if skipped.Load() != over || admitted.Load() != inFlightCeiling {
-		t.Errorf("%d requests skipped and %d admitted, want %d past the ceiling and %d within it", skipped.Load(), admitted.Load(), over, inFlightCeiling)
+	if skipped, admitted := b.skipped.Load(), b.passed.Load(); skipped != over || admitted != inFlightCeiling {
+		t.Errorf("%d requests skipped and %d admitted, want %d past the ceiling and %d within it", skipped, admitted, over, inFlightCeiling)
 	}
 	d := promtext.Delta(before, e.metrics(), "ruralz_state_calls_total", promtext.L("op", "gcra", "result", "skipped"))
 	if d != over {
 		t.Errorf("ruralz_state_calls_total{op=\"gcra\",result=\"skipped\"} rose by %v, want %d", d, over)
 	}
-}
-
-// h2cClient returns a client speaking HTTP/2 over cleartext with prior
-// knowledge to the Node's web listener, many streams per connection, each
-// request bounded by timeout.
-func h2cClient(e *env, timeout time.Duration) *http.Client {
-	var p http.Protocols
-	p.SetUnencryptedHTTP2(true)
-	tr := &http.Transport{Protocols: &p}
-	e.t.Cleanup(tr.CloseIdleConnections)
-	return &http.Client{Transport: tr, Timeout: timeout}
 }

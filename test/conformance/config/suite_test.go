@@ -11,22 +11,32 @@
 // # Paths
 //
 // Each case runs a Bundle through the runners of the binaries that MUST
-// report it (runner). The untagged cases run in process: the CLI's path,
-// the ruralz bundle validate and build commands of internal/cli/bundle
-// (cliPath), and ruralzd's, the configuration pipeline facade with
-// checks.Table(), the CEL compiler and the Node's worker default, in file
-// mode (no overlay, ${VAR} from its process environment), and the snapshot
-// compiler's serve check after the digest (nodePath). The two report the
-// same diagnostics for the stages both run. The corpus's outputs come from
-// the facade with the CLI's options, so every comparison with them also
-// holds the commands to the facade.
+// report it (runner), and what ruralz reports is what every other one has to
+// (suite.agree). The untagged cases run in process:
 //
-// The integration-tagged cases add the built ruralz and the
+//   - ruralz: the bundle validate and build commands of internal/cli/bundle
+//     (cliPath).
+//   - ruralzd: the configuration pipeline facade with checks.Table(), the CEL
+//     compiler and the Node's worker default, in file mode (no overlay,
+//     ${VAR} from its process environment), and the snapshot compiler's serve
+//     check after the digest (nodePath).
+//   - ruralz-control: its Revision builder over a Control Store, with the
+//     definitions of the case, for a commit of a Git source, a push, and the
+//     objects of a namespace (controlPath). Each reports what the build
+//     records or the push answers.
+//
+// They report the same diagnostics for the stages all of them run. The
+// corpus's outputs come from the facade with the CLI's options, so every
+// comparison with them also holds the commands to the facade.
+//
+// The integration-tagged cases add the built ruralz, ruralz-control and the
 // controllable-clock ruralzd build from internal/testkit/binaries as more
 // runners: each implements runner for its binary, and the same corpus runs
-// through it (runner, binaryRunners). The built ruralzd's outcome comes
-// from the records of its first boot attempt in file mode (ruralzdBinary,
-// nodeOutcome).
+// through it (binaryRunners). The built ruralzd's outcome comes from the
+// records of its first boot attempt in file mode (ruralzdBinary,
+// nodeOutcome). One built ruralz-control serves every case (deployment): it
+// reads their Environments from a Git repository, and answers a client that
+// sends their Bundles as an edit and as a push (builtControlPath).
 //
 // # Regeneration
 //
@@ -50,6 +60,8 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
+	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
@@ -90,6 +102,9 @@ type suite struct {
 	// cli is the CLI's pipeline: checks.Table(), the CEL compiler and
 	// GOMAXPROCS workers, as ruralz bundle runs it.
 	cli *pipeline.Pipeline
+	// commands is the pipeline the ruralz bundle commands compile for
+	// themselves, compiled once for all of the suite's.
+	commands *pipeline.Pipeline
 	// node is the Node's: the same checks and compiler, and the worker
 	// default of a Node's activation.
 	node *pipeline.Pipeline
@@ -97,6 +112,8 @@ type suite struct {
 	// (standIns): the converter registry that deprecates an apiVersion and
 	// a field, and the second served apiVersion.
 	standIn, standInNode *pipeline.Pipeline
+	// control is what the paths of ruralz-control share.
+	control *control
 	// diff compares rendered states as ruralz bundle diff does.
 	diff *diff.Engine
 }
@@ -119,10 +136,13 @@ func newSuite() (*suite, error) {
 		return nil, err
 	}
 	s := &suite{root: root, corpus: c, cel: compiler}
-	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
+	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
 		return nil, err
 	}
-	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: compiler}); err != nil {
+	if s.commands, err = bundle.NewPipeline(bundle.Options{Clock: clocktest.New(cliEpoch())}); err != nil {
+		return nil, err
+	}
+	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: compiler}); err != nil {
 		return nil, err
 	}
 	si, err := newStandIns()
@@ -134,6 +154,9 @@ func newSuite() (*suite, error) {
 	}
 	if s.standInNode, err = pipeline.New(si.options(compiler, 0)); err != nil {
 		return nil, err
+	}
+	if s.control, err = newControl(s, si); err != nil {
+		return nil, fmt.Errorf("ruralz-control: %w", err)
 	}
 	if s.diff, err = diff.New(s.cli.HubIndex(), diff.Options{Workers: runtime.GOMAXPROCS(0), Registry: s.cli.Registry()}); err != nil {
 		return nil, err

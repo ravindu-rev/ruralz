@@ -49,7 +49,7 @@ func (c *renderCommand) convert(ctx context.Context, inv *invocation, arg string
 		inv.stderrDiagnostics(diag.List{d}, "")
 		return command.Exit(command.ExitNoResult)
 	}
-	envs, err := inv.readEnvironments(ctx, c.bundle.environments)
+	envs, err := c.bundle.ReadFile(ctx, inv.p)
 	if err != nil {
 		return err
 	}
@@ -59,8 +59,8 @@ func (c *renderCommand) convert(ctx context.Context, inv *invocation, arg string
 		// findings say why.
 		return c.failed(inv, envs.Diagnostics())
 	}
-	if c.bundle.env != "" {
-		order = []string{c.bundle.env}
+	if c.bundle.Env != "" {
+		order = []string{c.bundle.Env}
 	}
 	src := loader.Source{Path: arg}
 	files, oneFile, ds, err := c.sourceFiles(ctx, inv, src, arg)
@@ -207,7 +207,7 @@ type treeResult struct {
 // whose Revisions differ. With --output json it prints one array of
 // conversionResult. It exits 1 unless every Revision is equal.
 func (c *renderCommand) checkConversion(ctx context.Context, inv *invocation, order []string, src, converted loader.Source, arg string) error {
-	envs := c.bundle.envSource()
+	envs := c.bundle.Source("")
 	from := &conversionBuild{p: inv.p, src: src, envs: envs, runs: map[string]*pipeline.Result{}}
 	to := &conversionBuild{p: inv.p, src: converted, envs: envs, runs: map[string]*pipeline.Result{}}
 	cs, err := render.VerifyConversion(ctx, order, from.build, to.build)

@@ -7,6 +7,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net"
@@ -24,6 +25,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
@@ -90,14 +93,17 @@ type testNode struct {
 	once   sync.Once
 }
 
-// startNode runs a Node with env in the background; the test's cleanup
-// stops it.
-func startNode(t *testing.T, env map[string]string) *testNode {
+// startNode runs a Node with env, its process as adjust leaves it, in the
+// background; the test's cleanup stops it.
+func startNode(t *testing.T, env map[string]string, adjust ...func(*process)) *testNode {
 	t.Helper()
 	n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	n.cancel = cancel
 	p := testProcess(n.clk, env)
+	for _, f := range adjust {
+		f(&p)
+	}
 	go func() {
 		defer close(n.exited)
 		n.code = run(ctx, nil, n.logs, n.stderr, p)
@@ -110,6 +116,22 @@ func startNode(t *testing.T, env map[string]string) *testNode {
 // until it holds; the Node exiting first fails the test.
 func (n *testNode) eventually(what string, cond func() bool) {
 	n.t.Helper()
+	n.poll(what, 100*time.Millisecond, cond)
+}
+
+// still polls cond as eventually does and leaves the process clock where it
+// is. It is for work the Node limits by that clock, such as starting a
+// Plugin: the work takes real time here, so a clock that moves meanwhile
+// would end it at a limit it did not reach.
+func (n *testNode) still(what string, cond func() bool) {
+	n.t.Helper()
+	n.poll(what, 0, cond)
+}
+
+// poll polls cond, moving the process clock by step between polls, until it
+// holds; the Node exiting first fails the test.
+func (n *testNode) poll(what string, step time.Duration, cond func() bool) {
+	n.t.Helper()
 	deadline := time.Now().Add(realBound)
 	for !cond() {
 		if time.Now().After(deadline) {
@@ -120,7 +142,7 @@ func (n *testNode) eventually(what string, cond func() bool) {
 			n.t.Fatalf("%s: the Node exited %d\nlogs:\n%s\nstderr:\n%s", what, n.code, n.logs.String(), n.stderr.String())
 		case <-time.After(10 * time.Millisecond):
 		}
-		n.clk.Advance(100 * time.Millisecond)
+		n.clk.Advance(step)
 	}
 }
 
@@ -280,6 +302,167 @@ func TestRunRouteDeadlineOnTheProcessClock(t *testing.T) {
 	n.clk.Set(time.Now().Add(time.Hour))
 	if code, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/a", false); code != http.StatusOK || body != "orders:/a" {
 		t.Errorf("GET /a with the process clock an hour ahead = %d %q, want 200 %q", code, body, "orders:/a")
+	}
+}
+
+// TestRunWithSharesTheProcess checks two Nodes of one source Bundle, hence
+// of the same ports, in one process: each binds its listeners and its admin
+// port on the addresses of its own Options, serves on them alone, and stops
+// with its context.
+func TestRunWithSharesTheProcess(t *testing.T) {
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	clk := clocktest.New(epoch())
+	ctx := t.Context()
+	type embedded struct {
+		host   string
+		logs   *syncBuffer
+		cancel context.CancelFunc
+		exited chan int
+	}
+	var nodes []*embedded
+	for _, host := range []string{"127.0.0.2", "127.0.0.3"} {
+		env := f.env(map[string]string{setting.EnvDataDir: filepath.Join(t.TempDir(), "data")})
+		nctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		n := &embedded{host: host, logs: &syncBuffer{}, cancel: cancel, exited: make(chan int, 1)}
+		nodes = append(nodes, n)
+		go func() {
+			n.exited <- RunWith(nctx, nil, n.logs, n.logs, Options{
+				Clock: clk, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }, Hosts: []string{host}, Embedded: true,
+			})
+		}()
+	}
+	stop := func(n *embedded) int {
+		n.cancel()
+		deadline := time.Now().Add(realBound)
+		for time.Now().Before(deadline) {
+			select {
+			case code := <-n.exited:
+				return code
+			case <-time.After(5 * time.Millisecond):
+				clk.Advance(250 * time.Millisecond)
+			}
+		}
+		t.Errorf("the Node of %s did not stop:\n%s", n.host, n.logs.String())
+		return -1
+	}
+	t.Cleanup(func() {
+		for _, n := range nodes {
+			n.cancel()
+		}
+	})
+	for _, n := range nodes {
+		deadline := time.Now().Add(realBound)
+		// A Node serves its Routes a moment before it is ready.
+		for {
+			if code, _, _ := get(ctx, "http://"+net.JoinHostPort(n.host, strconv.Itoa(f.adminPort))+admin.PathReadyz, false); code == http.StatusOK {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the Node of %s does not get ready there:\n%s", n.host, n.logs.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+			clk.Advance(100 * time.Millisecond)
+		}
+		if code, _, body := get(ctx, "http://"+net.JoinHostPort(n.host, strconv.Itoa(f.webPort))+"/a", false); code != http.StatusOK || body != "orders:/a" {
+			t.Errorf("GET /a of the ready Node of %s = %d %q, want 200 %q", n.host, code, body, "orders:/a")
+		}
+	}
+	if code, _, _ := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/a", false); code != 0 {
+		t.Errorf("GET on 127.0.0.1 = %d; want no Node there, since the Hosts of each replace the addresses of %s", code, setting.EnvBindLoopback)
+	}
+	if code := stop(nodes[0]); code != ExitOK {
+		t.Errorf("the Node of %s stopped with %d, want %d:\n%s", nodes[0].host, code, ExitOK, nodes[0].logs.String())
+	}
+	if code, _, body := get(ctx, "http://"+net.JoinHostPort(nodes[1].host, strconv.Itoa(f.webPort))+"/a", false); code != http.StatusOK {
+		t.Errorf("GET of the other Node once one stopped = %d %q, want 200", code, body)
+	}
+	if code := stop(nodes[1]); code != ExitOK {
+		t.Errorf("the Node of %s stopped with %d, want %d:\n%s", nodes[1].host, code, ExitOK, nodes[1].logs.String())
+	}
+}
+
+// TestRunWithRootCAs checks that the root CAs of the Options verify the
+// identity provider whose keys a Node reads: of two Nodes that serve one
+// Bundle, only the one that trusts the provider's CA admits its token.
+func TestRunWithRootCAs(t *testing.T) {
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	clk := clocktest.New(epoch())
+	ctx := t.Context()
+	ca, err := pki.NewCA(pki.CAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := ca.Server("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := leaf.ServerTLS(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp, err := mockidp.Start(context.WithoutCancel(ctx), mockidp.Config{TLS: conf, Now: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idp.Close() })
+	b, err := os.ReadFile(f.bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, f.bundle, string(b)+"  policies:\n    - name: people\n---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: people\nspec:\n  type: auth.jwt\n"+
+		"  config:\n    issuers:\n      - issuer: "+idp.Issuer()+"\n        jwksUrl: "+idp.JWKSURL()+"\n        audiences: [shop]\n")
+	token, err := idp.Mint(mockidp.ES256, map[string]any{"aud": "shop", "sub": "ann"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, host string
+		roots      *x509.CertPool
+		admits     bool
+	}{
+		{"the provider's CA", "127.0.0.4", ca.Pool(), true},
+		{"another CA", "127.0.0.5", x509.NewCertPool(), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := f.env(map[string]string{setting.EnvDataDir: filepath.Join(t.TempDir(), "data")})
+			n := &testNode{t: t, clk: clk, logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
+			nctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			n.cancel = cancel
+			go func() {
+				defer close(n.exited)
+				n.code = RunWith(nctx, nil, n.logs, n.stderr, Options{
+					Clock: clk, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }, Hosts: []string{tt.host}, RootCAs: tt.roots, Embedded: true,
+				})
+			}()
+			t.Cleanup(func() { n.stop() })
+			ask := func(token string) int {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(tt.host, strconv.Itoa(f.webPort))+"/a", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				resp, err := client().Do(req)
+				if err != nil {
+					return 0
+				}
+				defer func() { _ = resp.Body.Close() }()
+				return resp.StatusCode
+			}
+			n.eventually("the Node to serve", func() bool { return ask("none") == http.StatusUnauthorized })
+			if tt.admits {
+				n.eventually("the token to be admitted", func() bool { return ask(token) == http.StatusOK })
+				return
+			}
+			n.still("the failed fetch of the keys logged", func() bool {
+				ask(token)
+				return strings.Contains(n.logs.String(), "certificate signed by unknown authority")
+			})
+			if code := ask(token); code == http.StatusOK {
+				t.Error("a Node that does not trust the identity provider's CA admits its token")
+			}
+		})
 	}
 }
 

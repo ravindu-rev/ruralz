@@ -45,13 +45,13 @@ Three design rules follow from Ruralz's own goals. A stable, versioned ABI avoid
 
 ### wazero on every Node
 
-The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)): pure Go, compiler mode on amd64 and arm64 only, interpreter often ten times slower ([source](https://github.com/wazero/wazero/blob/main/README.md); [tech stack](../engineering/01-tech-stack-and-libraries.md#static-builds)). The `ruralz` CLI links the same host. Rules, Planned (M2):
+The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)): pure Go, compiler mode on amd64 and arm64 only, interpreter often ten times slower ([source](https://github.com/wazero/wazero/blob/main/README.md); [tech stack](../engineering/01-tech-stack-and-libraries.md#static-builds)). Elsewhere a Node runs no Plugin: it refuses a Revision that holds one, `RZ-CFG-028`, and reports `plugin_compiler_missing`. The `ruralz` CLI links the same host. Rules, Planned (M2):
 
-1. **Compile once per digest and memory limit.** The page limit is a runtime setting ([source](https://github.com/wazero/wazero/blob/main/config.go)), so a Node runs one runtime per distinct `limits.memoryBytes`, sharing one in-memory compilation cache ([source](https://github.com/wazero/wazero/blob/main/cache.go)).
+1. **Compile once per digest.** A digest runs one runtime, whatever the `limits.memoryBytes` of its pools, with an in-memory compilation cache of its own ([source](https://github.com/wazero/wazero/blob/main/cache.go)), so the digest compiles once, and both close with the digest's last pool ([wazero study](#wazero-study)).
 2. **Compiled code in memory only.** A persisted wazero cache would run native code no signature covers, so restarts recompile verified artifacts.
 3. **Pools per configuration.** `api.Function.Call` is not goroutine-safe ([source](https://github.com/wazero/wazero/blob/main/api/wasm.go)), so each call takes its own instance of shared compiled code ([source](https://github.com/wazero/wazero/blob/main/runtime.go)). Policies with equal digest, canonical `config` and limits share a pool.
-4. **Memory limit per instance.** `limits.memoryBytes` in 64 KiB WebAssembly pages; a declared minimum above it is RZ-CFG-028. The wazero default is 4 GiB ([source](https://github.com/wazero/wazero/blob/main/config.go)).
-5. **Deadlines, not fuel.** wazero has no metering ([source](https://github.com/wazero/wazero/issues/422)); close-on-context-done ([source](https://github.com/wazero/wazero/blob/main/config.go)) costs 10 to 20x on loop-heavy guests ([source](https://github.com/wazero/wazero/issues/2466)), and WG-8's target includes it. Deadlines and host-side call budgets bound Plugin CPU (OQ-tech-stack-and-libraries-8, options (a) and (b)).
+4. **Memory limit per instance.** `limits.memoryBytes` in 64 KiB WebAssembly pages, held by the instance's own memory allocator ([source](https://github.com/wazero/wazero/blob/main/experimental/memory.go)): reserved whole at instantiation, so `memory.grow` never copies, a grow past it refused and recorded, so a call that traps after one is `RZ-PLG-003` however far below the limit the grow started. The runtime's page limit stays at wazero's default, the wasm32 maximum of 4 GiB ([source](https://github.com/wazero/wazero/blob/main/config.go)), since wazero refuses a grow past it before the allocator sees it; the artifact check refuses a declared minimum or maximum above `limits.memoryBytes` (RZ-CFG-028) ([wazero study](#wazero-study)).
+5. **Deadlines, not fuel.** wazero has no metering ([source](https://github.com/wazero/wazero/issues/422)); close-on-context-done ([source](https://github.com/wazero/wazero/blob/main/config.go)) costs 10 to 20x on loop-heavy guests ([source](https://github.com/wazero/wazero/issues/2466)), and WG-8's target includes it. Per-call deadlines and host-side Host Function call budgets bound Plugin CPU.
 6. **Instantiate off the request path.** A per-Node pool manager creates, refills and recycles instances, keeping idle at least max(1, 25% of busy) (target). Requests never compile or instantiate; they wait at most 1 ms (target).
 7. **Per-Phase acquisition and parking.** An instance serves one Phase call, never the Upstream wait; per-request state stays in `context.use`. During its one State Store call the guest is parked, timer stopped, outside the compute reserve, which never depends on core count. Beyond the parked bound no call is attempted and `state_*` returns `ERR_LIMIT` (`RZ-PLG-010`); an open State client breaker skips the call (pack section 8.7) with `ERR_UNAVAILABLE` (`RZ-STS`).
 8. **Discard after a fault.** Faulted instances are destroyed; their refills are rate-limited, and a fault breaker prevents instantiation loops.
@@ -62,24 +62,39 @@ The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr
 
 | Limit | Default | Scope and bound | On breach |
 |---|---|---|---|
-| Linear memory per instance (`limits.memoryBytes`) | 16 MiB (target) | Proposed maximum 256 MiB (target), OQ-wasm-plugin-system-15 | `memory.grow` fails, usually a trap: `RZ-PLG-003` |
+| Linear memory per instance (`limits.memoryBytes`) | 16 MiB (target) | Proposed maximum 256 MiB (target), OQ-wasm-plugin-system-15 | A grow past it fails; a call that traps after one is `RZ-PLG-003` |
 | Wall-clock time per call (`limits.timeout`) | 5 ms (target) | Stopped while parked; proposed maximum 1 s (target) | `RZ-PLG-002` |
 | Fuel or instruction budget | None: no metering (OQ-wasm-plugin-system-10) | Substitute: 1,000 Host Function calls per call (target) | `ERR_BUDGET`, `RZ-PLG-006` |
-| Instance pool size per pool per Node | N = floor(share / `limits.memoryBytes`); at most min(2 × `GOMAXPROCS`, N) computing; in `state.*` pools, compute reserve R = min(ceil(N/4), max(2, ceil(2 × 1-minute peak computing))), parked bound N − R; warm minimum 1 (target) | Share: 25% of the Node cap, 50% for `state.*` pools (target); `limits.memoryBytes` above it is a validation error (OQ-wasm-plugin-system-9) | Wait up to 1 ms (target), then `RZ-PLG-005` |
+| Instance pool size per pool per Node | N = floor(share / `limits.memoryBytes`); at most min(2 × `GOMAXPROCS`, N) computing; in `state.*` pools, compute reserve R = min(ceil(N/4), max(2, ceil(2 × 1-minute peak computing))), parked bound N − R; warm minimum 1 (target) | Share: 25% of the Node cap, 50% for `state.*` pools (target); `limits.memoryBytes` above it is RZ-CFG-052 | Wait up to 1 ms (target), then `RZ-PLG-005` |
 | Pool manager | max(1, `GOMAXPROCS`/2) workers; fault refills at most 10/s per pool (target) | Per Node | `RZ-PLG-008` |
 | Instantiate and configure | 100 ms, `rz_configure` included (target) | `rz_configure` may call only log, clock, random and crypto | Transient NACK, deterministic if the online stage reproduces it; at runtime `RZ-PLG-008` |
 | Fault breaker | Faults above 50% of at least 200 calls in 10 s trip it for 5 s (target) | Per pool; half-open: 5% of calls (target) reach the guest | Others take `failureMode`: `RZ-PLG-009`, reason `plugin_pool_degraded` |
 | Instance recycling | After 100,000 calls (target) or a fault | Per instance | Transparent |
-| Node Plugin memory (Gateway `limits.maxPluginMemoryBytes`) | 2 GiB (target) | Instances reserve their full limit; 10% swap headroom (target) | New instance refused: `RZ-PLG-004` |
-| Compiled code per Node | 512 MiB (target), accounted as 4 × Wasm bytes per distinct digest and `limits.memoryBytes` (target) | Active, retained and candidate snapshots | RZ-CFG-028 when the Revision's accounted code alone exceeds it, computed alike everywhere; transient NACK while retained code blocks it or on a measured overrun (OQ-wasm-plugin-system-16) |
-| Guest logs | 4 KiB per message, 16 KiB per call, 1 MiB/s (target) | Per Policy | Truncated or dropped, counted |
+| Node Plugin memory (Gateway `limits.maxPluginMemoryBytes`) | 2 GiB (target) | Instances reserve their full limit; 10% swap headroom (target); shared by the two processes of an in-place upgrade | New instance refused: `RZ-PLG-004` |
+| Compiled code per Node | 512 MiB (target), accounted as 6 × Wasm bytes plus 128 KiB per distinct digest (target), the measured factor of the [wazero study](#wazero-study) | Active, retained and candidate snapshots | RZ-CFG-049 when the Revision's accounted code alone exceeds it, computed alike everywhere; transient RZ-CFG-049 while retained code blocks it or when the executable memory a Node measures passes it |
+| Guest logs | 4 KiB per message, 16 KiB per call, 1 MiB/s (target) | Per Policy | Truncated or dropped, counted in `ruralz_plugin_guest_logs_total` |
 | Per-request context | 4 KiB per Plugin Policy per request (target) | Freed after `onLog` | `ERR_LIMIT` |
-| Artifact size and structure | 32 MiB; 100,000 functions, 50,000 locals each, 16 MiB data (target) | Before compiling | RZ-CFG-028 |
-| Cold compilation | 30 s per artifact (target); one at a time, `WithCompilationWorkers` at most max(1, `GOMAXPROCS`/4) ([source](https://github.com/wazero/wazero/blob/main/experimental/compilationworkers.go)) | Uncancellable: at most 1 abandoned per Node (target) | Transient NACK, 2 retries (target); deterministic if the online stage reproduces it |
+| Artifact size and structure | 32 MiB; 100,000 functions, 50,000 locals each, 16 MiB data (target) | Before compiling | RZ-CFG-048 |
+| Cold compilation | 30 s per artifact (target); one at a time, `WithCompilationWorkers` at most max(1, `GOMAXPROCS`/4) ([source](https://github.com/wazero/wazero/blob/main/experimental/compilationworkers.go)) | Uncancellable: at most 1 abandoned per Node (target), the interim rule of the [wazero study](#wazero-study) | Transient NACK, 2 retries (target); deterministic if the online stage reproduces it |
 
-Full reservation makes the Node cap a hard bound on linear memory. The cap is in the Revision, so audit computes N offline. A Node activating a `state.*` pool whose guaranteed parked bound, N − ceil(N/4), is below 16 (target) logs it and reports `ruralz_node_degraded_info{reason="plugin_parked_bound_low"}` (proposed to [Observability](10-observability.md)). A default 16 MiB pool parks at least 48, about 48,000 calls/s at a 1 ms round trip (hypothesis); busier Nodes need a larger cap.
+Full reservation makes the Node cap a hard bound on linear memory. The cap is in the Revision, so audit computes N offline. A Node activating a `state.*` pool whose guaranteed parked bound, N − ceil(N/4), is below 16 (target) logs it and reports `ruralz_node_degraded_info{reason="plugin_parked_bound_low"}` while the pool lives. A default 16 MiB pool parks at least 48, about 48,000 calls/s at a 1 ms round trip (hypothesis); busier Nodes need a larger cap.
 
-Compiled size varies with architecture and wazero version, so only accounted size decides RZ-CFG-028. A sampled resident-memory delta per compile above the limit is a transient NACK with `reason="plugin_compiled_code_over_estimate"` (proposed).
+Pools do not shrink when load falls: an idle instance keeps its memory until it is recycled, or until its pool is replaced or closed. During an in-place upgrade the old process also closes idle instances whose memory the new one may need, since the two share the cap ([In-place handover](../operations/02-zero-downtime-upgrades-and-hot-reload.md#in-place-handover)).
+
+Compiled size varies with architecture and wazero version, so only accounted size decides the deterministic RZ-CFG-049. On Linux a Node also measures the anonymous executable mappings, the native code wazero maps, around each cold compile; a total above the limit is a transient RZ-CFG-049, logged with reason `plugin_compiled_code_over_estimate`.
+
+### wazero study
+
+The rules for compile cancellation, the early release of one digest's compiled code, compiled-code accounting, garbage collection during guest calls and linear memory rest on wazero v1.12.0's source and on measurements written as tests in `internal/pluginhost` (`study_test.go`, and on Linux `study_linux_test.go`, which reads the process's executable mappings), run on linux/amd64 and linux/arm64, so a wazero upgrade re-runs them:
+
+| Concern | Measured behavior | Rule | Test |
+|---|---|---|---|
+| Compile cancellation | With 2 or more compilation workers wazero checks the compile context before each function and returns its error; with 1 worker it never checks, and a function in progress always runs to its end | The cold compilation limit cancels the compile's context; a compile past it is abandoned, at most 1 per Node (target), and the next waits for the compile slot while it runs | `TestStudyCompileChecksContextPerFunctionWithTwoWorkers` |
+| Early release | `CompiledModule.Close` drops the cache's map entry, but the engine keeps compiled modules in a list sorted by code address and deletes by shifting the tail down without clearing the vacated slot, so the last module closed stays mapped for as long as its compilation cache lives; closing the cache frees everything at the next garbage collection | A compilation cache per digest, with the digest's one runtime; the digest's last pool closes both at retire, which frees its code at the next collection | `TestStudyCloseLeavesTheLastClosedModuleMappedUntilTheCacheCloses`, `TestStudyClosingADigestCacheFreesItsCode` |
+| Closing under a compile | A compile that ends after its compilation cache closed panics in the goroutine it runs in, which ends the process | Whatever works in a digest's runtime or cache holds the digest: an activation or an online check from the moment it looks the digest up, a pool, a fill and an abandoned compile. The last to let go closes both, at shutdown too | `TestStudyCompileInAClosedCachePanics` |
+| Accounting | Each compile maps its code and its entry preambles, each rounded up to pages; Rust, TinyGo, Zig and C binaries map up to 5.34 times their bytes on amd64 and arm64, 4.69 without the rounding of the smallest, so 4 times is passed by four of twelve; bulk memory fills and indirect calls map up to 32 times | 6 × Wasm bytes plus 128 KiB per distinct digest (target), the allowance covering the two mappings at 64 KiB pages; the measured mappings on Linux catch what expands more | `TestStudyCompiledCodePerWasmByte`, `TestStudyHostileShapesExceedTheAccountedCode` |
+| Garbage collection | Under `WithCloseOnContextDone` every loop header leaves native code to check the module's exit code in Go, a preemption point, so a collection started while a guest loops forever completes without waiting for the call; loop-free code and one bulk memory instruction, at most `limits.memoryBytes` of copying, run to their end | `WithCloseOnContextDone` on every runtime, as ADR-0004 fixes; the Gateway-added p99 of 1 ms or less during collections stays the target ([Performance model](#performance-model)) | `TestStudyGuestLoopDoesNotHoldGarbageCollection` |
+| Linear memory | With the runtime's page limit at the wasm32 maximum, a module declaring no maximum gets that maximum, and wazero hands every `memory.grow` up to the module's maximum to the instance's `experimental.MemoryAllocator`, whose refusal `memory.grow` returns as -1 with the memory unchanged, however far past the reservation the grow reaches; a grow past a declared maximum fails before the allocator. An allocator that reserves the whole limit at instantiation makes it one Go heap allocation, counted as live heap whether or not the guest touches it | Each instance's allocator holds `limits.memoryBytes` and records the grows it refuses, a trap after one being `RZ-PLG-003`; linear memory stays on the Go heap under `GOMEMLIMIT`, an off-heap allocator the fallback ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)); a declared minimum or maximum above `limits.memoryBytes` is RZ-CFG-028 at the artifact check | `TestStudyLinearMemoryIsGoHeap`, `TestStudyAllocatorSeesEveryGrowUpToTheModuleMaximum` |
 
 ### Failure semantics and the RZ-PLG registry
 
@@ -99,7 +114,7 @@ A Plugin failure applies `failureMode` per pack section 8.10; auth and authz `pl
 | `RZ-PLG-010` | Parked bound reached; State Store call not attempted, and the guest returned cannot-decide |
 | `RZ-PLG-011` | Guest returned cannot-decide without a preceding `ERR_UNAVAILABLE` or parked-bound refusal |
 
-Deterministic failures reproduce from the Revision and fail the gate at once (pack section 8.3): digest mismatch, disagreement with `Plugin.spec`, size, structure or accounted compiled-code limits, compile errors, Capability excess and `config` rejection, all RZ-CFG-028 pending OQ-wasm-plugin-system-9; bad signatures are RZ-CFG-033. Registry outages, timeouts and Node-local compiled-code pressure are transient NACKs, retried, then quarantined (OQ-wasm-plugin-system-14); timeouts become deterministic only when the online stage (`ruralz bundle build`, `ruralz bundle validate --online`, ingest) reproduces them. That stage and activation SHOULD compile, instantiate and run `rz_configure` per Policy.
+Deterministic failures reproduce from the Revision and fail the gate at once (pack section 8.3), each kind with its code: a digest mismatch or disagreement with `Plugin.spec` RZ-CFG-028, a compile error RZ-CFG-047, size or structure limits RZ-CFG-048, the accounted compiled-code limit RZ-CFG-049, Capability excess RZ-CFG-050, a `config` rejection RZ-CFG-051, and pools that can never fit the cap RZ-CFG-052; bad signatures are RZ-CFG-033. Registry outages, a pull relay that does not serve the artifact, timeouts, an ABI level above the Node's and Node-local compiled-code pressure are transient: the `Nack` carries class `transient` beside its RZ code ([Control Stream](04-control-plane-and-gitops.md#control-stream)), so Ruralz Control retries the Node with backoff, then quarantines it as lagging (pack section 8.3); timeouts become deterministic only when the online stage (`ruralz bundle build`, `ruralz bundle validate --online`, ingest) reproduces them. That stage runs the host a Node runs: it compiles each Plugin, and instantiates it and runs `rz_configure` for each `plugin` Policy some effective chain runs, a key field holding the handle of a throwaway key of its declared algorithm, while a `config` that holds an `x-ruralz-secret` value configures only on the Node, which resolves it; every failure it meets is deterministic. RZ-CFG-049 counts the accounted code of the distinct digests of the Plugins those Policies run, alike in the online stage and on a Node, where the Build that passes the limit fails the activation.
 
 ## Plugin ABI v1
 
@@ -109,16 +124,19 @@ Plugin ABI v1 is a capability-based contract with conventions modeled on Extism'
 
 | Element | Rule |
 |---|---|
-| Identifier | `ruralz.plugin.v1` names the ABI and the Host Function import module; no protobuf messages are proposed (OQ-wasm-plugin-system-12) |
+| Identifier | `ruralz.plugin.v1` names the ABI, the Host Function import module and the proto package in `api/proto/ruralz/plugin/v1/`, which defines the Host Function field identifiers, the return codes and the artifact config message; every PDK generates its constants from it, and no protobuf message crosses the ABI |
 | Data passing | `(ptr i32, len i32)` buffers from `rz_alloc`; the host copies and never retains guest pointers |
 | Returns | Every Host Function returns `i32`, negative only for errors; numbers are written at an `out` pointer |
 | Output buffers | Writes to `(o, c)` return the full length; above `c`, nothing was written and the guest retries. Body and chunk reads return bytes written, 0 at the end |
 | Required exports | `rz_abi_version() -> i32` (returns 1), `rz_alloc(len i32) -> i32`, `rz_free(ptr i32)`, `rz_configure(ptr i32, len i32) -> i32` |
+| Initialization | A WASI reactor's `_initialize() -> ()`, when exported, runs once after instantiation and before `rz_abi_version`, within the instantiate limit and with `rz_configure`'s Host Functions (log, clock, random and crypto), so a runtime such as TinyGo's runs its package initializers; an `_initialize` of another signature, or a `_start` export, a WASI command's entry point, fails activation (RZ-CFG-028) |
 | Phase exports | `rz_` plus each Phase in snake case; the set MUST equal `spec.phases` (RZ-CFG-028) |
 | Phase result | `0` CONTINUE; `1` RESPOND after an accepted `response_send`; `2` END_STREAM in `onChunk`; negative: cannot decide, so `failureMode` applies |
 | Error classes | Advisory, the guest may continue: `ERR_ABSENT`, `ERR_LIMIT`, `ERR_INVALID`, `ERR_UNAVAILABLE`. Sticky: after `ERR_PHASE`, `ERR_BUDGET` or `ERR_DENIED` the call fails with `RZ-PLG-006` whatever the guest returns |
-| Configuration | `rz_configure` receives the schema-checked Policy `config` as canonical JSON; non-zero fails activation, or is `RZ-PLG-008` in a refill |
+| Configuration | `rz_configure` receives the schema-checked Policy `config` as canonical JSON, with each secret field's Node-resolved value in place of its reference ([Cryptography, keys and secrets](#host-function-table)); non-zero fails activation, or is `RZ-PLG-008` in a refill |
 | Requested Capabilities | Derived from imports; a subset of `spec.capabilities`, re-checked with the Phase on every call |
+
+The proto package defines the numeric constants below (errors, `level`, `alg`, field identifiers and directions), and each PDK generates its own from it ([API and protobuf definitions](../engineering/02-repository-layout-and-conventions.md#api-and-protobuf-definitions)): `api/proto/ruralz/plugin/v1/abi.proto` holds them as the enums `Err`, `Level`, `Alg`, `RequestInfoField`, `ConsumerInfoField` and `Direction`, at these numbers, and `artifact.proto` the artifact config message `ArtifactConfig`, Planned (M2).
 
 | Constant or encoding | Values |
 |---|---|
@@ -161,14 +179,17 @@ Every Host Function requires exactly one Capability, WASI imports follow the shi
 | `metric_add` | `(name p, l, value i64)` | `metrics.write` | All |
 | `crypto_digest` | `(alg i32, in p, l, o, c)` | `crypto.use` | All |
 | `crypto_hmac` | `(alg i32, key p, l, in p, l, o, c)` | `crypto.use` | All |
+| `crypto_key_sign` | `(key i32, in p, l, o, c)`, the signature of the key's algorithm | `crypto.use` | All |
+| `crypto_key_verify` | `(key i32, in p, l, sig p, l)`, 0 for a valid signature, else `ERR_INVALID` | `crypto.use` | All |
+| `crypto_key_hmac` | `(key i32, in p, l, o, c)` | `crypto.use` | All |
 
 Host Function rules:
 
 - **Message writes.** Header names MUST be RFC 9110 tokens, values free of CR, LF and NUL; `Host`, pseudo-headers, hop-by-hop and framing headers are read-only; the host recomputes framing; `response_send` takes status 200 to 599. Violations return `ERR_INVALID`.
 - **Credentials.** Credential headers are `authorization`, `proxy-authorization`, `cookie`, each `auth.api-key` Policy's `config.header` in the Revision, and response `set-cookie`. Without `credentials.read`, header gets return `ERR_ABSENT` for them and lists, proxy-wasm header maps included, omit them. Headers set by upstream-auth Filters stay hidden even with it. Guest logs redact known credentials.
-- **State Store.** One blocking call per Plugin Policy per request before commit (pack section 8.7), in chain order; a second returns `ERR_BUDGET`. Keys are `rzplg:`, the Environment name as namespace, `:`, the length-prefixed Policy name and the guest key, apart from every built-in key (pack section 8.7 rule 7). The `onLog` write goes through the post-commit queue's own Plugin class, a sub-queue that never displaces Quota and Token Budget settlement writes (pack section 8.7 rule 4, [Post-commit write queue](11-scalability-and-distributed-state.md#post-commit-write-queue)). Limits (target): 256-byte keys, `ttlMillis` 1 ms to 24 h, 10,000 keys per Policy per Node per minute, one `onLog` write per request; beyond is `ERR_LIMIT`.
-- **Metrics.** One family, `ruralz_plugin_guest_events_total{policy, name}`; `name` matches `^[a-z][a-z0-9_]{0,31}$`; a negative value or 17th name returns `ERR_LIMIT`.
-- **Cryptography.** FIPS mode does not cover Wasm ([source](https://go.dev/doc/security/fips140)), so FIPS builds (Planned (M5)) offer approved algorithms only through `crypto.use` ([tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)). Keys MUST NOT appear in plaintext `config` (OQ-wasm-plugin-system-4).
+- **State Store.** One blocking call per Plugin Policy per request before commit (pack section 8.7), in chain order; a second returns `ERR_BUDGET`. Keys are `rzplg:`, the Environment name as namespace, `:`, the length-prefixed Policy name and the guest key, apart from every built-in key (pack section 8.7 rule 7): the decimal byte length of the Policy name, `:`, the name, then the guest key, such as `rzplg:prod:17:geo-block-defaultAQ`. `state_incr` adds `delta` to the key's integer and gives a key without an expiry `ttlMillis`, so a key an increment creates expires `ttlMillis` after it; `state_get` returns the decimal text an increment left. The `onLog` write goes through the post-commit queue's own Plugin class, a sub-queue that never displaces Quota and Token Budget settlement writes (pack section 8.7 rule 4, [Post-commit write queue](11-scalability-and-distributed-state.md#post-commit-write-queue)). Limits (target): 256-byte keys, `ttlMillis` 1 ms to 24 h, 10,000 keys per Policy per Node per minute, one `onLog` write per request; beyond is `ERR_LIMIT`.
+- **Metrics.** One family, `ruralz_plugin_guest_events_total{policy, name}`; `name` matches `^[a-z][a-z0-9_]{0,31}$`, else `ERR_INVALID`; a negative value or 17th name returns `ERR_LIMIT`.
+- **Cryptography, keys and secrets.** Cryptography runs in the host: FIPS mode does not cover Wasm ([source](https://go.dev/doc/security/fips140)), so FIPS builds (Planned (M5)) offer approved algorithms only through `crypto.use` ([tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)). Keys are host-held: the Node resolves each key a `plugin` Policy references through `secretRef`, and the guest signs, verifies and computes HMACs with it through handle-based crypto Host Functions, so key bytes never enter guest memory: `crypto_key_sign`, `crypto_key_verify` and `crypto_key_hmac` take the handle `rz_configure` received, the key's declaration fixing its algorithm, and signatures take the JWS form (RFC 7518: PSS with a salt as long as the hash, ECDSA as fixed-size r and s); an unknown handle is `ERR_INVALID` and an operation the declaration lacks the sticky `ERR_DENIED`. A `configSchema` property marked `x-ruralz-key: {algorithm, operations}`, `algorithm` a JWA name (HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512 or EdDSA) and `operations` from `sign` and `verify`, or `hmac` for the HS algorithms, holds a `SecretValue` whose JWK or PEM key, or raw HMAC secret, the Node resolves; `rz_configure` receives the key's handle in its place, the handles numbered from 1 in path order. Other secrets, such as a token a Plugin sets on upstream requests, are fields marked `x-ruralz-secret: true`, each holding a `SecretValue`, whose Node-resolved value `rz_configure` alone receives in its place and guest logs redact; like every `secretRef` value, they never appear in a Revision, diff, `/config/dump` or log, and a literal in a marked field is RZ-CFG-012. Keys MUST NOT appear in plaintext `config`. JWT signing is the `auth.jwt-sign` built-in Policy type ([JWT signing](08-security-and-identity.md#jwt-signing)), and `auth.upstream-oauth2` covers GCP authentication ([Security and identity](08-security-and-identity.md#upstream-authentication)), so neither needs a Plugin.
 - **Streams.** `onChunk` calls for one request and Policy are serialized per direction.
 - **Excluded.** Outbound calls, timers and shared queues (pack section 8.7 rule 6; OQ-wasm-plugin-system-5).
 
@@ -303,7 +324,7 @@ Additional rules:
 | Memory | Bounds-checked linear memory per instance, checked accessors |
 | Authority | No filesystem, sockets, environment or threads; every effect is a gated import |
 | Resources | Page limit, deadline, budget, pool share, parked bound, fault breaker, Node cap |
-| Data | No other Policies' state keys, TLS keys, `secretRef` values or upstream-auth credentials; client credential headers only with `credentials.read`; reused instances may retain data (PT-11) |
+| Data | No key bytes, TLS keys, upstream-auth credentials, or other Policies' state keys and secrets; a Plugin sees only its own Policy's secret fields, in `rz_configure`, and client credential headers only with `credentials.read`; reused instances may retain data (PT-11) |
 | Faults | Traps become `RZ-PLG` results and the instance is discarded |
 
 These layers realize TB-2 ([System overview](01-system-overview.md#trust-boundaries)).
@@ -312,30 +333,34 @@ These layers realize TB-2 ([System overview](01-system-overview.md#trust-boundar
 
 ### OCI artifact
 
-A Plugin is an OCI artifact referenced by `Plugin.spec.image` with a required `@sha256:` digest (RZ-CFG-021), fetched with `oras-go` and verified with `sigstore-go` ([tech stack catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)). Fetches reach only allowlisted registry hosts (process configuration), refuse loopback, link-local and private addresses unless allowed, and never send credentials to another host; violations are RZ-CFG-028.
+A Plugin is an OCI artifact referenced by `Plugin.spec.image` with a required `@sha256:` digest (RZ-CFG-021), fetched with `oras-go` and verified with `sigstore-go` ([tech stack catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)). A file-mode Node pulls it from the registry the image names, as it pulls the policy artifacts of `authz.opa` and `authz.cedar`, since a Bundle names these registries: every connection goes through the egress guard, which refuses loopback, link-local and private addresses unless `RURALZ_FETCH_ALLOW` holds them, and no credential goes to another host than its own; in Control mode only the hosts of Ruralz Control's `registries[]` allowlist serve pulls, and those its entries name for redirects. A fetch the guard refuses is RZ-CFG-028. The manifest must have the layout below, exactly one layer of media type `application/wasm` over a config of media type `application/vnd.ruralz.plugin.config.v1+json`, else RZ-CFG-028; a layer above the 32 MiB artifact size limit is RZ-CFG-048 before it is fetched, and a signature that does not pass is RZ-CFG-033. The pull keeps the 64 MiB and 30 s fetch limits (target) of [OCI Revisions](08-security-and-identity.md#signed-revisions-and-plugin-artifacts). A Node caches the artifact by digest under `${RURALZ_DATA_DIR}/cache/oci/sha256/`, verifies every cached blob against its digest and its signature under the trust policy in force whenever it reads it, so a restarted Node boots Last-Known-Good while the registry is down, and after each activation keeps only the artifacts that the active Revision, the candidate and Last-Known-Good name ([Data plane](03-data-plane.md#durable-and-shared-state)).
+
+In file mode a Node authenticates to registries with the credentials in the file `RURALZ_REGISTRY_AUTH_FILE` names ([Node process configuration](04-control-plane-and-gitops.md#node-process-configuration)), each sent only to its own host. In Control mode Nodes pull through Ruralz Control's [Plugin pull relay](04-control-plane-and-gitops.md#plugin-pull-relay), a pull-through disk cache that alone holds registry credentials, so pull fan-out ends at Ruralz Control; they verify every relayed artifact's digest and signature as they verify a registry pull.
+
+A Control-mode Node dials the relay as it dials the Control Stream, with its current certificate, the server CA pinned and past the egress guard and any proxy, over one connection per pull, and sends no credential and follows no redirect. No answer, and an answer of 401, 403, 404, 429 or 5xx, is a transient RZ-CFG-028, or RZ-CFG-054 for a policy artifact, since the relay may not have fetched the artifact yet or not know the Node's new certificate; a wrong layout, digest or signature is deterministic. A Plugin the Node already loaded is checked again when an activation finds another trust policy in force.
 
 | Part | Media type (proposed) | Content |
 |---|---|---|
 | Manifest | OCI image manifest, artifact type `application/vnd.ruralz.plugin.v1` | One config and one layer |
-| Config | `application/vnd.ruralz.plugin.config.v1+json` | ABI, Phases, Capabilities, `configSchema`, PDK version |
+| Config | `application/vnd.ruralz.plugin.config.v1+json` | The `ruralz.plugin.v1` artifact config message `ArtifactConfig` in its JSON encoding: ABI, Phases, Capabilities, `configSchema`, PDK version, as `abi`, `phases`, `capabilities`, `configSchema` and `pdkVersion` |
 | Layer | `application/wasm` | The guest binary |
 | Signature | OCI referrer holding a Sigstore bundle | Publisher identity, keyless OIDC or key |
 
-The inline `Plugin.spec` stays authoritative over the config blob ([Configuration model](02-configuration-model.md#validation-and-diff-semantics)).
+The inline `Plugin.spec` stays authoritative over the config blob, which neither a Node nor the online stage fetches ([Configuration model](02-configuration-model.md#validation-and-diff-semantics)).
 
 ### Signing and verification
 
-Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as an OCI referrer (pack section 8.14). The online stage and activation verify offline against local trust roots: `enforce` by default, `warn` in `ruralz dev run`, `off` degraded; failure is RZ-CFG-033. Referrers written by cosign should verify (hypothesis), checked in CI. Air-gapped installs copy artifacts and referrers by digest; registry credentials are OQ-wasm-plugin-system-6.
+Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as an OCI referrer (pack section 8.14), and push verifies the signature under its trust policy before it uploads anything ([Plugin verbs in detail](../reference/01-cli-and-api-surface.md#plugin-verbs-in-detail)). Keyless signing takes an OIDC token from `SIGSTORE_ID_TOKEN` or GitHub Actions, a certificate from Fulcio for an ephemeral ECDSA P-256 key, a dsse 0.0.1 entry in each Rekor v1 log and a timestamp from each timestamp authority the signing configuration selects, through Ruralz's own clients ([Library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)). The online stage and activation verify offline against local trust roots, the `plugins` policy of the trust policy file, or on a Control-mode Node the [Plugin trust policy of its anchor set](08-security-and-identity.md#signed-revisions-and-plugin-artifacts): `enforce` by default; `warn` in `ruralz dev run`, which gives the `ruralzd` it launches a copy of `RURALZ_TRUST_POLICY_FILE` with that mode, or a file holding only it ([CLI and API surface](../reference/01-cli-and-api-surface.md#plugin-ai-and-development-verbs)); `off` degraded (`plugin_signature_off`); failure is RZ-CFG-033. Referrers written by cosign should verify (hypothesis), checked in CI. Air-gapped installs copy artifacts and referrers by digest.
 
 ### Plugin commands
 
 | Command | Role in packaging | Planned |
 |---|---|---|
-| `ruralz plugin init` | Scaffold a PDK project and tests | Planned (M2) |
-| `ruralz plugin build` | Compile, check structure, derive Capabilities, generate shims | Planned (M2) |
-| `ruralz plugin test` | Run test cases on the same wazero host as `ruralzd` | Planned (M2) |
-| `ruralz plugin push` | Publish to an OCI registry, sign, print the digest | Planned (M2) |
-| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures | Planned (M2) |
+| `ruralz plugin init` | Scaffold a PDK project, `plugin.yaml` and tests, pinning this CLI's PDK version | Planned (M2) |
+| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; shims with the engine-based PDKs, Planned (M3) | Planned (M2) |
+| `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd` | Planned (M2) |
+| `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest | Planned (M2) |
+| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig` | Planned (M2) |
 
 The example Bundle's `geo-block` uses the Rust PDK, which needs no WASI. Its country header MUST come from a trusted edge that overwrites client values; otherwise use `authz.geoip` (Planned (M2)).
 
@@ -376,15 +401,15 @@ spec:
 
 A Plugin changes only through a new Revision, so every swap rides the Hot Reload of [Compile before swap](01-system-overview.md#compile-before-swap); Plugin hot-swap is Planned (M2).
 
-1. **Fetch.** From the artifact cache or a pull by digest.
+1. **Fetch.** From the artifact cache, or a pull by digest: from the registry in file mode, through Ruralz Control's relay in Control mode.
 2. **Verify.** Digest and Sigstore signature, before compilation.
-3. **Compile.** Once per digest and memory limit, after the structure check.
+3. **Compile.** Once per digest, after the structure check.
 4. **Warm.** Unchanged pools carry over ([Compile before swap](01-system-overview.md#compile-before-swap) step 3). Replacement pools warm to their predecessor's 1-minute peak busy count plus headroom (target), within share and swap headroom, auth and authz first; other new pools warm to 1, or 0 if they do not fit, never a NACK. Replaced pools trim idle instances to max(1, busy) (target). At boot `/readyz` turns 200 only after warming (pack section 8.5).
 5. **Swap.** One atomic snapshot swap publishes the new Filter Chains.
 6. **Serve pinned.** In-flight requests take later Phases, `onChunk` and `onLog` included, from their snapshot's pools, so none is dropped or sees two versions.
-7. **Retire.** At zero pinned requests, or when the K = 2 retired-snapshot limit (target) closes pinned streams, pools and unshared compiled code close; a rollback recompiles from the artifact cache.
+7. **Retire.** At zero pinned requests, or when the K = 2 retired-snapshot limit (target) closes pinned streams, the pools no live snapshot holds close, and with a digest's last pool its runtime and compilation cache, once no activation, fill or abandoned compile works in them any more, which frees its code at the next garbage collection; a rollback recompiles from the artifact cache.
 
-Warm minimums that can never fit the cap are a validation error (OQ-wasm-plugin-system-9); other failures before step 5 NACK per [Failure semantics](#failure-semantics-and-the-rz-plg-registry).
+Warm minimums that can never fit the cap are RZ-CFG-052, which validation reports; other failures before step 5 NACK per [Failure semantics](#failure-semantics-and-the-rz-plg-registry).
 
 *Figure 3: Plugin lifecycle on one Node, from fetch to retire.*
 
@@ -392,7 +417,7 @@ Warm minimums that can never fit the cap are a validation error (OQ-wasm-plugin-
 stateDiagram-v2
     state "Fetching by digest" as Fetching
     state "Verifying digest and signature" as Verifying
-    state "Compiling once per digest and memory limit" as Compiling
+    state "Compiling once per digest" as Compiling
     state "Warming pool and configure" as Warming
     state "Ready in candidate snapshot" as Ready
     state "Active in the active Revision" as Active
@@ -424,22 +449,32 @@ stateDiagram-v2
 
 ### Canary percentage
 
-In Control mode a Plugin change follows the Cluster's `spec.rollout`: with `strategy: canary`, `canary.percent` of Nodes run it for `canary.bake` while gates (proposed: Plugin trap, timeout and pool-exhaustion rates, OQ-system-overview-9) evaluate; `autoRollback: true` reverts per pack section 8.3.
+In Control mode a Plugin change follows the Cluster's `spec.rollout`: with `strategy: canary`, `canary.percent` of Nodes run it for `canary.bake` while gates (proposed: Plugin trap, timeout and pool-exhaustion rates) evaluate; `autoRollback: true` reverts per pack section 8.3. Gates read the per-Revision request, 5xx and rejection counters that Nodes report in heartbeats and, where a gate names one, an external metrics store ([Rollout plan, batches and gates](04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)).
 
 A per-request canary pairs two `plugin` Policies in separate slots with `when` expressions X and !(X), guarded with `has()` since an erroring `when` runs a `closed` Policy. Auth and authz classes MUST split on authenticated attributes, never client headers. Weighted splits need a field (OQ-wasm-plugin-system-2); file mode has no canary unless CI runs one ([System overview](01-system-overview.md#deployment-modes)).
 
 ## SDK matrix
 
-Each PDK wraps Phases and Host Functions, zeroes buffers that held host data and MUST pass the ABI conformance suite. PDKs are Apache-2.0 under `sdk/`; names are proposals.
+Each PDK exports the four required functions, so a Plugin author exports only the Phases of `spec.phases`; wraps every Host Function in a typed call that returns its value and its error, a Go `(value, error)` and a Rust `Result`, the error carrying the ABI's `Err` constant; generates its constants from the `ruralz.plugin.v1` proto package; zeroes every buffer that held host data; and MUST pass the ABI conformance suite. PDKs are Apache-2.0 under `sdk/`, each published on a version of its own ([Publishing the PDKs](../engineering/04-release-versioning-and-compatibility.md#publishing-the-pdks)); the TypeScript and C# names are proposals.
 
-| Language | Toolchain target | PDK (proposed) | Phases | Milestone | Notes |
+| Language | Toolchain target | PDK | Phases | Milestone | Notes |
 |---|---|---|---|---|---|
-| Rust | `wasm32` targets | `ruralz-pdk` crate | All, including `onChunk` | Planned (M2) | Reference PDK, no WASI; 16 MiB suggested (hypothesis) |
-| Go / TinyGo | TinyGo, or standard Go if it passes conformance | `github.com/ravindu-rev/ruralz/sdk/go` | All, including `onChunk` | Planned (M2) | Scaffold grants WASI's `clock.read`, `random.read`, `log.write`; 32 MiB suggested (hypothesis) |
-| TypeScript | JavaScript engine in WASM, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `@ruralz/pdk` | All, including `onChunk` | Planned (M3) | Import shim; 64 MiB suggested (hypothesis) |
-| C# | .NET WebAssembly, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `Ruralz.Pdk` | Request and response Phases first | Planned (M4) | Import shim; largest footprint (hypothesis) |
+| Rust | `wasm32-unknown-unknown` and `wasm32v1-none`, Rust 1.100.1 | `ruralz-pdk` crate | All, including `onChunk` | Planned (M2) | Reference PDK: `no_std` with `alloc` and no dependencies, so no WASI; the `allocator` feature is a size-class allocator over the linear memory, `panic-handler` a panic handler that traps, and the `plugin!` macro emits the required exports, with an optional configure function; Phases are `#[unsafe(no_mangle)]` functions; 16 MiB suggested (hypothesis) |
+| Go / TinyGo | TinyGo, verified at 0.45.0, as a WASI reactor (`-target=wasip1 -buildmode=c-shared`); standard Go is not supported | `github.com/ravindu-rev/ruralz/sdk/go`, its own module | All, including `onChunk` | Planned (M2) | Phases are `//go:wasmexport` functions; a package initializer, which `_initialize` runs, registers the configure handler with `pdk.SetConfigure`; the TinyGo runtime imports WASI's clock, random and `fd_write`, so its Plugins, the scaffold included, grant `clock.read`, `random.read` and `log.write`; 32 MiB suggested (hypothesis) |
+| TypeScript | JavaScript engine in WASM, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `@ruralz/pdk` (proposed) | All, including `onChunk` | Planned (M3) | Import shim; 64 MiB suggested (hypothesis) |
+| C# | .NET WebAssembly, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `Ruralz.Pdk` (proposed) | Request and response Phases first | Planned (M4) | Import shim; largest footprint (hypothesis) |
 | AssemblyScript, C, Zig | Community PDKs from this specification | None from Ruralz | Any | Not planned | Specification and conformance suite |
 | Python | None selected | None | None | Not planned (OQ-wasm-plugin-system-11) | Revisit after M3 |
+
+Example Plugins, Planned (M2), ship under `examples/plugins/`, each in Go (TinyGo) and Rust, with a README whose Plugin and Policy YAML the integration tests run:
+
+| Example | Config | Behavior | Capabilities |
+|---|---|---|---|
+| `header-rewrite` | `name`, an RFC 9110 token, and `value`, both required | `onRequestHeaders` sets request header `name` to `value`, replacing any value the client sent; a header the host refuses to write cannot decide, so `failureMode` applies | `request.headers.write`, `log.write` |
+| `hmac-auth` | `key`, an `x-ruralz-key` HS256 field with operation `hmac`, so the key never enters guest memory; `toleranceSeconds`, 1 to 3600, default 300 | `onRequestBody` checks `x-signature-timestamp`, Unix seconds, against `clock_now` within the tolerance, and compares `x-signature`, the hexadecimal HMAC-SHA256 of `<timestamp>.<body>` under the key, in constant time; a missing, stale or wrong signature gets 401 through `response_send`. Its Policy is in the `auth` class | `request.headers.read`, `request.body.read`, `crypto.use`, `clock.read`, `response.send` |
+| `consumer-counter` | `windowSeconds`, 1 to 86400, default 60 | Behind an authentication Policy, `onRequestHeaders` increments, by `state_incr`, the `rzplg:` key of the Consumer's name, which expires `windowSeconds` after the Consumer's first request, and keeps the count in the request's context; `onResponse` answers it in `x-consumer-count`. A request without a Consumer, or one the State Store cannot count, gets no header | `consumer.read`, `state.write`, `context.use`, `response.headers.write`, `log.write` |
+
+The Go builds also need `clock.read`, `random.read` and `log.write`, which the TinyGo runtime's WASI imports request, so each README's Plugin grants the Capabilities of both builds. Each Go example is a module of its own, whose `replace` directive points at `sdk/go`; the Rust examples are the crates of one Cargo workspace in `examples/plugins`, with the PDK's pinned toolchain and a committed `Cargo.lock`. The integration suite `test/integration/plugins` builds each, pushes it as a signed artifact and runs it on `ruralzd` ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)).
 
 ## Developer experience and test harness
 
@@ -459,19 +494,21 @@ ruralz dev run ./shop-bundle
 
 ### Test harness
 
+The harness is `internal/pluginhost/harness`: it loads a Plugin binary on the Plugin host and limits a Node runs, through the `plugin` Filter's own activation, and makes in-process Phase calls on exchanges a test builds, with the host fakes below; `ruralz plugin test` and the ABI conformance suite run on it. Its clock starts the guest's time where a case sets it and moves it with a base clock, on which the call deadline, the instantiation limit and the State Store fake's timeouts and latency run: real time in `ruralz plugin test`, so a case meets the limits a Node enforces, and a manually advanced clock in Ruralz's suites, where a limit fires only when the test advances it ([Hermetic rule scope](../engineering/03-testing-and-quality-strategy.md#hermetic-rule-scope)). A State Store call slower than the Policy's `stateStoreTimeout`, the Gateway default when unset, fails with a timeout, as a Node's State client fails it.
+
 | Test type | What it checks | Where it runs |
 |---|---|---|
 | Phase cases | Declarative inputs and expected actions, mutations and logs | `ruralz plugin test` |
-| Host fakes | State Store, clock and random source with injectable failures | `ruralz plugin test` |
+| Host fakes | State Store, clock and random source with injectable failures, and State Store latency | `ruralz plugin test` |
 | Limit cases | Traps, deadline, memory, budget and parking match `ruralzd` | `ruralz plugin test` |
-| ABI conformance | Host Function, encoding and WASI tables; the Go/TinyGo and TypeScript scaffolds activate; a Plugin with only `request.headers.read` cannot read `authorization`; CONTINUE after an advisory error continues, after a sticky one gets `RZ-PLG-006`; no data crosses requests | Ruralz CI, [Testing and quality strategy](../engineering/03-testing-and-quality-strategy.md) |
+| ABI conformance | Host Function, encoding and WASI tables; the Go/TinyGo, Rust and TypeScript scaffolds activate; a Plugin with only `request.headers.read` cannot read `authorization`; CONTINUE after an advisory error continues, after a sticky one gets `RZ-PLG-006`; a key handle signs, verifies and computes HMACs while no key byte reaches guest memory; secret fields reach only `rz_configure`, and guest logs redact them; no data crosses requests; trap, deadline and memory cases through each PDK's panic and allocation paths; a parked State Store call keeps its deadline | Ruralz CI, `test/conformance/plugin` ([Testing and quality strategy](../engineering/03-testing-and-quality-strategy.md#conformance-suites)) |
 | Hot Reload case | A request spanning a swap finishes on the old version; a `state.read` swap at 20,000 requests/s (target) yields no `RZ-PLG-005` | Ruralz CI |
 | Fuzzing | Malformed pointers, lengths, header writes, memory growth past the limit | Ruralz CI |
 | End to end | A Route with the Plugin behind a local `ruralzd` | `ruralz test run` |
 
 ### Observability
 
-Calls emit span `ruralz.filter.<name>`. [Observability](10-observability.md) defines `ruralz_plugin_call_duration_seconds`, `ruralz_plugin_failures_total` (codes include `RZ-PLG-008` to `RZ-PLG-011`), `ruralz_plugin_pool_instances`, `ruralz_plugin_pool_wait_seconds`, `ruralz_plugin_memory_reserved_bytes`, `ruralz_plugin_guest_events_total` and reason `plugin_pool_degraded`, shown while a fault breaker is open; disabled signatures show as `ruralz_node_degraded_info{reason="plugin_signature_off"}`.
+Calls emit span `ruralz.filter.<name>`. [Observability](10-observability.md) defines `ruralz_plugin_call_duration_seconds`, `ruralz_plugin_call_overhead_seconds`, `ruralz_plugin_failures_total` (codes include `RZ-PLG-008` to `RZ-PLG-011`), `ruralz_plugin_pool_instances`, `ruralz_plugin_pool_wait_seconds`, `ruralz_plugin_memory_reserved_bytes`, `ruralz_plugin_guest_events_total`, `ruralz_plugin_guest_logs_total` and reason `plugin_pool_degraded`, shown while a fault breaker is open; disabled signatures show as `ruralz_node_degraded_info{reason="plugin_signature_off"}`.
 
 ## Performance model
 
@@ -487,8 +524,8 @@ One wazero host-call microbenchmark measured 47.62 ns ([source](https://github.c
 | Instance creation, `rz_configure` included | 1 ms or less typical, 100 ms at most (hypothesis) |
 | Creation throughput, 8 cores, 4 workers | 4,000 per second typical, 40 at the maximum (hypothesis) |
 | `state.read` reference pool ramp from 1 to 25 instances | 250 ms or less (target) |
-| Compiled code per MiB of Wasm, on amd64 and arm64 | 4 MiB or less (hypothesis), the accounting factor |
-| Gateway-added p99 with long guest calls during garbage collection | 1 ms or less (target) (OQ-wasm-plugin-system-16) |
+| Compiled code per MiB of Wasm, on amd64 and arm64 | 4 MiB or less (hypothesis), the interim accounting factor of the [wazero study](#wazero-study) |
+| Gateway-added p99 with long guest calls during garbage collection | 1 ms or less (target), checked by the [wazero study](#wazero-study) |
 
 ### Sizing
 
@@ -521,7 +558,7 @@ This is the Plugin part of the threat model [Security and identity](08-security-
 | PT-7 | Host work amplification | Call budget; log and metric caps | Bounded cost |
 | PT-8 | Pool exhaustion by slow input or State Store brownout | Bounded wait; pool share; parked bound; breaker short-circuit | That pool degrades |
 | PT-9 | Compile bomb | Structure limits; compile in CI and at ingest; one bounded worker; retries, then quarantine | Watched directories without CI |
-| PT-10 | Exfiltration through logs, metrics or state | Credential headers hidden without `credentials.read`; redaction; combined-Capability audit; TB-12 | Granted reads leak, even across Regions |
+| PT-10 | Exfiltration through logs, metrics or state | Credential headers hidden without `credentials.read`; keys only as handles; redaction; combined-Capability audit; TB-12 | Granted reads and the Policy's own secret fields leak, even across Regions |
 | PT-11 | Cross-request leakage through instance reuse | PDKs zero host data; conformance; recycling | A buggy guest (OQ-wasm-plugin-system-18) |
 | PT-12 | Side channels between Plugins | None | Not mitigated |
 | PT-13 | Signature checks disabled | `off` is explicit and degraded | Operator choice |
@@ -552,18 +589,17 @@ Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only p
 |---|---|---|---|---|
 | OQ-wasm-plugin-system-1 | Should `Plugin.spec.limits` gain pool and budget fields? | (a) Node defaults (current); (b) New fields | configuration-model | No |
 | OQ-wasm-plugin-system-2 | How is a weighted per-request canary expressed? | (a) Rollout canary only (current); (b) A Policy weight; (c) A CEL hash | configuration-model | No |
-| OQ-wasm-plugin-system-4 | How do Plugins use keys, and can JWT signing and GCP authentication (OQ-security-and-identity-11, -12) be Plugins? | (a) No keys; (b) Node-resolved `x-ruralz-secret` `configSchema` fields passed only to `rz_configure` (recommended); (c) Host-held keys | configuration-model | Yes, for Planned (M2) |
 | OQ-wasm-plugin-system-5 | Should Plugins make outbound calls? | (a) No (current); (b) An `http.call` Capability | wasm-plugin-system | No |
-| OQ-wasm-plugin-system-6 | How do Nodes authenticate to registries and absorb pull fan-out? | (a) Node process configuration; (b) Ruralz Control relays; (c) Both | control-plane-and-gitops | Yes, for Planned (M2) |
 | OQ-wasm-plugin-system-7 | May `ruralz dev run` load an unpushed artifact? | (a) No, use a local registry; (b) A local path | cli-and-api-surface | No |
 | OQ-wasm-plugin-system-8 | How does a Plugin declare the proxy-wasm ABI? | (a) A new `abi` value; (b) Import detection; (c) A separate kind | configuration-model | Yes, for Planned (M4) |
-| OQ-wasm-plugin-system-9 | Do compile, structure, size and `config` failures extend RZ-CFG-028, and which code rejects impossible warm reservations or oversized `limits.memoryBytes`? | (a) Extend RZ-CFG-028, add one code (current); (b) Separate codes | configuration-model | No |
 | OQ-wasm-plugin-system-10 | Is a wall-clock limit enough? | (a) Wall clock, budget, fault breaker (current); (b) CPU time; (c) Upstream metering | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-11 | Does Ruralz ship a Python PDK? | (a) Not planned (current); (b) Community | wasm-plugin-system | No |
-| OQ-wasm-plugin-system-12 | Should pack section 12 and the tech stack drop the `ruralz.plugin.v1` proto package, since Plugin ABI v1 passes no protobuf messages? | (a) Drop it (proposed); (b) Keep it for a future descriptor | tech-stack-and-libraries | Yes, for the pack section 12 change |
 | OQ-wasm-plugin-system-13 | How do Nodes advertise their ABI level to Rollouts? | (a) A heartbeat field; (b) A new identifier per addition | control-plane-and-gitops | Yes, for the first addition |
-| OQ-wasm-plugin-system-14 | How does a NACK mark registry, timeout or compiled-code pressure failures as transient? | (a) A NACK flag; (b) A separate code | control-plane-and-gitops | Yes, for Planned (M2) |
 | OQ-wasm-plugin-system-15 | Will the Configuration model register maxima of 256 MiB and 1 s (target) and grant `response.send` in `geo-block`? | (a) Yes (proposed); (b) Other values | configuration-model | No |
-| OQ-wasm-plugin-system-16 | Can wazero cancel compiles or free one module early, can garbage collection preempt guest code, does pack section 8.11 cover compiled code, and how does a Node measure compiled size without a wazero API? | (a) Current: 4 × Wasm bytes decides, a resident-memory delta is advisory; (b) Revise after research | wasm-plugin-system | Yes, for Planned (M2) |
 | OQ-wasm-plugin-system-17 | How does adapter pinning interact with recycling and faults? | (a) Recycle only when unpinned; (b) No adapter recycling | wasm-plugin-system | Yes, for Planned (M4) |
 | OQ-wasm-plugin-system-18 | Should Security and identity reword "never share memory across requests"? | (a) Reword (proposed); (b) A fresh-instance mode | security-and-identity | No |
+| OQ-wasm-plugin-system-23 | The wazero study refuted the interim early-release rule: `CompiledModule.Close` leaves the last closed module mapped while a shared compilation cache lives. Does the owner adopt the measured replacement that ADR-0004 and this document now state? | (a) A compilation cache per digest, closed with the digest's last pool (current); (b) One shared cache, accepting retained code up to the peak number of compiled digests | wasm-plugin-system | No |
+| OQ-wasm-plugin-system-24 | The wazero study refuted the interim accounting of 4 × Wasm bytes per digest and `limits.memoryBytes`: a digest compiles once, and toolchain binaries map up to 5.34 times their bytes. Does the owner adopt the measured replacement? | (a) 6 × Wasm bytes plus 128 KiB per distinct digest (current); (b) Another factor or allowance | wasm-plugin-system | No |
+| OQ-wasm-plugin-system-25 | The wazero study refuted "no compile cancellation": with 2 or more compilation workers the deadline stops a compile between functions. Should compiles run on at least 2 workers so the cold compilation limit cancels them? | (a) Keep `WithCompilationWorkers` at max(1, `GOMAXPROCS`/4) and the abandoned-compile bound (current); (b) max(2, `GOMAXPROCS`/4), keeping the bound for the function in progress | wasm-plugin-system | No |
+| OQ-wasm-plugin-system-26 | Which Environment name namespaces the `rzplg:` keys of a file-mode Node that watches a Bundle directory, which has no trust policy Environment? | (a) The Environment of `RURALZ_TRUST_POLICY_FILE` when set, else none (`rzplg::`) (current); (b) A process setting naming it | wasm-plugin-system | No |
+| OQ-wasm-plugin-system-28 | Which WASI imports beyond the shim table may a guest link: `sched_yield` and `proc_raise` fail activation today? | (a) Keep the table (current); (b) `sched_yield` succeeds as a no-op, `proc_raise` traps | wasm-plugin-system | No |

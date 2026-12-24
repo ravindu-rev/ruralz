@@ -421,3 +421,72 @@ func TestScopeErrorText(t *testing.T) {
 		}
 	}
 }
+
+// engineOracle answers ReferencesRequestBody from a table and
+// EngineReadsBody from the module or policies text it reads.
+type engineOracle struct {
+	fakeOracle
+	reads map[string]bool
+	err   error
+	asked []v1alpha1.PolicyType
+}
+
+func (o *engineOracle) EngineReadsBody(t v1alpha1.PolicyType, cfg any) (bool, error) {
+	o.asked = append(o.asked, t)
+	switch c := cfg.(type) {
+	case *v1alpha1.AuthzOPAConfig:
+		return o.reads[c.Module], o.err
+	case *v1alpha1.AuthzCedarConfig:
+		return o.reads[c.Policies], o.err
+	}
+	return false, o.err
+}
+
+// TestPhasesEngines covers authz.opa and authz.cedar: inline policies
+// decide in onRequestBody exactly when the EngineBody oracle says they
+// read the body, failing without one rather than guess; a bundle by its
+// readsBody alone, never asking the oracle.
+func TestPhasesEngines(t *testing.T) {
+	headers, body := phase.Of(phase.OnRequestHeaders), phase.Of(phase.OnRequestBody)
+	digest := `"registry.example/p@sha256:` + strings.Repeat("a", 64) + `"`
+	for _, typ := range []v1alpha1.PolicyType{v1alpha1.PolicyTypeAuthzOPA, v1alpha1.PolicyTypeAuthzCedar} {
+		field := "module"
+		if typ == v1alpha1.PolicyTypeAuthzCedar {
+			field = "policies"
+		}
+		o := &engineOracle{reads: map[string]bool{"reads": true}}
+		for _, tt := range []struct {
+			name, cfg string
+			want      phase.Set
+			asks      bool
+		}{
+			{"inline reading the body", `{"` + field + `": "reads", "query": "data.a"}`, body, true},
+			{"inline not reading it", `{"` + field + `": "plain", "query": "data.a"}`, headers, true},
+			{"bundle declaring it", `{"bundle": ` + digest + `, "readsBody": true, "query": "data.a"}`, body, false},
+			{"bundle declaring none", `{"bundle": ` + digest + `, "readsBody": false, "query": "data.a"}`, headers, false},
+			{"bundle without readsBody", `{"bundle": ` + digest + `, "query": "data.a"}`, headers, false},
+			{"empty", `{}`, headers, false},
+		} {
+			cfg := tt.cfg
+			if typ == v1alpha1.PolicyTypeAuthzCedar {
+				cfg = strings.ReplaceAll(cfg, `, "query": "data.a"`, "")
+			}
+			o.asked = nil
+			got, err := phasesOf(t, typ, rt, decode(t, typ, cfg), o)
+			if err != nil || got != tt.want {
+				t.Errorf("%s %s: Phases = %v, %v; want %v", typ, tt.name, got.Phases(), err, tt.want.Phases())
+			}
+			if asked := len(o.asked) > 0; asked != tt.asks {
+				t.Errorf("%s %s: oracle asked %v, want %v", typ, tt.name, asked, tt.asks)
+			}
+		}
+		// An oracle error reads no body; no EngineBody fails.
+		o.err = errors.New("does not compile")
+		if got, err := phasesOf(t, typ, rt, decode(t, typ, `{"`+field+`": "reads"}`), o); err != nil || got != headers {
+			t.Errorf("%s with an erring oracle: Phases = %v, %v", typ, got.Phases(), err)
+		}
+		if _, err := phasesOf(t, typ, rt, decode(t, typ, `{"`+field+`": "reads"}`), fakeOracle{}); !errors.Is(err, ErrNoBodyOracle) {
+			t.Errorf("%s without an EngineBody: err = %v, want ErrNoBodyOracle", typ, err)
+		}
+	}
+}

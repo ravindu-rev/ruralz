@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/problem"
@@ -170,17 +169,8 @@ func statusText(code int) string {
 	return strconv.Itoa(code)
 }
 
-// clean keeps text a server chose on one printable line: invalid UTF-8
-// and control characters become U+FFFD.
-func clean(s string) string {
-	s = strings.ToValidUTF8(s, "�")
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return '�'
-		}
-		return r
-	}, s)
-}
+// clean keeps text a server chose on one printable line.
+func clean(s string) string { return command.Printable(s) }
 
 // size formats a byte bound: 256 MiB, 64 KiB, or a byte count.
 func size(n int64) string {

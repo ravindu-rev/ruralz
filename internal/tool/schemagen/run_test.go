@@ -17,36 +17,35 @@ import (
 )
 
 // TestRun checks that the command writes exactly the committed files, as
-// `make generate` does: both schema views and the served-feature table.
+// `make generate` does: both schema views, the CustomResourceDefinitions
+// with their list of checks, and the served-feature table.
 func TestRun(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "schema")
+	out, manifests := filepath.Join(t.TempDir(), "schema"), filepath.Join(t.TempDir(), "deploy", "crds")
 	reg := releaseDir(t, "M1")
-	if err := run(pkgDir, out, reg); err != nil {
+	if err := run(pkgDir, out, reg, manifests); err != nil {
 		t.Fatal(err)
 	}
+	written := map[string]string{
+		filepath.Join(reg, plannedFile):      registryDir,
+		filepath.Join(manifests, crdFile):    crdDir,
+		filepath.Join(manifests, checksFile): crdDir,
+	}
 	for _, name := range outputs() {
-		got, err := os.ReadFile(filepath.Join(out, name)) //nolint:gosec // Test reads files it wrote.
+		written[filepath.Join(out, name)] = schemaDir
+	}
+	for path, dir := range written {
+		name := filepath.Base(path)
+		got, err := os.ReadFile(path) //nolint:gosec // Test reads files it wrote.
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := os.ReadFile(filepath.Join(schemaDir, name)) //nolint:gosec // Test reads the committed schema files.
+		want, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // Test reads the committed files.
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s differs from the committed file", name)
 		}
-	}
-	got, err := os.ReadFile(filepath.Join(reg, plannedFile)) //nolint:gosec // Test reads a file it wrote.
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := os.ReadFile(filepath.Join(registryDir, plannedFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Errorf("%s differs from the committed file", plannedFile)
 	}
 }
 
@@ -65,38 +64,39 @@ func releaseDir(t *testing.T, release string) string {
 func TestRunErrors(t *testing.T) {
 	reg := releaseDir(t, "M1")
 	cases := []struct {
-		name, src, out, registry, want string
+		name, src, out, registry, manifests, want string
 	}{
-		{"no out", pkgDir, "", reg, "-out is required"},
-		{"no registry", pkgDir, t.TempDir(), "", "-registry is required"},
-		{"no sources", t.TempDir(), t.TempDir(), reg, "no Go files"},
-		{"no release", pkgDir, t.TempDir(), t.TempDir(), "no Go files"},
+		{"no out", pkgDir, "", reg, t.TempDir(), "-out is required"},
+		{"no registry", pkgDir, t.TempDir(), "", t.TempDir(), "-registry is required"},
+		{"no crds", pkgDir, t.TempDir(), reg, "", "-crds is required"},
+		{"no sources", t.TempDir(), t.TempDir(), reg, t.TempDir(), "no Go files"},
+		{"no release", pkgDir, t.TempDir(), t.TempDir(), t.TempDir(), "no Go files"},
 	}
 	for _, c := range cases {
-		err := run(c.src, c.out, c.registry)
+		err := run(c.src, c.out, c.registry, c.manifests)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
 	}
-	if err := run(filepath.Join(t.TempDir(), "absent"), t.TempDir(), reg); !errors.Is(err, fs.ErrNotExist) {
+	if err := run(filepath.Join(t.TempDir(), "absent"), t.TempDir(), reg, t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("missing source directory: err = %v, want fs.ErrNotExist", err)
 	}
 	bad := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bad, "x.go"), []byte("package x\nfunc {"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(bad, t.TempDir(), reg); err == nil {
+	if err := run(bad, t.TempDir(), reg, t.TempDir()); err == nil {
 		t.Error("a source that does not parse was accepted")
 	}
 	// A release that has reached a marker's milestone refuses the marker
-	// and writes nothing, the schema views included.
-	out, late := filepath.Join(t.TempDir(), "schema"), releaseDir(t, "M2")
-	if err := run(pkgDir, out, late); err == nil || !strings.Contains(err.Error(), "after the release's own (M2)") {
-		t.Errorf("release M2: err = %v, want the M2 markers refused", err)
+	// and writes nothing, the schema views and the definitions included.
+	out, late, manifests := filepath.Join(t.TempDir(), "schema"), releaseDir(t, "M3"), filepath.Join(t.TempDir(), "crds")
+	if err := run(pkgDir, out, late, manifests); err == nil || !strings.Contains(err.Error(), "after the release's own (M3)") {
+		t.Errorf("release M3: err = %v, want the M3 markers refused", err)
 	}
-	for _, p := range []string{out, filepath.Join(late, plannedFile)} {
+	for _, p := range []string{out, filepath.Join(late, plannedFile), manifests} {
 		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("release M2: %s was written (err %v)", p, err)
+			t.Errorf("release M3: %s was written (err %v)", p, err)
 		}
 	}
 }

@@ -1,0 +1,12 @@
+THIRD_PARTY_LICENSES for github.com/ravindu-rev/ruralz/sdk/go
+
+github.com/ravindu-rev/ruralz/sdk/go is licensed under the Apache License,
+Version 2.0 (see LICENSE and NOTICE). A Plugin built with it links the
+third-party Go modules listed below, as `go list -deps -test=false` reports
+them for wasip1/wasm, and the standard library of the toolchain that builds the
+Plugin, which this module does not contain. Each section names a component,
+its license and where its source is available, then reproduces its license
+texts.
+
+Components:
+  None.

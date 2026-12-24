@@ -1,0 +1,1 @@
+ruralz.yaml:39:15 error RZ-CFG-046 Policy/cedar-gate spec.config.policies: 1001 Cedar policies, more than the 1000 an authz.cedar Policy holds

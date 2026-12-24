@@ -1,0 +1,12 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Rust toolchain of the example Plugins, the PDK's own
+# (docs/engineering/01-tech-stack-and-libraries.md "CI tooling"): rustup
+# installs it on first use.
+
+[toolchain]
+channel = "1.100.1"
+targets = ["wasm32-unknown-unknown", "wasm32v1-none"]
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -261,7 +261,7 @@ func TestTapUsage(t *testing.T) {
 	} {
 		r := execute(t, testOptions(clocktest.New(epoch())), nil, tapArgs(n, c.args...)...)
 		want := "ruralz dev tap: " + c.stderr + "\nRun 'ruralz dev tap --help' for usage.\n"
-		r.want(t, fmt.Sprint(c.args), command.ExitNoResult, "", want)
+		r.noResult(t, fmt.Sprint(c.args), "", want)
 	}
 	if n.subscriptions() != 0 {
 		t.Errorf("a usage error subscribed %d times", n.subscriptions())
@@ -293,7 +293,7 @@ func TestTapFirstSubscriptionRefused(t *testing.T) {
 			}
 			r := execute(t, testOptions(clocktest.New(epoch())), nil, args...)
 			want := "ruralz dev tap: " + c.line + " (requestId 4bf92f3577b34da6a3ce929d0e0e4736)\n"
-			r.want(t, c.name, command.ExitNoResult, c.stdout, want)
+			r.noResult(t, c.name, c.stdout, want)
 		})
 	}
 }

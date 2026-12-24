@@ -128,7 +128,26 @@ func (s *Sink) exportHandler(svc collectorService) grpc.MethodHandler {
 		if err := s.handle(ctx, svc.signal, c.msg, c.raw); err != nil {
 			return nil, err
 		}
-		return svc.newResp(), nil
+		resp := svc.newResp()
+		s.mu.Lock()
+		p, partial := s.mode.(Partial)
+		s.mu.Unlock()
+		if partial {
+			setPartial(resp, p)
+		}
+		return resp, nil
+	}
+}
+
+// setPartial sets a response's partial success.
+func setPartial(resp any, p Partial) {
+	switch r := resp.(type) {
+	case *collogs.ExportLogsServiceResponse:
+		r.PartialSuccess = &collogs.ExportLogsPartialSuccess{RejectedLogRecords: p.Rejected, ErrorMessage: p.Message}
+	case *coltrace.ExportTraceServiceResponse:
+		r.PartialSuccess = &coltrace.ExportTracePartialSuccess{RejectedSpans: p.Rejected, ErrorMessage: p.Message}
+	case *colmetrics.ExportMetricsServiceResponse:
+		r.PartialSuccess = &colmetrics.ExportMetricsPartialSuccess{RejectedDataPoints: p.Rejected, ErrorMessage: p.Message}
 	}
 }
 

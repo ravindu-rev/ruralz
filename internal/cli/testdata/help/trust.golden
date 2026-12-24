@@ -1,0 +1,8 @@
+Usage: ruralz trust <verb> [ARGS] [FLAGS]
+
+Sign trust root objects offline.
+
+Verbs:
+  sign  Sign an anchor set, root link or retirement record offline
+
+Run 'ruralz trust <verb> --help' for details.

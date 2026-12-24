@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -75,7 +76,7 @@ func revisionDigest(t *testing.T) func([]byte) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: celc, Now: epoch})
+	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: epoch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,44 +226,29 @@ func (e *env) advance(d time.Duration) {
 }
 
 // reload swaps the Node's test render for bundle and waits until it is
-// active: the watcher sees the swap at its next 1 s poll.
+// active.
 func (e *env) reload(bundle []byte) {
+	e.t.Helper()
+	r := e.swap(bundle)
+	if err := e.node.WaitRevision(e.t.Context(), r.TestDigest); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// swap swaps the Node's test render for bundle and has the Node load it at
+// once by SIGHUP: the Node clock stands still meanwhile, so no bound of the
+// activation runs out on a machine that takes its time to compile the
+// Bundle and to open the State Store's clients.
+func (e *env) swap(bundle []byte) *topology.Render {
 	e.t.Helper()
 	r, err := e.node.Reload(e.t.Context(), bundle)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.advancing(func() error { return e.node.WaitRevision(e.t.Context(), r.TestDigest) })
-}
-
-// advancing runs wait while it moves the Node clock 500 ms every 20 ms of
-// real time, so the Node's timers, such as the source poll, fire while
-// the harness waits.
-func (e *env) advancing(wait func() error) {
-	e.t.Helper()
-	ctx := e.t.Context()
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		tick := time.NewTicker(pollEvery)
-		defer tick.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-tick.C:
-				if err := e.top.Advance(ctx, 500*time.Millisecond); err != nil {
-					return
-				}
-			}
-		}
-	}()
-	err := wait()
-	close(stop)
-	<-done
-	if err != nil {
+	if err := e.node.Signal(e.t.Context(), syscall.SIGHUP); err != nil {
 		e.t.Fatal(err)
 	}
+	return r
 }
 
 // response is one client request's outcome.

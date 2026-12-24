@@ -294,6 +294,24 @@ func TestProberSchedule(t *testing.T) {
 	}
 }
 
+// TestProbeOnTime: an Endpoint's first probe comes when it is due, whatever
+// passes as Run arms the timer for it.
+func TestProbeOnTime(t *testing.T) {
+	clk := clocktest.New(epoch())
+	tr := NewTracker(Config{Upstream: "orders", Clock: clk, Active: &ActivePolicy{Timeout: 10 * time.Second, UnhealthyThreshold: 1, HealthyThreshold: 1}})
+	if err := tr.SetEndpoints(ids(1)); err != nil {
+		t.Fatal(err)
+	}
+	held := &clocktest.Held{Fake: clk}
+	// The first probe falls at the end of the first interval, 10 s.
+	h := startProber(t, clk, ProberConfig{Clock: held, Rand: fixedSource(^uint64(0))})
+	h.settle(t)
+	s := newScript(clk)
+	held.Hold(1, 10*time.Second)
+	h.p.Attach(tr, s.probe)
+	waitFor(t, "the probe", func() bool { return s.count() == 1 })
+}
+
 // TestProbeVerdicts covers the success rule: a status from 200 to 399
 // within timeout.
 func TestProbeVerdicts(t *testing.T) {

@@ -146,6 +146,31 @@ func TestEjectionCap(t *testing.T) {
 	}
 }
 
+// TestEjectionEndsOnTime: an ejection counts from the time the failed
+// attempt ended at, whatever passed since the caller read it.
+func TestEjectionEndsOnTime(t *testing.T) {
+	const et = 30 * time.Second
+	tr, clk, m, log := newTracker(t, 4, func(c *Config) { c.Passive = PassivePolicy{ConsecutiveErrors: 1, EjectionTime: et} })
+	defer tr.Close()
+	for n := time.Duration(1); n <= 2; n++ {
+		var a Attempt
+		now := clk.Now()
+		tr.View(now).Begin(&a, 0, now)
+		clk.Advance(5 * time.Second)
+		if !a.End(now, Outcome{Failed: true, Cause: CauseConnect}) {
+			t.Fatalf("ejection %d skipped", n)
+		}
+		clk.Set(now.Add(n*et - time.Millisecond))
+		if got := m.healthyG.v.Load(); got != 3 {
+			t.Fatalf("ejection %d ended early: healthy gauge %d", n, got)
+		}
+		clk.Advance(time.Millisecond)
+		if got := m.healthyG.v.Load(); got != 4 || log.last() != [2]int{4, 4} {
+			t.Fatalf("ejection %d did not end after %v: healthy gauge %d, OnHealthy %v", n, n*et, got, log.last())
+		}
+	}
+}
+
 // TestSuspectTimeoutEjectsAtOnce covers an attempt timeout on a suspect
 // Endpoint: it ejects the Endpoint at once, over the cap and below
 // consecutiveErrors; a timeout on a healthy-looking Endpoint does not.

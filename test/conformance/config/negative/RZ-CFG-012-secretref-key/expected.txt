@@ -1,0 +1,2 @@
+ruralz.yaml:21:7 error RZ-CFG-012 Upstream/orders spec.tls.caCertificate: invalid secret reference: secretRef needs key; write it as {secretRef: {provider, name, key}}
+ruralz.yaml:33:7 error RZ-CFG-012 Upstream/billing spec.tls.caCertificate: invalid secret reference: secretRef needs key; write it as {secretRef: {provider, name, key}}

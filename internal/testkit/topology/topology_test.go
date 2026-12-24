@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
 // Tests for the Nodes part of the process harness
@@ -182,6 +183,66 @@ spec:
 	}
 }
 
+// A plugin Policy's config holds secretRefs at the fields its Plugin's
+// configSchema marks x-ruralz-secret or x-ruralz-key, which a Node
+// resolves like a typed SecretValue: the test render moves those under the
+// secret root, in arrays too, and leaves a {secretRef: ...} object at an
+// unmarked field, which is data the guest receives.
+func TestTestRenderRewritesPluginConfigSecretRefs(t *testing.T) {
+	topo := standinTopology(t)
+	o := nodeOptions(t, topo)
+	o.Bundle = []byte(testBundle + `---
+apiVersion: ruralz/v1alpha1
+kind: Plugin
+metadata:
+  name: signer
+spec:
+  image: registry.test/signer@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  abi: ruralz.plugin.v1
+  phases: [onRequestHeaders]
+  capabilities: [crypto.use]
+  configSchema:
+    type: object
+    properties:
+      token: {x-ruralz-secret: true}
+      keys:
+        type: array
+        items:
+          type: object
+          properties:
+            key:
+              x-ruralz-key: {algorithm: HS256, operations: [hmac]}
+      plain: {type: object}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: sign
+spec:
+  type: plugin
+  plugin: signer
+  config:
+    token: {secretRef: {provider: file, name: /etc/ruralz/plugin/token}}
+    keys:
+      - key: {secretRef: {provider: file, name: /etc/ruralz/plugin/k1}}
+      - key: {secretRef: {provider: file, name: /etc/ruralz/plugin/k2}}
+    plain: {secretRef: {provider: file, name: /etc/ruralz/plugin/data}}
+`)
+	o.NoWait = true
+	n := addNodes(t, topo, 1, o)[0]
+	for _, ref := range []string{"file:/etc/ruralz/plugin/token", "file:/etc/ruralz/plugin/k1", "file:/etc/ruralz/plugin/k2"} {
+		if path, ok := n.SecretPath(ref); !ok || !strings.HasPrefix(path, n.SecretRoot()+string(filepath.Separator)) {
+			t.Errorf("the marked %s maps to %q (%v), want a file under the secret root", ref, path, ok)
+		}
+	}
+	if path, ok := n.SecretPath("file:/etc/ruralz/plugin/data"); ok {
+		t.Errorf("the unmarked field's object moved to %s, want it left as data", path)
+	}
+	if !bytes.Contains(n.Render().Bytes, []byte("/etc/ruralz/plugin/data")) {
+		t.Error("the test render lost the unmarked field's object")
+	}
+}
+
 // checkRewrittenRefs checks that the test render names only file
 // references under the Node's secret root, keyed ones keeping their key,
 // and that each file holds a registered canary.
@@ -264,6 +325,13 @@ func TestAddNodesRefuses(t *testing.T) {
 		{"MAC key without canary", func(o *NodeOptions) { o.MACKey = bytes.Repeat([]byte("k"), 32) }, "MACKey carries no canary"},
 		{"secret variable without canary", func(o *NodeOptions) { o.Env = []string{"RURALZ_SECRET_TOKEN=plain"} }, "RURALZ_SECRET_TOKEN carries no canary"},
 		{"unknown State Store", func(o *NodeOptions) { o.StateStoreURLs = map[string]string{refStoreURL: "nowhere"} }, `names no State Store "nowhere"`},
+		{"a host without a source", func(o *NodeOptions) { o.Host = &Host{} }, "are for a Node with Source"},
+		{"an enrollment token without a source", func(o *NodeOptions) { o.EnrollmentToken = "t" }, "are for a Node with Source"},
+		{"a source with a Bundle", func(o *NodeOptions) { o.Source, o.Host = "oci://registry.example/shop:prod", &Host{} }, "has no test render"},
+		{"a source without a host", func(o *NodeOptions) { *o = NodeOptions{Source: "ruralz-control://10.77.1.1:8091"} }, "on a Host of its own"},
+		{"an enrollment token the scan does not know", func(o *NodeOptions) {
+			*o = NodeOptions{Source: "ruralz-control://10.77.1.1:8091", Host: &Host{}, EnrollmentToken: "rznode1.t"}
+		}, "EnrollmentToken is no secret"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -278,6 +346,47 @@ func TestAddNodesRefuses(t *testing.T) {
 	}
 	if _, err := standinTopology(t).AddNodes(t.Context(), 0, NodeOptions{}); err == nil {
 		t.Error("AddNodes(0) succeeded")
+	}
+}
+
+// What needs ruralz, a host of its own or a network namespace says so.
+func TestHostsRefuse(t *testing.T) {
+	topo := standinTopology(t)
+	for _, tt := range []struct {
+		name string
+		do   func() error
+		want string
+	}{
+		{"a network on the machine's own", func() error { _, err := topo.AddNetwork("site"); return err }, "network namespace of its own"},
+		{"a command without ruralz", func() error { _, err := topo.Ruralz(t.Context(), Command{}); return err }, "Config.CLI is empty"},
+		{"a replica without ruralz", func() error { _, err := topo.AddReplica(ReplicaOptions{}); return err }, "Config.CLI is empty"},
+		{"a replica without a host", func() error {
+			_, err := standinTopology(t, func(c *Config) { c.CLI = c.Binary }).AddReplica(ReplicaOptions{Config: []byte("{}")})
+			return err
+		}, "ReplicaOptions.Host is nil"},
+		{"a replica without configuration", func() error {
+			_, err := standinTopology(t, func(c *Config) { c.CLI = c.Binary }).AddReplica(ReplicaOptions{Host: &Host{}})
+			return err
+		}, "ReplicaOptions.Config is empty"},
+		{"a file outside", func() error { _, err := topo.File("../kek", nil); return err }, "leaves the topology's directory"},
+	} {
+		if err := tt.do(); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s = %v, want an error naming %q", tt.name, err, tt.want)
+		}
+	}
+}
+
+// File keeps what a test hands to processes outside the leak scan, readable
+// only by the user.
+func TestFile(t *testing.T) {
+	topo := standinTopology(t)
+	path, err := topo.File("control/kek", []byte(topo.Canary()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 || !strings.HasPrefix(path, topo.Dir()) {
+		t.Errorf("File wrote %s with mode %v, %v", path, info, err)
 	}
 }
 
@@ -370,6 +479,26 @@ func TestNodeEnvironment(t *testing.T) {
 	}
 }
 
+// TrustCA adds a case's CA to the SSL_CERT_FILE bundle beside the
+// harness's own, for the Nodes added afterwards.
+func TestTrustCA(t *testing.T) {
+	topo := standinTopology(t)
+	ca, err := pki.NewCA(pki.CAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := topo.TrustCA(ca.CertPEM); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(topo.bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, topo.CA().CertPEM) || !bytes.Contains(b, ca.CertPEM) {
+		t.Errorf("the bundle holds the harness CA %v and the trusted CA %v, want both", bytes.Contains(b, topo.CA().CertPEM), bytes.Contains(b, ca.CertPEM))
+	}
+}
+
 // The admin port takes the harness's operator and metrics tokens over TLS
 // from its CA, as the real admin authentication checks them.
 func TestAdminCredentials(t *testing.T) {
@@ -420,6 +549,8 @@ func TestNewRefusesBadConfig(t *testing.T) {
 		{"no digest", func(c *Config) { c.Digest = nil }},
 		{"negative ready timeout", func(c *Config) { c.ReadyTimeout = -1 }},
 		{"negative kill delay", func(c *Config) { c.KillAfter = -1 }},
+		{"negative clock lag", func(c *Config) { c.ClockBehind = -1 }},
+		{"missing ruralz", func(c *Config) { c.CLI = filepath.Join(t.TempDir(), "none") }},
 	} {
 		c := good
 		tt.mod(&c)

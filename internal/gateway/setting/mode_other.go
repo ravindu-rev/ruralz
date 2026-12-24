@@ -16,9 +16,9 @@ func openKeyFile(path string) (*os.File, error) {
 	return os.Open(path) //nolint:gosec // G304: the operator-configured key file.
 }
 
-// ownerOnly accepts every mode: Unix permission bits do not apply here,
-// and ruralzd runs on Linux and macOS only.
-func ownerOnly(fs.FileMode) bool { return true }
+// keyMode accepts every mode: Unix permission bits do not apply here, and
+// ruralzd runs on Linux and macOS only.
+func keyMode(fs.FileInfo, int) bool { return true }
 
 // checkOwner accepts every file: Unix owners do not apply here.
 func checkOwner(fs.FileInfo, int) error { return nil }

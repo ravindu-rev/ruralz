@@ -1,0 +1,128 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The bootstrap credential and the Job that uses it once: it writes the
+fingerprints that pin the Nodes' first dial, gives every further replica of
+an install a join token, and writes the install marker, without which the
+first replica serves an empty volume. The marker, the fingerprints and the
+join tokens are the Job's objects, not the release's: they outlive it as
+the volumes do.
+*/ -}}
+{{- if .Values.control.enabled }}
+{{- $name := printf "%s-control-bootstrap" .Release.Name }}
+{{- $labels := dict "root" . "component" "control-bootstrap" }}
+{{- /* An upgrade keeps the credential the Secret holds. */ -}}
+{{- $credential := get (include "ruralz.secretKeys" (dict "root" . "name" $name) | fromJson) "credential" }}
+{{- if not $credential }}
+{{- $credential = printf "rzboot1.%s" (randBytes 32 | replace "+" "-" | replace "/" "_" | trimSuffix "=") | b64enc }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+type: Opaque
+data:
+  credential: {{ $credential }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+# create cannot be limited to a name; everything else is.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ .Release.Name }}-control-join]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ .Release.Name }}-enrollment-pins, {{ .Release.Name }}-control-installed]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+{{- $spec := include "ruralz.bootstrapSpec" . }}
+# The name holds a hash of the spec, which cannot change in place. It is no
+# hook: helm install --wait waits for the replicas, which wait for the Job.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-{{ $spec | sha256sum | trunc 8 }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  {{- $spec | nindent 2 }}
+{{- end }}
+
+{{- define "ruralz.bootstrapSpec" -}}
+backoffLimit: 6
+template:
+  metadata:
+    labels:
+      {{- include "ruralz.selector" (dict "root" . "component" "control-bootstrap") | nindent 6 }}
+  spec:
+    serviceAccountName: {{ .Release.Name }}-control-bootstrap
+    automountServiceAccountToken: true
+    restartPolicy: OnFailure
+    securityContext:
+      {{- include "ruralz.podSecurity" . | nindent 6 }}
+    containers:
+      - name: bootstrap
+        {{- include "ruralz.helper" . | nindent 8 }}
+        command: ["/usr/local/bin/ruralz-control-kube"]
+        args:
+          - bootstrap
+          - --replicas={{ int .Values.control.replicas }}
+          - --credential=/etc/ruralz/bootstrap/credential
+          {{- include "ruralz.jobFlags" . | nindent 10 }}
+        env:
+          {{- include "ruralz.logLevel" . | nindent 10 }}
+        resources:
+          {{- include "ruralz.jobResources" . | nindent 10 }}
+        volumeMounts:
+          - name: credential
+            mountPath: /etc/ruralz/bootstrap
+            readOnly: true
+    volumes:
+      - name: credential
+        secret:
+          secretName: {{ .Release.Name }}-control-bootstrap
+          defaultMode: 288 # 0440
+{{- end }}

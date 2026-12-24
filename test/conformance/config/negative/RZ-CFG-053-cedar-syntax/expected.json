@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-053",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 39,
+    "column": 15,
+    "resource": {
+      "kind": "Policy",
+      "name": "cedar-gate"
+    },
+    "path": [
+      "spec",
+      "config",
+      "policies"
+    ],
+    "message": "Cedar policies policies: parser error: parse error at <input>:3:1 \"\": exact got ; want }"
+  }
+]

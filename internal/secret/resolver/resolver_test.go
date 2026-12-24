@@ -62,7 +62,7 @@ func TestNewResolverRetryMaxAtLeastInitial(t *testing.T) {
 }
 
 func TestNewResolverPrecreatesRotationSeries(t *testing.T) {
-	// Env and file series exist from the start.
+	// Every provider's series exists from the start.
 	var asked []string
 	_, err := NewResolver(Config{Root: t.TempDir(), RotationFailures: func(p string) emit.Counter {
 		asked = append(asked, p)
@@ -71,8 +71,8 @@ func TestNewResolverPrecreatesRotationSeries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(asked, ",") != "env,file" {
-		t.Errorf("RotationFailures called for %v, want env and file", asked)
+	if strings.Join(asked, ",") != "env,file,kubernetes,vault" {
+		t.Errorf("RotationFailures called for %v, want env, file, kubernetes and vault", asked)
 	}
 }
 

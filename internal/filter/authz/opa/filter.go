@@ -1,0 +1,333 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// Package opa is the authz.opa Policy type: it authorizes a request with a
+// prepared Rego query over the Policy's modules and data
+// (docs/architecture/08-security-and-identity.md "Authorization" and "OPA
+// and Cedar schemas", docs/adr/0019-expressions-authorization-comprehension-
+// stop.md). It is an authz-class Filter, failureMode closed only, and
+// never calls the State Store. Only ruralzd links it: it links OPA's
+// evaluator, while the offline side every binary runs is
+// internal/filter/authz/opa/check.
+//
+// # Engine
+//
+// The Policy's modules arrive compiled (filter.BuildEnv.Engine): from its
+// inline module at stage J, or from its policy artifact, fetched and
+// verified at the activation, both under the built-in allowlist. Build
+// prepares config.query on that compiler once per engine and query
+// (rego.PrepareForEval), shared by the snapshot's Policies and carried
+// over from the previous snapshot. The data document is the engine's,
+// immutable, behind a lock-free read-only storage.Store, never
+// storage/inmem.
+//
+// # Decision
+//
+// The query runs once per request, on the request goroutine, in
+// onRequestBody when the engine may read input.request.body, which makes
+// the body a gate, else in onRequestHeaders. Its input is the base
+// variables as JSON (expr.BaseJSON), with request.body only in
+// onRequestBody. Only true allows; false, undefined or a value that is no
+// boolean denies with 403 RZ-AUTH-011. An evaluation error, a built-in's
+// error included (strict built-in errors), or the deadline, the smaller of
+// the time left in the request and Deadline, cannot decide: 403
+// RZ-AUTH-015 under closed. Each decision counts in
+// ruralz_auth_decisions_total. Before a body evaluation, a decoded body
+// over its cap is filter.ErrTooLarge (413 RZ-RT-003) and a refused buffer
+// reservation filter.ErrBudget (503 RZ-RT-004), no decision.
+package opa
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/topdown"
+
+	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth"
+	"github.com/ravindu-rev/ruralz/internal/filter/authz/opa/check"
+	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// Type is the Policy type this package implements.
+const Type = v1alpha1.PolicyTypeAuthzOPA
+
+// Codes, each registered in internal/errcode.
+const (
+	// CodeDenied is a request the query does not allow (403).
+	CodeDenied = "RZ-AUTH-011"
+	// CodeConfig is a config of another type or a query that is no Rego
+	// reference into data.
+	CodeConfig = "RZ-CFG-005"
+	// CodeScope is a placement in which the query never runs.
+	CodeScope = "RZ-CFG-020"
+)
+
+// Deadline is the most one evaluation runs: 5 ms (target), or less when
+// the request has less time left.
+const Deadline = 5 * time.Millisecond
+
+// Error types a Filter names for the span's error.type
+// (filter.Result.Err).
+const (
+	errTypeEval     = "rego_error"
+	errTypeDeadline = "deadline"
+	errTypeInput    = "input"
+)
+
+// ErrNoEngine reports a Build of a Policy naming a bundle without its
+// compiled engine, which the activation always provides after fetching the
+// artifact: a fault of the release. Inline policies compile in Build when
+// stage J's engine is absent.
+var ErrNoEngine = errors.New("authz.opa: no compiled engine")
+
+// Factory builds authz.opa Filters (filter.Factory). The zero Factory
+// evaluates under Deadline.
+type Factory struct {
+	// Deadline overrides Deadline when positive.
+	Deadline time.Duration
+	// Clock times the deadline; nil means clock.Real().
+	Clock clock.Clock
+}
+
+var _ filter.Factory = Factory{}
+
+// preparedKey shares one prepared query among the Policies of a snapshot
+// that run one query on one engine.
+type preparedKey struct {
+	engine, query string
+}
+
+// Build prepares config.query on the Policy's compiled engine and fixes
+// the Phase it decides in (package documentation). A config of another
+// type, or a query that is no Rego reference into data, is RZ-CFG-005; a
+// query that does not prepare is RZ-CFG-053; a placement where the query
+// would never decide is RZ-CFG-020, or RZ-CFG-053 for an engine that reads
+// the body placed where the body is not available. An ended ctx is its
+// error, without a code; a Build without BuildEnv.Engine is ErrNoEngine.
+func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cfg, ok := env.Config.(*v1alpha1.AuthzOPAConfig)
+	if !ok || cfg == nil {
+		return nil, errcode.Errorf(CodeConfig, "authz.opa: config is %T, want *v1alpha1.AuthzOPAConfig", env.Config)
+	}
+	if f, why := check.ConfigProblem(cfg); why != "" {
+		return nil, errcode.Errorf(CodeConfig, "authz.opa: config.%s: %s", f, why)
+	}
+	if why := check.QueryProblem(cfg.Query); why != "" {
+		return nil, errcode.Errorf(CodeConfig, "authz.opa: config.query %q %s", cfg.Query, why)
+	}
+	decide, err := decisionPhase(env)
+	if err != nil {
+		return nil, err
+	}
+	eng := env.Engine
+	if eng == nil && cfg.Module != "" {
+		// Stage J compiles an inline module before every activation;
+		// compile it here too for a Build without it, refusing what stage
+		// J refuses.
+		ce, fs, err := check.New().Inline(ctx, cfg)
+		switch {
+		case err != nil:
+			return nil, err
+		case len(fs) > 0:
+			return nil, errcode.Errorf(fs[0].Code, "authz.opa: config.%s: %s", fs[0].Path, fs[0].Message)
+		}
+		eng = ce
+	}
+	if eng == nil {
+		return nil, ErrNoEngine
+	}
+	prog, ok := eng.Value.(*check.Program)
+	if !ok || prog == nil {
+		return nil, fmt.Errorf("%w: the engine is %T", ErrNoEngine, eng.Value)
+	}
+	if prog.ReadsBody && decide != phase.OnRequestBody {
+		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: the Rego reads input.request.body, which %s does not provide", decide)
+	}
+	deadline := f.Deadline
+	if deadline <= 0 {
+		deadline = Deadline
+	}
+	clk := f.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	key := preparedKey{engine: prog.Key, query: cfg.Query}
+	var pq *rego.PreparedEvalQuery
+	if prev, ok := env.Previous.(*Filter); ok && prev != nil && prev.key == key {
+		pq = prev.query
+	}
+	if pq == nil {
+		prepare := func() (any, error) { return prepareQuery(ctx, prog, cfg.Query) }
+		var v any
+		if env.Shared != nil {
+			v, err = env.Shared.Get(key, prepare)
+		} else {
+			v, err = prepare()
+		}
+		if err != nil {
+			return nil, err
+		}
+		pq = v.(*rego.PreparedEvalQuery)
+	}
+	return &Filter{
+		Decider: auth.NewAuthz(env.Metrics), query: pq, key: key, decide: decide,
+		body: decide == phase.OnRequestBody, deadline: deadline, clk: clk,
+	}, nil
+}
+
+// prepareQuery prepares query on prog's compiler over its data: RZ-CFG-053
+// when it does not prepare.
+func prepareQuery(ctx context.Context, prog *check.Program, query string) (*rego.PreparedEvalQuery, error) {
+	r := rego.New(
+		rego.Compiler(prog.Compiler),
+		rego.Store(newStore(prog.Data)),
+		rego.Query(query),
+		rego.StrictBuiltinErrors(true),
+	)
+	pq, err := r.PrepareForEval(ctx)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: config.query %q does not prepare: %v", query, err)
+	}
+	return &pq, nil
+}
+
+// decisionPhase returns the Phase the query decides in: onRequestBody when
+// env subscribes the Policy to it, else onRequestHeaders. Upstream scope,
+// or a Phase set with neither, is RZ-CFG-020: the Filter would never be
+// called in a Phase where it decides, which would admit every request.
+func decisionPhase(env filter.BuildEnv) (phase.Phase, error) {
+	switch {
+	case env.Scope == phase.ScopeUpstream:
+		return 0, errcode.Errorf(CodeScope, "authz.opa: not allowed at Upstream scope (allowed: Gateway, Route)")
+	case env.Phases.Has(phase.OnRequestBody):
+		return phase.OnRequestBody, nil
+	case env.Phases.Has(phase.OnRequestHeaders):
+		return phase.OnRequestHeaders, nil
+	default:
+		return 0, errcode.Errorf(CodeScope, "authz.opa: subscribed to neither onRequestHeaders nor onRequestBody")
+	}
+}
+
+// Filter is a prepared authz.opa Policy. The embedded Decider counts its
+// decisions and builds its answers. It is immutable and safe for
+// concurrent use: a prepared query evaluates concurrently.
+type Filter struct {
+	*auth.Decider
+	query    *rego.PreparedEvalQuery
+	key      preparedKey
+	decide   phase.Phase
+	body     bool
+	deadline time.Duration
+	clk      clock.Clock
+}
+
+var _ filter.Filter = (*Filter)(nil)
+
+// Handle decides in its Phase and continues in every other one (package
+// documentation, "Decision").
+func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
+	if p != f.decide {
+		return filter.Next()
+	}
+	if f.body {
+		if err := bodyError(ctx, x); err != nil {
+			return filter.Undecided("", err)
+		}
+	}
+	in, err := expr.BaseJSON(x.Vars(), f.body)
+	if err != nil {
+		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
+	}
+	v, err := ast.InterfaceToValue(in)
+	if err != nil {
+		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
+	}
+	ectx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer f.clk.AfterFunc(f.deadline, cancel).Stop()
+	rs, err := f.query.Eval(ectx, rego.EvalParsedInput(v))
+	switch {
+	case err != nil:
+		kind := errTypeEval
+		if ectx.Err() != nil {
+			kind = errTypeDeadline
+		}
+		return f.Undecided(x, "", &evalError{kind: kind, err: redact(err)})
+	case allowed(rs):
+		return f.Allow(x)
+	default:
+		return f.Deny(x, CodeDenied)
+	}
+}
+
+// allowed reports whether a query's results allow: exactly one result of
+// one expression, the boolean true.
+func allowed(rs rego.ResultSet) bool {
+	if len(rs) != 1 || len(rs[0].Expressions) != 1 {
+		return false
+	}
+	b, ok := rs[0].Expressions[0].Value.(bool)
+	return ok && b
+}
+
+// bodyError returns the decoded request body's filter.ErrTooLarge or
+// filter.ErrBudget, the gate failures that decide the request's answer
+// before the query; nil otherwise, so a body that is not available or not
+// JSON reaches the query as null.
+func bodyError(ctx context.Context, x filter.Exchange) error {
+	m := x.Message()
+	if m == nil {
+		return nil
+	}
+	_, err := m.Decoded(ctx)
+	if errors.Is(err, filter.ErrTooLarge) || errors.Is(err, filter.ErrBudget) {
+		return err
+	}
+	return nil
+}
+
+// redact keeps of an evaluation error what holds no request data: an OPA
+// error's code and location, whose message may quote input values; any
+// other error, such as the deadline, as it is.
+func redact(err error) error {
+	var te *topdown.Error
+	if errors.As(err, &te) {
+		if te.Location != nil {
+			return fmt.Errorf("rego %s at %s", te.Code, te.Location)
+		}
+		return fmt.Errorf("rego %s", te.Code)
+	}
+	return err
+}
+
+// evalError is an evaluation that cannot decide. It names the span's
+// error.type; its text holds no request data (redact).
+type evalError struct {
+	kind string
+	err  error
+}
+
+// Error returns the cause's text.
+func (e *evalError) Error() string { return e.err.Error() }
+
+// Unwrap returns the cause.
+func (e *evalError) Unwrap() error { return e.err }
+
+// ErrorType returns the span's error.type.
+func (e *evalError) ErrorType() string { return e.kind }

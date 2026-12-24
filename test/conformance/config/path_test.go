@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
+	"github.com/ravindu-rev/ruralz/internal/control/builder"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 )
 
@@ -61,6 +62,9 @@ type run struct {
 	environments, env string
 	// standIns runs on the stand-in pipelines (standInCodes).
 	standIns bool
+	// digest is what ruralz renders the Bundle to, "" when it has errors: a
+	// client that pushes the Bundle names it (agree).
+	digest string
 }
 
 // outcome is what a runner reports for a run: its diagnostics in the text
@@ -70,19 +74,59 @@ type run struct {
 // reached one. No diagnostic leaves the text empty.
 type outcome struct {
 	text, json []byte
-	// after are the findings of the Node's steps after the digest, one text
-	// line each; they never compare with the CLI's.
-	after []string
+	// after are the findings of the steps after the digest, those of a Node
+	// or of the online check, one text line each; they never compare with the
+	// CLI's. refused reports that Ruralz Control records no Revision because
+	// of them, so that its answer names no digest.
+	after   []string
+	refused bool
 	// digest is the full sha256 digest, "" without a Revision.
 	digest string
 	// list holds the diagnostics of a run through the configuration
 	// pipeline facade; nil for a command, whose outcome is only its output.
 	list diag.List
+	// recorded are diagnostics as Ruralz Control records them, which ends a
+	// list past builder.MaxDiagnosticsBytes with what it leaves out, and
+	// unplaced ones without positions, in the order of unplaced: those of a
+	// Bundle that has no files.
+	recorded, unplaced bool
 }
 
-// runner runs Bundles as one binary does, on its path. The in-process
-// runners are cliPath and nodePath; the integration-tagged cases add the
-// built binaries (binaryRunners).
+// renders reports whether the run came to digest. One that Ruralz Control
+// refused for what follows the digest names none; its edit path does.
+func (o outcome) renders(digest string) bool {
+	return o.digest == digest || o.refused && o.digest == ""
+}
+
+// like returns o, what ruralz reports, in the form of other.
+func (o outcome) like(other outcome) (outcome, error) {
+	if !other.recorded && !other.unplaced {
+		return o, nil
+	}
+	var ds diag.List
+	if err := json.Unmarshal(o.json, &ds); err != nil {
+		return o, err
+	}
+	if other.recorded {
+		record, err := ds.Compact(builder.MaxDiagnosticsBytes)
+		if err != nil {
+			return o, err
+		}
+		if ds = nil; record != nil {
+			if err := json.Unmarshal(record, &ds); err != nil {
+				return o, err
+			}
+		}
+	}
+	if other.unplaced {
+		ds = unplaced(ds)
+	}
+	return outcomeOf(ds, o.digest)
+}
+
+// runner runs Bundles as one binary does, on one of its paths. The
+// in-process runners are cliPath, nodePath and the three of controlPath; the
+// integration-tagged cases add the built binaries (binaryRunners).
 type runner interface {
 	// binary is the binary the runner stands for: ruralz, ruralz-control
 	// or ruralzd.
@@ -105,7 +149,99 @@ func runs(p runner, binaries []string) bool {
 // ones, then the built binaries of the integration-tagged cases.
 func (s *suite) runners(t testing.TB) []runner {
 	t.Helper()
-	return append([]runner{cliPath{s}, nodePath{s}}, binaryRunners(t, s)...)
+	return slices.Concat([]runner{cliPath{s}, nodePath{s}}, s.control.paths(t), binaryRunners(t, s))
+}
+
+// nameOf names p in a message: its binary, and which of its paths when it
+// has several.
+func nameOf(p runner) string {
+	if n, ok := p.(fmt.Stringer); ok {
+		return n.String()
+	}
+	return p.binary()
+}
+
+// runsOf returns the runs of p that together show what r does: r itself, or,
+// for a run of every Environment on a path of ruralz-control, one for each
+// Environment in file order.
+func (s *suite) runsOf(t testing.TB, p runner, r run) []run {
+	t.Helper()
+	if p.binary() != binaryControl || r.environments == "" || r.env != "" {
+		return []run{r}
+	}
+	in, err := s.caseOf(t.Context(), t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []run
+	for _, name := range in.environments {
+		one := r
+		one.env = name
+		out = append(out, one)
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s defines no Environment", r.environments)
+	}
+	return out
+}
+
+// agree checks that p reports for r what ruralz does, want: the same
+// diagnostics in both forms, and the same digest. What ruralz reports for
+// one Environment alone is asked of it when want holds that of every one. A
+// path that has no form for the Bundle says so (unreachable).
+func (s *suite) agree(t testing.TB, p runner, r run, want outcome) {
+	t.Helper()
+	for _, one := range s.runsOf(t, p, r) {
+		ref := want
+		if one.env != r.env {
+			var err error
+			if ref, err = (cliPath{s}).validate(t.Context(), one); err != nil {
+				t.Fatalf("ruralz: %v", err)
+			}
+		}
+		one.digest = ref.digest
+		what := ""
+		if one.env != "" {
+			what = " for Environment " + one.env
+		}
+		o, err := p.validate(t.Context(), one)
+		if errors.As(err, new(unreachable)) {
+			// TestNamespaceReach holds which Bundles these are.
+			t.Logf("%s%s: %v", nameOf(p), what, err)
+			continue
+		}
+		if err == nil {
+			ref, err = ref.like(o)
+		}
+		if err != nil {
+			t.Fatalf("%s%s: %v", nameOf(p), what, err)
+		}
+		if !bytes.Equal(o.text, ref.text) || !bytes.Equal(o.json, ref.json) {
+			t.Errorf("%s reports%s\n%s\nruralz reports\n%s(%s)", nameOf(p), what, o.text, ref.text, firstDiff(string(o.json), string(ref.json)))
+		}
+		if !o.renders(ref.digest) {
+			t.Errorf("%s renders%s to digest %q, ruralz to %q", nameOf(p), what, o.digest, ref.digest)
+		} else if o.refused {
+			t.Logf("%s%s refuses the Bundle after its digest: %s", nameOf(p), what, strings.Join(o.after, ", "))
+		}
+	}
+}
+
+// agreeAll checks that every runner reports for r what ruralz does, and
+// returns that. A file-mode Node reads no environments file, so it joins
+// only a run without one.
+func (s *suite) agreeAll(t testing.TB, r run) outcome {
+	t.Helper()
+	want, err := cliPath{s}.validate(t.Context(), r)
+	if err != nil {
+		t.Fatalf("ruralz: %v", err)
+	}
+	for _, p := range s.runners(t) {
+		if p.binary() != binaryNode || r.environments == "" {
+			s.agree(t, p, r, want)
+		}
+	}
+	return want
 }
 
 // loaderSource returns the loader source of an OS path.
@@ -190,8 +326,10 @@ func cliEpoch() time.Time { return time.Date(2026, time.January, 1, 0, 0, 0, 0, 
 // the documents' examples run the CLI (--environments
 // control/environments.yaml ./shop-bundle); the corpus's environments
 // files sit beside their Bundles, so their findings name
-// environments.yaml. A run on the stand-ins goes through the facade with
-// the CLI's options (facadeOutcome), the one path that links them.
+// environments.yaml. The commands share one compiled pipeline
+// (suite.commands), which ruralz compiles for its one command. A run on the
+// stand-ins goes through the facade with the CLI's options (facadeOutcome),
+// the one path that links them.
 type cliPath struct{ s *suite }
 
 func (cliPath) binary() string  { return binaryCLI }
@@ -262,11 +400,11 @@ func (c cliPath) commands(ctx context.Context, arg string, flags []string, diges
 // execute runs the ruralz command args in process and returns its standard
 // output and exit code, 0 or 1, the codes of a result; any other code is
 // an error that carries its standard error.
-func (cliPath) execute(ctx context.Context, args []string) ([]byte, int, error) {
+func (c cliPath) execute(ctx context.Context, args []string) ([]byte, int, error) {
 	clk := clocktest.New(cliEpoch())
 	var stdout, stderr bytes.Buffer
 	sio := command.NewIO(&stdout, &stderr, nil, clk.Now, "")
-	code := command.Execute(ctx, sio, binaryCLI, bundle.Specs(bundle.Options{Clock: clk}), args)
+	code := command.Execute(ctx, sio, binaryCLI, bundle.Specs(bundle.Options{Clock: clk, Pipeline: c.s.commands}), args)
 	if code != command.ExitOK && code != command.ExitNegative {
 		return nil, code, fmt.Errorf("ruralz %s: exit %d: %s", strings.Join(args, " "), code, strings.TrimSpace(stderr.String()))
 	}

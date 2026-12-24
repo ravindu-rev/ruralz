@@ -38,12 +38,14 @@ func (inv *invocation) colors(w io.Writer) bool {
 }
 
 // diagnosticLines returns the text line of each diagnostic of ds after
-// prefix, its severity colored with color: error red, warning yellow.
+// prefix, printable (command.Printable), since a message may quote a
+// registry or an artifact, its severity colored with color: error red,
+// warning yellow.
 func diagnosticLines(ds diag.List, prefix string, color bool) []byte {
 	var dst []byte
 	for _, d := range ds {
 		dst = append(dst, prefix...)
-		line := d.AppendText(nil)
+		line := []byte(command.Printable(string(d.AppendText(nil))))
 		if color {
 			line = colorSeverity(line, d)
 		}

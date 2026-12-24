@@ -522,7 +522,7 @@ func TestSetMetricsAndClose(t *testing.T) {
 	h.src.SetMetrics(m2)
 	h.src.Close()
 	h.src.Close()
-	if h.status.node(catalog.ReasonDiscoveryStale) {
+	if h.status.stale() {
 		t.Fatal("Close did not clear the Node reason")
 	}
 	if g2[emit.UpDegradedDiscoveryStale].v.Load() != 1 {

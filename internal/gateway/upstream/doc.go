@@ -14,10 +14,11 @@
 // breaker and pool state survive Hot Reloads: the health Tracker (passive
 // ejection, active checks through the Node's Prober, stall and suspect),
 // the resilience Runtime (breaker, bulkhead, retry budget), the active
-// Endpoint source (static endpoints or discovery.type dns; kubernetes is
-// RZ-CFG-040 until M2), its published Endpoint table, one balancer per
-// algorithm the live snapshots use, and the TLS entries with their
-// connection pools.
+// Endpoint source (static endpoints or dns or kubernetes discovery), its
+// published Endpoint table, one balancer per algorithm the live snapshots
+// use, and the TLS entries with their connection pools. The Manager also
+// holds the EndpointSlice watches that kubernetes discovery shares, one per
+// Service.
 //
 // Compile builds a snapshot's Set off the request path: each Upstream's
 // settings from Upstream.spec with the schema defaults, a new source when
@@ -33,12 +34,13 @@
 // its degraded reasons. The Set is the snapshot's snapshot.LegRunner.
 //
 // Run drives the background work, every goroutine owned and joined: one
-// goroutine per active source that has names to resolve, whose changes
-// publish a new Endpoint table (the Tracker's list first, then every
+// goroutine per active source whose Endpoints can change, which publishes
+// each change as a new Endpoint table (the Tracker's list first, then every
 // balancer's, so selection and health always agree by identity) and
-// replan the budget; one rebuild goroutine per balancer whose rebuild is
-// due (balance.Balancer.NextRebuild: at most every 10 s), at most 8
-// building per Node (balance.BuildGate); and the Prober.
+// replans the budget; one per Service that kubernetes discovery follows;
+// one rebuild goroutine per balancer whose rebuild is due
+// (balance.Balancer.NextRebuild: at most every 10 s), at most 8 building
+// per Node (balance.BuildGate); and the Prober.
 //
 // # Connection pools
 //
@@ -66,7 +68,11 @@
 // queue is RZ-UP-006; a waiter is bounded by its attempt context), picks an
 // Endpoint (ring-hash by the leg's hashKey; tried, suspect, stalled and
 // capped Endpoints avoided while another remains; ejected and unhealthy
-// ones only in panic mode), runs onUpstreamRequest, and sends the client
+// ones only in panic mode), runs onUpstreamRequest, then the
+// transport-time signing hook (snapshot.LegRun.Sign: foundation pack
+// section 8.12 rule 6), the last step before the round trip, so a
+// request-signing Policy signs the request exactly as it is sent and a
+// signing failure ends the leg without retry, and sends the client
 // request through the copy-free forwarding writer: the client's fields
 // share their values with the outgoing request's pooled header, capped so
 // an append reallocates (a Filter replaces or appends values, never writes
@@ -122,7 +128,16 @@
 // attempt the caller canceled is no Upstream failure. Each attempt is one
 // ruralz.upstream.<name> span and one ruralz_upstream_attempts_total
 // count; retries, refused retries, CEL errors and attempt durations are
-// counted too. Every leg Phase runs under its attempt's span, so
+// counted too. On a plain upstreams leg whose Outbound has a mirror sink,
+// the first attempt the leg sends, after its onUpstreamRequest Policies
+// and before its round trip, is offered to the sink once
+// (docs/architecture/09-traffic-management-and-resilience.md
+// "Mirroring"); a retry, a composition step's attempt and an attempt an
+// onUpstreamRequest Policy answered are not. Set.Mirror sends a mirror
+// leg's copy as one attempt of the mirror Upstream (Upstream.mirror):
+// balancing over Set.MirrorKey's ring-hash key, pools, health, breaker,
+// and the bulkhead only when a slot is free and nothing waits, with no
+// Policy, no retry and no span. Every leg Phase runs under its attempt's span, so
 // upstream-scoped Policies are children of their leg's span
 // (docs/architecture/10-observability.md "Span model"): the Phases that run
 // on the leg's context, onUpstreamResponseHeaders of an attempt without a

@@ -28,6 +28,10 @@ type rejection struct {
 	diags  diag.List
 	err    error
 	stack  []byte
+	// passing marks findings the Revision does not reproduce for a reason
+	// their codes alone do not tell, such as a Plugin or policy artifact
+	// whose registry did not answer (compile.ErrTransient).
+	passing bool
 }
 
 // code returns the code of the first error, the rejection's code.
@@ -43,9 +47,16 @@ func (r rejection) code() string {
 // "Validation gate", last column): a secretRef that does not resolve
 // (RZ-CFG-026) or a State Store URL this Node refuses (RZ-CFG-042),
 // values only this Node resolves; a port that cannot be bound
-// (RZ-CFG-039); the compile deadline (RZ-CFG-044). Such a load is retried
-// until it activates or the source changes.
+// (RZ-CFG-039); the compile deadline (RZ-CFG-044); and what the compile
+// found to depend on the moment (passing), such as Plugin and policy
+// artifacts whose registry did not answer (RZ-CFG-028, RZ-CFG-054), while a
+// digest mismatch or a signature that does not pass stays refused. In file
+// mode such a load is retried until it activates or the source changes; in
+// Control mode the Nack names its class and Ruralz Control retries.
 func (r rejection) transient() bool {
+	if r.passing {
+		return true
+	}
 	errs := 0
 	for _, d := range r.diags {
 		if d.Severity == diag.SeverityWarning {
@@ -119,10 +130,12 @@ func faultRejection(digest revision.Digest, err error, stack []byte) rejection {
 // one-line JSON form (diag.Diagnostic.MarshalJSON), so the records carry
 // every diagnostic losslessly; it logs a fault with its stack. A
 // source load whose every failure is transient is retried with
-// full-jitter backoff, unless a newer load replaced it; while no Revision
-// is active, the reasons of /readyz name the unresolved secretRef values
-// and unbound listeners of such a boot load, and nothing for one that is
-// not retried. c is nil for a load that failed before it had a Revision.
+// full-jitter backoff, unless a newer load replaced it, and a delivery of
+// the Control Stream is answered instead, since Ruralz Control retries it;
+// while no Revision is active, the reasons of /readyz name the unresolved
+// secretRef values and unbound listeners of such a boot load, and nothing
+// for one that is not retried. c is nil for a load that failed before it
+// had a Revision.
 func (l *Loader) reject(ctx context.Context, c *candidate, r rejection) {
 	now := l.clk.Now()
 	code := r.code()
@@ -139,8 +152,10 @@ func (l *Loader) reject(ctx context.Context, c *candidate, r rejection) {
 	}
 	l.lastRejected = rej
 	noActive := l.active.Digest.IsZero()
+	c.answerLocked(outcomeOf(r))
+	delivered := c != nil && c.delivery != nil
 	var retryIn time.Duration
-	if transient && c != nil && c.origin == OriginSource && l.next == nil && !l.stopped {
+	if transient && c != nil && c.origin == OriginSource && !delivered && l.next == nil && !l.stopped {
 		c.attempt++
 		retryIn = l.backoffLocked(c.attempt)
 		c.due = now.Add(retryIn)
@@ -182,7 +197,7 @@ func (l *Loader) reject(ctx context.Context, c *candidate, r rejection) {
 
 	if noActive && (c == nil || c.origin == OriginSource) {
 		var secrets, listeners []readiness.Issue
-		if transient && retryIn > 0 {
+		if transient && (retryIn > 0 || delivered) {
 			secrets, listeners = bootIssues(r.diags)
 		}
 		l.mu.Lock()
@@ -231,12 +246,18 @@ func errText(err error) string {
 // Offer takes one load of the source: the Sink of the source Watcher. A
 // source that cannot be read is logged and changes nothing. A load that
 // failed is rejected; one past the compile deadline is loaded again after
-// a full-jitter backoff. A Revision equal to the active one activates
-// nothing, counts nothing and logs at debug; any other becomes the
-// latest pending Revision, replacing any earlier one and its retries.
-// Offers after Stop are ignored.
+// a full-jitter backoff. Any other Revision becomes the latest pending
+// Revision, replacing any earlier one and its retries; plan compares it
+// with the active Revision once no activation runs, so a load that
+// renders the Revision active before an activation in flight still
+// replaces it (rendersActiveLocked). Offers after Stop are ignored. A
+// delivery's Done always hears what became of it.
 func (l *Loader) Offer(ld source.Load) {
 	ctx := context.Background()
+	if ld.Delivery != nil {
+		l.deliver(ld)
+		return
+	}
 	if l.isStopped() {
 		return
 	}
@@ -261,19 +282,36 @@ func (l *Loader) Offer(ld source.Load) {
 		l.reject(ctx, nil, r)
 		return
 	}
-	c := &candidate{res: res, origin: OriginSource, digest: res.Validated.Revision.Digest, trigger: ld.Trigger, spent: ld.Spent}
+	c := candidateOf(ld)
 	l.mu.Lock()
-	if c.digest == l.active.Digest {
-		l.next = nil
-		l.setLKGBootLocked(false)
-		l.mu.Unlock()
-		l.log.DebugContext(ctx, "configuration source renders the active revision", catalog.KeyRevision, c.digest.Short(),
-			"trigger", ld.Trigger.String())
-		return
-	}
-	l.next = c
+	l.pendLocked(c)
 	l.mu.Unlock()
 	l.wake()
+}
+
+// rendersActiveLocked takes a pending source Revision equal to the active
+// one: it activates nothing and counts nothing, ends lkg_boot and logs at
+// debug. A signed OCI sequence above the mark the Node holds becomes the
+// active Revision's mark, held and owed to lkg/sequence.json, so a
+// re-push of the active Revision refuses the sequences below it too. A
+// delivery renews the signed objects beside the active Revision and is
+// answered as active (renewLocked).
+func (l *Loader) rendersActiveLocked(ctx context.Context, c *candidate) {
+	if c.origin != OriginSource {
+		return
+	}
+	l.setLKGBootLocked(false)
+	if c.delivery != nil {
+		l.renewLocked(c)
+	}
+	if m := c.seqMark; m != nil {
+		if held, ok := l.cfg.LKG.Held(); !ok || m.Sequence > held.Sequence {
+			l.cfg.LKG.Hold(*m)
+			l.seqMark, l.seqWritten = m, false
+		}
+	}
+	l.log.DebugContext(ctx, "configuration source renders the active revision", catalog.KeyRevision, c.digest.Short(),
+		"trigger", c.trigger.String())
 }
 
 // loadFailed rejects a load that has no result: one past the compile

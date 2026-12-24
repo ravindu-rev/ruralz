@@ -1,0 +1,22 @@
+Usage: ruralz rollout start [FLAGS]
+
+Start a revert Rollout, print its ID.
+
+Starts a Rollout that returns a Cluster to a Revision that was complete
+there before, one of its last 10, through POST /api/v1/rollouts, and
+prints the Rollout's ID; an operator action with step-up, for which it
+prompts for a TOTP code on a terminal. --revision takes the full digest.
+
+A revert to an older target than the Revision before, with security
+impact or with a Capability grant waits for another person's approval
+(RZ-CP-006): it is held, its ID printed all the same, and the exit code
+is 3. ruralz rollout approve and reject decide on it with --rollout.
+
+Flags:
+  --ca-file PATH            Extra trust anchors for the REST API
+  --cluster NAME            The Cluster (required)
+  --control URL             The REST API base, such as https://control.example:8090 (required)
+  --help                    Print this help
+  --output text|json        Output format (text or json, default text)
+  --revision sha256:DIGEST  The Revision to return to, by its full digest (required)
+  --token-file PATH         The API token (required)

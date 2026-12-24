@@ -32,17 +32,22 @@ func TestBuildRepository(t *testing.T) {
 	if _, err := os.Stat(set.Ruralzd); err != nil {
 		t.Fatal(err)
 	}
-	out := version(ctx, t, set.Ruralz)
-	if !strings.Contains(out, "version:      "+DefaultVersion+"\n") || !strings.Contains(out, "commit:       "+DefaultCommit+"\n") {
-		t.Fatalf("ruralz version:\n%s", out)
+	if got := version(ctx, t, set.Ruralz); got["version"] != DefaultVersion || got["commit"] != DefaultCommit {
+		t.Fatalf("ruralz version = %v, want version %s and commit %s", got, DefaultVersion, DefaultCommit)
 	}
 }
 
-func version(ctx context.Context, t *testing.T, bin string) string {
+// version returns the values ruralz version prints, by key.
+func version(ctx context.Context, t *testing.T, bin string) map[string]string {
 	t.Helper()
 	out, err := exec.CommandContext(ctx, bin, "version").CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s version: %v\n%s", bin, err, out)
 	}
-	return string(out)
+	values := map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		key, value, _ := strings.Cut(line, ":")
+		values[key] = strings.TrimSpace(value)
+	}
+	return values
 }

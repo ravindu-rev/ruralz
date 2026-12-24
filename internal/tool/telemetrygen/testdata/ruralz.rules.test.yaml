@@ -1,15 +1,16 @@
 # Copyright 2026 Revington
 # SPDX-License-Identifier: Apache-2.0
 #
-# promtool unit tests of the generated alert rules: every alerted series
-# exists at 0 from process start and raises nothing; each M1 rule fires on its event, including an event recorded
-# before the first scrape, except RuralzSeriesFolded, which alerts on new
-# folding only as OBS writes it; each burn-rate rule fires at its page and
-# ticket rates. TestPromtoolRules (integration tag) runs "promtool check
-# rules" and "promtool test rules" on a copy of this file next to a freshly
-# generated ruralz.rules.yaml; TestPromtoolFixtureCoverage checks that the
-# pre-created series below cover every catalog reason, hop, write kind and
-# foldable family.
+# promtool unit tests of the generated alert rules of Ruralz Gateway: every
+# alerted series exists at 0 from process start and raises nothing; each rule
+# fires on its event, including an event recorded before the first scrape,
+# except RuralzSeriesFolded, which alerts on new folding only as OBS writes
+# it; each burn-rate rule fires at its page and ticket rates. TestPromtoolRules
+# (integration tag) runs "promtool check rules" and "promtool test rules" on a
+# copy of this file next to a freshly generated ruralz.rules.yaml;
+# TestPromtoolFixtureCoverage checks that the pre-created series below cover
+# every catalog reason, hop, write kind and foldable family. The rules of
+# Ruralz Control have ruralz-control.rules.test.yaml.
 #
 # Histogram bounds use the le form Prometheus 3 stores for both scrape
 # formats (0.001, 0.00015, 2.0), whatever the text exposition printed.
@@ -58,6 +59,34 @@ tests:
         values: '0x40'
       - series: 'ruralz_node_degraded_info{instance="n1",reason="cache_revalidation_saturated"}'
         values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="geoip_database_stale"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="plugin_pool_degraded"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="plugin_parked_bound_low"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="plugin_memlimit"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="plugin_compiler_missing"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="revision_signature_off"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="plugin_signature_off"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="oci_sequence_mark_invalid"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="revocation_sequence_gap"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="revocation_write_failed"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="revocation_file_stale"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="detached"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="state_store_memory_multi_node"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="node_count_unknown"}'
+        values: '0x40'
       - series: 'ruralz_security_cleartext_hops{instance="n1",hop="client"}'
         values: '0x40'
       - series: 'ruralz_security_cleartext_hops{instance="n1",hop="upstream"}'
@@ -73,6 +102,8 @@ tests:
       - series: 'ruralz_state_writes_dropped_total{instance="n1",kind="cache_set"}'
         values: '0x40'
       - series: 'ruralz_state_writes_dropped_total{instance="n1",kind="cache_invalidate"}'
+        values: '0x40'
+      - series: 'ruralz_state_writes_dropped_total{instance="n1",kind="plugin_incr"}'
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_http_requests_total"}'
         values: '0x40'
@@ -125,6 +156,24 @@ tests:
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_upstream_cel_errors_total"}'
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_upstream_pool_connections"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_upstream_mirrors_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_call_duration_seconds"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_call_overhead_seconds"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_pool_wait_seconds"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_failures_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_pool_instances"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_memory_reserved_bytes"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_guest_events_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_guest_logs_total"}'
         values: '0x40'
     alert_rule_test:
       - eval_time: 1m
@@ -258,6 +307,31 @@ tests:
             exp_annotations:
               dashboard: Ruralz Gateway overview
               summary: 'Node n1 is degraded: cache_revalidation_saturated'
+      - eval_time: 10m
+        alertname: RuralzNodeDegradedPage
+        exp_alerts: []
+
+  # A GeoIP database file a Node cannot use tickets after 5 minutes and
+  # never pages.
+  - name: stale geoip database
+    interval: 1m
+    input_series:
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="geoip_database_stale"}'
+        values: '0 0 1x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RuralzNodeDegraded
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RuralzNodeDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              reason: geoip_database_stale
+            exp_annotations:
+              dashboard: Ruralz Gateway overview
+              summary: 'Node n1 is degraded: geoip_database_stale'
       - eval_time: 10m
         alertname: RuralzNodeDegradedPage
         exp_alerts: []
@@ -501,6 +575,35 @@ tests:
             exp_annotations:
               dashboard: SLO burn rates
               summary: SLO-GW-2 (Gateway-added time within 1 ms) burns its 30-day error budget 6 times too fast over 6h and 30m
+
+  # SLO-GW-4: half of the Plugin calls with over 50 µs of overhead burns at 50
+  # times the budget.
+  - name: SLO-GW-4 burn rate
+    interval: 1m
+    input_series:
+      - series: 'ruralz_plugin_call_overhead_seconds_bucket{instance="n1",policy="tenant",phase="onRequestHeaders",le="5e-05"}'
+        values: '0+50x120'
+      - series: 'ruralz_plugin_call_overhead_seconds_count{instance="n1",policy="tenant",phase="onRequestHeaders"}'
+        values: '0+100x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: SLO-GW-4
+            exp_annotations:
+              dashboard: SLO burn rates
+              summary: SLO-GW-4 (Plugin call overhead within 50 µs) burns its 30-day error budget 14 times too fast over 1h and 5m
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: SLO-GW-4
+            exp_annotations:
+              dashboard: SLO burn rates
+              summary: SLO-GW-4 (Plugin call overhead within 50 µs) burns its 30-day error budget 6 times too fast over 6h and 30m
 
   # SLO-GW-5: slow same-zone GCRA round trips page; slow script_multi round
   # trips and cross- and unknown-zone calls are excluded from the SLI.

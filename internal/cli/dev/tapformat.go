@@ -9,10 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/cli/command"
 )
 
 // ANSI color sequences of the text form's status.
@@ -130,21 +129,4 @@ func writeHeaders(b *strings.Builder, mark byte, h map[string][]string) {
 
 // printable keeps s on one printable line: invalid UTF-8 and control
 // characters become U+FFFD.
-func printable(s string) string {
-	ok := utf8.ValidString(s)
-	for _, r := range s {
-		if !ok || unicode.IsControl(r) {
-			ok = false
-			break
-		}
-	}
-	if ok {
-		return s
-	}
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return utf8.RuneError
-		}
-		return r
-	}, strings.ToValidUTF8(s, string(utf8.RuneError)))
-}
+func printable(s string) string { return command.Printable(s) }

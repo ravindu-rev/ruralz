@@ -46,11 +46,13 @@ type attachment struct {
 	// timeout is the effective stateStoreTimeout.
 	timeout time.Duration
 	// gatesBody is set when the attachment gates the request body: it
-	// runs in onRequestBody, or is a transform.request whose config needs
-	// the body (pipeline.Pipeline.PolicySite).
+	// runs in onRequestBody, is a transform.request whose config needs
+	// the body, or is an auth.upstream-sigv4 that signs its payload
+	// (pipeline.Pipeline.PolicySite).
 	gatesBody bool
 	// readsResponse is set for a client-scope transform.response whose
-	// config needs the response body, or whose when reads it.
+	// config needs the response body, or whose when reads it, and for
+	// every auth.jwt-sign attachment, which signs into the body.
 	readsResponse bool
 	when          expr.Program
 	filter        filter.Filter
@@ -97,6 +99,13 @@ type build struct {
 	shared       *shared
 	carry        carryOver
 
+	// policyEngines fills these: the compiled engine of each attached
+	// authz.opa and authz.cedar Policy by name, the policy artifact
+	// references, and the engines' Revision-wide use.
+	engines     map[string]*hub.CompiledEngine
+	artifacts   []string
+	engineUsage hub.UsageTotal
+
 	// compile fills these.
 	set           *upstream.Set
 	routes        []*snapshot.Route
@@ -107,6 +116,7 @@ type build struct {
 	upstreamConns int
 	warnings      []Warning
 	findings      diag.List
+	reproduces    bool // some finding reproduces from the Revision
 }
 
 // newBuild starts the compile of in, whose Revision must hold its
@@ -136,7 +146,7 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 
 // collect finds what some Route reaches: the attachment of each Policy an
 // effective chain runs, client and upstream legs alike, and the Upstreams
-// the Routes name in upstreams or a composition step.
+// the Routes name in upstreams, a composition step or a mirror.
 func (b *build) collect() {
 	b.byKey = map[attachKey]*attachment{}
 	ups := map[string]bool{}
@@ -147,6 +157,11 @@ func (b *build) collect() {
 		if comp := rt.Spec.Composition; comp != nil {
 			for _, s := range comp.Steps {
 				ups[s.Upstream] = true
+			}
+		}
+		if len(rt.Spec.Upstreams) > 0 {
+			for _, m := range rt.Spec.Mirrors {
+				ups[m.Upstream] = true
 			}
 		}
 		ch := b.v.Chains[rt.Metadata.Name]
@@ -200,7 +215,8 @@ func (b *build) attach(e hub.Entry) {
 // shape returns what metric admission needs from the Revision: every
 // listener and Route, and only the Upstreams and Policies some Route
 // reaches, each Policy with the scopes and Phases it runs in; a Route
-// whose chain holds a cache Policy gets the Response Cache label sets.
+// whose chain holds a cache Policy gets the Response Cache label sets, and
+// each mirror of a Route with upstreams the mirror label sets.
 func (b *build) shape() emit.Shape {
 	s := emit.Shape{Upstreams: slices.Clone(b.upstreams)}
 	for _, l := range b.gw.Spec.Listeners {
@@ -211,12 +227,17 @@ func (b *build) shape() emit.Shape {
 		if ch := b.v.Chains[rt.Metadata.Name]; ch != nil && holdsCache(ch) {
 			s.CachedRoutes = append(s.CachedRoutes, rt.Metadata.Name)
 		}
+		if len(rt.Spec.Upstreams) > 0 {
+			for _, m := range rt.Spec.Mirrors {
+				s.Mirrors = append(s.Mirrors, emit.MirrorShape{Route: rt.Metadata.Name, Upstream: m.Upstream})
+			}
+		}
 	}
 	byName := map[string]*emit.PolicyShape{}
 	for _, a := range b.atts {
 		ps := byName[a.key.policy]
 		if ps == nil {
-			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type)}
+			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin}
 			byName[a.key.policy] = ps
 		}
 		ps.Scopes |= phase.Scopes(a.key.scope)

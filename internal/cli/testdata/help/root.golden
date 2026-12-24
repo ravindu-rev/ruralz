@@ -1,15 +1,42 @@
 Usage: ruralz <noun> <verb> [ARGS] [FLAGS]
 
 Commands:
-  bundle build     Build a Revision, print its digest
-  bundle diff      Compare FROM with TO
-  bundle render    Render one Environment's one-file Bundle
-  bundle validate  Offline validation, source-mapped diagnostics
-  completion       Shell completion script
-  dev run          Local ruralzd with Hot Reload
-  dev tap          Stream redacted /tap metadata
-  node drain       Drain the local ruralzd
-  node dump        Save /config/dump, secrets omitted
-  version          Version, commit, flavor, levels
+  bundle audit      Security and best-practice findings
+  bundle build      Build a Revision, print its digest
+  bundle diff       Compare FROM with TO
+  bundle export     OpenAPI 3.x, Postman collection or DOT graph of a Bundle
+  bundle import     Routes and Upstreams from OpenAPI 3.x
+  bundle push       Send source to Ruralz Control, or a signed Revision to OCI
+  bundle render     Render one Environment's one-file Bundle
+  bundle validate   Offline validation, source-mapped diagnostics
+  completion        Shell completion script
+  control backup    Snapshot the Control Store and Node revocation list
+  control confirm   Confirm the restore hold
+  control finalize  Finalize a Ruralz Control upgrade
+  control join      Get a new replica's peer certificate
+  control restore   Restore into an empty deployment
+  control serve     Launch a ruralz-control replica
+  dev run           Local ruralzd with Hot Reload
+  dev tap           Stream redacted /tap metadata
+  node drain        Drain the local ruralzd
+  node dump         Save /config/dump, secrets omitted
+  node list         Nodes with active and Last-Known-Good digests
+  node revoke       Revoke an enrollment identity
+  node token        One-time Enrollment token
+  plugin build      Compile to WASM, derive Capabilities, generate shims
+  plugin init       Scaffold a Plugin with tests (plugin generator)
+  plugin inspect    ABI, Phases, Capabilities, digest, signatures
+  plugin push       Publish to OCI and sign
+  plugin test       Test on ruralzd's wazero host
+  rollout approve   Approve a queued promotion or held revert
+  rollout pause     Enter paused
+  rollout reject    Discard a queued promotion or held revert
+  rollout resume    Continue its persisted plan
+  rollout rollback  Re-deliver the previous Revision
+  rollout start     Start a revert Rollout, print its ID
+  rollout status    State, batches, ACKs, NACKs, lagging Nodes
+  test run          Run request and expected-response cases
+  trust sign        Sign an anchor set, root link or retirement record offline
+  version           Version, commit, flavor, levels
 
 Run 'ruralz help <command>' or 'ruralz <command> --help' for details.

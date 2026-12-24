@@ -228,9 +228,8 @@ func lfsFinding(path string) diag.Diagnostic {
 func sizeLimit(path string, data []byte, off, limit int64) diag.Diagnostic {
 	at := jsonval.PositionOf(data, int(off))
 	return diag.Diagnostic{
-		Code: CodeLimit, Severity: diag.SeverityError,
-		Location: diag.Location{File: path, Line: at.Line, Column: at.Column},
-		Message:  "the source text passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
+		Code: CodeLimit, Severity: diag.SeverityError, Location: diag.Location{File: path, Line: at.Line, Column: at.Column},
+		Message: "the source text passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
 	}
 }
 

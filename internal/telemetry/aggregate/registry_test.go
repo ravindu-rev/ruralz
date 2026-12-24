@@ -492,6 +492,7 @@ func TestTypeAndPhaseConstants(t *testing.T) {
 		typeRateLimit:      v1alpha1.PolicyTypeRateLimit,
 		typeQuota:          v1alpha1.PolicyTypeQuota,
 		typeCache:          v1alpha1.PolicyTypeCache,
+		typePlugin:         v1alpha1.PolicyTypePlugin,
 	} {
 		if got != string(want) {
 			t.Errorf("type %q, want %q", got, want)
@@ -527,7 +528,7 @@ func TestFamilyClassification(t *testing.T) {
 	for _, f := range r.fams {
 		if f.role == rolePolicy {
 			applies := false
-			for _, typ := range []string{"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers"} {
+			for _, typ := range []string{"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "plugin"} {
 				applies = applies || policyApplies(f, typ)
 			}
 			if !applies {
@@ -552,5 +553,11 @@ func TestFamilyClassification(t *testing.T) {
 		Labels: []catalog.Label{{Name: "route"}},
 	}); !errors.Is(err, errCatalog) {
 		t.Errorf("status layout without status_class: err = %v", err)
+	}
+	if _, err := newFamily(0, catalog.Family{
+		Name: catalog.PluginGuestEventsTotal, Kind: catalog.Counter, Class: catalog.ClassPolicy,
+		Labels: []catalog.Label{{Name: "policy"}},
+	}); !errors.Is(err, errCatalog) {
+		t.Errorf("events layout without name: err = %v", err)
 	}
 }

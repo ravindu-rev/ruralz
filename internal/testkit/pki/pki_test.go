@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -235,6 +236,41 @@ func TestIntermediateChain(t *testing.T) {
 	cli.ServerName = "localhost"
 	if se, ce := handshake(t, srv, cli); se != nil || ce != nil {
 		t.Fatalf("chain handshake: server %v, client %v", se, ce)
+	}
+}
+
+// TestNewServer: the server listens on the address it is given, with a
+// certificate for it, and for localhost on a loopback address.
+func TestNewServer(t *testing.T) {
+	ca, err := NewCA(CAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ca.NewServer(t.Context(), "127.0.0.1", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("served"))
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !strings.HasPrefix(s.URL, "https://127.0.0.1:") {
+		t.Errorf("URL = %q", s.URL)
+	}
+	for _, name := range []string{"127.0.0.1", "localhost"} {
+		cfg, err := ClientTLS(ca, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.ServerName = name
+		c, err := (&tls.Dialer{Config: cfg}).DialContext(t.Context(), "tcp", s.Listener.Addr().String())
+		if err != nil {
+			t.Errorf("TLS for %s: %v", name, err)
+			continue
+		}
+		_ = c.Close()
+	}
+	if _, err := ca.NewServer(t.Context(), "192.0.2.1", http.NotFoundHandler()); err == nil {
+		t.Error("NewServer on an address this host does not have: want an error")
 	}
 }
 

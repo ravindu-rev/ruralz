@@ -29,7 +29,7 @@ var _ filter.Factory = (*Factory)(nil)
 
 // NewFactory returns the auth.api-key Factory. revoker is consulted after
 // every successful lookup, before the Consumer binds (nil means
-// identity.NopRevoker, the M1 wiring).
+// identity.NopRevoker).
 func NewFactory(revoker identity.Revoker) *Factory {
 	if revoker == nil {
 		revoker = identity.NopRevoker{}

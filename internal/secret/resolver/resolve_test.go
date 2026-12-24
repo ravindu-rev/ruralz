@@ -75,9 +75,10 @@ func TestEnvProvider(t *testing.T) {
 	}
 }
 
-func TestPlannedAndUnknownProviders(t *testing.T) {
-	// Kubernetes and vault are 026 "provider Planned (M2), not supported
-	// by this Node".
+func TestUnavailableAndUnknownProviders(t *testing.T) {
+	// A remote provider the Node has no client for is 026 with the reason
+	// it has none, the default one or the Config's, and an unknown
+	// provider is 026 too.
 	h := newHarness(t, nil)
 	k8s := secret.Ref{Provider: providerKubernetes, Name: "llm-keys", Key: "anthropic"}
 	vault := secret.Ref{Provider: providerVault, Name: "kv/data/x", Key: "f"}
@@ -85,8 +86,8 @@ func TestPlannedAndUnknownProviders(t *testing.T) {
 	diags := h.resolveDiags(use(k8s, secret.KindOpaque), use(vault, secret.KindOpaque), use(other, secret.KindOpaque))
 	want := []string{
 		"secretRef aws:x: unknown provider",
-		"secretRef kubernetes:llm-keys#anthropic: provider Planned (M2), not supported by this Node",
-		"secretRef vault:kv/data/x#f: provider Planned (M2), not supported by this Node",
+		"secretRef kubernetes:llm-keys#anthropic: the Node runs in no Kubernetes Pod, so it has no kubernetes provider",
+		"secretRef vault:kv/data/x#f: RURALZ_VAULT_ADDR is unset, so the Node has no vault provider",
 	}
 	var got []string
 	for _, d := range diags {
@@ -95,6 +96,12 @@ func TestPlannedAndUnknownProviders(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("messages = %q, want %q", got, want)
+	}
+	reason := errors.New("the in-cluster CA bundle is unreadable")
+	h = newHarness(t, func(c *Config) { c.KubernetesUnavailable = reason })
+	diags = h.resolveDiags(use(k8s, secret.KindOpaque))
+	if len(diags) != 1 || diags[0].Message != "secretRef kubernetes:llm-keys#anthropic: "+reason.Error() {
+		t.Errorf("diagnostics = %v, want the Config's reason", diagText(diags))
 	}
 }
 

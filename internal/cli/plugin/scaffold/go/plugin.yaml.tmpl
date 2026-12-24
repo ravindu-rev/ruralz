@@ -1,0 +1,14 @@
+# The Plugin project of {{.Name}}: ruralz plugin build compiles it with TinyGo,
+# ruralz plugin test runs tests/, ruralz plugin push publishes it. The fields
+# below are the Plugin's spec, all but its image, which push prints.
+format: ruralz.plugin-project.v1
+name: {{.Name}}
+language: go
+abi: ruralz.plugin.v1
+phases: [onRequestHeaders]
+# The TinyGo runtime reads the clock and the random source and writes
+# standard output, which WASI maps to these Capabilities.
+capabilities: [clock.read, random.read, log.write]
+configSchema:
+  type: object
+  additionalProperties: false

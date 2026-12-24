@@ -32,12 +32,12 @@ Accepted costs: `net/http` and `quic-go` allocate more than fasthttp (hypothesis
 
 | Component | Role | Binary and image | Default ports | On request path? | Milestone |
 |---|---|---|---|---|---|
-| Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3, Planned (M3)), 9901 admin | Yes | Planned (M1); HTTP/3 Planned (M3) |
+| Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3, Planned (M3)), 9901 admin | Yes | HTTP/3 Planned (M3) |
 | Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 9902 admin | No | Planned (M2) |
 | Ruralz Console | React and TypeScript SPA in `ruralz-control` | Served at `/console` | 8090 | No | Planned (M2) |
-| `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | Planned (M1) to Planned (M3), per command in pack 9 |
-| State Store | Rate Limits, Quotas, Response Cache Planned (M1); Token Budgets, Semantic Cache Planned (M3) | `memory` (single Node) or `redis` (Redis, Valkey, Dragonfly over RESP3) | Operator-defined | Stateful Policies only | Planned (M1) |
-| Control Store | Raft metadata (Rollout plans, Environments, Clusters, Enrollment, RBAC) plus digest-addressed Revision content and audit segments | Embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt; `postgres` optional, Planned (M4) ([ADR-0006](../adr/0006-control-store-raft-boltdb.md), proposed) | 8092 between replicas | No | Planned (M2) |
+| `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | `rollout`, `plugin`, `control`, `test` and some `bundle` and `node` verbs Planned (M2), `ai` Planned (M3), per command in pack 9 |
+| State Store | Rate Limits, Quotas, Response Cache; Token Budgets, Semantic Cache Planned (M3) | `memory` (single Node) or `redis` (Redis, Valkey, Dragonfly over RESP3) | Operator-defined | Stateful Policies only | |
+| Control Store | Raft metadata (Rollout plans, Environments, Clusters, Enrollment, RBAC) plus digest-addressed Revision content and audit segments | Embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt; `postgres` optional, Planned (M4) ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | 8092 between replicas | No | Planned (M2) |
 
 Revision content and hash-chained audit segments reach a replica quorum before the Raft entry referencing their digest; Raft entries stay under 1 MiB (target), and `ruralz control backup` covers all of it. The dedicated peer port 8092 keeps Nodes off peer traffic (pack 8.4). [Control plane and GitOps](04-control-plane-and-gitops.md) owns the mechanism.
 
@@ -136,7 +136,7 @@ flowchart TB
 
 | Part | Responsibility | Hot-path rule |
 |---|---|---|
-| Listeners | HTTP/1.1, HTTP/2 Planned (M1); HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3); gRPC via `connectrpc.com/connect`, WebSocket, SSE Planned (M3) | Reads only the snapshot pointer |
+| Listeners | HTTP/1.1, HTTP/2; HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3); gRPC via `connectrpc.com/connect`, WebSocket, SSE Planned (M3) | Reads only the snapshot pointer |
 | Router | Matches a request to a Route | Prebuilt per Revision; span `ruralz.route.match` |
 | Filter Chain executor | Runs the Route's pre-resolved Filters and Plugins | Built at compile time; span `ruralz.filter.<name>` |
 | Plugin host | wazero, `ruralz.plugin.v1`, Capabilities, instance pools | Never compiles or instantiates; an exhausted pool rejects with `RZ-PLG-<NNN>` after a brief wait |
@@ -235,7 +235,7 @@ Before commit, each Policy makes at most one blocking round trip (pack 8.7), tim
 
 ### Worked example: a rate-limited Route in a brownout
 
-A Route carries a global Rate Limit (pack 8.8): a local token bucket at a per-Node ceiling, declared on the Policy or derived from the Node count Ruralz Control publishes (never learned from peers), then GCRA in one Lua `EVAL` per locally admitted request, except for `config.localOnly` Policies and first-seen keys past the Node's budget (leases: OQ-system-overview-15). When the State Store slows down:
+A Route carries a global Rate Limit (pack 8.8): a local token bucket at a per-Node ceiling, declared on the Policy or derived from the Node count Ruralz Control publishes (never learned from peers), then GCRA in one Lua `EVAL` per locally admitted request, except for `config.localOnly` Policies and first-seen keys past the Node's budget (leased allowances: OQ-scalability-and-distributed-state-1). When the State Store slows down:
 
 1. GCRA calls hit the deadline and the Rate Limit fails open; admission per key is at most N serving Nodes times the per-Node ceiling per window (target), a bound [Scalability and distributed state](11-scalability-and-distributed-state.md) owns.
 2. The State client's breaker opens, so later requests pay no timeout.
@@ -247,7 +247,7 @@ An AI Route resolves a virtual `AIModel` to `AIProvider` candidates in `onRoute`
 
 ## Configuration lifecycle
 
-A Bundle is validated against a published JSON Schema ([ADR-0003](../adr/0003-configuration-format.md)) and built, by Ruralz Control from Git or by `ruralz bundle build`, into a Revision: the SHA-256 digest of the Bundle rendered for one Environment in `ruralz.canonical.v1` form, defaults materialized ([Configuration model](02-configuration-model.md#canonical-form-and-revision), pack 8.1). Output shows `rev-<12 hex>`; every verification uses the full `sha256:<64 hex>`, and a mismatch is `RZ-CFG-027`. Equal digests mean equal effective behavior; only `secretRef` values and `RURALZ_*` process settings differ between Nodes. Ruralz Control signs each Revision it records (ADR-0017).
+A Bundle is validated against a published JSON Schema ([ADR-0003](../adr/0003-configuration-format.md)) and built, by Ruralz Control from Git or by `ruralz bundle build`, into a Revision: the SHA-256 digest of the Bundle rendered for one Environment in `ruralz.canonical.v1` form, defaults materialized ([Configuration model](02-configuration-model.md#canonical-form-and-revision), pack 8.1). Output shows `rev-<12 hex>`; every verification uses the full `sha256:<64 hex>`, and a mismatch is `RZ-CFG-027`. Equal digests mean equal effective behavior; only `secretRef` values, `RURALZ_*` process settings and the signed revocation list, which Nodes apply outside the digest (pack 8.4), differ between Nodes. Ruralz Control signs each Revision it records (ADR-0017).
 
 A Rollout, which exists only in Control mode, delivers one Revision to one Cluster. Promotion moves a source commit, not a digest: `Environment.spec.promotion.from` lets a commit roll out only after its Revision for the source Environment reached `complete`. Branch mapping is OQ-system-overview-11.
 
@@ -294,14 +294,16 @@ sequenceDiagram
 | State | Meaning | Next |
 |---|---|---|
 | `pending` | Recorded with its persisted per-Node plan; queued | `canary` or `progressing` |
-| `canary` | `strategy: canary` only: `canary.percent` of Nodes run the Revision for `canary.bake` while gates evaluate (signals: OQ-system-overview-9) | `progressing`, `paused`, `rolled-back` |
+| `canary` | `strategy: canary` only: `canary.percent` of Nodes run the Revision for `canary.bake` while gates evaluate | `progressing`, `paused`, `rolled-back` |
 | `progressing` | Delivering batch by batch; follows `pending` directly under `all-at-once` | `complete`, `paused`, `rolled-back` |
 | `paused` | Delivery stopped, Nodes stay on their current Revisions; entered by `ruralz rollout pause` or, with `autoRollback: false`, by a failure | `ruralz rollout resume`; `ruralz rollout rollback` |
 | `complete` | Every non-quarantined Node ACKed; the promoted digest advances | Terminal |
 | `rolled-back` | The previous Revision was re-delivered where activated, after a failure with `autoRollback: true` or `ruralz rollout rollback` | Terminal |
 | `failed` | Only the revert itself could not finish; pages | Terminal |
 
-In these Rollout states (pack 8.3), a failure is a deterministic NACK (an `RZ-CFG-<NNN>` error that reproduces from the Revision), a failed gate or the lagging threshold. A transient NACK is retried with backoff, then the Node is quarantined as lagging; the threshold is more than max(1, 5% of the batch) lagging (target). The Cluster's `spec.rollout` selects the path ([Configuration model](02-configuration-model.md#cluster)); batch sizing and gate values belong to [Control plane and GitOps](04-control-plane-and-gitops.md). A reconnecting Node gets the Revision its persisted plan assigns, so reconnect storms cannot bypass the canary, and a new leader resumes from the plan.
+In these Rollout states (pack 8.3), a failure is a deterministic NACK (an `RZ-CFG-<NNN>` error that reproduces from the Revision), a failed gate or the lagging threshold. A transient NACK is retried with backoff, then the Node is quarantined as lagging; the threshold is more than max(1, 5% of the batch) lagging (target). A reconnecting Node gets the Revision its persisted plan assigns, so reconnect storms cannot bypass the canary, and a new leader resumes from the plan.
+
+The Cluster's `spec.rollout` selects the path ([Configuration model](02-configuration-model.md#cluster)); batch sizing and gate values belong to [Control plane and GitOps](04-control-plane-and-gitops.md#rollout-plan-batches-and-gates). Gates read the request, 5xx and rejection counts that Nodes report in heartbeats per Rollout, cumulative since each Node activated that Rollout's Revision, so a lost heartbeat loses no count; no single Node's counts decide a gate over several Nodes. Each `spec.rollout.gates[]` entry adds an external gate: a PromQL query that Ruralz Control runs every `interval` against the Prometheus store its process configuration names, holding while the value stays within `threshold.max` or `threshold.min`.
 
 ### Compile before swap
 
@@ -358,23 +360,25 @@ Ruralz Gateway runs without Ruralz Control, by watching a Bundle directory or pu
 
 | Aspect | File mode | Control mode | Multi-cluster mode |
 |---|---|---|---|
-| Source | Bundle directory at `RURALZ_CONFIG`, or a Revision pulled from OCI | Ruralz Control over the Control Stream on 8091 | One Ruralz Control serving Clusters grouped into Environments |
+| Source | `RURALZ_CONFIG`: a Bundle directory, or with an `oci://` scheme a Revision pulled from OCI | Ruralz Control over the Control Stream on 8091 | One Ruralz Control serving Clusters grouped into Environments |
 | Components | `ruralzd`, optional State Store | Nodes, `ruralz-control` replicas, Control Store, State Store | Plus a State Store per Cell, optional regional Ruralz Control (Planned (M4)) |
 | Change delivery | CI replaces the directory or publishes a digest; not a Rollout | Rollout with per-Node ACK/NACK | Rollouts per Cluster, source commits promoted across Environments |
 | Failure domain | Every Node reading that source; no canary unless CI runs one | One Cluster; stopped at canary when strategy is canary | One Cell |
-| Milestone | Planned (M1) watch; Planned (M2) OCI pull | Planned (M2) | Planned (M2); multi-region with Cells Planned (M4) |
+| Milestone | Directory watch; Planned (M2) OCI pull | Planned (M2) | Planned (M2); multi-region with Cells Planned (M4) |
 
 Choose Control mode when several teams change configuration, auditors need attribution, or bad changes must stop at a canary; in file mode a valid yet wrong change reaches every Node at once.
 
 ### File mode lifecycle
 
-For OCI pull, CI runs `ruralz bundle validate`, `ruralz bundle build --env <env>` and `ruralz bundle push`, which signs with Sigstore. The Node polls a repository reference (OQ-system-overview-19), pulls by digest and verifies the signature (`enforce` by default; `off` is a degraded state) before swapping. A watched directory is unsigned, so the filesystem is the trust root; it SHOULD hold `ruralz bundle render --env <env>` output, since file-mode `ruralzd` applies no overlay. The watcher acts only on atomic replacement or after a settle debounce.
+For OCI pull, CI runs `ruralz bundle validate`, `ruralz bundle build --env <env>` and `ruralz bundle push`, which signs with Sigstore. `RURALZ_CONFIG` with an `oci://` scheme selects OCI file mode: the Node polls a tag reference every `RURALZ_OCI_POLL_INTERVAL` with jitter and backoff, or fetches a digest reference until it activates ([T1 and T2](../operations/01-deployment-topologies.md#t1-and-t2-development-and-file-mode)). It pulls by digest and verifies the signature (`enforce` by default; `off` is a degraded state) before swapping. The signature binds the Revision's Environment and a monotonic sequence: the Node refuses another Environment's Revision and any sequence below the high-water mark it keeps under `${RURALZ_DATA_DIR}/lkg/`, so a rollback re-pushes the older Revision with `ruralz bundle push`, which gives it a new sequence ([Signed Revisions and Plugin artifacts](08-security-and-identity.md#signed-revisions-and-plugin-artifacts), pack 8.14).
+
+A watched directory is unsigned, so the filesystem is the trust root; it SHOULD hold `ruralz bundle render --env <env>` output, since file-mode `ruralzd` applies no overlay. The watcher acts only on atomic replacement or after a settle debounce.
 
 ### Cells and Regions
 
 A Cell is one Cluster plus the State Store it uses, in one Region (pack 8.13); a State Store outage degrades only its Cell. No request crosses a Region to reach a State Store; each Region resolves its own `stateStore.url` through `secretRef`, so Regions share one Revision. A regional Ruralz Control serves one Region's Clusters, Planned (M4), off the request path; its storage role is OQ-system-overview-16, and Raft voters SHOULD stay in one Region. The `memory` driver multiplies every limit by the Node count (pack 8.8).
 
-The Helm chart and CRDs are Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), proposed): CRDs use `ruralz.io/v1alpha1`, translated to the Bundle `ruralz/v1alpha1` by changing only the group, and only Ruralz Control watches them (OQ-system-overview-8). [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
+The Helm chart and CRDs are Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)): CRDs use `ruralz.io/v1alpha1`, translated to the Bundle `ruralz/v1alpha1` by changing only the group, and only Ruralz Control watches them. Each Environment has one primary source, a Git path or one bound namespace; Ruralz Control converts a namespace's CRD objects and assembles them into a Bundle through the same Revision pipeline as a Git path. [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
 
 ## Cross-cutting concerns
 
@@ -383,7 +387,7 @@ The Helm chart and CRDs are Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm
 | Failure | Blast radius | Node behavior | Owner |
 |---|---|---|---|
 | Ruralz Control unreachable or Raft quorum lost | Management: Rollouts, Ruralz Console, Drift, Enrollment | Keeps active Revision and stays ready; jittered reconnect | [High availability and disaster recovery](../operations/04-high-availability-and-disaster-recovery.md) |
-| Node restart during that outage | One Node | Boots Last-Known-Good after the boot wait; without it, not ready | [Data plane](03-data-plane.md) |
+| Node restart during that outage | One Node | Boots Last-Known-Good after the boot wait, with its persisted revocation list; without Last-Known-Good, not ready | [Data plane](03-data-plane.md) |
 | Revision fails digest or signature check | One Node | Rejected before any swap (NACK in Control mode); active Revision kept | [Security and identity](08-security-and-identity.md) |
 | State Store slow or down | One Cell's global accuracy | At most one deadline per request, then `failureMode`; none once the breaker opens | [Scalability and distributed state](11-scalability-and-distributed-state.md) |
 | Upstream failing | Its Routes | Outlier detection, budgeted retries, breaker | [Traffic management and resilience](09-traffic-management-and-resilience.md) |
@@ -398,7 +402,7 @@ The Helm chart and CRDs are Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm
 
 ### Hot Reload, Rollout and Zero-Downtime Upgrade
 
-A **Hot Reload** activates a Revision on one Node without a restart. A **Zero-Downtime Upgrade** replaces the `ruralzd` binary: the new process binds the same ports with `SO_REUSEPORT` and reports ready, then the old one Drains with HTTP/2 GOAWAY ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)). Both are Planned (M1); [Zero-downtime upgrades and hot reload](../operations/02-zero-downtime-upgrades-and-hot-reload.md) owns procedures. Handover rules:
+A **Hot Reload** activates a Revision on one Node without a restart. A **Zero-Downtime Upgrade** replaces the `ruralzd` binary: the new process binds the same ports with `SO_REUSEPORT` and reports ready, then the old one Drains with HTTP/2 GOAWAY ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)). [Zero-downtime upgrades and hot reload](../operations/02-zero-downtime-upgrades-and-hot-reload.md) owns procedures. Handover rules:
 
 1. Before closing a TCP listener, `SO_ATTACH_REUSEPORT_CBPF` (through `golang.org/x/sys/unix`) steers new connections to the new socket while the old accept queue empties; hosts SHOULD also set `net.ipv4.tcp_migrate_req`, which complements steering, and the old process keeps accepting through a 3 s linger (target).
 2. In-flight QUIC connections on UDP 8443 are lost and reconnect (OQ-system-overview-18).
@@ -429,6 +433,8 @@ flowchart LR
         rctl["Regional Ruralz Control"]
         ops["Operators and CI"]
         otel["OpenTelemetry collector"]
+        aud["Audit sink"]
+        kapi["Vault and Kubernetes API"]
     end
     subgraph ext["External services"]
         up["Upstreams and AIProviders"]
@@ -439,17 +445,21 @@ flowchart LR
     cl -->|"TB-1 TLS, Consumer credentials"| gw
     gw -->|"TB-2 Capabilities only"| pl
     gw -->|"TB-3 TLS or mTLS, secretRef"| up
+    gw -->|"TB-3 TLS, secrets and discovery"| kapi
     gw -->|"TB-4 TLS, authenticated"| ss
-    gw -->|"TB-5 mTLS, Node dials 8091, signed Revisions"| ctl
+    gw -->|"TB-5 Node dials 8091, mTLS or Enroll token, signed Revisions"| ctl
     ops -->|"TB-6 RBAC and audit, 8090"| ctl
-    ctl -->|"TB-7 repository credentials"| git
+    ctl -->|"TB-7 repository credentials, HMAC webhooks"| git
+    ctl -->|"TB-7 service account, CRD watch"| kapi
     gw -->|"TB-8 pull by digest, Sigstore verified"| oci
+    ctl -->|"TB-8 digest pulls, host credentials"| oci
     ops -->|"TB-9 token or mTLS except health"| adm
     ops -->|"TB-9"| cadm
     gw -->|"TB-10 TLS, pinned issuer"| idp
-    ctl -->|"TB-11 Raft mTLS on 8092 or postgres TLS"| cst
+    ctl -->|"TB-11 Raft mTLS on 8092, token Join, or postgres TLS"| cst
     gw -->|"TB-12 TLS, no secrets"| otel
     ctl -->|"TB-12"| otel
+    ctl -->|"TB-14 audit export, at least once"| aud
     rctl -->|"TB-13 OQ-system-overview-16"| ctl
 ```
 
@@ -457,17 +467,18 @@ flowchart LR
 |---|---|---|---|
 | TB-1 | Client to Ruralz Gateway (8080, 8443) | TLS or QUIC; hashed API keys, JWT, OAuth or mTLS | Authentication fails closed |
 | TB-2 | Filter Chain to Plugin | wazero isolation; declared Capabilities only | Trap fails the call, never the Node |
-| TB-3 | Ruralz Gateway to Upstreams and AIProviders | TLS or mTLS; credentials via `secretRef`, each sent only to its declared destination (pack 5) | Breakers, bounded retries, fallback |
+| TB-3 | Ruralz Gateway to Upstreams, AIProviders, Vault and the Kubernetes API | TLS or mTLS; credentials via `secretRef`, each sent only to its declared destination (pack 5); Vault and the Kubernetes API only over verified TLS, the Node authenticating to Vault by Kubernetes auth, AppRole or a token file and to the Kubernetes API with a namespace-scoped service account | Breakers, bounded retries, fallback; secret providers and discovery keep their last values |
 | TB-4 | Ruralz Gateway to State Store | TLS and authentication; contents are never configuration; with `RURALZ_STATE_STORE_MAC_KEY_FILE` set, cached entries carry an HMAC checked on read (pack 2) | `failureMode` within the deadline |
-| TB-5 | Node to Ruralz Control (8091) | mTLS with a per-Node enrollment certificate; Revisions signed by Ruralz Control, always verified against Enrollment trust anchors ([ADR-0017](../adr/0017-artifact-signing.md)) | NACK; keep active Revision |
+| TB-5 | Node to Ruralz Control (8091) | mTLS with a per-Node enrollment certificate for every RPC but `Enroll`, which redeems a one-time token over server-authenticated TLS with the server CA the token pins; Revisions signed by Ruralz Control, always verified against Enrollment trust anchors ([ADR-0017](../adr/0017-artifact-signing.md)) | NACK; keep active Revision |
 | TB-6 | Operators to Ruralz Control (8090) | Sessions or tokens, RBAC, audit log; Ruralz Console SSO/SAML Planned (M5) | Deny by default |
-| TB-7 | Ruralz Control to Git | Credentials from Ruralz Control's process configuration, never a Bundle | Invalid content never becomes a Revision |
-| TB-8 | Node to OCI registry | Digest-only pulls; Sigstore signatures on Revisions and Plugins, verified offline before activation, `enforce` by default | Mismatch or bad signature rejected |
-| TB-9 | Operators to admin ports 9901 and 9902 | Only `/healthz` and `/readyz` MAY be unauthenticated; the rest MUST require a token or mTLS (default bind: OQ-system-overview-6); `/tap` redacts credentials; `/config/dump` omits resolved secrets | Deny by default |
+| TB-7 | Ruralz Control to Git and the Kubernetes API, and Git webhooks to Ruralz Control | Repository credentials from Ruralz Control's process configuration, never a Bundle, over verified TLS or SSH to a known host key; HMAC-signed webhooks; a service account for the CRD watch, over verified TLS | Invalid content never becomes a Revision |
+| TB-8 | Nodes and Ruralz Control to OCI registry | Digest-only pulls, registry credentials sent only to their host; Sigstore signatures on Revisions, Plugins and OCI policy artifacts, verified offline before activation, `enforce` by default | Mismatch or bad signature rejected |
+| TB-9 | Operators to admin ports 9901 and 9902 | 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopback only under `RURALZ_BIND_LOOPBACK`; only `/healthz` and `/readyz` MAY be unauthenticated, and the rest MUST require a token or mTLS on every interface, loopback included ([Admin ports](08-security-and-identity.md#admin-ports)); `/tap` redacts credentials; `/config/dump` omits resolved secrets | Deny by default |
 | TB-10 | Node to IdP and JWKS | TLS with server verification; pinned issuer | Cached keys until expiry, then fail closed |
-| TB-11 | Ruralz Control to Control Store | mTLS between Raft replicas on 8092, Node certificates rejected; TLS for `postgres` | Quorum loss stops writes only |
-| TB-12 | Nodes and Ruralz Control to OpenTelemetry collector | TLS; no secrets in telemetry | Drop on failure |
+| TB-11 | Ruralz Control to Control Store | mTLS between Raft replicas on 8092, Node certificates rejected; a replica without a peer certificate redeems a one-time `admin` join token in `Join` over server-authenticated TLS with the peer CA the token pins; TLS for `postgres` | Quorum loss stops writes only |
+| TB-12 | Nodes and Ruralz Control to OpenTelemetry collector; Ruralz Control to the metrics store of external Rollout gates | TLS; no secrets in telemetry; the metrics store's bearer token from process configuration | Drop on failure; a gate without a value pauses its Rollout |
 | TB-13 | Regional Ruralz Control to Ruralz Control | Mutual TLS; role: OQ-system-overview-16 | Region keeps serving |
+| TB-14 | Ruralz Control leader to the audit sink (audit export) | Committed, hash-chained audit entries through the leader's dedicated OTLP log exporter, apart from TB-12's telemetry; durable and at least once, retried from the Control Store ([Observability](10-observability.md#control-plane-observability)) | Lags on failure, never drops |
 
 ## Document map
 
@@ -489,14 +500,9 @@ flowchart LR
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-system-overview-5 | How does `match.graphql` select a Route before `onRequestHeaders`? | Bounded pre-match body read; query string, header or persisted-query ID only; `onRoute` leg selector | multi-protocol | Yes, for Data plane and Multi-protocol |
-| OQ-system-overview-6 | Port 9901 default bind and authentication? | Loopback plus token; all interfaces with token; mTLS | security-and-identity | Yes, for Security and identity |
-| OQ-system-overview-8 | How do CRDs feed a Cluster, and may it also take Git changes (OQ-configuration-model-2)? | (a) One source per Cluster; (b) CRDs convert to a Bundle that Ruralz Control assembles; (c) CRDs win; (d) Git wins | deployment-topologies | Yes, for Kubernetes packaging |
-| OQ-system-overview-9 | Where do Rollout gates read health signals? | Control Stream metrics; external store; both | control-plane-and-gitops | Yes, for Rollouts |
+| OQ-system-overview-5 | How does `match.graphql` select a Route before `onRequestHeaders`? | Bounded pre-match body read; query string, header or persisted-query ID only; `onRoute` leg selector | multi-protocol | Yes, for Data plane and Multi-protocol, Planned (M3) |
 | OQ-system-overview-11 | Default branch-to-Environment mapping? | Trunk with overlays; branch per Environment | control-plane-and-gitops | No |
 | OQ-system-overview-12 | Break-glass changes and new-Node seeding during a Ruralz Control outage? | None; admin override; seed from an OCI-published Revision | high-availability-and-disaster-recovery | No |
 | OQ-system-overview-13 | Should `/readyz` fail after prolonged detachment? | Never (current); opt-in limit | high-availability-and-disaster-recovery | No |
-| OQ-system-overview-15 | GCRA per admitted request or leased allowance? | Per request (current); bounded leases | scalability-and-distributed-state | Yes, for Scalability and distributed state |
-| OQ-system-overview-16 | What is a regional Ruralz Control? | Own Control Store; Raft non-voter; read-only relay | control-plane-and-gitops | Yes, for multi-region |
+| OQ-system-overview-16 | What is a regional Ruralz Control? | Own Control Store; Raft non-voter; read-only relay | control-plane-and-gitops | Yes, for multi-region, Planned (M4) |
 | OQ-system-overview-18 | Can upgrades keep in-flight QUIC connections? | Accept loss (current); connection-ID steering | data-plane | No |
-| OQ-system-overview-19 | Which variable names a file-mode Node's OCI reference? | `RURALZ_CONFIG` with `oci://`; a new variable | configuration-model | No |

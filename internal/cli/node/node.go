@@ -4,18 +4,20 @@
 // Package node implements the ruralz node commands of
 // docs/reference/01-cli-and-api-surface.md, "Rollout, promotion and Node
 // verbs": ruralz node drain, which signals the local ruralzd that holds the
-// data-directory lock and awaits its exit, and ruralz node dump, which
-// saves a Node's /config/dump after checking it. The M2 verbs list, token
-// and revoke are table rows marked Planned.
+// data-directory lock and awaits its exit; ruralz node dump, which saves a
+// Node's /config/dump after checking it; and ruralz node list, token and
+// revoke, which list the enrolled Nodes, mint an Enrollment token and
+// revoke a Node's identity through Ruralz Control's REST API.
 //
 // # Registration
 //
-// The package holds no state. Specs returns the rows of the node noun,
-// DrainSpec and DumpSpec one command each; the root's command table
-// (cli.Registry) appends them and command.Execute dispatches them. Options
-// carries the dependencies: the clock of the drain's poll and of the admin
-// client's deadlines, the admin client's randomness and the CLI's build
-// version; the zero value is the real machine.
+// The package holds no state. Specs returns the rows of the node noun, and
+// DrainSpec, DumpSpec, ListSpec, TokenSpec and RevokeSpec one command each;
+// the root's command table (cli.Registry) appends them and command.Execute
+// dispatches them. Options carries the dependencies: the clock of the
+// drain's poll and of the admin client's deadlines, the admin client's
+// randomness and the CLI's build version; the zero value is the real
+// machine.
 //
 // # ruralz node drain
 //
@@ -64,6 +66,18 @@
 // sha256:<64 hex>, Last-Known-Good sha256:<64 hex>", or ", no
 // Last-Known-Good" for a Node that has none. The command takes no
 // --output: its output is the document.
+//
+// # ruralz node list, token and revoke
+//
+// The commands call the REST API through internal/cli/restclient, whose
+// flags and errors they take. ruralz node list follows every page of
+// /api/v1/nodes and prints a table, or with --output json one object whose
+// nodes holds the Nodes as received. ruralz node token prints the token
+// alone on standard output, or writes it to --output-file with mode 0600,
+// which RURALZ_ENROLLMENT_TOKEN_FILE then names; one line on standard error
+// names its ID, Cluster and expiry. With --output json it prints the
+// answer, without the token once --output-file holds it. ruralz node revoke
+// prints the Node and since when it is revoked, or the Node as received.
 package node
 
 import (
@@ -73,11 +87,17 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
 
+// Output formats.
+const (
+	outputText = "text"
+	outputJSON = "json"
+)
+
 // Options are the dependencies of the node commands. The zero value is the
 // real machine.
 type Options struct {
 	// Clock runs the drain's poll and --timeout and the admin client's
-	// deadlines; nil is clock.Real().
+	// deadlines, and dates the REST API's certificate; nil is clock.Real().
 	Clock clock.Clock
 	// Rand supplies the admin client's traceparent IDs; nil is
 	// crypto/rand.Reader.
@@ -108,17 +128,15 @@ func (o Options) machine() host {
 	return o.host
 }
 
-// Specs returns the rows of the node noun for the root's command table:
-// the noun description, ruralz node drain and ruralz node dump, and the M2
-// verbs list, token and revoke as Planned rows, which exit 2 naming their
-// milestone and stay out of help and completion.
+// Specs returns the rows of the node noun for the root's command table: the
+// noun description and its commands.
 func Specs(o Options) []command.Spec {
 	return []command.Spec{
 		{Path: []string{"node"}, Summary: "Operate Nodes"},
+		ListSpec(o),
 		DrainSpec(o),
 		DumpSpec(o),
-		{Path: []string{"node", "list"}, Summary: "Nodes with active and Last-Known-Good digests", Planned: "M2"},
-		{Path: []string{"node", "token"}, Summary: "One-time Enrollment token", Planned: "M2"},
-		{Path: []string{"node", "revoke"}, Summary: "Revoke an enrollment identity", Planned: "M2"},
+		TokenSpec(o),
+		RevokeSpec(o),
 	}
 }

@@ -427,13 +427,12 @@ func (h *holder) evaluateLocked() {
 		h.setStaleLocked(false)
 		return
 	}
-	now := h.clock.Now()
-	if !now.Before(at) {
+	if !h.clock.Now().Before(at) {
 		h.setStaleLocked(true)
 		return
 	}
 	h.setStaleLocked(false)
-	h.timer = h.clock.AfterFunc(at.Sub(now), h.onTimer)
+	h.timer = h.clock.AfterFuncAt(at, h.onTimer)
 }
 
 // onTimer re-evaluates crl_stale when a CRL reaches its nextUpdate; it

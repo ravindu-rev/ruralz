@@ -6,13 +6,13 @@ This document fixes how a Ruralz Gateway Node selects and ejects Endpoints, boun
 
 ## Scope and non-goals
 
-In scope: the Summary's subjects and Policy `config` ([Configuration model](02-configuration-model.md#policy)), `Route.spec.timeout`, weighted `upstreams` and IETF RateLimit headers. "Pack 8.8" is a [foundation pack](../_meta/foundation-pack.md) section.
+In scope: the Summary's subjects and Policy `config` ([Configuration model](02-configuration-model.md#policy)), `Route.spec.timeout`, weighted `upstreams`, `Route.spec.mirrors`, `Route.spec.redirect` and IETF RateLimit headers. "Pack 8.8" is a [foundation pack](../_meta/foundation-pack.md) section.
 
 Non-goals, with owners: kinds and fields ([Configuration model](02-configuration-model.md)); precedence, error format, buffer budgets ([Data plane](03-data-plane.md)); accuracy bounds, State Store sizing, Cells ([Scalability](11-scalability-and-distributed-state.md)); Token Budgets ([ADR-0014](../adr/0014-ai-api-surface.md)), Provider Fallback ([AI/LLM gateway](06-ai-llm-gateway.md)); `authz.ip`, `authz.geoip`, pre-authentication limits ([Security](08-security-and-identity.md)); streams ([Multi-protocol](07-multi-protocol.md)).
 
 ## Load balancing
 
-Endpoint selection runs per attempt between `onRoute` and `onUpstreamRequest` on Node-local state, Planned (M1) for `http` Upstreams. A Route picks an `upstreams` entry per request by `weight`, under the Endpoint weight rule: an entry of weight 0 is never picked while another weighs more, and if every weight is 0 all weigh 1. When the picked entry's leg is refused before any attempt is sent (`RZ-UP-005`, `RZ-UP-006` or `RZ-UP-008`), the request picks again by weight among the entries it has not tried, under the same rule, so a weight-0 entry serves once every weighted entry was refused; each entry is tried at most once, and the request answers with the last refusal when none is left. A leg that sent an attempt is final, even when a retry attempt is refused. The Upstream picks an Endpoint by `loadBalancing.algorithm`, weighted by `endpoints[].weight` or SRV weights.
+For `http` Upstreams, Endpoint selection runs per attempt between `onRoute` and `onUpstreamRequest` on Node-local state. A Route picks an `upstreams` entry per request by `weight`, under the Endpoint weight rule: an entry of weight 0 is never picked while another weighs more, and if every weight is 0 all weigh 1. When the picked entry's leg is refused before any attempt is sent (`RZ-UP-005`, `RZ-UP-006` or `RZ-UP-008`), the request picks again by weight among the entries it has not tried, under the same rule, so a weight-0 entry serves once every weighted entry was refused; each entry is tried at most once, and the request answers with the last refusal when none is left. A leg that sent an attempt is final, even when a retry attempt is refused. The Upstream picks an Endpoint by `loadBalancing.algorithm`, weighted by `endpoints[].weight` or SRV weights.
 
 | Algorithm | Selection | Best for |
 |---|---|---|
@@ -59,17 +59,42 @@ flowchart TD
 
 | Source | Fields | Behavior | Planned |
 |---|---|---|---|
-| Static | `endpoints[].address`, `weight` | Host names resolve every 30 s (target), keeping the last good answer | Planned (M1) |
-| DNS | `discovery.type: dns`, `service`, `port` | Numeric `port`: A and AAAA; named: SRV `_<port>._tcp.<service>`. Every 30 s, 10% jitter (target) | Planned (M1) |
-| Kubernetes | `discovery.type: kubernetes`, `service`, `namespace`, `port` | EndpointSlice watch (client: OQ-tech-stack-and-libraries-23) | Planned (M2) |
+| Static | `endpoints[].address`, `weight` | Host names resolve every 30 s (target), keeping the last good answer | |
+| DNS | `discovery.type: dns`, `service`, `port` | Numeric `port`: A and AAAA; named: SRV `_<port>._tcp.<service>`. Every 30 s, 10% jitter (target) | |
+| Kubernetes | `discovery.type: kubernetes`, `service`, `namespace`, `port` | List and watch of the Service's EndpointSlices (client: client-go), [below](#kubernetes-discovery) | Planned (M2) |
 
 Kubernetes discovery uses serving, non-terminating Endpoints, or terminating ones if all are ([source](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/)).
 
 On lookup failure or an unreachable Kubernetes API the Node keeps its last set, raises `ruralz_upstream_degraded_info` (reason `discovery_stale`) and retries with full-jitter backoff, 1 s to 60 s (target). NXDOMAIN or an empty answer counts as a failure until 3 consecutive refreshes repeat it (target); only an EndpointSlice with zero serving Endpoints empties the set at once (`RZ-UP-008`). Registry-specific clients are Not planned, each adding a dependency to every build; SRV-capable registries use `discovery.type: dns`.
 
+A Node compiling a Revision resolves its new sources before it activates, at most 8 at a time (target); a source that fails starts from the set the active Revision has, or empty, and never keeps the Revision from activating.
+
+### Kubernetes discovery
+
+`service` names a Service and `namespace` its namespace, the Node's own by default. The Node reads the EndpointSlices labeled `kubernetes.io/service-name` with that name, never the Service itself, so a Role with `list` and `watch` on `endpointslices.discovery.k8s.io` in the namespace is enough ([T4](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)).
+
+| Aspect | Rule |
+|---|---|
+| Eligible Endpoints | Those `serving` and not `terminating`; when the Service has none, the `terminating` ones still `serving`. An absent `ready` is true, an absent `terminating` false and an absent `serving` the value of `ready` ([source](https://github.com/kubernetes/api/blob/v0.37.4/discovery/v1/types.go)). `publishNotReadyAddresses` makes no Pod serving |
+| `port` | A name is that of a port of the Service, whose number may differ between Pods. A number is the TCP port the Pods listen on, as the EndpointSlices list it: the Service's `targetPort`, where that differs from its `port`. Other protocols are ignored, and an EndpointSlice without the port adds no Endpoint |
+| Identity and weight | `ip:port` on the Endpoint's first address, the only one the API gives a meaning ([source](https://github.com/kubernetes/api/blob/v0.37.4/discovery/v1/types.go)), with weight 1. An Endpoint in several EndpointSlices, as while the controller moves it, counts once, with the worse of its conditions |
+| Address families | `IPv4` and `IPv6` EndpointSlices both count. A Pod with one address of each on the port is one Endpoint, dialed on IPv4 first, so it takes one Pod's share of the load and one health verdict. `FQDN` EndpointSlices add nothing |
+| `Host` and SNI | The Endpoint authority is `<service>.<namespace>.svc:<port>`; `tls.sni` replaces its host in the TLS handshake |
+| Zones and topology hints | Not used (OQ-traffic-management-and-resilience-8) |
+
+The Upstreams and snapshots of a Node that name one Service share one list and one watch, whatever their ports. A Hot Reload that keeps the Service keeps its watch, and the last snapshot using the Service ends it. When the API server leaves a first list unanswered, the first lists of the next 5 s fail without a request (target), so an outage delays an activation once and not once per Service.
+
+EndpointSlice changes apply as they arrive, and EndpointSlices without an eligible Endpoint empty the set at once. A Service without any EndpointSlice, which does not exist or not yet, is an empty answer: a failure until 3 lists in a row, on the failure backoff, repeat it (target). The set is then empty and no longer stale, and the watch shows the Service when it returns.
+
+A watch reopens from the last resource version it saw, which bookmarks advance ([source](https://kubernetes.io/docs/reference/using-api/api-concepts/#watch-bookmarks)), so a restarted API server costs no list; an expired version, 410 Gone, lists again. Requests are answered within 5 s, lists come in pages of 4 MiB at most, first from the API server's watch cache, and each watch is replaced after 5 to 10 minutes (target). A Node sends at most 50 requests per second to the API server, in bursts of 100 (target).
+
+A Service contributes at most 10,000 Endpoints from at most 1,000 EndpointSlices (target), which bounds the Node's memory. A larger one serves the first of them by EndpointSlice name, the same on every Node, and is listed again at most every 30 s (target) once others may fit.
+
+Outside a Pod, or when its service account cannot be read, the Node has no Kubernetes client: the Revision activates, and the Upstream has no Endpoint and reason `discovery_stale`. `source.error` of [`/debug/upstreams`](03-data-plane.md#admin-endpoints) says why a source fails and, while it does not, why a Service gives no Endpoint, such as a `port` none listens on, or not all of them.
+
 ## Health checking and outlier detection
 
-Each Node judges health alone (P3 in [Vision](../vision/01-vision-and-positioning.md#principles)), Planned (M1):
+Each Node judges health alone (P3 in [Vision](../vision/01-vision-and-positioning.md#principles)):
 
 | Mechanism | Fields | Rule |
 |---|---|---|
@@ -102,6 +127,8 @@ Each bound clamps those below:
 
 Only attempt, leg or Route deadlines yield kind `timeout`, so a black-holed dial fails fast as `connect` and retries elsewhere. After commit only the Route `timeout` and the idle limit below bound the body: an SSE or `ai` Upstream's `timeout: 3s` never ends a stream. gRPC sends the remaining deadline as `grpc-timeout`.
 
+What an Endpoint sends after a bound has passed or the client has left does not count, because a server that sees its client leave may still answer with an empty 200 or end a body as if it were whole. An attempt whose response headers the Node had not read by then is a `timeout`, or no Upstream outcome when the client left. A body without a declared length that ends after that point ends the stream with `RZ-UP-009`, so neither the client nor the Response Cache takes it for whole.
+
 The defaults follow. A static default is a schema default; a computed default, the Route and Upstream `timeout` and `retries.perTryTimeout`, is a runtime rule kept out of the canonical form, as are the CEL defaults of `retryOn` and `failureWhen` ([Canonical form and Revision](02-configuration-model.md#canonical-form-and-revision)):
 
 | Field | Default |
@@ -128,7 +155,7 @@ OQ-data-plane-10: a fixed 60 s inter-chunk idle limit is recommended (target).
 3. A breaker not open, and retry budget room.
 4. Any Upstream `Retry-After` at most 10 s (target) and ending before the leg deadline.
 
-Backoff is full-jitter exponential from 25 ms to 250 ms (target), or a longer `Retry-After`; each retry reruns `onUpstreamRequest`. A retried response gives back its in-flight slot when the retry is decided and is drained (up to 64 KiB, within the leg deadline) when the retry attempt runs; if that attempt cannot start, the leg returns it unchanged. A leg whose last attempt got a response returns it unchanged, else the [code selection rule](#error-codes-this-document-owns) applies.
+Backoff is full-jitter exponential from 25 ms to 250 ms (target), or a longer `Retry-After`; each retry reruns `onUpstreamRequest` and the transport-time signing hook, so a request-signing Policy signs every retry anew at its own time ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). A retried response gives back its in-flight slot when the retry is decided and is drained (up to 64 KiB, within the leg deadline) when the retry attempt runs; if that attempt cannot start, the leg returns it unchanged. A leg whose last attempt got a response returns it unchanged, else the [code selection rule](#error-codes-this-document-owns) applies.
 
 ### Retry budget
 
@@ -164,7 +191,7 @@ stateDiagram-v2
 
 ## Circuit breakers
 
-Each Node keeps one breaker and one in-flight ceiling per Upstream, Planned (M1); ejection isolates Endpoints. The breaker counts legs whose final result matches `failureWhen`; connect errors count only while over 50% of Endpoints are ejected (target), so a bad Endpoint or lost zone never opens it. Its guards are fixed values, not fields: it may open only once a rolling 10 s window holds at least 20 legs and at least 50% of them failed, together with `consecutiveFailures`, and 3 consecutive probe successes close it when half-open (target).
+Each Node keeps one breaker and one in-flight ceiling per Upstream; ejection isolates Endpoints. The breaker counts legs whose final result matches `failureWhen`; connect errors count only while over 50% of Endpoints are ejected (target), so a bad Endpoint or lost zone never opens it. Its guards are fixed values, not fields: it may open only once a rolling 10 s window holds at least 20 legs and at least 50% of them failed, together with `consecutiveFailures`, and 3 consecutive probe successes close it when half-open (target).
 
 | Field | Role | When exceeded |
 |---|---|---|
@@ -182,7 +209,7 @@ Streaming and WebSocket legs hold a slot for life, up to the Route `timeout`, so
 
 ## Rate limiting
 
-A Rate Limit is a `ratelimit` Policy (admission class, `onRequestHeaders`, default `failureMode: open`), Planned (M1). `config.key` (CEL) partitions traffic; without it every request of the Policy shares one partition, a service limit. Every applied `config.limits[]` entry must allow `requests` per `window`, plus its `burst`. Route limits stack on Gateway limits (pack 8.12). Limits apply per Cell, so R Regions allow R × each. Auth runs first.
+A Rate Limit is a `ratelimit` Policy (admission class, `onRequestHeaders`, default `failureMode: open`). `config.key` (CEL) partitions traffic; without it every request of the Policy shares one partition, a service limit. Every applied `config.limits[]` entry must allow `requests` per `window`, plus its `burst`. Route limits stack on Gateway limits (pack 8.12). Limits apply per Cell, so R Regions allow R × each. Auth runs first.
 
 These fields, registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents) beside those of [Per-Node ceiling](#per-node-ceiling), shape a limit:
 
@@ -322,7 +349,7 @@ spec:
 
 ### RateLimit response headers
 
-Ruralz Gateway emits Internet-Draft `draft-ietf-httpapi-ratelimit-headers-11` fields as RFC 9651 Structured Field lists, Planned (M1) ([source](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-ratelimit-headers)). Each `ratelimit` and `quota` Policy records the limits it applied to a request, and the request handler writes the fields after `onResponse`, on every response of that request, generated responses included. They replace any `RateLimit-Policy` and `RateLimit` an Upstream or a Policy set, so a response states this Node's limits only; a response of a request without an applied limit keeps the Upstream's. A limit a skipped Policy, or a `limits[].when` that was false, did not apply is not listed, nor any limit of a `ratelimit` Policy with `config.responseHeaders: none`:
+Ruralz Gateway emits Internet-Draft `draft-ietf-httpapi-ratelimit-headers-11` fields as RFC 9651 Structured Field lists ([source](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-ratelimit-headers)). Each `ratelimit` and `quota` Policy records the limits it applied to a request, and the request handler writes the fields after `onResponse`, on every response of that request, generated responses included. They replace any `RateLimit-Policy` and `RateLimit` an Upstream or a Policy set, so a response states this Node's limits only; a response of a request without an applied limit keeps the Upstream's. A limit a skipped Policy, or a `limits[].when` that was false, did not apply is not listed, nor any limit of a `ratelimit` Policy with `config.responseHeaders: none`:
 
 | Field | Content | When |
 |---|---|---|
@@ -352,7 +379,7 @@ A Quota is a long-window Consumer allowance (a Consumer quota's `limit` per `win
 
 | Unit | Policy | Admission | Settlement | Planned |
 |---|---|---|---|---|
-| `requests` | `quota` (`config.consumerQuota`, `config.key`, `config.cost`) | `onRequestHeaders`: one atomic script reserves `cost` units if the window has that many left | `onLog`: refunds the reserved units when a later Filter rejected the request (`Final.RejectedAfter`), or when no attempt reached an Upstream (`Final.UpstreamReached` false): none was made, or every one failed to connect or to finish TLS, as for `RZ-UP-001`, `RZ-UP-002`, `RZ-UP-005`, `RZ-UP-006`, `RZ-UP-008` and a Node rejection before any attempt, such as 413 `RZ-RT-003`, 503 `RZ-RT-004`, 504 `RZ-RT-007`, `RZ-RT-014` or `RZ-RT-016`; cache hits are charged | Planned (M1) |
+| `requests` | `quota` (`config.consumerQuota`, `config.key`, `config.cost`) | `onRequestHeaders`: one atomic script reserves `cost` units if the window has that many left | `onLog`: refunds the reserved units when a later Filter rejected the request (`Final.RejectedAfter`), or when no attempt reached an Upstream (`Final.UpstreamReached` false): none was made, or every one failed to connect or to finish TLS, as for `RZ-UP-001`, `RZ-UP-002`, `RZ-UP-005`, `RZ-UP-006`, `RZ-UP-008` and a Node rejection before any attempt, such as 413 `RZ-RT-003`, 503 `RZ-RT-004`, 504 `RZ-RT-007`, `RZ-RT-014` or `RZ-RT-016`; cache hits are charged | |
 | `tokens` (LLM input plus output) | `ai.token-budget` (`config.consumerQuota`) | `onRequestBody`: reserves estimated input plus output cap C (pack 8.9) | `onLog` (pack 8.9): provider-reported usage, else all of R with a degraded-state metric | Planned (M3) |
 
 `config.cost` (CEL int over Base; default `1`) is the units a request reserves, and a refund returns them; a runtime error or a cost below 1 applies `failureMode` like a `config.key` error (`closed`: 503 `RZ-RL-005`), and a cost above the window's remaining units is denied (429 `RZ-RL-003`), reserving nothing.
@@ -389,7 +416,7 @@ Dropped refunds only over-charge. `quota` fails open and `ai.token-budget` close
 
 ## Response caching
 
-The Response Cache is the `cache` Policy: Route scope, lookup in `onRequestHeaders` after auth, authz and admission, store in `onResponse`, default `failureMode: open`, Planned (M1): an RFC 9111 shared cache plus RFC 5861 `stale-while-revalidate` and `stale-if-error`. Its entries live on Gateway `stateStore.cache` when the Gateway sets it, else on the main State Store connection beside the limit keys.
+The Response Cache is the `cache` Policy: Route scope, lookup in `onRequestHeaders` after auth, authz and admission, store in `onResponse`, default `failureMode: open`: an RFC 9111 shared cache plus RFC 5861 `stale-while-revalidate` and `stale-if-error`. Its entries live on Gateway `stateStore.cache` when the Gateway sets it, else on the main State Store connection beside the limit keys.
 
 | Rule | Behavior |
 |---|---|
@@ -486,7 +513,7 @@ sequenceDiagram
 
 ## Traffic shaping
 
-Weighted splits and blue-green use `upstreams[].weight` per request; header, cookie or query canaries a higher-ranked Route with `match.headers` or `match.when`; spike arrest a short-`window` `ratelimit`; the bulkhead `circuitBreaker.maxConnections`, all Planned (M1). Splits stick only through a client-sent header or cookie (percentage-sticky: OQ-traffic-management-and-resilience-17). Mirroring is OQ-traffic-management-and-resilience-12.
+Weighted splits and blue-green use `upstreams[].weight` per request; header, cookie or query canaries a higher-ranked Route with `match.headers` or `match.when`; spike arrest a short-`window` `ratelimit`; the bulkhead `circuitBreaker.maxConnections`. Splits stick only through a client-sent header or cookie (percentage-sticky: OQ-traffic-management-and-resilience-17). Mirroring is `Route.spec.mirrors`, Planned (M2) ([Mirroring](#mirroring)).
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -502,7 +529,45 @@ spec:
   timeout: 3s
 ```
 
-Routing features build on Route matching and composition, all free and Planned (M1) unless noted. A catch-all fallback is a Route matching only `when: "true"`, ranked by [precedence](03-data-plane.md#precedence); header and query routing use `match.headers`, `match.when` over `request.query` or `composition.mode: conditional` with CEL ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)); wildcard routes use `match.path` `prefix`, `template` or `regex` (wildcard hosts: [Data plane](03-data-plane.md#compiled-structure)); virtual hosts use `match.hosts` with listener `hostnames`. URL rewrite is a composition step `path` or `pathExpression`, or, for plain `upstreams`, a `transform.request` `set[]` entry with target `path` ([Data plane](03-data-plane.md#transform-policies)). Upstream 3xx responses pass through; Route-issued redirects use a `plugin` Policy, Planned (M2), with built-in fields under OQ-traffic-management-and-resilience-13. A service-wide Rate Limit is a `ratelimit` with a constant or absent `config.key`, and a tiered one is one `ratelimit` whose `limits[].when` select each Tier's entries, or one per Tier guarded by `when`. IP filtering is `authz.ip`, Planned (M1), and GeoIP `authz.geoip`, Planned (M2) ([Security](08-security-and-identity.md)).
+Routing features build on Route matching and composition, all free. A catch-all fallback is a Route matching only `when: "true"`, ranked by [precedence](03-data-plane.md#precedence); header and query routing use `match.headers`, `match.when` over `request.query` or `composition.mode: conditional` with CEL ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)); wildcard routes use `match.path` `prefix`, `template` or `regex` (wildcard hosts: [Data plane](03-data-plane.md#compiled-structure)); virtual hosts use `match.hosts` with listener `hostnames`. URL rewrite is a composition step `path` or `pathExpression`, or, for plain `upstreams`, a `transform.request` `set[]` entry with target `path` ([Data plane](03-data-plane.md#transform-policies)). Upstream 3xx responses pass through; Route-issued redirects use `Route.spec.redirect`, Planned (M2) ([Redirects](#redirects)). A service-wide Rate Limit is a `ratelimit` with a constant or absent `config.key`, and a tiered one is one `ratelimit` whose `limits[].when` select each Tier's entries, or one per Tier guarded by `when`. IP filtering is `authz.ip`, and GeoIP `authz.geoip`, Planned (M2) ([Security](08-security-and-identity.md)).
+
+### Mirroring
+
+`Route.spec.mirrors`, Planned (M2), copies a sampled share of a Route's requests to other Upstreams and discards their responses. It is a `map` keyed by `upstream`, valid only beside `upstreams` (RZ-CFG-005 beside `composition` or `redirect`), and each entry has these fields:
+
+| Field | Meaning |
+|---|---|
+| `upstream` | Required: the mirror Upstream, RZ-CFG-009 when no Upstream has that name |
+| `percent` | 0 to 100, default 100: the share of the Route's requests copied, drawn for each request on its own |
+| `maxInFlight` | At least 1, default 1,000 (target): the mirror's copies in flight on one Node, counted across Hot Reloads |
+
+A mirror copies what the first attempt the primary leg sends carries after its `onUpstreamRequest` Policies: the method, path, query, header fields as sent (forwarding, `Via` and trace context fields, and credentials an Upstream-scope Policy set), body and trailer section. A retry, a composition step, and an attempt an `onUpstreamRequest` Policy answered are never copied. The copy goes to an Endpoint of the mirror Upstream, with that Endpoint's authority as `Host`, as one attempt through the mirror Upstream's balancing (its `hashKey` over the request), pools, health tracking, circuit breaker and timeouts. It runs no Policy and no retry, spends no retry budget and no Node in-flight unit, starts no span, and takes a `circuitBreaker.maxConnections` slot only when one is free and no attempt of that Upstream waits for one. The Route `timeout` bounds it as it bounds the primary.
+
+Mirroring never delays or fails the primary request. The request goroutine only offers the attempt and goes on, each copy runs on a goroutine of its own, and its outcome never reaches the primary's response, timing or access record. A buffered body is copied at once, and a streamed body as the primary attempt sends it, the copy leaving once it is complete. A copy past `maxInFlight`, one whose body `limits.maxBufferedBytes` cannot hold, one whose streamed body the primary did not send to its end, and one that would start past the Drain deadline is dropped ([Bounded resources](03-data-plane.md#bounded-resources)).
+
+`ruralz_upstream_mirrors_total` counts each sampled copy once by Route, mirror Upstream and result ([Observability](10-observability.md#ruralz-gateway-metrics)): `sent` once the mirror Upstream answered with response headers, whatever their status; `dropped` when the copy never reached it; `failed` when it gave no response. A copy's attempt counts in the mirror Upstream's attempt metrics, passive health and breaker like any attempt of that Upstream.
+
+### Redirects
+
+`Route.spec.redirect`, Planned (M2), makes a Route answer with a redirect instead of forwarding. A Route has exactly one of `upstreams`, `composition` and `redirect` (RZ-CFG-005).
+
+| Field | Meaning |
+|---|---|
+| `status` | 301, 302, 307 or 308, default 302 |
+| `scheme` | `http` or `https`; default the request's |
+| `host` | A DNS name or IP address, IPv6 in brackets, with an optional port from 1 to 65535; default the request's `Host` field |
+| `path` | Replaces the path |
+| `prefix` | Replaces the `match.path` `prefix` the request matched; valid only on a prefix Route, and at most one of `path` and `prefix` |
+| `query` | `keep` (default) or `drop` |
+| `locationExpression` | CEL building the whole `Location`, instead of `scheme`, `host`, `path`, `prefix` and `query`; Planned (M2) |
+
+The redirect answers after the `onRequestHeaders` Policies, so authentication and Rate Limits apply first. It reads no body, and neither `onRequestBody`, `onRoute` nor the Upstream layer runs; `onResponse` and `onLog` run on it as on any generated response, so CORS and security headers reach it. The response carries the status, `Location` and no content.
+
+`Location` is the request URL with the redirect's fields applied. Its scheme is `scheme`, else the request's. Its authority is `host`, else the request's `Host` field, which loses its port when `scheme` changes the request's scheme. Its path is `path`, else, with `prefix`, the request's normalized path with the matched prefix replaced, a trailing `/` of either ignored so the two join with one `/`, and `prefix: /` removing the matched prefix; else the request's normalized path. Its query is the request's raw query unless `query` is `drop`.
+
+`path` and `prefix` are written normalized, start with `/` and hold no `?` or `#`, nor anything a literal composition step `path` refuses (RZ-CFG-005). With an authority, `Location` is absolute; a request without a `Host` field to a redirect without `host` gets an absolute-path reference, written with a leading `/.` when its path starts with `//`, so it never reads as a network-path reference.
+
+`locationExpression` reads the Base variables and yields a URI reference under the computed header value rule: spaces and tabs around it trimmed, at most 8 KiB (target), and only URI characters. It compiles and is costed as every CEL place is (RZ-CFG-014, RZ-CFG-015). A `locationExpression` that fails at runtime, or yields an invalid `Location`, answers 500 RZ-RT-027: a redirect without a `Location`. Upstream 3xx responses pass through unchanged.
 
 ## Overload protection
 
@@ -586,8 +651,6 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 | OQ-traffic-management-and-resilience-7 | Are the ejection cap and panic threshold fields? | (a) `healthCheck.passive.maxEjectionPercent`, a panic percentage; (b) fixed (current) | traffic-management-and-resilience | No |
 | OQ-traffic-management-and-resilience-8 | Should balancing prefer same-zone Endpoints and ramp new ones? | (a) `loadBalancing.locality`, `slowStart`; (b) slow start; (c) neither | traffic-management-and-resilience | No |
 | OQ-traffic-management-and-resilience-9 | 1,000 Nodes refreshing 200 Upstreams send about 13,300 DNS queries per second (hypothesis); tune or relay? | (a) `discovery.refreshInterval`; (b) fixed (current); (c) Control Stream relay | configuration-model | No |
-| OQ-traffic-management-and-resilience-12 | How is mirroring declared? | (a) `Route.spec.mirror`, Planned (M2); (b) a fire-and-forget step; (c) a Plugin | configuration-model | No |
-| OQ-traffic-management-and-resilience-13 | How are Route-issued redirects declared? | (a) `Route.spec.redirect`; (b) a `plugin` Policy (current) | configuration-model | Yes, built-in redirects (M2) |
 | OQ-traffic-management-and-resilience-14 | Should shedding honor Tier priority? | (a) Tier-ordered; (b) adaptive concurrency; (c) the Node in-flight ceiling only | data-plane | No |
 | OQ-traffic-management-and-resilience-15 | Which hash does `ring-hash` use? | (a) Standard library; (b) third party, after a Tech stack row | tech-stack-and-libraries | No |
 | OQ-traffic-management-and-resilience-17 | How is a percentage-sticky split declared? | (a) A hash key on `upstreams`; (b) a CEL hash; (c) a cookie-setting Plugin | configuration-model | No |

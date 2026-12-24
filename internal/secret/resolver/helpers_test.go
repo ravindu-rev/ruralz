@@ -108,6 +108,8 @@ type harness struct {
 	env     map[string]string
 	fileN   *fakeCounter
 	envN    *fakeCounter
+	kubeN   *fakeCounter
+	vaultN  *fakeCounter
 	status  *fakeStatus
 	logs    *syncBuffer
 	mtimeSq atomic.Int64
@@ -123,6 +125,8 @@ func newHarness(t testing.TB, edit func(*Config)) *harness {
 		env:    map[string]string{},
 		fileN:  &fakeCounter{},
 		envN:   &fakeCounter{},
+		kubeN:  &fakeCounter{},
+		vaultN: &fakeCounter{},
 		status: &fakeStatus{t: t, on: map[string]bool{}},
 		logs:   &syncBuffer{},
 	}
@@ -137,6 +141,10 @@ func newHarness(t testing.TB, edit func(*Config)) *harness {
 				return h.fileN
 			case providerEnv:
 				return h.envN
+			case providerKubernetes:
+				return h.kubeN
+			case providerVault:
+				return h.vaultN
 			}
 			t.Errorf("RotationFailures(%q)", p)
 			return nil

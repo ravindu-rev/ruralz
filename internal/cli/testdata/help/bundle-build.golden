@@ -3,8 +3,10 @@ Usage: ruralz bundle build [DIR] [FLAGS]
 Build a Revision, print its digest.
 
 Builds the Revision of one Environment and prints rev-<12 hex> and its full
-digest. The online Plugin check runs unless --offline is set; fetching Plugin
-artifacts is Planned (M2), so a Bundle that holds a Plugin needs --offline.
+digest. The online stage runs unless --offline is set: it fetches each Plugin
+artifact and the policy artifact of each authz.opa and authz.cedar Policy by
+digest, verified under the plugins policy of --trust-policy-file, checks each
+Plugin as a Node activates it, rz_configure included, and compiles each policy.
 --output-file receives the ruralz.canonical.v1 content, which hashes to the
 digest.
 
@@ -12,9 +14,14 @@ Arguments:
   DIR  Bundle directory, one-file Bundle, or - for standard input (default .)
 
 Flags:
-  --env NAME           Render with this Environment's overlay and variables, read from --environments
-  --environments FILE  Local Environment resources
-  --help               Print this help
-  --offline            Skip the online Plugin check
-  --output text|json   Output format (text or json, default text)
-  --output-file PATH   Write the canonical content (ruralz.canonical.v1) to PATH
+  --ca-file PATH             Extra trust anchors for --control
+  --control URL              The REST API base that --env is read from without --environments
+  --env NAME                 Render with this Environment's overlay and variables, read from --environments, else from --control
+  --environments FILE        Local Environment resources
+  --help                     Print this help
+  --offline                  Skip the online stage: the Plugin and policy artifact checks
+  --output text|json         Output format (text or json, default text)
+  --output-file PATH         Write the canonical content (ruralz.canonical.v1) to PATH
+  --registry-auth-file PATH  Registry credentials in the container credential file format, in place of the standard file
+  --token-file PATH          The API token of --control
+  --trust-policy-file PATH   Trust policy file in the RURALZ_TRUST_POLICY_FILE form (default RURALZ_TRUST_POLICY_FILE)

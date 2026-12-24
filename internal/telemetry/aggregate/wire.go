@@ -56,6 +56,14 @@ func wireRoute(m *emit.RouteMetrics, name string, hs handleSet) {
 	}
 }
 
+func wireMirror(m *emit.MirrorMetrics, name string, hs handleSet) {
+	if name == catalog.UpstreamMirrorsTotal {
+		for i := range m.Results {
+			m.Results[i] = hs.counter(i)
+		}
+	}
+}
+
 func wireUpstream(m *emit.UpstreamMetrics, name string, hs handleSet) {
 	switch name {
 	case catalog.UpstreamAttemptsTotal:
@@ -127,5 +135,31 @@ func wirePolicy(m *emit.PolicyMetrics, name string, ph int8, hs handleSet) {
 		for i := range m.StoreSkipped {
 			m.StoreSkipped[i] = hs.counter(i)
 		}
+	case catalog.PluginCallDurationSeconds:
+		m.Plugin.CallDuration[ph] = hs.hist(0)
+	case catalog.PluginCallOverheadSeconds:
+		m.Plugin.CallOverhead[ph] = hs.hist(0)
+	case catalog.PluginPoolWaitSeconds:
+		m.Plugin.PoolWait = hs.hist(0)
+	case catalog.PluginFailuresTotal:
+		m.Plugin.Failures = hs.codes()
+	case catalog.PluginPoolInstances:
+		for i := range m.Plugin.Instances {
+			m.Plugin.Instances[i] = hs.gauge(i)
+		}
+	case catalog.PluginGuestEventsTotal:
+		m.Plugin.GuestEvents = hs.events()
+	case catalog.PluginGuestLogsTotal:
+		for i := range m.Plugin.GuestLogs {
+			m.Plugin.GuestLogs[i] = hs.counter(i)
+		}
+	}
+}
+
+// wirePlugin stores the handles of a Plugin's family into the metrics of
+// one Policy that names the Plugin.
+func wirePlugin(m *emit.PolicyMetrics, name string, hs handleSet) {
+	if name == catalog.PluginMemoryReservedBytes {
+		m.Plugin.MemoryReserved = hs.gauge(0)
 	}
 }

@@ -14,21 +14,27 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
+
+// controlStreamContract is the Control Stream protocol a Node and Ruralz
+// Control of this release speak: the protobuf package of
+// api/proto/ruralz/control/v1.
+const controlStreamContract = "ruralz.control.v1"
 
 // versionInfo is what ruralz version prints
 // (docs/reference/01-cli-and-api-surface.md "Output formats and exit
 // codes"): the build metadata, the configuration apiVersions the binary
-// serves and, for each, the highest schema level it serves. pluginAbi and
-// controlStream name contracts the binary serves, so this build, which
-// serves neither Plugin ABI v1 nor the Control Stream (Planned (M2)),
-// omits them.
+// serves and, for each, the highest schema level it serves, then the Plugin
+// ABI and the Control Stream protocol of its release.
 type versionInfo struct {
-	Version      string         `json:"version"`
-	Commit       string         `json:"commit"`
-	Flavor       string         `json:"flavor"`
-	APIVersions  []string       `json:"apiVersions"`
-	SchemaLevels map[string]int `json:"schemaLevels"`
+	Version       string         `json:"version"`
+	Commit        string         `json:"commit"`
+	Flavor        string         `json:"flavor"`
+	APIVersions   []string       `json:"apiVersions"`
+	SchemaLevels  map[string]int `json:"schemaLevels"`
+	PluginABI     string         `json:"pluginAbi"`
+	ControlStream string         `json:"controlStream"`
 }
 
 // versionSpec returns the ruralz version command.
@@ -66,8 +72,8 @@ func (c *versionCommand) Run(_ context.Context, sio command.IO, _ []string) erro
 
 // info gathers the build metadata of this binary: buildinfo's version,
 // commit, flavor and served apiVersions, a set Version option replacing
-// the version, and the schema level of each served apiVersion from the
-// embedded schemas (schemaidx.Index.Level).
+// the version, the schema level of each served apiVersion from the
+// embedded schemas (schemaidx.Index.Level), and the contracts.
 func (c *versionCommand) info() (versionInfo, error) {
 	bi := buildinfo.Get()
 	if c.opts.Version != "" {
@@ -86,6 +92,7 @@ func (c *versionCommand) info() (versionInfo, error) {
 	return versionInfo{
 		Version: bi.Version, Commit: bi.Commit, Flavor: bi.Flavor,
 		APIVersions: bi.APIVersions, SchemaLevels: levels,
+		PluginABI: string(v1alpha1.PluginABIV1), ControlStream: controlStreamContract,
 	}, nil
 }
 
@@ -103,6 +110,8 @@ func writeVersionText(sio command.IO, info versionInfo) error {
 		{"flavor", info.Flavor},
 		{"apiVersions", strings.Join(info.APIVersions, ", ")},
 		{"schemaLevels", strings.Join(levels, ", ")},
+		{"pluginAbi", info.PluginABI},
+		{"controlStream", info.ControlStream},
 	}
 	width := 0
 	for _, r := range rows {

@@ -89,7 +89,7 @@ func (p Pending) Trace() (traceID [16]byte, spanID [8]byte, sampled bool) {
 
 // AppendLine appends the record to dst as one JSON object, without the
 // newline, exactly as stdout writes it.
-func (p Pending) AppendLine(dst []byte) []byte { return p.e.appendLine(dst, p.w.node) }
+func (p Pending) AppendLine(dst []byte) []byte { return p.e.appendLine(dst, *p.w.node.Load()) }
 
 // Size returns the bytes the record holds: the bytes copied into its arena
 // plus the fixed overhead of its other members, the actual size it
@@ -127,7 +127,8 @@ type bridgeBox struct{ b Bridge }
 
 // Writer is the bounded, non-blocking access log (emit.AccessLog).
 type Writer struct {
-	node     []byte
+	// node is the encoded node_id member of every line.
+	node     atomic.Pointer[[]byte]
 	maxBytes int64
 
 	q       chan *entry
@@ -154,7 +155,8 @@ var _ emit.AccessLog = (*Writer)(nil)
 // New returns a Writer. It starts no goroutine: the logsink worker drains
 // it (logsink.Options.Access).
 func New(o Options) *Writer {
-	w := &Writer{node: nodeMember(o.NodeID), maxBytes: o.QueueBytes}
+	w := &Writer{maxBytes: o.QueueBytes}
+	w.SetNodeID(o.NodeID)
 	if w.maxBytes <= 0 {
 		w.maxBytes = DefaultQueueBytes
 	}
@@ -171,6 +173,13 @@ func New(o Options) *Writer {
 		w.entries[c].New = func() any { return &entry{class: class, arena: make([]byte, 0, size)} }
 	}
 	return w
+}
+
+// SetNodeID sets the ULID written as node_id on every record encoded from
+// now on, once a Node enrolls under another node.id.
+func (w *Writer) SetNodeID(id string) {
+	m := nodeMember(id)
+	w.node.Store(&m)
 }
 
 // Acquire returns a pooled, reset record (emit.AccessLog). Its
@@ -341,7 +350,7 @@ func (w *Writer) Pending() int { return len(w.q) }
 func (w *Writer) Next(dst []byte) ([]byte, bool) {
 	select {
 	case e := <-w.q:
-		dst = e.appendLine(dst, w.node)
+		dst = e.appendLine(dst, *w.node.Load())
 		dst = append(dst, '\n')
 		w.pending = append(w.pending, e)
 		w.unflushed.Add(1)

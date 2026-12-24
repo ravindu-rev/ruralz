@@ -5,7 +5,8 @@
 // validation (internal/config/validate) and the components that dial
 // them (internal/gateway/upstream/discovery, internal/telemetry,
 // internal/statestore) accept exactly the same values: a static Endpoint
-// address, the DNS names and SRV service names of dns discovery, the OTLP
+// address, the DNS names and SRV service names of dns discovery, the
+// Service, namespace and port names of kubernetes discovery, the OTLP
 // collector endpoint, and the server hosts of the State Store zone maps
 // (docs/architecture/02-configuration-model.md "Semantic validation").
 //
@@ -89,6 +90,49 @@ func CanonicalHost(h string) (string, error) {
 		return "", fmt.Errorf("the host is neither an IP literal nor a DNS name: %w", err)
 	}
 	return strings.ToLower(h), nil
+}
+
+// CheckAuthority reports whether a is a URL authority without user
+// information, as a Route's redirect.host names the host and port of its
+// Location (docs/architecture/09-traffic-management-and-resilience.md
+// "Redirects"): a DNS name that CheckName accepts or an IP address, an IPv6
+// address in brackets and without a zone, with an optional port from 1 to
+// 65535, so the Location carries it as written.
+func CheckAuthority(a string) error {
+	host, port := a, ""
+	switch {
+	case strings.HasPrefix(a, "["):
+		end := strings.IndexByte(a, ']')
+		if end < 0 {
+			return errors.New("an IPv6 address in brackets lacks its closing bracket")
+		}
+		host, port = a[1:end], a[end+1:]
+		if port != "" && !strings.HasPrefix(port, ":") {
+			return errors.New("only a port may follow the bracketed address")
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return errors.New("the bracketed host is not an IPv6 address without a zone")
+		}
+	case strings.Count(a, ":") > 1:
+		return errors.New("an IPv6 address must be in brackets")
+	default:
+		if i := strings.IndexByte(a, ':'); i >= 0 {
+			host, port = a[:i], a[i:]
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if !ip.Is4() {
+				return errors.New("the host is not an IPv4 address or a DNS name")
+			}
+		} else if err := CheckName(host); err != nil {
+			return fmt.Errorf("the host is neither an IP address nor a DNS name: %w", err)
+		}
+	}
+	if port == "" {
+		return nil
+	}
+	_, err := ParsePort(port[1:])
+	return err
 }
 
 // ParsePort parses a decimal port from 1 to 65535.
@@ -183,6 +227,54 @@ func CheckPortName(n string) error {
 	}
 	if !letter {
 		return errors.New("a port name needs a letter")
+	}
+	return nil
+}
+
+// CheckLabel reports whether n is a DNS label as Kubernetes writes the
+// names of Services and namespaces (RFC 1123): 1 to 63 lower-case letters,
+// digits and hyphens that begin and end with a letter or digit.
+func CheckLabel(n string) error {
+	if n == "" || len(n) > MaxLabel {
+		return errors.New("a Kubernetes name is 1 to 63 characters")
+	}
+	for i := range len(n) {
+		switch c := n[i]; {
+		case c >= 'a' && c <= 'z' || c >= '0' && c <= '9':
+		case c == '-' && i > 0 && i < len(n)-1:
+		default:
+			return errors.New("a Kubernetes name holds only lower-case letters, digits and '-', and begins and ends with a letter or digit")
+		}
+	}
+	return nil
+}
+
+// CheckObjectName reports whether n is the name of a Kubernetes object that
+// may hold dots, such as a service account's (an RFC 1123 subdomain): 1 to
+// 253 lower-case letters, digits, hyphens and dots, each part between dots
+// beginning and ending with a letter or digit.
+func CheckObjectName(n string) error {
+	if n == "" || len(n) > MaxName {
+		return errors.New("a Kubernetes name is 1 to 253 characters")
+	}
+	other := func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' }
+	for part := range strings.SplitSeq(n, ".") {
+		if part == "" || part[0] == '-' || part[len(part)-1] == '-' || strings.ContainsFunc(part, other) {
+			return errors.New("a Kubernetes name holds only lower-case letters, digits, '-' and '.', and each part between dots begins and ends with a letter or digit")
+		}
+	}
+	return nil
+}
+
+// CheckServicePort reports whether n is the name of a port of a Kubernetes
+// Service: a label CheckLabel accepts with a letter in it, so that a
+// number written as a string is not taken for a name.
+func CheckServicePort(n string) error {
+	if err := CheckLabel(n); err != nil {
+		return err
+	}
+	if !strings.ContainsFunc(n, func(r rune) bool { return r >= 'a' && r <= 'z' }) {
+		return errors.New("a port name needs a letter; a port number is written without quotes")
 	}
 	return nil
 }

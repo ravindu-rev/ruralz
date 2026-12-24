@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-021",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 40,
+    "column": 5,
+    "resource": {
+      "kind": "Policy",
+      "name": "geo-block-default"
+    },
+    "path": [
+      "spec",
+      "config"
+    ],
+    "message": "plugin Policy \"geo-block-default\" config fails Plugin \"geo-block\" configSchema rule configSchema/x-ruralz-validations/0: at most one country",
+    "hint": "change config so that Plugin \"geo-block\"'s configSchema rule holds"
+  }
+]

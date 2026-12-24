@@ -1,6 +1,6 @@
 # Ruralz
 
-Ruralz is an open-source API gateway written in Go where every feature, including the control plane and console, is free (Apache-2.0, no feature gating). Milestone M1 is in progress, and its release, `0.1.0`, is not out yet ([Status](#status)).
+Ruralz is an open-source API gateway written in Go where every feature, including the control plane and console, is free (Apache-2.0, no feature gating). Release `0.2.0` carries milestones M0 to M2, and milestone M3 is next ([Status](#status)).
 
 ## What is Ruralz
 
@@ -42,51 +42,58 @@ The [System overview](docs/architecture/01-system-overview.md) owns the full com
 
 Ruralz is built on four commitments:
 
-- **Every feature is free.** Every feature, including Ruralz Control and Ruralz Console, is Apache-2.0. Authentication, stateful Rate Limits, the AI/LLM gateway, every protocol, the control plane, RBAC, audit log and Ruralz Console SSO are all planned for the same public build.
+- **Every feature is free.** Every feature, including Ruralz Control and Ruralz Console, is Apache-2.0. Authentication, stateful Rate Limits, the AI/LLM gateway, every protocol, the control plane, RBAC, audit log and Ruralz Console SSO are all in the same public build or planned for it.
 - **There is no feature gating.** No license keys, no license files, no entitlement checks and no "enterprise" build. The FIPS build has the same features and license as the default build, and nothing is limited by Node count.
 - **Revenue never buys features.** Revington earns revenue only from Ruralz Cloud (a managed control plane, not yet launched) and commercial support; neither delivers a private feature, and support work lands upstream under Apache-2.0.
-- **Every capability is tracked.** The [Feature Catalog](docs/features/01-feature-catalog.md) lists every Ruralz capability with its milestone, or `Not planned` with a reason.
+- **Every capability is tracked.** The [Feature Catalog](docs/features/01-feature-catalog.md) lists every Ruralz capability with its release or milestone, or `Not planned` with a reason.
 
 ## Four differentiators
 
 The four differentiators are (1) **WASM plugin system**, (2) **AI/LLM gateway**, (3) **built-in control plane + GitOps**, (4) **multi-protocol native**.
 
-| # | Differentiator | What Ruralz plans | Milestone | Design |
+| # | Differentiator | What it covers | Release or milestone | Design |
 |---|---|---|---|---|
-| 1 | WASM plugin system | Sandboxed Plugins on Plugin ABI v1 with deny-by-default Capabilities, pulled from OCI by digest and signed, in any Phase including `onChunk` | Planned (M2); proxy-wasm adapter Planned (M4) | [WASM plugin system](docs/architecture/05-wasm-plugin-system.md) |
+| 1 | WASM plugin system | Sandboxed Plugins on Plugin ABI v1 with deny-by-default Capabilities, pulled from OCI by digest and signed, in any Phase | `0.2.0`; `onChunk` with the streaming protocols Planned (M3); proxy-wasm adapter Planned (M4) | [WASM plugin system](docs/architecture/05-wasm-plugin-system.md) |
 | 2 | AI/LLM gateway | `AIProvider` and `AIModel`, an OpenAI-compatible facade plus native passthrough, Token Budgets and Semantic Cache | Planned (M3) | [AI/LLM gateway](docs/architecture/06-ai-llm-gateway.md) |
-| 3 | built-in control plane + GitOps | Ruralz Control builds and signs Revisions from Git and runs canary Rollouts with automatic rollback; Ruralz Console, RBAC, audit log, Drift detection | Planned (M2); Ruralz Console SSO and SAML Planned (M5) | [Control plane and GitOps](docs/architecture/04-control-plane-and-gitops.md) |
-| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT | gRPC, GraphQL, WebSocket, SSE and HTTP/3 Planned (M3); Kafka, NATS, MQTT Planned (M4) | [Multi-protocol](docs/architecture/07-multi-protocol.md) |
+| 3 | built-in control plane + GitOps | Ruralz Control builds and signs Revisions from Git and runs canary Rollouts with automatic rollback; Ruralz Console, RBAC, audit log, Drift detection | `0.2.0`; Ruralz Console SSO and SAML Planned (M5) | [Control plane and GitOps](docs/architecture/04-control-plane-and-gitops.md) |
+| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT | HTTP/1.1 and HTTP/2 `0.1.0`; gRPC, GraphQL, WebSocket, SSE and HTTP/3 Planned (M3); Kafka, NATS, MQTT Planned (M4) | [Multi-protocol](docs/architecture/07-multi-protocol.md) |
 
 [Vision and positioning](docs/vision/01-vision-and-positioning.md) defines the differentiators and the principles `P1` to `P10`.
 
 ## Status
 
-Ruralz is building milestone M1 Core gateway. Release `0.1.0` closes M1 and is the first release the automated release flow makes: once the other [M1 exit criteria](docs/roadmap/01-roadmap-and-milestones.md#m1-exit-criteria) hold, the merge that brings the M1 work to `main` releases it, and every later merge to `main` releases what its Conventional Commits titles call for ([Release pipeline](docs/engineering/04-release-versioning-and-compatibility.md#release-pipeline)). `0.1.0` is not out yet: until the [releases page](https://github.com/ravindu-rev/ruralz/releases) lists it, there is no archive or image to install, and `ruralzd` and the `ruralz` CLI build from source with `make build`. Every capability in these documents is tagged `Planned (Mx)`, where `Mx` is a milestone from M0 to M5, even when its design is complete. Milestones have an order but no dates.
+Release `0.2.0`, on the [releases page](https://github.com/ravindu-rev/ruralz/releases), ships milestone M2 WASM + Control/GitOps: the WASM plugin system with its Go and Rust PDKs, Ruralz Control with Ruralz Console, Kubernetes packaging, and the Bundle tooling commands of the `ruralz` CLI. It builds on M0 Foundations and M1 Core gateway, which `0.1.0` shipped: the file-mode Ruralz Gateway with core Policies and Hot Reload. Milestone M3 AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3 is next.
+
+Every merge to `main` releases what its Conventional Commits titles call for ([Release pipeline](docs/engineering/04-release-versioning-and-compatibility.md#release-pipeline)). A capability not yet released carries a `Planned (Mx)` tag naming the milestone that delivers it, even when its design is complete; a released capability carries none. Milestones have an order but no dates.
 
 | Milestone | Scope |
 |---|---|
 | M0 Foundations | Repository, CI gates, license and governance, configuration contracts |
 | M1 Core gateway | File-mode Ruralz Gateway with core Policies, Hot Reload and release `0.1.0` |
-| M2 WASM + Control/GitOps | Differentiators (1) and (3), Kubernetes packaging, Bundle tooling commands |
+| M2 WASM + Control/GitOps | Differentiators (1) and (3), Kubernetes packaging, Bundle tooling commands and release `0.2.0` |
 | M3 AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3 | Differentiator (2) and most of (4) |
 | M4 Event protocols + multi-region | Kafka, NATS and MQTT, Cells across Regions |
 | M5 Enterprise hardening | SSO/SAML for Ruralz Console, FIPS build, monetization hooks |
 
-The [Roadmap and milestones](docs/roadmap/01-roadmap-and-milestones.md) holds each milestone's scope and exit criteria, [Steps](docs/roadmap/02-steps.md) the work left in the current one, and the [Feature Catalog](docs/features/01-feature-catalog.md) maps every capability to its milestone.
+The [Roadmap and milestones](docs/roadmap/01-roadmap-and-milestones.md) holds the scope and exit criteria of each milestone not yet exited, [Steps](docs/roadmap/02-steps.md) the work left in the current one, and the [Feature Catalog](docs/features/01-feature-catalog.md) maps every capability to its release or milestone.
 
 ## Install
 
-Each release, from `0.1.0` on, publishes these artifacts on the [releases page](https://github.com/ravindu-rev/ruralz/releases), with release notes that list every verification command ([Release artifacts](docs/engineering/04-release-versioning-and-compatibility.md#release-artifacts)):
+Each release, from `0.2.0` on, publishes these artifacts ([Release artifacts](docs/engineering/04-release-versioning-and-compatibility.md#release-artifacts)). The [releases page](https://github.com/ravindu-rev/ruralz/releases) holds its files, with release notes that list every verification command:
 
 | Artifact | Name | Platforms |
 |---|---|---|
-| Ruralz Gateway | `ruralzd_<version>_<os>_<arch>.tar.gz`; the linux archives add `deploy/systemd/` | linux/amd64, linux/arm64; darwin/arm64 and darwin/amd64 for development only |
+| Ruralz Gateway | `ruralzd_<version>_<os>_<arch>.tar.gz`; the linux archives add its files of `deploy/systemd/` | linux/amd64, linux/arm64; darwin/arm64 and darwin/amd64 for development only |
+| Ruralz Control with Ruralz Console | `ruralz-control_<version>_<os>_<arch>.tar.gz`; the linux archives add its files of `deploy/systemd/` | linux/amd64, linux/arm64; darwin/arm64 and darwin/amd64 for development only |
 | CLI | `ruralz_<version>_<os>_<arch>.tar.gz`, `.zip` on Windows | linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64 |
-| Checksums | `SHA256SUMS` over the release's archives, SBOMs, schema files, `release-manifest.json` and notes, signed in `SHA256SUMS.sigstore.json` | All |
-| Container image | `ghcr.io/ravindu-rev/ruralzd`, tagged `X.Y.Z` and `X.Y`; no `latest` | linux/amd64, linux/arm64 |
+| Container images | `ghcr.io/ravindu-rev/ruralzd` and `ghcr.io/ravindu-rev/ruralz-control`, tagged `X.Y.Z` and `X.Y`; no `latest` | linux/amd64, linux/arm64 |
+| Helm chart | `oci://ghcr.io/ravindu-rev/charts/ruralz`, tagged `X.Y.Z`; the releases page also holds its archive, `ruralz-<version>.tgz` | Kubernetes |
+| CRDs | `ruralz-crds.yaml`, which the chart does not hold | Kubernetes |
+| Schemas and API description | `ruralz-v1alpha1-authoring.schema.json`, `ruralz-v1alpha1-rendered.schema.json` and `ruralz-control-v1.openapi.yaml`, the OpenAPI 3.1 description of `/api/v1/` | All |
+| Plugin PDKs | The Go module `github.com/ravindu-rev/ruralz/sdk/go` and the Rust crate `ruralz-pdk`, on their own versions, which the release notes name and `ruralz plugin init` pins | All |
+| Checksums | `SHA256SUMS` over every other file of the release, signed in `SHA256SUMS.sigstore.json` | All |
 
-Each archive holds the binary, `LICENSE`, `NOTICE`, this `README.md` and its own `THIRD_PARTY_LICENSES`; `ruralz-control` archives and image are Planned (M2). Every artifact is signed keylessly with Sigstore by the reusable workflow `release-build.yml` of the release run on `main`.
+The archive of a binary holds that binary, `LICENSE`, `NOTICE`, this `README.md` and its own `THIRD_PARTY_LICENSES`. `SHA256SUMS`, each image and the Helm chart are signed keylessly with Sigstore by the reusable workflow `release-build.yml` of the release run on `main`.
 
 To install an archive, download it with `SHA256SUMS` and `SHA256SUMS.sigstore.json`, check the signature of `SHA256SUMS` with cosign 3.1.3 or newer on 3.x, then check the archive against `SHA256SUMS` and unpack it. cosign 2.6.5 or newer on 2.x also works with `--new-bundle-format` added; older versions have a verification bypass, GHSA-fx35-mq7g-6g98 ([source](https://github.com/sigstore/cosign/releases)).
 
@@ -99,9 +106,9 @@ sha256sum --ignore-missing -c SHA256SUMS
 tar -xzf "ruralzd_${version}_linux_amd64.tar.gz"
 ```
 
-On macOS, check the files with `shasum -a 256 --ignore-missing -c SHA256SUMS`. A browser download carries a quarantine flag, which stops the unnotarized binary; after the checks, `xattr -d com.apple.quarantine ruralzd` (or `ruralz`) clears it, and a `curl` download never carries it. The release notes add the provenance and SBOM checks with `gh attestation verify`.
+On macOS, check the files with `shasum -a 256 --ignore-missing -c SHA256SUMS`. A browser download carries a quarantine flag, which stops the unnotarized binary; after the checks, `xattr -d com.apple.quarantine ruralzd` (or `ruralz-control` or `ruralz`) clears it, and a `curl` download never carries it. The release notes add the provenance and SBOM checks with `gh attestation verify`.
 
-Deployments SHOULD pin the image by digest, which the release notes and `release-manifest.json` name. Check its signature, then pull it by that digest:
+Deployments SHOULD pin each image and the Helm chart by digest, which the release notes and `release-manifest.json` name. Check the signature, then pull by that digest:
 
 ```bash
 image=ghcr.io/ravindu-rev/ruralzd@sha256:<digest>
@@ -111,7 +118,11 @@ cosign verify "$image" \
 docker pull "$image"
 ```
 
-The image runs `ruralzd` as user and group 65532 and exposes ports 8080, 8443 and 9901. It needs no more than a read-only root filesystem, no capabilities and no new privileges, with its data directory `/var/lib/ruralz` on a volume, and a stop grace period above the 30 s Drain exit bound (target) ([Packaging and audit](docs/engineering/04-release-versioning-and-compatibility.md#packaging-and-audit)). [Deployment topologies](docs/operations/01-deployment-topologies.md) covers running Nodes, under systemd too.
+The same `cosign verify` checks `ghcr.io/ravindu-rev/ruralz-control` and the chart, `ghcr.io/ravindu-rev/charts/ruralz`, each by its own digest.
+
+Each image runs as user and group 65532 and needs no more than a read-only root filesystem, no capabilities and no new privileges, with `/var/lib/ruralz` on a volume ([Packaging and audit](docs/engineering/04-release-versioning-and-compatibility.md#packaging-and-audit)). The `ruralzd` image exposes ports 8080, 8443 and 9901 and needs a stop grace period above the 30 s Drain exit bound (target). The `ruralz-control` image exposes ports 8090, 8091, 8092 and 9902 and also holds the `ruralz` CLI.
+
+The Helm chart deploys both on Kubernetes; [Operating a release](docs/operations/01-deployment-topologies.md#operating-a-release) gives the steps around `helm install`. [Deployment topologies](docs/operations/01-deployment-topologies.md) covers running Nodes and Ruralz Control, under systemd too.
 
 ## Documentation map
 

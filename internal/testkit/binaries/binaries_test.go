@@ -137,6 +137,30 @@ func TestBuildReleaseFlags(t *testing.T) {
 	}
 }
 
+// A build with a version of its own is made beside prebuilt binaries, which
+// carry another one.
+func TestBuildVersion(t *testing.T) {
+	root := fixture(t)
+	prebuilt := t.TempDir()
+	t.Setenv(EnvBinDir, "")
+	if _, err := Build(t.Context(), root, prebuilt, BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvBinDir, prebuilt)
+	for _, tc := range []struct{ version, want, dir string }{
+		{"", "ruralzd " + DefaultVersion + " unknown default base", prebuilt},
+		{"0.0.0-next", "ruralzd 0.0.0-next unknown default base", t.TempDir()},
+	} {
+		set, err := Build(t.Context(), root, tc.dir, BuildOptions{Commands: []string{Ruralzd}, Version: tc.version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, set.Ruralzd); got != tc.want || filepath.Dir(set.Ruralzd) != tc.dir {
+			t.Errorf("Build of version %q = %s, which prints %q; want one in %s that prints %q", tc.version, set.Ruralzd, got, tc.dir, tc.want)
+		}
+	}
+}
+
 // FromDir finds the Windows binaries a directory holds by their .exe
 // names.
 func TestFromDirWindowsNames(t *testing.T) {
@@ -149,6 +173,33 @@ func TestFromDirWindowsNames(t *testing.T) {
 	got, err := FromDir(dir, Ruralz)
 	if err != nil || got.Ruralz != filepath.Join(dir, "ruralz.exe") || got.Ruralzd != "" {
 		t.Fatalf("FromDir(windows) = %+v, %v", got, err)
+	}
+}
+
+// A Set holds the path of every binary asked for, and no other.
+func TestSetHoldsEveryBinary(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{Ruralzd, Ruralz, RuralzControl, RuralzControlKube}
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range names {
+		s, err := FromDir(dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{Ruralzd: s.Ruralzd, Ruralz: s.Ruralz, RuralzControl: s.RuralzControl, RuralzControlKube: s.RuralzControlKube}
+		for n, path := range got {
+			want := ""
+			if n == name {
+				want = filepath.Join(dir, n)
+			}
+			if path != want {
+				t.Errorf("FromDir(%s) holds %q for %s, want %q", name, path, n, want)
+			}
+		}
 	}
 }
 

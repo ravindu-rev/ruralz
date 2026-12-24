@@ -51,20 +51,44 @@ func (s *canarySet) carries(b []byte) bool {
 // password or a MAC key (41 bytes of b64token characters), or a part of
 // one. It fails the test when the random source fails.
 func (t *Topology) Canary() string {
-	c, err := t.newCanary()
+	c, err := t.newCanary("")
 	if err != nil {
 		t.t.Fatalf("topology: %v", err)
 	}
 	return c
 }
 
-func (t *Topology) newCanary() (string, error) {
+// newCanary is Canary for a secret that name describes in a finding.
+func (t *Topology) newCanary(name string) (string, error) {
 	c, err := canary.New()
 	if err != nil {
 		return "", fmt.Errorf("topology: %w", err)
 	}
+	c.Name = name
 	t.canaries.add(c)
 	return c.Value, nil
+}
+
+// Secret registers value, a secret that a process or a command issued, for
+// the teardown leak scan like a canary; name says in a finding what it is,
+// such as "alice's API token". The place that issues it holds it by design: a
+// test captures such an answer or output through Redact.
+func (t *Topology) Secret(name, value string) {
+	if value == "" {
+		t.t.Fatalf("topology: the secret %q is empty", name)
+	}
+	t.canaries.add(canary.Canary{Name: name, Value: value})
+}
+
+// Redact returns b with each of values replaced by a mark, for the one
+// answer or output that hands a secret out: what else it holds is scanned.
+func Redact(b []byte, values ...string) []byte {
+	for _, v := range values {
+		if v != "" {
+			b = bytes.ReplaceAll(b, []byte(v), []byte("[issued here]"))
+		}
+	}
+	return b
 }
 
 // WithCanary returns pem after a line holding a new registered canary:
@@ -201,7 +225,7 @@ func (n *Node) value(ref string) ([]byte, error) {
 	if v, ok := n.secrets[ref]; ok {
 		return v, nil
 	}
-	c, err := n.t.newCanary()
+	c, err := n.t.newCanary(n.name + "'s secret " + ref)
 	if err != nil {
 		return nil, err
 	}

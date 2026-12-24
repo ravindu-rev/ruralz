@@ -6,15 +6,14 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,7 +27,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/secret"
-	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
 // testToken is the admin operator token of the test Nodes.
@@ -94,7 +92,7 @@ func testProcess(clk clock.Clock, env map[string]string) process {
 // writeFile writes data to path, mode 0600.
 func writeFile(t *testing.T, path, data string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
 }
@@ -105,6 +103,8 @@ func TestRunRefusesStart(t *testing.T) {
 	writeFile(t, bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n")
 	notDir := filepath.Join(dir, "file")
 	writeFile(t, notDir, "x")
+	revoked := filepath.Join(dir, "revoked.json")
+	writeFile(t, revoked, `{"entries":[{"item":{"type":"jwt","issuer":"https://idp.example","exp":"2026-03-01T13:00:00Z"}}]}`)
 	base := func(kv ...string) map[string]string {
 		env := map[string]string{setting.EnvConfig: bundle, setting.EnvDataDir: filepath.Join(t.TempDir(), "data")}
 		for i := 0; i+1 < len(kv); i += 2 {
@@ -129,6 +129,10 @@ func TestRunRefusesStart(t *testing.T) {
 		{"data directory is a file", nil, base(setting.EnvDataDir, notDir), []string{setting.EnvDataDir}},
 		{"admin token file missing", nil, base(setting.EnvAdminTokenFile, filepath.Join(dir, "absent")), []string{"admin credentials"}},
 		{"admin token too short", nil, base(setting.EnvAdminTokenFile, writeToken(t, dir, "short")), []string{"admin credentials"}},
+		{"revocation file missing", nil, base(setting.EnvRevocationFile, filepath.Join(dir, "absent.json")), []string{setting.EnvRevocationFile, "unusable revocation file"}},
+		{"revocation file invalid", nil, base(setting.EnvRevocationFile, revoked), []string{setting.EnvRevocationFile, "entries[0]", "jti"}},
+		{"no identity and no Enrollment token file", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091"), []string{setting.EnvEnrollmentTokenFile, setting.ErrNoIdentity.Error()}},
+		{"trust policy file in Control mode", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091", setting.EnvTrustPolicyFile, filepath.Join(dir, "trust.yaml")), []string{setting.EnvTrustPolicyFile}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -152,6 +156,53 @@ func writeToken(t *testing.T, dir, tok string) string {
 	p := filepath.Join(dir, "token-"+tok)
 	writeFile(t, p, tok+"\n")
 	return p
+}
+
+// TestOptionsProcess: the zero Options are the process of the ruralzd
+// binary, and each field replaces its own part of it.
+func TestOptionsProcess(t *testing.T) {
+	p := Options{}.process()
+	if !p.signals || !p.libraryErrors || p.pid != os.Getpid() || p.hosts != nil {
+		t.Errorf("the process of the zero Options: signals %v, library errors %v, pid %d, hosts %v; want true, true, %d and none", p.signals, p.libraryErrors, p.pid, p.hosts, os.Getpid())
+	}
+	t.Setenv("RURALZ_TEST_OPTIONS", "the process's")
+	if v, ok := p.lookupEnv("RURALZ_TEST_OPTIONS"); !ok || v != "the process's" {
+		t.Errorf("lookupEnv of the zero Options = %q, %v; want the process environment's value", v, ok)
+	}
+
+	t.Setenv("OTEL_SERVICE_NAME", "from-the-environment")
+	fake, roots := clocktest.New(epoch()), x509.NewCertPool()
+	p = Options{
+		Clock:     fake,
+		LookupEnv: func(name string) (string, bool) { return "of " + name, name == "ORDERS_ADDR" },
+		Hosts:     []string{"127.0.0.7"},
+		RootCAs:   roots,
+		Embedded:  true,
+	}.process()
+	if clk, err := p.clock(); err != nil || clk != clock.Clock(fake) {
+		t.Errorf("clock = %v, %v; want the one of Options", clk, err)
+	}
+	if p.signals || p.libraryErrors {
+		t.Errorf("an embedded Node registers signals %v and library errors %v, want neither", p.signals, p.libraryErrors)
+	}
+	if !slices.Equal(p.hosts, []string{"127.0.0.7"}) {
+		t.Errorf("hosts = %v, want 127.0.0.7", p.hosts)
+	}
+	if p.roots != roots {
+		t.Error("the Node does not verify what it calls against the root CAs of Options")
+	}
+	vars := p.variables()
+	for name, want := range map[string]bool{"ORDERS_ADDR": true, "RURALZ_TEST_OPTIONS": false} {
+		if v, ok := p.lookupEnv(name); ok != want || (want && v != "of "+name) {
+			t.Errorf("lookupEnv(%s) = %q, %v; want set %v", name, v, ok, want)
+		}
+		if v, ok := vars.Lookup(name); ok != want || (want && v != "of "+name) {
+			t.Errorf("the ${VAR} value of %s = %q, %v; want set %v", name, v, ok, want)
+		}
+	}
+	if v, ok := os.LookupEnv("OTEL_SERVICE_NAME"); ok {
+		t.Errorf("OTEL_SERVICE_NAME = %q is still in the process environment, where the OpenTelemetry constructors read it", v)
+	}
 }
 
 func TestRunClockErrors(t *testing.T) {
@@ -273,6 +324,34 @@ func TestSupervisorWaitBounded(t *testing.T) {
 	}
 }
 
+// TestSupervisorStartsNothingOnceAwaited: a Drain waits for the parts while
+// the boot may still start some; one that comes after the wait began does
+// not start, so none outlives the wait.
+func TestSupervisorStartsNothingOnceAwaited(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	s := newSupervisor(ctx, slog.New(slog.DiscardHandler), func(err error) { t.Errorf("fail(%v)", err) })
+	cancel()
+	var boot sync.WaitGroup
+	boot.Go(func() {
+		for range 100 {
+			s.goRun("component", func(ctx context.Context) error { return ctx.Err() })
+		}
+	})
+	if err := s.wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	boot.Wait()
+	started := false
+	s.goRun("late", func(ctx context.Context) error { started = true; return ctx.Err() })
+	s.goFunc("late", func(context.Context) { started = true })
+	if err := s.wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if started {
+		t.Error("a part started after the wait for the others")
+	}
+}
+
 // TestSuccessorWatchdog checks the interval a handover successor's
 // watchdog runs with once it took the lock: its own when its environment
 // enables one, even beside its holder's; else the one its holder's
@@ -295,91 +374,6 @@ func TestSuccessorWatchdog(t *testing.T) {
 			got, from := successorWatchdog(tt.own, tt.holder)
 			if got != tt.want || from != tt.wantFrom {
 				t.Errorf("successorWatchdog(%v, %v) = %v, %q; want %v, %q", tt.own, tt.holder, got, from, tt.want, tt.wantFrom)
-			}
-		})
-	}
-}
-
-func TestProbeAddr(t *testing.T) {
-	tests := []struct{ in, want string }{
-		{"0.0.0.0:9901", "127.0.0.1:9901"},
-		{"[::]:9901", "127.0.0.1:9901"},
-		{"127.0.0.1:9901", "127.0.0.1:9901"},
-		{"[::1]:9901", "[::1]:9901"},
-		{"10.0.0.7:80", "10.0.0.7:80"},
-	}
-	for _, tt := range tests {
-		a, err := net.ResolveTCPAddr("tcp", tt.in)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := probeAddr(a); got != tt.want {
-			t.Errorf("probeAddr(%q) = %q, want %q", tt.in, got, tt.want)
-		}
-	}
-}
-
-func TestProbeHealthz(t *testing.T) {
-	healthz := func(code int) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/healthz" || r.Header.Get("Authorization") != "" {
-				w.WriteHeader(http.StatusTeapot)
-				return
-			}
-			w.WriteHeader(code)
-		})
-	}
-	plain := httptest.NewServer(healthz(http.StatusOK))
-	defer plain.Close()
-	failing := httptest.NewServer(healthz(http.StatusServiceUnavailable))
-	defer failing.Close()
-	secure := httptest.NewTLSServer(healthz(http.StatusOK))
-	defer secure.Close()
-	// httptest's servers share one certificate: the other server presents
-	// one of its own.
-	ca, err := pki.NewCA(pki.CAOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := ca.Server("127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := httptest.NewUnstartedServer(healthz(http.StatusOK))
-	if other.TLS, err = leaf.ServerTLS(nil); err != nil {
-		t.Fatal(err)
-	}
-	other.StartTLS()
-	defer other.Close()
-	pinned := secure.Certificate().Raw
-	tests := []struct {
-		name    string
-		addr    string
-		tls     bool
-		pinned  []byte
-		wantErr error
-		errText string
-	}{
-		{"plain admin server", plain.Listener.Addr().String(), false, nil, nil, ""},
-		{"unhealthy answer", failing.Listener.Addr().String(), false, nil, nil, "answered 503"},
-		{"pinned certificate", secure.Listener.Addr().String(), true, pinned, nil, ""},
-		{"other certificate", other.Listener.Addr().String(), true, pinned, errNotPinned, ""},
-		{"no pinned certificate", secure.Listener.Addr().String(), true, nil, errNotPinned, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := probeHealthz(t.Context(), tt.addr, tt.tls, tt.pinned)
-			switch {
-			case tt.wantErr != nil:
-				if !errors.Is(err, tt.wantErr) {
-					t.Errorf("probeHealthz() = %v, want %v", err, tt.wantErr)
-				}
-			case tt.errText != "":
-				if err == nil || !strings.Contains(err.Error(), tt.errText) {
-					t.Errorf("probeHealthz() = %v, want %q", err, tt.errText)
-				}
-			case err != nil:
-				t.Errorf("probeHealthz() = %v", err)
 			}
 		})
 	}

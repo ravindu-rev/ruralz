@@ -195,6 +195,11 @@ type famSnap struct {
 	groups   []*group
 	retiring []bool
 	folded   int
+	hidden   bool
+	// named are the stored label sets of a named family, and read passes
+	// them instead when it is set.
+	named []namedSet
+	read  GaugeReader
 }
 
 // snapshot copies, under the registry mutex, what the collection reads.
@@ -202,7 +207,7 @@ type famSnap struct {
 // ruralz_telemetry_series{state="retiring"} counts one consistent state
 // that the retiring ceiling held, however lifecycle calls interleave with
 // the rest of the collection.
-func (r *Registry) snapshot() ([]famSnap, map[funcKey]func() int64, [2]revisionInfo) {
+func (r *Registry) snapshot() ([]famSnap, map[funcKey]func() int64, [2]revisionInfo, map[int]infoSeries) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]famSnap, len(r.fams))
@@ -229,10 +234,14 @@ func (r *Registry) snapshot() ([]famSnap, map[funcKey]func() int64, [2]revisionI
 		for _, g := range f.sorted {
 			buf = append(buf, g.state == stRetiring)
 		}
-		out[f.idx] = famSnap{groups: f.sorted, retiring: buf[at:len(buf):len(buf)], folded: f.activeFolded + f.ceilingFolded}
+		out[f.idx] = famSnap{groups: f.sorted, retiring: buf[at:len(buf):len(buf)], folded: f.activeFolded + f.ceilingFolded, hidden: f.hidden, named: f.namedSets(), read: f.read}
 	}
 	r.retiringBuf = buf
-	return out, r.funcs, r.rev
+	infos := make(map[int]infoSeries, len(r.infos))
+	for k, v := range r.infos {
+		infos[k] = v
+	}
+	return out, r.funcs, r.rev, infos
 }
 
 // seriesCount accumulates the exported series by state.
@@ -246,9 +255,13 @@ func (s *seriesCount) add(retiring bool, n int) {
 	s.live += n
 }
 
-// collect fills c from the aggregates at time now. It runs single-flight.
+// collect fills c from the aggregates at time now. It runs single-flight,
+// after the functions of OnCollect.
 func (r *Registry) collect(c *collection, now time.Time) {
-	snaps, funcs, rev := r.snapshot()
+	for _, before := range r.beforeCollect() {
+		before()
+	}
+	snaps, funcs, rev, infos := r.snapshot()
 	metrics.Read(r.rtSamples)
 	c.metrics = c.metrics[:0]
 	c.buckets = c.buckets[:0]
@@ -259,6 +272,9 @@ func (r *Registry) collect(c *collection, now time.Time) {
 	for _, f := range r.fams {
 		fd := &c.fams[f.idx]
 		fd.sums, fd.gauges, fd.hists = fd.sums[:0], fd.gauges[:0], fd.hists[:0]
+		if snaps[f.idx].hidden {
+			continue
+		}
 		switch f.layout {
 		case layoutRevisionInfo:
 			for i := range rev {
@@ -269,13 +285,20 @@ func (r *Registry) collect(c *collection, now time.Time) {
 					sc.live++
 				}
 			}
+		case layoutInfo:
+			if s, ok := infos[f.idx]; ok {
+				fd.gauges = append(fd.gauges, metricdata.DataPoint[int64]{Attributes: s.attrs, StartTime: s.start, Time: now, Value: 1})
+				sc.live++
+			}
 		case layoutComputed:
 			if f.cat.Name == catalog.TelemetrySeries {
 				seriesIdx = f.idx
 				continue
 			}
 			r.collectComputed(f, fd, snaps, now, &sc)
-		case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode:
+		case layoutNamed:
+			r.collectNamed(c, f, fd, snaps[f.idx], now, &sc)
+		case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents:
 			fs := snaps[f.idx]
 			for i, g := range fs.groups {
 				r.collectGroup(c, fd, g, fs.retiring[i], funcs, now, &sc)
@@ -363,7 +386,7 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 	for _, e := range c.codes {
 		u := e.n.Load()
 		if !e.seen {
-			if u == 0 {
+			if u == 0 && !g.code.zero {
 				continue
 			}
 			e.seen = true
@@ -371,7 +394,7 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 			if e.start.Before(g.start) {
 				e.start = g.start
 			}
-			e.attrs = attribute.NewSet(slices.Concat(g.code.base, []attribute.KeyValue{attribute.String(labelCode, e.code)})...)
+			e.attrs = attribute.NewSet(slices.Concat(g.code.base, []attribute.KeyValue{attribute.String(g.code.label, e.code)})...)
 		}
 		e.total += float64(u - e.last)
 		e.last = u

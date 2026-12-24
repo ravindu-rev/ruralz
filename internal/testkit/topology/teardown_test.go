@@ -37,8 +37,8 @@ func TestTeardownScansForLeaks(t *testing.T) {
 		}
 		got := rtb.recorded()
 		for _, source := range []string{
-			"node-1/logs/node-1.out: canary (raw)",
-			"captures/capture-cli: canary (raw)",
+			"node-1/logs/node-1.out: canary node-1's admin operator token (raw)",
+			"captures/capture-cli: canary node-1's admin metrics token (raw)",
 			"node-1/data/leaked: canary (raw)",
 			"captures/mock-upstream-1-orders: canary (raw)",
 			"captures/client-127.0.0.1_",
@@ -86,8 +86,9 @@ func TestTeardownScansForLeaks(t *testing.T) {
 }
 
 // A failed test's evidence holds each process's logs, a listing of each
-// RURALZ_DATA_DIR, each Node's /debug/snapshots and the OTLP records, in
-// a directory named after the test under RURALZ_TEST_ARTIFACT_DIR.
+// RURALZ_DATA_DIR and its files, what the test captured, each Node's
+// /debug/snapshots and the OTLP records, in a directory named after the test
+// under RURALZ_TEST_ARTIFACT_DIR.
 func TestFailureEvidence(t *testing.T) {
 	artifacts := t.TempDir()
 	t.Setenv(ArtifactDirEnv, artifacts)
@@ -105,6 +106,12 @@ func TestFailureEvidence(t *testing.T) {
 		}
 		if listing, err := os.ReadFile(filepath.Join(nd, "data-dir.txt")); err != nil || !bytes.Contains(listing, []byte("identity/node-id")) { //nolint:gosec // G304: evidence the teardown wrote under t.TempDir
 			t.Errorf("data directory listing %q, %v", listing, err)
+		}
+		if id, err := os.ReadFile(filepath.Join(nd, "data", "identity", "node-id")); err != nil || len(id) == 0 { //nolint:gosec // G304: evidence the teardown wrote under t.TempDir
+			t.Errorf("data directory file %q, %v", id, err)
+		}
+		if c, err := os.ReadFile(filepath.Join(base, "captures", "capture-cli")); err != nil || !bytes.Contains(c, []byte("ruralz printed this")) { //nolint:gosec // G304: evidence the teardown wrote under t.TempDir
+			t.Errorf("capture evidence %q, %v", c, err)
 		}
 		var snaps adminapi.Snapshots
 		data, err := os.ReadFile(filepath.Join(nd, "debug-snapshots.json")) //nolint:gosec // G304: evidence the teardown wrote under t.TempDir
@@ -126,6 +133,7 @@ func TestFailureEvidence(t *testing.T) {
 	if _, err := topo.StartOTLPSink(otlpsink.Config{}); err != nil {
 		t.Fatal(err)
 	}
+	topo.Capture("cli", []byte("ruralz printed this"))
 	rtb.Errorf("forced failure")
 }
 

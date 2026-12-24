@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -112,5 +113,36 @@ func TestShutdownIsFinal(t *testing.T) {
 	}
 	if err := r.Apply(ctx, Settings{sampling: 0.5}); !errors.Is(err, ErrClosed) {
 		t.Errorf("Apply after Shutdown = %v, want ErrClosed", err)
+	}
+}
+
+// TestControlRuntimeExportsItsFamilies: Ruralz Control's runtime serves
+// its own families and the shared ones on /metrics, none of a Node's, and
+// keeps no degraded states.
+func TestControlRuntimeExportsItsFamilies(t *testing.T) {
+	r, _ := newRuntime(t, func(o *Options) { o.Service = ServiceControl })
+	reloads, err := r.Meter().Counter(catalog.ControlConfigReloadsTotal, "refused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloads.Add(0, 1)
+	if err := r.Meter().SetInfo(catalog.ControlConfigInfo, "sha256:ab"); err != nil {
+		t.Fatal(err)
+	}
+	r.SetDegraded(catalog.ReasonTelemetryExportFailing, "test", true)
+	r.SetCleartextHops(catalog.HopTelemetry, 1)
+	set := scrapeAfter(t, r)
+	if got := value(t, set, catalog.ControlConfigReloadsTotal, "result", "refused"); got != 1 {
+		t.Errorf("refused reloads = %v, want 1", got)
+	}
+	if got := value(t, set, catalog.ControlConfigInfo, "digest", "sha256:ab"); got != 1 {
+		t.Errorf("config info = %v, want 1", got)
+	}
+	value(t, set, catalog.RuntimeGoroutines)
+	body, _ := scrapeText(t, r, "")
+	for _, absent := range []string{catalog.NodeDegradedInfo, catalog.SecurityCleartextHops, catalog.HTTPNodeResponsesTotal, catalog.StateCallsTotal} {
+		if strings.Contains(body, absent) {
+			t.Errorf("/metrics of Ruralz Control holds %s", absent)
+		}
 	}
 }

@@ -56,7 +56,7 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: c, Workers: 1})
+	return pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 1})
 })
 
 // bundleYAML is a Gateway with one http listener on port and an Upstream,

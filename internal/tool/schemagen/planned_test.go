@@ -322,10 +322,11 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 
 // TestM1Planned pins the served-feature table of M1 to the RZ-CFG-040 row
 // of docs/architecture/02-configuration-model.md "Error codes": the kinds
-// Plugin, AIProvider and AIModel; an Upstream protocol other than http,
-// kubernetes discovery and messaging; a listener's http3; a Route's
-// match.grpc, match.graphql and match.topic. Policy types take theirs from
-// the Policy type registry, so none is a row.
+// AIProvider and AIModel; an Upstream protocol other than http and
+// messaging; a listener's http3; a Route's match.grpc, match.graphql and
+// match.topic.
+// Policy types take theirs from the Policy type registry, so none is a
+// row.
 func TestM1Planned(t *testing.T) {
 	rows, err := plannedTable(realInput(t), 1)
 	if err != nil {
@@ -335,11 +336,9 @@ func TestM1Planned(t *testing.T) {
 		{kind: "AIModel", milestone: "M3"},
 		{kind: "AIProvider", milestone: "M3"},
 		{kind: "Gateway", path: "spec.listeners[].http3", milestone: "M3"},
-		{kind: "Plugin", milestone: "M2"},
 		{kind: "Route", path: "spec.match.graphql", milestone: "M3"},
 		{kind: "Route", path: "spec.match.grpc", milestone: "M3"},
 		{kind: "Route", path: "spec.match.topic", milestone: "M4"},
-		{kind: "Upstream", path: "spec.discovery.type", value: "kubernetes", milestone: "M2"},
 		{kind: "Upstream", path: "spec.messaging", milestone: "M4"},
 		{kind: "Upstream", path: "spec.protocol", value: "ai", milestone: "M3"},
 		{kind: "Upstream", path: "spec.protocol", value: "graphql", milestone: "M3"},
@@ -353,7 +352,7 @@ func TestM1Planned(t *testing.T) {
 		t.Errorf("M1 served-feature table =\n%+v\nwant\n%+v", rows, want)
 	}
 	for _, r := range rows {
-		if r.value == "http" || r.value == "dns" {
+		if r.value == "http" || r.path == "spec.discovery.type" {
 			t.Errorf("row %+v marks a served value", r)
 		}
 	}

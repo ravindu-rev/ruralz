@@ -68,23 +68,36 @@ func decodePackages(r io.Reader) ([]goPackage, error) {
 	}
 }
 
-// moduleNotice is what one target's THIRD_PARTY_LICENSES and NOTICE say
-// about one linked third-party module.
+// moduleNotice is what an artifact's THIRD_PARTY_LICENSES and NOTICE say
+// about one third-party component: a linked Go module, or a crate or npm
+// package the artifact ships.
 type moduleNotice struct {
-	// Path and Version identify the module as go.mod requires it.
+	// Path and Version identify a Go module as go.mod requires it, and a
+	// crate or npm package by its manifest's name and version.
 	Path, Version string
 	// ReplacePath and ReplaceVersion name a replacement; ReplaceVersion is
 	// empty for a directory replacement.
 	ReplacePath, ReplaceVersion string
-	// IDs are the classified licenses of every license text, sorted.
+	// IDs are the classified licenses of every license text of a Go
+	// module, sorted.
 	IDs []string
+	// Expression is the SPDX license expression of a crate or npm package,
+	// rendered canonically.
+	Expression string
+	// Source is where a crate's or npm package's source is available; a
+	// Go module's address follows from Path and Version.
+	Source string
+	// MPL marks a crate or npm package used under MPL-2.0, which only its
+	// named exception admits.
+	MPL bool
 	// Texts are the license, patent and notice texts at the module root
-	// and in the nested directories that govern linked packages, sorted by
-	// Rel.
+	// and in the nested directories that govern linked packages, or at the
+	// package root, sorted by Rel.
 	Texts []legalText
-	// Override is the reviewed license that replaced an unreadable text.
+	// Override is the reviewed license that replaced an unreadable text,
+	// or the reviewed expression of a crate or npm package.
 	Override string
-	// Election is the license Ruralz elects for a dual-licensed module.
+	// Election is the license Ruralz elects for a dual-licensed component.
 	Election string
 }
 
@@ -160,7 +173,7 @@ func analyze(t target, pkgs []goPackage, read dirReader) (analysis, error) {
 			continue
 		}
 		mod := p.Module
-		if msg := checkCrypto(p.ImportPath, mod.Path); msg != "" {
+		if msg := checkCrypto(p.ImportPath, mod.Path, importedBy); msg != "" {
 			add(p.ImportPath, msg)
 		}
 		m, seen := modules[mod.Path]
@@ -175,6 +188,15 @@ func analyze(t target, pkgs []goPackage, read dirReader) (analysis, error) {
 			}
 			if t.binary == "ruralz" && denied(mod.Path, jwxModules()) {
 				add(mod.Path, "ruralz never links jwx: the offline Policy checks it links import no module the CLI does not link (Dependency graph)")
+			}
+			if t.binary == "ruralz" && denied(mod.Path, awsModules()) {
+				add(mod.Path, "ruralz never links the AWS SDK: the offline Policy checks it links import no module the CLI does not link (Dependency graph)")
+			}
+			if t.binary == chartHelper && denied(mod.Path, chartHelperModules()) {
+				add(mod.Path, "the Helm chart's helper links no Raft, jwx or AWS SDK: it opens no Control Store and runs neither a Filter nor a signer (Dependency graph)")
+			}
+			if t.binary != "ruralzd" && denied(mod.Path, gatewayOnlyModules()) {
+				add(mod.Path, "only ruralzd links the MaxMind DB reader: the authz.geoip Filter runs on Nodes alone, and its offline check imports no reader (Library catalog)")
 			}
 			if floor, ok := advisoryFloors()[mod.Path]; ok && compareSemver(mod.Version, floor) < 0 {
 				out = append(out, fmt.Sprintf("%s: %s %s is below the advisory floor %s", where, mod.Path, mod.Version, floor))
@@ -261,6 +283,14 @@ func mergeTexts(have []legalText, dir string, texts []legalText) []legalText {
 // governing directory, as licenseOverrides keys them. It returns the
 // classified licenses, the reviewed override if one applied, and a finding
 // or "".
+//
+// Texts naming several licenses mean either a choice (dual licensing, one
+// license OR another) or files under different licenses (one AND another),
+// which the texts alone cannot tell apart. So a module passes either
+// through a licenseElections entry, a reviewed choice that names one of its
+// licenses and is recorded in NOTICE, or when every license it names is
+// allowed (docs/engineering/01-tech-stack-and-libraries.md, "License
+// rules").
 func checkLicense(key, modulePath string, texts []legalText) (ids []string, override, finding string) {
 	if id, ok := licenseOverrides()[key]; ok {
 		ids, override = []string{id}, id
@@ -274,26 +304,38 @@ func checkLicense(key, modulePath string, texts []legalText) (ids []string, over
 		}
 		slices.Sort(ids)
 	}
-	for _, id := range ids {
-		switch {
-		case slices.Contains(allowedLicenses(), id):
-			return ids, override, ""
-		case id == "MPL-2.0" && slices.Contains(mplExceptions(), modulePath):
-			return ids, override, ""
-		case licenseElections()[modulePath] == id:
-			return ids, override, ""
-		}
-	}
 	if len(ids) == 0 {
 		return ids, override, "no license text found; add a reviewed override (G2)"
 	}
-	return ids, override, fmt.Sprintf("license %s is not allowed (G2)", strings.Join(ids, ", "))
+	if elected, ok := licenseElections()[modulePath]; ok {
+		if slices.Contains(ids, elected) {
+			return ids, override, ""
+		}
+		return ids, override, fmt.Sprintf("elected license %s is not among the module's licenses %s (G2)", elected, strings.Join(ids, ", "))
+	}
+	var refused []string
+	for _, id := range ids {
+		if !slices.Contains(allowedLicenses(), id) && (id != "MPL-2.0" || !slices.Contains(mplExceptions(), modulePath)) {
+			refused = append(refused, id)
+		}
+	}
+	switch {
+	case len(refused) == 0:
+		return ids, override, ""
+	case len(ids) > 1:
+		return ids, override, fmt.Sprintf("licenses %s include %s, which is not allowed; a module licensed under any one of them needs an election, and one under all of them is refused (G2)", strings.Join(ids, ", "), strings.Join(refused, ", "))
+	default:
+		return ids, override, fmt.Sprintf("license %s is not allowed (G2)", strings.Join(ids, ", "))
+	}
 }
 
-// checkCrypto applies G3 to one package and returns a finding or "".
-func checkCrypto(importPath, modulePath string) string {
-	if importPath == "golang.org/x/crypto" || strings.HasPrefix(importPath, "golang.org/x/crypto/") {
-		if slices.Contains(cryptoDelegation(), importPath) {
+// checkCrypto applies G3 to one package and returns a finding or "". A
+// golang.org/x/crypto package passes on the FIPS delegation allowlist, or
+// when the binary links it only for modules with a G3 exception row
+// (linkedForExceptions), whose rows cover the packages they link.
+func checkCrypto(importPath, modulePath string, importedBy map[string][]goPackage) string {
+	if isXCrypto(importPath) {
+		if slices.Contains(cryptoDelegation(), importPath) || linkedForExceptions(importPath, importedBy, map[string]bool{}) {
 			return ""
 		}
 		return "golang.org/x/crypto package off the FIPS delegation allowlist (G3)"
@@ -305,6 +347,41 @@ func checkCrypto(importPath, modulePath string) string {
 		return "cryptography outside Go crypto/... needs a G3 exception row"
 	}
 	return ""
+}
+
+// isXCrypto reports whether importPath is a golang.org/x/crypto package.
+func isXCrypto(importPath string) bool {
+	return importPath == "golang.org/x/crypto" || strings.HasPrefix(importPath, "golang.org/x/crypto/")
+}
+
+// linkedForExceptions reports whether every linked package that imports
+// the golang.org/x/crypto package path belongs to a module with a G3
+// exception row, or is a golang.org/x/crypto package linked only that way
+// itself, so the binary links path only for those modules, as go-git's
+// SSH and OpenPGP packages are (docs/engineering/01-tech-stack-and-libraries.md
+// "CI tooling"). memo holds the packages decided so far; import graphs
+// have no cycles.
+func linkedForExceptions(path string, importedBy map[string][]goPackage, memo map[string]bool) bool {
+	if v, ok := memo[path]; ok {
+		return v
+	}
+	importers := importedBy[path]
+	ok := len(importers) > 0
+	for _, i := range importers {
+		if !ok {
+			break
+		}
+		switch {
+		case i.Module != nil && !i.Module.Main && isXCrypto(i.ImportPath):
+			ok = slices.Contains(cryptoDelegation(), i.ImportPath) || linkedForExceptions(i.ImportPath, importedBy, memo)
+		case i.Module != nil && !i.Module.Main:
+			_, ok = cryptoExceptions()[i.Module.Path]
+		default:
+			ok = false
+		}
+	}
+	memo[path] = ok
+	return ok
 }
 
 // denied reports whether module path is one of roots, a later major
@@ -415,43 +492,175 @@ func splitSemver(v string) ([3]int, string) {
 type options struct {
 	// dir is the module root.
 	dir string
-	// notices, when set, is the directory that receives each target's
+	// notices, when set, is the directory that receives each artifact's
 	// THIRD_PARTY_LICENSES and NOTICE once every gate passes.
 	notices string
+	// check, when set, is the PDK's package directory, whose committed
+	// NOTICE and THIRD_PARTY_LICENSES must be what -notices would write.
+	check string
+	// cargo, when set, names the `cargo metadata --format-version 1`
+	// output of a Rust PDK, "-" for standard input; the run gates that PDK
+	// instead of the Go binaries.
+	cargo string
+	// gomod, when set, is the directory of a Go PDK's module; the run gates
+	// that PDK instead of the Go binaries.
+	gomod string
+	// pnpm, when set, names the `pnpm licenses list --prod --json` output
+	// of Ruralz Console, "-" for standard input; the run gates its
+	// packages too, and ruralz-control, which embeds the Console, lists
+	// them in its notices.
+	pnpm string
+	// stdin is the standard input "-" reads.
+	stdin io.Reader
+	// list, listModule and std run the go command; tests replace them.
+	list       func(ctx context.Context, dir string, t target) ([]goPackage, error)
+	listModule func(ctx context.Context, dir string) ([]goPackage, error)
+	std        func(ctx context.Context, dir string) (standardLibrary, error)
 }
 
-// run applies the gates to every target of the module and, when asked and
-// no gate failed, writes every target's notices. It returns the findings.
-func run(ctx context.Context, o options) ([]string, error) {
-	var all []string
+// goGatesLine is the line a run prints when every Go gate passes.
+const goGatesLine = "depgate: G2, G3, the Raft, jwx, AWS SDK and MaxMind DB reader denylists, advisory floors and test support denial pass"
+
+// run applies the gates and, when asked and no gate failed, writes the
+// notices. It returns the findings, or the lines a passing run prints.
+func run(ctx context.Context, o options) (findings, summary []string, err error) {
+	if o.cargo != "" {
+		return runCargo(o)
+	}
+	if o.gomod != "" {
+		return runGoModule(ctx, o)
+	}
+	if o.list == nil {
+		o.list = goList
+	}
+	if o.std == nil {
+		o.std = goStandardLibrary
+	}
+	var console consoleResult
+	if o.pnpm != "" {
+		if console, err = readConsole(o); err != nil {
+			return nil, nil, err
+		}
+	}
+	all := slices.Clone(console.findings)
 	results := map[target]analysis{}
 	for _, t := range targets() {
-		pkgs, err := goList(ctx, o.dir, t)
+		pkgs, err := o.list(ctx, o.dir, t)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		a, err := analyze(t, pkgs, readLegal)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		all = append(all, a.findings...)
 		results[t] = a
 	}
-	slices.Sort(all)
-	all = slices.Compact(all)
-	if len(all) > 0 || o.notices == "" {
-		return all, nil
+	if len(all) > 0 {
+		return sortedUnique(all), nil, nil
 	}
-	std, err := goStandardLibrary(ctx, o.dir)
+	summary = []string{goGatesLine}
+	if o.pnpm != "" {
+		summary = append(summary, fmt.Sprintf("depgate: G2 passes over the %d npm packages %s ships", len(console.packages), consoleName))
+	}
+	if o.notices == "" {
+		return nil, summary, nil
+	}
+	std, err := o.std(ctx, o.dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	notice, err := os.ReadFile(filepath.Join(o.dir, "NOTICE"))
 	if err != nil {
-		return nil, fmt.Errorf("reading the repository NOTICE: %w", err)
+		return nil, nil, fmt.Errorf("reading the repository NOTICE: %w", err)
 	}
-	if err := writeNotices(o.notices, targets(), results, std, string(notice)); err != nil {
-		return nil, err
+	if err := writeNotices(o.notices, targets(), results, std, string(notice), console.packages); err != nil {
+		return nil, nil, err
 	}
-	return nil, nil
+	return nil, append(summary, fmt.Sprintf("depgate: wrote THIRD_PARTY_LICENSES and NOTICE of %d artifacts under %s", len(targets()), o.notices)), nil
+}
+
+// readConsole reads the -pnpm input and applies G2 to the packages of
+// Ruralz Console.
+func readConsole(o options) (consoleResult, error) {
+	in, err := openInput(o.pnpm, o.stdin)
+	if err != nil {
+		return consoleResult{}, err
+	}
+	defer func() { _ = in.Close() }()
+	entries, err := decodePnpm(in)
+	if err != nil {
+		return consoleResult{}, err
+	}
+	pol, err := ecosystemPolicy(ecosystemNPM)
+	if err != nil {
+		return consoleResult{}, err
+	}
+	return analyzeConsole(entries, pol, readLegal, os.ReadFile)
+}
+
+// sortedUnique returns the findings in order, each once.
+func sortedUnique(findings []string) []string {
+	slices.Sort(findings)
+	return slices.Compact(findings)
+}
+
+// runCargo applies G2 to the crates a Rust PDK ships and, when asked and
+// the gate passed, writes the PDK package's notices or compares the
+// committed ones.
+func runCargo(o options) (findings, summary []string, err error) {
+	in, err := openInput(o.cargo, o.stdin)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = in.Close() }()
+	md, err := decodeCargo(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	pol, err := ecosystemPolicy(ecosystemCargo)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := analyzeCargo(md, pol, readLegal, os.ReadFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(res.findings) > 0 {
+		return sortedUnique(res.findings), nil, nil
+	}
+	return finishPackage(o, res.title, fmt.Sprintf("depgate: G2 passes over the %d crates %s ships", len(res.crates), res.title),
+		func(notice string) packageNotices {
+			return packageNotices{thirdParty: renderCrateThirdParty(res), notice: renderCrateNotice(res, notice)}
+		})
+}
+
+// finishPackage ends a run over a PDK whose gates passed: it writes the
+// notices of the PDK's package with -notices, compares the ones committed
+// in its directory with -check, and returns the lines to print, passed
+// first.
+func finishPackage(o options, title, passed string, render func(notice string) packageNotices) (findings, summary []string, err error) {
+	summary = []string{passed}
+	if o.notices == "" && o.check == "" {
+		return nil, summary, nil
+	}
+	notice, err := os.ReadFile(filepath.Join(o.dir, "NOTICE"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading the repository NOTICE: %w", err)
+	}
+	rendered := render(string(notice))
+	if o.check != "" {
+		stale, err := rendered.check(o.check)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(stale) > 0 {
+			return stale, nil, nil
+		}
+		return nil, append(summary, fmt.Sprintf("depgate: the committed THIRD_PARTY_LICENSES and NOTICE of %s in %s are current", title, o.check)), nil
+	}
+	if err := rendered.write(o.notices); err != nil {
+		return nil, nil, err
+	}
+	return nil, append(summary, fmt.Sprintf("depgate: wrote THIRD_PARTY_LICENSES and NOTICE of %s under %s", title, o.notices)), nil
 }

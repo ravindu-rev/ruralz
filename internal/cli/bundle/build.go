@@ -8,12 +8,16 @@ import (
 	"encoding/json"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
+	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 )
 
 // buildHelp is the paragraph of ruralz bundle build --help.
 const buildHelp = `Builds the Revision of one Environment and prints rev-<12 hex> and its full
-digest. The online Plugin check runs unless --offline is set; fetching Plugin
-artifacts is Planned (M2), so a Bundle that holds a Plugin needs --offline.
+digest. The online stage runs unless --offline is set: it fetches each Plugin
+artifact and the policy artifact of each authz.opa and authz.cedar Policy by
+digest, verified under the plugins policy of --trust-policy-file, checks each
+Plugin as a Node activates it, rz_configure included, and compiles each policy.
 --output-file receives the ruralz.canonical.v1 content, which hashes to the
 digest.`
 
@@ -31,7 +35,8 @@ func BuildSpec(o Options) command.Spec {
 // buildCommand is one run of ruralz bundle build.
 type buildCommand struct {
 	opts       Options
-	bundle     bundleFlags
+	bundle     envflags.Flags
+	registry   ociclient.Flags
 	offline    bool
 	outputFile string
 	output     string
@@ -40,8 +45,9 @@ type buildCommand struct {
 // Flags binds the Bundle flags, --offline, --output-file and --output text
 // or json.
 func (c *buildCommand) Flags(f *command.Flags) {
-	c.bundle.bind(f)
-	f.Bool(&c.offline, "offline", "Skip the online Plugin check")
+	c.bundle.Bind(f, envflags.Options{})
+	c.registry.Bind(f)
+	f.Bool(&c.offline, "offline", "Skip the online stage: the Plugin and policy artifact checks")
 	f.OutputFile(&c.outputFile, "Write the canonical content (ruralz.canonical.v1) to PATH")
 	f.Output(&c.output, outputText, outputText, outputJSON)
 }
@@ -57,20 +63,26 @@ type buildResult struct {
 
 // Run builds the Revision.
 func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) error {
-	if err := c.bundle.check(); err != nil {
+	if err := c.bundle.Check(false); err != nil {
 		return err
 	}
-	if err := c.bundle.oneEnvironment("build"); err != nil {
+	if err := c.bundle.One("ruralz bundle build"); err != nil {
 		return err
 	}
-	inv, err := start(sio, c.opts)
+	opts := c.opts
+	if !c.offline {
+		f, err := opts.fetchers(ctx, &c.registry)
+		if err != nil {
+			return err
+		}
+		opts.artifacts, opts.plugins = f.Policies, f.Plugins
+	}
+	inv, err := start(sio, opts)
 	if err != nil {
 		return err
 	}
-	if c.bundle.hasEnvironments() {
-		if _, err := inv.readEnvironments(ctx, c.bundle.environments); err != nil {
-			return err
-		}
+	if err := inv.load(ctx, &c.bundle); err != nil {
+		return err
 	}
 	src, err := inv.source(args[0])
 	if err != nil {
@@ -93,7 +105,7 @@ func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) e
 		}
 	}
 	if c.output == outputJSON {
-		out := buildResult{Environment: c.bundle.env}
+		out := buildResult{Environment: c.bundle.Env}
 		if out.Diagnostics, err = diagnosticsJSON(res.Diagnostics); err != nil {
 			return command.NoResult(err)
 		}

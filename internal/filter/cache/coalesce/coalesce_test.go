@@ -374,6 +374,24 @@ func TestBodyWait(t *testing.T) {
 		}
 		lead.Abandon()
 	})
+	t.Run("body too slow for a follower that was held up", func(t *testing.T) {
+		tab, clk := newTable(Options{})
+		held := &clocktest.Held{Fake: clk}
+		tab.clk = held
+		k := key("/v1/catalog", 1)
+		lead := tab.Lead(k)
+		f := tab.Lead(k)
+		lead.Streaming(nil)
+		streaming := clk.Now()
+		held.Hold(1, time.Second)
+		ch := waitAsync(t.Context(), f, nil)
+		waitTimer(t, clk)
+		clk.Set(streaming.Add(BodyWait))
+		if got := await(t, ch); got.o != TimedOut {
+			t.Errorf("Wait = %+v, want timed_out", got)
+		}
+		lead.Abandon()
+	})
 	t.Run("body too slow for a waiting follower", func(t *testing.T) {
 		tab, clk := newTable(Options{BodyWait: 3 * time.Second})
 		k := key("/v1/catalog", 1)

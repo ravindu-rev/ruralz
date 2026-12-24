@@ -8,20 +8,32 @@ package protocol
 import (
 	"context"
 	"errors"
+	"net/http"
+	"slices"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/net/http2"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
+	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
 // drainDoc is the document of the Drain's listener shutdown.
 const drainDoc = "docs/architecture/03-data-plane.md#sources-last-known-good-and-drain"
 
-// drainRouteTimeout is the Route timeout of the Drain's held requests,
-// beyond the end of the jitter window, 15 s after the stop signal.
-const drainRouteTimeout = "60s"
+const (
+	// drainRouteTimeout is the Route timeout of the Drain's held requests,
+	// beyond shardsDown.
+	drainRouteTimeout = "60s"
+	// shardsDown is when the last server shard has shut down, counted from
+	// the stop signal: the end of the jitter window, 10 s before the Drain
+	// deadline ends what is left.
+	shardsDown = drain.AcceptWindow + drain.JitterWindow
+)
 
 // TestDrain checks one GOAWAY at Drain, the HTTP/2 frames case of
 // docs/engineering/03-testing-and-quality-strategy.md "Conformance
@@ -35,14 +47,16 @@ const drainRouteTimeout = "60s"
 // close on its next response. One idle HTTP/1.1 connection per shard
 // proves every shard shut down before the held requests answer: the
 // listener hands connections to its shards round-robin. The Node then
-// exits 0. The jitter window runs on the Node clock, which the test moves.
+// exits 0. The Drain runs on the Node clock: the test moves it to the end
+// of the jitter window at once and holds it there, so neither the Route
+// timeout nor the Drain deadline ends a held request, however long the
+// connections take to close.
 func TestDrain(t *testing.T) {
 	t.Parallel()
 	needsTestClock(t)
 	t.Logf("rule: %s", drainDoc)
 	// The held requests take the /deadline/ Routes with a timeout beyond
-	// the jitter window: the Route timeout runs on the Node clock, which
-	// the test moves through the window.
+	// the jitter window, which the test moves the Node clock through.
 	g := startGateway(t, bundleOptions{routeTimeout: drainRouteTimeout})
 	ctx := guard(t, deadlineWait)
 
@@ -101,27 +115,22 @@ func TestDrain(t *testing.T) {
 	if err := g.node.Signal(ctx, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	goaways := make([]h2Event, len(streams))
-	if err := advancing(ctx, g.top, func() error {
-		for i, h := range streams {
-			ev, ok := h.c.waitEvent(ctx, func(e h2Event) bool { return e.Type == http2.FrameGoAway })
-			if !ok {
-				t.Errorf("%v: no GOAWAY at Drain: %v", h.p, ev.Err)
-			}
-			goaways[i] = ev
-		}
-		for i, c := range idle {
-			if !c.waitClosed(exchangeGuard) {
-				t.Errorf("idle HTTP/1.1 connection %d stayed open through the Drain's jitter window", i)
-			}
-		}
-		return nil
-	}); err != nil {
+	waitDraining(ctx, t, g.node)
+	if err := g.top.Advance(ctx, shardsDown); err != nil {
 		t.Fatal(err)
 	}
-	for i, h := range streams {
-		if ev := goaways[i]; ev.Code != http2.ErrCodeNo || ev.LastStreamID < h.id {
+	for _, h := range streams {
+		ev, ok := h.c.waitEvent(ctx, func(e h2Event) bool { return e.Type == http2.FrameGoAway })
+		if !ok {
+			t.Errorf("%v: no GOAWAY at Drain: %v", h.p, ev.Err)
+		}
+		if ev.Code != http2.ErrCodeNo || ev.LastStreamID < h.id {
 			t.Errorf("%v: GOAWAY %v last stream %d, want NO_ERROR covering stream %d", h.p, ev.Code, ev.LastStreamID, h.id)
+		}
+	}
+	for i, c := range idle {
+		if !c.waitClosed(exchangeGuard) {
+			t.Errorf("idle HTTP/1.1 connection %d stayed open through the Drain's jitter window", i)
 		}
 	}
 
@@ -162,5 +171,27 @@ func TestDrain(t *testing.T) {
 	}
 	if code != 0 {
 		t.Errorf("the Node exited %d after the Drain, want 0", code)
+	}
+}
+
+// waitDraining waits, with the clock still, until the Node's /readyz
+// answers 503 with reason draining: the Drain has started then, and its
+// timeline counts from the clock's reading.
+func waitDraining(ctx context.Context, t testing.TB, n *topology.Node) {
+	t.Helper()
+	tick := time.NewTicker(topology.PollInterval)
+	defer tick.Stop()
+	for {
+		doc, status, err := n.Readyz(ctx)
+		if err == nil && status == http.StatusServiceUnavailable && slices.ContainsFunc(doc.Reasons, func(r adminapi.ReadyReason) bool {
+			return r.Reason == adminapi.ReasonDraining
+		}) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the Node does not drain after SIGTERM: /readyz %d %+v, %v", status, doc, err)
+		case <-tick.C:
+		}
 	}
 }

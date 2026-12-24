@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth"
@@ -321,6 +322,26 @@ func TestCRLStale(t *testing.T) {
 	fx.clock.Advance(72 * time.Hour)
 	if fx.status.raised() != 0 {
 		t.Error("crl_stale raised after Close")
+	}
+}
+
+// TestCRLStaleOnTime checks that crl_stale is raised at nextUpdate itself,
+// whatever passes as the timer is armed.
+func TestCRLStaleOnTime(t *testing.T) {
+	root := newCA(t, "Root")
+	fx := newFixture(t, map[secret.Ref][]byte{caRef: bundle(root), crlRef: crl(t, root, t0.Add(time.Hour))})
+	clk := &clocktest.Held{Fake: fx.clock}
+	clk.Hold(1, time.Minute)
+	env := fx.env(config(true))
+	env.Clock = clk
+	fx.buildEnv(env)
+	clk.Set(t0.Add(time.Hour - time.Second))
+	if fx.status.raised() != 0 {
+		t.Fatal("crl_stale raised before nextUpdate")
+	}
+	clk.Advance(time.Second)
+	if fx.status.raised() != 1 {
+		t.Error("crl_stale not raised at nextUpdate")
 	}
 }
 

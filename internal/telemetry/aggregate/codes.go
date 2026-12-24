@@ -35,7 +35,8 @@ type codeEntry struct {
 // every registered code) are exported only after their first record, so
 // label sets with a code dimension appear on first record. A code the
 // registry does not accept, or one past the table's capacity, records
-// nothing and is logged once per table.
+// nothing and is logged once per table. The event names of a guest use
+// the same table (layoutEvents), which accepts any name and logs none.
 type codeTable struct {
 	name   string // the metric family, named in the drop record
 	slots  []atomic.Pointer[codeEntry]
@@ -87,21 +88,24 @@ func hashCode(s string) uint32 {
 }
 
 // inc counts one record of code.
-func (t *codeTable) inc(code string) {
+func (t *codeTable) inc(code string) { t.add(code, 1) }
+
+// add adds n to code and reports whether the table counts it.
+func (t *codeTable) add(code string, n uint64) bool {
 	h := hashCode(code) & t.mask
 	for range t.slots {
 		e := t.slots[h].Load()
 		if e == nil {
-			t.install(h, code)
-			return
+			return t.install(h, code, n)
 		}
 		if e.code == code {
-			e.n.Add(1)
-			return
+			e.n.Add(n)
+			return true
 		}
 		h = (h + 1) & t.mask
 	}
 	t.drop(code, dropTableFull)
+	return false
 }
 
 // install is the slow path of the first record of a code that has no
@@ -113,13 +117,14 @@ func (t *codeTable) inc(code string) {
 // first record installed in the last place, and otherwise drops the
 // record. Near capacity, a reservation held briefly by such a losing
 // record can therefore drop the first record of a code that would have
-// fit once it is returned.
+// fit once it is returned. It reports whether the table counted the
+// record.
 //
 //go:noinline
-func (t *codeTable) install(h uint32, code string) {
+func (t *codeTable) install(h uint32, code string, n uint64) bool {
 	if !t.valid(code) {
 		t.drop(code, dropUnregistered)
-		return
+		return false
 	}
 	if t.count.Add(1) > t.max {
 		t.count.Add(-1)
@@ -129,29 +134,30 @@ func (t *codeTable) install(h uint32, code string) {
 				break
 			}
 			if o.code == code {
-				o.n.Add(1)
-				return
+				o.n.Add(n)
+				return true
 			}
 			h = (h + 1) & t.mask
 		}
 		t.drop(code, dropTableFull)
-		return
+		return false
 	}
 	e := &codeEntry{code: strings.Clone(code)}
-	e.n.Store(1)
+	e.n.Store(n)
 	for range t.slots {
 		if t.slots[h].CompareAndSwap(nil, e) {
-			return
+			return true
 		}
 		if o := t.slots[h].Load(); o.code == code {
 			t.count.Add(-1)
-			o.n.Add(1)
-			return
+			o.n.Add(n)
+			return true
 		}
 		h = (h + 1) & t.mask
 	}
 	t.count.Add(-1)
 	t.drop(code, dropTableFull)
+	return false
 }
 
 // insert adds a pre-created entry; used before the table is shared.

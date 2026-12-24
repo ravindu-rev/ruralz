@@ -202,12 +202,12 @@ func (s *fakeStatus) held(r catalog.Reason, source string) bool {
 	return on
 }
 
-// node reports the Node gauge of reason: 1 while any source holds it
-// (emit.NodeStatus).
-func (s *fakeStatus) node(r catalog.Reason) bool {
+// stale reports the Node gauge of stale discovery: 1 while any source holds
+// it (emit.NodeStatus).
+func (s *fakeStatus) stale() bool {
 	on := map[string]bool{}
 	for _, e := range s.list() {
-		if e.reason == r {
+		if e.reason == catalog.ReasonDiscoveryStale {
 			on[e.source] = e.on
 		}
 	}
@@ -296,7 +296,7 @@ func newHarness(t *testing.T, spec Spec, mod func(*Options)) *harness {
 // when they disagree.
 func (h *harness) stale(t *testing.T) bool {
 	t.Helper()
-	node := h.status.node(catalog.ReasonDiscoveryStale)
+	node := h.status.stale()
 	up := h.degrade[emit.UpDegradedDiscoveryStale].v.Load() == 1
 	if node != up {
 		t.Fatalf("node gauge %v, upstream gauge %v disagree", node, up)

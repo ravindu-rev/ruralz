@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -41,7 +42,7 @@ func TestHandleSetsBearerToken(t *testing.T) {
 // Registry's logger and recorded nowhere, without a panic.
 func TestBuildWithoutTelemetry(t *testing.T) {
 	h := running(t, fail(http.StatusServiceUnavailable, "temporarily_unavailable"))
-	f, err := Factory{Registry: h.reg}.Build(t.Context(), filter.BuildEnv{Config: h.config(), Secrets: h.secrets})
+	f, err := h.fa.Build(t.Context(), filter.BuildEnv{Config: h.config(), Secrets: h.secrets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,11 +50,11 @@ func TestBuildWithoutTelemetry(t *testing.T) {
 	r, _ := handle(t.Context(), f)
 	wantUndecided(t, r, nil)
 	h.waitFetches(1)
-	if !bytes.Contains(h.logs.Bytes(), []byte(msgFetchFailed)) {
+	if !bytes.Contains(h.logs.Bytes(), []byte(upstreamcred.MsgFetchFailed)) {
 		t.Error("the failure did not reach the Registry's logger")
 	}
 	h.ts.setResponder(issue(300))
-	h.clk.Advance(MinFetchInterval)
+	h.clk.Advance(upstreamcred.MinFetchInterval)
 	r, auth := handle(t.Context(), f)
 	wantBearer(t, r, auth, "tok-2")
 }
@@ -153,11 +154,11 @@ func TestSecretsNeverLeak(t *testing.T) {
 	r, _ := handle(t.Context(), b)
 	wantUndecided(t, r, nil)
 	outputs = append(outputs, []byte(r.Err.Error()))
-	h.clk.Advance(MinFetchInterval)
+	h.clk.Advance(upstreamcred.MinFetchInterval)
 	r, _ = handle(t.Context(), b)
 	wantUndecided(t, r, errTokenType)
 	outputs = append(outputs, []byte(r.Err.Error()))
-	h.clk.Advance(MinFetchInterval)
+	h.clk.Advance(upstreamcred.MinFetchInterval)
 	r, auth := handle(t.Context(), b)
 	wantBearer(t, r, auth, tokenCanary.Value)
 	h.advanceArmed(200 * time.Second)

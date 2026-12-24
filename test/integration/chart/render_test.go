@@ -1,0 +1,361 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+// Package chart is the integration suite of the Helm chart deploy/helm
+// (docs/operations/01-deployment-topologies.md "T4: Kubernetes with Helm,
+// HPA and CRDs"; docs/engineering/03-testing-and-quality-strategy.md "Helm
+// chart suite").
+//
+// The render cases run the pinned helm, which make integration puts on
+// PATH, over the chart with each values file of testdata/values, the files
+// make lint lints it with, and decode every object strictly into the types
+// of k8s.io/api, so a misspelled field fails. Each rule of the T4 table has
+// a test named after it (objects_test.go); values_test.go covers what the
+// chart refuses and what its schema admits, lookup_test.go what it reads
+// from the cluster, over internal/testkit/kubeapi, and notes_test.go what an
+// install prints.
+//
+// The process cases (process_test.go) run the rendered pods on Linux with
+// the built ruralz-control, ruralz-control-kube and ruralzd: an install of
+// three replicas, the loss of a volume, a restart of every pod, and a Node in
+// file mode. kubelet_test.go stands in for Kubernetes over the same API: each
+// pod has a network namespace, each container an empty, read-only root
+// directory with the volumes, variables and arguments of its spec, so a path,
+// a mode or a name the chart gets wrong fails there. They skip without the
+// privilege to create the namespaces, which the PR pipeline's integration job
+// grants.
+package chart
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"io"
+	"maps"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer/json"
+	"k8s.io/apimachinery/pkg/util/yaml"
+)
+
+// The release the suite renders and the chart it renders.
+const (
+	release   = "shop"
+	namespace = "edge"
+	chartDir  = "../../../deploy/helm"
+	valuesDir = "testdata/values"
+)
+
+// podUser is the user and the group of every pod.
+const podUser = 65532
+
+// The components of the chart's labels.
+const (
+	componentControl     = "control"
+	componentBootstrap   = "control-bootstrap"
+	componentReplacement = "control-replacement"
+	componentNodes       = "nodes"
+	componentMonitoring  = "monitoring"
+)
+
+// object is a decoded Kubernetes object.
+type object interface {
+	runtime.Object
+	metav1.Object
+}
+
+// manifest is one rendered release.
+type manifest struct {
+	objects []object
+	text    string
+}
+
+// helm runs the helm of PATH, which make integration makes the pinned one,
+// with its own empty configuration and no cluster but the one of kubeconfig,
+// skipping t without it.
+func helm(t testing.TB, kubeconfig string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	path, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not installed (make tools installs the pinned release into bin/)")
+	}
+	home := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), path, args...) //nolint:gosec // G204: helm from PATH with arguments built by the suite.
+	cmd.Env = []string{
+		"HOME=" + home, "HELM_CACHE_HOME=" + filepath.Join(home, "cache"), "HELM_CONFIG_HOME=" + filepath.Join(home, "config"),
+		"HELM_DATA_HOME=" + filepath.Join(home, "data"), "KUBECONFIG=" + kubeconfig,
+	}
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	err = cmd.Run()
+	return out.String(), errs.String(), err
+}
+
+// valuesFiles returns the values files of testdata/values by name, without
+// their extension.
+func valuesFiles(t testing.TB) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(valuesDir, "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no values file: %v", err)
+	}
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		names = append(names, strings.TrimSuffix(filepath.Base(f), ".yaml"))
+	}
+	return names
+}
+
+// render renders the chart with the values file name, or the chart's own
+// values when name is empty, and more helm arguments.
+func render(t testing.TB, name string, args ...string) manifest {
+	t.Helper()
+	return renderChart(t, chartDir, "", name, args...)
+}
+
+// renderChart renders the chart in dir as render does, with the cluster of
+// kubeconfig unless it is empty.
+func renderChart(t testing.TB, dir, kubeconfig, name string, args ...string) manifest {
+	t.Helper()
+	all := []string{"template", release, dir, "--namespace", namespace}
+	if name != "" {
+		all = append(all, "--values", filepath.Join(valuesDir, name+".yaml"))
+	}
+	if kubeconfig != "" {
+		// As an upgrade, which finds objects of the release: the API of the
+		// tests holds no schema to validate the objects with.
+		all = append(all, "--dry-run=server", "--is-upgrade", "--disable-openapi-validation")
+	}
+	out, errs, err := helm(t, kubeconfig, append(all, args...)...)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, errs)
+	}
+	return manifest{objects: decode(t, out), text: out}
+}
+
+// decode decodes every document of a rendered manifest strictly: an unknown,
+// misspelled or repeated field fails t.
+func decode(t testing.TB, text string) []object {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		appsv1.AddToScheme, autoscalingv2.AddToScheme, batchv1.AddToScheme, corev1.AddToScheme, policyv1.AddToScheme, rbacv1.AddToScheme,
+	} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dec := json.NewSerializerWithOptions(json.DefaultMetaFactory, scheme, scheme, json.SerializerOptions{Yaml: true, Strict: true})
+	docs := yaml.NewYAMLReader(bufio.NewReader(strings.NewReader(text)))
+	var out []object
+	for {
+		doc, err := docs.Read()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if onlyComments(doc) {
+			continue
+		}
+		o, _, err := dec.Decode(doc, nil, nil)
+		if err != nil {
+			t.Fatalf("a rendered object is not valid: %v\n%s", err, doc)
+		}
+		obj, ok := o.(object)
+		if !ok {
+			t.Fatalf("%T is no object", o)
+		}
+		out = append(out, obj)
+	}
+}
+
+// onlyComments reports whether a YAML document holds nothing else.
+func onlyComments(doc []byte) bool {
+	for line := range bytes.Lines(doc) {
+		if s := bytes.TrimSpace(line); len(s) > 0 && s[0] != '#' && string(s) != "---" {
+			return false
+		}
+	}
+	return true
+}
+
+// kind returns the kind of an object.
+func kind(o object) string { return o.GetObjectKind().GroupVersionKind().Kind }
+
+// all returns the objects of type T.
+func all[T object](m manifest) []T {
+	var out []T
+	for _, o := range m.objects {
+		if v, ok := o.(T); ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// find returns the object of type T named name, and whether m holds it.
+func find[T object](m manifest, name string) (T, bool) {
+	for _, o := range all[T](m) {
+		if o.GetName() == name {
+			return o, true
+		}
+	}
+	var none T
+	return none, false
+}
+
+// get returns the object of type T named name, failing t without it.
+func get[T object](t testing.TB, m manifest, name string) T {
+	t.Helper()
+	o, ok := find[T](m, name)
+	if !ok {
+		t.Fatalf("the chart renders no %T %s", o, name)
+	}
+	return o
+}
+
+// job returns the bootstrap Job, whose name holds a hash.
+func job(t testing.TB, m manifest) *batchv1.Job {
+	t.Helper()
+	jobs := all[*batchv1.Job](m)
+	if len(jobs) != 1 {
+		t.Fatalf("the chart renders %d Jobs, want the bootstrap Job", len(jobs))
+	}
+	return jobs[0]
+}
+
+// pod is a pod template and the object that holds it.
+type pod struct {
+	owner    string
+	template corev1.PodTemplateSpec
+}
+
+// pods returns every pod template of m.
+func pods(m manifest) []pod {
+	var out []pod
+	for _, o := range all[*appsv1.StatefulSet](m) {
+		out = append(out, pod{owner: "StatefulSet " + o.Name, template: o.Spec.Template})
+	}
+	for _, o := range all[*batchv1.Job](m) {
+		out = append(out, pod{owner: "Job " + o.Name, template: o.Spec.Template})
+	}
+	for _, o := range all[*batchv1.CronJob](m) {
+		out = append(out, pod{owner: "CronJob " + o.Name, template: o.Spec.JobTemplate.Spec.Template})
+	}
+	return out
+}
+
+// containers returns the containers of a pod, init containers first.
+func containers(p corev1.PodSpec) []corev1.Container {
+	return slices.Concat(p.InitContainers, p.Containers)
+}
+
+// container returns the container named name, failing t without it.
+func container(t testing.TB, p corev1.PodSpec, name string) corev1.Container {
+	t.Helper()
+	for _, c := range containers(p) {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("the pod has no container %s", name)
+	return corev1.Container{}
+}
+
+// env returns a container's variables with a value by name.
+func env(c corev1.Container) map[string]string {
+	out := map[string]string{}
+	for _, e := range c.Env {
+		if e.ValueFrom == nil {
+			out[e.Name] = e.Value
+		}
+	}
+	return out
+}
+
+// volume returns the volume a container mounts at path, failing t without
+// it.
+func volume(t testing.TB, p corev1.PodSpec, c corev1.Container, path string) corev1.Volume {
+	t.Helper()
+	for _, m := range c.VolumeMounts {
+		if m.MountPath != path {
+			continue
+		}
+		for _, v := range p.Volumes {
+			if v.Name == m.Name {
+				return v
+			}
+		}
+	}
+	t.Fatalf("container %s mounts no volume at %s", c.Name, path)
+	return corev1.Volume{}
+}
+
+// secretOf returns the Secret a volume holds, "" when it holds none.
+func secretOf(v corev1.Volume) string {
+	if v.Secret == nil {
+		return ""
+	}
+	return v.Secret.SecretName
+}
+
+// configMapOf returns the ConfigMap a volume holds, "" when it holds none.
+func configMapOf(v corev1.Volume) string {
+	if v.ConfigMap == nil {
+		return ""
+	}
+	return v.ConfigMap.Name
+}
+
+// selector is the pod selector of a component of the release.
+func selector(component string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name": "ruralz", "app.kubernetes.io/instance": release, "app.kubernetes.io/component": component,
+	}
+}
+
+// matches reports whether a selector selects pods with labels.
+func matches(selector, labels map[string]string) bool {
+	for k, v := range selector {
+		if labels[k] != v {
+			return false
+		}
+	}
+	return len(selector) > 0
+}
+
+// eachValues runs f over the render of every values file.
+func eachValues(t *testing.T, f func(t *testing.T, name string, m manifest)) {
+	t.Helper()
+	for _, name := range valuesFiles(t) {
+		t.Run(name, func(t *testing.T) { f(t, name, render(t, name)) })
+	}
+}
+
+// keys returns the sorted keys of a map.
+func keys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
+
+// equal fails t when got is not want.
+func equal(t testing.TB, what string, got, want any) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s = %v, want %v", what, got, want)
+	}
+}

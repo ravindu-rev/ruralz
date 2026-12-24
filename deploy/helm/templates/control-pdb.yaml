@@ -1,0 +1,21 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+Evictions take one ruralz-control pod at a time, which keeps the quorum.
+*/ -}}
+{{- if .Values.control.enabled }}
+{{- $labels := dict "root" . "component" "control" }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}-control
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ruralz.selector" $labels | nindent 6 }}
+{{- end }}

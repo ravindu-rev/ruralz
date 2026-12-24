@@ -65,7 +65,7 @@ type Options struct {
 // /metrics handler and the OTLP export of the active Revision.
 type Runtime struct {
 	clk            clock.Clock
-	res            *resource.Resource
+	service        Service
 	version        string
 	metricInterval time.Duration
 	// export bounds the OTLP exports of the pipelines built after it is
@@ -92,6 +92,8 @@ type Runtime struct {
 	workerDone chan struct{}
 
 	mu     sync.Mutex
+	id     Identity
+	res    *resource.Resource
 	pipe   *pipeline
 	closed bool
 	// retiring tracks the retirements of replaced pipelines; cancels holds
@@ -111,14 +113,17 @@ func New(o Options) (*Runtime, error) {
 	if o.Stdout == nil {
 		return nil, logsink.ErrNoStdout
 	}
-	res, err := newResource(o.Service, o.Version, o.NodeID)
+	id := Identity{NodeID: o.NodeID}
+	res, err := newResource(o.Service, o.Version, id)
 	if err != nil {
 		return nil, err
 	}
 	r := &Runtime{
 		clk:            o.Clock,
-		res:            res,
+		service:        o.Service,
 		version:        o.Version,
+		id:             id,
+		res:            res,
 		metricInterval: metricInterval,
 		export:         defaultExportBounds(),
 		workerDone:     make(chan struct{}),
@@ -166,15 +171,26 @@ func (r *Runtime) build(o Options) error {
 	for i, c := range codes {
 		ids[i] = c.ID
 	}
+	// Ruralz Control exports the families both binaries share and its own
+	// (docs/architecture/10-observability.md "Control plane
+	// observability"), never a Node's; it keeps no degraded states.
+	var families []catalog.Family
+	var leaderOnly []string
+	if o.Service == ServiceControl {
+		families = append(catalog.ProcessFamilies(), catalog.ControlFamilies()...)
+		leaderOnly = catalog.ControlLeaderFamilies()
+	}
 	var err error
 	r.meter, err = aggregate.New(aggregate.Options{
-		Clock: r.clk, Stripes: o.Stripes, Codes: ids, Logger: r.log, ScopeVersion: o.Version,
+		Clock: r.clk, Stripes: o.Stripes, Codes: ids, Logger: r.log, ScopeVersion: o.Version, Families: families, LeaderOnly: leaderOnly,
 	})
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
-	if r.status, err = newNodeStatus(r.meter, r.log); err != nil {
-		return err
+	if o.Service != ServiceControl {
+		if r.status, err = newNodeStatus(r.meter, r.log); err != nil {
+			return err
+		}
 	}
 	r.health = &exportHealth{clk: r.clk, interval: r.metricInterval, status: r.status, log: r.log}
 	r.streams, err = newStreamStats(r.meter, r.streamCounts)
@@ -295,6 +311,39 @@ func (r *Runtime) RouteLibraryErrors() {
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
 		l.Warn("OpenTelemetry SDK error", slog.Any("error", err))
 	}))
+}
+
+// SetIdentity rebuilds the span, metric and log providers under the
+// resource of id, once a Node enrolls or enrolls again under another
+// node.id, and names its node.id on every later log line. The registry,
+// the queues, the collector connection and the counters outlive the
+// providers, so no counter resets (docs/architecture/10-observability.md
+// "Telemetry pipeline"); /metrics exposes no resource. The identity the
+// Runtime already has changes nothing; after Shutdown it returns
+// ErrClosed.
+func (r *Runtime) SetIdentity(ctx context.Context, id Identity) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return ErrClosed
+	}
+	if id == r.id {
+		return nil
+	}
+	res, err := newResource(r.service, r.version, id)
+	if err != nil {
+		return err
+	}
+	r.id, r.res = id, res
+	r.sink.SetNodeID(id.NodeID)
+	r.access.SetNodeID(id.NodeID)
+	r.tracer.SetResource(res)
+	if r.pipe == nil {
+		return nil
+	}
+	err = r.pipe.provide(ctx, r)
+	r.sink.SetBridge(r.pipe.process)
+	return err
 }
 
 // Apply installs the telemetry settings of the activated Revision: the

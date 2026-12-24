@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -107,12 +108,14 @@ type shard struct {
 }
 
 // NodeCount reports the published Node count a derived per-Node ceiling
-// and the first-seen budget read (pack 8.8). File mode, the only mode of
-// M1, has none.
+// and the first-seen budget read (pack 8.8). File mode has none.
 type NodeCount interface {
 	// Count returns the published count and whether the Node runs in
 	// Control mode; n is 0 for a Control-mode Node without a count.
 	Count() (n int64, control bool)
+	// Changed returns a channel that is closed when Count next changes,
+	// nil for a count that never does.
+	Changed() <-chan struct{}
 }
 
 // FileMode is the NodeCount of file mode: no count, not Control mode.
@@ -121,7 +124,11 @@ type FileMode struct{}
 // Count implements NodeCount: no count.
 func (FileMode) Count() (int64, bool) { return 0, false }
 
-// TableOptions size a Table; only tests change them.
+// Changed implements NodeCount: file mode never gets a count.
+func (FileMode) Changed() <-chan struct{} { return nil }
+
+// TableOptions size a Table, which only tests change, and name what it
+// reports to.
 type TableOptions struct {
 	// Entries is the entry count of both segments (DefaultEntries).
 	Entries int
@@ -132,6 +139,8 @@ type TableOptions struct {
 	// Seed keys the shard and index hashes; 0 draws one from crypto/rand,
 	// so a client cannot choose keys that pile onto one index cluster.
 	Seed uint64
+	// Status receives node_count_unknown; nil records nothing.
+	Status emit.NodeStatus
 }
 
 // DefaultTableOptions returns the target sizes.
@@ -143,12 +152,13 @@ func DefaultTableOptions() TableOptions {
 // over-limit cache and local-only entries of every ratelimit Policy in 256
 // CLOCK-evicted shards, the first-seen budget all Policies share, and the
 // limit registry. It outlives snapshots, so buckets survive Hot Reloads,
-// and is safe for concurrent use. It is a filter.Component whose Run does
-// no work.
+// and is safe for concurrent use. It is a filter.Component whose Run
+// follows the published Node count for the reason node_count_unknown.
 type Table struct {
-	clock clock.Clock
-	count NodeCount
-	seed  uint64
+	clock  clock.Clock
+	count  NodeCount
+	status emit.NodeStatus
+	seed   uint64
 
 	shards []shard
 
@@ -158,11 +168,17 @@ type Table struct {
 	budgetTokens int64
 	budgetLast   int64
 
-	// limMu guards lims and writes of ids; ids is read without it.
+	// limMu guards lims, writes of ids, derived and unknown; ids is read
+	// without it.
 	limMu sync.Mutex
 	lims  map[limitKey]*limitInfo
 	ids   atomic.Pointer[[]*limitInfo]
 	next  uint32
+	// derived counts the Filters' references to limits without a declared
+	// perNodeCeiling, and unknown is set while node_count_unknown is
+	// raised.
+	derived int
+	unknown bool
 }
 
 // limitKey names one limit: rz:rl:<policy>:<requests>/<window>. A changed
@@ -220,7 +236,10 @@ func NewTable(clk clock.Clock, count NodeCount, o TableOptions) (*Table, error) 
 		}
 		seed = binary.LittleEndian.Uint64(b[:]) | 1
 	}
-	t := &Table{clock: clk, count: count, seed: seed, shards: make([]shard, o.Shards), lims: map[limitKey]*limitInfo{}}
+	t := &Table{
+		clock: clk, count: count, status: o.Status, seed: seed,
+		shards: make([]shard, o.Shards), lims: map[limitKey]*limitInfo{},
+	}
 	slots := 1
 	for slots < 2*(main+local) {
 		slots <<= 1
@@ -240,18 +259,56 @@ func NewTable(clk clock.Clock, count NodeCount, o TableOptions) (*Table, error) 
 // Name implements filter.Component.
 func (*Table) Name() string { return TableName }
 
-// Run implements filter.Component: the table needs no goroutine, since
-// CLOCK evicts on insert and local-only entries end when read.
-func (*Table) Run(ctx context.Context) error {
-	<-ctx.Done()
-	return nil
+// Run implements filter.Component: it re-checks node_count_unknown at each
+// change of the published Node count until ctx ends. The table itself needs
+// no goroutine, since CLOCK evicts on insert and local-only entries end
+// when read.
+func (t *Table) Run(ctx context.Context) error {
+	for {
+		// Taken before the check, so a change during it is not missed.
+		changed := t.count.Changed()
+		t.checkCount()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-changed:
+		}
+	}
+}
+
+// checkCount re-checks node_count_unknown.
+func (t *Table) checkCount() {
+	t.limMu.Lock()
+	defer t.limMu.Unlock()
+	t.checkCountLocked()
+}
+
+// checkCountLocked raises node_count_unknown while a Filter derives a
+// per-Node ceiling and the Node runs in Control mode without a published
+// Node count, a published 0 included, and clears it otherwise. The caller
+// holds limMu.
+func (t *Table) checkCountLocked() {
+	n, control := t.count.Count()
+	unknown := t.derived > 0 && control && n <= 0
+	if unknown == t.unknown {
+		return
+	}
+	t.unknown = unknown
+	if t.status != nil {
+		t.status.SetDegraded(catalog.ReasonNodeCountUnknown, TableName, unknown)
+	}
 }
 
 // register returns the id of limit k for a new Filter, taking a
-// reference, and points its eviction counts at evictions.
-func (t *Table) register(k limitKey, evictions *[emit.NumBucketSegments]emit.Counter) uint32 {
+// reference, and points its eviction counts at evictions; derived is set
+// for a limit without a declared perNodeCeiling.
+func (t *Table) register(k limitKey, derived bool, evictions *[emit.NumBucketSegments]emit.Counter) uint32 {
 	t.limMu.Lock()
 	defer t.limMu.Unlock()
+	if derived {
+		t.derived++
+		t.checkCountLocked()
+	}
 	info := t.lims[k]
 	if info == nil {
 		t.next++
@@ -270,14 +327,19 @@ func (t *Table) register(k limitKey, evictions *[emit.NumBucketSegments]emit.Cou
 	return info.id
 }
 
-// release drops a Filter's reference to limit k; the last one forgets the
-// limit, whose entries then age out unread. Ids are never reused.
-func (t *Table) release(k limitKey) {
+// release drops a Filter's reference to limit k, registered with derived;
+// the last one forgets the limit, whose entries then age out unread. Ids
+// are never reused.
+func (t *Table) release(k limitKey, derived bool) {
 	t.limMu.Lock()
 	defer t.limMu.Unlock()
 	info := t.lims[k]
 	if info == nil {
 		return
+	}
+	if derived {
+		t.derived--
+		t.checkCountLocked()
 	}
 	if info.refs--; info.refs > 0 {
 		return

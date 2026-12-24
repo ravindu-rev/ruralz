@@ -29,9 +29,12 @@ const (
 	// destStateStore is a State Store URL, sent only to the State Store it
 	// names.
 	destStateStore
-	// destTokenURL is an auth.upstream-oauth2 clientSecret, sent only to
-	// the origin of its Policy's tokenUrl.
+	// destTokenURL is an auth.upstream-oauth2 clientSecret or
+	// subjectToken, sent only to the origin of its Policy's tokenUrl.
 	destTokenURL
+	// destUpstream is an auth.upstream-sigv4 sessionToken, sent only to
+	// the Upstreams its Policy signs for.
+	destUpstream
 )
 
 // secretClass is what one x-ruralz-secret field holds and where it goes.
@@ -45,7 +48,10 @@ type secretClass struct {
 // Every x-ruralz-secret field of the hub schema has a row;
 // TestEverySecretFieldClassified fails when one is added without. An
 // AIProvider credentials.apiKey is local here: its baseUrl destination is
-// Planned (M3), with the kind, which no M1 Node serves (RZ-CFG-040).
+// Planned (M3), with the kind, which no M1 Node serves (RZ-CFG-040). An
+// auth.jwt-sign signingKey is local, as every signing key is, and opaque
+// to the resolver: the Filter parses it as a JWK or a PEM key fitting its
+// Policy's algorithm, at Build and on every rotation.
 func classify(key string) (secretClass, bool) {
 	switch key {
 	case "Gateway||spec.listeners[].tls.certificates[].certificate",
@@ -70,8 +76,19 @@ func classify(key string) (secretClass, bool) {
 		return secretClass{kind: secret.KindPEMCRL, dest: destLocal}, true
 	case "Gateway||spec.stateStore.url", "Gateway||spec.stateStore.cache.url":
 		return secretClass{kind: secret.KindStateStoreURL, dest: destStateStore}, true
-	case "Policy|auth.upstream-oauth2|spec.config.clientSecret":
+	case "Policy|auth.upstream-oauth2|spec.config.clientSecret",
+		"Policy|auth.upstream-oauth2|spec.config.subjectToken":
 		return secretClass{kind: secret.KindOpaque, dest: destTokenURL}, true
+	case "Policy|auth.jwt-sign|spec.config.signingKey",
+		"Policy|auth.upstream-sigv4|spec.config.secretAccessKey":
+		// A signing key signs on the Node and never leaves it.
+		return secretClass{kind: secret.KindOpaque, dest: destLocal}, true
+	case "Policy|auth.upstream-sigv4|spec.config.sessionToken":
+		return secretClass{kind: secret.KindOpaque, dest: destUpstream}, true
+	case "Policy|auth.upstream-oauth2|spec.config.serviceAccountKey":
+		// The key signs jwt-bearer assertions on the Node; the assertion,
+		// never the key, goes to the tokenUrl.
+		return secretClass{kind: secret.KindServiceAccountKey, dest: destLocal}, true
 	case "Consumer||spec.credentials.apiKeys[].secretRef":
 		return secretClass{kind: secret.KindAPIKey, dest: destLocal}, true
 	case "AIProvider||spec.credentials.apiKey":
@@ -146,12 +163,21 @@ func (u *unit) destination(cls secretClass) string {
 		return hub.DestinationStateStore
 	case destTokenURL:
 		raw := ""
-		if cfg, ok := u.r.Config.(*v1alpha1.AuthUpstreamOAuth2Config); ok && cfg != nil {
-			raw = cfg.TokenURL
+		if cfg, ok := u.r.Config.(*v1alpha1.AuthUpstreamOAuth2Config); ok && cfg != nil && cfg.TokenURL != nil {
+			raw = *cfg.TokenURL
 		} else if n := u.f.node(specPath(diag.Field("config"), diag.Field("tokenUrl"))); n != nil {
 			raw = n.Text
 		}
 		return tokenOrigin(raw)
+	case destUpstream:
+		// The Upstreams whose spec.policies attach the Policy, together
+		// one destination: the same token anywhere else must name the
+		// same set. A Policy no Upstream attaches sends it nowhere.
+		ups := u.ix.upstreamsOf[u.r.Name]
+		if len(ups) == 0 {
+			return hub.DestinationLocal
+		}
+		return hub.DestinationUpstreamPrefix + strings.Join(ups, ",")
 	default:
 		return hub.DestinationLocal
 	}

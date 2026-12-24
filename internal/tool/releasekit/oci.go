@@ -18,11 +18,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
-// The OCI image layout of the image build: `docker buildx build --output
-// type=oci,tar=false` writes it to dist/image/ (step 2 of "Packaging and
-// audit"), with index.json naming one multi-platform image index.
+// The OCI image layout of an image build: `docker buildx build --output
+// type=oci,tar=false` writes each image's to dist/image/<image name>/
+// (step 2 of "Packaging and audit"), with index.json naming one
+// multi-platform image index.
 const (
 	ociIndexType    = "application/vnd.oci.image.index.v1+json"
 	ociManifestType = "application/vnd.oci.image.manifest.v1+json"
@@ -57,12 +59,14 @@ type ociIndexDoc struct {
 	Manifests     []ociDescriptor `json:"manifests"`
 }
 
-// ociManifestDoc is an image manifest.
+// ociManifestDoc is an image manifest, or that of another OCI artifact,
+// such as the chart, which names itself in the annotations.
 type ociManifestDoc struct {
-	SchemaVersion int             `json:"schemaVersion"`
-	MediaType     string          `json:"mediaType"`
-	Config        ociDescriptor   `json:"config"`
-	Layers        []ociDescriptor `json:"layers"`
+	SchemaVersion int               `json:"schemaVersion"`
+	MediaType     string            `json:"mediaType"`
+	Config        ociDescriptor     `json:"config"`
+	Layers        []ociDescriptor   `json:"layers"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
 }
 
 // imageConfig is the part of an image configuration the audit reads.
@@ -197,6 +201,7 @@ type imageEntry struct {
 	Regular  bool
 	Mode     fs.FileMode
 	UID, GID int
+	ModTime  time.Time
 	Data     []byte
 }
 
@@ -286,7 +291,10 @@ func applyLayer(dir string, l ociDescriptor, files map[string]imageEntry, total 
 			}
 			continue
 		}
-		e := imageEntry{Mode: fs.FileMode(h.Mode & 0o7777), UID: h.Uid, GID: h.Gid, Dir: h.Typeflag == tar.TypeDir, Regular: h.Typeflag == tar.TypeReg}
+		e := imageEntry{
+			Mode: fs.FileMode(h.Mode & 0o7777), UID: h.Uid, GID: h.Gid, ModTime: h.ModTime,
+			Dir: h.Typeflag == tar.TypeDir, Regular: h.Typeflag == tar.TypeReg,
+		}
 		if e.Regular {
 			if *total += h.Size; *total > maxImageBytes {
 				return fmt.Errorf("image content exceeds %d bytes", maxImageBytes)

@@ -1,0 +1,1331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Values of the ruralz chart",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "control",
+    "nodes"
+  ],
+  "properties": {
+    "control": {
+      "description": "Ruralz Control.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "replicas",
+        "image",
+        "resources",
+        "persistence",
+        "partition",
+        "config"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Install Ruralz Control.",
+          "type": "boolean"
+        },
+        "replicas": {
+          "description": "Replicas: three voters, or five to survive two failures.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "description": "The image ghcr.io/ravindu-rev/ruralz-control.",
+          "$ref": "#/$defs/image"
+        },
+        "resources": {
+          "$ref": "#/$defs/resources"
+        },
+        "persistence": {
+          "$ref": "#/$defs/persistence"
+        },
+        "partition": {
+          "description": "Only ordinals from this number on take a new version.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "config": {
+          "description": "The process configuration file of ruralz-control.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "keyEncryptionKeyFile"
+          ],
+          "properties": {
+            "git": {
+              "description": "The Git source.",
+              "type": "object",
+              "additionalProperties": false,
+              "dependentRequired": {
+                "branch": [
+                  "url"
+                ],
+                "credentialsFile": [
+                  "url"
+                ],
+                "knownHostsFile": [
+                  "url"
+                ],
+                "caFile": [
+                  "url"
+                ],
+                "bundles": [
+                  "url"
+                ]
+              },
+              "if": {
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "knownHostsFile": false
+                }
+              },
+              "else": {
+                "if": {
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "pattern": "^([Ss][Ss][Hh]://|[^/]*[^/:]:/?[^/])"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "credentialsFile",
+                    "knownHostsFile"
+                  ],
+                  "properties": {
+                    "caFile": false
+                  }
+                }
+              },
+              "properties": {
+                "url": {
+                  "description": "Repository that holds control/ and the default Bundle in bundle/.",
+                  "$ref": "#/$defs/gitUrl"
+                },
+                "branch": {
+                  "description": "Its tracked branch, main by default.",
+                  "$ref": "#/$defs/gitBranch"
+                },
+                "credentialsFile": {
+                  "description": "SSH key or token file.",
+                  "$ref": "#/$defs/path"
+                },
+                "knownHostsFile": {
+                  "description": "Host keys of an SSH server, in the known_hosts format.",
+                  "$ref": "#/$defs/path"
+                },
+                "caFile": {
+                  "description": "PEM certificates that verify an HTTPS server, in place of the system roots.",
+                  "$ref": "#/$defs/path"
+                },
+                "bundles": {
+                  "description": "Bundles of other directories or repositories.",
+                  "type": "array",
+                  "items": {
+                    "description": "One Bundle.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "url",
+                      "environments"
+                    ],
+                    "if": {
+                      "required": [
+                        "url"
+                      ],
+                      "properties": {
+                        "url": {
+                          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "knownHostsFile": false
+                      }
+                    },
+                    "else": {
+                      "if": {
+                        "required": [
+                          "url"
+                        ],
+                        "properties": {
+                          "url": {
+                            "pattern": "^([Ss][Ss][Hh]://|[^/]*[^/:]:/?[^/])"
+                          }
+                        }
+                      },
+                      "then": {
+                        "required": [
+                          "credentialsFile",
+                          "knownHostsFile"
+                        ],
+                        "properties": {
+                          "caFile": false
+                        }
+                      }
+                    },
+                    "properties": {
+                      "url": {
+                        "description": "Repository.",
+                        "$ref": "#/$defs/gitUrl"
+                      },
+                      "branch": {
+                        "description": "Its tracked branch, main by default.",
+                        "$ref": "#/$defs/gitBranch"
+                      },
+                      "directory": {
+                        "description": "Directory of the Bundle in the repository, bundle by default and . for the root.",
+                        "type": "string",
+                        "not": {
+                          "pattern": "^/|\\\\|//|/$|(^|/)\\.\\.(/|$)|(^|/)\\./|/\\.$|(^|/)\\.git(/|$)"
+                        }
+                      },
+                      "credentialsFile": {
+                        "description": "SSH key or token file.",
+                        "$ref": "#/$defs/path"
+                      },
+                      "knownHostsFile": {
+                        "description": "Host keys of an SSH server, in the known_hosts format.",
+                        "$ref": "#/$defs/path"
+                      },
+                      "caFile": {
+                        "description": "PEM certificates that verify an HTTPS server, in place of the system roots.",
+                        "$ref": "#/$defs/path"
+                      },
+                      "environments": {
+                        "description": "The Environments it is for.",
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/name"
+                        },
+                        "minItems": 1
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "webhooks": {
+              "description": "HMAC secrets of the forges' webhooks.",
+              "type": "array",
+              "items": {
+                "description": "One forge.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source",
+                  "secretFile"
+                ],
+                "properties": {
+                  "source": {
+                    "description": "git.url or a git.bundles[].url.",
+                    "$ref": "#/$defs/gitUrl"
+                  },
+                  "secretFile": {
+                    "description": "The HMAC secret.",
+                    "$ref": "#/$defs/path"
+                  }
+                }
+              }
+            },
+            "registries": {
+              "description": "Registries Plugin checks and the pull relay may dial.",
+              "type": "array",
+              "items": {
+                "description": "One registry.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "host"
+                ],
+                "properties": {
+                  "host": {
+                    "description": "Its host.",
+                    "type": "string",
+                    "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?$"
+                  },
+                  "credentialsFile": {
+                    "description": "Its credentials.",
+                    "$ref": "#/$defs/path"
+                  },
+                  "redirectHosts": {
+                    "description": "The hosts it may redirect a download to, such as its blob store.",
+                    "type": "array",
+                    "items": {
+                      "description": "One host.",
+                      "type": "string",
+                      "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?$"
+                    }
+                  }
+                }
+              }
+            },
+            "pluginTrustPolicy": {
+              "description": "The Control-mode Plugin trust policy, which the next root-signed anchor set carries to the Nodes.",
+              "type": "object",
+              "additionalProperties": false,
+              "if": {
+                "required": [
+                  "identities"
+                ],
+                "properties": {
+                  "identities": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "trustedRoot"
+                ]
+              },
+              "properties": {
+                "mode": {
+                  "description": "What becomes of an artifact no trusted signature covers; enforce by default.",
+                  "enum": [
+                    "enforce",
+                    "warn",
+                    "off"
+                  ]
+                },
+                "trustedRoot": {
+                  "description": "The Sigstore trusted root, its JSON object.",
+                  "type": "object"
+                },
+                "identities": {
+                  "description": "The keyless identities to trust.",
+                  "type": "array",
+                  "items": {
+                    "description": "An issuer and a subject, each as a text or as a pattern.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "allOf": [
+                      {
+                        "oneOf": [
+                          {
+                            "required": [
+                              "issuer"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "issuerPattern"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "oneOf": [
+                          {
+                            "required": [
+                              "subject"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "subjectPattern"
+                            ]
+                          }
+                        ]
+                      }
+                    ],
+                    "properties": {
+                      "issuer": {
+                        "description": "The issuer of the certificate's identity.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "issuerPattern": {
+                        "description": "A regular expression for the whole issuer.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "subject": {
+                        "description": "The certificate's subject.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "subjectPattern": {
+                        "description": "A regular expression for the whole subject.",
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                },
+                "keys": {
+                  "description": "The public keys to trust.",
+                  "type": "array",
+                  "items": {
+                    "description": "One key, PEM.",
+                    "type": "string",
+                    "pattern": "-----BEGIN PUBLIC KEY-----"
+                  }
+                }
+              }
+            },
+            "crd": {
+              "description": "The CRD source.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "bindings": {
+                  "description": "Namespaces bound to Environments.",
+                  "type": "array",
+                  "items": {
+                    "description": "One binding.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "namespace",
+                      "environment"
+                    ],
+                    "properties": {
+                      "namespace": {
+                        "description": "The namespace whose objects form the Bundle.",
+                        "$ref": "#/$defs/name"
+                      },
+                      "environment": {
+                        "description": "The Environment they are for.",
+                        "$ref": "#/$defs/name"
+                      }
+                    }
+                  }
+                },
+                "controlKinds": {
+                  "description": "Also read Environment and Cluster objects.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "sources": {
+              "description": "Rules of the sources.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "allowUngated": {
+                  "description": "Environments whose requireApproval still admits ruralz bundle push.",
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/name"
+                  }
+                }
+              }
+            },
+            "enrollment": {
+              "description": "Enrollment of Nodes.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "nodeCap": {
+                  "description": "Nodes with a valid certificate a Cluster may hold, 10,000 by default.",
+                  "$ref": "#/$defs/perCluster"
+                },
+                "mintingQuota": {
+                  "description": "Enrollment tokens that may be minted for a Cluster within an hour, 1,000 by default.",
+                  "$ref": "#/$defs/perCluster"
+                },
+                "serviceAccounts": {
+                  "description": "Kubernetes service accounts whose projected tokens enroll Nodes.",
+                  "type": "array",
+                  "items": {
+                    "description": "One issuer and its subjects.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "cluster",
+                      "issuer",
+                      "audience",
+                      "subjects"
+                    ],
+                    "properties": {
+                      "cluster": {
+                        "description": "The Cluster they enroll into.",
+                        "$ref": "#/$defs/name"
+                      },
+                      "issuer": {
+                        "description": "The OIDC issuer URL of the Kubernetes cluster.",
+                        "type": "string",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]://(\\[[^\\]/?#@\\s\\x00-\\x1f\\x7f]+\\]|[^\\[/?#@:\\s\\x00-\\x1f\\x7f]+)(:(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?(/[^?#\\s\\x00-\\x1f\\x7f]*)?$"
+                      },
+                      "audience": {
+                        "description": "The tokens' audience; the Nodes of this chart use ruralz-control.",
+                        "type": "string",
+                        "pattern": "^\\S(.*\\S)?$"
+                      },
+                      "subjects": {
+                        "description": "Service accounts as NAMESPACE/NAME; the Nodes of this chart use NAMESPACE/<release>-nodes.",
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+                        }
+                      },
+                      "caFile": {
+                        "description": "CA bundle of the issuer; the system roots when unset.",
+                        "$ref": "#/$defs/path"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "controlStore": {
+              "description": "The Control Store.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "driver": {
+                  "description": "Its driver.",
+                  "type": "string",
+                  "enum": [
+                    "raft"
+                  ]
+                },
+                "postgres": {
+                  "description": "Settings of the postgres driver, which no release serves yet.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "urlFile": {
+                      "description": "Connection URL.",
+                      "$ref": "#/$defs/path"
+                    }
+                  }
+                },
+                "finalizeAfter": {
+                  "description": "How long the finalize conditions must hold before the leader finalizes an upgrade, such as 24h.",
+                  "type": "string",
+                  "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"
+                }
+              }
+            },
+            "api": {
+              "description": "Port 8090; without a certificate the server CA issues it.",
+              "type": "object",
+              "additionalProperties": false,
+              "dependentRequired": {
+                "tlsCertFile": [
+                  "tlsKeyFile"
+                ],
+                "tlsKeyFile": [
+                  "tlsCertFile"
+                ]
+              },
+              "properties": {
+                "tlsCertFile": {
+                  "description": "Certificate chain, PEM.",
+                  "$ref": "#/$defs/path"
+                },
+                "tlsKeyFile": {
+                  "description": "Its key, PEM.",
+                  "$ref": "#/$defs/path"
+                }
+              }
+            },
+            "telemetry": {
+              "description": "Telemetry export.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "otlp": {
+                  "description": "Traces, metrics and logs over TLS.",
+                  "$ref": "#/$defs/otlp"
+                }
+              }
+            },
+            "audit": {
+              "description": "The audit log.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "retentionDays": {
+                  "description": "Days an entry is kept.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "otlp": {
+                  "description": "The audit sink; telemetry.otlp when unset.",
+                  "$ref": "#/$defs/otlp"
+                }
+              }
+            },
+            "bootstrap": {
+              "description": "The first serve.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "adminCredentialFile": {
+                  "description": "The chart sets it to the credential it generates.",
+                  "$ref": "#/$defs/path"
+                },
+                "restoreHold": {
+                  "description": "Start the deployment in the restore hold.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "keyEncryptionKeyFile": {
+              "description": "The key-encryption key: 32 random bytes, the same on every replica.",
+              "$ref": "#/$defs/path"
+            },
+            "previousKeyEncryptionKeyFile": {
+              "description": "The key it replaces.",
+              "$ref": "#/$defs/path"
+            },
+            "trust": {
+              "description": "The trust root.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "rootKeyFile": {
+                  "description": "The offline trust root's public key, PEM.",
+                  "$ref": "#/$defs/path"
+                }
+              }
+            },
+            "signer": {
+              "description": "The holder of the online signing key.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "driver": {
+                  "description": "local keeps it in the Control Store.",
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "vault-transit",
+                    "aws-kms",
+                    "gcp-kms",
+                    "azure-key-vault"
+                  ]
+                },
+                "vaultTransit": {
+                  "description": "The vault-transit driver.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "address": {
+                      "description": "Vault's https address.",
+                      "type": "string",
+                      "pattern": "^https://"
+                    },
+                    "keyName": {
+                      "description": "The key's name.",
+                      "type": "string"
+                    },
+                    "tokenFile": {
+                      "description": "Vault token.",
+                      "$ref": "#/$defs/path"
+                    },
+                    "mount": {
+                      "description": "Mount of the transit engine; transit when unset.",
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "description": "Vault namespace.",
+                      "type": "string"
+                    },
+                    "caFile": {
+                      "description": "CA bundle of Vault; the system roots when unset.",
+                      "$ref": "#/$defs/path"
+                    }
+                  }
+                },
+                "awsKms": {
+                  "description": "The aws-kms driver.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "keyId": {
+                      "description": "The key's ID or ARN.",
+                      "type": "string"
+                    },
+                    "region": {
+                      "description": "Its region.",
+                      "type": "string"
+                    }
+                  }
+                },
+                "gcpKms": {
+                  "description": "The gcp-kms driver.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "keyVersion": {
+                      "description": "Resource name of the key version.",
+                      "type": "string"
+                    },
+                    "credentialsFile": {
+                      "description": "Service account key; Application Default Credentials when unset.",
+                      "$ref": "#/$defs/path"
+                    }
+                  }
+                },
+                "azureKeyVault": {
+                  "description": "The azure-key-vault driver.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "vaultUrl": {
+                      "description": "The vault's https URL.",
+                      "type": "string",
+                      "pattern": "^https://"
+                    },
+                    "keyName": {
+                      "description": "The key's name.",
+                      "type": "string"
+                    },
+                    "keyVersion": {
+                      "description": "Its version; the newest when unset.",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "backup": {
+              "description": "Backups.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "recipientFiles": {
+                  "description": "Public keys every backup is encrypted to, PEM.",
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/path"
+                  }
+                }
+              }
+            },
+            "metrics": {
+              "description": "The metrics store of external Rollout gates.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "prometheus": {
+                  "description": "A Prometheus API.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "dependentRequired": {
+                    "caFile": [
+                      "url"
+                    ],
+                    "tokenFile": [
+                      "url"
+                    ]
+                  },
+                  "if": {
+                    "required": [
+                      "url"
+                    ],
+                    "properties": {
+                      "url": {
+                        "pattern": "^[Hh][Tt][Tt][Pp]://"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "caFile": false
+                    }
+                  },
+                  "properties": {
+                    "url": {
+                      "description": "Its URL.",
+                      "type": "string",
+                      "pattern": "^([Hh][Tt][Tt][Pp][Ss]://(\\[[^\\]/?#@\\s\\x00-\\x1f\\x7f]+\\]|[^\\[/?#@:\\s\\x00-\\x1f\\x7f]+)(:(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?|[Hh][Tt][Tt][Pp]://([Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\\.[0-9.]+|\\[[0:]*:0*1\\])(:(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?)(/[^?#\\s\\x00-\\x1f\\x7f]*)?$"
+                    },
+                    "caFile": {
+                      "description": "Its CA bundle; the system roots when unset.",
+                      "$ref": "#/$defs/path"
+                    },
+                    "tokenFile": {
+                      "description": "Bearer token.",
+                      "$ref": "#/$defs/path"
+                    }
+                  }
+                }
+              }
+            },
+            "ca": {
+              "description": "CAs the first replica loads instead of generating them.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "node": {
+                  "description": "The CA of Node certificates.",
+                  "$ref": "#/$defs/caFiles"
+                },
+                "server": {
+                  "description": "The CA of the 8090 and 8091 certificates.",
+                  "$ref": "#/$defs/caFiles"
+                },
+                "peer": {
+                  "description": "The CA of the replicas' 8092 certificates.",
+                  "$ref": "#/$defs/caFiles"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "nodes": {
+      "description": "Ruralz Gateway Nodes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "config",
+        "image",
+        "resources",
+        "persistence",
+        "autoscaling"
+      ],
+      "properties": {
+        "config": {
+          "description": "RURALZ_CONFIG: ruralz-control://HOST:PORT, oci://REFERENCE or the absolute path of a Bundle; empty is this release's Ruralz Control.",
+          "type": "string",
+          "pattern": "^(|ruralz-control://[^/@?#]+:[0-9]+|oci://.+|/.+)$"
+        },
+        "image": {
+          "description": "The image ghcr.io/ravindu-rev/ruralzd.",
+          "$ref": "#/$defs/image"
+        },
+        "resources": {
+          "$ref": "#/$defs/resources"
+        },
+        "persistence": {
+          "$ref": "#/$defs/persistence"
+        },
+        "autoscaling": {
+          "description": "The HorizontalPodAutoscaler.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "minReplicas",
+            "maxReplicas",
+            "metrics"
+          ],
+          "properties": {
+            "minReplicas": {
+              "description": "Fewest Nodes.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxReplicas": {
+              "description": "Most Nodes.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "metrics": {
+              "description": "autoscaling/v2 MetricSpecs.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/metricSpec"
+              }
+            },
+            "behavior": {
+              "description": "An autoscaling/v2 HorizontalPodAutoscalerBehavior.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "scaleUp": {
+                  "$ref": "#/$defs/scalingRules"
+                },
+                "scaleDown": {
+                  "description": "At most one zone's share every five minutes when unset.",
+                  "$ref": "#/$defs/scalingRules"
+                }
+              }
+            }
+          }
+        },
+        "rbac": {
+          "description": "What the Nodes may read of the Kubernetes API.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "discoveryNamespaces": {
+              "description": "Namespaces whose EndpointSlices they watch.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/name"
+              }
+            },
+            "secretNames": {
+              "description": "Secrets of the release's namespace provider: kubernetes references read.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$",
+                "maxLength": 253
+              }
+            }
+          }
+        }
+      }
+    },
+    "global": {
+      "description": "Helm's own key, which a parent chart passes on; the chart reads nothing from it.",
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "caFiles": {
+      "description": "A CA the first replica loads instead of generating it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "certFile",
+        "keyFile"
+      ],
+      "properties": {
+        "certFile": {
+          "description": "The CA certificate, PEM.",
+          "$ref": "#/$defs/path"
+        },
+        "keyFile": {
+          "description": "Its ECDSA P-256 key, PEM.",
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "gitBranch": {
+      "description": "A branch, main by default.",
+      "type": "string",
+      "not": {
+        "pattern": "^-|^/|/$|//|\\.$|^@$|\\.\\.|@\\{|[ ~^:?*\\[\\\\\\x00-\\x1f\\x7f]|(^|/)\\.|\\.lock(/|$)"
+      }
+    },
+    "gitUrl": {
+      "description": "A repository without a password: https://HOST[:PORT]/PATH, ssh://[USER@]HOST[:PORT]/PATH or [USER@]HOST:PATH.",
+      "type": "string",
+      "pattern": "^(([Hh][Tt][Tt][Pp][Ss]://|[Ss][Ss][Hh]://([A-Za-z0-9_][A-Za-z0-9._-]*@)?)([A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?|\\[[^\\]/?#'\\s\\x00-\\x1f\\x7f]+\\])(:(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?/+[^/?#'\\s\\x00-\\x1f\\x7f][^?#'\\s\\x00-\\x1f\\x7f]*|([A-Za-z0-9_][A-Za-z0-9._-]*@)?([A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?|\\[[^\\]/?#'\\s\\x00-\\x1f\\x7f]+\\]):(/[^/'\\s\\x00-\\x1f\\x7f]|[^/'\\s\\x00-\\x1f\\x7f-])[^'\\s\\x00-\\x1f\\x7f]*)$",
+      "not": {
+        "pattern": "[:/]\\.\\.(/|$)"
+      }
+    },
+    "image": {
+      "description": "The image.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "description": "Tag, with or without a digest: TAG or TAG@sha256:<64 hex>; empty is the chart's appVersion.",
+          "type": "string",
+          "pattern": "^([A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?)?$"
+        }
+      }
+    },
+    "labelSelector": {
+      "description": "A meta/v1 LabelSelector.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "matchExpressions": {
+          "description": "Label requirements.",
+          "type": "array",
+          "items": {
+            "description": "One requirement.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "operator"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "operator": {
+                "enum": [
+                  "In",
+                  "NotIn",
+                  "Exists",
+                  "DoesNotExist"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "metricIdentifier": {
+      "description": "An autoscaling/v2 MetricIdentifier.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "$ref": "#/$defs/labelSelector"
+        }
+      }
+    },
+    "metricSpec": {
+      "description": "An autoscaling/v2 MetricSpec.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "Resource",
+            "ContainerResource",
+            "Pods",
+            "Object",
+            "External"
+          ]
+        },
+        "resource": {
+          "description": "A resource of the pods.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "target"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "target": {
+              "$ref": "#/$defs/metricTarget"
+            }
+          }
+        },
+        "containerResource": {
+          "description": "A resource of one container of the pods.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "container",
+            "target"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "container": {
+              "type": "string",
+              "minLength": 1
+            },
+            "target": {
+              "$ref": "#/$defs/metricTarget"
+            }
+          }
+        },
+        "pods": {
+          "description": "A metric of each pod.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "metric",
+            "target"
+          ],
+          "properties": {
+            "metric": {
+              "$ref": "#/$defs/metricIdentifier"
+            },
+            "target": {
+              "$ref": "#/$defs/metricTarget"
+            }
+          }
+        },
+        "object": {
+          "description": "A metric of one object.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "describedObject",
+            "metric",
+            "target"
+          ],
+          "properties": {
+            "describedObject": {
+              "description": "The object.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "name"
+              ],
+              "properties": {
+                "apiVersion": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "metric": {
+              "$ref": "#/$defs/metricIdentifier"
+            },
+            "target": {
+              "$ref": "#/$defs/metricTarget"
+            }
+          }
+        },
+        "external": {
+          "description": "A metric from outside the cluster.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "metric",
+            "target"
+          ],
+          "properties": {
+            "metric": {
+              "$ref": "#/$defs/metricIdentifier"
+            },
+            "target": {
+              "$ref": "#/$defs/metricTarget"
+            }
+          }
+        }
+      }
+    },
+    "metricTarget": {
+      "description": "An autoscaling/v2 MetricTarget.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "Utilization",
+            "Value",
+            "AverageValue"
+          ]
+        },
+        "value": {
+          "$ref": "#/$defs/quantity"
+        },
+        "averageValue": {
+          "$ref": "#/$defs/quantity"
+        },
+        "averageUtilization": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "maxLength": 63
+    },
+    "otlp": {
+      "description": "An OTLP endpoint over TLS.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {
+          "description": "https endpoint.",
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "caFile": {
+          "description": "CA bundle of the endpoint; the system roots when unset.",
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^/"
+    },
+    "perCluster": {
+      "description": "A limit every Cluster gets, or a mapping of default and clusters.",
+      "type": [
+        "integer",
+        "object"
+      ],
+      "minimum": 1,
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "description": "The limit of each Cluster that clusters does not name.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "clusters": {
+          "description": "Limits by Cluster name.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "persistence": {
+      "description": "The volume of each pod.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "size"
+      ],
+      "properties": {
+        "size": {
+          "description": "Size, such as 20Gi; it cannot change after the install.",
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$"
+        }
+      }
+    },
+    "quantity": {
+      "description": "A Kubernetes quantity.",
+      "type": [
+        "string",
+        "number"
+      ],
+      "minimum": 0,
+      "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$"
+    },
+    "resources": {
+      "description": "Requests and limits of the container.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "limits"
+      ],
+      "properties": {
+        "requests": {
+          "description": "Requested resources by name.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/quantity"
+          }
+        },
+        "limits": {
+          "description": "Resource limits by name; GOMEMLIMIT is 90% of memory.",
+          "type": "object",
+          "required": [
+            "memory"
+          ],
+          "properties": {
+            "memory": {
+              "description": "Memory limit, such as 4Gi.",
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?(k|M|G|T|Ki|Mi|Gi|Ti)?$"
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/quantity"
+          }
+        }
+      }
+    },
+    "scalingRules": {
+      "description": "An autoscaling/v2 HPAScalingRules.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stabilizationWindowSeconds": {
+          "description": "Seconds of past recommendations considered.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "selectPolicy": {
+          "enum": [
+            "Max",
+            "Min",
+            "Disabled"
+          ]
+        },
+        "tolerance": {
+          "description": "Deviation from the target that causes no scaling.",
+          "$ref": "#/$defs/quantity"
+        },
+        "policies": {
+          "description": "Bounds of a step.",
+          "type": "array",
+          "items": {
+            "description": "One bound.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "value",
+              "periodSeconds"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "Pods",
+                  "Percent"
+                ]
+              },
+              "value": {
+                "description": "Pods or percent.",
+                "type": "integer",
+                "minimum": 1
+              },
+              "periodSeconds": {
+                "description": "The period it holds for.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1800
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

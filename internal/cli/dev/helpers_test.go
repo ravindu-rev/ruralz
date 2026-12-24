@@ -107,10 +107,11 @@ func execute(t *testing.T, o Options, environ []string, args ...string) result {
 	return result{code: code, stdout: inv.stdout.String(), stderr: inv.stderr.String()}
 }
 
-// want fails unless r has the exit code, standard output and standard
-// error given.
-func (r result) want(t *testing.T, what string, code int, stdout, stderr string) {
+// noResult fails unless r ended without a result, with the standard output
+// and standard error given.
+func (r result) noResult(t *testing.T, what, stdout, stderr string) {
 	t.Helper()
+	const code = command.ExitNoResult
 	if r.code != code || r.stdout != stdout || r.stderr != stderr {
 		t.Errorf("%s = exit %d\n--- stdout ---\n%s\n--- stderr ---\n%s\nwant exit %d\n--- stdout ---\n%s\n--- stderr ---\n%s",
 			what, r.code, r.stdout, r.stderr, code, stdout, stderr)

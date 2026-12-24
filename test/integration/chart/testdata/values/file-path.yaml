@@ -1,0 +1,9 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# File mode: Nodes that serve the rendered Bundle of the Secret
+# <release>-nodes-files.
+control:
+  enabled: false
+nodes:
+  config: /etc/ruralzd/files/bundle.yaml

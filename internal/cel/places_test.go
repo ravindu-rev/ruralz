@@ -18,10 +18,12 @@ import (
 func schemaPlace() map[string]expr.PlaceID {
 	return map[string]expr.PlaceID{
 		"RouteMatch.when":                      expr.PlaceRouteMatchWhen,
+		"RouteRedirect.locationExpression":     expr.PlaceRedirectLocation,
 		"PolicySpec.when":                      expr.PlacePolicyWhen,
 		"CompositionStep.pathExpression":       expr.PlaceStepPathExpression,
 		"CompositionStep.when":                 expr.PlaceStepWhen,
 		"AuthzCELConfig.rule":                  expr.PlaceAuthzCELRule,
+		"AuthJWTSignConfig.claims":             expr.PlaceJWTSignClaims,
 		"RateLimitConfig.key":                  expr.PlaceRateLimitKey,
 		"RateLimitConfig.cost":                 expr.PlaceRateLimitCost,
 		"RateLimit.when":                       expr.PlaceRateLimitWhen,
@@ -93,7 +95,7 @@ func resultName(r expr.Result) string {
 
 // TestPlacesMatchSchemaAnnotations maps every x-ruralz-cel field of both
 // schema views to exactly one place with the same result and variables,
-// and every place to exactly one field.
+// and every place but expr.PlaceValidationRule to exactly one field.
 func TestPlacesMatchSchemaAnnotations(t *testing.T) {
 	views := map[string][]byte{"authoring": schema.AuthoringV1alpha1(), "rendered": schema.RenderedV1alpha1()}
 	mapping := schemaPlace()
@@ -126,7 +128,10 @@ func TestPlacesMatchSchemaAnnotations(t *testing.T) {
 				}
 			}
 			for _, p := range expr.Places() {
-				if _, ok := seen[p.ID]; !ok {
+				// The x-ruralz-validations rule is CEL inside a schema a
+				// Bundle authors, a Plugin configSchema, not a field of
+				// the Ruralz schema.
+				if _, ok := seen[p.ID]; !ok && p.ID != expr.PlaceValidationRule {
 					t.Errorf("place %s has no x-ruralz-cel field in the %s view", p.ID, name)
 				}
 			}

@@ -110,9 +110,11 @@
 //
 // # Online stage
 //
-// Online follows the digest and never changes it. Fetching Plugin
-// artifacts is Planned (M2), so in M1 it fails each Plugin with
-// RZ-CFG-028 and passes a Bundle without Plugins.
+// Online follows the digest and never changes it. It fetches every Plugin
+// artifact through Options.PluginArtifacts and checks it with
+// Options.Plugins as a Node activates it, rz_configure included, and
+// fetches and compiles the policy artifacts of authz.opa and authz.cedar
+// Policies; a run without the fetches fails each Plugin with RZ-CFG-028.
 //
 // # Rendered Bundle
 //

@@ -292,11 +292,11 @@ func diffOutputs(t *testing.T, s *suite, e *corpus.Entry, n int) map[string][]by
 			if res.Validated == nil {
 				t.Fatalf("%s/ rendered for %s has no Revision:\n%s", side, r, texts(res.Diagnostics))
 			}
-			exp.Digests[side+"/"+r] = res.Validated.Revision.Digest.String()
-			sides[side] = res
-			if r == noEnv {
-				checkNodeDigest(t, s, bundle, res)
+			o := s.agreeAll(t, renderRun(bundle, envFile, r))
+			if exp.Digests[side+"/"+r] = res.Validated.Revision.Digest.String(); o.digest != exp.Digests[side+"/"+r] {
+				t.Errorf("ruralz renders %s/ for %s to digest %q, its pipeline to %q", side, r, o.digest, exp.Digests[side+"/"+r])
 			}
+			sides[side] = res
 		}
 		addDiff(t, s, sides[corpus.FromDir], r, sides[corpus.ToDir], r, toLocation(goldenName(e)), out)
 	}
@@ -308,21 +308,8 @@ func diffOutputs(t *testing.T, s *suite, e *corpus.Entry, n int) map[string][]by
 	return out
 }
 
-// checkNodeDigest checks that the Node's file-mode load of bundle reaches
-// the digest of the CLI's render without --env.
-func checkNodeDigest(t *testing.T, s *suite, bundle string, cli *pipeline.Result) {
-	t.Helper()
-	o, err := nodePath{s}.validate(t.Context(), run{bundle: bundle})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := cli.Validated.Revision.Digest.String(); o.digest != want {
-		t.Errorf("ruralzd loads %s to digest %q, ruralz renders %s", bundle, o.digest, want)
-	}
-}
-
 // checkTwin checks a JSON twin: every render reaches its Bundle's digest
-// and canonical bytes.
+// and canonical bytes, on every path.
 func checkTwin(t *testing.T, s *suite, twin, envFile string, renders []string, out map[string][]byte, exp expectedDoc) {
 	t.Helper()
 	for _, r := range renders {
@@ -334,6 +321,9 @@ func checkTwin(t *testing.T, s *suite, twin, envFile string, renders []string, o
 		if got != exp.Digests[r] {
 			t.Errorf("the JSON twin rendered for %s has digest %q, its Bundle %q\n%s", r, got, exp.Digests[r], texts(res.Diagnostics))
 			continue
+		}
+		if o := s.agreeAll(t, renderRun(twin, envFile, r)); o.digest != got {
+			t.Errorf("ruralz renders the JSON twin for %s to digest %q, its pipeline to %q", r, o.digest, got)
 		}
 		if res.Validated != nil && !bytes.Equal(res.Validated.Revision.Content, out[outCanonical+"/"+r+".json"]) {
 			t.Errorf("the JSON twin rendered for %s has other canonical bytes than its Bundle", r)
@@ -355,16 +345,9 @@ func checkPaths(t *testing.T, s *suite, bundle, envFile string, renders []string
 			if r != noEnv && p.binary() == binaryNode {
 				continue
 			}
-			o, err := p.validate(t.Context(), renderRun(bundle, envFile, r))
-			if err != nil {
-				t.Fatalf("%s: render %s: %v", p.binary(), r, err)
-			}
-			if !bytes.Equal(o.text, out[outDiagnostics+"/"+r+".txt"]) || !bytes.Equal(o.json, out[outDiagnostics+"/"+r+".json"]) {
-				t.Errorf("%s: render %s reports\n%s\nruralz reports\n%s", p.binary(), r, o.text, out[outDiagnostics+"/"+r+".txt"])
-			}
-			if o.digest != exp.Digests[r] {
-				t.Errorf("%s: render %s has digest %q, want %q", p.binary(), r, o.digest, exp.Digests[r])
-			}
+			s.agree(t, p, renderRun(bundle, envFile, r), outcome{
+				text: out[outDiagnostics+"/"+r+".txt"], json: out[outDiagnostics+"/"+r+".json"], digest: exp.Digests[r],
+			})
 		}
 		for _, r := range renders {
 			yaml, ok := out[outRendered+"/"+r+".yaml"]
@@ -375,12 +358,12 @@ func checkPaths(t *testing.T, s *suite, bundle, envFile string, renders []string
 			if err := os.WriteFile(file, yaml, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			o, err := p.validate(t.Context(), run{bundle: file})
+			o, err := p.validate(t.Context(), run{bundle: file, digest: exp.Digests[r]})
 			if err != nil {
-				t.Fatalf("%s: the rendered Bundle of %s: %v", p.binary(), r, err)
+				t.Fatalf("%s: the rendered Bundle of %s: %v", nameOf(p), r, err)
 			}
-			if o.digest != exp.Digests[r] {
-				t.Errorf("%s: the rendered Bundle of %s loads to digest %q, want %q\n%s", p.binary(), r, o.digest, exp.Digests[r], o.text)
+			if !o.renders(exp.Digests[r]) {
+				t.Errorf("%s: the rendered Bundle of %s loads to digest %q, want %q\n%s", nameOf(p), r, o.digest, exp.Digests[r], o.text)
 			}
 		}
 	}

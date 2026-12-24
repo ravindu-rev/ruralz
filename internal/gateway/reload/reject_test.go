@@ -32,7 +32,7 @@ import (
 
 func TestRejectedRevisionKeepsServing(t *testing.T) {
 	r := newRig(t)
-	r.comp.script(rev("B").Digest, findings(finding("RZ-CFG-040", 3, "kind Plugin is not served by this release")))
+	r.comp.script(rev("B").Digest, findings(finding("RZ-CFG-040", 3, "kind AIModel is not served by this release")))
 	r.start()
 	r.booted()
 	r.l.Offer(load(result("B")))
@@ -49,7 +49,7 @@ func TestRejectedRevisionKeepsServing(t *testing.T) {
 	if rec.level != 4 || rec.attrs["code"] != "RZ-CFG-040" || rec.attrs["diagnostics"] != int64(1) || rec.attrs["revision"] != rev("B").Digest.Short() {
 		t.Errorf("record %+v", rec)
 	}
-	if f, ok := rec.attrs["findings"].(diag.List); !ok || len(f) != 1 || string(f[0].AppendText(nil)) != "ruralz.yaml:3:1 error RZ-CFG-040: kind Plugin is not served by this release" {
+	if f, ok := rec.attrs["findings"].(diag.List); !ok || len(f) != 1 || string(f[0].AppendText(nil)) != "ruralz.yaml:3:1 error RZ-CFG-040: kind AIModel is not served by this release" {
 		t.Errorf("findings %#v", rec.attrs["findings"])
 	}
 	lr := r.l.Snapshots().LastRejected
@@ -255,7 +255,7 @@ func TestRejectionRecordsReadBack(t *testing.T) {
 // the step's first error's and its warnings make it no more transient.
 func TestRejectionAfterDigestKeepsWarnings(t *testing.T) {
 	r := newRig(t)
-	served := finding("RZ-CFG-040", 3, "kind Plugin is not served by this release")
+	served := finding("RZ-CFG-040", 3, "kind AIModel is not served by this release")
 	r.comp.script(rev("B").Digest, findings(served))
 	r.start()
 	r.booted()
@@ -512,10 +512,11 @@ func TestCompileDeadline(t *testing.T) {
 		t.Fatal("rejected before the deadline")
 	}
 	r.clk.Advance(time.Millisecond)
-	waitFor(t, "the deadline rejection", func() bool { return r.metrics.rejections("RZ-CFG-044") == 1 })
+	// The record follows the count.
+	waitFor(t, "the deadline rejection", func() bool { return len(r.logs.find("revision rejected")) != 0 })
 	recs := r.logs.find("revision rejected")
-	if len(recs) != 1 || recs[0].attrs["retry_in"] == nil {
-		t.Fatalf("records %+v, want a retried rejection", recs)
+	if n := r.metrics.rejections("RZ-CFG-044"); n != 1 || len(recs) != 1 || recs[0].attrs["retry_in"] == nil {
+		t.Fatalf("%d rejections, records %+v, want one that is retried", n, recs)
 	}
 	r.armed(RetryMin)
 	r.clk.Advance(RetryMin)
@@ -600,4 +601,60 @@ func TestPrepareErrorWithoutCodeIsAFault(t *testing.T) {
 	r.parts[0].set(func(p *fakePart) { p.prepareErr = errors.New("unexpected") })
 	r.l.Offer(load(result("B")))
 	waitFor(t, "the fault", func() bool { return r.metrics.rejections("RZ-CFG-045") == 1 })
+}
+
+// TestPassingFindingsAreRetried checks that a compile whose every finding
+// is transient for a reason its code does not tell, as a Plugin artifact
+// whose registry did not answer, is retried with backoff.
+func TestPassingFindingsAreRetried(t *testing.T) {
+	r := newRig(t)
+	r.comp.script(rev("B").Digest, func(context.Context, compile.Input) (Compiled, diag.List, error) {
+		return nil, diag.List{finding("RZ-CFG-028", 7, "Plugin \"filter\": the artifact is unavailable")}, compile.ErrTransient
+	}, func(_ context.Context, in compile.Input) (Compiled, diag.List, error) {
+		return r.comp.make(in), nil, nil
+	})
+	r.start()
+	r.booted()
+	r.l.Offer(load(result("B")))
+	waitFor(t, "the rejection", func() bool { return r.metrics.rejections("RZ-CFG-028") == 1 })
+	r.idle()
+	r.armed(RetryMin)
+	r.clk.Advance(RetryMin)
+	r.waitActive("B")
+}
+
+// TestUnavailableArtifactIsRetried checks that a compile refused only for
+// policy artifacts whose registry did not answer is retried with backoff,
+// while the same RZ-CFG-054 for a deterministic failure is not.
+func TestUnavailableArtifactIsRetried(t *testing.T) {
+	r := newRig(t)
+	unavailable := finding("RZ-CFG-054", 7, "policy artifact registry.example/p@sha256:... is unavailable: connection refused")
+	r.comp.script(rev("B").Digest, func(context.Context, compile.Input) (Compiled, diag.List, error) {
+		return nil, diag.List{unavailable}, compile.ErrArtifactsUnavailable
+	}, func(_ context.Context, in compile.Input) (Compiled, diag.List, error) {
+		return r.comp.make(in), nil, nil
+	})
+	r.start()
+	r.booted()
+	r.l.Offer(load(result("B")))
+	waitFor(t, "the rejection", func() bool { return r.metrics.rejections("RZ-CFG-054") == 1 })
+	r.idle()
+	r.armed(RetryMin)
+	r.clk.Advance(RetryMin)
+	r.waitActive("B")
+
+	deterministic := finding("RZ-CFG-054", 7, "policy artifact registry.example/p@sha256:...: no valid signature")
+	r.comp.script(rev("C").Digest, findings(deterministic))
+	r.l.Offer(load(result("C")))
+	waitFor(t, "the deterministic rejection", func() bool { return r.metrics.rejections("RZ-CFG-054") == 2 })
+	waitFor(t, "the loader to settle", r.settled)
+	if p := r.l.Snapshots().Pending; p != nil {
+		t.Errorf("pending %s, want no retry of a deterministic RZ-CFG-054", *p)
+	}
+	if (rejection{diags: diag.List{deterministic}}).transient() {
+		t.Error("a deterministic RZ-CFG-054 is transient")
+	}
+	if !(rejection{diags: diag.List{unavailable}, passing: true}).transient() {
+		t.Error("an unavailable artifact is not transient")
+	}
 }

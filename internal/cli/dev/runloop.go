@@ -32,40 +32,23 @@ type runner struct {
 	readyTimeout time.Duration
 	out, errw    *command.LineWriter
 	sigs         chan os.Signal
+	// sup supervises the child: its readiness and stop under signals.
+	sup *launch.Supervisor
 
-	child  *launch.Child
-	admin  *launch.Admin
 	active *launch.Render
 	// last is the sources as the last render read them.
 	last snapshot
-	// nsig counts the signals received; first is the first of them.
-	nsig  int
-	first os.Signal
 }
-
-// event is what ended a wait.
-type event uint8
-
-const (
-	// evTimer is the timer's fire.
-	evTimer event = iota
-	// evChild is the child's exit.
-	evChild
-	// evStop is a stop request: a signal, or the end of ctx.
-	evStop
-)
 
 // run renders until a render is valid, launches ruralzd on it, awaits its
 // readiness, then serves until a stop request or the child's exit. The
 // private directory is removed once the child has exited.
 func (r *runner) run(ctx context.Context) error {
 	err := r.runChild(ctx)
-	if r.admin != nil {
-		r.admin.Close()
-	}
-	if r.child != nil && !r.child.Exited() {
+	r.sup.Close()
+	if r.sup.Child != nil && !r.sup.Child.Exited() {
 		// An error after the launch: stop the child before leaving.
-		r.shutdown()
+		r.sup.Shutdown()
 	}
 	if rmErr := r.ws.Remove(); rmErr != nil {
 		_ = r.errw.Line("warning: " + rmErr.Error())
@@ -87,18 +70,18 @@ func (r *runner) runChild(ctx context.Context) error {
 	if err := r.renderer.Swap(rend); err != nil {
 		return err
 	}
-	if r.admin, err = launch.NewAdmin(r.sio, rend.AdminURL(), r.ws, r.lo); err != nil {
+	if r.sup.Admin, err = launch.NewAdmin(r.sio, rend.AdminURL(), r.ws, r.lo); err != nil {
 		return err
 	}
-	if r.child, err = launch.Start(ctx, launch.StartOptions{
+	if r.sup.Child, err = launch.Start(ctx, launch.StartOptions{
 		Binary:  r.bin,
-		Environ: launch.Environ(r.sio.Environ, r.ws, r.overrides != ""),
+		Environ: launch.Environ(r.sio.Environ, r.ws, r.overrides != "", r.ws.TrustPolicyFile()),
 		Logs:    r.sio.Stderr,
 		Compact: r.compact,
 	}, r.lo); err != nil {
 		return err
 	}
-	if err := r.awaitReady(ctx); err != nil {
+	if err := r.sup.AwaitReady(ctx, r.readyTimeout); err != nil {
 		return err
 	}
 	r.active = rend
@@ -120,7 +103,7 @@ func (r *runner) firstRender(ctx context.Context) (*launch.Render, error) {
 			return rend, nil
 		}
 		if ctx.Err() != nil {
-			return nil, r.stop(ctx)
+			return nil, r.sup.Stop(ctx)
 		}
 		var f *launch.Failure
 		if !errors.As(err, &f) && attempt == 0 {
@@ -138,14 +121,14 @@ func (r *runner) firstRender(ctx context.Context) (*launch.Render, error) {
 func (r *runner) awaitChange(ctx context.Context) error {
 	for {
 		poll := r.clock.NewTimer(launch.PollInterval)
-		if r.wait(ctx, poll) == evStop {
-			return r.stop(ctx)
+		if r.sup.Wait(ctx, poll) == launch.EventStop {
+			return r.sup.Stop(ctx)
 		}
 		snap := r.snapshot(ctx)
 		for !snap.equal(r.last) {
 			settle := r.clock.NewTimer(launch.SettleTime)
-			if r.wait(ctx, settle) == evStop {
-				return r.stop(ctx)
+			if r.sup.Wait(ctx, settle) == launch.EventStop {
+				return r.sup.Stop(ctx)
 			}
 			again := r.snapshot(ctx)
 			if again.equal(snap) {
@@ -153,84 +136,6 @@ func (r *runner) awaitChange(ctx context.Context) error {
 				return nil
 			}
 			snap = again
-		}
-	}
-}
-
-// wait waits for t, the child's exit or a stop request.
-func (r *runner) wait(ctx context.Context, t clock.Timer) event {
-	var child <-chan struct{}
-	if r.child != nil {
-		child = r.child.Done()
-	}
-	select {
-	case <-t.C():
-		return evTimer
-	case <-child:
-		t.Stop()
-		return evChild
-	case s := <-r.sigs:
-		t.Stop()
-		r.signal(s)
-		return evStop
-	case <-ctx.Done():
-		t.Stop()
-		return evStop
-	}
-}
-
-// signal counts a signal received.
-func (r *runner) signal(s os.Signal) {
-	r.nsig++
-	if r.first == nil {
-		r.first = s
-	}
-}
-
-// awaitReady polls the child's /readyz every 0.5 s (target) until it
-// answers 200, and checks its holder.json version once it appears. When
-// the ready timeout, counted from the launch, passes first, it prints the
-// last answer's reasons and exits 2; a child that exits first exits 2 at
-// once.
-func (r *runner) awaitReady(ctx context.Context) error {
-	deadline := r.clock.Now().Add(r.readyTimeout)
-	held := false
-	var last string
-	for {
-		switch r.wait(ctx, r.clock.NewTimer(launch.ReadyInterval)) {
-		case evStop:
-			return r.stop(ctx)
-		case evChild:
-			return exitedError(r.child, false)
-		case evTimer:
-		}
-		if !held {
-			var err error
-			if held, err = launch.CheckHolder(r.ws, r.bin, r.lo); err != nil {
-				return err
-			}
-		}
-		ans, err := r.admin.Readyz(ctx)
-		switch {
-		case ctx.Err() != nil:
-			return r.stop(ctx)
-		case err == nil && ans.Ready:
-			if !held {
-				if held, err = launch.CheckHolder(r.ws, r.bin, r.lo); err != nil {
-					return err
-				}
-				if !held {
-					return command.NoResultf("%s answers /readyz but wrote no holder.json in its data directory", r.bin)
-				}
-			}
-			return nil
-		case err == nil:
-			last = launch.Reasons(ans)
-		default:
-			last = err.Error()
-		}
-		if !r.clock.Now().Before(deadline) {
-			return command.NoResultf("ruralzd is not ready after %s: %s", command.FormatDuration(r.readyTimeout), last)
 		}
 	}
 }
@@ -292,13 +197,13 @@ func (r *runner) serve(ctx context.Context) error {
 			} else {
 				act.timer = r.clock.NewTimer(launch.ReadyInterval)
 			}
-		case <-r.child.Done():
-			return exitedError(r.child, true)
+		case <-r.sup.Child.Done():
+			return launch.ExitedError(r.sup.Child, true)
 		case s := <-r.sigs:
-			r.signal(s)
-			return r.stop(ctx)
+			r.sup.Signal(s)
+			return r.sup.Stop(ctx)
 		case <-ctx.Done():
-			return r.stop(ctx)
+			return r.sup.Stop(ctx)
 		}
 	}
 }
@@ -312,7 +217,7 @@ func (r *runner) rerender(ctx context.Context, pending *activation) (*activation
 	rend, err := r.renderer.Render(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, r.stop(ctx)
+			return nil, r.sup.Stop(ctx)
 		}
 		r.printFailure(err)
 		return nil, nil
@@ -343,9 +248,9 @@ func (r *runner) rerender(ctx context.Context, pending *activation) (*activation
 // the swap was rejected and the child still serves the active Revision,
 // the cause being in its log. It reports whether act is decided.
 func (r *runner) checkActivation(ctx context.Context, act *activation) (bool, error) {
-	ans, err := r.admin.Readyz(ctx)
+	ans, err := r.sup.Admin.Readyz(ctx)
 	if ctx.Err() != nil {
-		return false, r.stop(ctx)
+		return false, r.sup.Stop(ctx)
 	}
 	if err == nil && ans.Revision == act.rend.TestDigest.Short() {
 		prev := r.active
@@ -356,46 +261,4 @@ func (r *runner) checkActivation(ctx context.Context, act *activation) (bool, er
 		return false, nil
 	}
 	return true, r.printRejected()
-}
-
-// stop ends the run on a stop request: it sends the child SIGTERM, a
-// second signal a second SIGTERM, and awaits its exit, which the exit
-// bound ends with SIGKILL; then it returns the interruption, so the
-// command exits 130 after SIGINT and 143 after SIGTERM.
-func (r *runner) stop(ctx context.Context) error {
-	if r.child != nil {
-		r.terminate()
-		for !r.child.Exited() {
-			select {
-			case <-r.child.Done():
-			case s := <-r.sigs:
-				r.signal(s)
-				if r.nsig >= 2 {
-					r.terminate()
-				}
-			}
-		}
-	}
-	return interruptionOf(ctx, r.first)
-}
-
-// shutdown stops the child after an error: SIGTERM, a second one on a
-// second signal, SIGKILL after the exit bound.
-func (r *runner) shutdown() {
-	r.terminate()
-	for !r.child.Exited() {
-		select {
-		case <-r.child.Done():
-		case s := <-r.sigs:
-			r.signal(s)
-			r.terminate()
-		}
-	}
-}
-
-// terminate sends the child its next SIGTERM, reporting a failure.
-func (r *runner) terminate() {
-	if _, err := r.child.Terminate(); err != nil {
-		_ = r.errw.Line("ruralz dev run: " + err.Error())
-	}
 }

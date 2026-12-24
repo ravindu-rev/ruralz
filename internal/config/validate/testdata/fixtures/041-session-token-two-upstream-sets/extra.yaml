@@ -1,0 +1,49 @@
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: s3-assets
+spec:
+  protocol: http
+  endpoints:
+    - address: "assets.s3.eu-west-1.amazonaws.com:443"
+  policies:
+    - name: sign-assets
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: s3-reports
+spec:
+  protocol: http
+  endpoints:
+    - address: "reports.s3.eu-west-1.amazonaws.com:443"
+  policies:
+    - name: sign-reports
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: sign-assets
+spec:
+  type: auth.upstream-sigv4
+  config:
+    region: eu-west-1
+    service: s3
+    credentials: static
+    accessKeyId: AKIAIOSFODNN7EXAMPLE
+    secretAccessKey: {secretRef: {provider: file, name: /etc/ruralz/aws/keys.json, key: secretAccessKey}}
+    sessionToken: {secretRef: {provider: file, name: /etc/ruralz/aws/keys.json, key: sessionToken}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: sign-reports
+spec:
+  type: auth.upstream-sigv4
+  config:
+    region: eu-west-1
+    service: s3
+    credentials: static
+    accessKeyId: AKIAIOSFODNN7EXAMPLE
+    secretAccessKey: {secretRef: {provider: file, name: /etc/ruralz/aws/keys.json, key: secretAccessKey}}
+    sessionToken: {secretRef: {provider: file, name: /etc/ruralz/aws/keys.json, key: sessionToken}}

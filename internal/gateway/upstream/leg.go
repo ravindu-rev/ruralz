@@ -113,7 +113,8 @@ const (
 // attempt takes a bulkhead slot (waiting in the pending queue within its
 // attempt context; a full queue is RZ-UP-006), picks an Endpoint
 // (ring-hash by hashKey, avoiding the Endpoints this leg tried), runs
-// onUpstreamRequest and sends the request on the Endpoint's pool. After
+// onUpstreamRequest and the transport-time signing hook
+// (snapshot.LegRun.Sign) and sends the request on the Endpoint's pool. After
 // the attempt, failureWhen feeds passive ejection, then
 // onUpstreamResponseHeaders (with the response, or without one and the
 // attempt's error kind) and retryOn (or a Filter's retry) decide on a
@@ -187,7 +188,10 @@ type legState struct {
 	// broken is set when reading the client body failed during an
 	// attempt.
 	broken bool
-	delay  time.Duration
+	// mirrored is set once the leg's first sent attempt was offered to the
+	// Route's mirrors (snapshot.Outbound.Mirror).
+	mirrored bool
+	delay    time.Duration
 	// park holds a response the leg decided to retry, kept until the retry
 	// attempt runs: when the retry cannot start, the leg returns it.
 	park parked
@@ -228,7 +232,7 @@ func (m *Manager) putLeg(ls *legState) {
 	ls.conn.Store(nil)
 	ls.armed.Store(nil)
 	ls.endpoint, ls.kind, ls.failed, ls.responded = "", resilience.KindNone, false, false
-	ls.cause, ls.canceled, ls.over, ls.broken, ls.delay = nil, false, false, false, 0
+	ls.cause, ls.canceled, ls.over, ls.broken, ls.mirrored, ls.delay = nil, false, false, false, false, 0
 	ls.park = parked{}
 	m.legs.Put(ls)
 }
@@ -442,6 +446,27 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 				req = req.WithContext(rctx)
 			}
 		}
+		// The transport-time signing hook (foundation pack section 8.12
+		// rule 6) is the last step before the round trip: every signing
+		// Policy signs the very request the transport sends, after every
+		// onUpstreamRequest Filter of the attempt changed it, so nothing
+		// changes it once signed.
+		ls.fleg.Request = req
+		if gen := ls.hooks.Sign(sctx, &ls.fleg); gen != nil {
+			closeBody(req)
+			end.status = gen.Status
+			end.finish()
+			ls.leg.AbandonAttempt(resilience.GateNone)
+			return stepDone, ls.generated(ctx, gen, resilience.LegNotCounted), nil
+		}
+	}
+	if !ls.mirrored && ls.t.Step == "" && ls.o.Mirror != nil {
+		// The Route's mirrors copy what the first attempt of its upstreams
+		// leg sends, after the attempt's onUpstreamRequest Policies, never
+		// a retry (docs/architecture/09-traffic-management-and-resilience.md
+		// "Mirroring"); the sink never blocks on a mirror.
+		ls.mirrored = true
+		ls.o.Mirror.MirrorAttempt(req)
 	}
 	if a.Number > 1 {
 		u.metrics.Retries.Add(ls.o.Stripe, 1)
@@ -464,10 +489,30 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 		ex.Leave(m.clk.Now())
 	}
 	end.conn = ls.conn.Swap(nil)
-	if err != nil {
+	if resp, err = answered(actx, end.dl, resp, err); err != nil {
 		return ls.onError(ctx, actx, a, err, &end, tracked, ep.identity)
 	}
 	return ls.onResponse(ctx, sctx, a, resp, &end, tracked, ep.identity)
+}
+
+// answered settles the round trip of an attempt whose context is actx and
+// whose deadline is dl. A response stops the attempt and leg deadlines, so
+// a slow body is not cut (only the Route timeout bounds it). One that comes
+// once actx has ended is no response, and the attempt fails with the reason
+// actx ended: a server that sees its client leave ends the exchange its own
+// way, net/http with an empty 200, and the transport may still read that
+// while it closes the connection
+// (docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
+func answered(actx context.Context, dl *resilience.Deadline, resp *http.Response, err error) (*http.Response, error) {
+	if err != nil {
+		return nil, err
+	}
+	dl.Stop()
+	if actx.Err() == nil {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+	return nil, fmt.Errorf("upstream: the attempt ended before its response: %w", context.Cause(actx))
 }
 
 // traced returns the request context of the attempt whose span context is
@@ -659,12 +704,10 @@ func (ls *legState) breakerResult(o resilience.Outcome) resilience.LegResult {
 	return resilience.BreakerResult(ls.failed, o, ejected, total)
 }
 
-// onResponse handles an attempt that got response headers.
+// onResponse handles an attempt that got response headers in time
+// (answered).
 func (ls *legState) onResponse(ctx, sctx context.Context, a *resilience.Attempt, resp *http.Response, end *attemptEnd, tracked bool, endpoint string) (step, *snapshot.UpstreamResponse, error) {
 	u := ls.u
-	// Headers arrived: the attempt and leg deadlines stop applying, so a
-	// slow body is not cut (only the Route timeout bounds it).
-	end.dl.Stop()
 	now := ls.now()
 	if tracked {
 		ls.ha.Headers(now)
@@ -736,6 +779,7 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 	rec := end.rec
 	fb := &rec.body
 	fb.rc, fb.resp, fb.end, fb.ex, fb.clk = resp.Body, resp, end, ls.o.Excluder, ls.u.rt.m.clk
+	fb.sized = resp.ContentLength >= 0 || resp.Body == http.NoBody
 	resp.Body = fb
 	ls.fleg.Response = resp
 	var replace *filter.Response
@@ -1082,10 +1126,16 @@ type finalBody struct {
 	// closed is set by the first Close, which recycles the request's
 	// header.
 	closed atomic.Bool
+	// sized reports a body whose end is known before it comes: one of a
+	// declared length, or none.
+	sized bool
+	// cut is the error of a body that was cut off (cutOff).
+	cut error
 }
 
 // Read reads the response body, as Upstream I/O; the first error (io.EOF
-// included) ends the attempt.
+// included) ends the attempt. The end of a body that was cut off is an
+// error, never io.EOF.
 func (b *finalBody) Read(p []byte) (int, error) {
 	if b.ex != nil {
 		b.ex.Enter(b.clk.Now())
@@ -1096,6 +1146,9 @@ func (b *finalBody) Read(p []byte) (int, error) {
 	}
 	if err != nil {
 		if errors.Is(err, io.EOF) {
+			if cut := b.cutOff(); cut != nil {
+				err = cut
+			}
 			// net/http has completed the trailer section: drop the
 			// undeclared fields the response's Connection field names.
 			httpfield.StripNamed(b.resp.Trailer, b.end.connOpts)
@@ -1103,6 +1156,21 @@ func (b *finalBody) Read(p []byte) (int, error) {
 		b.finish()
 	}
 	return n, err
+}
+
+// cutOff returns, at the body's end, why the body is not whole, nil for a
+// whole one: the attempt's context had ended by then, because the Route
+// deadline passed or the client left, and the response declared no length.
+// A server that sees its client leave ends such a body as if it were
+// complete, and the transport may still read that end while it closes the
+// connection, so only the context tells the two apart
+// (docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
+func (b *finalBody) cutOff() error {
+	// The end of the attempt ends its context too.
+	if b.cut == nil && !b.sized && !b.done.Load() && b.end.rec.Err() != nil {
+		b.cut = fmt.Errorf("upstream: the response body was cut off: %w", context.Cause(b.end.rec))
+	}
+	return b.cut
 }
 
 // Close closes the response body and ends the attempt; the first Close

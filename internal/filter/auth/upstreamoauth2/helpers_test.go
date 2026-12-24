@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -122,7 +123,9 @@ func (b *syncBuffer) Bytes() []byte {
 type tokenRequest struct {
 	method, path, rawQuery string
 	header                 http.Header
-	form                   url.Values
+	// body is the request body as sent; form its form decoding.
+	body []byte
+	form url.Values
 	// basic reports Basic credentials; rawUser and rawPass are them as
 	// sent, user and pass form-decoded (RFC 6749 section 2.3.1).
 	basic            bool
@@ -157,7 +160,7 @@ func (ts *tokenServer) setResponder(r responder) { ts.respond.Store(&r) }
 func (ts *tokenServer) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	form, _ := url.ParseQuery(string(body))
-	rec := tokenRequest{method: r.Method, path: r.URL.Path, rawQuery: r.URL.RawQuery, header: r.Header.Clone(), form: form}
+	rec := tokenRequest{method: r.Method, path: r.URL.Path, rawQuery: r.URL.RawQuery, header: r.Header.Clone(), body: body, form: form}
 	if u, p, ok := r.BasicAuth(); ok {
 		rec.basic, rec.rawUser, rec.rawPass = true, u, p
 		rec.user, _ = url.QueryUnescape(u)
@@ -271,13 +274,17 @@ func held(g *gate, next responder) responder {
 	}
 }
 
-// harness is a Registry on a fake clock, trusting a token server on
-// loopback, with Run on a goroutine the test owns.
+// harness is an upstream credential registry on a fake clock and a
+// Factory on it trusting a token server on loopback, with Run on a
+// goroutine the test owns.
 type harness struct {
-	t        *testing.T
-	clk      *clocktest.Fake
-	ts       *tokenServer
-	reg      *Registry
+	t   *testing.T
+	clk *clocktest.Fake
+	ts  *tokenServer
+	reg *upstreamcred.Registry
+	// fa builds the Filters; a test may change its Guard and TLS before
+	// its first build.
+	fa       Factory
 	secrets  *fakeSecrets
 	logs     *syncBuffer
 	fetched  atomic.Int64
@@ -303,19 +310,18 @@ func newHarness(t *testing.T, r responder) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.reg = NewRegistry(Options{
-		Guard:  guard,
-		TLS:    h.ts.roots(),
+	h.reg = upstreamcred.NewRegistry(upstreamcred.Options{
 		Clock:  h.clk,
 		Logger: slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		AfterFetch: func() {
+			h.fetched.Add(1)
+			select {
+			case h.fetchSig <- struct{}{}:
+			default:
+			}
+		},
 	})
-	h.reg.fetchHook = func() {
-		h.fetched.Add(1)
-		select {
-		case h.fetchSig <- struct{}{}:
-		default:
-		}
-	}
+	h.fa = Factory{Registry: h.reg, Guard: guard, TLS: h.ts.roots()}
 	t.Cleanup(func() { _ = h.stop() })
 	return h
 }
@@ -328,9 +334,9 @@ func running(t *testing.T, r responder) *harness {
 	return h
 }
 
-// start runs the Registry on a goroutine that stop cancels and waits for,
-// and returns once Run is active, so a miss right after it never meets a
-// Registry that is not running yet.
+// start runs the Registry, for the first time, on a goroutine that stop
+// cancels and waits for. A miss before Run is active leaves its fetch
+// pending, and Run starts it.
 func (h *harness) start() {
 	h.t.Helper()
 	h.runMu.Lock()
@@ -339,7 +345,6 @@ func (h *harness) start() {
 	done := make(chan error, 1)
 	go func() { done <- h.reg.Run(ctx) }()
 	h.runCancel, h.runDone = cancel, done
-	waitFor(h.t, "Run to start", func() bool { return h.reg.state.Load() == stateRunning })
 }
 
 // waitFor polls cond until it holds, failing the test at waitLimit.
@@ -395,9 +400,9 @@ func (h *harness) waitFetches(n int64) {
 // config returns a valid config for the token server, changed by mods.
 func (h *harness) config(mods ...func(*v1alpha1.AuthUpstreamOAuth2Config)) *v1alpha1.AuthUpstreamOAuth2Config {
 	cfg := &v1alpha1.AuthUpstreamOAuth2Config{
-		TokenURL:     h.ts.url(),
-		ClientID:     testClientID,
-		ClientSecret: v1alpha1.SecretValue{SecretRef: testRef()},
+		TokenURL:     strPtr(h.ts.url()),
+		ClientID:     strPtr(testClientID),
+		ClientSecret: &v1alpha1.SecretValue{SecretRef: testRef()},
 		Scopes:       []string{"orders.read", "orders.write"},
 	}
 	for _, m := range mods {
@@ -418,7 +423,7 @@ type built struct {
 func (h *harness) build(name string, cfg *v1alpha1.AuthUpstreamOAuth2Config) built {
 	h.t.Helper()
 	b := built{age: &recGauge{}, failures: &recCounter{}}
-	f, err := Factory{Registry: h.reg}.Build(h.t.Context(), filter.BuildEnv{
+	f, err := h.fa.Build(h.t.Context(), filter.BuildEnv{
 		Policy:  &v1alpha1.Policy{Metadata: v1alpha1.ObjectMeta{Name: name}, Spec: v1alpha1.PolicySpec{Type: Type}},
 		Config:  cfg,
 		Scope:   phase.ScopeUpstream,
@@ -477,9 +482,12 @@ func wantUndecided(t *testing.T, r filter.Result, target error) {
 	}
 }
 
-// entryState returns the entry's refresh time and latest failure.
-func entryState(e *entry) (refreshAt time.Time, lastErr error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.refreshAt, e.lastErr
+// credential returns the credential the Filter's entry serves now.
+func (b built) credential(t *testing.T) upstreamcred.Credential {
+	t.Helper()
+	c, _, err := b.lease.Get(t.Context())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	return c
 }

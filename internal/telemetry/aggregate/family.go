@@ -22,11 +22,12 @@ const (
 	// roleListener families are keyed by listener; admitted first, never
 	// folded.
 	roleListener
-	// roleRoute, roleUpstream and rolePolicy families are keyed by a
-	// resource name and fold into _overflow.
+	// roleRoute, roleUpstream, rolePolicy and rolePlugin families are
+	// keyed by a resource name and fold into _overflow.
 	roleRoute
 	roleUpstream
 	rolePolicy
+	rolePlugin
 )
 
 // layout is the shape of one group's label sets.
@@ -46,13 +47,25 @@ const (
 	// layoutResultCode: the first result value without a code, the second
 	// result value with lazily created code label sets.
 	layoutResultCode
-	// layoutCode: code label sets only, created on first record.
+	// layoutCode: code label sets only, created on first record: every
+	// registered code of a Node-wide family, the codes a Plugin call can
+	// fail with of a Policy family.
 	layoutCode
+	// layoutEvents: the label sets of the event names a Policy's guest
+	// gives, at most guestEventNames, each created by its first record;
+	// the _overflow group holds one, named _overflow too.
+	layoutEvents
 	// layoutRevisionInfo: ruralz_config_revision_info (at most two series).
 	layoutRevisionInfo
+	// layoutInfo: an info gauge of one series whose labels are free
+	// values, such as ruralz_control_config_info{digest}, set by SetInfo.
+	layoutInfo
 	// layoutComputed: values computed at collection (runtime metrics,
 	// folded label sets, series counts).
 	layoutComputed
+	// layoutNamed: label sets that come and go with the resource their
+	// first label names, recorded through Named.
+	layoutNamed
 )
 
 // Label names the aggregates treat specially.
@@ -67,6 +80,7 @@ const (
 	labelRole        = "role"
 	labelInstrument  = "instrument"
 	labelState       = "state"
+	labelName        = "name"
 )
 
 // Resource labels by admission class.
@@ -74,6 +88,7 @@ const (
 	labelRoute    = "route"
 	labelUpstream = "upstream"
 	labelPolicy   = "policy"
+	labelPlugin   = "plugin"
 )
 
 // Reserved resource label values. Resource names are DNS labels, so
@@ -97,6 +112,7 @@ const (
 	typeRateLimit      = "ratelimit"
 	typeQuota          = "quota"
 	typeCache          = "cache"
+	typePlugin         = "plugin"
 )
 
 // Phase indexes the aggregates need (phase.Phase values; checked by a test).
@@ -129,6 +145,12 @@ type family struct {
 	hist     bool
 	gauge    bool
 	resLabel string
+	// subLabel is the second resource label of a Route family keyed by a
+	// Route and an Upstream, the mirror Upstream of
+	// ruralz_upstream_mirrors_total; "" for every other family. Its label
+	// sets are admitted per Route mirror (emit.Shape.Mirrors), not per
+	// Route.
+	subLabel string
 	// phase is the phase label's enumeration when the family is keyed by
 	// Phase as well as by resource.
 	phase []string
@@ -147,19 +169,28 @@ type family struct {
 	unmatchedStriped bool
 
 	// Registry state, guarded by Registry.mu.
-	groups        map[groupKey]*group
-	fixed         []*group
-	overflow      map[int8]*group
-	unmatched     *group
-	sorted        []*group
-	dirty         bool
+	groups    map[groupKey]*group
+	fixed     []*group
+	overflow  map[int8]*group
+	unmatched *group
+	sorted    []*group
+	dirty     bool
+	// hidden marks a leader-only family outside a leadership term, which
+	// exports nothing (guarded by Registry.mu).
+	hidden bool
+	// named are the label sets of a layoutNamed family by their joined
+	// values, read passes them at each collection instead, and dropped
+	// reports that one was refused and logged (guarded by Registry.mu).
+	named         map[string]*namedSet
+	read          GaugeReader
+	dropped       bool
 	activeFolded  int
 	ceilingFolded int
 }
 
 // foldable reports whether the family's label sets can fold.
 func (f *family) foldable() bool {
-	return f.role == roleRoute || f.role == roleUpstream || f.role == rolePolicy
+	return f.role == roleRoute || f.role == roleUpstream || f.role == rolePolicy || f.role == rolePlugin
 }
 
 // seriesPerSet is the series count of one label set: 16 for a
@@ -186,10 +217,14 @@ func specialLayout(name string) (layout, bool) {
 		return layoutAttempts, true
 	case catalog.AuthDecisionsTotal, catalog.ConfigActivationsTotal:
 		return layoutResultCode, true
-	case catalog.HTTPNodeResponsesTotal:
+	case catalog.HTTPNodeResponsesTotal, catalog.PluginFailuresTotal:
 		return layoutCode, true
+	case catalog.PluginGuestEventsTotal:
+		return layoutEvents, true
 	case catalog.ConfigRevisionInfo:
 		return layoutRevisionInfo, true
+	case catalog.ControlConfigInfo:
+		return layoutInfo, true
 	case catalog.RuntimeGoroutines, catalog.RuntimeHeapBytes, catalog.RuntimeGCCyclesTotal,
 		catalog.RuntimeGCCPUSecondsTotal, catalog.RuntimeAllocationsTotal,
 		catalog.TelemetryFoldedLabelSets, catalog.TelemetrySeries:
@@ -216,11 +251,15 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 		f.role, f.resLabel = roleUpstream, labelUpstream
 	case catalog.ClassPolicy:
 		f.role, f.resLabel = rolePolicy, labelPolicy
+	case catalog.ClassPlugin:
+		f.role, f.resLabel = rolePlugin, labelPlugin
 	case catalog.ClassListener:
 		f.role = roleNode
 		if len(c.Labels) > 0 && c.Labels[0].Name == labelListener {
 			f.role, f.resLabel = roleListener, labelListener
 		}
+	case catalog.ClassNamed:
+		f.role, f.layout = roleNode, layoutNamed
 	default:
 		return nil, fmt.Errorf("%w: %s has admission class %d", errCatalog, c.Name, c.Class)
 	}
@@ -234,10 +273,17 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 		}
 		f.bounds = b
 	}
+	if f.layout == layoutNamed {
+		return f, f.checkNamed()
+	}
 	special, isSpecial := specialLayout(c.Name)
 	for i, l := range c.Labels {
 		switch {
 		case i == 0 && f.resLabel != "":
+		case i == 1 && f.role == roleRoute && l.Name == labelUpstream && l.Values == nil && !l.Code:
+			// A Route mirror family: the Route, then the mirror's
+			// Upstream, each a resource name.
+			f.subLabel = labelUpstream
 		case l.Name == labelPhase && f.role == rolePolicy:
 			f.phase = l.Values
 		case l.Code, l.Values == nil:
@@ -293,7 +339,17 @@ func (f *family) checkLayout() error {
 			return bad("[]")
 		}
 		f.n = 0
-	case layoutRevisionInfo, layoutComputed:
+	case layoutEvents:
+		if len(f.enums) != 0 || f.role != rolePolicy || len(f.cat.Labels) != 2 || f.cat.Labels[1].Name != labelName {
+			return bad("[] on a Policy family with the label name")
+		}
+		f.n = 0
+	case layoutInfo:
+		if !f.gauge || len(f.enums) != 0 || len(f.cat.Labels) == 0 {
+			return bad("[] on a gauge with free labels")
+		}
+		f.n = 0
+	case layoutRevisionInfo, layoutComputed, layoutNamed:
 		f.n = 0
 	case layoutValues:
 	}
@@ -349,6 +405,9 @@ func policyApplies(f *family, typ string) bool {
 		return typ == typeQuota
 	case catalog.CacheStoreSkippedTotal:
 		return typ == typeCache
+	case catalog.PluginCallDurationSeconds, catalog.PluginCallOverheadSeconds, catalog.PluginPoolWaitSeconds,
+		catalog.PluginFailuresTotal, catalog.PluginPoolInstances, catalog.PluginGuestEventsTotal, catalog.PluginGuestLogsTotal:
+		return typ == typePlugin
 	default:
 		return false
 	}
@@ -381,7 +440,7 @@ func (f *family) hasUnmatched() bool {
 		return true
 	case layoutValues:
 		return f.hist
-	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutRevisionInfo, layoutComputed:
+	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 	}
 	return false
 }

@@ -1,0 +1,18 @@
+Usage: ruralz rollout pause ROLLOUT_ID [FLAGS]
+
+Enter paused.
+
+Pauses an active Rollout through POST /api/v1/rollouts/{id}/pause, an
+operator action: no further batch receives the Revision, and the Nodes
+that have it keep it, until ruralz rollout resume or rollback. It prints
+the Rollout's ID and state.
+
+Arguments:
+  ROLLOUT_ID  The Rollout
+
+Flags:
+  --ca-file PATH      Extra trust anchors for the REST API
+  --control URL       The REST API base, such as https://control.example:8090 (required)
+  --help              Print this help
+  --output text|json  Output format (text or json, default text)
+  --token-file PATH   The API token (required)

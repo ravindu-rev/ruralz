@@ -39,6 +39,31 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// mplDefinitions is the opening and section 1.12 of the MPL-2.0 text as
+// hashicorp's modules ship it, curly quotes and line breaks included.
+const mplDefinitions = "Copyright IBM Corp. 2013, 2026\n\nMozilla Public License, version 2.0\n\n1. Definitions\n\n" +
+	"1.12. “Secondary License”\n\n      means either the GNU General Public License, Version 2.0, the GNU Lesser\n" +
+	"      General Public License, Version 2.1, the GNU Affero General Public\n" +
+	"      License, Version 3.0, or any later versions of those licenses.\n"
+
+// TestClassifyMPLText is the regression test of the MPL-2.0 text of
+// raft, raft-boltdb/v2, go-immutable-radix and golang-lru reading as
+// AGPL: its Secondary License definition names the GNU licenses. The text
+// classifies as MPL-2.0, and a GNU license text in the same file still
+// fails.
+func TestClassifyMPLText(t *testing.T) {
+	if got := classify(mplDefinitions); got != "MPL-2.0" {
+		t.Errorf("classify(the MPL-2.0 text) = %s, want MPL-2.0", got)
+	}
+	withAGPL := mplDefinitions + "\nGNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007\n"
+	if got := classify(withAGPL); got != "AGPL" {
+		t.Errorf("classify(MPL-2.0 beside an AGPL text) = %s, want AGPL", got)
+	}
+	if got := classify("The GNU Affero General Public License, Version 3.0, or any later versions of those licenses"); got != "AGPL" {
+		t.Errorf("classify(a GNU text quoting the clause without MPL) = %s, want AGPL", got)
+	}
+}
+
 func TestLegalKind(t *testing.T) {
 	cases := map[string]string{
 		"LICENSE": kindLicense, "license.txt": kindLicense, "LICENSE-APACHE": kindLicense, "LICENCE": kindLicense, //nolint:misspell // LICENCE is a real file name spelling.
@@ -110,6 +135,7 @@ const (
 	gplText = "GNU General Public License"
 	mplText = "Mozilla Public License Version 2.0"
 	bsdText = "Redistribution and use in source and binary forms. Neither the name of"
+	iscText = "Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted"
 )
 
 func mod(path, version string) *goModule {
@@ -162,6 +188,7 @@ func TestAnalyze(t *testing.T) {
 	}
 	want := []string{
 		"example.com/gpl: license GPL is not allowed",
+		"example.com/dual: licenses GPL, MIT include GPL, which is not allowed; a module licensed under any one of them needs an election",
 		"example.com/mpl: license MPL-2.0 is not allowed",
 		"github.com/hashicorp/raft: ruralzd never links Raft",
 		"github.com/hashicorp/raft-boltdb/v2: ruralzd never links Raft",
@@ -271,6 +298,120 @@ func TestAnalyzeJWXDenylist(t *testing.T) {
 	}
 }
 
+// TestAnalyzeAWSDenylist: ruralz never links the AWS SDK or smithy-go,
+// whose signer only the auth.upstream-sigv4 Filter uses, since the offline
+// Policy checks it links import no module the CLI does not link;
+// ruralzd and ruralz-control link them freely.
+func TestAnalyzeAWSDenylist(t *testing.T) {
+	read := fakeFS(map[string][]legalText{
+		"github.com/aws/aws-sdk-go-v2":             lic(mitText),
+		"github.com/aws/aws-sdk-go-v2/service/kms": lic(mitText),
+		"github.com/aws/smithy-go":                 lic(mitText),
+	})
+	signer := []goPackage{pkg("github.com/aws/aws-sdk-go-v2/aws/signer/v4", mod("github.com/aws/aws-sdk-go-v2", "v1.47.8"))}
+	kms := []goPackage{pkg("github.com/aws/aws-sdk-go-v2/service/kms", mod("github.com/aws/aws-sdk-go-v2/service/kms", "v1.62.5"))}
+	smithy := []goPackage{pkg("github.com/aws/smithy-go/middleware", mod("github.com/aws/smithy-go", "v1.28.8"))}
+	for _, tt := range []struct {
+		name   string
+		target target
+		pkgs   []goPackage
+		want   string
+	}{
+		{"ruralz links the signer", target{"ruralz", "darwin", "arm64"}, signer, "ruralz darwin/arm64: github.com/aws/aws-sdk-go-v2: ruralz never links the AWS SDK"},
+		{"ruralz links a service client", target{"ruralz", "windows", "amd64"}, kms, "ruralz windows/amd64: github.com/aws/aws-sdk-go-v2/service/kms: ruralz never links the AWS SDK"},
+		{"ruralz links smithy-go", target{"ruralz", "linux", "amd64"}, smithy, "ruralz linux/amd64: github.com/aws/smithy-go: ruralz never links the AWS SDK"},
+		{"ruralzd", target{"ruralzd", "linux", "arm64"}, signer, ""},
+		{"ruralz-control", target{"ruralz-control", "linux", "amd64"}, kms, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := analyze(tt.target, tt.pkgs, read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" {
+				if len(got.findings) != 0 {
+					t.Errorf("findings = %q, want none", got.findings)
+				}
+				return
+			}
+			if len(got.findings) != 1 || !strings.HasPrefix(got.findings[0], tt.want) {
+				t.Errorf("findings = %q, want one starting %q", got.findings, tt.want)
+			}
+		})
+	}
+}
+
+// TestAnalyzeChartHelper: the Helm chart's helper links no Raft, no jwx and
+// no AWS SDK, at any major version or as a module below them, and links
+// client-go freely.
+func TestAnalyzeChartHelper(t *testing.T) {
+	kube := target{"ruralz-control-kube", "linux", "arm64"}
+	for _, tt := range []struct {
+		module string
+		denied bool
+	}{
+		{"github.com/hashicorp/raft", true},
+		{"github.com/hashicorp/raft-boltdb/v2", true},
+		{"github.com/lestrrat-go/jwx/v4", true},
+		{"github.com/aws/aws-sdk-go-v2/service/kms", true},
+		{"github.com/aws/smithy-go", true},
+		{"github.com/oschwald/maxminddb-golang/v2", true},
+		{"k8s.io/client-go", false},
+	} {
+		t.Run(tt.module, func(t *testing.T) {
+			got, err := analyze(kube, []goPackage{pkg(tt.module, mod(tt.module, "v9.0.0"))}, fakeFS(map[string][]legalText{tt.module: lic(mitText)}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case !tt.denied && len(got.findings) != 0:
+				t.Errorf("findings = %q, want none", got.findings)
+			case tt.denied && (len(got.findings) != 1 || !strings.HasPrefix(got.findings[0], "ruralz-control-kube linux/arm64: "+tt.module+": ")):
+				t.Errorf("findings = %q, want one for %s", got.findings, tt.module)
+			}
+		})
+	}
+}
+
+// TestAnalyzeGatewayOnly: only ruralzd links the MaxMind DB reader, which
+// the authz.geoip Filter alone uses; ruralz and ruralz-control linking it,
+// at any major version, is a finding.
+func TestAnalyzeGatewayOnly(t *testing.T) {
+	read := fakeFS(map[string][]legalText{
+		"github.com/oschwald/maxminddb-golang/v2": lic(iscText),
+		"github.com/oschwald/maxminddb-golang":    lic(iscText),
+	})
+	v2 := []goPackage{pkg("github.com/oschwald/maxminddb-golang/v2", mod("github.com/oschwald/maxminddb-golang/v2", "v2.9.0"))}
+	v1 := []goPackage{pkg("github.com/oschwald/maxminddb-golang", mod("github.com/oschwald/maxminddb-golang", "v1.13.1"))}
+	for _, tt := range []struct {
+		name   string
+		target target
+		pkgs   []goPackage
+		want   string
+	}{
+		{"ruralzd", target{"ruralzd", "linux", "amd64"}, v2, ""},
+		{"ruralz", target{"ruralz", "windows", "amd64"}, v2, "ruralz windows/amd64: github.com/oschwald/maxminddb-golang/v2: only ruralzd links the MaxMind DB reader"},
+		{"ruralz-control", target{"ruralz-control", "linux", "arm64"}, v2, "ruralz-control linux/arm64: github.com/oschwald/maxminddb-golang/v2: only ruralzd links the MaxMind DB reader"},
+		{"ruralz, v1", target{"ruralz", "darwin", "arm64"}, v1, "ruralz darwin/arm64: github.com/oschwald/maxminddb-golang: only ruralzd links the MaxMind DB reader"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := analyze(tt.target, tt.pkgs, read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" {
+				if len(got.findings) != 0 {
+					t.Errorf("findings = %q, want none", got.findings)
+				}
+				return
+			}
+			if len(got.findings) != 1 || !strings.HasPrefix(got.findings[0], tt.want) {
+				t.Errorf("findings = %q, want one starting %q", got.findings, tt.want)
+			}
+		})
+	}
+}
+
 // TestDenied covers the module match of the denylists: a root, a later
 // major version or a path below it, and a sibling module named after it,
 // never a module that only shares a prefix.
@@ -342,6 +483,41 @@ func TestCheckLicenseOverride(t *testing.T) {
 	}
 	if _, _, finding := checkLicense("github.com/hashicorp/raft", "github.com/hashicorp/raft", lic(mplText)); finding != "" {
 		t.Errorf("MPL-2.0 exception: finding %q", finding)
+	}
+}
+
+// TestCheckLicenseSeveralLicenses: texts naming several licenses pass
+// through an election that names one of them, or when every one is
+// allowed; one disallowed license without an election is a finding, since
+// the texts cannot tell a choice from files under different licenses.
+func TestCheckLicenseSeveralLicenses(t *testing.T) {
+	edl := legalText{Rel: "edl-v10", Kind: kindLicense, Text: "Eclipse Distribution License - v 1.0 ... Redistribution and use in source and binary forms"}
+	epl := legalText{Rel: "epl-v20", Kind: kindLicense, Text: "Eclipse Public License - v 2.0"}
+	gpl := legalText{Rel: "LICENSE-GPL", Kind: kindLicense, Text: gplText}
+	bsd := legalText{Rel: "LICENSE.BSD", Kind: kindLicense, Text: bsdText}
+	mpl := legalText{Rel: "LICENSE.MPL", Kind: kindLicense, Text: mplText}
+	tests := []struct {
+		name, module string
+		texts        []legalText
+		want         string // a substring of the finding; "" passes
+	}{
+		{name: "an election naming one of the licenses", module: "github.com/eclipse/paho.golang", texts: []legalText{edl, epl}},
+		{name: "an election naming no license of the module", module: "github.com/eclipse/paho.golang", texts: []legalText{epl, gpl}, want: "elected license EDL-1.0 is not among the module's licenses EPL, GPL"},
+		{name: "every license allowed", module: "example.com/m", texts: append(lic(mitText), legalText{Rel: "LICENSE-APACHE", Kind: kindLicense, Text: "Apache License Version 2.0, January 2004"})},
+		{name: "an allowed and a refused license without an election", module: "example.com/m", texts: append(lic(mitText), gpl), want: "licenses GPL, MIT include GPL, which is not allowed"},
+		{name: "per-file BSD and MPL-2.0 without an exception", module: "example.com/securejoin", texts: []legalText{bsd, mpl}, want: "include MPL-2.0, which is not allowed"},
+		{name: "per-file BSD and MPL-2.0 with an MPL-2.0 exception", module: "github.com/hashicorp/raft", texts: []legalText{bsd, mpl}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, finding := checkLicense(tc.module, tc.module, tc.texts)
+			switch {
+			case tc.want == "" && finding != "":
+				t.Errorf("checkLicense = finding %q, want a pass", finding)
+			case tc.want != "" && !strings.Contains(finding, tc.want):
+				t.Errorf("checkLicense = finding %q, want one containing %q", finding, tc.want)
+			}
+		})
 	}
 }
 
@@ -433,6 +609,60 @@ func TestTestingLinkedThroughItsLinkers(t *testing.T) {
 	}
 }
 
+// TestXCryptoLinkedForExceptions checks the G3 rule for golang.org/x/crypto
+// packages a module with a G3 exception row links: one imported only by
+// such modules, directly or through other x/crypto packages linked that
+// way, passes under that row; one any other package imports too is a
+// finding, as is a "crypto" package of a module without a row.
+func TestXCryptoLinkedForExceptions(t *testing.T) {
+	read := fakeFS(map[string][]legalText{
+		"github.com/youmark/pkcs8":     lic(mitText),
+		"golang.org/x/crypto":          lic(bsdText),
+		"example.com/other":            lic(mitText),
+		"github.com/sigstore/sigstore": lic("Apache License Version 2.0"),
+	})
+	xc := func(path string, imports ...string) goPackage {
+		p := pkg(path, mod("golang.org/x/crypto", "v0.58.0"))
+		p.Imports = imports
+		return p
+	}
+	excepted := pkg("github.com/youmark/pkcs8", mod("github.com/youmark/pkcs8", "v0.0.0-20240726163527-a2c0da244d78"))
+	excepted.Imports = []string{"golang.org/x/crypto/scrypt"}
+	other := pkg("example.com/other", mod("example.com/other", "v1.0.0"))
+	other.Imports = []string{"golang.org/x/crypto/scrypt"}
+	cryptoutils := pkg("github.com/sigstore/sigstore/pkg/cryptoutils", mod("github.com/sigstore/sigstore", "v1.10.8"))
+	scrypt := xc("golang.org/x/crypto/scrypt", "golang.org/x/crypto/pbkdf2")
+	pbkdf2 := xc("golang.org/x/crypto/pbkdf2")
+	unused := xc("golang.org/x/crypto/chacha20")
+	cases := []struct {
+		name   string
+		pkgs   []goPackage
+		denied []string
+	}{
+		{"only an excepted module links them", []goPackage{excepted, scrypt, pbkdf2, cryptoutils}, nil},
+		{"another module links one too", []goPackage{excepted, other, scrypt, pbkdf2}, []string{"golang.org/x/crypto/scrypt", "golang.org/x/crypto/pbkdf2"}},
+		{"nothing imports it", []goPackage{unused}, []string{"golang.org/x/crypto/chacha20"}},
+	}
+	for _, c := range cases {
+		got, err := analyze(target{"ruralzd", "linux", "amd64"}, c.pkgs, read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var denied []string
+		for _, f := range got.findings {
+			if strings.Contains(f, "FIPS delegation allowlist") || strings.Contains(f, "G3 exception row") {
+				denied = append(denied, strings.Split(strings.TrimPrefix(f, "ruralzd linux/amd64: "), ":")[0])
+			}
+		}
+		slices.Sort(denied)
+		want := slices.Clone(c.denied)
+		slices.Sort(want)
+		if !slices.Equal(denied, want) {
+			t.Errorf("%s: G3 findings for %q, want %q (all findings %q)", c.name, denied, want, got.findings)
+		}
+	}
+}
+
 func TestIsTestSupport(t *testing.T) {
 	cases := map[string]bool{
 		"internal/testkit":                     true,
@@ -493,7 +723,8 @@ func TestCompareSemver(t *testing.T) {
 }
 
 // TestTargets: every binary on every platform it ships for, the darwin
-// server archives (development only) included.
+// server archives (development only) included, and the Helm chart's helper
+// on the platforms of the ruralz-control image alone.
 func TestTargets(t *testing.T) {
 	n := map[string]int{}
 	var names []string
@@ -501,10 +732,13 @@ func TestTargets(t *testing.T) {
 		n[tg.binary]++
 		names = append(names, tg.name())
 	}
-	if n["ruralzd"] != 4 || n["ruralz-control"] != 4 || n["ruralz"] != 5 {
+	if n["ruralzd"] != 4 || n["ruralz-control"] != 4 || n["ruralz"] != 5 || n["ruralz-control-kube"] != 2 {
 		t.Errorf("targets per binary = %v", n)
 	}
-	for _, want := range []string{"ruralzd_linux_amd64", "ruralzd_linux_arm64", "ruralzd_darwin_arm64", "ruralzd_darwin_amd64", "ruralz_windows_amd64"} {
+	for _, want := range []string{
+		"ruralzd_linux_amd64", "ruralzd_linux_arm64", "ruralzd_darwin_arm64", "ruralzd_darwin_amd64", "ruralz_windows_amd64",
+		"ruralz-control-kube_linux_amd64", "ruralz-control-kube_linux_arm64",
+	} {
 		if !slices.Contains(names, want) {
 			t.Errorf("targets lack %s: %v", want, names)
 		}
@@ -542,7 +776,7 @@ func TestRenderThirdParty(t *testing.T) {
 		{Path: "github.com/hashicorp/raft", Version: "v1.8.0", IDs: []string{"MPL-2.0"}, Texts: lic(mplText)},
 		{Path: "example.com/old", Version: "v1.0.0", ReplacePath: "example.com/new", ReplaceVersion: "v1.0.1", IDs: []string{"Apache-2.0"}, Override: "Apache-2.0"},
 	}
-	got := renderThirdParty(tg, testStd(), modules)
+	got := renderThirdParty(tg, testStd(), modules, nil)
 	for _, want := range []string{
 		"THIRD_PARTY_LICENSES for ruralzd on linux/amd64\n",
 		"  Go standard library and runtime go1.27.3: BSD-3-Clause\n",
@@ -560,14 +794,14 @@ func TestRenderThirdParty(t *testing.T) {
 			t.Errorf("THIRD_PARTY_LICENSES lacks %q:\n%s", want, got)
 		}
 	}
-	if again := renderThirdParty(tg, testStd(), modules); again != got {
+	if again := renderThirdParty(tg, testStd(), modules, nil); again != got {
 		t.Error("rendering is not deterministic")
 	}
-	plain := renderThirdParty(tg, testStd(), modules[:1])
+	plain := renderThirdParty(tg, testStd(), modules[:1], nil)
 	if strings.Contains(plain, "MPL-2.0") {
 		t.Errorf("no MPL-2.0 module, yet the file mentions MPL-2.0:\n%s", plain)
 	}
-	none := renderThirdParty(tg, testStd(), nil)
+	none := renderThirdParty(tg, testStd(), nil, nil)
 	if !strings.HasSuffix(none, "PATENTS:\n\nAdditional IP Rights Grant (Patents)\n\n") {
 		t.Errorf("standard library only: unexpected end:\n%s", none)
 	}
@@ -579,14 +813,14 @@ func TestRenderThirdParty(t *testing.T) {
 func TestRenderNotice(t *testing.T) {
 	tg := target{"ruralz", "darwin", "arm64"}
 	repo := "Ruralz\nCopyright 2026 Revington\r\n"
-	if got := renderNotice(tg, repo, []moduleNotice{{Path: "example.com/m", Version: "v1.0.0", Texts: lic(mitText)}}); got != "Ruralz\nCopyright 2026 Revington\n" {
+	if got := renderNotice(tg, repo, []moduleNotice{{Path: "example.com/m", Version: "v1.0.0", Texts: lic(mitText)}}, nil); got != "Ruralz\nCopyright 2026 Revington\n" {
 		t.Errorf("plain NOTICE = %q", got)
 	}
 	modules := []moduleNotice{
 		{Path: "example.com/m", Version: "v1.0.0", Texts: append(lic(mitText), legalText{Rel: "NOTICE", Kind: kindNotice, Text: "Example Corp product\n"})},
 		{Path: "github.com/eclipse/paho.golang", Version: "v0.23.0", IDs: []string{"EDL-1.0", "EPL"}, Election: "EDL-1.0"},
 	}
-	got := renderNotice(tg, repo, modules)
+	got := renderNotice(tg, repo, modules, nil)
 	for _, want := range []string{
 		"Ruralz\nCopyright 2026 Revington\n\n" + sectionRule + "\nThird-party notices\n",
 		"ruralz on darwin/arm64 includes third-party software",
@@ -606,7 +840,7 @@ func TestWriteNotices(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "notices")
 	tg := target{"ruralz", "windows", "amd64"}
 	results := map[target]analysis{tg: {modules: []moduleNotice{{Path: "example.com/m", Version: "v1.0.0", IDs: []string{"MIT"}, Texts: lic(mitText)}}}}
-	if err := writeNotices(dir, []target{tg}, results, testStd(), "Ruralz\n"); err != nil {
+	if err := writeNotices(dir, []target{tg}, results, testStd(), "Ruralz\n", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{thirdPartyName, noticeName} {
@@ -617,7 +851,7 @@ func TestWriteNotices(t *testing.T) {
 	}
 	// A second run into the same directory is refused: no stale notice
 	// survives.
-	if err := writeNotices(dir, []target{tg}, results, testStd(), "Ruralz\n"); err == nil || !strings.Contains(err.Error(), "not empty") {
+	if err := writeNotices(dir, []target{tg}, results, testStd(), "Ruralz\n", nil); err == nil || !strings.Contains(err.Error(), "not empty") {
 		t.Errorf("non-empty directory: err = %v", err)
 	}
 }
@@ -625,7 +859,7 @@ func TestWriteNotices(t *testing.T) {
 func TestRunMainUsage(t *testing.T) {
 	for _, args := range [][]string{{"extra"}, {"-unknown"}} {
 		var stderr bytes.Buffer
-		if code := runMain(t.Context(), args, &bytes.Buffer{}, &stderr); code != 2 {
+		if code := runMain(t.Context(), args, strings.NewReader(""), &bytes.Buffer{}, &stderr); code != 2 {
 			t.Errorf("runMain(%q) = %d, want 2 (%s)", args, code, stderr.String())
 		}
 	}
@@ -637,7 +871,7 @@ func TestRepositoryPasses(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	dir := filepath.Join(t.TempDir(), "notices")
 	var stdout, stderr bytes.Buffer
-	if code := runMain(t.Context(), []string{"-C", root, "-notices", dir}, &stdout, &stderr); code != 0 {
+	if code := runMain(t.Context(), []string{"-C", root, "-notices", dir}, strings.NewReader(""), &stdout, &stderr); code != 0 {
 		t.Fatalf("depgate exit %d:\n%s", code, stderr.String())
 	}
 	notice, err := os.ReadFile(filepath.Join(root, "NOTICE")) //nolint:gosec // The repository NOTICE under test.

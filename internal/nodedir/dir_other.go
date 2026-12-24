@@ -21,6 +21,12 @@ func openNoFollow(path string) (*os.File, error) {
 	return os.Open(path) //nolint:gosec // G304: a fixed name under the data directory.
 }
 
+// openForWrite opens an existing file under the data directory for
+// writing. The caller refuses anything but a regular file before writing.
+func openForWrite(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // G304: a fixed name under the data directory.
+}
+
 // checkOneLink accepts every file: link counts are not checked here.
 func checkOneLink(fs.FileInfo) error { return nil }
 

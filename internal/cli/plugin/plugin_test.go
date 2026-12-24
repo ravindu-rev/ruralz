@@ -1,0 +1,443 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package plugin
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
+	"github.com/ravindu-rev/ruralz/internal/statestore"
+)
+
+// fixedNow is the time of the tests' invocations.
+func fixedNow() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
+
+// result is one invocation's exit code and streams.
+type result struct {
+	code           int
+	stdout, stderr string
+}
+
+// execute runs ruralz with args against the plugin noun's rows, with the
+// environment env. Without a Clock in o it runs on a manually advanced one
+// that nothing advances, so no Plugin limit of ruralz plugin test fires.
+func execute(t *testing.T, o Options, env []string, args ...string) result {
+	t.Helper()
+	if o.Clock == nil {
+		o.Clock = clocktest.New(fixedNow())
+	}
+	var out, errb bytes.Buffer
+	sio := command.NewIO(&out, &errb, env, fixedNow, "linux")
+	code := command.Execute(t.Context(), sio, "ruralz", Specs(o), args)
+	return result{code: code, stdout: out.String(), stderr: errb.String()}
+}
+
+// compileTo returns a Compile hook that "builds" every project into bin.
+func compileTo(bin []byte) func(context.Context, command.IO, *Project) ([]byte, error) {
+	return func(context.Context, command.IO, *Project) ([]byte, error) { return bin, nil }
+}
+
+// headerGuest sets x-plugin: yes in onRequestHeaders and logs "set".
+func headerGuest() []byte {
+	g := ht.NewGuest("request_header_set", "log")
+	g.Phase("rz_on_request_headers", nil,
+		ht.Check(g.Call("log", ht.I32Const(1), g.Str("set x-plugin")), 0),
+		ht.Check(g.Call("request_header_set", g.Str("x-plugin"), g.Str("yes")), 0),
+		ht.I32Const(0))
+	return g.Encode()
+}
+
+// stateGuest answers 503 when its State Store read fails, else continues.
+func stateGuest() []byte {
+	g := ht.NewGuest("state_get", "response_send")
+	g.Phase("rz_on_request_headers", nil,
+		g.Call("state_get", g.Str("hits"), ht.I32Const(int32(ht.Scratch)), ht.I32Const(int32(ht.ScratchLen))),
+		ht.I32Const(-5), ht.Op(ht.OpI32Eq), ht.If(ht.BlockEmpty),
+		g.Call("response_send", ht.I32Const(503), g.Str("store down")), ht.Op(ht.OpDrop), ht.I32Const(1), ht.Op(ht.OpReturn),
+		ht.End(),
+		ht.I32Const(0))
+	return g.Encode()
+}
+
+// writeProject writes a project of language with the plugin.yaml body
+// and the case files, returning its directory.
+func writeProject(t *testing.T, body string, cases map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ProjectFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range cases {
+		p := filepath.Join(dir, "tests", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// project is a plugin.yaml of the Phases and Capabilities given.
+func project(phases, caps string) string {
+	return "format: ruralz.plugin-project.v1\nname: demo\nlanguage: rust\nabi: ruralz.plugin.v1\nphases: " + phases + "\ncapabilities: " + caps + "\n"
+}
+
+// TestInit writes each language's scaffold, whose plugin.yaml loads and
+// whose PDK pin is this CLI's: go.mod and the checksums of go.sum for Go,
+// which build without go mod tidy, and an exact requirement for Rust, which
+// no newer crate satisfies.
+func TestInit(t *testing.T) {
+	const module = "github.com/ravindu-rev/ruralz/sdk/go "
+	for _, tc := range []struct {
+		language, pin, pinned string
+	}{
+		{language: "go", pin: "go.mod", pinned: "require " + module + GoPDKVersion + "\n"},
+		{language: "go", pin: "go.sum", pinned: module + GoPDKVersion + " " + goPDKSum + "\n" + module + GoPDKVersion + "/go.mod " + goPDKModSum + "\n"},
+		{language: "rust", pin: "Cargo.toml", pinned: `ruralz-pdk = { version = "=` + RustPDKVersion + `"`},
+	} {
+		t.Run(tc.language+" "+tc.pin, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			r := execute(t, Options{}, nil, "plugin", "init", "geo-block", "--language", tc.language)
+			if r.code != command.ExitOK {
+				t.Fatalf("init = %d, stderr %q", r.code, r.stderr)
+			}
+			for _, f := range []string{ProjectFile, tc.pin, "tests/plugin.yaml", ".gitignore"} {
+				if !strings.Contains(r.stdout, "created geo-block/"+f+"\n") {
+					t.Errorf("init did not report geo-block/%s:\n%s", f, r.stdout)
+				}
+			}
+			pin, err := os.ReadFile(filepath.Join("geo-block", tc.pin))
+			if err != nil || !strings.Contains(string(pin), tc.pinned) {
+				t.Errorf("%s = %q, %v; want it to hold %q", tc.pin, pin, err, tc.pinned)
+			}
+			var errb bytes.Buffer
+			p, err := loadProject(t.Context(), command.NewIO(&bytes.Buffer{}, &errb, nil, fixedNow, "linux"), "geo-block")
+			if err != nil || p.Name != "geo-block" || p.Language != tc.language {
+				t.Fatalf("the scaffold's project = %+v, %v; stderr %q", p, err, errb.String())
+			}
+			if r := execute(t, Options{}, nil, "plugin", "init", "geo-block", "--language", tc.language); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "not empty") {
+				t.Errorf("init into a written directory = %d %q, want 2", r.code, r.stderr)
+			}
+		})
+	}
+}
+
+// TestInitRefuses: a NAME that is no RFC 1123 label, no --language, an
+// unknown one and one of a later milestone.
+func TestInitRefuses(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"Geo_Block", "--language", "go"}, want: "RFC 1123"},
+		{args: []string{"geo"}, want: "--language is required"},
+		{args: []string{"geo", "--language", "java"}, want: "rust or go"},
+		{args: []string{"geo", "--language", "typescript"}, want: "Planned (M3)"},
+		{args: []string{"geo", "--language", "csharp"}, want: "Planned (M4)"},
+	} {
+		r := execute(t, Options{}, nil, append([]string{"plugin", "init"}, tc.args...)...)
+		if r.code != command.ExitNoResult || !strings.Contains(r.stderr, tc.want) {
+			t.Errorf("init %q = %d %q, want 2 naming %q", tc.args, r.code, r.stderr, tc.want)
+		}
+	}
+}
+
+// TestPDKVersionsMatchTheSDK holds init's pins to the PDKs of this tree.
+func TestPDKVersionsMatchTheSDK(t *testing.T) {
+	goVersion, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "go", "pdk", "version.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`const Version = "([^"]+)"`).FindSubmatch(goVersion); m == nil || "v"+string(m[1]) != GoPDKVersion {
+		t.Errorf("sdk/go/pdk.Version = %q, GoPDKVersion %s", m, GoPDKVersion)
+	}
+	cargo, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "rust", "Cargo.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`(?m)^version = "([^"]+)"`).FindSubmatch(cargo); m == nil || string(m[1]) != RustPDKVersion {
+		t.Errorf("sdk/rust's version = %q, RustPDKVersion %s", m, RustPDKVersion)
+	}
+	toolchain, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "rust", "rust-toolchain.toml"))
+	if err != nil || !strings.Contains(string(toolchain), `channel = "`+rustToolchain+`"`) {
+		t.Errorf("sdk/rust/rust-toolchain.toml does not pin %s (%v)", rustToolchain, err)
+	}
+}
+
+// TestPDKSumsMatchTheSDK holds the checksums of init's go.sum to sdk/go,
+// whose files at the tag sdk/go/<GoPDKVersion> are the module
+// (docs/engineering/04-release-versioning-and-compatibility.md "Publishing
+// the PDKs"): any change to the PDK, its tests and legal texts included,
+// is another module, so it needs new checksums here and, once GoPDKVersion
+// is published, a new version.
+func TestPDKSumsMatchTheSDK(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := filepath.Join("..", "..", "..")
+	out, err := exec.CommandContext(t.Context(), "git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "sdk/go").Output() //nolint:gosec // G204: git on this checkout.
+	if err != nil {
+		t.Skipf("no Git checkout, which names the module's files: %v", err)
+	}
+	files := map[string][]byte{}
+	for _, file := range strings.Split(string(out), "\x00") {
+		rel, ok := strings.CutPrefix(file, "sdk/go/")
+		if !ok {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file))) //nolint:gosec // G304: a file Git lists in this checkout.
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // Deleted, not yet committed.
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[rel] = data
+	}
+	// The h1 checksum hashes one line "<hex sha256>  <name>" per file, by
+	// name.
+	h1 := func(prefix string, names ...string) string {
+		h := sha256.New()
+		slices.Sort(names)
+		for _, name := range names {
+			_, _ = fmt.Fprintf(h, "%x  %s\n", sha256.Sum256(files[name]), prefix+name)
+		}
+		return "h1:" + base64.StdEncoding.EncodeToString(h.Sum(nil))
+	}
+	sum := h1("github.com/ravindu-rev/ruralz/sdk/go@"+GoPDKVersion+"/", slices.Collect(maps.Keys(files))...)
+	if modSum := h1("", "go.mod"); sum != goPDKSum || modSum != goPDKModSum {
+		t.Errorf("sdk/go is another module than %s, whose checksums init writes; set in plugin.go\n\tgoPDKSum    = %q\n\tgoPDKModSum = %q\nand raise pdk.Version and GoPDKVersion when that version is published", GoPDKVersion, sum, modSum)
+	}
+}
+
+// TestProjectProblems: every problem of plugin.yaml prints with its
+// position and exits 2.
+func TestProjectProblems(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{name: "an unknown field", body: project("[onRequestHeaders]", "[]") + "image: x\n", want: `7:1: unknown field "image"`},
+		{name: "another abi", body: strings.Replace(project("[onRequestHeaders]", "[]"), "ruralz.plugin.v1", "proxy-wasm", 1), want: "abi must be ruralz.plugin.v1"},
+		{name: "an unknown Phase", body: project("[onEverything]", "[]"), want: `"onEverything" is no Phase`},
+		{name: "a Capability listed twice", body: project("[onRequestHeaders]", "[log.write, log.write]"), want: "Capability log.write is listed twice"},
+		{name: "a language of a later milestone", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: typescript", 1), want: "language typescript is Planned (M3)"},
+		{name: "a misplaced marker", body: project("[onRequestHeaders]", "[]") + "configSchema:\n  allOf:\n    - x-ruralz-secret: true\n", want: "configSchema:"},
+		{name: "a schema that does not compile", body: project("[onRequestHeaders]", "[]") + "configSchema:\n  type: 7\n", want: "configSchema"},
+		{name: "a negative timeout", body: project("[onRequestHeaders]", "[]") + "limits:\n  timeout: -5ms\n", want: "limits"},
+		{name: "no phases", body: "format: ruralz.plugin-project.v1\nname: demo\nlanguage: go\nabi: ruralz.plugin.v1\n", want: "phases is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeProject(t, tc.body, nil)
+			r := execute(t, Options{Compile: compileTo(headerGuest())}, nil, "plugin", "build", dir)
+			if r.code != command.ExitNoResult || !strings.Contains(r.stderr, filepath.Join(dir, ProjectFile)+":") || !strings.Contains(r.stderr, tc.want) {
+				t.Errorf("build = %d %q, want 2 naming %q at a position", r.code, r.stderr, tc.want)
+			}
+		})
+	}
+}
+
+// TestBuild writes the module, prints what it states, and refuses one
+// whose Phases or Capabilities the project does not declare.
+func TestBuild(t *testing.T) {
+	dir := writeProject(t, project("[onRequestHeaders]", "[request.headers.write, log.write]"), nil)
+	o := Options{Compile: compileTo(headerGuest())}
+	r := execute(t, o, nil, "plugin", "build", dir)
+	if r.code != command.ExitOK {
+		t.Fatalf("build = %d %q", r.code, r.stderr)
+	}
+	mod := filepath.ToSlash(filepath.Join(dir, "build", "demo.wasm"))
+	if !strings.HasPrefix(r.stdout, mod+": ") || !strings.Contains(r.stdout, "phases: onRequestHeaders\ncapabilities: request.headers.write, log.write\n") {
+		t.Errorf("build printed:\n%s", r.stdout)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "build", "demo.wasm")); err != nil || !bytes.Equal(b, headerGuest()) { //nolint:gosec // G304: the test's own project.
+		t.Errorf("the module was not written: %v", err)
+	}
+	r = execute(t, o, nil, "plugin", "build", dir, "--output", "json")
+	var got struct {
+		Module, Digest string
+		Size           int
+		Phases         []string
+		Capabilities   []string
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || got.Module != mod || !strings.HasPrefix(got.Digest, "sha256:") || got.Size != len(headerGuest()) || len(got.Phases) != 1 || len(got.Capabilities) != 2 {
+		t.Errorf("build --output json = %q (%v)", r.stdout, err)
+	}
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{name: "a Capability not granted", body: project("[onRequestHeaders]", "[request.headers.write]"), want: "RZ-CFG-050"},
+		{name: "a Phase the module does not export", body: project("[onRequestHeaders, onResponse]", "[request.headers.write, log.write]"), want: "RZ-CFG-028"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeProject(t, tc.body, nil)
+			r := execute(t, o, nil, "plugin", "build", dir)
+			if r.code != command.ExitNegative || !strings.Contains(r.stderr, tc.want) {
+				t.Errorf("build = %d %q, want 1 naming %s", r.code, r.stderr, tc.want)
+			}
+		})
+	}
+	t.Run("a failing compile", func(t *testing.T) {
+		failing := Options{Compile: func(context.Context, command.IO, *Project) ([]byte, error) { return nil, errors.New("exit status 1") }}
+		if r := execute(t, failing, nil, "plugin", "build", dir); r.code != command.ExitNegative || !strings.Contains(r.stderr, "build of demo failed") {
+			t.Errorf("build = %d %q, want 1", r.code, r.stderr)
+		}
+	})
+	t.Run("a missing toolchain", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if r := execute(t, Options{}, nil, "plugin", "build", dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "cargo is not on PATH") {
+			t.Errorf("build = %d %q, want 2", r.code, r.stderr)
+		}
+	})
+}
+
+// TestPluginTest runs the cases on the harness: passes and failures, the
+// summary, JSON, case problems and a Plugin that does not activate.
+func TestPluginTest(t *testing.T) {
+	cases := `format: ruralz.plugintest.v1
+name: demo
+cases:
+  - name: sets the header
+    request: {method: GET, path: /a?b=1, headers: {x-plugin: client}}
+    phases: [onRequestHeaders]
+    expect:
+      result: continue
+      requestHeaders: {x-plugin: "yes", x-absent: null}
+      logs: [set x-plugin]
+  - name: expects the wrong value
+    phases: [onRequestHeaders]
+    expect:
+      requestHeaders: {x-plugin: "no"}
+`
+	dir := writeProject(t, project("[onRequestHeaders]", "[request.headers.write, log.write]"), map[string]string{"plugin.yaml": cases})
+	o := Options{Compile: compileTo(headerGuest())}
+	r := execute(t, o, nil, "plugin", "test", dir)
+	file := filepath.ToSlash(filepath.Join(dir, "tests", "plugin.yaml"))
+	want := "PASS " + file + ": sets the header\nFAIL " + file + `: expects the wrong value: request header x-plugin "yes", want "no"` + "\n1/2 cases passed\n"
+	if r.code != command.ExitNegative || r.stdout != want {
+		t.Fatalf("test = %d\n%s\nwant 1 and\n%s\nstderr %q", r.code, r.stdout, want, r.stderr)
+	}
+	r = execute(t, o, nil, "plugin", "test", dir, "--output", "json")
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	var first struct {
+		File, Name, Case string
+		Passed           bool
+		Failures         []string
+	}
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[0]), &first) != nil || first.File != file || first.Name != "demo" || first.Case != "sets the header" || !first.Passed || first.Failures == nil {
+		t.Errorf("test --output json = %q", r.stdout)
+	}
+
+	t.Run("case problems", func(t *testing.T) {
+		bad := "format: ruralz.plugintest.v1\nname: bad\ncases:\n  - name: x\n    phases: [onNever]\n    expect: {result: maybe}\n    extra: 1\n"
+		dir := writeProject(t, project("[onRequestHeaders]", "[request.headers.write, log.write]"), map[string]string{"bad.yaml": bad})
+		r := execute(t, o, nil, "plugin", "test", dir)
+		for _, w := range []string{`"onNever" is no Phase`, "result must be continue", `unknown field "extra"`} {
+			if r.code != command.ExitNoResult || !strings.Contains(r.stderr, w) {
+				t.Errorf("test = %d %q, want 2 naming %q", r.code, r.stderr, w)
+			}
+		}
+	})
+	t.Run("no case file", func(t *testing.T) {
+		dir := writeProject(t, project("[onRequestHeaders]", "[request.headers.write, log.write]"), map[string]string{"other.yaml": "a: 1\n"})
+		if r := execute(t, o, nil, "plugin", "test", dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "no ruralz.plugintest.v1 case file") {
+			t.Errorf("test = %d %q, want 2", r.code, r.stderr)
+		}
+	})
+	t.Run("a Plugin that does not activate", func(t *testing.T) {
+		c := "format: ruralz.plugintest.v1\nname: x\ncases:\n  - name: refused config\n    config: {unknown: 1}\n    phases: [onRequestHeaders]\n    expect: {result: continue}\n"
+		body := project("[onRequestHeaders]", "[request.headers.write, log.write]") + "configSchema:\n  type: object\n  additionalProperties: false\n"
+		dir := writeProject(t, body, map[string]string{"x.yaml": c})
+		if r := execute(t, o, nil, "plugin", "test", dir); r.code != command.ExitNegative || !strings.Contains(r.stdout, "does not activate: RZ-CFG-021") {
+			t.Errorf("test = %d %q %q, want 1 naming RZ-CFG-021", r.code, r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestPluginTestStateStore: a case's injected State Store failure, seeded
+// keys and latency reach the guest, and a latency past the Gateway's
+// default State Store timeout fails the call once that timeout passes on
+// the command's clock, as on a Node.
+func TestPluginTestStateStore(t *testing.T) {
+	cases := `format: ruralz.plugintest.v1
+name: state
+cases:
+  - name: answers 503 when the State Store fails
+    state: {fail: [timeout]}
+    phases: [onRequestHeaders]
+    expect: {result: respond, response: {status: 503, body: store down}}
+  - name: continues after a slow read of a seeded key
+    state: {keys: {hits: 3}, latency: 1ms}
+    time: 2026-01-02T03:04:05Z
+    phases: [onRequestHeaders]
+    expect: {result: continue}
+  - name: answers 503 past the State Store timeout
+    state: {latency: 60ms}
+    phases: [onRequestHeaders]
+    expect: {result: respond, response: {status: 503, body: store down}}
+`
+	dir := writeProject(t, project("[onRequestHeaders]", "[state.read, response.send]"), map[string]string{"state.yaml": cases})
+	base := clocktest.New(fixedNow())
+	done := make(chan result, 1)
+	go func() {
+		done <- execute(t, Options{Compile: compileTo(stateGuest()), Clock: base}, nil, "plugin", "test", dir)
+	}()
+	at := fixedNow()
+	for _, wait := range []time.Duration{time.Millisecond, statestore.DefaultTimeout} {
+		at = at.Add(wait)
+		if err := base.BlockUntilDue(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+		base.Set(at)
+	}
+	if r := <-done; r.code != command.ExitOK || !strings.HasSuffix(r.stdout, "3/3 cases passed\n") {
+		t.Errorf("state cases = %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// TestPDKVersionOfProjects reads the PDK version of a Go project's go.mod
+// and a Rust project's Cargo.lock.
+func TestPDKVersionOfProjects(t *testing.T) {
+	for _, tc := range []struct {
+		name, language, file, body, want string
+	}{
+		{name: "a require line", language: LanguageGo, file: "go.mod", body: "module x\n\nrequire github.com/ravindu-rev/ruralz/sdk/go v1.2.3 // pinned\n", want: "v1.2.3"},
+		{name: "a require block", language: LanguageGo, file: "go.mod", body: "module x\n\nrequire (\n\texample.com/a v0.1.0\n\tgithub.com/ravindu-rev/ruralz/sdk/go v1.0.0\n)\n", want: "v1.0.0"},
+		{name: "Cargo.lock", language: LanguageRust, file: "Cargo.lock", body: "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"ruralz-pdk\"\nversion = \"1.0.0\"\n", want: "1.0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := pdkVersion(&Project{Dir: dir, Language: tc.language})
+			if err != nil || got != tc.want {
+				t.Errorf("pdkVersion = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := pdkVersion(&Project{Dir: t.TempDir(), Language: LanguageGo}); err == nil {
+		t.Error("pdkVersion without go.mod succeeded")
+	}
+}

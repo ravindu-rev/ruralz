@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 )
 
@@ -23,7 +24,7 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pipeline.New(pipeline.Options{Checks: hub.Checks{}, CEL: c, Workers: 1})
+	return pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Workers: 1})
 })
 
 // gatewayDoc is a Gateway with one listener and the spec lines extra.

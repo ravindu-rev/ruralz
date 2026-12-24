@@ -602,9 +602,9 @@ func (s *Sink) appendDefaultSlot(dst []byte, e *entry, k int) []byte {
 			dst = appendString(dst, e.st.component)
 		}
 	case slotNodeID:
-		if s.nodeID != "" {
+		if id := *s.nodeID.Load(); id != "" {
 			dst = appendKey(dst, catalog.KeyNodeID)
-			dst = appendString(dst, s.nodeID)
+			dst = appendString(dst, id)
 		}
 	case slotRevision:
 		if e.revision != "" {

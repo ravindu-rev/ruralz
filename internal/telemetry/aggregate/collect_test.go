@@ -87,7 +87,9 @@ func goldenRegistry(t testing.TB) *Registry {
 		Listeners: []string{"public", "internal"},
 		Routes:    []string{"orders", "users", "legacy"},
 		Upstreams: []string{"orders-svc", "users-svc"},
-		Policies:  gatewayPolicies(),
+		Policies: append(gatewayPolicies(), emit.PolicyShape{
+			Name: "tenant-default", Type: "plugin", Plugin: "tenant", Phases: phases(phase.OnRequestHeaders), Gateway: true,
+		}),
 		// Every Route is cached, so the golden covers the cache family.
 		CachedRoutes: []string{"orders", "users", "legacy"},
 	}
@@ -139,6 +141,15 @@ func goldenRegistry(t testing.TB) *Registry {
 	p2.Policy("ratelimit-default").RateLimit[emit.RateLimitAllow].Add(0, 2)
 	p2.Policy("quota-default").Quota[emit.QuotaAllow].Add(0, 1)
 	p2.Policy("headers-default").Duration[phase.OnResponse].Record(0, 9_000)
+	tenant := p2.Policy("tenant-default").Plugin
+	tenant.CallDuration[phase.OnRequestHeaders].Record(0, 60_000)
+	tenant.CallOverhead[phase.OnRequestHeaders].Record(0, 8_000)
+	tenant.PoolWait.Record(0, 2_000)
+	tenant.Failures.Inc(0, "RZ-PLG-002")
+	tenant.Instances[emit.PluginIdle].Set(2)
+	tenant.GuestEvents.Add(0, "tenant_seen", 3)
+	tenant.GuestLogs[emit.GuestLogWritten].Add(0, 1)
+	tenant.MemoryReserved.Set(33_554_432)
 
 	n := r.Node()
 	n.NodeResponses.Inc(0, "RZ-RT-001")

@@ -35,14 +35,32 @@ type configCase struct {
 
 // Secret references and endpoints of the cases.
 const (
-	caRef         = `{"secretRef":{"provider":"env","name":"CLIENT_CA"}}`
-	crlRef        = `{"secretRef":{"provider":"env","name":"CLIENT_CRL"}}`
-	oauthRef      = `{"secretRef":{"provider":"env","name":"OAUTH_SECRET"}}`
-	jwksURL       = `https://127.0.0.1:1/jwks` // refused by the egress guard at once: no network
-	oauthEndpoint = `https://idp.example/token`
-	codeCFG5      = "RZ-CFG-005"
-	codeCEL       = "RZ-CFG-014"
-	codeHTTPS     = "RZ-CFG-037"
+	caRef    = `{"secretRef":{"provider":"env","name":"CLIENT_CA"}}`
+	crlRef   = `{"secretRef":{"provider":"env","name":"CLIENT_CRL"}}`
+	oauthRef = `{"secretRef":{"provider":"env","name":"OAUTH_SECRET"}}`
+	// The auth.jwt-sign signing keys, each resolved by the harness to a
+	// private key of its family.
+	jwtSignRSA     = "JWT_SIGN_RSA"
+	jwtSignP256    = "JWT_SIGN_P256"
+	jwtSignEd25519 = "JWT_SIGN_ED25519"
+	signRSARef     = `{"secretRef":{"provider":"env","name":"` + jwtSignRSA + `"}}`
+	signP256Ref    = `{"secretRef":{"provider":"env","name":"` + jwtSignP256 + `"}}`
+	signEdRef      = `{"secretRef":{"provider":"env","name":"` + jwtSignEd25519 + `"}}`
+	jwksURL        = `https://127.0.0.1:1/jwks` // refused by the egress guard at once: no network
+	oauthEndpoint  = `https://idp.example/token`
+	awsKeyRef      = `{"secretRef":{"provider":"env","name":"AWS_SECRET_ACCESS_KEY"}}`
+	awsTokenRef    = `{"secretRef":{"provider":"env","name":"AWS_SESSION_TOKEN"}}` //nolint:gosec // G101: a secret reference, not a credential
+	awsRole        = `arn:aws:iam::123456789012:role/gateway`
+	gcpKeyRef      = `{"secretRef":{"provider":"env","name":"GCP_KEY"}}`
+	gcpSubjectRef  = `{"secretRef":{"provider":"file","name":"/var/run/secrets/tokens/gcp"}}`
+	gcpToken       = `https://oauth2.googleapis.com/token` //nolint:gosec // G101: a token endpoint address, not a credential
+	gcpSTS         = `https://sts.googleapis.com/v1/token`
+	gcpProvider    = `//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/shop/providers/edge`
+	codeCFG5       = "RZ-CFG-005"
+	codePlugin     = "RZ-CFG-021"
+	codeCEL        = "RZ-CFG-014"
+	codeEngine     = "RZ-CFG-053"
+	codeHTTPS      = "RZ-CFG-037"
 )
 
 // validCases are configs validation accepts and every Factory builds.
@@ -58,6 +76,12 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeAuthMTLS, name: "any verified leaf with a CRL", config: `{"caCertificate":` + caRef + `,"crl":` + crlRef + `}`},
 		{typ: v1alpha1.PolicyTypeAuthzCEL, name: "header rule", config: `{"rule":"consumer != null"}`},
 		{typ: v1alpha1.PolicyTypeAuthzCEL, name: "body rule", config: `{"rule":"request.body.amount < 100"}`},
+		{typ: v1alpha1.PolicyTypeAuthzOPA, name: "inline module", config: `{"module":"package ruralz\nallow if input.request.method == \"GET\"","query":"data.ruralz.allow"}`},
+		{typ: v1alpha1.PolicyTypeAuthzOPA, name: "module with data", config: `{"module":"package ruralz\nallow if input.consumer.name in data.vips","query":"data.ruralz.allow","data":{"vips":["acme"]}}`},
+		{typ: v1alpha1.PolicyTypeAuthzOPA, name: "body module", config: `{"module":"package ruralz\nallow if input.request.body.amount < 100","query":"data.ruralz.allow"}`},
+		{typ: v1alpha1.PolicyTypeAuthzCedar, name: "inline policies", config: `{"policies":"permit(principal, action == Ruralz::Action::\"GET\", resource);"}`},
+		{typ: v1alpha1.PolicyTypeAuthzCedar, name: "entities", config: `{"policies":"permit(principal in Group::\"gold\", action, resource);","entities":[{"uid":{"type":"Group","id":"gold"}},{"uid":{"type":"Ruralz::Consumer","id":"acme"},"parents":[{"type":"Group","id":"gold"}]}]}`},
+		{typ: v1alpha1.PolicyTypeAuthzCedar, name: "body policy", config: `{"policies":"permit(principal, action, resource) when { context.request.body.amount < 100 };"}`},
 		{typ: v1alpha1.PolicyTypeAuthzIP, name: "both lists", config: `{"allow":["10.0.0.0/8","2001:db8::1"],"deny":["10.1.0.0/16"]}`},
 		{typ: v1alpha1.PolicyTypeAuthzIP, name: "deny beside an empty allow", config: `{"allow":[],"deny":["192.0.2.1"]}`},
 		{typ: v1alpha1.PolicyTypeRateLimit, name: "one limit", config: `{"limits":[{"requests":100,"window":"1s"}]}`},
@@ -77,6 +101,24 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeTransformResponse, name: "header and body", config: `{"set":[{"target":"header","name":"x-r","valueExpression":"\"1\""}],"remove":[{"target":"body","name":"secret"}],"arrayOps":[{"op":"delete","from":"items.*.internal"}]}`},
 		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "client credentials", config: `{"tokenUrl":"` + oauthEndpoint + `","clientId":"shop","clientSecret":` + oauthRef + `,"scopes":["read"],"timeout":"3s"}`},
 		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "default timeout", config: `{"tokenUrl":"` + oauthEndpoint + `","clientId":"shop","clientSecret":` + oauthRef + `}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "client credentials named", config: `{"grantType":"client-credentials","tokenUrl":"` + oauthEndpoint + `","clientId":"shop","clientSecret":` + oauthRef + `}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "jwt-bearer", config: `{"grantType":"jwt-bearer","tokenUrl":"` + gcpToken + `","serviceAccountKey":` + gcpKeyRef + `,"scopes":["https://www.googleapis.com/auth/cloud-platform"]}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "jwt-bearer ID token", config: `{"grantType":"jwt-bearer","tokenUrl":"` + gcpToken + `","serviceAccountKey":` + gcpKeyRef + `,"audience":"https://orders.shop.example"}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "metadata-server", config: `{"grantType":"metadata-server","scopes":["https://www.googleapis.com/auth/cloud-platform"],"timeout":"2s"}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "metadata-server ID token", config: `{"grantType":"metadata-server","audience":"https://orders.shop.example"}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "token-exchange", config: `{"grantType":"token-exchange","tokenUrl":"` + gcpSTS + `","subjectToken":` + gcpSubjectRef + `,"workloadIdentityProvider":"` + gcpProvider + `","scopes":["https://www.googleapis.com/auth/cloud-platform"]}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamSigV4, name: "static keys", config: `{"region":"us-east-1","service":"lambda","credentials":"static","accessKeyId":"AKIAIOSFODNN7EXAMPLE","secretAccessKey":` + awsKeyRef + `,"sessionToken":` + awsTokenRef + `}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamSigV4, name: "web identity", config: `{"region":"eu-west-1","service":"execute-api","credentials":"web-identity","roleArn":"` + awsRole + `","webIdentityTokenFile":"/var/run/secrets/aws/token"}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamSigV4, name: "instance metadata unsigned", config: `{"region":"us-west-2","service":"s3","payload":"unsigned","credentials":"instance-metadata"}`},
+		{typ: v1alpha1.PolicyTypeAuthUpstreamOAuth2, name: "token-exchange impersonating for an ID token", config: `{"grantType":"token-exchange","tokenUrl":"` + gcpSTS + `","subjectToken":` + gcpSubjectRef + `,"subjectTokenType":"urn:ietf:params:oauth:token-type:id_token","workloadIdentityProvider":"` + gcpProvider + `","serviceAccount":"orders@shop.iam.gserviceaccount.com","audience":"https://orders.shop.example"}`},
+		// Appended last, so the fuzz corpus keeps its type indexes.
+		{typ: v1alpha1.PolicyTypeAuthzGeoIP, name: "both lists", config: `{"allow":["DE","FR"],"deny":["KP"]}`},
+		{typ: v1alpha1.PolicyTypeAuthzGeoIP, name: "deny beside an empty allow", config: `{"allow":[],"deny":["KP"]}`},
+		{typ: v1alpha1.PolicyTypeAuthJWTSign, name: "paths", config: `{"paths":["token","items.*.claims"],"algorithm":"ES256","keyId":"edge-1","signingKey":` + signP256Ref + `}`},
+		{typ: v1alpha1.PolicyTypeAuthJWTSign, name: "claims", config: `{"claims":"{\"sub\": consumer.name, \"status\": response.status, \"exp\": auth.claims.exp}","target":"session.token","algorithm":"EdDSA","signingKey":` + signEdRef + `}`},
+		{typ: v1alpha1.PolicyTypeAuthJWTSign, name: "RSA", config: `{"paths":["t"],"algorithm":"PS256","signingKey":` + signRSARef + `}`},
+		{typ: v1alpha1.PolicyTypePlugin, name: "an empty config", config: `{}`},
+		{typ: v1alpha1.PolicyTypePlugin, name: "a config its configSchema and rule admit", config: `{"mode":"allow","limit":10}`},
 	}
 }
 
@@ -106,6 +148,18 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeAuthzCEL, "empty rule", `{"rule":""}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthzCEL, "syntax error", `{"rule":"consumer !="}`, codeCEL},
 		{v1alpha1.PolicyTypeAuthzCEL, "not a bool", `{"rule":"request.method"}`, codeCEL},
+		{v1alpha1.PolicyTypeAuthzOPA, "module syntax error", `{"module":"package ruralz\nallow if {","query":"data.ruralz.allow"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "http.send", `{"module":"package ruralz\nallow if http.send({\"method\":\"GET\",\"url\":\"https://x.example\"}).status_code == 200","query":"data.ruralz.allow"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "time.now_ns", `{"module":"package ruralz\nallow if time.now_ns() > 0","query":"data.ruralz.allow"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "print", `{"module":"package ruralz\nallow if print(input)","query":"data.ruralz.allow"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "data under a rule", `{"module":"package ruralz\nallow := true","query":"data.ruralz.allow","data":{"ruralz":{"allow":false}}}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzOPA, "query into input", `{"module":"package ruralz\nallow := true","query":"input.allow"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzOPA, "module and bundle", `{"module":"package ruralz\nallow := true","bundle":"registry.example/p@sha256:` + strings.Repeat("a", 64) + `","query":"data.ruralz.allow"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzOPA, "readsBody beside module", `{"module":"package ruralz\nallow := true","readsBody":true,"query":"data.ruralz.allow"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzCedar, "policies syntax error", `{"policies":"permit(principal, action"}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzCedar, "entity cycle", `{"policies":"permit(principal, action, resource);","entities":[{"uid":{"type":"G","id":"a"},"parents":[{"type":"G","id":"b"}]},{"uid":{"type":"G","id":"b"},"parents":[{"type":"G","id":"a"}]}]}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzCedar, "entity repeated", `{"policies":"permit(principal, action, resource);","entities":[{"uid":{"type":"G","id":"a"}},{"uid":{"type":"G","id":"a"}}]}`, codeEngine},
+		{v1alpha1.PolicyTypeAuthzCedar, "entities beside bundle", `{"bundle":"registry.example/p@sha256:` + strings.Repeat("a", 64) + `","entities":[{"uid":{"type":"G","id":"a"}}]}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthzIP, "both written empty", `{"allow":[],"deny":[]}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthzIP, "allow written empty", `{"allow":[]}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthzIP, "not an address", `{"allow":["office-net"]}`, codeCFG5},
@@ -156,9 +210,37 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeTransformResponse, "to holds a star", `{"arrayOps":[{"op":"append","from":"a","to":"b.*"}]}`, codeCFG5},
 		{v1alpha1.PolicyTypeTransformResponse, "content-encoding in a body rewrite", `{"body":"response.body","set":[{"target":"header","name":"content-encoding","valueExpression":"\"gzip\""}]}`, codeCFG5},
 		{v1alpha1.PolicyTypeTransformResponse, "delete with to", `{"arrayOps":[{"op":"delete","from":"a","to":"b"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamSigV4, "region that is no host name label", `{"region":"us-east-1.example","service":"s3","credentials":"instance-metadata"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamSigV4, "static keys with a role", `{"region":"us-east-1","service":"s3","credentials":"static","accessKeyId":"AKIAIOSFODNN7EXAMPLE","secretAccessKey":` + awsKeyRef + `,"roleArn":"` + awsRole + `"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamSigV4, "web identity without a role", `{"region":"us-east-1","service":"s3","credentials":"web-identity"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamSigV4, "instance metadata with a key", `{"region":"us-east-1","service":"s3","credentials":"instance-metadata","secretAccessKey":` + awsKeyRef + `}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "http tokenUrl", `{"tokenUrl":"http://idp.example/token","clientId":"shop","clientSecret":` + oauthRef + `}`, codeHTTPS},
 		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "tokenUrl without host", `{"tokenUrl":"https://","clientId":"shop","clientSecret":` + oauthRef + `}`, codeHTTPS},
 		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "zero timeout", `{"tokenUrl":"` + oauthEndpoint + `","clientId":"shop","clientSecret":` + oauthRef + `,"timeout":"0s"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "client credentials without clientSecret", `{"tokenUrl":"` + oauthEndpoint + `","clientId":"shop"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "client credentials with audience", `{"tokenUrl":"` + oauthEndpoint + `","clientId":"shop","clientSecret":` + oauthRef + `,"audience":"https://orders.shop.example"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "jwt-bearer without its key", `{"grantType":"jwt-bearer","tokenUrl":"` + gcpToken + `"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "jwt-bearer with a clientSecret", `{"grantType":"jwt-bearer","tokenUrl":"` + gcpToken + `","serviceAccountKey":` + gcpKeyRef + `,"clientSecret":` + oauthRef + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "jwt-bearer http tokenUrl", `{"grantType":"jwt-bearer","tokenUrl":"http://oauth2.googleapis.com/token","serviceAccountKey":` + gcpKeyRef + `}`, codeHTTPS},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "jwt-bearer audience with scopes", `{"grantType":"jwt-bearer","tokenUrl":"` + gcpToken + `","serviceAccountKey":` + gcpKeyRef + `,"scopes":["a"],"audience":"https://orders.shop.example"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "metadata-server with a tokenUrl", `{"grantType":"metadata-server","tokenUrl":"http://169.254.169.254/token"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "token-exchange without provider", `{"grantType":"token-exchange","tokenUrl":"` + gcpSTS + `","subjectToken":` + gcpSubjectRef + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "token-exchange ID token without impersonation", `{"grantType":"token-exchange","tokenUrl":"` + gcpSTS + `","subjectToken":` + gcpSubjectRef + `,"workloadIdentityProvider":"` + gcpProvider + `","audience":"https://orders.shop.example"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzGeoIP, "both written empty", `{"allow":[],"deny":[]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzGeoIP, "lower-case code", `{"allow":["de"]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthzGeoIP, "three letters", `{"deny":["DEU"]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthJWTSign, "both modes", `{"paths":["t"],"claims":"{\"exp\": 1}","target":"x","algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthJWTSign, "neither mode", `{"algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthJWTSign, "paths written empty", `{"paths":[],"algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthJWTSign, "target beside paths", `{"paths":["t"],"target":"x","algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthJWTSign, "claims without target", `{"claims":"{\"exp\": 1}","algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthJWTSign, "a path with an empty segment", `{"paths":["a..b"],"algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthJWTSign, "a target with a bad escape", `{"claims":"{\"exp\": 1}","target":"a\\b","algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypeAuthJWTSign, "claims reading request", `{"claims":"{\"m\": request.method, \"exp\": 1}","target":"t","algorithm":"ES256","signingKey":` + signP256Ref + `}`, codeCEL},
+		{v1alpha1.PolicyTypeAuthJWTSign, "HS256", `{"paths":["t"],"algorithm":"HS256","signingKey":` + signP256Ref + `}`, codeCFG5},
+		{v1alpha1.PolicyTypePlugin, "a value outside the configSchema's enum", `{"mode":"other"}`, codePlugin},
+		{v1alpha1.PolicyTypePlugin, "a member the configSchema does not have", `{"other":1}`, codePlugin},
+		{v1alpha1.PolicyTypePlugin, "a value the configSchema rule refuses", `{"limit":11}`, codePlugin},
 	}
 }
 

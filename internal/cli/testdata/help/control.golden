@@ -1,0 +1,13 @@
+Usage: ruralz control <verb> [ARGS] [FLAGS]
+
+Run, join, back up and restore Ruralz Control.
+
+Verbs:
+  backup    Snapshot the Control Store and Node revocation list
+  confirm   Confirm the restore hold
+  finalize  Finalize a Ruralz Control upgrade
+  join      Get a new replica's peer certificate
+  restore   Restore into an empty deployment
+  serve     Launch a ruralz-control replica
+
+Run 'ruralz control <verb> --help' for details.

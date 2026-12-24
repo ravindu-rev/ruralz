@@ -1,0 +1,35 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+What values.schema.json cannot say about the values. This file renders no
+object.
+*/ -}}
+{{- if not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" .Release.Name) }}
+{{- fail (printf "the release name %q must start with a letter and hold only [a-z0-9-]: the names of Services are built on it" .Release.Name) }}
+{{- end }}
+{{- if gt (len .Release.Name) 32 }}
+{{- fail (printf "the release name %q is longer than 32 characters, which the names built on it leave room for" .Release.Name) }}
+{{- end }}
+{{- if not (include "ruralz.nodesConfig" .) }}
+{{- fail "nodes.config is required without control.enabled: set it to ruralz-control://HOST:8091, oci://REPOSITORY:TAG or the absolute path of a Bundle" }}
+{{- end }}
+{{- $scale := .Values.nodes.autoscaling }}
+{{- if lt (int $scale.maxReplicas) (int $scale.minReplicas) }}
+{{- fail (printf "nodes.autoscaling.maxReplicas %d is less than minReplicas %d" (int $scale.maxReplicas) (int $scale.minReplicas)) }}
+{{- end }}
+{{- if .Values.control.enabled }}
+{{- $config := .Values.control.config }}
+{{- if (get $config "bootstrap" | default dict).adminCredentialFile }}
+{{- fail (printf "control.config.bootstrap.adminCredentialFile is the chart's to set: it generates the credential in the Secret %s-control-bootstrap" .Release.Name) }}
+{{- end }}
+{{- if not (get $config "trust" | default dict).rootKeyFile }}
+{{- fail "control.config.trust.rootKeyFile is required: the first replica takes the offline trust root's public key from it" }}
+{{- end }}
+{{- $subject := printf "%s/%s-nodes" .Release.Namespace .Release.Name }}
+{{- range $i, $entry := (get $config "enrollment" | default dict).serviceAccounts }}
+{{- if and (has $subject $entry.subjects) (ne $entry.audience "ruralz-control") }}
+{{- fail (printf "control.config.enrollment.serviceAccounts[%d] admits the Nodes of this release for the audience %q, but their tokens are for the audience ruralz-control" $i $entry.audience) }}
+{{- end }}
+{{- end }}
+{{- end }}

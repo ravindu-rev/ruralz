@@ -75,7 +75,9 @@ func newRuntime(t *testing.T, mutate func(*Options)) (*Runtime, *syncBuffer) {
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Only a hang reaches the bound: a full queue of 8,192 records takes
+		// many seconds to export under the race detector.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if err := r.Shutdown(ctx); err != nil {
 			t.Errorf("Shutdown: %v", err)

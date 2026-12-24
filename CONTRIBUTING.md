@@ -22,38 +22,42 @@ Pull requests merge with a merge commit, so every commit reaches `main` with its
 | `feat`, `fix`, `perf`, `refactor` | `gateway`, `control`, `cli`, `config`, `filter`, `plugin`, `ai`, `statestore`, `controlstream`, `console`, `sdk`, `api`, `deploy` |
 | `test` | The scopes above, `conformance` |
 | `docs` | A document slug: the file name under `docs/` without its numeric prefix and extension, such as `docs(data-plane)` |
-| `build`, `ci` | `deps`, `tools`, `workflows` |
+| `build`, `ci` | `deps`, `deps-dev`, `tools`, `workflows` |
 | `chore`, `revert` | Any |
 
 ## Build and check locally
 
-Go comes from the `go.mod` `toolchain` line: with the default `GOTOOLCHAIN=auto`, any Go 1.21 or newer downloads it. The Makefile needs bash, git and curl.
+Go comes from the `go.mod` `toolchain` line: with the default `GOTOOLCHAIN=auto`, any Go 1.21 or newer downloads it. The Makefile needs bash, git and curl. Ruralz Console's Node.js and pnpm are among the tools it installs, so no target needs a Node.js of your own.
 
 ```sh
 make help                                       # list targets
-make tools                                      # pinned golangci-lint, govulncheck, actionlint, shellcheck and promtool into bin/
+make tools                                      # pinned golangci-lint, govulncheck, actionlint, shellcheck, buf, its protoc plugins, promtool, TinyGo, Node.js, pnpm and Helm into bin/
 make lint dco supply-chain test integration     # what the PR pipeline runs
+make console                                    # and, for a change to Ruralz Console or the REST API
 ```
 
 | Target | PR pipeline job | What it runs |
 |---|---|---|
-| `make lint` | `ci` | golangci-lint with `.golangci.yml`, gofumpt and goimports, and actionlint on the workflows |
+| `make lint` | `ci` | golangci-lint with `.golangci.yml`, gofumpt and goimports, actionlint on the workflows, and the buf rules checks: `buf format`, `buf lint`, `buf breaking` against `BREAKING_MAIN` (default `origin/main`) and the newest release tags, and the committed protobuf code against `buf generate`; and `helm lint --strict` on the chart (`deploy/helm`) with each values file of its tests |
 | `make dco` | `ci` | The DCO check of every non-merge commit of `DCO_RANGE` (default `origin/main..HEAD`) |
-| `make supply-chain` | `ci` | `go mod verify`, govulncheck, and `depgate`: license gate G2, crypto denylist G3, the `ruralzd` Raft and `ruralz` jwx denylists, no test support in a binary, and advisory version floors |
+| `make supply-chain` | `ci` | `go mod verify`, govulncheck, and `depgate`: license gate G2, crypto denylist G3, the Raft, jwx, AWS SDK and MaxMind DB reader denylists of the binaries that must not link them, no test support in a binary, and advisory version floors |
 | `make test` | `unit` | `go test -race -shuffle=on` with cgo, then the tests again with `CGO_ENABLED=0`, including the property tests, the fuzz seed corpora and `./test/conformance/config` |
-| `make integration` | `integration` | The integration tests (tag `integration`): the conformance suites and the State Store, CLI and Node suites, with promtool's alert rule tests; needs a local `redis-server`, and Docker for the State Store container kinds |
-| `make generate` | None | `go generate ./...`, then fails if the generated JSON Schema, served-feature table, alert rules or Grafana dashboards (`deploy/grafana`) differ from the index |
-| `make build` | None | Every binary for linux/amd64 and linux/arm64, the CLI also for darwin and windows, with `CGO_ENABLED=0`, `-trimpath` and `-s -w` into `dist/` |
-| `make release-dry-run`, `make release` | None: the release | Release packaging without signing, then with keyless signing |
+| `make integration` | `integration` | The integration tests (tag `integration`): the conformance suites and the State Store, CLI and Node suites, with promtool's alert rule tests and the Helm chart's suite; needs a local `redis-server`, Docker for the State Store container kinds, and Linux with unprivileged user namespaces or root for the chart's pods |
+| `make console` | `console` | Ruralz Console in `console/`: the frozen pnpm install, the licenses of the npm packages it ships, `tsc`, ESLint, the Prettier check, Vitest, the Vite build into `internal/console/dist/` and the tests of its Go handler; `make build` then embeds that build, and `make clean` puts the committed placeholder page back |
+| `make generate` | None | `go generate ./...`, the copy of `deploy/grafana` into the Helm chart (`deploy/helm/files/grafana`) and `buf generate`, then fails if the generated JSON Schema, served-feature table, alert rules, Grafana dashboards (`deploy/grafana`), the chart's copy of them, Ruralz Console's REST types (`console/src/api/schema.gen.ts`) or protobuf code (`internal/gen/proto`) differ from the index |
+| `make build` | None | Every binary, `ruralz-control-kube` included, for linux/amd64 and linux/arm64, the CLI also for darwin and windows, with `CGO_ENABLED=0`, `-trimpath` and `-s -w` into `dist/` |
+| `make release-dry-run`, `make release` | None: the release | Release packaging (archives, images, the Helm chart, the OpenSSF Scorecard and the Plugin PDKs) without signing, then with keyless signing; `RELEASE_PART=image`, `chart`, `scorecard`, `package` or `pdk` runs one part |
 
 ## Code conventions
 
 - New Go code starts in `internal/`; `cmd/<binary>/main.go` holds wiring only. `pkg/` and `api/schema` import only the standard library and `pkg/`.
-- Every hand-written Go, proto and TypeScript file starts with `Copyright <creation year> <copyright holder>` (Revington for Revington's work) and `SPDX-License-Identifier: Apache-2.0`.
+- Every hand-written Go, proto and TypeScript file starts with `Copyright <creation year> <copyright holder>` (Revington for Revington's work) and `SPDX-License-Identifier: Apache-2.0`; a proto file carries them as the trailing comment of its `syntax` statement, so its generated Go code starts with the `Code generated` line.
+- The protos under `api/proto/` generate the Go code under `internal/gen/proto/`: change a proto, run `make generate`, and commit both.
 - Client-facing errors carry an `RZ-<AREA>-<NNN>` code registered in `internal/errcode`.
+- `console/src/api/schema.gen.ts` is generated from `api/openapi/ruralz-control-v1.yaml`: change the document, run `make generate`, and commit both.
 - The JSON Schema under `api/schema/` is generated from the Go types in `pkg/config/v1alpha1`: change the types and their `+ruralz:` markers, run `make generate`, and commit both.
 - No `init()`, no mutable package-level variables, no `import "C"`, and no `fmt.Print*` outside `internal/cli`.
-- A new dependency needs a row in the [Tech stack catalog](docs/engineering/01-tech-stack-and-libraries.md) and an entry in the depguard allow list of `.golangci.yml` in the same pull request.
+- A new dependency needs a row in the [Tech stack catalog](docs/engineering/01-tech-stack-and-libraries.md) in the same pull request, and a Go one an entry in the depguard allow list of `.golangci.yml`.
 
 ## Pull requests
 

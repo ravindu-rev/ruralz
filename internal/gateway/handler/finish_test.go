@@ -19,9 +19,11 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/redact"
@@ -300,5 +302,57 @@ func TestNoTapWithoutSubscribers(t *testing.T) {
 	k.get("/")
 	if k.tap.Active() || k.tap.Subscribers() != 0 {
 		t.Errorf("hub active %t with %d subscribers, want none", k.tap.Active(), k.tap.Subscribers())
+	}
+}
+
+// TestRolloutCounts checks what a snapshot's Rollout counts, once per
+// finished request: every answer, its 5xx statuses and the Policy
+// rejections, the 500 of a recovered fault included, and nothing for a
+// client that left before any answer.
+func TestRolloutCounts(t *testing.T) {
+	deny := func(status int) *snapshot.Policy {
+		return handlertest.Policy("jwt", phase.ClassAuth, v1alpha1.PolicyTypeAuthJWT, filterFunc(func(context.Context, phase.Phase, filter.Exchange) filter.Result {
+			return filter.Deny(status, "RZ-AUTH-001", nil)
+		}), phase.OnRequestHeaders)
+	}
+	answered := func(status int) snapshot.Forwarder {
+		return handlertest.Respond("orders", status, http.Header{}, "")
+	}
+	for _, tt := range []struct {
+		name  string
+		route handlertest.Route
+		gone  bool
+		want  rollout.Counts
+	}{
+		{name: "an answer", route: route("r", ok()), want: rollout.Counts{Requests: 1}},
+		{name: "an Upstream's 5xx", route: route("r", answered(http.StatusBadGateway)), want: rollout.Counts{Requests: 1, ServerErrors: 1}},
+		{name: "an Upstream's 4xx is no rejection", route: route("r", answered(http.StatusForbidden)), want: rollout.Counts{Requests: 1}},
+		{name: "a Policy rejection", route: route("r", ok(), deny(http.StatusUnauthorized)), want: rollout.Counts{Requests: 1, Rejections: 1}},
+		{name: "no Route", route: handlertest.Route{Name: "r", Forward: ok(), Match: &v1alpha1.RouteMatch{Hosts: []string{"other.example"}}}, want: rollout.Counts{Requests: 1}},
+		{name: "a fault", route: route("r", handlertest.ForwardFunc(func(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+			panic("boom")
+		})), want: rollout.Counts{Requests: 1, ServerErrors: 1}},
+		{name: "a client that left", gone: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t)
+			tr := rollout.New(1)
+			h := tr.Handle("rollout")
+			tr.Activate(h)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tt.gone {
+				tt.route = route("r", handlertest.ForwardFunc(func(c context.Context, _ *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+					cancel()
+					<-c.Done()
+					return nil, errcode.Wrap("RZ-UP-003", c.Err())
+				}))
+			}
+			k.publish(handlertest.Spec{Rollout: h, Routes: []handlertest.Route{tt.route}})
+			k.do(httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
+			if got := tr.Counts()["rollout"]; got != tt.want {
+				t.Errorf("counts %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }

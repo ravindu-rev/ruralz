@@ -27,7 +27,7 @@
 //
 // # Faults
 //
-// The embedded faultproxy.Proxy injects TCP faults: drops and partitions
+// The embedded faultproxy.Proxy injects TCP faults: partitions
 // (Blackhole), resets (Reset) and a scripted failover (SetUpstream). Reply
 // delays add slow replies: the replies to a named command, or to every
 // command, are held before they reach the client, each for its delay
@@ -35,9 +35,9 @@
 // replies are held and forwards them in the order read, so the replies to
 // pipelined commands are held side by side, as a server answering each
 // that much late would, never one hold after another; a reply read behind
-// a held one waits for it. Bytes the fault proxy drops never reach a tap,
-// so they are never counted: the counts are what the server and the
-// client saw.
+// a held one waits for it. Bytes that a black hole keeps back reach a tap
+// once they go on, and those a reset discards never do: the counts are what
+// the server and the client saw.
 //
 // # Goroutines
 //

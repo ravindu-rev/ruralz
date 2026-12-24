@@ -147,6 +147,7 @@ type pipeline struct {
 	spans     sdktrace.SpanExporter
 	mp        *sdkmetric.MeterProvider
 	lp        *sdklog.LoggerProvider
+	proc      *logProcessor
 	process   *processBridge
 	access    *accessBridge
 	// current is cleared when the pipeline is replaced, so the failures
@@ -193,8 +194,7 @@ func (r *Runtime) newPipeline(ctx context.Context, s Settings) (*pipeline, error
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("telemetry: OTLP metric exporter: %w", err), spans.Shutdown(ctx), conn.Close())
 	}
-	reader := sdkmetric.NewManualReader(sdkmetric.WithProducer(&syncProducer{inner: r.meter.Producer(), stats: r.streams}))
-	p.mp = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader), sdkmetric.WithResource(r.res))
+	reader := p.meterProvider(r)
 	p.push = newMetricPusher(reader,
 		&releasingExporter{Exporter: metrics, inner: r.meter.Producer(), report: report(signalMetrics), retry: retry},
 		r.clk, r.metricInterval)
@@ -205,15 +205,42 @@ func (r *Runtime) newPipeline(ctx context.Context, s Settings) (*pipeline, error
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("telemetry: OTLP log exporter: %w", err), spans.Shutdown(ctx), p.push.shutdown(ctx), p.mp.Shutdown(ctx), conn.Close())
 	}
-	proc := newLogProcessor(&retryingLogs{Exporter: logs, retry: retry}, r.clk, &r.drops, report(signalLogs))
-	p.lp = sdklog.NewLoggerProvider(sdklog.WithResource(r.res), sdklog.WithProcessor(proc))
-	proc.setLogger(p.lp.Logger(tracing.ScopeName, otellog.WithInstrumentationVersion(r.version)))
+	p.proc = newLogProcessor(&retryingLogs{Exporter: logs, retry: retry}, r.clk, &r.drops, report(signalLogs))
+	p.loggerProvider(r)
+	p.access = &accessBridge{p: p.proc}
+	return p, nil
+}
+
+// meterProvider builds the meter provider under r's resource and returns
+// the reader that collects r's registry through it.
+func (p *pipeline) meterProvider(r *Runtime) *sdkmetric.ManualReader {
+	reader := sdkmetric.NewManualReader(sdkmetric.WithProducer(&syncProducer{inner: r.meter.Producer(), stats: r.streams}))
+	p.mp = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader), sdkmetric.WithResource(r.res))
+	return reader
+}
+
+// loggerProvider builds the logger provider under r's resource over the
+// pipeline's queue, with the two ways into it.
+func (p *pipeline) loggerProvider(r *Runtime) {
+	p.lp = sdklog.NewLoggerProvider(sdklog.WithResource(r.res), sdklog.WithProcessor(p.proc))
+	p.proc.setLogger(p.lp.Logger(tracing.ScopeName, otellog.WithInstrumentationVersion(r.version)))
 	p.process = &processBridge{
 		h:     otelslog.NewHandler(tracing.ScopeName, otelslog.WithLoggerProvider(p.lp), otelslog.WithVersion(r.version)),
 		drops: &r.drops,
 	}
-	p.access = &accessBridge{p: proc}
-	return p, nil
+}
+
+// provide replaces the meter and logger providers by ones under r's
+// current resource. The replaced logger provider is left to the garbage
+// collector: shutting it down would stop the queue its successor uses.
+func (p *pipeline) provide(ctx context.Context, r *Runtime) error {
+	old := p.mp
+	p.push.setReader(p.meterProvider(r))
+	p.loggerProvider(r)
+	if err := old.Shutdown(ctx); err != nil {
+		return fmt.Errorf("telemetry: replaced meter provider: %w", err)
+	}
+	return nil
 }
 
 // shutdown makes the final metric export, flushes the queued logs, then
@@ -235,13 +262,13 @@ func (p *pipeline) shutdown(ctx context.Context) error {
 // timer the controllable clock drives, and makes a final push at
 // shutdown. Its goroutine is stopped and awaited by shutdown.
 type metricPusher struct {
-	reader   *sdkmetric.ManualReader
 	exp      *releasingExporter
 	clk      clock.Clock
 	interval time.Duration
 	timer    clock.Timer
 
 	mu     sync.Mutex // serializes pushes: the timer's and ForceFlush's
+	reader *sdkmetric.ManualReader
 	stop   chan struct{}
 	done   chan struct{}
 	ctx    context.Context
@@ -276,6 +303,14 @@ func (m *metricPusher) run() {
 			_ = m.pushNow(m.ctx)
 		}
 	}
+}
+
+// setReader makes later pushes collect through reader; a push in flight
+// ends first.
+func (m *metricPusher) setReader(reader *sdkmetric.ManualReader) {
+	m.mu.Lock()
+	m.reader = reader
+	m.mu.Unlock()
 }
 
 // pushNow collects once and exports the collection within ctx.

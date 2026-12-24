@@ -1,0 +1,14 @@
+# The Plugin project of {{.Name}}: ruralz plugin build compiles it with cargo,
+# ruralz plugin test runs tests/, ruralz plugin push publishes it. The fields
+# below are the Plugin's spec, all but its image, which push prints.
+format: ruralz.plugin-project.v1
+name: {{.Name}}
+language: rust
+abi: ruralz.plugin.v1
+phases: [onRequestHeaders]
+# The Capabilities the Plugin's Host Function calls need; the Rust PDK
+# imports nothing else.
+capabilities: []
+configSchema:
+  type: object
+  additionalProperties: false

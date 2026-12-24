@@ -58,9 +58,10 @@ func newNodeStatus(reg *aggregate.Registry, log *slog.Logger) (*nodeStatus, erro
 	return s, nil
 }
 
-// SetDegraded raises or clears reason r for source.
+// SetDegraded raises or clears reason r for source. Degraded states are a
+// Node's: a nil status, Ruralz Control's, keeps none.
 func (s *nodeStatus) SetDegraded(r catalog.Reason, source string, on bool) {
-	if r == 0 || r >= catalog.NumReasons {
+	if s == nil || r == 0 || r >= catalog.NumReasons {
 		return
 	}
 	s.mu.Lock()
@@ -86,9 +87,10 @@ func (s *nodeStatus) setLocked(r catalog.Reason, source string, on bool) {
 	}
 }
 
-// SetCleartextHops sets the count of cleartext hops of kind h.
+// SetCleartextHops sets the count of cleartext hops of kind h; a nil
+// status keeps none.
 func (s *nodeStatus) SetCleartextHops(h catalog.Hop, n int) {
-	if h >= catalog.NumHops {
+	if s == nil || h >= catalog.NumHops {
 		return
 	}
 	n = max(n, 0)

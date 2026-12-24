@@ -57,7 +57,7 @@ func revisionDigest(t *testing.T) func([]byte) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), CEL: celc, Now: epoch})
+	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: epoch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,21 +85,23 @@ func topologyBundle(prefix string) []byte {
 		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: " + prefix + "\n  upstreams:\n    - name: orders\n")
 }
 
-// advancing runs wait while it moves the topology's clock 500 ms every 20
-// ms of real time, so the Nodes' timers, such as the source poll and the
-// handover gate, fire while the harness waits.
+// advancing runs wait while the topology's clock walks with real time, so
+// the Nodes' timers, such as the source poll and the handover's linger,
+// fire while the harness waits. It never walks faster: an activation and a
+// handover then have the time their bounds give them in production.
 func advancing(ctx context.Context, top *topology.Topology, wait func() error) error {
+	const every = 20 * time.Millisecond
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(20 * time.Millisecond)
+		tick := time.NewTicker(every)
 		defer tick.Stop()
 		for {
 			select {
 			case <-stop:
 				return
 			case <-tick.C:
-				if err := top.Advance(ctx, 500*time.Millisecond); err != nil {
+				if err := top.Advance(ctx, every); err != nil {
 					return
 				}
 			}

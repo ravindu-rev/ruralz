@@ -1,0 +1,1 @@
+ruralz.yaml:40:5 error RZ-CFG-021 Policy/geo-block-default spec.config: plugin Policy "geo-block-default" config fails Plugin "geo-block" configSchema rule configSchema/x-ruralz-validations/0: at most one country (change config so that Plugin "geo-block"'s configSchema rule holds)

@@ -1,0 +1,211 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package launch
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/clock"
+)
+
+// Event is what ended a Supervisor's wait.
+type Event uint8
+
+const (
+	// EventTimer is the timer's fire.
+	EventTimer Event = iota
+	// EventChild is the child's exit.
+	EventChild
+	// EventStop is a stop request: a signal, or the end of ctx.
+	EventStop
+)
+
+// ErrExited is the end of a ruralzd that exited on its own.
+var ErrExited = errors.New("ruralzd exited")
+
+// Supervisor watches one launched child under the CLI's stop requests,
+// the signals it receives and the end of its context
+// (docs/reference/01-cli-and-api-surface.md "Local ruralzd launched by
+// the CLI", rows Readiness and Stopping): it awaits the child's
+// readiness and stops it, SIGTERM first, a second SIGTERM on a second
+// signal, SIGKILL after the exit bound.
+type Supervisor struct {
+	// Child and Admin are the launched child and its admin client; nil
+	// before the launch.
+	Child *Child
+	Admin *Admin
+
+	clock clock.Clock
+	ws    *Workspace
+	bin   string
+	lo    Options
+	sigs  <-chan os.Signal
+	warn  func(error)
+	// nsig counts the signals received; first is the first of them.
+	nsig  int
+	first os.Signal
+}
+
+// NewSupervisor returns the Supervisor of a child of the binary bin in
+// ws, receiving the CLI's signals on sigs; warn reports a SIGTERM that
+// could not be sent.
+func NewSupervisor(ws *Workspace, bin string, lo Options, sigs <-chan os.Signal, warn func(error)) *Supervisor {
+	return &Supervisor{clock: lo.timer(), ws: ws, bin: bin, lo: lo, sigs: sigs, warn: warn}
+}
+
+// Wait waits for t, the child's exit or a stop request.
+func (s *Supervisor) Wait(ctx context.Context, t clock.Timer) Event {
+	var child <-chan struct{}
+	if s.Child != nil {
+		child = s.Child.Done()
+	}
+	select {
+	case <-t.C():
+		return EventTimer
+	case <-child:
+		t.Stop()
+		return EventChild
+	case sig := <-s.sigs:
+		t.Stop()
+		s.Signal(sig)
+		return EventStop
+	case <-ctx.Done():
+		t.Stop()
+		return EventStop
+	}
+}
+
+// Signal counts a signal received.
+func (s *Supervisor) Signal(sig os.Signal) {
+	s.nsig++
+	if s.first == nil {
+		s.first = sig
+	}
+}
+
+// AwaitReady polls the child's /readyz every ReadyInterval until it
+// answers 200, and checks its holder.json version once it appears. When
+// timeout, counted from the call, passes first, it returns the last
+// answer's reasons, exit 2; a child that exits first is exit 2 at once,
+// and a stop request stops the child (Stop).
+func (s *Supervisor) AwaitReady(ctx context.Context, timeout time.Duration) error {
+	deadline := s.clock.Now().Add(timeout)
+	held := false
+	var last string
+	for {
+		switch s.Wait(ctx, s.clock.NewTimer(ReadyInterval)) {
+		case EventStop:
+			return s.Stop(ctx)
+		case EventChild:
+			return ExitedError(s.Child, false)
+		case EventTimer:
+		}
+		if !held {
+			var err error
+			if held, err = CheckHolder(s.ws, s.bin, s.lo); err != nil {
+				return err
+			}
+		}
+		ans, err := s.Admin.Readyz(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return s.Stop(ctx)
+		case err == nil && ans.Ready:
+			if !held {
+				if held, err = CheckHolder(s.ws, s.bin, s.lo); err != nil {
+					return err
+				}
+				if !held {
+					return command.NoResultf("%s answers /readyz but wrote no holder.json in its data directory", s.bin)
+				}
+			}
+			return nil
+		case err == nil:
+			last = Reasons(ans)
+		default:
+			last = err.Error()
+		}
+		if !s.clock.Now().Before(deadline) {
+			return command.NoResultf("ruralzd is not ready after %s: %s", command.FormatDuration(timeout), last)
+		}
+	}
+}
+
+// Stop ends the run on a stop request: it sends the child SIGTERM, a
+// second signal a second SIGTERM, and awaits its exit, which the exit
+// bound ends with SIGKILL; then it returns the interruption, so the
+// command exits 130 after SIGINT and 143 after SIGTERM.
+func (s *Supervisor) Stop(ctx context.Context) error {
+	if s.Child != nil {
+		s.Terminate()
+		for !s.Child.Exited() {
+			select {
+			case <-s.Child.Done():
+			case sig := <-s.sigs:
+				s.Signal(sig)
+				if s.nsig >= 2 {
+					s.Terminate()
+				}
+			}
+		}
+	}
+	return s.Interruption(ctx)
+}
+
+// Shutdown stops the child after an error, or once its work is done:
+// SIGTERM, a second one on a signal, SIGKILL after the exit bound.
+func (s *Supervisor) Shutdown() {
+	if s.Child == nil {
+		return
+	}
+	s.Terminate()
+	for !s.Child.Exited() {
+		select {
+		case <-s.Child.Done():
+		case sig := <-s.sigs:
+			s.Signal(sig)
+			s.Terminate()
+		}
+	}
+}
+
+// Terminate sends the child its next SIGTERM, reporting a failure.
+func (s *Supervisor) Terminate() {
+	if _, err := s.Child.Terminate(); err != nil && s.warn != nil {
+		s.warn(err)
+	}
+}
+
+// Interruption returns the error a run a stop request ended returns: the
+// first signal received, else the cause of ctx, so command.Code exits 130
+// after SIGINT and 143 after SIGTERM.
+func (s *Supervisor) Interruption(ctx context.Context) error {
+	if s.first != nil {
+		return command.Interrupted{Signal: s.first}
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return context.Canceled
+}
+
+// Close closes the admin client.
+func (s *Supervisor) Close() {
+	if s.Admin != nil {
+		s.Admin.Close()
+	}
+}
+
+// ExitedError is the exit 2 of a child that exited on its own, naming
+// its exit status.
+func ExitedError(c *Child, ready bool) error {
+	if !ready {
+		return command.NoResultf("%w before it was ready: %s", ErrExited, c.Status())
+	}
+	return command.NoResultf("%w: %s", ErrExited, c.Status())
+}

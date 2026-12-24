@@ -54,7 +54,7 @@ func newReload(t *testing.T, oldStale bool) *reload {
 
 // state returns the Node gauge and the Upstream gauge of discovery_stale.
 func (r *reload) state() (node, upstream bool) {
-	return r.old.status.node(catalog.ReasonDiscoveryStale), r.gauge.v.Load() == 1
+	return r.old.status.stale(), r.gauge.v.Load() == 1
 }
 
 func boolGauge(on bool) int64 {

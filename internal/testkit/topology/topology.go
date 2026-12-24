@@ -20,10 +20,12 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reuseport"
+	"github.com/ravindu-rev/ruralz/internal/testkit/faultproxy"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // Runtime defaults (docs/engineering/03-testing-and-quality-strategy.md
@@ -56,9 +58,9 @@ var (
 	// Nodes run on real time (Config.TestClock unset): a test that needs
 	// controlled time skips against such a build.
 	ErrNoTestClock = errors.New("topology: the Nodes run on real time, not the controllable clock")
-	// ErrNotRunning is returned by operations on a Node without a running
-	// process.
-	ErrNotRunning = errors.New("topology: the Node has no running process")
+	// ErrNotRunning is returned by operations on a Node or a replica
+	// without a running process.
+	ErrNotRunning = errors.New("topology: no running process")
 	// errTorn is returned when a dependency starts after the teardown
 	// began.
 	errTorn = errors.New("topology: torn down")
@@ -70,16 +72,25 @@ type Config struct {
 	// internal/testkit/binaries, the controllable-clock build for the
 	// correctness suites, or a stand-in. Required.
 	Binary string
-	// TestClock reports that Binary follows the clock commands on file
-	// descriptor 3 (binaries.Set.TestClock): the harness passes each Node
-	// process its command socket and keeps one clock for them all.
+	// CLI is the ruralz executable, with the ruralz-control that ruralz
+	// control serve launches beside it. AddReplica and Ruralz need it.
+	CLI string
+	// TestClock reports that Binary and the ruralz-control beside CLI
+	// follow the clock commands on file descriptor 3
+	// (binaries.Set.TestClock): the harness passes each Node and replica
+	// its command socket and keeps one clock for them all.
 	TestClock bool
+	// ClockBehind is how far behind real time the first process starts on
+	// a controllable-clock topology. A ruralz command runs on real time, so
+	// where the test advances the clock, a certificate that Ruralz Control
+	// issues is valid for one only if the clock has not passed real time.
+	ClockBehind time.Duration
 	// Digest returns the Revision digest ("sha256:<64 hex>") of a rendered
 	// Bundle as ruralzd computes it, the configuration pipeline's. It gives
 	// each Node's Revision and test digest. Required.
 	Digest func(rendered []byte) (string, error)
-	// Env is added to every Node process's environment after the harness's
-	// own settings.
+	// Env is added to the environment of every Node, replica and command
+	// after the harness's own settings.
 	Env []string
 	// ReadyTimeout bounds the real-time wait for /readyz; default
 	// DefaultReadyTimeout.
@@ -105,8 +116,8 @@ type Transport struct {
 	CleartextOTLP bool
 }
 
-// Topology is the Nodes and dependencies of one test. Its methods are safe
-// for concurrent use.
+// Topology is the Nodes, the Ruralz Control replicas and the dependencies of
+// one test. Its methods are safe for concurrent use.
 type Topology struct {
 	t   testing.TB
 	cfg Config
@@ -122,13 +133,22 @@ type Topology struct {
 	canaries *canarySet
 	captures *captureStore
 
-	mu    sync.Mutex
-	nodes []*Node
-	ports map[int]bool // every port handed out
+	mu       sync.Mutex
+	nodes    []*Node
+	replicas []*Replica
+	programs []*proc.Process
+	places   []place // what the teardown scans and keeps
+	commands int     // how many Ruralz ran
+	networks []*Network
+	// balancers are the proxies of Network.StartBalancer.
+	balancers []*faultproxy.Proxy
+	ports     map[int]bool // every port handed out
 	// held keeps the ports handed out bound until the teardown
 	// (freePort).
-	held       []*reuseport.Socket
-	stores     map[string]*StateStore
+	held   []*reuseport.Socket
+	stores map[string]*StateStore
+	// trusted are the CAs TrustCA added to the bundle, PEM.
+	trusted    [][]byte
 	mocks      []*mockup.Server
 	idps       []*mockidp.Server
 	sinks      []*otlpsink.Sink
@@ -164,11 +184,16 @@ func newTopology(t testing.TB, c Config) (*Topology, error) {
 		return nil, errors.New("Config.Binary is empty")
 	case c.Digest == nil:
 		return nil, errors.New("Config.Digest is nil")
-	case c.ReadyTimeout < 0, c.KillAfter < 0:
-		return nil, errors.New("negative ReadyTimeout or KillAfter")
+	case c.ReadyTimeout < 0, c.KillAfter < 0, c.ClockBehind < 0:
+		return nil, errors.New("negative ReadyTimeout, KillAfter or ClockBehind")
 	}
 	if _, err := os.Stat(c.Binary); err != nil {
 		return nil, fmt.Errorf("Config.Binary: %w", err)
+	}
+	if c.CLI != "" {
+		if _, err := os.Stat(c.CLI); err != nil {
+			return nil, fmt.Errorf("Config.CLI: %w", err)
+		}
 	}
 	if c.ReadyTimeout == 0 {
 		c.ReadyTimeout = DefaultReadyTimeout
@@ -196,7 +221,7 @@ func newTopology(t testing.TB, c Config) (*Topology, error) {
 		root:     root,
 		ca:       ca,
 		bundle:   filepath.Join(root, "ca-bundle.pem"),
-		clock:    newClock(c.TestClock, c.ReadyTimeout),
+		clock:    newClock(c.TestClock, c.ClockBehind, c.ReadyTimeout),
 		canaries: &canarySet{},
 		captures: &captureStore{dir: filepath.Join(root, "captures")},
 		ports:    map[int]bool{},
@@ -224,10 +249,30 @@ func (t *Topology) armTeardown() { t.t.Cleanup(t.teardown) }
 // Dir returns the topology's private directory.
 func (t *Topology) Dir() string { return t.root }
 
+// File writes data to the file name, a slash path, of the topology's own
+// directory for what its processes and commands read, such as the secret
+// files that a process configuration names, and returns its path. The leak
+// scan leaves that directory out: it is where the test puts secrets.
+func (t *Topology) File(name string, data []byte) (string, error) {
+	rel := filepath.FromSlash(name)
+	if !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("topology: the file name %q leaves the topology's directory", name)
+	}
+	path := filepath.Join(t.root, "files", rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", fmt.Errorf("topology: %w", err)
+	}
+	if err := replaceFile(path, data); err != nil {
+		return "", fmt.Errorf("topology: %w", err)
+	}
+	return path, nil
+}
+
 // TestClock reports whether the Nodes follow the controllable clock.
 func (t *Topology) TestClock() bool { return t.cfg.TestClock }
 
-// Advance moves the clock of every Node forward by d; see Clock.Advance.
+// Advance moves the clock of every Node and replica forward by d; see
+// Clock.Advance.
 func (t *Topology) Advance(ctx context.Context, d time.Duration) error {
 	return t.clock.Advance(ctx, d)
 }
@@ -236,7 +281,8 @@ func (t *Topology) Advance(ctx context.Context, d time.Duration) error {
 func (t *Topology) Now() time.Time { return t.clock.Now() }
 
 // CA returns the harness's test CA, which issues the admin, mock and sink
-// certificates and which every Node trusts through SSL_CERT_FILE.
+// certificates and which every Node, replica and command trusts through
+// SSL_CERT_FILE.
 func (t *Topology) CA() *pki.CA { return t.ca }
 
 // ClientTLS returns a client configuration trusting the harness's CA and
@@ -274,13 +320,27 @@ func (t *Topology) ServerTLS(hosts ...string) (*tls.Config, error) {
 // loopbackHosts are the names a loopback server answers to.
 func loopbackHosts() []string { return []string{"localhost", "127.0.0.1", "::1"} }
 
-// writeBundle writes the SSL_CERT_FILE bundle: the harness's CA and every
-// State Store's.
+// TrustCA adds certPEM, the certificates of a CA a case runs a server
+// under, such as an OCI registry it serves Plugins from, to the
+// SSL_CERT_FILE bundle every Node, replica and command trusts. A process
+// reads the bundle as it starts, so those started afterwards trust the CA.
+func (t *Topology) TrustCA(certPEM []byte) error {
+	t.mu.Lock()
+	t.trusted = append(t.trusted, append([]byte(nil), certPEM...))
+	t.mu.Unlock()
+	return t.writeBundle()
+}
+
+// writeBundle writes the SSL_CERT_FILE bundle: the harness's CA, every
+// State Store's, and the CAs of TrustCA.
 func (t *Topology) writeBundle() error {
 	b := append([]byte(nil), t.ca.CertPEM...)
 	t.mu.Lock()
 	for _, s := range t.stores {
 		b = append(b, s.caPEM...)
+	}
+	for _, pem := range t.trusted {
+		b = append(b, pem...)
 	}
 	t.mu.Unlock()
 	tmp := t.bundle + ".tmp"

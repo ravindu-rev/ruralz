@@ -29,7 +29,7 @@ Non-guarantees: limits are exact only inside one Cell; long-lived connections ne
 
 ## Stateless data plane
 
-A Node persists only its enrollment identity, Last-Known-Good, disposable caches and, in Control mode, Planned (M2), the last published Node count, used flagged stale after a restart, under `${RURALZ_DATA_DIR}` (pack 8.11). This table inventories all in-memory per-Node state.
+A Node persists only its enrollment identity, Last-Known-Good, disposable caches and, in Control mode, Planned (M2), its signed revocation list and the last published Node count, used flagged stale after a restart, under `${RURALZ_DATA_DIR}` (pack 8.11). This table inventories all in-memory per-Node state.
 
 | Per-Node state | Bound | Rebuilt from | Why losing it is safe |
 |---|---|---|---|
@@ -38,7 +38,7 @@ A Node persists only its enrollment identity, Last-Known-Good, disposable caches
 | Resolved `secretRef` values, hashed-key index | One copy per reference | Secret providers | `/readyz` fails until all resolve |
 | Local token buckets, over-limit cache, local-only entries | 1,048,576 entries, about 64 MiB (target) | Refilled full; denials relearned | GCRA holds Cell-wide state; at most one extra ceiling per key (target) |
 | First-seen budget, Plugin key-rate and Semantic Cache concurrency counters | One counter each | Reset at start | Warm-up restarts; each limit still applies |
-| Published Node count | One integer | Persisted count, flagged stale, then the next `HeartbeatReply` | Without either, derived ceilings use the full limit, fail-open clamp max(1, `requests` / 100) (target), reason `node_count_unknown` |
+| Published Node count | One integer | Persisted count, flagged stale, then the next `HeartbeatReply`; withheld after a restore or rebuild until qualification catches up, so Nodes keep their last count | Without either, derived ceilings use the full limit, fail-open clamp max(1, `requests` / 100) (target), reason `node_count_unknown` |
 | State client connections, per-shard breakers, script SHAs | The [State client](#state-client-and-rz-sts-error-codes) bounds (target) | Redial and `SCRIPT LOAD` | Breakers restart closed; failing calls reopen them within 5 s (target) |
 | Per-shard `INFO memory` readings and store byte budgets | One each per shard | First read after start | Stores skip until then (target): no unmetered bytes |
 | AI candidate latency averages, cooldowns, breakers | Per `AIModel` candidate | Live traffic, 5% exploration (hypothesis) | About one failed attempt per cooldown per Node (hypothesis) |
@@ -52,13 +52,13 @@ A Node persists only its enrollment identity, Last-Known-Good, disposable caches
 | Streaming output-token counts | One per stream | Nothing | A crash skips settlement, leaving R charged |
 | Client connections and streams | 20,000 per Node (target) | Client reconnects | Drain sends GOAWAY and close 1001 first |
 | Control Stream session | One stream | `Hello` with the active digest | Ruralz Control answers with nothing, a delta or a snapshot |
-| Signed revocation list | One list, at most 100,000 entries per Cluster (target) | Control Stream; watched entry file in file mode | Not safe while detached: a restarted detached Node forgets revocations until Ruralz Control returns (OQ-security-and-identity-5); Planned (M2) |
+| Signed revocation list | One list, at most 100,000 entries per Cluster (target): 32 MiB in Control mode, 16 MiB in file mode (target) | In Control mode the copy persisted under `${RURALZ_DATA_DIR}`, then the Control Stream; in file mode the watched entry file | A restart reloads the list, so a detached Node keeps its revocations; Planned (M2) |
 | `auth.basic` success cache and username buckets | 10,000 and 100,000 entries (target) | Re-verification at the hash rate | No credential skips the hash; a 25 to 50 s ramp (hypothesis) refuses some callers with RZ-AUTH-007 |
 | Trace-sampling token buckets | Two per Node (target) | Refilled at start | At worst one burst of extra sampled traces |
 | Automatic persisted query cache | 32 MiB (target) | Clients re-register | Clients retry with the full document |
 | Event-ingress fetch buffers, uncommitted offsets, unacked messages | Share of `maxBufferedBytes` | Broker redelivery | At-least-once: an Upstream may see a message twice |
 
-So a Node can be killed at any instant: the worst outcomes are an over-charged Quota or Token Budget, a few extra admissions per key, a re-verification ramp for `auth.basic`, redelivered ingress messages and, while detached, forgotten revocations (OQ-security-and-identity-5).
+So a Node can be killed at any instant: the worst outcomes are an over-charged Quota or Token Budget, a few extra admissions per key, a re-verification ramp for `auth.basic` and redelivered ingress messages.
 
 ## Horizontal scaling
 
@@ -159,11 +159,13 @@ A Cluster SHOULD run at least three Nodes in at least two zones (target), sized 
 
 During a Ruralz Control outage or quorum loss ([Control plane and GitOps](04-control-plane-and-gitops.md#behavior-during-a-ruralz-control-outage)), running Nodes keep their active Revision and stay ready (reason `detached`); restarted Nodes wait up to 5 s for the Control Stream (target), then boot Last-Known-Good; Rollouts and Enrollment are held; the published Node count freezes.
 
-A Ruralz Control restart, failover or lost replica must not collapse the count: after a reconnect storm every stream is under 10 minutes old (target), and a near-zero count sends derived ceilings to the full limit, multiplying hot-key GCRA calls. Only qualified Nodes, keyed by `node.id` in committed state, missing three heartbeats (target) may lower it, and only once the replica holding their aggregates has been up and fresh for a 5-minute reconnect grace (target), the time every Node takes to reconnect after all replicas restart (target); a replica loss or leader failover restarts the grace (proposed, OQ-scalability-and-distributed-state-14).
+A Ruralz Control restart, failover or lost replica must not collapse the count: after a reconnect storm every stream is under 10 minutes old (target), and a near-zero count sends derived ceilings to the full limit, multiplying hot-key GCRA calls. Only qualified Nodes, keyed by `node.id` in committed state, missing three heartbeats (target) may lower it, and only once the replica holding their aggregates has been up and fresh for a 5-minute reconnect grace (target), the time every Node takes to reconnect after all replicas restart (target); a replica loss or leader failover restarts the grace.
+
+A Cluster without a published count, as at first and after a restore or a rebuild, gets one once the reconnect grace passed and 90% of its connected, ready Nodes that ACKed a Revision qualified (target). Until then the count is withheld, and Nodes keep the last one they know. A qualification outlives streams, replicas and leaders, but none recorded before a restore counts after it. A published count rises at most once per minute, by 10% compounded from where the rise began (target); a new leader starts the rise over from the committed count. A count never drops to zero, which a Node would take for its Cluster's size: it is withheld instead.
 
 New Nodes without Last-Known-Good stay not ready until they enroll (pack 8.11), so autoscaling adds nothing during a long outage; Clusters SHOULD keep 30% headroom above peak (target) (OQ-scalability-and-distributed-state-7).
 
-The Control Store is embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt ([ADR-0006](../adr/0006-control-store-raft-boltdb.md), proposed), with three voters, or five to survive two failures (target), as etcd advises ([source](https://etcd.io/docs/v3.6/faq/)). With default timeouts of 1000 ms ([source](https://raw.githubusercontent.com/hashicorp/raft/main/config.go)), leader failover takes about 1 to 2 s plus election round trips (hypothesis).
+The Control Store is embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)), with three voters, or five to survive two failures (target), as etcd advises ([source](https://etcd.io/docs/v3.6/faq/)). With default timeouts of 1000 ms ([source](https://raw.githubusercontent.com/hashicorp/raft/main/config.go)), leader failover takes about 1 to 2 s plus election round trips (hypothesis).
 
 *Figure 2: one Ruralz Control replica's Raft and fencing states.*
 
@@ -222,7 +224,7 @@ A failover loses the newest TATs and reservations to replication lag, and the Ce
 | Response Cache (`cache`), `rz:rc:` | `stateStore.cache` when set, else the State Store; [layout](#response-cache-layout) | Eventual; an entry is valid only while its URI's generation key holds the token it was written under | RFC 9111, fill lease, generation token bump on unsafe methods | `open` (default): bypass; dropped bump: stale up to 25 h (target) |
 | Semantic Cache (`ai.semantic-cache`) | State Store deployment, dedicated connections (pack 7) | Eventual; approximate nearest neighbor per partition | Embedding plus similarity threshold ([AI/LLM gateway](06-ai-llm-gateway.md#semantic-cache)) | `open` (default): bypass; no vector commands: `RZ-STS-005` under `closed` |
 | Plugin state, `rzplg:<Environment name>:` | State Store via Host Functions, Planned (M2) | Atomic per key; Plugin-defined | One blocking call per Plugin Policy; one `onLog` write | The Plugin Policy's `failureMode` |
-| Published Node count | Control Store, via `HeartbeatReply` | Lagging: 10-minute qualification, rises at most 10% per minute (target); never lowered by Ruralz Control restarts, failovers or lost streams, nor within a 5-minute reconnect grace (proposed) | Qualified Nodes, keyed by `node.id` | Frozen during a Ruralz Control outage; persisted by each Node and used flagged stale after its restart (pack 8.11) |
+| Published Node count | Control Store, via `HeartbeatReply` | Lagging: 10-minute qualification, rises at most 10% per minute (target); never lowered by Ruralz Control restarts, failovers or lost streams, nor within a 5-minute reconnect grace (target) | Qualified Nodes, keyed by `node.id` | Frozen during a Ruralz Control outage; persisted by each Node and used flagged stale after its restart (pack 8.11) |
 | Assignments, Rollout plans, promoted digests | Control Store (Raft) | Linearizable writes; followers fenced by `storeEpoch` and sequences | Raft log ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | Quorum loss stops writes; Nodes keep serving |
 | Revision content, audit segments | Control Store content store | Digest-addressed; on a quorum first | Content addressing | Fetched from a peer; mismatch is `RZ-CFG-027` |
 | Last-Known-Good | Node disk | Per Node; promoted at the promoted digest | Level-triggered promotion (pack 8.2) | Missing in Control mode: not ready |
@@ -273,7 +275,7 @@ sequenceDiagram
     end
 ```
 
-**Per-request GCRA.** GCRA runs per admitted request through Planned (M3), as pack 8.8 fixes (OQ-system-overview-15), keeping the Cell limit exact for every key with a GCRA answer while the State Store is healthy, except in the two cases pack 8.8 admits on local buckets alone: a `config.localOnly` Policy's keys, and a first-seen key past the budget B during its 10 s (target) local-only entry, each with its own [bound](#consistency-and-accuracy-bounds). First-seen calls stay at most min(B × N_serving / N_published, 500 × N_serving) per second per Cell (target) ([decision path](09-traffic-management-and-resilience.md#decision-path)). Leases, as in Doorman ([source](https://github.com/youtube/doorman)), trade accuracy for fewer calls (OQ-scalability-and-distributed-state-1).
+**Per-request GCRA.** GCRA runs per admitted request, as pack 8.8 fixes, keeping the Cell limit exact for every key with a GCRA answer while the State Store is healthy, except in the two cases pack 8.8 admits on local buckets alone: a `config.localOnly` Policy's keys, and a first-seen key past the budget B during its 10 s (target) local-only entry, each with its own [bound](#consistency-and-accuracy-bounds). First-seen calls stay at most min(B × N_serving / N_published, 500 × N_serving) per second per Cell (target) ([decision path](09-traffic-management-and-resilience.md#decision-path)). Leases, as in Doorman ([source](https://github.com/youtube/doorman)), trade accuracy for fewer calls (OQ-scalability-and-distributed-state-1).
 
 **Hot keys.** A key reaches the State Store at most min(offered, 2 × N_serving × ceiling) times per window (target) ([ADR-0008](../adr/0008-rate-limiting-local-bucket-and-gcra.md)); denials come from the per-Node over-limit cache. Since each locally admitted request runs GCRA (pack 8.8), a derived ceiling allows 2 × `requests` × N_serving / N_published calls per window. A key whose `requests` exceed 25% of one shard's calls, about 25,000 per second (hypothesis), SHOULD set [Traffic's](09-traffic-management-and-resilience.md#per-node-ceiling) `config.localOnly`, or else a declared per-Node ceiling, a split `config.key` or its own Cell. GCRA keys thus stay under 2 × 25% = 50% of a shard, leaving margin under the 70% script CPU target for a count lagging 40% (hypothesis). A `config.localOnly` key never runs GCRA, admitting at most N_serving × ceiling per window, even healthy (target). Validation warns with RZ-CFG-043 (stage J) about a `ratelimit` Policy without `localOnly` whose `config.key` is absent or reads no variable and that holds a `limits[]` entry above 25,000 requests per second (hypothesis): every request then calls one shard, and every Node can open its breaker for it.
 
@@ -317,7 +319,7 @@ Cookie affinity or a session Policy type is OQ-scalability-and-distributed-state
 
 ### Post-commit write queue
 
-The queue, Planned (M1), holds 64,000 items and 85 MiB (target) in four classes capped in items and bytes; a full class drops only its own writes. A class's bytes count each queued write's retained memory: a fixed overhead per item, the Go type sizes of the write and its queue slot, about 480 bytes on a 64-bit Node (hypothesis), plus its key and payload bytes, such as a refund's Quota name or a store's names and entry. The invalidation class's 1 MiB therefore holds about 2,180 writes (hypothesis), binding before its item cap. Plugin writes take their own class, with the Environment name as `rzplg:` namespace (pack 8.7 rules 4 and 7). Sizes are fixed (OQ-scalability-and-distributed-state-4).
+The queue holds 64,000 items and 85 MiB (target) in four classes capped in items and bytes; a full class drops only its own writes. A class's bytes count each queued write's retained memory: a fixed overhead per item, the Go type sizes of the write and its queue slot, about 480 bytes on a 64-bit Node (hypothesis), plus its key and payload bytes, such as a refund's Quota name or a store's names and entry. The invalidation class's 1 MiB therefore holds about 2,180 writes (hypothesis), binding before its item cap. Plugin writes take their own class, with the Environment name as `rzplg:` namespace (pack 8.7 rules 4 and 7). Sizes are fixed (OQ-scalability-and-distributed-state-4).
 
 | Class | Capacity | Drain turn | On full |
 |---|---|---|---|
@@ -330,7 +332,7 @@ Eight writers per Node cycle through the turns, skipping empty classes, 64 write
 
 ### State client and RZ-STS error codes
 
-The State client, Planned (M1), is `rueidis` with auto-pipelining ([source](https://github.com/redis/rueidis)), one client per driver, created off the request path; `internal/statestore/redis` is its only importer. Per Node it keeps 2 pipelined connections per shard, opened by the maintenance loop when the shard first serves, so no call waits for a first dial, and redialed on demand once closed, plus up to 8 dedicated ones opened lazily, which no M1 call uses (target), and at most 8,192 calls in flight across every driver (target): a request's call, a post-commit batch or a probe holds one slot from its send until its reply or a connection reset, not its caller's timeout, so a goroutine waits for the client while the caller waits only for its timeout. An excess call is skipped under `failureMode` (`RZ-STS-004`). Client-side caching and retries are off, so no call makes a second round trip, and a cluster command follows at most 3 `MOVED` or `ASK` replies.
+The State client is `rueidis` with auto-pipelining ([source](https://github.com/redis/rueidis)), one client per driver, created off the request path; `internal/statestore/redis` is its only importer. Per Node it keeps 2 pipelined connections per shard, opened by the maintenance loop when the shard first serves, so no call waits for a first dial, and redialed on demand once closed, plus up to 8 dedicated ones opened lazily, which no Rate Limit, Quota, Response Cache or probe call uses (target), and at most 8,192 calls in flight across every driver (target): a request's call, a post-commit batch or a probe holds one slot from its send until its reply or a connection reset, not its caller's timeout, so a goroutine waits for the client while the caller waits only for its timeout. An excess call is skipped under `failureMode` (`RZ-STS-004`). Client-side caching and retries are off, so no call makes a second round trip, and a cluster command follows at most 3 `MOVED` or `ASK` replies.
 
 | Topology | Client | Shards |
 |---|---|---|
@@ -403,7 +405,7 @@ Scripts read server `TIME`, so Node clock skew up to half a window does not matt
 
 ## Multi-region
 
-Multi-region is Planned (M4); single-Region Cells work from Planned (M1). Pack 8.13 fixes the rules: no request crosses a Region to reach a State Store, and each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision.
+Multi-region is Planned (M4); single-Region Cells work without it. Pack 8.13 fixes the rules: no request crosses a Region to reach a State Store, and each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision.
 
 ### Topologies
 
@@ -469,7 +471,7 @@ A shared Revision gives every Region the same `limit`, enforced alone: each Regi
 | Home Region | Region-pinned tenants | Exact in the home Cell (target) | Planned (M4) |
 | Leased global budget | A home Region leases allowances to others | Bounded by lease size and refresh | OQ-scalability-and-distributed-state-5 |
 
-Per-Cell enforcement is Planned (M1) and Environment variables Planned (M2).
+Enforcement is per Cell; Environment variables are Planned (M2).
 
 A divided Quota: the Bundle's `consumers/partner-acme.yaml`, plus its enforcing Policy:
 
@@ -645,7 +647,7 @@ At 5,000 State Store calls per second per Node (hypothesis), the 800,000-call ce
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-scalability-and-distributed-state-1 | Should GCRA move to leased allowances (after OQ-system-overview-15)? | (a) Per request (current); (b) leases for keys over a shard threshold, Planned (M4); (c) leases for all keys | scalability-and-distributed-state | No |
+| OQ-scalability-and-distributed-state-1 | Should GCRA move to leased allowances? | (a) Per request (current); (b) leases for keys over a shard threshold, Planned (M4); (c) leases for all keys | scalability-and-distributed-state | No |
 | OQ-scalability-and-distributed-state-4 | Should queue classes and State client bounds be configurable? | (a) Fixed (current); (b) Gateway `limits` fields; (c) `RURALZ_*` settings | configuration-model | No |
 | OQ-scalability-and-distributed-state-5 | How does a Consumer get one exact global Quota across Regions? | (a) Divided Environments or home Regions (current); (b) home-Region leases, Planned (M4); (c) CRDT counters | scalability-and-distributed-state | No |
 | OQ-scalability-and-distributed-state-6 | Should Nodes cap HTTP/2 connection age to rebalance behind L4? | (a) No (current); (b) GOAWAY after 10 minutes with jitter (target); (c) a listener field | data-plane | No |
@@ -654,5 +656,4 @@ At 5,000 State Store calls per second per Node (hypothesis), the 800,000-call ce
 | OQ-scalability-and-distributed-state-9 | Can Nodes detect a Cluster resolving different State Stores? | (a) Operator discipline (current); (b) a State Store identity in heartbeats, flagged as Drift | control-plane-and-gitops | No |
 | OQ-scalability-and-distributed-state-12 | How are State Store failover and lost Cells reported (OQ-observability-18)? | (a) State Store monitoring (current); (b) Nodes report replication-offset jumps; (c) Ruralz Control aggregates Cell health | observability | No |
 | OQ-scalability-and-distributed-state-13 | Must the State Store holding Quota and Token Budget counters persist? | (a) SHOULD for windows over one day (current); (b) MUST, checked at startup; (c) operator choice | scalability-and-distributed-state | No |
-| OQ-scalability-and-distributed-state-14 | Must the published Node count ignore Ruralz Control restarts, failovers and lost streams? | (a) Only qualified Nodes missing three heartbeats lower it, counted after a 5-minute reconnect grace (target), qualification kept per `node.id` in committed state (recommended); (b) as written | control-plane-and-gitops | Yes, derived ceilings (M2) |
 | OQ-scalability-and-distributed-state-16 | Should counters follow clients evacuated to another Cell? | (a) No: one extra limit per open window (current); (b) an export and import tool; (c) Region-pinned tenants only for spend-bearing Quotas | scalability-and-distributed-state | No |

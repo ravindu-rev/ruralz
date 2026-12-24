@@ -213,10 +213,40 @@ func TestDestinationReadsTreeWithoutConfig(t *testing.T) {
 	}
 }
 
+// TestSessionTokenDestination: an auth.upstream-sigv4 sessionToken's
+// destination is the set of Upstreams whose spec.policies attach its
+// Policy, sorted and distinct whatever order and repetition they attach it
+// in, and local for a Policy no Upstream attaches.
+func TestSessionTokenDestination(t *testing.T) {
+	upstream := func(name string, policies ...string) *hub.Resource {
+		u := &v1alpha1.Upstream{TypeMeta: v1alpha1.TypeMeta{APIVersion: "ruralz/v1alpha1", Kind: v1alpha1.KindUpstream}, Metadata: v1alpha1.ObjectMeta{Name: name}}
+		for _, p := range policies {
+			u.Spec.Policies = append(u.Spec.Policies, v1alpha1.PolicyRef{Name: p})
+		}
+		return &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindUpstream, Name: name}, Object: u}
+	}
+	v := newValidator(t, nil)
+	b := hub.NewBundle([]*hub.Resource{
+		upstream("s3-reports", "sign"), upstream("s3-assets", "sign", "sign"), upstream("queue", "other"),
+	})
+	ix := v.index(b, nil, &work{})
+	for policy, want := range map[string]string{
+		"sign":       "upstream:s3-assets,s3-reports",
+		"other":      "upstream:queue",
+		"unattached": hub.DestinationLocal,
+	} {
+		r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindPolicy, Name: policy}}
+		u := &unit{ix: ix, r: r, f: locator{}.newFinder(r, &work{})}
+		if got := u.destination(secretClass{dest: destUpstream}); got != want {
+			t.Errorf("sessionToken destination of %s = %q, want %q", policy, got, want)
+		}
+	}
+}
+
 // TestNetaddrShared: stage H accepts exactly the Endpoint addresses, dns
-// discovery names and ports, and OTLP endpoints that internal/netaddr,
-// and so the Upstream layer and the Node's telemetry, accept, and states
-// netaddr's reason for each one it refuses.
+// and kubernetes discovery names and ports, and OTLP endpoints that
+// internal/netaddr, and so the Upstream layer and the Node's telemetry,
+// accept, and states netaddr's reason for each one it refuses.
 func TestNetaddrShared(t *testing.T) {
 	v := newValidator(t, nil)
 	// check runs stage H on one typed resource and compares its findings
@@ -273,6 +303,45 @@ func TestNetaddrShared(t *testing.T) {
 			want = fmt.Sprintf("discovery.port %d: %v", n, err)
 		}
 		check(fmt.Sprintf("port %d", n), dns("orders.svc", v1alpha1.IntOrString{Int: n}), want)
+	}
+	service := func(name, namespace string, port v1alpha1.IntOrString) *hub.Resource {
+		return upstream(v1alpha1.UpstreamSpec{Discovery: &v1alpha1.Discovery{
+			Type: v1alpha1.DiscoveryTypeKubernetes, Service: name, Namespace: namespace, Port: &port,
+		}})
+	}
+	for _, n := range []string{
+		"orders", "orders-v2", "0rders", "a", strings.Repeat("a", 63), strings.Repeat("a", 64),
+		"", "Orders", "orders_v2", "orders.shop", "-orders", "orders-", "shop/orders",
+	} {
+		reason := ""
+		if err := netaddr.CheckLabel(n); err != nil {
+			reason = err.Error()
+		}
+		want := ""
+		if reason != "" {
+			want = "kubernetes discovery needs the name of a Service: " + reason
+		}
+		check(fmt.Sprintf("Service %q", n), service(n, "", v1alpha1.IntOrString{Int: 80}), want)
+		if reason != "" {
+			want = "discovery.namespace " + quote(n) + ": " + reason
+		}
+		if n != "" { // absent, it is the Node's own
+			check(fmt.Sprintf("namespace %q", n), service("orders", n, v1alpha1.IntOrString{Int: 80}), want)
+		}
+	}
+	for _, p := range []string{"http", "grpc-web", "h2c", "a", "a-port-of-a-longer-name", "h_ttp", "HTTP", "8080", "-", "http-"} {
+		want := ""
+		if err := netaddr.CheckServicePort(p); err != nil {
+			want = "discovery.port " + quote(p) + ": " + err.Error()
+		}
+		check(fmt.Sprintf("Service port name %q", p), service("orders", "", v1alpha1.IntOrString{Str: p, IsString: true}), want)
+	}
+	for _, n := range []int32{-1, 0, 1, 80, 65535, 65536} {
+		want := ""
+		if err := netaddr.CheckPort(int64(n)); err != nil {
+			want = fmt.Sprintf("discovery.port %d: %v", n, err)
+		}
+		check(fmt.Sprintf("Service port %d", n), service("orders", "shop", v1alpha1.IntOrString{Int: n}), want)
 	}
 	for _, e := range []string{
 		"https://collector:4317", "https://collector", "https://collector/", "HTTPS://Collector:4318",

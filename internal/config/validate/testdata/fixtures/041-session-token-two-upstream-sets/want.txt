@@ -1,0 +1,1 @@
+extra.yaml:49:31 error RZ-CFG-041 Policy/sign-reports spec.config.sessionToken: secretRef "file:/etc/ruralz/aws/keys.json#sessionToken" has destination "upstream:s3-reports" here and "upstream:s3-assets" at Policy/sign-assets spec.config.sessionToken (one secret is sent to one destination; use a separate secret for each) (first used in extra.yaml:35:31)

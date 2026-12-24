@@ -64,6 +64,8 @@ func TestCommitChange(t *testing.T) {
 		{"build of another scope", "build(tools): add releasekit", "", changeNone},
 		{"build without a scope", "build: tidy the Makefile", "", changeNone},
 		{"Dependabot's ci(deps) of actions", "ci(deps): bump the actions group with 2 updates", "", changeNone},
+		{"Dependabot's build(deps) of what Ruralz Console ships", "build(deps): bump the react group in /console with 2 updates", "", changePatch},
+		{"Dependabot's build(deps-dev) of Ruralz Console's toolchain", "build(deps-dev): bump the toolchain group in /console with 3 updates", "", changeNone},
 		{"chore", "chore: tidy the agent instructions", "", changeNone},
 		{"refactor", "refactor(gateway): move the dialer", "", changeNone},
 		{"revert of a feature", "revert: feat(cli): add the version command", "This reverts commit 0123456.\n", changeNone},

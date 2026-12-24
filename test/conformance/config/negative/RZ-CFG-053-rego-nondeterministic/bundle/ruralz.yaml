@@ -1,0 +1,47 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  policies:
+    - name: opa-gate
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    path: {prefix: /orders}
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: opa-gate
+spec:
+  type: authz.opa
+  config:
+    query: data.ruralz.allow
+    module: |
+      package ruralz
+
+      allow if http.send({"method": "GET", "url": "https://pdp.example"}).status_code == 200
+      allow if count(net.lookup_ip_addr("pdp.example")) > 0
+      allow if time.now_ns() > 0
+      allow if rand.intn("seed", 10) == 0
+      allow if uuid.rfc4122("seed") != ""

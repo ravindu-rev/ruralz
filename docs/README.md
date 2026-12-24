@@ -28,12 +28,12 @@ The documentation is split by question. Each folder answers one kind of question
 | Folder | Question it answers | Main audience |
 |---|---|---|
 | `docs/vision/` | Why Ruralz exists, who it serves, the four differentiators and the principles `P1` to `P10` | Evaluators, everyone |
-| `docs/features/` | Which capabilities Ruralz plans, each with its milestone or a `Not planned` reason | Evaluators |
+| `docs/features/` | Which capabilities Ruralz plans, each with its release or milestone, or a `Not planned` reason | Evaluators |
 | `docs/architecture/` | How Ruralz Gateway, Ruralz Control, Ruralz Console, the State Store and the Control Store are designed, from the system overview to scalability and distributed state | Architects, contributors |
 | `docs/operations/` | How to deploy, upgrade, size and recover Ruralz in production | Operators |
 | `docs/engineering/` | Which libraries are used, how the repository is laid out, how code is tested and how releases are versioned | Contributors |
 | `docs/reference/` | The `ruralz` CLI, the admin APIs, the REST API and the Control Stream service | Operators, contributors, Plugin authors |
-| `docs/roadmap/` | The order of milestones `M1` to `M5`, their scope and exit criteria, and the steps left in the current milestone | Evaluators, contributors |
+| `docs/roadmap/` | The order of the milestones not yet exited, their scope and exit criteria, and the steps left in the current milestone | Evaluators, contributors |
 | `docs/adr/` | Architecture Decision Records: one decision each, with context, options and consequences | Architects, contributors |
 | `docs/` (root) | This index and the glossary of shared terms | Everyone |
 
@@ -147,7 +147,7 @@ The full ADR index, with the same columns, is [docs/adr/README.md](adr/README.md
 | [ADR-0003](adr/0003-configuration-format.md) | Configuration format: YAML with JSON Schema, a Kubernetes-style resource model and a Ruralz parser | accepted | Configuration Model |
 | [ADR-0004](adr/0004-wasm-runtime-wazero.md) | WASM runtime: wazero | accepted | WASM Plugin System |
 | [ADR-0005](adr/0005-plugin-abi-v1.md) | Plugin ABI v1: capability-based with Extism-style conventions, proxy-wasm adapter Planned (M4) | accepted | WASM Plugin System |
-| [ADR-0006](adr/0006-control-store-raft-boltdb.md) | Control Store: embedded hashicorp/raft with raft-boltdb/v2 on bbolt, Postgres optional | proposed | Control Plane and GitOps |
+| [ADR-0006](adr/0006-control-store-raft-boltdb.md) | Control Store: embedded hashicorp/raft with raft-boltdb/v2 on bbolt, Postgres optional | accepted | Control Plane and GitOps |
 | [ADR-0007](adr/0007-control-stream-protocol.md) | Control Stream: own gRPC snapshot and delta protocol with xDS-style ACK/NACK | accepted | Control Plane and GitOps |
 | [ADR-0008](adr/0008-rate-limiting-local-bucket-and-gcra.md) | Rate limiting: local token bucket plus GCRA in the State Store, fail-open by default | accepted | Traffic Management and Resilience |
 | [ADR-0009](adr/0009-http-stack-net-http-quic-go.md) | HTTP stack: net/http and quic-go, no fasthttp | accepted | Data Plane |
@@ -155,7 +155,7 @@ The full ADR index, with the same columns, is [docs/adr/README.md](adr/README.md
 | [ADR-0013](adr/0013-messaging-client-libraries.md) | Messaging clients: franz-go, nats.go JetStream, paho.golang and embedded mochi-mqtt | accepted | Multi-Protocol Support |
 | [ADR-0014](adr/0014-ai-api-surface.md) | AI API surface: OpenAI-compatible facade plus native passthrough, provider usage authoritative | accepted | AI/LLM Gateway |
 | [ADR-0015](adr/0015-zero-downtime-upgrades-so-reuseport.md) | Zero-downtime upgrades: SO_REUSEPORT, drain and readiness gating, no socket passing | accepted | Zero-Downtime Upgrades and Hot Reload |
-| [ADR-0016](adr/0016-kubernetes-helm-and-crds.md) | Kubernetes packaging: Helm chart and CRDs mirroring kinds, Gateway API deferred | proposed | Deployment Topologies |
+| [ADR-0016](adr/0016-kubernetes-helm-and-crds.md) | Kubernetes packaging: Helm chart and CRDs mirroring kinds, Gateway API deferred | accepted | Deployment Topologies |
 | [ADR-0017](adr/0017-artifact-signing.md) | Artifact signing: Revisions and Plugins signed, verified by Nodes by default | accepted | Security and Identity |
 | [ADR-0018](adr/0018-telemetry-opentelemetry-prometheus-exporter.md) | Telemetry: OpenTelemetry-first with an slog bridge and the OpenTelemetry Prometheus exporter | accepted | Observability |
 | [ADR-0019](adr/0019-expressions-authorization-comprehension-stop.md) | Expressions and authorization: CEL inline under its cost limit, OPA and Cedar engines, no Lua | accepted | Security and Identity |
@@ -166,7 +166,7 @@ These rules come from the [style guide](_meta/style-guide.md) and the [foundatio
 
 | Convention | What it means for a reader |
 |---|---|
-| Milestone tags | `Planned (Mx)` names the milestone that delivers a capability: `M0` Foundations, `M1` Core gateway, `M2` WASM + Control/GitOps, `M3` AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3, `M4` Event protocols + multi-region, `M5` Enterprise hardening. `Not planned` always carries a reason. No capability is described as supported or shipped. |
+| Milestone tags | `Planned (Mx)` names the milestone that delivers a capability not yet released: `M0` Foundations, `M1` Core gateway, `M2` WASM + Control/GitOps, `M3` AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3, `M4` Event protocols + multi-region, `M5` Enterprise hardening. A released capability carries no tag, and the [Feature Catalog](features/01-feature-catalog.md) records its release. `Not planned` always carries a reason. No capability is described as supported or shipped. |
 | Number tags | Every performance or scale figure carries `(target)` (a design goal to be met) or `(hypothesis)` (an estimate to be measured) on the same line, unless that line cites a measurement. No untagged figure is a measured result. |
 | Open question IDs | Unresolved points are listed in the Open questions table of the owning document, with IDs `OQ-<docslug>-<n>` (for example `OQ-data-plane-3`) and a Blocking? column. A document that cites an unresolved point refers to its ID; an answered question leaves the table and its answer moves into the text. |
 | ADR IDs | Decisions are cited as `ADR-NNNN`; an ADR is edited in place when its decision changes. |

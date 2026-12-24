@@ -202,9 +202,10 @@ spec:
 	}
 }
 
-// TestEnvironmentFlagRules: --env needs --environments, since fetching
-// Environments from Ruralz Control is Planned (M2), and neither flag takes
-// an empty value; render and build refuse --environments without --env.
+// TestEnvironmentFlagRules: --env needs --environments or a Ruralz Control
+// that holds the Environment, and neither flag takes an empty value; render
+// and build refuse --environments without --env, and every command a
+// --control that nothing is read from.
 func TestEnvironmentFlagRules(t *testing.T) {
 	dir := writeBundle(t, simpleBundle())
 	envs := envFile(t)
@@ -212,13 +213,16 @@ func TestEnvironmentFlagRules(t *testing.T) {
 		args []string
 		msg  string
 	}{
-		{[]string{"validate", "--env", "prod", dir}, "--env needs --environments: fetching Environments from Ruralz Control is Planned (M2)"},
-		{[]string{"build", "--env", "prod", dir}, "--env needs --environments: fetching Environments from Ruralz Control is Planned (M2)"},
+		{[]string{"validate", "--env", "prod", dir}, "--env needs --environments, or --control and --token-file to read the Environment from Ruralz Control"},
+		{[]string{"build", "--env", "prod", dir}, "--env needs --environments, or --control and --token-file to read the Environment from Ruralz Control"},
 		{[]string{"validate", "--env", "", "--environments", envs, dir}, "--env needs an Environment name"},
 		{[]string{"validate", "--environments", "", dir}, "--environments needs a file"},
 		{[]string{"render", "--environments", envs, dir}, "--environments needs --env: ruralz bundle render renders one Environment"},
 		{[]string{"render", "--effective", "--environments", envs, dir}, "--environments needs --env: ruralz bundle render renders one Environment"},
 		{[]string{"build", "--environments", envs, dir}, "--environments needs --env: ruralz bundle build renders one Environment"},
+		{[]string{"validate", "--control", "https://control.example:8090", dir}, "--control serves --env without --environments"},
+		{[]string{"render", "--env", "prod", "--environments", envs, "--token-file", "token", dir}, "--token-file serves --env without --environments"},
+		{[]string{"build", "--env", "prod", "--control", "https://control.example:8090", dir}, "--token-file is required"},
 	} {
 		r := run(t, append([]string{"bundle"}, tc.args...)...)
 		path := "ruralz bundle " + tc.args[0]
@@ -269,8 +273,8 @@ func TestDirectoryWithoutRootFile(t *testing.T) {
 	}
 }
 
-// TestValidateOnline: --online fails each Plugin with RZ-CFG-028, the
-// fetch being Planned (M2), and passes a Bundle without Plugins; without
+// TestValidateOnline: --online fails a Plugin whose artifact cannot be
+// fetched with RZ-CFG-028 and passes a Bundle without Plugins; without
 // --online the Plugin passes.
 func TestValidateOnline(t *testing.T) {
 	files := simpleBundle()
@@ -278,7 +282,7 @@ func TestValidateOnline(t *testing.T) {
 	withPlugin := writeBundle(t, files)
 	run(t, "bundle", "validate", withPlugin).want(t, "offline", command.ExitOK, "", "")
 	run(t, "bundle", "validate", "--online", withPlugin).want(t, "--online", command.ExitNegative,
-		`plugins.yaml:1:1 error RZ-CFG-028 Plugin/geo: Plugin "geo" cannot be checked online: fetching Plugin artifacts by digest is Planned (M2)`+"\n", "")
+		`plugins.yaml:6:10 error RZ-CFG-028 Plugin/geo spec.image: Plugin "geo" cannot be fetched: this run has no registry access`+"\n", "")
 	run(t, "bundle", "validate", "--online", writeBundle(t, simpleBundle())).want(t, "--online without Plugins", command.ExitOK, "", "")
 	envs := envFile(t)
 	r := run(t, "bundle", "validate", "--online", "--environments", envs, withPlugin)
@@ -327,6 +331,26 @@ func TestSourceLimit(t *testing.T) {
 	if !strings.Contains(r.stdout, "error RZ-CFG-001") {
 		t.Errorf("stdout = %q, want RZ-CFG-001", r.stdout)
 	}
+}
+
+// TestSharedPipeline: every run without an online stage uses the pipeline
+// the options hold; one with an online stage, whose fetches are the run's
+// own, still builds its pipeline.
+func TestSharedPipeline(t *testing.T) {
+	o := testOptions()
+	var err error
+	if o.Pipeline, err = newPipelineWithLimits(loader.Limits{MaxSourceBytes: 64}); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeBundle(t, simpleBundle())
+	for _, args := range [][]string{{"bundle", "validate", dir}, {"bundle", "build", "--offline", dir}} {
+		r := execute(t, o, nil, args...)
+		r.wantCode(t, strings.Join(args[:2], " ")+" past the limit of the shared pipeline", command.ExitNegative)
+		if !strings.Contains(r.stdout+r.stderr, "passes the limit of 64 bytes") {
+			t.Errorf("%v prints %q and %q, want the finding of the shared pipeline", args[:2], r.stdout, r.stderr)
+		}
+	}
+	execute(t, o, nil, "bundle", "validate", "--online", dir).want(t, "--online", command.ExitOK, "", "")
 }
 
 // newPipelineWithLimits builds a test pipeline under limits.

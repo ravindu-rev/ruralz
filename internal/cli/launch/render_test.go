@@ -37,7 +37,7 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	return pipeline.New(pipeline.Options{
-		Checks: checks.Table(), CEL: c, Workers: runtime.GOMAXPROCS(0),
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0),
 		Now: clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)).Now,
 	})
 })
@@ -571,7 +571,7 @@ func TestRenderEnvironment(t *testing.T) {
 	writeTestFile(t, bundleDir, "overlays/prod/upstream.yaml", "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: hello\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.3:9000\"\n")
 	envs := writeTestFile(t, dir, "environments.yaml", "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  overlay: prod\n  variables:\n    UPSTREAM: \"127.0.0.2:9000\"\n")
 	ws := newTestWorkspace(t)
-	prod := mustRender(t, NewRenderer(testPipeline(t), ws, Request{Source: bundleDir, Environments: envs, Environment: "prod"}))
+	prod := mustRender(t, NewRenderer(testPipeline(t), ws, Request{Source: bundleDir, Environments: loader.Source{Path: envs}, Environment: "prod"}))
 	text := swapped(t, NewRenderer(testPipeline(t), ws, Request{Source: bundleDir}), ws, prod)
 	if !strings.Contains(text, `"127.0.0.3:9000"`) {
 		t.Errorf("the prod render lacks its overlay:\n%s", text)

@@ -1,0 +1,4 @@
+code: RZ-CFG-052
+stage: H
+binaries: [ruralz, ruralz-control, ruralzd]
+source: base

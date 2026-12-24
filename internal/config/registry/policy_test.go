@@ -27,7 +27,7 @@ func policy(name string, typ v1alpha1.PolicyType) *v1alpha1.Policy {
 
 func ptr[T any](v T) *T { return &v }
 
-// TestDefaults checks that, for each of the 23 types, absent slot,
+// TestDefaults checks that, for each of the 24 types, absent slot,
 // failureMode and filterClass materialize the registry values; explicit
 // values are kept; plugin without filterClass gets custom; a second pass
 // changes nothing.
@@ -44,8 +44,8 @@ func TestDefaults(t *testing.T) {
 		v1alpha1.PolicyTypeCache: true, v1alpha1.PolicyTypeAISemanticCache: true,
 	}
 	reg := New()
-	if n := len(reg.Types()); n != 23 {
-		t.Fatalf("registry has %d types, want 23", n)
+	if n := len(reg.Types()); n != 24 {
+		t.Fatalf("registry has %d types, want 24", n)
 	}
 	for _, e := range reg.Entries() {
 		t.Run(string(e.Type), func(t *testing.T) {
@@ -325,10 +325,10 @@ func TestCheckServed(t *testing.T) {
 	if _, bad := reg.CheckServed(policy("pol", "rateLimit")); bad {
 		t.Error("CheckServed reported an unknown type; the schema owns it")
 	}
-	d, _ := reg.CheckServed(policy("geo", v1alpha1.PolicyTypeAuthzGeoIP))
-	d.Location = diag.Location{File: "policies/geo.yaml", Line: 4, Column: 9}
+	d, _ := reg.CheckServed(policy("guard", v1alpha1.PolicyTypeAIGuardrail))
+	d.Location = diag.Location{File: "policies/guard.yaml", Line: 4, Column: 9}
 	got := string(d.AppendText(nil))
-	w := `policies/geo.yaml:4:9 error RZ-CFG-040 Policy/geo spec.type: Policy type "authz.geoip" is not served by this release (Planned (M2))`
+	w := `policies/guard.yaml:4:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "ai.guardrail" is not served by this release (Planned (M3))`
 	if got != w {
 		t.Errorf("text form = %q\nwant        %q", got, w)
 	}

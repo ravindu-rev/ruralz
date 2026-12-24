@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -46,11 +45,11 @@ const (
 // errLookupTimeout is the cancel cause of a lookup that ran out of time.
 var errLookupTimeout = errors.New("discovery: lookup timed out")
 
-// Options configures a Source.
+// Options configures a Provider.
 type Options struct {
-	// Upstream is the Upstream's metadata.name. The Source holds the
+	// Upstream is the Upstream's metadata.name. The Provider holds the
 	// discovery_stale Node reason under a source of its own that starts
-	// with it, so the Sources of one Upstream that coexist across a Hot
+	// with it, so the Providers of one Upstream that coexist across a Hot
 	// Reload raise and clear the reason independently.
 	Upstream string
 	// Clock schedules refreshes and lookup timeouts; nil means clock.Real().
@@ -63,37 +62,41 @@ type Options struct {
 	// Status receives the discovery_stale Node degraded reason; nil
 	// disables it.
 	Status emit.NodeStatus
-	// Metrics are Upstream handles the Source reports discovery_stale to
-	// from the start: those of the active snapshot, when the Source serves
-	// it already. A Source compiled for a Revision that is not active yet
-	// leaves it nil and gets its handles from SetMetrics at activation, so
-	// the Source of a refused Revision never writes the active snapshot's
-	// gauge. New itself writes no gauge.
+	// Metrics are Upstream handles the Provider reports discovery_stale to
+	// from the start: those of the active snapshot, when the Provider
+	// serves it already. A Provider compiled for a Revision that is not
+	// active yet leaves it nil and gets its handles from SetMetrics at
+	// activation, so the Provider of a refused Revision never writes the
+	// active snapshot's gauge. Building one writes no gauge.
 	Metrics *emit.UpstreamMetrics
 	// LookupTimeout bounds each lookup; 0 means DefaultLookupTimeout.
 	LookupTimeout time.Duration
-	// Previous is the current Set of the Source this one replaces after a
+	// Previous is the current Set of the Provider this one replaces after a
 	// Hot Reload changed the Upstream's source. Host names both sources
-	// resolve start from its last good addresses, and an unchanged DNS
-	// source starts from its Endpoints, so a reload during a DNS outage
-	// keeps the last good answer. Activating this Source (SetMetrics)
-	// also stops the Source that published Previous from writing the
-	// Upstream gauge, whose one series this Source then owns.
+	// resolve start from its last good addresses, and an unchanged DNS name
+	// or Service starts from its Endpoints, so a reload during an outage
+	// keeps the last good answer. Activating this Provider (SetMetrics)
+	// also stops the one that published Previous from writing the Upstream
+	// gauge, whose one series this one then owns.
 	Previous *Set
+	// Services holds the EndpointSlice watches of discovery.type
+	// kubernetes, which the Node's Upstreams share; NewProvider needs it
+	// for that type alone.
+	Services *Services
 }
 
-// Source owns the Endpoint set of one Upstream. It is safe for concurrent
-// use: Current never blocks, Refresh calls are serialized, and SetMetrics
-// and Close never wait for a lookup in flight.
+// Source owns the Endpoint set of one Upstream with static endpoints or dns
+// discovery. It is safe for concurrent use: Current never blocks, Refresh
+// calls are serialized, and SetMetrics and Close never wait for a lookup in
+// flight.
 type Source struct {
+	reporter
 	spec          Spec
 	key           string
-	holder        string // the discovery_stale source on the Node gauge
 	clk           clock.Clock
 	base          time.Time // clk reading at New; due is measured from it
 	res           Resolver
 	rnd           rand.Source
-	status        emit.NodeStatus
 	lookupTimeout time.Duration
 	static        []staticEntry
 	dynamic       bool
@@ -110,28 +113,24 @@ type Source struct {
 	lastRefresh time.Time
 	lastErr     error
 
-	// mu guards the degraded state, its reporting and the schedule; it is
-	// never held across a lookup, so activation (SetMetrics) and teardown
-	// (Close) do not wait for DNS.
-	mu      sync.Mutex
-	metrics *emit.UpstreamMetrics // nil: the Source writes no Upstream gauge
-	prev    *Source               // the Source that published Options.Previous, until activation
-	stale   bool
-	closed  bool
 	// scheduled is set once a refresh completed; due is when the next one
 	// is, in nanoseconds of clk.Since(base), so Run follows the delay the
-	// last Refresh returned whoever called it.
+	// last Refresh returned whoever called it. The reporter's mutex guards
+	// both.
 	scheduled bool
 	due       int64
 }
 
-// New returns a Source for spec. It performs no lookup and writes no
-// gauge: the Upstream layer calls Refresh at compile time and then runs
-// Run, which waits for the delay that Refresh returned before its own
-// first lookup.
+// New returns a Source for spec, static endpoints or dns discovery. It
+// performs no lookup and writes no gauge: the Upstream layer calls Refresh
+// at compile time and then runs Run, which waits for the delay that Refresh
+// returned before its own first lookup.
 func New(spec Spec, o Options) (*Source, error) {
 	if err := spec.Validate(); err != nil {
 		return nil, err
+	}
+	if spec.Kubernetes != nil {
+		return nil, fmt.Errorf("%w: a Source has static endpoints or dns discovery", ErrInvalidSpec)
 	}
 	s := &Source{
 		spec:          spec,
@@ -139,7 +138,6 @@ func New(spec Spec, o Options) (*Source, error) {
 		clk:           o.Clock,
 		res:           o.Resolver,
 		rnd:           o.Rand,
-		status:        o.Status,
 		lookupTimeout: o.LookupTimeout,
 		lastGood:      map[string][]netip.Addr{},
 	}
@@ -147,9 +145,7 @@ func New(spec Spec, o Options) (*Source, error) {
 		s.clk = clock.Real()
 	}
 	s.base = s.clk.Now()
-	// The address of s tells coexisting Sources of one Upstream apart for
-	// as long as both live, without package state.
-	s.holder = fmt.Sprintf("%s#%p", o.Upstream, s)
+	s.attach(&o)
 	if s.res == nil {
 		s.res = NewResolver()
 	}
@@ -158,10 +154,6 @@ func New(spec Spec, o Options) (*Source, error) {
 	}
 	if s.lookupTimeout <= 0 {
 		s.lookupTimeout = DefaultLookupTimeout
-	}
-	s.metrics = o.Metrics
-	if o.Previous != nil && o.Previous.src != s {
-		s.prev = o.Previous.src
 	}
 	s.dynamic = spec.DNS != nil
 	for _, e := range spec.Static {
@@ -172,7 +164,7 @@ func New(spec Spec, o Options) (*Source, error) {
 		s.static = append(s.static, se)
 		s.dynamic = s.dynamic || se.host != ""
 	}
-	first := &Set{Status: Status{Type: spec.Type()}, key: s.key, src: s}
+	first := &Set{Status: Status{Type: spec.Type()}, key: s.key, owner: &s.reporter}
 	s.seed(o.Previous)
 	switch {
 	case spec.DNS != nil && o.Previous != nil && o.Previous.key == s.key:
@@ -218,68 +210,11 @@ func (s *Source) Spec() Spec { return s.spec }
 // IP literals only never needs a refresh.
 func (s *Source) Dynamic() bool { return s.dynamic }
 
-// SetMetrics switches the Upstream handles to those of a newly activated
-// snapshot and sets its discovery_stale gauge to the current state
-// (enumerated label values exist at 0 from the start). The first call
-// also stops the Source this one replaces (Options.Previous) from
-// writing the gauge: the Upstream has one series, which the activated
-// Source owns. A closed Source ignores the call.
-func (s *Source) SetMetrics(m *emit.UpstreamMetrics) {
-	s.mu.Lock()
-	prev := s.prev
-	s.prev = nil
-	s.mu.Unlock()
-	// The replaced Source stops first, so none of its reports can land
-	// after the state this one sets below.
-	if prev != nil {
-		prev.supersede()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return
-	}
-	s.metrics = m
-	s.reportGauge(s.stale)
-}
-
-// supersede stops s from writing the Upstream gauge: the Source that
-// replaced it was activated and owns the series now. s keeps holding its
-// own Node reason until it recovers or closes.
-func (s *Source) supersede() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.metrics = nil
-}
-
 // Close clears the discovery_stale Node reason this Source holds; it never
 // waits for a refresh in flight, whose outcome no longer raises the
-// reason. It leaves the Upstream gauge alone: the series belongs to the
-// Source that replaced this one (its SetMetrics sets it), or ends with the
-// snapshot's label sets (Binding.Release). The owner stops Run (by
-// canceling its context) before or after; later Refresh calls return the
-// current Set without lookups.
-func (s *Source) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return
-	}
-	s.closed = true
-	if s.stale && s.status != nil {
-		s.status.SetDegraded(catalog.ReasonDiscoveryStale, s.holder, false)
-	}
-	s.stale = false
-	s.metrics = nil
-	s.prev = nil
-}
-
-// isClosed reports whether Close ran.
-func (s *Source) isClosed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
-}
+// reason. The owner stops Run (by canceling its context) before or after;
+// later Refresh calls return the current Set without lookups.
+func (s *Source) Close() { s.close() }
 
 // Run refreshes until ctx ends, calling onChange (when non-nil) on the
 // caller's goroutine after every refresh that changed the Endpoints; it
@@ -426,8 +361,8 @@ func (s *Source) apply(a answer) (*Set, time.Duration) {
 			Failures:    s.failures,
 			Err:         s.lastErr,
 		},
-		key: s.key,
-		src: s,
+		key:   s.key,
+		owner: &s.reporter,
 	}
 	s.cur.Store(set)
 	s.mu.Lock()
@@ -660,35 +595,6 @@ func uniform(src rand.Source, d time.Duration) time.Duration {
 	}
 	hi, _ := bits.Mul64(src.Uint64(), uint64(d)+1)
 	return time.Duration(hi) //nolint:gosec // G115: hi ≤ d, a positive Duration.
-}
-
-// setStaleLocked raises or clears discovery_stale on the Node gauge,
-// under this Source's own holder, and on the Upstream gauge when the
-// Source has handles, whenever its state changes; s.mu is held, so
-// reports never reorder.
-func (s *Source) setStaleLocked(on bool) {
-	if on == s.stale {
-		return
-	}
-	s.stale = on
-	if s.status != nil {
-		s.status.SetDegraded(catalog.ReasonDiscoveryStale, s.holder, on)
-	}
-	s.reportGauge(on)
-}
-
-// reportGauge sets ruralz_upstream_degraded_info{reason="discovery_stale"}
-// when the Source has handles; s.mu is held.
-func (s *Source) reportGauge(on bool) {
-	m := s.metrics
-	if m == nil || m.Degraded[emit.UpDegradedDiscoveryStale] == nil {
-		return
-	}
-	var v int64
-	if on {
-		v = 1
-	}
-	m.Degraded[emit.UpDegradedDiscoveryStale].Set(v)
 }
 
 func trimDot(n string) string {

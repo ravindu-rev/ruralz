@@ -1,0 +1,14 @@
+Usage: ruralz rollout <verb> [ARGS] [FLAGS]
+
+Start, follow, steer and decide on Rollouts.
+
+Verbs:
+  approve   Approve a queued promotion or held revert
+  pause     Enter paused
+  reject    Discard a queued promotion or held revert
+  resume    Continue its persisted plan
+  rollback  Re-deliver the previous Revision
+  start     Start a revert Rollout, print its ID
+  status    State, batches, ACKs, NACKs, lagging Nodes
+
+Run 'ruralz rollout <verb> --help' for details.

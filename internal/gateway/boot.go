@@ -14,9 +14,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
-	"github.com/ravindu-rev/ruralz/internal/gateway/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -66,16 +66,37 @@ func (n *node) serve(ctx context.Context) int {
 // (a lock holder) or runs the handover gate (a successor). A process that
 // took the lock at start starts its watchdog here, a successor only once
 // it takes the lock. A boot that cannot bind its admin port fails the
-// Node: exit 1.
+// Node, exit 1; one that a stop finds before that ends there, since the
+// Drain already decides the exit.
 func (n *node) boot(ctx context.Context) {
 	n.loops.goRun("retirer", n.retirer.Run)
 	n.loops.goRun("upstream manager", n.ups.Run)
+	n.loops.goRun("mirror legs", n.mirrors.Run)
 	n.loops.goRun("secret resolver", n.res.Run)
+	if n.revocations != nil {
+		n.loops.goRun(n.revocations.Name(), n.revocations.Run)
+	}
 	for _, c := range n.filters.Components() {
 		n.components.goRun(c.Name(), c.Run)
 	}
+	if n.control != nil {
+		n.loops.goRun("control stream", n.serveControl)
+		if !n.successor {
+			// A successor's session starts once it took the lock, which its
+			// node.id's one stream belongs to.
+			n.control.session.Start()
+		}
+	}
 	port, from := n.bootAdminPort(ctx)
+	if n.stopping(ctx) {
+		// Such as a stop signal while a Control-mode Node waited for its
+		// first delivery.
+		return
+	}
 	if err := n.adminSock.Bind(ctx, port); err != nil {
+		if n.stopping(ctx) {
+			return
+		}
 		n.log.ErrorContext(ctx, "admin port cannot be bound", "port", port, "from", from, catalog.KeyError, err.Error())
 		n.failed(fmt.Errorf("admin port %d: %w", port, err))
 		return
@@ -104,6 +125,17 @@ func (n *node) boot(ctx context.Context) {
 		}
 		n.ready(ctx)
 	})
+}
+
+// stopping reports whether the Node drains, or will at once because Run's
+// context ended.
+func (n *node) stopping(ctx context.Context) bool {
+	select {
+	case <-n.drainer.Started():
+		return true
+	default:
+		return ctx.Err() != nil
+	}
 }
 
 // ready sends READY=1 with the current STATUS= once the lock holder's first
@@ -154,14 +186,19 @@ func (n *node) bootAdminPort(ctx context.Context) (int, string) {
 // startHolder serves the handover socket of the process holding the
 // data-directory lock, so a new process on the same data directory can
 // take over; its accepted message carries watchdog, the interval the
-// process's watchdog runs with, 0 for none. A socket that cannot serve
-// leaves the Node serving without in-place upgrades, logged at error.
+// process's watchdog runs with, 0 for none, and in Control mode the
+// published Node count. A socket that cannot serve leaves the Node serving
+// without in-place upgrades, logged at error.
 func (n *node) startHolder(ctx context.Context, watchdog time.Duration) {
+	var count func() *handover.NodeCount
+	if n.control != nil {
+		count = n.handedCount
+	}
 	h, err := handover.StartHolder(n.loopCtx, handover.HolderConfig{ //nolint:contextcheck // the holder serves until shutdown ends the loops' context, not this call's.
 		Dir: n.dir, Lock: n.lock, Activations: n.loader, Drain: n.drainer,
 		Sockets: []handover.Sockets{n.set, n.adminSock}, Admin: n.adminSrv,
-		Meter:    handover.Meter{Conns: n.conns, Units: n.units, Budget: n.budget},
-		Watchdog: watchdog, Clock: n.clk, Logger: n.rt.Logger(componentHandover),
+		Meter:   handover.Meter{Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins.Reserved},
+		Plugins: n.plugins, Watchdog: watchdog, NodeCount: count, Clock: n.clk, Logger: n.rt.Logger(componentHandover),
 	})
 	if err != nil {
 		n.log.ErrorContext(ctx, "handover socket not served: in-place upgrades are off", catalog.KeyError, err.Error())
@@ -178,16 +215,20 @@ func (n *node) startHolder(ctx context.Context, watchdog time.Duration) {
 // handover fails the Node, exit 1; a Drain that started first decides the
 // exit.
 func (n *node) handover(ctx context.Context) {
-	rec, err := nodedir.NewHolder(n.nodeID, n.version)
+	rec, err := nodedir.NewHolder(n.id(), n.version)
 	if err != nil {
 		n.log.WarnContext(ctx, "holder.json record incomplete", catalog.KeyError, err.Error())
+	}
+	var adopt func(handover.NodeCount)
+	if n.control != nil {
+		adopt = n.adoptCount
 	}
 	succ, err := handover.NewSuccessor(handover.SuccessorConfig{
 		Dir: n.dir, Lock: n.lock, Drain: n.drainer, Start: n.p.start, Version: n.version, PID: n.p.pid,
 		Active: n.loader.Active, Reload: n.loader.Reload, Bound: n.loader.Bound(),
 		Pinners: []handover.Pinner{n.set, n.adminSock}, Record: rec, Notifier: n.notifier,
 		Clock: n.clk, Logger: n.rt.Logger(componentHandover),
-		Ceilings: handover.Ceilings{Conns: n.conns, Units: n.units, Budget: n.budget},
+		Ceilings: handover.Ceilings{Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins}, NodeCount: adopt,
 	})
 	if err != nil {
 		n.failed(fmt.Errorf("handover: %w", err))

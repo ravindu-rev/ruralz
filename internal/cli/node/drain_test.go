@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 )
 
@@ -156,6 +157,37 @@ func TestDrainTimeoutBetweenPolls(t *testing.T) {
 	}
 	if n := s.host.countCalls("stat") - 1; n != 3 {
 		t.Errorf("%d polls, want 3", n)
+	}
+}
+
+// slowHost is a host that takes a while to look at a signaled process.
+type slowHost struct {
+	*fakeHost
+	clk   *clocktest.Fake
+	takes time.Duration
+}
+
+func (h *slowHost) procStat(pid int) ([]byte, error) {
+	if h.sigterms(pid) > 0 {
+		h.clk.Advance(h.takes)
+	}
+	return h.fakeHost.procStat(pid)
+}
+
+// TestDrainTimeoutWhileItLooks: a --timeout that passes while the drain
+// looks at the process ends it at the next look, which comes at once.
+func TestDrainTimeoutWhileItLooks(t *testing.T) {
+	s := newDrainSetup(t)
+	s.opts.host = &slowHost{fakeHost: s.host, clk: s.clk, takes: time.Second}
+	run := s.drain(t.Context(), "--timeout", "1s", "--output", "json")
+	awaitSignal(t, s.host)
+	tick(t, s.clk, DrainPoll)
+	r := run.wait(t)
+	if r.code != command.ExitNoResult || !strings.Contains(r.stdout, `"seconds": 1.100,`) || !strings.Contains(r.stdout, `"result": "timeout"`) {
+		t.Fatalf("drain = exit %d, stdout %q; want 2 and a timeout seen at 1.100 s", r.code, r.stdout)
+	}
+	if n := s.host.countCalls("stat") - 1; n != 2 {
+		t.Errorf("%d polls, want 2", n)
 	}
 }
 

@@ -24,8 +24,8 @@ import (
 // print "<program> <path>: <problem>" and "Run '<program> <path> --help'
 // for usage." to stderr and exit 2. Planned commands exit 2 naming their
 // milestone; a Platform refusal exits 2 before any other work. A command's
-// error prints one line "<program> <path>: <message>" and maps to its exit
-// code through Code; an ExitError without a cause adds nothing to that
+// error prints one line "<program> <path>: <message>", its text made
+// Printable, and maps to its exit code through Code; an ExitError without a cause adds nothing to that
 // line and alone prints nothing (see printable). With --output json the
 // problem document of a ProblemDocument error also goes to stdout.
 func Execute(ctx context.Context, sio IO, program string, specs []Spec, args []string) int {
@@ -124,7 +124,7 @@ func report(ctx context.Context, sio IO, path string, f *Flags, err error) int {
 	if !ok {
 		return code
 	}
-	_, _ = fmt.Fprintf(sio.Stderr, "%s: %s\n", path, oneLine(msg))
+	_, _ = fmt.Fprintf(sio.Stderr, "%s: %s\n", path, Printable(oneLine(msg)))
 	if _, ok := errors.AsType[*UsageError](err); ok {
 		_, _ = fmt.Fprintf(sio.Stderr, "Run '%s --help' for usage.\n", path)
 	}

@@ -1,0 +1,245 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The ruralz-control replicas. The chart's helper runs first: volume decides
+whether the pod's volume serves or joins and reports the key of port 8090,
+and join waits for the pod's join token and redeems it.
+*/ -}}
+{{- if .Values.control.enabled }}
+{{- $name := printf "%s-control" .Release.Name }}
+{{- $labels := dict "root" . "component" "control" }}
+{{- $config := .Values.control.config }}
+{{- $admin := dict "root" . "name" (printf "%s-admin" $name) "dir" "/etc/ruralz/admin" }}
+{{- /* What a replica applies only at restart: a change replaces the pods. */ -}}
+{{- $store := get $config "controlStore" | default dict }}
+{{- $restart := dict "controlStore.driver" (get $store "driver") "controlStore.postgres" (get $store "postgres") }}
+{{- range $setting := list "api" "telemetry" "keyEncryptionKeyFile" "previousKeyEncryptionKeyFile" "signer" }}
+{{- $_ := set $restart $setting (get $config $setting) }}
+{{- end }}
+{{- /* The CRD source calls the Kubernetes API, and an issuer reached with
+the API server's CA is the API server, which wants a token. */ -}}
+{{- $token := not (empty (get $config "crd" | default dict).bindings) }}
+{{- range (get $config "enrollment" | default dict).serviceAccounts }}
+{{- if hasPrefix "/var/run/secrets/kubernetes.io/serviceaccount/" (.caFile | default "") }}
+{{- $token = true }}
+{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  serviceName: {{ $name }}-peers
+  replicas: {{ int .Values.control.replicas }}
+  # A pod that waits for its join token is not ready: with OrderedReady it
+  # would keep the replicas that can mint the token from being created.
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      partition: {{ int .Values.control.partition }}
+  selector:
+    matchLabels:
+      {{- include "ruralz.selector" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ruralz.selector" $labels | nindent 8 }}
+      annotations:
+        checksum/restart-settings: {{ $restart | toJson | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: {{ $token }}
+      # Above the 10 s of the leadership transfer and the 5 s of the close.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        {{- include "ruralz.podSecurity" . | nindent 8 }}
+      topologySpreadConstraints:
+        {{- include "ruralz.spread" $labels | nindent 8 }}
+      initContainers:
+        - name: volume
+          {{- include "ruralz.helper" . | nindent 10 }}
+          command: ["/usr/local/bin/ruralz-control-kube"]
+          args:
+            - volume
+            - --marker=/etc/ruralz/installed
+            - --peers={{ $name }}-peers.$(POD_NAMESPACE).svc
+            - --state=/run/ruralz
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_IPS
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIPs
+            - name: RURALZ_CONFIG
+              value: /etc/ruralz/config/ruralz-control.json
+            - name: RURALZ_DATA_DIR
+              value: /var/lib/ruralz/data
+            {{- include "ruralz.logLevel" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.control.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/ruralz
+            - name: state
+              mountPath: /run/ruralz
+            - name: config
+              mountPath: /etc/ruralz/config
+              readOnly: true
+            - name: files
+              mountPath: /etc/ruralz/files
+              readOnly: true
+            - name: bootstrap
+              mountPath: /etc/ruralz/bootstrap
+              readOnly: true
+            - name: installed
+              mountPath: /etc/ruralz/installed
+              readOnly: true
+        - name: join
+          {{- include "ruralz.helper" . | nindent 10 }}
+          command: ["/usr/local/bin/ruralz-control-kube"]
+          args:
+            - join
+            - --tokens=/etc/ruralz/join
+            - --state=/run/ruralz
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: RURALZ_DATA_DIR
+              value: /var/lib/ruralz/data
+            - name: RURALZ_ADVERTISE
+              value: $(POD_NAME).{{ $name }}-peers.$(POD_NAMESPACE).svc:8092
+            {{- include "ruralz.logLevel" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.control.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/ruralz
+            - name: state
+              mountPath: /run/ruralz
+            - name: join
+              mountPath: /etc/ruralz/join
+              readOnly: true
+      containers:
+        - name: ruralz-control
+          image: {{ include "ruralz.image" (dict "root" . "name" "ruralz-control" "image" .Values.control.image) }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          securityContext:
+            {{- include "ruralz.containerSecurity" . | nindent 12 }}
+          envFrom:
+            - secretRef:
+                name: {{ $name }}-env
+                optional: true
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: RURALZ_CONFIG
+              value: /etc/ruralz/config/ruralz-control.json
+            - name: RURALZ_DATA_DIR
+              value: /var/lib/ruralz/data
+            - name: RURALZ_ADVERTISE
+              value: $(POD_NAME).{{ $name }}-peers.$(POD_NAMESPACE).svc:8092
+            - name: GOMEMLIMIT
+              value: {{ include "ruralz.memoryLimit" .Values.control.resources.limits.memory }}
+            {{- with include "ruralz.adminEnv" $admin | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: api
+              containerPort: 8090
+            - name: stream
+              containerPort: 8091
+            - name: peer
+              containerPort: 8092
+            - name: admin
+              containerPort: 9902
+          {{- include "ruralz.probes" $admin | trim | nindent 10 }}
+          resources:
+            {{- toYaml .Values.control.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/ruralz
+            - name: config
+              mountPath: /etc/ruralz/config
+              readOnly: true
+            - name: files
+              mountPath: /etc/ruralz/files
+              readOnly: true
+            - name: bootstrap
+              mountPath: /etc/ruralz/bootstrap
+              readOnly: true
+            - name: admin
+              mountPath: /etc/ruralz/admin
+              readOnly: true
+      volumes:
+        # What the init containers share; it outlives their restarts.
+        - name: state
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: bootstrap
+          secret:
+            secretName: {{ $name }}-bootstrap
+            defaultMode: 288 # 0440
+        # The Jobs write these two, the operator the next two: a pod starts
+        # without them, and the kubelet mounts them once they exist.
+        - name: installed
+          configMap:
+            name: {{ $name }}-installed
+            optional: true
+        - name: join
+          secret:
+            secretName: {{ $name }}-join
+            optional: true
+            defaultMode: 288 # 0440
+        - name: files
+          secret:
+            secretName: {{ $name }}-files
+            optional: true
+            defaultMode: 288 # 0440
+        - name: admin
+          secret:
+            secretName: {{ $name }}-admin
+            optional: true
+            defaultMode: 288 # 0440
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "ruralz.selector" $labels | nindent 10 }}
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: {{ .Values.control.persistence.size }}
+{{- end }}

@@ -106,9 +106,11 @@ func run(root, allowlist string, cv catalogView) ([]finding, error) {
 	for _, check := range []func(*repo) ([]finding, error){
 		checkGo,
 		checkLicenseHeaders,
+		checkPDKs,
 		func(r *repo) ([]finding, error) { return checkNoLicense(r, allow) },
 		func(*repo) ([]finding, error) { return checkCatalog(cv), nil },
 		func(r *repo) ([]finding, error) { return checkObservabilityDoc(r, cv) },
+		checkPlaceholder,
 	} {
 		f, err := check(r)
 		if err != nil {
@@ -227,13 +229,14 @@ func checkWiring(fset *token.FileSet, rel string, f *ast.File) []finding {
 	return out
 }
 
-// checkLicenseHeaders covers the files goheader does not: proto and TypeScript.
+// checkLicenseHeaders covers the files goheader does not: proto, Rust and
+// TypeScript.
 func checkLicenseHeaders(r *repo) ([]finding, error) {
 	copyright := regexp.MustCompile(`Copyright [0-9]{4} \S`)
 	var out []finding
 	for _, rel := range r.files {
 		switch path.Ext(rel) {
-		case ".proto", ".ts", ".tsx", ".mts", ".cts":
+		case ".proto", ".rs", ".ts", ".tsx", ".mts", ".cts":
 		default:
 			continue
 		}

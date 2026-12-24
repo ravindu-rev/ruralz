@@ -44,14 +44,17 @@
 // # Per-Node ceiling and failing open
 //
 // A declared limits[].perNodeCeiling is the ceiling; otherwise, with the
-// Node count Ruralz Control publishes (Control mode, Planned (M2)), it is
-// min(requests, max(10, ceil(2 × requests / N))); file mode, and a
-// Control-mode Node without a count, use the full limit. From a key's
-// first failed or unattempted call under failureMode open until its next
-// GCRA answer, its buckets refill per epoch-aligned window instead of
-// continuously: each window brings the fail-open allowance without
-// carry-over, in 60 equal steps for a window past a minute, and at the
-// switch a bucket keeps the tokens it holds, at most the allowance, for
+// Node count Ruralz Control publishes (Control mode), it is min(requests,
+// max(10, ceil(2 × requests / N))); file mode, and a Control-mode Node
+// without a count, or with a published 0, use the full limit. The Table
+// raises node_count_unknown while such a Control-mode Node derives a
+// ceiling for some live Filter.
+//
+// From a key's first failed or unattempted call under failureMode open
+// until its next GCRA answer, its buckets refill per epoch-aligned window
+// instead of continuously: each window brings the fail-open allowance
+// without carry-over, in 60 equal steps for a window past a minute, and at
+// the switch a bucket keeps the tokens it holds, at most the allowance, for
 // the rest of the window. The allowance is the ceiling, except max(1, 2 ×
 // requests / N) for a derived ceiling and max(1, requests / 100) for a
 // Control-mode Node without a count.

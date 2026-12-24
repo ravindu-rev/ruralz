@@ -112,6 +112,54 @@ func FuzzIsName(f *testing.F) {
 
 // TestIsNameAllocates: IsName runs on the request path without
 // allocating.
+func TestCheckLabelAndServicePort(t *testing.T) {
+	// Service and namespace names are RFC 1123 labels; a port name is one
+	// with a letter.
+	long := strings.Repeat("a", 63)
+	for _, tc := range []struct {
+		in          string
+		label, port bool
+	}{
+		{"orders", true, true},
+		{"orders-v2", true, true},
+		{"2orders", true, true},
+		{"http", true, true},
+		{"8080", true, false},
+		{"80-80", true, false},
+		{long, true, true},
+		{long + "a", false, false},
+		{"", false, false},
+		{"Orders", false, false},
+		{"orders.shop", false, false},
+		{"orders_v2", false, false},
+		{"-orders", false, false},
+		{"orders-", false, false},
+		{"${NAME}", false, false},
+	} {
+		if err := CheckLabel(tc.in); (err == nil) != tc.label {
+			t.Errorf("CheckLabel(%q) = %v, want accepted %v", tc.in, err, tc.label)
+		}
+		if err := CheckServicePort(tc.in); (err == nil) != tc.port {
+			t.Errorf("CheckServicePort(%q) = %v, want accepted %v", tc.in, err, tc.port)
+		}
+	}
+}
+
+func TestCheckObjectName(t *testing.T) {
+	// A service account's name is an RFC 1123 subdomain, whose parts have no
+	// limit of their own.
+	long := strings.Repeat("a", MaxName)
+	for in, ok := range map[string]bool{
+		"ruralzd": true, "ruralzd.edge-1": true, "0": true, long: true,
+		"": false, long + "a": false, "Ruralzd": false, "ruralzd_1": false, "a/b": false,
+		"-a": false, "a-": false, ".a": false, "a.": false, "a..b": false, "a-.b": false, "a.-b": false,
+	} {
+		if err := CheckObjectName(in); (err == nil) != ok {
+			t.Errorf("CheckObjectName(%q) = %v, want accepted %v", in, err, ok)
+		}
+	}
+}
+
 func TestIsNameAllocates(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { _ = IsName("orders.shop.svc.") }); n != 0 {
 		t.Errorf("IsName allocates %.0f times", n)
@@ -212,4 +260,49 @@ func FuzzCanonicalHost(f *testing.F) {
 			t.Fatalf("CanonicalHost(%q) = %q, then %q, %v", h, c, again, err)
 		}
 	})
+}
+
+// TestCheckAuthority: a redirect.host is a DNS name or an IP address, an
+// IPv6 address in brackets without a zone, with an optional port from 1 to
+// 65535, and nothing a URL authority would read otherwise: no user
+// information, path, bare IPv6 address or empty port.
+func TestCheckAuthority(t *testing.T) {
+	for _, in := range []string{
+		"www.shop.example", "WWW.Shop.Example", "shop.example.", "shop.example:8443", "localhost:1",
+		"10.0.0.1", "10.0.0.1:65535", "[2001:db8::1]", "[2001:db8::1]:443", "[::ffff:10.0.0.1]:80",
+	} {
+		if err := CheckAuthority(in); err != nil {
+			t.Errorf("CheckAuthority(%q) = %v, want nil", in, err)
+		}
+	}
+	for in, want := range map[string]string{
+		"":                       "a DNS name is 1 to 253 bytes",
+		"shop.example:":          "the port is not a decimal number",
+		"shop.example:0":         "the port is not a decimal number",
+		"shop.example:65536":     "the port is not a decimal number",
+		"shop.example:https":     "the port is not a decimal number",
+		"user@shop.example":      "the host is neither",
+		"shop.example/path":      "the host is neither",
+		"shop example":           "the host is neither",
+		"2001:db8::1":            "an IPv6 address must be in brackets",
+		"[2001:db8::1":           "lacks its closing bracket",
+		"[2001:db8::1]x":         "only a port may follow",
+		"[10.0.0.1]":             "is not an IPv6 address",
+		"[fe80::1%eth0]":         "is not an IPv6 address without a zone",
+		"[2001:db8::1]:":         "the port is not a decimal number",
+		"a..b":                   "a DNS label is 1 to 63 bytes",
+		"shop.example:80:80":     "an IPv6 address must be in brackets",
+		"::ffff:10.0.0.1":        "an IPv6 address must be in brackets",
+		"shop.example:\r\nx: y":  "an IPv6 address must be in brackets",
+		"shop.example:\r\nx":     "the port is not a decimal number",
+		"shop.exa\nmple":         "the host is neither",
+		"shop.example?x=1":       "the host is neither",
+		"shop.example#fragment":  "the host is neither",
+		"[2001:db8::1]:80/path":  "the port is not a decimal number",
+		"shop.example:8443/next": "the port is not a decimal number",
+	} {
+		if err := CheckAuthority(in); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("CheckAuthority(%q) = %v, want an error saying %q", in, err, want)
+		}
+	}
 }

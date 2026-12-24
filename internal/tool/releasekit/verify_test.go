@@ -15,11 +15,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-// TestVerifyRelease: a complete release directory and its image pass the
+// TestVerifyRelease: a complete release directory and its images pass the
 // audit, with or without the Sigstore bundle, for a release and for a
-// development build; a development build may record no image.
+// development build; a development build may record no images, but not only
+// some of them.
 func TestVerifyRelease(t *testing.T) {
 	for _, version := range []string{"0.1.0", "0.1.0-3-gabcdef1", "0.0.0-dev"} {
 		fx := newFixture(t, version)
@@ -33,16 +35,30 @@ func TestVerifyRelease(t *testing.T) {
 		}
 	}
 	dev := newFixture(t, "0.0.0-dev")
-	layout := dev.image
+	layouts := dev.image
 	dev.image = ""
 	dev.release(t)
 	if got := dev.verify(t); len(got) != 0 {
-		t.Errorf("a development build without an image: findings %q", got)
+		t.Errorf("a development build without images: findings %q", got)
 	}
-	// An image layout given for a build that recorded none is a finding.
-	dev.image = layout
-	if got := dev.verify(t); !hasFinding(got, "the manifest records no image, but -image names the layout") {
-		t.Errorf("a layout for a build without an image: findings %q", got)
+	unmeasured := newFixture(t, "0.0.0-dev")
+	unmeasured.scorecard = ""
+	unmeasured.release(t)
+	if got := unmeasured.verify(t); len(got) != 0 {
+		t.Errorf("a development build without an OpenSSF Scorecard result: findings %q", got)
+	}
+	// Image layouts given for a build that recorded none are a finding.
+	dev.image = layouts
+	if got := dev.verify(t); !hasFinding(got, "the manifest records no images, but -image names the layouts in") {
+		t.Errorf("layouts for a build without images: findings %q", got)
+	}
+	some := newFixture(t, "0.0.0-dev")
+	some.release(t)
+	rewriteManifest(t, some, func(m *manifest) { m.Images[1] = images(m.Version)[1] })
+	_ = os.Remove(filepath.Join(some.out, "ruralz-control_0.0.0-dev_image.cdx.json"))
+	some.resum(t)
+	if got := some.verify(t); len(got) != 1 || !hasFinding(got, "the manifest records no image ghcr.io/ravindu-rev/ruralz-control beside the others of its build") {
+		t.Errorf("a development build with one image of two: findings %q", got)
 	}
 }
 
@@ -85,6 +101,9 @@ func TestVerifyFindings(t *testing.T) {
 		{"repository sysusers", func(t *testing.T, fx *fixture) {
 			writeFile(t, filepath.Join(fx.root, "deploy", "systemd", "ruralzd.sysusers"), "u ruralz 990 \"Ruralz Gateway\" /var/lib/ruralz\n")
 		}, "ruralzd_0.1.0_linux_arm64.tar.gz: deploy/systemd/ruralzd.sysusers differs from the repository's"},
+		{"repository ruralz-control unit", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.root, "deploy", "systemd", "ruralz-control.service"), "[Service]\nType=simple\n")
+		}, "ruralz-control_0.1.0_linux_arm64.tar.gz: deploy/systemd/ruralz-control.service differs from the repository's"},
 		{"SBOM missing", func(_ *testing.T, fx *fixture) {
 			_ = os.Remove(filepath.Join(fx.out, "ruralzd_0.1.0_darwin_arm64.tar.gz"+sbomSuffix))
 		}, "ruralzd_0.1.0_darwin_arm64.tar.gz.cdx.json is missing"},
@@ -120,40 +139,73 @@ func TestVerifyFindings(t *testing.T) {
 			}
 			writeFile(t, filepath.Join(fx.out, checksumsName), strings.Join(kept, ""))
 		}, "SHA256SUMS does not list exactly every other file"},
-		{"release without an image", func(t *testing.T, fx *fixture) {
+		{"release without its images", func(t *testing.T, fx *fixture) {
 			rewriteManifest(t, fx, func(m *manifest) { m.Images = images(m.Version) })
 			_ = os.Remove(filepath.Join(fx.out, "ruralzd_0.1.0_image.cdx.json"))
+			_ = os.Remove(filepath.Join(fx.out, "ruralz-control_0.1.0_image.cdx.json"))
 			fx.resum(t)
-		}, "the release 0.1.0 records no image: a release ships its image"},
+		}, "the release 0.1.0 records no image ghcr.io/ravindu-rev/ruralzd: a release ships its images"},
+		{"release without one image", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Images[1] = images(m.Version)[1] })
+			_ = os.Remove(filepath.Join(fx.out, "ruralz-control_0.1.0_image.cdx.json"))
+			fx.resum(t)
+		}, "the release 0.1.0 records no image ghcr.io/ravindu-rev/ruralz-control: a release ships its images"},
 		{"image digest", func(t *testing.T, fx *fixture) {
 			rewriteManifest(t, fx, func(m *manifest) { m.Images[0].Digest = "sha256:abc" })
-		}, `manifest image index digest "sha256:abc" is not sha256:<64 hex>`},
+		}, `manifest image index digest "sha256:abc" of ghcr.io/ravindu-rev/ruralzd is not sha256:<64 hex>`},
 		{"platform digests without an index", func(t *testing.T, fx *fixture) {
-			rewriteManifest(t, fx, func(m *manifest) { m.Images[0].Digest = "" })
-		}, "manifest image plan lists platform manifests"},
+			rewriteManifest(t, fx, func(m *manifest) { m.Images[1].Digest = "" })
+		}, "manifest image plan of ghcr.io/ravindu-rev/ruralz-control lists platform manifests"},
 		{"image digests out of order", func(t *testing.T, fx *fixture) {
 			rewriteManifest(t, fx, func(m *manifest) { slices.Reverse(m.Images[0].Manifests) })
-		}, "manifest image digests are for [linux/arm64 linux/amd64], want one per platform [linux/amd64 linux/arm64] in that order"},
+		}, "manifest image digests of ghcr.io/ravindu-rev/ruralzd are for [linux/arm64 linux/amd64], want one per platform [linux/amd64 linux/arm64] in that order"},
 		{"layout of another image", func(t *testing.T, fx *fixture) {
-			fx.writeImage(t, func(s *imageSpec) { s.Config["created"] = "2026-10-02T00:00:00Z" })
-		}, "but the manifest records"},
-		{"no layout", func(_ *testing.T, fx *fixture) { fx.image = "" }, "give its OCI layout with -image to audit it"},
+			fx.writeImages(t, "ruralz-control", func(s *platformFixture) { s.Config["created"] = "2026-10-02T00:00:00Z" })
+		}, "ruralz-control holds the index"},
+		{"no layouts", func(_ *testing.T, fx *fixture) { fx.image = "" }, "give the image layouts with -image to audit it"},
+		{"one layout missing", func(_ *testing.T, fx *fixture) {
+			_ = os.RemoveAll(fx.layout("ruralz-control"))
+		}, "ruralz-control: open "},
 		{"image SBOM missing", func(_ *testing.T, fx *fixture) {
-			_ = os.Remove(filepath.Join(fx.out, "ruralzd_0.1.0_image.cdx.json"))
-		}, "image SBOM ruralzd_0.1.0_image.cdx.json is missing"},
+			_ = os.Remove(filepath.Join(fx.out, "ruralz-control_0.1.0_image.cdx.json"))
+		}, "image SBOM ruralz-control_0.1.0_image.cdx.json is missing"},
 		{"image SBOM without the modules", func(t *testing.T, fx *fixture) {
 			m, err := readManifest(filepath.Join(fx.out, manifestName))
 			if err != nil {
 				t.Fatal(err)
 			}
-			scans := filepath.Join(t.TempDir(), "scans")
+			scans := fx.writeScans(t, m)
 			for _, pm := range m.Images[0].Manifests {
-				writeFile(t, filepath.Join(scans, scanName(pm.Platform)), string(fakeScan(t, pm.Digest, nil)))
+				writeFile(t, filepath.Join(scans, "ruralzd", scanName(pm.Platform)), string(fakeScan(t, pm.Digest, nil)))
 			}
 			if _, err := runSBOM(sbomOptions{manifest: filepath.Join(fx.out, manifestName), scans: scans}); err != nil {
 				t.Fatal(err)
 			}
-		}, "image SBOM ruralzd_0.1.0_image.cdx.json: the linux/arm64 image lacks example.com/Upper/mod v1.2.3+incompatible"},
+		}, "image SBOM ruralzd_0.1.0_image.cdx.json: the linux/arm64 image lacks example.com/Upper/mod v1.2.3+incompatible, which its ruralzd links"},
+		// The CLI beside ruralz-control links modules of its own, which the
+		// image's SBOM must name too.
+		{"image SBOM without the second binary's modules", func(_ *testing.T, fx *fixture) {
+			fx.tweak["ruralz_linux_arm64"] = func(f *buildFacts) {
+				f.Info.Deps = append(f.Info.Deps, &debug.Module{Path: "example.com/cli", Version: "v0.3.0"})
+			}
+		}, "image SBOM ruralz-control_0.1.0_image.cdx.json: the linux/arm64 image lacks example.com/cli v0.3.0, which its ruralz links"},
+		// The helper is read from the build output, since no archive
+		// carries it.
+		{"image SBOM without the helper's modules", func(_ *testing.T, fx *fixture) {
+			fx.tweak["ruralz-control-kube_linux_amd64"] = func(f *buildFacts) {
+				f.Info.Deps = append(f.Info.Deps, &debug.Module{Path: "example.com/kube", Version: "v0.36.0"})
+			}
+		}, "image SBOM ruralz-control_0.1.0_image.cdx.json: the linux/amd64 image lacks example.com/kube v0.36.0, which its ruralz-control-kube links"},
+		{"helper's build", func(_ *testing.T, fx *fixture) {
+			fx.tweak["ruralz-control-kube_linux_arm64"] = func(f *buildFacts) { withSetting(f, "CGO_ENABLED", "1") }
+		}, `ruralz-control-kube_linux_arm64: build setting CGO_ENABLED="1", want "0"`},
+		{"helper's build with other notices", func(t *testing.T, fx *fixture) {
+			fx.tweak["ruralz-control-kube_linux_amd64"] = func(f *buildFacts) { withSetting(f, "CGO_ENABLED", "1") }
+			writeFile(t, filepath.Join(fx.notices, "ruralz-control-kube_linux_amd64", noticeMember), "Something else\n")
+		}, "ruralz-control-kube_linux_amd64: NOTICE does not start with the repository NOTICE"},
+		{"helper's notices", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.notices, "ruralz-control-kube_linux_amd64", thirdPartyMember), thirdPartyText("go1.27.3", nil))
+		}, "ruralz-control-kube_linux_amd64: THIRD_PARTY_LICENSES has no section for example.com/Upper/mod v1.2.3+incompatible, which the binary links"},
 		{"image SBOM of another image", func(t *testing.T, fx *fixture) {
 			rewriteJSON(t, filepath.Join(fx.out, "ruralzd_0.1.0_image.cdx.json"), func(doc map[string]any) {
 				doc["metadata"].(map[string]any)["component"].(map[string]any)["version"] = "sha256:" + strings.Repeat("f", 64)
@@ -182,6 +234,56 @@ func TestVerifyFindings(t *testing.T) {
 		{"schema source", func(t *testing.T, fx *fixture) {
 			writeFile(t, filepath.Join(fx.root, "api", "schema", "ruralz", "v1alpha1", "authoring.schema.json"), "{}\n")
 		}, "schema ruralz-v1alpha1-authoring.schema.json is not a byte copy of api/schema/ruralz/v1alpha1/authoring.schema.json"},
+		{"file asset", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.out, "ruralz-control-v1.openapi.yaml"), "openapi: 3.0.0\n")
+		}, "file ruralz-control-v1.openapi.yaml does not match its manifest size and SHA-256"},
+		{"file asset missing", func(_ *testing.T, fx *fixture) {
+			_ = os.Remove(filepath.Join(fx.out, "ruralz-control-v1.openapi.yaml"))
+		}, "ruralz-control-v1.openapi.yaml is missing"},
+		{"file asset source", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.root, "api", "openapi", "ruralz-control-v1.yaml"), "openapi: 3.1.1\n")
+		}, "file ruralz-control-v1.openapi.yaml is not a byte copy of api/openapi/ruralz-control-v1.yaml"},
+		{"file asset list", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Files = nil })
+		}, "manifest files [], want [ruralz-control-v1.openapi.yaml api/openapi/ruralz-control-v1.yaml ruralz-crds.yaml deploy/crds/ruralz-crds.yaml]"},
+		{"CRD file", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.out, "ruralz-crds.yaml"), "apiVersion: apiextensions.k8s.io/v1beta1\n")
+		}, "file ruralz-crds.yaml does not match its manifest size and SHA-256"},
+		{"CRD file missing", func(_ *testing.T, fx *fixture) {
+			_ = os.Remove(filepath.Join(fx.out, "ruralz-crds.yaml"))
+		}, "ruralz-crds.yaml is missing"},
+		{"CRD source", func(t *testing.T, fx *fixture) {
+			writeFile(t, filepath.Join(fx.root, "deploy", "crds", "ruralz-crds.yaml"), "kind: CustomResourceDefinition\n")
+		}, "file ruralz-crds.yaml is not a byte copy of deploy/crds/ruralz-crds.yaml"},
+		{"release without a Scorecard result", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Scorecard = nil })
+			_ = os.Remove(filepath.Join(fx.out, "scorecard.json"))
+			fx.resum(t)
+		}, "the release 0.1.0 has no OpenSSF Scorecard result: a release measures its repository"},
+		{"Scorecard result the manifest lacks", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Scorecard = nil })
+		}, "unexpected scorecard.json in the release directory"},
+		{"Scorecard result missing", func(_ *testing.T, fx *fixture) {
+			_ = os.Remove(filepath.Join(fx.out, "scorecard.json"))
+		}, "scorecard.json is missing"},
+		{"Scorecard result with another score", func(t *testing.T, fx *fixture) {
+			rewriteJSON(t, filepath.Join(fx.out, "scorecard.json"), func(doc map[string]any) { doc["score"] = 9.9 })
+		}, `manifest OpenSSF Scorecard result {"name":"scorecard.json","size":`},
+		{"manifest with another score", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Scorecard.Score = 9.9 })
+			fx.resum(t)
+		}, `"score":9.9,"tool":"v5.7.0","date":"2026-10-01T13:05:10Z","commit":"` + fixtureCommit + `"}, want {"name":"scorecard.json"`},
+		{"Scorecard result of another repository", func(t *testing.T, fx *fixture) {
+			rewriteJSON(t, filepath.Join(fx.out, "scorecard.json"), func(doc map[string]any) {
+				doc["repo"].(map[string]any)["name"] = "github.com/ossf/scorecard"
+			})
+		}, `scorecard.json measures the repository "github.com/ossf/scorecard", want "github.com/ravindu-rev/ruralz"`},
+		{"Scorecard result of an earlier build", func(t *testing.T, fx *fixture) {
+			rewriteJSON(t, filepath.Join(fx.out, "scorecard.json"), func(doc map[string]any) { doc["date"] = "2026-10-01T14:30:44+02:00" })
+		}, "scorecard.json was measured at 2026-10-01T12:30:44Z, before the release's commit of 2026-10-01T12:30:45Z: measure the repository again"},
+		{"Scorecard result under another name", func(t *testing.T, fx *fixture) {
+			rewriteManifest(t, fx, func(m *manifest) { m.Scorecard.Name = "../scorecard.json" })
+		}, `manifest names the OpenSSF Scorecard result "../scorecard.json", want "scorecard.json"`},
 		{"go.mod toolchain", func(t *testing.T, fx *fixture) {
 			writeFile(t, filepath.Join(fx.root, "go.mod"), "module m\n\ngo 1.26.0\n\ntoolchain go1.27.4\n")
 		}, `manifest toolchain "go1.27.3", want go.mod's "go1.27.4"`},
@@ -240,26 +342,27 @@ func rewriteJSON(t *testing.T, p string, change func(map[string]any)) {
 }
 
 // entryNamed returns the index of the layer entry named name, or -1.
-func entryNamed(s *imageSpec, name string) int {
+func entryNamed(s *platformFixture, name string) int {
 	return slices.IndexFunc(s.Entries, func(e layerEntry) bool { return e.Name == name })
 }
 
-// TestVerifyImage: each way a platform image can differ from the one the
-// Dockerfile builds from the release's linux ruralzd archive is a finding
-// naming the image digest and platform.
+// TestVerifyImage: each way a platform image of either image can differ
+// from the one the Dockerfile builds from the release's linux binaries is a
+// finding naming the image digest and platform.
 func TestVerifyImage(t *testing.T) {
-	setEntry := func(name string, change func(*layerEntry)) func(*imageSpec) {
-		return func(s *imageSpec) {
+	setEntry := func(name string, change func(*layerEntry)) func(*platformFixture) {
+		return func(s *platformFixture) {
 			if i := entryNamed(s, name); i >= 0 {
 				change(&s.Entries[i])
 			}
 		}
 	}
-	cases := []struct {
+	type imageCase struct {
 		name   string
-		mutate func(*imageSpec)
+		mutate func(*platformFixture)
 		want   string
-	}{
+	}
+	gateway := []imageCase{
 		{
 			"binary bytes", setEntry("usr/local/bin/ruralzd", func(e *layerEntry) { e.Data = []byte("another build") }),
 			"linux/amd64: /usr/local/bin/ruralzd differs from the linux ruralzd archive's binary",
@@ -293,19 +396,34 @@ func TestVerifyImage(t *testing.T) {
 			"/usr/share/doc is a file of mode 0755 owned by 0:0, want a directory of mode 0755 owned by 0:0",
 		},
 		{
-			"data directory missing", func(s *imageSpec) {
+			"data directory missing", func(s *platformFixture) {
 				s.Entries = slices.Delete(s.Entries, entryNamed(s, "var/lib/ruralz/"), entryNamed(s, "var/lib/ruralz/")+1)
 			},
 			"missing /var/lib/ruralz",
 		},
-		{"extra file", func(s *imageSpec) {
+		// BuildKit clamps the time of a file to the commit's and never raises
+		// it: a file kept from a checkout or a cached layer older than the
+		// commit gives the image another digest on another machine.
+		{
+			"file older than the commit", setEntry("usr/share/doc/ruralzd/LICENSE", func(e *layerEntry) { e.ModTime = fixtureTime().Add(-time.Hour) }),
+			"linux/arm64: /usr/share/doc/ruralzd/LICENSE is dated 2026-10-01T11:30:45Z, want the commit time 2026-10-01T12:30:45Z",
+		},
+		{
+			"directory newer than the commit", setEntry("usr/local/bin/", func(e *layerEntry) { e.ModTime = fixtureTime().Add(time.Second) }),
+			"/usr/local/bin is dated 2026-10-01T12:30:46Z, want the commit time 2026-10-01T12:30:45Z",
+		},
+		{
+			"data directory of a cached layer", setEntry("var/lib/ruralz/", func(e *layerEntry) { e.ModTime = fixtureTime().Add(-24 * time.Hour) }),
+			"/var/lib/ruralz is dated 2026-09-30T12:30:45Z, want the commit time 2026-10-01T12:30:45Z",
+		},
+		{"extra file", func(s *platformFixture) {
 			s.Entries = append(s.Entries, layerEntry{Name: "etc/passwd", Type: tar.TypeReg, Mode: 0o644, Data: []byte("root:x:0:0::/:/bin/sh\n")})
 		}, "linux/arm64: unexpected /etc/passwd"},
 		{
 			"special file", setEntry("etc/ssl/certs/ca-certificates.crt", func(e *layerEntry) { e.Type, e.Data = tar.TypeSymlink, nil }),
 			"/etc/ssl/certs/ca-certificates.crt is a special file of mode 0644 owned by 0:0",
 		},
-		{"CA bundle missing", func(s *imageSpec) {
+		{"CA bundle missing", func(s *platformFixture) {
 			i := entryNamed(s, "etc/ssl/certs/ca-certificates.crt")
 			s.Entries = slices.Delete(s.Entries, i, i+1)
 		}, "missing /etc/ssl/certs/ca-certificates.crt"},
@@ -322,43 +440,111 @@ func TestVerifyImage(t *testing.T) {
 		},
 		{
 			"NOTICE", setEntry("usr/share/doc/ruralzd/NOTICE", func(e *layerEntry) { e.Data = []byte("another\n") }),
-			"/usr/share/doc/ruralzd/NOTICE differs from the archive's NOTICE",
+			"/usr/share/doc/ruralzd/NOTICE differs from the linux ruralzd archive's NOTICE",
 		},
 		{"THIRD_PARTY_LICENSES without the CA bundle", setEntry("usr/share/doc/ruralzd/THIRD_PARTY_LICENSES", func(e *layerEntry) {
 			e.Data = []byte(thirdPartyText("go1.27.3", []*debug.Module{{Path: "example.com/Upper/mod", Version: "v1.2.3+incompatible"}}))
 		}), "/usr/share/doc/ruralzd/THIRD_PARTY_LICENSES does not end with the CA bundle's MPL-2.0 notice and source address"},
 		{"THIRD_PARTY_LICENSES of another binary", setEntry("usr/share/doc/ruralzd/THIRD_PARTY_LICENSES", func(e *layerEntry) {
-			e.Data = []byte(thirdPartyText("go1.27.3", nil) + caSection(fixtureCAVersion))
+			e.Data = []byte(thirdPartyText("go1.27.3", nil) + caSection())
 		}), "/usr/share/doc/ruralzd/THIRD_PARTY_LICENSES does not start with the archive's THIRD_PARTY_LICENSES"},
 		{"CA source of another version", setEntry("usr/share/doc/ruralzd/THIRD_PARTY_LICENSES", func(e *layerEntry) {
 			e.Data = bytes.Replace(e.Data, []byte("ca-certificates/"+fixtureCAVersion+"/"), []byte("ca-certificates/20210119/"), 1)
 		}), "does not end with the CA bundle's MPL-2.0 notice and source address"},
-		{"user", func(s *imageSpec) { s.configOf()["User"] = "0:0" }, `USER "0:0", want 65532:65532`},
+		{"user", func(s *platformFixture) { s.configOf()["User"] = "0:0" }, `USER "0:0", want 65532:65532`},
 		{
-			"ports", func(s *imageSpec) { s.configOf()["ExposedPorts"].(map[string]any)["22/tcp"] = map[string]any{} },
+			"ports", func(s *platformFixture) { s.configOf()["ExposedPorts"].(map[string]any)["22/tcp"] = map[string]any{} },
 			"exposes [22/tcp 8080/tcp 8443/tcp 9901/tcp], want [8080/tcp 8443/tcp 9901/tcp]",
 		},
-		{"entrypoint", func(s *imageSpec) { s.configOf()["Entrypoint"] = []any{"/bin/sh"} }, `entrypoint ["/bin/sh"]`},
-		{"command", func(s *imageSpec) { s.configOf()["Cmd"] = []any{"--help"} }, `and command ["--help"], want [/usr/local/bin/ruralzd] alone`},
-		{"labels", func(s *imageSpec) {
+		{"entrypoint", func(s *platformFixture) { s.configOf()["Entrypoint"] = []any{"/bin/sh"} }, `entrypoint ["/bin/sh"]`},
+		{"command", func(s *platformFixture) { s.configOf()["Cmd"] = []any{"--help"} }, `and command ["--help"], want [/usr/local/bin/ruralzd] alone`},
+		{"labels", func(s *platformFixture) {
 			s.configOf()["Labels"].(map[string]any)["org.opencontainers.image.revision"] = strings.Repeat("e", 40)
 		}, "labels {"},
-		{"platform", func(s *imageSpec) {
+		{"platform", func(s *platformFixture) {
 			if s.Platform == "linux/arm64" {
 				s.Config["architecture"] = "amd64"
 			}
 		}, "linux/arm64: configuration is for linux/amd64"},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			fx := newFixture(t, "0.1.0")
-			fx.writeImage(t, c.mutate)
-			m := fx.release(t)
-			got := fx.verify(t)
-			if !hasFinding(got, c.want) || !hasFinding(got, "image "+m.Images[0].Digest+", linux/") {
-				t.Errorf("findings %q\nlack %q", got, c.want)
-			}
-		})
+	// The ruralz-control image holds the ruralz CLI and the chart's helper
+	// beside its entrypoint; the helper is compared with the build output.
+	control := []imageCase{
+		{
+			"entrypoint bytes", setEntry("usr/local/bin/ruralz-control", func(e *layerEntry) { e.Data = []byte("another build") }),
+			"/usr/local/bin/ruralz-control differs from the linux ruralz-control archive's binary",
+		},
+		{
+			"CLI bytes", setEntry("usr/local/bin/ruralz", func(e *layerEntry) { e.Data = []byte("another build") }),
+			"/usr/local/bin/ruralz differs from the linux ruralz archive's binary",
+		},
+		{"CLI missing", func(s *platformFixture) {
+			i := entryNamed(s, "usr/local/bin/ruralz")
+			s.Entries = slices.Delete(s.Entries, i, i+1)
+		}, "missing /usr/local/bin/ruralz"},
+		{
+			"CLI's NOTICE", setEntry("usr/share/doc/ruralz/NOTICE", func(e *layerEntry) { e.Data = []byte("another\n") }),
+			"/usr/share/doc/ruralz/NOTICE differs from the linux ruralz archive's NOTICE",
+		},
+		{"CLI's THIRD_PARTY_LICENSES with the CA bundle", setEntry("usr/share/doc/ruralz/THIRD_PARTY_LICENSES", func(e *layerEntry) {
+			e.Data = append(e.Data, caSection()...)
+		}), "/usr/share/doc/ruralz/THIRD_PARTY_LICENSES differs from the linux ruralz archive's THIRD_PARTY_LICENSES"},
+		{
+			"helper bytes", setEntry("usr/local/bin/ruralz-control-kube", func(e *layerEntry) { e.Data = []byte("another build") }),
+			"linux/amd64: /usr/local/bin/ruralz-control-kube differs from the linux ruralz-control-kube build's binary",
+		},
+		{
+			"helper mode", setEntry("usr/local/bin/ruralz-control-kube", func(e *layerEntry) { e.Mode = 0o644 }),
+			"/usr/local/bin/ruralz-control-kube is a file of mode 0644 owned by 0:0, want a file of mode 0755 owned by 0:0",
+		},
+		{"helper missing", func(s *platformFixture) {
+			i := entryNamed(s, "usr/local/bin/ruralz-control-kube")
+			s.Entries = slices.Delete(s.Entries, i, i+1)
+		}, "missing /usr/local/bin/ruralz-control-kube"},
+		{
+			"helper's NOTICE", setEntry("usr/share/doc/ruralz-control-kube/NOTICE", func(e *layerEntry) { e.Data = []byte("another\n") }),
+			"/usr/share/doc/ruralz-control-kube/NOTICE differs from the linux ruralz-control-kube build's NOTICE",
+		},
+		{
+			"helper's THIRD_PARTY_LICENSES", setEntry("usr/share/doc/ruralz-control-kube/THIRD_PARTY_LICENSES", func(e *layerEntry) {
+				e.Data = []byte(thirdPartyText("go1.27.3", nil))
+			}), "/usr/share/doc/ruralz-control-kube/THIRD_PARTY_LICENSES differs from the linux ruralz-control-kube build's THIRD_PARTY_LICENSES",
+		},
+		{"entrypoint's THIRD_PARTY_LICENSES without the CA bundle", setEntry("usr/share/doc/ruralz-control/THIRD_PARTY_LICENSES", func(e *layerEntry) {
+			e.Data = bytes.TrimSuffix(e.Data, []byte(caSection()))
+		}), "/usr/share/doc/ruralz-control/THIRD_PARTY_LICENSES does not end with the CA bundle's MPL-2.0 notice and source address"},
+		{
+			"ports of the other image", func(s *platformFixture) {
+				s.configOf()["ExposedPorts"] = map[string]any{"8080/tcp": map[string]any{}, "8443/tcp": map[string]any{}, "9901/tcp": map[string]any{}}
+			},
+			"exposes [8080/tcp 8443/tcp 9901/tcp], want [8090/tcp 8091/tcp 8092/tcp 9902/tcp]",
+		},
+		{
+			"the CLI as entrypoint", func(s *platformFixture) { s.configOf()["Entrypoint"] = []any{"/usr/local/bin/ruralz"} },
+			"want [/usr/local/bin/ruralz-control] alone",
+		},
+		{"labels of the other image", func(s *platformFixture) {
+			s.configOf()["Labels"].(map[string]any)["org.opencontainers.image.title"] = "ruralzd"
+		}, "labels {"},
+	}
+	for i, image := range []struct {
+		name  string
+		cases []imageCase
+	}{{"ruralzd", gateway}, {"ruralz-control", control}} {
+		for _, c := range image.cases {
+			t.Run(image.name+"/"+c.name, func(t *testing.T) {
+				fx := newFixture(t, "0.1.0")
+				fx.writeImages(t, image.name, c.mutate)
+				m := fx.release(t)
+				got := fx.verify(t)
+				if !hasFinding(got, c.want) || !hasFinding(got, "image "+m.Images[i].Digest+", linux/") {
+					t.Errorf("findings %q\nlack %q", got, c.want)
+				}
+				if other := m.Images[1-i].Digest; hasFinding(got, "image "+other+", ") {
+					t.Errorf("findings %q name the unchanged image %s", got, other)
+				}
+			})
+		}
 	}
 }
 
@@ -488,11 +674,13 @@ func TestVerifyInputErrors(t *testing.T) {
 		"not JSON":       `format: ruralz.release.v1`,
 	} {
 		writeFile(t, p, content)
-		if _, err := runVerify(verifyOptions{root: fx.root, manifest: p}, verifyDeps{facts: fx.facts()}); err == nil {
+		if _, err := runVerify(t.Context(), fx.verifyOptions(), fx.verifyDeps()); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
-	if _, err := runVerify(verifyOptions{root: fx.root, manifest: filepath.Join(fx.out, "absent.json")}, verifyDeps{facts: fx.facts()}); err == nil {
+	absent := fx.verifyOptions()
+	absent.manifest = filepath.Join(fx.out, "absent.json")
+	if _, err := runVerify(t.Context(), absent, fx.verifyDeps()); err == nil {
 		t.Error("missing manifest: no error")
 	}
 }

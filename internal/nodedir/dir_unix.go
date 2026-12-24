@@ -38,6 +38,14 @@ func openNoFollow(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_NOFOLLOW, 0) //nolint:gosec // G304: a fixed name under the data directory.
 }
 
+// openForWrite opens an existing file under the data directory for
+// writing. O_NOFOLLOW and O_NONBLOCK protect the write as they protect
+// openNoFollow's read; the caller refuses anything but a regular file
+// before writing.
+func openForWrite(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_NOFOLLOW, 0) //nolint:gosec // G304: a fixed name under the data directory.
+}
+
 // checkOneLink refuses a file with more than one hard link. holder.json is
 // always written by rename (WriteFileAtomic), so it has exactly one; a
 // hard link planted in its place passes O_NOFOLLOW and the regular-file

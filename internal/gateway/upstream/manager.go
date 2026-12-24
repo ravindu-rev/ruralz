@@ -53,6 +53,12 @@ type Options struct {
 	// Resolver performs DNS discovery lookups; nil means
 	// discovery.NewResolver().
 	Resolver discovery.Resolver
+	// EndpointSlices reads the Services of kubernetes discovery through the
+	// Kubernetes API. Without it, EndpointSlicesUnavailable is the reason
+	// each Upstream with that discovery has no Endpoint, such as a Node
+	// outside a Pod.
+	EndpointSlices            discovery.SliceReader
+	EndpointSlicesUnavailable error
 	// Status receives the Node degraded reasons upstream_panic,
 	// balancer_budget, discovery_stale and probes_skipped and the upstream
 	// cleartext hop count; nil records none.
@@ -66,11 +72,16 @@ type Options struct {
 	BalancerBudget int64
 }
 
+// maxRefreshes bounds the new Endpoint sources a Compile resolves at a
+// time.
+const maxRefreshes = 8
+
 // Manager holds the Node's Upstream runtimes, one per Upstream name, for
 // the Node's lifetime: Compile builds a snapshot's Set over them, Activate
 // switches them to it, and Close releases them. Run drives the background
-// work: the active Endpoint sources, the balancer rebuilds (at most 8 at
-// a time) and the active health checks.
+// work: the active Endpoint sources, the EndpointSlice watches they share,
+// the balancer rebuilds (at most 8 at a time) and the active health
+// checks.
 type Manager struct {
 	clk  clock.Clock
 	rand rand.Source
@@ -81,6 +92,8 @@ type Manager struct {
 	// send is Options.Send; nil sends on each pool's transport.
 	send     http.RoundTripper
 	resolver discovery.Resolver
+	// services holds the EndpointSlice watches the Upstreams share.
+	services *discovery.Services
 	status   emit.NodeStatus
 	tracer   emit.Tracer
 	budget   int64
@@ -102,7 +115,7 @@ type Manager struct {
 
 	// mu serializes Compile's bookkeeping, Activate, Close and replanning;
 	// it is taken before any runtime's mutex and never held across a DNS
-	// lookup.
+	// lookup or a Kubernetes API request.
 	mu       sync.Mutex
 	runtimes map[string]*runtime
 	active   *Set
@@ -131,20 +144,28 @@ func NewManager(o Options) *Manager {
 	if m.tracer == nil {
 		m.tracer = nopTracer{}
 	}
+	m.services = discovery.NewServices(discovery.ServicesOptions{
+		Slices: o.EndpointSlices, Unavailable: o.EndpointSlicesUnavailable, Clock: m.clk, Rand: m.rand,
+	})
 	m.prober = health.NewProber(health.ProberConfig{Clock: m.clk, Rand: m.rand, Status: m.status})
 	m.traceProbe = httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{})
 	return m
 }
 
-// dialFunc returns the dial function of the pools whose dial bound is
-// connect (Upstream.spec.connectTimeout): Options.Dial when set, else the
-// egress guard's dialer with that timeout, so the dial of a single address
-// is never cut before the bound that discovery.Dial applies to them all.
-func (m *Manager) dialFunc(connect time.Duration) discovery.DialFunc {
+// dialFunc returns the dial function of the pools: Options.Dial when set,
+// else the egress guard's dialer. That dialer has no timeout of its own:
+// discovery.Dial bounds the dial of all an Endpoint's addresses by
+// Upstream.spec.connectTimeout on the Manager's clock, and a second bound,
+// on the real clock, would cut a dial while a commanded clock stands still
+// (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
+// scope").
+func (m *Manager) dialFunc() discovery.DialFunc {
 	if m.dial != nil {
 		return m.dial
 	}
-	return m.guard.Dialer(connect).DialContext
+	d := m.guard.Dialer(0)
+	d.Timeout = 0
+	return d.DialContext
 }
 
 // setDegraded raises or clears a Node degraded reason.
@@ -163,9 +184,10 @@ func (m *Manager) poke() {
 }
 
 // Run serves until ctx ends: the active Endpoint source of every runtime
-// (one goroutine each), the balancer rebuilds when due (one goroutine per
-// balancer at most, 8 building at a time per Node) and the Prober. It
-// returns after every goroutine it started has stopped.
+// (one goroutine each), the EndpointSlice watches (one goroutine for each
+// Service), the balancer rebuilds when due (one goroutine per balancer at
+// most, 8 building at a time per Node) and the Prober. It returns after
+// every goroutine it started has stopped.
 func (m *Manager) Run(ctx context.Context) error {
 	if !m.running.CompareAndSwap(false, true) {
 		return ErrRunning
@@ -173,13 +195,14 @@ func (m *Manager) Run(ctx context.Context) error {
 	defer m.running.Store(false)
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	runs := map[*discovery.Source]context.CancelFunc{}
+	runs := map[discovery.Provider]context.CancelFunc{}
 	defer func() {
 		for _, stop := range runs {
 			stop()
 		}
 	}()
 	wg.Go(func() { m.prober.Run(ctx) })
+	wg.Go(func() { m.services.Run(ctx) })
 	var timer clock.Timer
 	defer func() {
 		if timer != nil {
@@ -208,12 +231,12 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 }
 
-// syncSources runs the active source of every runtime that has names to
-// resolve and stops the runs of sources no runtime uses any more.
-func (m *Manager) syncSources(ctx context.Context, wg *sync.WaitGroup, runs map[*discovery.Source]context.CancelFunc) {
+// syncSources runs the active source of every runtime whose Endpoints can
+// change and stops the runs of sources no runtime uses any more.
+func (m *Manager) syncSources(ctx context.Context, wg *sync.WaitGroup, runs map[discovery.Provider]context.CancelFunc) {
 	type want struct {
 		rt  *runtime
-		src *discovery.Source
+		src discovery.Provider
 	}
 	var wanted []want
 	m.mu.Lock()
@@ -225,7 +248,7 @@ func (m *Manager) syncSources(ctx context.Context, wg *sync.WaitGroup, runs map[
 		rt.mu.Unlock()
 	}
 	m.mu.Unlock()
-	keep := make(map[*discovery.Source]bool, len(wanted))
+	keep := make(map[discovery.Provider]bool, len(wanted))
 	for _, w := range wanted {
 		keep[w.src] = true
 		if runs[w.src] != nil {
@@ -249,7 +272,7 @@ func (m *Manager) syncSources(ctx context.Context, wg *sync.WaitGroup, runs map[
 // onDiscovery publishes a source's new Endpoint set and replans the
 // balancer budget (Endpoint-set changes lower v at once on overflow and
 // raise it only when it can double).
-func (m *Manager) onDiscovery(rt *runtime, src *discovery.Source, ds *discovery.Set) {
+func (m *Manager) onDiscovery(rt *runtime, src discovery.Provider, ds *discovery.Set) {
 	if !rt.onDiscovery(src, ds) {
 		return
 	}
@@ -342,13 +365,7 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 		}
 	}
 	m.mu.Unlock()
-	// New sources resolve without the Manager's lock: a DNS outage must not
-	// stall rebuilds, replans or Status.
-	for _, u := range s.sorted() {
-		if u.pending != nil {
-			u.pending.Refresh(ctx)
-		}
-	}
+	refreshPending(ctx, s)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, u := range s.sorted() {
@@ -378,6 +395,26 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	}
 	s.plan = plan
 	return s, nil
+}
+
+// refreshPending resolves the new sources of s, at most maxRefreshes at a
+// time. It runs without the Manager's lock: an outage of DNS or of the
+// Kubernetes API must not stall rebuilds, replans or Status.
+func refreshPending(ctx context.Context, s *Set) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, maxRefreshes)
+	for _, u := range s.sorted() {
+		src := u.pending
+		if src == nil {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			src.Refresh(ctx)
+		})
+	}
 }
 
 // prepareLocked compiles one Upstream into s: its runtime reference, TLS
@@ -439,14 +476,15 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 // the source it will replace (nil for a new Upstream). Compile resolves it
 // once; its Run starts once it serves and waits for the delay that first
 // refresh set.
-func (m *Manager) newSource(st *settings, prev *discovery.Set) (*discovery.Source, error) {
-	src, err := discovery.New(st.source, discovery.Options{
+func (m *Manager) newSource(st *settings, prev *discovery.Set) (discovery.Provider, error) {
+	src, err := discovery.NewProvider(st.source, discovery.Options{
 		Upstream: st.name,
 		Clock:    m.clk,
 		Resolver: m.resolver,
 		Rand:     m.rand,
 		Status:   m.status,
 		Previous: prev,
+		Services: m.services,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("upstream %q: %w", st.name, err)

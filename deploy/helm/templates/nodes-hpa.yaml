@@ -1,0 +1,31 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The Nodes' HorizontalPodAutoscaler. Without a scaleDown rule of the
+operator's, a stabilized period removes at most one zone's share.
+*/ -}}
+{{- $scale := .Values.nodes.autoscaling }}
+{{- $down := dict "stabilizationWindowSeconds" 300 "policies" (list (dict "type" "Pods" "value" (include "ruralz.zoneShare" . | int) "periodSeconds" 300)) }}
+{{- $behavior := deepCopy ($scale.behavior | default dict) }}
+{{- if not $behavior.scaleDown }}
+{{- $_ := set $behavior "scaleDown" $down }}
+{{- end }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ .Release.Name }}-nodes
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" (dict "root" . "component" "nodes") | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: {{ .Release.Name }}-nodes
+  minReplicas: {{ int $scale.minReplicas }}
+  maxReplicas: {{ int $scale.maxReplicas }}
+  metrics:
+    {{- toYaml $scale.metrics | nindent 4 }}
+  behavior:
+    {{- toYaml $behavior | nindent 4 }}

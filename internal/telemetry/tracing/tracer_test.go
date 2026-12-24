@@ -16,7 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -634,25 +633,25 @@ func TestSetAttrKinds(t *testing.T) {
 }
 
 // TestSpanLimits checks the span limits: string values are cut to at most
-// 256 bytes (not characters) at a rune boundary, through the start
-// attributes and SetAttr alike.
+// 256 bytes (not characters) at a rune boundary and hold UTF-8 alone,
+// through the start attributes and SetAttr alike.
 func TestSpanLimits(t *testing.T) {
 	if l := SpanLimits(); l.AttributeCountLimit != 32 || l.AttributeValueLengthLimit != 256 || l.EventCountLimit != 8 || l.LinkCountLimit != 0 {
 		t.Fatalf("limits %+v", l)
 	}
 	for _, tc := range []struct {
-		name    string
-		in      string
-		wantLen int
+		name, in, want string
 	}{
-		{"ascii", strings.Repeat("u", 1000), 256},
-		{"exactly 256", strings.Repeat("u", 256), 256},
-		{"short", "curl/8.9", 8},
-		{"two-byte runes", strings.Repeat("é", 1000), 256},
-		{"three-byte runes", strings.Repeat("€", 1000), 255},
-		{"four-byte runes", strings.Repeat("😀", 1000), 256},
-		{"rune across the limit", strings.Repeat("u", 255) + "€", 255},
-		{"invalid UTF-8", strings.Repeat("\x80", 1000), 253},
+		{"ascii", strings.Repeat("u", 1000), strings.Repeat("u", 256)},
+		{"exactly 256", strings.Repeat("u", 256), strings.Repeat("u", 256)},
+		{"short", "curl/8.9", "curl/8.9"},
+		{"two-byte runes", strings.Repeat("é", 1000), strings.Repeat("é", 128)},
+		{"three-byte runes", strings.Repeat("€", 1000), strings.Repeat("€", 85)},
+		{"four-byte runes", strings.Repeat("😀", 1000), strings.Repeat("😀", 64)},
+		{"rune across the limit", strings.Repeat("u", 255) + "€", strings.Repeat("u", 255)},
+		{"invalid UTF-8", strings.Repeat("\x80", 1000), "\uFFFD"},
+		{"as many invalid bytes as their replacement", "a\xff\xfe\xfdb", "a\uFFFDb"},
+		{"invalid UTF-8 at the limit", strings.Repeat("u", 255) + "\xff", strings.Repeat("u", 255)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr, mem := newMemTracer(t, Options{})
@@ -664,12 +663,8 @@ func TestSpanLimits(t *testing.T) {
 			spans := flushed(t.Context(), t, tr, mem)
 			a := attrs(spans[0])
 			for _, k := range []attribute.Key{semconv.UserAgentOriginalKey, "custom"} {
-				got := a[k].AsString()
-				if len(got) != tc.wantLen || !strings.HasPrefix(tc.in, got) {
-					t.Fatalf("%s kept %d bytes, want %d", k, len(got), tc.wantLen)
-				}
-				if utf8.ValidString(tc.in) && !utf8.ValidString(got) {
-					t.Fatalf("%s cut inside a rune: %q", k, got[len(got)-4:])
+				if got := a[k].AsString(); got != tc.want {
+					t.Errorf("%s is %q of %d bytes, want %q of %d", k, got, len(got), tc.want, len(tc.want))
 				}
 			}
 		})

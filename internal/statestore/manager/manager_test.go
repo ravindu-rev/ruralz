@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -405,6 +406,80 @@ func TestMemoryFallbackReason(t *testing.T) {
 	f.acquire(t, memorySpec(statestore.SourceFallback))
 	if n := f.logs.count(warnFallback); n != 2 {
 		t.Errorf("fallback warnings = %d, want 2 after the fallback returned", n)
+	}
+}
+
+// TestMemoryReasonsFollowTheNodeCount checks the reasons of the memory
+// driver with a published Node count: state_store_memory_fallback only
+// while the count is unknown, a published 0 included, and
+// state_store_memory_multi_node, with one warning, while a snapshot's main
+// connection uses the memory driver, declared or the fallback, in a
+// Cluster of several Nodes.
+func TestMemoryReasonsFollowTheNodeCount(t *testing.T) {
+	const warnMultiNode = "the memory driver serves a Cluster of several Nodes: every Rate Limit and Quota is multiplied by the Node count"
+	for _, tc := range []struct {
+		name string
+		spec Spec
+		// fallback and multiNode are the reasons at each count.
+		fallback, multiNode map[int64]bool
+	}{
+		{"fallback", memorySpec(statestore.SourceFallback), map[int64]bool{0: true}, map[int64]bool{2: true, 40: true}},
+		{"declared", memorySpec(statestore.SourceGateway), nil, map[int64]bool{2: true, 40: true}},
+		{"redis", redisSpec("redis://127.0.0.1:6379"), nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var nodes atomic.Int64
+			o := &opener{}
+			f := newFixtureWith(t, o.openers(), statestore.Deps{NodeCount: nodes.Load})
+			hs := f.acquire(t, tc.spec)
+			if d := driverOf(t, hs.Main); tc.name == "redis" {
+				d.setStatus(statestore.Status{EvictionPolicy: statestore.Yes})
+			}
+			check := func(n int64) {
+				t.Helper()
+				if got := f.status.on(catalog.ReasonStateStoreMemoryFallback); got != tc.fallback[n] {
+					t.Errorf("%d Nodes: state_store_memory_fallback = %v, want %v", n, got, tc.fallback[n])
+				}
+				if got := f.status.on(catalog.ReasonStateStoreMemoryMultiNode); got != tc.multiNode[n] {
+					t.Errorf("%d Nodes: state_store_memory_multi_node = %v, want %v", n, got, tc.multiNode[n])
+				}
+			}
+			check(0)
+			warnings := 0
+			var last int64
+			for _, n := range []int64{1, 2, 40, 0, 2, 1} {
+				nodes.Store(n)
+				f.m.refresh()
+				check(n)
+				if tc.multiNode[n] && last <= 1 {
+					warnings++
+				}
+				last = n
+				if got := f.logs.count(warnMultiNode); got != warnings {
+					t.Errorf("%d Nodes: %d warnings, want %d", n, got, warnings)
+				}
+			}
+			nodes.Store(2)
+			f.m.refresh()
+			hs.Main.Release()
+			check(1)
+		})
+	}
+}
+
+// TestNodeCountIsPolled checks that a changed Node count reaches the
+// reasons at the next status poll, without a changed handle.
+func TestNodeCountIsPolled(t *testing.T) {
+	var nodes atomic.Int64
+	o := &opener{}
+	f := newFixtureWith(t, o.openers(), statestore.Deps{NodeCount: nodes.Load})
+	f.acquire(t, memorySpec(statestore.SourceGateway))
+	r := catalog.ReasonStateStoreMemoryMultiNode
+	for _, n := range []int64{3, 1, 2} {
+		nodes.Store(n)
+		waitFor(t, "the status timer", func() bool { return f.clk.Pending() == 1 })
+		f.clk.Advance(DefaultStatusInterval)
+		waitFor(t, "the reason", func() bool { return f.status.on(r) == (n > 1) })
 	}
 }
 

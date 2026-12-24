@@ -5,8 +5,9 @@ package adminapi
 
 // Endpoint source types of /debug/upstreams.
 const (
-	SourceStatic = "static"
-	SourceDNS    = "dns"
+	SourceStatic     = "static"
+	SourceDNS        = "dns"
+	SourceKubernetes = "kubernetes"
 )
 
 // Circuit breaker states of /debug/upstreams.
@@ -53,17 +54,20 @@ type UpstreamInfo struct {
 
 // SourceInfo is the refresh state of an Upstream's Endpoint source.
 type SourceInfo struct {
-	// Type is SourceStatic or SourceDNS.
+	// Type is SourceStatic, SourceDNS or SourceKubernetes.
 	Type string `json:"type"`
-	// LastRefresh is when the last refresh with a good answer ended; null
-	// before one.
+	// LastRefresh is when the source last had a good answer: when the last
+	// refresh with one ended, and for SourceKubernetes also when the watch
+	// last reported a change or that nothing changed; null before one.
 	LastRefresh *string `json:"lastRefresh"`
 	// Stale is true while the last refresh failed and the set is the last
 	// good one (degraded reason discovery_stale).
 	Stale bool `json:"stale"`
 	// Failures counts consecutive failed refreshes.
 	Failures int `json:"failures"`
-	// Error is the last refresh failure; null after a good answer.
+	// Error is the last refresh failure, or, while not stale, why a Service
+	// gives no Endpoint or not all of them (SourceKubernetes); null after
+	// any other good answer.
 	Error *string `json:"error"`
 }
 
@@ -121,7 +125,8 @@ type BalancerInfo struct {
 // EndpointInfo is the state of one Endpoint.
 type EndpointInfo struct {
 	// Identity is the Endpoint's stable name: the configured address, the
-	// ip:port of an A or AAAA answer or the target:port of an SRV answer.
+	// ip:port of an A or AAAA answer or of a Kubernetes Pod, or the
+	// target:port of an SRV answer.
 	Identity string `json:"identity"`
 	// Weight is the effective weight.
 	Weight uint32 `json:"weight"`

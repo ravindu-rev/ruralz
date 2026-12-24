@@ -105,7 +105,7 @@ func (b *build) chainOf(ch *hub.Chain) snapshot.Chain {
 		p := b.policyOf(e, i)
 		by[entryKey{policy: e.Policy, scope: e.Scope}] = p
 		c.Policies = append(c.Policies, p)
-		if p.Class == phase.ClassAuth {
+		if p.Authenticates() {
 			c.AuthPolicies++
 		}
 	}
@@ -137,14 +137,16 @@ func (b *build) legChain(leg *hub.Leg) *snapshot.LegChain {
 }
 
 // compileRoutes compiles every Route, in name order, which Index follows:
-// its match.when, chain, forwarder, body needs, timeout and State Store
-// bound, recording each refusal. Without an Upstream set (an Upstream was
-// refused) forwarders are left out. It returns the compiled match.when of
-// each Route by name, for the Routers, or ctx's error.
+// its match.when, chain, forwarder and mirrors or redirect, body needs,
+// timeout and State Store bound, recording each refusal. Without an
+// Upstream set (an Upstream was refused) forwarders and mirrors are left
+// out. It returns the compiled match.when of each Route by name, for the
+// Routers, or ctx's error.
 func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, error) {
 	routes := b.b.Routes()
 	whens := make(map[string]expr.Program, len(routes))
 	b.routes = make([]*snapshot.Route, len(routes))
+	inFlight := inFlightOf(b.in.Previous)
 	// index counts Routes as Route.Index, an int32 a Revision's resource
 	// limit keeps far from overflowing.
 	var index int32
@@ -171,7 +173,18 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 			Protocol: b.protocolOf(rt), Timeout: routeTimeout(rt), Chain: b.chainOf(ch), Metrics: b.plan.Route(name),
 		}
 		compGate := false
-		if b.set != nil {
+		switch {
+		case rt.Spec.Redirect != nil:
+			// A redirect Route answers after onRequestHeaders: no forwarder,
+			// and no body to gate or tee.
+			rd, err := b.redirectOf(rt)
+			if err != nil {
+				if err := b.refuse(refusal{res: res, path: specPath("redirect"), err: err}); err != nil {
+					return nil, err
+				}
+			}
+			out.Redirect = rd
+		case b.set != nil:
 			fwd, gate, r := b.forwarderOf(rt, res)
 			if r != nil {
 				if err := b.refuse(*r); err != nil {
@@ -179,9 +192,14 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 				}
 			}
 			out.Forward, compGate = fwd, gate
+			if rt.Spec.Composition == nil {
+				out.Mirrors = b.mirrorsOf(rt, inFlight)
+			}
 		}
-		out.Body = b.bodyNeeds(ch, compGate)
-		out.StateStoreMax = stateStoreMax(out.Chain.Policies)
+		if out.Redirect == nil {
+			out.Body = b.bodyNeeds(ch, compGate)
+		}
+		out.StateStoreMax = b.stateStoreMax(&out.Chain)
 		b.routes[i] = out
 		index++
 	}
@@ -264,10 +282,12 @@ func (b *build) forwarderOf(rt *v1alpha1.Route, res *hub.Resource) (snapshot.For
 // limits"). The request body is gated when a client Policy gates it (one
 // that runs in onRequestBody, a transform.request whose config needs the
 // body), when an Upstream-scope transform.request needs it, as each of its
-// attempts reads the same buffered input, or when the composition does
-// (compGate). The client response is gated for a client transform.response
-// whose config or when reads the body. It is teed for a cache Policy's
-// store.
+// attempts reads the same buffered input, when an auth.upstream-sigv4 of
+// an Upstream signs its payload, as each attempt signs the SHA-256 of the
+// body it sends, or when the composition does (compGate). The client
+// response is gated for a client transform.response whose config or when
+// reads the body, and for an auth.jwt-sign Policy, which signs into it.
+// It is teed for a cache Policy's store.
 func (b *build) bodyNeeds(ch *hub.Chain, compGate bool) snapshot.BodyNeeds {
 	n := snapshot.BodyNeeds{RequestGate: compGate}
 	if ch == nil {
@@ -296,18 +316,54 @@ func (b *build) bodyNeeds(ch *hub.Chain, compGate bool) snapshot.BodyNeeds {
 }
 
 // stateStoreMax returns the largest effective stateStoreTimeout of the
-// State Store Policies among ps: ratelimit, quota and cache in M1
-// (statestore.RouteMax).
-func stateStoreMax(ps []*snapshot.Policy) time.Duration {
+// State Store Policies of a Route's chain, the per-request deadline of
+// pack 8.7 rule 2 (statestore.RouteMax): ratelimit, quota and cache, and
+// the plugin Policies whose Plugin holds state.read or state.write, on
+// the client leg and on every Upstream leg, whose State Store calls take
+// the request's budget too.
+func (b *build) stateStoreMax(c *snapshot.Chain) time.Duration {
 	var ts []time.Duration
-	for _, p := range ps {
-		switch p.Type {
-		case v1alpha1.PolicyTypeRateLimit, v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeCache:
+	add := func(p *snapshot.Policy) {
+		if p != nil && b.usesStateStore(p) {
 			ts = append(ts, p.StateStoreTimeout)
-		default:
+		}
+	}
+	for _, p := range c.Policies {
+		add(p)
+	}
+	for _, lc := range c.Legs {
+		if lc == nil {
+			continue
+		}
+		for ph := range phase.Count {
+			for _, p := range lc.Phases[ph] {
+				add(p)
+			}
 		}
 	}
 	return statestore.RouteMax(ts)
+}
+
+// usesStateStore reports a State Store Policy: ratelimit, quota, cache,
+// or a plugin Policy whose Plugin holds state.read or state.write.
+func (b *build) usesStateStore(p *snapshot.Policy) bool {
+	switch p.Type {
+	case v1alpha1.PolicyTypeRateLimit, v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeCache:
+		return true
+	case v1alpha1.PolicyTypePlugin:
+		pol, ok := b.b.Policy(p.Name)
+		if !ok {
+			return false
+		}
+		pl, ok := b.b.Plugin(pol.Spec.Plugin)
+		if !ok {
+			return false
+		}
+		return slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateRead) ||
+			slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateWrite)
+	default:
+		return false
+	}
 }
 
 // compileRouters compiles one Router per listener from the Routes bound

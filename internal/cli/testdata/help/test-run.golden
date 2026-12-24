@@ -1,0 +1,26 @@
+Usage: ruralz test run CASES... [FLAGS]
+
+Run request and expected-response cases.
+
+Sends the request and expected-response cases of CASES, files and
+directories of ruralz.test.v1 case files, to --target URL, or to a local
+ruralzd launched on the Bundle --bundle DIR renders, on its first http
+listener. Prints one line per case and a summary; exits 0 when every case
+passed and 1 when any failed.
+
+Arguments:
+  CASES  Case files and directories
+
+Flags:
+  --bundle DIR              Launch a local ruralzd on this Bundle and send the cases to its first http listener
+  --ca-file PATH            Extra trust anchors for --control (with --bundle)
+  --control URL             The REST API base that --env is read from without --environments (with --bundle)
+  --env NAME                Render with this Environment's overlay and variables, read from --environments, else from --control (with --bundle)
+  --environments FILE       Local Environment resources (with --bundle)
+  --help                    Print this help
+  --output text|json        Output format (text or json, default text)
+  --ready-timeout DURATION  How long to wait for /readyz after the launch (with --bundle) (default 30s)
+  --ruralzd PATH            The ruralzd to launch (default: beside ruralz, else on PATH)
+  --secret-overrides FILE   Local files replacing secretRefs: provider:name keys, file path values (with --bundle)
+  --target URL              Send the cases to this http or https URL
+  --token-file PATH         The API token of --control (with --bundle)

@@ -20,6 +20,9 @@ const (
 	envFetchAllow        = "RURALZ_FETCH_ALLOW"
 	envAdminTLSDir       = "RURALZ_ADMIN_TLS_DIR"
 	envAdminMetricsToken = "RURALZ_ADMIN_METRICS_TOKEN_FILE"
+	// EnvTrustPolicyFile is the trust policy file setting, which ruralz dev
+	// run points at its warn copy (signing.WarnPlugins).
+	EnvTrustPolicyFile = "RURALZ_TRUST_POLICY_FILE"
 )
 
 // loopbackFetchAllow is the RURALZ_FETCH_ALLOW the child gets when the
@@ -32,14 +35,15 @@ const loopbackFetchAllow = "127.0.0.0/8,::1"
 // CLI", Environment): the CLI's environ, in os.Environ form, with
 // RURALZ_CONFIG, RURALZ_DATA_DIR, RURALZ_ADMIN_TOKEN_FILE and
 // RURALZ_BIND_LOOPBACK=true set from ws, RURALZ_SECRET_ROOT set to ws's
-// private secret root when secretRoot is set, RURALZ_FETCH_ALLOW set to
+// private secret root when secretRoot is set, RURALZ_TRUST_POLICY_FILE
+// set to trustPolicy when it is not empty, RURALZ_FETCH_ALLOW set to
 // 127.0.0.0/8,::1 when environ leaves it unset or empty, and
 // RURALZ_ADMIN_TLS_DIR and RURALZ_ADMIN_METRICS_TOKEN_FILE removed.
 // Everything else passes through, RURALZ_LOG_LEVEL, RURALZ_SECRET_*,
 // RURALZ_STATE_STORE_URL and RURALZ_STATE_STORE_MAC_KEY_FILE included, and
 // without secretRoot the CLI's own RURALZ_SECRET_ROOT applies. An entry the
 // launcher sets replaces every entry of that name.
-func Environ(environ []string, ws *Workspace, secretRoot bool) []string {
+func Environ(environ []string, ws *Workspace, secretRoot bool, trustPolicy string) []string {
 	set := []string{
 		envConfig + "=" + ws.Config(),
 		envDataDir + "=" + ws.DataDir(),
@@ -53,6 +57,10 @@ func Environ(environ []string, ws *Workspace, secretRoot bool) []string {
 	if secretRoot {
 		set = append(set, envSecretRoot+"="+ws.SecretRoot())
 		drop[envSecretRoot] = true
+	}
+	if trustPolicy != "" {
+		set = append(set, EnvTrustPolicyFile+"="+trustPolicy)
+		drop[EnvTrustPolicyFile] = true
 	}
 	if v, ok := lookup(environ, envFetchAllow); !ok || v == "" {
 		set = append(set, envFetchAllow+"="+loopbackFetchAllow)
@@ -76,6 +84,10 @@ func name(kv string) string {
 	}
 	return kv
 }
+
+// Lookup returns the value of the first entry named key in environ, an
+// os.Environ list, as the process environment reads it.
+func Lookup(environ []string, key string) (string, bool) { return lookup(environ, key) }
 
 // lookup returns the value of the first entry named key in environ, as
 // the process environment reads it.

@@ -157,6 +157,17 @@ type Admin interface {
 	EnableKeepAlives()
 }
 
+// PluginHost is the holder's Plugin host (pluginhost.Engine).
+type PluginHost interface {
+	// Trim closes idle Plugin instances whose memory the new process may
+	// need under limits.maxPluginMemoryBytes, which the two processes share.
+	// While the holder takes every new connection it keeps what its load of
+	// the last minute needs, as the handover can still be aborted; steered
+	// says that new connections go to the new process, so what it keeps
+	// follows the ones it still serves.
+	Trim(ctx context.Context, steered bool)
+}
+
 // Bound are the sockets a new process bound before the gate: the client
 // listeners' pending Plan and the admin port, bound with SO_REUSEPORT and
 // not listening.

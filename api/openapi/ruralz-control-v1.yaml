@@ -1,0 +1,4326 @@
+openapi: 3.1.0
+info:
+  title: Ruralz Control REST API
+  version: v1
+  summary: The REST API of Ruralz Control on port 8090, additive within v1.
+  description: "Each operation names the role it needs in x-ruralz-role, empty for none; x-ruralz-scoped marks one the role may be granted for in an Environment or a Cluster rather than globally, and x-ruralz-step-up one that needs a fresh TOTP code."
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://control.example:8090
+security:
+  - session: []
+  - bearer: []
+tags:
+  - name: session
+  - name: access
+  - name: audit
+  - name: nodes
+  - name: replicas
+  - name: control-store
+  - name: backup
+  - name: trust
+  - name: revocations
+  - name: environments
+  - name: clusters
+  - name: revisions
+  - name: changes
+  - name: sources
+  - name: promotions
+  - name: rollouts
+  - name: drift
+paths:
+  /api/v1/openapi.yaml:
+    get:
+      operationId: openapi.get
+      summary: This document.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The OpenAPI document.
+          content:
+            application/yaml:
+              schema:
+                type: string
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/session:
+    post:
+      operationId: session.create
+      tags: [session]
+      summary: Sign in with a password and a TOTP code; sets the session and CSRF cookies.
+      security: []
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionRequest"
+      responses:
+        "201":
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: session.delete
+      tags: [session]
+      summary: Sign out and clear the session cookies.
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      responses:
+        "204":
+          description: Signed out.
+        default:
+          $ref: "#/components/responses/Problem"
+    get:
+      operationId: session.get
+      tags: [session]
+      summary: Who the request acts as, a session's user or an API token's, with the grants in effect.
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The principal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Principal"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access:
+    get:
+      operationId: access.get
+      tags: [access]
+      summary: Users, role bindings and API tokens, without secrets.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The access state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Access"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/users:
+    post:
+      operationId: access.users.create
+      tags: [access]
+      summary: Create a local account; the answer carries its one-time enrollment token, which the account's person redeems.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserRequest"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserCreated"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/enroll:
+    post:
+      operationId: access.enroll
+      tags: [access]
+      summary: Redeem an enrollment token with your own password; the answer carries your TOTP enrollment once.
+      security: []
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollRequest"
+      responses:
+        "200":
+          description: Enrolled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrolled"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/users/{name}:
+    delete:
+      operationId: access.users.delete
+      tags: [access]
+      summary: Delete an account with its bindings, API tokens, signing keys and sessions.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Deleted.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/users/{name}/signing-keys:
+    post:
+      operationId: access.signing-keys.create
+      tags: [access]
+      summary: Register a public key that signs a user's Git commits, which makes them the author of what it signed.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SigningKeyRequest"
+      responses:
+        "201":
+          description: Registered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SigningKey"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/users/{name}/signing-keys/{id}:
+    delete:
+      operationId: access.signing-keys.delete
+      tags: [access]
+      summary: Delete a user's commit signing key.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Deleted.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/bindings:
+    post:
+      operationId: access.bindings.create
+      tags: [access]
+      summary: Bind a user to a role, globally or for one Environment or Cluster.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BindingRequest"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Binding"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/bindings/{id}:
+    delete:
+      operationId: access.bindings.delete
+      tags: [access]
+      summary: Delete a binding.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Deleted.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/tokens:
+    post:
+      operationId: access.tokens.create
+      tags: [access]
+      summary: Issue an API token; the answer carries the token once.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenRequest"
+      responses:
+        "201":
+          description: Issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenIssued"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/access/tokens/{id}:
+    delete:
+      operationId: access.tokens.delete
+      tags: [access]
+      summary: Revoke an API token.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Revoked.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/audit:
+    get:
+      operationId: audit.list
+      tags: [audit]
+      summary: Committed audit entries, newest first.
+      x-ruralz-role: auditor
+      x-ruralz-step-up: false
+      parameters:
+        - name: cursor
+          in: query
+          description: The sequence number below which the page starts, from the previous page's next.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - $ref: "#/components/parameters/Action"
+        - $ref: "#/components/parameters/Actor"
+        - $ref: "#/components/parameters/Since"
+        - $ref: "#/components/parameters/Until"
+      responses:
+        "200":
+          description: A page of entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/audit/verify:
+    get:
+      operationId: audit.verify
+      tags: [audit]
+      summary: Verify the hash chain of sealed segments and the unsealed entries after it.
+      x-ruralz-role: auditor
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The verification.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Verification"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/audit/export:
+    get:
+      operationId: audit.export
+      tags: [audit]
+      summary: Committed audit entries, oldest first, one JSON object per line.
+      x-ruralz-role: auditor
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Action"
+        - $ref: "#/components/parameters/Actor"
+        - $ref: "#/components/parameters/Since"
+        - $ref: "#/components/parameters/Until"
+      responses:
+        "200":
+          description: NDJSON of AuditEntry objects.
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/AuditEntry"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/nodes:
+    get:
+      operationId: nodes.list
+      tags: [nodes]
+      summary: The enrolled Nodes of the Clusters you may read, newest first, with what each last reported.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - name: cluster
+          in: query
+          description: Answers this Cluster's Nodes only.
+          schema:
+            type: string
+        - name: state
+          in: query
+          description: Answers the Nodes in this state only.
+          schema:
+            $ref: "#/components/schemas/NodeState"
+        - name: cursor
+          in: query
+          description: The node.id below which the page starts, from the previous page's next.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        "200":
+          description: A page of Nodes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodePage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/nodes/{nodeId}:
+    get:
+      operationId: nodes.get
+      tags: [nodes]
+      summary: One enrolled Node with what it last reported.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/NodeID"
+      responses:
+        "200":
+          description: The Node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/nodes/{nodeId}/revoke:
+    post:
+      operationId: nodes.revoke
+      tags: [nodes]
+      summary: Revoke a Node for good; its streams end within a second on every replica, and its certificates are never renewed. A Node revoked before stays as it is.
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/NodeID"
+      responses:
+        "200":
+          description: The revoked Node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/enrollment-tokens:
+    post:
+      operationId: enrollment-tokens.create
+      tags: [nodes]
+      summary: Mint a one-time Enrollment token that admits one Node into a Cluster; the answer carries the token once. RZ-CP-010 with Retry-After when the Cluster has no place or minted its quota, RZ-CP-014 before the first anchor set.
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollmentTokenRequest"
+      responses:
+        "201":
+          description: Minted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentToken"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/replicas:
+    get:
+      operationId: replicas.list
+      tags: [replicas]
+      summary: Members and pending members with the leader's newest report of each.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The replicas.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Replicas"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: replicas.create
+      tags: [replicas]
+      summary: Mint a one-time join token naming the leader's peer address.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "201":
+          description: Minted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinToken"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/replicas/{serverId}:
+    delete:
+      operationId: replicas.delete
+      tags: [replicas]
+      summary: Remove a voter or pending member and revoke its peer certificates.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/ServerID"
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Removed.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/replicas/{serverId}/transfer:
+    post:
+      operationId: replicas.transfer
+      tags: [replicas]
+      summary: Move leadership off the named replica, a no-op unless it leads.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ServerID"
+      responses:
+        "204":
+          description: Transferred, or a no-op.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/replicas/health:
+    get:
+      operationId: replicas.health
+      tags: [replicas]
+      summary: The replicas' health without peer addresses, log indexes or configuration digests; RZ-CP-004 when no replica leads.
+      x-ruralz-role: viewer
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The health.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplicaHealth"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/control-store:
+    get:
+      operationId: control-store.get
+      tags: [control-store]
+      summary: The Control Store version, each reported binary version and snapshot, the soak and a timed finalize, the restore hold, the restore and the retired deployments.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The Control Store's state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControlStore"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/control-store/finalize:
+    post:
+      operationId: control-store.finalize
+      tags: [control-store]
+      summary: Commit the version-advance entry; RZ-CP-021 names the failing conditions.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "200":
+          description: Finalized.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version:
+                    type: string
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/control-store/confirm:
+    post:
+      operationId: control-store.confirm
+      tags: [control-store]
+      summary: End the restore hold, so deliveries resume; without a hold it changes nothing.
+      x-ruralz-role: admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "200":
+          description: The hold that ended, as it was then, or confirmed false.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [confirmed]
+                properties:
+                  confirmed:
+                    type: boolean
+                  hold:
+                    $ref: "#/components/schemas/RestoreHoldState"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/backup:
+    get:
+      operationId: backup.list
+      tags: [backup]
+      summary: Recorded backups, newest first, kept as long as the audit log keeps entries.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      parameters:
+        - name: cursor
+          in: query
+          description: The backup ID below which the page starts, from the previous page's next.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        "200":
+          description: A page of backups.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupPage"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: backup.create
+      tags: [backup]
+      summary: Take a backup of the Control Store, encrypted to every key of backup.recipientFiles[] and signed by the online key; a failure after the first byte aborts the answer.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The backup, a ruralz.backup.v1 file, complete only with its signed trailer.
+          headers:
+            X-Ruralz-Backup-Id:
+              description: The backup's ID, a ULID.
+              schema:
+                type: string
+            Content-Disposition:
+              description: An attachment named ruralz-control-<ID>.bak.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/backup/revocation-list:
+    get:
+      operationId: backup.revocation-list
+      tags: [backup]
+      summary: The Node revocation list a restore takes beside a backup, signed by the online key.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The Signed list; its payload is the canonical JSON of a NodeRevocationList.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Signed"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/trust:
+    get:
+      operationId: trust.get
+      tags: [trust]
+      summary: The trust root's chain, the accepted anchor set, the online keys, the server CA fingerprint and the next anchor set to sign.
+      x-ruralz-role: viewer
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The deployment's trust. The bootstrap credential reads the two fingerprints alone, every list being empty.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trust"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/trust/rotate:
+    post:
+      operationId: trust.rotate
+      tags: [trust]
+      summary: Create the next online key, or record the one the external signer names, for the next anchor set to list.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The external signer's key, recorded earlier and in no anchor set yet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HeldOnlineKey"
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HeldOnlineKey"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/trust/anchor-sets:
+    post:
+      operationId: trust.anchor-sets.create
+      tags: [trust]
+      summary: Upload an anchor set the trust root signed; RZ-CP-024 names why one is refused.
+      x-ruralz-role: security-admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        description: The Signed anchor set ruralz trust sign wrote; its payload is the canonical JSON of an AnchorSet.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Signed"
+      responses:
+        "201":
+          description: Accepted; the deployment's trust with it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trust"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/trust/root-links:
+    post:
+      operationId: trust.root-links.create
+      tags: [trust]
+      summary: Upload a root link, by which the newest trust root names the next; RZ-CP-024 names why one is refused.
+      x-ruralz-role: security-admin
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        description: The Signed root link ruralz trust sign wrote; its payload is the canonical JSON of a RootLink.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Signed"
+      responses:
+        "201":
+          description: Accepted; the deployment's trust with it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trust"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revocations:
+    get:
+      operationId: revocations.list
+      tags: [revocations]
+      summary: "Revocation entries by Cluster, newest first in each, with the state of each Cluster's feed: its sequence, the age of its high-water mark, the use of its entry cap and the revoked IdP keys still served."
+      description: "The answer holds the Clusters the caller's roles cover. Its page holds the entries that refuse a credential now; expired and collected ones are absent."
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - name: cluster
+          in: query
+          description: Only this Cluster's feed.
+          schema:
+            type: string
+        - name: type
+          in: query
+          description: Only entries of this type.
+          schema:
+            $ref: "#/components/schemas/RevocationType"
+        - name: cursor
+          in: query
+          description: The entry ID after which the page starts, from the previous page's next.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        "200":
+          description: A page of entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocations"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: revocations.create
+      tags: [revocations]
+      summary: Revoke a credential in one Cluster; the leader signs the entry at the feed's next sequence, and its Nodes enforce it.
+      description: "At the Cluster's entry cap it fails with 409 RZ-CP-022, which is audited: 100,000 entries, of which 1,000 are kept for IdP keys. An entry that ends later takes the place of an earlier one of the same credential, and a cut-off that of the jwt entries it outdates, so either is accepted at the cap."
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevocationRequest"
+      responses:
+        "200":
+          description: An entry that lasts as long already revokes the credential; the answer is that entry, and nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocation"
+        "201":
+          description: Added.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocation"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revocations/{entryId}:
+    get:
+      operationId: revocations.get
+      tags: [revocations]
+      summary: One revocation entry.
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/EntryID"
+      responses:
+        "200":
+          description: The entry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocation"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: revocations.delete
+      tags: [revocations]
+      summary: Remove the entry of an IdP key, whose tokens the Cluster's Nodes then accept again.
+      description: "Only an entry of type key is removed; every other one expires or is collected, and answers 400 RZ-CP-025."
+      x-ruralz-role: security-admin
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/EntryID"
+        - $ref: "#/components/parameters/TOTP"
+      responses:
+        "204":
+          description: Removed.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/environments:
+    get:
+      operationId: environments.list
+      tags: [environments]
+      summary: The Environments in force by name, with where their Clusters stand and the promotions under way.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/NameCursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of Environments, those the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/environments/{name}:
+    get:
+      operationId: environments.get
+      tags: [environments]
+      summary: One Environment with its builds, newest first.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The Environment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/clusters:
+    get:
+      operationId: clusters.list
+      tags: [clusters]
+      summary: The Clusters in force by name, with what their Nodes are assigned and run.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/NameCursor"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/OfEnvironment"
+      responses:
+        "200":
+          description: A page of Clusters, those the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/clusters/{name}:
+    get:
+      operationId: clusters.get
+      tags: [clusters]
+      summary: One Cluster with the Revisions a Rollout may return it to.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The Cluster.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions:
+    get:
+      operationId: revisions.list
+      tags: [revisions]
+      summary: The recorded Revisions, newest first.
+      description: "With digestPrefix the answer has at most two Revisions, each once with its newest record, whatever limit says: rev-<12 hex> names the only one, and nothing when there are two."
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/OfEnvironment"
+        - name: digestPrefix
+          in: query
+          description: The first 12 hexadecimal digits of a digest, what follows rev- in a Revision's short name.
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{12}$"
+      responses:
+        "200":
+          description: A page of Revisions of the Environments the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevisionPage"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: revisions.push
+      tags: [revisions]
+      summary: Push a source Bundle, which Ruralz Control renders for the Environment and records as a Revision.
+      description: "The files are those of the Bundle's directory, all of them, so that the digest of the source tree, which stands where a commit would, is the same for every Environment they are pushed to. RZ-CP-005 refuses an Environment that requires approval unless sources.allowUngated[] of the process configuration names it, RZ-CFG-027 a Bundle that renders to another digest than the request names, and the code of its first error any other, with the diagnostics. Pushing the same files again answers the recorded build and records nothing."
+      x-ruralz-role: editor
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        description: At most 96 MiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushRequest"
+      responses:
+        "201":
+          description: The build that recorded the Revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushedRevision"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}:
+    get:
+      operationId: revisions.get
+      tags: [revisions]
+      summary: One Revision as the Environment that recorded it last has it.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - $ref: "#/components/parameters/InEnvironment"
+      responses:
+        "200":
+          description: The Revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevisionDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}/content:
+    get:
+      operationId: revisions.content
+      tags: [revisions]
+      summary: A Revision's exact ruralz.canonical.v1 bytes, whose SHA-256 is its digest.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - $ref: "#/components/parameters/InEnvironment"
+      responses:
+        "200":
+          description: The content.
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}/diff:
+    get:
+      operationId: revisions.diff
+      tags: [revisions]
+      summary: The ruralz.diff.v1 diff to a Revision, from its Environment's Revision before it or from another one.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - $ref: "#/components/parameters/InEnvironment"
+        - name: from
+          in: query
+          description: The digest of the Revision to compare with, in place of the one before.
+          schema:
+            $ref: "#/components/schemas/Digest"
+        - name: fromEnvironment
+          in: query
+          description: The Environment whose record of the from Revision is meant; the newest record by default.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The diff.
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}/resources:
+    get:
+      operationId: revisions.resources.list
+      tags: [revisions]
+      summary: The Bundle resources in a Revision by kind and name, each in its canonical form.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - $ref: "#/components/parameters/InEnvironment"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: kind
+          in: query
+          description: Only the resources of this kind, such as Route.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: A page of resources.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourcePage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/revisions/{digest}/resources/{kind}/{name}:
+    get:
+      operationId: revisions.resources.get
+      tags: [revisions]
+      summary: One Bundle resource in a Revision.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Digest"
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/InEnvironment"
+      responses:
+        "200":
+          description: The resource.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Resource"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/changes:
+    post:
+      operationId: changes.create
+      tags: [changes]
+      summary: Commit an edit of an Environment's Bundle, its user as the author, and push it to a branch of its own.
+      description: "The commit is made on the tracked branch's newest commit and reaches Nodes only once it is merged there. RZ-CP-012 when a file of the edit changed on the branch since base, or when the push fails."
+      x-ruralz-role: editor
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        description: At most 8 MiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeRequest"
+      responses:
+        "201":
+          description: The pushed commit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WriteBack"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/changes/files:
+    get:
+      operationId: changes.files
+      tags: [changes]
+      summary: The files of the Bundle an Environment is built from, at the tracked branch's newest commit or an earlier one.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Environment"
+        - $ref: "#/components/parameters/Commit"
+      responses:
+        "200":
+          description: The files, by path.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleFiles"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/changes/file:
+    get:
+      operationId: changes.file
+      tags: [changes]
+      summary: One file of the Bundle an Environment is built from.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Environment"
+        - $ref: "#/components/parameters/Commit"
+        - name: path
+          in: query
+          required: true
+          description: The file's path below the Bundle's directory, as changes.files lists it.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The file's content, as text when that is UTF-8, else in base64.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [commit, path]
+                properties:
+                  commit:
+                    $ref: "#/components/schemas/CommitID"
+                  path:
+                    type: string
+                  text:
+                    type: string
+                  base64:
+                    type: string
+                    contentEncoding: base64
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/changes/validate:
+    post:
+      operationId: changes.validate
+      tags: [changes]
+      summary: Check an edit of an Environment's Bundle as the build of its commit would, and compare it with the newest Revision.
+      description: "Nothing is recorded. The online check, which fetches Plugins and policy artifacts, needs the editor role."
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        description: At most 8 MiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ValidateRequest"
+      responses:
+        "200":
+          description: The findings and the diff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckedChange"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/hooks/git:
+    post:
+      operationId: hooks.git
+      tags: [sources]
+      summary: A forge's webhook, signed with the secret of a webhooks[] entry, which has that repository fetched at once.
+      description: "The signature is an HMAC-SHA256 of the body under the secret in X-Hub-Signature-256 or X-Hub-Signature as sha256= and hexadecimal, or in X-Gitea-Signature in hexadecimal, or of the message ID, the timestamp and the body as Standard Webhooks defines it in webhook-signature, for a secret that starts with whsec_. Nothing in the body is read. RZ-CP-018 refuses a request no secret signed and one past the rate limit."
+      security: []
+      x-ruralz-role: ""
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        description: The event as the forge sends it, at most 25 MiB.
+        content:
+          "*/*":
+            schema: {}
+      responses:
+        "202":
+          description: The repository will be fetched.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/sources:
+    get:
+      operationId: sources.list
+      tags: [sources]
+      summary: The Git branches Ruralz Control follows with the state of their last fetch, and how the Environment and Cluster definitions stand.
+      x-ruralz-role: viewer
+      x-ruralz-step-up: false
+      responses:
+        "200":
+          description: The sources.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sources"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions:
+    get:
+      operationId: promotions.list
+      tags: [promotions]
+      summary: The promotions, newest first, both of Revisions and of definition changes that wait for an approval.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/OfEnvironment"
+        - name: state
+          in: query
+          schema:
+            $ref: "#/components/schemas/PromotionState"
+      responses:
+        "200":
+          description: A page of the promotions the caller's roles cover. One of definitions needs the role for every Environment and Cluster it changes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PromotionPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions/{id}:
+    get:
+      operationId: promotions.get
+      tags: [promotions]
+      summary: One promotion, with what its Revision changes in each Cluster while it waits for an approval.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The promotion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PromotionDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions/{id}/approve:
+    post:
+      operationId: promotions.approve
+      tags: [promotions]
+      summary: Approve a promotion, once for every Cluster of its Environment.
+      description: "RZ-CP-007 refuses an approver who authored the change or asked for the retry, and RZ-CP-008 another digest than the promotion's and a promotion that awaits no approval. A second approval of one approver counts once."
+      x-ruralz-role: approver
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromotionApproval"
+      responses:
+        "200":
+          description: The promotion with the approval.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Promotion"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions/{id}/reject:
+    post:
+      operationId: promotions.reject
+      tags: [promotions]
+      summary: Reject a promotion that did not start.
+      x-ruralz-role: approver
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromotionRejection"
+      responses:
+        "200":
+          description: The rejected promotion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Promotion"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/promotions/{id}/retry:
+    post:
+      operationId: promotions.retry
+      tags: [promotions]
+      summary: Run a stopped promotion again in the Clusters it did not complete; the user who asks may not approve it.
+      description: "RZ-CP-008 refuses one that is not stopped or that a newer promotion followed."
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The promotion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Promotion"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts:
+    get:
+      operationId: rollouts.list
+      tags: [rollouts]
+      summary: The Rollouts, newest first.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: cluster
+          in: query
+          description: Only those of this Cluster.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/OfEnvironment"
+        - name: state
+          in: query
+          schema:
+            $ref: "#/components/schemas/RolloutState"
+      responses:
+        "200":
+          description: A page of the Rollouts of Clusters the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RolloutPage"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: rollouts.start
+      tags: [rollouts]
+      summary: Return a Cluster to a Revision that was complete there before.
+      description: "RZ-CP-006 records the Rollout and holds it for an approval, with its ID in the problem document's rollout. RZ-CP-016 refuses a Revision of another Environment, RZ-CP-017 one that is not among the Cluster's rollback targets, RZ-CP-023 a tombstoned one, RZ-CP-008 the one the Cluster serves already and any while a restore hold is in force, RZ-CP-009 a Cluster with an active Rollout, and RZ-CFG-024 a Revision a Node cannot serve."
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RolloutRequest"
+      responses:
+        "201":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}:
+    get:
+      operationId: rollouts.get
+      tags: [rollouts]
+      summary: Where one Rollout stands, with its batches and gates and the Nodes that keep it from going on.
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RolloutDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/pause:
+    post:
+      operationId: rollouts.pause
+      tags: [rollouts]
+      summary: Pause a Rollout before its next batch.
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/resume:
+    post:
+      operationId: rollouts.resume
+      tags: [rollouts]
+      summary: Resume a paused Rollout, past the gate that paused it, or have one that waits for its Cluster's Nodes go on with those connected.
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/rollback:
+    post:
+      operationId: rollouts.rollback
+      tags: [rollouts]
+      summary: Deliver a Rollout's previous Revision to every Node again.
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The Rollout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/approve:
+    post:
+      operationId: rollouts.approve
+      tags: [rollouts]
+      summary: Release a held revert.
+      description: "RZ-CP-007 refuses the operator who started it and an author of its Revision's change, and RZ-CP-008 another digest than the Rollout's and a Rollout that awaits no approval. A second approval of one approver counts once."
+      x-ruralz-role: approver
+      x-ruralz-scoped: true
+      x-ruralz-step-up: true
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/TOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RolloutApproval"
+      responses:
+        "200":
+          description: The Rollout with the approval.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollout"
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/rollouts/{id}/reject:
+    post:
+      operationId: rollouts.reject
+      tags: [rollouts]
+      summary: Discard a revert that dispatched nothing yet, held or not, with its record.
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RolloutRejection"
+      responses:
+        "204":
+          description: Discarded.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/drift:
+    get:
+      operationId: drift.list
+      tags: [drift]
+      summary: What differs between what runs and what its sources say, critical first.
+      description: "An entry about a replica names no Environment and no Cluster, so it takes a global role to see."
+      x-ruralz-role: viewer
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of the Drift the caller's roles cover.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriftPage"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: drift.act
+      tags: [drift]
+      summary: Send a Node its assignment again, or quarantine it.
+      description: "RZ-CP-008 refuses a revoked Node, one whose certificate a restore refuses and one of a Cluster without an assignment."
+      x-ruralz-role: operator
+      x-ruralz-scoped: true
+      x-ruralz-step-up: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DriftRequest"
+      responses:
+        "204":
+          description: Recorded.
+        default:
+          $ref: "#/components/responses/Problem"
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: ruralz-session
+      description: A Ruralz Console session; writes echo the ruralz-csrf cookie in X-Ruralz-CSRF.
+    bearer:
+      type: http
+      scheme: bearer
+      description: An API token, rzapi1.<id>.<secret>, or the bootstrap credential, rzboot1.<secret>.
+  parameters:
+    TOTP:
+      name: X-Ruralz-TOTP
+      in: header
+      description: A fresh TOTP code of the acting user, for an operation that needs step-up.
+      schema:
+        type: string
+        pattern: "^[0-9]{6}$"
+    NodeID:
+      name: nodeId
+      in: path
+      required: true
+      description: The Node's node.id.
+      schema:
+        type: string
+    ServerID:
+      name: serverId
+      in: path
+      required: true
+      schema:
+        type: string
+    EntryID:
+      name: entryId
+      in: path
+      required: true
+      description: "A revocation entry's id: its Cluster and sequence, joined by a dot."
+      schema:
+        type: string
+    Action:
+      name: action
+      in: query
+      schema:
+        type: string
+    Actor:
+      name: actor
+      in: query
+      schema:
+        type: string
+    Since:
+      name: since
+      in: query
+      schema:
+        type: string
+        format: date-time
+    Until:
+      name: until
+      in: query
+      schema:
+        type: string
+        format: date-time
+    Environment:
+      name: environment
+      in: query
+      required: true
+      description: The Environment whose Bundle is read.
+      schema:
+        type: string
+    Commit:
+      name: commit
+      in: query
+      description: A commit of the tracked branch; its newest one by default.
+      schema:
+        $ref: "#/components/schemas/CommitID"
+    Cursor:
+      name: cursor
+      in: query
+      description: Where the page starts, from the previous page's next.
+      schema:
+        type: string
+    NameCursor:
+      name: cursor
+      in: query
+      description: The name after which the page starts, from the previous page's next.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 100
+    ID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    Digest:
+      name: digest
+      in: path
+      required: true
+      description: The Revision's full digest.
+      schema:
+        $ref: "#/components/schemas/Digest"
+    OfEnvironment:
+      name: environment
+      in: query
+      description: Only those of this Environment.
+      schema:
+        type: string
+    InEnvironment:
+      name: environment
+      in: query
+      description: The Environment whose record of the Revision is meant; the newest record by default.
+      schema:
+        type: string
+  responses:
+    Problem:
+      description: An RFC 9457 problem document with an RZ-CP or RZ-CFG code.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    Problem:
+      type: object
+      required: [title, status, code, requestId]
+      properties:
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+          pattern: "^RZ-(CP|CFG)-[0-9]{3}$"
+        requestId:
+          type: string
+          description: The ID of the request, which is the ID of its trace, as X-Request-Id carries it.
+        detail:
+          type: string
+        stepUp:
+          type: boolean
+          description: True when the operation needs a fresh TOTP code in X-Ruralz-TOTP.
+        diagnostics:
+          $ref: "#/components/schemas/Diagnostics"
+        rollout:
+          type: string
+          description: The Rollout that RZ-CP-006 holds for an approval.
+    Diagnostic:
+      type: object
+      description: One configuration finding.
+      required: [code, severity, message]
+      properties:
+        code:
+          type: string
+          pattern: "^RZ-CFG-[0-9]{3}$"
+        severity:
+          type: string
+          enum: [error, warning]
+        file:
+          type: string
+        line:
+          type: integer
+        column:
+          type: integer
+        resource:
+          type: object
+          required: [kind, name]
+          properties:
+            kind:
+              type: string
+            name:
+              type: string
+        path:
+          type: array
+          description: The key-aware path inside the resource, a member name, a list index or a one-member object that names a keyed entry each.
+          items: {}
+        message:
+          type: string
+        hint:
+          type: string
+        related:
+          type: array
+          description: Secondary locations, such as the first of two duplicates.
+          items:
+            type: object
+            properties:
+              file:
+                type: string
+              line:
+                type: integer
+              column:
+                type: integer
+              message:
+                type: string
+        environment:
+          type: string
+    SessionRequest:
+      type: object
+      additionalProperties: false
+      required: [user, password, totp]
+      properties:
+        user:
+          type: string
+        password:
+          type: string
+        totp:
+          type: string
+          pattern: "^[0-9]{6}$"
+    Session:
+      type: object
+      required: [user, expires]
+      properties:
+        user:
+          type: string
+        expires:
+          type: string
+          format: date-time
+    Principal:
+      type: object
+      required: [kind, user, grants]
+      properties:
+        kind:
+          type: string
+          description: The credential, a session or an API token.
+          enum: [session, token]
+        user:
+          type: string
+        grants:
+          type: array
+          description: The grants in effect; for an API token, only those it carries that its user still holds.
+          items:
+            $ref: "#/components/schemas/Grant"
+        operations:
+          type: array
+          description: The only operations an API token limited to some admits.
+          items:
+            type: string
+        expires:
+          type: string
+          format: date-time
+          description: When the credential ends; absent for an API token that never does.
+    Scope:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [global, environment, cluster]
+        name:
+          type: string
+          maxLength: 253
+    Role:
+      type: string
+      description: A built-in role; x-ruralz-includes lists the roles each one includes besides itself.
+      enum: [viewer, operator, editor, approver, security-admin, admin, auditor]
+      x-ruralz-includes:
+        operator: [viewer]
+        editor: [viewer]
+        security-admin: [viewer]
+        admin: [viewer, operator, editor, security-admin, auditor]
+    Grant:
+      type: object
+      additionalProperties: false
+      required: [role, scope]
+      properties:
+        role:
+          $ref: "#/components/schemas/Role"
+        scope:
+          $ref: "#/components/schemas/Scope"
+    Binding:
+      type: object
+      required: [id, user, role, scope]
+      properties:
+        id:
+          type: string
+        user:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        scope:
+          $ref: "#/components/schemas/Scope"
+    BindingRequest:
+      type: object
+      additionalProperties: false
+      required: [user, role, scope]
+      properties:
+        user:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        scope:
+          $ref: "#/components/schemas/Scope"
+    UserRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+    UserCreated:
+      type: object
+      required: [name, enrollToken, expires]
+      properties:
+        name:
+          type: string
+        enrollToken:
+          type: string
+        expires:
+          type: string
+          format: date-time
+    EnrollRequest:
+      type: object
+      additionalProperties: false
+      required: [token, password]
+      properties:
+        token:
+          type: string
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+    Enrolled:
+      type: object
+      required: [user, totpUri]
+      properties:
+        user:
+          type: string
+        totpUri:
+          type: string
+    Token:
+      type: object
+      required: [id, user, grants, created]
+      properties:
+        id:
+          type: string
+        user:
+          type: string
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+        operations:
+          type: array
+          items:
+            type: string
+        created:
+          type: string
+          format: date-time
+        expires:
+          type: string
+          format: date-time
+    TokenRequest:
+      type: object
+      additionalProperties: false
+      required: [user]
+      properties:
+        user:
+          type: string
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+        operations:
+          type: array
+          items:
+            type: string
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 90
+        never:
+          type: boolean
+          description: Issues a token without an end, limited to operations that x-ruralz-operations lists.
+          x-ruralz-operations: [trust.get, replicas.list, replicas.create, replicas.delete]
+    TokenIssued:
+      allOf:
+        - $ref: "#/components/schemas/Token"
+        - type: object
+          required: [token]
+          properties:
+            token:
+              type: string
+    SigningKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [publicKey]
+      properties:
+        publicKey:
+          type: string
+          maxLength: 65536
+          description: An SSH public key, TYPE BASE64 with an optional comment, or an ASCII-armored OpenPGP public key block.
+    SigningKey:
+      type: object
+      required: [id, user, kind, fingerprint, publicKey, created]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        user:
+          type: string
+        kind:
+          type: string
+          enum: [ssh, openpgp]
+        fingerprint:
+          type: string
+          description: SHA256 and the base64 of an SSH key's hash, or an OpenPGP primary key's fingerprint in upper-case hexadecimal.
+        publicKey:
+          type: string
+        created:
+          type: string
+          format: date-time
+    Access:
+      type: object
+      required: [users, bindings, tokens, signingKeys]
+      properties:
+        users:
+          type: array
+          items:
+            type: object
+            required: [name, created, enrolled]
+            properties:
+              name:
+                type: string
+              created:
+                type: string
+                format: date-time
+              enrolled:
+                type: boolean
+        bindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Binding"
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/Token"
+        signingKeys:
+          type: array
+          items:
+            $ref: "#/components/schemas/SigningKey"
+    AuditEntry:
+      type: object
+      required: [seq, index, at, sealed, entry]
+      properties:
+        seq:
+          type: integer
+        index:
+          type: integer
+        at:
+          type: string
+          format: date-time
+        sealed:
+          type: boolean
+        entry:
+          $ref: "#/components/schemas/AuditRecord"
+    AuditRecord:
+      type: object
+      description: The audit entry as it was committed, its canonical JSON.
+      required: [time, actor, action, result]
+      properties:
+        time:
+          type: string
+          format: date-time
+        actor:
+          type: object
+          description: Who acted, such as a user, an API token, a Node or a replica.
+          required: [kind, name]
+          properties:
+            kind:
+              type: string
+            name:
+              type: string
+        role:
+          type: string
+        action:
+          $ref: "#/components/schemas/AuditAction"
+        target:
+          type: string
+        digests:
+          type: array
+          items:
+            type: string
+        source:
+          type: string
+          description: The client address.
+        result:
+          type: string
+          enum: [success, failure]
+    AuditAction:
+      type: string
+      description: An action of the audit log.
+      enum:
+        - session.created
+        - token.created
+        - session.failed
+        - session.revoked
+        - user.changed
+        - rbac.binding.changed
+        - source.changed
+        - crd.changed
+        - revision.recorded
+        - revision.pushed
+        - revision.rejected
+        - revision.tombstoned
+        - writeback.submitted
+        - rollout.changed
+        - node.token.issued
+        - node.enrolled
+        - node.revoked
+        - node.quarantined
+        - node.redelivered
+        - definition.changed
+        - credential.revoked
+        - control.confirmed
+        - trust-policy.changed
+        - signature.failed
+        - control.backup.created
+        - control.restored
+        - control.config.applied
+        - control.ca.created
+        - control.join-token.issued
+        - control.replica.joined
+        - control.replica.removed
+        - control.leadership.transferred
+        - control.finalized
+        - sso.config.changed
+    AuditPage:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+        next:
+          type: string
+    Verification:
+      type: object
+      required: [ok, segments, entries, problems]
+      properties:
+        ok:
+          type: boolean
+        segments:
+          type: integer
+        entries:
+          type: integer
+        firstSeq:
+          type: integer
+        lastSeq:
+          type: integer
+        head:
+          type: string
+        problems:
+          type: array
+          items:
+            type: string
+    NodeState:
+      type: string
+      description: "The first of these that applies: revoked; expired, its certificate admits it no more, since it ended before the Node renewed it, a restore refuses it or its Cluster moved to another Environment, so it has to enroll again; quarantined, a quarantine keeps what its Cluster is served from it; disconnected, no replica holds its stream, or none has reported it to a leader that has just begun to lead; lagging, it answered neither its assignment nor the retries; connected."
+      enum: [revoked, expired, quarantined, disconnected, lagging, connected]
+    NodePage:
+      type: object
+      required: [nodes]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+        next:
+          type: string
+    Node:
+      type: object
+      description: An enrolled Node.
+      required: [nodeId, cluster, environment, state, admission, enrolledAt, certificateNotAfter]
+      properties:
+        nodeId:
+          type: string
+          description: Its node.id, a ULID.
+        cluster:
+          type: string
+        environment:
+          type: string
+        state:
+          $ref: "#/components/schemas/NodeState"
+        admission:
+          type: string
+          description: What admitted it, the ID of an Enrollment token or a Kubernetes service account.
+        enrolledAt:
+          type: string
+          format: date-time
+        certificateNotAfter:
+          type: string
+          format: date-time
+          description: When its newest certificate expires.
+        revokedAt:
+          type: string
+          format: date-time
+          description: Absent for a Node that is not revoked.
+        quarantine:
+          type: object
+          description: The quarantine that keeps what its Cluster is served from the Node; absent without one.
+          required: [reason, at]
+          properties:
+            reason:
+              type: string
+              enum: [lagging, nack, unreverted, laggard, tampering, operator]
+            detail:
+              type: string
+            at:
+              type: string
+              format: date-time
+            by:
+              type: string
+              description: The operator who quarantined the Node; absent when Ruralz Control did.
+        status:
+          description: What the Node last reported; absent until it reported to the current leader.
+          $ref: "#/components/schemas/NodeStatus"
+    NodeStatus:
+      type: object
+      required: [replica, connected, connectedAt, lastSeen, binaryVersion, schemaLevels, ready, draining, revocationSeq, delivery]
+      properties:
+        replica:
+          type: string
+          description: The server ID of the replica that holds, or last held, its stream.
+        connected:
+          type: boolean
+          description: False after three missed heartbeats, or once its stream ended and it opened no other.
+        connectedAt:
+          type: string
+          format: date-time
+          description: When it last connected after being disconnected.
+        lastSeen:
+          type: string
+          format: date-time
+        binaryVersion:
+          type: string
+          description: Its product version, empty for one that names none.
+        schemaLevels:
+          type: object
+          description: The highest schema level it serves for each apiVersion.
+          additionalProperties:
+            type: integer
+        ready:
+          type: boolean
+        draining:
+          type: boolean
+        activeDigest:
+          type: string
+          description: The digest of its active Revision; absent while it runs none.
+        activeSigningKeyId:
+          type: string
+        lkgDigest:
+          type: string
+          description: The digest of its Last-Known-Good Revision; absent while it keeps none.
+        lkgSigningKeyId:
+          type: string
+        anchorSetVersion:
+          type: string
+          format: date-time
+          description: The version of the anchor set it accepted; absent for none.
+        revocationSeq:
+          type: integer
+          description: The highest revocation sequence it acknowledged with its signature.
+        revokedKeysServed:
+          type: array
+          description: The revoked IdP keys it still saw in their issuer's JWKS.
+          items:
+            type: object
+            required: [issuer, kid]
+            properties:
+              issuer:
+                type: string
+              kid:
+                type: string
+        revokedKeysCut:
+          type: boolean
+          description: True when it reported more keys than revokedKeysServed holds; absent otherwise.
+        delivery:
+          type: string
+          description: "How far the assignment it is owed got: settled, it acknowledged it or is owed none; pending, it waits for the assignment or to be sent it again; sent, its time to answer runs; lagging, it answered neither the assignment nor the retries."
+          enum: [settled, pending, sent, lagging]
+        owed:
+          description: The assignment it is owed; absent for none.
+          $ref: "#/components/schemas/NodeAssignment"
+        acked:
+          description: The last assignment it acknowledged; absent for none.
+          $ref: "#/components/schemas/NodeAssignment"
+        nack:
+          type: object
+          description: Its last NACK of the assignment it is owed; absent once it acknowledged one.
+          required: [assignment, code, deterministic, at, count]
+          properties:
+            assignment:
+              $ref: "#/components/schemas/NodeAssignment"
+            code:
+              type: string
+              description: An RZ code.
+            deterministic:
+              type: boolean
+              description: The Node's claim that the failure reproduces from the Revision.
+            detail:
+              type: string
+            at:
+              type: string
+              format: date-time
+            count:
+              type: integer
+              description: How many NACKs of the assignment it sent.
+        redeliveredAt:
+          type: string
+          format: date-time
+          description: When the last re-delivery it acknowledged was ordered; absent for none.
+        rehashFailures:
+          type: integer
+          description: How often its configuration failed the re-hash since it connected; absent for never.
+        rehashFailedAt:
+          type: string
+          format: date-time
+        counters:
+          type: object
+          description: Its request counts by rolloutId, each since it activated that Rollout's Revision; absent for none.
+          additionalProperties:
+            type: object
+            required: [requests, serverErrors, rejections]
+            properties:
+              requests:
+                type: integer
+              serverErrors:
+                type: integer
+              rejections:
+                type: integer
+    NodeAssignment:
+      type: object
+      required: [storeEpoch, assignmentSeq, digest]
+      properties:
+        storeEpoch:
+          type: string
+          format: date-time
+        assignmentSeq:
+          type: integer
+        digest:
+          type: string
+          description: The Revision it assigns.
+    EnrollmentTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [cluster]
+      properties:
+        cluster:
+          type: string
+    EnrollmentToken:
+      type: object
+      description: A one-time Enrollment token with the fingerprints it pins.
+      required: [id, cluster, token, expires, serverCaFingerprint, trustRootFingerprint]
+      properties:
+        id:
+          type: string
+          description: Names the token in the audit log.
+        cluster:
+          type: string
+        token:
+          type: string
+          description: The token, rznode1. and the base64url of its content; ruralzd takes it from RURALZ_ENROLLMENT_TOKEN_FILE.
+        expires:
+          type: string
+          format: date-time
+        serverCaFingerprint:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: The fingerprint of the 8091 server CA, which the Node's first dial pins.
+        trustRootFingerprint:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: The fingerprint of the newest trust root, which the Node's first dial pins.
+    Replicas:
+      type: object
+      required: [replicas]
+      properties:
+        replicas:
+          type: array
+          items:
+            type: object
+            required: [serverId, address, membership, leader, configMatches]
+            properties:
+              serverId:
+                type: string
+              address:
+                type: string
+              membership:
+                type: string
+                enum: [voter, non-voter, pending]
+              leader:
+                type: boolean
+              binaryVersion:
+                type: string
+              appliedIndex:
+                type: integer
+              snapshotIndex:
+                type: integer
+              configDigest:
+                type: string
+              configMatches:
+                type: boolean
+              lastReport:
+                type: string
+                format: date-time
+    JoinToken:
+      type: object
+      required: [token, peer, expires]
+      properties:
+        token:
+          type: string
+        peer:
+          type: string
+        expires:
+          type: string
+          format: date-time
+    ReplicaHealth:
+      type: object
+      required: [version, voters, majority, reporting, replicas]
+      properties:
+        version:
+          type: string
+          description: The Control Store version, MAJOR.MINOR.
+        voters:
+          type: integer
+        majority:
+          type: integer
+          description: How many voters a write needs.
+        reporting:
+          type: integer
+          description: How many voters reported to the leader within 15 s.
+        hold:
+          $ref: "#/components/schemas/RestoreHold"
+        replicas:
+          type: array
+          items:
+            type: object
+            required: [serverId, membership, leader, reporting, configMatches]
+            properties:
+              serverId:
+                type: string
+              membership:
+                type: string
+                enum: [voter, non-voter, pending]
+              leader:
+                type: boolean
+              reporting:
+                type: boolean
+                description: Whether the newest report is no older than 15 s.
+              binaryVersion:
+                type: string
+              configMatches:
+                type: boolean
+                description: Whether the replica's process configuration is the leader's.
+              lastReport:
+                type: string
+                format: date-time
+    RestoreHold:
+      type: object
+      description: The restore hold, in which nothing new reaches a Node until an admin confirms it.
+      required: [since, reason]
+      properties:
+        since:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          enum: [restore, rebuild]
+    RestoreHoldState:
+      description: The restore hold with what the connected Nodes of each Cluster run.
+      allOf:
+        - $ref: "#/components/schemas/RestoreHold"
+        - type: object
+          required: [clusters]
+          properties:
+            clusters:
+              type: array
+              description: What the connected Nodes of each Cluster run, by Cluster name.
+              items:
+                type: object
+                required: [cluster, reported, idle]
+                properties:
+                  cluster:
+                    type: string
+                  environment:
+                    type: string
+                    description: Absent while no definition of the Cluster was applied.
+                  adopted:
+                    type: string
+                    description: The digest the Cluster continues with, the one most of its connected Nodes run, a tie going to its last complete Rollout; absent while none of them runs a Revision. One that Ruralz Control does not hold it can deliver to no other Node.
+                  reported:
+                    type: array
+                    description: The active digests its Nodes report, the adopted one first, then by how many run them.
+                    items:
+                      type: object
+                      required: [digest, nodes, recorded]
+                      properties:
+                        digest:
+                          type: string
+                        nodes:
+                          type: integer
+                        recorded:
+                          type: boolean
+                          description: Whether Ruralz Control holds the Revision.
+                  idle:
+                    type: integer
+                    description: The Nodes that run no Revision.
+    ControlStore:
+      type: object
+      required: [version, replicas, ready, blockers]
+      properties:
+        version:
+          type: string
+          description: The Control Store version, MAJOR.MINOR.
+        target:
+          type: string
+          description: The version a finalize would advance to; absent while no replica reports the release after version.
+        lastAdvance:
+          type: object
+          description: The last version advance.
+          required: [index, from, to, at]
+          properties:
+            index:
+              type: integer
+            from:
+              type: string
+            to:
+              type: string
+            at:
+              type: string
+              format: date-time
+        replicas:
+          type: array
+          description: Each member's newest committed report.
+          items:
+            type: object
+            required: [serverId, reported]
+            properties:
+              serverId:
+                type: string
+              reported:
+                type: boolean
+              binaryVersion:
+                type: string
+              snapshotIndex:
+                type: integer
+        soakStart:
+          type: string
+          format: date-time
+          description: When the last replica began to report target; absent until every replica does.
+        soakEnds:
+          type: string
+          format: date-time
+        heldSince:
+          type: string
+          format: date-time
+          description: Since when every condition holds without a break.
+        finalizesAt:
+          type: string
+          format: date-time
+          description: When a timed soak finalizes; absent without one.
+        ready:
+          type: boolean
+          description: Whether a finalize commits now.
+        blockers:
+          type: array
+          description: The conditions that fail.
+          items:
+            type: string
+        hold:
+          $ref: "#/components/schemas/RestoreHoldState"
+        restore:
+          type: object
+          description: The restore that started this deployment.
+          required: [at, backup, backupIndex, retiredStoreEpoch, storeEpoch, revocationList]
+          properties:
+            at:
+              type: string
+              format: date-time
+            backup:
+              type: string
+            backupIndex:
+              type: integer
+            retiredStoreEpoch:
+              type: string
+              format: date-time
+            storeEpoch:
+              type: string
+              format: date-time
+            revocationList:
+              type: boolean
+              description: Whether the restore took a Node revocation list; without one, every Node certificate issued before it is refused.
+        retired:
+          type: array
+          description: The deployments its retirement records retire, oldest first.
+          items:
+            type: object
+            required: [storeEpoch, serverCaFingerprint]
+            properties:
+              storeEpoch:
+                type: string
+                format: date-time
+              serverCaFingerprint:
+                $ref: "#/components/schemas/Fingerprint"
+    BackupPage:
+      type: object
+      required: [backups]
+      properties:
+        backups:
+          type: array
+          items:
+            $ref: "#/components/schemas/Backup"
+        next:
+          type: string
+    Backup:
+      type: object
+      required: [id, index, at, storeEpoch, digest, size, recipients]
+      properties:
+        id:
+          type: string
+        index:
+          type: integer
+          description: The Raft index the backup is consistent at.
+        at:
+          type: string
+          format: date-time
+          description: When the backup was complete.
+        storeEpoch:
+          type: string
+          format: date-time
+        digest:
+          description: The digest of the file's header, which its manifest signs.
+          $ref: "#/components/schemas/Fingerprint"
+        size:
+          type: integer
+          description: The file's size in bytes.
+        recipients:
+          type: array
+          description: The IDs of the keys the backup is encrypted to.
+          items:
+            $ref: "#/components/schemas/Fingerprint"
+        by:
+          type: string
+          description: The kind and name of the actor that took it.
+    NodeRevocationList:
+      type: object
+      description: The content of a Node revocation list.
+      required: [index, storeEpoch, nodeIds, serials]
+      properties:
+        index:
+          type: integer
+        storeEpoch:
+          type: string
+          format: date-time
+        nodeIds:
+          type: array
+          items:
+            type: string
+        serials:
+          type: array
+          description: Serials of the revoked Node certificates, lower-case hexadecimal.
+          items:
+            type: string
+    Fingerprint:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+    Signed:
+      type: object
+      additionalProperties: false
+      description: "A Signed object: the RFC 8785 canonical JSON of its content, the signing key's ID and an ASN.1 DER ECDSA P-256 signature over the payload's SHA-256."
+      required: [payload, keyId, signature]
+      properties:
+        payload:
+          type: string
+          contentEncoding: base64
+        keyId:
+          $ref: "#/components/schemas/Fingerprint"
+        signature:
+          type: string
+          contentEncoding: base64
+    OnlineKey:
+      type: object
+      required: [keyId, publicKey]
+      properties:
+        keyId:
+          $ref: "#/components/schemas/Fingerprint"
+        publicKey:
+          type: string
+          contentEncoding: base64
+          description: The DER SubjectPublicKeyInfo of an ECDSA P-256 key, whose SHA-256 is the key's ID.
+    HeldOnlineKey:
+      allOf:
+        - $ref: "#/components/schemas/OnlineKey"
+        - type: object
+          required: [created, external, state]
+          properties:
+            created:
+              type: string
+              format: date-time
+            external:
+              type: boolean
+              description: True for a key an external signer holds.
+            state:
+              type: string
+              enum: [active, pending, new, retiring]
+              description: "active signs; pending is in the accepted anchor set and signs once Nodes hold that set; new is in no anchor set yet; retiring signs no more."
+    AnchorSet:
+      type: object
+      description: The content of an anchor set.
+      required: [version, storeEpoch, onlineKeys, serverCaFingerprint]
+      properties:
+        version:
+          type: string
+          format: date-time
+          description: The root signing time.
+        storeEpoch:
+          type: string
+          format: date-time
+          description: The version of the anchor set that opened the epoch.
+        onlineKeys:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/OnlineKey"
+        serverCaFingerprint:
+          $ref: "#/components/schemas/Fingerprint"
+        pluginTrustPolicy:
+          type: object
+        compromisedSince:
+          type: string
+          format: date-time
+    UnsignedAnchorSet:
+      type: object
+      description: "An anchor set as ruralz trust sign reads it: signing sets a missing version, and a set without storeEpoch opens a new one."
+      required: [onlineKeys, serverCaFingerprint]
+      properties:
+        version:
+          type: string
+          format: date-time
+        storeEpoch:
+          type: string
+          format: date-time
+        onlineKeys:
+          type: array
+          items:
+            $ref: "#/components/schemas/OnlineKey"
+        serverCaFingerprint:
+          $ref: "#/components/schemas/Fingerprint"
+        pluginTrustPolicy:
+          type: object
+        compromisedSince:
+          type: string
+          format: date-time
+    RootLink:
+      type: object
+      description: The content of a root link.
+      required: [version, previousKeyId, rootKey]
+      properties:
+        version:
+          type: string
+          format: date-time
+        previousKeyId:
+          $ref: "#/components/schemas/Fingerprint"
+        rootKey:
+          type: string
+          contentEncoding: base64
+          description: The DER SubjectPublicKeyInfo of the next root.
+    TrustRoot:
+      type: object
+      required: [keyId, publicKey]
+      properties:
+        keyId:
+          $ref: "#/components/schemas/Fingerprint"
+        publicKey:
+          type: string
+          contentEncoding: base64
+        since:
+          type: string
+          format: date-time
+          description: The version of the root link that named it; absent for the pinned root.
+    Trust:
+      type: object
+      required: [roots, rootLinks, onlineKeys]
+      properties:
+        trustRootFingerprint:
+          description: The newest root's ID, which a Node's first dial pins.
+          $ref: "#/components/schemas/Fingerprint"
+        serverCaFingerprint:
+          description: The fingerprint of the 8091 server CA, which a Node's first dial pins.
+          $ref: "#/components/schemas/Fingerprint"
+        roots:
+          type: array
+          description: The trust root's chain, the pinned root first.
+          items:
+            $ref: "#/components/schemas/TrustRoot"
+        rootLinks:
+          type: array
+          description: The Signed links that extended the chain, in order.
+          items:
+            $ref: "#/components/schemas/Signed"
+        storeEpoch:
+          type: string
+          format: date-time
+          description: Absent until an anchor set is accepted.
+        anchorSet:
+          $ref: "#/components/schemas/AnchorSet"
+        signedAnchorSet:
+          $ref: "#/components/schemas/Signed"
+        onlineKeys:
+          type: array
+          description: The held online keys, oldest first.
+          items:
+            $ref: "#/components/schemas/HeldOnlineKey"
+        activeKeyId:
+          $ref: "#/components/schemas/Fingerprint"
+        pendingKeyId:
+          $ref: "#/components/schemas/Fingerprint"
+        nextAnchorSet:
+          description: The anchor set to sign next, in this deployment's storeEpoch; absent while no key can be listed.
+          $ref: "#/components/schemas/UnsignedAnchorSet"
+    RevocationType:
+      type: string
+      enum: [jwt, subject, key, api-key, basic, certificate]
+    RevocationItem:
+      description: What an entry revokes. Text members take at most 1,024 bytes, and unknown members are refused.
+      oneOf:
+        - $ref: "#/components/schemas/RevokedToken"
+        - $ref: "#/components/schemas/RevokedSubject"
+        - $ref: "#/components/schemas/RevokedKey"
+        - $ref: "#/components/schemas/RevokedAPIKey"
+        - $ref: "#/components/schemas/RevokedUser"
+        - $ref: "#/components/schemas/RevokedCertificate"
+      discriminator:
+        propertyName: type
+        mapping:
+          jwt: "#/components/schemas/RevokedToken"
+          subject: "#/components/schemas/RevokedSubject"
+          key: "#/components/schemas/RevokedKey"
+          api-key: "#/components/schemas/RevokedAPIKey"
+          basic: "#/components/schemas/RevokedUser"
+          certificate: "#/components/schemas/RevokedCertificate"
+    RevokedToken:
+      description: One token of an issuer.
+      type: object
+      additionalProperties: false
+      required: [type, issuer, jti, exp]
+      properties:
+        type:
+          type: string
+          const: jwt
+        issuer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        jti:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        subject:
+          description: The token's sub, so that a later cut-off of the subject relieves the entry.
+          type: string
+          minLength: 1
+          maxLength: 1024
+        exp:
+          description: The token's exp, capped at 24 hours from now, the maximum token lifetime. The entry ends 60 s after it.
+          type: string
+          format: date-time
+    RevokedSubject:
+      description: The tokens of a subject issued before a cut-off, and those without an iat.
+      type: object
+      additionalProperties: false
+      required: [type, issuer, subject]
+      properties:
+        type:
+          type: string
+          const: subject
+        issuer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        cutOff:
+          description: Tokens issued before it are refused. A request may leave it out for the present time; an answer always holds it. The entry ends 24 hours and 60 s after it.
+          type: string
+          format: date-time
+    RevokedKey:
+      description: An IdP's signing key, with every token it signed.
+      type: object
+      additionalProperties: false
+      required: [type, issuer, kid]
+      properties:
+        type:
+          type: string
+          const: key
+        issuer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        kid:
+          type: string
+          minLength: 1
+          maxLength: 1024
+    RevokedAPIKey:
+      description: An API key, by the digest its Consumer names.
+      type: object
+      additionalProperties: false
+      required: [type, hash]
+      properties:
+        type:
+          type: string
+          const: api-key
+        hash:
+          type: string
+          pattern: "^[sS][hH][aA]256:[0-9a-fA-F]{64}$"
+    RevokedUser:
+      description: A user of auth.basic, whatever the password.
+      type: object
+      additionalProperties: false
+      required: [type, username]
+      properties:
+        type:
+          type: string
+          const: basic
+        username:
+          type: string
+          minLength: 1
+          maxLength: 1024
+    RevokedCertificate:
+      description: A client certificate.
+      type: object
+      additionalProperties: false
+      required: [type, issuer, serial, notAfter]
+      properties:
+        type:
+          type: string
+          const: certificate
+        issuer:
+          description: The issuer's distinguished name in RFC 4514 form, as openssl x509 -issuer -nameopt RFC2253 prints it.
+          type: string
+          minLength: 1
+          maxLength: 1024
+        serial:
+          description: The serial number in hexadecimal, colons and leading zeros allowed.
+          type: string
+          minLength: 1
+        notAfter:
+          description: The certificate's notAfter. The entry ends 60 s after it.
+          type: string
+          format: date-time
+    RevocationRequest:
+      type: object
+      additionalProperties: false
+      required: [cluster, item, reason]
+      properties:
+        cluster:
+          type: string
+        item:
+          $ref: "#/components/schemas/RevocationItem"
+        reason:
+          description: Why the credential is revoked, for the audit log. Nodes do not get it.
+          type: string
+          minLength: 1
+          maxLength: 1024
+    Revocation:
+      type: object
+      required: [id, cluster, sequence, item, reason, createdAt, createdBy]
+      properties:
+        id:
+          description: The entry's Cluster and sequence, joined by a dot.
+          type: string
+        cluster:
+          type: string
+        sequence:
+          type: integer
+          format: int64
+        item:
+          $ref: "#/components/schemas/RevocationItem"
+        reason:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: object
+          required: [kind, name]
+          properties:
+            kind:
+              description: Who added the entry, user or token, or system for the certificates of a revoked Node.
+              type: string
+            name:
+              type: string
+        expiresAt:
+          description: When the entry ends by itself; absent for one that holds until it is collected or removed.
+          type: string
+          format: date-time
+    RevocationState:
+      type: object
+      required: [cluster, sequence, markIssuedAt, markAgeSeconds, entries, byType, cap, reservedKeys, keysServed]
+      properties:
+        cluster:
+          type: string
+        sequence:
+          description: The last sequence of the Cluster's feed.
+          type: integer
+          format: int64
+        markIssuedAt:
+          description: When the leader signed the newest high-water mark.
+          type: string
+          format: date-time
+        markAgeSeconds:
+          type: number
+        entries:
+          description: Entries that refuse a credential now, in all.
+          type: integer
+        byType:
+          description: Entries by type; a type without entries is absent.
+          type: object
+          additionalProperties:
+            type: integer
+        cap:
+          description: The most entries the feed takes.
+          type: integer
+        reservedKeys:
+          description: How many of the cap only entries of type key may use.
+          type: integer
+        keysServed:
+          description: Revoked IdP keys that a connected Node still sees in their issuer's JWKS.
+          type: array
+          items:
+            type: object
+            required: [entryId, issuer, kid, nodes]
+            properties:
+              entryId:
+                type: string
+              issuer:
+                type: string
+              kid:
+                type: string
+              nodes:
+                description: How many connected Nodes see it.
+                type: integer
+    Revocations:
+      type: object
+      required: [clusters, entries]
+      properties:
+        clusters:
+          type: array
+          items:
+            $ref: "#/components/schemas/RevocationState"
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/Revocation"
+        next:
+          description: The cursor of the next page; absent on the last one.
+          type: string
+    Digest:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+    CommitID:
+      type: string
+      pattern: "^[0-9a-f]{40}$"
+    Diagnostics:
+      type: array
+      description: The findings about a Bundle or a definition, as ruralz bundle validate --output json prints them.
+      items:
+        $ref: "#/components/schemas/Diagnostic"
+    Author:
+      type: object
+      description: An author of a change, a Ruralz Console user or, where nothing ties the change to one, who the source names.
+      properties:
+        user:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+        verified:
+          type: boolean
+          description: True when the source proves the authorship.
+    Source:
+      type: object
+      description: The change a Revision or a definition came from.
+      required: [kind, name, ref, time]
+      properties:
+        kind:
+          type: string
+          enum: [git, push, crd]
+        name:
+          type: string
+          description: The repository's URL, the pushing principal, or the namespace, which is empty for the objects that define Environments and Clusters.
+        path:
+          type: string
+          description: The Bundle's directory in the repository.
+        ref:
+          type: string
+          description: The commit ID, or the sha256 digest of a pushed source tree or an object set.
+        subject:
+          type: string
+          description: The commit's title.
+        time:
+          type: string
+          format: date-time
+        authors:
+          type: array
+          items:
+            $ref: "#/components/schemas/Author"
+    SourceFile:
+      description: A file with its content, exactly one of text and base64.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [path, text]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            text:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [path, base64]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            base64:
+              type: string
+              contentEncoding: base64
+    EditedFile:
+      description: A file an edit creates or changes, with its new content as exactly one of text and base64, or one it deletes.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [path, text]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            text:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [path, base64]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            base64:
+              type: string
+              contentEncoding: base64
+        - type: object
+          additionalProperties: false
+          required: [path, delete]
+          properties:
+            path:
+              type: string
+              description: Slash-separated and relative to the Bundle's directory.
+            delete:
+              const: true
+    PushRequest:
+      type: object
+      additionalProperties: false
+      required: [environment, digest, files]
+      properties:
+        environment:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+        files:
+          type: array
+          maxItems: 20000
+          items:
+            $ref: "#/components/schemas/SourceFile"
+    PushedRevision:
+      type: object
+      required: [environment, digest, source, at]
+      properties:
+        environment:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+        source:
+          $ref: "#/components/schemas/Source"
+        at:
+          type: string
+          format: date-time
+        diagnostics:
+          $ref: "#/components/schemas/Diagnostics"
+    ChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [environment, base, files, message]
+      properties:
+        environment:
+          type: string
+        base:
+          description: The commit the edit was made on.
+          $ref: "#/components/schemas/CommitID"
+        files:
+          type: array
+          minItems: 1
+          maxItems: 20000
+          items:
+            $ref: "#/components/schemas/EditedFile"
+        message:
+          type: string
+          minLength: 1
+          description: The commit message, at most 16 KiB.
+    WriteBack:
+      type: object
+      required: [commit, base, url, branch, environment, user, at]
+      properties:
+        commit:
+          $ref: "#/components/schemas/CommitID"
+        base:
+          description: The commit of the tracked branch it was made on.
+          $ref: "#/components/schemas/CommitID"
+        url:
+          type: string
+        branch:
+          type: string
+          description: The branch it was pushed to, ruralz/ENVIRONMENT/ULID.
+        environment:
+          type: string
+        user:
+          type: string
+        at:
+          type: string
+          format: date-time
+    BundleAt:
+      type: object
+      required: [environment, url, branch, directory, tip, commit]
+      properties:
+        environment:
+          type: string
+        url:
+          type: string
+        branch:
+          type: string
+        directory:
+          type: string
+        tip:
+          description: The tracked branch's newest fetched commit.
+          $ref: "#/components/schemas/CommitID"
+        commit:
+          description: The commit the files are of.
+          $ref: "#/components/schemas/CommitID"
+    BundleFiles:
+      allOf:
+        - $ref: "#/components/schemas/BundleAt"
+        - type: object
+          required: [files]
+          properties:
+            files:
+              type: array
+              items:
+                type: object
+                required: [path, bytes]
+                properties:
+                  path:
+                    type: string
+                  bytes:
+                    type: integer
+            truncated:
+              type: boolean
+              description: True when the Bundle's directory holds more than the 20,000 files listed.
+    ValidateRequest:
+      type: object
+      additionalProperties: false
+      required: [environment]
+      properties:
+        environment:
+          type: string
+        base:
+          description: The commit the edit was made on; the tracked branch's newest one by default.
+          $ref: "#/components/schemas/CommitID"
+        files:
+          type: array
+          maxItems: 20000
+          items:
+            $ref: "#/components/schemas/EditedFile"
+        online:
+          type: boolean
+          default: false
+          description: Also fetch and check the Plugins and policy artifacts.
+    CheckedChange:
+      allOf:
+        - $ref: "#/components/schemas/BundleAt"
+        - type: object
+          required: [valid, diagnostics]
+          properties:
+            valid:
+              type: boolean
+              description: True when a Revision would be recorded.
+            digest:
+              description: The digest the edited Bundle renders to, missing when an offline check failed.
+              $ref: "#/components/schemas/Digest"
+            code:
+              type: string
+              description: The first error's code.
+            diagnostics:
+              $ref: "#/components/schemas/Diagnostics"
+            diff:
+              type: object
+              description: The ruralz.diff.v1 diff from the Environment's newest Revision, missing with digest.
+    Sources:
+      type: object
+      required: [git, definitions]
+      properties:
+        git:
+          type: array
+          description: The tracked branches, that of git.url first.
+          items:
+            type: object
+            required: [url, branch, control, bundles]
+            properties:
+              url:
+                type: string
+              branch:
+                type: string
+              control:
+                type: boolean
+                description: True for the branch whose control/ defines the Environments and Clusters.
+              bundles:
+                type: array
+                description: The directories Environments build from.
+                items:
+                  type: object
+                  required: [directory, environments]
+                  properties:
+                    directory:
+                      type: string
+                    environments:
+                      type: array
+                      items:
+                        type: string
+              commit:
+                description: The newest commit, missing before the first fetch.
+                $ref: "#/components/schemas/CommitID"
+              at:
+                type: string
+                format: date-time
+                description: When the commit was found.
+              code:
+                type: string
+                description: RZ-CP-011 while fetches fail.
+              error:
+                type: string
+              since:
+                type: string
+                format: date-time
+                description: When the first of the failures in a row happened.
+        definitions:
+          type: array
+          description: The state of the Environment and Cluster definitions, per kind of source.
+          items:
+            type: object
+            required: [kind, source, at]
+            properties:
+              kind:
+                type: string
+                enum: [git, crd]
+              source:
+                description: The newest change that was read.
+                $ref: "#/components/schemas/Source"
+              at:
+                type: string
+                format: date-time
+              inForce:
+                type: string
+                description: The ref of the newest change that applies whole.
+              promotion:
+                type: string
+                description: The promotion that holds what waits for approval.
+              code:
+                type: string
+                description: The first error's code of a change that applies nothing.
+              diagnostics:
+                $ref: "#/components/schemas/Diagnostics"
+    Duration:
+      type: string
+      description: A length of time as a Bundle writes it, such as 30s or 10m.
+    SchemaLevels:
+      type: object
+      description: The lowest schema level that serves a Revision, by apiVersion.
+      additionalProperties:
+        type: integer
+    ImpactClass:
+      type: string
+      description: What a diff may change, as ruralz bundle diff names it.
+      enum: [ai, metadata, plugin, routing, security, traffic]
+    Impact:
+      type: object
+      description: What a diff changes.
+      required: [impacts, grantsCapability, unknown]
+      properties:
+        impacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImpactClass"
+        grantsCapability:
+          type: boolean
+          description: True when the diff grants a Plugin a Capability.
+        unknown:
+          type: boolean
+          description: True when the diff cannot be told, as one of the two Revisions fails the validation of the running version.
+    Condition:
+      type: object
+      description: A status condition, as the CRDs carry them.
+      required: [type, status, reason]
+      properties:
+        type:
+          type: string
+          enum: [Accepted, ResolvedRefs, Programmed]
+        status:
+          type: string
+          description: Unknown is what nothing can tell, as ResolvedRefs of a change that is not accepted.
+          enum: ["True", "False", Unknown]
+        reason:
+          type: string
+          description: One word, the type itself for a condition that holds.
+        message:
+          type: string
+          description: What does not hold.
+    Approval:
+      type: object
+      required: [user, at]
+      properties:
+        user:
+          type: string
+        at:
+          type: string
+          format: date-time
+    EnvironmentSpec:
+      type: object
+      description: The spec of an Environment.
+      properties:
+        overlay:
+          type: string
+          description: The directory below overlays/; the Environment's name by default.
+        promotion:
+          type: object
+          required: [from]
+          properties:
+            from:
+              type: string
+              description: The Environment where a change completes first.
+            requireApproval:
+              type: boolean
+        variables:
+          type: object
+          additionalProperties:
+            type: string
+    ClusterSpec:
+      type: object
+      description: The spec of a Cluster.
+      required: [environment]
+      properties:
+        environment:
+          type: string
+        region:
+          type: string
+        rollout:
+          $ref: "#/components/schemas/ClusterRollout"
+    RolloutStrategy:
+      type: string
+      enum: [all-at-once, canary]
+    ClusterRollout:
+      type: object
+      description: How Revisions reach a Cluster.
+      properties:
+        strategy:
+          $ref: "#/components/schemas/RolloutStrategy"
+        canary:
+          type: object
+          properties:
+            percent:
+              type: integer
+            bake:
+              $ref: "#/components/schemas/Duration"
+        autoRollback:
+          type: boolean
+        gates:
+          type: array
+          items:
+            type: object
+            required: [name, prometheus, threshold, interval]
+            properties:
+              name:
+                type: string
+              prometheus:
+                type: object
+                required: [query]
+                properties:
+                  query:
+                    type: string
+              threshold:
+                type: object
+                description: Exactly one of max and min.
+                properties:
+                  max:
+                    type: number
+                  min:
+                    type: number
+              interval:
+                $ref: "#/components/schemas/Duration"
+    EnvironmentPage:
+      type: object
+      required: [environments]
+      properties:
+        environments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Environment"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Environment:
+      type: object
+      description: An Environment as it is defined and where its Clusters stand.
+      required: [name, spec, source, at, clusters, mixed, conditions, promotions]
+      properties:
+        name:
+          type: string
+        spec:
+          $ref: "#/components/schemas/EnvironmentSpec"
+        source:
+          description: The change its definition came with.
+          $ref: "#/components/schemas/Source"
+        at:
+          type: string
+          format: date-time
+          description: When the definition took effect.
+        revision:
+          description: The Revision recorded last, missing before the first.
+          $ref: "#/components/schemas/Digest"
+        clusters:
+          type: array
+          description: Its Clusters in the order a promotion takes them.
+          items:
+            type: object
+            required: [name]
+            properties:
+              name:
+                type: string
+              promoted:
+                description: The Revision of the Cluster's last complete Rollout, missing before the first.
+                $ref: "#/components/schemas/Digest"
+        mixed:
+          type: boolean
+          description: True while the promoted Revisions of its Clusters differ.
+        conditions:
+          type: array
+          description: The conditions of its newest change.
+          items:
+            $ref: "#/components/schemas/Condition"
+        promotions:
+          type: array
+          description: The promotions that did not end, and the last one when it stopped, newest first.
+          items:
+            $ref: "#/components/schemas/Promotion"
+    EnvironmentDetail:
+      allOf:
+        - $ref: "#/components/schemas/Environment"
+        - type: object
+          required: [builds]
+          properties:
+            builds:
+              type: array
+              description: The builds of its Bundle, newest first.
+              items:
+                type: object
+                required: [id, source, at, schemaLevels]
+                properties:
+                  id:
+                    type: string
+                  source:
+                    $ref: "#/components/schemas/Source"
+                  at:
+                    type: string
+                    format: date-time
+                  schemaLevels:
+                    $ref: "#/components/schemas/SchemaLevels"
+                  digest:
+                    description: The Revision it recorded, missing for a build that failed.
+                    $ref: "#/components/schemas/Digest"
+                  code:
+                    type: string
+                    description: The first error's code.
+                  retry:
+                    type: boolean
+                    description: True for a failure Ruralz Control tries again.
+                  diagnostics:
+                    description: The findings, on the newest build only.
+                    $ref: "#/components/schemas/Diagnostics"
+    ClusterPage:
+      type: object
+      required: [clusters]
+      properties:
+        clusters:
+          type: array
+          items:
+            $ref: "#/components/schemas/Cluster"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Cluster:
+      type: object
+      description: A Cluster as it is defined and what its Nodes run.
+      required: [name, environment, spec, source, at, strategy, connected, running, conditions]
+      properties:
+        name:
+          type: string
+        environment:
+          type: string
+        spec:
+          $ref: "#/components/schemas/ClusterSpec"
+        source:
+          description: The change its definition came with.
+          $ref: "#/components/schemas/Source"
+        at:
+          type: string
+          format: date-time
+          description: When the definition took effect.
+        strategy:
+          description: The Rollout strategy in effect.
+          $ref: "#/components/schemas/RolloutStrategy"
+        promoted:
+          description: The Revision of its last complete Rollout, missing before the first.
+          $ref: "#/components/schemas/Digest"
+        assigned:
+          description: The Revision its Nodes are assigned, missing for none.
+          $ref: "#/components/schemas/Digest"
+        base:
+          description: What the Nodes whose batch waits stay assigned while a Rollout is under way.
+          $ref: "#/components/schemas/Digest"
+        nodeCount:
+          type: integer
+          description: The published Node count, missing while Ruralz Control withholds it.
+        connected:
+          type: integer
+          description: How many Nodes hold a Control Stream.
+        running:
+          type: array
+          description: How many of the connected Nodes run each Revision, the most first.
+          items:
+            type: object
+            required: [nodes]
+            properties:
+              digest:
+                description: Missing for Nodes that run none.
+                $ref: "#/components/schemas/Digest"
+              nodes:
+                type: integer
+        conditions:
+          type: array
+          description: The conditions of its Environment's newest change, Programmed as of this Cluster alone.
+          items:
+            $ref: "#/components/schemas/Condition"
+        rollout:
+          description: The Rollout under way.
+          $ref: "#/components/schemas/Rollout"
+    ClusterDetail:
+      allOf:
+        - $ref: "#/components/schemas/Cluster"
+        - type: object
+          required: [targets]
+          properties:
+            targets:
+              type: array
+              description: The Revisions that were complete in the Cluster last, newest first, to which a Rollout may return it.
+              items:
+                type: object
+                required: [digest, rollout, at, source, tombstoned]
+                properties:
+                  digest:
+                    $ref: "#/components/schemas/Digest"
+                  rollout:
+                    type: string
+                    description: The Rollout that completed it last.
+                  at:
+                    type: string
+                    format: date-time
+                  source:
+                    $ref: "#/components/schemas/Source"
+                  tombstoned:
+                    type: boolean
+                    description: True for a Revision that holds a revoked API key's hash, to which nothing returns.
+    RevisionPage:
+      type: object
+      required: [revisions]
+      properties:
+        revisions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Revision"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Revision:
+      type: object
+      description: A Revision as an Environment recorded it.
+      required: [environment, digest, id, recordedAt, source, bytes, schemaLevels, impacts, grantsCapability, artifacts, signatures, inUse, tombstoned, conditions]
+      properties:
+        environment:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+        id:
+          type: string
+          pattern: "^rev-[0-9a-f]{12}$"
+          description: The short name, rev- and the digest's first 12 hexadecimal digits.
+        recordedAt:
+          type: string
+          format: date-time
+        source:
+          $ref: "#/components/schemas/Source"
+        signingKeyId:
+          description: The online key that signed it, missing until Ruralz Control has.
+          $ref: "#/components/schemas/Fingerprint"
+        bytes:
+          type: integer
+          description: The length of its content.
+        schemaLevels:
+          $ref: "#/components/schemas/SchemaLevels"
+        impacts:
+          type: array
+          description: What its diff from the Environment's Revision before it may change.
+          items:
+            $ref: "#/components/schemas/ImpactClass"
+        grantsCapability:
+          type: boolean
+          description: True when that diff grants a Plugin a Capability.
+        artifacts:
+          type: array
+          description: The Plugin and policy artifacts it names, by digest.
+          items:
+            type: string
+        signatures:
+          type: array
+          description: Who signed those artifacts, as the online check found.
+          items:
+            type: object
+            required: [artifact]
+            properties:
+              artifact:
+                type: string
+              signers:
+                type: array
+                description: The issuer and subject of a keyless signature, or key and the key's fingerprint.
+                items:
+                  type: string
+              unverified:
+                type: string
+                description: Why no signature verified, which the mode warn lets pass.
+        inUse:
+          type: boolean
+          description: True while a Cluster's assignment or promotion names it.
+        tombstoned:
+          type: boolean
+          description: True for a Revision that holds a revoked API key's hash, to which nothing returns.
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+    RevisionDetail:
+      allOf:
+        - $ref: "#/components/schemas/Revision"
+        - type: object
+          required: [environments]
+          properties:
+            environments:
+              type: array
+              description: The Environments that recorded it, among those the caller's roles cover.
+              items:
+                type: string
+    ResourcePage:
+      type: object
+      required: [resources]
+      properties:
+        resources:
+          type: array
+          items:
+            $ref: "#/components/schemas/Resource"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Resource:
+      type: object
+      description: A Bundle resource in a Revision.
+      required: [resource, conditions]
+      properties:
+        resource:
+          type: object
+          description: The resource in its canonical form, with apiVersion, kind, metadata and spec.
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+    PromotionPage:
+      type: object
+      required: [promotions]
+      properties:
+        promotions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Promotion"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    PromotionState:
+      type: string
+      description: "awaiting-approval, queued and running lead to complete; stopped is one whose Rollout failed or went back, which a retry runs again; rejected and replaced end one that did not start."
+      enum: [awaiting-approval, queued, running, complete, stopped, rejected, replaced]
+    Promotion:
+      type: object
+      description: A Revision on its way through an Environment's Clusters, or definition changes that wait for an approval.
+      required: [id, kind, source, state, needs, approvals, at, updatedAt]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [revision, definitions]
+        environment:
+          type: string
+          description: Where a Revision is promoted.
+        digest:
+          description: The Revision.
+          $ref: "#/components/schemas/Digest"
+        changes:
+          type: array
+          description: The definitions that change.
+          items:
+            type: object
+            required: [kind, name, relaxes]
+            properties:
+              kind:
+                type: string
+                enum: [Environment, Cluster]
+              name:
+                type: string
+              environment:
+                description: The new spec of an Environment.
+                $ref: "#/components/schemas/EnvironmentSpec"
+              cluster:
+                description: The new spec of a Cluster.
+                $ref: "#/components/schemas/ClusterSpec"
+              deleted:
+                type: boolean
+              relaxes:
+                type: array
+                description: The gates that the change relaxes, by field, an external gate with its name as in spec.rollout.gates[errors].
+                items:
+                  type: string
+        source:
+          $ref: "#/components/schemas/Source"
+        state:
+          $ref: "#/components/schemas/PromotionState"
+        reason:
+          type: string
+          description: Why it is not complete.
+        needs:
+          type: integer
+          description: How many distinct approvers it needs, 0 for none.
+        approvals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Approval"
+        requestedBy:
+          type: string
+          description: The operator who retried it last, who may not approve it.
+        at:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          description: When its first Rollout started.
+    PromotionDetail:
+      allOf:
+        - $ref: "#/components/schemas/Promotion"
+        - type: object
+          properties:
+            impact:
+              type: array
+              description: What the Revision changes in each Cluster, while the promotion awaits an approval.
+              items:
+                allOf:
+                  - type: object
+                    required: [cluster]
+                    properties:
+                      cluster:
+                        type: string
+                      from:
+                        description: The Revision it replaces, missing for the Cluster's first.
+                        $ref: "#/components/schemas/Digest"
+                  - $ref: "#/components/schemas/Impact"
+    PromotionApproval:
+      type: object
+      additionalProperties: false
+      properties:
+        digest:
+          description: The Revision the approver was shown; missing for definitions, which deliver none.
+          $ref: "#/components/schemas/Digest"
+    PromotionRejection:
+      type: object
+      additionalProperties: false
+      properties:
+        digest:
+          description: The Revision the approver was shown; missing for definitions, which deliver none.
+          $ref: "#/components/schemas/Digest"
+        reason:
+          type: string
+    RolloutPage:
+      type: object
+      required: [rollouts]
+      properties:
+        rollouts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Rollout"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    RolloutState:
+      type: string
+      enum: [pending, canary, progressing, paused, complete, rolled-back, failed]
+    Rollout:
+      type: object
+      description: The delivery of a Revision to a Cluster's Nodes.
+      required: [id, cluster, environment, digest, source, state, strategy, at, updatedAt, nodes, batches, dispatched]
+      properties:
+        id:
+          type: string
+        cluster:
+          type: string
+        environment:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+        previous:
+          description: What a rollback delivers again, missing for the Cluster's first Rollout.
+          $ref: "#/components/schemas/Digest"
+        promotion:
+          type: string
+          description: The promotion it belongs to.
+        startedBy:
+          type: string
+          description: The operator who started it as a revert.
+        source:
+          $ref: "#/components/schemas/Source"
+        state:
+          $ref: "#/components/schemas/RolloutState"
+        strategy:
+          description: The strategy it follows, all-at-once for the first one of a Cluster.
+          $ref: "#/components/schemas/RolloutStrategy"
+        at:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          description: When its first batch was dispatched.
+        nodes:
+          type: integer
+          description: How many Nodes its plan has, 0 before it has one.
+        batches:
+          type: integer
+          description: How many batches its plan has, 0 before it has one.
+        dispatched:
+          type: integer
+          description: How many batches receive the Revision.
+        pausedFrom:
+          description: The state a paused Rollout returns to.
+          $ref: "#/components/schemas/RolloutState"
+        pausedBy:
+          type: string
+          description: The operator who paused it, missing when Ruralz Control did.
+        short:
+          type: boolean
+          description: True for a pause because too few of the Cluster's Nodes are connected, which ends once enough of them returned.
+        anyMembers:
+          type: boolean
+          description: True once an operator resumed it with fewer Nodes connected than it waits for.
+        code:
+          type: string
+          description: The code of what paused, reverted or failed it.
+        reason:
+          type: string
+        revert:
+          type: object
+          description: The return to the previous Revision, under way or done; the state stays until it ends in rolled-back or failed.
+          required: [at]
+          properties:
+            at:
+              type: string
+              format: date-time
+            by:
+              type: string
+              description: The operator who asked for it, missing when a gate did.
+            seq:
+              type: integer
+              description: The assignment sequence that delivers the previous Revision, missing before.
+            deliveredAt:
+              type: string
+              format: date-time
+        held:
+          type: object
+          description: The approval that a revert waits for, or got.
+          required: [reasons, needs]
+          properties:
+            reasons:
+              type: array
+              items:
+                type: string
+                enum: [older-target, security-impact, capability-grant, unknown-impact]
+            needs:
+              type: integer
+              description: How many distinct approvers release it.
+            approvals:
+              type: array
+              items:
+                $ref: "#/components/schemas/Approval"
+    RolloutDetail:
+      allOf:
+        - $ref: "#/components/schemas/Rollout"
+        - type: object
+          required: [baseline, plan, gates, outstanding, outstandingCount]
+          properties:
+            spec:
+              description: The Cluster's spec.rollout as the Rollout follows it, missing for the defaults.
+              $ref: "#/components/schemas/ClusterRollout"
+            baseline:
+              type: object
+              description: The 5xx rate that its gates compare with.
+              required: [requests, serverErrors]
+              properties:
+                requests:
+                  type: integer
+                serverErrors:
+                  type: integer
+                from:
+                  type: string
+                  description: The Nodes on the previous Revision, or the Cluster's minutes before the Rollout.
+                  enum: [previous-revision, recent]
+            plan:
+              type: array
+              description: The batches, in order.
+              items:
+                type: object
+                required: [nodes, dispatched, acked, waiting, lagging, requests, serverErrors, rejections]
+                properties:
+                  nodes:
+                    type: integer
+                  dispatched:
+                    type: boolean
+                  acked:
+                    type: integer
+                  waiting:
+                    type: integer
+                  lagging:
+                    type: integer
+                  requests:
+                    type: integer
+                    description: What its Nodes served with the Revision.
+                  serverErrors:
+                    type: integer
+                  rejections:
+                    type: integer
+                  gateEndsAt:
+                    type: string
+                    format: date-time
+                    description: When its gate window ends, missing while none is open.
+            gates:
+              type: array
+              description: What its gates decided, in order.
+              items:
+                type: object
+                required: [batch, outcome, at, requests, serverErrors, rejections]
+                properties:
+                  batch:
+                    type: integer
+                    description: The batch, counted from 0.
+                  outcome:
+                    type: string
+                    enum: [passed, thin, failed, no-value, waived]
+                  reason:
+                    type: string
+                  at:
+                    type: string
+                    format: date-time
+                  requests:
+                    type: integer
+                  serverErrors:
+                    type: integer
+                  rejections:
+                    type: integer
+                  external:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/GateValue"
+            waitsFor:
+              type: object
+              description: What holds an active Rollout, missing when nothing does.
+              required: [external]
+              properties:
+                code:
+                  type: string
+                reason:
+                  type: string
+                external:
+                  type: array
+                  description: The last values of its external gates in the open gate window.
+                  items:
+                    $ref: "#/components/schemas/GateValue"
+            impact:
+              description: What a held revert changes.
+              $ref: "#/components/schemas/Impact"
+            outstanding:
+              type: array
+              description: The Nodes that refused the Revision, lag, are quarantined or did not answer, in that order, at most 1,000.
+              items:
+                type: object
+                required: [nodeId, batch, state, connected, ready]
+                properties:
+                  nodeId:
+                    type: string
+                  batch:
+                    type: integer
+                    description: The batch, counted from 0.
+                  late:
+                    type: boolean
+                    description: True for a Node outside the plan, which receives the Revision with the last batch.
+                  state:
+                    type: string
+                    enum: [queued, waiting, ack, nack, lagging, quarantined, absent, returned]
+                  lagging:
+                    type: boolean
+                    description: True when it counts toward its batch's lagging threshold.
+                  quarantine:
+                    type: string
+                    enum: [lagging, nack, unreverted, laggard, tampering, operator]
+                  code:
+                    type: string
+                    description: The code of its refusal.
+                  detail:
+                    type: string
+                  at:
+                    type: string
+                    format: date-time
+                  connected:
+                    type: boolean
+                  ready:
+                    type: boolean
+                  activeDigest:
+                    description: The Revision it runs, missing for none.
+                    $ref: "#/components/schemas/Digest"
+            outstandingCount:
+              type: integer
+              description: How many such Nodes there are.
+    GateValue:
+      type: object
+      description: A value of an external gate.
+      required: [name, holds]
+      properties:
+        name:
+          type: string
+        value:
+          type: string
+          description: The value as Prometheus writes it.
+        holds:
+          type: boolean
+          description: True when it met the gate's threshold.
+        error:
+          type: string
+          description: Why the last query returned no value.
+        at:
+          type: string
+          format: date-time
+    RolloutRequest:
+      type: object
+      additionalProperties: false
+      required: [cluster, digest]
+      properties:
+        cluster:
+          type: string
+        digest:
+          $ref: "#/components/schemas/Digest"
+    RolloutApproval:
+      type: object
+      additionalProperties: false
+      required: [digest]
+      properties:
+        digest:
+          description: The Revision the approver was shown.
+          $ref: "#/components/schemas/Digest"
+    RolloutRejection:
+      type: object
+      additionalProperties: false
+      required: [digest]
+      properties:
+        digest:
+          description: The Revision the operator was shown.
+          $ref: "#/components/schemas/Digest"
+        reason:
+          type: string
+    DriftPage:
+      type: object
+      required: [drift]
+      properties:
+        drift:
+          type: array
+          items:
+            $ref: "#/components/schemas/Drift"
+        next:
+          type: string
+          description: The cursor of the next page, missing on the last one.
+    Drift:
+      type: object
+      required: [kind, severity, detail]
+      properties:
+        kind:
+          type: string
+          enum: [laggard, lkg, tampering, git-divergence, failed-build, schema-skew, version-skew, process-configuration]
+        severity:
+          type: string
+          enum: [warning, critical]
+        cluster:
+          type: string
+        environment:
+          type: string
+        nodeId:
+          type: string
+        serverId:
+          type: string
+          description: The replica that applies another process configuration than the leader.
+        since:
+          type: string
+          format: date-time
+          description: When it began, as far as the leader knows.
+        digest:
+          type: string
+          description: What runs, a Revision or a process configuration file.
+        expected:
+          type: string
+          description: What should.
+        code:
+          type: string
+        detail:
+          type: string
+        quarantined:
+          type: boolean
+          description: True for a Node that receives no assignment for it.
+    DriftRequest:
+      type: object
+      additionalProperties: false
+      required: [nodeId, action]
+      properties:
+        nodeId:
+          type: string
+        action:
+          type: string
+          enum: [redeliver, quarantine]
+        reason:
+          type: string
+          description: Why the Node is quarantined.

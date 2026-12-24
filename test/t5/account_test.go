@@ -10,10 +10,11 @@ import (
 	"testing"
 )
 
-// TestCheckSystemUser checks the system user rule TestSysusersEntry
-// applies: user and group ruralz, system IDs, the group as the user's
-// primary group, home /var/lib/ruralz and no login shell.
+// TestCheckSystemUser checks the system user rule TestSysusersEntries
+// applies: the unit's user and group, system IDs, the group as the user's
+// primary group, the data directory as home and no login shell.
 func TestCheckSystemUser(t *testing.T) {
+	node := services()[0]
 	const group = "root:x:0:\nruralz:x:999:\n"
 	for _, tc := range []struct {
 		name, passwd, group string
@@ -29,10 +30,11 @@ func TestCheckSystemUser(t *testing.T) {
 		{"other primary group", "ruralz:x:999:998::/var/lib/ruralz:/usr/sbin/nologin\n", group, "primary GID"},
 		{"other home", "ruralz:x:999:999::/home/ruralz:/usr/sbin/nologin\n", group, "home"},
 		{"login shell", "ruralz:x:999:999::/var/lib/ruralz:/bin/bash\n", group, "login shell"},
+		{"user of the other unit", "ruralz-control:x:999:999::/var/lib/ruralz:/usr/sbin/nologin\n", group, "no passwd entry"},
 		{"commented user", "#ruralz:x:999:999::/var/lib/ruralz:/usr/sbin/nologin\n", group, "no passwd entry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := checkSystemUser([]byte(tc.passwd), []byte(tc.group), 999, 999)
+			got := checkSystemUser(node, []byte(tc.passwd), []byte(tc.group), 999, 999)
 			switch {
 			case tc.want == "" && len(got) > 0:
 				t.Errorf("checkSystemUser() = %q, want no problem", got)

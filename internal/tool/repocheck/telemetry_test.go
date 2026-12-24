@@ -4,6 +4,7 @@
 package main
 
 import (
+	"fmt"
 	"go/parser"
 	"go/token"
 	"os"
@@ -225,7 +226,7 @@ func TestCodeGateSeveralTypes(t *testing.T) {
 	if len(cv.families) != len(names) {
 		t.Fatalf("catalog families = %v, want %v", cv.families, names)
 	}
-	got := codeGate(obs, cv)
+	got := codeGate(obs, cv, 2)
 	n := 0
 	for _, f := range got {
 		if strings.Contains(f.msg, "names several types") {
@@ -234,6 +235,49 @@ func TestCodeGateSeveralTypes(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("findings = %v, want one naming several types", got)
+	}
+}
+
+// TestCodeGateControlFamilies checks Ruralz Control's catalog families
+// against the Control plane observability table: one listed under the
+// Gateway's table, one of another type and one missing are findings.
+func TestCodeGateControlFamilies(t *testing.T) {
+	row := func(line int, heading, typ, unit, labels string, names ...string) map[string]obsMetric {
+		out := map[string]obsMetric{}
+		for i, n := range names {
+			out[n] = obsMetric{line: line, heading: heading, index: i, names: names, typ: typ, unit: unit, labels: labels}
+		}
+		return out
+	}
+	obs := obsCatalog{metrics: map[string]obsMetric{}}
+	for _, m := range []map[string]obsMetric{
+		row(3, controlMetricsHeading, "Gauge", "info", "none", catalog.ControlLeaderInfo),
+		row(4, gatewayMetricsHeading, "Gauge", "seconds", "none", catalog.ControlLeaderContactAgeSeconds),
+		row(5, controlMetricsHeading, "Gauge", "reloads", "`result`", catalog.ControlConfigReloadsTotal),
+		row(6, controlMetricsHeading, "Gauge", "info", "`digest`", catalog.ControlConfigInfo),
+	} {
+		for k, v := range m {
+			obs.metrics[k] = v
+		}
+	}
+	covered := []string{catalog.ControlLeaderInfo, catalog.ControlLeaderContactAgeSeconds, catalog.ControlRaftCommitDurationSeconds, catalog.ControlConfigReloadsTotal, catalog.ControlConfigInfo}
+	var cv catalogView
+	for _, f := range linkedCatalog().controlFamilies {
+		if slices.Contains(covered, f.Name) {
+			cv.controlFamilies = append(cv.controlFamilies, f)
+		}
+	}
+	var got []string
+	for _, f := range codeGate(obs, cv, 2) {
+		got = append(got, fmt.Sprintf("%d: %s", f.line, f.msg))
+	}
+	want := []string{
+		`4: catalog family ruralz_control_leader_contact_age_seconds is listed under "Ruralz Gateway metrics", not in the "Control plane observability" table`,
+		"0: catalog family ruralz_control_raft_commit_duration_seconds is missing from the metrics catalog tables",
+		`5: ruralz_control_config_reloads_total is a counter in the catalog, "gauge" here`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("codeGate = %q, want %q", got, want)
 	}
 }
 
@@ -304,25 +348,27 @@ func TestDocGate(t *testing.T) {
 }
 
 // TestDocGateTempDoc is the negative fixture against the real Observability
-// document: a new architecture document naming ruralz_bogus_total fails the
-// doc gate, and nothing else does.
+// document and roadmap, whose first milestone section is the milestone in
+// progress the code gate reads: a new architecture document naming
+// ruralz_bogus_total fails the doc gate, and nothing else does.
 func TestDocGateTempDoc(t *testing.T) {
-	obs, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(obsDoc)))
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
-	dir := filepath.Join(root, filepath.FromSlash(archDir))
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string][]byte{
-		"10-observability.md": obs,
-		"99-temp.md":          []byte("# Temp\n\nIt exports `ruralz_bogus_total`.\n"),
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+	for _, rel := range []string{obsDoc, roadmapDoc} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(rel)))
+		if err != nil {
 			t.Fatal(err)
 		}
+		dst := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil { //nolint:gosec // G703: rel is one of two constant repository paths, under the test's temporary directory.
+			t.Fatal(err)
+		}
+	}
+	temp := filepath.Join(root, filepath.FromSlash(archDir), "99-temp.md")
+	if err := os.WriteFile(temp, []byte("# Temp\n\nIt exports `ruralz_bogus_total`.\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	r, err := loadRepo(root)
 	if err != nil {
@@ -361,5 +407,35 @@ func TestObservabilityDocStructure(t *testing.T) {
 	_, findings = parseObsCatalog([]string{"no tables"})
 	if len(findings) != 2 {
 		t.Errorf("empty document: %v", findings)
+	}
+}
+
+// TestCodeGateMilestoneInProgress: a registered degraded reason may carry
+// the tag of the milestone in progress, which stays until that milestone
+// exits, but not the tag of a later milestone.
+func TestCodeGateMilestoneInProgress(t *testing.T) {
+	obs := obsCatalog{reasons: map[string]obsReason{
+		"current_reason": {line: 3, row: "| `current_reason` | Planned (M2) |"},
+		"later_reason":   {line: 4, row: "| `later_reason` | Planned (M3) |"},
+		"mixed_reason":   {line: 5, row: "| `mixed_reason` | Planned (M2); relay Planned (M4) |"},
+		"shipped_reason": {line: 6, row: "| `shipped_reason` | |"},
+	}}
+	cv := catalogView{reasons: []string{"current_reason", "later_reason", "mixed_reason", "shipped_reason"}}
+	var got []string
+	for _, f := range codeGate(obs, cv, 2) {
+		got = append(got, fmt.Sprintf("%d: %s", f.line, f.msg))
+	}
+	want := []string{
+		"4: degraded reason later_reason is registered in the catalog but tagged Planned (M3) here, while M2 is in progress",
+		"5: degraded reason mixed_reason is registered in the catalog but tagged Planned (M4) here, while M2 is in progress",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("codeGate = %q, want %q", got, want)
+	}
+	if got := milestoneInProgress("# Roadmap\n\n## M2 WASM and Control\n\n## M3 AI\n"); got != 2 {
+		t.Errorf("milestoneInProgress = %d, want 2", got)
+	}
+	if got := milestoneInProgress("# Roadmap\n"); got != 0 {
+		t.Errorf("milestoneInProgress of a roadmap without milestones = %d, want 0", got)
 	}
 }

@@ -104,7 +104,8 @@ type Result struct {
 	// Filter names the error.type by returning or wrapping an error with an
 	// `ErrorType() string` method (found with errors.As). Its value is one
 	// of cel_error, invalid_value, null_body, path_error, output_cap,
-	// result_type or internal, or the executor's own state_store,
+	// result_type, rego_error, cedar_error, deadline, input or internal,
+	// or the executor's own state_store,
 	// buffer_budget, too_large or invalid_result. Any other value is
 	// recorded as internal, so the attribute never carries request data.
 	// Without such an error the executor maps *expr.EvalError to cel_error,
@@ -558,6 +559,14 @@ type Exchange interface {
 	// pointer to state it pools itself (no allocation) and releases it in
 	// Finish. On a leg view the slot is private to that leg.
 	PolicyState() *any
+	// SharedState returns the request-wide slot of the Policy being run,
+	// which the client view and every leg view of the request share: an
+	// Upstream-scope Plugin's per-request state, so later attempts and
+	// composition steps replay its State Store result. Legs of an aggregate
+	// composition run concurrently, so a Filter holds its lock while it
+	// uses the value. It holds nil at the request's first use and is
+	// dropped when the request ends; never nil.
+	SharedState() *SharedSlot
 	// Stripe returns the request's metric stripe for emit handles.
 	Stripe() emit.Stripe
 	// RouteMetrics returns the matched Route's handles (the Response Cache
@@ -565,11 +574,48 @@ type Exchange interface {
 	RouteMetrics() *emit.RouteMetrics
 }
 
+// SharedSlot is one Policy's request-wide state (Exchange.SharedState).
+// Lock guards the value Value points to.
+type SharedSlot struct {
+	mu sync.Mutex
+	v  any
+}
+
+// Lock locks the slot.
+func (s *SharedSlot) Lock() { s.mu.Lock() }
+
+// Unlock unlocks the slot.
+func (s *SharedSlot) Unlock() { s.mu.Unlock() }
+
+// Value returns the slot's value, valid under the lock.
+func (s *SharedSlot) Value() *any { return &s.v }
+
 // Filter is a compiled Policy at one attachment environment. Handle is
 // called for each Phase the Policy subscribes to, on the request
 // goroutine (or a composition step goroutine); it must not retain x.
 type Filter interface {
 	Handle(ctx context.Context, p phase.Phase, x Exchange) Result
+}
+
+// Signer is implemented by request-signing Filters (foundation pack
+// section 8.12 rule 6; docs/architecture/03-data-plane.md "Upstream
+// layer"): such a Filter records its signing parameters in
+// onUpstreamRequest, and the Node calls Sign at the transport-time signing
+// hook of every attempt, after the attempt's last onUpstreamRequest Filter
+// or Plugin, as the last step before the request is sent. x is the
+// attempt's leg view: Leg().Request is the outgoing request as it will be
+// sent, which Sign signs in place, so every header and body transform of
+// the attempt is covered and nothing changes the request once it is
+// signed. The executor calls Sign, entered for the Policy and onUpstreamRequest
+// like Handle, only for a Policy that runs on the leg (its spec.when let it
+// run, it did not fail open) and only when the attempt reached the hook: a
+// short-circuit or closed failure of the attempt's onUpstreamRequest ends
+// the leg first. Sign returns Continue, or CannotDecide with its code,
+// which the Policy's failureMode answers as a failure in onUpstreamRequest;
+// any other outcome is the executor's invalid result.
+type Signer interface {
+	Filter
+	Sign(ctx context.Context, x Exchange) Result
 }
 
 // Finisher is implemented by Filters that act once the request is over:
@@ -645,9 +691,9 @@ type Consumptive interface {
 type Closer interface{ Close() error }
 
 // Component is a Node-wide part of a Policy type that outlives snapshots:
-// the JWKS manager, the auth.basic throttle, the rate-limit key table, the
-// quota denial cache, the Response Cache revalidation workers, the
-// upstream token registry.
+// the JWKS manager, the auth.basic throttle, the GeoIP database, the
+// rate-limit key table, the quota denial cache, the Response Cache
+// revalidation workers, the upstream token registry.
 // internal/filter/builtin constructs each once per process and hands it to
 // the Factories that use it; the ruralzd supervisor runs every Component
 // on one goroutine it owns before the first activation and cancels it at
@@ -723,6 +769,11 @@ type BuildEnv struct {
 	// Previous is the Filter built for the same Policy identity and
 	// canonical config in the previous snapshot, for carry-over; nil if none.
 	Previous Filter
+	// Engine is the compiled engine of an authz.opa or authz.cedar
+	// Policy: from its inline policies at stage J, or from its policy
+	// artifact, fetched and verified at the activation; nil for other
+	// types.
+	Engine *hub.CompiledEngine
 }
 
 // Factory builds Filters for one Policy type. An error carries an RZ-CFG

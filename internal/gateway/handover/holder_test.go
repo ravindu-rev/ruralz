@@ -242,6 +242,35 @@ func TestHolderAcceptsWithItsWatchdog(t *testing.T) {
 	}
 }
 
+// TestHolderAcceptsWithItsNodeCount checks the published Node count on
+// accepted, read when the holder accepts: the count and its stale flag, and
+// no nodeCount member without a count or in file mode.
+func TestHolderAcceptsWithItsNodeCount(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		count func() *NodeCount
+		want  string
+	}{
+		{"a count", func() *NodeCount { return &NodeCount{Count: 40} }, `"nodeCount":{"count":40}`},
+		{"a stale count", func() *NodeCount { return &NodeCount{Count: 7, Stale: true} }, `"nodeCount":{"count":7,"stale":true}`},
+		{"no count yet", func() *NodeCount { return nil }, ""},
+		{"file mode", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newHolderRig(t, func(_ *holderRig, c *HolderConfig) { c.NodeCount = tt.count })
+			w := r.dial()
+			w.send(readyFor(digestA))
+			line := w.readLine()
+			if m, err := decode([]byte(line)); err != nil || m.Type != TypeAccepted {
+				t.Fatalf("accepted %s: %+v, %v", line, m, err)
+			}
+			if tt.want == "" && strings.Contains(line, "nodeCount") || !strings.Contains(line, tt.want) {
+				t.Errorf("accepted %s, want nodeCount as %q", line, tt.want)
+			}
+		})
+	}
+}
+
 // TestHolderReportsUsageEverySecond checks usage after accepted: one
 // report each UsageInterval with the holder's usage.
 func TestHolderReportsUsageEverySecond(t *testing.T) {
@@ -252,6 +281,83 @@ func TestHolderReportsUsageEverySecond(t *testing.T) {
 		r.clk.Advance(UsageInterval)
 		if m := w.expect(TypeUsage); m.Usage != holderUsage {
 			t.Fatalf("usage %+v, want %+v", m.Usage, holderUsage)
+		}
+	}
+}
+
+// pluginRig is a holder rig whose Plugin host holds 100 bytes.
+func pluginRig(t *testing.T) (*holderRig, *fakePlugins) {
+	t.Helper()
+	plugins := &fakePlugins{held: 100}
+	r := newHolderRig(t, func(r *holderRig, c *HolderConfig) {
+		plugins.ev = r.ev
+		c.Plugins, c.Meter.PluginMemory = plugins, plugins.Reserved
+	})
+	return r, plugins
+}
+
+// TestHolderGivesBackPluginMemory checks that the holder gives back idle
+// Plugin instances right before each usage it reports, accepted's included,
+// so the new process gets their memory at once; and that from the steering
+// on, through the linger and the Drain, it gives back what the connections
+// that moved leave idle.
+func TestHolderGivesBackPluginMemory(t *testing.T) {
+	r, _ := pluginRig(t)
+	w := r.dial()
+	w.send(readyFor(digestA))
+	if got := w.expect(TypeAccepted).PluginMemoryBytes; got != 99 {
+		t.Fatalf("accepted with pluginMemoryBytes %d, want 99 after one trim", got)
+	}
+	// report returns the next usage's Plugin memory, with armed timers
+	// waiting before it is due.
+	report := func(armed int) int64 {
+		waitArmed(t, r.clk, armed)
+		r.clk.Advance(UsageInterval)
+		return w.expect(TypeUsage).PluginMemoryBytes
+	}
+	if got := report(2); got != 98 { // the report and the listening bound
+		t.Errorf("usage before listening with pluginMemoryBytes %d, want 98", got)
+	}
+	w.send(bareWire{Type: TypeListening})
+	waitFor(t, "the steering", func() bool { return r.ev.count("admin:keepalives off") == 1 })
+	for i, want := range []int64{88, 78, 68} {
+		if got := report(2); got != want { // the report and the linger
+			t.Errorf("usage %d s into the linger with pluginMemoryBytes %d, want %d", i+1, got, want)
+		}
+	}
+	waitFor(t, "the handover's Drain", func() bool { return r.ev.count("drain:handover") == 1 })
+	if got := report(1); got != 58 {
+		t.Errorf("usage of the draining holder with pluginMemoryBytes %d, want 58", got)
+	}
+}
+
+// TestHolderKeepsPluginMemoryAfterAnAbort checks that a holder whose new
+// process is lost during the linger, and which serves on, gives back no more
+// Plugin memory, and that the next new process meets a holder that takes
+// every connection again.
+func TestHolderKeepsPluginMemoryAfterAnAbort(t *testing.T) {
+	r, plugins := pluginRig(t)
+	for i, want := range []int64{99, 88} {
+		w := r.dial()
+		w.send(readyFor(digestA))
+		if got := w.expect(TypeAccepted).PluginMemoryBytes; got != want {
+			t.Fatalf("handover %d accepted with pluginMemoryBytes %d, want %d", i+1, got, want)
+		}
+		w.send(bareWire{Type: TypeListening})
+		waitFor(t, "the steering", func() bool { return r.ev.count("admin:keepalives off") == i+1 })
+		waitArmed(t, r.clk, 2) // the next report and the linger
+		r.clk.Advance(UsageInterval)
+		w.expect(TypeUsage)
+		_ = w.c.Close()
+		waitFor(t, "the session's end", func() bool {
+			r.h.mu.Lock()
+			defer r.h.mu.Unlock()
+			return r.h.session == nil
+		})
+		held := plugins.Reserved()
+		r.clk.Advance(Linger)
+		if got := plugins.Reserved(); got != held {
+			t.Errorf("the holder gave back %d bytes once it served on", held-got)
 		}
 	}
 }

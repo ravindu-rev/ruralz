@@ -140,6 +140,7 @@ ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="jwt-default"} co
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="quota-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onLog",policy="quota-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="ratelimit-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="tenant-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 # ruralz_filter_short_circuits_total counter {responses} monotonic=true cumulative=true
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="_overflow",status_class="1xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="_overflow",status_class="2xx"} 0 start=0s
@@ -181,6 +182,11 @@ ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="ratelimit-de
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="ratelimit-default",status_class="3xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="ratelimit-default",status_class="4xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="ratelimit-default",status_class="5xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="tenant-default",status_class="1xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="tenant-default",status_class="2xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="tenant-default",status_class="3xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="tenant-default",status_class="4xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="tenant-default",status_class="5xx"} 0 start=0s
 # ruralz_filter_failures_total counter {failures} monotonic=true cumulative=true
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="_overflow"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="_overflow"} 0 start=0s
@@ -210,6 +216,8 @@ ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="quota-
 ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="quota-default"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="ratelimit-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="ratelimit-default"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="tenant-default"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="tenant-default"} 0 start=0s
 # ruralz_auth_decisions_total counter {decisions} monotonic=true cumulative=true
 ruralz_auth_decisions_total{code="",policy="_overflow",result="allow"} 0 start=0s
 ruralz_auth_decisions_total{code="",policy="jwt-default",result="allow"} 1 start=0s
@@ -420,6 +428,12 @@ ruralz_state_call_duration_seconds{op="cache_invalidate",zone="unknown"} count=0
 ruralz_state_call_duration_seconds{op="refund",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_state_call_duration_seconds{op="refund",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_state_call_duration_seconds{op="refund",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="plugin_get",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="plugin_get",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="plugin_get",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="plugin_incr",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="plugin_incr",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="plugin_incr",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 # ruralz_state_calls_total counter {calls} monotonic=true cumulative=true
 ruralz_state_calls_total{op="gcra",result="ok"} 1 start=0s
 ruralz_state_calls_total{op="gcra",result="error"} 0 start=0s
@@ -453,6 +467,14 @@ ruralz_state_calls_total{op="refund",result="ok"} 0 start=0s
 ruralz_state_calls_total{op="refund",result="error"} 0 start=0s
 ruralz_state_calls_total{op="refund",result="timeout"} 0 start=0s
 ruralz_state_calls_total{op="refund",result="skipped"} 0 start=0s
+ruralz_state_calls_total{op="plugin_get",result="ok"} 0 start=0s
+ruralz_state_calls_total{op="plugin_get",result="error"} 0 start=0s
+ruralz_state_calls_total{op="plugin_get",result="timeout"} 0 start=0s
+ruralz_state_calls_total{op="plugin_get",result="skipped"} 0 start=0s
+ruralz_state_calls_total{op="plugin_incr",result="ok"} 0 start=0s
+ruralz_state_calls_total{op="plugin_incr",result="error"} 0 start=0s
+ruralz_state_calls_total{op="plugin_incr",result="timeout"} 0 start=0s
+ruralz_state_calls_total{op="plugin_incr",result="skipped"} 0 start=0s
 # ruralz_state_ops_total counter {operations} monotonic=true cumulative=true
 ruralz_state_ops_total{kind="gcra"} 0 start=0s
 ruralz_state_ops_total{kind="quota"} 0 start=0s
@@ -462,14 +484,62 @@ ruralz_state_ops_total{kind="pipeline"} 0 start=0s
 ruralz_state_ops_total{kind="cache_set"} 0 start=0s
 ruralz_state_ops_total{kind="cache_invalidate"} 0 start=0s
 ruralz_state_ops_total{kind="refund"} 0 start=0s
+ruralz_state_ops_total{kind="plugin_get"} 0 start=0s
+ruralz_state_ops_total{kind="plugin_incr"} 0 start=0s
 # ruralz_state_writes_dropped_total counter {writes} monotonic=true cumulative=true
 ruralz_state_writes_dropped_total{kind="refund"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="cache_set"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="cache_invalidate"} 0 start=0s
+ruralz_state_writes_dropped_total{kind="plugin_incr"} 0 start=0s
 # ruralz_state_write_queue_items gauge {items}
 ruralz_state_write_queue_items{} 0 start=0s
 # ruralz_state_inflight_calls gauge {calls}
 ruralz_state_inflight_calls{} 0 start=0s
+# ruralz_plugin_call_duration_seconds histogram s bounds=[1e-05 2.5e-05 5e-05 0.0001 0.00015 0.00025 0.0005 0.001 0.0025 0.005 0.01 0.025 0.1] cumulative=true
+ruralz_plugin_call_duration_seconds{phase="onRequestHeaders",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onRequestBody",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onRoute",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onUpstreamRequest",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onUpstreamResponseHeaders",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onUpstreamResponseBody",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onResponse",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onLog",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onChunk",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_duration_seconds{phase="onRequestHeaders",policy="tenant-default"} count=1 sum=6e-05 buckets=[0 0 0 1 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_plugin_call_overhead_seconds histogram s bounds=[1e-05 2.5e-05 5e-05 0.0001 0.00015 0.00025 0.0005 0.001 0.0025 0.005 0.01 0.025 0.1] cumulative=true
+ruralz_plugin_call_overhead_seconds{phase="onRequestHeaders",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onRequestBody",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onRoute",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onUpstreamRequest",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onUpstreamResponseHeaders",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onUpstreamResponseBody",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onResponse",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onLog",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onChunk",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_call_overhead_seconds{phase="onRequestHeaders",policy="tenant-default"} count=1 sum=8e-06 buckets=[1 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_plugin_pool_wait_seconds histogram s bounds=[1e-05 2.5e-05 5e-05 0.0001 0.00015 0.00025 0.0005 0.001 0.0025 0.005 0.01 0.025 0.1] cumulative=true
+ruralz_plugin_pool_wait_seconds{policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_plugin_pool_wait_seconds{policy="tenant-default"} count=1 sum=2e-06 buckets=[1 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_plugin_failures_total counter {failures} monotonic=true cumulative=true
+ruralz_plugin_failures_total{code="RZ-PLG-002",policy="tenant-default"} 1 start=0s
+# ruralz_plugin_pool_instances gauge {instances}
+ruralz_plugin_pool_instances{policy="_overflow",state="idle"} 0 start=0s
+ruralz_plugin_pool_instances{policy="_overflow",state="busy"} 0 start=0s
+ruralz_plugin_pool_instances{policy="tenant-default",state="idle"} 2 start=0s
+ruralz_plugin_pool_instances{policy="tenant-default",state="busy"} 0 start=0s
+# ruralz_plugin_memory_reserved_bytes gauge By
+ruralz_plugin_memory_reserved_bytes{plugin="_overflow"} 0 start=0s
+ruralz_plugin_memory_reserved_bytes{plugin="tenant"} 33554432 start=0s
+# ruralz_plugin_guest_events_total counter {events} monotonic=true cumulative=true
+ruralz_plugin_guest_events_total{name="_overflow",policy="_overflow"} 0 start=0s
+ruralz_plugin_guest_events_total{name="tenant_seen",policy="tenant-default"} 3 start=0s
+# ruralz_plugin_guest_logs_total counter {lines} monotonic=true cumulative=true
+ruralz_plugin_guest_logs_total{policy="_overflow",result="written"} 0 start=0s
+ruralz_plugin_guest_logs_total{policy="_overflow",result="truncated"} 0 start=0s
+ruralz_plugin_guest_logs_total{policy="_overflow",result="dropped"} 0 start=0s
+ruralz_plugin_guest_logs_total{policy="tenant-default",result="written"} 1 start=0s
+ruralz_plugin_guest_logs_total{policy="tenant-default",result="truncated"} 0 start=0s
+ruralz_plugin_guest_logs_total{policy="tenant-default",result="dropped"} 0 start=0s
 # ruralz_config_revision_info gauge 1
 ruralz_config_revision_info{revision="rev-0123456789ab",role="active"} 1 start=1s
 # ruralz_config_activations_total counter {activations} monotonic=true cumulative=true
@@ -492,6 +562,10 @@ ruralz_config_activation_duration_seconds{size_class="le10000",stage="total"} co
 ruralz_config_activation_duration_seconds{size_class="gt10000",stage="total"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 # ruralz_config_retired_snapshots gauge {snapshots}
 ruralz_config_retired_snapshots{} 0 start=0s
+# ruralz_config_engine_memory_bytes gauge By
+ruralz_config_engine_memory_bytes{} 0 start=0s
+# ruralz_config_engine_entities gauge {entities}
+ruralz_config_engine_entities{} 0 start=0s
 # ruralz_snapshot_retirement_ended_total counter {requests} monotonic=true cumulative=true
 ruralz_snapshot_retirement_ended_total{} 0 start=0s
 # ruralz_config_secret_rotation_failures_total counter {failures} monotonic=true cumulative=true
@@ -518,8 +592,29 @@ ruralz_node_degraded_info{reason="cleartext_hop"} 1 start=0s
 ruralz_node_degraded_info{reason="telemetry_export_failing"} 0 start=0s
 ruralz_node_degraded_info{reason="crl_stale"} 0 start=0s
 ruralz_node_degraded_info{reason="cache_revalidation_saturated"} 0 start=0s
+ruralz_node_degraded_info{reason="geoip_database_stale"} 0 start=0s
+ruralz_node_degraded_info{reason="plugin_pool_degraded"} 0 start=0s
+ruralz_node_degraded_info{reason="plugin_parked_bound_low"} 0 start=0s
+ruralz_node_degraded_info{reason="plugin_memlimit"} 0 start=0s
+ruralz_node_degraded_info{reason="plugin_compiler_missing"} 0 start=0s
+ruralz_node_degraded_info{reason="revision_signature_off"} 0 start=0s
+ruralz_node_degraded_info{reason="plugin_signature_off"} 0 start=0s
+ruralz_node_degraded_info{reason="oci_sequence_mark_invalid"} 0 start=0s
+ruralz_node_degraded_info{reason="revocation_sequence_gap"} 0 start=0s
+ruralz_node_degraded_info{reason="revocation_write_failed"} 0 start=0s
+ruralz_node_degraded_info{reason="revocation_file_stale"} 0 start=0s
+ruralz_node_degraded_info{reason="detached"} 0 start=0s
+ruralz_node_degraded_info{reason="state_store_memory_multi_node"} 0 start=0s
+ruralz_node_degraded_info{reason="node_count_unknown"} 0 start=0s
 # ruralz_node_buffered_bytes gauge By
 ruralz_node_buffered_bytes{} 0 start=0s
+# ruralz_node_revocation_mark_age_seconds gauge s
+ruralz_node_revocation_mark_age_seconds{} 0 start=0s
+# ruralz_node_detached_seconds gauge s
+ruralz_node_detached_seconds{} 0 start=0s
+# ruralz_node_control_stream_reconnects_total counter {reconnects} monotonic=true cumulative=true
+ruralz_node_control_stream_reconnects_total{result="success"} 0 start=0s
+ruralz_node_control_stream_reconnects_total{result="failure"} 0 start=0s
 # ruralz_telemetry_spans_total counter {spans} monotonic=true cumulative=true
 ruralz_telemetry_spans_total{} 0 start=0s
 # ruralz_telemetry_spans_dropped_total counter {spans} monotonic=true cumulative=true
@@ -569,8 +664,17 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_probes_skipped_to
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_degraded_info"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_cel_errors_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_pool_connections"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_mirrors_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_call_duration_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_call_overhead_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_pool_wait_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_failures_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_pool_instances"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_memory_reserved_bytes"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_events_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_logs_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 1559 start=0s
+ruralz_telemetry_series{state="live"} 2085 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

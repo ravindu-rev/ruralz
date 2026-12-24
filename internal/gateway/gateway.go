@@ -22,23 +22,38 @@
 // directory (identity/ and lkg/ created 0700) and the Node's node.id, and
 // starts the telemetry runtime, whose process logs go to standard output
 // as JSON lines. An admin token file, admin TLS directory or secret root
-// it cannot use refuses start too, exit 2.
+// it cannot use refuses start too, exit 2, as does a Control-mode Node that
+// holds no identity and has no Enrollment token file to get one with.
 //
 // # Parts
 //
 // One process holds one instance of each Node-wide part: the secret
 // resolver, the configuration pipeline with the CEL compiler and the
-// offline checks, the built-in Filter tables and their Components, the
+// offline checks, the revocation list every auth Filter asks, which a Node
+// in file mode reads from RURALZ_REVOCATION_FILE (refusing start, exit 2,
+// on a file it cannot use) and a Control-mode Node from its Cluster's
+// signed feed, the built-in Filter tables and their Components, the
 // State Store manager with the memory and redis openers and the Node's
 // RURALZ_ZONE, the Upstream manager, the composition engine, the in-flight
 // unit and connection ceilings, the buffer budget, the retirer, the request
 // handler with the Response Cache replayer, the client listeners, the
 // readiness tracker, the admin server and its sockets, the /tap hub,
 // Last-Known-Good, the source watcher, the activation loader, sd_notify
-// with its watchdog, and the Drain. Socket deadlines the Go runtime
-// enforces (connection, response-controller and pre-routing write
-// deadlines) are dated on the real clock in every build; every timer,
-// TTL, backoff and timeline runs on the process clock
+// with its watchdog, and the Drain. A Control-mode Node
+// (docs/architecture/04-control-plane-and-gitops.md "Control Stream") has
+// the Control Stream session (internal/gateway/session) as its source, and
+// beside it its identity and trust (internal/gateway/enrollment), the
+// published Node count (internal/gateway/nodecount), from which the Rate
+// Limits and the State Store manager derive their per-Node bounds, and the
+// per-Rollout request counters its Heartbeats report
+// (internal/gateway/rollout); its Plugin artifacts come through Ruralz
+// Control's pull relay under the Plugin trust policy of its anchor set. An
+// Enrollment renames the Node for all of them: telemetry, holder.json, the
+// Plugins' Environment namespace and the AWS STS session names follow the
+// identity it returns. Socket deadlines the Go runtime enforces
+// (connection, response-controller and pre-routing write deadlines) are
+// dated on the real clock in every build; every timer, TTL, backoff and
+// timeline runs on the process clock
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope"). With RURALZ_BIND_LOOPBACK=true every client listener and the
 // admin port bind 127.0.0.1 and, where the host has IPv6, ::1, one socket
@@ -47,40 +62,46 @@
 // # Boot
 //
 // The Drain runs before the Node boots, so a stop signal during the boot
-// drains at once: SIGTERM and SIGINT go to it (drain.Notify), SIGHUP to
-// the source (source.NotifySIGHUP), and SIGPIPE is ignored. The process
-// then tries the data-directory lock. The lock holder writes holder.json,
-// serves the handover socket, binds the admin port of the Bundle it boots
-// when that Bundle's Gateway parses, else Last-Known-Good's, else 9901
+// drains at once: SIGTERM and SIGINT go to it (drain.Notify), SIGHUP to the
+// source (source.NotifySIGHUP), and SIGPIPE is ignored. The process then
+// tries the data-directory lock. The lock holder writes holder.json, serves
+// the handover socket, binds the admin port of the Bundle it boots when
+// that Bundle's Gateway parses, else Last-Known-Good's, else 9901
 // (probe-bound, listening and pinned at once, so /healthz and /readyz
 // answer during the boot), boots by the file-mode order (the source, else
 // Last-Known-Good, else not ready), starts its watchdog when its
 // environment enables one and sends READY=1 after its first boot attempt,
-// ready or not. A process that finds a live lock holder is a handover
+// ready or not. In Control mode the source is the first Revision the
+// Control Stream delivers, awaited for session.BootWait at most: the admin
+// port is bound once that wait ended, and a Drain that starts during it
+// ends the boot. A process that finds a live lock holder is a handover
 // successor (Linux): it binds the admin port of the holder's candidate
 // without listening, boots that candidate with its sockets bound and not
 // listening, then runs the handover gate (internal/gateway/handover). Once
-// it has taken the lock and sent MAINPID=, it starts its watchdog, with
-// its own interval when its environment enables one, else with the
-// interval its holder's accepted message carried, since systemd gives the
-// ExecReload= helper's child none; it then watches the source and serves
-// the handover socket in its turn, passing that interval on. A refused or
-// lost handover ends the process with exit 1. A boot that cannot bind its
-// admin port exits 1.
+// it has taken the lock and sent MAINPID=, it starts its watchdog, with its
+// own interval when its environment enables one, else with the interval its
+// holder's accepted message carried, since systemd gives the ExecReload=
+// helper's child none; it then watches the source and serves the handover
+// socket in its turn, passing that interval on. In Control mode the
+// successor also takes the published Node count from its holder before it
+// listens, and dials Ruralz Control only once it holds the lock, with the
+// identity its holder left. A refused or lost handover ends the process
+// with exit 1. A boot that cannot bind its admin port exits 1.
 //
 // # Supervision
 //
-// Every background part runs on a goroutine the Node owns: the retirer,
-// the Upstream manager, the secret resolver's poller, each Filter
-// Component, the activation loop and the watchdog. One that returns, or
-// panics, before the Node stops it, like an admin server whose Serve fails
-// outside shutdown, is logged at error and starts a Drain on the
-// stop-signal timeline that ends with exit 1, so the process manager
+// Every background part runs on a goroutine the Node owns: the retirer, the
+// Upstream manager, the secret resolver's poller, the revocation list, each
+// Filter Component, the Control Stream session, the activation loop and the
+// watchdog. One that returns, or panics, before the Node stops it, like an
+// admin server whose Serve fails outside shutdown, is logged at error and
+// starts a Drain on the stop-signal timeline that ends with exit 1, so the
+// process manager
 // restarts the Node (docs/architecture/03-data-plane.md "Process and
 // concurrency model"). The watchdog sends WATCHDOG=1 as soon as the admin
-// server, the retirer and the activation loop each answered its probe,
-// then every half interval while each answered within the interval: the
-// admin server's probe is a GET /healthz over the admin socket.
+// server, the retirer and the activation loop each answered its probe, then
+// every half interval while each answered within the interval: the admin
+// server's probe is a GET /healthz over the admin socket.
 //
 // # Stop
 //
@@ -91,10 +112,18 @@
 // the last snapshot retired), the State Store manager with its post-commit
 // queue, and the telemetry runtime with its final flush; Run then stops
 // every remaining goroutine before it returns.
+//
+// # Several Nodes in one process
+//
+// Run is RunWith on the process ruralzd runs in, so
+// test/integration/control, which runs several Nodes in one process with a
+// clock, an environment and addresses of their own (Options), runs what
+// the binary runs.
 package gateway
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -129,11 +158,71 @@ const (
 // errors before the telemetry runtime starts to stderr. The end of ctx
 // starts a Drain as a stop signal does.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, osProcess())
+	return RunWith(ctx, args, stdout, stderr, Options{})
 }
 
-// process is what a Node takes from the operating system process; tests
-// replace each part, so several Nodes run in one test binary.
+// RunWith is Run with what the Node takes from its process replaced, for a
+// process that runs several Nodes.
+func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
+	return run(ctx, args, stdout, stderr, o.process())
+}
+
+// Options are what a Node takes from its process; the zero value is the
+// process of the ruralzd binary, with one Node in it.
+type Options struct {
+	// Clock is the process clock; nil is clock.Process's.
+	Clock clock.Clock
+	// LookupEnv reads the environment: the process settings, the ${VAR}
+	// values of a file-mode Node, its secrets and the service manager's
+	// variables; nil is the process's own.
+	LookupEnv func(string) (string, bool)
+	// Hosts are the addresses every client listener and the admin port
+	// bind, in place of those RURALZ_BIND_LOOPBACK decides. The Nodes of a
+	// Cluster serve one Revision, hence the same ports, so on one machine
+	// each needs an address of its own.
+	Hosts []string
+	// RootCAs verify the certificates of the OCI registries, the identity
+	// providers and the AWS STS endpoints the Node calls; nil is the system
+	// roots. A process reads those once, so it cannot give each Node its own
+	// through SSL_CERT_FILE.
+	RootCAs *x509.CertPool
+	// Embedded marks a Node that shares its process with others: it
+	// registers no process signal, so the end of its context is what stops
+	// it, and leaves the OpenTelemetry SDK's error handler, a library
+	// global, alone.
+	Embedded bool
+}
+
+// lookup is a function that reads variables, as a subst.Source.
+type lookup func(string) (string, bool)
+
+// Lookup returns the value of name and whether it is set.
+func (l lookup) Lookup(name string) (string, bool) { return l(name) }
+
+// process returns the process o describes.
+func (o Options) process() process {
+	p := osProcess()
+	if o.Clock != nil {
+		p.clock = func() (clock.Clock, error) { return o.Clock, nil }
+	}
+	if o.LookupEnv != nil {
+		p.lookupEnv = o.LookupEnv
+		p.variables = func() subst.Source {
+			// The OpenTelemetry constructors read the real environment
+			// whatever the Node's settings come from.
+			telemetry.ScrubOTELEnvironment()
+			return lookup(o.LookupEnv)
+		}
+	}
+	if o.Embedded {
+		p.signals, p.libraryErrors = false, false
+	}
+	p.hosts, p.roots = o.Hosts, o.RootCAs
+	return p
+}
+
+// process is what a Node takes from the operating system process, every
+// part decided; the tests of this package replace each.
 type process struct {
 	// clock returns the process clock (clock.Process).
 	clock func() (clock.Clock, error)
@@ -153,14 +242,25 @@ type process struct {
 	// libraryErrors routes the OpenTelemetry SDK's errors to the process
 	// log, a library global set once per process.
 	libraryErrors bool
+	// hosts are the addresses the listeners and the admin port bind; none
+	// are those RURALZ_BIND_LOOPBACK decides.
+	hosts []string
 	// fileLimit returns the soft RLIMIT_NOFILE; nil reads the process's.
 	fileLimit func() (uint64, bool)
-	// rand draws the Drain jitter and the retry backoffs; nil means the
-	// math/rand/v2 runtime generator.
+	// rand draws the Drain jitter, the retry backoffs and the sampling of
+	// the Routes' mirrors; nil means the math/rand/v2 runtime generator.
 	rand rand.Source
 	// start is when the process started: a handover successor's gate
 	// counts from it. Zero means the process clock's reading at start.
 	start time.Time
+	// roots verify the certificates of the OCI registries, the identity
+	// providers and the AWS STS endpoints the Node calls; nil means the
+	// system roots, which SSL_CERT_FILE and SSL_CERT_DIR extend.
+	roots *x509.CertPool
+	// serviceAccountDir is where the kubelet projects the service account
+	// of the Node's Pod; "" means kube.ServiceAccountDir. Tests set it for
+	// an API server of their own.
+	serviceAccountDir string
 }
 
 // osProcess returns the process of the ruralzd binary.
@@ -190,7 +290,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, p process
 		return ExitRuntime
 	}
 	vars := p.variables()
-	s, err := setting.Load(args, p.lookupEnv)
+	s, err := setting.Load(ctx, args, p.lookupEnv)
 	if err != nil {
 		reportSettings(stderr, err)
 		return setting.ExitCode(err)

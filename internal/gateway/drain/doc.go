@@ -68,10 +68,13 @@
 // within the planned exit bound, so a service manager that stops reading
 // never stalls the Drain.
 //
-// Heartbeats with draining belong to the Control Stream, Planned (M2).
-// The going-away signals to long-lived connections, WebSocket close 1001
-// and the SSE end, for which the Drain tracks hijacked connections itself
-// because Server.Shutdown ignores them, are Planned (M3).
+// In Control mode the source is the Control Stream session, whose stop
+// sends a last Heartbeat with draining and closes the stream, before the
+// lock that lets another process open the node.id's one stream is
+// released. The going-away signals to long-lived connections, WebSocket
+// close 1001 and the SSE end, for which the Drain tracks hijacked
+// connections itself because Server.Shutdown ignores them, are Planned
+// (M3).
 //
 // # Parts
 //

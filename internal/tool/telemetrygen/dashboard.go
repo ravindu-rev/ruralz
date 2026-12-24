@@ -74,10 +74,12 @@ func stat(title, unit string, targets ...targetDef) panelDef {
 
 func q(expr, legend string) targetDef { return targetDef{expr: expr, legend: legend} }
 
-// withDescription and withWidth adjust a panel.
+// withDescription, withWidth and withThresholds adjust a panel.
 func (p panelDef) withDescription(d string) panelDef { p.description = d; return p }
 
 func (p panelDef) withWidth(w int) panelDef { p.width = w; return p }
+
+func (p panelDef) withThresholds(ts ...float64) panelDef { p.thresholds = ts; return p }
 
 // Grafana JSON model (dashboard schema 39), limited to the fields the pack
 // sets. Field order is the output order.

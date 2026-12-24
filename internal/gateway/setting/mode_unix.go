@@ -22,8 +22,20 @@ func openKeyFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0) //nolint:gosec // G304: the operator-configured key file.
 }
 
-// ownerOnly reports whether m grants no permission to group or others.
-func ownerOnly(m fs.FileMode) bool { return m.Perm()&0o077 == 0 }
+// keyMode reports whether the mode of a key file keeps the key from other
+// users: it grants nothing to group or others, or, for a file root owns
+// and a process of another user reads, at most read to the group. The
+// process then reads the key through that group, as the kubelet mounts a
+// Secret for a pod that sets fsGroup: files root owns, mode 0440, in the
+// pod's own group.
+func keyMode(fi fs.FileInfo, euid int) bool {
+	m := fi.Mode().Perm()
+	if m&0o077 == 0 {
+		return true
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == 0 && euid != 0 && m&0o037 == 0
+}
 
 // checkOwner refuses a file owned by anyone but euid or root: its owner
 // could rewrite the key or widen its mode. Root may rewrite any file

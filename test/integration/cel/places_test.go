@@ -47,10 +47,18 @@ const (
 	// call costs 0.01 × 16,384² units, about 2.7 million, past the
 	// 1,000,000 limit.
 	costBytes = 16 << 10
-	// clockStep is the clock step of a send that waits on a Node timer;
-	// the answer must come within clockBound of the clock.
-	clockStep  = 10 * time.Millisecond
-	clockBound = 5 * time.Second
+	// clockTick is how far a send that waits on a Node timer moves the
+	// clock at a time, and the real time between two moves: the clock walks
+	// with real time, so the request keeps the time its budgets give it.
+	clockTick = 10 * time.Millisecond
+	// sendGuard bounds such a send in real time, a hang guard only.
+	sendGuard = 30 * time.Second
+	// retryConnect and retryTimeout are the connectTimeout and the Route
+	// timeout of a request that walks the clock: beyond sendGuard, so the
+	// walk spends neither, nor the half of the Route timeout each of the
+	// two attempts has.
+	retryConnect = time.Minute
+	retryTimeout = 2 * time.Minute
 	// apiKey is the Consumer's API key.
 	apiKey = "cel-suite-key" //nolint:gosec // G101: the suite's test Consumer key, not a credential
 )
@@ -274,8 +282,8 @@ const (
 	// plain sends with the clock standing still: no evaluation waits on
 	// time, so every runtime error comes without the clock.
 	plain sendMode = iota
-	// advancing moves the clock in clockStep steps, for an answer that
-	// waits on a Node timer, such as a retry delay.
+	// advancing walks the clock with real time, for an answer that waits
+	// on a Node timer, such as a retry delay.
 	advancing
 )
 
@@ -299,20 +307,23 @@ func (s *suite) send(t *testing.T, p *place, path string, in input, mode sendMod
 		a, err := s.do(req)
 		done <- result{a, err}
 	}()
-	for advanced := time.Duration(0); ; advanced += clockStep {
+	tick := time.NewTicker(clockTick)
+	defer tick.Stop()
+	guard := time.NewTimer(sendGuard)
+	defer guard.Stop()
+	for {
 		select {
 		case r := <-done:
 			if r.err != nil {
 				t.Fatalf("%s %s: %v", req.Method, path, r.err)
 			}
 			return r.a
-		case <-time.After(2 * time.Millisecond):
-		}
-		if advanced > clockBound {
-			t.Fatalf("%s %s: no answer after %v of the clock", req.Method, path, advanced)
-		}
-		if err := s.top.Advance(t.Context(), clockStep); err != nil {
-			t.Fatal(err)
+		case <-guard.C:
+			t.Fatalf("%s %s: no answer within %v", req.Method, path, sendGuard)
+		case <-tick.C:
+			if err := s.top.Advance(t.Context(), clockTick); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

@@ -182,8 +182,10 @@ func (d *Deadline) fire() {
 }
 
 // Stop disarms the deadline without canceling the context: response
-// headers arrived. It reports whether the deadline had not fired. Only the
-// call that disarms stops the timer, which may serve another attempt
+// headers arrived. It reports whether the deadline had not fired; the
+// context of one that had has ended when Stop returns, even while the
+// goroutine that fired it is still on its way to cancel. Only the call
+// that disarms stops the timer, which may serve another attempt
 // afterwards.
 func (d *Deadline) Stop() bool {
 	if d.state.CompareAndSwap(deadlineArmed, deadlineStopped) {
@@ -192,7 +194,11 @@ func (d *Deadline) Stop() bool {
 		}
 		return true
 	}
-	return d.state.Load() == deadlineStopped
+	if d.state.Load() == deadlineStopped {
+		return true
+	}
+	d.cancel(d.cause)
+	return false
 }
 
 // Cancel disarms the deadline and cancels the context with

@@ -115,17 +115,24 @@ func heldPort(tb testing.TB) func(context.Context) (int, error) {
 	return func(ctx context.Context) (int, error) { return proc.HoldPort(ctx, tb) }
 }
 
-// writeTLS writes a fresh CA and a certificate for localhost, 127.0.0.1
-// and ::1 into base. The certificate serves both ends: a replica and a
+// writeTLS writes a fresh CA and a certificate for localhost, 127.0.0.1,
+// ::1 and hosts into base. The certificate serves both ends: a replica and a
 // cluster node present it as a client too, and the cluster bus requires
 // client certificates. caFile is the CA file, for Deployment.CAFile.
-func (l *launcher) writeTLS(ctx context.Context, base string) (ca *pki.CA, files *tlsFiles, caFile string, err error) {
+func (l *launcher) writeTLS(ctx context.Context, base string, hosts []string) (ca *pki.CA, files *tlsFiles, caFile string, err error) {
 	ca, err = pki.NewCA(pki.CAOptions{CommonName: "Ruralz Test State Store CA"})
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("redisserver: %w", err)
 	}
 	names := []string{"localhost"}
 	ips := []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
+	for _, h := range hosts {
+		if ip := net.ParseIP(h); ip != nil {
+			ips = append(ips, ip)
+		} else {
+			names = append(names, h)
+		}
+	}
 	leaf, err := ca.Issue(pki.LeafOptions{CommonName: "localhost", DNSNames: names, IPAddresses: ips})
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("redisserver: %w", err)
@@ -148,7 +155,7 @@ func startProcess(l *launcher, k Kind, o Options) (*Deployment, error) {
 	d := &Deployment{kind: k, acc: access{scheme: "redis"}}
 	cfg := nodeConfig{users: o.Users, extra: o.Config}
 	if o.TLS {
-		ca, files, caFile, err := l.writeTLS(ctx, base)
+		ca, files, caFile, err := l.writeTLS(ctx, base, o.Hosts)
 		if err != nil {
 			return nil, err
 		}

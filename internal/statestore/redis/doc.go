@@ -153,8 +153,9 @@
 // memory per shard off the request path. AdmitStoreBytes skips a store
 // before a shard's first reading, above 70% of maxmemory, while the shard
 // grew over 10% of maxmemory between readings until growth falls under 2%,
-// and beyond min(2% of maxmemory per 10 s / 1,000, 4 MiB per second) bytes
-// between readings, 1,000 being N_c without a published Node count. A shard
-// whose maxmemory is 0 admits no store. The readings also give Status its
+// and beyond min(2% of maxmemory per 10 s / N_c, 4 MiB per second) bytes
+// between readings, N_c being the published Node count at the reading
+// (statestore.Deps.NodeCount), or 1,000 without one. A shard whose
+// maxmemory is 0 admits no store. The readings also give Status its
 // eviction policy.
 package redis

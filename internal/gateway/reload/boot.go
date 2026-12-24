@@ -52,16 +52,21 @@ func (l *Loader) boot(ctx context.Context) {
 // Last-Known-Good, else nothing. A source load whose every failure is
 // transient keeps being retried after Last-Known-Good activated, so a
 // secret file that appears later or a port that frees reaches service
-// without a restart.
+// without a restart. The order is Control mode's too: its source waits for
+// the Control Stream to deliver, and Ruralz Control retries a delivery the
+// Node rejected.
 func (l *Loader) bootFileOrder(ctx context.Context) {
 	l.mark()
 	ld := l.cfg.Source.Load(ctx)
 	if ctx.Err() != nil {
+		if ld.Delivery != nil {
+			l.settle(deliveredCandidate(ld))
+		}
 		return
 	}
 	var rejected revision.Digest
 	if c, ok := l.fromLoad(ctx, ld); ok {
-		if l.activate(ctx, c) {
+		if l.run(ctx, c) {
 			return
 		}
 		rejected = c.digest
@@ -76,6 +81,8 @@ func (l *Loader) bootFileOrder(ctx context.Context) {
 // none: a source that cannot be read is logged, a failed load rejected.
 func (l *Loader) fromLoad(ctx context.Context, ld source.Load) (*candidate, bool) {
 	switch {
+	case ld.Delivery != nil:
+		return deliveredCandidate(ld), true
 	case ld.Unavailable():
 		l.log.WarnContext(ctx, "configuration source cannot be read", catalog.KeyError, errText(ld.Err))
 		return nil, false
@@ -92,7 +99,7 @@ func (l *Loader) fromLoad(ctx context.Context, ld source.Load) (*candidate, bool
 		l.reject(ctx, nil, r)
 		return nil, false
 	}
-	return &candidate{res: res, origin: OriginSource, digest: res.Validated.Revision.Digest, trigger: ld.Trigger, spent: ld.Spent}, true
+	return candidateOf(ld), true
 }
 
 // bootLKG boots Last-Known-Good under degraded reason lkg_boot, unless
@@ -144,7 +151,11 @@ func (l *Loader) reload(ctx context.Context, d revision.Digest) error {
 		return ErrStopped
 	}
 	l.mark()
-	e, err := l.cfg.LKG.Revision(d)
+	read := l.cfg.LKG.Revision
+	if l.cfg.Control != nil {
+		read = l.successorEntry
+	}
+	e, err := read(d)
 	if err != nil {
 		return err
 	}
@@ -176,42 +187,55 @@ func (e *RejectedError) Error() string {
 
 // fromCanonical verifies and re-validates canonical content read from
 // lkg/: the full sha256 against the digest that names it (verify stage;
-// RZ-CFG-027 on a mismatch), then stages F to M (RZ-CFG-024 for content a
-// newer release wrote, RZ-CFG-001 past the size limit), under the compile
-// deadline. A failure is rejected here.
+// RZ-CFG-027 on a mismatch), in Control mode the signatures beside it
+// (RZ-CFG-033), then validate. A failure is rejected here.
 func (l *Loader) fromCanonical(ctx context.Context, e lkg.Entry, origin Origin) (*candidate, bool) {
 	start := l.clk.Now()
-	matches := revision.Sum(e.Content) == e.Digest
-	verify := l.clk.Since(start)
+	c := &candidate{origin: origin, digest: e.Digest, verified: true, deadline: start.Add(l.deadline)}
 	req := pipeline.CanonicalRequest{Content: e.Content, Name: e.Path}
-	if !matches {
+	if revision.Sum(e.Content) != e.Digest {
 		// The pipeline locates the mismatch.
 		req.Digest = e.Digest
+	} else if l.cfg.Control != nil {
+		if err := l.verifyStored(c, e.Pointer.Delivery); err != nil {
+			l.failed(ctx, ctx, c, nil, err)
+			return nil, false
+		}
 	}
+	c.verify = l.clk.Since(start)
+	c.spent = c.verify
+	return c, l.validate(ctx, c, req)
+}
+
+// validate takes c's canonical content through stages F to M of the
+// configuration pipeline (RZ-CFG-024 for content a newer release wrote,
+// RZ-CFG-001 past the size limit), under what remains of the compile
+// deadline. A failure is rejected here.
+func (l *Loader) validate(ctx context.Context, c *candidate, req pipeline.CanonicalRequest) bool {
+	start := l.clk.Now()
 	cctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	timer := l.clk.AfterFunc(max(l.deadline-verify, 0), func() { cancel(errDeadline) })
+	timer := l.clk.AfterFuncAt(c.deadline, func() { cancel(errDeadline) })
 	defer timer.Stop()
 	res, err := l.runCanonical(cctx, req)
-	spent := l.clk.Since(start)
-	c := &candidate{res: res, origin: origin, digest: e.Digest, spent: spent, verify: verify, verified: true}
+	c.spent += l.clk.Since(start)
 	switch {
 	case err != nil:
 		l.failed(ctx, cctx, c, nil, err)
-		return nil, false
+		return false
 	case res == nil:
-		l.reject(ctx, c, faultRejection(e.Digest, errors.New("reload: the pipeline returned no result"), nil))
-		return nil, false
+		l.reject(ctx, c, faultRejection(c.digest, errors.New("reload: the pipeline returned no result"), nil))
+		return false
 	case res.HasErrors() || res.Validated == nil:
-		r := findingsRejection(e.Digest, res.Diagnostics)
+		r := findingsRejection(c.digest, res.Diagnostics)
 		if !res.HasErrors() {
-			r = faultRejection(e.Digest, errors.New("reload: the pipeline returned no Revision and no error"), nil)
+			r = faultRejection(c.digest, errors.New("reload: the pipeline returned no Revision and no error"), nil)
 		}
 		l.reject(ctx, c, r)
-		return nil, false
+		return false
 	}
-	c.digest = res.Validated.Revision.Digest
-	return c, true
+	c.res, c.digest = res, res.Validated.Revision.Digest
+	return true
 }
 
 // runCanonical runs the pipeline on canonical content, recovering a panic

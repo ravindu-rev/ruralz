@@ -2,9 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package resolver implements secret.Resolver for ruralzd: the env and file
-// secretRef providers, the RURALZ_SECRET_ROOT and RURALZ_SECRET_ rules,
-// per-kind size caps and checks, the Node-wide watch table and the 2 s file
-// poller. Only ruralzd links it (depguard secretresolver).
+// secretRef providers, the remote providers kubernetes and vault through
+// their secret.Remote clients, the RURALZ_SECRET_ROOT and RURALZ_SECRET_
+// rules, per-kind size caps and checks, the Node-wide watch table, the 2 s
+// file poller and the followers of remote secrets. Only ruralzd links it
+// (depguard secretresolver).
+//
+// A remote reference names a key of one remote secret, a Kubernetes Secret
+// or a Vault path, which every reference to it shares: Resolve reads each
+// secret once, and its keys' values come from that one read, so the
+// username and password of a dynamic Vault secret always pair. While the
+// active Store references a secret, Run follows it, and each state the
+// provider observes is applied to its references as a poll applies a
+// file.
 //
 // Values live only in memory, in cells: one cell holds the current value
 // of one Ref. A Store resolved for a Revision points at its cells; a
@@ -33,6 +43,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -158,8 +169,9 @@ type Config struct {
 	Logger *slog.Logger
 	// RotationFailures returns the ruralz_config_secret_rotation_failures_total
 	// counter of a provider (emit.ConfigMetrics.SecretRotationFail). It is
-	// called once for env and once for file in NewResolver, so both series
-	// exist from the start; nil counts nothing.
+	// called once for each of env, file, kubernetes and vault in
+	// NewResolver, so every series exists from the start; nil counts
+	// nothing.
 	RotationFailures func(provider string) emit.Counter
 	// Status raises and clears the secret_rotation_failed degraded reason;
 	// nil records nothing.
@@ -169,7 +181,20 @@ type Config struct {
 	// group or others is refused. The default accepts files that keep
 	// their host owner, such as Docker Compose bind-mounted secrets.
 	FileOwners []int
+	// Kubernetes and Vault are the remote providers kubernetes and vault;
+	// nil leaves the Node without one, and each reference to it fails
+	// RZ-CFG-026 with KubernetesUnavailable or VaultUnavailable as reason.
+	Kubernetes, Vault secret.Remote
+	// KubernetesUnavailable and VaultUnavailable say why the Node has no
+	// such provider; nil gives the default reason.
+	KubernetesUnavailable, VaultUnavailable error
 }
+
+// Default reasons of a missing remote provider.
+var (
+	errNoKubernetes = errors.New("the Node runs in no Kubernetes Pod, so it has no kubernetes provider")
+	errNoVault      = errors.New("RURALZ_VAULT_ADDR is unset, so the Node has no vault provider")
+)
 
 // Resolver resolves the secretRef uses of Revisions and polls the file
 // references of the active one. It implements secret.Resolver.
@@ -184,12 +209,23 @@ type Resolver struct {
 	failures     map[string]emit.Counter // by provider; immutable after NewResolver
 	status       emit.NodeStatus
 	owners       []int
+	remotes      map[string]secret.Remote // by provider; immutable after NewResolver
+	unavailable  map[string]error         // why a provider has no client; immutable
+
+	// resolveMu serializes Resolve calls, whose remote reads run without
+	// mu; it is taken before mu.
+	resolveMu sync.Mutex
 
 	// mu serializes Resolve, Activate and the poll part of a cycle; it
 	// guards version, raised and the poll fields of every cell.
 	mu      sync.Mutex
 	version uint64              // last value version handed out
 	raised  map[secret.Ref]bool // references whose poll failure is raised
+	// groups are the remote secrets the active Store references, each
+	// followed while Run runs.
+	groups map[groupKey]*remoteGroup
+	// followers are the follower goroutines; Run owns and waits for them.
+	followers sync.WaitGroup
 
 	active atomic.Pointer[store]
 	empty  *store
@@ -236,8 +272,14 @@ func NewResolver(cfg Config) (*Resolver, error) {
 		owners:       cfg.FileOwners,
 		failures:     map[string]emit.Counter{},
 		raised:       map[secret.Ref]bool{},
-		watches:      map[secret.Ref][]*watcher{},
-		kick:         make(chan struct{}, 1),
+		groups:       map[groupKey]*remoteGroup{},
+		remotes:      map[string]secret.Remote{},
+		unavailable: map[string]error{
+			providerKubernetes: cmp.Or(cfg.KubernetesUnavailable, errNoKubernetes),
+			providerVault:      cmp.Or(cfg.VaultUnavailable, errNoVault),
+		},
+		watches: map[secret.Ref][]*watcher{},
+		kick:    make(chan struct{}, 1),
 	}
 	if r.lookupEnv == nil {
 		r.lookupEnv = os.LookupEnv
@@ -258,7 +300,13 @@ func NewResolver(cfg Config) (*Resolver, error) {
 	if r.log == nil {
 		r.log = slog.New(slog.DiscardHandler)
 	}
-	for _, p := range []string{providerEnv, providerFile} {
+	if cfg.Kubernetes != nil {
+		r.remotes[providerKubernetes] = cfg.Kubernetes
+	}
+	if cfg.Vault != nil {
+		r.remotes[providerVault] = cfg.Vault
+	}
+	for _, p := range []string{providerEnv, providerFile, providerKubernetes, providerVault} {
 		var c emit.Counter
 		if cfg.RotationFailures != nil {
 			c = cfg.RotationFailures(p)
@@ -307,7 +355,9 @@ func (r *Resolver) Activate(s secret.Store) {
 	r.mu.Lock()
 	r.settleLocked(ctx, st)
 	r.active.Store(st)
-	r.recheckLocked(ctx, st, r.clock.Now())
+	now := r.clock.Now()
+	r.recheckLocked(ctx, st, now)
+	r.adoptLocked(ctx, st, now)
 	for _, g := range st.files {
 		for _, ref := range g.refs {
 			if c := st.cells[ref]; c.failed {
@@ -376,44 +426,61 @@ func (r *Resolver) settleLocked(ctx context.Context, st *store) {
 	st.pending.Store(nil)
 }
 
-// recheckLocked checks against st's uses every file value of st that
-// changed since st last checked it: a poll through the previously active
-// Store between Resolve and Activate checked it only against that Store's
-// uses. A refused value stays served, as the only value the reference has,
-// but counts one rotation failure, is logged and raises
-// secret_rotation_failed until a value st's uses accept is read. A cell
-// whose last examination failed is left to the next poll.
+// recheckLocked checks against st's uses every file and remote value of
+// st that changed since st last checked it: a poll or an observation
+// through the previously active Store between Resolve and Activate checked
+// it only against that Store's uses. A refused value stays served, as the
+// only value the reference has, but counts one rotation failure, is logged
+// and raises secret_rotation_failed until a value st's uses accept is read.
+// A cell whose last examination failed is left to the next poll or
+// observation, and remote ones to adoptLocked.
 func (r *Resolver) recheckLocked(ctx context.Context, st *store, now time.Time) {
+	check := func(ref secret.Ref) {
+		c := st.cells[ref]
+		cv := c.load()
+		if st.checked[ref] == cv.version {
+			return
+		}
+		st.checked[ref] = cv.version
+		if c.failed {
+			return
+		}
+		b := cv.val.Reveal()
+		err := st.check(ref, b)
+		clear(b)
+		if err != nil {
+			r.failLocked(ctx, c, err, c.fp, now)
+		}
+	}
 	for _, g := range st.files {
 		for _, ref := range g.refs {
-			c := st.cells[ref]
-			cv := c.load()
-			if st.checked[ref] == cv.version {
-				continue
-			}
-			st.checked[ref] = cv.version
-			if c.failed {
-				continue
-			}
-			b := cv.val.Reveal()
-			err := st.check(ref, b)
-			clear(b)
-			if err != nil {
-				r.failLocked(ctx, c, err, c.fp, now)
-			}
+			check(ref)
+		}
+	}
+	for _, g := range st.remotes {
+		for _, ref := range g.refs {
+			check(ref)
 		}
 	}
 }
 
 // Run polls the active Store's file references every poll interval, and
-// at once after each Activate, and delivers changed values to watchers on
-// its own goroutine. It returns nil when ctx is done; its owner waits for
-// it. Only one Run may be active at a time (ErrRunning).
+// at once after each Activate, follows its remote secrets on goroutines it
+// owns, one per secret, and delivers changed values to watchers on its own
+// goroutine. When ctx is done it stops the followers, waits for them and
+// returns nil; its owner waits for it. Only one Run may be active at a
+// time (ErrRunning).
 func (r *Resolver) Run(ctx context.Context) error {
 	if !r.running.CompareAndSwap(false, true) {
 		return ErrRunning
 	}
 	defer r.running.Store(false)
+	defer func() {
+		r.mu.Lock()
+		r.stopFollowersLocked()
+		r.mu.Unlock()
+		r.followers.Wait()
+	}()
 	t := r.clock.NewTimer(r.interval)
 	defer t.Stop()
 	for {
@@ -429,9 +496,13 @@ func (r *Resolver) Run(ctx context.Context) error {
 	}
 }
 
-// cycle polls the active Store and fans out values watchers have not seen.
+// cycle polls the active Store, starts the followers its remote secrets
+// lack and fans out values watchers have not seen.
 func (r *Resolver) cycle(ctx context.Context) {
 	st := r.poll(ctx)
+	r.mu.Lock()
+	r.followLocked(ctx)
+	r.mu.Unlock()
 	r.fanout(ctx, st)
 	if r.cycleHook != nil {
 		r.cycleHook()

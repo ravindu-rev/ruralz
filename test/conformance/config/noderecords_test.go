@@ -160,7 +160,7 @@ func TestNodeOutcome(t *testing.T) {
 		return enc(m)
 	}
 	warning := diag.Diagnostic{Code: "RZ-CFG-013", Severity: diag.SeverityWarning, Location: diag.Location{File: "ruralz.yaml", Line: 9, Column: 3}, Message: "a secret-like variable"}
-	served := diag.Diagnostic{Code: "RZ-CFG-040", Severity: diag.SeverityError, Location: diag.Location{File: "plugins/a.yaml", Line: 2, Column: 1}, Message: "kind Plugin is not served"}
+	served := diag.Diagnostic{Code: "RZ-CFG-040", Severity: diag.SeverityError, Location: diag.Location{File: "plugins/a.yaml", Line: 2, Column: 1}, Message: "kind AIModel is not served"}
 	var errs diag.List
 	for i := range 12 {
 		errs = append(errs, diag.Diagnostic{Code: "RZ-CFG-009", Severity: diag.SeverityError, Location: diag.Location{File: "ruralz.yaml", Line: i + 1, Column: 5}, Message: fmt.Sprint("missing ", i)})

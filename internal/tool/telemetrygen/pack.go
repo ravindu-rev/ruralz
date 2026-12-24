@@ -14,8 +14,8 @@ import (
 // always spans at least four scrapes.
 const rateWindow = "[$__rate_interval]"
 
-// dashboards returns the eight M1 dashboards of OBS
-// "Grafana dashboard pack", in the table's order.
+// dashboards returns the dashboards of OBS "Grafana dashboard pack", in the
+// table's order. The AI gateway's is M3.
 func dashboards() []dashboardDef {
 	return []dashboardDef{
 		overviewDashboard(),
@@ -26,6 +26,8 @@ func dashboards() []dashboardDef {
 		nodeDashboard(),
 		telemetryDashboard(),
 		sloDashboard(),
+		pluginsDashboard(),
+		controlDashboard(),
 	}
 }
 
@@ -163,6 +165,9 @@ func upstreamsDashboard() dashboardDef {
 			ts("Skipped probes and CEL errors", unitShort,
 				q(`sum by (upstream) (increase(ruralz_upstream_probes_skipped_total`+sel+rateWindow+`))`, "probes skipped {{upstream}}"),
 				q(`sum by (upstream, field) (increase(ruralz_upstream_cel_errors_total`+sel+rateWindow+`))`, "{{field}} errors {{upstream}}")),
+			ts("Mirrors by result", unitOps,
+				q(`sum by (route, upstream, result) (rate(ruralz_upstream_mirrors_total`+sel+rateWindow+`))`, "{{route}} to {{upstream}} {{result}}")).
+				withDescription("Copies of Route requests sent to the selected Upstreams as mirrors: sent got a response, which was discarded; dropped past maxInFlight or for want of a body copy; failed got no response."),
 		},
 	}
 }
@@ -209,7 +214,7 @@ func stateDashboard() dashboardDef {
 func nodeDashboard() dashboardDef {
 	return dashboardDef{
 		uid: "ruralz-node-runtime", title: dashNode,
-		description: "Go runtime, buffered bytes, Revision activations, retired snapshots, secret rotation and cleartext hops per Node.",
+		description: "Go runtime, buffered bytes, Revision activations, retired snapshots, secret rotation, revocation mark age and cleartext hops per Node.",
 		panels: []panelDef{
 			ts("Goroutines", unitShort, q(catalog.RuntimeGoroutines, "{{instance}}")),
 			ts("Live heap", unitBytes, q(catalog.RuntimeHeapBytes, "{{instance}}")),
@@ -227,6 +232,8 @@ func nodeDashboard() dashboardDef {
 				q(`increase(ruralz_snapshot_retirement_ended_total`+rateWindow+`)`, "requests ended {{instance}}")),
 			ts("Secret rotation failures", unitShort,
 				q(`sum by (provider) (increase(ruralz_config_secret_rotation_failures_total`+rateWindow+`))`, "{{provider}}")),
+			ts("Revocation mark age", unitSeconds, q(catalog.NodeRevocationMarkAgeSeconds, "{{instance}}")).
+				withDescription("Age of the newest high-water mark of the signed revocation feed; above 30 s the Node is degraded with revocation_sequence_gap."),
 			ts("Cleartext hops", unitShort,
 				q(`max by (instance, hop) (ruralz_security_cleartext_hops)`, "{{instance}} {{hop}}")).
 				withDescription("state_store, telemetry and admin hops raise a ticket; client and upstream hops behind a TLS-terminating load balancer chart here only."),
@@ -267,7 +274,7 @@ func telemetryDashboard() dashboardDef {
 	}
 }
 
-// sloDashboard charts, for every M1 SLO, the error budget left over 30 days
+// sloDashboard charts, for every SLO, the error budget left over 30 days
 // and the burn rate over the alerting windows. SLOs with burn-rate rules
 // draw the ticket and page burn rates as threshold lines; SLO-GW-3, whose
 // 50% budget caps its burn rate at 2, draws the line at 1 where its
@@ -275,7 +282,7 @@ func telemetryDashboard() dashboardDef {
 func sloDashboard() dashboardDef {
 	d := dashboardDef{
 		uid: "ruralz-slo-burn-rates", title: dashSLO,
-		description: "Error budget remaining over 30 days and burn rate of every M1 SLO; 1 is the rate that spends the budget in exactly 30 days.",
+		description: "Error budget remaining over 30 days and burn rate of every SLO; 1 is the rate that spends the budget in exactly 30 days.",
 	}
 	for _, s := range slos() {
 		budget := s.budget()
@@ -305,4 +312,150 @@ func sloDashboard() dashboardDef {
 		)
 	}
 	return d
+}
+
+// pluginsDashboard charts the Policies that run a Plugin: their guest calls
+// and what the host adds to each, their instance pools, failures and memory,
+// and what the guests themselves report.
+func pluginsDashboard() dashboardDef {
+	sel := `{policy=~"$policy"}`
+	return dashboardDef{
+		uid: "ruralz-plugins", title: dashPlugins,
+		description: "Guest calls and host overhead, instance pools, failures by code, reserved memory and guest telemetry of the selected Policies.",
+		vars:        []queryVar{{name: "policy", label: "Policy", metric: catalog.PluginCallDurationSeconds + "_count"}},
+		panels: []panelDef{
+			ts("Guest calls", unitOps,
+				q(`sum by (policy, phase) (rate(ruralz_plugin_call_duration_seconds_count`+sel+rateWindow+`))`, "{{policy}} {{phase}}")).
+				withDescription("Calls that reached the guest; a call refused before it counts as a failure only."),
+			ts("Call duration p99", unitSeconds,
+				q(`histogram_quantile(0.99, sum by (le, policy, phase) (rate(ruralz_plugin_call_duration_seconds_bucket`+sel+rateWindow+`)))`, "{{policy}} {{phase}}")).
+				withDescription("The whole call: instance checkout, guest and host functions."),
+			ts("Call overhead p99", unitSeconds,
+				q(`histogram_quantile(0.99, sum by (le, policy, phase) (rate(ruralz_plugin_call_overhead_seconds_bucket`+sel+rateWindow+`)))`, "{{policy}} {{phase}}")).
+				withDescription("Host time around the guest: instance checkout to guest entry, and guest return to call end."),
+			ts("Calls within the overhead objective", unitPercent,
+				q(`sum by (policy) (rate(ruralz_plugin_call_overhead_seconds_bucket{policy=~"$policy",le="5e-05"}`+rateWindow+`)) / sum by (policy) (rate(ruralz_plugin_call_overhead_seconds_count`+sel+rateWindow+`))`, "{{policy}}")).
+				withDescription("Share of calls whose overhead stays within 50 µs (SLO-GW-4)."),
+			ts("Failures by code", unitOps,
+				q(`sum by (policy, code) (rate(ruralz_plugin_failures_total`+sel+rateWindow+`))`, "{{policy}} {{code}}")).
+				withDescription("Failed calls and failed background instantiations; what the client saw is the Policy's failure mode, on Policies and Filter Chain."),
+			ts("Instance wait p99", unitSeconds,
+				q(`histogram_quantile(0.99, sum by (le, policy) (rate(ruralz_plugin_pool_wait_seconds_bucket`+sel+rateWindow+`)))`, "{{policy}}")).
+				withDescription("Time calls wait for a free instance, those that ran out of time included."),
+			ts("Instances", unitShort,
+				q(`sum by (policy, state) (ruralz_plugin_pool_instances`+sel+`)`, "{{policy}} {{state}}")).
+				withDescription("Idle and busy instances over every Node; Policies that share a pool each show it."),
+			ts("Reserved memory per Node", unitBytes,
+				q(`sum by (instance) (ruralz_plugin_memory_reserved_bytes)`, "{{instance}}")).
+				withDescription("Linear memory reserved against limits.maxPluginMemoryBytes, for every Plugin."),
+			ts("Reserved memory by Plugin", unitBytes,
+				q(`max by (plugin) (ruralz_plugin_memory_reserved_bytes)`, "{{plugin}}")).
+				withDescription("On the Node that reserves the most; a pool Policies of several Plugins share counts under the first by name."),
+			ts("Plugin degraded reasons", unitShort,
+				q(`max by (instance, reason) (ruralz_node_degraded_info{reason=~"plugin_.*"}) > 0`, "{{instance}} {{reason}}")),
+			ts("Guest events", unitOps,
+				q(`sum by (policy, name) (rate(ruralz_plugin_guest_events_total`+sel+rateWindow+`))`, "{{policy}} {{name}}")).
+				withDescription("What the guest counts with metric_add."),
+			ts("Guest log lines", unitOps,
+				q(`sum by (policy, result) (rate(ruralz_plugin_guest_logs_total`+sel+rateWindow+`))`, "{{policy}} {{result}}")).
+				withDescription("Written, truncated at the message limit, or dropped past the call's or the Policy's limit."),
+		},
+	}
+}
+
+// controlDashboard charts Ruralz Control: its leader and replicas, the
+// Rollouts, Drift and Node count of the selected Clusters, the audit export,
+// the revocation feeds, the REST API, Control Streams and the Plugin pull
+// relay. Leader series are
+// read through max, so a former leader's last samples never count twice.
+func controlDashboard() dashboardDef {
+	sel := `{cluster=~"$cluster"}`
+	return dashboardDef{
+		uid: "ruralz-control", title: dashControl,
+		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams and Plugin pull relay.",
+		vars:        []queryVar{{name: "cluster", label: "Cluster", metric: catalog.ControlClusterNodes}},
+		panels: []panelDef{
+			ts("Leader", unitShort,
+				q(`max by (instance) (ruralz_control_leader_info)`, "{{instance}}")).
+				withDescription("1 on the replica that leads. RuralzControlNoLeader pages after a minute without one."),
+			ts("Time since the leader was heard", unitSeconds,
+				q(`max by (instance) (ruralz_control_leader_contact_age_seconds)`, "{{instance}}")).
+				withDescription("The line at 10 s is where RuralzControlReplicaStale tickets; at 30 s a stale replica sends its Nodes elsewhere.").
+				withThresholds(staleReplicaSeconds),
+			ts("Current Rollout state", unitShort,
+				q(`max by (cluster, state) (ruralz_control_rollout_state_info`+sel+`) > 0`, "{{cluster}} {{state}}")),
+			ts("Rollouts ended", unitShort,
+				q(`max by (cluster, state) (increase(ruralz_control_rollouts_total`+sel+rateWindow+`))`, "{{cluster}} {{state}}")).
+				withDescription("Complete, rolled back or failed; a failed one pages (RuralzRolloutFailed)."),
+			ts("Rollout duration p95", unitSeconds,
+				q(`histogram_quantile(0.95, sum by (le, strategy, size_class) (rate(ruralz_control_rollout_duration_seconds_bucket`+sel+rateWindow+`)))`, "{{strategy}} {{size_class}}")).
+				withDescription("All-at-once Rollouts to at most 100 Nodes have 30 s (SLO-CP-1)."),
+			ts("NACKs by kind and code", unitShort,
+				q(`max by (cluster, kind, code) (increase(ruralz_control_nacks_total`+sel+rateWindow+`)) > 0`, "{{cluster}} {{kind}} {{code}}")).
+				withDescription("RZ-CFG-027 pages (RuralzTampering)."),
+			ts("Drift", unitShort,
+				q(`max by (cluster, kind) (ruralz_control_drift_nodes`+sel+`)`, "{{cluster}} {{kind}}")).
+				withDescription("Nodes that lag, run Last-Known-Good or hold a tampered form."),
+			ts("Quarantined and schema-skewed Nodes", unitShort,
+				q(`max by (cluster) (ruralz_control_quarantined_nodes`+sel+`)`, "quarantined {{cluster}}"),
+				q(`max by (cluster) (ruralz_control_schema_skew_nodes`+sel+`)`, "schema skew {{cluster}}")),
+			ts("Node count", unitShort,
+				q(`max by (cluster) (ruralz_control_cluster_nodes`+sel+`)`, "published {{cluster}}"),
+				q(`sum by (cluster) (ruralz_control_connected_nodes`+sel+`)`, "connected {{cluster}}")).
+				withDescription("published: the clusterNodeCount Nodes divide their local Rate Limit shares by; connected: open Control Streams."),
+			ts("Git divergence", unitSeconds,
+				q(`max by (cluster) (ruralz_control_git_divergence_seconds`+sel+`)`, "{{cluster}}")).
+				withDescription("How long a Cluster's Revision has differed from its branch head. The line at 1 hour is where RuralzDriftPersistent tickets after 30 minutes.").
+				withThresholds(gitDivergenceSeconds),
+			ts("Revision build failures", unitShort,
+				q(`max by (environment, code) (increase(ruralz_control_build_failures_total`+rateWindow+`)) > 0`, "{{environment}} {{code}}")),
+			ts("Git fetches", unitShort,
+				q(`max by (result) (increase(ruralz_control_git_fetches_total`+rateWindow+`))`, "{{result}}")).
+				withDescription("Fetches of the tracked branches, by a poll or a webhook."),
+			ts("Audit entries waiting for export", unitShort,
+				q(`max(ruralz_control_audit_export_lag_entries)`, "waiting")).
+				withDescription("Committed audit entries the audit sink has not acknowledged. The line is where RuralzAuditExportLagging tickets after 15 minutes.").
+				withThresholds(auditLagEntries),
+			ts("Revocation entries", unitShort,
+				q(`max(ruralz_control_revocation_entries)`, "entries")).
+				withDescription("Those in force of the Cluster nearest its cap of 100,000. The line is where RuralzRevocationFeedFilling tickets.").
+				withThresholds(revocationEntries),
+			ts("Revoked keys still served", unitShort,
+				q(`max(ruralz_control_revoked_keys_served)`, "keys")).
+				withDescription("Revoked IdP keys that a connected Node still sees in their issuer's JWKS. The first one tickets (RuralzRevokedKeyServed)."),
+			ts("Audited actions", unitShort,
+				q(`max by (action, result) (increase(ruralz_control_audit_events_total`+rateWindow+`)) > 0`, "{{action}} {{result}}")),
+			ts("Enrollments", unitShort,
+				q(`max by (result) (increase(ruralz_control_enrollments_total`+rateWindow+`))`, "{{result}}")),
+			ts("REST API requests by status class", unitReqps,
+				q(`sum by (status_class) (rate(ruralz_control_api_requests_total`+rateWindow+`))`, "{{status_class}}")),
+			ts("REST API 5xx responses by operation", unitReqps,
+				q(`sum by (operation) (rate(ruralz_control_api_requests_total{status_class="5xx"}`+rateWindow+`)) > 0`, "{{operation}}")).
+				withDescription("Their share of every request is the SLI of SLO-CP-2."),
+			ts("Sign-in failures over the cap", unitOps,
+				q(`sum(rate(ruralz_control_auth_failures_total`+rateWindow+`))`, "failures")),
+			ts("Control Streams accepted and shed", unitOps,
+				q(`sum by (result) (rate(ruralz_control_stream_reconnects_total`+rateWindow+`))`, "{{result}}")).
+				withDescription("A shed stream is told when to come back."),
+			ts("Heartbeat aggregates dropped", unitOps,
+				q(`sum by (instance) (rate(ruralz_control_heartbeat_aggregates_dropped_total`+rateWindow+`))`, "{{instance}}")).
+				withDescription("Aggregates a replica dropped before it could forward them to the leader."),
+			ts("Raft commit time p99", unitSeconds,
+				q(`histogram_quantile(0.99, sum by (le, instance) (rate(ruralz_control_raft_commit_duration_seconds_bucket`+rateWindow+`)))`, "{{instance}}")),
+			ts("Plugin pull relay requests", unitReqps,
+				q(`sum by (kind, result) (rate(ruralz_control_relay_requests_total`+rateWindow+`))`, "{{kind}} {{result}}")).
+				withDescription("Nodes' requests for manifests, blobs and referrers."),
+			ts("Relay fetches from registries", unitOps,
+				q(`sum by (kind, result) (rate(ruralz_control_relay_fetches_total`+rateWindow+`))`, "{{kind}} {{result}}")),
+			ts("Relay disk cache", unitBytes,
+				q(`max by (instance) (ruralz_control_relay_cache_bytes)`, "{{instance}}")),
+			ts("Process configuration", unitShort,
+				q(`max by (instance, digest) (ruralz_control_config_info) > 0`, "{{instance}} {{digest}}"),
+				q(`sum by (instance, result) (increase(ruralz_control_config_reloads_total`+rateWindow+`))`, "reload {{result}} {{instance}}")).
+				withDescription("The digest of the file each replica applies, which differs between replicas until all have reloaded, and the reloads."),
+			ts("Retired replicas", unitShort,
+				q(`max by (instance) (ruralz_control_retired_info)`, "{{instance}}")).
+				withDescription("1 on a replica that serves no more because a restored deployment replaced its own."),
+		},
+	}
 }

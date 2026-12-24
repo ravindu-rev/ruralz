@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document decides how Ruralz changes what runs without dropping traffic: Hot Reload, the Zero-Downtime Upgrade of `ruralzd` through `SO_REUSEPORT` and Drain ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)), Raft rolling upgrades of Ruralz Control within N-1 skew, State Store upgrades, apiVersion migrations, rollback and verification. Hot Reload and the in-place handover are Planned (M1); Plugin hot-swap and Kubernetes, edge and Ruralz Control upgrades Planned (M2). For operators changing production.
+This document decides how Ruralz changes what runs without dropping traffic: Hot Reload, the Zero-Downtime Upgrade of `ruralzd` through `SO_REUSEPORT` and Drain ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)), Raft rolling upgrades of Ruralz Control within N-1 skew, State Store upgrades, apiVersion migrations, rollback and verification. Plugin hot-swap and Kubernetes, edge and Ruralz Control upgrades are Planned (M2). For operators changing production.
 
 ## Scope and non-goals
 
@@ -42,7 +42,7 @@ Not guaranteed: QUIC connections on UDP 8443 surviving steering (OQ-system-overv
 
 ## Configuration hot reload
 
-Hot Reload is Planned (M1). File-mode Nodes reload on a directory replacement, a settled change, SIGHUP or a new OCI digest (Planned (M2)), found by polling `RURALZ_CONFIG` ([Data plane](../architecture/03-data-plane.md#sources-last-known-good-and-drain)), Control-mode Nodes on a `Snapshot` or `Delta`, through one gate. A change that renders the active digest, such as a touched or reformatted file, activates nothing, counts nothing and logs at debug.
+File-mode Nodes reload on a directory replacement, a settled change, SIGHUP or a new OCI digest (Planned (M2)), found by polling `RURALZ_CONFIG` ([Data plane](../architecture/03-data-plane.md#sources-last-known-good-and-drain)), Control-mode Nodes on a `Snapshot` or `Delta`, through one gate. A change that renders the active digest, such as a touched or reformatted file, activates nothing, counts nothing and logs at debug.
 
 ### Validation gate
 
@@ -53,13 +53,14 @@ The Node re-runs the [Configuration model](../architecture/02-configuration-mode
 | 1 | Encoded size within the Node's limit, never below the CLI default | RZ-CFG-001 | Deterministic |
 | 2 | Content matches the full `sha256:<64 hex>` digest, a `Delta` after patching | RZ-CFG-027 | Deterministic when reproduced, else transient |
 | 3 | Ruralz Control's signature against Enrollment anchors, or Sigstore on OCI ([ADR-0017](../adr/0017-artifact-signing.md)) | RZ-CFG-033 | Deterministic |
-| 4 | `storeEpoch` and `assignmentSeq` at or above the persisted pair; Environment and Cluster match the `EnrollResponse` | Lower pair: transient `Nack`; wrong binding: RZ-CFG-033 | Transient; deterministic |
+| 4 | `storeEpoch` and `assignmentSeq` at or above the persisted pair; Environment and Cluster match the `EnrollResponse` | RZ-CFG-033 | Transient for a lower pair, which a stale replica sends; deterministic for a wrong binding |
 | 5 | Every apiVersion served, every field at or below the Node's schema level | RZ-CFG-007, RZ-CFG-024 | Deterministic |
 | 6 | Re-validation from reference resolution onward | Any Configuration model code from that stage | Deterministic |
 | 7 | Every resource uses only features this release serves ([RZ-CFG-040](../architecture/02-configuration-model.md#error-codes)) | RZ-CFG-040 | Deterministic |
 | 8 | Plugin artifacts fetched by digest and signed; ABI and exported Phases equal `spec.abi` and `spec.phases`, requested Capabilities a subset of `spec.capabilities`, ABI level at or below the Node's ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | RZ-CFG-028, RZ-CFG-033 | Deterministic for a spec mismatch; transient for a fetch failure or a level above the Node's, not reproducible ([rule 2](../engineering/04-release-versioning-and-compatibility.md#plugin-abi-versioning)) |
+| 8 | The policy artifacts of `authz.opa` and `authz.cedar` fetched by digest and signed, their layers a policy artifact of their engine, compiled within the engine caps and the Revision-wide ceiling ([OPA and Cedar schemas](../architecture/08-security-and-identity.md#opa-and-cedar-schemas)) | RZ-CFG-054, RZ-CFG-053, RZ-CFG-046 | Transient for a registry that does not answer, not reproducible; deterministic otherwise |
 | 9 | Every `secretRef` resolves on this Node, and each resolved State Store URL passes the transport rules | RZ-CFG-026, RZ-CFG-042 | Transient, not reproducible: both depend on values only this Node resolves |
-| 10 | Compile Routers, Filter Chains, CEL and Plugins once per digest | The failing check's code | Deterministic |
+| 10 | Compile Routers, Filter Chains, CEL and Plugins once per digest | The failing check's code | Deterministic; transient for a Plugin that compiles or configures past its timeout (RZ-CFG-047, RZ-CFG-051) or finds no room beside the compiled code of older snapshots (RZ-CFG-049) |
 | 11 | Bind added or changed listeners; a reused port's CBPF program steers to the new socket before the old one closes | RZ-CFG-039 | Transient |
 | 12 | Warm new connection and Plugin pools | None: a pool that does not fit warms to 0; `RZ-PLG` under `failureMode` follows | Not applicable |
 | 1 to 12 | All within one compile deadline, 60 s (target), the Control-mode ACK timeout | RZ-CFG-044 | Transient |
@@ -100,6 +101,7 @@ A Plugin changes only through a new Revision, so its swap is this Hot Reload, Pl
 | `secretRef` values from `file`, `kubernetes` or `vault` | Rotation in place ([secretRef](../architecture/02-configuration-model.md#secretref)) |
 | `env` secrets, `RURALZ_*` settings, file-mode trust policy | Handover, or Drain and restart |
 | Gateway `spec.stateStore` | Hot Reload, as a [State Store upgrade](#state-store-upgrades) |
+| Control-mode trust, Planned (M2) | A `TrustUpdate`, without a restart: its keys verify the next delivery, its Plugin trust policy the next activation |
 | The `ruralzd` binary | Handover in place; Drain and restart on Kubernetes |
 
 ## Binary upgrades
@@ -108,7 +110,7 @@ A Zero-Downtime Upgrade follows [ADR-0015](../adr/0015-zero-downtime-upgrades-so
 
 | Path | Where | Mechanism | Capacity during the upgrade |
 |---|---|---|---|
-| In-place Zero-Downtime Upgrade (handover) | VMs with systemd (T5), file-mode hosts (T2), Planned (M1); edge sites (T6), Planned (M2) | A second process on the same host and `${RURALZ_DATA_DIR}`; `SO_REUSEPORT` with CBPF pinning and steering | Unchanged; ceilings shared |
+| In-place Zero-Downtime Upgrade (handover) | VMs with systemd (T5), file-mode hosts (T2); edge sites (T6), Planned (M2) | A second process on the same host and `${RURALZ_DATA_DIR}`; `SO_REUSEPORT` with CBPF pinning and steering | Unchanged; ceilings shared |
 | Drain and restart, Planned (M2); not a Zero-Downtime Upgrade | Kubernetes (T4) | StatefulSet rolling update: preStop, Drain, new Pod | Minus up to `maxUnavailable` Pods, set to the PodDisruptionBudget: one zone's share at minimum scale (target) |
 
 Containers hand over the same way when the new `ruralzd` container joins the old one's network namespace, shares its data volume and runs as the same user.
@@ -147,7 +149,7 @@ sequenceDiagram
         Old->>Old: Drain start, readyz 503 seen by no probe
         Old->>CT: last Heartbeat with draining, close the Control Stream
         Old-->>New: file lock released at Drain start
-        New->>CT: dial 8091, Hello, retry RZ-CP-002 with backoff
+        New->>CT: dial 8091, Hello, superseding any old stream
         CT-->>New: nothing, a Delta or a Snapshot
         C->>K: new connections and probes
         K->>New: every new connection
@@ -157,17 +159,17 @@ sequenceDiagram
 ```
 
 1. **Start** with the same `RURALZ_CONFIG`, `RURALZ_DATA_DIR` and effective user ID, as `SO_REUSEPORT` requires ([source](https://man7.org/linux/man-pages/man7/socket.7.html)); a live lock holder means handover ([handover rules](../architecture/01-system-overview.md#hot-reload-rollout-and-zero-downtime-upgrade)).
-2. **Boot** the holder's active Revision from its verified candidate without the boot wait (pack 8.2), through the full gate; when the holder has no active Revision, boot by the file-mode order instead, the source, else Last-Known-Good. From `accepted` until its Drain the holder activates nothing, so a source change waits for the new process.
+2. **Boot** the holder's active Revision from its verified candidate without the boot wait (pack 8.2), through the full gate; when the holder has no active Revision, boot by the file-mode order instead, the source, else Last-Known-Good, in Control mode Last-Known-Good alone, since only the lock holder dials Ruralz Control. From `accepted` until its Drain the holder activates nothing, so a source change waits for the new process.
 3. **Bind, not listen.** Binding each `listeners` `port` and `admin.port` catches port errors; listening only once accepted queues nothing on a process that may exit. The new process skips the probe bind a starting lock holder runs ([Listeners and protocols](../architecture/03-data-plane.md#listeners-and-protocols)), since the holder's sockets listen on these ports. The holder's `SO_ATTACH_REUSEPORT_CBPF` programs, one per group with UDP 8443 included, select its own sockets until step 5.
 4. **Gate.** The [handover protocol](#handover-protocol) runs over the owner-only `${RURALZ_DATA_DIR}/handover.sock`, the peer's user checked by `SO_PEERCRED`; probes meanwhile reach only the holder, `/readyz` 200. The gate lasts 60 s (target) from the new process's start: it connects to the socket, retrying every 1 s (target) while the socket is missing or unanswered, and exits 1 when not accepted in time. If the holder exits first, the new process takes the lock, listens and, as in step 7, reads `RURALZ_CONFIG`.
 5. **Steer.** Accepted, the new process listens; the holder swaps each program to select it through `golang.org/x/sys/unix`, keeps accepting for a 3 s linger (target), covering handshakes begun before the swap and one SYN-ACK retransmission, then closes its listeners, 9901 included, before its Drain releases the lock, losing QUIC connections. Hosts SHOULD set `net.ipv4.tcp_migrate_req=1` (Linux 5.14+, per network namespace), complementing steering, so closing migrates queued children and in-progress handshakes to the new socket, by hash despite CBPF. A new process that sends no `listening` within 10 s (target) of `accepted`, or whose socket closes first, aborts the handover; one lost during the linger, its socket closed, makes the holder re-pin each group to its own sockets, skip its Drain and keep serving.
 6. **Move readiness.** During the linger, closing idle admin connections and answering in-flight admin requests with `Connection: close` moves keep-alive health checkers to the new process, so no balancer sees the Drain's 503.
-7. **Move identity.** At Drain start the old process sends a last `Heartbeat` with `draining`, closes its Control Stream and releases the lock; the new one takes it, in file mode reads `RURALZ_CONFIG` at once and activates it when its digest differs from the active one, and in Control mode dials 8091 with `Hello` and retries `RZ-CP-002` from a replica still holding the old stream with full jitter, base 1 s, cap 60 s (target), staying ready (pack 8.5). Only the lock holder writes Last-Known-Good (pack 8.11).
+7. **Move identity.** At Drain start the old process sends a last `Heartbeat` with `draining`, closes its Control Stream and releases the lock; the new one takes it, in file mode reads `RURALZ_CONFIG` at once and activates it when its digest differs from the active one, and in Control mode dials 8091 with `Hello`, which any replica takes at once: the new stream supersedes the old one, wherever that one is still held ([Admission on 8091](../architecture/04-control-plane-and-gitops.md#admission-on-8091)). A failed dial is repeated with full jitter, base 1 s, cap 60 s (target), the Node staying ready (pack 8.5). Only the lock holder writes Last-Known-Good (pack 8.11).
 8. **Drain** on the handover timeline below.
 
 A stop signal during a handover ends it in order. A new process that does not hold the lock exits 0 at once, closing its sockets; one already listening and steered Drains like any holder. A holder signaled before `accepted` answers `refused` with `draining` and Drains; after `accepted` it finishes steering, then Drains on the handover timeline, or on the stop-signal timeline when the new process is lost during the linger and the holder keeps serving. A process already in its handover Drain counts a stop signal as its first.
 
-The handover carries no Node-local state for Planned (M1): both processes keep full local token buckets within the one-extra-ceiling bound; until the new process's first `HeartbeatReply`, within 15 s (target), derived ceilings take the full limit under the clamp max(1, `requests` / 100) (target), reason `node_count_unknown` (OQ-zero-downtime-upgrades-and-hot-reload-5).
+Local token buckets and the rate-limit key table stay behind: both processes keep full buckets within the one-extra-ceiling bound (OQ-traffic-management-and-resilience-22). In Control mode, Planned (M2), `accepted` carries the Node count the holder uses, so the new process derives the same per-Node ceilings before it listens. Without one, until its first `HeartbeatReply`, derived ceilings take the full limit under the clamp max(1, `requests` / 100) (target), reason `node_count_unknown`.
 
 Node-wide ceilings are shared: the new process admits each ceiling minus the holder's reported `usage`, under a soft memory limit it sets with `debug.SetMemoryLimit` on each usage report ([source](https://pkg.go.dev/runtime/debug#SetMemoryLimit)): 90% of its cgroup's `memory.max` minus the holder's `rssBytes` (target), or, without a cgroup limit, `GOMEMLIMIT` minus `rssBytes`, and none with neither. It restores its own setting once the holder is gone. Hosts MUST fit two processes ([Capacity planning](03-capacity-planning.md#headroom-and-failure-capacity)), and State Store client limits MUST cover both:
 
@@ -178,6 +180,10 @@ State clients   2 pipelined + 8 dedicated per shard per process; server limit
                 10 × (N_serving + Nodes in handover) per shard                    (target)
 ```
 
+Plugin memory, Planned (M2), moves to the new process with the connections. An idle Plugin instance keeps its memory reserved ([Default limits](../architecture/05-wasm-plugin-system.md#default-limits)), so right before each usage it reports, `accepted` included, the holder closes idle instances while two amounts together exceed `limits.maxPluginMemoryBytes`: what its instances reserve, and what its pools needed in the last minute, which the same traffic will need in the new process. The pools with the most idle memory to spare give back first, and each keeps its peak busy count plus the pool manager's idle headroom, max(1, 25% of busy) (target). Until the holder steers, that is the peak of the last minute (target), since it still takes every connection and the handover can be aborted; from then on it is the peak of the last 2 s (target), so the memory follows the connections that leave.
+
+On a Node whose pools need at most half of the cap, both processes thus have room for their instances throughout. On any other, a request can meet `RZ-PLG-004` in the new process until the old one has given back enough, and a burst after 2 s (target) of quiet can meet `RZ-PLG-005` in the old one while its pool grows again. The instances the new process warms before `ready`, 1 per pool (target), come on top, since it learns the holder's usage only with `accepted`: until the holder has given back as much, the two processes can exceed the cap by that memory.
+
 ### Handover protocol
 
 `ruralz.handover.v1` messages are newline-delimited JSON ([Versioned surfaces](../engineering/04-release-versioning-and-compatibility.md#versioned-surfaces)): each line is one JSON object of at most 64 KiB whose `type` member names the message (`ready`, `refused`, `reload`, `accepted`, `usage`, `listening` or `released`) beside the members below. `markers` maps each format to its identifier, `{"handover":"ruralz.handover.v1","lkg":"ruralz.lkg.v1","holder":"ruralz.holder.v1","canonical":"ruralz.canonical.v1"}`. Readers ignore unknown members; an unknown `type`, a missing marker or an identifier the holder does not read is refused with `unknown_marker`.
@@ -187,7 +193,7 @@ State clients   2 pipelined + 8 dedicated per shard per process; server limit
 | New process | `ready` with `version`, `pid`, `markers` (`handover`, `lkg`, `holder`, `canonical`) and `activeDigest` | Verified, compiled, warmed and bound, not listening |
 | Holder | `refused` with `reason` `unknown_marker`, `older_candidate` (left by a failed candidate write, or no candidate on an active holder), `draining` or `busy` (another new process's handover is in progress) | The new process exits 1 holding no listening socket |
 | Holder | `reload` with `digest` | A newer holder candidate: reload it, then send `ready` again |
-| Holder | `accepted` when `activeDigest` is the holder's, or for any ready new process while the holder has no active Revision, then `usage` every 1 s (target) | `connections`, `inflightUnits`, `bufferedBytes`, `pluginMemoryBytes`, `rssBytes` for shared ceilings; on `accepted` alone, `watchdogUsec`, the holder's watchdog interval in whole microseconds, sent only while it runs a watchdog ([Handover under systemd](#handover-under-systemd)): absent, null or 0 means none, and a negative value or one no Go `time.Duration` holds makes the new process exit 1 as when refused |
+| Holder | `accepted` when `activeDigest` is the holder's, or for any ready new process while the holder has no active Revision, then `usage` every 1 s (target) | `connections`, `inflightUnits`, `bufferedBytes`, `pluginMemoryBytes`, `rssBytes` for shared ceilings; on `accepted` alone, `watchdogUsec`, the holder's watchdog interval in whole microseconds, sent only while it runs a watchdog ([Handover under systemd](#handover-under-systemd)): absent, null or 0 means none, and a negative value or one no Go `time.Duration` holds makes the new process exit 1 as when refused; in Control mode, Planned (M2), also `nodeCount`, the published Node count the holder uses, with its `count` and, while the holder received none since it started, `stale` true; absent while it has none |
 | New process | `listening` | Its sockets joined the groups; the holder steers to them |
 | Holder | `released` | Lock released at Drain start |
 
@@ -195,7 +201,7 @@ A holder that is activating a Revision answers a `ready` once that activation en
 
 ### Handover under systemd
 
-Linux `ruralzd` archives ship a systemd unit and helper ([T5](01-deployment-topologies.md#t5-and-t6-vms-with-systemd-and-edge-sites)), so `systemctl reload ruralzd` after a binary replacement runs this handover, Planned (M1). Under `Type=notify`, a process that took the lock at start sends `READY=1` after its first boot attempt, ready or not, with `STATUS=` naming the readiness reason, so a start never waits on usable configuration (pack 8.2); a handover successor sends nothing, watchdog pings included, until it takes the lock, then `MAINPID=<pid>`, `READY=1` and its `STATUS=`, which replaces its predecessor's. `STATUS=` then follows every readiness change: `STATUS=ready rev-<12 hex>`, `STATUS=not ready: <reason> <code> <detail>` with reasons joined by a semicolon and a space, or `STATUS=draining`, always one line cut to fit systemd's 4,096-byte message ([source](https://github.com/systemd/systemd/blob/main/src/core/manager.c)).
+Linux `ruralzd` archives ship a systemd unit and helper ([T5](01-deployment-topologies.md#t5-and-t6-vms-with-systemd-and-edge-sites)), so `systemctl reload ruralzd` after a binary replacement runs this handover. Under `Type=notify`, a process that took the lock at start sends `READY=1` after its first boot attempt, ready or not, with `STATUS=` naming the readiness reason, so a start never waits on usable configuration (pack 8.2); a handover successor sends nothing, watchdog pings included, until it takes the lock, then `MAINPID=<pid>`, `READY=1` and its `STATUS=`, which replaces its predecessor's. `STATUS=` then follows every readiness change: `STATUS=ready rev-<12 hex>`, `STATUS=not ready: <reason> <code> <detail>` with reasons joined by a semicolon and a space, or `STATUS=draining`, always one line cut to fit systemd's 4,096-byte message ([source](https://github.com/systemd/systemd/blob/main/src/core/manager.c)).
 
 Only a Drain that a stop signal starts sends `STOPPING=1`, at its start. Under `NotifyAccess=all`, systemd would take one from a process that handed over as the unit stopping, ignore the successor's `READY=1` and stop the unit once `ExecReload` ends ([source](https://github.com/systemd/systemd/blob/main/src/core/service.c)), so a process that handed over sends no notification from its Drain's start, before it releases the lock and so before the successor's `MAINPID=`: the unit keeps serving through the successor, and a `WATCHDOG=1` from it would hide a hung successor.
 
@@ -203,15 +209,17 @@ A process runs a watchdog when `WATCHDOG_USEC` sets an interval and `WATCHDOG_PI
 
 systemd sets both variables for the `ExecStart=` process only ([source](https://github.com/systemd/systemd/blob/main/src/core/service.c)), so a successor the `ExecReload=` helper starts has none of its own. A holder that runs a watchdog therefore sends its interval in `accepted` as `watchdogUsec`, and a successor whose environment enables no watchdog runs its own with that interval; one whose environment enables one keeps it, and one whose `accepted` carries no interval, from a holder without a watchdog, runs none. A successor starts its watchdog only once it has taken the lock and sent `MAINPID=`, `READY=1` and its `STATUS=`. Its predecessor, pinging every half interval until its Drain starts, leaves the unit's watchdog at least half an interval, and the successor's first ping goes as soon as its parts have run. As the next holder it sends that interval on, so the successor of every reload feeds the unit's watchdog.
 
-The `integration` job of the [PR pipeline](../engineering/03-testing-and-quality-strategy.md#pr-pipeline) runs an `integration`-tagged test in `test/t5`: `systemd-analyze verify` on a copy of the unit whose `/usr/local/bin/` paths name the helper and a stand-in `ruralzd`, failing on a warning about the unit as on an error, and `systemd-sysusers` with the sysusers.d entry against a temporary root. The helper's own unit tests run in `internal/tool/releasekit`.
+The `integration` job of the [PR pipeline](../engineering/03-testing-and-quality-strategy.md#pr-pipeline) runs an `integration`-tagged test in `test/t5`: `systemd-analyze verify` on a copy of the unit whose `/usr/local/bin/` paths name the helper and a stand-in `ruralzd`, and on one of `ruralz-control.service`, failing on a warning about a unit as on an error, and `systemd-sysusers` with both sysusers.d entries against a temporary root. The [topology suite](../engineering/03-testing-and-quality-strategy.md#topology-suite), Planned (M2), installs both units on a VM and runs this reload under load with a second version of `ruralzd`, reading every notification. The helper's own unit tests run in `internal/tool/releasekit`.
 
 ### Node count during upgrades
 
-Handovers, Drains and replica replacements restart Control Streams, and `clusterNodeCount` counts only Nodes connected 10 minutes (target) ([Replica roles](../architecture/04-control-plane-and-gitops.md#replica-roles)): a `draining` Heartbeat drops a Node at once, and it rejoins only 10 minutes plus a 10%-per-minute ramp later (target), raising derived ceilings and hot-key GCRA calls until breakers open. Until OQ-scalability-and-distributed-state-14 (a) and OQ-zero-downtime-upgrades-and-hot-reload-11 keep qualification per `node.id`, derived-ceiling Clusters MUST upgrade at most 10% of Nodes per 10 minutes (target), about 100 minutes per Cluster (hypothesis); declared ceilings ([T4](01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) need no pacing.
+Handovers, Drains and replica replacements restart Control Streams. `clusterNodeCount` records each Node's qualification per `node.id` in committed state, and only a qualified Node missing three heartbeats (target) lowers it ([Replica roles](../architecture/04-control-plane-and-gitops.md#replica-roles)), so a Node that reconnects within three heartbeats stays counted. A handover's successor does: its stream supersedes the draining one at once, on every replica ([Admission on 8091](../architecture/04-control-plane-and-gitops.md#admission-on-8091)), and it keeps the `node.id` and with it the qualification. In-place handovers therefore need no pacing.
+
+A Node replaced by Drain and restart, such as a Pod or a rebooted host, can outlast three heartbeats. Each such Node lowers the count until it has qualified again, which raises derived ceilings and hot-key GCRA calls until breakers open. Derived-ceiling Clusters therefore MUST restart at most 10% of Nodes per 10 minutes (target), about 100 minutes per Cluster (hypothesis); declared ceilings ([T4](01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) need no pacing.
 
 ### Drain timeline defaults
 
-A Drain starts on SIGTERM or SIGINT (`ruralz node drain` sends SIGTERM), an accepted handover, or a part of the Node that stops after boot, which keeps the SIGTERM timeline without `STOPPING=1` and exits 1 ([Process and concurrency model](../architecture/03-data-plane.md#process-and-concurrency-model)), with fixed defaults, Planned (M1); a second signal jumps to the deadline and later ones do nothing, and a Drain no signal started counts the first as its first. At its start the source stops: nothing more activates and a pending Revision is dropped. A handover's Drain starts after the linger, its `/readyz` failure unseen since step 6 moved every probe connection, skips the accept window and sends no notification, `STOPPING=1` included ([Handover under systemd](#handover-under-systemd)).
+A Drain starts on SIGTERM or SIGINT (`ruralz node drain` sends SIGTERM), an accepted handover, or a part of the Node that stops after boot, which keeps the SIGTERM timeline without `STOPPING=1` and exits 1 ([Process and concurrency model](../architecture/03-data-plane.md#process-and-concurrency-model)), with fixed defaults; a second signal jumps to the deadline and later ones do nothing, and a Drain no signal started counts the first as its first. At its start the source stops: nothing more activates and a pending Revision is dropped. A handover's Drain starts after the linger, its `/readyz` failure unseen since step 6 moved every probe connection, skips the accept window and sends no notification, `STOPPING=1` included ([Handover under systemd](#handover-under-systemd)).
 
 A Node that never answered `/readyz` with 200 and has no client listener bound skips the accept window too and exits after the flush. SIGHUP never starts a Drain, and SIGPIPE is ignored, so a closed stdout drops log lines instead of ending the process ([Data plane](../architecture/03-data-plane.md#sources-last-known-good-and-drain)).
 
@@ -220,8 +228,9 @@ Offset from SIGTERM   Step and default
 Handover              Drain from the linger's end; deadline 20 s later, 23 s after steering (target)
 Before, Kubernetes    preStop sleep hook: 5 s                                           (target)
 0 s                   readiness failure at once: /readyz returns 503 draining;
-                      STOPPING=1 after a stop signal; lock and holder.json
-                      released; heartbeats set draining                                 (target)
+                      STOPPING=1 after a stop signal; in Control mode the last
+                      Heartbeat sets draining and the Control Stream closes,
+                      within 1 s; lock and holder.json released                         (target)
 0 to 5 s              accept window while balancers observe /readyz: 5 s                (target)
 5 s                   stop accepting: each client listener's dispatching listener
                       closes, so its server shards take no new connection               (target)
@@ -298,7 +307,7 @@ Reconnects   a Node holding 20,000 sessions sends about 2,000 per second over th
 
 On T4, Planned (M2), an image change replaces Pods ([T4](01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)): preStop and SIGTERM follow the [Drain timeline](#drain-timeline-defaults), and the new Pod boots from the same `${RURALZ_DATA_DIR}` volume by pack 8.2, gating the next step on `/readyz`.
 
-Each step replaces up to `maxUnavailable` Pods, M, one zone's share at minimum scale (target); a PodDisruptionBudget limits evictions, not the StatefulSet's rolling update. Operators MUST first add M Pods or confirm spare capacity, and halt on a zone incident, so a step plus a zone loss keeps survivors under 80% CPU (target). The chart's rolling update cannot pace to 10% of Nodes per 10 minutes, so on T4 a derived-ceiling Cluster MUST declare per-Node ceilings before an image change ([above](#node-count-during-upgrades)).
+Each step replaces up to `maxUnavailable` Pods, M, one zone's share at minimum scale (target); a PodDisruptionBudget limits evictions, not the StatefulSet's rolling update. Kubernetes below 1.37 ignores a StatefulSet's `maxUnavailable` by default, so there M is 1 ([source](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/)). Operators MUST first add M Pods or confirm spare capacity, and halt on a zone incident, so a step plus a zone loss keeps survivors under 80% CPU (target). The chart's rolling update cannot pace to 10% of Nodes per 10 minutes, so on T4 a derived-ceiling Cluster MUST declare per-Node ceilings before an image change ([above](#node-count-during-upgrades)).
 
 ```text
 Step         M of N Nodes out for 40 to 45 s; update takes ceil(N / M) × 45 s      (hypothesis)
@@ -343,13 +352,13 @@ Nodes follow the [skew policy](../engineering/04-release-versioning-and-compatib
 
 ## Control plane upgrades
 
-Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) for the `raft` Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md), proposed), Planned (M2). N is the newest binary minor; until finalize the Control Store version stays N-1, and replicas write N-1 formats at N-1 schema levels. One minor at a time:
+Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) for the `raft` Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)), Planned (M2). N is the newest binary minor; until finalize the Control Store version stays N-1, and replicas write N-1 formats at N-1 schema levels. One minor at a time:
 
-1. **Prepare.** Every replica reported a snapshot at the Control Store version, and every Node runs N-1 by its `service.version` (upgrade any N-2 Node to N-1 first); take `ruralz control backup` with `--revocation-list-file` and pause `ruralz bundle push`.
-2. **One replica at a time.** Move leadership off (`POST /api/v1/replicas/{serverId}/transfer`), replace the binary with N, and await `/readyz` on 9902, Raft catch-up, a recovered `ruralz_control_connected_nodes` and, where required below, `ruralz_control_cluster_nodes`; three voters keep a quorum of two. A failing replica returns to N-1 and the upgrade stops.
+1. **Prepare.** Every replica reported a snapshot at the Control Store version, and every Node runs N-1 by the version `ruralz node list` shows from its `Hello` (upgrade any N-2 Node to N-1 first); take `ruralz control backup` with `--revocation-list-file` and pause `ruralz bundle push`.
+2. **One replica at a time.** Move leadership off (`POST /api/v1/replicas/{serverId}/transfer`), replace the binary with N, and await `/readyz` on 9902, Raft catch-up and a recovered `ruralz_control_connected_nodes`; three voters keep a quorum of two. A failing replica returns to N-1 and the upgrade stops. On T4 lowering `control.partition` by one replaces the next replica, from the highest ordinal down ([Operating a release](01-deployment-topologies.md#operating-a-release)).
 3. **Regional Ruralz Control relays**, Planned (M4), one at a time; their Nodes stay on N-1.
-4. **Finalize.** Once `GET /api/v1/control-store` shows every replica and relay at N and a 24-hour soak (target), an `admin` calls `POST /api/v1/control-store/finalize` (step-up; else `RZ-CP-021`); migrations run as log entries and replicas snapshot.
-5. **After finalize.** Apply `ruralz-crds.yaml` if it adds a served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), proposed), pin the CI CLI to N, resume pushes, then upgrade Nodes one Cluster at a time.
+4. **Finalize.** Once `GET /api/v1/control-store` shows every replica and relay at N and a 24-hour soak (target), an `admin` calls `POST /api/v1/control-store/finalize` or its `ruralz control` verb (step-up; else `RZ-CP-021`), or a configured timed soak finalizes once its healthy time passes ([Finalizing an upgrade](../architecture/04-control-plane-and-gitops.md#finalizing-an-upgrade)); migrations run as log entries and replicas snapshot.
+5. **After finalize.** Apply `ruralz-crds.yaml` if it adds a served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), pin the CI CLI to N, resume pushes, then upgrade Nodes one Cluster at a time.
 
 Replicas over one minor above the Control Store version, or meeting unknown entries, stop before serving. With `postgres`, Planned (M4), finalize and migrations are transactions.
 
@@ -361,7 +370,7 @@ ruralz CLI                  N or N-1; ruralz bundle push at the Control Store ve
 Nodes within one Cluster    any mix of N and N-1, never newer than the Control Store version
 ```
 
-A replaced replica fails `/readyz` and sends `Reconnect` (`drain`); its Nodes redial as in [handover](#in-place-handover) step 7, staying ready (pack 8.5, [ADR-0007](../adr/0007-control-stream-protocol.md)); Rollouts resume from the persisted plan; ceil(Nodes / 5,000) + 1 replicas (hypothesis) avoid shedding. Until OQ-scalability-and-distributed-state-14 (a) closes, each replacement unqualifies its Nodes: for a derived-ceiling Cluster the operator MUST declare per-Node ceilings first or, between replacements, wait until `ruralz_control_cluster_nodes` regains its pre-step value, about 10 minutes plus the ramp, after a drop of about 1 / replicas (hypothesis).
+A replaced replica fails `/readyz` and sends `Reconnect` (`drain`); its Nodes redial as in [handover](#in-place-handover) step 7, staying ready (pack 8.5, [ADR-0007](../adr/0007-control-stream-protocol.md)); Rollouts resume from the persisted plan; ceil(Nodes / 5,000) + 1 replicas (hypothesis) avoid shedding. Each replacement keeps its Nodes counted: their qualification stays per `node.id` in committed state, and the replica loss restarts the 5-minute reconnect grace (target) within which they redial ([Ruralz Control availability](../architecture/11-scalability-and-distributed-state.md#ruralz-control-availability)).
 
 ## State Store upgrades
 
@@ -439,12 +448,12 @@ flowchart TD
 | Revision in a watched directory | Replace the directory atomically with the previous `ruralz bundle render --env <env>` output | Check each Node's digest with `ruralz node dump` | None |
 | Revision from OCI | `ruralz bundle push --env <env> --oci <reference>` from the previous commit | After one poll interval, check digests | None |
 | Binary, in-place | Start the N-1 binary beside the N process: a reverse handover | Confirm `/readyz` and the logged version | None |
-| Binary on Kubernetes | Set the N-1 image digest in the chart values | Watch every Pod replaced and ready | None |
+| Binary on Kubernetes | Set `nodes.image.tag` to the N-1 `TAG` or `TAG@sha256:<digest>` in the chart values | Watch every Pod replaced and ready | None |
 | Binary past the rollback limit | `ruralz rollout start --cluster <name> --revision sha256:<last digest without N-only fields>`, approval included; file mode: that commit's directory or OCI Revision | `ruralz rollout status <rollout-id> --wait` reaches `complete`, promoting Last-Known-Good; file mode: digests match | Reverse handover or N-1 image |
-| Ruralz Control before finalize | Return each relay at N, then each N replica, to N-1 one at a time, leadership moved off each replica first | Confirm `/readyz` on 9902 and Raft catch-up for every replica, and every relay | None |
+| Ruralz Control before finalize | Return each relay at N, then each N replica, to N-1 one at a time, leadership moved off each replica first; on T4 set `control.image.tag` back to N-1 and leave `control.partition` where it is | Confirm `/readyz` on 9902 and Raft catch-up for every replica, and every relay | None |
 | Ruralz Control after finalize, Nodes at N | On the N deployment, steps 1 and 2 of the rollback-limit row, every Cluster | Every Node to N-1 by reverse handover or image | Restore; on Kubernetes re-apply N-1's `ruralz-crds.yaml` first; relays at N-1 |
 
-Control-mode rows are Planned (M2), directory rollback Planned (M1). The restore, rule 5 of [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades), loses later writes and detaches Nodes until a revocation list arrives; the 24-hour soak (target) avoids it. Once Nodes run N, rule 6 orders the Rollout and handover steps here before [its restore runbook](04-high-availability-and-disaster-recovery.md), so no Node outruns the restored Control Store version or boots N-only fields.
+Control-mode rows are Planned (M2). The restore, rule 5 of [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades), loses later writes and detaches Nodes until a revocation list arrives; the 24-hour soak (target) avoids it. Once Nodes run N, rule 6 orders the Rollout and handover steps here before [its restore runbook](04-high-availability-and-disaster-recovery.md), so no Node outruns the restored Control Store version or boots N-only fields.
 
 ## Verification runbook
 
@@ -452,21 +461,19 @@ Commands and milestones: [CLI and API surface](../reference/01-cli-and-api-surfa
 
 | When | Check | Pass |
 |---|---|---|
-| Before a Ruralz Control upgrade | `ruralz version` (the CLI only); `ruralz node list --cluster <name>`; Node versions from `service.version` or inventory until OQ-release-versioning-and-compatibility-4 lets `ruralz node list` show them; `ruralz control backup --output-file <file> --revocation-list-file <file>` | CLI at N or N-1; every Node at N-1; digests equal the promoted digest; backup off the replicas; pushes paused; derived ceilings declared, or replacements paced |
+| Before a Ruralz Control upgrade | `ruralz version` (the CLI only); `ruralz node list --cluster <name>`, which shows each Node's version from the `binaryVersion` of its `Hello`; `ruralz control backup --output-file <file> --revocation-list-file <file>` | CLI at N or N-1; every Node at N-1; digests equal the promoted digest; backup off the replicas; pushes paused |
 | Before a Node upgrade, after finalize | `ruralz node list --cluster <name>`; versions as above | Every Node at N-1 or N; digests equal the promoted digest |
 | Before | `terminationGracePeriodSeconds` or `TimeoutStopSec`; balancer probe interval times unhealthy threshold | 45 s and 40 s; detection within 5 s (target) |
 | During a Hot Reload or Rollout | `ruralz rollout status <cluster> --wait`; `ruralz_config_activation_duration_seconds` | No deterministic NACK; each activation within the 60 s compile deadline (target) |
 | During a handover or Drain | Balancer view of `/readyz`; 5xx, `RZ-RT-014` and `RZ-RT-016` counts; the old process's exit log | 200 throughout a handover; no connection left at the deadline |
-| During any upgrade (Ruralz Control count: next row) | `ruralz_control_cluster_nodes`; `ruralz_node_degraded_info{reason="state_store_breaker_open"}` | No breaker opens; paced derived-ceiling Clusters: count drops at most 10% (target); declared ceilings: count ungated, first-seen GCRA calls within Scalability's per-Cell budget (target) |
-| During a Ruralz Control upgrade | `/readyz` on 9902; `ruralz_control_connected_nodes`; `ruralz_control_cluster_nodes` | Every Node reconnected, none shed; count down at most the replaced replica's share until OQ-scalability-and-distributed-state-14 (a) and, with derived ceilings, regained before the next replica |
+| During any upgrade (Ruralz Control count: next row) | `ruralz_control_cluster_nodes`; `ruralz_node_degraded_info{reason="state_store_breaker_open"}` | No breaker opens; handovers: count unchanged; paced restarts of derived-ceiling Clusters: count drops at most 10% (target); declared ceilings: count ungated, first-seen GCRA calls within Scalability's per-Cell budget (target) |
+| During a Ruralz Control upgrade | `/readyz` on 9902; `ruralz_control_connected_nodes`; `ruralz_control_cluster_nodes` | Every Node reconnected within the 5-minute reconnect grace (target), none shed; count unchanged |
 | After | `ruralz node list`; `ruralz_control_drift_nodes`; `ruralz_node_degraded_info` | No Drift and no new degraded reason |
 
 ## Open questions
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-zero-downtime-upgrades-and-hot-reload-5 | Should a handover pass the published Node count (OQ-traffic-management-and-resilience-22)? | (a) Count only (proposed); (b) Count and rate-limit key table; (c) Neither (current) | zero-downtime-upgrades-and-hot-reload | No |
 | OQ-zero-downtime-upgrades-and-hot-reload-8 | Should Drain send WebSocket close 1012 Service Restart instead of 1001? | (a) 1001 everywhere (current, as Multi-protocol); (b) 1012 on Drain, 1001 on snapshot retirement | multi-protocol | No |
 | OQ-zero-downtime-upgrades-and-hot-reload-10 | Should closing-snapshot stream ends spread over the 10 s jitter window (target)? | (a) Spread (proposed); (b) At once (current) | data-plane | No |
-| OQ-zero-downtime-upgrades-and-hot-reload-11 | Should a `Hello` with the same certificate supersede a stream whose last `Heartbeat` carried `draining`, keeping the 10-minute qualification? | (a) Supersede and keep (proposed); (b) Supersede only; (c) Neither: retry `RZ-CP-002`, pace upgrades (current) | control-plane-and-gitops | No |
 | OQ-zero-downtime-upgrades-and-hot-reload-12 | Should a handover that arrives after a successor took the lock, before its loop ran the Last-Known-Good write it owes, wait for that write? | (a) No: the holder is refused with `older_candidate` (current); (b) `Hold` runs or waits for the owed write first, so the handover goes on | zero-downtime-upgrades-and-hot-reload | No |

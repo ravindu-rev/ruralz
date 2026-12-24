@@ -46,39 +46,52 @@ func TestEnviron(t *testing.T) {
 		"RURALZ_STATE_STORE_MAC_KEY_FILE=/etc/mac",
 	}
 	for _, c := range []struct {
-		name       string
-		environ    []string
-		secretRoot bool
-		want       []string
+		name        string
+		environ     []string
+		secretRoot  bool
+		trustPolicy string
+		want        []string
 	}{
 		{
-			"without overrides", base, false,
+			"without overrides", base, false, "",
 			slices.Concat(passed, []string{"RURALZ_SECRET_ROOT=/etc/ruralz"}, set, []string{"RURALZ_FETCH_ALLOW=127.0.0.0/8,::1"}),
 		},
 		{
-			"with overrides", base, true,
+			"with overrides", base, true, "",
 			slices.Concat(passed, set, []string{"RURALZ_SECRET_ROOT=/private/secrets", "RURALZ_FETCH_ALLOW=127.0.0.0/8,::1"}),
 		},
 		{
 			"fetch allow set",
 			[]string{"RURALZ_FETCH_ALLOW=10.0.0.0/8"},
-			false,
+			false, "",
 			slices.Concat([]string{"RURALZ_FETCH_ALLOW=10.0.0.0/8"}, set),
 		},
 		{
 			"fetch allow empty",
 			[]string{"RURALZ_FETCH_ALLOW="},
-			false,
+			false, "",
 			slices.Concat(set, []string{"RURALZ_FETCH_ALLOW=127.0.0.0/8,::1"}),
 		},
 		{
 			"entry without a value",
 			[]string{"RURALZ_FETCH_ALLOW", "NOVALUE"},
-			false,
+			false, "",
 			slices.Concat([]string{"NOVALUE"}, set, []string{"RURALZ_FETCH_ALLOW=127.0.0.0/8,::1"}),
 		},
+		{
+			"a trust policy replaces the CLI's",
+			[]string{"RURALZ_TRUST_POLICY_FILE=/etc/ruralz/trust.yaml", "RURALZ_FETCH_ALLOW=10.0.0.0/8"},
+			false, "/run/trust-policy.json",
+			slices.Concat([]string{"RURALZ_FETCH_ALLOW=10.0.0.0/8"}, set, []string{"RURALZ_TRUST_POLICY_FILE=/run/trust-policy.json"}),
+		},
+		{
+			"no trust policy keeps the CLI's",
+			[]string{"RURALZ_TRUST_POLICY_FILE=/etc/ruralz/trust.yaml", "RURALZ_FETCH_ALLOW=10.0.0.0/8"},
+			false, "",
+			slices.Concat([]string{"RURALZ_TRUST_POLICY_FILE=/etc/ruralz/trust.yaml", "RURALZ_FETCH_ALLOW=10.0.0.0/8"}, set),
+		},
 	} {
-		got := Environ(c.environ, ws, c.secretRoot)
+		got := Environ(c.environ, ws, c.secretRoot, c.trustPolicy)
 		if !slices.Equal(got, nativePaths(c.want)) {
 			t.Errorf("%s: Environ =\n%q\nwant\n%q", c.name, got, nativePaths(c.want))
 		}

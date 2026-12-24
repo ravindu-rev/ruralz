@@ -1,0 +1,15 @@
+Usage: ruralz control finalize [FLAGS]
+
+Finalize a Ruralz Control upgrade.
+
+Commits the Control Store's version advance through POST
+/api/v1/control-store/finalize once every replica runs the new minor,
+the soak has passed and every replica reported its snapshot; an admin
+action with step-up, for which it prompts for a TOTP code on a terminal.
+Refused with RZ-CP-021, it exits 2 naming the conditions that fail.
+
+Flags:
+  --ca-file PATH     Extra trust anchors for the REST API
+  --control URL      The REST API base, such as https://control.example:8090 (required)
+  --help             Print this help
+  --token-file PATH  The API token (required)

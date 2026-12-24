@@ -9,8 +9,9 @@
 // data-directory lock to it (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md
 // "In-place handover", "Handover protocol" and "Handover under systemd";
 // docs/adr/0015-zero-downtime-upgrades-so-reuseport.md). No descriptor,
-// counter or in-memory state crosses between the processes: only the
-// kernel, the lock and the ruralz.handover.v1 messages.
+// counter or key table crosses between the processes: only the kernel, the
+// lock, the files under the data directory and the ruralz.handover.v1
+// messages.
 //
 // # Protocol
 //
@@ -27,9 +28,12 @@
 //	                         process reloads it and sends ready again
 //	holder       accepted    with the usage at acceptance: connections,
 //	                         inflightUnits, bufferedBytes,
-//	                         pluginMemoryBytes, rssBytes; and, while the
+//	                         pluginMemoryBytes, rssBytes; while the
 //	                         holder runs a watchdog, watchdogUsec, its
-//	                         interval in microseconds
+//	                         interval in microseconds; and in Control
+//	                         mode nodeCount, the published Node count:
+//	                         count, and stale while the holder has it
+//	                         from its data directory
 //	holder       usage       the usage members, every UsageInterval
 //	new process  listening   its sockets joined their groups
 //	holder       released    the lock was released at its Drain's start
@@ -61,13 +65,21 @@
 // with ([HolderConfig].Watchdog), so a new process to which the service
 // manager gives none, as systemd gives none to a child of ExecReload=,
 // feeds the unit's watchdog once it takes over; a process that took the
-// lock as a successor passes the interval it runs with on in turn.
-// Accepted, the holder reports its usage every [UsageInterval]. On
-// listening, within [ListeningTimeout] of accepted, it steers every group
-// to the new process, the admin port's included, closes idle admin
-// connections and answers admin requests with Connection: close, so
-// keep-alive health checkers move and no probe sees the Drain's 503, and
-// keeps accepting for the [Linger]. At the linger's end it stops
+// lock as a successor passes the interval it runs with on in turn. In
+// Control mode it also carries the Node count Ruralz Control published
+// ([HolderConfig].NodeCount), so the new process derives the holder's
+// per-Node ceilings from its first request on, before its own Control
+// Stream brings a count.
+//
+// Accepted, the holder reports its usage every [UsageInterval]. Right
+// before each report, accepted's included, it gives back idle Plugin
+// instances whose memory the new process may need ([PluginHost]), so that
+// Plugin memory moves with the connections. On listening, within
+// [ListeningTimeout] of accepted, it steers every group to the new
+// process, the admin port's included, closes idle admin connections and
+// answers admin requests with Connection: close, so keep-alive health
+// checkers move and no probe sees the Drain's 503, and keeps accepting for
+// the [Linger]. At the linger's end it stops
 // accepting on every socket, client and admin, then starts the
 // handover's Drain (drain.Drainer.Handover), which mutes sd_notify, fails
 // readiness, stops the source and releases the lock through [Lock]:
@@ -91,10 +103,13 @@
 // if the holder exited, else connects to the socket and sends ready.
 // Refused, or not accepted in time, it closes its sockets and exits 1
 // ([OutcomeRefused]); reload runs its reload and sends ready again; a
-// failed reload refuses. Accepted, it records the holder's watchdog
-// interval ([Successor.HolderWatchdog]), none when accepted carries no
+// failed reload refuses.
+//
+// Accepted, it records the holder's watchdog interval
+// ([Successor.HolderWatchdog]), none when accepted carries no
 // watchdogUsec; a negative one, or one a time.Duration cannot hold, breaks
-// the protocol, and the process gives up as when refused. It lowers each
+// the protocol, and the process gives up as when refused. It passes the
+// holder's nodeCount on ([SuccessorConfig].NodeCount), lowers each
 // Node-wide ceiling by the holder's usage ([Ceilings]) and sets a soft
 // memory limit (debug.SetMemoryLimit) of [MemorySharePercent] of its
 // cgroup's memory.max minus the holder's rssBytes, or without a cgroup

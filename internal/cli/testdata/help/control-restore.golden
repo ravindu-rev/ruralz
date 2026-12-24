@@ -1,0 +1,39 @@
+Usage: ruralz control restore FILE [FLAGS]
+
+Restore into an empty deployment.
+
+Restores a backup on the host of an empty Control Store, never through
+REST, in two runs, reading the key-encryption keys from the replica's
+RURALZ_CONFIG file.
+
+With --prepare it verifies FILE with --backup-key-file, the private key
+matching one of the backup's recipients, generates the restored
+deployment's online key in --data-dir, wrapped under the key-encryption
+key, and prints in JSON the key, an unsigned anchor set holding it and an
+unsigned retirement record naming the backed-up deployment, for the
+offline root to sign with ruralz trust sign.
+
+Without it, it verifies FILE again, requires --anchor-set, root-signed,
+opening a storeEpoch above the backup's and listing the prepared key,
+and restores into --data-dir with this replica the one voter at
+--advertise under a new server ID; others then join. With
+--revocation-list, earlier Node certificates stay valid unless listed;
+without it, every Node re-enrolls. --retirement-record stores the signed
+retirement record. The restored deployment starts in the restore hold.
+
+A refusal is RZ-CP-015 and leaves the prepared key alone in --data-dir,
+so a corrected command runs again. Until the restore completes, ruralz
+control serve and join refuse that directory.
+
+Arguments:
+  FILE  The backup
+
+Flags:
+  --advertise HOST:8092     The restored replica's peer address
+  --anchor-set PATH         The root-signed anchor set holding the prepared key
+  --backup-key-file PATH    The backup private key (required)
+  --data-dir PATH           The empty data directory; default RURALZ_DATA_DIR
+  --help                    Print this help
+  --prepare                 Prepare the restore: generate the new online key and print what the root signs
+  --retirement-record PATH  The signed retirement record
+  --revocation-list PATH    The signed Node revocation list
