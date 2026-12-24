@@ -106,13 +106,14 @@ func TestEditorReads(t *testing.T) {
 	if _, now := r.stateOf(r.cfg.Git.Repository); now.failure != "" || r.branches[r.cfg.Git.Repository].repo.damaged.Load() {
 		t.Error("a request marked the repository as damaged")
 	}
-	// A branch no fetch has reached says so.
+	// A branch no fetch has reached says so. The leader term, which may still
+	// read the configuration that changes here, ends first.
+	r.halt()
 	r.cfg.Git.Bundles = []config.GitBundle{{Repository: r.repository(t, "none"), Directory: "bundle", Environments: []string{"prod"}}}
 	if _, err := r.Bundle("prod", "", nil); codeOf(err) != CodeFetch {
 		t.Errorf("a branch not fetched = %v, want RZ-CP-011", err)
 	}
 	// So does a Bundle whose directory is a link.
-	r.halt()
 	r.cfg.Git.Bundles = nil
 	r.origin.Commit(t, "main", gitserver.Commit{Files: gitserver.Text(map[string]string{"x": "x"}), Links: map[string]string{"shop": "bundle"}, Message: "link"})
 	r.cfg.Git.Bundles = []config.GitBundle{{Repository: r.cfg.Git.Repository, Directory: "shop", Environments: []string{"prod"}}}
