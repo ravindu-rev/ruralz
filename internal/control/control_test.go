@@ -69,7 +69,7 @@ func (s *syncBuffer) String() string {
 // of a test's replicas.
 type harness struct {
 	t     *testing.T
-	clk   *clocktest.Fake
+	clk   *replicaClock
 	kek   string
 	token string
 	// binary is the product version of the replicas that start next, that
@@ -95,7 +95,7 @@ func newHarness(t *testing.T) *harness {
 	if _, err := rand.Read(k); err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, clk: clocktest.New(testStart), kek: filepath.Join(dir, "kek"), token: filepath.Join(dir, "admin-token")}
+	h := &harness{t: t, clk: &replicaClock{Fake: clocktest.New(testStart)}, kek: filepath.Join(dir, "kek"), token: filepath.Join(dir, "admin-token")}
 	if err := os.WriteFile(h.kek, k, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -228,9 +228,9 @@ func listen(ctx context.Context, t *testing.T, port string) net.Listener {
 	}
 }
 
-// pause is the pause between two polls.
+// pause waits for the next look of a poll.
 func pause() {
-	t := time.NewTimer(5 * time.Millisecond)
+	t := time.NewTimer(pollPause)
 	defer t.Stop()
 	<-t.C
 }
@@ -592,7 +592,7 @@ func TestJoinAndRenewal(t *testing.T) {
 		t.Errorf("the joined replica runs as %s, want %s", n2.r.id, res.ServerID)
 	}
 	waitFor(t, "the joined replica to vote and hold its certificates", func() bool {
-		h.clk.Advance(raft.ReportInterval)
+		h.walk(raft.ReportInterval)
 		voter := false
 		_ = n1.r.store.View(func(v controlstore.View) {
 			for _, m := range v.Members() {
@@ -605,14 +605,14 @@ func TestJoinAndRenewal(t *testing.T) {
 		t.Error("the join was not audited")
 	}
 	waitFor(t, "the joined replica's configuration audit entry", func() bool {
-		h.clk.Advance(raft.ReportInterval)
+		h.walk(raft.ReportInterval)
 		return n1.hasAudit(audit.ActionConfigApplied, n2.r.cfg.Load().Digest) && countAudit(n1, audit.ActionConfigApplied) >= 2
 	})
 	before := map[*node]time.Time{n1: n1.r.creds.server.leaf().NotBefore, n2: n2.r.creds.server.leaf().NotBefore}
 	peerBefore := n2.r.creds.peer.leaf().NotBefore
 	h.clk.Advance(pki.LeafLifetime * 2 / 3)
 	waitFor(t, "every certificate renewed", func() bool {
-		h.clk.Advance(raft.ReportInterval)
+		h.walk(raft.ReportInterval)
 		for n, nb := range before {
 			if !n.r.creds.server.leaf().NotBefore.After(nb) || !n.r.creds.api.leaf().NotBefore.After(nb) {
 				return false
@@ -703,7 +703,7 @@ func TestStopTransfersLeadership(t *testing.T) {
 		nodes = append(nodes, n)
 	}
 	waitFor(t, "three voters", func() bool {
-		h.clk.Advance(raft.ReportInterval)
+		h.walk(raft.ReportInterval)
 		voters := 0
 		_ = n1.r.store.View(func(v controlstore.View) {
 			for _, m := range v.Members() {

@@ -115,7 +115,7 @@ func (h *harness) joined(t *testing.T, n *node, extra string) *node {
 	}
 	second.start()
 	waitFor(t, "the joined replica to vote and serve 8090", func() bool {
-		h.clk.Advance(raft5s())
+		h.walk(raft5s())
 		voter := false
 		_ = n.r.store.View(func(v controlstore.View) {
 			for _, m := range v.Members() {
@@ -252,7 +252,7 @@ func TestBackupAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "a sealed audit segment", func() bool {
-		h.clk.Advance(sealCheck)
+		h.walk(sealCheck)
 		sealed := 0
 		_ = n1.r.store.View(func(v controlstore.View) { sealed = len(v.AuditSegments()) })
 		return sealed > 0
@@ -568,7 +568,7 @@ func TestBackupResource(t *testing.T) {
 
 	h.clk.Advance(24 * time.Hour)
 	waitFor(t, "the records past the retention to go", func() bool {
-		h.clk.Advance(sweepInterval)
+		h.walk(sweepInterval)
 		recs, err := n.r.backups.List()
 		return err == nil && len(recs) == 0
 	})

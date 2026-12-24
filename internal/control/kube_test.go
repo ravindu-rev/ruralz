@@ -175,7 +175,7 @@ func TestServiceAccountsOfTheOwnCluster(t *testing.T) {
 
 	n.writeConfig(admits("prod-us"))
 	waitFor(t, "the reload", func() bool {
-		h.clk.Advance(DefaultReloadInterval)
+		h.walk(DefaultReloadInterval)
 		return v.Cluster(token) == "prod-us"
 	})
 }

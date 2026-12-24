@@ -279,7 +279,7 @@ func (h *harness) playShop(t *testing.T, n *node, token func() string, nodes int
 		out[i] = p
 	}
 	waitFor(t, "the Nodes to connect", func() bool {
-		h.clk.Advance(500 * time.Millisecond)
+		h.walk(500 * time.Millisecond)
 		return len(n.r.live.Nodes(shop)) == nodes
 	})
 	return out
@@ -374,7 +374,7 @@ func TestRolloutsReachNodes(t *testing.T) {
 			}
 		}()
 		waitFor(t, what, func() bool {
-			h.clk.Advance(time.Second)
+			h.walk(time.Second)
 			r = n.rolloutOf(d)
 			return cond(r)
 		})

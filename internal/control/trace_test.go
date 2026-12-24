@@ -118,7 +118,7 @@ func TestRESTSpans(t *testing.T) {
 			}
 		}
 		waitFor(t, "a span of every request the replica counts", func() bool {
-			h.clk.Advance(time.Second)
+			h.walk(time.Second)
 			_, text := n.admin(t, "/metrics", true)
 			set, err := promtext.Parse(strings.NewReader(text))
 			return err == nil && int(set.Sum(catalog.ControlAPIRequestsTotal, nil)) == len(all) && len(all) > 0

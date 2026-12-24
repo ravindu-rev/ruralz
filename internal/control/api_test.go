@@ -388,7 +388,7 @@ func TestRESTSignInThrottle(t *testing.T) {
 		}
 	})
 	waitFor(t, "session.failed entries counting 11 failures", func() bool {
-		h.clk.Advance(time.Minute)
+		h.walk(time.Minute)
 		total := 0
 		for _, e := range n.audits() {
 			if e.Action == audit.ActionSessionFailed && e.Result == audit.ResultFailure {
@@ -505,7 +505,7 @@ func TestRESTReplicasAndControlStore(t *testing.T) {
 		} `json:"replicas"`
 	}
 	waitFor(t, "the leader's own report", func() bool {
-		h.clk.Advance(raft5s())
+		h.walk(raft5s())
 		b.c.call(http.MethodGet, "/api/v1/replicas", nil, auth).json(t, &list)
 		return len(list.Replicas) == 1 && list.Replicas[0].ConfigDigest != ""
 	})
@@ -565,7 +565,7 @@ func TestRESTForwarding(t *testing.T) {
 	}
 	n2.start()
 	waitFor(t, "the follower to vote and serve 8090", func() bool {
-		h.clk.Advance(raft5s())
+		h.walk(raft5s())
 		voters := 0
 		_ = n1.r.store.View(func(v controlstore.View) {
 			for _, m := range v.Members() {
@@ -665,7 +665,7 @@ func TestAuditExport(t *testing.T) {
 		return out
 	}
 	caughtUp := func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		got := exported()
 		var mark markRecord
 		_ = n.r.store.View(func(v controlstore.View) {
@@ -682,7 +682,7 @@ func TestAuditExport(t *testing.T) {
 	}
 	h.bootstrap(t, n)
 	waitFor(t, "a lagging export", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		_, m := n.admin(t, "/metrics", true)
 		return strings.Contains(m, "ruralz_control_audit_export_lag_entries") && !strings.Contains(m, "ruralz_control_audit_export_lag_entries 0")
 	})
@@ -690,7 +690,7 @@ func TestAuditExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the export to catch up after the sink accepts", func() bool {
-		h.clk.Advance(time.Minute)
+		h.walk(time.Minute)
 		return caughtUp()
 	})
 }

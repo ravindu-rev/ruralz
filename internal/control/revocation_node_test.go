@@ -460,7 +460,7 @@ func TestRevokedCredentialsAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "a feed the last key signs nothing of", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		return !b.n.r.revocations.Signs(first)
 	})
 	e.keys = map[string]*ecdsa.PublicKey{next.KeyID: b.n.anchorKeys(t)[next.KeyID]}
@@ -482,7 +482,7 @@ func TestRevokedCredentialsAreRefused(t *testing.T) {
 	now := signed.Time{Time: h.clk.Now().UTC()}
 	root.anchor(b.n, now, now, last)
 	waitFor(t, "a feed of the new storeEpoch", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		return !b.n.r.revocations.Signs(next.KeyID)
 	})
 	e.keys = b.n.anchorKeys(t)

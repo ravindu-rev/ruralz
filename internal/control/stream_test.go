@@ -171,7 +171,7 @@ func (h *harness) follower(t *testing.T, n *node, extra ...string) *node {
 	}
 	other.start()
 	waitFor(t, "the joined replica to vote and hold its certificates", func() bool {
-		h.clk.Advance(raft.ReportInterval)
+		h.walk(raft.ReportInterval)
 		voter := false
 		_ = n.r.store.View(func(v controlstore.View) {
 			for _, m := range v.Members() {
@@ -536,7 +536,7 @@ func TestNodeLifecycle(t *testing.T) {
 		t.Errorf("the heartbeat interval is %s", r.GetHeartbeatInterval().AsDuration())
 	}
 	b.c.waitNode(g.id, "the Heartbeat to reach the leader", auth, func(a nodeAnswer) bool {
-		h.clk.Advance(raft5s())
+		h.walk(raft5s())
 		_ = g.beat(s)
 		return a.Status.ActiveDigest == digest.String()
 	})
@@ -711,7 +711,7 @@ func TestLeaderSeriesOfAStart(t *testing.T) {
 	waitFor(t, "the restarted replica to lead", n.leads)
 	var missing []string
 	waitFor(t, "the leader series", func() bool {
-		h.clk.Advance(time.Second)
+		h.walk(time.Second)
 		_, metrics := n.admin(t, "/metrics", true)
 		missing = slices.DeleteFunc([]string{
 			`ruralz_control_nacks_total{cluster="shop-eu",code="RZ-CFG-027",kind="deterministic"} 0`,
