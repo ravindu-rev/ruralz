@@ -26,7 +26,8 @@ import (
 // buildTimeout bounds the build of ruralzd.
 const buildTimeout = 10 * time.Minute
 
-// step is how far each drive moves both clocks.
+// step is how far runBundle moves both clocks at a time, and the real time
+// between two moves.
 const step = 100 * time.Millisecond
 
 // builtRuralzd holds the ruralzd TestMain built, or took from
@@ -116,8 +117,11 @@ cases:
 `
 
 // runBundle runs ruralz test run --bundle on bundleYAML and bundleCases
-// with the built ruralzd, driving the command's and the child's clocks
-// once the child serves, until the command ends.
+// with the built ruralzd until the command ends. Both clocks stand still
+// until the child serves, then walk with real time until its Drain starts,
+// so the command's ready timeout leaves the child the time it gives it in
+// production; then the child's clock alone runs through the Drain, so the
+// command's exit bound does not end a child still shutting down.
 func runBundle(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	if !builtRuralzd.TestClock {
@@ -148,7 +152,6 @@ func runBundle(t *testing.T, args ...string) (int, string, string) {
 	all := append(append([]string{"test", "run", "--bundle", dir, "--ruralzd", builtRuralzd.Ruralzd}, args...), cases)
 	go func() { done <- command.Execute(context.Background(), sio, "ruralz", Specs(o), all) }()
 	deadline := time.Now().Add(90 * time.Second)
-	serving := false
 	for {
 		select {
 		case code := <-done:
@@ -158,18 +161,16 @@ func runBundle(t *testing.T, args ...string) (int, string, string) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the command did not end\n--- stdout ---\n%s\n--- stderr ---\n%s", stdout, stderr)
 		}
-		if !serving {
-			// Its start is real work: wait for it before moving the
-			// command's clock, so its ready timeout cannot run out on the
-			// test clock first.
-			s := stderr.String()
-			serving = strings.Contains(s, "revision activated") && strings.Contains(s, "listener serving")
-			time.Sleep(10 * time.Millisecond)
-			continue
+		pause := 10 * time.Millisecond
+		switch s := stderr.String(); {
+		case strings.Contains(s, "drain started"):
+			node.Advance(t, time.Second)
+		case strings.Contains(s, "revision activated") && strings.Contains(s, "listener serving"):
+			clk.Advance(step)
+			node.Advance(t, step)
+			pause = step
 		}
-		clk.Advance(step)
-		node.Advance(t, step)
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(pause)
 	}
 }
 

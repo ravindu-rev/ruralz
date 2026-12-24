@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
@@ -94,13 +93,9 @@ func TestStateStoreURLRefusals(t *testing.T) {
 		if name == "tls" {
 			extra = []string{"tls:", "  caCertificate: " + secretRef(caRef)}
 		}
-		r, err := e.node.Reload(e.t.Context(), limitedBundle(e.up.Addr(), redisStore("standalone", ref, extra...)))
-		if err != nil {
-			t.Fatal(err)
-		}
+		r := e.swap(limitedBundle(e.up.Addr(), redisStore("standalone", ref, extra...)))
 		want := topology.DisplayRevision(r.TestDigest)
 		e.waitFor(name+" refused", func() bool {
-			e.advance(500 * time.Millisecond)
 			rej := e.snapshots().LastRejected
 			return rej != nil && rej.Digest != nil && topology.DisplayRevision(*rej.Digest) == want
 		})
@@ -119,7 +114,6 @@ func TestStateStoreURLRefusals(t *testing.T) {
 		o.Secrets, o.NoWait = bootSecrets, true
 	})
 	boot.waitFor("the boot refusal", func() bool {
-		boot.advance(500 * time.Millisecond)
 		// The admin port answers once the process bound it.
 		resp, err := n.Admin(boot.t.Context(), "/debug/snapshots")
 		if err != nil {

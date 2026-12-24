@@ -175,17 +175,14 @@ func revisionDigest(t testing.TB) func([]byte) (string, error) {
 	}
 }
 
-// Clock steps of advancing.
-const (
-	// advanceStep is how far advancing moves the Node clock at a time.
-	advanceStep = 500 * time.Millisecond
-	// advanceEvery is the real time between two steps.
-	advanceEvery = 20 * time.Millisecond
-)
+// clockTick is how far advancing moves the Node clock at a time, and the
+// real time between two moves.
+const clockTick = 20 * time.Millisecond
 
-// advancing runs wait while it moves the topology's clock advanceStep
-// every advanceEvery of real time, so Node timers such as a retry backoff
-// or the span batch interval fire while the test waits. A topology on the
+// advancing runs wait while the topology's clock walks with real time, so
+// Node timers such as a retry backoff or the span batch interval fire while
+// the test waits. It never walks faster: a request or an export under way
+// then has the time its budgets give it in production. A topology on the
 // real clock only runs wait.
 func advancing(ctx context.Context, top *topology.Topology, wait func() error) error {
 	if !top.TestClock() {
@@ -194,7 +191,7 @@ func advancing(ctx context.Context, top *topology.Topology, wait func() error) e
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(advanceEvery)
+		tick := time.NewTicker(clockTick)
 		defer tick.Stop()
 		for {
 			select {
@@ -203,7 +200,7 @@ func advancing(ctx context.Context, top *topology.Topology, wait func() error) e
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if err := top.Advance(ctx, advanceStep); err != nil && !errors.Is(err, context.Canceled) {
+				if err := top.Advance(ctx, clockTick); err != nil && !errors.Is(err, context.Canceled) {
 					return
 				}
 			}

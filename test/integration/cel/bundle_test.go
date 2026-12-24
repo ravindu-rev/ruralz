@@ -84,7 +84,8 @@ func bundle(main, retry string) string {
 		quoted(`!("`+logGate+`" in request.headers) || `+boolExpr(logPrefix)) + "\n")
 	b.WriteString(upstreamDoc("u", main, ""))
 	b.WriteString(upstreamDoc("u-hash", main, "  loadBalancing:\n    algorithm: ring-hash\n    hashKey: "+quoted(stringExpr())+"\n"))
-	b.WriteString(upstreamDoc("u-retry", retry, "  retries:\n    attempts: 1\n    retryOn: "+quoted(boolExpr(celPrefix))+"\n"))
+	b.WriteString(upstreamDoc("u-retry", retry, "  connectTimeout: "+retryConnect.String()+"\n"+
+		"  retries:\n    attempts: 1\n    retryOn: "+quoted(boolExpr(celPrefix))+"\n"))
 	b.WriteString(upstreamDoc("u-breaker", main, "  circuitBreaker:\n    failureWhen: "+quoted(boolExpr(celPrefix))+"\n"))
 	b.WriteString(doc("Consumer", "suite", "  credentials:\n    apiKeys:\n      - name: primary\n        hash: \""+keyHash()+"\"\n"+
 		"  quotas:\n    - name: calls\n      unit: requests\n      limit: 1000000\n      window: 1h\n"))
@@ -159,7 +160,7 @@ func bundle(main, retry string) string {
 
 	// The Upstream fields and accessLog.when.
 	b.WriteString(routeDoc("hash", "/hash", "", "u-hash"))
-	b.WriteString(routeDoc("retry", "/retry", "", "u-retry"))
+	b.WriteString(routeDoc("retry", "/retry", "", "u-retry") + "  timeout: " + retryTimeout.String() + "\n")
 	b.WriteString(routeDoc("breaker", "/breaker", "", "u-breaker"))
 	b.WriteString(routeDoc("log", "/log", "", "u"))
 

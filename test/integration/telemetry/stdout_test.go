@@ -105,11 +105,12 @@ func TestBlockedStdout(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := startNode(t, top, topology.NodeOptions{Bundle: []byte(noisyBundle(logsOnly(sink.URL()), mock.Addr()))})
-	// The clock follows real time while load runs, so the batch interval
-	// and the metric push go on as in production.
-	run := func(d time.Duration) {
+	// The clock follows real time while load runs and exports are under
+	// way, so the batch interval and the metric push go on as in
+	// production and an export keeps the time its bound gives it.
+	follow := func(f func()) {
 		if err := advancing(t.Context(), top, 100*time.Millisecond, 100*time.Millisecond, func() error {
-			load(t, n, loadRate, d)
+			f()
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -117,14 +118,14 @@ func TestBlockedStdout(t *testing.T) {
 	}
 
 	start := scrape(t, top, n)
-	run(unblockedFor)
+	follow(func() { load(t, n, loadRate, unblockedFor) })
 	unblocked := scrape(t, top, n)
 	p99Unblocked := histogramDelta(gatewayHistogram(t, start), gatewayHistogram(t, unblocked)).Quantile(0.99)
 
 	unblock := n.Process().BlockStdout()
 	t.Cleanup(unblock)
 	exported := accessRecords(sink)
-	run(blockedFor)
+	follow(func() { load(t, n, loadRate, blockedFor) })
 	blocked := scrape(t, top, n)
 	p99Blocked := histogramDelta(gatewayHistogram(t, unblocked), gatewayHistogram(t, blocked)).Quantile(0.99)
 	t.Logf("gateway-added p99: %v unblocked, %v with stdout blocked for %v at %d requests/s",
@@ -147,11 +148,10 @@ func TestBlockedStdout(t *testing.T) {
 		t.Fatalf("%d requests counted during the blocked run, want %d", served, int(loadRate*blockedFor.Seconds()))
 	}
 	// Every access record of the blocked run reaches the collector.
-	eventually(t, "the blocked run's access records at the collector", func() bool {
-		if err := top.Advance(t.Context(), 100*time.Millisecond); err != nil {
-			t.Fatal(err)
-		}
-		return accessRecords(sink)-exported >= served
+	follow(func() {
+		eventually(t, "the blocked run's access records at the collector", func() bool {
+			return accessRecords(sink)-exported >= served
+		})
 	})
 
 	unblock()
