@@ -152,15 +152,20 @@ func NewManager(o Options) *Manager {
 	return m
 }
 
-// dialFunc returns the dial function of the pools whose dial bound is
-// connect (Upstream.spec.connectTimeout): Options.Dial when set, else the
-// egress guard's dialer with that timeout, so the dial of a single address
-// is never cut before the bound that discovery.Dial applies to them all.
-func (m *Manager) dialFunc(connect time.Duration) discovery.DialFunc {
+// dialFunc returns the dial function of the pools: Options.Dial when set,
+// else the egress guard's dialer. That dialer has no timeout of its own:
+// discovery.Dial bounds the dial of all an Endpoint's addresses by
+// Upstream.spec.connectTimeout on the Manager's clock, and a second bound,
+// on the real clock, would cut a dial while a commanded clock stands still
+// (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
+// scope").
+func (m *Manager) dialFunc() discovery.DialFunc {
 	if m.dial != nil {
 		return m.dial
 	}
-	return m.guard.Dialer(connect).DialContext
+	d := m.guard.Dialer(0)
+	d.Timeout = 0
+	return d.DialContext
 }
 
 // setDegraded raises or clears a Node degraded reason.

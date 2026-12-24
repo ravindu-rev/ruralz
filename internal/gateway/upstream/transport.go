@@ -117,7 +117,7 @@ type pool struct {
 // false); every attempt holds a bulkhead slot, so nothing queues unseen in
 // the transport.
 func newPool(rt *runtime, st *epState, e *tlsEntry) *pool {
-	p := &pool{rt: rt, st: st, entry: e, dialAddr: rt.m.dialFunc(e.conn.connect)}
+	p := &pool{rt: rt, st: st, entry: e, dialAddr: rt.m.dialFunc()}
 	var protos http.Protocols
 	protos.SetHTTP1(true)
 	tr := &http.Transport{
