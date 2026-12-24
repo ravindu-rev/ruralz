@@ -470,16 +470,12 @@ func (w *serviceWatch) recheckLocked() {
 	if end == nil || w.st.err != nil || !w.st.answered {
 		return
 	}
-	var in time.Duration
 	switch {
 	case !w.st.usable():
-		in = w.backoff(max(w.st.missing, 1))
+		w.recheck = w.hub.clk.AfterFunc(w.backoff(max(w.st.missing, 1)), end)
 	case w.shrunk:
-		in = max(RefreshInterval-w.hub.clk.Since(w.listed), 0)
-	default:
-		return
+		w.recheck = w.hub.clk.AfterFuncAt(w.listed.Add(RefreshInterval), end)
 	}
-	w.recheck = w.hub.clk.AfterFunc(in, end)
 }
 
 // stopRecheckLocked cancels a scheduled list. w.mu is held.

@@ -191,7 +191,7 @@ func (e *RejectedError) Error() string {
 // (RZ-CFG-033), then validate. A failure is rejected here.
 func (l *Loader) fromCanonical(ctx context.Context, e lkg.Entry, origin Origin) (*candidate, bool) {
 	start := l.clk.Now()
-	c := &candidate{origin: origin, digest: e.Digest, verified: true}
+	c := &candidate{origin: origin, digest: e.Digest, verified: true, deadline: start.Add(l.deadline)}
 	req := pipeline.CanonicalRequest{Content: e.Content, Name: e.Path}
 	if revision.Sum(e.Content) != e.Digest {
 		// The pipeline locates the mismatch.
@@ -215,7 +215,7 @@ func (l *Loader) validate(ctx context.Context, c *candidate, req pipeline.Canoni
 	start := l.clk.Now()
 	cctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	timer := l.clk.AfterFunc(max(l.deadline-c.spent, 0), func() { cancel(errDeadline) })
+	timer := l.clk.AfterFuncAt(c.deadline, func() { cancel(errDeadline) })
 	defer timer.Stop()
 	res, err := l.runCanonical(cctx, req)
 	c.spent += l.clk.Since(start)

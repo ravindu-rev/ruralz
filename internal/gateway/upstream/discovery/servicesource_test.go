@@ -102,7 +102,7 @@ func (fl *fakeFollow) ended(t *testing.T) {
 // clock, with Services.Run running.
 type serviceNode struct {
 	t      *testing.T
-	clk    *clocktest.Fake
+	clk    *clocktest.Held
 	api    *fakeSlices
 	hub    *Services
 	status *fakeStatus
@@ -110,7 +110,7 @@ type serviceNode struct {
 
 func newServiceNode(t *testing.T, api *fakeSlices) *serviceNode {
 	t.Helper()
-	n := &serviceNode{t: t, clk: clocktest.New(epoch()), api: api, status: &fakeStatus{}}
+	n := &serviceNode{t: t, clk: &clocktest.Held{Fake: clocktest.New(epoch())}, api: api, status: &fakeStatus{}}
 	n.hub = NewServices(ServicesOptions{Slices: api, Clock: n.clk, Rand: newRand(1)})
 	n.background(n.hub.Run)
 	return n
@@ -525,22 +525,31 @@ func TestServiceSourceFailureEndsTheRepetition(t *testing.T) {
 	}
 }
 
+// full returns an EndpointSlice of n ready Endpoints.
+func full(name string, n int) kube.EndpointSlice {
+	eps := make([]kube.SliceEndpoint, n)
+	for i := range eps {
+		eps[i] = ep(fmt.Sprintf("10.%d.%d.%d", name[0], i>>8, i&255), "ready", "")
+	}
+	return slice(name, eps...)
+}
+
+// atTheBound returns the EndpointSlices, from b on, of a Service with as
+// many Endpoints as are kept.
+func atTheBound() []kube.EndpointSlice {
+	var kept []kube.EndpointSlice
+	for i := range kube.MaxServiceEndpoints / 1000 {
+		kept = append(kept, full(string(rune('b'+i)), 1000))
+	}
+	return kept
+}
+
 func TestServicesOverTheBounds(t *testing.T) {
 	// A Service with more than is kept serves the first Endpoints by
 	// EndpointSlice name and says so. It is listed again 30 s after its
 	// last list once others may fit: a kept EndpointSlice shrank or went,
 	// or one past them changed.
-	full := func(name string, n int) kube.EndpointSlice {
-		eps := make([]kube.SliceEndpoint, n)
-		for i := range eps {
-			eps[i] = ep(fmt.Sprintf("10.%d.%d.%d", name[0], i>>8, i&255), "ready", "")
-		}
-		return slice(name, eps...)
-	}
-	var kept []kube.EndpointSlice
-	for i := range kube.MaxServiceEndpoints / 1000 {
-		kept = append(kept, full(string(rune('b'+i)), 1000))
-	}
+	kept := atTheBound()
 	for _, tc := range []struct {
 		name   string
 		change func(o kube.SliceObserver)
@@ -581,6 +590,28 @@ func TestServicesOverTheBounds(t *testing.T) {
 			if n.clk.Pending() != 0 {
 				t.Error("a Service within the bounds is listed again")
 			}
+		})
+	}
+}
+
+func TestServicesOverTheBoundsAreListedOnTime(t *testing.T) {
+	// The 30 s count from the last list, whatever passes after either
+	// reading of the clock as the change is taken.
+	for n := 1; n <= 2; n++ {
+		t.Run(fmt.Sprintf("held up after reading %d", n), func(t *testing.T) {
+			api := newFakeSlices(atTheBound()...)
+			api.more = true
+			node := newServiceNode(t, api)
+			s := node.source(orders(), nil)
+			if set, _ := s.Refresh(t.Context()); set.Len() != kube.MaxServiceEndpoints {
+				t.Fatalf("%d Endpoints, want the bound", set.Len())
+			}
+			s.start()
+			f := api.next(t)
+			node.clk.Hold(n, 10*time.Second)
+			f.o.Changed(full("c", 999))
+			node.clk.Set(epoch().Add(RefreshInterval))
+			f.ended(t)
 		})
 	}
 }
@@ -630,7 +661,7 @@ func TestServicesWithoutAnAPI(t *testing.T) {
 		{"no reason given", nil, "no Kubernetes API client"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			n := &serviceNode{t: t, clk: clocktest.New(epoch()), status: &fakeStatus{}}
+			n := &serviceNode{t: t, clk: &clocktest.Held{Fake: clocktest.New(epoch())}, status: &fakeStatus{}}
 			n.hub = NewServices(ServicesOptions{Unavailable: tc.err, Clock: n.clk})
 			n.hub.Run(t.Context())
 			s := n.source(orders(), nil)

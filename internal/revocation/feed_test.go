@@ -1035,6 +1035,37 @@ func TestFeedRun(t *testing.T) {
 	}
 }
 
+// TestFeedRunKeepsUpWithTheClock: the loop looks again a second after the
+// time it judged by, so a mark that grows too old while it works is noticed
+// without another second.
+func TestFeedRunKeepsUpWithTheClock(t *testing.T) {
+	s := newSigner(t)
+	n := newNode(t, s)
+	n.apply(s.mark(0, t0()))
+	clk := &clocktest.Held{Fake: n.clk.Fake}
+	n.Feed.clk = clk
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- n.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	}()
+	if err := clk.BlockUntilDue(t.Context(), t0().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	clk.Hold(1, 31*time.Second)
+	clk.Advance(time.Second)
+	if err := clk.BlockUntilDue(t.Context(), t0().Add(33*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if !n.gapRaised() {
+		t.Error("the loop did not notice the mark's age")
+	}
+}
+
 // TestFullFeedBounds holds a feed of MaxEntries to the documented memory,
 // and one more entry to the cost of a short list.
 func TestFullFeedBounds(t *testing.T) {

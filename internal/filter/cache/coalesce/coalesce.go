@@ -340,7 +340,7 @@ func (tk Ticket[V]) Wait(ctx context.Context, sel Selector) (V, Outcome) {
 	case <-ctx.Done():
 		return zero, Canceled
 	}
-	tm := f.t.clk.NewTimer(f.streamAt.Add(f.t.bodyWait).Sub(f.t.clk.Now()))
+	tm := f.t.clk.NewTimerAt(f.streamAt.Add(f.t.bodyWait))
 	defer tm.Stop()
 	select {
 	case <-f.done:

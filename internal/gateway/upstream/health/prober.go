@@ -212,11 +212,11 @@ func (p *Prober) Run(ctx context.Context) {
 		}
 		var due <-chan time.Time
 		if armed {
-			d := time.Duration(next - now)
+			at := p.base.Add(time.Duration(next))
 			if timer == nil {
-				timer = p.clk.NewTimer(d)
+				timer = p.clk.NewTimerAt(at)
 			} else {
-				timer.Reset(d)
+				timer.ResetAt(at)
 			}
 			due = timer.C()
 		}

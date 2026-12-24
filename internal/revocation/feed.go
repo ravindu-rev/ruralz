@@ -230,7 +230,9 @@ func Open(ctx context.Context, o Options) *Feed {
 // Name returns FeedName.
 func (f *Feed) Name() string { return FeedName }
 
-// Run judges the state every second until ctx is done, then returns nil.
+// Run judges the state every second until ctx is done, then returns nil. A
+// second counts from the time it last judged by, so what passes while it
+// works brings another look at once.
 func (f *Feed) Run(ctx context.Context) error {
 	t := f.clk.NewTimer(tickInterval)
 	defer t.Stop()
@@ -240,20 +242,20 @@ func (f *Feed) Run(ctx context.Context) error {
 			return nil
 		case <-t.C():
 		}
-		f.tick(ctx)
-		t.Reset(tickInterval)
+		t.ResetAt(f.tick(ctx).Add(tickInterval))
 	}
 }
 
 // tick follows the file while another process writes it, retries a failed
-// write, sweeps once a minute and judges the degraded state.
-func (f *Feed) tick(ctx context.Context) {
+// write, sweeps once a minute and judges the degraded state. It returns the
+// time it judged by.
+func (f *Feed) tick(ctx context.Context) time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.cluster == "" {
-		return
-	}
 	now := f.clk.Now()
+	if f.cluster == "" {
+		return now
+	}
 	f.holdLocked(ctx)
 	if !now.Before(f.sweepAt) {
 		f.sweepAt = now.Add(sweepInterval)
@@ -261,6 +263,7 @@ func (f *Feed) tick(ctx context.Context) {
 	}
 	f.storeLocked(ctx, now)
 	f.judgeLocked(ctx, now)
+	return now
 }
 
 // Bind follows the Node's identity: cluster is the Cluster its Enrollment

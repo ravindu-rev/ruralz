@@ -4,12 +4,15 @@
 package stream
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
@@ -110,6 +113,59 @@ func TestNodeEventsAreAudited(t *testing.T) {
 	}
 	if a, b := len(d.audits(audit.ActionSignatureFailed)), len(d.audits(audit.ActionRevisionRejected)); a != 1 || b != 1 {
 		t.Errorf("%d and %d entries later, want one of each", a, b)
+	}
+}
+
+// TestLeaderKeepsUpWithTheClock: the leader's work comes due by the clock,
+// whatever passes between two of its looks at it: while it looks, and before
+// its first look.
+func TestLeaderKeepsUpWithTheClock(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// pass lets the audit interval pass, and calls lead to start the
+		// leader's work.
+		pass func(t *testing.T, clk *clocktest.Held, lead func())
+	}{
+		{"while it looks", func(t *testing.T, clk *clocktest.Held, lead func()) {
+			t.Helper()
+			lead()
+			ctx, cancel := context.WithTimeout(t.Context(), waitBound)
+			defer cancel()
+			for i := range time.Duration(2) {
+				if err := clk.BlockUntilDue(ctx, testStart().Add((i+1)*tickInterval)); err != nil {
+					t.Fatalf("the leader does not look at the clock: %v", err)
+				}
+				if i == 1 {
+					clk.Hold(1, auditInterval)
+				}
+				clk.Advance(tickInterval)
+			}
+		}},
+		{"before it looks", func(_ *testing.T, clk *clocktest.Held, lead func()) {
+			clk.Advance(auditInterval)
+			lead()
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := deploy(t, options{})
+			s := d.leader.s
+			clk := &clocktest.Held{Fake: clocktest.New(testStart())}
+			tm := must(newTerm(&Service{o: s.o, clk: clk, log: s.log, met: s.met}))(t)
+			tm.audits.add(event{Kind: eventAck, Cluster: prod, NodeID: "n"})
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+			tt.pass(t, clk, func() {
+				go func() {
+					defer close(done)
+					tm.lead(ctx)
+				}()
+			})
+			waitFor(t, "the audit entry", func() bool { return len(d.audits(audit.ActionSignatureFailed)) == 1 })
+		})
 	}
 }
 

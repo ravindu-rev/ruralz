@@ -44,8 +44,10 @@ const (
 // leadership, as every Node's stream is reported again to the next leader.
 type term struct {
 	s *Service
-	// id names the term to the replicas.
+	// id names the term to the replicas, and began is when it started, from
+	// which the leader's own work comes due.
 	id       string
+	began    time.Time
 	sources  *enrollLimits
 	capacity *capacity
 	table    *table
@@ -60,23 +62,25 @@ type term struct {
 
 // newTerm starts a term.
 func newTerm(s *Service) (*term, error) {
-	id, err := ulid.New(s.clk.Now(), rand.Reader)
+	now := s.clk.Now()
+	id, err := ulid.New(now, rand.Reader)
 	if err != nil {
 		return nil, err
 	}
 	t := &term{
-		s: s, id: id.String(), sources: newEnrollLimits(s.clk), table: newTable(s.clk),
+		s: s, id: id.String(), began: now, sources: newEnrollLimits(s.clk), table: newTable(s.clk),
 		audits: newAuditor(), capacity: &capacity{store: s.o.Store, clk: s.clk, log: s.log},
 	}
 	return t, s.o.Store.View(func(v controlstore.View) { t.prepare(definedIn(v)) })
 }
 
-// lead runs the leader's own work until ctx ends.
+// lead runs the leader's own work until ctx ends. It looks at the clock
+// again a tickInterval after the time it last saw, so what passes while it
+// works is not lost: work that came due meanwhile is done at once.
 func (t *term) lead(ctx context.Context) {
-	tick := t.s.clk.NewTimer(tickInterval)
+	swept, audited := t.began, t.began
+	tick := t.s.clk.NewTimerAt(t.began.Add(tickInterval))
 	defer tick.Stop()
-	now := t.s.clk.Now()
-	swept, audited := now, now
 	for {
 		select {
 		case <-ctx.Done():
@@ -93,7 +97,7 @@ func (t *term) lead(ctx context.Context) {
 			swept = now
 			t.sweep(ctx, now)
 		}
-		tick.Reset(tickInterval)
+		tick.ResetAt(now.Add(tickInterval))
 	}
 }
 

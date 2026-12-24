@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
@@ -158,12 +159,12 @@ func delivery(t *testing.T, content, id, key string) (source.Load, answers) {
 
 // controlRig returns a Control-mode rig that booted content "A" from a
 // delivery.
-func controlRig(t *testing.T) (*rig, *control) {
+func controlRig(t *testing.T, opts ...rigOption) (*rig, *control) {
 	t.Helper()
 	c := &control{refused: map[string]bool{}}
 	ld, out := delivery(t, "A", rolloutOne, "k1")
 	ld.Trigger = source.TriggerBoot
-	r := newRig(t, withControl(c), withSource(ld))
+	r := newRig(t, append([]rigOption{withControl(c), withSource(ld)}, opts...)...)
 	r.start()
 	r.booted()
 	if o := out.next(); !o.Active || r.active() != rev("A").Digest {
@@ -385,6 +386,52 @@ func TestDeliveryDeadline(t *testing.T) {
 	if o := out.next(); o.Code != "RZ-CFG-044" || !o.Transient || o.Active {
 		t.Errorf("outcome %+v, want a transient RZ-CFG-044", o)
 	}
+}
+
+// pipelineFunc is a pipeline of canonical content.
+type pipelineFunc func(ctx context.Context, req pipeline.CanonicalRequest) (*pipeline.Result, error)
+
+// FromCanonical calls f.
+func (f pipelineFunc) FromCanonical(ctx context.Context, req pipeline.CanonicalRequest) (*pipeline.Result, error) {
+	return f(ctx, req)
+}
+
+// TestDeadlineCoversEveryStep: the steps of the gate share one compile
+// deadline, so what passes between the validation and the compile counts
+// against it too, for a delivery as for Last-Known-Good.
+func TestDeadlineCoversEveryStep(t *testing.T) {
+	slow := func(r *rig) {
+		clk := &clocktest.Held{Fake: r.clk}
+		r.cfg.Clock = clk
+		r.cfg.Pipeline = pipelineFunc(func(ctx context.Context, req pipeline.CanonicalRequest) (*pipeline.Result, error) {
+			if string(req.Content) == "B" {
+				// The next reading is that of how long the validation took.
+				clk.Hold(1, CompileDeadline)
+			}
+			return r.canon.FromCanonical(ctx, req)
+		})
+		r.comp.script(rev("B").Digest, func(ctx context.Context, _ compile.Input) (Compiled, diag.List, error) {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		})
+	}
+	t.Run("a delivery", func(t *testing.T) {
+		r, _ := controlRig(t, slow)
+		ld, out := delivery(t, "B", rolloutTwo, "k1")
+		r.l.Offer(ld)
+		if o := out.next(); o.Code != "RZ-CFG-044" || !o.Transient || o.Active {
+			t.Errorf("outcome %+v, want a transient RZ-CFG-044", o)
+		}
+	})
+	t.Run("Last-Known-Good", func(t *testing.T) {
+		r := newRig(t, withSource(unavailable()), slow)
+		r.writeLKG("B")
+		r.start()
+		r.booted()
+		if n := r.metrics.rejections("RZ-CFG-044"); n != 1 || !r.active().IsZero() {
+			t.Errorf("%d rejections and %s active, want one and nothing", n, r.active().Short())
+		}
+	})
 }
 
 // TestReplacedDelivery: from a handover's accepted until its Drain the

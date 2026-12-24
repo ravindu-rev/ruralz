@@ -46,6 +46,10 @@ type candidate struct {
 	// spent is the gate time the load and verification used, which counts
 	// against the compile deadline; verify is the verification's part.
 	spent, verify time.Duration
+	// deadline is when the job that takes it through the gate must be ready
+	// to publish it, one instant for every step: the compile deadline from
+	// the job's start, less what was spent before.
+	deadline time.Time
 	// verified is set for canonical content, whose digest was checked; a
 	// watched directory is unsigned and has no verify stage.
 	verified bool
@@ -119,7 +123,7 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	start := l.clk.Now()
 	actx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	timer := l.clk.AfterFunc(max(l.deadline-c.spent, 0), func() { cancel(errDeadline) })
+	timer := l.clk.AfterFuncAt(c.deadline, func() { cancel(errDeadline) })
 	defer timer.Stop()
 	var (
 		cmp       Compiled

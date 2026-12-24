@@ -190,13 +190,13 @@ func (m *Manager) Run(ctx context.Context) error {
 	}()
 	changed := m.applyRevoked(ctx)
 	for {
-		wait, timed := m.dispatch(ctx, &wg, slots)
+		next := m.dispatch(ctx, &wg, slots)
 		var (
 			t  clock.Timer
 			tc <-chan time.Time
 		)
-		if timed {
-			t = m.clock.NewTimer(wait)
+		if !next.IsZero() {
+			t = m.clock.NewTimerAt(next)
 			tc = t.C()
 		}
 		select {
@@ -216,13 +216,12 @@ func (m *Manager) Run(ctx context.Context) error {
 }
 
 // dispatch starts the due fetches that fit in the free slots, in due order,
-// and returns the delay until the next entry not yet due (timed false when
-// none). Due entries left without a slot wait for a completion's wake.
-func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}) (wait time.Duration, timed bool) {
+// and returns when the next entry not yet due is; zero when none. Due
+// entries left without a slot wait for a completion's wake.
+func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}) (earliest time.Time) {
 	m.mu.Lock()
 	now := m.clock.Now()
 	var due []*entry
-	var earliest time.Time
 	for _, e := range m.entries {
 		switch {
 		case e.inflight:
@@ -255,10 +254,7 @@ func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan s
 			m.signal()
 		}()
 	}
-	if earliest.IsZero() {
-		return 0, false
-	}
-	return earliest.Sub(now), true
+	return earliest
 }
 
 // applyRevoked takes the keys revoked since they were fetched out of the

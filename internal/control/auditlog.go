@@ -73,7 +73,9 @@ func (r *replica) auditServices(ctx context.Context) {
 	<-done
 }
 
-// periodic runs fn every interval on the store clock until ctx ends.
+// periodic runs fn every interval on the store clock until ctx ends. An
+// interval counts from the start of a run, so what passes while fn works
+// brings the next run that much sooner.
 func (r *replica) periodic(ctx context.Context, interval time.Duration, fn func(context.Context)) {
 	t := r.clk.NewTimer(interval)
 	defer t.Stop()
@@ -82,8 +84,9 @@ func (r *replica) periodic(ctx context.Context, interval time.Duration, fn func(
 		case <-ctx.Done():
 			return
 		case <-t.C():
+			now := r.clk.Now()
 			fn(ctx)
-			t.Reset(interval)
+			t.ResetAt(now.Add(interval))
 		}
 	}
 }

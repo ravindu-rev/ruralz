@@ -192,7 +192,7 @@ func awaitExit(ctx context.Context, clk clock.Clock, hs host, h nodedir.Holder, 
 	timeout time.Duration,
 ) (time.Duration, bool, error) {
 	deadline := signaled.Add(timeout)
-	t := clk.NewTimer(min(DrainPoll, timeout))
+	t := clk.NewTimerAt(signaled.Add(min(DrainPoll, timeout)))
 	defer t.Stop()
 	for {
 		var at time.Time
@@ -208,7 +208,7 @@ func awaitExit(ctx context.Context, clk clock.Clock, hs host, h nodedir.Holder, 
 		if left <= 0 {
 			return at.Sub(signaled), false, nil
 		}
-		t.Reset(min(DrainPoll, left))
+		t.ResetAt(at.Add(min(DrainPoll, left)))
 	}
 }
 

@@ -202,6 +202,7 @@ func (l *Loader) deliver(ld source.Load) {
 // rejected, as one Stop abandoned, ends unanswered, unless it waits again.
 func (l *Loader) run(ctx context.Context, c *candidate) bool {
 	defer l.settle(c)
+	c.deadline = l.clk.Now().Add(l.deadline - c.spent)
 	if c.delivery != nil && c.res == nil {
 		l.mark()
 		if !l.validate(ctx, c, pipeline.CanonicalRequest{Content: c.delivery.Content, Name: c.digest.String()}) {
