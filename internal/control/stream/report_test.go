@@ -225,6 +225,39 @@ func TestEndedStreamsAreForgotten(t *testing.T) {
 	}
 }
 
+// TestAnsweredConnectedSince: a replica takes the time since when a Node is
+// connected from the leader's answer only when it is earlier than its own.
+func TestAnsweredConnectedSince(t *testing.T) {
+	const opened = 20 * time.Second
+	for _, tc := range []struct {
+		name string
+		// age is how long the Node is connected as the leader answers, and
+		// late how long the answer takes.
+		age, late time.Duration
+		ended     bool
+		want      time.Duration
+	}{
+		{name: "an earlier time", age: opened, want: 0},
+		{name: "an earlier time, late", age: opened, late: 2 * time.Second, want: 2 * time.Second},
+		{name: "its own time, late", age: 0, late: 2 * time.Second, want: opened},
+		{name: "a stream that ended", age: opened, ended: true, want: opened},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := clocktest.New(testStart().Add(opened))
+			l := newLocal(clk)
+			s := enter(t, l, nodeOne)
+			if tc.ended {
+				l.leave(s, clk.Now())
+			}
+			clk.Advance(tc.late)
+			l.answered(reportAnswer{Connected: map[string]int64{nodeOne: milli(tc.age), "unknown": 1}})
+			if st, ok := l.node(nodeOne); !ok || !st.ConnectedAt.Equal(testStart().Add(tc.want)) {
+				t.Errorf("connected since %s, want %s", st.ConnectedAt, testStart().Add(tc.want))
+			}
+		})
+	}
+}
+
 // TestReportsWaitForALeader: without a leader a replica keeps its Nodes'
 // statuses and events, warns once, counts each aggregate that is lost, and
 // tells the next leader everything.

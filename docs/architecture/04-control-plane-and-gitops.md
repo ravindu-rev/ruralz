@@ -736,6 +736,7 @@ Each replica holds the status of the Nodes on its streams in memory: what the No
 
 - What the leader acts on goes at once: a stream that opens or ends, an answer of the Node together with how far its assignment then got, a Node that lags, and a `Hello` that settled the assignment. That an assignment was sent and waits for its answer goes with the next aggregate, as do Heartbeats and acknowledged revocations.
 - A report holds at most 56 KiB (target), and times travel as ages, so the replicas' clocks need not agree. Only the times of a `Nack` and of a failed re-hash are the ones that the reporting replica noted: they tell one failure from the next, so every later report and every new leader gives the same.
+- A Node that opens another stream within three heartbeats stays connected since the first. The leader keeps that time and tells it to a replica that reports a later one. A replica keeps its own time when that is earlier, since an age grows while a message is on its way.
 - A report that did not reach a leader is sent again after 1 s (target).
 - A new leader starts with an empty view, and each replica sends it every status once more.
 - A replica the leader has not heard from for 15 s (target) is lost: its Nodes are disconnected once they missed three heartbeats, unless another replica reports their streams.

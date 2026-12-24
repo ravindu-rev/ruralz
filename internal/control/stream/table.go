@@ -200,14 +200,16 @@ func (t *table) node(from controlstore.ServerID, instance string, n nodeReport, 
 		}
 		k.rehashes = 0
 		if opened.Sub(k.st.LastSeen) < disconnectAfter(k.interval) {
-			// The Node only changed streams: it stays connected since.
-			k.rehashes, st.ConnectedAt = k.st.RehashFailures, k.st.ConnectedAt
-			if st.Connected {
+			// The Node only changed streams: it stays connected since, and its
+			// replica is told when it says a later time. An earlier one is of a
+			// replica that knows the first stream, whose report took a while.
+			if st.Connected && k.st.ConnectedAt.Before(st.ConnectedAt) {
 				if a.Connected == nil {
 					a.Connected = map[string]int64{}
 				}
-				a.Connected[id] = milli(now.Sub(st.ConnectedAt))
+				a.Connected[id] = milli(now.Sub(k.st.ConnectedAt))
 			}
+			k.rehashes, st.ConnectedAt = k.st.RehashFailures, k.st.ConnectedAt
 		}
 	}
 	if st.RehashFailedAt.IsZero() && k.rehashes > 0 {
