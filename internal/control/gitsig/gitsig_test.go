@@ -57,14 +57,14 @@ type sshsig struct {
 	sig                       []byte
 }
 
-// message returns what an SSHSIG signature over payload signs.
-func (s sshsig) message(payload string) []byte {
+// message returns what an SSHSIG signature over the commit unsigned signs.
+func (s sshsig) message() []byte {
 	var sum []byte
 	if s.hash == "sha256" {
-		h := sha256.Sum256([]byte(payload))
+		h := sha256.Sum256([]byte(unsigned))
 		sum = h[:]
 	} else {
-		h := sha512.Sum512([]byte(payload))
+		h := sha512.Sum512([]byte(unsigned))
 		sum = h[:]
 	}
 	return append([]byte("SSHSIG"), ssh.Marshal(struct {
@@ -84,8 +84,9 @@ func (s sshsig) armor() string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "SSH SIGNATURE", Bytes: b}))
 }
 
-// signSSH returns raw signed with key over format, "" for the key's own.
-func signSSH(t *testing.T, raw string, key crypto.Signer, hash, format string) []byte {
+// signSSH returns the commit unsigned signed with key over format, "" for the
+// key's own.
+func signSSH(t testing.TB, key crypto.Signer, hash, format string) []byte {
 	t.Helper()
 	signer, err := ssh.NewSignerFromSigner(key)
 	if err != nil {
@@ -94,19 +95,19 @@ func signSSH(t *testing.T, raw string, key crypto.Signer, hash, format string) [
 	s := sshsig{version: 1, key: signer.PublicKey(), namespace: "git", hash: hash}
 	var sig *ssh.Signature
 	if as, ok := signer.(ssh.AlgorithmSigner); ok && format != "" {
-		sig, err = as.SignWithAlgorithm(rand.Reader, s.message(raw), format)
+		sig, err = as.SignWithAlgorithm(rand.Reader, s.message(), format)
 	} else {
-		sig, err = signer.Sign(rand.Reader, s.message(raw))
+		sig, err = signer.Sign(rand.Reader, s.message())
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.sig = ssh.Marshal(sig)
-	return withSignature(raw, s.armor())
+	return withSignature(unsigned, s.armor())
 }
 
 // authorizedKey returns the authorized_keys line of key.
-func authorizedKey(t *testing.T, key crypto.PublicKey) string {
+func authorizedKey(t testing.TB, key crypto.PublicKey) string {
 	t.Helper()
 	pub, err := ssh.NewPublicKey(key)
 	if err != nil {
@@ -116,7 +117,7 @@ func authorizedKey(t *testing.T, key crypto.PublicKey) string {
 }
 
 // parse returns text's key.
-func parse(t *testing.T, text string) Key {
+func parse(t testing.TB, text string) Key {
 	t.Helper()
 	k, err := ParseKey(text)
 	if err != nil {
@@ -181,7 +182,7 @@ func TestSSH(t *testing.T) {
 		}
 		for _, format := range formats {
 			for _, hash := range []string{"sha256", "sha512"} {
-				raw := signSSH(t, unsigned, k, hash, format)
+				raw := signSSH(t, k, hash, format)
 				got, err := verify(t, raw, all...)
 				if err != nil || got != byType[typ] {
 					t.Errorf("%s %s %s: Verify = %+v, %v", typ, format, hash, got, err)
@@ -197,7 +198,7 @@ func TestSSH(t *testing.T) {
 				}
 			}
 		}
-		raw := signSSH(t, unsigned, k, "sha512", formats[0])
+		raw := signSSH(t, k, "sha512", formats[0])
 		var others []Key
 		for other, key := range byType {
 			if other != typ {
@@ -272,7 +273,7 @@ func TestSSHSecurityKey(t *testing.T) {
 		} {
 			s := sshsig{version: 1, key: key, namespace: "git", hash: "sha512"}
 			tail := binary.BigEndian.AppendUint32([]byte{c.flags}, 7)
-			a, m := sha256.Sum256([]byte(app)), sha256.Sum256(s.message(unsigned))
+			a, m := sha256.Sum256([]byte(app)), sha256.Sum256(s.message())
 			s.sig = ssh.Marshal(struct {
 				Format string
 				Blob   []byte
@@ -311,7 +312,7 @@ func TestSSHRefusals(t *testing.T) {
 	build := func(edit func(*sshsig)) []byte {
 		s := sshsig{version: 1, key: signer.PublicKey(), namespace: "git", hash: "sha512"}
 		edit(&s)
-		sig, err := signer.Sign(rand.Reader, s.message(unsigned))
+		sig, err := signer.Sign(rand.Reader, s.message())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,7 +334,7 @@ func TestSSHRefusals(t *testing.T) {
 		"another format":       {build(func(s *sshsig) { s.sig = ssh.Marshal(ssh.Signature{Format: "ssh-rsa", Blob: make([]byte, 64)}) }), `format "ssh-rsa"`},
 		"an empty signature":   {build(func(s *sshsig) { s.sig = []byte{} }), "malformed"},
 		"a short signature":    {build(func(s *sshsig) { s.sig = ssh.Marshal(ssh.Signature{Format: typeEd25519, Blob: []byte("x")}) }), "not the key's"},
-		"RSA over SHA-1":       {signSSH(t, unsigned, rsaKey, "sha512", ssh.KeyAlgoRSA), `format "ssh-rsa"`},
+		"RSA over SHA-1":       {signSSH(t, rsaKey, "sha512", ssh.KeyAlgoRSA), `format "ssh-rsa"`},
 		"no SSHSIG blob":       {withSignature(unsigned, "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----"), "malformed"},
 		"data after the armor": {withSignature(unsigned, sshsig{version: 1, key: signer.PublicKey(), namespace: "git", hash: "sha512"}.armor()+"x"), "malformed"},
 		"no armor":             {withSignature(unsigned, "-----BEGIN SSH SIGNATURE-----"), "malformed"},
@@ -349,7 +350,7 @@ func TestSSHRefusals(t *testing.T) {
 }
 
 // fixture reads a testdata file.
-func fixture(t *testing.T, name string) []byte {
+func fixture(t testing.TB, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name)) //nolint:gosec // G304: a golden file under testdata.
 	if err != nil {
@@ -467,7 +468,7 @@ func TestParseKeyRefuses(t *testing.T) {
 		"an SSH private key": {string(pem.EncodeToMemory(block)), "private key"},
 		"two OpenPGP keys":   {string(fixture(t, "openpgp-rsa.asc")) + string(fixture(t, "openpgp-ed25519.asc")), "more than one block"},
 		"broken armor":       {"-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nAAAA\n-----END PGP PUBLIC KEY BLOCK-----", ""},
-		"a PGP signature":    {"-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----", "expected public or private key block"},
+		"a PGP signature":    {"-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----", "it does not begin with -----BEGIN PGP PUBLIC KEY BLOCK-----"},
 		"too long":           {strings.Repeat("x", MaxKeyBytes+1), "more than"},
 	} {
 		if _, err := ParseKey(tt.in); !errors.Is(err, ErrKey) || !strings.Contains(err.Error(), tt.want) {
