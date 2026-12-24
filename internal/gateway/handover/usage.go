@@ -31,7 +31,7 @@ type Meter struct {
 	Units interface{ InUse() int64 }
 	// Budget is the buffered bytes reserved (body.Budget.Used).
 	Budget interface{ Used() int64 }
-	// PluginMemory returns the Plugin memory held, Planned (M2).
+	// PluginMemory returns the Plugin memory held (pluginhost.Engine.Reserved).
 	PluginMemory func() int64
 	// RSS returns the process's resident set size; nil reads
 	// /proc/self/statm, 0 where that does not exist.
@@ -77,7 +77,7 @@ type Ceilings struct {
 	Units Ceiling
 	// Budget is limits.maxBufferedBytes (body.Budget).
 	Budget Ceiling
-	// PluginMemory is limits.maxPluginMemoryBytes, Planned (M2).
+	// PluginMemory is limits.maxPluginMemoryBytes (pluginhost.Engine).
 	PluginMemory Ceiling
 	// SetMemoryLimit sets the soft memory limit and returns the previous
 	// one, a negative value only reading it; nil means

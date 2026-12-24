@@ -47,6 +47,9 @@ type HolderConfig struct {
 	Admin Admin
 	// Meter reads the usage that accepted and usage messages report.
 	Meter Meter
+	// Plugins is the Plugin host, which gives back idle instances right
+	// before each usage is read; nil gives back none.
+	Plugins PluginHost
 	// Watchdog is the interval the holder's watchdog runs with, 0 for
 	// none: its own, as sd_watchdog_enabled(3) reads its environment, or,
 	// for a process that took the lock as a handover successor without
@@ -485,7 +488,7 @@ func (s *session) decide(ctx context.Context, r ready, deadline time.Time) decis
 		if h.cfg.NodeCount != nil {
 			nodes = h.cfg.NodeCount()
 		}
-		if err := s.p.send(ctx, acceptedMessage(h.usage(ctx), h.cfg.Watchdog, nodes)); err != nil {
+		if err := s.p.send(ctx, acceptedMessage(s.usage(ctx), h.cfg.Watchdog, nodes)); err != nil {
 			h.cfg.Drain.Resume()
 			h.cfg.Activations.Release()
 			h.log.WarnContext(ctx, "handover ended: accepted not delivered", "pid", s.pid, catalog.KeyError, err.Error())
@@ -535,10 +538,20 @@ func (s *session) refuse(ctx context.Context, reason string, cause error) {
 	}
 }
 
+// usage returns the usage to report to the new process, which takes over
+// the holder's connections and with them its need of Plugin instances: the
+// holder first gives back the idle ones it can spare.
+func (s *session) usage(ctx context.Context) Usage {
+	if g := s.h.cfg.Plugins; g != nil {
+		g.Trim(ctx, s.steered)
+	}
+	return s.h.usage(ctx)
+}
+
 // report sends a usage message and arms the next; false when it cannot be
 // delivered.
 func (s *session) report(ctx context.Context) bool {
-	if err := s.p.send(ctx, usageWire{Type: TypeUsage, Usage: s.h.usage(ctx)}); err != nil {
+	if err := s.p.send(ctx, usageWire{Type: TypeUsage, Usage: s.usage(ctx)}); err != nil {
 		return false
 	}
 	s.tick.Reset(UsageInterval)

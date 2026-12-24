@@ -6,18 +6,25 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
+	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
@@ -33,17 +40,88 @@ func denyGuest() []byte {
 	return g.Encode()
 }
 
+// passGuest is a Plugin that lets every request on.
+func passGuest() []byte {
+	g := ht.NewGuest()
+	g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	return g.Encode()
+}
+
+// spinGuest is a Plugin whose onRequestHeaders never returns, so a call holds
+// its instance until limits.timeout.
+func spinGuest() []byte {
+	g := ht.NewGuest()
+	g.Phase("rz_on_request_headers", nil, ht.Loop(ht.BlockEmpty), ht.Br(0), ht.End(), ht.I32Const(0))
+	return g.Encode()
+}
+
+// pushPlugin pushes guest, signed by signer, to a registry of its own and
+// returns the registry and the image's reference.
+func pushPlugin(t *testing.T, guest []byte, signer *signingtest.Key) (*ociregistry.Server, string) {
+	t.Helper()
+	s := ociregistry.Start(t, ociregistry.Options{})
+	repo, err := signing.NewRepository(signing.Reference{Registry: s.Host(), Repository: "acme/plugins"}, signing.RegistryOptions{RootCAs: s.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := pluginartifact.Push(t.Context(), t, repo, guest, pluginartifact.Options{Sign: signer})
+	return s, s.Host() + "/acme/plugins:1.0.0@" + md.Digest.String()
+}
+
+// pluginEnv returns the settings of a Node on f whose trust policy trusts
+// key for Plugins.
+func pluginEnv(t *testing.T, f fixture, key *signingtest.Key) map[string]string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "plugins.pem"), string(key.PublicKeyPEM(t)))
+	trust := filepath.Join(dir, "trust.yaml")
+	writeFile(t, trust, "plugins:\n  keys: [plugins.pem]\n")
+	return f.env(map[string]string{setting.EnvTrustPolicyFile: trust})
+}
+
+// pluginBundle is a Bundle with a Route that runs the Plugin of image through
+// plugin Policies.
+type pluginBundle struct {
+	image string
+	// limits are the Plugin's and nodeCap the Gateway's
+	// limits.maxPluginMemoryBytes, "" for the defaults.
+	limits, nodeCap string
+	// policies is how many Policies run the Plugin, each with a config of its
+	// own, which gives it a pool of its own.
+	policies int
+}
+
+// write writes b as f's Bundle.
+func (b pluginBundle) write(t *testing.T, f fixture) {
+	t.Helper()
+	limits, nodeCap := "", ""
+	if b.limits != "" {
+		limits = "\n  limits: " + b.limits
+	}
+	if b.nodeCap != "" {
+		nodeCap = "\n  limits: {maxPluginMemoryBytes: " + b.nodeCap + "}"
+	}
+	var policies, attached strings.Builder
+	for i := range b.policies {
+		name := "plugin-" + strconv.Itoa(i)
+		policies.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: " + name +
+			"\nspec:\n  type: plugin\n  plugin: guest\n  filterClass: authz\n  failureMode: closed\n  config: {pool: " + name + "}\n")
+		attached.WriteString("    - name: " + name + "\n")
+	}
+	writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+nodeCap+
+		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+
+		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
+		"---\napiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata:\n  name: guest\nspec:\n  image: "+b.image+
+		"\n  abi: ruralz.plugin.v1\n  phases: [onRequestHeaders]\n  capabilities: [response.send]"+limits+"\n"+
+		policies.String()+
+		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: orders\n  policies:\n"+attached.String())
+}
+
 // writePluginBundle writes f's Bundle with a Route that runs the Plugin of
 // image through a plugin Policy.
 func writePluginBundle(t *testing.T, f fixture, image string) {
 	t.Helper()
-	writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
-		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata:\n  name: deny\nspec:\n  image: "+image+
-		"\n  abi: ruralz.plugin.v1\n  phases: [onRequestHeaders]\n  capabilities: [response.send]\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: deny-all\nspec:\n  type: plugin\n  plugin: deny\n  filterClass: authz\n  failureMode: closed\n  config: {}\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: orders\n  policies:\n    - name: deny-all\n")
+	pluginBundle{image: image, policies: 1}.write(t, f)
 }
 
 // TestRunServesSignedPlugin runs a file-mode Node whose Route runs a
@@ -56,14 +134,8 @@ func writePluginBundle(t *testing.T, f fixture, image string) {
 // RZ-CFG-033 and never turns ready.
 func TestRunServesSignedPlugin(t *testing.T) {
 	up := upstreamServer(t)
-	s := ociregistry.Start(t, ociregistry.Options{})
-	repo, err := signing.NewRepository(signing.Reference{Registry: s.Host(), Repository: "acme/plugins"}, signing.RegistryOptions{RootCAs: s.RootCAs()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	signer := signingtest.NewKey(t)
-	md := pluginartifact.Push(t.Context(), t, repo, denyGuest(), pluginartifact.Options{Sign: signer})
-	image := s.Host() + "/acme/plugins:1.0.0@" + md.Digest.String()
+	s, image := pushPlugin(t, denyGuest(), signer)
 
 	for _, tt := range []struct {
 		name    string
@@ -75,11 +147,7 @@ func TestRunServesSignedPlugin(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t, up.Listener.Addr().String())
 			writePluginBundle(t, f, image)
-			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "plugins.pem"), string(tt.trusted.PublicKeyPEM(t)))
-			trust := filepath.Join(dir, "trust.yaml")
-			writeFile(t, trust, "plugins:\n  keys: [plugins.pem]\n")
-			env := f.env(map[string]string{setting.EnvTrustPolicyFile: trust})
+			env := pluginEnv(t, f, tt.trusted)
 
 			n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
 			ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
@@ -122,5 +190,272 @@ func TestRunServesSignedPlugin(t *testing.T) {
 				t.Fatalf("Run() = %d, want %d\n%s", code, ExitOK, n.logs.String())
 			}
 		})
+	}
+}
+
+// handoverPeer is the other process of a handover, played by the test on one
+// connection of the handover socket.
+type handoverPeer struct {
+	t *testing.T
+	c net.Conn
+	r *bufio.Reader
+}
+
+// newHandoverPeer returns the peer on c, whose messages realBound bounds.
+func newHandoverPeer(t *testing.T, c net.Conn) handoverPeer {
+	t.Helper()
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.SetDeadline(time.Now().Add(realBound)); err != nil {
+		t.Fatal(err)
+	}
+	return handoverPeer{t: t, c: c, r: bufio.NewReader(c)}
+}
+
+// send sends a message of type typ with members.
+func (p handoverPeer) send(typ string, members map[string]any) {
+	p.t.Helper()
+	m := map[string]any{"type": typ}
+	for k, v := range members {
+		m[k] = v
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if _, err := p.c.Write(append(b, '\n')); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// receive returns the next message, which is of type typ.
+func (p handoverPeer) receive(typ string) map[string]any {
+	p.t.Helper()
+	line, err := p.r.ReadBytes('\n')
+	if err != nil {
+		p.t.Fatalf("waiting for %s: %v", typ, err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(line, &m); err != nil || m["type"] != typ {
+		p.t.Fatalf("handover message %s, %v, want type %s", line, err, typ)
+	}
+	return m
+}
+
+// acceptedPeer returns the new process that the holder on f accepted, and the
+// holder's accepted message.
+func acceptedPeer(t *testing.T, f fixture) (handoverPeer, map[string]any) {
+	t.Helper()
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", filepath.Join(f.data, "handover.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newHandoverPeer(t, conn)
+	ready := map[string]any{"version": "test", "pid": testPID, "markers": handover.Markers(), "activeDigest": nil}
+	p.send(handover.TypeReady, ready)
+	ready["activeDigest"] = p.receive(handover.TypeReload)["digest"]
+	p.send(handover.TypeReady, ready)
+	return p, p.receive(handover.TypeAccepted)
+}
+
+// serving waits until the Node holds the Revision of its source and serves the
+// handover socket, on a clock that stands still for its Plugins.
+func (n *testNode) serving() {
+	n.t.Helper()
+	n.still("the Revision activated and the handover socket serving", func() bool {
+		logs := n.logs.String()
+		return len(records(logs, "revision activated")) == 1 && len(records(logs, "handover socket serving")) == 1
+	})
+}
+
+// TestRunHolderReportsPluginMemory checks the usage a lock holder reports to
+// a new process (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md
+// "Handover protocol"): pluginMemoryBytes is what its Plugin instances
+// reserve of limits.maxPluginMemoryBytes.
+func TestRunHolderReportsPluginMemory(t *testing.T) {
+	signer := signingtest.NewKey(t)
+	s, image := pushPlugin(t, denyGuest(), signer)
+	f := newFixture(t, upstreamServer(t).Listener.Addr().String())
+	writePluginBundle(t, f, image)
+	holder := startNode(t, pluginEnv(t, f, signer), func(p *process) { p.roots = s.RootCAs() })
+	holder.serving()
+	succ, accepted := acceptedPeer(t, f)
+	// The pool of the one plugin Policy warmed one instance.
+	if got := accepted["pluginMemoryBytes"]; got != float64(pluginhost.DefaultMemoryBytes) {
+		t.Errorf("pluginMemoryBytes = %v, want the one instance's %d", got, pluginhost.DefaultMemoryBytes)
+	}
+	// The new process goes before it listens, so the holder serves on.
+	_ = succ.c.Close()
+	if code := holder.stop(); code != ExitOK {
+		t.Errorf("Run() = %d, want %d\n%s", code, ExitOK, holder.logs.String())
+	}
+}
+
+// TestRunHolderGivesBackPluginMemory checks that the Plugin memory of a lock
+// holder goes to the new process with its connections
+// (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "In-place
+// handover"): accepted reports the whole of limits.maxPluginMemoryBytes when
+// the holder's pools needed it within the last minute, and once the holder
+// steered its connections away and serves none, the usage it reports falls to
+// one idle instance per pool.
+func TestRunHolderGivesBackPluginMemory(t *testing.T) {
+	const pools, instance = 4, float64(pluginhost.DefaultMemoryBytes)
+	signer := signingtest.NewKey(t)
+	s, image := pushPlugin(t, passGuest(), signer)
+	f := newFixture(t, upstreamServer(t).Listener.Addr().String())
+	// Two instances are a pool's share of the cap: the one a call takes and
+	// the idle one the pool manager makes beside it.
+	pluginBundle{image: image, nodeCap: "128Mi", policies: pools}.write(t, f)
+	holder := startNode(t, pluginEnv(t, f, signer), func(p *process) { p.roots = s.RootCAs() })
+	holder.serving()
+	ctx := t.Context()
+	holder.poll("two instances in every pool", time.Second, func() bool {
+		if code, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/a", false); code != http.StatusOK {
+			t.Fatalf("GET /a = %d %q, want 200", code, body)
+		}
+		_, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.adminPort)+admin.PathMetrics, true)
+		return strings.HasSuffix(linesOf(body, "ruralz_plugin_memory_reserved_bytes{"), " 1.34217728e+08")
+	})
+
+	succ, accepted := acceptedPeer(t, f)
+	if got := accepted["pluginMemoryBytes"]; got != 2*pools*instance {
+		t.Errorf("accepted with pluginMemoryBytes %v, want the two instances of each pool, %v", got, 2*pools*instance)
+	}
+	succ.send(handover.TypeListening, nil)
+	usage := make(chan any, 64) // More than the reports of a whole handover.
+	go func() {
+		defer close(usage)
+		for {
+			line, err := succ.r.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var m map[string]any
+			if json.Unmarshal(line, &m) == nil && m["type"] == handover.TypeUsage {
+				usage <- m["pluginMemoryBytes"]
+			}
+		}
+	}()
+	var last any
+	holder.eventually("a usage of one instance per pool", func() bool {
+		select {
+		case last = <-usage:
+		default:
+		}
+		return last == pools*instance
+	})
+	if code := holder.stop(); code != ExitOK {
+		t.Errorf("Run() = %d, want %d\n%s", code, ExitOK, holder.logs.String())
+	}
+	// Until the holder closes the connection no closed instance comes back; a
+	// last usage may follow the end of its Plugin host, which holds nothing.
+	for last = range usage {
+		if n, ok := last.(float64); !ok || n > pools*instance {
+			t.Errorf("a later usage with pluginMemoryBytes %v, want at most %v", last, pools*instance)
+		}
+	}
+}
+
+// TestRunSuccessorSharesPluginMemory checks a handover successor's Plugin
+// memory (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md
+// "In-place handover"): beside a holder whose instances reserve all of
+// limits.maxPluginMemoryBytes it keeps the instance it warmed and makes no
+// other, so a call that finds that one busy is RZ-PLG-004, and once the
+// holder is gone it makes the next one.
+func TestRunSuccessorSharesPluginMemory(t *testing.T) {
+	signer := signingtest.NewKey(t)
+	s, image := pushPlugin(t, spinGuest(), signer)
+	f := newFixture(t, upstreamServer(t).Listener.Addr().String())
+	pluginBundle{image: image, limits: "{timeout: 1s}", policies: 1}.write(t, f)
+
+	// The test is the holder: it has the lock and the handover socket, and no
+	// active Revision, so the successor boots the source.
+	dir, err := nodedir.Open(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := dir.TryLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Release() })
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(f.data, "handover.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if err := l.SetDeadline(time.Now().Add(realBound)); err != nil {
+		t.Fatal(err)
+	}
+	succ := startNode(t, pluginEnv(t, f, signer), func(p *process) { p.roots = s.RootCAs() })
+	conn, err := l.Accept()
+	if err != nil {
+		t.Fatalf("the successor did not connect: %v\n%s", err, succ.logs.String())
+	}
+	holder := newHandoverPeer(t, conn)
+	holder.receive(handover.TypeReady)
+	holder.send(handover.TypeAccepted, map[string]any{
+		"connections": 0, "inflightUnits": 0, "bufferedBytes": 0, "pluginMemoryBytes": pluginhost.DefaultNodeCap, "rssBytes": 0,
+	})
+	holder.receive(handover.TypeListening)
+
+	// Two calls at once, whichever comes first spinning in the one instance.
+	ctx := t.Context()
+	answers := make(chan string, 2)
+	call := func() {
+		go func() {
+			_, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/a", false)
+			answers <- body
+		}()
+	}
+	call()
+	call()
+	var refused string
+	succ.poll("a call that finds no instance", time.Millisecond, func() bool {
+		select {
+		case refused = <-answers:
+		default:
+			return false
+		}
+		if strings.Contains(refused, pluginhost.CodeNoInstance) {
+			call() // Its wait ended before the pool manager met the cap.
+			return false
+		}
+		return true
+	})
+	if !strings.Contains(refused, pluginhost.CodeCapRefused) {
+		t.Errorf("a call beside a holder that reserves the whole cap = %s, want %s", refused, pluginhost.CodeCapRefused)
+	}
+	reserved := func() string {
+		_, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.adminPort)+admin.PathMetrics, true)
+		return linesOf(body, "ruralz_plugin_memory_reserved_bytes{")
+	}
+	if got := reserved(); !strings.HasSuffix(got, " 1.6777216e+07") {
+		t.Errorf("Plugin memory beside the holder:%s\nwant the one instance's 16 MiB", got)
+	}
+
+	// A call that gets an instance spins until limits.timeout. The first one
+	// does so in the instance that stayed; another needs the restored cap,
+	// for one beside it or in its place.
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	holder.send(handover.TypeReleased, nil)
+	_ = conn.Close()
+	call()
+	ran := 0
+	succ.eventually("a call that gets a new instance once the holder is gone", func() bool {
+		select {
+		case body := <-answers:
+			if strings.Contains(body, pluginhost.CodeDeadline) {
+				ran++
+			} else {
+				call()
+			}
+		default:
+		}
+		return ran == 2
+	})
+	if code := succ.stop(); code != ExitOK {
+		t.Errorf("Run() = %d, want %d\n%s", code, ExitOK, succ.logs.String())
 	}
 }

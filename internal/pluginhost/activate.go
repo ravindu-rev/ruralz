@@ -4,12 +4,14 @@
 package pluginhost
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"sync"
 
 	"github.com/tetratelabs/wazero"
@@ -37,11 +39,13 @@ func (e *Engine) setCap(c int64) {
 }
 
 // reserve takes n bytes of the Node Plugin memory cap for one instance;
-// warm allows the 10% swap headroom a swap's warming may use.
+// warm allows the 10% swap headroom a swap's warming may use. During a
+// handover the other process's Plugin memory counts against both, so the
+// two processes together stay within them.
 func (e *Engine) reserve(n int64, warm bool) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	limit := e.nodeCap
+	limit := e.nodeCap - e.external
 	if warm {
 		limit += e.nodeCap * swapHeadroom / 100
 	}
@@ -56,6 +60,37 @@ func (e *Engine) reserve(n int64, warm bool) bool {
 func (e *Engine) unreserve(n int64) {
 	e.mu.Lock()
 	e.reserved -= n
+	refused := e.refusedPools()
+	e.mu.Unlock()
+	for _, p := range refused {
+		p.wake()
+	}
+}
+
+// SetExternal lowers the Node Plugin memory cap by n bytes, the Plugin
+// memory the other process reported during a handover; 0 restores the full
+// cap when the other process exits. Live instances are kept: the lowered cap
+// applies to new ones, and the pools keep the share of the full cap they
+// were built with. A usage that falls wakes every pool a full cap refused
+// (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "In-place
+// handover").
+func (e *Engine) SetExternal(n int64) {
+	n = max(0, n)
+	e.mu.Lock()
+	var refused []*pool
+	if n < e.external {
+		refused = e.refusedPools()
+	}
+	e.external = n
+	e.mu.Unlock()
+	for _, p := range refused {
+		p.wake()
+	}
+}
+
+// refusedPools returns the pools whose last fill a full cap refused.
+// Callers hold e.mu.
+func (e *Engine) refusedPools() []*pool {
 	var refused []*pool
 	for _, p := range e.pools {
 		p.mu.Lock()
@@ -64,17 +99,62 @@ func (e *Engine) unreserve(n int64) {
 		}
 		p.mu.Unlock()
 	}
-	e.mu.Unlock()
-	for _, p := range refused {
-		p.wake()
-	}
+	return refused
 }
 
-// Reserved returns the Plugin memory every live instance reserves.
+// Reserved returns the Plugin memory every live instance reserves, which a
+// handover's holder reports to the new process.
 func (e *Engine) Reserved() int64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.reserved
+}
+
+// Trim closes idle instances whose memory the new process of a handover may
+// need, for the process it takes over from, which calls Trim right before it
+// reports what it reserves. It closes none while that and the memory its
+// pools needed within the last minute, which the traffic will need in the new
+// process, fit the Node cap together. Past the cap, the pools with the most
+// idle memory to spare give back first, and each keeps its recent peak busy
+// count plus the idle headroom, so the pool manager never makes a closed
+// instance again without new load: the peak of the last minute while the
+// process takes every new connection, and once it steered them to the new
+// process that of the last steeredPeakSeconds, so that its memory follows
+// the connections that leave
+// (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "In-place
+// handover").
+func (e *Engine) Trim(ctx context.Context, steered bool) {
+	type spare struct {
+		p     *pool
+		keep  int
+		bytes int64
+	}
+	var spares []spare
+	now := e.clk.Now()
+	e.mu.Lock()
+	over := e.reserved - e.nodeCap
+	for _, p := range e.pools {
+		p.mu.Lock()
+		p.peaks.note(now, p.computing, p.busy)
+		_, busy := p.peaks.peak()
+		keep := min(busy+idleTarget(busy), p.n)
+		over += int64(keep) * p.memBytes
+		if steered {
+			busy = p.peaks.lastBusy(steeredPeakSeconds)
+			keep = min(busy+idleTarget(busy), p.n)
+		}
+		if n := p.total - keep; n > 0 {
+			spares = append(spares, spare{p: p, keep: keep, bytes: int64(n) * p.memBytes})
+		}
+		p.mu.Unlock()
+	}
+	e.mu.Unlock()
+	slices.SortFunc(spares, func(a, b spare) int { return cmp.Compare(b.bytes, a.bytes) })
+	for _, s := range spares {
+		for over > 0 && s.p.shrink(ctx, s.keep) {
+			over -= s.p.memBytes
+		}
+	}
 }
 
 // poolHealthChanged recomputes plugin_pool_degraded: raised while a pool's

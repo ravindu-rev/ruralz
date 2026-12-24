@@ -37,7 +37,8 @@ type poolSpec struct {
 // peak busy count plus the idle headroom, another to 1, within the share
 // and the swap headroom, or to fewer when they do not fit, never a
 // failure for lack of memory. Its predecessor then trims its idle
-// instances to max(1, busy).
+// instances to max(1, busy), and a pool left with none gets one from the
+// pool manager once memory frees.
 func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	key := poolKey{digest: s.digest.digest, config: configHash(s.conf.input), pages: s.pages, timeout: s.timeout}
 	e.mu.Lock()
@@ -77,7 +78,8 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 		_, busy := prev.peakBusy()
 		count = max(warmMinimum, busy+idleTarget(busy))
 	}
-	if _, err := p.warm(ctx, count); err != nil {
+	warmed, err := p.warm(ctx, count)
+	if err != nil {
 		p.closeInstances(ctx)
 		e.letGo(ctx, p)
 		return nil, warmError(s.policy, err)
@@ -100,6 +102,11 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	}
 	if prev := s.previous; prev != nil && prev != p {
 		prev.trim(ctx)
+	}
+	if warmed < warmMinimum {
+		// A full cap refused it an instance: the pool manager makes one as
+		// soon as memory frees, before a request has to wait for it.
+		p.wake()
 	}
 	return p, nil
 }

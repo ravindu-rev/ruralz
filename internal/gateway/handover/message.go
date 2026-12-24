@@ -114,8 +114,8 @@ type Usage struct {
 	InflightUnits int64 `json:"inflightUnits"`
 	// BufferedBytes are the bytes reserved from limits.maxBufferedBytes.
 	BufferedBytes int64 `json:"bufferedBytes"`
-	// PluginMemoryBytes is the Plugin memory held, Planned (M2): 0 until
-	// Plugins run.
+	// PluginMemoryBytes is the Plugin memory held, which every live
+	// instance reserves from limits.maxPluginMemoryBytes.
 	PluginMemoryBytes int64 `json:"pluginMemoryBytes"`
 	// RSSBytes is the holder's resident set size.
 	RSSBytes int64 `json:"rssBytes"`

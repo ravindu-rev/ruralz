@@ -50,6 +50,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
@@ -137,6 +138,7 @@ type node struct {
 	res       *resolver.Resolver
 	artifacts *artifact.Store
 	filters   *filter.Registry
+	plugins   *pluginhost.Engine // the Plugin host among the Components of filters
 	stores    *manager.Manager
 	ups       *upstream.Manager
 	units     *admission.Units
@@ -452,6 +454,11 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	n.filters, err = builtin.New(filterOpts) //nolint:contextcheck // the GeoIP database reads its file here and only logs with its context.
 	if err != nil {
 		return fail("filters: %w", err)
+	}
+	for _, c := range n.filters.Components() {
+		if e, ok := c.(*pluginhost.Engine); ok {
+			n.plugins = e
+		}
 	}
 	n.stores = manager.New(ctx, manager.Config{
 		Deps: storeDeps, Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},

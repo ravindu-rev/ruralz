@@ -213,6 +213,262 @@ func TestNodeCap(t *testing.T) {
 	}
 }
 
+// refused waits until the pool manager was refused an instance for p.
+func refused(t *testing.T, p *pool) {
+	t.Helper()
+	eventually(t, "a full cap refuses the pool", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.capRefused
+	})
+}
+
+// TestHandoverSharesTheNodeCap: the Plugin memory the other process of a
+// handover reported leaves that much less of the Node cap, and of its swap
+// headroom, to new instances, while live ones stay. A call the lowered cap
+// leaves without an instance is RZ-PLG-004, and once the other process holds
+// less, or is gone, the pool fills before a request asks for it.
+func TestHandoverSharesTheNodeCap(t *testing.T) {
+	const nodeCap, headroom = 128 << 20, 128 << 20 * swapHeadroom / 100
+	h := newHarness(t)
+	p := headersPlugin(continueGuest())
+	p.capBytes = nodeCap
+	f := h.one(p, buildOpts{})
+	waitIdle(t, f.pool)
+
+	h.e.SetExternal(nodeCap - DefaultMemoryBytes)
+	if got := h.e.Reserved(); got != DefaultMemoryBytes || len(f.pool.idle) != 1 {
+		t.Errorf("reserved = %d with %d idle, want the live instance kept", got, len(f.pool.idle))
+	}
+	if h.e.reserve(1, false) {
+		t.Error("an instance past the cap of both processes was admitted")
+	}
+	if h.e.reserve(headroom+1, true) {
+		t.Error("a swap past the headroom of both processes was admitted")
+	}
+	if !h.e.reserve(headroom, true) {
+		t.Error("a swap within the headroom of both processes was refused")
+	}
+	h.e.unreserve(headroom)
+
+	h.e.SetExternal(nodeCap)
+	drainIdle(f.pool)
+	refused(t, f.pool)
+	done := make(chan filter.Result, 1)
+	go func() { done <- handle(f, phase.OnRequestHeaders, exchange(nil)) }()
+	if err := h.clk.BlockUntilDue(t.Context(), h.clk.Now().Add(poolWait)); err != nil {
+		t.Fatal(err)
+	}
+	h.clk.Advance(poolWait)
+	if r := <-done; codeOf(r) != CodeCapRefused {
+		t.Errorf("Handle under a cap the other process fills = %+v, want %s", r, CodeCapRefused)
+	}
+
+	h.e.SetExternal(nodeCap - DefaultMemoryBytes)
+	waitIdle(t, f.pool)
+
+	// Idle, the pool stays at its one instance, so what it leaves is the
+	// rest of the full cap.
+	h.e.SetExternal(-1) // no usage at all, as at 0
+	if rest := int64(nodeCap - DefaultMemoryBytes); !h.e.reserve(rest, false) || h.e.reserve(1, false) {
+		t.Error("the full cap did not come back once the other process was gone")
+	} else {
+		h.e.unreserve(rest)
+	}
+	if r := handle(f, phase.OnRequestHeaders, exchange(nil)); r.Outcome != filter.Continue {
+		t.Errorf("Handle once the other process was gone = %+v, want Continue", r)
+	}
+}
+
+// TestDeferredPool: a pool whose first instance a full cap refuses, as a
+// swap beside a handover's old process can meet, is built with none, never a
+// failure, and the pool manager makes the instance once memory frees, before
+// a request asks for it.
+func TestDeferredPool(t *testing.T) {
+	h := newHarness(t)
+	p := headersPlugin(continueGuest())
+	p.capBytes = 128 << 20
+	h.e.SetExternal(1 << 30)
+	f := h.one(p, buildOpts{})
+	if got := h.e.Reserved(); got != 0 || len(f.pool.idle) != 0 {
+		t.Fatalf("reserved = %d with %d idle, want no instance within a full cap", got, len(f.pool.idle))
+	}
+	refused(t, f.pool)
+	h.e.SetExternal(0)
+	waitIdle(t, f.pool)
+	if got := h.e.Reserved(); got != DefaultMemoryBytes {
+		t.Errorf("reserved = %d, want one instance's %d", got, DefaultMemoryBytes)
+	}
+}
+
+// instances returns how many live instances the pool holds, idle and busy.
+func instances(p *pool) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.total
+}
+
+// hold makes instances until the pool holds n.
+func hold(t *testing.T, p *pool, n int) {
+	t.Helper()
+	if _, err := p.warm(t.Context(), n-instances(p)); err != nil {
+		t.Fatal(err)
+	}
+	if got := instances(p); got != n {
+		t.Fatalf("the pool holds %d instances, want %d", got, n)
+	}
+}
+
+// peaked records that busy instances of the pool served calls at once now.
+func (h *harness) peaked(p *pool, busy int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.peaks.note(h.clk.Now(), 0, busy)
+}
+
+// TestTrim: the idle instances the holder of a handover gives back for the
+// new process. It gives back none while what it reserves and what its pools
+// needed within the last minute fit the Node cap together. Past the cap the
+// pool with the most to spare gives back first, until the two fit, and none
+// goes below its peak busy count plus the idle headroom: that of the last
+// minute until the holder steered, and that of now from then on.
+func TestTrim(t *testing.T) {
+	const nodeCap = 512 << 20 // 32 instances, at most 8 in a pool
+	for _, tt := range []struct {
+		name    string
+		steered bool
+		// held are the instances of each pool, minute its peak busy count
+		// half a minute ago and now the one of this second.
+		held, minute, now, want [4]int
+	}{
+		{
+			name: "both processes fit", steered: true,
+			held: [4]int{4, 4, 4, 4}, minute: [4]int{3, 3, 3, 3}, want: [4]int{4, 4, 4, 4},
+		},
+		{
+			name: "an older burst, before the steering",
+			held: [4]int{8, 8, 8, 5}, minute: [4]int{4, 2, 0, 0}, want: [4]int{8, 8, 1, 5},
+		},
+		{
+			name: "a load of the whole cap, before the steering",
+			held: [4]int{8, 8, 8, 8}, minute: [4]int{8, 8, 8, 8}, now: [4]int{4, 2, 1, 0}, want: [4]int{8, 8, 8, 8},
+		},
+		{
+			name: "a load of the whole cap, steered", steered: true,
+			held: [4]int{8, 8, 8, 8}, minute: [4]int{8, 8, 8, 8}, now: [4]int{4, 2, 1, 0}, want: [4]int{5, 3, 2, 1},
+		},
+		{
+			name: "no more than makes both fit, steered", steered: true,
+			held: [4]int{8, 8, 8, 8}, minute: [4]int{2, 2, 2, 2}, now: [4]int{0, 1, 2, 2}, want: [4]int{1, 3, 8, 8},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			var ps []pluginOpts
+			for _, name := range []string{"a", "b", "c", "d"} {
+				p := headersPlugin(continueGuest())
+				p.name, p.policy, p.config, p.capBytes = "p", name, map[string]any{"pool": name}, nodeCap
+				ps = append(ps, p)
+			}
+			b := h.bundleOf(ps...)
+			var pools [4]*pool
+			for i, p := range ps {
+				pools[i] = h.mustBuild(b, p.policy, buildOpts{}).pool
+				hold(t, pools[i], tt.held[i])
+				h.peaked(pools[i], tt.minute[i])
+			}
+			h.clk.Advance(30 * time.Second)
+			for i, p := range pools {
+				h.peaked(p, tt.now[i])
+			}
+
+			h.e.Trim(t.Context(), tt.steered)
+			var got [4]int
+			sum := 0
+			for i, p := range pools {
+				got[i] = instances(p)
+				sum += got[i]
+			}
+			if got != tt.want {
+				t.Errorf("instances after the trim = %v, want %v", got, tt.want)
+			}
+			if r := h.e.Reserved(); r != int64(sum)*DefaultMemoryBytes {
+				t.Errorf("reserved = %d after the trim, want the memory of %d instances", r, sum)
+			}
+		})
+	}
+}
+
+// TestTrimPeakAge: a peak busy count keeps a pool's instances from a trim for
+// a minute until the holder steered its connections away, and for two seconds
+// from then on.
+func TestTrimPeakAge(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		steered bool
+		age     time.Duration
+		want    int
+	}{
+		{name: "within the minute, before the steering", age: 59 * time.Second, want: 5},
+		{name: "a minute old, before the steering", age: time.Minute, want: 1},
+		{name: "a second old, steered", steered: true, age: time.Second, want: 5},
+		{name: "two seconds old, steered", steered: true, age: 2 * time.Second, want: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			p := headersPlugin(continueGuest())
+			p.capBytes = 512 << 20
+			f := h.one(p, buildOpts{})
+			hold(t, f.pool, 8)
+			h.peaked(f.pool, 4)
+			h.clk.Advance(tt.age)
+			h.e.setCap(DefaultMemoryBytes) // Past the cap, whatever it gives back.
+			h.e.Trim(t.Context(), tt.steered)
+			if got := instances(f.pool); got != tt.want {
+				t.Errorf("instances after the trim = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTrimKeepsBusyInstances: a trim closes no instance that serves a call,
+// however long ago the call began, and leaves the idle headroom beside them,
+// so the pool manager makes no closed instance again.
+func TestTrimKeepsBusyInstances(t *testing.T) {
+	const nodeCap = 512 << 20
+	h := newHarness(t)
+	p := headersPlugin(continueGuest())
+	p.capBytes = nodeCap
+	f := h.one(p, buildOpts{})
+	hold(t, f.pool, 8)
+	var busy []*instance
+	for range 3 {
+		inst, err := f.pool.acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		busy = append(busy, inst)
+	}
+	h.clk.Advance(time.Hour)
+	h.e.setCap(DefaultMemoryBytes)
+	h.e.Trim(t.Context(), true)
+	want := len(busy) + idleTarget(len(busy))
+	if got := instances(f.pool); got != want {
+		t.Errorf("instances after the trim = %d, want the %d busy ones and %d idle", got, len(busy), want-len(busy))
+	}
+	h.e.setCap(nodeCap)
+	f.pool.fill(t.Context())
+	if got := instances(f.pool); got != want {
+		t.Errorf("instances once the pool manager ran = %d, want still %d", got, want)
+	}
+	for _, inst := range busy {
+		if inst.mod.IsClosed() {
+			t.Error("the trim closed an instance that served a call")
+		}
+		f.pool.release(t.Context(), inst)
+	}
+}
+
 // TestSharedPool: Policies of equal digest, config and limits share a
 // pool; another config gets its own.
 func TestSharedPool(t *testing.T) {
@@ -240,16 +496,24 @@ func TestSharedPool(t *testing.T) {
 }
 
 // TestHotSwap: a Filter carried over keeps its pool; a replacement pool
-// warms to its predecessor's peak and the predecessor trims; closing the
-// last Filter closes the pool and releases the digest's code.
+// warms to its predecessor's peak, and the predecessor trims to its busy
+// instances; closing the last Filter closes the pool and releases the
+// digest's code.
 func TestHotSwap(t *testing.T) {
 	h := newHarness(t)
 	v1 := headersPlugin(continueGuest())
 	f1 := h.one(v1, buildOpts{})
 	old := f1.pool
-	old.mu.Lock()
-	old.peaks.note(h.clk.Now(), 0, 3)
-	old.mu.Unlock()
+	hold(t, old, 6)
+	h.peaked(old, 3)
+	var busy []*instance
+	for range 2 {
+		inst, err := old.acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		busy = append(busy, inst)
+	}
 	v2 := headersPlugin(simple(nil, nil, func(*ht.Guest) [][]byte { return [][]byte{ht.I32Const(0), ht.Op(ht.OpNop)} }))
 	f2 := h.one(v2, buildOpts{previous: f1})
 	if f2.pool == old {
@@ -257,6 +521,15 @@ func TestHotSwap(t *testing.T) {
 	}
 	if got := len(f2.pool.idle); got < 3+idleTarget(3) {
 		t.Errorf("replacement pool warmed %d instances, want the predecessor's peak 3 plus %d", got, idleTarget(3))
+	}
+	if got := instances(old); got != len(busy) {
+		t.Errorf("the old pool holds %d instances after the swap, want the %d busy ones", got, len(busy))
+	}
+	for _, inst := range busy {
+		if inst.mod.IsClosed() {
+			t.Error("the swap closed an instance that served a call")
+		}
+		old.release(t.Context(), inst)
 	}
 	if code := h.e.code; code != f1.pool.d.accounted+f2.pool.d.accounted {
 		t.Errorf("accounted code = %d, want both digests'", code)

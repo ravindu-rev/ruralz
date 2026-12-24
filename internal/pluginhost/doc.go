@@ -10,8 +10,9 @@
 // v1 (ruralz.plugin.v1) Host Functions and the WASI shim behind the
 // Capability gate; per-call deadlines and Host Function call budgets in
 // place of fuel; instance pools a pool manager fills off the request path,
-// within the Node Plugin memory cap; fault breakers; and the hot-swap
-// lifecycle that warms pools before a snapshot publishes and closes them,
-// with their compiled code, when no live snapshot holds them. It is the
-// only importer of wazero.
+// within the Node Plugin memory cap, which the two processes of an
+// in-place upgrade share; fault breakers; and the hot-swap lifecycle that
+// warms pools before a snapshot publishes and closes them, with their
+// compiled code, when no live snapshot holds them. It is the only importer
+// of wazero.
 package pluginhost

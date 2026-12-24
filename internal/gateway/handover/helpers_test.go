@@ -291,6 +291,34 @@ type fakeAdmin struct{ ev *events }
 func (a *fakeAdmin) DisableKeepAlives() { a.ev.add("admin:keepalives off") }
 func (a *fakeAdmin) EnableKeepAlives()  { a.ev.add("admin:keepalives on") }
 
+// fakePlugins is the holder's Plugin host: a Trim gives back 1 byte of
+// what it holds before the steering, and 10 from then on.
+type fakePlugins struct {
+	ev *events
+
+	mu   sync.Mutex
+	held int64
+}
+
+func (p *fakePlugins) Trim(_ context.Context, steered bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if steered {
+		p.held -= 10
+		p.ev.add("plugins:trim steered")
+	} else {
+		p.held--
+		p.ev.add("plugins:trim")
+	}
+}
+
+// Reserved returns the bytes held.
+func (p *fakePlugins) Reserved() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.held
+}
+
 // fakeBound is the new process's bound sockets.
 type fakeBound struct {
 	ev *events

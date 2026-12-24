@@ -70,7 +70,7 @@ The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr
 | Instantiate and configure | 100 ms, `rz_configure` included (target) | `rz_configure` may call only log, clock, random and crypto | Transient NACK, deterministic if the online stage reproduces it; at runtime `RZ-PLG-008` |
 | Fault breaker | Faults above 50% of at least 200 calls in 10 s trip it for 5 s (target) | Per pool; half-open: 5% of calls (target) reach the guest | Others take `failureMode`: `RZ-PLG-009`, reason `plugin_pool_degraded` |
 | Instance recycling | After 100,000 calls (target) or a fault | Per instance | Transparent |
-| Node Plugin memory (Gateway `limits.maxPluginMemoryBytes`) | 2 GiB (target) | Instances reserve their full limit; 10% swap headroom (target) | New instance refused: `RZ-PLG-004` |
+| Node Plugin memory (Gateway `limits.maxPluginMemoryBytes`) | 2 GiB (target) | Instances reserve their full limit; 10% swap headroom (target); shared by the two processes of an in-place upgrade | New instance refused: `RZ-PLG-004` |
 | Compiled code per Node | 512 MiB (target), accounted as 6 × Wasm bytes plus 128 KiB per distinct digest (target), the measured factor of the [wazero study](#wazero-study) | Active, retained and candidate snapshots | RZ-CFG-049 when the Revision's accounted code alone exceeds it, computed alike everywhere; transient RZ-CFG-049 while retained code blocks it or when the executable memory a Node measures passes it |
 | Guest logs | 4 KiB per message, 16 KiB per call, 1 MiB/s (target) | Per Policy | Truncated or dropped, counted in `ruralz_plugin_guest_logs_total` |
 | Per-request context | 4 KiB per Plugin Policy per request (target) | Freed after `onLog` | `ERR_LIMIT` |
@@ -78,6 +78,8 @@ The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr
 | Cold compilation | 30 s per artifact (target); one at a time, `WithCompilationWorkers` at most max(1, `GOMAXPROCS`/4) ([source](https://github.com/wazero/wazero/blob/main/experimental/compilationworkers.go)) | Uncancellable: at most 1 abandoned per Node (target), the interim rule of the [wazero study](#wazero-study) | Transient NACK, 2 retries (target); deterministic if the online stage reproduces it |
 
 Full reservation makes the Node cap a hard bound on linear memory. The cap is in the Revision, so audit computes N offline. A Node activating a `state.*` pool whose guaranteed parked bound, N − ceil(N/4), is below 16 (target) logs it and reports `ruralz_node_degraded_info{reason="plugin_parked_bound_low"}` while the pool lives. A default 16 MiB pool parks at least 48, about 48,000 calls/s at a 1 ms round trip (hypothesis); busier Nodes need a larger cap.
+
+Pools do not shrink when load falls: an idle instance keeps its memory until it is recycled, or until its pool is replaced or closed. During an in-place upgrade the old process also closes idle instances whose memory the new one may need, since the two share the cap ([In-place handover](../operations/02-zero-downtime-upgrades-and-hot-reload.md#in-place-handover)).
 
 Compiled size varies with architecture and wazero version, so only accounted size decides the deterministic RZ-CFG-049. On Linux a Node also measures the anonymous executable mappings, the native code wazero maps, around each cold compile; a total above the limit is a transient RZ-CFG-049, logged with reason `plugin_compiled_code_over_estimate`.
 

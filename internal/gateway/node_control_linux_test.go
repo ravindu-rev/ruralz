@@ -339,7 +339,7 @@ func TestRunControlModePlugin(t *testing.T) {
 		detail string
 		off    bool
 	}{
-		{"another key", trusting(signingtest.NewKey(t)), "deny", false},
+		{"another key", trusting(signingtest.NewKey(t)), "guest", false},
 		{"mode off", `{"mode":"off"}`, "", true},
 		{"a policy the Node cannot use", `{"mode":"sometimes"}`, "sometimes", false},
 		{"the publisher's key again", trusting(signer), "", false},

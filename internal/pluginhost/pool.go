@@ -149,6 +149,16 @@ func (t *peakTracker) peak() (computing, busy int) {
 	return computing, busy
 }
 
+// lastBusy returns the peak busy count of the last n seconds, of which the
+// current one, the last noted, is the first.
+func (t *peakTracker) lastBusy(n int64) int {
+	busy, size := 0, int64(len(t.busy))
+	for i := range n {
+		busy = max(busy, t.busy[(t.second+size-i)%size])
+	}
+	return busy
+}
+
 // bounds returns the pool's current bounds: R follows the 1-minute peak
 // computing count.
 func (p *pool) bounds() poolBounds {
@@ -465,17 +475,28 @@ func (p *pool) trim(ctx context.Context) {
 	for {
 		p.mu.Lock()
 		keep := max(1, p.busy)
-		if p.total <= keep {
-			p.mu.Unlock()
-			return
-		}
 		p.mu.Unlock()
-		select {
-		case inst := <-p.idle:
-			p.destroy(ctx, inst)
-		default:
+		if !p.shrink(ctx, keep) {
 			return
 		}
+	}
+}
+
+// shrink closes one idle instance of a pool that holds more than keep; false
+// when it holds no more, or none is idle.
+func (p *pool) shrink(ctx context.Context, keep int) bool {
+	p.mu.Lock()
+	more := p.total > keep
+	p.mu.Unlock()
+	if !more {
+		return false
+	}
+	select {
+	case inst := <-p.idle:
+		p.destroy(ctx, inst)
+		return true
+	default:
+		return false
 	}
 }
 

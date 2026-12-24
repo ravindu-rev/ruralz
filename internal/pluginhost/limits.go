@@ -39,6 +39,9 @@ const (
 	// warmMinimum is the instances a pool warms before its snapshot
 	// publishes.
 	warmMinimum = 1
+	// steeredPeakSeconds is how far back Trim looks for a pool's peak busy
+	// count once a handover's holder steered new connections away.
+	steeredPeakSeconds = 2
 	// parkedBoundLow is the guaranteed parked bound below which a state.*
 	// pool raises plugin_parked_bound_low.
 	parkedBoundLow = 16

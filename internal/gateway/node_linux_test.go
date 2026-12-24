@@ -93,14 +93,17 @@ type testNode struct {
 	once   sync.Once
 }
 
-// startNode runs a Node with env in the background; the test's cleanup
-// stops it.
-func startNode(t *testing.T, env map[string]string) *testNode {
+// startNode runs a Node with env, its process as adjust leaves it, in the
+// background; the test's cleanup stops it.
+func startNode(t *testing.T, env map[string]string, adjust ...func(*process)) *testNode {
 	t.Helper()
 	n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	n.cancel = cancel
 	p := testProcess(n.clk, env)
+	for _, f := range adjust {
+		f(&p)
+	}
 	go func() {
 		defer close(n.exited)
 		n.code = run(ctx, nil, n.logs, n.stderr, p)

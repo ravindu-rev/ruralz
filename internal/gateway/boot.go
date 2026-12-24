@@ -197,8 +197,8 @@ func (n *node) startHolder(ctx context.Context, watchdog time.Duration) {
 	h, err := handover.StartHolder(n.loopCtx, handover.HolderConfig{ //nolint:contextcheck // the holder serves until shutdown ends the loops' context, not this call's.
 		Dir: n.dir, Lock: n.lock, Activations: n.loader, Drain: n.drainer,
 		Sockets: []handover.Sockets{n.set, n.adminSock}, Admin: n.adminSrv,
-		Meter:    handover.Meter{Conns: n.conns, Units: n.units, Budget: n.budget},
-		Watchdog: watchdog, NodeCount: count, Clock: n.clk, Logger: n.rt.Logger(componentHandover),
+		Meter:   handover.Meter{Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins.Reserved},
+		Plugins: n.plugins, Watchdog: watchdog, NodeCount: count, Clock: n.clk, Logger: n.rt.Logger(componentHandover),
 	})
 	if err != nil {
 		n.log.ErrorContext(ctx, "handover socket not served: in-place upgrades are off", catalog.KeyError, err.Error())
@@ -228,7 +228,7 @@ func (n *node) handover(ctx context.Context) {
 		Active: n.loader.Active, Reload: n.loader.Reload, Bound: n.loader.Bound(),
 		Pinners: []handover.Pinner{n.set, n.adminSock}, Record: rec, Notifier: n.notifier,
 		Clock: n.clk, Logger: n.rt.Logger(componentHandover),
-		Ceilings: handover.Ceilings{Conns: n.conns, Units: n.units, Budget: n.budget}, NodeCount: adopt,
+		Ceilings: handover.Ceilings{Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins}, NodeCount: adopt,
 	})
 	if err != nil {
 		n.failed(fmt.Errorf("handover: %w", err))

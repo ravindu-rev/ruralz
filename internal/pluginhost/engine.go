@@ -109,9 +109,12 @@ type Engine struct {
 	digests map[revision.Digest]*digestEntry
 	pools   map[poolKey]*pool
 	// nodeCap is the Node Plugin memory cap of the newest activation;
-	// reserved the linear memory every live instance reserves.
+	// reserved the linear memory every live instance reserves; external
+	// what the other process of a handover reported, which new instances
+	// leave free (SetExternal).
 	nodeCap  int64
 	reserved int64
+	external int64
 	// code is the accounted compiled code of every retained digest.
 	code int64
 

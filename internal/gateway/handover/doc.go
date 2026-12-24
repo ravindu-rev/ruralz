@@ -71,12 +71,15 @@
 // per-Node ceilings from its first request on, before its own Control
 // Stream brings a count.
 //
-// Accepted, the holder reports its usage every [UsageInterval]. On
-// listening, within [ListeningTimeout] of accepted, it steers every group
-// to the new process, the admin port's included, closes idle admin
-// connections and answers admin requests with Connection: close, so
-// keep-alive health checkers move and no probe sees the Drain's 503, and
-// keeps accepting for the [Linger]. At the linger's end it stops
+// Accepted, the holder reports its usage every [UsageInterval]. Right
+// before each report, accepted's included, it gives back idle Plugin
+// instances whose memory the new process may need ([PluginHost]), so that
+// Plugin memory moves with the connections. On listening, within
+// [ListeningTimeout] of accepted, it steers every group to the new
+// process, the admin port's included, closes idle admin connections and
+// answers admin requests with Connection: close, so keep-alive health
+// checkers move and no probe sees the Drain's 503, and keeps accepting for
+// the [Linger]. At the linger's end it stops
 // accepting on every socket, client and admin, then starts the
 // handover's Drain (drain.Drainer.Handover), which mutes sd_notify, fails
 // readiness, stops the source and releases the lock through [Lock]:
