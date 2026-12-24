@@ -98,7 +98,9 @@ func bind(source, target string) error {
 }
 
 // mountPoint creates target unless it exists: a directory or an empty file,
-// as source is.
+// as source is. It opens no file: a process another goroutine forks meanwhile
+// would hold it open for writing too, until it runs its own program, and the
+// mount it lies on could not become read-only.
 func mountPoint(source, target string) error {
 	fi, err := os.Stat(source)
 	if err != nil {
@@ -117,11 +119,10 @@ func mountPoint(source, target string) error {
 	if fi.IsDir() {
 		return nil
 	}
-	f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // G304: a mount point under the container's root.
-	if err != nil {
-		return fmt.Errorf("container: %w", err)
+	if err := unix.Mknod(target, unix.S_IFREG|0o600, 0); err != nil {
+		return fmt.Errorf("container: create %s: %w", target, err)
 	}
-	return f.Close()
+	return nil
 }
 
 // enter moves the calling thread into the namespace.

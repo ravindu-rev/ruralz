@@ -5,6 +5,7 @@ package proc
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -322,6 +323,54 @@ func TestOnSpareThread(t *testing.T) {
 		if tid := <-on; tid == os.Getpid() {
 			t.Fatal("it ran on the main thread")
 		}
+	}
+}
+
+// TestMountPointIsNeverOpen: a file to mount on is created without opening
+// it. A process that another goroutine forks holds every open file until it
+// runs its own program, and the kernel refuses to make a mount read-only while
+// a file on it is open for writing, so a container that starts beside other
+// processes would fail now and then.
+func TestMountPointIsNeverOpen(t *testing.T) {
+	source, root := filepath.Join(t.TempDir(), "hosts"), t.TempDir()
+	if err := os.WriteFile(source, []byte("10.0.0.1 a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if _, err := unix.InotifyAddWatch(fd, root, unix.IN_CREATE|unix.IN_OPEN); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "hosts")
+	if err := mountPoint(source, target); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 4096)
+	n, err := unix.Read(fd, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An event is its watch, its mask, a cookie and the length of the name
+	// after it, 4 bytes each.
+	var masks []uint32
+	for e := b[:n]; len(e) > 0; e = e[16+binary.NativeEndian.Uint32(e[12:]):] {
+		masks = append(masks, binary.NativeEndian.Uint32(e[4:]))
+	}
+	if !slices.Equal(masks, []uint32{unix.IN_CREATE}) {
+		t.Errorf("events in the root = %#x, want the creation alone, %#x", masks, unix.IN_CREATE)
+	}
+	fi, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.Mode().IsRegular() || fi.Size() != 0 {
+		t.Errorf("the mount point is %v of %d bytes, want an empty file", fi.Mode(), fi.Size())
+	}
+	if err := mountPoint(source, target); err != nil {
+		t.Errorf("a mount point that exists: %v", err)
 	}
 }
 
