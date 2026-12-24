@@ -170,12 +170,13 @@ func gcCycles() uint64 {
 	return s[0].Value.Uint64()
 }
 
-// heapObjectBytes returns the live heap object bytes after a collection.
-func heapObjectBytes() uint64 {
+// heapBytes returns the bytes ever allocated on the Go heap, and those of the
+// objects that a collection leaves alive.
+func heapBytes() (allocated, live uint64) {
 	runtime.GC()
-	s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	s := []metrics.Sample{{Name: "/gc/heap/allocs:bytes"}, {Name: "/memory/classes/heap/objects:bytes"}}
 	metrics.Read(s)
-	return s[0].Value.Uint64()
+	return s[0].Value.Uint64(), s[1].Value.Uint64()
 }
 
 // TestStudyLinearMemoryIsGoHeap: each instance's linearMemory is one Go
@@ -195,7 +196,7 @@ func TestStudyLinearMemoryIsGoHeap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := heapObjectBytes()
+	before, _ := heapBytes()
 	mods := make([]api.Module, 0, instances)
 	for range instances {
 		mem := newLinearMemory(pages * pageBytes)
@@ -205,10 +206,15 @@ func TestStudyLinearMemoryIsGoHeap(t *testing.T) {
 		}
 		mods = append(mods, mod)
 	}
-	after := heapObjectBytes()
+	after, live := heapBytes()
+	// The live heap is not compared with an earlier one: a collection may
+	// free what other tests left between the two.
 	const want = instances * pages * pageBytes
-	if after < before || after-before < want-(1<<20) {
-		t.Errorf("live heap was %d bytes after %d instances of %d pages and %d before, want at least %d more", after, instances, pages, before, want)
+	if after-before < want {
+		t.Errorf("%d instances of %d pages allocated %d bytes on the Go heap, want at least %d", instances, pages, after-before, want)
+	}
+	if live < want {
+		t.Errorf("the live heap is %d bytes with %d instances of %d pages, want at least %d", live, instances, pages, want)
 	}
 	for _, mod := range mods {
 		if got := mod.Memory().Size(); got != pageBytes {
