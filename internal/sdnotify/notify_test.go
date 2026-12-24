@@ -67,6 +67,7 @@ func TestDisabledNotifierSendsNothing(t *testing.T) {
 		"Ready":      func() error { return n.Ready(ctx) },
 		"MainPID":    func() error { return n.MainPID(ctx, 42) },
 		"SyncStatus": func() error { return n.SyncStatus(ctx) },
+		"Failed":     func() error { return n.Failed(ctx) },
 		"Stopping":   func() error { return n.Stopping(ctx) },
 		"Watchdog":   func() error { return n.Watchdog(ctx) },
 	} {
@@ -108,8 +109,10 @@ func TestReadyWithoutReadinessSource(t *testing.T) {
 	if got := s.next(t); got != "READY=1" {
 		t.Errorf("Ready sent %q, want READY=1", got)
 	}
-	if err := n.SyncStatus(t.Context()); err != nil {
-		t.Fatal(err)
+	for _, f := range []func(context.Context) error{n.SyncStatus, n.Failed} {
+		if err := f(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s.nothingSince(t)
 }
@@ -143,6 +146,79 @@ func TestSyncStatusFollowsReadinessChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.nothingSince(t)
+}
+
+// TestFailedKeepsStatus checks a process that failed: Failed sends the
+// STATUS= of the failure unless the service manager has it already, no later
+// readiness replaces it, the drain of the stop included, and watchdog pings
+// go on.
+func TestFailedKeepsStatus(t *testing.T) {
+	halted := adminapi.ReadyReason{Reason: "halted", Detail: "unknown_entry"}
+	const failure = "STATUS=not ready: halted unknown_entry"
+	for _, tt := range []struct {
+		name   string
+		before adminapi.Readyz // the readiness sent before the failure
+		want   []string        // what Failed sends
+	}{
+		{"a failure not sent yet", ready(), []string{failure}},
+		{"a failure sent already", notReady(halted), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSink(t)
+			n, r := openNotifier(t, s, false)
+			ctx := t.Context()
+			r.set(tt.before)
+			if err := n.Ready(ctx); err != nil {
+				t.Fatal(err)
+			}
+			s.next(t)
+			r.set(notReady(halted))
+			if err := n.Failed(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tt.want {
+				if got := s.next(t); got != want {
+					t.Errorf("Failed sent %q, want %q", got, want)
+				}
+			}
+			for _, later := range []adminapi.Readyz{notReady(halted, adminapi.ReadyReason{Reason: adminapi.ReasonDraining}), ready()} {
+				r.set(later)
+				if err := n.SyncStatus(ctx); err != nil {
+					t.Fatal(err)
+				}
+				s.nothingSince(t)
+			}
+			if err := n.Watchdog(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.next(t); got != "WATCHDOG=1" {
+				t.Errorf("after the failure: %q, want WATCHDOG=1", got)
+			}
+		})
+	}
+}
+
+// TestFailedStatusIsRetried checks that the STATUS= of a failure that the
+// service manager did not receive is what the next SyncStatus sends,
+// whatever the readiness is by then.
+func TestFailedStatusIsRetried(t *testing.T) {
+	path := filepath.Join(socketDir(t), "notify")
+	r := &readiness{v: notReady(adminapi.ReadyReason{Reason: "halted"})}
+	n, err := New(Options{Socket: path, Readiness: r.get})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Failed(t.Context()); err == nil {
+		t.Fatal("Failed with no socket listening = nil, want an error")
+	}
+	r.set(notReady(adminapi.ReadyReason{Reason: adminapi.ReasonDraining}))
+	s := listenSink(t, path)
+	if err := n.SyncStatus(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.next(t); got != "STATUS=not ready: halted" {
+		t.Errorf("after the failed send: %q, want the failure's status", got)
+	}
 }
 
 // TestStoppingSendsDraining checks the start of a Drain a stop signal
@@ -185,7 +261,7 @@ func TestHeldNotifierWaitsForMainPID(t *testing.T) {
 	n, r := openNotifier(t, s, true)
 	r.set(ready())
 	ctx := t.Context()
-	for _, f := range []func(context.Context) error{n.Ready, n.SyncStatus, n.Stopping, n.Watchdog} {
+	for _, f := range []func(context.Context) error{n.Ready, n.SyncStatus, n.Failed, n.Stopping, n.Watchdog} {
 		if err := f(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -240,7 +316,7 @@ func TestMutedNotifierSendsNothing(t *testing.T) {
 		n, _ := openNotifier(t, s, held)
 		n.Mute()
 		ctx := t.Context()
-		for _, f := range []func(context.Context) error{n.Ready, n.SyncStatus, n.Stopping, n.Watchdog} {
+		for _, f := range []func(context.Context) error{n.Ready, n.SyncStatus, n.Failed, n.Stopping, n.Watchdog} {
 			if err := f(ctx); err != nil {
 				t.Fatal(err)
 			}

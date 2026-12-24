@@ -23,7 +23,9 @@
 //	MAINPID=<pid>, READY=1, STATUS=   a handover successor once it takes the
 //	                                  lock (Notifier.MainPID)
 //	STATUS=                           every readiness change
-//	                                  (Notifier.SyncStatus)
+//	                                  (Notifier.SyncStatus), until a
+//	                                  replica that fails sends its last
+//	                                  (Notifier.Failed)
 //	STOPPING=1, STATUS=draining       the start of a Drain, or of a replica's
 //	                                  stop, a stop signal started
 //	                                  (Notifier.Stopping)
