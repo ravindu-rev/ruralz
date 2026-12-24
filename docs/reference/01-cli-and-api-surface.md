@@ -680,7 +680,7 @@ Data goes to standard output; progress, warnings and prompts to standard error. 
 | `ruralz node dump` | The `/config/dump` document exactly as received | Not applicable |
 | `ruralz version` | Text | `version`, `commit`, `flavor`, `apiVersions`, `schemaLevels`, `pluginAbi`, `controlStream` |
 
-`pluginAbi` and `controlStream` name contracts the binary serves, so a build omits them until Plugin ABI v1 and the Control Stream are served, Planned (M2); `apiVersions` lists the configuration apiVersions it serves, and `schemaLevels` maps each to the highest schema level the binary serves, such as `{"ruralz/v1alpha1": 0}`, which the text form prints as `schemaLevels: ruralz/v1alpha1=0`.
+`pluginAbi` and `controlStream` name the Plugin ABI and the Control Stream protocol that the binaries of its release serve, `ruralz.plugin.v1` and `ruralz.control.v1`; `apiVersions` lists the configuration apiVersions the binary serves, and `schemaLevels` maps each to the highest schema level the binary serves, such as `{"ruralz/v1alpha1": 1}`, which the text form prints as `ruralz/v1alpha1=1`.
 
 `ruralz bundle validate` prints its diagnostics as its data. `ruralz bundle render`, `build`, `push` and `diff` print theirs, errors and warnings alike, as text lines on standard error in every mode, `diff` prefixing each line with `from:` or `to:` for its side. With `--output json`, a `render` or `diff` that fails on diagnostics also prints them as one array on standard output, each `diff` entry carrying `side` (`from` or `to`), and exits as an invalid Bundle does: 1 for `render`, 2 for `diff`; the objects of `build` and `push` carry them in `diagnostics`.
 

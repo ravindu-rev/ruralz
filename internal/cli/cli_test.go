@@ -23,6 +23,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
 )
 
 // Tests for the root: the command table against the CLI command registry
@@ -578,25 +580,27 @@ func servedLevel(t *testing.T) int {
 }
 
 // TestVersionText checks the text form: aligned lines, the Version option
-// replacing the build version, and the schema levels as
-// <apiVersion>=<level>: level 1, which the fields added since 0.1.0's
-// level 0 carry.
+// replacing the build version, the schema levels as <apiVersion>=<level>:
+// level 1, which the fields added since 0.1.0's level 0 carry, and the
+// contracts of the release.
 func TestVersionText(t *testing.T) {
 	r := execute(t, testOptions(), "linux", "version")
 	bi := buildinfo.Get()
-	want := "version:      " + testVersion + "\n" +
-		"commit:       " + bi.Commit + "\n" +
-		"flavor:       " + bi.Flavor + "\n" +
-		"apiVersions:  ruralz/v1alpha1\n" +
-		fmt.Sprintf("schemaLevels: ruralz/v1alpha1=%d\n", servedLevel(t))
+	want := "version:       " + testVersion + "\n" +
+		"commit:        " + bi.Commit + "\n" +
+		"flavor:        " + bi.Flavor + "\n" +
+		"apiVersions:   ruralz/v1alpha1\n" +
+		fmt.Sprintf("schemaLevels:  ruralz/v1alpha1=%d\n", servedLevel(t)) +
+		"pluginAbi:     ruralz.plugin.v1\n" +
+		"controlStream: ruralz.control.v1\n"
 	if r.code != ExitOK || r.stdout != want || r.stderr != "" {
 		t.Fatalf("version = exit %d\n%s\nstderr %q\nwant\n%s", r.code, r.stdout, r.stderr, want)
 	}
 }
 
 // TestVersionJSON checks the JSON form: version, commit, flavor,
-// apiVersions and schemaLevels in that order, and no pluginAbi or
-// controlStream, which this build does not serve.
+// apiVersions, schemaLevels, pluginAbi and controlStream in that order, the
+// last two the protobuf packages of the contracts.
 func TestVersionJSON(t *testing.T) {
 	r := execute(t, testOptions(), "linux", "version", "--output", "json")
 	if r.code != ExitOK || r.stderr != "" {
@@ -613,12 +617,13 @@ func TestVersionJSON(t *testing.T) {
 	if want := servedLevel(t); json.Unmarshal(got["schemaLevels"], &levels) != nil || len(levels) != 1 || levels["ruralz/v1alpha1"] != want {
 		t.Errorf("schemaLevels = %s; want {\"ruralz/v1alpha1\": %d}", got["schemaLevels"], want)
 	}
-	for _, absent := range []string{"pluginAbi", "controlStream"} {
-		if _, ok := got[absent]; ok {
-			t.Errorf("%s is printed, but this build serves no such contract", absent)
-		}
+	if want := `"` + string(pluginv1.File_ruralz_plugin_v1_abi_proto.Package()) + `"`; string(got["pluginAbi"]) != want {
+		t.Errorf("pluginAbi = %s, want %s", got["pluginAbi"], want)
 	}
-	order := []string{`"version"`, `"commit"`, `"flavor"`, `"apiVersions"`, `"schemaLevels"`}
+	if want := `"` + string(controlv1.File_ruralz_control_v1_control_stream_proto.Package()) + `"`; string(got["controlStream"]) != want {
+		t.Errorf("controlStream = %s, want %s", got["controlStream"], want)
+	}
+	order := []string{`"version"`, `"commit"`, `"flavor"`, `"apiVersions"`, `"schemaLevels"`, `"pluginAbi"`, `"controlStream"`}
 	last := -1
 	for _, k := range order {
 		i := strings.Index(r.stdout, k)
