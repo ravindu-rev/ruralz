@@ -65,6 +65,10 @@ func followsCommands(t *testing.T, server string) {
 	cmd.ExtraFiles = []*os.File{nodeFile}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stdout
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -110,21 +114,20 @@ func followsCommands(t *testing.T, server string) {
 	if got := ask("advance 9s"); got.Sub(start) != 9*time.Second {
 		t.Fatalf("advance 9s moved the clock by %v", got.Sub(start))
 	}
-	select {
-	case err := <-waited:
-		t.Fatalf("the probe exited (%v) before its timer was due: %q", err, stdout.String())
-	default:
+	if got, want := stdout.String(), "testclock true\n"; got != want {
+		t.Fatalf("probe output before its timer was due = %q, want %q", got, want)
 	}
 	if got := ask("advance 1s"); got.Sub(start) != 10*time.Second {
 		t.Fatalf("advance 1s moved the clock to %v after the start", got.Sub(start))
 	}
+	_ = stdin.Close()
 	select {
 	case err := <-waited:
 		if err != nil {
 			t.Fatalf("probe: %v\n%s", err, stdout.String())
 		}
 	case <-time.After(30 * time.Second): // a hang guard only
-		t.Fatalf("the probe did not exit once its timer fired: %q", stdout.String())
+		t.Fatalf("the probe did not exit once its timer fired and its input ended: %q", stdout.String())
 	}
 	if got, want := stdout.String(), "testclock true\nfired after 10s\n"; got != want {
 		t.Fatalf("probe output = %q, want %q", got, want)
