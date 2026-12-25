@@ -721,7 +721,7 @@ Validation rejects an effective Filter Chain whose Policy or Plugin needs a skip
 | Not both topic ingress and embedded PUBLISH | `match.topic` Routes | The ingress rule removes the Gateway `auth` slot and the embedded-PUBLISH rule requires it |
 | `messaging.key` unset | `nats` and `mqtt` Upstreams | Only Kafka has a record key (OQ-multi-protocol-8) |
 | No `loadBalancing`, `healthCheck`, `discovery` or `circuitBreaker.maxConnections` | `kafka`, `nats` and `mqtt` Upstreams | Broker clients balance and connect themselves |
-| One protocol across `upstreams`; `composition` steps only to `http` | All Routes | Dispatch is per Route |
+| One protocol across `upstreams`; `composition` steps only to `http` and, Planned (M3), `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) |
 | `grpc.descriptors` on the Upstream, with a method the Route can reach (RZ-CFG-061) | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors |
 | A `graphql.supergraph` that parses, and each subgraph it names mapped once to a `graphql` Upstream (RZ-CFG-062) | Routes with `graphql.supergraph` | Federation plans only against a pinned supergraph |
 | One query or mutation within the operation limits (RZ-CFG-005) | Routes with `graphql.operation` | A fixed document fails at validation, never per request |
