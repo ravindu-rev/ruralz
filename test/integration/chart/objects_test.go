@@ -608,12 +608,12 @@ func TestAutoscaler(t *testing.T) {
 // TestZoneShare holds what an update, an eviction and a scale-down may take
 // of the Nodes to one zone's share at minimum scale, at least one Node.
 func TestZoneShare(t *testing.T) {
-	for minimum, share := range map[int]int{1: 1, 2: 1, 3: 1, 5: 1, 6: 2, 12: 4, 30: 10} {
+	for minimum, share := range map[int]int32{1: 1, 2: 1, 3: 1, 5: 1, 6: 2, 12: 4, 30: 10} {
 		m := render(t, "", "--set", fmt.Sprintf("nodes.autoscaling.minReplicas=%d,nodes.autoscaling.maxReplicas=60", minimum))
-		want := intstr.FromInt(share)
+		want := intstr.FromInt32(share)
 		equal(t, fmt.Sprintf("%d Nodes: maxUnavailable of the StatefulSet", minimum), get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.UpdateStrategy.RollingUpdate.MaxUnavailable, &want)
 		equal(t, fmt.Sprintf("%d Nodes: maxUnavailable of the PodDisruptionBudget", minimum), get[*policyv1.PodDisruptionBudget](t, m, release+"-nodes").Spec.MaxUnavailable, &want)
-		equal(t, fmt.Sprintf("%d Nodes: scale-down", minimum), get[*autoscalingv2.HorizontalPodAutoscaler](t, m, release+"-nodes").Spec.Behavior.ScaleDown.Policies[0].Value, int32(share)) //nolint:gosec // G115: a few Nodes.
+		equal(t, fmt.Sprintf("%d Nodes: scale-down", minimum), get[*autoscalingv2.HorizontalPodAutoscaler](t, m, release+"-nodes").Spec.Behavior.ScaleDown.Policies[0].Value, share)
 	}
 }
 
