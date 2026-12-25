@@ -171,6 +171,10 @@ type replicaStore struct {
 	// cut fails its status forwarding.
 	lagging, cut bool
 	held         []controlstore.Proposal
+	// delayed holds up the status-forwarding requests of a kind on their
+	// way until its channel closes, and waiting counts those held up.
+	delayed map[string]chan struct{}
+	waiting int
 	// asked counts the status-forwarding requests by kind, and read the
 	// reads of each content.
 	asked map[string]int
@@ -245,6 +249,45 @@ func (s *replicaStore) setCut(cut bool) {
 	s.cut = cut
 }
 
+// delay holds up the replica's requests of a kind on their way to the
+// leader, as a slow network does, until it is released. held reports
+// whether one is under way.
+func (s *replicaStore) delay(kind string) (held func() bool, release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := make(chan struct{})
+	s.delayed = map[string]chan struct{}{kind: c}
+	held = func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.waiting > 0
+	}
+	return held, func() { close(c) }
+}
+
+// arrive returns once a request of a kind reached the leader.
+func (s *replicaStore) arrive(ctx context.Context, kind string) error {
+	s.mu.Lock()
+	c := s.delayed[kind]
+	if c == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	s.waiting++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.waiting--
+	}()
+	select {
+	case <-c:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // requests returns how many requests of a kind the replica had answered or
 // failed.
 func (s *replicaStore) requests(kind string) int {
@@ -291,6 +334,9 @@ func (s *replicaStore) SendStatus(ctx context.Context, kind string, payload json
 	}()
 	if len(payload) > maxFrame {
 		return nil, fmt.Errorf("a %s of %d bytes does not fit a frame", kind, len(payload))
+	}
+	if err := s.arrive(ctx, kind); err != nil {
+		return nil, err
 	}
 	s.d.mu.Lock()
 	leader := s.d.leader

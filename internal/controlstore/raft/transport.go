@@ -22,11 +22,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
-// ioTimeout is the I/O deadline of a handshake and of raft's RPCs, the
-// one hashicorp/raft's own TCP transport applies. Socket deadlines run on
-// real time.
-const ioTimeout = 10 * time.Second
-
 // maxRPCsInFlight turns off raft's pipelined replication. Its reader of
 // responses returns at a rejected append or at a newer term, as every
 // leadership transfer brings, and its sender may then wait for that reader
@@ -222,12 +217,10 @@ func (t *transport) handle(tc *tls.Conn) {
 			t.untrack(raw)
 		}
 	}()
-	_ = tc.SetDeadline(t.rclk.Now().Add(ioTimeout))
-	if err := tc.HandshakeContext(t.ctx); err != nil {
+	if err := t.accept(tc); err != nil {
 		t.log.Debug("8092 handshake refused", slog.String(catalog.KeyError, err.Error()))
 		return
 	}
-	_ = tc.SetDeadline(time.Time{})
 	cs := tc.ConnectionState()
 	class := controlstore.Class(cs.NegotiatedProtocol)
 	pc := &PeerConn{Conn: tc, Class: class}
@@ -257,10 +250,25 @@ func (t *transport) handle(tc *tls.Conn) {
 	if h == nil {
 		return
 	}
+	if class != controlstore.ClassJoin {
+		// A Join limits its exchange itself.
+		pc.Conn = t.awaitedOnRaft(tc, pc.Peer.ServerID)
+	}
 	if class == controlstore.ClassForward {
-		pc.Conn = &limitedConn{Conn: tc, ctx: t.ctx, lim: t.lim.of(pc.Peer.ServerID)}
+		pc.Conn = &limitedConn{Conn: pc.Conn, ctx: t.ctx, lim: t.lim.of(pc.Peer.ServerID)}
 	}
 	h(t.ctx, pc)
+}
+
+// accept completes the handshake of an accepted connection within
+// ioTimeout.
+func (t *transport) accept(tc *tls.Conn) error {
+	ctx, cancel := t.patient(t.ctx)
+	defer cancel()
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return reason(ctx, err)
+	}
+	return nil
 }
 
 // authorize applies the class's role rule and the membership rule.
@@ -277,16 +285,19 @@ func (t *transport) authorize(class controlstore.Class, pc *PeerConn) error {
 	return t.authz(pc.Peer)
 }
 
-// dial opens a connection of one class to a peer, verifying its
-// certificate against the peer CA pool, its role and its server ID.
+// dial opens a connection of one class to a peer within ioTimeout,
+// verifying its certificate against the peer CA pool, its role and its
+// server ID.
 func (t *transport) dial(ctx context.Context, address string, class controlstore.Class) (*tls.Conn, controlstore.PeerIdentity, error) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: peer address %q: %w", address, err)
 	}
+	ctx, cancel := t.patient(ctx)
+	defer cancel()
 	raw, err := t.connect(ctx, "tcp", address)
 	if err != nil {
-		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: dial %s: %w", address, err)
+		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: dial %s: %w", address, reason(ctx, err))
 	}
 	tc := tls.Client(raw, &tls.Config{
 		MinVersion: tls.VersionTLS13,
@@ -301,7 +312,7 @@ func (t *transport) dial(ctx context.Context, address string, class controlstore
 	})
 	if err := tc.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
-		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: dial %s: %w", address, err)
+		return nil, controlstore.PeerIdentity{}, fmt.Errorf("controlstore: dial %s: %w", address, reason(ctx, err))
 	}
 	cs := tc.ConnectionState()
 	fail := func(format string, args ...any) (*tls.Conn, controlstore.PeerIdentity, error) {
@@ -374,22 +385,27 @@ func (t *transport) close() {
 // dialedConn is a dialed connection of an embedder class: its writes go
 // through the peer's budget behind Raft, and Close forgets it.
 type dialedConn struct {
-	*tls.Conn
+	*patientConn
 	t    *transport
 	lim  *limiter
 	once sync.Once
 }
 
+// forwarding returns the ruralz-forward connection tc dialed to peer id.
+func (t *transport) forwarding(tc *tls.Conn, id controlstore.ServerID) *dialedConn {
+	return &dialedConn{patientConn: t.awaitedOnRaft(tc, id), t: t, lim: t.lim.of(id)}
+}
+
 // Write waits for the peer's budget.
 func (c *dialedConn) Write(p []byte) (int, error) {
-	return (&limitedWriter{ctx: c.t.ctx, w: c.Conn, lim: c.lim}).Write(p)
+	return (&limitedWriter{ctx: c.t.ctx, w: c.patientConn, lim: c.lim}).Write(p)
 }
 
 // Close closes and forgets the connection once.
 func (c *dialedConn) Close() error {
 	var err error
 	c.once.Do(func() {
-		err = c.Conn.Close()
+		err = c.patientConn.Close()
 		c.t.untrack(c.NetConn())
 	})
 	return err

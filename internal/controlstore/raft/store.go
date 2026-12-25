@@ -119,6 +119,9 @@ type Config struct {
 	// beforeInitVersion, set only by tests, runs before a new store's first
 	// leader proposes the Control Store version.
 	beforeInitVersion func()
+	// peerClock, set only by tests, times the waits for other replicas in
+	// place of the wall clock.
+	peerClock clock.Clock
 	// OnHalt is told once when the replica halts, so the process exports
 	// it and stops before serving.
 	OnHalt func(*controlstore.HaltError)
@@ -294,7 +297,11 @@ func (s *Store) open() error {
 	if err := s.loadLocal(); err != nil {
 		return s.errOpen(err)
 	}
-	s.trans = newTransport(s.cfg.Listener, s.cfg.Address, s.cfg.TLS, s.clk, s.rclk, s.log, s.authorizePeer, map[controlstore.Class]Handler{
+	peerClock := s.rclk
+	if s.cfg.peerClock != nil {
+		peerClock = s.cfg.peerClock
+	}
+	s.trans = newTransport(s.cfg.Listener, s.cfg.Address, s.cfg.TLS, s.clk, peerClock, s.log, s.authorizePeer, map[controlstore.Class]Handler{
 		controlstore.ClassContent: s.serveContent,
 		controlstore.ClassStatus:  s.serveStatus,
 		controlstore.ClassForward: s.cfg.ForwardHandler,

@@ -300,14 +300,20 @@ func (l *local) resend() {
 }
 
 // answered applies the leader's answer: it returns the streams to end, and
-// the ones that may not take their Node's place.
+// the ones that may not take their Node's place. A Node is connected since
+// the earlier of the times the replica and the leader know, as an age grows
+// on the answer's way too.
 func (l *local) answered(a reportAnswer) (superseded, refused []*session) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clk.Now()
 	for id, age := range a.Connected {
-		if h := l.nodes[id]; h != nil && h.sess != nil {
-			h.st.ConnectedAt = ago(now, age)
+		h := l.nodes[id]
+		if h == nil || h.sess == nil {
+			continue
+		}
+		if at := ago(now, age); at.Before(h.st.ConnectedAt) {
+			h.st.ConnectedAt = at
 		}
 	}
 	if len(a.Ends) == 0 && len(a.Refused) == 0 {

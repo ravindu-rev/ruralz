@@ -152,24 +152,27 @@ func (s *Store) push(ctx context.Context, address string, objs []controlstore.Ob
 		return err
 	}
 	defer s.trans.release(tc)
-	stop := context.AfterFunc(ctx, func() { _ = tc.Close() })
-	defer stop()
-	br := bufio.NewReaderSize(tc, chunk)
-	bw := bufio.NewWriterSize(&limitedWriter{ctx: ctx, w: tc, lim: s.trans.lim.of(id.ServerID)}, chunk)
+	defer hangUp(ctx, tc)()
+	failed := func(err error) error { return fmt.Errorf("controlstore: store content on %s: %w", address, err) }
+	// Storing an object may take the peer longer than ioTimeout, and what
+	// was written may still be on its way over a slow link.
+	pc := s.trans.awaitedOnRaft(tc, id.ServerID)
+	br := bufio.NewReaderSize(pc, chunk)
+	bw := bufio.NewWriterSize(&limitedWriter{ctx: ctx, w: pc, lim: s.trans.lim.of(id.ServerID)}, chunk)
 	for _, o := range objs {
 		req := contentRequest{Op: contentPut, Digest: o.Digest(), Kind: o.Kind, Format: o.Format, Size: int64(len(o.Data))}
 		if err := writeHeader(bw, req); err != nil {
-			return err
+			return failed(err)
 		}
 		if _, err := bw.Write(o.Data); err != nil {
-			return err
+			return failed(err)
 		}
 		if err := bw.Flush(); err != nil {
-			return err
+			return failed(err)
 		}
 		var resp contentResponse
 		if err := readHeader(br, &resp); err != nil {
-			return err
+			return failed(err)
 		}
 		if resp.Status != statusOK {
 			return fmt.Errorf("controlstore: %s refused %s: %s", address, req.Digest, resp.Detail)
@@ -185,15 +188,17 @@ func (s *Store) fetch(ctx context.Context, address string, d controlstore.Digest
 		return err
 	}
 	defer s.trans.release(tc)
-	stop := context.AfterFunc(ctx, func() { _ = tc.Close() })
-	defer stop()
-	br := bufio.NewReaderSize(tc, chunk)
-	if err := writeHeader(tc, contentRequest{Op: contentGet, Digest: d}); err != nil {
-		return err
+	defer hangUp(ctx, tc)()
+	failed := func(err error) error { return fmt.Errorf("controlstore: fetch content from %s: %w", address, err) }
+	// Another peer may hold the object, whether this one lives or not.
+	pc := s.trans.awaited(tc)
+	br := bufio.NewReaderSize(pc, chunk)
+	if err := writeHeader(pc, contentRequest{Op: contentGet, Digest: d}); err != nil {
+		return failed(err)
 	}
 	var resp contentResponse
 	if err := readHeader(br, &resp); err != nil {
-		return err
+		return failed(err)
 	}
 	switch resp.Status {
 	case statusOK:
@@ -206,7 +211,10 @@ func (s *Store) fetch(ctx context.Context, address string, d controlstore.Digest
 	if err := probe.Validate(); err != nil || resp.Size < 0 {
 		return fmt.Errorf("%w: %s sent a malformed object header", controlstore.ErrInvalid, address)
 	}
-	return s.content.write(d, objectHeader{Kind: resp.Kind, Format: resp.Format, Size: resp.Size}, io.LimitReader(br, resp.Size))
+	if err := s.content.write(d, objectHeader{Kind: resp.Kind, Format: resp.Format, Size: resp.Size}, io.LimitReader(br, resp.Size)); err != nil {
+		return failed(err)
+	}
+	return nil
 }
 
 // putQuorum stores objects here and on the other voters until a majority

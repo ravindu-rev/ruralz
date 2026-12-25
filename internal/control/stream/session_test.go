@@ -303,6 +303,30 @@ func TestNewerStreamOnOneReplica(t *testing.T) {
 	}
 }
 
+// TestRedialAfterALateReport: a Node that dials its replica again counts as
+// connected since its first stream there, however long that stream's report
+// was on its way to the leader.
+func TestRedialAfterALateReport(t *testing.T) {
+	d := deploy(t, options{})
+	r := d.replicas[0]
+	start := d.clk.Now()
+	held, release := r.store.delay(kindReport)
+	n := d.node(prod)
+	l := n.open(r)
+	waitFor(t, "the stream's report to be on its way", held)
+	d.clk.Advance(20 * time.Second)
+	release()
+	waitFor(t, "the leader to know the stream", func() bool { return r.known(n).Connected })
+	next := n.open(r)
+	l.refused(controlstream.CodeNodeTaken)
+	// Of three more reports the second at the latest names the newer stream,
+	// and the replica took the answer to it before it sent the third.
+	d.pass(3, next)
+	if st := r.status(n); !st.ConnectedAt.Equal(start) {
+		t.Errorf("connected since %s, want since the first stream at %s", st.ConnectedAt, start)
+	}
+}
+
 // TestNewerStreamOnAnotherReplica: a Node's newer stream on another replica
 // ends the older one with RZ-CP-002 once its replica heard from the leader.
 func TestNewerStreamOnAnotherReplica(t *testing.T) {
@@ -315,7 +339,11 @@ func TestNewerStreamOnAnotherReplica(t *testing.T) {
 	next := n.open(b)
 	waitFor(t, "the leader to know the newer stream", func() bool { return d.leader.known(n).Replica == b.id })
 	waitFor(t, "the new replica to learn since when the Node is connected", func() bool { return b.status(n).ConnectedAt.Equal(start) })
-	d.clk.Advance(reportInterval)
+	// The clock stops at the report: the end has half a second to reach the
+	// Node before the stream is reset.
+	at := start.Add(reportInterval)
+	d.due(at)
+	d.clk.Set(at)
 	l.refused(controlstream.CodeNodeTaken)
 	next.quiet()
 	waitFor(t, "the older stream's end to be reported", func() bool {

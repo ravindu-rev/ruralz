@@ -541,6 +541,11 @@ func TestConcurrentRecordReloadCollect(t *testing.T) {
 	}
 	var advance sync.Mutex
 	var collections, folds atomic.Int64
+	// collected is received from while a reload waits for a collection. A
+	// collector that fails ends ctx, so no reload waits for it.
+	collected := make(chan struct{})
+	ctx, fail := context.WithCancel(t.Context())
+	defer fail()
 	for range 3 {
 		wg.Go(func() {
 			for {
@@ -555,6 +560,7 @@ func TestConcurrentRecordReloadCollect(t *testing.T) {
 				sm, err := r.Producer().Produce(context.Background())
 				if err != nil {
 					t.Errorf("Produce: %v", err)
+					fail()
 					return
 				}
 				if ret, ok := retiringOf(sm); !ok || ret > ceiling {
@@ -562,6 +568,10 @@ func TestConcurrentRecordReloadCollect(t *testing.T) {
 				}
 				r.Producer().Release(sm)
 				collections.Add(1)
+				select {
+				case collected <- struct{}{}:
+				default:
+				}
 			}
 		})
 	}
@@ -593,6 +603,14 @@ func TestConcurrentRecordReloadCollect(t *testing.T) {
 			if len(pinned) > 3 {
 				pinned[0].Release()
 				pinned = pinned[1:]
+			}
+			if i%100 == 50 {
+				// On one processor the reloads would end before the
+				// collectors get a turn.
+				select {
+				case <-collected:
+				case <-ctx.Done():
+				}
 			}
 		}
 		for _, bb := range pinned {

@@ -4,6 +4,7 @@
 package stream
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -158,6 +159,43 @@ func TestTableNewerStreamWins(t *testing.T) {
 	// Its own replica's newer stream may be reported after the heartbeat.
 	if a := x.beats(replicaB, beatReport{NodeID: nodeOne, Stream: 4, Interval: 15_000}); len(a.Ends) != 0 {
 		t.Errorf("a heartbeat of a stream still to be reported answered %+v", a)
+	}
+}
+
+// TestTableConnectedSince: the leader's time since when a Node is connected
+// is late by as long as the first report took. It stays while the Node only
+// changes streams, so no change of it is taken for a Node that came back,
+// and a replica is told it only when it says a later one.
+func TestTableConnectedSince(t *testing.T) {
+	const late = 3 * time.Second
+	start := testStart()
+	for _, tc := range []struct {
+		name string
+		// from reports the next stream, which opened at opened, of a Node
+		// that it says is connected since says.
+		from         controlstore.ServerID
+		opened, says time.Duration
+		told         map[string]int64
+	}{
+		{name: "the replica of the first stream", from: replicaA, opened: 5 * time.Second, says: 0},
+		{name: "that replica, which forgot the first stream", from: replicaA, opened: 5 * time.Second, says: 5 * time.Second, told: map[string]int64{nodeOne: 2000}},
+		{name: "another replica", from: replicaB, opened: 5 * time.Second, says: 5 * time.Second, told: map[string]int64{nodeOne: 2000}},
+		{name: "a replica that says the same", from: replicaA, opened: 5 * time.Second, says: late},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newTabled(t)
+			x.late = late
+			x.say(replicaA, streamOf{stream: 1, opened: start})
+			x.late = 0
+			x.clk.Set(start.Add(tc.opened))
+			next := streamOf{stream: 2, opened: x.clk.Now(), change: func(n *nodeReport) { n.Connected = milli(tc.opened - tc.says) }}
+			if a := x.say(tc.from, next); !maps.Equal(a.Connected, tc.told) {
+				t.Errorf("the replica is told %v, want %v", a.Connected, tc.told)
+			}
+			if st := x.one(); st.Replica != tc.from || !st.ConnectedAt.Equal(start.Add(late)) {
+				t.Errorf("on %s, connected since %s, want on %s since %s", st.Replica, st.ConnectedAt, tc.from, start.Add(late))
+			}
+		})
 	}
 }
 
