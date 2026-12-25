@@ -126,7 +126,7 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 
 ### Ruralz Gateway metrics
 
-`ruralz_plugin_*`, `ruralz_node_detached_seconds`, `ruralz_node_revocation_mark_age_seconds` and `ruralz_node_control_stream_reconnects_total` and `ruralz_upstream_mirrors_total` are Planned (M2); `ruralz_http_session_duration_seconds` and `ruralz_sse_buffered_total`, Planned (M3); and `ruralz_ingress_paused_partitions` and `ruralz_ingress_hold_expiries_total`, Planned (M4). A CI check fails when a `ruralz_*` name or a `ruralz_node_degraded_info` reason under `docs/architecture/` is missing from this catalog.
+`ruralz_http_session_duration_seconds` and `ruralz_sse_buffered_total` are Planned (M3), and `ruralz_ingress_paused_partitions` and `ruralz_ingress_hold_expiries_total` Planned (M4). A CI check fails when a `ruralz_*` name or a `ruralz_node_degraded_info` reason under `docs/architecture/` is missing from this catalog.
 
 | Metric | Type | Unit | Labels | Meaning or values |
 |---|---|---|---|---|
@@ -187,8 +187,8 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_config_activations_total` | Counter | activations | `result`, `code` | activated, rejected; a rejected file-mode load counts once with its first error's code, parse and schema stages included, and a load that renders the active digest counts nothing |
 | `ruralz_config_activation_duration_seconds` | Histogram, control | seconds | `stage`, `size_class` | SLI of SLO-GW-6 |
 | `ruralz_config_retired_snapshots` | Gauge | snapshots | none | Pinned retired |
-| `ruralz_config_engine_memory_bytes` | Gauge | bytes | none | The active snapshot's distinct `authz.opa` and `authz.cedar` engines: estimated compiled memory ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)); Planned (M2) |
-| `ruralz_config_engine_entities` | Gauge | entities | none | The active snapshot's distinct `authz.cedar` engines: Cedar entities; Planned (M2) |
+| `ruralz_config_engine_memory_bytes` | Gauge | bytes | none | The active snapshot's distinct `authz.opa` and `authz.cedar` engines: estimated compiled memory ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)) |
+| `ruralz_config_engine_entities` | Gauge | entities | none | The active snapshot's distinct `authz.cedar` engines: Cedar entities |
 | `ruralz_snapshot_retirement_ended_total` | Counter | requests | none | Ended by `RZ-RT-014` |
 | `ruralz_config_secret_rotation_failures_total` | Counter | failures | `provider` | env, file, kubernetes, vault |
 | `ruralz_node_degraded_info` | Gauge | info | `reason` | [Degraded states](#degraded-states) |
@@ -225,17 +225,17 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 
 | `reason` | Raised while |
 |---|---|
-| `detached` | The Control Stream is lost; Planned (M2) |
+| `detached` | The Control Stream is lost |
 | `lkg_boot` | Booted Last-Known-Good; no source answered |
 | `lkg_write_failed` | Last-Known-Good writes keep failing |
-| `revision_signature_off`, `plugin_signature_off` | Revision or Plugin verification is `off` ([ADR-0017](../adr/0017-artifact-signing.md)); Planned (M2) |
-| `oci_sequence_mark_invalid` | The file-mode OCI sequence high-water mark, `${RURALZ_DATA_DIR}/lkg/sequence.json` ([Data plane](03-data-plane.md#last-known-good-files)), does not parse, carries an unknown `format` or names another Environment than the trust policy, so OCI pulls are refused; Planned (M2) |
-| `plugin_pool_degraded` | A pool is degraded after `RZ-PLG-008`; Planned (M2) |
-| `plugin_parked_bound_low` | A `state.*` Plugin pool's guaranteed parked bound is below 16 (target); Planned (M2) |
-| `plugin_memlimit` | Plugins are active and `GOMEMLIMIT` is unset or below the Plugin memory cap plus [M_fix](../operations/03-capacity-planning.md#formulas); Planned (M2) |
-| `plugin_compiler_missing` | wazero's compiler does not run on this platform, so the Node activates no Revision with a Plugin ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)); Planned (M2) |
+| `revision_signature_off`, `plugin_signature_off` | Revision or Plugin verification is `off` ([ADR-0017](../adr/0017-artifact-signing.md)) |
+| `oci_sequence_mark_invalid` | The file-mode OCI sequence high-water mark, `${RURALZ_DATA_DIR}/lkg/sequence.json` ([Data plane](03-data-plane.md#last-known-good-files)), does not parse, carries an unknown `format` or names another Environment than the trust policy, so OCI pulls are refused |
+| `plugin_pool_degraded` | A pool is degraded after `RZ-PLG-008` |
+| `plugin_parked_bound_low` | A `state.*` Plugin pool's guaranteed parked bound is below 16 (target) |
+| `plugin_memlimit` | Plugins are active and `GOMEMLIMIT` is unset or below the Plugin memory cap plus [M_fix](../operations/03-capacity-planning.md#formulas) |
+| `plugin_compiler_missing` | wazero's compiler does not run on this platform, so the Node activates no Revision with a Plugin ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)) |
 | `state_store_memory_fallback` | No State Store, Node count unknown |
-| `state_store_memory_multi_node` | `memory` in a multi-Node Cluster (pack 8.8); Planned (M2) |
+| `state_store_memory_multi_node` | `memory` in a multi-Node Cluster (pack 8.8) |
 | `state_store_unauthenticated` | A loopback `stateStore.url` carries no credentials; a non-loopback one is rejected with RZ-CFG-042 ([Security and identity](08-security-and-identity.md#transport-security)) |
 | `state_store_breaker_open` | The State client breaker is open |
 | `state_store_eviction_policy` | The State Store a `ratelimit` or `quota` Policy uses is not `noeviction`, or a `stateStore.cache` connection a `cache` Policy uses runs neither `noeviction` nor `volatile-ttl` |
@@ -248,12 +248,12 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 | `snapshot_ending_overdue` | A snapshot stays ending past the zero-pin bound of [Data plane](03-data-plane.md#configuration-snapshots-and-hot-reload), so no newer Revision activates; pages |
 | `secret_rotation_failed`, `jwks_stale` | A secret rotation or JWKS fetch fails; the last value, if any, serves until it expires |
 | `crl_stale` | An `auth.mtls` CRL is past its `nextUpdate`; the last CRL stays enforced ([Security and identity](08-security-and-identity.md#basic-and-mtls-schemas)) |
-| `geoip_database_stale` | The last read of the `RURALZ_GEOIP_DATABASE_FILE` file failed or found no valid database, the last valid one, if any, serving; or an `authz.geoip` Policy is active while the Node has no valid database, so its requests fail closed with RZ-AUTH-015 ([Security and identity](08-security-and-identity.md#ip-filtering-and-geoip)); Planned (M2) |
+| `geoip_database_stale` | The last read of the `RURALZ_GEOIP_DATABASE_FILE` file failed or found no valid database, the last valid one, if any, serving; or an `authz.geoip` Policy is active while the Node has no valid database, so its requests fail closed with RZ-AUTH-015 ([Security and identity](08-security-and-identity.md#ip-filtering-and-geoip)) |
 | `cleartext_hop` | `ruralz_security_cleartext_hops` is above 0; alerts only for `state_store`, `telemetry` and `admin` ([Alert rules](#alert-rules)) |
-| `node_count_unknown` | A derived Rate Limit ceiling lacks the published Node count; Planned (M2) |
-| `revocation_sequence_gap` | The Node cannot show that it holds every revocation of its Cluster: an update left a sequence out or did not verify, the newest high-water mark is older than 30 s (target), or the Node has been behind that mark for 30 s (target) ([Security and identity](08-security-and-identity.md#revocation)); Planned (M2) |
-| `revocation_write_failed` | Revocation entries of the signed feed cannot be stored under `${RURALZ_DATA_DIR}`: they are enforced, and a restart while detached would lose them; Planned (M2) |
-| `revocation_file_stale` | The last read of the `RURALZ_REVOCATION_FILE` file failed or found no valid list, so the last valid one stays enforced; Planned (M2) |
+| `node_count_unknown` | A derived Rate Limit ceiling lacks the published Node count |
+| `revocation_sequence_gap` | The Node cannot show that it holds every revocation of its Cluster: an update left a sequence out or did not verify, the newest high-water mark is older than 30 s (target), or the Node has been behind that mark for 30 s (target) ([Security and identity](08-security-and-identity.md#revocation)) |
+| `revocation_write_failed` | Revocation entries of the signed feed cannot be stored under `${RURALZ_DATA_DIR}`: they are enforced, and a restart while detached would lose them |
+| `revocation_file_stale` | The last read of the `RURALZ_REVOCATION_FILE` file failed or found no valid list, so the last valid one stays enforced |
 | `telemetry_export_failing` | OTLP export fails past one interval |
 
 File mode without a declared ceiling uses the full limit (pack 8.8), which is not degraded. [Failure matrix](09-traffic-management-and-resilience.md#failure-matrix) rows map to these reasons, call results, `fail_open`, `memory` store skips, dropped writes, bucket evictions, Upstream metrics and, for lost Nodes, `ruralz_control_cluster_nodes`; failover and Cell loss show only as call errors (OQ-observability-18).
@@ -290,7 +290,7 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 - `headers` and `transform` run, and create spans, only in the Phases their config uses ([Configuration model](02-configuration-model.md#worked-example)).
 - `onChunk` creates one span per subscribed Policy per stream, with chunk count and time; a `failureMode: closed` ending adds a span event.
 - `onLog` creates no span.
-- A mirror leg (Planned (M2)) creates no span: its copy carries the trace context fields the primary attempt sent, so the mirror Upstream's spans join the trace under that attempt's `ruralz.upstream.<name>` span.
+- A mirror leg creates no span: its copy carries the trace context fields the primary attempt sent, so the mirror Upstream's spans join the trace under that attempt's `ruralz.upstream.<name>` span.
 - A string attribute holds at most 256 bytes of UTF-8 (target): a longer value is cut, and bytes that are not UTF-8 read U+FFFD, so no client's header keeps the spans of its batch from the collector.
 - State Store calls are attributes of the calling Filter's span; a shared round trip is recorded on the first Filter's span and named by the others in `ruralz.state.batch`.
 
@@ -429,7 +429,7 @@ The access log `ai` object adds the virtual model, candidates, usage, cost, `pri
 
 ### Grafana dashboard pack
 
-Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the Helm chart from Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), with alert rules generated from the catalog. CI fails on a panel using an unlisted metric and parses every rule with a PromQL parser. The rules are one file per binary, `ruralz.rules.yaml` and `ruralz-control.rules.yaml`: `RuralzControlNoLeader` also pages when Prometheus scrapes no `ruralz_control_leader_info`, so a deployment without Ruralz Control leaves the second file out. The chart holds a byte-equal copy of every file of `deploy/grafana/`, each in a ConfigMap of its own ([Chart objects](../operations/01-deployment-topologies.md#chart-objects)), and ships those of Ruralz Control, dashboards and rules named `ruralz-control*`, only with a release that runs it.
+Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), with alert rules generated from the catalog. CI fails on a panel using an unlisted metric and parses every rule with a PromQL parser. The rules are one file per binary, `ruralz.rules.yaml` and `ruralz-control.rules.yaml`: `RuralzControlNoLeader` also pages when Prometheus scrapes no `ruralz_control_leader_info`, so a deployment without Ruralz Control leaves the second file out. The chart holds a byte-equal copy of every file of `deploy/grafana/`, each in a ConfigMap of its own ([Chart objects](../operations/01-deployment-topologies.md#chart-objects)), and ships those of Ruralz Control, dashboards and rules named `ruralz-control*`, only with a release that runs it.
 
 | Grafana dashboard | Main panels |
 |---|---|
@@ -441,8 +441,8 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | Node runtime and configuration | Runtime, buffers, activations, snapshots, revocation mark age, cleartext hops |
 | Telemetry health | Drops, capped traces, folded and retiring series |
 | SLO burn rates | Budget remaining and burn rate per SLO |
-| Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines; Planned (M2) |
-| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; revocation entries, revoked keys still served; Planned (M2) |
+| Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines |
+| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; revocation entries, revoked keys still served |
 | AI gateway | Tokens, cost, time to first token, fallbacks, budgets; Planned (M3) |
 
 ### SLO definitions
@@ -555,17 +555,17 @@ Tools use the admin ports ([Data plane](03-data-plane.md#admin-endpoints)) or th
 |---|---|
 | `requestId` lookup | Access log records by trace ID, then the sampled trace |
 | `ruralz dev tap` over `/tap` | Live sampled, redacted request metadata |
-| `/debug/pprof/` | CPU, heap, goroutine, mutex and block profiles; on 9902 Planned (M2) |
+| `/debug/pprof/` | CPU, heap, goroutine, mutex and block profiles |
 | `/debug/snapshots`, `/debug/upstreams` | Pinned snapshots; Endpoint health and breakers |
 | `ruralz node dump`, `ruralz bundle diff` | The active Revision without secrets; its diff from a Bundle |
 | `ruralz bundle render --effective --route` | The resolved Filter Chain and its expected spans |
-| `ruralz node list`, `ruralz rollout status` | Digests per Node; batches, NACK codes, lagging Nodes; Planned (M2) |
+| `ruralz node list`, `ruralz rollout status` | Digests per Node; batches, NACK codes, lagging Nodes |
 
 Only a sampled `traceparent` forces a trace, within the parent cap. A trace ID response header is OQ-observability-9.
 
 ## Control plane observability
 
-Ruralz Control (Planned (M2)) exports signals like a Node, with the same aggregates and limits. Every replica exports replica series (R); only the leader exports leader series (L). L counters restart with a new start time after failover, so nothing extra reaches Raft; `rate()` and `increase()` tolerate that only for label sets that exist at 0 before their first event (see [Alert rules](#alert-rules)); L gauges come from Control Store records or heartbeat aggregates, returning after resync. Nodes send digests and counters on heartbeats ([ADR-0007](../adr/0007-control-stream-protocol.md)); Ruralz Control never scrapes Nodes.
+Ruralz Control exports signals like a Node, with the same aggregates and limits. Every replica exports replica series (R); only the leader exports leader series (L). L counters restart with a new start time after failover, so nothing extra reaches Raft; `rate()` and `increase()` tolerate that only for label sets that exist at 0 before their first event (see [Alert rules](#alert-rules)); L gauges come from Control Store records or heartbeat aggregates, returning after resync. Nodes send digests and counters on heartbeats ([ADR-0007](../adr/0007-control-stream-protocol.md)); Ruralz Control never scrapes Nodes.
 
 | Metric | Type | Unit | Labels | From | Meaning or values |
 |---|---|---|---|---|---|
@@ -628,7 +628,7 @@ The metrics memory estimate assumes 120 bytes per counter or gauge series and 30
 
 ### Cardinality budget
 
-Under O5 the compiler admits label sets in deterministic order (kind, then `metadata.name` bytes) within admission limits (target) of 6,000 per counter or gauge family, 2,000 per histogram family and 100,000 series per Revision; the rest fold into `_overflow`, identically on every Node. The three `ruralz_upstream_mirrors_total` label sets of each Route mirror (Planned (M2)) are admitted after every Route's own, in Route and mirror Upstream name order, and are never sharded. Listener and enumeration families are admitted first and never fold, then the Plugins' `ruralz_plugin_memory_reserved_bytes`; the first carry the SLIs of SLO-GW-1 to SLO-GW-3 and SLO-GW-5 to SLO-GW-7. The SLIs of SLO-GW-4 (`policy`, `phase`) and SLO-AI-1 (`provider`, `model`) can fold, and their sums stay exact because folding moves only later records. The compiler reserves 16 `ruralz_plugin_guest_events_total` series per Plugin Policy; names bind first come at runtime, may differ between Nodes and never fold further, since the Plugin ABI refuses a 17th; the Policies that fold share one series, its `name` `_overflow` too, whatever names their guests give.
+Under O5 the compiler admits label sets in deterministic order (kind, then `metadata.name` bytes) within admission limits (target) of 6,000 per counter or gauge family, 2,000 per histogram family and 100,000 series per Revision; the rest fold into `_overflow`, identically on every Node. The three `ruralz_upstream_mirrors_total` label sets of each Route mirror are admitted after every Route's own, in Route and mirror Upstream name order, and are never sharded. Listener and enumeration families are admitted first and never fold, then the Plugins' `ruralz_plugin_memory_reserved_bytes`; the first carry the SLIs of SLO-GW-1 to SLO-GW-3 and SLO-GW-5 to SLO-GW-7. The SLIs of SLO-GW-4 (`policy`, `phase`) and SLO-AI-1 (`provider`, `model`) can fold, and their sums stay exact because folding moves only later records. The compiler reserves 16 `ruralz_plugin_guest_events_total` series per Plugin Policy; names bind first come at runtime, may differ between Nodes and never fold further, since the Plugin ABI refuses a 17th; the Policies that fold share one series, its `name` `_overflow` too, whatever names their guests give.
 
 A label set only retired or closing snapshots reference is retiring; with K = 2 retired plus one closing snapshot ([Data plane](03-data-plane.md#configuration-snapshots-and-hot-reload)), streams can pin four disjoint Route name sets for hours. A Node-wide ceiling of 25,000 retiring series (target) caps a Node at 125,000 series: beyond it the oldest retiring sets fold; per-Revision admission ignores retiring sets, so live folding stays identical on every Node. A retiring set is released when its last snapshot is freed; a returning name restarts from 0.
 

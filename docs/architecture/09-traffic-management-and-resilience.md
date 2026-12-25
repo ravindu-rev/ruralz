@@ -57,11 +57,11 @@ flowchart TD
 
 ## Service discovery
 
-| Source | Fields | Behavior | Planned |
-|---|---|---|---|
-| Static | `endpoints[].address`, `weight` | Host names resolve every 30 s (target), keeping the last good answer | |
-| DNS | `discovery.type: dns`, `service`, `port` | Numeric `port`: A and AAAA; named: SRV `_<port>._tcp.<service>`. Every 30 s, 10% jitter (target) | |
-| Kubernetes | `discovery.type: kubernetes`, `service`, `namespace`, `port` | List and watch of the Service's EndpointSlices (client: client-go), [below](#kubernetes-discovery) | Planned (M2) |
+| Source | Fields | Behavior |
+|---|---|---|
+| Static | `endpoints[].address`, `weight` | Host names resolve every 30 s (target), keeping the last good answer |
+| DNS | `discovery.type: dns`, `service`, `port` | Numeric `port`: A and AAAA; named: SRV `_<port>._tcp.<service>`. Every 30 s, 10% jitter (target) |
+| Kubernetes | `discovery.type: kubernetes`, `service`, `namespace`, `port` | List and watch of the Service's EndpointSlices (client: client-go), [below](#kubernetes-discovery) |
 
 Kubernetes discovery uses serving, non-terminating Endpoints, or terminating ones if all are ([source](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/)).
 
@@ -247,7 +247,7 @@ Notation: N_published is the Node count Ruralz Control publishes (`HeartbeatRepl
 
 Two cases admit on local buckets alone, as pack 8.8 fixes: a `localOnly` Policy, and a first-seen key past the budget during its local-only entry, each at most N_serving × ceiling per window (target), even while the State Store is healthy. First-seen calls are at most min(B × N_serving / N_published, 500 × N_serving) per second per Cell, B at steady state; without a count, as in file mode, 200 × N, 200,000 at 1,000 Nodes (hypothesis), so large file-mode Clusters SHOULD run Control mode or size the State Store.
 
-A Node new from scale-out, a restart or a Zero-Downtime Upgrade starts empty and warms at its budget: 50,000 active keys take about 250 s at N_published = 100 (hypothesis), while past-budget keys admit from local-only entries at the per-Node ceiling. In Control mode, Planned (M2), a Zero-Downtime Upgrade hands its successor the Node count (pack 8.8); handing over the key table is OQ-traffic-management-and-resilience-22.
+A Node new from scale-out, a restart or a Zero-Downtime Upgrade starts empty and warms at its budget: 50,000 active keys take about 250 s at N_published = 100 (hypothesis), while past-budget keys admit from local-only entries at the per-Node ceiling. In Control mode, a Zero-Downtime Upgrade hands its successor the Node count (pack 8.8); handing over the key table is OQ-traffic-management-and-resilience-22.
 
 Keys are `rz:rl:<policy>:<requests>/<window>:{<SHA-256 of the key value>}`: the tag keeps a partition in one slot, so consumptive calls with equal keys share one script (pack 8.7); `PEXPIRE` at TAT − now + τ drops idle keys. A Policy on several Routes shares one counter; per-Route limits add `route.name` to `config.key`. A changed limit starts fresh GCRA state, briefly allowing `requests` + `burst`.
 
@@ -300,7 +300,7 @@ Without `perNodeCeiling` the ceiling derives from N_published in Control mode as
 
 While GCRA fails, a key's buckets refill per epoch-aligned `window` instead of continuously: each window brings the key's fail-open allowance, without carry-over, released in 60 equal steps for a window past 1 minute (target). A key switches from its first failed or unattempted call, or open breaker, until its next GCRA answer; at the switch each bucket keeps the tokens it holds, at most the allowance, for the rest of the window in progress, so tokens already taken stay taken. The allowance is the ceiling, except that a derived ceiling's bucket holds max(1, 2 × `requests` / N_published) tokens, since the floor alone would break the fail-open bound (10 per `1s` on 100 Nodes admits 1,000 per second), and a Control-mode Node without a count holds max(1, `requests` / 100) (target), so the Cell admits N_countless × that. Per key and aligned window, fail-open admission is then at most N_serving × the allowance.
 
-[Control plane](04-control-plane-and-gitops.md#replica-roles) counts ready Nodes that ACKed a Revision and stayed connected 10 minutes (target); large decreases publish at once, increases at most 10% per minute. In Control mode, Planned (M2), a Node keeps the last count while Ruralz Control is down, persists it under `${RURALZ_DATA_DIR}`, uses it flagged stale after a restart until the next arrives, and hands it to its successor in a Zero-Downtime Upgrade (pack 8.8, 8.11), so only a Node that never received one is without a count. As a larger N tightens ceilings, lag is unsafe: hot keys reach GCRA N_serving / N_published times as often, and fail-open admits that multiple of 2 × limit. A lost Ruralz Control leader or Raft quorum freezes it at N_frozen while stale replicas still serve new Nodes, so autoscaled Control-mode Clusters SHOULD set `perNodeCeiling`.
+[Control plane](04-control-plane-and-gitops.md#replica-roles) counts ready Nodes that ACKed a Revision and stayed connected 10 minutes (target); large decreases publish at once, increases at most 10% per minute. In Control mode, a Node keeps the last count while Ruralz Control is down, persists it under `${RURALZ_DATA_DIR}`, uses it flagged stale after a restart until the next arrives, and hands it to its successor in a Zero-Downtime Upgrade (pack 8.8, 8.11), so only a Node that never received one is without a count. As a larger N tightens ceilings, lag is unsafe: hot keys reach GCRA N_serving / N_published times as often, and fail-open admits that multiple of 2 × limit. A lost Ruralz Control leader or Raft quorum freezes it at N_frozen while stale replicas still serve new Nodes, so autoscaled Control-mode Clusters SHOULD set `perNodeCeiling`.
 
 ### Service and tiered limits
 
@@ -513,7 +513,7 @@ sequenceDiagram
 
 ## Traffic shaping
 
-Weighted splits and blue-green use `upstreams[].weight` per request; header, cookie or query canaries a higher-ranked Route with `match.headers` or `match.when`; spike arrest a short-`window` `ratelimit`; the bulkhead `circuitBreaker.maxConnections`. Splits stick only through a client-sent header or cookie (percentage-sticky: OQ-traffic-management-and-resilience-17). Mirroring is `Route.spec.mirrors`, Planned (M2) ([Mirroring](#mirroring)).
+Weighted splits and blue-green use `upstreams[].weight` per request; header, cookie or query canaries a higher-ranked Route with `match.headers` or `match.when`; spike arrest a short-`window` `ratelimit`; the bulkhead `circuitBreaker.maxConnections`. Splits stick only through a client-sent header or cookie (percentage-sticky: OQ-traffic-management-and-resilience-17). Mirroring is `Route.spec.mirrors` ([Mirroring](#mirroring)).
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -529,11 +529,11 @@ spec:
   timeout: 3s
 ```
 
-Routing features build on Route matching and composition, all free. A catch-all fallback is a Route matching only `when: "true"`, ranked by [precedence](03-data-plane.md#precedence); header and query routing use `match.headers`, `match.when` over `request.query` or `composition.mode: conditional` with CEL ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)); wildcard routes use `match.path` `prefix`, `template` or `regex` (wildcard hosts: [Data plane](03-data-plane.md#compiled-structure)); virtual hosts use `match.hosts` with listener `hostnames`. URL rewrite is a composition step `path` or `pathExpression`, or, for plain `upstreams`, a `transform.request` `set[]` entry with target `path` ([Data plane](03-data-plane.md#transform-policies)). Upstream 3xx responses pass through; Route-issued redirects use `Route.spec.redirect`, Planned (M2) ([Redirects](#redirects)). A service-wide Rate Limit is a `ratelimit` with a constant or absent `config.key`, and a tiered one is one `ratelimit` whose `limits[].when` select each Tier's entries, or one per Tier guarded by `when`. IP filtering is `authz.ip`, and GeoIP `authz.geoip`, Planned (M2) ([Security](08-security-and-identity.md)).
+Routing features build on Route matching and composition, all free. A catch-all fallback is a Route matching only `when: "true"`, ranked by [precedence](03-data-plane.md#precedence); header and query routing use `match.headers`, `match.when` over `request.query` or `composition.mode: conditional` with CEL ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)); wildcard routes use `match.path` `prefix`, `template` or `regex` (wildcard hosts: [Data plane](03-data-plane.md#compiled-structure)); virtual hosts use `match.hosts` with listener `hostnames`. URL rewrite is a composition step `path` or `pathExpression`, or, for plain `upstreams`, a `transform.request` `set[]` entry with target `path` ([Data plane](03-data-plane.md#transform-policies)). Upstream 3xx responses pass through; Route-issued redirects use `Route.spec.redirect` ([Redirects](#redirects)). A service-wide Rate Limit is a `ratelimit` with a constant or absent `config.key`, and a tiered one is one `ratelimit` whose `limits[].when` select each Tier's entries, or one per Tier guarded by `when`. IP filtering is `authz.ip`, and GeoIP `authz.geoip` ([Security](08-security-and-identity.md)).
 
 ### Mirroring
 
-`Route.spec.mirrors`, Planned (M2), copies a sampled share of a Route's requests to other Upstreams and discards their responses. It is a `map` keyed by `upstream`, valid only beside `upstreams` (RZ-CFG-005 beside `composition` or `redirect`), and each entry has these fields:
+`Route.spec.mirrors` copies a sampled share of a Route's requests to other Upstreams and discards their responses. It is a `map` keyed by `upstream`, valid only beside `upstreams` (RZ-CFG-005 beside `composition` or `redirect`), and each entry has these fields:
 
 | Field | Meaning |
 |---|---|
@@ -549,7 +549,7 @@ Mirroring never delays or fails the primary request. The request goroutine only 
 
 ### Redirects
 
-`Route.spec.redirect`, Planned (M2), makes a Route answer with a redirect instead of forwarding. A Route has exactly one of `upstreams`, `composition` and `redirect` (RZ-CFG-005).
+`Route.spec.redirect` makes a Route answer with a redirect instead of forwarding. A Route has exactly one of `upstreams`, `composition` and `redirect` (RZ-CFG-005).
 
 | Field | Meaning |
 |---|---|
@@ -559,7 +559,7 @@ Mirroring never delays or fails the primary request. The request goroutine only 
 | `path` | Replaces the path |
 | `prefix` | Replaces the `match.path` `prefix` the request matched; valid only on a prefix Route, and at most one of `path` and `prefix` |
 | `query` | `keep` (default) or `drop` |
-| `locationExpression` | CEL building the whole `Location`, instead of `scheme`, `host`, `path`, `prefix` and `query`; Planned (M2) |
+| `locationExpression` | CEL building the whole `Location`, instead of `scheme`, `host`, `path`, `prefix` and `query` |
 
 The redirect answers after the `onRequestHeaders` Policies, so authentication and Rate Limits apply first. It reads no body, and neither `onRequestBody`, `onRoute` nor the Upstream layer runs; `onResponse` and `onLog` run on it as on any generated response, so CORS and security headers reach it. The response carries the status, `Location` and no content.
 

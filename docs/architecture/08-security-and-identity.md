@@ -6,7 +6,7 @@ This document defines how Ruralz protects traffic, identities, secrets and confi
 
 ## Scope and non-goals
 
-In scope: every section below, including per-hop transport and identity, `auth.*` and `authz.*` runtime semantics and artifact trust policies ([ADR-0017](../adr/0017-artifact-signing.md)). "Pack" means the [foundation pack](../_meta/foundation-pack.md); `ruralz bundle audit` is Planned (M2).
+In scope: every section below, including per-hop transport and identity, `auth.*` and `authz.*` runtime semantics and artifact trust policies ([ADR-0017](../adr/0017-artifact-signing.md)). "Pack" means the [foundation pack](../_meta/foundation-pack.md).
 
 Non-goals:
 
@@ -109,17 +109,17 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Client, UDP 8443 | HTTP/3, TLS 1.3 | As above | Planned (M3) |
 | Client, 8080 | Cleartext, SHOULD serve only redirects or traffic behind a TLS-terminating load balancer | Consumer credentials | |
 | Upstream, `AIProvider`, State Store, OTLP (TB-3, TB-4, TB-12) | TLS 1.2 or newer with `Upstream.spec.tls`, an `https` URL, or `rediss://` with optional `stateStore.tls` (`stateStore.cache.tls` for the cache connection) for every State Store server, cluster node and sentinel; else cleartext | Server verified; optional client certificate; State Store credentials | |
-| Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds` ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | Planned (M2) |
-| OCI registry (TB-8) | TLS 1.2 or newer, never cleartext | Server verified against the system roots, which `SSL_CERT_FILE` and `SSL_CERT_DIR` extend on Linux and replace on macOS and Windows ([source](https://go.dev/doc/godebug#go-127)); registry credentials, each sent only to its registry ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)) | Planned (M2) |
-| Git repository (TB-7) | HTTPS over TLS 1.2 or newer, or SSH, never cleartext ([Repositories and credentials](04-control-plane-and-gitops.md#repositories-and-credentials)) | Server verified against `caFile` or the system roots, or by a host key its `knownHostsFile` lists; a token or an SSH key, sent only to that server | Planned (M2) |
+| Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds` ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | |
+| OCI registry (TB-8) | TLS 1.2 or newer, never cleartext | Server verified against the system roots, which `SSL_CERT_FILE` and `SSL_CERT_DIR` extend on Linux and replace on macOS and Windows ([source](https://go.dev/doc/godebug#go-127)); registry credentials, each sent only to its registry ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)) | |
+| Git repository (TB-7) | HTTPS over TLS 1.2 or newer, or SSH, never cleartext ([Repositories and credentials](04-control-plane-and-gitops.md#repositories-and-credentials)) | Server verified against `caFile` or the system roots, or by a host key its `knownHostsFile` lists; a token or an SSH key, sent only to that server | |
 | IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl` MUST be `https` (RZ-CFG-037) | Server verified | |
-| Metrics store of external Rollout gates (TB-12) | TLS 1.2 or newer; cleartext only to a loopback address | Server verified against `metrics.prometheus.caFile` or the system roots; optional bearer token ([Process configuration](04-control-plane-and-gitops.md#process-configuration)) | Planned (M2) |
-| Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server` and `auth.upstream-sigv4` `instance-metadata` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | Planned (M2) |
-| Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | 9902 Planned (M2) |
-| 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | Planned (M2) |
-| 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | Planned (M2) |
+| Metrics store of external Rollout gates (TB-12) | TLS 1.2 or newer; cleartext only to a loopback address | Server verified against `metrics.prometheus.caFile` or the system roots; optional bearer token ([Process configuration](04-control-plane-and-gitops.md#process-configuration)) | |
+| Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server` and `auth.upstream-sigv4` `instance-metadata` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | |
+| Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | |
+| 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | |
+| 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
 | Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4) |
-| 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | Planned (M2) |
+| 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | |
 
 TLS 1.2 suites are fixed to ECDHE with AES-GCM or ChaCha20-Poly1305. Go 1.26 enables hybrid post-quantum key exchange by default ([source](https://go.dev/doc/go1.26)). 0-RTT is off, since early data can be replayed.
 
@@ -129,7 +129,7 @@ A listener requests an unverified client certificate when any of its Routes atta
 
 ### Certificate rotation
 
-Listener and upstream certificates from `file`, or from `kubernetes`, Planned (M2), rotate by watch without a Rollout, keeping the last value on failure (`ruralz_config_secret_rotation_failures_total`). Enrollment certificates (30 days, target) and Ruralz Control certificates renew at two thirds; signing keys arrive in a root-signed `TrustUpdate` before use ([Control plane and GitOps](04-control-plane-and-gitops.md#revision-signing-and-verification)); all Planned (M2).
+Listener and upstream certificates from `file` or `kubernetes` rotate by watch without a Rollout, keeping the last value on failure (`ruralz_config_secret_rotation_failures_total`). Enrollment certificates (30 days, target) and Ruralz Control certificates renew at two thirds; signing keys arrive in a root-signed `TrustUpdate` before use ([Control plane and GitOps](04-control-plane-and-gitops.md#revision-signing-and-verification)).
 
 ### HTTP/3
 
@@ -263,7 +263,7 @@ spec:
 
 `auth.upstream-oauth2` obtains a token and sends `Authorization: Bearer` on every leg attempt; `config.grantType` says how. `client-credentials`, the default, runs the client credentials grant with `client_secret_basic`; `jwt-bearer`, `metadata-server` and `token-exchange` obtain Google Cloud tokens (below). A token lives for `expires_in`, or 5 minutes when absent, as for every ID token and impersonated access token, counted from sending the request. It is refreshed in the background at two thirds of its lifetime (target); a failed refresh keeps it serving and retries at two thirds of the remaining lifetime. A miss runs one single-flight fetch per Policy and Node, which each request waits for within its own deadline, and the fetch within a 2 s `timeout` (target); failure is 401 RZ-AUTH-020. Fetches of one Policy start at least 1 s apart, and a miss within that time after a failed fetch fails at once. A response must be a JSON object of at most 64 KiB with a Bearer token, or with the ID token the source issues; the metadata server's identity endpoint answers with the ID token alone.
 
-`auth.upstream-sigv4`, Planned (M2), signs with AWS Signature Version 4 through the `aws/signer/v4` package of aws-sdk-go-v2, which only this type links ([Library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)). It records the attempt's credentials in `onUpstreamRequest`; the Node signs every attempt at the transport-time signing hook, which runs after the last `onUpstreamRequest` Filter or Plugin and after dialect translation (pack 8.12), so the attempt's header and body transforms are signed and nothing changes a request once it is signed. Each retry is signed anew, at the Node clock's time of its own hook. Signing replaces `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256`, and signs every other header field but `User-Agent`, `X-Amzn-Trace-Id`, `Expect` and `Transfer-Encoding`, the host without a default port, and the query in its canonical form, which the request then carries. The path goes out in the form AWS SDKs send, each segment URI-encoded; Amazon S3 (`config.service: s3`) checks it as sent, every other service with its dot and empty segments resolved. The body is buffered within `limits.maxRequestBodyBytes` and its SHA-256 signed in `X-Amz-Content-Sha256`, or, with `payload: unsigned`, it streams and the field reads UNSIGNED-PAYLOAD, which only services that accept it take. Credentials the Node cannot obtain and a body it cannot hash are 401 RZ-AUTH-020 before any byte is sent. Bedrock uses this type on the `ai` Upstream, signing only `bedrock` dialect legs (OQ-ai-llm-gateway-12).
+`auth.upstream-sigv4` signs with AWS Signature Version 4 through the `aws/signer/v4` package of aws-sdk-go-v2, which only this type links ([Library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)). It records the attempt's credentials in `onUpstreamRequest`; the Node signs every attempt at the transport-time signing hook, which runs after the last `onUpstreamRequest` Filter or Plugin and after dialect translation (pack 8.12), so the attempt's header and body transforms are signed and nothing changes a request once it is signed. Each retry is signed anew, at the Node clock's time of its own hook. Signing replaces `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256`, and signs every other header field but `User-Agent`, `X-Amzn-Trace-Id`, `Expect` and `Transfer-Encoding`, the host without a default port, and the query in its canonical form, which the request then carries. The path goes out in the form AWS SDKs send, each segment URI-encoded; Amazon S3 (`config.service: s3`) checks it as sent, every other service with its dot and empty segments resolved. The body is buffered within `limits.maxRequestBodyBytes` and its SHA-256 signed in `X-Amz-Content-Sha256`, or, with `payload: unsigned`, it streams and the field reads UNSIGNED-PAYLOAD, which only services that accept it take. Credentials the Node cannot obtain and a body it cannot hash are 401 RZ-AUTH-020 before any byte is sent. Bedrock uses this type on the `ai` Upstream, signing only `bedrock` dialect legs (OQ-ai-llm-gateway-12).
 
 `config.credentials` selects the source of the credentials a Node signs with:
 
@@ -275,7 +275,7 @@ Each keyless credential is refreshed before it expires under the refresh and fet
 
 Authored here and registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents): `auth.upstream-sigv4` requires `config.region` and `config.service`; its `config.payload` is `signed` (default) or `unsigned`; and its required `config.credentials` is `static` (with `config.accessKeyId`, `config.secretAccessKey` and an optional `config.sessionToken`), `web-identity` (with `config.roleArn` and `config.webIdentityTokenFile`) or `instance-metadata`. `auth.upstream-oauth2` adds `config.timeout`, default 2 s (target).
 
-Also authored here and registered there, Planned (M2): `auth.upstream-oauth2` `config.grantType` is `client-credentials` (default), `jwt-bearer` (RFC 7523), `metadata-server` or `token-exchange` (RFC 8693), and each takes its own fields beside `scopes` and `timeout`:
+Also authored here and registered there: `auth.upstream-oauth2` `config.grantType` is `client-credentials` (default), `jwt-bearer` (RFC 7523), `metadata-server` or `token-exchange` (RFC 8693), and each takes its own fields beside `scopes` and `timeout`:
 
 | `grantType` | Takes | Requires |
 |---|---|---|
@@ -286,17 +286,17 @@ Also authored here and registered there, Planned (M2): `auth.upstream-oauth2` `c
 
 `config.audience` requests an ID token for that audience instead of an access token for `scopes`, so the two never meet, and `token-exchange` takes it only beside `serviceAccount`, the account that issues the ID token. A field the grant type does not take, a field it requires and misses, and a break of either `audience` rule are RZ-CFG-005.
 
-Google Cloud authentication, Planned (M2), runs `auth.upstream-oauth2` with a service-account key through `jwt-bearer`, or with one of two keyless sources. Every source yields an access token for `scopes` or an ID token for `audience` and follows the token lifetime, refresh and fetch rules above.
+Google Cloud authentication runs `auth.upstream-oauth2` with a service-account key through `jwt-bearer`, or with one of two keyless sources. Every source yields an access token for `scopes` or an ID token for `audience` and follows the token lifetime, refresh and fetch rules above.
 
 - **Service-account key** (`jwt-bearer`). Per fetch, the Node signs an RS256 assertion with the key, naming its `private_key_id` as `kid`: the key's `client_email` as issuer, the `tokenUrl` as audience, issued at the fetch and expiring an hour later, with the scopes, or for an ID token that email as subject and the audience as `target_audience`. Only the assertion leaves the Node. The resolver checks the key at activation and at each rotation: a value that is not a service-account JSON key holding an unencrypted RSA key of at least 2,048 bits is RZ-CFG-026.
 - **Metadata server** (`metadata-server`). On Compute Engine, and on GKE with Workload Identity, the Node asks the metadata server at `http://169.254.169.254`, with `Metadata-Flavor: Google`, for a token of the service account its workload runs as: an access token for the scopes, or an ID token from its identity endpoint. The server answers in cleartext on a link-local address that [Secrets](#secrets) rule 6 refuses, so the source works only where `RURALZ_FETCH_ALLOW` holds that address: an operator's opt-in, since every Bundle the Node serves can then obtain that account's tokens. The source's client reaches that one origin over `http`, and no other.
 - **Workload Identity Federation** (`token-exchange`). The Node exchanges a subject token it reads through `secretRef`, such as a projected Kubernetes service account token, at Google's Security Token Service for a federated access token (RFC 8693) whose audience is the workload identity provider. With `serviceAccount`, it presents that token to the IAM Service Account Credentials API to impersonate the account: `generateAccessToken` for the scopes, or `generateIdToken` for an ID token. `subjectToken`, like `clientSecret`, is bound to the `tokenUrl` origin ([Secret-to-destination binding](02-configuration-model.md#secret-to-destination-binding)).
 
-Token revocation uses the signed [revocation](#revocation) list, Planned (M2). NTLM authentication is Not planned: it authenticates a TCP connection, breaking pooling, and uses non-FIPS MD4 and HMAC-MD5 (P1).
+Token revocation uses the signed [revocation](#revocation) list. NTLM authentication is Not planned: it authenticates a TCP connection, breaking pooling, and uses non-FIPS MD4 and HMAC-MD5 (P1).
 
 ### JWT signing
 
-`auth.jwt-sign`, Planned (M2), signs JWTs into the buffered Upstream response with a key the Node holds, so a service hands its clients tokens without holding a signing key. It is a built-in Policy type, never a Plugin: Filter class `auth`, Phase `onResponse`, Route scope, slot its own name and `failureMode` `closed` only (pack section 10). Its key comes only through `secretRef`, never through Plugin `config`, and binds as `local`, so it never leaves the Node ([Secret-to-destination binding](02-configuration-model.md#secret-to-destination-binding)). A Policy holds exactly one mode: `config.paths` signs claims objects the Upstream response holds, and `config.claims` builds one token's claims and writes the token at `config.target`. This section authors the `config` schema, registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents).
+`auth.jwt-sign` signs JWTs into the buffered Upstream response with a key the Node holds, so a service hands its clients tokens without holding a signing key. It is a built-in Policy type, never a Plugin: Filter class `auth`, Phase `onResponse`, Route scope, slot its own name and `failureMode` `closed` only (pack section 10). Its key comes only through `secretRef`, never through Plugin `config`, and binds as `local`, so it never leaves the Node ([Secret-to-destination binding](02-configuration-model.md#secret-to-destination-binding)). A Policy holds exactly one mode: `config.paths` signs claims objects the Upstream response holds, and `config.claims` builds one token's claims and writes the token at `config.target`. This section authors the `config` schema, registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents).
 
 | Field | Rule |
 |---|---|
@@ -352,11 +352,11 @@ Client messages are generic.
 
 Authorization runs in Filter class `authz`. Each type's slot defaults to its name, so Policies stack and all must allow; a deny returns 403, an evaluation error RZ-AUTH-015. [ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md) fixes inline CEL, pluggable OPA and Cedar engines, and no Lua.
 
-| Engine | When to use | Cost per request | Guardrails | Planned |
-|---|---|---|---|---|
-| CEL, `authz.cel` | Short rules over claims, Consumer, Tier, method and path; the default | Compiled per Revision; under 2 µs at p99 (target) | RZ-CFG-015; runtime `CostLimit` ([source](https://github.com/cel-expr/cel-go/blob/master/cel/options.go)), which alone bounds an evaluation | |
-| OPA (Rego), `authz.opa` | Large or shared data-driven rule sets | `PrepareForEval` per Revision ([source](https://github.com/open-policy-agent/opa/blob/main/v1/rego/rego.go)); under 100 µs at p99 (hypothesis) | Deadline; only allowlisted pure built-ins, so no `http.send`; 16 MiB data per Policy (target) | Planned (M2) |
-| Cedar, `authz.cedar` | Principal, action and resource models with hierarchies | In process; under 100 µs at p99 (hypothesis) | 1,000 policies and 10,000 entities per Policy, ancestor depth at most 8 (target), transitive closure precomputed per Revision; no schema validator in cedar-go ([source](https://github.com/cedar-policy/cedar-go/blob/main/README.md)) | Planned (M2) |
+| Engine | When to use | Cost per request | Guardrails |
+|---|---|---|---|
+| CEL, `authz.cel` | Short rules over claims, Consumer, Tier, method and path; the default | Compiled per Revision; under 2 µs at p99 (target) | RZ-CFG-015; runtime `CostLimit` ([source](https://github.com/cel-expr/cel-go/blob/master/cel/options.go)), which alone bounds an evaluation |
+| OPA (Rego), `authz.opa` | Large or shared data-driven rule sets | `PrepareForEval` per Revision ([source](https://github.com/open-policy-agent/opa/blob/main/v1/rego/rego.go)); under 100 µs at p99 (hypothesis) | Deadline; only allowlisted pure built-ins, so no `http.send`; 16 MiB data per Policy (target) |
+| Cedar, `authz.cedar` | Principal, action and resource models with hierarchies | In process; under 100 µs at p99 (hypothesis) | 1,000 policies and 10,000 entities per Policy, ancestor depth at most 8 (target), transitive closure precomputed per Revision; no schema validator in cedar-go ([source](https://github.com/cedar-policy/cedar-go/blob/main/README.md)) |
 
 Identical engines compile once, by digest. A Revision-wide ceiling of 64 MiB of compiled engine memory and 50,000 entities (target), reported per snapshot, counts toward snapshot size, so peak engine memory is (K + 2) = 4 times it, 256 MiB (hypothesis) ([System overview](01-system-overview.md#compile-before-swap)); compilation counts against the 2 s compile time budget. A Policy over its engine's caps in the table, or engines over the ceiling, fail with RZ-CFG-046: in `ruralz bundle validate` for inline policies, and for an [OCI policy artifact](#opa-and-cedar-schemas) in the online stage of `ruralz bundle build`, Ruralz Control ingest and Node activation, where it is a NACK. CEL SHOULD come first; cedar-go is idle since 2026-06-01 ([source](https://github.com/cedar-policy/cedar-go)), so OPA is the fallback.
 
@@ -374,7 +374,7 @@ An `authz.cel` rule runs once per request: in `onRequestBody` when it reads `req
 
 ### OPA and Cedar schemas
 
-This document authors both engine schemas ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)), Planned (M2) and registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents). Each engine takes its policies inline or from an OCI policy artifact: an OCI reference pinned by digest, which the online stage fetches by digest and verifies as it does Plugin artifacts, under the Plugin trust policy ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)). A policy artifact has artifact type `application/vnd.ruralz.policy.v1` and one layer per Rego module, Cedar policy file or JSON document (OPA data, Cedar entities); it is pushed with any OCI client and signed as Plugins are, cosign referrers included. Under the OCI empty config, a Rego module is a layer of media type `application/vnd.ruralz.policy.rego.v1`, a Cedar policy file one of `application/vnd.ruralz.policy.cedar.v1`, and OPA data or Cedar entities one of `application/vnd.ruralz.policy.data.v1+json`, each layer's `org.opencontainers.image.title` annotation naming its file.
+This document authors both engine schemas ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)), registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents). Each engine takes its policies inline or from an OCI policy artifact: an OCI reference pinned by digest, which the online stage fetches by digest and verifies as it does Plugin artifacts, under the Plugin trust policy ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)). A policy artifact has artifact type `application/vnd.ruralz.policy.v1` and one layer per Rego module, Cedar policy file or JSON document (OPA data, Cedar entities); it is pushed with any OCI client and signed as Plugins are, cosign referrers included. Under the OCI empty config, a Rego module is a layer of media type `application/vnd.ruralz.policy.rego.v1`, a Cedar policy file one of `application/vnd.ruralz.policy.cedar.v1`, and OPA data or Cedar entities one of `application/vnd.ruralz.policy.data.v1+json`, each layer's `org.opencontainers.image.title` annotation naming its file.
 
 An `authz.opa` artifact's Rego module layers compile together, each named by its title, and its data layers follow OPA's bundle convention: a layer titled `a/b/data.json` holds a JSON object placed at `data.a.b`, one titled `data.json` an object at the root, and two layers that define one path are RZ-CFG-053. An `authz.cedar` artifact's Cedar layers form one policy set, each policy named `<title>:<index>`, and its data layers each hold a JSON array of Cedar entities, merged into one set, a uid two layers declare being RZ-CFG-053. A layer of an unknown media type or of the other engine's, and a missing, repeated or unclean title (absolute, empty segments, `.` or `..`), are RZ-CFG-054, as is an artifact without layers.
 
@@ -442,7 +442,7 @@ Ruralz adds the principal and resource entities per request, merging parents wit
 
 ### IP filtering and GeoIP
 
-`authz.ip` filters by CIDR on `source.ip`; `authz.geoip`, Planned (M2), by country from a local MaxMind-format database, which the Node reads with `github.com/oschwald/maxminddb-golang` ([Library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)) from the file the process setting `RURALZ_GEOIP_DATABASE_FILE` names ([pack section 2](../_meta/foundation-pack.md#2-canonical-names)). This document authors both schemas, registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents):
+`authz.ip` filters by CIDR on `source.ip`; `authz.geoip` by country from a local MaxMind-format database, which the Node reads with `github.com/oschwald/maxminddb-golang` ([Library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)) from the file the process setting `RURALZ_GEOIP_DATABASE_FILE` names ([pack section 2](../_meta/foundation-pack.md#2-canonical-names)). This document authors both schemas, registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents):
 
 | Type | Field | Shape |
 |---|---|---|
@@ -485,7 +485,7 @@ Every key change is a Revision; urgent removal uses [Revocation](#revocation). T
 
 ## Secrets
 
-`secretRef` is the only way a secret enters Ruralz: a literal in a `SecretValue` field is RZ-CFG-012. Providers are `env` (rotation needs a restart) and `file` (preferred on Kubernetes); `kubernetes` (`get` and `watch` in the Node's namespace, limited by `resourceNames`) and `vault` are Planned (M2). A `kubernetes` or `vault` reference names a key of one secret and is not a well-formed reference without `key` (RZ-CFG-012). The Node reads each remote secret once per Revision, and every reference to it takes its key's value from that one read, so the username and password of a dynamic Vault secret always pair; while the active Revision references the secret the Node follows it, applying each new state as Figure 3 shows. Each request to the Kubernetes API or Vault, a watch excepted, ends within 5 s (target), each response body is capped at 4 MiB, and a failed read is tried again after a delay doubling from 500 ms to 10 s.
+`secretRef` is the only way a secret enters Ruralz: a literal in a `SecretValue` field is RZ-CFG-012. Providers are `env` (rotation needs a restart), `file` (preferred on Kubernetes), `kubernetes` (`get` and `watch` in the Node's namespace, limited by `resourceNames`) and `vault`. A `kubernetes` or `vault` reference names a key of one secret and is not a well-formed reference without `key` (RZ-CFG-012). The Node reads each remote secret once per Revision, and every reference to it takes its key's value from that one read, so the username and password of a dynamic Vault secret always pair; while the active Revision references the secret the Node follows it, applying each new state as Figure 3 shows. Each request to the Kubernetes API or Vault, a watch excepted, ends within 5 s (target), each response body is capped at 4 MiB, and a failed read is tried again after a delay doubling from 500 ms to 10 s.
 
 With `kubernetes` the Node reads the Secrets of its own namespace, its service account's, through client-go on the in-cluster configuration: the API server is verified against the service account's CA bundle and the Node authenticates with its projected token, which client-go reads again as the kubelet rotates it. The Node gets one Secret by name, then watches that one name from the read's resourceVersion through the field selector `metadata.name`, and never lists, so a Role granting `get` and `watch` limited by `resourceNames` is enough. A watch the server ends is opened again from the last resourceVersion seen, and one whose resourceVersion expired reads the Secret again first. A deleted Secret, a removed key or a refused value keeps the last value. A Node outside a Pod has no `kubernetes` provider, and each such reference is RZ-CFG-026.
 
@@ -506,7 +506,7 @@ A `vault` reference's `name` is the API path after `/v1/`, as `vault read` takes
 
 A `RURALZ_VAULT_*` setting without `RURALZ_VAULT_ADDR`, an address that is not an `https` URL, a missing `RURALZ_VAULT_ALLOWED_PREFIXES` or an entry of it that is empty or has an empty, `.`, `..`, `auth`, `sys`, `identity` or `cubbyhole` segment, a missing or unknown method, a setting the method requires and lacks or does not take, a mount with an empty, `.` or `..` segment, and a CA bundle without a PEM certificate refuse start; the CA bundle is read at start. Without `RURALZ_VAULT_ADDR` the Node has no `vault` provider, and each such reference is RZ-CFG-026.
 
-Components MUST follow rules 1 to 9, the Ruralz Control, Enrollment and Vault parts Planned (M2).
+Components MUST follow rules 1 to 9.
 
 1. Only Nodes resolve Bundle secrets; Ruralz Control and the CLI see references.
 2. Resolved values never appear in a Revision, diff, Last-Known-Good, `/config/dump`, log, trace, metric label or `/tap`, which also redacts credential headers.
@@ -588,14 +588,14 @@ Residuals (T1), accepted for M1: no lockout, but a flood shares the username's r
 
 Ruralz Control delivers one signed revocation list to every Node of a Cluster over the Control Stream. Nodes check it in memory and apply it outside the Revision digest, as pack 8.1 and 8.4 state. A file-mode Node reads its entries instead from the unsigned file `RURALZ_REVOCATION_FILE` names ([Revocation in file mode](#revocation-in-file-mode)).
 
-| What is revoked | Mechanism | Propagation | Planned |
-|---|---|---|---|
-| A JWT by `jti`; a subject's older tokens; an IdP key by (issuer, `kid`), forcing a JWKS refetch; an API key hash or `auth.basic` username; a client certificate by issuer and serial (per Policy: `config.crl`) | Signed entry, REST API; an unsigned entry in `RURALZ_REVOCATION_FILE` in file mode | 5 s or less at p99 with a fresh mark (target) | Planned (M2) |
-| An API key, file mode | Removed; CI and Hot Reload | No Ruralz target | |
-| An API key, Control mode | Removed; Rollout | 30 s or less at p95 for 100 Nodes, `all-at-once` (target) | Planned (M2) |
-| An Enrollment identity | `ruralz node revoke`; a signed entry for each unexpired certificate of the Node, whose issuer is the Node CA | 5 s or less at p99 (target) | Planned (M2) |
-| An operator session or token | Raft-replicated set | 1 s or less on connected replicas (target) | Planned (M2) |
-| A Plugin publisher | Trust policy change; RZ-CFG-033 | Next activation | Planned (M2) |
+| What is revoked | Mechanism | Propagation |
+|---|---|---|
+| A JWT by `jti`; a subject's older tokens; an IdP key by (issuer, `kid`), forcing a JWKS refetch; an API key hash or `auth.basic` username; a client certificate by issuer and serial (per Policy: `config.crl`) | Signed entry, REST API; an unsigned entry in `RURALZ_REVOCATION_FILE` in file mode | 5 s or less at p99 with a fresh mark (target) |
+| An API key, file mode | Removed; CI and Hot Reload | No Ruralz target |
+| An API key, Control mode | Removed; Rollout | 30 s or less at p95 for 100 Nodes, `all-at-once` (target) |
+| An Enrollment identity | `ruralz node revoke`; a signed entry for each unexpired certificate of the Node, whose issuer is the Node CA | 5 s or less at p99 (target) |
+| An operator session or token | Raft-replicated set | 1 s or less on connected replicas (target) |
+| A Plugin publisher | Trust policy change; RZ-CFG-033 | Next activation |
 
 - **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, `storeEpoch`, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update it took whole with an `Ack` it signs with its enrollment key, so no relay or replica can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
 - **API keys.** A Revision holding a revoked hash, or declaring a revoked `auth.basic` username, reaches only Nodes reporting a covering sequence. Ruralz Control keeps the last 10 `complete` Revisions per Cluster (target) as rollback targets; once the removing Revision is `complete`, it tombstones each older target holding the hash, so a rollback or revert to one is refused with RZ-CP-023, and it collects the entry when no Node reports such a digest ([Collection](#collection-of-entries)).
@@ -703,7 +703,7 @@ Once the file is over 1 MiB and more than twice the size of the lines that count
 
 ## Plugin sandbox
 
-Plugins are a Node's only third-party code, so the sandbox is the whole TB-2 defense ([WASM plugin system](05-wasm-plugin-system.md), [ADR-0004](../adr/0004-wasm-runtime-wazero.md), [ADR-0005](../adr/0005-plugin-abi-v1.md)). Every control is Planned (M2).
+Plugins are a Node's only third-party code, so the sandbox is the whole TB-2 defense ([WASM plugin system](05-wasm-plugin-system.md), [ADR-0004](../adr/0004-wasm-runtime-wazero.md), [ADR-0005](../adr/0005-plugin-abi-v1.md)).
 
 | Control | Design |
 |---|---|
@@ -724,7 +724,7 @@ Ruralz Control holds the keys to every Cluster, so it denies by default ([Contro
 
 ### Operator identity, SSO and RBAC
 
-Local accounts, TOTP, sessions and the seven roles follow [RBAC and SSO](04-control-plane-and-gitops.md#rbac-and-sso), Planned (M2); OIDC and SAML SSO for Ruralz Console is Planned (M5), free. Added rules:
+Local accounts, TOTP, sessions and the seven roles follow [RBAC and SSO](04-control-plane-and-gitops.md#rbac-and-sso); OIDC and SAML SSO for Ruralz Console is Planned (M5), free. Added rules:
 
 - Passwords are 12 to 128 characters, stored as PBKDF2-HMAC-SHA-256 with a 16-byte salt and 600,000 iterations (target); TOTP is RFC 6238 with HMAC-SHA-1, 6 digits and a 30-second step, one step of drift either way, each code accepted once, its secret sealed under the key-encryption key. Sessions, API tokens, step-up and sign-in throttling follow [API summary](04-control-plane-and-gitops.md#api-summary).
 - An account's creator never learns its credentials: the account enrolls with its own password through a one-time enrollment token, and an API token carries only grants its issuer holds.
@@ -743,7 +743,7 @@ A backup holds all the Control Store does: hashes of passwords and API tokens, s
 
 ### Signed Revisions and Plugin artifacts
 
-[ADR-0017](../adr/0017-artifact-signing.md) fixes what is signed; these trust policies are Planned (M2).
+[ADR-0017](../adr/0017-artifact-signing.md) fixes what is signed; these trust policies decide whose signatures count.
 
 | Trust policy | Contents | Lives in | Default |
 |---|---|---|---|
@@ -800,11 +800,11 @@ Every state change is audited, Raft-committed before the write returns and hash-
 
 ### Release supply chain
 
-[Release, versioning and compatibility](../engineering/04-release-versioning-and-compatibility.md) owns the release supply chain: signed archives and images and, Planned (M2), a signed Helm chart, a CycloneDX SBOM per archive and image as an attestation, and SLSA Build Level 3 provenance.
+[Release, versioning and compatibility](../engineering/04-release-versioning-and-compatibility.md) owns the release supply chain: signed archives and images, a signed Helm chart, a CycloneDX SBOM per archive and image as an attestation, and SLSA Build Level 3 provenance.
 
 ## Compliance
 
-Every audit event carries time, actor, role, source address, target, outcome and any Revision digest, never a secret. All are Planned (M2) except `sso.config.changed`, Planned (M5).
+Every audit event carries time, actor, role, source address, target, outcome and any Revision digest, never a secret. `sso.config.changed` is Planned (M5).
 
 | Event | Emitted when |
 |---|---|
