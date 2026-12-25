@@ -8,7 +8,7 @@ status: accepted
 
 ## Context and problem statement
 
-Ruralz is configured through Bundles: directories rooted at `ruralz.yaml` that render into one content-addressed Revision per Environment ([Configuration model](../architecture/02-configuration-model.md#canonical-form-and-revision), [System overview](../architecture/01-system-overview.md#configuration-lifecycle)). The same files are reviewed in Git (P5), validated by the `ruralz` CLI, re-rendered by Ruralz Control, loaded by file-mode Nodes (P2) and, Planned (M2), mirrored as CRDs ([ADR-0016](0016-kubernetes-helm-and-crds.md); [principles](../vision/01-vision-and-positioning.md#principles)).
+Ruralz is configured through Bundles: directories rooted at `ruralz.yaml` that render into one content-addressed Revision per Environment ([Configuration model](../architecture/02-configuration-model.md#canonical-form-and-revision), [System overview](../architecture/01-system-overview.md#configuration-lifecycle)). The same files are reviewed in Git (P5), validated by the `ruralz` CLI, re-rendered by Ruralz Control, loaded by file-mode Nodes (P2) and mirrored as CRDs ([ADR-0016](0016-kubernetes-helm-and-crds.md); [principles](../vision/01-vision-and-positioning.md#principles)).
 
 Which format gives all of them one schema, identical parsing and no construct that expands without bound, and what parses it? Candidate formats range from one JSON file to HCL and a flat file expanded by a template language. Candidate YAML parsers read valid YAML 1.2 otherwise: `goccy/go-yaml` takes `010` as an octal ([source](https://github.com/goccy/go-yaml/issues/894)) and drops a tab inside a plain scalar ([source](https://github.com/goccy/go-yaml/issues/940)), and go-yaml v4 refuses `%YAML 1.2` documents ([source](https://github.com/yaml/go-yaml/issues/146)).
 
@@ -36,16 +36,16 @@ Which format gives all of them one schema, identical parsing and no construct th
 
 Chosen option: "YAML 1.2 validated by a published JSON Schema (draft 2020-12), with a restricted YAML profile parsed by Ruralz code, Kubernetes-style `apiVersion`/`kind`/`metadata`/`spec` resources and strategic-merge overlays, and JSON accepted as a strict subset", because only it keeps comments and line diffs, maps one to one onto CRDs, and parses deterministically, with bounded input, under one schema. A parser written for the YAML 1.2.2 productions and narrowed by the profile reads the YAML Test Suite as YAML 1.2 does, counts depth and nodes while it reads, and waits on no library fix. The library parsers, HCL, JSON only and the flat file with templates are rejected. The rules refine [Format decision](../architecture/02-configuration-model.md#format-decision) and foundation pack sections 5 and 7:
 
-| Rule | Value | Planned |
-|---|---|---|
-| Envelope | `apiVersion: ruralz/v1alpha1`, `kind` (ten kinds), `metadata`, `spec`; `camelCase` keys and `PascalCase` kinds, except `$patch` | |
-| Schema | Draft 2020-12 authoring view (accepts `${VAR}` strings) and strict rendered view, generated from one source, with `x-ruralz-*` keywords | |
-| Restricted profile | Rejects non-UTF-8, byte order marks, YAML syntax errors and oversize or over-deep input, counted while parsing (RZ-CFG-001; defaults 64 MiB of source, 20,000 resources, 64 nesting levels, 1,000,000 nodes per document and 200 nodes per resource of the resource limit across one load's files, 4,000,000 at the default (target), Node limits never below CLI defaults), duplicate keys (RZ-CFG-002), anchors, aliases, merge keys (RZ-CFG-003) and custom tags and `%TAG` (RZ-CFG-004) | |
-| Parser | Ruralz code in `internal/config/profile` reads the YAML 1.2.2 productions in one pass, with no token stage. Plain scalars are typed from their text by the YAML 1.2 core schema (null, true/false, decimal, `0o` and `0x` integers, floats, else string); a substituted whole-value `${VAR}`, quoted or JSON too, takes the rendered view's field type. Where libyaml-based parsers read YAML otherwise, YAML 1.2 wins: tabs never indent, the lines of a quoted scalar or flow collection are indented past their block collection, a comment needs white space before it, and reserved directives are ignored | |
-| JSON | `.json` files share the loader, schema and Revision digest | |
-| Bundle merge | Base files form a union; `overlays/<env>/` patch by `x-ruralz-list` strategic merge; `${VAR}` substitution runs once, between merge and validation | |
-| Libraries | `santhosh-tekuri/jsonschema/v6` with its `Vocabulary` API; `go.yaml.in/yaml/v3` only in the parser's tests, as a differential oracle | |
-| CRD mirror | `ruralz.io/v1alpha1`, translated by changing only the group ([ADR-0016](0016-kubernetes-helm-and-crds.md)) | Planned (M2) |
+| Rule | Value |
+|---|---|
+| Envelope | `apiVersion: ruralz/v1alpha1`, `kind` (ten kinds), `metadata`, `spec`; `camelCase` keys and `PascalCase` kinds, except `$patch` |
+| Schema | Draft 2020-12 authoring view (accepts `${VAR}` strings) and strict rendered view, generated from one source, with `x-ruralz-*` keywords |
+| Restricted profile | Rejects non-UTF-8, byte order marks, YAML syntax errors and oversize or over-deep input, counted while parsing (RZ-CFG-001; defaults 64 MiB of source, 20,000 resources, 64 nesting levels, 1,000,000 nodes per document and 200 nodes per resource of the resource limit across one load's files, 4,000,000 at the default (target), Node limits never below CLI defaults), duplicate keys (RZ-CFG-002), anchors, aliases, merge keys (RZ-CFG-003) and custom tags and `%TAG` (RZ-CFG-004) |
+| Parser | Ruralz code in `internal/config/profile` reads the YAML 1.2.2 productions in one pass, with no token stage. Plain scalars are typed from their text by the YAML 1.2 core schema (null, true/false, decimal, `0o` and `0x` integers, floats, else string); a substituted whole-value `${VAR}`, quoted or JSON too, takes the rendered view's field type. Where libyaml-based parsers read YAML otherwise, YAML 1.2 wins: tabs never indent, the lines of a quoted scalar or flow collection are indented past their block collection, a comment needs white space before it, and reserved directives are ignored |
+| JSON | `.json` files share the loader, schema and Revision digest |
+| Bundle merge | Base files form a union; `overlays/<env>/` patch by `x-ruralz-list` strategic merge; `${VAR}` substitution runs once, between merge and validation |
+| Libraries | `santhosh-tekuri/jsonschema/v6` with its `Vocabulary` API; `go.yaml.in/yaml/v3` only in the parser's tests, as a differential oracle |
+| CRD mirror | `ruralz.io/v1alpha1`, translated by changing only the group ([ADR-0016](0016-kubernetes-helm-and-crds.md)) |
 
 An example resource; its JSON twin validates identically:
 

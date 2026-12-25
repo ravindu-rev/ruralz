@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document tells operators what fails, what keeps working and how to recover: degraded modes (Last-Known-Good, local rate-limit fallback, `failureMode`), recovery objectives, backups, runbooks and game days. Nodes never wait on Ruralz Control, so its failures cost requests nothing; State Store and Region losses have their own traffic RTOs. Ruralz Control and backups are Planned (M2), multi-region Planned (M4). For operators and architects.
+This document tells operators what fails, what keeps working and how to recover: degraded modes (Last-Known-Good, local rate-limit fallback, `failureMode`), recovery objectives, backups, runbooks and game days. Nodes never wait on Ruralz Control, so its failures cost requests nothing; State Store and Region losses have their own traffic RTOs. Multi-region is Planned (M4). For operators and architects.
 
 ## Scope and non-goals
 
@@ -184,7 +184,7 @@ Drain and restart   Z × (t_drain + (N / Z) / min(20 per s per leader, L_src × 
 
 ## Backups
 
-`ruralz control backup` and `ruralz control restore` are Planned (M2) ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)). A backup is a Raft snapshot plus referenced content, consistent at one index, encrypted with HPKE to every operator public key, X25519 or P-256, that `backup.recipientFiles[]` names in Ruralz Control's process configuration and signed by the leader's online key; downloads need `admin` and are audited ([backup internals](../architecture/04-control-plane-and-gitops.md#backup-restore-and-postgres)).
+`ruralz control backup` and `ruralz control restore` protect the Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)). A backup is a Raft snapshot plus referenced content, consistent at one index, encrypted with HPKE to every operator public key, X25519 or P-256, that `backup.recipientFiles[]` names in Ruralz Control's process configuration and signed by the leader's online key; downloads need `admin` and are audited ([backup internals](../architecture/04-control-plane-and-gitops.md#backup-restore-and-postgres)).
 
 ### What to protect
 
@@ -232,7 +232,7 @@ Rules:
 
 ## Runbooks
 
-Ruralz Control runbooks are Planned (M2), and relay and multi-region runbooks Planned (M4). First confirm request traffic is healthy; most failures here are management-only.
+Relay and multi-region runbooks are Planned (M4). First confirm request traffic is healthy; most failures here are management-only.
 
 ### Holding deliveries during recovery
 
@@ -392,7 +392,7 @@ Use when a Cell's State Store deployment is lost, corrupted or configured with e
    Clients          a client limit above 10 × N_serving                       (target)
    ```
 
-4. Prefer a replacement at the same `stateStore.url` value (same DNS name or service), so no secret changes. Otherwise use the new-Cell row of [upgrades](02-zero-downtime-upgrades-and-hot-reload.md#state-store-upgrades), or rotate the value: Nodes open a client to a rotated `file` secret's URL at once, and from M2 to a `kubernetes` or `vault` one ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)), while an `env` value changes only with a Drain and restart, zone by zone.
+4. Prefer a replacement at the same `stateStore.url` value (same DNS name or service), so no secret changes. Otherwise use the new-Cell row of [upgrades](02-zero-downtime-upgrades-and-hot-reload.md#state-store-upgrades), or rotate the value: Nodes open a client to a rotated `file`, `kubernetes` or `vault` secret's URL at once ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)), while an `env` value changes only with a Drain and restart, zone by zone.
 5. Nodes redial with full jitter, base 100 ms, cap 5 s (target), run `SCRIPT LOAD` and close breakers after 3 successful probes (target).
 6. Expect empty counters (one extra limit per open window, Quota windows up to 720 h (target)) and cold caches: watch origin and provider load.
 7. Restore geo weight, then confirm `ruralz_state_writes_dropped_total` returns to baseline.
@@ -418,22 +418,22 @@ Game days rehearse the runbooks of this document. An operator runs each procedur
 
 | ID | Game day | Procedure | Expected behavior | Milestone |
 |---|---|---|---|---|
-| GD-1 | Node loss | SIGKILL one Node at 50% load (target), then restart it at once, three times: with its data directory, with a wiped one, and with an unreadable Bundle, so it boots Last-Known-Good; on Kubernetes, Planned (M2), power off a host and run the [stranded pod runbook](#stranded-pods-on-kubernetes) | Errors only on its in-flight requests; no Quota under-charge; each restart ready within 30 s of its start (target), admitting at most one extra ceiling per key (FC-1), the unreadable Bundle under degraded reason `lkg_boot`; on Kubernetes, the replacement ready 30 s after the runbook releases the pod (target) | M1 |
+| GD-1 | Node loss | SIGKILL one Node at 50% load (target), then restart it at once, three times: with its data directory, with a wiped one, and with an unreadable Bundle, so it boots Last-Known-Good; on Kubernetes, power off a host and run the [stranded pod runbook](#stranded-pods-on-kubernetes) | Errors only on its in-flight requests; no Quota under-charge; each restart ready within 30 s of its start (target), admitting at most one extra ceiling per key (FC-1), the unreadable Bundle under degraded reason `lkg_boot`; on Kubernetes, the replacement ready 30 s after the runbook releases the pod (target) | M1 |
 | GD-2 | Zone loss | Freeze one zone's Nodes and its State Store primary with SIGSTOP, or block every path into them with firewall rules, with the Nodes at the three-zone scale-out threshold, 53% CPU (target), and the cut zone holding the fewest Nodes | Survivors under 80% CPU (target); State Store `failureMode` 15 s or less (target) until the replica in another zone is promoted; the balancer's health checks take the cut zone's Nodes out (FC-3) | M1 |
 | GD-3 | State Store outage | Black-hole the State Store for 60 s (target) | Admission within fail-open bounds; `closed` `ratelimit` and `quota` Policies get `RZ-STS-001`, then `RZ-STS-003`, as `closed` Token Budgets do from M3 | M1 |
 | GD-4 | State Store partition | Cut half the Nodes from the State Store: black-holed for 60 s, then refused for 60 s (target) | Per key, the cut-off Nodes admit within the declared-ceiling or file-mode fail-open rows and the connected Nodes within the healthy GCRA row (target); only the cut-off Nodes raise `state_store_breaker_open` (FC-11) | M1 |
 | GD-5 | State Store rebuild | Delete the deployment with its data, keep it gone 60 s (target), then run the runbook: a `noeviction` replacement at the same URL; then rotate a `file` secret's URL to a second replacement in place, and change an `env` URL by a zone-by-zone Drain and restart | Traffic RTO met: `failureMode` throughout the outage, every Node serving GCRA within 10 s of the replacement accepting connections (target); counters start empty; `ruralz_state_writes_dropped_total` returns to baseline; no `state_store_eviction_policy` reason afterward | M1 |
-| GD-6 | Leader loss | Kill the leader mid-Rollout | Zero request errors; the Rollout resumes | Planned (M2) |
-| GD-7 | Quorum loss with restarts | Remove quorum, restart 10% of Nodes (target) | Restarts boot Last-Known-Good within 30 s (target) | Planned (M2) |
-| GD-8 | Replica replacement | Delete one voter's volume; on Kubernetes, with the replacement Job's API token in place, its pod and PersistentVolumeClaim | Replaced with no quorum loss; on Kubernetes the replacement Job removes the old voter and mints the join token | Planned (M2) |
-| GD-9 | Restore drill | Restore the newest backup into a scratch deployment production Nodes cannot resolve, then confirm its restore hold; anchor set per OQ-high-availability-and-disaster-recovery-10 | RPO and management RTO met; revocation list accepted; as GD-10 | Planned (M2) |
-| GD-10 | Rebuild from Git | Rebuild a staging Ruralz Control without backup, let every Node re-enroll in the background, then run the hold checks and confirm | Zero request errors; each Cluster adopts its Nodes' active digests, and no active digest changes before confirmation; no `HeartbeatReply` carries a count until qualification catches up, after which the published count drops at most 10% (target); no State client breaker opens | Planned (M2) |
-| GD-11 | External dependencies | Git, OCI registry and JWKS unreachable for 1 hour (target) | No request errors until cached keys expire, then `RZ-AUTH-006`; changes resume | Planned (M2) |
+| GD-6 | Leader loss | Kill the leader mid-Rollout | Zero request errors; the Rollout resumes | M2 |
+| GD-7 | Quorum loss with restarts | Remove quorum, restart 10% of Nodes (target) | Restarts boot Last-Known-Good within 30 s (target) | M2 |
+| GD-8 | Replica replacement | Delete one voter's volume; on Kubernetes, with the replacement Job's API token in place, its pod and PersistentVolumeClaim | Replaced with no quorum loss; on Kubernetes the replacement Job removes the old voter and mints the join token | M2 |
+| GD-9 | Restore drill | Restore the newest backup into a scratch deployment production Nodes cannot resolve, then confirm its restore hold; anchor set per OQ-high-availability-and-disaster-recovery-10 | RPO and management RTO met; revocation list accepted; as GD-10 | M2 |
+| GD-10 | Rebuild from Git | Rebuild a staging Ruralz Control without backup, let every Node re-enroll in the background, then run the hold checks and confirm | Zero request errors; each Cluster adopts its Nodes' active digests, and no active digest changes before confirmation; no `HeartbeatReply` carries a count until qualification catches up, after which the published count drops at most 10% (target); no State client breaker opens | M2 |
+| GD-11 | External dependencies | Git, OCI registry and JWKS unreachable for 1 hour (target) | No request errors until cached keys expire, then `RZ-AUTH-006`; changes resume | M2 |
 | GD-12 | LLM provider outage | Primary candidate returns 429 and 5xx | Provider Fallback before commit; no residency violation | Planned (M3) |
-| GD-13 | Plugin crash | Plugin traps on every call | Node stays up; `failureMode` per Policy; canary rolls back | Planned (M2) |
+| GD-13 | Plugin crash | Plugin traps on every call | Node stays up; `failureMode` per Policy; canary rolls back | M2 |
 | GD-14 | Region evacuation | Cut a Region off with its State Store and relay | No cross-Region State Store dial; survivors serve full peak, 99% of requests within 5 minutes (target), script CPU under 70% (target), no breaker open, TLS handshake p99 at most 1 s in `ruralz_listener_tls_handshake_duration_seconds` (target) | Planned (M4) |
-| GD-15 | Secret provider down | Stop Vault or the Kubernetes API with one zone | Nodes with only `file` or `env` references boot within 30 s (target); others stay not ready | Planned (M2) |
-| GD-16 | Rebuild with derived ceilings | GD-10 on Clusters with derived ceilings only, with traffic on one hot key | Digests and count as GD-10; per key at most N_serving × max(1, 2 × `requests` / N_frozen) per window (target), the frozen-count bound | Planned (M2) |
+| GD-15 | Secret provider down | Stop Vault or the Kubernetes API with one zone | Nodes with only `file` or `env` references boot within 30 s (target); others stay not ready | M2 |
+| GD-16 | Rebuild with derived ceilings | GD-10 on Clusters with derived ceilings only, with traffic on one hot key | Digests and count as GD-10; per key at most N_serving × max(1, 2 × `requests` / N_frozen) per window (target), the frozen-count bound | M2 |
 
 ## Open questions
 

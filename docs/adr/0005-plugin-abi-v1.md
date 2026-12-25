@@ -10,7 +10,7 @@ status: accepted
 
 Differentiator (1) runs WASM Plugins on wazero ([ADR-0004](0004-wasm-runtime-wazero.md)) in every Node of Ruralz Gateway (`ruralzd`). Their guest-host contract fixes what Plugins can touch, in which Phases and languages, and whether binaries survive releases ([WASM plugin system](../architecture/05-wasm-plugin-system.md#plugin-abi-v1)). Principles P3, P6 and P7 ([Vision](../vision/01-vision-and-positioning.md#principles)) constrain it.
 
-Go plugin linkage breaks whenever the toolchain changes, and the proxy-wasm ABI defines no per-import grants: which ABI should Ruralz freeze? Plugin ABI v1 is Planned (M2), the adapter Planned (M4).
+Go plugin linkage breaks whenever the toolchain changes, and the proxy-wasm ABI defines no per-import grants: which ABI should Ruralz freeze? The proxy-wasm adapter is Planned (M4).
 
 ## Decision drivers
 
@@ -30,7 +30,7 @@ Go plugin linkage breaks whenever the toolchain changes, and the proxy-wasm ABI 
 
 ## Decision outcome
 
-Chosen option: "Custom capability-based Plugin ABI v1 (`ruralz.plugin.v1`) with Extism-style memory and Host Function conventions and deny-by-default Capabilities; a proxy-wasm compatibility adapter is Planned (M4)", because only a Ruralz-defined contract can gate each import with a Capability, expose `onChunk` and enforce the one-round-trip rule, while Extism's conventions keep PDKs familiar without the stale go-sdk. Rules, Planned (M2) unless tagged, per the owning [Contract](../architecture/05-wasm-plugin-system.md#contract):
+Chosen option: "Custom capability-based Plugin ABI v1 (`ruralz.plugin.v1`) with Extism-style memory and Host Function conventions and deny-by-default Capabilities; a proxy-wasm compatibility adapter is Planned (M4)", because only a Ruralz-defined contract can gate each import with a Capability, expose `onChunk` and enforce the one-round-trip rule, while Extism's conventions keep PDKs familiar without the stale go-sdk. Rules, per the owning [Contract](../architecture/05-wasm-plugin-system.md#contract):
 
 | Concern | Rule |
 |---|---|
@@ -97,7 +97,7 @@ sequenceDiagram
 - Good, because authority is visible before a Plugin runs: imports derive Capabilities, the online stage rejects excess, and `ruralz bundle audit` and `ruralz bundle diff` flag grants.
 - Good, because Plugins run in every Phase, `onChunk` included, under built-in Filters' round-trip and `failureMode` rules.
 - Good, because the contract is WASM imports, not Go linkage, so compiled Plugins survive Ruralz and Go upgrades.
-- Bad, because Ruralz maintains four PDKs (Rust and Go/TinyGo Planned (M2), TypeScript Planned (M3), C# Planned (M4)), the WASI shim and a conformance suite.
+- Bad, because Ruralz maintains four PDKs (Rust, Go/TinyGo, TypeScript, Planned (M3), and C#, Planned (M4)), the WASI shim and a conformance suite.
 - Bad, because no existing binary runs at launch: Extism plugins need rebuilding; proxy-wasm filters wait for the adapter.
 - Bad, because engine-based PDKs (TypeScript, C#) need an import shim and more memory: a 64 MiB `state.*` Plugin (hypothesis) gets a parked bound of 12 under the 2 GiB default cap, below the audit threshold of 16 (target), so it needs a 4 GiB cap ([Sizing](../architecture/05-wasm-plugin-system.md#sizing)).
 - Bad, because Plugins cannot call out (OQ-wasm-plugin-system-5) or use key bytes: keys stay behind handles, which limit Plugins to the host's sign, verify and HMAC operations.
@@ -106,8 +106,6 @@ sequenceDiagram
 - Bad, because the adapter pins each request to the instance holding its stream state: up to 1,000 contexts (target) share its serialized calls and traps, with recycling and fault radius open (OQ-wasm-plugin-system-17).
 
 ### Confirmation
-
-Planned (M2) unless tagged:
 
 - **Plugin ABI conformance suite** in the PR pipeline's `integration` job, on `ruralzd`, `ruralz plugin test` and every Ruralz PDK ([Conformance suites](../engineering/03-testing-and-quality-strategy.md#conformance-suites)): Host Function, encoding and WASI tables; denied Capabilities; `request.headers.read` alone cannot read `authorization`; key handles work while no key byte reaches guest memory; sticky errors yield `RZ-PLG-006`; a body above `limits.memoryBytes` is read in fixed-size chunks without `RZ-PLG-003`; an Upstream-scoped `state.read` Plugin gets no `RZ-PLG-006` with one retry or two `aggregate` steps.
 - **Adapter conformance**, Planned (M4): the suite plus a proxy-wasm filter corpus; a trapping context leaves other instances' contexts unaffected, and pinned waits respect the 1 ms bound (target).
