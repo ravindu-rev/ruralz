@@ -18,17 +18,17 @@ const (
 	PolicyTypeAuthBasic PolicyType = "auth.basic"
 	// PolicyTypeAuthMTLS authenticates client certificates.
 	PolicyTypeAuthMTLS PolicyType = "auth.mtls"
-	// PolicyTypeAuthJWTSign signs JWTs into the buffered Upstream response with a key the Node holds. Planned (M2).
+	// PolicyTypeAuthJWTSign signs JWTs into the buffered Upstream response with a key the Node holds.
 	PolicyTypeAuthJWTSign PolicyType = "auth.jwt-sign"
 	// PolicyTypeAuthzCEL authorizes with a CEL rule.
 	PolicyTypeAuthzCEL PolicyType = "authz.cel"
-	// PolicyTypeAuthzOPA authorizes with OPA. Planned (M2).
+	// PolicyTypeAuthzOPA authorizes with OPA.
 	PolicyTypeAuthzOPA PolicyType = "authz.opa"
-	// PolicyTypeAuthzCedar authorizes with Cedar. Planned (M2).
+	// PolicyTypeAuthzCedar authorizes with Cedar.
 	PolicyTypeAuthzCedar PolicyType = "authz.cedar"
 	// PolicyTypeAuthzIP allows or denies by client address.
 	PolicyTypeAuthzIP PolicyType = "authz.ip"
-	// PolicyTypeAuthzGeoIP allows or denies by client country. Planned (M2).
+	// PolicyTypeAuthzGeoIP allows or denies by client country.
 	PolicyTypeAuthzGeoIP PolicyType = "authz.geoip"
 	// PolicyTypeRateLimit is a Rate Limit.
 	PolicyTypeRateLimit PolicyType = "ratelimit"
@@ -48,7 +48,7 @@ const (
 	PolicyTypeTransformResponse PolicyType = "transform.response"
 	// PolicyTypeAuthUpstreamOAuth2 obtains upstream OAuth2 tokens by client credentials.
 	PolicyTypeAuthUpstreamOAuth2 PolicyType = "auth.upstream-oauth2"
-	// PolicyTypeAuthUpstreamSigV4 signs upstream requests with AWS SigV4. Planned (M2).
+	// PolicyTypeAuthUpstreamSigV4 signs upstream requests with AWS SigV4.
 	PolicyTypeAuthUpstreamSigV4 PolicyType = "auth.upstream-sigv4"
 	// PolicyTypeAITokenBudget enforces a Token Budget. Planned (M3).
 	PolicyTypeAITokenBudget PolicyType = "ai.token-budget"
@@ -56,7 +56,7 @@ const (
 	PolicyTypeAISemanticCache PolicyType = "ai.semantic-cache"
 	// PolicyTypeAIGuardrail runs guardrail hooks. Planned (M3).
 	PolicyTypeAIGuardrail PolicyType = "ai.guardrail"
-	// PolicyTypePlugin runs a WASM Plugin. Planned (M2).
+	// PolicyTypePlugin runs a WASM Plugin.
 	PolicyTypePlugin PolicyType = "plugin"
 )
 
