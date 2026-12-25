@@ -6,7 +6,8 @@
 // Policy's config.schema and answers 400 RZ-RT-009 when a body is not
 // acceptable. It also exports the offline check of that schema (Check, a
 // hub.PolicyCheck) that every binary runs at stage H, and CompileSchema with
-// Schema.Raw for the M2 OpenAPI import and export.
+// Schema.Validate, which hold a Plugin's configSchema and the configs it
+// describes to the same rules.
 //
 // # Compile
 //
@@ -429,7 +430,7 @@
 // filter.ErrBudget (503 RZ-RT-004); the executor answers both under either
 // failureMode. A request whose context has ended is cannot decide before
 // anything is reserved. Schema.ValidateWithin applies the same limits, but
-// for the reservation, to a value an M2 caller decoded.
+// for the reservation, to a value its caller decoded.
 //
 // Validation then runs in up to two passes. The decision pass validates
 // for a boolean result, through a second resource whose not applies the

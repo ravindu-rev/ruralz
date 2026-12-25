@@ -592,7 +592,7 @@ func (versionConverter) FromHub(_ string, doc *tree.Node, _ bool) (*tree.Node, d
 // replacement as the hint, while the resource is still accepted; a field
 // only a default wrote gives none, since the warnings read the tree as
 // authored; the warnings draw on the diagnostic budget like any other;
-// and the M1 table gives none.
+// and the default registry's empty table gives none.
 func TestStageDeprecations(t *testing.T) {
 	reg, err := convert.NewRegistry(convert.Lifecycle{
 		APIVersions: map[string]convert.Notice{v1: {Removal: "0.9.0", Replacement: "ruralz/v1beta1"}},
@@ -624,10 +624,10 @@ func TestStageDeprecations(t *testing.T) {
 	if h, ds := capped.Resource(res, f.files); h == nil || len(ds) != 2 || ds.HasErrors() {
 		t.Errorf("capped Resource = %v, %q; want the resource and cap+1 warnings", h, texts(ds))
 	}
-	// The M1 registry has an empty table.
+	// The default registry has an empty table.
 	res = f.resource(t, "r.json", route(`{"match": {}, "upstreams": [{"name": "a", "weight": 2}]}`))
 	if h, ds := newStage(t).Resource(res, f.files); h == nil || len(ds) != 0 {
-		t.Errorf("M1 Resource = %v, %q; want no warning", h, texts(ds))
+		t.Errorf("Resource with the default registry = %v, %q; want no warning", h, texts(ds))
 	}
 	// The walk of the table counts toward the worker's yield timer:
 	// one unit or more per position it visits.

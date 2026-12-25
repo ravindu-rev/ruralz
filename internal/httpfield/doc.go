@@ -3,7 +3,7 @@
 
 // Package httpfield holds the RFC 9110 field rules shared by the headers and
 // transform Policies, the request handler, the Upstream layer, the Response
-// Cache and, from M2, the Plugin host, so that no two of them can drift.
+// Cache and the Plugin host, so that no two of them can drift.
 //
 // # Names and values
 //

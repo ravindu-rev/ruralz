@@ -75,7 +75,7 @@ func TestPeerIdentity(t *testing.T) {
 }
 
 // TestClassAdmits: Raft, forwarding, status and content need a replica
-// certificate; Join takes none; no M2 class admits a relay.
+// certificate; Join takes none; no class admits a relay.
 func TestClassAdmits(t *testing.T) {
 	for _, c := range Classes() {
 		if c.Admits(RoleRelay) {

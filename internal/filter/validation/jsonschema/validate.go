@@ -33,7 +33,7 @@ var errValidator = errors.New("validation.json-schema: the validator cannot deci
 // the schema's nesting limit on a path whose state does not bound it.
 // Unlike Handle, it bounds neither the memory nor the work of validation,
 // so it is for values its caller trusts; ValidateWithin applies Handle's
-// bounds to the others (M2: OpenAPI examples, AI tool inputs).
+// bounds to the others, such as AI tool inputs.
 func (s *Schema) Validate(v any) (keywordLocation string, ok bool) {
 	scan := bodyScan{ws: &s.work, numbers: s.numbers, workLimit: maxWorkLimit}
 	scan.scan(v)
@@ -47,7 +47,7 @@ func (s *Schema) Validate(v any) (keywordLocation string, ok bool) {
 // ValidateWithin is Validate within the bounds Handle applies to a body
 // under a limits.maxRequestBodyBytes of rawLimit (the configuration
 // default when 0 or less; package documentation "Working set" and "Work
-// bound"), for values from untrusted sources: it gives M2 callers the model
+// bound"), for values from untrusted sources: it gives its callers the model
 // that bounds Handle. Before the library runs, a v whose decision pass may
 // hold more than WorkingSetFactor times rawLimit besides v or take more
 // than WorkPerByte work units per byte of it, or that nests as deep as the

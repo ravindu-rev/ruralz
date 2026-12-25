@@ -19,7 +19,7 @@
 //	settle       32,000   16 MiB  first           kept failed (over-charge)
 //	invalidate    6,400    1 MiB  second          one retry, then dropped
 //	store        16,000   64 MiB  third, 4 of 5   kept failed (a miss)
-//	plugin        9,600    4 MiB  third, 1 of 5   kept failed (M2)
+//	plugin        9,600    4 MiB  third, 1 of 5   kept failed
 //
 // Enqueue never blocks and allocates nothing on the drop path. A write is
 // dropped, and counted in ruralz_state_writes_dropped_total by kind, when

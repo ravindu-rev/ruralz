@@ -550,7 +550,7 @@ func TestWebSocketUpgradeRejected(t *testing.T) {
 }
 
 // TestUnservedProtocolIsFault checks that a Route whose Upstream protocol
-// M1 does not serve answers 500 RZ-RT-025.
+// the release does not serve answers 500 RZ-RT-025.
 func TestUnservedProtocolIsFault(t *testing.T) {
 	k := newKit(t)
 	k.publish(handlertest.Spec{Routes: []handlertest.Route{{Name: "g", Protocol: v1alpha1.UpstreamProtocolGRPC, Forward: ok()}}})

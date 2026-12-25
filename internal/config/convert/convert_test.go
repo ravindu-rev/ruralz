@@ -16,7 +16,7 @@ import (
 
 const v1 = v1alpha1.APIVersion
 
-// TestDefaultServesV1alpha1 checks that M1 serves only ruralz/v1alpha1,
+// TestDefaultServesV1alpha1 checks that the release serves only ruralz/v1alpha1,
 // through an identity converter.
 func TestDefaultServesV1alpha1(t *testing.T) {
 	r := Default()
@@ -387,7 +387,7 @@ func TestConverterErrors(t *testing.T) {
 }
 
 // TestDeprecations covers the RZ-CFG-025 warnings from the lifecycle table,
-// none for the empty M1 table.
+// none for the empty table of the default registry.
 func TestDeprecations(t *testing.T) {
 	idx := hubIndex(t)
 	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a"},

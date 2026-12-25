@@ -66,7 +66,7 @@ type Counters struct {
 }
 
 // Options configure a Tracer. Zero values take the defaults; the caps,
-// queue and batch values are fixed in M1 (OQ-observability-10 (a)) and
+// queue and batch values are fixed (OQ-observability-10 (a)) and
 // set here only by tests.
 type Options struct {
 	// Clock drives the caps and the batch interval; nil means clock.Real().
@@ -315,8 +315,8 @@ func (t *Tracer) StartFilter(ctx context.Context, spanName string, a emit.Filter
 }
 
 // StartChunk starts the span of one Policy's onChunk subscription on a
-// stream. It is the M3 extension point: M1 serves no stream and has no
-// caller.
+// stream. It is the M3 extension point: no stream is served yet, so it has
+// no caller.
 func (t *Tracer) StartChunk(ctx context.Context, spanName string, a emit.FilterAttrs) (context.Context, emit.Span) {
 	return t.startPolicy(ctx, spanName, &a)
 }
@@ -408,8 +408,8 @@ type Carrier interface {
 	Delete(key string)
 }
 
-// InjectCarrier is Inject for a non-HTTP leg; a nil c is left alone. M1
-// has no caller.
+// InjectCarrier is Inject for a non-HTTP leg; a nil c is left alone. It
+// has no caller yet.
 func (t *Tracer) InjectCarrier(ctx context.Context, d *emit.Decision, c Carrier) {
 	if c == nil {
 		return

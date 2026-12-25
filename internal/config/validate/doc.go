@@ -41,9 +41,10 @@
 //     Upstream layer; a Policy filterClass the registry accepts; a
 //     Consumer quota window of at least 1s in whole seconds.
 //   - RZ-CFG-021: a Plugin image pinned by its full @sha256 digest, and
-//     configSchema markers the host honors: x-ruralz-secret true, and
+//     configSchema markers the host honors: x-ruralz-secret true,
 //     x-ruralz-key declarations that name a JWA algorithm the host offers
-//     with operations its keys support.
+//     with operations its keys support, and x-ruralz-validations where
+//     the host runs them.
 //   - RZ-CFG-012: a literal in a plugin Policy config field its Plugin's
 //     configSchema marks x-ruralz-secret or x-ruralz-key
 //     (internal/pluginhost/configschema).
@@ -57,6 +58,8 @@
 //
 //   - RZ-CFG-035 and RZ-CFG-036, and the Consumer binding rules, through
 //     internal/identity.
+//   - RZ-CFG-021: a Plugin's configSchema that compiles, and the config
+//     of each plugin Policy that satisfies it (Options.ConfigSchemas).
 //   - RZ-CFG-023: two Routes with equal routematch.MatchKey on a common
 //     listener.
 //   - RZ-CFG-041: one secret used with two destinations.
@@ -68,10 +71,9 @@
 // The schema states, and stage F reports, an empty expression in any CEL
 // field, ring-hash without hashKey, a plugin Policy without plugin, a step
 // maxBodyBytes below 1, a step with collection: true and no group, and a
-// zone map zone outside 1 to 63 characters of [a-z0-9-]. The
-// config of a plugin Policy against its Plugin's configSchema
-// (RZ-CFG-021) ships with the plugin Policy, Planned (M2); RZ-CFG-034
-// belongs to stage K and RZ-CFG-040 to the Node's serve check.
+// zone map zone outside 1 to 63 characters of [a-z0-9-]. Stage J decides
+// the x-ruralz-validations rules of a configSchema (RZ-CFG-021);
+// RZ-CFG-034 belongs to stage K and RZ-CFG-040 to the Node's serve check.
 //
 // # Secrets
 //

@@ -46,7 +46,7 @@
 // whatever its address. Commands always go through the auto-pipelined connections
 // (2 per shard, rueidis PipelineMultiplex 1), whose rings together hold
 // the Node's 8,192 calls in flight (ringScaleOf); up to 8 dedicated
-// connections per shard open lazily and no M1 call uses one. rueidis
+// connections per shard open lazily and no call uses one yet. rueidis
 // dials a pipelined connection only when the first command is routed to
 // it, so the maintenance goroutine opens every pipelined connection of a
 // shard once, when the shard first serves (warm), and no call waits for a

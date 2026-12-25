@@ -110,8 +110,8 @@ func TestKeywordPointer(t *testing.T) {
 	}
 }
 
-// TestValidateWithin covers the bounds M2 callers of Schema.Validate, which
-// validate untrusted values (AI tool inputs), apply through ValidateWithin:
+// TestValidateWithin covers the bounds a caller holding an untrusted value,
+// such as an AI tool input, applies to it through ValidateWithin:
 // it refuses as filter.ErrTooLarge, before the library runs, a value whose
 // validation may hold more than the working-set limit, take more than the
 // work limit, or nest past the nesting limit, and otherwise validates as

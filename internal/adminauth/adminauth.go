@@ -1,8 +1,8 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package adminauth authenticates the Ruralz Gateway admin server (port
-// 9901; the Ruralz Control admin port 9902 reuses it in M2): the settings
+// Package adminauth authenticates the admin servers of Ruralz Gateway
+// (port 9901) and Ruralz Control (port 9902): the settings
 // RURALZ_ADMIN_TOKEN_FILE, RURALZ_ADMIN_METRICS_TOKEN_FILE and
 // RURALZ_ADMIN_TLS_DIR, bearer tokens
 // compared in constant time over SHA-256 digests, the loopback rule for

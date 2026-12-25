@@ -766,8 +766,8 @@ func TestNoWaitForLookups(t *testing.T) {
 	}
 }
 
-// TestSourceIsProvider pins the M2 extension point: the Upstream layer
-// holds a Provider, which *Source implements.
+// TestSourceIsProvider: the Upstream layer holds a Provider, which *Source
+// implements.
 func TestSourceIsProvider(t *testing.T) {
 	h := newHarness(t, Spec{Static: []StaticEndpoint{{Address: "10.0.0.1:80", Weight: 1}}}, nil)
 	var p Provider = h.src

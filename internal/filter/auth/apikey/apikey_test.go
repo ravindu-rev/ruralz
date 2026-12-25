@@ -234,7 +234,7 @@ func TestSecretRefKeyRotation(t *testing.T) {
 	wantDeny(t, f.Handle(t.Context(), phase.OnRequestHeaders, x), x, auth.CodeInvalid, defaultChallenge)
 }
 
-// TestRemovalInFileMode checks the M1 revocation of an API key in file
+// TestRemovalInFileMode checks the revocation of an API key in file
 // mode ("Removed; CI and Hot Reload"): the Filter built for the Revision
 // without the key, carried over from the previous one with an unchanged
 // Policy, rejects the removed literal and secretRef-held keys with

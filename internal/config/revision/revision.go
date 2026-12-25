@@ -43,7 +43,7 @@ func Parse(s string) (Digest, error) {
 }
 
 // ParseDisplay accepts "rev-" followed by 12 lowercase hex characters and
-// returns the 12-hex prefix (for M2 lookups by display form).
+// returns the 12-hex prefix, for lookups by display form.
 func ParseDisplay(s string) (string, error) {
 	h, ok := strings.CutPrefix(s, "rev-")
 	if !ok || len(h) != 12 || !lowerHex(h) {

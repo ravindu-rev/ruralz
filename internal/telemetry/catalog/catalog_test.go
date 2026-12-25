@@ -11,7 +11,7 @@ import (
 )
 
 // Tests for the telemetry catalog: naming, units, label values, histogram
-// bounds, the M1 families, degraded reasons and hops, and the static half
+// bounds, the families, degraded reasons and hops, and the static half
 // of the catalog gates (name grammar, suffixes, unique names, span names).
 // The catalog has no Validate(): these tests hold the name checks for the
 // catalog itself, and repocheck holds the checks of code outside it.
@@ -40,7 +40,7 @@ const (
 )
 
 // contractDeviations lists the families whose committed labels differ
-// from the M1 family table; each value is the committed label set. An
+// from the family table; each value is the committed label set. An
 // entry is removed once its deviation is settled.
 func contractDeviations() map[string][]string {
 	return map[string][]string{
@@ -181,7 +181,7 @@ func TestFamiliesMatchSpec(t *testing.T) {
 		}
 	}
 	for name := range deviations {
-		t.Errorf("recorded deviation for %s matches no M1 family", name)
+		t.Errorf("recorded deviation for %s matches no family", name)
 	}
 }
 

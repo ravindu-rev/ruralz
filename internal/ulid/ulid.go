@@ -5,8 +5,8 @@
 // Identifiers on crypto/rand (decided: own
 // code, no library). A ULID is 128 bits: a 48-bit big-endian Unix time in
 // milliseconds followed by 80 random bits, written as 26 characters of
-// Crockford base32. The Node identity node.id and, from M2, Ruralz
-// Control's Rollout IDs are ULIDs.
+// Crockford base32. The Node identity node.id and Ruralz Control's
+// Rollout IDs are ULIDs.
 //
 // The text form is uppercase; Parse accepts either case and rejects the
 // letters I, L, O and U, which Crockford's decoder would otherwise map to

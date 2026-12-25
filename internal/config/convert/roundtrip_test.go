@@ -173,7 +173,7 @@ func roundTrip(r *Registry, kind string, doc *tree.Node) error {
 
 // TestRoundTripEveryField is the round-trip property: for every property
 // path enumerated from schemaidx, a generated value survives the
-// conversion to each served apiVersion and back, here with the M1 registry
+// conversion to each served apiVersion and back, here with the default registry
 // and with a registry that adds a renaming spoke keeping a field in the
 // conversion-data annotation.
 func TestRoundTripEveryField(t *testing.T) {

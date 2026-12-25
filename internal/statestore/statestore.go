@@ -153,9 +153,9 @@ func DigestOf(s string) Digest { return sha256.Sum256([]byte(s)) }
 // OpKind is one operation; String returns the ruralz_state_* op label.
 type OpKind uint8
 
-// Operations: the M1 operations, then the Plugin operations of M2 (a
-// guest's state_get and state_incr on its rzplg: keys). M3 adds budget,
-// settle, semantic_get and semantic_set.
+// Operations: those of the built-in Policy types, then the Plugin
+// operations (a guest's state_get and state_incr on its rzplg: keys). M3
+// adds budget, settle, semantic_get and semantic_set.
 const (
 	OpGCRA OpKind = iota + 1
 	OpQuota
@@ -803,7 +803,8 @@ func (b *RequestBudget) CallTimeout(ctx context.Context, now time.Time, policy t
 }
 
 // RouteMax returns the largest effective stateStoreTimeout of the Route's
-// State Store Policies (ratelimit, quota, cache in M1).
+// State Store Policies: ratelimit, quota, cache, and plugin with a Plugin
+// that holds state.read or state.write.
 func RouteMax(timeouts []time.Duration) time.Duration {
 	var m time.Duration
 	for _, t := range timeouts {

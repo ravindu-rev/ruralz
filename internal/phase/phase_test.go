@@ -93,7 +93,7 @@ func TestPhasePredicates(t *testing.T) {
 	// Truth table (client leg: onRequestHeaders, onRequestBody, onRoute,
 	// onResponse, onLog; per upstream leg: onUpstreamRequest,
 	// onUpstreamResponseHeaders, onUpstreamResponseBody; onChunk on both),
-	// response Phases reversed (onChunk ordered as a response Phase in M1)
+	// response Phases reversed (onChunk ordered as a response Phase)
 	// and short-circuit before onResponse.
 	tests := []struct {
 		p                                        Phase
