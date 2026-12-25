@@ -100,15 +100,19 @@ func (s *Service) present(records []signed.Envelope, node, source string) error 
 // retire stops serving Nodes for good: a deployment restored from this
 // one's backup took its place. record is the verified record a Node
 // presented, nil for the one the Control Store holds; Options.OnRetired
-// hears of a presented one before the streams end.
+// hears of a presented one before the streams end. Nodes present the record
+// at the same time, and Options.OnRetired hears of the first one alone:
+// every call returns only once that one is kept.
 func (s *Service) retire(record *signed.Envelope) {
 	if s.retired.Swap(true) {
+		<-s.kept
 		return
 	}
 	s.log.Error("a retirement record names this deployment: it serves no Node any more", slog.String(catalog.KeyServerID, string(s.o.Store.ServerID())))
 	if record != nil && s.o.OnRetired != nil {
 		s.o.OnRetired(*record)
 	}
+	close(s.kept)
 	for _, x := range s.all() {
 		x.end(errcode.Wrap(controlstream.CodeNoLeader, errRetired))
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
@@ -144,6 +145,43 @@ func TestRetirementIsKeptBeforeTheLeaderHasIt(t *testing.T) {
 	if n := len(s.presented); n != 1 {
 		t.Errorf("%d records on their way afterwards, want 1", n)
 	}
+}
+
+// TestRetirementPresentedByTwoNodesAtOnce: a Node that presents the record
+// while the data directory still takes it from another one waits for that,
+// so the leader is given no record that this replica could lose by stopping.
+func TestRetirementPresentedByTwoNodesAtOnce(t *testing.T) {
+	d := deploy(t, options{})
+	record := d.own()
+	synctest.Test(t, func(t *testing.T) {
+		calls, keeping, kept := 0, make(chan struct{}, 2), make(chan struct{})
+		o := d.leader.s.o
+		o.OnRetired = func(signed.Envelope) {
+			calls++
+			keeping <- struct{}{}
+			<-kept
+		}
+		// Without Run nobody takes the record to the leader.
+		s := must(New(o))(t)
+		answers := make(chan error, 2)
+		present := func(node string) { answers <- s.present([]signed.Envelope{record}, node, "127.0.0.1:1") }
+		go present("first")
+		<-keeping
+		go present("second")
+		synctest.Wait()
+		if n := len(s.presented); n != 0 {
+			t.Errorf("%d records on their way before the first was kept, want 0", n)
+		}
+		close(kept)
+		for range 2 {
+			if err := <-answers; code(err) != controlstream.CodeNoLeader {
+				t.Errorf("a retired replica answers %v", err)
+			}
+		}
+		if n := len(s.presented); calls != 1 || n != 1 {
+			t.Errorf("OnRetired was called %d times and %d records are on their way, want 1 and 1", calls, n)
+		}
+	})
 }
 
 // TestOtherRetirementRecords: the records of the deployments before this

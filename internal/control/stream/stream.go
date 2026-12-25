@@ -141,7 +141,11 @@ type Service struct {
 	// revoked counts the changes of the revocation feed, and freshened how
 	// often the replica became fresh again.
 	revoked, freshened atomic.Uint64
-	presented          chan presented
+	// kept is closed once Options.OnRetired has kept the record that retired
+	// the service, or at once for one that needs no keeping; from then on
+	// presented may hold a record for the leader.
+	kept      chan struct{}
+	presented chan presented
 }
 
 var (
@@ -168,7 +172,7 @@ func New(o Options) (*Service, error) {
 		sources: newEnrollLimits(o.Clock), opens: newOpenLimits(o.Clock),
 		forwards: make(chan struct{}, maxForwards), verifications: make(chan struct{}, maxVerifications),
 		snapshots: newGate(maxSnapshots, maxSnapshotBytes), deltas: newGate(0, maxDeltaBytes),
-		streams: map[*session]struct{}{}, presented: make(chan presented, 1),
+		streams: map[*session]struct{}{}, kept: make(chan struct{}), presented: make(chan presented, 1),
 	}
 	if s.met, err = newMeters(o.Meter, s); err != nil {
 		return nil, err
