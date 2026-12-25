@@ -7,6 +7,8 @@ package protocol
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,21 +16,58 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
+	"github.com/ravindu-rev/ruralz/internal/signing"
+	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pluginartifact"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
 // phasesDoc is the document of the HTTP column of the Phase mapping.
 const phasesDoc = "docs/architecture/07-multi-protocol.md#filter-chain-applicability-per-protocol"
 
+// phasesPlugin pushes the Plugin of the Phase mapping, signed by a fresh
+// key, to a registry the Nodes of top trust, and returns its image and the
+// environment that gives a Node the trust policy with that key. The guest
+// exports onRoute alone, the Phase only a Plugin subscribes among the
+// served Policy types, and continues.
+func phasesPlugin(t *testing.T, top *topology.Topology) (image string, env []string) {
+	t.Helper()
+	reg := ociregistry.Start(t, ociregistry.Options{})
+	if err := top.TrustCA(reg.CA().CertPEM); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := signing.NewRepository(signing.Reference{Registry: reg.Host(), Repository: "acme/plugins"}, signing.RegistryOptions{RootCAs: reg.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest := pluginhosttest.NewGuest()
+	guest.Phase("rz_on_route", nil, pluginhosttest.I32Const(0))
+	signer := signingtest.NewKey(t)
+	md := pluginartifact.Push(t.Context(), t, repo, guest.Encode(), pluginartifact.Options{Sign: signer})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plugins.pem"), signer.PublicKeyPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trust := filepath.Join(dir, "trust.yaml")
+	if err := os.WriteFile(trust, []byte("plugins:\n  keys: [plugins.pem]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return reg.Host() + "/acme/plugins:1.0.0@" + md.Digest.String(), []string{setting.EnvTrustPolicyFile + "=" + trust}
+}
+
 // phasesBundle renders the Bundle of the Phase mapping: a Route whose
-// effective Filter Chain subscribes every M1 Phase, to an Upstream that
-// answers 503 to a case's first attempt and 200 to the retry, and OTLP
-// trace export to sink. The Route timeout and the connectTimeout run on
-// the Node clock, which the test moves while the request runs, so both are
-// set well beyond it.
-func phasesBundle(o *origin, sink *otlpsink.Sink, apiKey string) []byte {
+// effective Filter Chain subscribes every Phase the HTTP column holds,
+// onRoute through the Plugin of image, to an Upstream that answers 503 to
+// a case's first attempt and 200 to the retry, and OTLP trace export to
+// sink. The Route timeout and the connectTimeout run on the Node clock,
+// which the test moves while the request runs, so both are set well beyond
+// it.
+func phasesBundle(o *origin, sink *otlpsink.Sink, apiKey, image string) []byte {
 	return fmt.Appendf(nil, `apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata:
@@ -97,6 +136,23 @@ spec:
         valueExpression: '"route"'
 ---
 apiVersion: ruralz/v1alpha1
+kind: Plugin
+metadata: {name: ph-on-route}
+spec:
+  image: "%s"
+  abi: ruralz.plugin.v1
+  phases: [onRoute]
+  capabilities: []
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: ph-route}
+spec:
+  type: plugin
+  plugin: ph-on-route
+  config: {}
+---
+apiVersion: ruralz/v1alpha1
 kind: Policy
 metadata: {name: ph-up-headers}
 spec:
@@ -146,9 +202,10 @@ spec:
     - name: ph-quota
     - name: ph-route-headers
     - name: ph-body
+    - name: ph-route
   upstreams:
     - name: phases
-`, sink.URL(), apiKeyHash(apiKey), originConnectTimeout, o.addr(upH1))
+`, sink.URL(), apiKeyHash(apiKey), image, originConnectTimeout, o.addr(upH1))
 }
 
 // phaseCall is one ruralz.filter span as the Phase mapping reads it.
@@ -171,21 +228,21 @@ func (c phaseCall) String() string {
 const spanWait = 60 * time.Second
 
 // phaseTraceSpans is how many spans the Phase mapping's trace holds at
-// least: the server span, one ruralz.upstream span per attempt and the ten
-// ruralz.filter spans.
-const phaseTraceSpans = 13
+// least: the server span, one ruralz.upstream span per attempt and the
+// eleven ruralz.filter spans.
+const phaseTraceSpans = 14
 
 // TestPhaseMapping checks the HTTP column of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
 // protocol", read from the Phase and order of the ruralz.filter spans of
-// one sampled request whose first attempt is retried: onRequestHeaders and
-// onRequestBody once, onUpstreamRequest and onUpstreamResponseHeaders per
-// attempt, under each attempt's ruralz.upstream span, onUpstreamResponseBody
-// once, for the final response, and onResponse once, in the fixed Phase
-// order with Policies in Filter class order; onChunk never. onLog, which
-// creates no span (docs/architecture/10-observability.md "Span model"),
-// runs once: the request's one access record, which the Node writes in
-// onLog. onRoute, which no M1 Policy type uses, joins with Plugins in M2.
+// one sampled request whose first attempt is retried: onRequestHeaders,
+// onRequestBody and onRoute once, the last through a Plugin,
+// onUpstreamRequest and onUpstreamResponseHeaders per attempt, under each
+// attempt's ruralz.upstream span, onUpstreamResponseBody once, for the
+// final response, and onResponse once, in the fixed Phase order with
+// Policies in Filter class order; onChunk never. onLog, which creates no
+// span (docs/architecture/10-observability.md "Span model"), runs once: the
+// request's one access record, which the Node writes in onLog.
 func TestPhaseMapping(t *testing.T) {
 	t.Parallel()
 	t.Logf("rule: %s, column HTTP", phasesDoc)
@@ -196,7 +253,8 @@ func TestPhaseMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiKey := top.Canary()
-	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: phasesBundle(o, sink, apiKey)})
+	image, trust := phasesPlugin(t, top)
+	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: phasesBundle(o, sink, apiKey, image), Env: trust})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +287,7 @@ func TestPhaseMapping(t *testing.T) {
 		{"ph-quota", "onRequestHeaders", 0},
 		{"ph-route-headers", "onRequestHeaders", 0},
 		{"ph-body", "onRequestBody", 0},
+		{"ph-route", "onRoute", 0},
 		{"ph-up-headers", "onUpstreamRequest", 1},
 		{"ph-up-headers", "onUpstreamResponseHeaders", 1},
 		{"ph-up-headers", "onUpstreamRequest", 2},
