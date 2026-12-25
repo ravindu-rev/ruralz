@@ -22,7 +22,7 @@ Which language and build mode yield three simple artifacts that operators can co
 
 ## Considered options
 
-1. Go 1.26 or newer with `CGO_ENABLED=0` static binaries ([source](https://go.dev/doc/security/fips140)).
+1. Go 1.27 or newer with `CGO_ENABLED=0` static binaries ([source](https://go.dev/doc/security/fips140)).
 2. Go with CGO enabled, to link C or Rust libraries such as wasmtime ([source](https://github.com/bytecodealliance/wasmtime-go/blob/main/README.md)).
 3. Rust for the data plane, with no garbage collector.
 4. A C++ proxy as the data plane with a Go control plane that translates Configuration into the proxy's resource model.
@@ -30,26 +30,26 @@ Which language and build mode yield three simple artifacts that operators can co
 
 ## Decision outcome
 
-Chosen option: "Go 1.26 or newer with `CGO_ENABLED=0` static binaries", plus a `GOFIPS140` variant, because every foundation pack section 7 library is Go and expected to pass the G1 `CGO_ENABLED=0` cross-build (research-verified for five, the rest Pending CI), the three binaries share one validation library ([Dependency graph](../engineering/01-tech-stack-and-libraries.md#dependency-graph)), and the standard library supplies HTTP/2, TLS and the FIPS module. Rules, per [Version floor](../engineering/01-tech-stack-and-libraries.md#version-floor) and [FIPS build](../engineering/01-tech-stack-and-libraries.md#fips-build):
+Chosen option: "Go 1.27 or newer with `CGO_ENABLED=0` static binaries", plus a `GOFIPS140` variant, because every foundation pack section 7 library is Go and expected to pass the G1 `CGO_ENABLED=0` cross-build (research-verified for five, the rest Pending CI), the three binaries share one validation library ([Dependency graph](../engineering/01-tech-stack-and-libraries.md#dependency-graph)), and the standard library supplies HTTP/2, TLS and the FIPS module. Rules, per [Version floor](../engineering/01-tech-stack-and-libraries.md#version-floor) and [FIPS build](../engineering/01-tech-stack-and-libraries.md#fips-build):
 
 | Rule | Value | Planned |
 |---|---|---|
-| Floor | Root `go.mod` declares `go 1.26.10`; quic-go, nats.go, OPA, `raft-boltdb/v2` and `otelslog` force Go 1.26, and `lestrrat-go/jwx/v4` v4.6.0 the patch | |
+| Floor | Root `go.mod` declares `go 1.27.0`, the version `k8s.io/client-go` v0.38.0 and the Kubernetes API modules beside it declare ([source](https://proxy.golang.org/k8s.io/client-go/@v/v0.38.0.mod)) | |
 | Release toolchain | Latest patch of the newest Go release, pinned by the `toolchain` directive (now `go1.27.5` ([source](https://go.dev/doc/devel/release))); release and FIPS builds set no `GOEXPERIMENT` | |
-| Floor check | vet's `stdversion` check, which `make lint` runs in the PR pipeline's `ci` job, reports any standard library API newer than the `go` line; a Go 1.26 build needs `GOEXPERIMENT=jsonv2`, which jwx v4 needs on 1.26 ([source](https://github.com/lestrrat-go/jwx/blob/develop/v4/README.md)) | |
+| Floor check | vet's `stdversion` check, which `make lint` runs in the PR pipeline's `ci` job, reports any standard library API newer than the `go` line | |
 | Build flags | `CGO_ENABLED=0`, `-trimpath`, `-ldflags -X` version metadata | |
 | Production platforms | linux/amd64 and linux/arm64 for all three binaries; the CLI also targets darwin and windows/amd64 | |
 | FIPS variant | Same source; HTTP/3 off (OQ-tech-stack-and-libraries-9) and hybrid post-quantum key exchange off ([FIPS build](../engineering/01-tech-stack-and-libraries.md#fips-build)); `GOFIPS140=v1.0.0` (CMVP #5247) until v1.26.0 leaves "Pending Review", `GODEBUG=fips140=on`, separate artifacts ([source](https://go.dev/doc/security/fips140)) | Planned (M5) |
 
 A FIPS build constraint keeps the quic-go listener package out of the FIPS `ruralzd`, which the quic-go G3 exception does not cover ([source](https://github.com/quic-go/quic-go/blob/master/FIPS140.md)). How a FIPS Node treats a Revision with `http3: true` is open (OQ-tech-stack-and-libraries-9): ignoring the field would break equal behavior for equal digests (foundation pack section 8.1), a render-time error would need a field that marks FIPS targets, which the Configuration model lacks, and a deterministic NACK rolls back or pauses the Rollout in a Cluster that mixes FIPS and default Nodes (section 8.3).
 
-*Figure 1: one source tree feeds the release build, the FIPS build and Go 1.26 builds.*
+*Figure 1: one source tree feeds the release build, the FIPS build and floor builds.*
 
 ```mermaid
 flowchart LR
   src["Monorepo: cmd/ruralzd, cmd/ruralz-control, cmd/ruralz"]
   rel["Release build: newest Go patch, CGO_ENABLED=0"]
-  floor["Go 1.26 build: GOEXPERIMENT=jsonv2, Go 1.26 APIs only"]
+  floor["Floor build: Go 1.27.0, Go 1.27 APIs only"]
   fips["FIPS build: GOFIPS140, no quic-go, no hybrid PQ"]
   bins["Static binaries for linux/amd64 and linux/arm64"]
   fbins["Separate FIPS artifacts"]
@@ -76,13 +76,13 @@ flowchart LR
 ### Confirmation
 
 - **Cross-build gate (G1)**: `make build` and every release cross-build all three binaries with `CGO_ENABLED=0` for every production platform; a library that fails loses its catalog row.
-- **Floor check and guard file**: vet's `stdversion` check in `make lint`, which the `ci` job runs, fails on any standard library API newer than Go 1.26; a guard file constrained to `go1.26 && !go1.27 && !goexperiment.jsonv2` fails compilation, and JSON golden tests MUST produce identical bytes on the floor and release toolchains.
+- **Floor check**: vet's `stdversion` check in `make lint`, which the `ci` job runs, fails on any standard library API newer than Go 1.27, and JSON golden tests MUST produce identical bytes on the floor and release toolchains.
 - **Crypto denylist (G3)**: `go list -deps` fails on non-allowlisted crypto packages; the FIPS CI job, Planned (M5), builds with `GOFIPS140` and fails if quic-go appears in the FIPS `ruralzd` dependencies.
 - **Amendment trigger**: a pull request that changes the `go` directive MUST amend this ADR; `toolchain` bumps follow the [Update policy](../engineering/01-tech-stack-and-libraries.md#update-policy).
 
 ## Pros and cons of the options
 
-### Go 1.26 or newer with CGO_ENABLED=0 static binaries
+### Go 1.27 or newer with CGO_ENABLED=0 static binaries
 
 - Good, because the whole section 7 stack is Go.
 - Good, because the FIPS module is part of the toolchain ([source](https://go.dev/doc/security/fips140)).

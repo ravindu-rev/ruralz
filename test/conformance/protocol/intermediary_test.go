@@ -785,9 +785,9 @@ func caseHostAuthority(t *testing.T, g *gateway) {
 // net/http, which closes the connection; on HTTP/2 a content-length that
 // differs from the DATA payload makes the request malformed and never
 // reaches the Upstream complete: net/http resets the stream with
-// PROTOCOL_ERROR for more DATA than declared and, from Go 1.27 on, for
-// differing content-length fields or content declared on a stream that
-// ends with its HEADERS, which behind the Go 1.26 floor's net/http get the
+// PROTOCOL_ERROR for more DATA than declared, for differing content-length
+// fields and for content declared on a stream that ends with its HEADERS;
+// a value that is not a decimal number, which net/http reads as 0, gets the
 // handler's 400 RZ-RT-017; a stream that ends short gets the INTERNAL_ERROR
 // reset of the aborted request, since a handler cannot choose the reset
 // code.
@@ -844,11 +844,7 @@ func caseContentLength(t *testing.T, g *gateway) {
 				}
 			}
 			// Differing content-length field lines, and content declared on
-			// a stream that ends with its HEADERS: Go 1.27's net/http resets
-			// the stream with PROTOCOL_ERROR; behind the Go 1.26 floor's,
-			// which lets both through, the handler's framing check answers
-			// 400 RZ-RT-017.
-			strict := strictHTTP2ContentLength(t)
+			// a stream that ends with its HEADERS.
 			for _, tt := range []struct {
 				name string
 				req  func(id string) request
@@ -865,16 +861,22 @@ func caseContentLength(t *testing.T, g *gateway) {
 			} {
 				id := g.origin.newCase()
 				r := g.do(t, p, tt.req(id))
-				switch {
-				case strict && (!r.WasReset || r.Reset != http2.ErrCodeProtocol || r.Status != 0):
+				if !r.WasReset || r.Reset != http2.ErrCodeProtocol || r.Status != 0 {
 					t.Errorf("%s: response %v, want RST_STREAM PROTOCOL_ERROR from net/http", tt.name, r)
-				case !strict && (r.Status != http.StatusBadRequest || !r.isProblem()):
-					t.Errorf("%s: response %v, want the handler's 400 RZ-RT-017 behind the Go 1.26 floor's net/http", tt.name, r)
-				case !strict:
-					wantProblem(t, r, http.StatusBadRequest, "RZ-RT-017")
 				}
 				if n := len(g.origin.requests(id)); n != 0 {
 					t.Errorf("%s: the origin saw %d requests", tt.name, n)
+				}
+			}
+			// A value that is not a decimal number, on a stream that ends
+			// with its HEADERS: DATA beyond the 0 net/http reads would race
+			// its reset against the handler's answer.
+			for _, v := range []string{"0, 0", "+0", "none"} {
+				id := g.origin.newCase()
+				wantProblem(t, g.do(t, p, request{Method: http.MethodPost, Target: upH1.path(bOK), Header: withCase(id, [2]string{"content-length", v})}),
+					http.StatusBadRequest, "RZ-RT-017")
+				if n := len(g.origin.requests(id)); n != 0 {
+					t.Errorf("content-length %q: the origin saw %d requests", v, n)
 				}
 			}
 		})

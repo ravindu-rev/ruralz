@@ -20,7 +20,7 @@ Which format gives all of them one schema, identical parsing and no construct th
 - **Bounded input**: nothing that can exhaust memory or change unreviewed values, with parse time and memory linear in the file.
 - **One specification**: YAML 1.2.2 ([source](https://yaml.org/spec/1.2.2/)), checked against the YAML Test Suite ([source](https://github.com/yaml/yaml-test-suite/releases/tag/data-2022-01-17)), with no upstream fix to wait for.
 - **Kubernetes optional**: a CRD-mappable envelope, yet `ruralzd` needs no Kubernetes (P2).
-- **Libraries passing gates G1 to G3 and S2** of [Tech stack and libraries](../engineering/01-tech-stack-and-libraries.md#selection-criteria) on the Go 1.26 floor ([ADR-0001](0001-implementation-language-go.md)).
+- **Libraries passing gates G1 to G3 and S2** of [Tech stack and libraries](../engineering/01-tech-stack-and-libraries.md#selection-criteria) on the Go 1.27 floor ([ADR-0001](0001-implementation-language-go.md)).
 
 ## Considered options
 

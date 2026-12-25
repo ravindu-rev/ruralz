@@ -1,8 +1,6 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build go1.27
-
 package canonical
 
 import (
@@ -21,9 +19,8 @@ import (
 )
 
 // Differential tests against the standard library's RFC 8785
-// implementation, jsontext.Value.Canonicalize. Production code cannot
-// import jsontext under go 1.26.0, so it serves only as this go1.27
-// oracle; a Go 1.26 build skips the file.
+// implementation, jsontext.Value.Canonicalize. Production code never
+// imports jsontext (internal/jsonval).
 
 // oracle canonicalizes data with jsontext.
 func oracle(data []byte) ([]byte, error) {

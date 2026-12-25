@@ -36,12 +36,13 @@
 // request target included; conflicting framing net/http let through (a
 // Transfer-Encoding other than exactly chunked or beside Content-Length,
 // Content-Length field lines that disagree with the request's framing, as
-// the Go 1.26 HTTP/2 server lets them through), an absolute-form target
-// whose scheme is not the listener's, and an HTTP/2 Host naming another
-// host than :authority are 400 RZ-RT-017; a path NormalizePath refuses is
-// 400 RZ-RT-017, and OPTIONS * is 404 RZ-RT-001 (the listener Servers set
-// DisableGeneralOptionsHandler). The Connection field and the end-to-end
-// fields it names are then stripped (httpfield.StripConnectionOptions).
+// the HTTP/2 server lets a value through that is not a decimal number), an
+// absolute-form target whose scheme is not the listener's, and an HTTP/2
+// Host naming another host than :authority are 400 RZ-RT-017; a path
+// NormalizePath refuses is 400 RZ-RT-017, and OPTIONS * is 404 RZ-RT-001
+// (the listener Servers set DisableGeneralOptionsHandler). The Connection
+// field and the end-to-end fields it names are then stripped
+// (httpfield.StripConnectionOptions).
 // The listener's Router fixes the Route inside a ruralz.route.match span:
 // none is 404 RZ-RT-001, a match.when runtime error 500 RZ-RT-006. These
 // pre-routing responses run no Filter Chain, take a 5 s write deadline

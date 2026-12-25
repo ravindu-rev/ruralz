@@ -581,7 +581,7 @@ func TestHandleReservesDecodedMaps(t *testing.T) {
 }
 
 // tinyBlocks replays the allocator's tiny allocator (runtime mallocgcTiny
-// in Go 1.26 and 1.27, without -race) on allocations of sizes: each is
+// in Go 1.27, without -race) on allocations of sizes: each is
 // aligned to 8, 4 or 2 bytes when its size is a multiple of them and
 // placed in the current 16-byte block when it fits there, else in a new
 // block, which becomes the current one when it has more room left. It

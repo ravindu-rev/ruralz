@@ -4,7 +4,7 @@
 version: "2"
 
 run:
-  go: "1.26"
+  go: "1.27"
   build-tags: [integration]
 
 linters:
@@ -180,6 +180,13 @@ linters:
           deny:
             - pkg: go.yaml.in/yaml/v3
               desc: yaml.v3 is only the test-only differential oracle of internal/config/profile (ADR-0003); the profile is the YAML parser and emitter
+        jsonv2:
+          files: ["$all", "!**/internal/jsonval/oracle_test.go", "!**/internal/config/canonical/oracle_test.go"]
+          deny:
+            - pkg: encoding/json/v2
+              desc: strict JSON is read and written by internal/jsonval
+            - pkg: encoding/json/jsontext
+              desc: strict JSON is read and written by internal/jsonval, whose nesting limit and cost budget jsontext has no options for; its tests use jsontext as their oracle
         signing:
           files: ["$all", "!**/internal/signing/**"]
           deny:

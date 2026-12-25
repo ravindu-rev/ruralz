@@ -120,9 +120,9 @@ func TestFieldListSize(t *testing.T) {
 // TestConflictingFraming checks RZ-RT-017 for framing net/http let
 // through: a coding other than exactly chunked, Transfer-Encoding beside
 // Content-Length, and Content-Length field lines that disagree with the
-// length net/http framed the request by, as the Go 1.26 HTTP/2 server
-// lets them through: differing values, a list or a signed value, which it
-// reads as 0, and a length on a stream that ended with its HEADERS.
+// length net/http framed the request by: differing values, a list or a
+// signed value, which the HTTP/2 server reads as 0, and a length on a
+// stream that ended with its HEADERS.
 func TestConflictingFraming(t *testing.T) {
 	tests := map[string]func(*http.Request){
 		"two codings":     func(r *http.Request) { r.TransferEncoding = []string{"gzip", "chunked"} },

@@ -51,7 +51,7 @@ Shipped binaries come only from the release build, with `CGO_ENABLED=0` for ever
 
 ## Unit and property tests
 
-Unit tests are hermetic: time, randomness and the State Store arrive as failure-injecting fakes, and tests run shuffled under the race detector. The race run sets `CGO_ENABLED=1` for test binaries only, with the `netgo,osusergo` build tags; the `unit` job then runs the same tests without `-race` under `CGO_ENABLED=0`, so the shipped configuration is tested. The code stays within the Go 1.26 floor, and JSON golden output MUST be identical on the floor and release toolchains ([Version floor](01-tech-stack-and-libraries.md#version-floor)).
+Unit tests are hermetic: time, randomness and the State Store arrive as failure-injecting fakes, and tests run shuffled under the race detector. The race run sets `CGO_ENABLED=1` for test binaries only, with the `netgo,osusergo` build tags; the `unit` job then runs the same tests without `-race` under `CGO_ENABLED=0`, so the shipped configuration is tested. The code stays within the Go 1.27 floor, and JSON golden output MUST be identical on the floor and release toolchains ([Version floor](01-tech-stack-and-libraries.md#version-floor)).
 
 ### Test conventions
 

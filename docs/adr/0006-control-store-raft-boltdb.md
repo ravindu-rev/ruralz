@@ -126,7 +126,7 @@ sequenceDiagram
 
 ### Embedded hashicorp/raft with raft-boltdb/v2
 
-- Good, because `raft-boltdb` is pure Go, unlike the cgo `raft-mdb` ([source](https://github.com/hashicorp/raft/blob/main/README.md)), and `raft-boltdb/v2` declares `go 1.26.0`, the project floor ([source](https://github.com/hashicorp/raft-boltdb/blob/master/v2/go.mod)).
+- Good, because `raft-boltdb` is pure Go, unlike the cgo `raft-mdb` ([source](https://github.com/hashicorp/raft/blob/main/README.md)), and `raft-boltdb/v2` declares `go 1.26.0`, below the project floor ([source](https://github.com/hashicorp/raft-boltdb/blob/master/v2/go.mod)).
 - Good, because bbolt, go-msgpack/v2, go-hclog, go-metrics and boltdb/bolt are MIT ([source](https://github.com/etcd-io/bbolt/blob/v1.4.1/LICENSE)) ([source](https://github.com/hashicorp/go-msgpack/blob/v2.1.5/LICENSE)) ([source](https://github.com/hashicorp/go-hclog/blob/v1.6.3/LICENSE)) ([source](https://github.com/hashicorp/go-metrics/blob/v0.7.0/LICENSE)) ([source](https://github.com/boltdb/bolt/blob/v1.3.1/LICENSE)).
 - Bad, because raft is MPL-2.0 ([source](https://github.com/hashicorp/raft/blob/v1.8.0/LICENSE)), and go-metrics pulls in the MPL-2.0 go-immutable-radix, which pulls in golang-lru ([source](https://github.com/hashicorp/go-metrics/blob/v0.7.0/metrics.go)) ([source](https://github.com/hashicorp/go-immutable-radix/blob/v1.3.1/iradix.go)).
 

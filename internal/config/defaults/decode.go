@@ -301,11 +301,10 @@ func isStruct(sel *schemaidx.Node) bool {
 // locator finds every value a failed decode could not hold by walking the
 // tree along the Go type, so each decode failure is reported at its field
 // with a message of Ruralz's own, identical in every build
-// (encoding/json's messages differ under GOEXPERIMENT=jsonv2). It walks
-// the whole tree once, reporting each value that does not fit as it meets
-// it, until the diagnostic budget is spent; each list element on a
-// reported path is named once, however many failures lie below it
-// (stack.path).
+// (encoding/json's messages differ between Go releases). It walks the
+// whole tree once, reporting each value that does not fit as it meets it,
+// until the diagnostic budget is spent; each list element on a reported
+// path is named once, however many failures lie below it (stack.path).
 type locator struct {
 	stack stack
 	// w counts the nodes walked and the bytes of the number literals

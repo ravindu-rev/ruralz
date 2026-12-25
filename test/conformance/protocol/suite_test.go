@@ -55,12 +55,9 @@ package protocol
 
 import (
 	"context"
-	"debug/buildinfo"
 	"errors"
 	"fmt"
-	"go/version"
 	"os"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -115,26 +112,6 @@ func needsTestClock(t testing.TB) {
 	if !node.TestClock {
 		t.Skipf("needs the controllable-clock ruralzd build; %s names a build on the real clock", binaries.EnvBinDir)
 	}
-}
-
-// strictHTTP2ContentLength reports whether the Node under test runs the
-// HTTP/2 server of Go 1.27's net/http, which resets the stream of a
-// request whose content-length field lines differ, or that declares
-// content on a stream that ends with its HEADERS; the Go 1.26 floor's
-// server lets both through to the handler, whose framing check answers
-// them (docs/architecture/07-multi-protocol.md "HTTP intermediary
-// behavior"). It reads the Go release from the binary's build
-// information.
-func strictHTTP2ContentLength(t testing.TB) bool {
-	t.Helper()
-	bi, err := buildinfo.ReadFile(node.Ruralzd)
-	if err != nil {
-		t.Fatalf("build information of %s: %v", node.Ruralzd, err)
-	}
-	// A build with experiments reports them after the release, such as
-	// "go1.26.8 X:jsonv2".
-	release, _, _ := strings.Cut(bi.GoVersion, " ")
-	return version.Compare(release, "go1.27") >= 0
 }
 
 // newTopology returns the process harness of t over the Node under test.
