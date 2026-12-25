@@ -120,13 +120,18 @@ func (h *proberHarness) settle(t *testing.T) {
 	h.wake(t, true)
 }
 
-// wake waits until Run blocks again after a poke, and for no probe in
-// flight when quiet is set.
+// wake waits until Run has gone through a round that began after the call,
+// and for no probe in flight when quiet is set. Run may be in a round
+// already, on an older reading of the clock, so it is the second round to
+// end that counts.
 func (h *proberHarness) wake(t *testing.T, quiet bool) {
 	t.Helper()
 	w := h.p.waits.Load()
-	h.p.poke()
-	waitFor(t, "prober idle", func() bool { return h.p.waits.Load() > w && (!quiet || h.p.inUse.Load() == 0) })
+	for n := range uint64(2) {
+		h.p.poke()
+		waitFor(t, "prober idle", func() bool { return h.p.waits.Load() > w+n })
+	}
+	waitFor(t, "no probe in flight", func() bool { return !quiet || h.p.inUse.Load() == 0 })
 }
 
 // advance moves the fake clock in steps, letting Run catch up after each

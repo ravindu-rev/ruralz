@@ -14,7 +14,9 @@ import (
 )
 
 // advanceWhile advances the fake clock by step every millisecond of real
-// time while cond is false.
+// time while cond is false. A step is longer than the timeout of a call, so
+// the clock stands still while one is in flight, however long the machine
+// takes to answer it.
 func (f *fixture) advanceWhile(what string, cond func() bool, step time.Duration) {
 	f.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -22,7 +24,9 @@ func (f *fixture) advanceWhile(what string, cond func() bool, step time.Duration
 		if time.Now().After(deadline) {
 			f.t.Fatalf("timed out waiting for %s", what)
 		}
-		f.clk.Advance(step)
+		if f.gate.Len() == 0 {
+			f.clk.Advance(step)
+		}
 		time.Sleep(time.Millisecond)
 	}
 }
@@ -99,9 +103,8 @@ func TestBreakerClosesAfterPingProbes(t *testing.T) {
 	f.ready()
 	f.openBreaker()
 	f.advanceWhile("the breaker to close", func() bool { return f.d.single.brk.State() == breaker.Closed }, 100*time.Millisecond)
-	if f.logs.count("state store breaker closed") != 1 {
-		t.Fatal("the closing is not logged")
-	}
+	// The breaker logs a change of its state once it made it.
+	waitFor(t, "the closing to be logged", func() bool { return f.logs.count("state store breaker closed") == 1 })
 	if f.d.Status().BreakerNotClosed {
 		t.Fatal("Status still reports the breaker")
 	}

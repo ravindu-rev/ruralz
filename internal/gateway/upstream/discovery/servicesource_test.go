@@ -181,11 +181,19 @@ func (s *service) change() *Set {
 // stale reports discovery_stale on the Upstream gauge.
 func (s *service) stale() bool { return s.degrade[emit.UpDegradedDiscoveryStale].v.Load() == 1 }
 
-// waitStatus waits until the published Status passes check.
+// waitStatus waits until the published Status passes check. A source
+// publishes a Status and then sets its gauges, both under mu, so the
+// Status is read under mu too: the gauges show it when the wait ends.
 func (s *service) waitStatus(what string, check func(Status) bool) Status {
 	s.n.t.Helper()
-	waitFor(s.n.t, what, func() bool { return check(s.Current().Status) })
-	return s.Current().Status
+	var st Status
+	waitFor(s.n.t, what, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		st = s.Current().Status
+		return check(st)
+	})
+	return st
 }
 
 // orders is the Service shop/orders on its port http.

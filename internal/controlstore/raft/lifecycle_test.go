@@ -128,9 +128,8 @@ func TestAuditRetention(t *testing.T) {
 	if got := segments(); got[0].Digest != seg2.Digest() {
 		t.Errorf("kept %v, want the segment no backup holds", got[0].Digest)
 	}
-	if r.store.HasContent(seg1.Digest()) {
-		t.Error("the pruned segment's object was not released")
-	}
+	// The entry that prunes a segment is applied before its object goes.
+	waitFor(t, "the pruned segment's object to be released", func() bool { return !r.store.HasContent(seg1.Digest()) })
 	c.propose(controlstore.Proposal{Ops: []controlstore.Op{controlstore.RecordBackup{Backup: controlstore.BackupRecord{ID: "b2", Index: r.store.machine.Index()}}}})
 	waitFor(t, "the newly held segment to be pruned", func() bool { return len(segments()) == 0 })
 	if n, err := r.store.PruneAudit(ctx); err != nil || n != 0 {

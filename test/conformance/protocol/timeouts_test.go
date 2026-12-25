@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -103,8 +104,22 @@ func TestTimeouts(t *testing.T) {
 	wantNoPins(t, moved)
 }
 
-// wantNoPins checks that no request holds a snapshot of g's Node.
+// wantNoPins checks that no request holds a snapshot of g's Node. A handler
+// gives its pin back only after its client saw the request end, so the last
+// ones get time to; a blocked handler never does.
 func wantNoPins(t *testing.T, g *gateway) {
+	t.Helper()
+	held := heldSnapshots(t, g)
+	for deadline := time.Now().Add(exchangeGuard); len(held) > 0 && time.Now().Before(deadline); held = heldSnapshots(t, g) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, s := range held {
+		t.Errorf("snapshot %s holds %d pins after every deadline expired: a blocked handler was not freed", s.Revision, s.Pins)
+	}
+}
+
+// heldSnapshots returns the snapshots of g's Node that requests hold.
+func heldSnapshots(t *testing.T, g *gateway) []adminapi.SnapshotInfo {
 	t.Helper()
 	snaps := struct {
 		Snapshots []adminapi.SnapshotInfo `json:"snapshots"`
@@ -116,11 +131,7 @@ func wantNoPins(t *testing.T, g *gateway) {
 	if err := json.Unmarshal(resp.Body, &snaps); err != nil {
 		t.Fatalf("/debug/snapshots %q: %v", resp.Body, err)
 	}
-	for _, s := range snaps.Snapshots {
-		if s.Pins != 0 {
-			t.Errorf("snapshot %s holds %d pins after every deadline expired: a blocked handler was not freed", s.Revision, s.Pins)
-		}
-	}
+	return slices.DeleteFunc(snaps.Snapshots, func(s adminapi.SnapshotInfo) bool { return s.Pins == 0 })
 }
 
 // wantExpiry fails t unless took lies within [value, value+expirySlack].

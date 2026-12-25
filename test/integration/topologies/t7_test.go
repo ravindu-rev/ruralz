@@ -223,6 +223,7 @@ func TestT7(t *testing.T) {
 		v.version = "6"
 		next := d.revision(t, payments.env, payments.pushes(t, v))
 		o := d.reaches(t, realTime, payments.cluster, next, canary)
+		r.oneServes(t, realTime, next, payments.node)
 
 		denied := func(args ...string) {
 			t.Helper()
