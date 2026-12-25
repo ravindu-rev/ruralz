@@ -109,7 +109,7 @@ spec:
 	// waits for one approval.
 	passes := func(t *testing.T, v string) (staged, next string) {
 		t.Helper()
-		l := startLoad(t, shop.key, stage, live)
+		l := r.startLoad(t, shop.key, stage, live)
 		commit := repo.pushAs(t, dev, "Release "+v, files(version(v)))
 		staged, next = d.revision(t, staging, commit), d.revision(t, prod, commit)
 		d.reaches(t, brisk, stagingCell, staged, canary)
@@ -229,7 +229,7 @@ spec:
 		}
 		v := version("4")
 		v.upstream = down.Addr()
-		l := startLoad(t, shop.key, stage, live)
+		l := r.startLoad(t, shop.key, stage, live)
 		commit := repo.pushAs(t, dev, "Release 4, whose Upstream fails", files(v))
 		staged, next := d.revision(t, staging, commit), d.revision(t, prod, commit)
 		o := d.reaches(t, brisk, stagingCell, staged, rolledBack)

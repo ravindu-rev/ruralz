@@ -377,15 +377,11 @@ func (r *rig) bootsDetached(t *testing.T, digest string, n *topology.Node) {
 		t.Fatal(err)
 	}
 	const wait = 5 * time.Second
-	if err := r.Advance(t.Context(), wait-time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
+	r.leaps(t, wait-time.Millisecond)
 	if doc, status, err := n.Readyz(t.Context()); err == nil {
 		t.Errorf("%s answers %d %+v before it waited %s for a delivery", n.Name(), status, doc, wait)
 	}
-	if err := r.Advance(t.Context(), time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
+	r.leaps(t, time.Millisecond)
 	r.serves(t, held, digest, n)
 }
 

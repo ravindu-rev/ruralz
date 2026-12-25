@@ -33,12 +33,13 @@ const (
 	siteTag        = "site"
 )
 
-// How long a Node that follows a tag waits before it polls again at most:
-// half as long again as its interval, and ten intervals after failed polls.
+// How a Node that follows a tag polls it: its interval, and its longest wait,
+// which is half as long again unless a poll failed.
 const (
 	pollInterval = time.Minute // the default
 	nextPoll     = pollInterval * 3 / 2
-	retriedPoll  = pollInterval * 10
+	often        = "RURALZ_OCI_POLL_INTERVAL=10s" // the shortest
+	nextOften    = 15 * time.Second
 )
 
 // TestT6Mirror is an edge site that pulls its Revisions from a mirror
@@ -97,12 +98,11 @@ func TestT6Mirror(t *testing.T) {
 		mirror.Mirror(origin.Server, pluginRepository)
 		first = ci.push(t, edge, siteTag, v)
 		copies()
-		r.skips(t, retriedPoll)
-		r.serves(t, realTime, first.revision, steady)
+		r.serves(t, fast, first.revision, steady)
 	})
 
 	step(t, "by tag and by digest", func(t *testing.T) {
-		eager = node(t, "edge-2", tagged, "RURALZ_OCI_POLL_INTERVAL=10s")
+		eager = node(t, "edge-2", tagged, often)
 		pinned = node(t, "edge-3", digested(first))
 		nodes, followers = []*topology.Node{steady, eager, pinned}, []*topology.Node{steady, eager}
 		r.serves(t, realTime, first.revision, nodes...)
@@ -124,13 +124,12 @@ func TestT6Mirror(t *testing.T) {
 	})
 
 	step(t, "a push reaches the Nodes that follow the tag", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		second = ci.push(t, edge, siteTag, shop("2"))
 		copies()
-		r.skips(t, 15*time.Second)
+		r.skips(t, nextOften) // which leaves a pull half of its thirty seconds
 		r.serves(t, realTime, second.revision, eager)
-		r.skips(t, nextPoll)
-		r.serves(t, realTime, second.revision, steady)
+		r.serves(t, fast, second.revision, steady)
 		r.serves(t, realTime, first.revision, pinned)
 		l.stop(t)
 		r.answers(t, key, "2", followers...)
@@ -139,7 +138,15 @@ func TestT6Mirror(t *testing.T) {
 	})
 
 	step(t, "the mirror goes away", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
+		complaints := func(n *topology.Node) int {
+			stdout, _ := n.Process().Output()
+			return strings.Count(string(stdout), "configuration source cannot be read; the active Revision keeps serving")
+		}
+		had := map[*topology.Node]int{}
+		for _, n := range followers {
+			had[n] = complaints(n)
+		}
 		goes(t, true, mirror.front)
 		before := mirror.front.Stats().Accepted
 		for range 10 {
@@ -152,8 +159,7 @@ func TestT6Mirror(t *testing.T) {
 		}
 		r.degrades(t, realTime, nil, nodes...)
 		for _, n := range followers {
-			stdout, _ := n.Process().Output()
-			if got := strings.Count(string(stdout), "configuration source cannot be read; the active Revision keeps serving"); got != 1 {
+			if got := complaints(n) - had[n]; got != 1 {
 				t.Errorf("%s says %d times that it cannot read its source, want once", n.Name(), got)
 			}
 		}
@@ -180,20 +186,19 @@ func TestT6Mirror(t *testing.T) {
 	})
 
 	step(t, "the mirror comes back", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		copies()
 		goes(t, false, mirror.front)
-		r.skips(t, retriedPoll)
-		r.serves(t, realTime, third.revision, followers...)
+		r.serves(t, fast, third.revision, followers...)
+		r.degrades(t, fast, nil, nodes...) // each has read its source again
 		r.serves(t, realTime, first.revision, pinned)
-		r.degrades(t, realTime, nil, nodes...)
 		l.stop(t)
 		r.answers(t, key, "3", followers...)
 		r.answers(t, key, "1", pinned)
 	})
 
 	step(t, "what the mirror must not have them run", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		// Each case has the tag name another manifest at the site.
 		for _, c := range []struct {
 			name, code string
@@ -223,16 +228,16 @@ func TestT6Mirror(t *testing.T) {
 					before[n] = r.rejected(t, n, c.code)
 				}
 				c.tag(t)
-				r.skips(t, nextPoll)
 				for _, n := range followers {
-					r.until(t, realTime, n.Name()+" refuses it with "+c.code, func() error {
+					r.until(t, fast, n.Name()+" refuses it with "+c.code, func() error {
 						if got := r.rejected(t, n, c.code); got != before[n]+1 {
 							return fmt.Errorf("it refused %v with that code, before %v", got, before[n])
 						}
 						return nil
 					})
 				}
-				// It pulls a manifest that it refused once.
+				// It pulls a manifest that it refused once, however often it
+				// polls.
 				for range 3 {
 					r.skips(t, nextPoll)
 					r.serves(t, realTime, third.revision, followers...)
@@ -265,14 +270,13 @@ func TestT6Mirror(t *testing.T) {
 	})
 
 	step(t, "a rollback is a push", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		again := ci.push(t, edge, siteTag, shop("2"))
 		if again.revision != second.revision || again.manifest == second.manifest {
 			t.Errorf("the same Bundle was pushed as %+v and as %+v, want one Revision in two manifests", second, again)
 		}
 		copies()
-		r.skips(t, nextPoll)
-		r.serves(t, realTime, second.revision, followers...)
+		r.serves(t, fast, second.revision, followers...)
 		r.degrades(t, realTime, nil, nodes...)
 		l.stop(t)
 		r.answers(t, key, "2", followers...)
@@ -405,7 +409,7 @@ func TestT6Detached(t *testing.T) {
 	})
 
 	step(t, "an uplink goes away during a Rollout", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		second = leaves(t, "2").Digest
 
 		// The Rollout holds however long the site is away, and goes on by
@@ -419,7 +423,7 @@ func TestT6Detached(t *testing.T) {
 	})
 
 	step(t, "an operator goes on while the site is away", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		o := leaves(t, "3")
 		third = o.Digest
 
@@ -449,7 +453,7 @@ func TestT6Detached(t *testing.T) {
 	})
 
 	step(t, "the uplinks go away", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		goes(t, true, large.uplink, small.uplink)
 		r.degradedFor(t, fast, []string{detached, revocationGap}, nodes...)
 
@@ -499,7 +503,7 @@ func TestT6Detached(t *testing.T) {
 	})
 
 	step(t, "the uplinks come back", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		before := map[*topology.Node]string{}
 		for _, n := range nodes {
 			before[n] = nodeID(t, n)

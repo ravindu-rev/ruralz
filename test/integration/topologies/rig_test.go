@@ -45,6 +45,9 @@ const clockTick = 50 * time.Millisecond
 type rig struct {
 	*topology.Topology
 	pace *pacer
+	// sends is held for reading by each request of a load, and for writing
+	// while the clock leaps.
+	sends sync.RWMutex
 	// nodes are the Nodes added so far.
 	nodes []*topology.Node
 }
@@ -158,29 +161,29 @@ func (r *rig) until(t *testing.T, factor time.Duration, what string, check func(
 	}
 }
 
-// skips moves the clock on by d, a minute at a time, each of which leaves the
-// requests under way the real time they take: none meets a timeout of the
-// Bundle.
+// skips moves the clock on by d, a minute at a time, so that timers which
+// follow from one another pass. What has a limit on the clock and has to
+// succeed meanwhile, such as a pull, needs a clock that runs instead (until).
 func (r *rig) skips(t *testing.T, d time.Duration) {
 	t.Helper()
 	defer r.pace.at(held)()
 	tick := time.NewTicker(clockTick)
 	defer tick.Stop()
 	for ; d > 0; d -= time.Minute {
-		if err := r.Advance(t.Context(), min(d, time.Minute)); err != nil {
-			t.Fatal(err)
-		}
+		r.leaps(t, min(d, time.Minute))
 		if d > time.Minute {
 			<-tick.C
 		}
 	}
 }
 
-// leaps moves the clock on by d at once, for a time so long that nothing
-// under way lives through it.
+// leaps moves the clock on by d at once. No request of a load is under way
+// then, for the leap would spend the time that its timeouts leave it.
 func (r *rig) leaps(t *testing.T, d time.Duration) {
 	t.Helper()
 	defer r.pace.at(held)()
+	r.sends.Lock()
+	defer r.sends.Unlock()
 	if err := r.Advance(t.Context(), d); err != nil {
 		t.Fatal(err)
 	}

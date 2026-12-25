@@ -152,7 +152,7 @@ func TestT3(t *testing.T) {
 	})
 
 	step(t, "a commit rolls out", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		commit := repo.push(t, "Release 2", map[string]string{"bundle/ruralz.yaml": release("2").bundle()})
 		next := d.revision(t, prod, commit)
 		o := d.reaches(t, brisk, euWest, next, canary)
@@ -195,7 +195,7 @@ func TestT3(t *testing.T) {
 	})
 
 	step(t, "the leader dies during a Rollout", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		commit := repo.push(t, "Release 3", map[string]string{"bundle/ruralz.yaml": release("3").bundle()})
 		next := d.revision(t, prod, commit)
 		d.reaches(t, brisk, euWest, next, canary)
@@ -215,7 +215,7 @@ func TestT3(t *testing.T) {
 	})
 
 	step(t, "ruralz rollout rollback", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		commit := repo.push(t, "Release 4", map[string]string{"bundle/ruralz.yaml": release("4").bundle()})
 		next := d.revision(t, prod, commit)
 		o := d.reaches(t, brisk, euWest, next, canary)
@@ -245,7 +245,7 @@ func TestT3(t *testing.T) {
 	})
 
 	step(t, "an outage of Ruralz Control", func(t *testing.T) {
-		l := startLoad(t, key, nodes...)
+		l := r.startLoad(t, key, nodes...)
 		token := d.nodeToken(t, euWest) // for a Node that is about to be added
 		for _, c := range d.replicas {
 			ends(t, func() (int, error) { return c.Stop(t.Context()) })

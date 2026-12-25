@@ -190,7 +190,7 @@ func TestT10(t *testing.T) {
 		d.publishes(t, 2, nodes...)
 	})
 
-	l := startLoad(t, key, nodes...)
+	l := r.startLoad(t, key, nodes...)
 
 	step(t, "the customer restores the backup", func(t *testing.T) {
 		r.catchesUp(t)
