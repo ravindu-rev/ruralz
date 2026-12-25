@@ -14,6 +14,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
 // The states of a Rollout.
@@ -133,8 +135,8 @@ func (d *deployment) promotes(t *testing.T, env, digest, state string) promotion
 }
 
 // publishes waits until Ruralz Control publishes a Node count of n for the
-// Cluster euWest, and every Node had a heartbeat answered with it.
-func (d *deployment) publishes(t *testing.T, n int) {
+// Cluster euWest, and every Node of nodes holds it.
+func (d *deployment) publishes(t *testing.T, n int, nodes ...*topology.Node) {
 	t.Helper()
 	d.r.until(t, fast, fmt.Sprintf("the Node count of %s is %d", euWest, n), func() error {
 		var c struct {
@@ -151,11 +153,17 @@ func (d *deployment) publishes(t *testing.T, n int) {
 		}
 		return nil
 	})
-	d.r.passes(t, 2*heartbeat)
+	// A Node takes it from the answer to its next heartbeat.
+	for _, node := range nodes {
+		d.r.until(t, fast, fmt.Sprintf("%s holds the Node count %d", node.Name(), n), func() error {
+			got, err := nodeCount(node)
+			if err == nil && got != n {
+				err = fmt.Errorf("it holds %d", got)
+			}
+			return err
+		})
+	}
 }
-
-// heartbeat is the time between two heartbeats of a Node.
-const heartbeat = 15 * time.Second
 
 // built is one build of an Environment.
 type built struct {

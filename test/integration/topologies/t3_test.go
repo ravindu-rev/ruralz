@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
+	"github.com/ravindu-rev/ruralz/internal/testkit/faultproxy"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
@@ -54,10 +55,23 @@ func TestT3(t *testing.T) {
 		operator *person
 		first    string // the first Revision
 		served   string // the Revision the Cluster runs
+		control  string // the one address that these Nodes dial
 	)
-	// Every Node dials one address: an L4 balancer over the replicas.
-	control := net.JoinHostPort(cell.Addr(), strconv.Itoa(topology.PortStream))
-	newNode := func(t *testing.T, token string) *topology.Node {
+	// balancer starts an L4 balancer over the replicas, and returns it with the
+	// address at which a Node dials it.
+	balancer := func(t *testing.T, port int) (*faultproxy.Proxy, string) {
+		t.Helper()
+		addrs := make([]string, 0, len(d.replicas))
+		for _, c := range d.replicas {
+			addrs = append(addrs, c.StreamAddr())
+		}
+		b, err := cell.StartBalancer(port, addrs[0], addrs[1:]...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, net.JoinHostPort(cell.Addr(), strconv.Itoa(port))
+	}
+	newNode := func(t *testing.T, control, token string) *topology.Node {
 		t.Helper()
 		return d.node(t, place{
 			cluster: euWest, net: cell, store: "cell", control: control, token: token,
@@ -76,13 +90,7 @@ func TestT3(t *testing.T) {
 			d.join(t)
 			d.join(t)
 			d.voters(t, 3)
-			addrs := make([]string, 0, len(d.replicas))
-			for _, c := range d.replicas {
-				addrs = append(addrs, c.StreamAddr())
-			}
-			if _, err := cell.StartBalancer(topology.PortStream, addrs[0], addrs[1:]...); err != nil {
-				t.Fatal(err)
-			}
+			_, control = balancer(t, topology.PortStream)
 		})
 		step(t, "5 Environments and Clusters", func(t *testing.T) {
 			v := release("1")
@@ -96,7 +104,7 @@ func TestT3(t *testing.T) {
 		})
 		step(t, "6 and 7 Enrollment token and Node start", func(t *testing.T) {
 			for range 3 {
-				nodes = append(nodes, newNode(t, ""))
+				nodes = append(nodes, newNode(t, control, ""))
 			}
 		})
 		step(t, "8 first delivery", func(t *testing.T) {
@@ -224,7 +232,7 @@ func TestT3(t *testing.T) {
 
 	step(t, "the Node count", func(t *testing.T) {
 		// It counts a Node that stayed connected for ten minutes.
-		d.publishes(t, 3)
+		d.publishes(t, 3, nodes...)
 		r.degrades(t, realTime, nil, nodes...)
 		// Three Nodes admit up to twice the limit between them while they
 		// cannot ask the State Store.
@@ -268,12 +276,15 @@ func TestT3(t *testing.T) {
 		l.over(t, nodes...)
 
 		// A new Node, in the place of one whose machine goes, has nothing
-		// to boot: it stays not ready.
+		// to boot: it stays not ready. It dials a balancer of its own, which
+		// lets no one through yet.
 		gone := nodes[2]
 		nodes = nodes[:2]
 		l.over(t, nodes...)
 		ends(t, func() (int, error) { return gone.Stop(t.Context()) })
-		added := newNode(t, token)
+		path, addr := balancer(t, topology.PortStream+10000)
+		goes(t, true, path)
+		added := newNode(t, addr, token)
 		notReady := func() error { return unconfigured(t, added) }
 		r.until(t, realTime, added.Name()+" says that it has no Revision", notReady)
 		r.stays(t, 2*time.Minute, added.Name()+" has no Revision", notReady)
@@ -305,9 +316,12 @@ func TestT3(t *testing.T) {
 		d.voters(t, 3)
 		d.security.runs(t, "node", "revoke", nodeID(t, gone)) // or a Rollout waits for it
 		// The count drops to the two that stayed once the replicas have been
-		// back for five minutes, and stays there until the new Node has been
-		// connected for ten.
-		d.publishes(t, 2)
+		// back for five minutes, which start over with each report that comes
+		// late on a busy machine. The new Node would count ten minutes after it
+		// connected, and so could hide the drop: it connects afterwards.
+		d.publishes(t, 2, nodes...)
+		goes(t, false, path)
+		r.attached(t, brisk, added)
 		nodes = append(nodes, added)
 		next := d.revision(t, prod, commit)
 		d.reaches(t, fast, euWest, next, complete)
@@ -327,7 +341,7 @@ func TestT3(t *testing.T) {
 		r.degrades(t, brisk, []string{memoryMultiNode}, nodes...)
 		// Every Node counts for itself, up to the ceiling that the three
 		// Nodes, all counted by now, leave it.
-		d.publishes(t, 3)
+		d.publishes(t, 3, nodes...)
 		r.atMinute(t, func() {
 			for _, n := range nodes {
 				if got, want := r.admits(t, n, burstPath, key, 2*sharedLimit), 2*sharedLimit/3; got != want {

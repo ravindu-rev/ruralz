@@ -187,7 +187,7 @@ func TestT10(t *testing.T) {
 		r.serves(t, realTime, second, nodes...)
 		d.revokes(t, lost, "a till was stolen", euWest)
 		r.revoked(t, lost, nodes...)
-		d.publishes(t, 2)
+		d.publishes(t, 2, nodes...)
 	})
 
 	l := startLoad(t, key, nodes...)
