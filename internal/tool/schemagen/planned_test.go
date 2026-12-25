@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -274,12 +276,28 @@ func parseTemp(t *testing.T, src string) sourceInfo {
 	return info
 }
 
-// TestReadRelease checks that schemagen reads the release milestone from
-// the ReleaseMilestone string constant of internal/config/registry.
-func TestReadRelease(t *testing.T) {
+// servedRelease returns the number of the milestone the release serves, as
+// schemagen reads it from the registry.
+func servedRelease(t *testing.T) int {
+	t.Helper()
 	n, err := readRelease(registryDir)
-	if err != nil || n != 1 {
-		t.Errorf("readRelease(registry) = %d, %v; want 1", n, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestReadRelease checks that schemagen reads the release milestone from
+// the ReleaseMilestone string constant of internal/config/registry, the
+// one the registry itself serves.
+func TestReadRelease(t *testing.T) {
+	if n := servedRelease(t); "M"+strconv.Itoa(n) != registry.ReleaseMilestone {
+		t.Errorf("readRelease(registry) = %d, want the number of %s", n, registry.ReleaseMilestone)
+	}
+	for release, want := range map[string]int{"M1": 1, "M4": 4} {
+		if n, err := readRelease(releaseDir(t, release)); err != nil || n != want {
+			t.Errorf("readRelease of %s = %d, %v; want %d", release, n, err, want)
+		}
 	}
 	cases := []struct {
 		name, src, want string
@@ -303,11 +321,7 @@ func TestReadRelease(t *testing.T) {
 // TestCommittedPlannedIsCurrent fails when the committed served-feature
 // table differs from what the markers generate; run `make generate`.
 func TestCommittedPlannedIsCurrent(t *testing.T) {
-	release, err := readRelease(registryDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := plannedTable(realInput(t), release)
+	rows, err := plannedTable(realInput(t), servedRelease(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,15 +334,16 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 	}
 }
 
-// TestM1Planned pins the served-feature table of M1 to the RZ-CFG-040 row
-// of docs/architecture/02-configuration-model.md "Error codes": the kinds
+// TestReleasePlanned pins the served-feature table of the release to the
+// RZ-CFG-040 row of docs/architecture/02-configuration-model.md "Error
+// codes": the kinds
 // AIProvider and AIModel; an Upstream protocol other than http and
 // messaging; a listener's http3; a Route's match.grpc, match.graphql and
 // match.topic.
 // Policy types take theirs from the Policy type registry, so none is a
 // row.
-func TestM1Planned(t *testing.T) {
-	rows, err := plannedTable(realInput(t), 1)
+func TestReleasePlanned(t *testing.T) {
+	rows, err := plannedTable(realInput(t), servedRelease(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +364,7 @@ func TestM1Planned(t *testing.T) {
 		{kind: "Upstream", path: "spec.protocol", value: "websocket", milestone: "M3"},
 	}
 	if !slices.Equal(rows, want) {
-		t.Errorf("M1 served-feature table =\n%+v\nwant\n%+v", rows, want)
+		t.Errorf("served-feature table =\n%+v\nwant\n%+v", rows, want)
 	}
 	for _, r := range rows {
 		if r.value == "http" || r.path == "spec.discovery.type" {
@@ -376,7 +391,7 @@ func TestPlannedPathsResolve(t *testing.T) {
 	for f := range idx.FieldsSeq() {
 		fields[key{f.Kind, f.Path}] = f.Node
 	}
-	rows, err := plannedTable(realInput(t), 1)
+	rows, err := plannedTable(realInput(t), servedRelease(t))
 	if err != nil {
 		t.Fatal(err)
 	}

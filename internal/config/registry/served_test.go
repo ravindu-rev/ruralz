@@ -15,8 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// hubIndex returns the schema index of the served apiVersion, the hub of
-// M1.
+// hubIndex returns the schema index of the served apiVersion, the hub's.
 func hubIndex(t *testing.T) *schemaidx.Index {
 	t.Helper()
 	set, err := schemaidx.Embedded()
@@ -58,11 +57,12 @@ func checkDoc(t *testing.T, r *Registry, file, src string) []string {
 	return out
 }
 
-// TestCheckFeaturesM1 checks the serve check of M1 against the RZ-CFG-040
-// row of docs/architecture/02-configuration-model.md "Error codes": each
+// TestCheckFeatures checks the serve check of the release against the
+// RZ-CFG-040 row of docs/architecture/02-configuration-model.md "Error
+// codes": each
 // unserved kind, field and enum value a resource holds is one finding at
 // its source location, served values and absent fields none.
-func TestCheckFeaturesM1(t *testing.T) {
+func TestCheckFeatures(t *testing.T) {
 	reg := New()
 	cases := []struct {
 		name, src string

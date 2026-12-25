@@ -150,8 +150,8 @@ type Entry struct {
 	// Served is true when this release runs the type; a Revision using an
 	// unserved type fails validation with RZ-CFG-040.
 	Served bool
-	// Planned is the milestone of the type's "Planned (Mn)" tag: "M1",
-	// "M2" or "M3".
+	// Planned is the milestone that delivers the type: "M1", "M2" or "M3".
+	// The pack's Planned cell names it until that milestone exits.
 	Planned string
 	// NewConfig returns a new zero typed config into which spec.config
 	// decodes: a pointer such as *v1alpha1.RateLimitConfig, named by the
@@ -262,9 +262,8 @@ func newConfig[T any]() func() any { return func() any { return new(T) } }
 
 // table builds foundation pack section 10 row by row. Rows that list
 // several types are expanded in their listed order. Served is true exactly
-// for the types this release builds: those of M1 and auth.jwt-sign,
-// authz.opa, authz.cedar, authz.geoip and auth.upstream-sigv4, of the
-// milestone in progress; plugin and ai.* are RZ-CFG-040.
+// for the types this release builds, those of M1 and M2; ai.* is
+// RZ-CFG-040.
 func table() []Entry {
 	const (
 		closed = v1alpha1.FailureModeClosed

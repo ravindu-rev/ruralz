@@ -48,8 +48,8 @@ const (
 	// layout and merge" (configuration model "Complete annotated example
 	// Bundle").
 	shopBundle = "shop-bundle"
-	// shopRestBundle is the part of it an M1 Node serves (configuration
-	// model "REST example Bundle").
+	// shopRestBundle is the part of it a Node serves without Kubernetes or
+	// a Plugin (configuration model "REST example Bundle").
 	shopRestBundle = "shop-rest-bundle"
 )
 
@@ -816,11 +816,12 @@ func TestShopBundleIgnoreFile(t *testing.T) {
 	}
 }
 
-// secretProblems lists the secretRef uses of a Revision a Node cannot
-// resolve in M1 (configuration model "secretRef"), each as "<Kind>/<name>
-// <path>: <reason>": a provider other than env and file (Planned (M2)), an
-// env name other than RURALZ_STATE_STORE_URL and RURALZ_SECRET_*, or a file
-// name outside the default RURALZ_SECRET_ROOT, /etc/ruralz.
+// secretProblems lists the secretRef uses of a Revision outside the limits
+// the REST example Bundle keeps (configuration model "REST example Bundle"
+// and "secretRef"), each as "<Kind>/<name> <path>: <reason>": a provider
+// other than env and file, an env name other than RURALZ_STATE_STORE_URL
+// and RURALZ_SECRET_*, or a file name outside the default
+// RURALZ_SECRET_ROOT, /etc/ruralz.
 func secretProblems(res *pipeline.Result) []string {
 	var out []string
 	for _, u := range res.Validated.Secrets {
@@ -835,19 +836,19 @@ func secretProblems(res *pipeline.Result) []string {
 				out = append(out, fmt.Sprintf("%s: file %s is outside /etc/ruralz", at, ref.Name))
 			}
 		default:
-			out = append(out, fmt.Sprintf("%s: provider %s is Planned (M2)", at, ref.Provider))
+			out = append(out, fmt.Sprintf("%s: provider %s is neither env nor file", at, ref.Provider))
 		}
 	}
 	slices.Sort(out)
 	return out
 }
 
-// TestExampleBundlesServedInM1 checks that an M1 Node serves the REST
-// example Bundle in every render: the Node's serve check (compile.Serve)
-// refuses nothing, and every secretRef is one a Node resolves in M1
-// (secretProblems). Both find every later-milestone feature and secretRef
-// of the shop-bundle, so the check is not vacuous.
-func TestExampleBundlesServedInM1(t *testing.T) {
+// TestExampleBundlesServed checks that a Node serves the REST example
+// Bundle in every render: the Node's serve check (compile.Serve) refuses
+// nothing, and every secretRef keeps the Bundle's limits (secretProblems).
+// Both find every later-milestone feature and every kubernetes secretRef of
+// the shop-bundle, so the check is not vacuous.
+func TestExampleBundlesServed(t *testing.T) {
 	s := mustSuite(t)
 	renders := exampleRenders(t, s, shopRestBundle)
 	for _, r := range sortedKeys(renders) {
@@ -857,10 +858,10 @@ func TestExampleBundlesServedInM1(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(ds) > 0 {
-			t.Errorf("%s, render %s: an M1 Node refuses\n%s", shopRestBundle, r, texts(ds))
+			t.Errorf("%s, render %s: a Node refuses\n%s", shopRestBundle, r, texts(ds))
 		}
 		if ps := secretProblems(res); len(ps) > 0 {
-			t.Errorf("%s, render %s: an M1 Node cannot resolve\n%s", shopRestBundle, r, strings.Join(ps, "\n"))
+			t.Errorf("%s, render %s: secretRefs outside the Bundle's limits\n%s", shopRestBundle, r, strings.Join(ps, "\n"))
 		}
 	}
 	shop := exampleRenders(t, s, shopBundle)[noEnv]
@@ -883,9 +884,9 @@ func TestExampleBundlesServedInM1(t *testing.T) {
 		t.Errorf("the serve check of the shop-bundle =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantServe, "\n"))
 	}
 	wantSecrets := []string{
-		"AIProvider/anthropic-prod spec.credentials.apiKey: provider kubernetes is Planned (M2)",
-		"AIProvider/openai-prod spec.credentials.apiKey: provider kubernetes is Planned (M2)",
-		"Policy/upstream-oauth spec.config.clientSecret: provider kubernetes is Planned (M2)",
+		"AIProvider/anthropic-prod spec.credentials.apiKey: provider kubernetes is neither env nor file",
+		"AIProvider/openai-prod spec.credentials.apiKey: provider kubernetes is neither env nor file",
+		"Policy/upstream-oauth spec.config.clientSecret: provider kubernetes is neither env nor file",
 	}
 	if got := secretProblems(shop); !slices.Equal(got, wantSecrets) {
 		t.Errorf("secretProblems(shop-bundle) =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantSecrets, "\n"))
