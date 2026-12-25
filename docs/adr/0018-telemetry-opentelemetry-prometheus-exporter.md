@@ -19,7 +19,7 @@ Which APIs do packages call, which exporter serves `/metrics` on 9901 and 9902 w
 - **One name set**: OTLP and `/metrics` MUST show identical metric names.
 - **Aggregate once**: Ruralz-owned aggregates, kept by name across Hot Reloads, feed both exports, and Ruralz decides when a series ends.
 - **Stable call sites**: packages call stable APIs only; library churn stays inside `internal/telemetry`.
-- **Gates G1 to G3, S2 and S7**: pure Go, compatible license, Go 1.26 floor, libraries wrapped in `internal/` ([Selection criteria](../engineering/01-tech-stack-and-libraries.md#selection-criteria)).
+- **Gates G1 to G3, S2 and S7**: pure Go, compatible license, Go 1.27 floor, libraries wrapped in `internal/` ([Selection criteria](../engineering/01-tech-stack-and-libraries.md#selection-criteria)).
 
 ## Considered options
 

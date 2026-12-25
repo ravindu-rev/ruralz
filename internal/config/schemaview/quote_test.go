@@ -107,15 +107,11 @@ func TestQuoteBoundedAlloc(t *testing.T) {
 func TestLongTextAlloc(t *testing.T) {
 	big := strings.Repeat("a", 4<<20)
 	quoted := strings.Repeat("a ", 2<<20)
-	// Each budget holds with a margin in the three configurations CI
-	// runs: Go 1.27.1 (1.00, 3.01, 2.01 and 2.01 bytes per byte measured),
-	// Go 1.27.1 with -race (1.00, 5.01, 2.51 and 2.51) and the Go 1.26.8
-	// floor with GOEXPERIMENT=jsonv2 (1.00, 6.01, 2.01 and 2.01); the
-	// floor with -race, which CI does not run, measured 1.00, 11.02, 2.51
-	// and 2.51. A JSON-quoted segment allocates most: diag.Path.String
-	// quotes it with a json.Encoder whose buffer grows from empty, which
-	// the Go 1.26 jsonv2 encoder does at twice the cost, so a budget of 6
-	// fails on the floor.
+	// Each budget holds with a margin in both configurations CI runs:
+	// Go 1.27.1 (1.00, 3.01, 2.01 and 2.01 bytes per byte measured) and
+	// Go 1.27.1 with -race (1.00, 5.01, 2.51 and 2.51). A JSON-quoted
+	// segment allocates most: diag.Path.String quotes it with a
+	// json.Encoder whose buffer grows from empty.
 	for _, tc := range []struct {
 		name, src string
 		// budget is the bytes allocated per document byte.

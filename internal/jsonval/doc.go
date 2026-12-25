@@ -5,11 +5,14 @@
 // mutable value tree, a deterministic encoder, the RFC 8785 number form and
 // the JSON media-type test.
 //
-// Production code cannot use encoding/json/jsontext while go.mod declares
-// go 1.26.0, so every strict JSON reader in Ruralz goes through this
-// package: the configuration JSON front end, canonical decode, transforms,
+// Every strict JSON reader in Ruralz goes through this package: the
+// configuration JSON front end, canonical decode, transforms,
 // validation.json-schema instance decode, JWT claims and the composition
-// merge. jsontext appears only in the go1.27 test oracle of this package.
+// merge. The standard library's encoding/json/jsontext has no options for a
+// nesting limit or a cost budget, so it serves only as a test oracle, here
+// and in internal/config/canonical
+// (docs/engineering/02-repository-layout-and-conventions.md "Banned
+// imports").
 //
 // # Scanner
 //

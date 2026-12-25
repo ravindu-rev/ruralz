@@ -18,7 +18,7 @@ type conformanceCase struct {
 }
 
 // conformanceCases returns the conformance corpus shared by the unit tests,
-// the fuzz seeds and the go1.27 jsontext oracle.
+// the fuzz seeds and the jsontext oracle.
 func conformanceCases() []conformanceCase {
 	return append([]conformanceCase{
 		{"y_array_arraysWithSpaces", "[[]   ]", true, ""},

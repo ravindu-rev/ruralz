@@ -244,9 +244,9 @@ func scanBody(t testing.TB, s *Schema, body string) (any, *bodyScan) {
 //     first evaluations of each pass, at those spread over the rest of
 //     it, at its end and at its matches, with the largest copy the
 //     pass made between two of them replayed on top. A sampled heap in
-//     use, garbage included, reaches 1.64 of the charge under load on
-//     the Go 1.26 floor (the unevaluated indexes under branches),
-//     while the live heap stays within 0.38 of it.
+//     use, garbage included, reaches 1.64 of the charge under load (the
+//     unevaluated indexes under branches), while the live heap stays
+//     within 0.38 of it.
 //   - The live heap at the peak of each pass is at least the tree the
 //     pass ends with, but for treeApart, so that the measurement reaches
 //     it (a schema's extension keywords run after its applicators

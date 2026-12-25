@@ -41,8 +41,7 @@ const readBudget = 16
 // above it. A mapping that renders a large key-aware element once per
 // diagnostic allocates its size per error: thousands of bytes per byte of
 // these documents. TestLargePathElements measured 176 to 275 bytes per
-// byte on Go 1.27.1 with and without -race, and 195 to 298 on the Go
-// 1.26.8 floor with GOEXPERIMENT=jsonv2, with and without -race.
+// byte on Go 1.27.1 with and without -race.
 const allocBudget = 1024
 
 // largeKey is the size of the keyed-entry key in the hostile cases.

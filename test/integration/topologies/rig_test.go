@@ -158,18 +158,6 @@ func (r *rig) until(t *testing.T, factor time.Duration, what string, check func(
 	}
 }
 
-// passes lets time pass on the clock.
-func (r *rig) passes(t *testing.T, d time.Duration) {
-	t.Helper()
-	start := r.Now()
-	r.until(t, fast, d.String()+" have passed", func() error {
-		if passed := r.Now().Sub(start); passed < d {
-			return fmt.Errorf("%s did", passed)
-		}
-		return nil
-	})
-}
-
 // skips moves the clock on by d, a minute at a time, each of which leaves the
 // requests under way the real time they take: none meets a timeout of the
 // Bundle.

@@ -136,7 +136,7 @@ func listedItems(n int64) int64 {
 // The hash table of a decoded object (a map[string]any, Go's swiss
 // tables), which internal/jsonval charges as its 48-byte header and, per
 // member, the 32 bytes of the name's and the value's headers in its slot
-// (mapObject). Measured on Go 1.26 and 1.27 (linux/amd64): within 1% of
+// (mapObject). Measured on Go 1.27 (linux/amd64): within 1% of
 // mapBytes for every member count to 3,000 and at powers of two to
 // 200,000.
 const (
@@ -181,7 +181,7 @@ func mapExtra(n int64) int64 {
 	return max(0, table-mapChargedBytes*n)
 }
 
-// sizeClasses returns the allocation size classes of Go 1.26 and 1.27 from
+// sizeClasses returns the allocation size classes of Go 1.27 from
 // 16 bytes to 32 KiB (internal/runtime/gc/sizeclasses.go); past them an
 // allocation is rounded up to whole 8 KiB pages.
 func sizeClasses() [66]uint16 {
@@ -209,7 +209,7 @@ const tinyBlockBytes, tinyBlockFill = 16, 8
 // conversion of one byte to a string returns a static string (runtime
 // slicebytetostring). From 2 to 15 bytes, the allocator places them in
 // shared 16-byte blocks (its tiny allocator, runtime mallocgcTiny in Go
-// 1.26 and 1.27), aligned, starting a new block whenever the next does not
+// 1.27), aligned, starting a new block whenever the next does not
 // fit in the current one and keeping whichever block has more room left.
 // A block it leaves therefore holds at least tinyBlockFill bytes of them
 // (TestTinyBlocks), and every string at most its own block or
@@ -251,8 +251,7 @@ func copyBytes(n int64) int64 {
 }
 
 // mallocHeaderBytes is the header the allocator puts in front of an
-// object holding pointers past 512 bytes (runtime mallocgc in Go 1.26 and
-// 1.27).
+// object holding pointers past 512 bytes (runtime mallocgc in Go 1.27).
 const mallocHeaderBytes = 8
 
 // namesBytes returns what hashing an object of n members for uniqueItems
@@ -277,7 +276,7 @@ func namesBytes(n int64) int64 {
 const arraySlotBytes = 16
 
 // arrayCaps returns the capacities append grows a decoded array through
-// up to 1,023 items, measured on Go 1.26 and 1.27: it doubles, and past
+// up to 1,023 items, measured on Go 1.27: it doubles, and past
 // 512 bytes the allocation header moves the size class.
 func arrayCaps() [10]int64 { return [10]int64{2, 4, 8, 16, 32, 71, 143, 303, 591, 1023} }
 

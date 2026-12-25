@@ -75,9 +75,9 @@ A Node compiling a Revision resolves its new sources before it activates, at mos
 
 | Aspect | Rule |
 |---|---|
-| Eligible Endpoints | Those `serving` and not `terminating`; when the Service has none, the `terminating` ones still `serving`. An absent `ready` is true, an absent `terminating` false and an absent `serving` the value of `ready` ([source](https://github.com/kubernetes/api/blob/v0.37.4/discovery/v1/types.go)). `publishNotReadyAddresses` makes no Pod serving |
+| Eligible Endpoints | Those `serving` and not `terminating`; when the Service has none, the `terminating` ones still `serving`. An absent `ready` is true, an absent `terminating` false and an absent `serving` the value of `ready` ([source](https://github.com/kubernetes/api/blob/v0.38.0/discovery/v1/types.go)). `publishNotReadyAddresses` makes no Pod serving |
 | `port` | A name is that of a port of the Service, whose number may differ between Pods. A number is the TCP port the Pods listen on, as the EndpointSlices list it: the Service's `targetPort`, where that differs from its `port`. Other protocols are ignored, and an EndpointSlice without the port adds no Endpoint |
-| Identity and weight | `ip:port` on the Endpoint's first address, the only one the API gives a meaning ([source](https://github.com/kubernetes/api/blob/v0.37.4/discovery/v1/types.go)), with weight 1. An Endpoint in several EndpointSlices, as while the controller moves it, counts once, with the worse of its conditions |
+| Identity and weight | `ip:port` on the Endpoint's first address, the only one the API gives a meaning ([source](https://github.com/kubernetes/api/blob/v0.38.0/discovery/v1/types.go)), with weight 1. An Endpoint in several EndpointSlices, as while the controller moves it, counts once, with the worse of its conditions |
 | Address families | `IPv4` and `IPv6` EndpointSlices both count. A Pod with one address of each on the port is one Endpoint, dialed on IPv4 first, so it takes one Pod's share of the load and one health verdict. `FQDN` EndpointSlices add nothing |
 | `Host` and SNI | The Endpoint authority is `<service>.<namespace>.svc:<port>`; `tls.sni` replaces its host in the TLS handshake |
 | Zones and topology hints | Not used (OQ-traffic-management-and-resilience-8) |

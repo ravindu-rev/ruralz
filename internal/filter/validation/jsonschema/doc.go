@@ -616,7 +616,7 @@
 // string to its allocation size class, or from 2 to 15 bytes its share of
 // the allocator's 16-byte blocks, at most its own block or twice its bytes
 // (mapExtra, arrayExtra and stringExtra; maps and arrays measured within
-// 1% on Go 1.26 and 1.27, strings of 9 to 15 bytes, each alone in its
+// 1% on Go 1.27, strings of 9 to 15 bytes, each alone in its
 // block, at their charge; charged their bytes alone, the 9-byte tags of an
 // order would hold Handle's live heap 3.6% over its reservation). So the
 // reservation covers the decoded tree, measured after a collection, and the

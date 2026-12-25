@@ -633,6 +633,8 @@ func TestRunControlModeReenrolls(t *testing.T) {
 	former := st.Peer.NodeID
 	r.deliver(st, content, "", true)
 	n.eventually("/readyz ready", r.ready)
+	// The Ack means active, not durable: the Node writes lkg/ after it.
+	n.eventually("Last-Known-Good written", func() bool { return r.lastKnownGood() == revision.Sum(content).String() })
 
 	mockcontrol.WriteToken(t, r.token, r.Token(t))
 	// The Node goes on dialing with the identity it has until it enrolled.
@@ -647,9 +649,12 @@ func TestRunControlModeReenrolls(t *testing.T) {
 	if h := st.Hello; h.GetActiveDigest() != revision.Sum(content).String() || h.GetLkgDigest() != revision.Sum(content).String() {
 		t.Errorf("the enrolled Node's Hello is %v", h)
 	}
-	if h, err := nodedir.ReadHolderAt(r.f.data); err != nil || h.NodeID.String() != st.Peer.NodeID {
-		t.Errorf("holder.json names %s, %v, want %s", h.NodeID, err, st.Peer.NodeID)
-	}
+	// The Node uses its new identity as soon as that is on disk, and names
+	// itself in holder.json and its logs next.
+	n.eventually("holder.json under the new node.id", func() bool {
+		h, err := nodedir.ReadHolderAt(r.f.data)
+		return err == nil && h.NodeID.String() == st.Peer.NodeID
+	})
 	n.eventually("a log record under the new node.id", func() bool {
 		return strings.Contains(n.logs.String(), `"node_id":"`+st.Peer.NodeID+`"`)
 	})

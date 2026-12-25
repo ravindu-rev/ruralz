@@ -131,7 +131,8 @@ type RegistryOptions struct {
 	// anonymous.
 	Credentials *Credentials
 	// RootCAs verify registry certificates; nil uses the system roots
-	// (which SSL_CERT_FILE and SSL_CERT_DIR extend on Linux).
+	// (which SSL_CERT_FILE and SSL_CERT_DIR extend on Linux and replace on
+	// macOS and Windows).
 	RootCAs *x509.CertPool
 	// Proxy picks a proxy per request; nil connects directly.
 	Proxy func(*http.Request) (*url.URL, error)

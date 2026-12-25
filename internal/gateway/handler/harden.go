@@ -98,10 +98,10 @@ func conflictingFraming(r *http.Request) bool {
 // with r.ContentLength, the length net/http framed the request by: a value
 // that is not a decimal number, values that differ, or a non-zero value on
 // a request without content (RFC 9110 section 8.6; RFC 9113 section
-// 8.1.1). Equal repeated lines count as one. net/http refuses such lines on
-// HTTP/1.1, and its HTTP/2 server resets their stream from Go 1.27 on,
-// while the Go 1.26 floor's HTTP/2 server reads only the first line, and
-// none for a stream that ended with its HEADERS
+// 8.1.1). Equal repeated lines count as one. net/http refuses such lines
+// on HTTP/1.1, while its HTTP/2 server resets the stream of differing
+// values and of a length without content, but reads a value that is not a
+// decimal number as 0 and lets it through
 // (docs/architecture/07-multi-protocol.md "HTTP intermediary behavior").
 func contentLengthConflicts(r *http.Request) bool {
 	for _, v := range r.Header["Content-Length"] {

@@ -321,6 +321,24 @@ func nodeID(t *testing.T, n *topology.Node) string {
 	return strings.TrimSpace(string(b))
 }
 
+// nodeCount returns the Node count that a Node uses, from the file that keeps
+// it for a restart: the Node writes a count once it uses it.
+func nodeCount(n *topology.Node) (int, error) {
+	d, err := nodedir.Open(n.DataDir())
+	if err != nil {
+		return 0, err
+	}
+	b, err := d.ReadFile(nodedir.NodeCountFile, 4<<10)
+	if err != nil {
+		return 0, err
+	}
+	var kept struct {
+		Count int `json:"count"`
+	}
+	err = json.Unmarshal(b, &kept)
+	return kept.Count, err
+}
+
 // lastKnownGood waits until every Node would boot the Revision digest.
 func (r *rig) lastKnownGood(t *testing.T, factor time.Duration, digest string, nodes ...*topology.Node) {
 	t.Helper()

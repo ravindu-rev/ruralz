@@ -22,7 +22,7 @@ import (
 //     into the count before and after f, and the collection a large
 //     allocation before f started ends before f runs;
 //   - the process's first metrics.Read builds the runtime's table of
-//     metrics, about 19 KB on Go 1.26, and each Read needs its sample, so
+//     metrics, about 9 KB on Go 1.27, and each Read needs its sample, so
 //     the sample is allocated and read once before the first runtime.GC,
 //     and the reads around f allocate nothing;
 //   - on many Ps, a collection's mark workers finish together and queue on

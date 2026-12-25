@@ -13,9 +13,9 @@ import (
 )
 
 // pkcs7Overrun is crafted BER whose definite-length elements overrun
-// their parents inside an indefinite-length one: the BER decoder of
-// github.com/digitorus/pkcs7 on the version floor re-parses the overrun
-// bytes at every level and exhausts memory on it
+// their parents inside an indefinite-length one: a BER decoder that parses
+// the overrun bytes at every level, instead of ending each element with
+// its parent, exhausts memory on it
 // (docs/architecture/08-security-and-identity.md "Signed Revisions and
 // Plugin artifacts").
 const pkcs7Overrun = "MIAwAjACMAIwAjACMAIwMDACMDAwAjAwMAIwIDACMCAwAjAgMAIwIDACMCAwAjACMAIwAjACMAIwAjACMAIwMDACMAIwAjACMAIwAjACMDAwAjAwMAIwMDACMCAwAjAgMAIwIDACMCAwAjACMAIwAjACMAIwAjACMAIwAjACMAIwAjACQQIwMDA="

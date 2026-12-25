@@ -127,7 +127,7 @@ plus the streaming hook **`onChunk`**, invoked per SSE event, WebSocket message,
 
 | Concern | Decision | ADR |
 |---|---|---|
-| Language / build | Go 1.26 floor (`go 1.26.10`), `CGO_ENABLED=0`, static binaries. Release and FIPS builds pin the newest Go release through the `toolchain` directive and set no `GOEXPERIMENT`; floor builds on Go 1.26 need `GOEXPERIMENT=jsonv2` for jwx. FIPS variant via `GOFIPS140`. | ADR-0001 |
+| Language / build | Go 1.27 floor (`go 1.27.0`), `CGO_ENABLED=0`, static binaries. Release and FIPS builds pin the newest Go release through the `toolchain` directive and set no `GOEXPERIMENT`. FIPS variant via `GOFIPS140`. | ADR-0001 |
 | License | Apache-2.0 everything; DCO; Revington trademark policy | ADR-0002 |
 | Config | YAML 1.2 + JSON Schema, restricted YAML profile, Kubernetes-style resources, strategic-merge overlays | ADR-0003 |
 | WASM runtime | wazero: repository `github.com/wazero/wazero`, Go module path `github.com/tetratelabs/wazero` (pure Go). | ADR-0004 |
@@ -152,7 +152,7 @@ plus the streaming hook **`onChunk`**, invoked per SSE event, WebSocket message,
 | Semantic cache | Redis 8 Vector Sets or valkey-search 1.2 on the same State Store deployment through dedicated connections, never the auto-pipelined rate-limit and quota connections. Servers without either (Dragonfly, Valkey below 9.0.1) cannot serve it: the Policy then behaves as a State Store failure under its `failureMode` (default `open`, cache bypassed) and the Node reports a degraded state. | (AI doc) |
 | YAML 1.2 parser | Ruralz code in `internal/config/profile`, written for the YAML 1.2.2 productions: it types plain scalars by the YAML 1.2 core schema, refuses duplicate keys, and rejects anchors, aliases, merge keys and custom tags. No YAML module links into a binary; `go.yaml.in/yaml/v3` (MIT and Apache-2.0) serves only the parser's tests, as a differential oracle. | (tech stack doc; ADR-0003) |
 | OpenAPI reader | Ruralz code in `internal/cli/openapi`: its own OpenAPI 3.0 and 3.1 document model on `internal/config/profile`, with `$ref` resolution within the document and to relative files, never the network. No OpenAPI module links into a binary. | (tech stack doc) |
-| JSON Schema validator | `github.com/santhosh-tekuri/jsonschema/v6` (Apache-2.0): claims draft 2020-12 test-suite compliance, offers a `Vocabulary` API for the `x-ruralz-*` keywords and instance locations for the source map, and builds on the Go 1.26 floor. | (tech stack doc; ADR-0003) |
+| JSON Schema validator | `github.com/santhosh-tekuri/jsonschema/v6` (Apache-2.0): claims draft 2020-12 test-suite compliance, offers a `Vocabulary` API for the `x-ruralz-*` keywords and instance locations for the source map, and builds on the Go 1.27 floor. | (tech stack doc; ADR-0003) |
 | Protobuf | `google.golang.org/protobuf` runtime; the pinned `buf` CLI runs version-pinned local `protoc-gen-go` and `protoc-gen-connect-go` plugins, hermetic, with no network at generate time | (tech stack doc; ADR-0007) |
 | MaxMind database reader | `github.com/oschwald/maxminddb-golang` reads the local MaxMind-format database of `authz.geoip` | (tech stack doc) |
 | AWS SigV4 signer | `github.com/aws/aws-sdk-go-v2`, its `aws` and `aws/signer/v4` packages only, confined to the `auth.upstream-sigv4` Filter | (tech stack doc) |

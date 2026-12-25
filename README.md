@@ -1,6 +1,6 @@
 # Ruralz
 
-Ruralz is an open-source API gateway written in Go where every feature, including the control plane and console, is free (Apache-2.0, no feature gating). Release `0.2.0` carries milestones M0 to M2, and milestone M3 is next ([Status](#status)).
+Ruralz is an open-source API gateway written in Go where every feature, including the control plane and console, is free (Apache-2.0, no feature gating). The `0.2` releases carry milestones M0 to M2, and milestone M3 is next ([Status](#status)).
 
 ## What is Ruralz
 
@@ -62,7 +62,7 @@ The four differentiators are (1) **WASM plugin system**, (2) **AI/LLM gateway**,
 
 ## Status
 
-Release `0.2.0`, on the [releases page](https://github.com/ravindu-rev/ruralz/releases), ships milestone M2 WASM + Control/GitOps: the WASM plugin system with its Go and Rust PDKs, Ruralz Control with Ruralz Console, Kubernetes packaging, and the Bundle tooling commands of the `ruralz` CLI. It builds on M0 Foundations and M1 Core gateway, which `0.1.0` shipped: the file-mode Ruralz Gateway with core Policies and Hot Reload. Milestone M3 AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3 is next.
+The `0.2` releases, on the [releases page](https://github.com/ravindu-rev/ruralz/releases), ship milestone M2 WASM + Control/GitOps: the WASM plugin system with its Go and Rust PDKs, Ruralz Control with Ruralz Console, Kubernetes packaging, and the Bundle tooling commands of the `ruralz` CLI. They build on M0 Foundations and M1 Core gateway, which `0.1.0` shipped: the file-mode Ruralz Gateway with core Policies and Hot Reload. Milestone M3 AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3 is next.
 
 Every merge to `main` releases what its Conventional Commits titles call for ([Release pipeline](docs/engineering/04-release-versioning-and-compatibility.md#release-pipeline)). A capability not yet released carries a `Planned (Mx)` tag naming the milestone that delivers it, even when its design is complete; a released capability carries none. Milestones have an order but no dates.
 

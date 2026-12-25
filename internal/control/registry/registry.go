@@ -45,7 +45,8 @@ type Options struct {
 	// for every artifact it fetches.
 	TrustPolicy func() ([]byte, error)
 	// RootCAs verify registry certificates; nil uses the system roots,
-	// which SSL_CERT_FILE and SSL_CERT_DIR extend on Linux.
+	// which SSL_CERT_FILE and SSL_CERT_DIR extend on Linux and replace on
+	// macOS.
 	RootCAs *x509.CertPool
 	// Proxy picks a proxy per request; nil connects directly.
 	Proxy func(*http.Request) (*url.URL, error)

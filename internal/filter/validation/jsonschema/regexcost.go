@@ -100,8 +100,8 @@ const (
 	maxBacktrackProg, maxBacktrackVector = 500, 256 << 10
 	// jobBytes is what one job may hold: 16 bytes in a slice grown by
 	// appending, up to three times that while append copies the array
-	// into one twice as large, both live (past 256 jobs Go 1.26 and 1.27
-	// grow it by less: the matcher's peak of a*b on 43,688 bytes,
+	// into one twice as large, both live (past 256 jobs Go 1.27
+	// grows it by less: the matcher's peak of a*b on 43,688 bytes,
 	// computed exactly from the match's allocations, holds its 43,689 jobs
 	// in 1.93 times their 16 bytes, TestHandleBacktrackCharge);
 	// jobArrayBytes the 256 jobs the stack starts with.
