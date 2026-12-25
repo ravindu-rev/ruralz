@@ -30,12 +30,16 @@ import (
 //   - every request of an ending snapshot is marked EndGrace;
 //   - the retired-snapshots gauge counts the live snapshots that are not
 //     active, and snapshot_ending_overdue is raised exactly while an
-//     ending snapshot is past the ending bound.
+//     ending snapshot is past the ending bound with its own largest Plugin
+//     timeout.
 func FuzzRetirementLifecycle(f *testing.F) {
 	f.Add([]byte{0, 0, 1, 0, 1, 0, 1, 0, 3 | 30<<3, 4, 3 | 6<<3, 2, 2, 2, 0})
 	f.Add([]byte{1, 0, 9, 0, 17, 0, 25, 0, 0, 3 | 31<<3, 3 | 31<<3, 2, 10, 18, 0, 0})
 	f.Add([]byte{2, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 3 | 7<<3, 3 | 31<<3, 4, 2, 2, 2, 2, 2})
 	f.Add([]byte{0, 0, 0, 0, 0, 0, 1, 2, 1, 2, 3 | 1<<3})
+	// K = 1: a snapshot with a 2 s Plugin timeout is ending after 30 s,
+	// within its bound 6 s later and past it after 2 s more.
+	f.Add([]byte{0, 20, 1, 20, 1, 20, 243, 48, 8, 8, 4})
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		if len(ops) == 0 {
 			return
@@ -74,6 +78,9 @@ type lifecycleModel struct {
 	pins   []pinned
 	next   int
 	shared *fakeCloser
+	// ending holds when each snapshot was first seen ending; the clock
+	// stands still between the retirer's pass and check.
+	ending map[*snapshot.Snapshot]time.Time
 }
 
 func (m *lifecycleModel) step(op byte) {
@@ -123,20 +130,23 @@ func (m *lifecycleModel) unpin(i int) {
 	m.pins = append(m.pins[:i], m.pins[i+1:]...)
 }
 
-// newSnapshot returns a snapshot with its own resource and, when arg is
-// odd, the last pool (a new pool otherwise); step records both once the
-// snapshot is published.
+// newSnapshot returns a snapshot with its own resource, a Plugin timeout of
+// arg seconds and, when arg is odd, the last pool (a new pool otherwise);
+// step records both resources once the snapshot is published.
 func (m *lifecycleModel) newSnapshot(arg int) *snapshot.Snapshot {
 	if m.own == nil {
 		m.own = map[*snapshot.Snapshot]*fakeCloser{}
 		m.pools = map[*fakeCloser][]*snapshot.Snapshot{}
+		m.ending = map[*snapshot.Snapshot]time.Time{}
 	}
 	m.next++
 	own := &fakeCloser{name: "own"}
 	if m.shared == nil || arg%2 == 0 {
 		m.shared = &fakeCloser{name: "pool"}
 	}
-	return newSnap("fuzz-"+strconv.Itoa(m.next), m.x.log, own, m.shared)
+	s := newSnap("fuzz-"+strconv.Itoa(m.next), m.x.log, own, m.shared)
+	s.PluginTimeout = time.Duration(arg) * time.Second
+	return s
 }
 
 func (m *lifecycleModel) check(step int, op byte) {
@@ -182,12 +192,12 @@ func (m *lifecycleModel) check(step int, op byte) {
 				fail("non-active snapshot retire count %d", b.retires.Load())
 			}
 			if st == int(StateEnding) {
-				h.mu.Lock()
-				tr := h.findLocked(s)
-				if !now.Before(tr.overdueAt) {
+				if _, seen := m.ending[s]; !seen {
+					m.ending[s] = now
+				}
+				if now.Sub(m.ending[s]) >= DefaultEndingBound+s.PluginTimeout {
 					overdue = true
 				}
-				h.mu.Unlock()
 			}
 		}
 	}

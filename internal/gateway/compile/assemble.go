@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -150,6 +152,7 @@ func (b *build) result() *Compiled {
 		Metrics: b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set,
 		StateStore: hs.Main, CacheStore: hs.Cache, Resources: res,
 		EngineMemoryBytes: b.engineUsage.MemoryBytes, EngineEntities: b.engineUsage.Entities,
+		PluginTimeout: b.pluginTimeout(),
 	}
 	retainer, _ := b.c.d.PolicyArtifacts.(Retainer)
 	return &Compiled{
@@ -157,6 +160,22 @@ func (b *build) result() *Compiled {
 		UpstreamConnections: b.upstreamConns, resolver: b.c.d.Secrets, opened: b.opened,
 		artifacts: append(slices.Clone(b.artifacts), pluginImages(b.v.Bundle)...), retainer: retainer,
 	}
+}
+
+// pluginTimeout returns the largest limits.timeout of the Plugins whose
+// Policies some Route runs, on its client leg or on an Upstream leg; 0
+// without one.
+func (b *build) pluginTimeout() time.Duration {
+	var longest time.Duration
+	for _, a := range b.atts {
+		if a.pol.Spec.Type != v1alpha1.PolicyTypePlugin {
+			continue
+		}
+		if pl, ok := b.b.Plugin(a.pol.Spec.Plugin); ok {
+			longest = max(longest, pluginhost.TimeoutOf(&pl.Spec))
+		}
+	}
+	return longest
 }
 
 // pluginImages returns the image of every Plugin of b, in canonical order:

@@ -290,6 +290,15 @@ func (x *harness) idle() {
 	})
 }
 
+// pass waits until Run has made a pass that began after the call, so every
+// transition due at the fake clock's time is applied.
+func (x *harness) pass() {
+	x.t.Helper()
+	if err := x.h.Ping(x.t.Context()); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
 const freed = -1
 
 // deadlineWriter is a ResponseWriter recording deadlines through

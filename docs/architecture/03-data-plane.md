@@ -500,7 +500,7 @@ In-flight requests complete on the snapshot they started on; retirement ends onl
    2. Then cancels the request's root context, aborting Upstream and State Store I/O.
    3. Leaves guest calls to the Plugin `limits.timeout`, enforced by [WASM plugin system](05-wasm-plugin-system.md), since wazero stops a running guest only with `WithCloseOnContextDone`, reported 10 to 20x slower on loop-heavy guests ([source](https://github.com/wazero/wazero/issues/2466)).
 
-   Zero pins are expected within 5 s plus the largest Plugin `limits.timeout` plus 1 s (target); a snapshot pinned longer stays ending as a degraded state, never freed early.
+   Zero pins are expected within 5 s plus the largest `limits.timeout` of the Plugins the snapshot's Policies run plus 1 s (target); a snapshot pinned longer stays ending as a degraded state, never freed early.
 6. **Grace never cut short.** At most one snapshot is closing or ending. The loader keeps only the latest pending Revision and activates it once that snapshot is freed, so a burst of activations delays the last by at most the grace period, the ending bound and compile time (target).
 
 GOAWAY is not used for retirement, since it is connection-wide and lets streams finish. Resources close, and a pending Revision compiles, only at zero pins, so no goroutine reaches a freed snapshot and peak configuration memory is (K + 2) snapshots (hypothesis).

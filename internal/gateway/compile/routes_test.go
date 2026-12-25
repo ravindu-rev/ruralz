@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -209,6 +210,50 @@ func TestRouteSettings(t *testing.T) {
 	}
 	if _, ok := z.Forward.(*forward.Forwarder); !ok {
 		t.Errorf("Route z Forward = %T, want the plain-upstreams forwarder", z.Forward)
+	}
+}
+
+// TestPluginTimeout: the snapshot holds the largest limits.timeout of the
+// Plugins whose Policies some Route runs, on its client leg or on an
+// Upstream leg, the default for a Plugin that sets none; a Plugin no Route
+// runs does not count, and a Revision without Plugins has 0.
+func TestPluginTimeout(t *testing.T) {
+	plugin := func(name, phase, limits string) string {
+		return doc("Plugin", name, "  image: ghcr.io/acme/"+name+":1.0.0@sha256:"+strings.Repeat("a", 64)+"\n  abi: ruralz.plugin.v1\n  phases: ["+phase+"]\n"+limits)
+	}
+	runs := func(policy, plugin string) string {
+		return policyDoc(policy, "plugin", "{}", "  plugin: "+plugin+"\n")
+	}
+	for _, tc := range []struct {
+		name         string
+		route, up    string // Policies attached at the Route and at its Upstream
+		slow, faster string // spec.limits of the Plugins
+		want         time.Duration
+	}{
+		{name: "no Plugin runs", slow: "  limits: {timeout: 3s}\n", want: 0},
+		{name: "one without limits", route: "slow", want: pluginhost.DefaultTimeout},
+		{name: "one whose limits set no timeout", route: "slow", slow: "  limits: {memoryBytes: 1Mi}\n", want: pluginhost.DefaultTimeout},
+		{name: "the larger on the client leg", route: "slow", up: "faster", slow: "  limits: {timeout: 3s}\n", faster: "  limits: {timeout: 2s}\n", want: 3 * time.Second},
+		{name: "the larger on the Upstream leg", route: "slow", up: "faster", slow: "  limits: {timeout: 1s}\n", faster: "  limits: {timeout: 2s}\n", want: 2 * time.Second},
+		{name: "the larger one unused", up: "faster", slow: "  limits: {timeout: 3s}\n", faster: "  limits: {timeout: 2s}\n", want: 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			at := func(policy string) string {
+				if policy == "" {
+					return ""
+				}
+				return attach(policy)
+			}
+			s := h.mustCompile(h.validate(
+				gateway(""), upstreamDoc("orders", "127.0.0.1:9001", at(tc.up)), routeDoc("a", "/a", "orders", at(tc.route)),
+				plugin("slow-plugin", "onRequestHeaders", tc.slow), runs("slow", "slow-plugin"),
+				plugin("faster-plugin", "onUpstreamRequest", tc.faster), runs("faster", "faster-plugin"),
+			), nil).Snapshot
+			if s.PluginTimeout != tc.want {
+				t.Errorf("PluginTimeout = %v, want %v", s.PluginTimeout, tc.want)
+			}
+		})
 	}
 }
 

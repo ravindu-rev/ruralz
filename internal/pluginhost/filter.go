@@ -155,6 +155,14 @@ func limitsOf(spec *v1alpha1.PluginSpec) (int64, time.Duration) {
 	return memBytes, timeout
 }
 
+// TimeoutOf returns the limits.timeout of the Plugin spec, the default when
+// unset: the longest one of its calls runs, also for a request that ended
+// meanwhile.
+func TimeoutOf(spec *v1alpha1.PluginSpec) time.Duration {
+	_, timeout := limitsOf(spec)
+	return timeout
+}
+
 // pluginConfig returns a plugin Policy's typed config as a JSON object.
 func pluginConfig(c any) map[string]any {
 	switch v := c.(type) {

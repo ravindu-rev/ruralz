@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"runtime"
 	"slices"
 	"strconv"
@@ -161,6 +162,66 @@ func TestOverdueRaisesAndClearsDegraded(t *testing.T) {
 		t.Fatalf("degraded transitions = %+v, want one raise and one clear", calls)
 	}
 	x.unpin(pb)
+}
+
+// TestOverdueCountsPluginTimeout: the ending protocol leaves a guest call
+// to its Plugin's limits.timeout, so the bound of an ending snapshot counts
+// the largest one of its own Plugins, however long, and never another
+// snapshot's.
+func TestOverdueCountsPluginTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		timeout, other time.Duration
+	}{
+		{"its own Plugin's", 20 * time.Second, 0},
+		{"not another snapshot's", 0, 20 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newHarness(t, Config{K: 1}, true)
+			a, b, c := newSnap("a", nil), newSnap("b", nil), newSnap("c", nil)
+			a.PluginTimeout, b.PluginTimeout, c.PluginTimeout = tc.timeout, tc.other, tc.other
+			x.publish(a)
+			pa := x.pin(0)
+			x.publish(b)
+			pb := x.pin(1)
+			x.publish(c)
+			x.clock.Advance(DefaultGrace)
+			x.waitState(a, int(StateEnding))
+			waitFor(t, "grace-end marking", func() bool { return ended(pa.rec) == snapshot.EndGrace })
+
+			x.clock.Advance(DefaultEndingBound + tc.timeout - time.Second)
+			x.pass()
+			if calls := x.status.get(); len(calls) != 0 {
+				t.Fatalf("degraded raised before the ending bound: %+v", calls)
+			}
+			x.clock.Advance(time.Second)
+			want := statusCall{catalog.ReasonSnapshotEndingOverdue, statusSource, true}
+			waitFor(t, "snapshot_ending_overdue", func() bool { return slices.Contains(x.status.get(), want) })
+			x.unpin(pa)
+			x.unpin(pb)
+			x.waitState(a, freed)
+		})
+	}
+	t.Run("the longest duration", func(t *testing.T) {
+		x := newHarness(t, Config{K: 1}, true)
+		a, b, c := newSnap("a", nil), newSnap("b", nil), newSnap("c", nil)
+		a.PluginTimeout = math.MaxInt64
+		x.publish(a)
+		pa := x.pin(0)
+		x.publish(b)
+		pb := x.pin(1)
+		x.publish(c)
+		x.clock.Advance(DefaultGrace)
+		x.waitState(a, int(StateEnding))
+		x.clock.Advance(time.Hour)
+		x.pass()
+		if calls := x.status.get(); len(calls) != 0 {
+			t.Fatalf("degraded raised for a snapshot whose bound is centuries away: %+v", calls)
+		}
+		x.unpin(pa)
+		x.unpin(pb)
+		x.waitState(a, freed)
+	})
 }
 
 // TestRetiredSnapshotsGauge follows ruralz_config_retired_snapshots:
@@ -526,7 +587,7 @@ type closerFunc func() error
 func (f closerFunc) Close() error { return f() }
 
 // TestOnClosingHook ends the streams of a snapshot that becomes
-// closing (the M3 hook; M1 has no streams).
+// closing (the M3 hook: no stream kind is served yet).
 func TestOnClosingHook(t *testing.T) {
 	got := make(chan *snapshot.Snapshot, 1)
 	x := newHarness(t, Config{K: 1, OnClosing: func(s *snapshot.Snapshot) { got <- s }}, true)

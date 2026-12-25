@@ -88,6 +88,12 @@ type Snapshot struct {
 	// ruralz_config_engine_entities).
 	EngineMemoryBytes int64
 	EngineEntities    int
+	// PluginTimeout is the largest limits.timeout of the Plugins its
+	// Policies run, 0 when none: a guest call goes on that long after its
+	// request was ended, so the pins of an ending snapshot may take as much
+	// longer to reach zero (docs/architecture/03-data-plane.md "Why no
+	// in-flight request is dropped").
+	PluginTimeout time.Duration
 	// Pins counts requests running on the snapshot.
 	Pins *Pins
 }
@@ -225,11 +231,11 @@ type Route struct {
 	// Listeners are the bound listener names.
 	Listeners []string
 	// Protocol is the protocol of the Route's Upstreams; the handler's
-	// dispatch table is keyed by it. M1 serves only http (the ruralzd serve
+	// dispatch table is keyed by it. Only http is served (the ruralzd serve
 	// check rejects every other protocol with RZ-CFG-040); M3 and M4 add
 	// handlers.
 	Protocol v1alpha1.UpstreamProtocol
-	// Timeout is the effective Route timeout (15 s default in M1).
+	// Timeout is the effective Route timeout (15 s by default).
 	Timeout time.Duration
 	// StateStoreMax is the largest stateStoreTimeout of its State Store
 	// Policies (statestore.RouteMax); 0 when none.
