@@ -65,18 +65,24 @@ func (s *Store) serveStatus(ctx context.Context, pc *PeerConn) {
 		if err := readHeader(br, &req); err != nil {
 			return
 		}
-		var resp statusResponse
-		switch {
-		case req.Kind == statusReplica && req.Replica != nil:
-			resp = s.handleReport(ctx, pc.Peer.ServerID, *req.Replica)
-		case req.Kind != "" && req.Kind != statusReplica:
-			resp = s.handleStatus(ctx, pc.Peer, req.Kind, req.Payload)
-		default:
-			resp = statusResponse{Detail: fmt.Sprintf("malformed status request of kind %q", req.Kind)}
-		}
-		if err := writeHeader(w, resp); err != nil {
+		if err := writeHeader(w, s.answer(ctx, pc.Peer, req)); err != nil {
 			return
 		}
+	}
+}
+
+// answer is the leader's side of a status request.
+func (s *Store) answer(ctx context.Context, from controlstore.PeerIdentity, req statusRequest) statusResponse {
+	switch {
+	case req.Kind == statusReplica && req.Replica != nil:
+		// The replica that reports waits no longer for what raft does.
+		ctx, cancel := context.WithTimeout(ctx, ioTimeout)
+		defer cancel()
+		return s.handleReport(ctx, from.ServerID, *req.Replica)
+	case req.Kind != "" && req.Kind != statusReplica:
+		return s.handleStatus(ctx, from, req.Kind, req.Payload)
+	default:
+		return statusResponse{Detail: fmt.Sprintf("malformed status request of kind %q", req.Kind)}
 	}
 }
 
@@ -239,25 +245,15 @@ func (s *Store) reportOnce() {
 	if s.haltErr() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, ioTimeout)
-	defer cancel()
-	resp, err := s.sendReport(ctx, s.ownStatus())
+	st := s.ownStatus()
+	resp, err := s.askLeader(s.ctx, statusRequest{Kind: statusReplica, Replica: &st})
 	if err != nil {
-		s.log.DebugContext(ctx, "status report not delivered", slog.String(catalog.KeyError, err.Error()))
+		s.log.DebugContext(s.ctx, "status report not delivered", slog.String(catalog.KeyError, err.Error()))
 		return
 	}
 	if !resp.Accepted && resp.Code == controlstore.CodeFinalize {
 		s.haltWith(&controlstore.HaltError{Reason: controlstore.HaltReport, Err: fmt.Errorf("%s: %s", resp.Code, resp.Detail)})
 	}
-}
-
-// sendReport delivers a report to the leader: handled here when this
-// replica leads, else sent over the status-forwarding class.
-func (s *Store) sendReport(ctx context.Context, st replicaStatus) (statusResponse, error) {
-	if s.leadership() != nil {
-		return s.handleReport(ctx, s.id, st), nil
-	}
-	return s.sendToLeader(ctx, statusRequest{Kind: statusReplica, Replica: &st})
 }
 
 // statusTargets returns where a status request may reach the leader: the
@@ -282,24 +278,33 @@ func (s *Store) statusTargets() []string {
 	return targets
 }
 
-// sendToLeader sends one request over the status-forwarding class until
-// the leader answers it, following a redirect to the leader.
-func (s *Store) sendToLeader(ctx context.Context, req statusRequest) (statusResponse, error) {
-	targets := s.statusTargets()
+// askLeader has the leader answer a status request: this replica while it
+// leads, else the first of its targets that answers as the leader. A target
+// names the leader it knows, and one that fails may have taken so long that
+// another replica leads by now; the leader comes next then.
+func (s *Store) askLeader(ctx context.Context, req statusRequest) (statusResponse, error) {
+	left := s.statusTargets()
+	var asked []string
 	var errs []error
-	for i := 0; i < len(targets); i++ {
-		resp, err := s.sendTo(ctx, targets[i], req)
+	for {
+		if s.leadership() != nil {
+			return s.answer(ctx, controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: s.id}, req), nil
+		}
+		if len(left) == 0 {
+			break
+		}
+		address := left[0]
+		left, asked = left[1:], append(asked, address)
+		resp, err := s.sendTo(ctx, address, req)
+		leader := resp.Leader
 		if err != nil {
 			errs = append(errs, err)
-			continue
-		}
-		if resp.Accepted || resp.Code != "" {
+			_, leader = s.Leader()
+		} else if resp.Accepted || resp.Code != "" {
 			return resp, nil
 		}
-		if resp.Leader != "" && !slices.Contains(targets[:i+1], resp.Leader) {
-			// Try the leader next.
-			rest := slices.DeleteFunc(slices.Clone(targets[i+1:]), func(a string) bool { return a == resp.Leader })
-			targets = append(append(targets[:i+1:i+1], resp.Leader), rest...)
+		if leader != "" && leader != s.cfg.Address && !slices.Contains(asked, leader) {
+			left = append([]string{leader}, slices.DeleteFunc(left, func(a string) bool { return a == leader })...)
 		}
 	}
 	if len(errs) == 0 {
@@ -308,22 +313,28 @@ func (s *Store) sendToLeader(ctx context.Context, req statusRequest) (statusResp
 	return statusResponse{}, fmt.Errorf("%w: %w", errNoLeaderReachable, errors.Join(errs...))
 }
 
-// sendTo sends one request to one peer.
+// sendTo sends one request to one peer, whose answer has to be there within
+// ioTimeout, connecting included: a leader takes no time over a status, and
+// a replica whose reports it lacks for a little longer counts as lost.
 func (s *Store) sendTo(ctx context.Context, address string, req statusRequest) (statusResponse, error) {
+	ctx, cancel := s.trans.patient(ctx)
+	defer cancel()
 	tc, id, err := s.trans.dial(ctx, address, controlstore.ClassStatus)
 	if err != nil {
 		return statusResponse{}, err
 	}
 	defer s.trans.release(tc)
-	stop := context.AfterFunc(ctx, func() { _ = tc.Close() })
-	defer stop()
+	defer hangUp(ctx, tc)()
+	failed := func(err error) (statusResponse, error) {
+		return statusResponse{}, fmt.Errorf("controlstore: ask %s: %w", address, reason(ctx, err))
+	}
 	w := &limitedWriter{ctx: ctx, w: tc, lim: s.trans.lim.of(id.ServerID)}
 	if err := writeHeader(w, req); err != nil {
-		return statusResponse{}, err
+		return failed(err)
 	}
 	var resp statusResponse
 	if err := readHeader(bufio.NewReader(tc), &resp); err != nil {
-		return statusResponse{}, err
+		return failed(err)
 	}
 	return resp, nil
 }
@@ -355,14 +366,9 @@ func (s *Store) SendStatus(ctx context.Context, kind string, payload json.RawMes
 	if kind == "" || kind == statusReplica {
 		return nil, fmt.Errorf("%w: status kind %q", controlstore.ErrInvalid, kind)
 	}
-	var resp statusResponse
-	if s.leadership() != nil {
-		resp = s.handleStatus(ctx, controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: s.id}, kind, payload)
-	} else {
-		var err error
-		if resp, err = s.sendToLeader(ctx, statusRequest{Kind: kind, Payload: payload}); err != nil {
-			return nil, controlstore.Errorf(controlstore.ErrNoLeader, "%w", err)
-		}
+	resp, err := s.askLeader(ctx, statusRequest{Kind: kind, Payload: payload})
+	if err != nil {
+		return nil, controlstore.Errorf(controlstore.ErrNoLeader, "%w", err)
 	}
 	if !resp.Accepted {
 		return nil, &StatusError{Code: resp.Code, Detail: resp.Detail}
@@ -391,24 +397,34 @@ func (s *Store) handleStatus(ctx context.Context, from controlstore.PeerIdentity
 
 // DialLeader opens a write-forwarding connection to the leader, whose
 // ForwardHandler re-authorizes each forwarded write as its original
-// principal. RZ-CP-004 when no leader is known; ErrInvalid on the leader
-// itself, which applies writes directly.
+// principal. A leader that cannot be dialed may have taken so long that
+// another replica leads by now, which is dialed then. RZ-CP-004 when no
+// leader is known or none can be dialed; ErrInvalid on the leader itself,
+// which applies writes directly.
 func (s *Store) DialLeader(ctx context.Context) (net.Conn, error) {
-	if err := s.check(); err != nil {
-		return nil, err
+	var dialed []string
+	var errs []error
+	for {
+		if err := s.check(); err != nil {
+			return nil, err
+		}
+		if s.leadership() != nil {
+			return nil, fmt.Errorf("%w: this replica leads; it forwards nothing", controlstore.ErrInvalid)
+		}
+		_, leader := s.Leader()
+		known := leader != "" && leader != s.cfg.Address
+		switch {
+		case !known && len(errs) == 0:
+			return nil, controlstore.NotLeader("")
+		case !known || slices.Contains(dialed, leader):
+			return nil, controlstore.Errorf(controlstore.ErrNoLeader, "dial the leader: %w", errors.Join(errs...))
+		}
+		tc, id, err := s.trans.dial(ctx, leader, controlstore.ClassForward)
+		if err == nil {
+			return s.trans.forwarding(tc, id.ServerID), nil
+		}
+		dialed, errs = append(dialed, leader), append(errs, err)
 	}
-	if s.leadership() != nil {
-		return nil, fmt.Errorf("%w: this replica leads; it forwards nothing", controlstore.ErrInvalid)
-	}
-	_, leader := s.Leader()
-	if leader == "" || leader == s.cfg.Address {
-		return nil, controlstore.NotLeader("")
-	}
-	tc, id, err := s.trans.dial(ctx, leader, controlstore.ClassForward)
-	if err != nil {
-		return nil, controlstore.Errorf(controlstore.ErrNoLeader, "dial the leader: %w", err)
-	}
-	return &dialedConn{Conn: tc, t: s.trans, lim: s.trans.lim.of(id.ServerID)}, nil
 }
 
 // truncateLoop forces a snapshot past each version-advance entry and

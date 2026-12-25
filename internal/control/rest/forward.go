@@ -5,6 +5,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -49,6 +50,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state) {
 	if clientFailed(err) {
 		s.problem(w, st.id, 0, err)
 		return
+	}
+	if errors.Is(err, raft.ErrSilent) {
+		// Without the address that was dialed and what net/http adds.
+		err = raft.ErrSilent
 	}
 	if err != nil {
 		s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "forward to the leader: %v", err))

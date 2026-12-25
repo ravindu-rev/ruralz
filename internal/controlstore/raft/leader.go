@@ -316,7 +316,7 @@ func (s *Store) transferLeadership(ctx context.Context) error {
 // still counts the leader fresh.
 func (s *Store) inContact(id controlstore.ServerID) bool {
 	at, ok := s.trans.lastHeard(id)
-	return ok && s.rclk.Since(at) < s.electionTimeout()
+	return ok && s.trans.rclk.Since(at) < s.electionTimeout()
 }
 
 // RemoveVoter removes a voter as a Raft RemoveServer, then revokes its
