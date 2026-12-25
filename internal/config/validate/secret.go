@@ -48,7 +48,7 @@ type secretClass struct {
 // Every x-ruralz-secret field of the hub schema has a row;
 // TestEverySecretFieldClassified fails when one is added without. An
 // AIProvider credentials.apiKey is local here: its baseUrl destination is
-// Planned (M3), with the kind, which no M1 Node serves (RZ-CFG-040). An
+// Planned (M3), with the kind, which no Node serves yet (RZ-CFG-040). An
 // auth.jwt-sign signingKey is local, as every signing key is, and opaque
 // to the resolver: the Filter parses it as a JWK or a PEM key fitting its
 // Policy's algorithm, at Build and on every rotation.

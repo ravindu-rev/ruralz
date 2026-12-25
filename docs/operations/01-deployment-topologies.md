@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document fixes where Ruralz runs: ten topologies with ports, bootstrap, starting sizes and three reference architectures, and ADR-0016's Kubernetes stance: a Helm chart and mirrored CRDs, Planned (M2), Gateway API conformance deferred.
+This document fixes where Ruralz runs: ten topologies with ports, bootstrap, starting sizes and three reference architectures, and ADR-0016's Kubernetes stance: a Helm chart and mirrored CRDs, Gateway API conformance deferred.
 
 ## Scope and non-goals
 
@@ -12,22 +12,22 @@ Non-goals: kinds and fields ([Configuration model](../architecture/02-configurat
 
 ## Topology catalog
 
-A Node runs in one mode, chosen at boot, never merging sources ([System overview](../architecture/01-system-overview.md#deployment-modes)). File mode watches a source Bundle directory or a rendered one-file Bundle ([Rendered Bundle](../architecture/02-configuration-model.md#rendered-bundle)), or pulls a signed OCI Revision by digest, Planned (M2), without Ruralz Control (P2); Control mode enrolls and receives Rollouts over the Control Stream it dials on 8091, Planned (M2) ([ADR-0007](../adr/0007-control-stream-protocol.md)).
+A Node runs in one mode, chosen at boot, never merging sources ([System overview](../architecture/01-system-overview.md#deployment-modes)). File mode watches a source Bundle directory or a rendered one-file Bundle ([Rendered Bundle](../architecture/02-configuration-model.md#rendered-bundle)), or pulls a signed OCI Revision by digest, without Ruralz Control (P2); Control mode enrolls and receives Rollouts over the Control Stream it dials on 8091 ([ADR-0007](../adr/0007-control-stream-protocol.md)).
 
 Ruralz Gateway is stateless (P4): a Node persists only identity, Last-Known-Good and caches under `${RURALZ_DATA_DIR}` (pack 8.11), which a reschedulable Node MUST keep on persistent storage (OQ-scalability-and-distributed-state-7).
 
 | Topology | When to use | Components | Failure domain | Configuration delivery | Scaling | Planned |
 |---|---|---|---|---|---|---|
 | T1 Development single binary | Authoring, Plugin work, CI | `ruralz dev run`, bound to loopback; `memory` State Store, which `--memory-state-store` forces on a Bundle that names another | The workstation | CLI render, Hot Reload | One Node | |
-| T2 File mode | One team; no canary or audit | Nodes, L4 load balancer, `redis` State Store, CI, OCI registry | All Nodes reading one source | Rendered directory, or signed Revision by digest | Nodes to Cell ceilings, then Cells; declared per-Node ceilings bound fail-open | Planned (M2) OCI pull |
-| T3 Cluster with Ruralz Control | Several authors, audit, canaries | Nodes, three `ruralz-control` replicas, State Store, Git | One Cluster per Rollout, stopped at canary | Rollout with ACK/NACK | Nodes by token; replicas by streams | Planned (M2) |
-| T4 Kubernetes (Helm, HPA, CRDs) | Kubernetes operators | Helm chart, CRDs, StatefulSets | As T2 or T3, across zones | As T2 or T3; CRDs via Ruralz Control | HorizontalPodAutoscaler | Planned (M2) |
-| T5 VM with systemd | No Kubernetes | systemd services, L4 load balancer | One VM per Node | As T2 or T3 | Add VMs; in-place Zero-Downtime Upgrade ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)) | Planned (M2) Control mode |
-| T6 Edge | Many small sites, intermittent links | Few Nodes and a State Store per site | One site | Mirror pull (default), or mostly detached Control mode | One Cluster per site | Planned (M2) |
-| T7 Per-team | Own blast radius or pace per team | A Bundle and Clusters per team | One team's Clusters | As T2 or T3 | Clusters per team; voters too with a Ruralz Control each | Planned (M2) |
-| T8 Multi-cluster | Staging and production, or several Cells | One Ruralz Control; Clusters in Environments | One Cluster, one Cell | Commit promotion | Clusters, then Cells, to 10,000 Nodes per Ruralz Control (target) | Planned (M2) |
+| T2 File mode | One team; no canary or audit | Nodes, L4 load balancer, `redis` State Store, CI, OCI registry | All Nodes reading one source | Rendered directory, or signed Revision by digest | Nodes to Cell ceilings, then Cells; declared per-Node ceilings bound fail-open | |
+| T3 Cluster with Ruralz Control | Several authors, audit, canaries | Nodes, three `ruralz-control` replicas, State Store, Git | One Cluster per Rollout, stopped at canary | Rollout with ACK/NACK | Nodes by token; replicas by streams | |
+| T4 Kubernetes (Helm, HPA, CRDs) | Kubernetes operators | Helm chart, CRDs, StatefulSets | As T2 or T3, across zones | As T2 or T3; CRDs via Ruralz Control | HorizontalPodAutoscaler | |
+| T5 VM with systemd | No Kubernetes | systemd services, L4 load balancer | One VM per Node | As T2 or T3 | Add VMs; in-place Zero-Downtime Upgrade ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)) | |
+| T6 Edge | Many small sites, intermittent links | Few Nodes and a State Store per site | One site | Mirror pull (default), or mostly detached Control mode | One Cluster per site | |
+| T7 Per-team | Own blast radius or pace per team | A Bundle and Clusters per team | One team's Clusters | As T2 or T3 | Clusters per team; voters too with a Ruralz Control each | |
+| T8 Multi-cluster | Staging and production, or several Cells | One Ruralz Control; Clusters in Environments | One Cluster, one Cell | Commit promotion | Clusters, then Cells, to 10,000 Nodes per Ruralz Control (target) | |
 | T9 Multi-region with Cells | Latency, residency, Region failure | Cells per Region, home-Region voters, relays | One Cell; home Region loss stops changes | One Revision per Environment everywhere | Cells per Region; R / (R − 1) pre-provisioning | Planned (M4) |
-| T10 Hybrid: managed Ruralz Control with self-hosted Nodes | Ruralz Control operated for you | Managed `ruralz-control` per customer; self-hosted Nodes and State Store | Management: one customer; traffic: each Cell | Outbound Control Stream | As T3 | Planned (M2) topology; Ruralz Cloud has no milestone |
+| T10 Hybrid: managed Ruralz Control with self-hosted Nodes | Ruralz Control operated for you | Managed `ruralz-control` per customer; self-hosted Nodes and State Store | Management: one customer; traffic: each Cell | Outbound Control Stream | As T3 | Ruralz Cloud has no milestone |
 
 *Figure 1: choosing a topology.*
 
@@ -153,7 +153,7 @@ flowchart LR
 
 ### T4: Kubernetes with Helm, HPA and CRDs
 
-Per [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), the Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz` and CRDs mirroring the ten kinds are Planned (M2), applied in [Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts) order; Gateway API conformance is deferred beyond M5, an adapter needing no kind change (OQ-vision-and-positioning-4). CRD `ruralz.io/v1alpha1` differs from Bundle `ruralz/v1alpha1` only in group ([Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping)).
+Per [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md), the Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz` and the CRDs mirroring the ten kinds are applied in [Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts) order; Gateway API conformance is deferred beyond M5, an adapter needing no kind change (OQ-vision-and-positioning-4). CRD `ruralz.io/v1alpha1` differs from Bundle `ruralz/v1alpha1` only in group ([Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping)).
 
 The chart, `deploy/helm/`, installs Ruralz Control and Nodes, or Nodes alone, as StatefulSets with separate image tags. It needs Kubernetes 1.30 or newer, whose kubelet runs a `preStop` sleep by default, the label `topology.kubernetes.io/zone` on every schedulable Kubernetes node, and a release name of at most 32 characters from `[a-z0-9-]` that starts with a letter, since every object name is built on it. Older Kubernetes versions weaken two rules: below 1.35 a pod does not carry the zone label of its Kubernetes node, so `RURALZ_ZONE` is empty, and below 1.37 a rolling update ignores `maxUnavailable` and replaces one Node at a time ([source](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/)). `ruralzd` never reads CRDs; without Ruralz Control, Nodes use T2.
 
@@ -440,7 +440,7 @@ flowchart TB
 
 ### T10: hybrid managed Ruralz Control with self-hosted Nodes
 
-A managed party (Ruralz Cloud, no milestone yet, OQ-vision-and-positioning-3, or a platform team) operates `ruralz-control` and its Control Store, the customer Nodes and the State Store: Control mode across a network boundary, Planned (M2), per [Managed cloud](../vision/01-vision-and-positioning.md#managed-cloud):
+A managed party (Ruralz Cloud, no milestone yet, OQ-vision-and-positioning-3, or a platform team) operates `ruralz-control` and its Control Store, the customer Nodes and the State Store: Control mode across a network boundary, per [Managed cloud](../vision/01-vision-and-positioning.md#managed-cloud):
 
 - **Same binaries (P1).** Both sides run the public `ruralzd` and `ruralz-control` images: no fork, license key, feature gating or cloud-only hook.
 - **One tenant per deployment** (pack section 1).
@@ -502,10 +502,10 @@ Ports follow pack 8.4; Ruralz Control never dials a Node, and Nodes never dial e
 | 8443 TCP | `ruralzd` | Clients via the balancer | Client networks | TLS; Consumer credentials | |
 | 8443 UDP | `ruralzd` | HTTP/3 clients when `http3: true` | Client networks, UDP balancer; off in FIPS builds, Planned (M5) | QUIC; Consumer credentials | Planned (M3) |
 | 9901 TCP | `ruralzd` | Probes, scrapers, operators | Operator networks; binds all interfaces, so network policies SHOULD fence it | Only `/healthz` and `/readyz` unauthenticated ([Admin ports](../architecture/08-security-and-identity.md#admin-ports)) | |
-| 8090 TCP | `ruralz-control` | Operators, CI, forge webhooks; in T4 the chart's Jobs | Operator networks; the forge; in T4 the release's namespace | Sessions or tokens, RBAC, audit log; HMAC for webhooks | Planned (M2) |
-| 8091 TCP | `ruralz-control` | Every Node | Node networks, L4 passthrough | mTLS, per-Node certificates; for `Enroll`, a one-time token or, in T4, a projected service account token | Planned (M2) |
-| 8092 TCP | `ruralz-control` | Other replicas; relays and token `Join` pending OQ-control-plane-and-gitops-15 | Replica networks only; unused with `postgres` | mTLS peer certificates; Node certificates rejected | Planned (M2); relays Planned (M4) |
-| 9902 TCP | `ruralz-control` | Probes, scrapers, operators | As 9901 | As 9901 | Planned (M2) |
+| 8090 TCP | `ruralz-control` | Operators, CI, forge webhooks; in T4 the chart's Jobs | Operator networks; the forge; in T4 the release's namespace | Sessions or tokens, RBAC, audit log; HMAC for webhooks | |
+| 8091 TCP | `ruralz-control` | Every Node | Node networks, L4 passthrough | mTLS, per-Node certificates; for `Enroll`, a one-time token or, in T4, a projected service account token | |
+| 8092 TCP | `ruralz-control` | Other replicas; relays and token `Join` pending OQ-control-plane-and-gitops-15 | Replica networks only; unused with `postgres` | mTLS peer certificates; Node certificates rejected | Relays Planned (M4) |
+| 9902 TCP | `ruralz-control` | Probes, scrapers, operators | As 9901 | As 9901 | |
 
 | Flow | From | To | Topologies |
 |---|---|---|---|
@@ -650,7 +650,7 @@ maxReplicas bound    ≤ shards × 50,000 / (per-Node rps × blocking calls per 
 
 ### RA-1: single team on VMs in file mode
 
-One team's internal APIs in one Region, Planned (M2) for OCI pull.
+One team's internal APIs in one Region.
 
 | Component | Count and placement | Notes |
 |---|---|---|
@@ -663,7 +663,7 @@ Failure behavior: a lost zone leaves two Nodes under 80% CPU (target); a registr
 
 ### RA-2: single-Region production on Kubernetes
 
-A platform team serving product teams in one Region, Planned (M2).
+A platform team serving product teams in one Region.
 
 | Component | Count and placement | Notes |
 |---|---|---|

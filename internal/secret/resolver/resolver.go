@@ -112,7 +112,7 @@ const (
 	SettingAdminMetricsTokenFile = "RURALZ_ADMIN_METRICS_TOKEN_FILE" //nolint:gosec // G101: a setting name, not a credential.
 	// SettingMACKeyFile is the State Store entry MAC key file setting.
 	SettingMACKeyFile = "RURALZ_STATE_STORE_MAC_KEY_FILE"
-	// SettingEnrollmentTokenFile is the Enrollment token file setting (M2).
+	// SettingEnrollmentTokenFile is the Enrollment token file setting.
 	SettingEnrollmentTokenFile = "RURALZ_ENROLLMENT_TOKEN_FILE" //nolint:gosec // G101: a setting name, not a credential.
 )
 
@@ -154,7 +154,7 @@ type Config struct {
 	Root string
 	// Protected lists the paths the root must not contain: the effective
 	// RURALZ_DATA_DIR, RURALZ_ADMIN_TLS_DIR, both admin token files, the
-	// State Store MAC key file and (M2) the Enrollment token file.
+	// State Store MAC key file and the Enrollment token file.
 	Protected []Protected
 	// LookupEnv reads the process environment; nil selects os.LookupEnv.
 	LookupEnv func(string) (string, bool)

@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document designs Ruralz Control (`ruralz-control`), the optional control plane behind differentiator (3), built-in control plane + GitOps: signed Revisions from Git, promotions, Rollouts over the Control Stream with ACK/NACK, Enrollment, Drift, Ruralz Console and the Control Store. Nodes keep serving their active Revision during a Ruralz Control outage and boot Last-Known-Good configuration after a restart. Everything is Planned (M2) unless tagged otherwise. Readers: architects, contributors and operators.
+This document designs Ruralz Control (`ruralz-control`), the optional control plane behind differentiator (3), built-in control plane + GitOps: signed Revisions from Git, promotions, Rollouts over the Control Stream with ACK/NACK, Enrollment, Drift, Ruralz Console and the Control Store. Nodes keep serving their active Revision during a Ruralz Control outage and boot Last-Known-Good configuration after a restart. Readers: architects, contributors and operators.
 
 ## Scope and non-goals
 
@@ -105,7 +105,7 @@ A new leader continues every Rollout from committed state, its timers included: 
 
 ### Process configuration
 
-Ruralz Control's own settings are process configuration, never a kind or field, so they never change a Revision. `ruralz-control` reads one YAML file named by `RURALZ_CONFIG` (pack section 2) with `camelCase` keys; `RURALZ_DATA_DIR` holds the Control Store and `RURALZ_LOG_LEVEL` the log level. Secrets appear only as file paths, never inline, so the file itself holds no secret. Every replica SHOULD carry the same file; the leader's copy governs leader-only work, and each replica exports its file's digest so a mismatch shows on the Drift screen. Settings are Planned (M2); `postgres` is Planned (M4).
+Ruralz Control's own settings are process configuration, never a kind or field, so they never change a Revision. `ruralz-control` reads one YAML file named by `RURALZ_CONFIG` (pack section 2) with `camelCase` keys; `RURALZ_DATA_DIR` holds the Control Store and `RURALZ_LOG_LEVEL` the log level. Secrets appear only as file paths, never inline, so the file itself holds no secret. Every replica SHOULD carry the same file; the leader's copy governs leader-only work, and each replica exports its file's digest so a mismatch shows on the Drift screen. `postgres` is Planned (M4).
 
 | Setting | Holds | Applies |
 |---|---|---|
@@ -294,7 +294,7 @@ A webhook carries an HMAC-SHA256 under a `webhooks[]` secret, in any form of the
 
 A shared token sent as it is, such as `X-Gitlab-Token`, says nothing about the body and is refused.
 
-Forge CI renders each pull request per Environment exactly as Ruralz Control does ([Configuration model](02-configuration-model.md#environment-substitution)): `ruralz bundle validate --environments control/environments.yaml` and `ruralz bundle build`; `ruralz bundle diff` against the Environment's Revision, Planned (M2); and `ruralz test run`. Ruralz Control re-validates every commit; commit status needs forge adapters (OQ-control-plane-and-gitops-7).
+Forge CI renders each pull request per Environment exactly as Ruralz Control does ([Configuration model](02-configuration-model.md#environment-substitution)): `ruralz bundle validate --environments control/environments.yaml` and `ruralz bundle build`; `ruralz bundle diff` against the Environment's Revision; and `ruralz test run`. Ruralz Control re-validates every commit; commit status needs forge adapters (OQ-control-plane-and-gitops-7).
 
 ### Commit authorship
 
@@ -326,7 +326,7 @@ A [CRD source](#crd-sources), off unless process configuration binds a namespace
 
 ### CRD sources
 
-CRD sources are Planned (M2). A namespace that `crd.bindings[]` names is the primary source of its Environments: its objects are one Bundle, which builds through the Revision pipeline of a Git source and promotes through `promotion.from` and `requireApproval` with the same gates and audit, so it shows no Drift. Only the leader reads and writes the objects, with the service account of its pod ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)), and nothing else reads them ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Outside a pod a binding is an error in the log, tried again with the backoff below.
+A namespace that `crd.bindings[]` names is the primary source of its Environments: its objects are one Bundle, which builds through the Revision pipeline of a Git source and promotes through `promotion.from` and `requireApproval` with the same gates and audit, so it shows no Drift. Only the leader reads and writes the objects, with the service account of its pod ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)), and nothing else reads them ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Outside a pod a binding is an error in the log, tried again with the backoff below.
 
 | Step | Rule |
 |---|---|
@@ -558,7 +558,7 @@ No Rollout starts in a Cluster before this is settled. A Rollout that the backup
 
 ## Control Stream
 
-Every Node dials 8091 and speaks `ruralz.control.v1.ControlStream`, a snapshot plus delta protocol with xDS-style ACK/NACK, not xDS ([ADR-0007](../adr/0007-control-stream-protocol.md)), built with `connectrpc.com/connect` in gRPC mode ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)). Its messages use the `google.golang.org/protobuf` runtime; a pinned buf CLI with version-pinned local protoc-gen-go and protoc-gen-connect-go generates the messages and the connect service code hermetically, CI checks the committed output, and `buf breaking` gates the protos ([buf rules](../engineering/02-repository-layout-and-conventions.md#buf-rules)). The protos are `api/proto/ruralz/control/v1/control_stream.proto`; their Go code is `internal/gen/proto/ruralz/control/v1`, with the connect client and handler in its `controlv1connect` package. Planned (M2).
+Every Node dials 8091 and speaks `ruralz.control.v1.ControlStream`, a snapshot plus delta protocol with xDS-style ACK/NACK, not xDS ([ADR-0007](../adr/0007-control-stream-protocol.md)), built with `connectrpc.com/connect` in gRPC mode ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)). Its messages use the `google.golang.org/protobuf` runtime; a pinned buf CLI with version-pinned local protoc-gen-go and protoc-gen-connect-go generates the messages and the connect service code hermetically, CI checks the committed output, and `buf breaking` gates the protos ([buf rules](../engineering/02-repository-layout-and-conventions.md#buf-rules)). The protos are `api/proto/ruralz/control/v1/control_stream.proto`; their Go code is `internal/gen/proto/ruralz/control/v1`, with the connect client and handler in its `controlv1connect` package.
 
 On 8091, `Enroll` needs a valid token and every other RPC a valid, unrevoked Node certificate, the only source of `node.id`. `Enroll` takes an `EnrollRequest` and answers an `EnrollResponse`; on `Stream`, each message a Node sends is one member of a `StreamRequest` and each message Ruralz Control sends one member of a `StreamResponse`, the envelopes buf's naming rule gives the RPC, and the first message of every stream is a `Hello`.
 
@@ -886,7 +886,7 @@ Git divergence compares changes, not only digests: a revert to a Revision with t
 
 ## Ruralz Console
 
-Ruralz Console, at `/console` on 8090, calls only the public REST API, so RBAC is enforced server-side. Screens are Planned (M2).
+Ruralz Console, at `/console` on 8090, calls only the public REST API, so RBAC is enforced server-side.
 
 | Screen | Shows | Actions | View | Act |
 |---|---|---|---|---|
@@ -910,7 +910,7 @@ Of the replicas and the Control Store, a `viewer` sees in Overview and Settings 
 
 ### Using Ruralz Console
 
-These rules hold on every screen, Planned (M2):
+These rules hold on every screen:
 
 | Subject | Rule |
 |---|---|
@@ -930,7 +930,7 @@ These rules hold on every screen, Planned (M2):
 
 ### Delivery screens
 
-What the screens that follow a change to its Nodes decide beyond the table of [Ruralz Console](#ruralz-console), Planned (M2):
+What the screens that follow a change to its Nodes decide beyond the table of [Ruralz Console](#ruralz-console):
 
 | Subject | Rule |
 |---|---|
@@ -948,7 +948,7 @@ What the screens that follow a change to its Nodes decide beyond the table of [R
 
 ### Bundle editor
 
-The editor opens one Environment's Bundle at one commit of the tracked branch and submits through [write-back](#ruralz-console-write-back-and-other-sources), Planned (M2):
+The editor opens one Environment's Bundle at one commit of the tracked branch and submits through [write-back](#ruralz-console-write-back-and-other-sources):
 
 | Subject | Rule |
 |---|---|
@@ -961,7 +961,7 @@ The editor opens one Environment's Bundle at one commit of the tracked branch an
 
 ### Fleet screens
 
-What the screens of the Nodes and of what they run decide, Planned (M2):
+What the screens of the Nodes and of what they run decide:
 
 | Subject | Rule |
 |---|---|
@@ -975,7 +975,7 @@ What the screens of the Nodes and of what they run decide, Planned (M2):
 
 ### Security screens
 
-What Revocations, Access and the Audit log decide, Planned (M2):
+What Revocations, Access and the Audit log decide:
 
 | Subject | Rule |
 |---|---|
@@ -988,7 +988,7 @@ What Revocations, Access and the Audit log decide, Planned (M2):
 
 ### Settings screen
 
-What Settings decides about the source, the keys and the backups, Planned (M2):
+What Settings decides about the source, the keys and the backups:
 
 | Subject | Rule |
 |---|---|
@@ -1000,7 +1000,7 @@ What Settings decides about the source, the keys and the backups, Planned (M2):
 
 ### Serving Ruralz Console
 
-Every replica serves the files that `internal/console` embeds ([Ruralz Console assets](../engineering/02-repository-layout-and-conventions.md#ruralz-console-assets)) under `/console/` on 8090, Planned (M2). It serves them without credentials, since they hold nothing of the deployment, and only to GET and HEAD. `/console` redirects to `/console/`. An address that names no file is a screen's, so the page answers it, unless its first segment is `assets` or a file name, which is a 404. Files under `assets/` have their content's hash in their names and are cached for a year as immutable, while the page is never stored, so a browser takes a new release at its next load.
+Every replica serves the files that `internal/console` embeds ([Ruralz Console assets](../engineering/02-repository-layout-and-conventions.md#ruralz-console-assets)) under `/console/` on 8090. It serves them without credentials, since they hold nothing of the deployment, and only to GET and HEAD. `/console` redirects to `/console/`. An address that names no file is a screen's, so the page answers it, unless its first segment is `assets` or a file name, which is a 404. Files under `assets/` have their content's hash in their names and are cached for a year as immutable, while the page is never stored, so a browser takes a new release at its next load.
 
 | Header | Value | Refuses |
 |---|---|---|
@@ -1016,7 +1016,7 @@ Roles are built in and bound globally, per Environment or per Cluster; anything 
 
 Approvers cannot approve a change they authored, committed, wrote back, pushed, started or requested (`RZ-CP-007`, audited); nobody edits their own bindings. Under `requireApproval`, [commit authorship](#commit-authorship) comes only from a verified commit signature whose key is registered to a Ruralz Console user, or from forge adapter merge metadata (OQ-control-plane-and-gitops-7). A commit without a verified signature needs two distinct approvers, so a spoofed email can neither grant nor block an approval.
 
-Planned (M2): local accounts with PBKDF2-HMAC-SHA-256 at 600,000 iterations (target), passing gate G3 ([Tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)), lockout and TOTP, mandatory for `admin`, `security-admin` and `approver` (OQ-control-plane-and-gitops-21), with step-up for approvals, reverts, trust uploads, revocation entries, voter removal and Access changes. CI uses scoped, expiring API tokens. Sessions are same-site cookies with CSRF protection, lasting 8 hours (target), and Ruralz Console ends one after 30 idle minutes (target) ([Using Ruralz Console](#using-ruralz-console)). Replicas read roles and revocations from replicated state per request, applying revocations within 1 s (target). OIDC and SAML SSO is Planned (M5), per TB-6 (OQ-tech-stack-and-libraries-19), in the one build (P1).
+Operators sign in with local accounts: PBKDF2-HMAC-SHA-256 at 600,000 iterations (target), passing gate G3 ([Tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)), lockout and TOTP, mandatory for `admin`, `security-admin` and `approver` (OQ-control-plane-and-gitops-21), with step-up for approvals, reverts, trust uploads, revocation entries, voter removal and Access changes. CI uses scoped, expiring API tokens. Sessions are same-site cookies with CSRF protection, lasting 8 hours (target), and Ruralz Console ends one after 30 idle minutes (target) ([Using Ruralz Console](#using-ruralz-console)). Replicas read roles and revocations from replicated state per request, applying revocations within 1 s (target). OIDC and SAML SSO is Planned (M5), per TB-6 (OQ-tech-stack-and-libraries-19), in the one build (P1).
 
 ## Control Store and high availability
 
@@ -1255,7 +1255,7 @@ Ports: 8090 REST API, Ruralz Console and webhooks; 8091 Control Stream and [Plug
 
 ### Fleet resources
 
-What the REST API answers about Environments, Clusters, Revisions, promotions, Rollouts and Drift, Planned (M2). A list holds up to `limit` items, 1 to 1,000 and 100 by default (target), after the `cursor` that the previous page's `next` gives; the last page has no `next`. Environments and Clusters come by name, Drift critical first and everything else newest first.
+What the REST API answers about Environments, Clusters, Revisions, promotions, Rollouts and Drift. A list holds up to `limit` items, 1 to 1,000 and 100 by default (target), after the `cursor` that the previous page's `next` gives; the last page has no `next`. Environments and Clusters come by name, Drift critical first and everything else newest first.
 
 | Resource | An answer holds | Parameters of the list |
 |---|---|---|

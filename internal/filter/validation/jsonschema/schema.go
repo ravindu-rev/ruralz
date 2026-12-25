@@ -150,8 +150,7 @@ type Schema struct {
 	work workingSet
 }
 
-// Raw returns a copy of the normalized schema document (M2: OpenAPI
-// export, AI tools inputSchemaFrom).
+// Raw returns a copy of the normalized schema document.
 func (s *Schema) Raw() json.RawMessage { return append(json.RawMessage(nil), s.raw...) }
 
 // Sum returns the SHA-256 of the normalized document, the identity under

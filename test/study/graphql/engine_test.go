@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package graphql is the GraphQL half of the gRPC and GraphQL study (R-1,
-// docs/roadmap/01-roadmap-and-milestones.md "M2 scope"). It measures the
+// docs/roadmap/01-roadmap-and-milestones.md "Risks"). It measures the
 // decisions of docs/adr/0012-graphql-engine-graphql-go-tools.md on
 // graphql-go-tools v2 as tests, and ADR-0012 and
 // docs/architecture/07-multi-protocol.md "GraphQL" state what they found:

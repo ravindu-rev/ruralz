@@ -393,7 +393,7 @@ Zone-loss survivors run at up to 80% of saturation. Gateway-added p99 holds the 
 
 ## Autoscaling policies
 
-Autoscaling reacts inside the plan, never replacing it. The HorizontalPodAutoscaler is Planned (M2) ([T4](01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)); VM groups follow the same rules. Thresholds use f_z and scale request gauges by units per request.
+Autoscaling reacts inside the plan, never replacing it. On Kubernetes a HorizontalPodAutoscaler does it ([T4](01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)); VM groups follow the same rules. Thresholds use f_z and scale request gauges by units per request.
 
 | Workload class | Binding resource | Signal at scale-out threshold | minReplicas | maxReplicas |
 |---|---|---|---|---|
@@ -421,7 +421,7 @@ The State Store is a Cell's only shared request-path dependency, so shards are s
 | `ai.token-budget` | 1 reservation | 1 settlement | One per `consumerQuota` and window |
 | `cache` (Response Cache) | 1 lookup, pipelined when independent | 1 store per cacheable miss | One per entry |
 | `ai.semantic-cache` | 1 vector search, plus the declared embedding call | 1 store | One per vector |
-| `plugin` with State Store Host Functions, Planned (M2) | 1 per Policy | 1 `onLog` write | Plugin-defined |
+| `plugin` with State Store Host Functions | 1 per Policy | 1 `onLog` write | Plugin-defined |
 
 Consumptive calls whose keys share a hash tag run as one script (pack 8.7), so s can be below the Policy count; for an unknown mix, plan K-14.
 
@@ -443,7 +443,7 @@ Sizing rules:
 
 ## Ruralz Control sizing
 
-Ruralz Control, Planned (M2), is off the request path, so its size follows Node count, Revision size and retention ([Formulas](#formulas)). Relay-served Nodes, Planned (M4), count toward N_all as in Sizing defaults, safely overstating replica streams.
+Ruralz Control is off the request path, so its size follows Node count, Revision size and retention ([Formulas](#formulas)). Relay-served Nodes, Planned (M4), count toward N_all as in Sizing defaults, safely overstating replica streams.
 
 | Item, for 3 Environments, 1,200 Nodes and 5,000 Routes (target) | Value |
 |---|---|

@@ -21,7 +21,7 @@ type Service uint8
 const (
 	// ServiceGateway is ruralzd, Ruralz Gateway.
 	ServiceGateway Service = iota + 1
-	// ServiceControl is ruralz-control, Ruralz Control; Planned (M2).
+	// ServiceControl is ruralz-control, Ruralz Control.
 	ServiceControl
 )
 

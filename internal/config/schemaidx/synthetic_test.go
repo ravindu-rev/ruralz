@@ -124,7 +124,7 @@ func TestSinceAndLevel(t *testing.T) {
 }
 
 func TestValidationsParsed(t *testing.T) {
-	// x-ruralz-validations are parsed, not evaluated, in M1.
+	// The index parses x-ruralz-validations and evaluates none.
 	p, _ := thingSpec(t, mustLoad(t, synthetic)).Property("later")
 	want := []Validation{{Rule: "self != ''", Message: "empty"}, {Rule: "size(self) < 9"}}
 	got := p.Keywords().Validations

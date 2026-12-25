@@ -14,7 +14,7 @@ import (
 
 // Tests for the compiled Consumer (name, tier, tags, labels, quota names,
 // plus the by-name quota map QuotaByName that Consumers.Quota reads) and
-// the Revoker hook (M1 never revokes).
+// the Revoker hook of a Node without a revocation list (NopRevoker).
 
 func TestCompileConsumer(t *testing.T) {
 	tests := []struct {

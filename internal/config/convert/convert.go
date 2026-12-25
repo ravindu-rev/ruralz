@@ -8,8 +8,8 @@
 // before it is normalized and canonicalized, so a Bundle may mix
 // apiVersions and converting a Bundle never changes its Revision.
 //
-// In M1 the hub field set equals ruralz/v1alpha1 exactly and the registry
-// holds one identity converter, but every caller still converts through a
+// The hub field set equals ruralz/v1alpha1 exactly and the registry holds
+// one identity converter, but every caller still converts through a
 // Registry, so ruralz/v1beta1 (Planned (M3)) plugs in without touching
 // the callers. Converters work on generic value trees (tree.Node), not on
 // typed structs, and accept partial documents: an overlay patch with
@@ -20,11 +20,11 @@
 // Fields that only a newer apiVersion has survive a down-conversion in
 // the annotation ruralz.io/conversion-data and are restored by the
 // up-conversion. The annotation never reaches the hub or the canonical
-// form: Registry.ToHub strips it after the spoke converter ran. In M1 no
-// converter writes it.
+// form: Registry.ToHub strips it after the spoke converter ran. No
+// converter writes it yet.
 //
-// The registry also holds the deprecation lifecycle table (empty in
-// M1), from which Deprecations reports RZ-CFG-025 warnings on the tree
+// The registry also holds the deprecation lifecycle table (empty while
+// nothing is deprecated), from which Deprecations reports RZ-CFG-025 warnings on the tree
 // as authored; stage G calls it before it writes the defaults.
 //
 // A Registry is immutable after construction and safe for concurrent use.
@@ -54,8 +54,8 @@ import (
 // may author and never appears in the hub or the canonical form.
 const ConversionDataAnnotation = "ruralz.io/conversion-data"
 
-// HubAPIVersion is the apiVersion whose field set the hub has in M1: the
-// hub types are the ruralz/v1alpha1 types.
+// HubAPIVersion is the apiVersion whose field set the hub has: the hub
+// types are the ruralz/v1alpha1 types.
 const HubAPIVersion = v1alpha1.APIVersion
 
 // RZ codes this package puts on diagnostics (all registered in
@@ -110,7 +110,7 @@ func (identity) ToHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) 
 func (identity) FromHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) { return doc, nil }
 
 // V1alpha1 returns the ruralz/v1alpha1 converter: the identity, since the
-// M1 hub field set equals ruralz/v1alpha1.
+// hub field set equals ruralz/v1alpha1.
 func V1alpha1() Converter { return identity{version: v1alpha1.APIVersion} }
 
 // Notice announces the removal of a deprecated apiVersion or field.
@@ -125,7 +125,7 @@ type Notice struct {
 // Lifecycle is the explicit deprecation table: deprecated apiVersions,
 // and deprecated fields per apiVersion keyed by their schema path
 // (schemaidx.Index.SchemaPath, such as "spec.upstreams[].weight"). It is
-// empty in M1.
+// empty while nothing is deprecated.
 type Lifecycle struct {
 	// APIVersions maps a deprecated apiVersion to its notice.
 	APIVersions map[string]Notice
@@ -184,7 +184,7 @@ func NewRegistry(lc Lifecycle, cs ...Converter) (*Registry, error) {
 	return r, nil
 }
 
-// Default returns the M1 registry: the ruralz/v1alpha1 identity converter
+// Default returns the registry of the release: the ruralz/v1alpha1 identity converter
 // and an empty lifecycle table. It builds a new Registry on every call;
 // there is no package-level registry.
 func Default() *Registry {
@@ -322,8 +322,8 @@ func kindName(k tree.Kind) string {
 // Convert converts doc, a resource (or with partial, a partial document)
 // of kind, from apiVersion from to apiVersion to through the hub.
 // Converting to the same apiVersion still runs both halves, so render
-// --api-version exercises the whole path in M1. An unserved from or to is
-// RZ-CFG-007 at apiVersion.
+// --api-version exercises the whole path with a single served apiVersion.
+// An unserved from or to is RZ-CFG-007 at apiVersion.
 func (r *Registry) Convert(from, to, kind string, doc *tree.Node, partial bool) (*tree.Node, diag.List) {
 	if d, bad := r.CheckServed(to); bad {
 		d.Message = fmt.Sprintf("target apiVersion %q is not served by this release", clip(to))
@@ -374,7 +374,7 @@ func StripConversionData(doc *tree.Node) bool {
 // apiVersion is deprecated, and one per present field whose schema path is
 // deprecated. idx is the schema of res's apiVersion; files gives source
 // locations (nil: line and column only). Nothing is reported for an empty
-// table, which is the M1 case.
+// table, such as Default's.
 //
 // It reads the tree as authored: stage G calls it before it writes the
 // defaults, and a node styled tree.StyleDefaulted, with everything below

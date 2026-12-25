@@ -10,7 +10,7 @@ status: accepted
 
 Nodes activate Revisions and Plugin artifacts arriving over the Control Stream in Control mode, or by OCI pull or a watched Bundle directory in file mode ([System overview](../architecture/01-system-overview.md#deployment-modes)). Threat T6 of [Security and identity](../architecture/08-security-and-identity.md#threat-model-and-trust-boundaries) covers tampering, replay and retagging across TB-5 (Node to Ruralz Control) and TB-8 (Node to OCI registry).
 
-A digest proves which bytes arrived, not who chose them: a file-mode Node whose `RURALZ_CONFIG` holds an `oci://` repository reference, the scheme that selects OCI file mode, learns its Revision digest from that reference, and a Bundle author can pin any Plugin digest. Signing and verification are Planned (M2).
+A digest proves which bytes arrived, not who chose them: a file-mode Node whose `RURALZ_CONFIG` holds an `oci://` repository reference, the scheme that selects OCI file mode, learns its Revision digest from that reference, and a Bundle author can pin any Plugin digest.
 
 ## Decision drivers
 
@@ -35,14 +35,14 @@ A digest proves which bytes arrived, not who chose them: a file-mode Node whose 
 
 Chosen option: "Layered signing, verified offline by default", because it alone proves origin on every signed path, keeps the Control-mode trust root inside Enrollment and needs no lookup at activation, matching the pack section 7 row and [pack 8.14](../_meta/foundation-pack.md#814-artifact-signing-adr-0017):
 
-| Artifact | Signed by | Verified by | Default | Planned |
-|---|---|---|---|---|
-| Every Revision and Plugin artifact | Content addressing | Every fetch, by full `sha256:<64 hex>` (RZ-CFG-027 for Revisions, RZ-CFG-028 for Plugins) | Always on; not configurable | OCI and Control Stream Planned (M2) |
-| Revision in Control mode | Ruralz Control's online key ([Revision signing and verification](../architecture/04-control-plane-and-gitops.md#revision-signing-and-verification)) | Each Node before activation and at Last-Known-Good boot, against Enrollment anchors | Always verified; failure is a NACK | Planned (M2) |
-| Revision published to OCI (file mode) | CI at `ruralz bundle push`, Sigstore (keyless OIDC or a key) referrer | Each Node before activation | `enforce`; an explicit `off` is a degraded state | Planned (M2) |
-| Plugin artifact | Publisher at `ruralz plugin push`, Sigstore referrer | `ruralz bundle build`, `ruralz bundle validate --online`, Ruralz Control at ingest, Nodes at activation | `enforce`; `warn` in `ruralz dev run`; `off` is degraded | Planned (M2) |
-| OCI policy artifact of `authz.opa` or `authz.cedar` ([OPA and Cedar schemas](../architecture/08-security-and-identity.md#opa-and-cedar-schemas)) | Its publisher, Sigstore referrer | As for Plugin artifacts, under the Plugin trust policy; an unavailable artifact, a digest mismatch or a signature failure is RZ-CFG-054 | As for Plugin artifacts | Planned (M2) |
-| Watched Bundle directory | Not signed | The operator's filesystem is the trust root | Not applicable | |
+| Artifact | Signed by | Verified by | Default |
+|---|---|---|---|
+| Every Revision and Plugin artifact | Content addressing | Every fetch, by full `sha256:<64 hex>` (RZ-CFG-027 for Revisions, RZ-CFG-028 for Plugins) | Always on; not configurable |
+| Revision in Control mode | Ruralz Control's online key ([Revision signing and verification](../architecture/04-control-plane-and-gitops.md#revision-signing-and-verification)) | Each Node before activation and at Last-Known-Good boot, against Enrollment anchors | Always verified; failure is a NACK |
+| Revision published to OCI (file mode) | CI at `ruralz bundle push`, Sigstore (keyless OIDC or a key) referrer | Each Node before activation | `enforce`; an explicit `off` is a degraded state |
+| Plugin artifact | Publisher at `ruralz plugin push`, Sigstore referrer | `ruralz bundle build`, `ruralz bundle validate --online`, Ruralz Control at ingest, Nodes at activation | `enforce`; `warn` in `ruralz dev run`; `off` is degraded |
+| OCI policy artifact of `authz.opa` or `authz.cedar` ([OPA and Cedar schemas](../architecture/08-security-and-identity.md#opa-and-cedar-schemas)) | Its publisher, Sigstore referrer | As for Plugin artifacts, under the Plugin trust policy; an unavailable artifact, a digest mismatch or a signature failure is RZ-CFG-054 | As for Plugin artifacts |
+| Watched Bundle directory | Not signed | The operator's filesystem is the trust root | Not applicable |
 
 Rules that follow:
 
@@ -100,7 +100,7 @@ flowchart LR
 
 ### Confirmation
 
-- **Integration tests**, Planned (M2): the OCI registry container asserts RZ-CFG-027 (Revision digest), RZ-CFG-028 (Plugin digest), RZ-CFG-033 (signature) and the referrer bounds at each place pack 8.14 names ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)).
+- **Integration tests**: the OCI registry container asserts RZ-CFG-027 (Revision digest), RZ-CFG-028 (Plugin digest), RZ-CFG-033 (signature) and the referrer bounds at each place pack 8.14 names ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)).
 - **Interoperability check**, with the OCI registry integration tests: the pinned cosign 3.1.3 signs an artifact in the registry container with a key and writes the referrer, and a Node's verifier, every connection but the registry's refused, verifies it and binds its signed Environment and sequence; the keyless referrer cosign 3.1.3 wrote for the `ruralzd` 0.1.0 image, recorded with the public-good trusted root, verifies offline in a unit test, and the provenance attestation beside it signs nothing.
 - **FIPS CI job**, Planned (M5): the G3 check confirms `crypto/ecdsa` signing and decides sigstore-go under OQ-tech-stack-and-libraries-9.
 - **Amendment trigger**: a pull request that skips the verifier, reads a trust policy from a Bundle, or makes the Control-mode check configurable MUST amend this ADR.

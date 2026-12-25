@@ -12,7 +12,7 @@ In Control mode every Node gets its configuration over one channel, the Control 
 
 The unit of delivery is a whole Revision: one full `sha256:<64 hex>` digest is what Ruralz Control signs, a Node verifies and swaps atomically, the ACK reports, Last-Known-Good persists and Drift compares ([Canonical form and Revision](../architecture/02-configuration-model.md#canonical-form-and-revision)). Rollouts need per-Node ACK/NACK tied to one delivery, NACK classes, and reconnects that present the active digest, so a Node receives only its planned Revision (pack 8.2 to 8.4).
 
-Nodes dial 8091, working behind NAT, and keep serving without the stream (P9, [Vision](../vision/01-vision-and-positioning.md#principles)). Which protocol and library carry this in `CGO_ENABLED=0` binaries ([ADR-0001](0001-implementation-language-go.md)) on `net/http` ([ADR-0009](0009-http-stack-net-http-quic-go.md))? The Control Stream is Planned (M2); a regional relay serving it, Planned (M4).
+Nodes dial 8091, working behind NAT, and keep serving without the stream (P9, [Vision](../vision/01-vision-and-positioning.md#principles)). Which protocol and library carry this in `CGO_ENABLED=0` binaries ([ADR-0001](0001-implementation-language-go.md)) on `net/http` ([ADR-0009](0009-http-stack-net-http-quic-go.md))? A regional relay serving it is Planned (M4).
 
 ## Decision drivers
 
@@ -32,7 +32,7 @@ Nodes dial 8091, working behind NAT, and keep serving without the stream (P9, [V
 
 ## Decision outcome
 
-Chosen option: "own `ruralz.control.v1.ControlStream` on connect in gRPC mode at both ends", because only it delivers the signed whole Revision named by one digest, keeps one ordered, Node-dialed stream per Node for ACK/NACK, heartbeats and backpressure, and uses the catalog's connect for every Ruralz-authored RPC, needing no second HTTP/2 server in `ruralz-control`. This matches the foundation pack [section 7](../_meta/foundation-pack.md#7-technology-decisions-fixed-details-in-docsengineering01-tech-stack-and-librariesmd-and-adrs) Control Stream row (own snapshot plus delta protocol, xDS-style ACK/NACK, connect in gRPC mode on both ends, `buf breaking`, not go-control-plane) and the [library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog). Rules, all Planned (M2):
+Chosen option: "own `ruralz.control.v1.ControlStream` on connect in gRPC mode at both ends", because only it delivers the signed whole Revision named by one digest, keeps one ordered, Node-dialed stream per Node for ACK/NACK, heartbeats and backpressure, and uses the catalog's connect for every Ruralz-authored RPC, needing no second HTTP/2 server in `ruralz-control`. This matches the foundation pack [section 7](../_meta/foundation-pack.md#7-technology-decisions-fixed-details-in-docsengineering01-tech-stack-and-librariesmd-and-adrs) Control Stream row (own snapshot plus delta protocol, xDS-style ACK/NACK, connect in gRPC mode on both ends, `buf breaking`, not go-control-plane) and the [library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog). Rules:
 
 | Element | Rule |
 |---|---|
@@ -127,7 +127,7 @@ flowchart TD
 
 - Good, because one digest names the unit from signing to ACK, Last-Known-Good and Drift, with no per-resource versions.
 - Good, because an atomic swap needs no cross-resource ordering, whereas xDS orders CDS, EDS, LDS, then RDS to avoid blackholing traffic.
-- Good, because connect, the catalog's gRPC ingress library (Planned (M3)), enters both binaries with the Control Stream (Planned (M2)) and ingress reuses it; `ruralz-control` serves 8091 on `net/http`.
+- Good, because connect, which the Control Stream brings into both binaries, is also the catalog's library for gRPC ingress, Planned (M3); `ruralz-control` serves 8091 on `net/http`.
 - Bad, because Ruralz owns the specification, both implementations and their tests; no xDS client can consume a Revision.
 - Bad, because pacing is Ruralz code: with 32 concurrent Snapshots and 256 MiB in flight per replica (target) at 20 Snapshots/s (hypothesis), a 10,000-Node Cluster's largest batch takes up to 5 minutes (target).
 - Bad, because liveness relies on HTTP/2 pings and heartbeats, and at about 5,000 streams per replica (hypothesis) 10,000 Nodes need N+1 replicas.
@@ -136,11 +136,11 @@ flowchart TD
 
 ### Confirmation
 
-- **`buf lint` and `buf breaking`**, Planned (M2) for `ruralz.control.v1`: `buf breaking` runs against `main` and the newest release tag of N-1 and of N, the minors of the skew window ([buf rules](../engineering/02-repository-layout-and-conventions.md#buf-rules)).
-- **Generated code**, Planned (M2): CI regenerates the committed code with the pinned buf CLI and the version-pinned local generators, offline, and fails when the output differs.
+- **`buf lint` and `buf breaking`** for `ruralz.control.v1`: `buf breaking` runs against `main` and the newest release tag of N-1 and of N, the minors of the skew window ([buf rules](../engineering/02-repository-layout-and-conventions.md#buf-rules)).
+- **Generated code**: CI regenerates the committed code with the pinned buf CLI and the version-pinned local generators, offline, and fails when the output differs.
 - **Dependency admission**: go-control-plane has no catalog row ([Alternatives not chosen](../engineering/01-tech-stack-and-libraries.md#alternatives-not-chosen)), so [banned imports](../engineering/02-repository-layout-and-conventions.md#banned-imports) rejects it.
-- **Container-free integration tests**, Planned (M2), of three replicas and real Nodes ([Ruralz Control suite](../engineering/03-testing-and-quality-strategy.md#ruralz-control-suite)): snapshot and delta delivery, ACK and NACK classification, promoted digests, a stale-nonce `Ack` changing nothing, a mismatching `Delta` NACKed with RZ-CFG-027 then a `Snapshot` ACKed, a Node that missed an empty-`ops` re-sign `Delta` receiving it after reconnecting, a newer stream of a `node.id` ending the older one on the same and on another replica, and a Node still ACKed after the replica holding its forwarded `Ack` dies before the bitmap commit.
-- **Fuzzing**, Planned (M2): one fuzz target per message type ([Fuzzing](../engineering/03-testing-and-quality-strategy.md#fuzzing)).
+- **Container-free integration tests** of three replicas and real Nodes ([Ruralz Control suite](../engineering/03-testing-and-quality-strategy.md#ruralz-control-suite)): snapshot and delta delivery, ACK and NACK classification, promoted digests, a stale-nonce `Ack` changing nothing, a mismatching `Delta` NACKed with RZ-CFG-027 then a `Snapshot` ACKed, a Node that missed an empty-`ops` re-sign `Delta` receiving it after reconnecting, a newer stream of a `node.id` ending the older one on the same and on another replica, and a Node still ACKed after the replica holding its forwarded `Ack` dies before the bitmap commit.
+- **Fuzzing**: one fuzz target per message type ([Fuzzing](../engineering/03-testing-and-quality-strategy.md#fuzzing)).
 - **Amendment trigger**: a new message, field or RPC MUST update the owning document's message table; a grpc-go server or second channel to Nodes MUST amend this ADR.
 
 ## Pros and cons of the options

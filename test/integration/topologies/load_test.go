@@ -25,6 +25,7 @@ const loadRate = 180
 // each request to the next Node in turn, as a balancer in front of them
 // spreads their connections.
 type load struct {
+	r      *rig
 	cancel context.CancelFunc
 	gen    *loadgen.Generator
 	key    string
@@ -36,15 +37,15 @@ type load struct {
 
 // startLoad sends requests for the orders of the Consumer with key to the
 // nodes until the load is stopped.
-func startLoad(t *testing.T, key string, nodes ...*topology.Node) *load {
+func (r *rig) startLoad(t *testing.T, key string, nodes ...*topology.Node) *load {
 	t.Helper()
-	return startLoadAt(t, key, hosts(nodes)...)
+	return r.startLoadAt(t, key, hosts(nodes)...)
 }
 
 // startLoadAt is startLoad for the Nodes on hosts.
-func startLoadAt(t *testing.T, key string, hosts ...*topology.Host) *load {
+func (r *rig) startLoadAt(t *testing.T, key string, hosts ...*topology.Host) *load {
 	t.Helper()
-	l := &load{key: key, made: map[*topology.Host]*loadgen.HTTPTarget{}}
+	l := &load{r: r, key: key, made: map[*topology.Host]*loadgen.HTTPTarget{}}
 	l.overHosts(t, hosts...)
 	ctx, cancel := context.WithCancel(context.Background())
 	gen, err := loadgen.Start(ctx, l, loadgen.Config{Rate: loadRate})
@@ -60,8 +61,10 @@ func startLoadAt(t *testing.T, key string, hosts ...*topology.Host) *load {
 	return l
 }
 
-// Do sends one request.
+// Do sends one request, at any time but while the clock leaps.
 func (l *load) Do(ctx context.Context) loadgen.Response {
+	l.r.sends.RLock()
+	defer l.r.sends.RUnlock()
 	nodes := *l.nodes.Load()
 	return nodes[l.next.Add(1)%uint64(len(nodes))].Do(ctx)
 }

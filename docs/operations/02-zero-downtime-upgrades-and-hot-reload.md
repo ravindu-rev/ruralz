@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document decides how Ruralz changes what runs without dropping traffic: Hot Reload, the Zero-Downtime Upgrade of `ruralzd` through `SO_REUSEPORT` and Drain ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)), Raft rolling upgrades of Ruralz Control within N-1 skew, State Store upgrades, apiVersion migrations, rollback and verification. Plugin hot-swap and Kubernetes, edge and Ruralz Control upgrades are Planned (M2). For operators changing production.
+This document decides how Ruralz changes what runs without dropping traffic: Hot Reload, the Zero-Downtime Upgrade of `ruralzd` through `SO_REUSEPORT` and Drain ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)), Raft rolling upgrades of Ruralz Control within N-1 skew, State Store upgrades, apiVersion migrations, rollback and verification. For operators changing production.
 
 ## Scope and non-goals
 
@@ -42,7 +42,7 @@ Not guaranteed: QUIC connections on UDP 8443 surviving steering (OQ-system-overv
 
 ## Configuration hot reload
 
-File-mode Nodes reload on a directory replacement, a settled change, SIGHUP or a new OCI digest (Planned (M2)), found by polling `RURALZ_CONFIG` ([Data plane](../architecture/03-data-plane.md#sources-last-known-good-and-drain)), Control-mode Nodes on a `Snapshot` or `Delta`, through one gate. A change that renders the active digest, such as a touched or reformatted file, activates nothing, counts nothing and logs at debug.
+File-mode Nodes reload on a directory replacement, a settled change, SIGHUP or a new OCI digest, found by polling `RURALZ_CONFIG` ([Data plane](../architecture/03-data-plane.md#sources-last-known-good-and-drain)), Control-mode Nodes on a `Snapshot` or `Delta`, through one gate. A change that renders the active digest, such as a touched or reformatted file, activates nothing, counts nothing and logs at debug.
 
 ### Validation gate
 
@@ -91,7 +91,7 @@ A Node never activates part of a Revision:
 
 ### Plugin hot-swap
 
-A Plugin changes only through a new Revision, so its swap is this Hot Reload, Planned (M2) ([Hot-swap lifecycle](../architecture/05-wasm-plugin-system.md#hot-swap-lifecycle), [ADR-0005](../adr/0005-plugin-abi-v1.md)): compiled once per digest and memory limit, new pools warm to the predecessor's 1-minute peak busy count plus headroom (target) within the Node-wide cap and 10% swap headroom (target); earlier requests keep their snapshot's pools through `onLog`. A cold compile of a 2 MiB Plugin takes up to 1 s on one core (hypothesis), delaying only the ACK.
+A Plugin changes only through a new Revision, so its swap is this Hot Reload ([Hot-swap lifecycle](../architecture/05-wasm-plugin-system.md#hot-swap-lifecycle), [ADR-0005](../adr/0005-plugin-abi-v1.md)): compiled once per digest and memory limit, new pools warm to the predecessor's 1-minute peak busy count plus headroom (target) within the Node-wide cap and 10% swap headroom (target); earlier requests keep their snapshot's pools through `onLog`. A cold compile of a 2 MiB Plugin takes up to 1 s on one core (hypothesis), delaying only the ACK.
 
 ### Hot Reload versus restart
 
@@ -101,7 +101,7 @@ A Plugin changes only through a new Revision, so its swap is this Hot Reload, Pl
 | `secretRef` values from `file`, `kubernetes` or `vault` | Rotation in place ([secretRef](../architecture/02-configuration-model.md#secretref)) |
 | `env` secrets, `RURALZ_*` settings, file-mode trust policy | Handover, or Drain and restart |
 | Gateway `spec.stateStore` | Hot Reload, as a [State Store upgrade](#state-store-upgrades) |
-| Control-mode trust, Planned (M2) | A `TrustUpdate`, without a restart: its keys verify the next delivery, its Plugin trust policy the next activation |
+| Control-mode trust | A `TrustUpdate`, without a restart: its keys verify the next delivery, its Plugin trust policy the next activation |
 | The `ruralzd` binary | Handover in place; Drain and restart on Kubernetes |
 
 ## Binary upgrades
@@ -110,8 +110,8 @@ A Zero-Downtime Upgrade follows [ADR-0015](../adr/0015-zero-downtime-upgrades-so
 
 | Path | Where | Mechanism | Capacity during the upgrade |
 |---|---|---|---|
-| In-place Zero-Downtime Upgrade (handover) | VMs with systemd (T5), file-mode hosts (T2); edge sites (T6), Planned (M2) | A second process on the same host and `${RURALZ_DATA_DIR}`; `SO_REUSEPORT` with CBPF pinning and steering | Unchanged; ceilings shared |
-| Drain and restart, Planned (M2); not a Zero-Downtime Upgrade | Kubernetes (T4) | StatefulSet rolling update: preStop, Drain, new Pod | Minus up to `maxUnavailable` Pods, set to the PodDisruptionBudget: one zone's share at minimum scale (target) |
+| In-place Zero-Downtime Upgrade (handover) | VMs with systemd (T5), file-mode hosts (T2), edge sites (T6) | A second process on the same host and `${RURALZ_DATA_DIR}`; `SO_REUSEPORT` with CBPF pinning and steering | Unchanged; ceilings shared |
+| Drain and restart; not a Zero-Downtime Upgrade | Kubernetes (T4) | StatefulSet rolling update: preStop, Drain, new Pod | Minus up to `maxUnavailable` Pods, set to the PodDisruptionBudget: one zone's share at minimum scale (target) |
 
 Containers hand over the same way when the new `ruralzd` container joins the old one's network namespace, shares its data volume and runs as the same user.
 
@@ -169,7 +169,7 @@ sequenceDiagram
 
 A stop signal during a handover ends it in order. A new process that does not hold the lock exits 0 at once, closing its sockets; one already listening and steered Drains like any holder. A holder signaled before `accepted` answers `refused` with `draining` and Drains; after `accepted` it finishes steering, then Drains on the handover timeline, or on the stop-signal timeline when the new process is lost during the linger and the holder keeps serving. A process already in its handover Drain counts a stop signal as its first.
 
-Local token buckets and the rate-limit key table stay behind: both processes keep full buckets within the one-extra-ceiling bound (OQ-traffic-management-and-resilience-22). In Control mode, Planned (M2), `accepted` carries the Node count the holder uses, so the new process derives the same per-Node ceilings before it listens. Without one, until its first `HeartbeatReply`, derived ceilings take the full limit under the clamp max(1, `requests` / 100) (target), reason `node_count_unknown`.
+Local token buckets and the rate-limit key table stay behind: both processes keep full buckets within the one-extra-ceiling bound (OQ-traffic-management-and-resilience-22). In Control mode, `accepted` carries the Node count the holder uses, so the new process derives the same per-Node ceilings before it listens. Without one, until its first `HeartbeatReply`, derived ceilings take the full limit under the clamp max(1, `requests` / 100) (target), reason `node_count_unknown`.
 
 Node-wide ceilings are shared: the new process admits each ceiling minus the holder's reported `usage`, under a soft memory limit it sets with `debug.SetMemoryLimit` on each usage report ([source](https://pkg.go.dev/runtime/debug#SetMemoryLimit)): 90% of its cgroup's `memory.max` minus the holder's `rssBytes` (target), or, without a cgroup limit, `GOMEMLIMIT` minus `rssBytes`, and none with neither. It restores its own setting once the holder is gone. Hosts MUST fit two processes ([Capacity planning](03-capacity-planning.md#headroom-and-failure-capacity)), and State Store client limits MUST cover both:
 
@@ -180,7 +180,7 @@ State clients   2 pipelined + 8 dedicated per shard per process; server limit
                 10 × (N_serving + Nodes in handover) per shard                    (target)
 ```
 
-Plugin memory, Planned (M2), moves to the new process with the connections. An idle Plugin instance keeps its memory reserved ([Default limits](../architecture/05-wasm-plugin-system.md#default-limits)), so right before each usage it reports, `accepted` included, the holder closes idle instances while two amounts together exceed `limits.maxPluginMemoryBytes`: what its instances reserve, and what its pools needed in the last minute, which the same traffic will need in the new process. The pools with the most idle memory to spare give back first, and each keeps its peak busy count plus the pool manager's idle headroom, max(1, 25% of busy) (target). Until the holder steers, that is the peak of the last minute (target), since it still takes every connection and the handover can be aborted; from then on it is the peak of the last 2 s (target), so the memory follows the connections that leave.
+Plugin memory moves to the new process with the connections. An idle Plugin instance keeps its memory reserved ([Default limits](../architecture/05-wasm-plugin-system.md#default-limits)), so right before each usage it reports, `accepted` included, the holder closes idle instances while two amounts together exceed `limits.maxPluginMemoryBytes`: what its instances reserve, and what its pools needed in the last minute, which the same traffic will need in the new process. The pools with the most idle memory to spare give back first, and each keeps its peak busy count plus the pool manager's idle headroom, max(1, 25% of busy) (target). Until the holder steers, that is the peak of the last minute (target), since it still takes every connection and the handover can be aborted; from then on it is the peak of the last 2 s (target), so the memory follows the connections that leave.
 
 On a Node whose pools need at most half of the cap, both processes thus have room for their instances throughout. On any other, a request can meet `RZ-PLG-004` in the new process until the old one has given back enough, and a burst after 2 s (target) of quiet can meet `RZ-PLG-005` in the old one while its pool grows again. The instances the new process warms before `ready`, 1 per pool (target), come on top, since it learns the holder's usage only with `accepted`: until the holder has given back as much, the two processes can exceed the cap by that memory.
 
@@ -193,7 +193,7 @@ On a Node whose pools need at most half of the cap, both processes thus have roo
 | New process | `ready` with `version`, `pid`, `markers` (`handover`, `lkg`, `holder`, `canonical`) and `activeDigest` | Verified, compiled, warmed and bound, not listening |
 | Holder | `refused` with `reason` `unknown_marker`, `older_candidate` (left by a failed candidate write, or no candidate on an active holder), `draining` or `busy` (another new process's handover is in progress) | The new process exits 1 holding no listening socket |
 | Holder | `reload` with `digest` | A newer holder candidate: reload it, then send `ready` again |
-| Holder | `accepted` when `activeDigest` is the holder's, or for any ready new process while the holder has no active Revision, then `usage` every 1 s (target) | `connections`, `inflightUnits`, `bufferedBytes`, `pluginMemoryBytes`, `rssBytes` for shared ceilings; on `accepted` alone, `watchdogUsec`, the holder's watchdog interval in whole microseconds, sent only while it runs a watchdog ([Handover under systemd](#handover-under-systemd)): absent, null or 0 means none, and a negative value or one no Go `time.Duration` holds makes the new process exit 1 as when refused; in Control mode, Planned (M2), also `nodeCount`, the published Node count the holder uses, with its `count` and, while the holder received none since it started, `stale` true; absent while it has none |
+| Holder | `accepted` when `activeDigest` is the holder's, or for any ready new process while the holder has no active Revision, then `usage` every 1 s (target) | `connections`, `inflightUnits`, `bufferedBytes`, `pluginMemoryBytes`, `rssBytes` for shared ceilings; on `accepted` alone, `watchdogUsec`, the holder's watchdog interval in whole microseconds, sent only while it runs a watchdog ([Handover under systemd](#handover-under-systemd)): absent, null or 0 means none, and a negative value or one no Go `time.Duration` holds makes the new process exit 1 as when refused; in Control mode also `nodeCount`, the published Node count the holder uses, with its `count` and, while the holder received none since it started, `stale` true; absent while it has none |
 | New process | `listening` | Its sockets joined the groups; the holder steers to them |
 | Holder | `released` | Lock released at Drain start |
 
@@ -209,7 +209,7 @@ A process runs a watchdog when `WATCHDOG_USEC` sets an interval and `WATCHDOG_PI
 
 systemd sets both variables for the `ExecStart=` process only ([source](https://github.com/systemd/systemd/blob/main/src/core/service.c)), so a successor the `ExecReload=` helper starts has none of its own. A holder that runs a watchdog therefore sends its interval in `accepted` as `watchdogUsec`, and a successor whose environment enables no watchdog runs its own with that interval; one whose environment enables one keeps it, and one whose `accepted` carries no interval, from a holder without a watchdog, runs none. A successor starts its watchdog only once it has taken the lock and sent `MAINPID=`, `READY=1` and its `STATUS=`. Its predecessor, pinging every half interval until its Drain starts, leaves the unit's watchdog at least half an interval, and the successor's first ping goes as soon as its parts have run. As the next holder it sends that interval on, so the successor of every reload feeds the unit's watchdog.
 
-The `integration` job of the [PR pipeline](../engineering/03-testing-and-quality-strategy.md#pr-pipeline) runs an `integration`-tagged test in `test/t5`: `systemd-analyze verify` on a copy of the unit whose `/usr/local/bin/` paths name the helper and a stand-in `ruralzd`, and on one of `ruralz-control.service`, failing on a warning about a unit as on an error, and `systemd-sysusers` with both sysusers.d entries against a temporary root. The [topology suite](../engineering/03-testing-and-quality-strategy.md#topology-suite), Planned (M2), installs both units on a VM and runs this reload under load with a second version of `ruralzd`, reading every notification. The helper's own unit tests run in `internal/tool/releasekit`.
+The `integration` job of the [PR pipeline](../engineering/03-testing-and-quality-strategy.md#pr-pipeline) runs an `integration`-tagged test in `test/t5`: `systemd-analyze verify` on a copy of the unit whose `/usr/local/bin/` paths name the helper and a stand-in `ruralzd`, and on one of `ruralz-control.service`, failing on a warning about a unit as on an error, and `systemd-sysusers` with both sysusers.d entries against a temporary root. The [topology suite](../engineering/03-testing-and-quality-strategy.md#topology-suite) installs both units on a VM and runs this reload under load with a second version of `ruralzd`, reading every notification. The helper's own unit tests run in `internal/tool/releasekit`.
 
 ### Node count during upgrades
 
@@ -305,7 +305,7 @@ Reconnects   a Node holding 20,000 sessions sends about 2,000 per second over th
 
 ### Kubernetes Drain and restart
 
-On T4, Planned (M2), an image change replaces Pods ([T4](01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)): preStop and SIGTERM follow the [Drain timeline](#drain-timeline-defaults), and the new Pod boots from the same `${RURALZ_DATA_DIR}` volume by pack 8.2, gating the next step on `/readyz`.
+On T4, an image change replaces Pods ([T4](01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)): preStop and SIGTERM follow the [Drain timeline](#drain-timeline-defaults), and the new Pod boots from the same `${RURALZ_DATA_DIR}` volume by pack 8.2, gating the next step on `/readyz`.
 
 Each step replaces up to `maxUnavailable` Pods, M, one zone's share at minimum scale (target); a PodDisruptionBudget limits evictions, not the StatefulSet's rolling update. Kubernetes below 1.37 ignores a StatefulSet's `maxUnavailable` by default, so there M is 1 ([source](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/)). Operators MUST first add M Pods or confirm spare capacity, and halt on a zone incident, so a step plus a zone loss keeps survivors under 80% CPU (target). The chart's rolling update cannot pace to 10% of Nodes per 10 minutes, so on T4 a derived-ceiling Cluster MUST declare per-Node ceilings before an image change ([above](#node-count-during-upgrades)).
 
@@ -352,7 +352,7 @@ Nodes follow the [skew policy](../engineering/04-release-versioning-and-compatib
 
 ## Control plane upgrades
 
-Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) for the `raft` Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)), Planned (M2). N is the newest binary minor; until finalize the Control Store version stays N-1, and replicas write N-1 formats at N-1 schema levels. One minor at a time:
+Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) for the `raft` Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)). N is the newest binary minor; until finalize the Control Store version stays N-1, and replicas write N-1 formats at N-1 schema levels. One minor at a time:
 
 1. **Prepare.** Every replica reported a snapshot at the Control Store version, and every Node runs N-1 by the version `ruralz node list` shows from its `Hello` (upgrade any N-2 Node to N-1 first); take `ruralz control backup` with `--revocation-list-file` and pause `ruralz bundle push`.
 2. **One replica at a time.** Move leadership off (`POST /api/v1/replicas/{serverId}/transfer`), replace the binary with N, and await `/readyz` on 9902, Raft catch-up and a recovered `ruralz_control_connected_nodes`; three voters keep a quorum of two. A failing replica returns to N-1 and the upgrade stops. On T4 lowering `control.partition` by one replaces the next replica, from the highest ordinal down ([Operating a release](01-deployment-topologies.md#operating-a-release)).
@@ -391,7 +391,7 @@ Rate Limit      L × a key's admitted rate extra; up to requests for a key
 Token Budget    overspend up to L × reserved tokens per second per key           (hypothesis)
 ```
 
-`noeviction` MUST stay set where limit, Quota or Token Budget keys live, persistence SHOULD stay on for windows over one day, and TLS MUST stay on. `ai.semantic-cache`, Planned (M3), needs vector commands; without them it bypasses under its default `open`, else fails with `RZ-STS-005` (pack 7). Every Node of a Cluster MUST resolve the same State Store ([Cells](../architecture/11-scalability-and-distributed-state.md#cells-and-blast-radius)), so a new `stateStore` value follows the new-Cell row. A rotated `stateStore.url` value of a `file` secret, and from M2 of a `kubernetes` or `vault` one, takes effect at once: the Node opens a new client to the URL it names and moves its calls there ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). A value naming another deployment starts on that deployment's empty counters, one extra limit per open window per key (target), and while the Cell's Nodes resolve different deployments each key's limit applies once per deployment, so rotate every Node of the Cell together, as the [State Store rebuild](04-high-availability-and-disaster-recovery.md#state-store-rebuild) runbook does; an `env` value changes only with a Drain and restart.
+`noeviction` MUST stay set where limit, Quota or Token Budget keys live, persistence SHOULD stay on for windows over one day, and TLS MUST stay on. `ai.semantic-cache`, Planned (M3), needs vector commands; without them it bypasses under its default `open`, else fails with `RZ-STS-005` (pack 7). Every Node of a Cluster MUST resolve the same State Store ([Cells](../architecture/11-scalability-and-distributed-state.md#cells-and-blast-radius)), so a new `stateStore` value follows the new-Cell row. A rotated `stateStore.url` value of a `file`, `kubernetes` or `vault` secret takes effect at once: the Node opens a new client to the URL it names and moves its calls there ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). A value naming another deployment starts on that deployment's empty counters, one extra limit per open window per key (target), and while the Cell's Nodes resolve different deployments each key's limit applies once per deployment, so rotate every Node of the Cell together, as the [State Store rebuild](04-high-availability-and-disaster-recovery.md#state-store-rebuild) runbook does; an `env` value changes only with a Drain and restart.
 
 ## apiVersion migrations
 
@@ -453,7 +453,7 @@ flowchart TD
 | Ruralz Control before finalize | Return each relay at N, then each N replica, to N-1 one at a time, leadership moved off each replica first; on T4 set `control.image.tag` back to N-1 and leave `control.partition` where it is | Confirm `/readyz` on 9902 and Raft catch-up for every replica, and every relay | None |
 | Ruralz Control after finalize, Nodes at N | On the N deployment, steps 1 and 2 of the rollback-limit row, every Cluster | Every Node to N-1 by reverse handover or image | Restore; on Kubernetes re-apply N-1's `ruralz-crds.yaml` first; relays at N-1 |
 
-Control-mode rows are Planned (M2). The restore, rule 5 of [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades), loses later writes and detaches Nodes until a revocation list arrives; the 24-hour soak (target) avoids it. Once Nodes run N, rule 6 orders the Rollout and handover steps here before [its restore runbook](04-high-availability-and-disaster-recovery.md), so no Node outruns the restored Control Store version or boots N-only fields.
+The restore, rule 5 of [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades), loses later writes and detaches Nodes until a revocation list arrives; the 24-hour soak (target) avoids it. Once Nodes run N, rule 6 orders the Rollout and handover steps here before [its restore runbook](04-high-availability-and-disaster-recovery.md), so no Node outruns the restored Control Store version or boots N-only fields.
 
 ## Verification runbook
 

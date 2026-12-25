@@ -3,7 +3,7 @@
 
 package v1alpha1
 
-// ClusterSpec is the spec of a Cluster. Planned (M2).
+// ClusterSpec is the spec of a Cluster.
 type ClusterSpec struct {
 	// Environment is the metadata.name of the Cluster's Environment.
 	// +ruralz:required

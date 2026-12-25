@@ -207,8 +207,8 @@ func TestPhasesHeadersAddRemove(t *testing.T) {
 
 // TestPhasesAuthzCEL checks the body oracle both ways: onRequestBody iff
 // the rule references request.body, never both; a rule without an oracle is
-// ErrNoBodyOracle, not a guess; authz.opa and authz.cedar stay in
-// onRequestHeaders in M1; a disallowed scope is reported before a missing
+// ErrNoBodyOracle, not a guess; authz.opa and authz.cedar that read no body
+// stay in onRequestHeaders; a disallowed scope is reported before a missing
 // oracle.
 func TestPhasesAuthzCEL(t *testing.T) {
 	oracle := fakeOracle{

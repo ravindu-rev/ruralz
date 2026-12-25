@@ -304,7 +304,7 @@ func TestDefaultsIterator(t *testing.T) {
 }
 
 func TestLevelIsMaxSince(t *testing.T) {
-	// The served level is the maximum x-ruralz-since (0 in M1).
+	// The served level is the maximum x-ruralz-since.
 	want := 0
 	rawSchemas(rawDoc(t), func(_ string, m map[string]any) {
 		if n, ok := m["x-ruralz-since"].(json.Number); ok {

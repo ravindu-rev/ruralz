@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package diag is the diagnostics model shared by ruralz, ruralz-control
-// (M2) and ruralzd: one Diagnostic type, key-aware paths, the text and JSON
+// and ruralzd: one Diagnostic type, key-aware paths, the text and JSON
 // forms of docs/architecture/02-configuration-model.md "Diagnostics and
 // source map", deterministic sorting and nearest-match hints. It imports
 // only the standard library, so every configuration stage and both

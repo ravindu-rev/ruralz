@@ -334,8 +334,8 @@ func (v *evictionVerdict) result() statestore.Tristate {
 }
 
 // Supports reports the script command set unless a shard that serves
-// calls answered SCRIPT LOAD as unknown or not permitted; M1 has no vector
-// search.
+// calls answered SCRIPT LOAD as unknown or not permitted; no vector
+// search is served yet.
 func (d *Driver) Supports(c statestore.Capability) bool {
 	if c&^statestore.CapScripts != 0 {
 		return false

@@ -2966,7 +2966,7 @@ spec:
                   type: string
               type: object
             spec:
-              description: "ClusterSpec is the spec of a Cluster. Planned (M2)."
+              description: "ClusterSpec is the spec of a Cluster."
               properties:
                 environment:
                   description: "Environment is the metadata.name of the Cluster's Environment."

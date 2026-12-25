@@ -355,10 +355,8 @@ func TestTableSpecRows(t *testing.T) {
 	}
 }
 
-// TestServedSet: RZ-CFG-040 applies to exactly ai.*; auth.jwt-sign,
-// authz.opa, authz.cedar, authz.geoip, auth.upstream-sigv4 and plugin, of
-// the milestone in progress, are served with the M1 types since their
-// Filters are built.
+// TestServedSet: RZ-CFG-040 applies to exactly ai.*; every type of M1 and
+// M2, the milestones the release holds, is served.
 func TestServedSet(t *testing.T) {
 	unserved := []v1alpha1.PolicyType{
 		v1alpha1.PolicyTypeAITokenBudget,

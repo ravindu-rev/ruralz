@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package grpc is the gRPC half of the gRPC and GraphQL study (R-1,
-// docs/roadmap/01-roadmap-and-milestones.md "M2 scope"). It measures the
+// docs/roadmap/01-roadmap-and-milestones.md "Risks"). It measures the
 // pass-through design of docs/engineering/01-tech-stack-and-libraries.md
 // "gRPC proxying" on connect-go and grpc-go as tests, and
 // docs/architecture/07-multi-protocol.md "gRPC" states what they found. A

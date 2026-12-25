@@ -41,7 +41,7 @@ const (
 var ErrMACKeyTooShort = errors.New("statestore: the entry MAC key is shorter than 32 bytes")
 
 // MAC tags and checks the opaque entries the State Store keeps for others
-// (M1: Response Cache entries): HMAC-SHA-256 over
+// (Response Cache entries): HMAC-SHA-256 over
 // "rz1" ‖ full key ‖ 0x00 ‖ field name ‖ 0x00 ‖ entry. A stored value is
 // a mark byte, the entry and, when the mark is MarkTagged, the entry's
 // TagSize-byte tag. Counters are not tagged: Lua has no HMAC and a

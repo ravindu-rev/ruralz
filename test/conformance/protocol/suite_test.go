@@ -5,7 +5,7 @@
 
 // Package protocol is the protocol conformance suite
 // (docs/engineering/03-testing-and-quality-strategy.md "Conformance
-// suites"): the M1 HTTP contract of Ruralz Gateway, checked over real
+// suites"): the HTTP contract of Ruralz Gateway, checked over real
 // sockets against a built ruralzd through its listeners. It is versioned
 // with the release: the suite at a tag states that release's contract, and
 // each case names the document rule it checks.

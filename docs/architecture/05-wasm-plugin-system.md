@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document designs differentiator (1), the WASM plugin system: how Ruralz Gateway runs sandboxed Plugins on wazero under Plugin ABI v1 (`ruralz.plugin.v1`). It fixes Host Functions, Capabilities, limits, packaging, hot-swap, PDKs, the Plugin threat model and the proxy-wasm stance, for Plugin authors, contributors, architects and security engineers. Plugins are Planned (M2), the proxy-wasm adapter Planned (M4).
+This document designs differentiator (1), the WASM plugin system: how Ruralz Gateway runs sandboxed Plugins on wazero under Plugin ABI v1 (`ruralz.plugin.v1`). It fixes Host Functions, Capabilities, limits, packaging, hot-swap, PDKs, the Plugin threat model and the proxy-wasm stance, for Plugin authors, contributors, architects and security engineers. The proxy-wasm adapter is Planned (M4).
 
 ## Scope and non-goals
 
@@ -45,7 +45,7 @@ Three design rules follow from Ruralz's own goals. A stable, versioned ABI avoid
 
 ### wazero on every Node
 
-The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)): pure Go, compiler mode on amd64 and arm64 only, interpreter often ten times slower ([source](https://github.com/wazero/wazero/blob/main/README.md); [tech stack](../engineering/01-tech-stack-and-libraries.md#static-builds)). Elsewhere a Node runs no Plugin: it refuses a Revision that holds one, `RZ-CFG-028`, and reports `plugin_compiler_missing`. The `ruralz` CLI links the same host. Rules, Planned (M2):
+The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)): pure Go, compiler mode on amd64 and arm64 only, interpreter often ten times slower ([source](https://github.com/wazero/wazero/blob/main/README.md); [tech stack](../engineering/01-tech-stack-and-libraries.md#static-builds)). Elsewhere a Node runs no Plugin: it refuses a Revision that holds one, `RZ-CFG-028`, and reports `plugin_compiler_missing`. The `ruralz` CLI links the same host. Rules:
 
 1. **Compile once per digest.** A digest runs one runtime, whatever the `limits.memoryBytes` of its pools, with an in-memory compilation cache of its own ([source](https://github.com/wazero/wazero/blob/main/cache.go)), so the digest compiles once, and both close with the digest's last pool ([wazero study](#wazero-study)).
 2. **Compiled code in memory only.** A persisted wazero cache would run native code no signature covers, so restarts recompile verified artifacts.
@@ -120,7 +120,7 @@ Deterministic failures reproduce from the Revision and fail the gate at once (pa
 
 ### Contract
 
-Plugin ABI v1 is a capability-based contract with conventions modeled on Extism's PDKs ([source](https://extism.org/docs/concepts/pdk)) ([ADR-0005](../adr/0005-plugin-abi-v1.md)), frozen when it ships, Planned (M2); additions are new Host Functions only (OQ-wasm-plugin-system-13).
+Plugin ABI v1 is a capability-based contract with conventions modeled on Extism's PDKs ([source](https://extism.org/docs/concepts/pdk)) ([ADR-0005](../adr/0005-plugin-abi-v1.md)). It is frozen; additions are new Host Functions only (OQ-wasm-plugin-system-13).
 
 | Element | Rule |
 |---|---|
@@ -136,7 +136,7 @@ Plugin ABI v1 is a capability-based contract with conventions modeled on Extism'
 | Configuration | `rz_configure` receives the schema-checked Policy `config` as canonical JSON, with each secret field's Node-resolved value in place of its reference ([Cryptography, keys and secrets](#host-function-table)); non-zero fails activation, or is `RZ-PLG-008` in a refill |
 | Requested Capabilities | Derived from imports; a subset of `spec.capabilities`, re-checked with the Phase on every call |
 
-The proto package defines the numeric constants below (errors, `level`, `alg`, field identifiers and directions), and each PDK generates its own from it ([API and protobuf definitions](../engineering/02-repository-layout-and-conventions.md#api-and-protobuf-definitions)): `api/proto/ruralz/plugin/v1/abi.proto` holds them as the enums `Err`, `Level`, `Alg`, `RequestInfoField`, `ConsumerInfoField` and `Direction`, at these numbers, and `artifact.proto` the artifact config message `ArtifactConfig`, Planned (M2).
+The proto package defines the numeric constants below (errors, `level`, `alg`, field identifiers and directions), and each PDK generates its own from it ([API and protobuf definitions](../engineering/02-repository-layout-and-conventions.md#api-and-protobuf-definitions)): `api/proto/ruralz/plugin/v1/abi.proto` holds them as the enums `Err`, `Level`, `Alg`, `RequestInfoField`, `ConsumerInfoField` and `Direction`, at these numbers, and `artifact.proto` the artifact config message `ArtifactConfig`.
 
 | Constant or encoding | Values |
 |---|---|
@@ -354,15 +354,15 @@ Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as
 
 ### Plugin commands
 
-| Command | Role in packaging | Planned |
-|---|---|---|
-| `ruralz plugin init` | Scaffold a PDK project, `plugin.yaml` and tests, pinning this CLI's PDK version | Planned (M2) |
-| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; shims with the engine-based PDKs, Planned (M3) | Planned (M2) |
-| `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd` | Planned (M2) |
-| `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest | Planned (M2) |
-| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig` | Planned (M2) |
+| Command | Role in packaging |
+|---|---|
+| `ruralz plugin init` | Scaffold a PDK project, `plugin.yaml` and tests, pinning this CLI's PDK version |
+| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; shims with the engine-based PDKs, Planned (M3) |
+| `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd` |
+| `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest |
+| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig` |
 
-The example Bundle's `geo-block` uses the Rust PDK, which needs no WASI. Its country header MUST come from a trusted edge that overwrites client values; otherwise use `authz.geoip` (Planned (M2)).
+The example Bundle's `geo-block` uses the Rust PDK, which needs no WASI. Its country header MUST come from a trusted edge that overwrites client values; otherwise use `authz.geoip`.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -399,7 +399,7 @@ spec:
 
 ## Hot-swap lifecycle
 
-A Plugin changes only through a new Revision, so every swap rides the Hot Reload of [Compile before swap](01-system-overview.md#compile-before-swap); Plugin hot-swap is Planned (M2).
+A Plugin changes only through a new Revision, so every swap rides the Hot Reload of [Compile before swap](01-system-overview.md#compile-before-swap).
 
 1. **Fetch.** From the artifact cache, or a pull by digest: from the registry in file mode, through Ruralz Control's relay in Control mode.
 2. **Verify.** Digest and Sigstore signature, before compilation.
@@ -459,14 +459,14 @@ Each PDK exports the four required functions, so a Plugin author exports only th
 
 | Language | Toolchain target | PDK | Phases | Milestone | Notes |
 |---|---|---|---|---|---|
-| Rust | `wasm32-unknown-unknown` and `wasm32v1-none`, Rust 1.100.1 | `ruralz-pdk` crate | All, including `onChunk` | Planned (M2) | Reference PDK: `no_std` with `alloc` and no dependencies, so no WASI; the `allocator` feature is a size-class allocator over the linear memory, `panic-handler` a panic handler that traps, and the `plugin!` macro emits the required exports, with an optional configure function; Phases are `#[unsafe(no_mangle)]` functions; 16 MiB suggested (hypothesis) |
-| Go / TinyGo | TinyGo, verified at 0.45.0, as a WASI reactor (`-target=wasip1 -buildmode=c-shared`); standard Go is not supported | `github.com/ravindu-rev/ruralz/sdk/go`, its own module | All, including `onChunk` | Planned (M2) | Phases are `//go:wasmexport` functions; a package initializer, which `_initialize` runs, registers the configure handler with `pdk.SetConfigure`; the TinyGo runtime imports WASI's clock, random and `fd_write`, so its Plugins, the scaffold included, grant `clock.read`, `random.read` and `log.write`; 32 MiB suggested (hypothesis) |
+| Rust | `wasm32-unknown-unknown` and `wasm32v1-none`, Rust 1.100.1 | `ruralz-pdk` crate | All, including `onChunk` | | Reference PDK: `no_std` with `alloc` and no dependencies, so no WASI; the `allocator` feature is a size-class allocator over the linear memory, `panic-handler` a panic handler that traps, and the `plugin!` macro emits the required exports, with an optional configure function; Phases are `#[unsafe(no_mangle)]` functions; 16 MiB suggested (hypothesis) |
+| Go / TinyGo | TinyGo, verified at 0.45.0, as a WASI reactor (`-target=wasip1 -buildmode=c-shared`); standard Go is not supported | `github.com/ravindu-rev/ruralz/sdk/go`, its own module | All, including `onChunk` | | Phases are `//go:wasmexport` functions; a package initializer, which `_initialize` runs, registers the configure handler with `pdk.SetConfigure`; the TinyGo runtime imports WASI's clock, random and `fd_write`, so its Plugins, the scaffold included, grant `clock.read`, `random.read` and `log.write`; 32 MiB suggested (hypothesis) |
 | TypeScript | JavaScript engine in WASM, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `@ruralz/pdk` (proposed) | All, including `onChunk` | Planned (M3) | Import shim; 64 MiB suggested (hypothesis) |
 | C# | .NET WebAssembly, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `Ruralz.Pdk` (proposed) | Request and response Phases first | Planned (M4) | Import shim; largest footprint (hypothesis) |
 | AssemblyScript, C, Zig | Community PDKs from this specification | None from Ruralz | Any | Not planned | Specification and conformance suite |
 | Python | None selected | None | None | Not planned (OQ-wasm-plugin-system-11) | Revisit after M3 |
 
-Example Plugins, Planned (M2), ship under `examples/plugins/`, each in Go (TinyGo) and Rust, with a README whose Plugin and Policy YAML the integration tests run:
+Example Plugins ship under `examples/plugins/`, each in Go (TinyGo) and Rust, with a README whose Plugin and Policy YAML the integration tests run:
 
 | Example | Config | Behavior | Capabilities |
 |---|---|---|---|

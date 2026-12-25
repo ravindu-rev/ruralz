@@ -29,7 +29,7 @@ Non-guarantees: limits are exact only inside one Cell; long-lived connections ne
 
 ## Stateless data plane
 
-A Node persists only its enrollment identity, Last-Known-Good, disposable caches and, in Control mode, Planned (M2), its signed revocation list and the last published Node count, used flagged stale after a restart, under `${RURALZ_DATA_DIR}` (pack 8.11). This table inventories all in-memory per-Node state.
+A Node persists only its enrollment identity, Last-Known-Good, disposable caches and, in Control mode, its signed revocation list and the last published Node count, used flagged stale after a restart, under `${RURALZ_DATA_DIR}` (pack 8.11). This table inventories all in-memory per-Node state.
 
 | Per-Node state | Bound | Rebuilt from | Why losing it is safe |
 |---|---|---|---|
@@ -52,7 +52,7 @@ A Node persists only its enrollment identity, Last-Known-Good, disposable caches
 | Streaming output-token counts | One per stream | Nothing | A crash skips settlement, leaving R charged |
 | Client connections and streams | 20,000 per Node (target) | Client reconnects | Drain sends GOAWAY and close 1001 first |
 | Control Stream session | One stream | `Hello` with the active digest | Ruralz Control answers with nothing, a delta or a snapshot |
-| Signed revocation list | One list, at most 100,000 entries per Cluster (target): 32 MiB in Control mode, 16 MiB in file mode (target) | In Control mode the copy persisted under `${RURALZ_DATA_DIR}`, then the Control Stream; in file mode the watched entry file | A restart reloads the list, so a detached Node keeps its revocations; Planned (M2) |
+| Signed revocation list | One list, at most 100,000 entries per Cluster (target): 32 MiB in Control mode, 16 MiB in file mode (target) | In Control mode the copy persisted under `${RURALZ_DATA_DIR}`, then the Control Stream; in file mode the watched entry file | A restart reloads the list, so a detached Node keeps its revocations |
 | `auth.basic` success cache and username buckets | 10,000 and 100,000 entries (target) | Re-verification at the hash rate | No credential skips the hash; a 25 to 50 s ramp (hypothesis) refuses some callers with RZ-AUTH-007 |
 | Trace-sampling token buckets | Two per Node (target) | Refilled at start | At worst one burst of extra sampled traces |
 | Automatic persisted query cache | 32 MiB (target) | Clients re-register | Clients retry with the full document |
@@ -223,7 +223,7 @@ A failover loses the newest TATs and reservations to replication lag, and the Ce
 | Token Budget counters (`ai.token-budget`), `rz:qt:` | State Store | Atomic per `consumerQuota` key and window; a Route's budgets reserve all or nothing | Reserve R = E + C if covered; settle provider usage at `onLog` ([ADR-0014](../adr/0014-ai-api-surface.md)) | `closed` (default): 503; dropped settlement leaves R charged |
 | Response Cache (`cache`), `rz:rc:` | `stateStore.cache` when set, else the State Store; [layout](#response-cache-layout) | Eventual; an entry is valid only while its URI's generation key holds the token it was written under | RFC 9111, fill lease, generation token bump on unsafe methods | `open` (default): bypass; dropped bump: stale up to 25 h (target) |
 | Semantic Cache (`ai.semantic-cache`) | State Store deployment, dedicated connections (pack 7) | Eventual; approximate nearest neighbor per partition | Embedding plus similarity threshold ([AI/LLM gateway](06-ai-llm-gateway.md#semantic-cache)) | `open` (default): bypass; no vector commands: `RZ-STS-005` under `closed` |
-| Plugin state, `rzplg:<Environment name>:` | State Store via Host Functions, Planned (M2) | Atomic per key; Plugin-defined | One blocking call per Plugin Policy; one `onLog` write | The Plugin Policy's `failureMode` |
+| Plugin state, `rzplg:<Environment name>:` | State Store via Host Functions | Atomic per key; Plugin-defined | One blocking call per Plugin Policy; one `onLog` write | The Plugin Policy's `failureMode` |
 | Published Node count | Control Store, via `HeartbeatReply` | Lagging: 10-minute qualification, rises at most 10% per minute (target); never lowered by Ruralz Control restarts, failovers or lost streams, nor within a 5-minute reconnect grace (target) | Qualified Nodes, keyed by `node.id` | Frozen during a Ruralz Control outage; persisted by each Node and used flagged stale after its restart (pack 8.11) |
 | Assignments, Rollout plans, promoted digests | Control Store (Raft) | Linearizable writes; followers fenced by `storeEpoch` and sequences | Raft log ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | Quorum loss stops writes; Nodes keep serving |
 | Revision content, audit segments | Control Store content store | Digest-addressed; on a quorum first | Content addressing | Fetched from a peer; mismatch is `RZ-CFG-027` |
@@ -312,7 +312,7 @@ Ruralz has no server-side session store:
 | Client identity | The credential | Nothing lost |
 | Long-lived connections | The accepting Node | Clients reconnect; SSE resumes through `Last-Event-ID` ([source](https://html.spec.whatwg.org/multipage/server-sent-events.html)) |
 | Upstream affinity | `ring-hash` on a CEL `hashKey` | Another Node picks the same Endpoint |
-| Plugin-held sessions, Planned (M2) | State Store keys `rzplg:` | Any Node reads them |
+| Plugin-held sessions | State Store keys `rzplg:` | Any Node reads them |
 | Ruralz Console sessions | Control Store | Any replica serves them |
 
 Cookie affinity or a session Policy type is OQ-scalability-and-distributed-state-8; MCP session affinity is OQ-ai-llm-gateway-10.
@@ -358,7 +358,7 @@ The driver's maintenance loop runs every 250 ms, bounds each `SCRIPT LOAD`, `INF
 
 Each call's duration in `ruralz_state_call_duration_seconds` carries a `zone` label, a closed enumeration whose values come from operator settings, never from requests (O5). The State client looks up the host of the server the call went to, the `standalone` endpoint, the shard's primary in the slot map or the primary the sentinels name, in its connection's `stateStore.zones` or `stateStore.cache.zones` ([Configuration model](02-configuration-model.md#gateway)), and compares that zone with the Node's `RURALZ_ZONE`: `same` when they are equal, `cross` when they differ, and `unknown` when the host has no entry or `RURALZ_ZONE` is empty. A failover, a slot map change or a sentinel answer moves a shard to its new primary's zone at once. SLO-GW-5 counts `zone="same"` calls only; [Latency budgets](#latency-budgets) gives the same-zone and cross-zone round trips.
 
-A Hot Reload keeps a State client while its connection's driver, topology, URL and TLS block references are unchanged, so connections, breakers, scripts and `memory` counters survive it, rotated TLS block values reach new connections, and a changed zone map labels every call from the new snapshot's first State Store call on, which follows the swap, while a snapshot that is never published changes no label; a change opens a new client before the swap, and the old one closes when its last snapshot is freed and its queued writes are written or dropped. A URL from an `env` secret changes only with a restart, since the Node reads its variables at start. A rotated value of a `file` secret, and from M2 of a `kubernetes` or `vault` one, that differs from a connection's URL in use opens a new client for that connection at once, off the request path, as a changed URL does at a Hot Reload: calls and later writes move to the new client, which dials, authenticates and loads its scripts under the reconnect pacing, while a call in progress finishes on the old one, which closes once it ends and the writes queued for it are written or dropped. A value naming another deployment starts on empty counters and cache entries, as after a [State Store rebuild](../operations/04-high-availability-and-disaster-recovery.md#state-store-rebuild): each key may admit one extra limit per open window, Quota windows restart, up to 720 h (target), and the Response Cache starts cold. Nodes read every open client's status every 1 s (target) and after each change, for the State Store [degraded states](10-observability.md#degraded-states) and the `state_store` cleartext hop count.
+A Hot Reload keeps a State client while its connection's driver, topology, URL and TLS block references are unchanged, so connections, breakers, scripts and `memory` counters survive it, rotated TLS block values reach new connections, and a changed zone map labels every call from the new snapshot's first State Store call on, which follows the swap, while a snapshot that is never published changes no label; a change opens a new client before the swap, and the old one closes when its last snapshot is freed and its queued writes are written or dropped. A URL from an `env` secret changes only with a restart, since the Node reads its variables at start. A rotated value of a `file`, `kubernetes` or `vault` secret that differs from a connection's URL in use opens a new client for that connection at once, off the request path, as a changed URL does at a Hot Reload: calls and later writes move to the new client, which dials, authenticates and loads its scripts under the reconnect pacing, while a call in progress finishes on the old one, which closes once it ends and the writes queued for it are written or dropped. A value naming another deployment starts on empty counters and cache entries, as after a [State Store rebuild](../operations/04-high-availability-and-disaster-recovery.md#state-store-rebuild): each key may admit one extra limit per open window, Quota windows restart, up to 720 h (target), and the Response Cache starts cold. Nodes read every open client's status every 1 s (target) and after each change, for the State Store [degraded states](10-observability.md#degraded-states) and the `state_store` cleartext hop count.
 
 Pack 8.6 assigns `STS` here: a State Store call failed or timed out under `failureMode: closed`, never a decision. Before commit, codes take pack 8.10's status in the [Data plane](03-data-plane.md#error-response-format) format: in a request Phase 503, or 401 for a `plugin` Policy of Filter class auth and 403 for class authz; in a response Phase, where a Plugin may call `state_get`, 502 replaces the response.
 
@@ -471,7 +471,7 @@ A shared Revision gives every Region the same `limit`, enforced alone: each Regi
 | Home Region | Region-pinned tenants | Exact in the home Cell (target) | Planned (M4) |
 | Leased global budget | A home Region leases allowances to others | Bounded by lease size and refresh | OQ-scalability-and-distributed-state-5 |
 
-Enforcement is per Cell; Environment variables are Planned (M2).
+Enforcement is per Cell.
 
 A divided Quota: the Bundle's `consumers/partner-acme.yaml`, plus its enforcing Policy:
 
@@ -548,7 +548,7 @@ Each Environment renders its own Revision, so Regions promote separately.
 Geo DNS, anycast or clients choose the Region, a router AWS advises keeping simple ([source](https://docs.aws.amazon.com/wellarchitected/latest/reducing-scope-of-impact-with-cell-based-architecture/cell-routing.html)). Inside Ruralz:
 
 1. Counters and cache entries stay in the Cell's State Store.
-2. `authz.geoip`, Planned (M2), refuses clients by country before any State Store call.
+2. `authz.geoip` refuses clients by country before any State Store call.
 3. Provider Fallback never leaves the residency class ([AI/LLM gateway](06-ai-llm-gateway.md#data-residency-routing)); a Route splitting candidates on residency MUST NOT attach `ai.semantic-cache` until OQ-ai-llm-gateway-9 closes.
 4. Upstreams cross Regions only through configured Endpoints.
 5. Telemetry and access logs follow the serving Node's Region.

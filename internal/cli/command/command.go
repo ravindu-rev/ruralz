@@ -87,7 +87,7 @@ type Spec struct {
 	Help string
 	// Args are the positional arguments in order.
 	Args []Arg
-	// Planned names the milestone ("M2") of a command that is recognized
+	// Planned names the milestone ("M3") of a command that is recognized
 	// but not in this build; such a command has no New and is absent from
 	// help and completion.
 	Planned string

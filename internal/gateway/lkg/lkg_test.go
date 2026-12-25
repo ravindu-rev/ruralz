@@ -189,7 +189,7 @@ func TestPointerMemberOrder(t *testing.T) {
 }
 
 func TestWriteWithoutPromoteKeepsLastKnownGood(t *testing.T) {
-	// A candidate that is not promoted (Control mode, M2) leaves lkg.json
+	// A candidate that is not promoted (Control mode) leaves lkg.json
 	// and the content it names in place.
 	r := newRig(t)
 	a, b := rev("A"), rev("B")

@@ -271,8 +271,8 @@ func (g *Guard) CheckHost(host string) error {
 }
 
 // Denied reports whether a lies in the default deny table, before
-// RURALZ_FETCH_ALLOW is applied. It is a pure function, so static
-// checks (ruralz bundle audit, M2) can call it.
+// RURALZ_FETCH_ALLOW is applied. It is a pure function, so a static check
+// can call it.
 func Denied(a netip.Addr) bool {
 	if !a.IsValid() {
 		return true

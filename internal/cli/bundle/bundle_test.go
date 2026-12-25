@@ -18,10 +18,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 )
 
-// TestSpecsAreValid: the rows pass command.Check and name the bundle noun,
-// its released commands, the M2 commands import, export and audit, which
-// run, and push, still Planned, with the summaries of the command table
-// (docs/reference/01-cli-and-api-surface.md, "Command table").
+// TestSpecsAreValid: the rows pass command.Check and name the bundle noun
+// and its commands, every one released, with the summaries of the command
+// table (docs/reference/01-cli-and-api-surface.md, "Command table").
 func TestSpecsAreValid(t *testing.T) {
 	specs := Specs(Options{})
 	if err := command.Check(specs); err != nil {

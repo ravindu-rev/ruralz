@@ -189,7 +189,7 @@ func (d *Driver) Status() statestore.Status {
 	return statestore.Status{EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes}
 }
 
-// Supports reports the script command set; M1 has no vector search.
+// Supports reports the script command set; no vector search is served yet.
 func (d *Driver) Supports(c statestore.Capability) bool { return c&^statestore.CapScripts == 0 }
 
 // RoundTrips is false: memory time stays gateway-added.

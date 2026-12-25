@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package catalog is the Ruralz telemetry name catalog of
-// docs/architecture/10-observability.md for M1: metric families with type,
+// docs/architecture/10-observability.md: metric families with type,
 // histogram bounds, unit and labels; degraded reasons; cleartext hops; span
 // names and attribute keys; process-log keys. It imports only the standard
 // library so repocheck can import it: a metric or span name literal outside
@@ -101,7 +101,7 @@ type Family struct {
 	Striped bool
 }
 
-// Metric family names (M1). Code uses these constants, never literals.
+// Metric family names. Code uses these constants, never literals.
 const (
 	HTTPRequestsTotal                   = "ruralz_http_requests_total"
 	HTTPListenerRequestsTotal           = "ruralz_http_listener_requests_total"
@@ -265,7 +265,7 @@ func CacheRevalidationDropReasons() []string {
 	return []string{"queue_full", "queue_wait", "partitions_full"}
 }
 
-// Families returns the M1 metric families (docs/architecture/10-observability.md
+// Families returns the metric families (docs/architecture/10-observability.md
 // "Ruralz Gateway metrics").
 func Families() []Family {
 	route := Label{Name: "route"}

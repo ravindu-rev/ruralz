@@ -53,7 +53,7 @@ This file is **binding** for every document under `docs/` and for the code: use 
 
 | Setting | Meaning |
 |---|---|
-| `RURALZ_CONFIG` | Configuration source of a Node, whose scheme selects its mode: a path in file mode, `oci://` in OCI file mode, Planned (M2), and `ruralz-control://HOST:PORT`, the address to dial, in Control mode, Planned (M2); for `ruralz-control`, its process configuration file, which `ruralz control restore` reads for the key-encryption keys |
+| `RURALZ_CONFIG` | Configuration source of a Node, whose scheme selects its mode: a path in file mode, `oci://` in OCI file mode and `ruralz-control://HOST:PORT`, the address to dial, in Control mode; for `ruralz-control`, its process configuration file, which `ruralz control restore` reads for the key-encryption keys |
 | `RURALZ_DATA_DIR` | Directory of the Node's durable state (section 8.11), or of a Ruralz Control replica's Control Store, server ID and local certificates; default `/var/lib/ruralz`, which is also the default `--data-dir` of `ruralz node drain`, `ruralz control serve`, `ruralz control join` and `ruralz control restore` |
 | `RURALZ_LOG_LEVEL` | Process log level |
 | `RURALZ_STATE_STORE_URL` | Fallback source for Gateway `spec.stateStore.url` when `stateStore` is absent (else `memory` with a startup warning), and the conventional `secretRef` name with `provider: env` |
@@ -62,19 +62,19 @@ This file is **binding** for every document under `docs/` and for the code: use 
 | `RURALZ_ADMIN_TLS_DIR` | Certificate and key the admin port serves TLS with; its client CA also admits client certificates |
 | `RURALZ_ADMIN_URL` | Read by the `ruralz` CLI only, never by a Node: the default `--admin`, a Node's admin base URL, of the commands that call a Node's admin port |
 | `RURALZ_BIND_LOOPBACK` | `true` or `false`, default `false`: binds every client listener and the admin port to loopback, 127.0.0.1 and ::1, instead of every interface, and a Ruralz Control replica's 8090, 8091, 8092 and 9902 to 127.0.0.1; `ruralz dev run` sets it, and any other value refuses start |
-| `RURALZ_SECRET_ROOT` | The only directory `file` references resolve under: absolute, default `/etc/ruralz`. A Node refuses to start when it contains `${RURALZ_DATA_DIR}`, `RURALZ_ADMIN_TLS_DIR`, either admin token file, the MAC key file or, Planned (M2), the `RURALZ_ENROLLMENT_TOKEN_FILE` file, the `RURALZ_REGISTRY_AUTH_FILE` file or a Vault credential |
+| `RURALZ_SECRET_ROOT` | The only directory `file` references resolve under: absolute, default `/etc/ruralz`. A Node refuses to start when it contains `${RURALZ_DATA_DIR}`, `RURALZ_ADMIN_TLS_DIR`, either admin token file, the MAC key file, the `RURALZ_ENROLLMENT_TOKEN_FILE` file, the `RURALZ_REGISTRY_AUTH_FILE` file or a Vault credential |
 | `RURALZ_SECRET_*` | The only names `env` references resolve, besides `RURALZ_STATE_STORE_URL` |
 | `RURALZ_FETCH_ALLOW` | Comma-separated addresses and CIDRs that Node connections made for the Bundle may reach although the Node otherwise refuses unspecified, loopback, link-local and cloud metadata addresses; the entry `env-proxy` honors proxy variables, and an unparsable entry refuses start |
 | `RURALZ_ZONE` | The Node's failure-zone name, an operator-set token of 1 to 63 characters from `[a-z0-9-]`, default empty; any other value refuses start. The State client compares it with the zones of `stateStore.zones` and `stateStore.cache.zones` to label each call `same`, `cross` or `unknown` |
 | `RURALZ_STATE_STORE_MAC_KEY_FILE` | Optional State Store entry MAC key: an absolute path, owner-only mode (a file root owns may also be readable by the group a non-root process reads it through), at least 32 bytes, outside `RURALZ_SECRET_ROOT`. With it, every opaque entry the Node stores for others (such as Response Cache entries) carries an HMAC-SHA-256 tag (counters carry none), and a missing or wrong tag reads as a miss; every stored entry records whether it is tagged, so a Node without the key reads a tagged entry as a miss; rotating the key needs a restart and turns existing entries into misses |
-| `RURALZ_ENROLLMENT_TOKEN_FILE` | File holding the one-time Enrollment token from `ruralz node token`, or in Kubernetes the pod's projected service account token, that a Control-mode Node redeems in `Enroll`: an absolute path outside `RURALZ_SECRET_ROOT`, read again for every Enrollment, and so unused while `${RURALZ_DATA_DIR}/identity/` holds a valid identity. Planned (M2) |
-| `RURALZ_TRUST_POLICY_FILE` | File holding a file-mode Node's Environment and its OCI Revision and Plugin trust policies (section 8.14), the Plugin trust policy also governing the policy artifacts of `authz.opa` and `authz.cedar` in either file mode, an absolute path, so a relative one refuses start; YAML read through the restricted YAML profile, JSON accepted, an unknown key or invalid file refusing start; unset means an empty policy, so `enforce` rejects every signed pull, and a Control-mode Node with it set refuses to start, since its Plugin trust arrives in anchor sets. Planned (M2) |
-| `RURALZ_REGISTRY_AUTH_FILE` | File holding the registry credentials of the Node's OCI pulls, in the container credential file format; each credential is sent only to its registry host; outside `RURALZ_SECRET_ROOT`. Planned (M2) |
-| `RURALZ_OCI_POLL_INTERVAL` | Poll interval of a file-mode Node's `oci://` tag: a duration from 10 s to 1 h, default 60 s (target); each wait is drawn uniformly from half to one and a half intervals, and after a failed poll a full-jitter backoff runs from one interval doubling to ten (target); an `@sha256:` reference is fetched until it activates, then never polled; a value outside the range refuses start. Planned (M2) |
-| `RURALZ_REVOCATION_FILE` | A file-mode Node's revocation entries: an absolute path, so a relative one refuses start, to a JSON file of at most 100,000 entries and 64 MiB (target) in the REST API's form, re-read on change, an invalid file keeping the last valid list and raising `revocation_file_stale`; a file missing or invalid at start refuses start; unsigned, as the operator's filesystem is the trust root in file mode. A Control-mode Node with it set refuses to start, since its revocations arrive in the signed feed. Planned (M2) |
-| `RURALZ_VAULT_ADDR`, `RURALZ_VAULT_ALLOWED_PREFIXES`, `RURALZ_VAULT_CA_FILE`, `RURALZ_VAULT_AUTH`, `RURALZ_VAULT_AUTH_PATH`, `RURALZ_VAULT_ROLE`, `RURALZ_VAULT_ROLE_ID_FILE`, `RURALZ_VAULT_SECRET_ID_FILE`, `RURALZ_VAULT_TOKEN_FILE` | The Node's Vault client for `secretRef` provider `vault`: the `https` address, the required comma-separated API path prefixes references may read, an optional CA bundle, the method (`kubernetes`, `approle` or `token`) and its mount, by default the method's name; `kubernetes` presents the Pod's service account token for `RURALZ_VAULT_ROLE`, `approle` reads its role ID and secret ID files, and `token` reads the agent sink file; every file lies outside `RURALZ_SECRET_ROOT`. Planned (M2) |
+| `RURALZ_ENROLLMENT_TOKEN_FILE` | File holding the one-time Enrollment token from `ruralz node token`, or in Kubernetes the pod's projected service account token, that a Control-mode Node redeems in `Enroll`: an absolute path outside `RURALZ_SECRET_ROOT`, read again for every Enrollment, and so unused while `${RURALZ_DATA_DIR}/identity/` holds a valid identity. |
+| `RURALZ_TRUST_POLICY_FILE` | File holding a file-mode Node's Environment and its OCI Revision and Plugin trust policies (section 8.14), the Plugin trust policy also governing the policy artifacts of `authz.opa` and `authz.cedar` in either file mode, an absolute path, so a relative one refuses start; YAML read through the restricted YAML profile, JSON accepted, an unknown key or invalid file refusing start; unset means an empty policy, so `enforce` rejects every signed pull, and a Control-mode Node with it set refuses to start, since its Plugin trust arrives in anchor sets. |
+| `RURALZ_REGISTRY_AUTH_FILE` | File holding the registry credentials of the Node's OCI pulls, in the container credential file format; each credential is sent only to its registry host; outside `RURALZ_SECRET_ROOT`. |
+| `RURALZ_OCI_POLL_INTERVAL` | Poll interval of a file-mode Node's `oci://` tag: a duration from 10 s to 1 h, default 60 s (target); each wait is drawn uniformly from half to one and a half intervals, and after a failed poll a full-jitter backoff runs from one interval doubling to ten (target); an `@sha256:` reference is fetched until it activates, then never polled; a value outside the range refuses start. |
+| `RURALZ_REVOCATION_FILE` | A file-mode Node's revocation entries: an absolute path, so a relative one refuses start, to a JSON file of at most 100,000 entries and 64 MiB (target) in the REST API's form, re-read on change, an invalid file keeping the last valid list and raising `revocation_file_stale`; a file missing or invalid at start refuses start; unsigned, as the operator's filesystem is the trust root in file mode. A Control-mode Node with it set refuses to start, since its revocations arrive in the signed feed. |
+| `RURALZ_VAULT_ADDR`, `RURALZ_VAULT_ALLOWED_PREFIXES`, `RURALZ_VAULT_CA_FILE`, `RURALZ_VAULT_AUTH`, `RURALZ_VAULT_AUTH_PATH`, `RURALZ_VAULT_ROLE`, `RURALZ_VAULT_ROLE_ID_FILE`, `RURALZ_VAULT_SECRET_ID_FILE`, `RURALZ_VAULT_TOKEN_FILE` | The Node's Vault client for `secretRef` provider `vault`: the `https` address, the required comma-separated API path prefixes references may read, an optional CA bundle, the method (`kubernetes`, `approle` or `token`) and its mount, by default the method's name; `kubernetes` presents the Pod's service account token for `RURALZ_VAULT_ROLE`, `approle` reads its role ID and secret ID files, and `token` reads the agent sink file; every file lies outside `RURALZ_SECRET_ROOT`. |
 | `RURALZ_ADVERTISE` | A Ruralz Control replica's peer address, `HOST:PORT` with the 8092 port its peers dial, which its peer certificate names: required on the first `ruralz control serve` of an empty data directory, which stores it; later serves read it from the data directory, and a value naming another address refuses start |
-| `RURALZ_GEOIP_DATABASE_FILE` | Optional MaxMind-format database file of `authz.geoip`: an absolute path, so a relative one refuses start. The Node reads the file at start and again whenever it changes, keeps the last valid database while the file cannot be read or is not valid, and raises `geoip_database_stale` then; unset, every `authz.geoip` Policy cannot decide (403 RZ-AUTH-015). Planned (M2) |
+| `RURALZ_GEOIP_DATABASE_FILE` | Optional MaxMind-format database file of `authz.geoip`: an absolute path, so a relative one refuses start. The Node reads the file at start and again whenever it changes, keeps the last valid database while the file cannot be read or is not valid, and raises `geoip_database_stale` then; unset, every `authz.geoip` Policy cannot decide (403 RZ-AUTH-015). |
 
 ## 3. Resource model (fixed kinds)
 
@@ -142,7 +142,7 @@ plus the streaming hook **`onChunk`**, invoked per SSE event, WebSocket message,
 | Messaging | `twmb/franz-go` (Kafka), `nats.go/jetstream`, `eclipse-paho/paho.golang` (MQTT 5 client) + `mochi-mqtt` embedded broker mode `Planned (M4)` | ADR-0013 |
 | AI surface | OpenAI-compatible façade **and** native passthrough (Anthropic Messages, Bedrock, Gemini); provider-reported usage is authoritative for billing; tokenizer counts only for pre-admission estimates and the per-request streaming guard; Token Budget reservation and settlement per section 8.9 | ADR-0014 |
 | Upgrades | `SO_REUSEPORT` + graceful Drain + readiness gating (the new process reports ready over a Unix socket under `${RURALZ_DATA_DIR}`); HTTP/2 GOAWAY; `SO_ATTACH_REUSEPORT_CBPF` steering through `golang.org/x/sys/unix` empties the closing listener's accept queue; hosts SHOULD also set `net.ipv4.tcp_migrate_req`, which complements steering, and the old process accepts through a 3 s linger (target); in-flight QUIC connections on UDP 8443 are lost and reconnect; no listener socket passing between processes | ADR-0015 |
-| Kubernetes | Helm chart + CRDs mirroring the kinds `Planned (M2)`, API group `ruralz.io` (`ruralz.io/v1alpha1`, translated to the Bundle `ruralz/v1alpha1` by changing only the group); only Ruralz Control watches CRDs; Gateway API conformance deferred | ADR-0016 |
+| Kubernetes | Helm chart + CRDs mirroring the kinds, API group `ruralz.io` (`ruralz.io/v1alpha1`, translated to the Bundle `ruralz/v1alpha1` by changing only the group); only Ruralz Control watches CRDs; Gateway API conformance deferred | ADR-0016 |
 | Artifact signing | Digest verification always; Ruralz Control signs Revisions; CI and Plugin publishers sign with Sigstore; Nodes verify by default (section 8.14) | ADR-0017 |
 | gRPC ingress / upstream | `connectrpc.com/connect` (gRPC, gRPC-Web, Connect on `net/http`); `grpc-go` for upstream clients | (tech stack doc) |
 | Redis client | `github.com/redis/rueidis`; client-side caching off by default | (tech stack doc) |
@@ -229,7 +229,7 @@ A dedicated Raft port, not ALPN multiplexing on 8091, keeps Nodes off peer traff
 
 | Area | Meaning | Registry owner |
 |---|---|---|
-| `CFG` | Configuration parse, validation, render, digest, secret resolution, activation, and Plugin artifact or signature checks, including a feature the running release does not serve (RZ-CFG-040), a compile deadline (RZ-CFG-044) and an internal activation fault (RZ-CFG-045); RZ-CFG-001 to RZ-CFG-045, and from M2 the `authz.opa` and `authz.cedar` engine limits (RZ-CFG-046) and the Plugin activation failures, one code per kind (RZ-CFG-047 to RZ-CFG-052) | configuration-model |
+| `CFG` | Configuration parse, validation, render, digest, secret resolution, activation, and Plugin artifact or signature checks, including a feature the running release does not serve (RZ-CFG-040), a compile deadline (RZ-CFG-044), an internal activation fault (RZ-CFG-045), the `authz.opa` and `authz.cedar` engine limits (RZ-CFG-046), the Plugin activation failures, one code per kind (RZ-CFG-047 to RZ-CFG-052), an `authz.opa` module or `authz.cedar` policy that does not compile (RZ-CFG-053) and a policy artifact that is unavailable or does not verify (RZ-CFG-054) | configuration-model |
 | `RT` | Request and response handling on a Node outside Upstream legs: Route matching and deadline errors, request size limits and hardening, Node buffer budget or overload, CORS, schema-validation rejections, Response Cache rejections (`only-if-cached` misses, unsatisfiable ranges), request- and response-Phase Policy failures, composition failures, streamed-chunk caps, admin `/tap` limits, unknown admin paths and methods, and requests ended by a snapshot's grace period or a Drain | data-plane |
 | `UP` | Upstream legs: connect, TLS, timeout, reset, open breaker, retries exhausted, mid-stream failure | traffic-management-and-resilience |
 | `AUTH` | Authentication and authorization decisions, including `authz.*` denials and upstream credential failures | security-and-identity |
@@ -249,7 +249,7 @@ A rejection uses `STS` when a State Store call failed or timed out, `PLG` when a
 4. Post-commit writes (Response Cache and Semantic Cache stores, Quota and Token Budget settlement) are asynchronous, pass through a bounded per-Node queue and are dropped with a counter when it is full; they never delay a response. The queue keeps one bounded class per kind of write, so a full class drops only its own writes and Plugin writes never displace settlement.
 5. `onChunk` never calls the State Store.
 6. Any other remote call before commit, such as a Semantic Cache embedding call to an `AIProvider`, is declared on the Policy with a timeout and `failureMode`.
-7. Plugin State Store keys, Planned (M2), live under `rzplg:<Environment name>:`, apart from every built-in key.
+7. Plugin State Store keys live under `rzplg:<Environment name>:`, apart from every built-in key.
 
 Accuracy bounds for dropped writes belong to Scalability and distributed state.
 
@@ -260,7 +260,7 @@ N_serving is the number of serving Nodes of a Cell, and N_published the Node cou
 - Each Node runs a local token bucket per key at a **per-Node ceiling**: declared on the Policy (`limits[].perNodeCeiling`, authored by Traffic management and resilience), or derived as min(limit, max(10, ceil(2 × limit / N_published))) (target), with 2× headroom for uneven spread and a floor for pinned clients; never learned from peers. With neither (file mode without a declared ceiling, or a Control-mode Node without a count), the ceiling equals the full limit.
 - Requests the local bucket denies never reach the State Store; each locally admitted request runs GCRA in one Lua `EVAL` in the State Store, which enforces the global limit. Two cases admit on local buckets alone: a Policy with `config.localOnly: true`, for keys too hot for one shard, and a first-seen key past the per-Node first-seen budget, which gets a 10 s local-only entry (target) at the per-Node ceiling in its own segment of the key table. Both admit at most N_serving × per-Node ceiling per window, even while the State Store is healthy (target). Leased allowances instead of per-request GCRA are OQ-scalability-and-distributed-state-1.
 - Fail-open over-admission bound: while the State Store is failing, admission per key is at most N_serving × per-Node ceiling per window (target; Scalability and distributed state owns the bound). A derived ceiling then allows max(1, 2 × limit / N_published) per epoch-aligned window, without carry-over and refilled in 60 steps past one minute (target), so its floor never multiplies admission; a Control-mode Node without a count allows max(1, limit / 100) (target).
-- Node count: in Control mode, Planned (M2), a Node persists the last published count under `${RURALZ_DATA_DIR}` (section 8.11) and hands it to its successor in a Zero-Downtime Upgrade; a count read back after a restart is used, flagged stale, until the next one arrives. File mode has no count: ceilings equal the full limit, the first-seen budget is 200 keys per second per Node (target), and the Node is not degraded.
+- Node count: in Control mode a Node persists the last published count under `${RURALZ_DATA_DIR}` (section 8.11) and hands it to its successor in a Zero-Downtime Upgrade; a count read back after a restart is used, flagged stale, until the next one arrives. File mode has no count: ceilings equal the full limit, the first-seen budget is 200 keys per second per Node (target), and the Node is not degraded.
 - `failureMode` defaults to `open` and is configurable per Policy. With the `memory` driver every limit multiplies by the Node count, and a Node warns when its Cluster reports more than one Node.
 
 ### 8.9 Token Budgets (ADR-0014)
@@ -296,11 +296,11 @@ A Node persists only the following under `${RURALZ_DATA_DIR}`; all other shared 
 | State | Location | Notes |
 |---|---|---|
 | Enrollment identity | `${RURALZ_DATA_DIR}/identity/` | `node.id` (ULID, generated at first boot) and, in Control mode, the per-Node mTLS certificate and key issued at Enrollment, with the trust anchors that verify what Ruralz Control signs; revoked with `ruralz node revoke`; an Enrollment that replaces them brings a new `node.id` |
-| Last-Known-Good and candidate | `${RURALZ_DATA_DIR}/lkg/` | Configuration only, with `sequence.json`, the high-water mark of the signed sequences of OCI Revisions in file mode (section 8.14), Planned (M2); encrypted secret persistence is OQ-configuration-model-15 |
+| Last-Known-Good and candidate | `${RURALZ_DATA_DIR}/lkg/` | Configuration only, with `sequence.json`, the high-water mark of the signed sequences of OCI Revisions in file mode (section 8.14); encrypted secret persistence is OQ-configuration-model-15 |
 | Disposable caches | Under `${RURALZ_DATA_DIR}`, layout owned by Data plane | Plugin artifacts, whose compiled code stays in memory and is never persisted ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)), and the policy artifacts of `authz.opa` and `authz.cedar`, verified again when read; deleting them costs only warm-up |
 | Process lock and handover | `${RURALZ_DATA_DIR}/lock`, `holder.json`, `handover.sock` | The holder's file lock, its PID record (`ruralz.holder.v1`) and the Unix socket of the Zero-Downtime Upgrade handover protocol (`ruralz.handover.v1`, ADR-0015) |
-| Published Node count | Under `${RURALZ_DATA_DIR}`, layout owned by Data plane | The last count Ruralz Control published, used flagged stale after a restart and handed to a successor (section 8.8); Control mode, Planned (M2) |
-| Revocation list | `${RURALZ_DATA_DIR}/revocations.jsonl`, layout owned by Security and identity | The signed revocation entries and high-water mark last received (section 8.4), verified again when read back at boot, so a restart while detached keeps enforcing them; Control mode, Planned (M2) |
+| Published Node count | Under `${RURALZ_DATA_DIR}`, layout owned by Data plane | The last count Ruralz Control published, used flagged stale after a restart and handed to a successor (section 8.8); Control mode |
+| Revocation list | `${RURALZ_DATA_DIR}/revocations.jsonl`, layout owned by Security and identity | The signed revocation entries and high-water mark last received (section 8.4), verified again when read back at boot, so a restart while detached keeps enforcing them; Control mode |
 
 - Only the process holding the file lock on `${RURALZ_DATA_DIR}` writes Last-Known-Good, `holder.json`, the Enrollment identity, the Node count and the revocation list, and holds the Control Stream for its `node.id` (ADR-0015 handover).
 - Enrollment is one-time and off the request path; file mode needs none. In Control mode, a Node without Last-Known-Good stays not ready until it enrolls and receives its first Revision from Ruralz Control; seeding from an OCI-published Revision during an outage is OQ-system-overview-12.
@@ -344,42 +344,42 @@ Nouns are fixed: `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control`, 
 |---|---|---|
 | `ruralz bundle validate` | Offline validation with source-mapped diagnostics (`--output json`); `--online` adds the Plugin and policy artifact checks | |
 | `ruralz bundle render` | Render for one Environment (`--env`, `--environments`); `--effective --route` prints resolved Filter Chains; `--api-version` converts | |
-| `ruralz bundle diff` | Compare two rendered states (Bundle, Revision or a Node's `/config/dump`); exit 0, 1 or 2 | Revision sources Planned (M2) |
+| `ruralz bundle diff` | Compare two rendered states (Bundle, Revision or a Node's `/config/dump`); exit 0, 1 or 2 | |
 | `ruralz bundle build` | Produce a Revision; runs the online stage, the Plugin and policy artifact checks, unless `--offline` | |
-| `ruralz bundle push` | Send a source Bundle and expected digest to Ruralz Control, or publish and sign a rendered Revision in an OCI registry, after the online stage unless `--offline` | Planned (M2) |
-| `ruralz bundle import openapi` | Generate Routes and Upstreams from an OpenAPI 3.x document | Planned (M2) |
-| `ruralz bundle export openapi` | Emit an OpenAPI 3.x document for a rendered Bundle's HTTP Routes | Planned (M2) |
-| `ruralz bundle export postman` | Emit a Postman collection for the same Routes | Planned (M2) |
-| `ruralz bundle export dot` | Emit a Graphviz DOT graph of Routes, Policies and Upstreams | Planned (M2) |
-| `ruralz bundle audit` | Report security and best-practice findings, such as Routes without authentication or broad Capabilities | Planned (M2) |
-| `ruralz test run` | End-to-end tests: declarative request and expected-response cases, kept outside the Bundle, run against a local `ruralzd` or a target URL | Planned (M2) |
-| `ruralz rollout start` | Start a Rollout of a Revision to a Cluster | Planned (M2) |
-| `ruralz rollout status` | Show state, batches, ACKs, NACKs and lagging Nodes | Planned (M2) |
-| `ruralz rollout pause` | Enter `paused` | Planned (M2) |
-| `ruralz rollout resume` | Continue a paused Rollout from its persisted plan | Planned (M2) |
-| `ruralz rollout rollback` | Re-deliver the previous Revision (`rolled-back`) | Planned (M2) |
-| `ruralz rollout approve` | Approve a promotion when `Environment.spec.promotion.requireApproval` is set | Planned (M2) |
-| `ruralz plugin init` | Scaffold a Plugin project (plugin generator) | Planned (M2) |
-| `ruralz plugin build` | Compile a Plugin to WASM | Planned (M2) |
-| `ruralz plugin test` | Run Plugin tests on the same wazero host as `ruralzd` | Planned (M2) |
-| `ruralz plugin push` | Publish a Plugin to an OCI registry and sign it | Planned (M2) |
-| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures | Planned (M2) |
+| `ruralz bundle push` | Send a source Bundle and expected digest to Ruralz Control, or publish and sign a rendered Revision in an OCI registry, after the online stage unless `--offline` | |
+| `ruralz bundle import openapi` | Generate Routes and Upstreams from an OpenAPI 3.x document | |
+| `ruralz bundle export openapi` | Emit an OpenAPI 3.x document for a rendered Bundle's HTTP Routes | |
+| `ruralz bundle export postman` | Emit a Postman collection for the same Routes | |
+| `ruralz bundle export dot` | Emit a Graphviz DOT graph of Routes, Policies and Upstreams | |
+| `ruralz bundle audit` | Report security and best-practice findings, such as Routes without authentication or broad Capabilities | |
+| `ruralz test run` | End-to-end tests: declarative request and expected-response cases, kept outside the Bundle, run against a local `ruralzd` or a target URL | |
+| `ruralz rollout start` | Start a Rollout of a Revision to a Cluster | |
+| `ruralz rollout status` | Show state, batches, ACKs, NACKs and lagging Nodes | |
+| `ruralz rollout pause` | Enter `paused` | |
+| `ruralz rollout resume` | Continue a paused Rollout from its persisted plan | |
+| `ruralz rollout rollback` | Re-deliver the previous Revision (`rolled-back`) | |
+| `ruralz rollout approve` | Approve a promotion when `Environment.spec.promotion.requireApproval` is set | |
+| `ruralz plugin init` | Scaffold a Plugin project (plugin generator) | |
+| `ruralz plugin build` | Compile a Plugin to WASM | |
+| `ruralz plugin test` | Run Plugin tests on the same wazero host as `ruralzd` | |
+| `ruralz plugin push` | Publish a Plugin to an OCI registry and sign it | |
+| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures | |
 | `ruralz ai cost` | Cost attribution from provider-reported usage and pricing tables | Planned (M3) |
 | `ruralz ai models` | List `AIModel` resources and their candidates | Planned (M3) |
 | `ruralz dev run` | Launch a local `ruralzd` on a Bundle directory with Hot Reload | |
 | `ruralz dev tap` | Stream redacted traffic from a Node's `/tap` on 9901 | |
-| `ruralz node list` | List Nodes with active and Last-Known-Good digests | Planned (M2) |
+| `ruralz node list` | List Nodes with active and Last-Known-Good digests | |
 | `ruralz node drain` | Drain a Node | |
 | `ruralz node dump` | Save a Node's active configuration from `/config/dump`, secrets omitted | |
-| `ruralz node token` | Issue a one-time Enrollment token for a Cluster | Planned (M2) |
-| `ruralz node revoke` | Revoke a Node's enrollment identity | Planned (M2) |
-| `ruralz control serve` | Run a Ruralz Control replica (launches `ruralz-control`) | Planned (M2) |
-| `ruralz control join` | Join a replica to the Raft cluster over 8092 | Planned (M2) |
-| `ruralz control backup` | Snapshot the Control Store, including Revision content and audit segments | Planned (M2) |
-| `ruralz control restore` | Restore a Control Store snapshot | Planned (M2) |
-| `ruralz control finalize` | Finalize a Ruralz Control upgrade before its timed soak ends | Planned (M2) |
-| `ruralz control confirm` | Confirm a restored or rebuilt deployment's restore hold | Planned (M2) |
-| `ruralz trust sign` | Sign an anchor set, root link or retirement record offline with the trust root's key | Planned (M2) |
+| `ruralz node token` | Issue a one-time Enrollment token for a Cluster | |
+| `ruralz node revoke` | Revoke a Node's enrollment identity | |
+| `ruralz control serve` | Run a Ruralz Control replica (launches `ruralz-control`) | |
+| `ruralz control join` | Join a replica to the Raft cluster over 8092 | |
+| `ruralz control backup` | Snapshot the Control Store, including Revision content and audit segments | |
+| `ruralz control restore` | Restore a Control Store snapshot | |
+| `ruralz control finalize` | Finalize a Ruralz Control upgrade before its timed soak ends | |
+| `ruralz control confirm` | Confirm a restored or rebuilt deployment's restore hold | |
+| `ruralz trust sign` | Sign an anchor set, root link or retirement record offline with the trust root's key | |
 
 Serving an OpenAPI document from Ruralz Gateway is not a CLI command and stays OQ-vision-and-positioning-11.
 
@@ -390,11 +390,11 @@ These are the exact `Policy.spec.type` strings of the Configuration model regist
 | `type` | Filter class | Phases | Scopes | Slot | `failureMode`: default; allowed | Planned |
 |---|---|---|---|---|---|---|
 | `auth.jwt`, `auth.api-key`, `auth.basic`, `auth.mtls` | auth | onRequestHeaders | G, R | `auth` | closed; closed only | |
-| `auth.jwt-sign` | auth | onResponse | R | `name` | closed; closed only | Planned (M2) |
+| `auth.jwt-sign` | auth | onResponse | R | `name` | closed; closed only | |
 | `authz.cel` | authz | onRequestHeaders, onRequestBody | G, R | `name` | closed; closed only | |
-| `authz.opa`, `authz.cedar` | authz | onRequestHeaders, onRequestBody | G, R | `name` | closed; closed only | Planned (M2) |
+| `authz.opa`, `authz.cedar` | authz | onRequestHeaders, onRequestBody | G, R | `name` | closed; closed only | |
 | `authz.ip` | authz | onRequestHeaders | G, R | `name` | closed; closed only | |
-| `authz.geoip` | authz | onRequestHeaders | G, R | `name` | closed; closed only | Planned (M2) |
+| `authz.geoip` | authz | onRequestHeaders | G, R | `name` | closed; closed only | |
 | `ratelimit` | admission | onRequestHeaders | G, R | `name` | open; either | |
 | `quota` | admission | onRequestHeaders, onLog | G, R | `name` | open; either | |
 | `validation.json-schema` | validation | onRequestBody | R | `validation` | closed; either | |
@@ -404,11 +404,11 @@ These are the exact `Policy.spec.type` strings of the Configuration model regist
 | `transform.request` | transform | onRequestBody; at U: onUpstreamRequest | G, R, U | `name` | closed; either | |
 | `transform.response` | transform | onResponse; at U: onUpstreamResponseBody | G, R, U | `name` | closed; either | |
 | `auth.upstream-oauth2` | upstream-auth | onUpstreamRequest | U | `upstream-auth` | closed; closed only | |
-| `auth.upstream-sigv4` | upstream-auth | onUpstreamRequest | U | `upstream-auth` | closed; closed only | Planned (M2) |
+| `auth.upstream-sigv4` | upstream-auth | onUpstreamRequest | U | `upstream-auth` | closed; closed only | |
 | `ai.token-budget` | admission | onRequestBody, onChunk, onLog | G, R | `name` | closed; either | Planned (M3) |
 | `ai.semantic-cache` (Semantic Cache) | cache | onRequestBody, onResponse | R | `semantic-cache` | open; either | Planned (M3) |
 | `ai.guardrail` | validation | onRequestBody, onChunk, onResponse | G, R | `name` | closed; either | Planned (M3) |
-| `plugin` | `filterClass` | The Plugin's `phases` | Scopes matching those Phases | `name` | closed; closed only for auth and authz classes | Planned (M2) |
+| `plugin` | `filterClass` | The Plugin's `phases` | Scopes matching those Phases | `name` | closed; closed only for auth and authz classes | |
 
 IP filtering and GeoIP are built-in types. `authz.ip` allows or denies by CIDR on the client address; deriving that address behind trusted proxies belongs to Security and identity. `authz.geoip` allows or denies by ISO 3166 country from a local MaxMind-format database file, the `RURALZ_GEOIP_DATABASE_FILE` process setting (section 2), read with `github.com/oschwald/maxminddb-golang` (section 7); header enrichment for Upstreams is an Open question of Security and identity. `auth.upstream-sigv4` records its signing parameters in `onUpstreamRequest`, and the Node signs at the transport-time signing hook after the last `onUpstreamRequest` Filter (section 8.12). `auth.jwt-sign` signs JWTs into the buffered Upstream response with a key the Node holds through `secretRef`, never Plugin `config`; it authenticates no client, so it takes its own name as slot and no part in Security and identity's rule that a Route whose every client authentication Policy `when` skips fails with RZ-AUTH-001. The `geo-block` Plugin example stays valid. The MCP Server surface stays OQ-vision-and-positioning-12, and the `quota` and `ai.token-budget` defaults stand as registered.
 

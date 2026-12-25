@@ -17,8 +17,8 @@ func configSchemaPath() diag.Path {
 }
 
 // Check is the offline check of a validation.json-schema Policy (a
-// hub.PolicyCheck run at stage H by ruralz, ruralzd and, from M2,
-// ruralz-control): it compiles config.schema exactly as the Node does and
+// hub.PolicyCheck run at stage H by ruralz, ruralz-control and
+// ruralzd): it compiles config.schema exactly as the Node does and
 // reports each finding as RZ-CFG-005 at a key-aware path under
 // spec.config.schema, an object member as a field and an array element as
 // an index. It reads no file or network. A resource whose Config is not a

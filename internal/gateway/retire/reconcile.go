@@ -23,7 +23,8 @@ import (
 // Run is the retirer: it frees snapshots at zero pins, turns a closing
 // snapshot into ending when its grace period ends and runs the ending
 // protocol, and raises snapshot_ending_overdue for an ending snapshot still
-// pinned past the ending bound. Unpin and Publish wake it at once; timers
+// pinned past the ending bound, which counts the snapshot's own largest
+// Plugin limits.timeout. Unpin and Publish wake it at once; timers
 // on the Holder's clock cover grace, the overdue bound and a fallback pin
 // poll. Run returns nil when ctx ends, after every goroutine the Holder
 // started has exited.
@@ -161,7 +162,9 @@ func (h *Holder) advanceLocked(ctx context.Context, now time.Time) (bool, time.T
 				break
 			}
 			t.state = StateEnding
-			t.overdueAt = now.Add(h.endingBound)
+			// Two steps: limits.timeout has no maximum, so the sum of the
+			// two durations could overflow.
+			t.overdueAt = now.Add(h.endingBound).Add(t.s.PluginTimeout)
 			changed = true
 			h.log.InfoContext(ctx, "snapshot ending", catalog.KeyRevision, t.s.Revision.Digest.Short(),
 				"pins", t.s.Pins.Count())

@@ -149,7 +149,7 @@ func mapsEqual(a, b map[string]string) bool {
 	return true
 }
 
-// TestConversionKeepsRevision is the M1 rule "render --api-version
+// TestConversionKeepsRevision is the rule "render --api-version
 // conversion MUST yield the same Revision": the example Bundle converted
 // to ruralz/v1alpha1, the identity through the hub, builds the same
 // Revision as its source for every Environment of the --environments

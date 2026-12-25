@@ -44,7 +44,7 @@ type Role string
 const (
 	// RoleReplica is a Ruralz Control replica, voter or non-voter.
 	RoleReplica Role = "replica"
-	// RoleRelay is a read-only regional relay, Planned (M4): no M2 class
+	// RoleRelay is a read-only regional relay, Planned (M4): no class
 	// admits it.
 	RoleRelay Role = "relay"
 )
@@ -104,7 +104,7 @@ func PeerIdentityOf(cert *x509.Certificate) (PeerIdentity, error) {
 // proposed by ALPN (ADR-0006 "Transport").
 type Class string
 
-// The M2 connection classes. The relay feed and content fetch, the relay
+// The connection classes. The relay feed and content fetch, the relay
 // classes, are Planned (M4).
 const (
 	// ClassRaft carries hashicorp/raft RPCs between Raft members.
@@ -123,7 +123,7 @@ const (
 	ClassJoin Class = "ruralz-join"
 )
 
-// Classes returns every M2 class in ALPN preference order.
+// Classes returns every class in ALPN preference order.
 func Classes() []Class {
 	return []Class{ClassRaft, ClassForward, ClassStatus, ClassContent, ClassJoin}
 }
@@ -131,7 +131,7 @@ func Classes() []Class {
 // Admits reports whether a peer of role may use class c: Raft and write
 // forwarding for Raft members, status forwarding and content replication
 // for replicas, and Join for a caller without a certificate (role "").
-// No M2 class admits a relay.
+// No class admits a relay.
 func (c Class) Admits(role Role) bool {
 	switch c {
 	case ClassRaft, ClassForward, ClassStatus, ClassContent:

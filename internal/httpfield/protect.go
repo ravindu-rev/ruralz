@@ -7,7 +7,7 @@ import "strconv"
 
 // Protection is the class of a field name the Node manages itself. No
 // headers operation and no transform set or remove entry with target header
-// may name a protected field (RZ-CFG-005), and the M2 Plugin host refuses
+// may name a protected field (RZ-CFG-005), and the Plugin host refuses
 // writes to them (WASM "Host Function rules", Message writes).
 type Protection uint8
 

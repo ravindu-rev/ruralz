@@ -33,11 +33,11 @@ Accepted costs: `net/http` and `quic-go` allocate more than fasthttp (hypothesis
 | Component | Role | Binary and image | Default ports | On request path? | Milestone |
 |---|---|---|---|---|---|
 | Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3, Planned (M3)), 9901 admin | Yes | HTTP/3 Planned (M3) |
-| Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 9902 admin | No | Planned (M2) |
-| Ruralz Console | React and TypeScript SPA in `ruralz-control` | Served at `/console` | 8090 | No | Planned (M2) |
-| `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | `rollout`, `plugin`, `control`, `test` and some `bundle` and `node` verbs Planned (M2), `ai` Planned (M3), per command in pack 9 |
+| Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 9902 admin | No | |
+| Ruralz Console | React and TypeScript SPA in `ruralz-control` | Served at `/console` | 8090 | No | |
+| `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | `ai` Planned (M3), per command in pack 9 |
 | State Store | Rate Limits, Quotas, Response Cache; Token Budgets, Semantic Cache Planned (M3) | `memory` (single Node) or `redis` (Redis, Valkey, Dragonfly over RESP3) | Operator-defined | Stateful Policies only | |
-| Control Store | Raft metadata (Rollout plans, Environments, Clusters, Enrollment, RBAC) plus digest-addressed Revision content and audit segments | Embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt; `postgres` optional, Planned (M4) ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | 8092 between replicas | No | Planned (M2) |
+| Control Store | Raft metadata (Rollout plans, Environments, Clusters, Enrollment, RBAC) plus digest-addressed Revision content and audit segments | Embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt; `postgres` optional, Planned (M4) ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | 8092 between replicas | No | |
 
 Revision content and hash-chained audit segments reach a replica quorum before the Raft entry referencing their digest; Raft entries stay under 1 MiB (target), and `ruralz control backup` covers all of it. The dedicated peer port 8092 keeps Nodes off peer traffic (pack 8.4). [Control plane and GitOps](04-control-plane-and-gitops.md) owns the mechanism.
 
@@ -148,9 +148,9 @@ flowchart TB
 
 | Differentiator | Owning architecture document | Milestone |
 |---|---|---|
-| (1) WASM plugin system | [WASM plugin system](05-wasm-plugin-system.md) | Planned (M2); proxy-wasm adapter Planned (M4) |
+| (1) WASM plugin system | [WASM plugin system](05-wasm-plugin-system.md) | proxy-wasm adapter Planned (M4) |
 | (2) AI/LLM gateway | [AI/LLM gateway](06-ai-llm-gateway.md) | Planned (M3) |
-| (3) built-in control plane + GitOps | [Control plane and GitOps](04-control-plane-and-gitops.md) | Planned (M2) |
+| (3) built-in control plane + GitOps | [Control plane and GitOps](04-control-plane-and-gitops.md) | |
 | (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | gRPC, GraphQL, WebSocket, SSE, HTTP/3 Planned (M3); Kafka, NATS, MQTT Planned (M4) |
 
 ## Request lifecycle
@@ -364,7 +364,7 @@ Ruralz Gateway runs without Ruralz Control, by watching a Bundle directory or pu
 | Components | `ruralzd`, optional State Store | Nodes, `ruralz-control` replicas, Control Store, State Store | Plus a State Store per Cell, optional regional Ruralz Control (Planned (M4)) |
 | Change delivery | CI replaces the directory or publishes a digest; not a Rollout | Rollout with per-Node ACK/NACK | Rollouts per Cluster, source commits promoted across Environments |
 | Failure domain | Every Node reading that source; no canary unless CI runs one | One Cluster; stopped at canary when strategy is canary | One Cell |
-| Milestone | Directory watch; Planned (M2) OCI pull | Planned (M2) | Planned (M2); multi-region with Cells Planned (M4) |
+| Milestone | | | Multi-region with Cells Planned (M4) |
 
 Choose Control mode when several teams change configuration, auditors need attribution, or bad changes must stop at a canary; in file mode a valid yet wrong change reaches every Node at once.
 
@@ -378,7 +378,7 @@ A watched directory is unsigned, so the filesystem is the trust root; it SHOULD 
 
 A Cell is one Cluster plus the State Store it uses, in one Region (pack 8.13); a State Store outage degrades only its Cell. No request crosses a Region to reach a State Store; each Region resolves its own `stateStore.url` through `secretRef`, so Regions share one Revision. A regional Ruralz Control serves one Region's Clusters, Planned (M4), off the request path; its storage role is OQ-system-overview-16, and Raft voters SHOULD stay in one Region. The `memory` driver multiplies every limit by the Node count (pack 8.8).
 
-The Helm chart and CRDs are Planned (M2) ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)): CRDs use `ruralz.io/v1alpha1`, translated to the Bundle `ruralz/v1alpha1` by changing only the group, and only Ruralz Control watches them. Each Environment has one primary source, a Git path or one bound namespace; Ruralz Control converts a namespace's CRD objects and assembles them into a Bundle through the same Revision pipeline as a Git path. [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
+On Kubernetes, a Helm chart deploys both components, and CRDs mirror the kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)): they use `ruralz.io/v1alpha1`, translated to the Bundle `ruralz/v1alpha1` by changing only the group, and only Ruralz Control watches them. Each Environment has one primary source, a Git path or one bound namespace; Ruralz Control converts a namespace's CRD objects and assembles them into a Bundle through the same Revision pipeline as a Git path. [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
 
 ## Cross-cutting concerns
 

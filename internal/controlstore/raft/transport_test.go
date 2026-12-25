@@ -182,7 +182,7 @@ func TestPeerLayerJoinOnlyWithoutCertificate(t *testing.T) {
 	}
 }
 
-// TestPeerLayerRoleRules: a relay certificate opens no M2 class; a peer CA
+// TestPeerLayerRoleRules: a relay certificate opens no class; a peer CA
 // certificate without an identity opens none; a revoked server ID opens
 // none.
 func TestPeerLayerRoleRules(t *testing.T) {

@@ -95,43 +95,43 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 |---|---|---|---|
 | `ruralz bundle validate` | Offline validation, source-mapped diagnostics | `[DIR]`, Bundle flags, `--online` (Plugin and policy artifact checks), `--trust-policy-file PATH` (default `RURALZ_TRUST_POLICY_FILE`), `--registry-auth-file PATH` | |
 | `ruralz bundle render` | Render one Environment's one-file Bundle | `[DIR]`, Bundle flags, `--effective` (resolved Filter Chains of every Route, or with `--route NAME` of one), `--api-version VERSION --output-dir DIR` (conversion), `--output-file` | |
-| `ruralz bundle diff` | Compare FROM with TO | `FROM TO` (forms below), Bundle flags, `--from-env`, `--to-env`, per-side admin credentials `--from-admin-token-file PATH`, `--to-admin-token-file PATH`, `--from-client-cert PATH`, `--from-client-key PATH`, `--to-client-cert PATH`, `--to-client-key PATH`, `--timeout DURATION` (default 5m (target)); for an OCI Revision, `--trust-policy-file PATH` (default `RURALZ_TRUST_POLICY_FILE`), `--registry-auth-file PATH`; a Revision side also `--control`, `--token-file`, `--ca-file` | Revision sources Planned (M2) |
+| `ruralz bundle diff` | Compare FROM with TO | `FROM TO` (forms below), Bundle flags, `--from-env`, `--to-env`, per-side admin credentials `--from-admin-token-file PATH`, `--to-admin-token-file PATH`, `--from-client-cert PATH`, `--from-client-key PATH`, `--to-client-cert PATH`, `--to-client-key PATH`, `--timeout DURATION` (default 5m (target)); for an OCI Revision, `--trust-policy-file PATH` (default `RURALZ_TRUST_POLICY_FILE`), `--registry-auth-file PATH`; a Revision side also `--control`, `--token-file`, `--ca-file` | |
 | `ruralz bundle build` | Build a Revision, print its digest | `[DIR]`, Bundle flags, `--offline` (no online stage), `--output-file` (`ruralz.canonical.v1`), `--trust-policy-file PATH` (default `RURALZ_TRUST_POLICY_FILE`), `--registry-auth-file PATH` | |
-| `ruralz bundle push` | Send source to Ruralz Control, or a signed Revision to OCI | `[DIR]`, Bundle flags, `--env` required, `--oci REFERENCE`; for `--oci`, `--offline` (no online stage), `--key PATH` (else Sigstore keyless), `--signing-config PATH`, `--trust-policy-file PATH` (default `RURALZ_TRUST_POLICY_FILE`), `--registry-auth-file PATH` | Planned (M2) |
-| `ruralz bundle import openapi` | Routes and Upstreams from OpenAPI 3.x | `FILE`, `--output-dir DIR`, `--server URL` | Planned (M2) |
-| `ruralz bundle export openapi` | OpenAPI 3.x for HTTP Routes | `[DIR]`, Bundle flags, `--output-file` | Planned (M2) |
-| `ruralz bundle export postman` | Postman collection of those Routes | `[DIR]`, Bundle flags, `--output-file` | Planned (M2) |
-| `ruralz bundle export dot` | DOT graph of Routes, Policies, Upstreams | `[DIR]`, Bundle flags, `--route NAME`, `--output-file` | Planned (M2) |
-| `ruralz bundle audit` | Security and best-practice findings | `[DIR]`, Bundle flags | Planned (M2) |
-| `ruralz test run` | Run request and expected-response cases | `CASES`, `--bundle DIR` or `--target URL`, Bundle flags, `--secret-overrides FILE`, `--ready-timeout DURATION`, `--ruralzd PATH` | Planned (M2) |
-| `ruralz rollout start` | Start a revert Rollout, print its ID | `--cluster NAME`, `--revision sha256:DIGEST` | Planned (M2) |
-| `ruralz rollout status` | State, batches, ACKs, NACKs, lagging Nodes | `CLUSTER` or `ROLLOUT_ID`, `--wait`, `--timeout DURATION` (default 60m (target)) | Planned (M2) |
-| `ruralz rollout pause` | Enter `paused` | `ROLLOUT_ID` | Planned (M2) |
-| `ruralz rollout resume` | Continue its persisted plan | `ROLLOUT_ID` | Planned (M2) |
-| `ruralz rollout rollback` | Re-deliver the previous Revision | `ROLLOUT_ID` | Planned (M2) |
-| `ruralz rollout approve` | Approve a queued promotion or held revert | `--env NAME` or `--rollout ROLLOUT_ID`, `--digest sha256:DIGEST` | Planned (M2) |
-| `ruralz rollout reject` | Discard a queued promotion or held revert | `--env NAME` or `--rollout ROLLOUT_ID`, `--digest sha256:DIGEST`, `--reason TEXT` | Planned (M2) |
-| `ruralz plugin init` | Scaffold a Plugin with tests (plugin generator) | `NAME`, `--language rust`, `go`, `typescript` or `csharp` | Planned (M2); TypeScript Planned (M3); C# Planned (M4) |
-| `ruralz plugin build` | Compile to WASM, derive Capabilities, generate shims | `[DIR]` | Planned (M2) |
-| `ruralz plugin test` | Test on `ruralzd`'s wazero host | `[DIR]` | Planned (M2) |
-| `ruralz plugin push` | Publish to OCI and sign | `REFERENCE`, `[DIR]`, `--key PATH` (else keyless), `--signing-config PATH`, `--trust-policy-file PATH` | Planned (M2) |
-| `ruralz plugin inspect` | ABI, Phases, Capabilities, digest, signatures | `REFERENCE`, `--trust-policy-file PATH` | Planned (M2) |
+| `ruralz bundle push` | Send source to Ruralz Control, or a signed Revision to OCI | `[DIR]`, Bundle flags, `--env` required, `--oci REFERENCE`; for `--oci`, `--offline` (no online stage), `--key PATH` (else Sigstore keyless), `--signing-config PATH`, `--trust-policy-file PATH` (default `RURALZ_TRUST_POLICY_FILE`), `--registry-auth-file PATH` | |
+| `ruralz bundle import openapi` | Routes and Upstreams from OpenAPI 3.x | `FILE`, `--output-dir DIR`, `--server URL` | |
+| `ruralz bundle export openapi` | OpenAPI 3.x for HTTP Routes | `[DIR]`, Bundle flags, `--output-file` | |
+| `ruralz bundle export postman` | Postman collection of those Routes | `[DIR]`, Bundle flags, `--output-file` | |
+| `ruralz bundle export dot` | DOT graph of Routes, Policies, Upstreams | `[DIR]`, Bundle flags, `--route NAME`, `--output-file` | |
+| `ruralz bundle audit` | Security and best-practice findings | `[DIR]`, Bundle flags | |
+| `ruralz test run` | Run request and expected-response cases | `CASES`, `--bundle DIR` or `--target URL`, Bundle flags, `--secret-overrides FILE`, `--ready-timeout DURATION`, `--ruralzd PATH` | |
+| `ruralz rollout start` | Start a revert Rollout, print its ID | `--cluster NAME`, `--revision sha256:DIGEST` | |
+| `ruralz rollout status` | State, batches, ACKs, NACKs, lagging Nodes | `CLUSTER` or `ROLLOUT_ID`, `--wait`, `--timeout DURATION` (default 60m (target)) | |
+| `ruralz rollout pause` | Enter `paused` | `ROLLOUT_ID` | |
+| `ruralz rollout resume` | Continue its persisted plan | `ROLLOUT_ID` | |
+| `ruralz rollout rollback` | Re-deliver the previous Revision | `ROLLOUT_ID` | |
+| `ruralz rollout approve` | Approve a queued promotion or held revert | `--env NAME` or `--rollout ROLLOUT_ID`, `--digest sha256:DIGEST` | |
+| `ruralz rollout reject` | Discard a queued promotion or held revert | `--env NAME` or `--rollout ROLLOUT_ID`, `--digest sha256:DIGEST`, `--reason TEXT` | |
+| `ruralz plugin init` | Scaffold a Plugin with tests (plugin generator) | `NAME`, `--language rust`, `go`, `typescript` or `csharp` | TypeScript Planned (M3); C# Planned (M4) |
+| `ruralz plugin build` | Compile to WASM, derive Capabilities, generate shims | `[DIR]` | |
+| `ruralz plugin test` | Test on `ruralzd`'s wazero host | `[DIR]` | |
+| `ruralz plugin push` | Publish to OCI and sign | `REFERENCE`, `[DIR]`, `--key PATH` (else keyless), `--signing-config PATH`, `--trust-policy-file PATH` | |
+| `ruralz plugin inspect` | ABI, Phases, Capabilities, digest, signatures | `REFERENCE`, `--trust-policy-file PATH` | |
 | `ruralz ai cost` | Cost attribution from provider-reported usage | `FILE...` or standard input, `--group-by` | Planned (M3) |
 | `ruralz ai models` | List `AIModel` candidates | `[DIR]` with Bundle flags, or `--revision sha256:DIGEST` | Planned (M3) |
 | `ruralz dev run` | Local `ruralzd` with Hot Reload | `[DIR]`, Bundle flags, `--secret-overrides FILE`, `--ephemeral-ports`, `--memory-state-store`, `--ready-timeout DURATION` (default 30s (target)), `--ruralzd PATH` | |
 | `ruralz dev tap` | Stream redacted `/tap` metadata | `--route NAME` (client-side filter), `--sample RATE` (in (0, 1], default 1) | |
-| `ruralz node list` | Nodes with active and Last-Known-Good digests | `--cluster NAME` | Planned (M2) |
+| `ruralz node list` | Nodes with active and Last-Known-Good digests | `--cluster NAME` | |
 | `ruralz node drain` | Drain the local `ruralzd` | `--data-dir PATH` (default `RURALZ_DATA_DIR`, else `/var/lib/ruralz`), `--timeout DURATION` (default 5m (target)) | |
 | `ruralz node dump` | Save `/config/dump`, secrets omitted | `--output-file`, `--timeout DURATION` (default 5m (target)) | |
-| `ruralz node token` | One-time Enrollment token | `--cluster NAME`, `--output-file` (owner-only permissions) | Planned (M2) |
-| `ruralz node revoke` | Revoke an enrollment identity | `NODE_ID` | Planned (M2) |
-| `ruralz control serve` | Launch a `ruralz-control` replica | `--data-dir PATH`; arguments after `--` pass through | Planned (M2) |
-| `ruralz control join` | Get a new replica's peer certificate | `--data-dir PATH`, `--peer HOST:8092`, `--advertise HOST:8092` (required), `--join-token-file PATH` (required) | Planned (M2) |
-| `ruralz control backup` | Snapshot the Control Store and Node revocation list | `--output-file` (required), `--revocation-list-file PATH` | Planned (M2) |
-| `ruralz control restore` | Restore into an empty deployment | `FILE`, `--data-dir PATH`, `--backup-key-file PATH` (required), and either `--prepare` or `--advertise HOST:8092` and `--anchor-set PATH` (both required), `--revocation-list PATH`, `--retirement-record PATH` | Planned (M2) |
-| `ruralz control finalize` | Finalize a Ruralz Control upgrade | None | Planned (M2) |
-| `ruralz control confirm` | Confirm the restore hold | None | Planned (M2) |
-| `ruralz trust sign` | Sign an anchor set, root link or retirement record offline | `FILE`, `--root-key-file PATH` (required), `--output-file PATH` (required) | Planned (M2) |
+| `ruralz node token` | One-time Enrollment token | `--cluster NAME`, `--output-file` (owner-only permissions) | |
+| `ruralz node revoke` | Revoke an enrollment identity | `NODE_ID` | |
+| `ruralz control serve` | Launch a `ruralz-control` replica | `--data-dir PATH`; arguments after `--` pass through | |
+| `ruralz control join` | Get a new replica's peer certificate | `--data-dir PATH`, `--peer HOST:8092`, `--advertise HOST:8092` (required), `--join-token-file PATH` (required) | |
+| `ruralz control backup` | Snapshot the Control Store and Node revocation list | `--output-file` (required), `--revocation-list-file PATH` | |
+| `ruralz control restore` | Restore into an empty deployment | `FILE`, `--data-dir PATH`, `--backup-key-file PATH` (required), and either `--prepare` or `--advertise HOST:8092` and `--anchor-set PATH` (both required), `--revocation-list PATH`, `--retirement-record PATH` | |
+| `ruralz control finalize` | Finalize a Ruralz Control upgrade | None | |
+| `ruralz control confirm` | Confirm the restore hold | None | |
+| `ruralz trust sign` | Sign an anchor set, root link or retirement record offline | `FILE`, `--root-key-file PATH` (required), `--output-file PATH` (required) | |
 | `ruralz version` | Version, commit, flavor, levels | None | |
 | `ruralz completion` | Shell completion script | `bash`, `zsh`, `fish` or `powershell` | |
 
@@ -144,7 +144,7 @@ Launched or signaled binaries follow [Static builds](../engineering/01-tech-stac
 | All others | As tagged | As tagged | As tagged |
 | `ruralz dev run`, `ruralz test run --bundle` | As tagged | Development only, like `ruralzd` | Not planned: no `ruralzd` build; use `--target URL` or WSL |
 | `ruralz node drain` | As tagged | Not planned: needs `/proc/locks` | Not planned: no `ruralzd`, no SIGTERM |
-| `ruralz control serve`, `ruralz control join`, `ruralz control restore` | Planned (M2) | Development only, like `ruralz-control` | Not planned: no `ruralz-control` build |
+| `ruralz control serve`, `ruralz control join`, `ruralz control restore` | As tagged | Development only, like `ruralz-control` | Not planned: no `ruralz-control` build |
 
 ### Global flags
 
@@ -155,7 +155,7 @@ Flags mean the same everywhere; tokens come only from files, staying out of shel
 | `--output FORMAT` | `text`, `json`, and per command `yaml` or `csv`; per-command defaults [below](#output-formats-and-exit-codes) | Commands that print data |
 | `--output-file PATH` | Write data to a file | Document emitters |
 | `--env NAME` | Render with that Environment's `spec.overlay` and `spec.variables`, read from `--environments` or else from Ruralz Control; without it and without `--environments`, the process environment supplies `${VAR}` and no overlay applies | Bundle readers |
-| `--environments FILE` | Local `Environment` resources; without it, `--env` reads its Environment from the Ruralz Control that `--control` names (Planned (M2)) | Same |
+| `--environments FILE` | Local `Environment` resources; without it, `--env` reads its Environment from the Ruralz Control that `--control` names | Same |
 | `--control URL` | REST API base, such as `https://control.shop.example:8090` | REST callers, Bundle readers |
 | `--token-file PATH` | REST API token only | Same |
 | `--admin URL` | A Node's admin base, such as `https://node-a.shop.example:9901` ([forms](#admin-api-conventions)); default `RURALZ_ADMIN_URL`, else `http://127.0.0.1:9901` | `ruralz dev tap`, `ruralz node dump` |
@@ -178,13 +178,13 @@ Without `--environments`, a Bundle reader with `--env` reads the Environment onc
 
 `ruralz bundle diff FROM TO` resolves each source to canonical form, then runs it through the pipeline, so both sides compare as validated states. The JSON member names the source in the side's `from` or `to` object:
 
-| Source form | Meaning | JSON member | Planned |
-|---|---|---|---|
-| Directory, such as `./shop-bundle` | A source Bundle rendered with `--env`, or per side with `--from-env` and `--to-env` | `bundle` | |
-| File | A rendered Bundle, or saved `ruralz node dump` output | `bundle`, or `dump` | |
-| Admin URL, such as `https://node-a.shop.example:9901` | A live Node's `/config/dump`, compared by hand | `admin` | |
-| `rev-<12 hex>` or `sha256:<64 hex>` | A Revision of the Ruralz Control that `--control` names | None | Planned (M2) |
-| `oci://REPOSITORY@sha256:<64 hex>` | A Revision from `ruralz bundle push --oci`, named by the digest push prints and verified by digest and signature | None | |
+| Source form | Meaning | JSON member |
+|---|---|---|
+| Directory, such as `./shop-bundle` | A source Bundle rendered with `--env`, or per side with `--from-env` and `--to-env` | `bundle` |
+| File | A rendered Bundle, or saved `ruralz node dump` output | `bundle`, or `dump` |
+| Admin URL, such as `https://node-a.shop.example:9901` | A live Node's `/config/dump`, compared by hand | `admin` |
+| `rev-<12 hex>` or `sha256:<64 hex>` | A Revision of the Ruralz Control that `--control` names | None |
+| `oci://REPOSITORY@sha256:<64 hex>` | A Revision from `ruralz bundle push --oci`, named by the digest push prints and verified by digest and signature | None |
 
 Read commands resolve `rev-<12 hex>` via `GET /api/v1/revisions?digestPrefix=<12 hex>&environment=NAME&limit=2`, which returns at most 2 matches, passing the Environment of `--env`, or of the side's `--from-env` or `--to-env`, when given; zero or two matches exit 2. `ruralz rollout start`, `ruralz rollout approve` and `ruralz rollout reject` require full digests, so a prefix collision never acts on the wrong Revision.
 
@@ -468,7 +468,7 @@ Cases run one at a time, in file and case order, each request and its response w
 ### Worked example: pull request and promotion
 
 ```bash
-# Pull request CI, per Environment (diff against a Revision and ruralz test run Planned (M2)).
+# Pull request CI, per Environment.
 CONTROL="--control https://control.shop.example:8090 --token-file /run/secrets/ruralz-ci-token"
 ruralz bundle validate --environments control/environments.yaml --output json ./bundle   # every Environment
 ruralz bundle build --env prod --environments control/environments.yaml ./bundle
@@ -477,7 +477,7 @@ ruralz bundle diff $CONTROL rev-162af81f5de4 ./bundle --env prod \
   --environments control/environments.yaml --output json > diff.json || test $? -eq 1
 ruralz test run --bundle ./bundle --env staging --environments control/environments.yaml ./tests
 
-# After merge (Planned (M2)): run by a human approver at a terminal, not by the pipeline,
+# After merge: run by a human approver at a terminal, not by the pipeline,
 # because approval needs step-up TOTP (OQ-cli-and-api-surface-5).
 ruralz rollout approve --control https://control.shop.example:8090 --token-file ~/.ruralz/token \
   --env prod --digest sha256:68f782530463d5c1f0e2b9a7c4d8e6f1a3b5c7d9e0f2a4b6c8d0e2f4a6b8c0d2
@@ -504,7 +504,7 @@ Admin paths never change configuration or Node state: a leaked admin token canno
 
 ### Ruralz Control admin API on 9902
 
-`ruralz-control` serves `/healthz`, `/readyz`, `/metrics` and `/debug/*` (`/debug/pprof/`) on 9902 under 9901 rules, Planned (M2). Its `/readyz` needs a loaded Control Store, bound 8090 and 8091 and no draining, never failing on quorum loss or staleness ([Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#readiness-on-port-9902)).
+`ruralz-control` serves `/healthz`, `/readyz`, `/metrics` and `/debug/*` (`/debug/pprof/`) on 9902 under 9901 rules. Its `/readyz` needs a loaded Control Store, bound 8090 and 8091 and no draining, never failing on quorum loss or staleness ([Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#readiness-on-port-9902)).
 
 ### Admin API conventions
 
@@ -556,7 +556,7 @@ flowchart LR
 
 ### REST API on 8090
 
-The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v1`, for Ruralz Console (`/console`), the CLI, CI and provisioning. [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#api-summary) owns the resource set, each operation's role and step-up, and [what the fleet resources answer](../architecture/04-control-plane-and-gitops.md#fleet-resources). Reads need `viewer` unless noted. Everything is Planned (M2).
+The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v1`, for Ruralz Console (`/console`), the CLI, CI and provisioning. [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#api-summary) owns the resource set, each operation's role and step-up, and [what the fleet resources answer](../architecture/04-control-plane-and-gitops.md#fleet-resources). Reads need `viewer` unless noted.
 
 | Path | Methods | Contents and actions | Write role |
 |---|---|---|---|
@@ -607,10 +607,10 @@ Conventions:
 
 Nodes dial 8091 and speak `ruralz.control.v1.ControlStream`, a snapshot plus delta protocol with xDS-style ACK/NACK, not xDS ([ADR-0007](../adr/0007-control-stream-protocol.md)), built with connect in gRPC mode on both ends ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)); `buf breaking` gates its protos. It has two RPCs:
 
-| RPC | Shape | Messages | Credential | Planned |
-|---|---|---|---|---|
-| `Enroll` | Unary | `EnrollRequest` (token, `nodeId`, CSR, version, schema levels) to `EnrollResponse` (certificate chain, server CA, trust root, anchor set, Cluster, Environment) | One-time token over TLS with a pinned server CA | Planned (M2) |
-| `Stream` | Bidirectional | Down: `Snapshot`, `Delta`, `HeartbeatReply`, `TrustUpdate`, `RevocationUpdate`, `Reconnect`, `RenewResponse`. Up: `Hello`, `Ack`, `Nack`, `Heartbeat`, `RenewRequest` (forwarded to the leader) | Node certificate (mTLS) | Planned (M2) |
+| RPC | Shape | Messages | Credential |
+|---|---|---|---|
+| `Enroll` | Unary | `EnrollRequest` (token, `nodeId`, CSR, version, schema levels) to `EnrollResponse` (certificate chain, server CA, trust root, anchor set, Cluster, Environment) | One-time token over TLS with a pinned server CA |
+| `Stream` | Bidirectional | Down: `Snapshot`, `Delta`, `HeartbeatReply`, `TrustUpdate`, `RevocationUpdate`, `Reconnect`, `RenewResponse`. Up: `Hello`, `Ack`, `Nack`, `Heartbeat`, `RenewRequest` (forwarded to the leader) | Node certificate (mTLS) |
 
 Semantics are in [Control Stream](../architecture/04-control-plane-and-gitops.md#control-stream); a regional relay serves the same service, Planned (M4).
 
@@ -624,14 +624,14 @@ Every surface denies by default; only `/healthz` and `/readyz` MAY be open (pack
 
 | Surface | Port | Credential | Authorization | On failure | Planned |
 |---|---|---|---|---|---|
-| Admin `/healthz`, `/readyz` | 9901, 9902 | None | None | Not applicable | 9902 Planned (M2) |
-| Admin `/metrics` | 9901, 9902 | Metrics or operator token, or client certificate, on every interface including loopback | Read-only | 401 RZ-AUTH-001 or RZ-AUTH-002 | 9902 Planned (M2) |
-| Admin `/debug/*`, `/config/dump`, `/tap` | 9901 (`/debug/*` also 9902) | Operator token or client certificate; off without an operator token | Read-only | Same | 9902 Planned (M2) |
-| REST API | 8090 | Session cookie (Ruralz Console) or API token, TLS 1.3 by default | Roles bound globally, per Environment or per Cluster; step-up TOTP for approvals, reverts, trust uploads and Access changes | 401 with `RZ-CP-026` for failed authentication; `RZ-CP-007` for RBAC or separation-of-duties denials; audited | Planned (M2) |
-| Forge webhook | 8090 `/api/v1/hooks/git` | Per-source HMAC | Triggers an authenticated fetch only | `RZ-CP-018` | Planned (M2) |
-| Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token whose issuer, audience and subject an `enrollment.serviceAccounts[]` entry of Ruralz Control's process configuration admits, over TLS with a pinned server CA (TB-5) | One Cluster: the token's, or the entry's `cluster`; a one-time token is consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled), `RZ-CP-010` (a service account token whose issuer's keys cannot be read now; retry); lockout per source address and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | Planned (M2) |
-| Control Stream `Stream` (including renewal) | 8091 | Per-Node certificate (mTLS), the only source of `node.id` | That Node and its Cluster | `RZ-CP-002`, `RZ-CP-003` | Planned (M2) |
-| Peer layer | 8092 | Peer or relay certificate (mTLS); one-time `admin` token for `Join` over the peer CA the token pins (TB-11; OQ-control-plane-and-gitops-15) | Class by certificate role | Connection refused | Planned (M2); relay Planned (M4) |
+| Admin `/healthz`, `/readyz` | 9901, 9902 | None | None | Not applicable | |
+| Admin `/metrics` | 9901, 9902 | Metrics or operator token, or client certificate, on every interface including loopback | Read-only | 401 RZ-AUTH-001 or RZ-AUTH-002 | |
+| Admin `/debug/*`, `/config/dump`, `/tap` | 9901 (`/debug/*` also 9902) | Operator token or client certificate; off without an operator token | Read-only | Same | |
+| REST API | 8090 | Session cookie (Ruralz Console) or API token, TLS 1.3 by default | Roles bound globally, per Environment or per Cluster; step-up TOTP for approvals, reverts, trust uploads and Access changes | 401 with `RZ-CP-026` for failed authentication; `RZ-CP-007` for RBAC or separation-of-duties denials; audited | |
+| Forge webhook | 8090 `/api/v1/hooks/git` | Per-source HMAC | Triggers an authenticated fetch only | `RZ-CP-018` | |
+| Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token whose issuer, audience and subject an `enrollment.serviceAccounts[]` entry of Ruralz Control's process configuration admits, over TLS with a pinned server CA (TB-5) | One Cluster: the token's, or the entry's `cluster`; a one-time token is consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled), `RZ-CP-010` (a service account token whose issuer's keys cannot be read now; retry); lockout per source address and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | |
+| Control Stream `Stream` (including renewal) | 8091 | Per-Node certificate (mTLS), the only source of `node.id` | That Node and its Cluster | `RZ-CP-002`, `RZ-CP-003` | |
+| Peer layer | 8092 | Peer or relay certificate (mTLS); one-time `admin` token for `Join` over the peer CA the token pins (TB-11; OQ-control-plane-and-gitops-15) | Class by certificate role | Connection refused | Relay Planned (M4) |
 
 ### Admin API
 
@@ -641,7 +641,7 @@ The CLI never sends a token in cleartext beyond loopback. Holding a token over `
 
 ### REST API
 
-Ruralz Console uses local accounts, TOTP and same-site, CSRF-protected session cookies, Planned (M2); OIDC and SAML SSO is Planned (M5), in the one build (P1). The CLI and CI send scoped, expiring API tokens an `admin` issues under Access ([API summary](../architecture/04-control-plane-and-gitops.md#api-summary) defines sessions, tokens, step-up and the operation registry). A REST caller takes `--control` and `--token-file`, a token file under the Node's rule read before any request, and `--ca-file` for extra trust anchors; it never sends the token in cleartext beyond loopback, testing the connected peer as with the admin API. Its requests carry `User-Agent: ruralz/<version>`, which their spans in Ruralz Control hold. Approvers never approve a change they authored, committed, wrote back, pushed, started or requested, and nobody edits their own bindings. On step-up the CLI prompts for TOTP on a terminal, else exits 2 (OQ-cli-and-api-surface-5).
+Ruralz Console uses local accounts, TOTP and same-site, CSRF-protected session cookies; OIDC and SAML SSO is Planned (M5), in the one build (P1). The CLI and CI send scoped, expiring API tokens an `admin` issues under Access ([API summary](../architecture/04-control-plane-and-gitops.md#api-summary) defines sessions, tokens, step-up and the operation registry). A REST caller takes `--control` and `--token-file`, a token file under the Node's rule read before any request, and `--ca-file` for extra trust anchors; it never sends the token in cleartext beyond loopback, testing the connected peer as with the admin API. Its requests carry `User-Agent: ruralz/<version>`, which their spans in Ruralz Control hold. Approvers never approve a change they authored, committed, wrote back, pushed, started or requested, and nobody edits their own bindings. On step-up the CLI prompts for TOTP on a terminal, else exits 2 (OQ-cli-and-api-surface-5).
 
 ### Control Stream
 

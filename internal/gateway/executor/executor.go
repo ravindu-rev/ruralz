@@ -80,7 +80,7 @@ const (
 	CodeStepFailed = "RZ-RT-015"
 	// CodeResponseTooLarge is filter.ErrTooLarge on a plain upstreams response.
 	CodeResponseTooLarge = "RZ-UP-010"
-	// CodePluginFault is the custom class default (M2 Plugins).
+	// CodePluginFault is the custom class default, a Plugin's.
 	CodePluginFault = "RZ-PLG-001"
 )
 

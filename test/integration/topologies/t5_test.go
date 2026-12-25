@@ -166,7 +166,7 @@ func operatesVM(t *testing.T, set binaries.Set, next string, manage func(*testin
 		m.fills(t, nodeUnit, "RURALZ_ADMIN_METRICS_TOKEN_FILE", m.gives(t, nodeUnit, "admin-metrics-token", []byte(scraper.token+"\n")))
 		scrapes(http.StatusUnauthorized)
 
-		l := startLoadAt(t, shop.key, m.host)
+		l := r.startLoadAt(t, shop.key, m.host)
 		m.replaces(t, nodeUnit, next)
 		must(t, m.reload(t, nodeUnit))
 		s := m.state(t, nodeUnit)

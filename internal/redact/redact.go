@@ -7,7 +7,7 @@
 // cookie, response set-cookie, every auth.api-key Policy's config.header
 // in the Revision, and the headers upstream-auth Filters set; the
 // snapshot compiler builds one Set per Revision with New. It is the one
-// list the M2 Plugin host reuses for the credentials.read Capability.
+// list the Plugin host reuses for the credentials.read Capability.
 //
 // /tap and logs also redact every header whose name contains token,
 // secret, key, password, session or auth (case-insensitive). Redacted

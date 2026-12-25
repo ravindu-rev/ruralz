@@ -62,9 +62,10 @@ const (
 	DefaultK = 2
 	// DefaultGrace is the grace period of a closing snapshot.
 	DefaultGrace = 30 * time.Second
-	// DefaultEndingBound is the time in which an ending snapshot is expected
-	// to reach zero pins: 5 s plus the largest Plugin limits.timeout (0 in
-	// M1) plus 1 s. Past it the snapshot is overdue (snapshot_ending_overdue).
+	// DefaultEndingBound is the time in which an ending snapshot that runs
+	// no Plugin is expected to reach zero pins: 5 s plus 1 s. The largest
+	// limits.timeout of a snapshot's Plugins (snapshot.PluginTimeout) comes
+	// on top. Past it the snapshot is overdue (snapshot_ending_overdue).
 	DefaultEndingBound = 6 * time.Second
 	// DefaultWriteSlack is how far ahead the ending protocol sets the write
 	// deadline of an uncommitted request, so the handler can still write
@@ -114,7 +115,8 @@ type Config struct {
 	// Grace is the grace period of a closing snapshot; <= 0 selects
 	// DefaultGrace.
 	Grace time.Duration
-	// EndingBound is the overdue bound of an ending snapshot; <= 0 selects
+	// EndingBound is the overdue bound of an ending snapshot that runs no
+	// Plugin; one that does gets its PluginTimeout on top. <= 0 selects
 	// DefaultEndingBound.
 	EndingBound time.Duration
 	// WriteSlack is the write deadline slack of an uncommitted ended
@@ -137,8 +139,9 @@ type Config struct {
 	// nothing.
 	Status emit.NodeStatus
 	// OnClosing ends the streams of a snapshot that becomes closing
-	// (WebSocket 1001, gRPC UNAVAILABLE, SSE retry hint). No stream kinds
-	// exist in M1, so it is nil there; M3 sets the stream registry's hook.
+	// (WebSocket 1001, gRPC UNAVAILABLE, SSE retry hint). No stream kind is
+	// served yet, so the wiring leaves it nil; M3 sets the stream registry's
+	// hook.
 	// It runs on a goroutine the Holder owns.
 	OnClosing func(*snapshot.Snapshot)
 }

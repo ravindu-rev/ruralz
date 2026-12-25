@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -21,7 +22,7 @@ import (
 // with their list of checks, and the served-feature table.
 func TestRun(t *testing.T) {
 	out, manifests := filepath.Join(t.TempDir(), "schema"), filepath.Join(t.TempDir(), "deploy", "crds")
-	reg := releaseDir(t, "M1")
+	reg := releaseDir(t, registry.ReleaseMilestone)
 	if err := run(pkgDir, out, reg, manifests); err != nil {
 		t.Fatal(err)
 	}
