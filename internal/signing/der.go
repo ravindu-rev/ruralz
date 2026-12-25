@@ -14,12 +14,11 @@ import (
 var ErrTimestampEncoding = errors.New("signing: RFC 3161 timestamp not in DER")
 
 // MaxTimestampNesting is how deep the elements of an RFC 3161 timestamp may
-// nest, the outermost element at level 1: the bound of the fixed BER
-// decoder of github.com/digitorus/pkcs7, far above the 18 levels a
-// timestamp authority's response nests
+// nest, the outermost element at level 1: the bound of the BER decoder of
+// github.com/digitorus/pkcs7, far above the 18 levels a timestamp
+// authority's response nests
 // (docs/architecture/08-security-and-identity.md "Signed Revisions and
-// Plugin artifacts"). The pinned decoder's cost grows faster than the
-// depth, so a deeper timestamp fails as one that is not DER does.
+// Plugin artifacts"). A deeper timestamp fails as one that is not DER does.
 const MaxTimestampNesting = 500
 
 // checkDER reports whether b is exactly one ASN.1 element in the TLV
@@ -28,14 +27,13 @@ const MaxTimestampNesting = 500
 // a definite length in the fewest octets; and the content of each
 // constructed element made of whole elements that end where it ends. Values
 // stay opaque. The bundle format encodes each RFC 3161 timestamp in DER,
-// and a timestamp that is not is refused before sigstore-go parses it: the
-// BER decoder of github.com/digitorus/pkcs7, which its timestamp check
-// links, re-parses the bytes an element claims past its parent's end, so a
-// crafted timestamp of some hundred bytes exhausts memory at every version
-// on the Go version floor (docs/architecture/08-security-and-identity.md
-// "Signed Revisions and Plugin artifacts"). An element deeper than
-// MaxTimestampNesting levels fails too. The walk is iterative, so nesting
-// costs no stack.
+// and a timestamp that is not is refused before sigstore-go parses it, so
+// the BER decoder of github.com/digitorus/pkcs7, which its timestamp check
+// links, never meets the forms only BER allows, where the content an
+// element claims can reach past its parent's end
+// (docs/architecture/08-security-and-identity.md "Signed Revisions and
+// Plugin artifacts"). An element deeper than MaxTimestampNesting levels
+// fails too. The walk is iterative, so nesting costs no stack.
 func checkDER(b []byte) error {
 	if len(b) == 0 {
 		return errors.New("no ASN.1 element")

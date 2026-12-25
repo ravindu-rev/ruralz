@@ -96,7 +96,7 @@ flowchart LR
 - Bad, because Sigstore trusted roots need a refresh at least yearly, as Rekor v2 shards yearly, or new keyless signatures fail under `enforce`; in Control mode each refresh, like revoking a Plugin publisher, waits on an offline root signing.
 - Bad, because the key-compromise boot refusal leaves a Node not ready while Ruralz Control is unreachable.
 - Bad, because sigstore-go's verification links `golang.org/x/crypto` packages, accepted outside FIPS builds under G3 exception rows, so a FIPS build needs a replacement or an accepted caveat (OQ-tech-stack-and-libraries-9); the Control-mode path uses only `crypto/ecdsa`.
-- Bad, because the BER decoder that sigstore-go's timestamp check links exhausts memory on crafted input at every version on the Go version floor, so a bundle whose RFC 3161 timestamp is not DER, or nests deeper than 500 levels, fails before it is parsed ([Signed Revisions and Plugin artifacts](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts)).
+- Bad, because sigstore-go's timestamp check decodes BER, whose forms beyond DER are where crafted input can exhaust a decoder's memory, so Ruralz's own check fails a bundle whose RFC 3161 timestamp is not DER, or nests deeper than 500 levels, before it is parsed ([Signed Revisions and Plugin artifacts](../architecture/08-security-and-identity.md#signed-revisions-and-plugin-artifacts)).
 
 ### Confirmation
 
