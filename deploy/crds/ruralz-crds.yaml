@@ -1560,6 +1560,7 @@ spec:
                     - ratelimit
                     - quota
                     - validation.json-schema
+                    - validation.graphql
                     - cors
                     - cache
                     - headers
@@ -1570,6 +1571,7 @@ spec:
                     - ai.token-budget
                     - ai.semantic-cache
                     - ai.guardrail
+                    - ai.mcp
                     - plugin
                   type: string
                 when:

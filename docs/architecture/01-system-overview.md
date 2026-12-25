@@ -198,6 +198,9 @@ sequenceDiagram
         GW->>FC: onResponse
         GW-->>C: response
     else normal path
+        opt Upstream protocol ai
+            GW->>GW: surface decoder, resolve AIModel, compute E and C
+        end
         GW->>FC: onRequestBody, only if subscribed
         GW->>FC: onRoute, select Upstream leg or AIModel candidate
         GW->>FC: onUpstreamRequest, per leg attempt
@@ -210,6 +213,9 @@ sequenceDiagram
             GW->>FC: onResponse
             GW-->>C: response
         else streaming or pass-through
+            opt Upstream protocol ai
+                UP-->>GW: events held until the first content event
+            end
             GW->>FC: onResponse on headers
             GW-->>C: response headers, now committed
             loop each SSE event, message or token chunk, either direction
@@ -225,7 +231,7 @@ sequenceDiagram
 
 Three invariants:
 
-- **Fixed Route.** The header match fixes the Route; body-dependent criteria choose only among its Upstream legs or `AIModel` candidates. `match.graphql` (Planned (M3)) may need a bounded pre-match body read (OQ-system-overview-5).
+- **Fixed Route.** The header match fixes the Route; body-dependent criteria choose only among its Upstream legs or `AIModel` candidates. `match.graphql` (Planned (M3)) alone reads a bounded body prefix before the match ([Route selection by operation](07-multi-protocol.md#route-selection-by-operation)).
 - **Replay rule.** A leg MAY be retried or fall back only if its request body is empty or buffered within the `onRequestBody` cap, and only before the first response byte is committed. A mid-stream Upstream failure ends the stream with an `RZ-UP-<NNN>` or `RZ-AI-<NNN>` error event that `onLog` records.
 - **Pinned snapshot.** Each request stays on its starting snapshot through any Hot Reload.
 
@@ -243,7 +249,7 @@ A Route carries a global Rate Limit (pack 8.8): a local token bucket at a per-No
 
 ### Streaming and AI traffic
 
-An AI Route resolves a virtual `AIModel` to `AIProvider` candidates in `onRoute`. A Token Budget (pack 8.9, [ADR-0014](../adr/0014-ai-api-surface.md)) writes the output cap C (client `max_tokens`, else `limits.maxOutputTokens`) into the upstream request and, in `onRequestBody`, atomically reserves estimated input plus C only if the remaining budget covers it. In `onChunk` it counts output tokens locally and ends the stream beyond C; local counts are never billed. `onLog` settles asynchronously from provider-reported usage, or charges the whole reservation when usage is missing. AI traffic is Planned (M3).
+An AI Route resolves a virtual `AIModel` to `AIProvider` candidates in `onRoute`. A Token Budget (pack 8.9, [ADR-0014](../adr/0014-ai-api-surface.md)) writes the output cap C (client `max_tokens`, else `limits.maxOutputTokens`) into the upstream request and, in `onRequestBody`, atomically reserves estimated input plus C only if the remaining budget covers it. In `onChunk` it counts output tokens locally and ends the stream once the count passes C by more than 10% (target); local counts are never billed. `onLog` settles asynchronously from provider-reported usage, or charges the reservation for an attempt that lost its usage. AI traffic is Planned (M3).
 
 ## Configuration lifecycle
 
@@ -500,7 +506,6 @@ flowchart LR
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-system-overview-5 | How does `match.graphql` select a Route before `onRequestHeaders`? | Bounded pre-match body read; query string, header or persisted-query ID only; `onRoute` leg selector | multi-protocol | Yes, for Data plane and Multi-protocol, Planned (M3) |
 | OQ-system-overview-11 | Default branch-to-Environment mapping? | Trunk with overlays; branch per Environment | control-plane-and-gitops | No |
 | OQ-system-overview-12 | Break-glass changes and new-Node seeding during a Ruralz Control outage? | None; admin override; seed from an OCI-published Revision | high-availability-and-disaster-recovery | No |
 | OQ-system-overview-13 | Should `/readyz` fail after prolonged detachment? | Never (current); opt-in limit | high-availability-and-disaster-recovery | No |

@@ -28,7 +28,12 @@
       "type": "string"
     },
     "AIGuardrailConfig": {
-      "description": "AIGuardrailConfig is the config of an ai.guardrail Policy; its fields await OQ-ai-llm-gateway-4.",
+      "description": "AIGuardrailConfig is the config of an ai.guardrail Policy.",
+      "properties": {},
+      "type": "object"
+    },
+    "AIMCPConfig": {
+      "description": "AIMCPConfig is the config of an ai.mcp Policy.",
       "properties": {},
       "type": "object"
     },
@@ -4012,6 +4017,25 @@
           "if": {
             "properties": {
               "type": {
+                "const": "validation.graphql"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "$ref": "#/$defs/ValidationGraphQLConfig"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "cors"
               }
             },
@@ -4202,6 +4226,25 @@
           "if": {
             "properties": {
               "type": {
+                "const": "ai.mcp"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "$ref": "#/$defs/AIMCPConfig"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "plugin"
               }
             },
@@ -4332,6 +4375,7 @@
         "ratelimit",
         "quota",
         "validation.json-schema",
+        "validation.graphql",
         "cors",
         "cache",
         "headers",
@@ -4342,6 +4386,7 @@
         "ai.token-budget",
         "ai.semantic-cache",
         "ai.guardrail",
+        "ai.mcp",
         "plugin"
       ],
       "type": "string"
@@ -6313,6 +6358,11 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "ValidationGraphQLConfig": {
+      "description": "ValidationGraphQLConfig is the config of a validation.graphql Policy.",
+      "properties": {},
       "type": "object"
     },
     "ValidationJSONSchemaConfig": {

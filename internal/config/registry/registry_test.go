@@ -314,6 +314,9 @@ func TestTableSpecRows(t *testing.T) {
 		v1alpha1.PolicyTypeQuota: {phase.ClassAdmission, phase.Of(phase.OnRequestHeaders, phase.OnLog), 0, scG, SlotName, open, false, true},
 		// Validation runs on the request body, at Route scope only.
 		v1alpha1.PolicyTypeValidationJSONSchema: {phase.ClassValidation, rqB, 0, scR, "validation", closed, false, true},
+		// GraphQL operation limits run on the request body, at Gateway
+		// and Route scope, in a slot of their own.
+		v1alpha1.PolicyTypeValidationGraphQL: {phase.ClassValidation, rqB, 0, scG, "graphql", closed, false, false},
 		// CORS runs on request headers and on the response.
 		v1alpha1.PolicyTypeCORS: {phase.ClassCORS, phase.Of(phase.OnRequestHeaders, phase.OnResponse), 0, scG, "cors", closed, false, true},
 		// Cache: Route scope only, on request headers and the response.
@@ -332,7 +335,10 @@ func TestTableSpecRows(t *testing.T) {
 		v1alpha1.PolicyTypeAITokenBudget:   {phase.ClassAdmission, phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnLog), 0, scG, SlotName, closed, false, false},
 		v1alpha1.PolicyTypeAISemanticCache: {phase.ClassCache, phase.Of(phase.OnRequestBody, phase.OnResponse), 0, scR, "semantic-cache", open, false, false},
 		v1alpha1.PolicyTypeAIGuardrail:     {phase.ClassValidation, phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse), 0, scG, SlotName, closed, false, false},
-		v1alpha1.PolicyTypePlugin:          {phase.ClassCustom, 0, 0, scGRU, SlotName, closed, false, true},
+		// ai.mcp alone answers its Route: Route scope, its own slot,
+		// closed only.
+		v1alpha1.PolicyTypeAIMCP:  {phase.ClassTransform, phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), 0, scR, "mcp", closed, true, false},
+		v1alpha1.PolicyTypePlugin: {phase.ClassCustom, 0, 0, scGRU, SlotName, closed, false, true},
 	}
 	reg := New()
 	if len(tests) != len(reg.Entries()) {
@@ -355,12 +361,13 @@ func TestTableSpecRows(t *testing.T) {
 	}
 }
 
-// TestServedSet: RZ-CFG-040 applies to exactly ai.*; every type of M1 and
-// M2, the milestones the release holds, is served.
+// TestServedSet: RZ-CFG-040 applies to exactly ai.* and validation.graphql;
+// every type of M1 and M2, the milestones the release holds, is served.
 func TestServedSet(t *testing.T) {
 	unserved := []v1alpha1.PolicyType{
 		v1alpha1.PolicyTypeAITokenBudget,
 		v1alpha1.PolicyTypeAISemanticCache, v1alpha1.PolicyTypeAIGuardrail,
+		v1alpha1.PolicyTypeAIMCP, v1alpha1.PolicyTypeValidationGraphQL,
 	}
 	served := []v1alpha1.PolicyType{
 		v1alpha1.PolicyTypeAuthJWT, v1alpha1.PolicyTypeAuthAPIKey, v1alpha1.PolicyTypeAuthBasic,
@@ -384,7 +391,7 @@ func TestServedSet(t *testing.T) {
 		if reg.Served(typ) {
 			t.Errorf("%s served, want RZ-CFG-040", typ)
 		}
-		if strings.HasPrefix(string(typ), "ai.") != (typ == v1alpha1.PolicyTypeAITokenBudget || typ == v1alpha1.PolicyTypeAISemanticCache || typ == v1alpha1.PolicyTypeAIGuardrail) {
+		if strings.HasPrefix(string(typ), "ai.") != (typ != v1alpha1.PolicyTypeValidationGraphQL) {
 			t.Errorf("%s: ai.* bookkeeping", typ)
 		}
 	}
@@ -414,8 +421,8 @@ func TestServedSet(t *testing.T) {
 }
 
 // TestRegistrySlots: the fixed registry slots are exactly those (auth for
-// the four client auth types, validation, cors, cache, upstream-auth,
-// semantic-cache); every other type stacks by name.
+// the four client auth types, validation, graphql, cors, cache,
+// upstream-auth, semantic-cache, mcp); every other type stacks by name.
 func TestRegistrySlots(t *testing.T) {
 	got := map[string][]v1alpha1.PolicyType{}
 	for _, e := range New().Entries() {
@@ -429,10 +436,12 @@ func TestRegistrySlots(t *testing.T) {
 			v1alpha1.PolicyTypeAuthBasic, v1alpha1.PolicyTypeAuthMTLS,
 		},
 		"validation":     {v1alpha1.PolicyTypeValidationJSONSchema},
+		"graphql":        {v1alpha1.PolicyTypeValidationGraphQL},
 		"cors":           {v1alpha1.PolicyTypeCORS},
 		"cache":          {v1alpha1.PolicyTypeCache},
 		"upstream-auth":  {v1alpha1.PolicyTypeAuthUpstreamOAuth2, v1alpha1.PolicyTypeAuthUpstreamSigV4},
 		"semantic-cache": {v1alpha1.PolicyTypeAISemanticCache},
+		"mcp":            {v1alpha1.PolicyTypeAIMCP},
 	}
 	if len(got) != len(w) {
 		t.Fatalf("fixed slots = %v, want %v", got, w)
@@ -479,8 +488,10 @@ func TestEntryInvariants(t *testing.T) {
 			if e.ClosedOnly && e.DefaultFailureMode != v1alpha1.FailureModeClosed {
 				t.Error("closed-only type defaults to open")
 			}
-			security := e.Class == phase.ClassAuth || e.Class == phase.ClassAuthz || e.Class == phase.ClassUpstreamAuth
-			if security != e.ClosedOnly {
+			// Security types and ai.mcp, which alone answers its Route.
+			closedOnly := e.Class == phase.ClassAuth || e.Class == phase.ClassAuthz || e.Class == phase.ClassUpstreamAuth ||
+				e.Type == v1alpha1.PolicyTypeAIMCP
+			if closedOnly != e.ClosedOnly {
 				t.Errorf("class %s: closed only %v (foundation pack section 8.10)", e.Class, e.ClosedOnly)
 			}
 			if e.NewConfig == nil {

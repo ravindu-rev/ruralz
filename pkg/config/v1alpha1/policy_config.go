@@ -340,6 +340,11 @@ type ValidationJSONSchemaConfig struct {
 	Schema JSONSchemaDocument `json:"schema"`
 }
 
+// ValidationGraphQLConfig is the config of a validation.graphql Policy.
+// +ruralz:policyType=validation.graphql
+// +ruralz:open
+type ValidationGraphQLConfig struct{}
+
 // CORSConfig is the config of a cors Policy. allowCredentials true with "*"
 // or "null" in allowOrigins, or with "*" in allowHeaders or exposeHeaders,
 // is RZ-CFG-005.
@@ -786,11 +791,15 @@ type AISemanticCacheConfig struct {
 	Key string `json:"key,omitempty"`
 }
 
-// AIGuardrailConfig is the config of an ai.guardrail Policy; its fields
-// await OQ-ai-llm-gateway-4.
+// AIGuardrailConfig is the config of an ai.guardrail Policy.
 // +ruralz:policyType=ai.guardrail
 // +ruralz:open
 type AIGuardrailConfig struct{}
+
+// AIMCPConfig is the config of an ai.mcp Policy.
+// +ruralz:policyType=ai.mcp
+// +ruralz:open
+type AIMCPConfig struct{}
 
 // PluginConfig is the config of a plugin Policy: whatever the Plugin's
 // configSchema defines, checked against it at validation.

@@ -249,6 +249,13 @@ func TestNew(t *testing.T) {
 		{"RZ-RT-024", 503, "No active Revision"},
 		{"RZ-RT-025", 500, "Internal fault"}, // StatusNote: 500 before commit
 		{"RZ-RT-026", 416, "Range not satisfiable from cache"},
+		{"RZ-RT-028", 400, "Request body is not strict JSON"},
+		{"RZ-RT-029", 400, "Request does not fit the gRPC method"},
+		{"RZ-RT-030", 426, "WebSocket upgrade required"},
+		{"RZ-RT-031", 408, "GraphQL operation not received in time"},
+		{"RZ-RT-032", 413, "GraphQL operation too far into the request body"},
+		{"RZ-RT-033", 500, "GraphQL operation refused"}, // StatusNote: 400 before commit
+		{"RZ-RT-034", 504, "Event stream did not end in time"},
 		{"RZ-AUTH-001", 401, "Unauthorized"}, // generic by status
 		{"RZ-AUTH-008", 421, "Misdirected Request"},
 		{"RZ-AUTH-013", 403, "Forbidden"},
@@ -269,10 +276,11 @@ func TestNew(t *testing.T) {
 }
 
 func TestTitle(t *testing.T) {
-	// Every RZ-RT code that produces a document has its own title;
-	// RZ-RT-013 ends a stream and never produces one.
+	// Every RZ-RT code that produces a document has its own title. One that
+	// answers with no status, such as RZ-RT-013, which ends a stream, or
+	// RZ-RT-035, which closes a session, never produces one.
 	for _, c := range errcode.All() {
-		if c.Area != errcode.AreaRT || c.ID == "RZ-RT-013" {
+		if c.Area != errcode.AreaRT || strings.HasPrefix(c.StatusNote, "None") {
 			continue
 		}
 		title := Title(c.ID, c.Status)
@@ -280,8 +288,10 @@ func TestTitle(t *testing.T) {
 			t.Errorf("%s has no dedicated title (got %q)", c.ID, title)
 		}
 	}
-	if got := Title("RZ-RT-013", 0); got != "Error" {
-		t.Errorf("Title(RZ-RT-013, 0) = %q, want Error", got)
+	for _, code := range []string{"RZ-RT-013", "RZ-RT-035"} {
+		if got := Title(code, 0); got != "Error" {
+			t.Errorf("Title(%s, 0) = %q, want Error", code, got)
+		}
 	}
 	if got := Title("RZ-AUTH-010", 403); got != "Forbidden" {
 		t.Errorf("Title(RZ-AUTH-010, 403) = %q, want Forbidden", got)

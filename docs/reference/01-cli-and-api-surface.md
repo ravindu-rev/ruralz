@@ -62,6 +62,7 @@ mindmap
     ai
       cost
       models
+      calibrate
     dev
       run
       tap
@@ -118,6 +119,7 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 | `ruralz plugin inspect` | ABI, Phases, Capabilities, digest, signatures | `REFERENCE`, `--trust-policy-file PATH` | |
 | `ruralz ai cost` | Cost attribution from provider-reported usage | `FILE...` or standard input, `--group-by` | Planned (M3) |
 | `ruralz ai models` | List `AIModel` candidates | `[DIR]` with Bundle flags, or `--revision sha256:DIGEST` | Planned (M3) |
+| `ruralz ai calibrate` | Measure `tokenEstimate` ratios with each provider's own token counts | `[DIR]`, Bundle flags, `--secret-overrides FILE` | Planned (M3) |
 | `ruralz dev run` | Local `ruralzd` with Hot Reload | `[DIR]`, Bundle flags, `--secret-overrides FILE`, `--ephemeral-ports`, `--memory-state-store`, `--ready-timeout DURATION` (default 30s (target)), `--ruralzd PATH` | |
 | `ruralz dev tap` | Stream redacted `/tap` metadata | `--route NAME` (client-side filter), `--sample RATE` (in (0, 1], default 1) | |
 | `ruralz node list` | Nodes with active and Last-Known-Good digests | `--cluster NAME` | |
@@ -254,7 +256,7 @@ The [SM-8](../vision/01-vision-and-positioning.md#success-metrics) corpus is `te
 | Rule | Severity | Finding |
 |---|---|---|
 | `route-without-auth` | warning | A Route whose effective chain runs no Policy of Filter class auth in its client leg, an inherited Gateway Policy counting and an excluded one not |
-| `cleartext-hop` | warning | A cleartext hop ([Transport security](../architecture/08-security-and-identity.md#transport-security)): an `http` listener, an Upstream other than `ai` without `spec.tls`, an `http` `telemetry.otlp.endpoint` or `AIProvider` `baseUrl` |
+| `cleartext-hop` | warning | A cleartext hop ([Transport security](../architecture/08-security-and-identity.md#transport-security)): an `http` listener, an Upstream other than `ai` without `spec.tls`, an `http` `telemetry.otlp.endpoint` or, until validation refuses it with RZ-CFG-058, Planned (M3), an `http` `AIProvider` `baseUrl` |
 | `plugin-credential-exposure` | warning | A Plugin granting `credentials.read`, always flagged, or `request.body.read` ([Deny-by-default](../architecture/05-wasm-plugin-system.md#deny-by-default)) |
 | `plugin-payload-exposure` | warning | A Plugin granting `response.body.read` or `stream.read` |
 | `plugin-can-deny-traffic` | warning | A Plugin granting `response.send` |
@@ -360,6 +362,8 @@ The signatures over the backup and its revocation list, by the online key, verif
 `ruralz dev run` loads Plugins only by digest from a registry, possibly local, since `Plugin.spec.image` requires a digest (RZ-CFG-021) and one fetch path keeps development like production. Only `ruralz dev run` verifies Plugin and policy artifact signatures under `warn`: it gives the `ruralzd` it launches the trust policy file `trust-policy.json` in its private directory, a copy of the CLI's `RURALZ_TRUST_POLICY_FILE` decoded as a Node decodes it, its `plugins` policy in mode `warn` and its `trustedRoot` and `keys[]` paths made absolute, or, when the setting is unset or empty, a file holding only `plugins: {mode: warn}`; a file that cannot be read or decoded exits 2. `ruralz test run --bundle` passes the setting unchanged.
 
 `ruralz ai cost` reads access log records' `ai` object, as metrics carry no Consumer label. `--group-by` takes `consumer`, `tier`, `route`, `aimodel` or `provider`. Totals are per currency, unconverted and `approximate`, listing unpriced requests apart; records an errors-only `accessLog.when` skipped are missing (OQ-cli-and-api-surface-6).
+
+`ruralz ai calibrate` renders the Bundle and measures every `AIProvider` and model pair that an `AIModel` names as a candidate. It sends the sample text the CLI carries to the provider's count endpoint, divides the count it gets by its own `o200k_base` count, and prints the `tokenEstimate` to author; it changes no file ([Authoritative usage and estimates](../architecture/06-ai-llm-gateway.md#authoritative-usage-and-estimates)). It calls each provider at its `baseUrl` with the provider's `credentials`, whose references resolve by the Node's rules or from `--secret-overrides FILE` ([Local ruralzd launched by the CLI](#local-ruralzd-launched-by-the-cli)). A pair whose count fails prints its cause on standard error, the others are still measured, and the command exits 2. A ratio depends on the text it is measured on (OQ-cli-and-api-surface-24).
 
 `/tap` admits at most 4 subscribers with 1 MiB buffers, costing about 2 µs per sampled event (target) whatever `--route` filters. `ruralz dev tap` subscribes with `?sample=` set to `--sample RATE`, in (0, 1] and 1 by default, another value being a usage error; it exits 2 when refused (503 `RZ-RT-019`, or 401) and warns on standard error on each `{"dropped":N}` line. `--route NAME` keeps the events whose `route` equals NAME.
 
@@ -541,11 +545,13 @@ flowchart LR
     peer["Ruralz Control peer layer 8092"]
     store["Local Control Store data directory"]
     nodes["Nodes: Ruralz Gateway (ruralzd)"]
+    prov["AIProviders"]
     cs["Control Stream 8091"]
-    cli -->|"bundle validate, render, diff, build, audit, import, export; ai cost and models; plugin init, build, test"| files
+    cli -->|"bundle validate, render, diff, build, audit, import, export; ai cost, models and calibrate; plugin init, build, test"| files
     cli -->|"plugin push and inspect; bundle push with oci; validate online; build; diff of an OCI Revision"| oci
     cli -->|"dev run, test run"| local
     cli -->|"test run with a target"| target
+    cli -->|"ai calibrate"| prov
     cli -->|"node drain, control serve"| proc
     cli -->|"dev tap, node dump, diff of a Node"| adm
     cli -.->|"rollout verbs, node list, token, revoke, bundle push, control backup, finalize and confirm, diff and ai models of a Revision"| rest
@@ -674,6 +680,7 @@ Data goes to standard output; progress, warnings and prompts to standard error. 
 | `ruralz node token` | The token, alone; nothing with `--output-file` | `id`, `cluster`, `token` (absent with `--output-file`), `expires`, `serverCaFingerprint`, `trustRootFingerprint` |
 | `ruralz node revoke` | One line: `node <id> of Cluster <name> is revoked since <time>` | The Node |
 | `ruralz ai cost` | Table per currency; also `--output csv` | Rows with `currency` and `approximate` |
+| `ruralz ai calibrate` | The `tokenEstimate` of each `AIProvider`, as YAML to paste into its resource | Rows with `provider`, `model` and `ratio` |
 | `ruralz dev run` | At readiness, one block: `revision` (`rev-<12 hex>` and the full digest), `testDigest`, `admin` (the URL), `adminTokenFile`, one `listener <name>: <URL>` line per listener, the port mapping, and a `ruralz dev tap` command line to paste; after each reload, `active rev-<12 hex>` or `rejected, still serving rev-<12 hex>` | One NDJSON object per event: `event` (`ready`, `active` or `rejected`), `revision`, `digest`, `testDigest`, `admin`, `adminTokenFile`, `listeners` (`name`, `url`), `ports` (`name`, `port`, `testPort`; `[]` without a rewrite), describing the test render the Node serves after the event: the new one for `ready` and `active`, the one it still serves for `rejected` |
 | `ruralz dev tap` | One line per event, its headers on indented lines | Every `/tap` line as received, `{"dropped":N}` included |
 | `ruralz node drain` | One line on standard error; nothing on standard output | `nodeId`, `pid`, `seconds`, `result` (`drained` or `timeout`) |
@@ -708,12 +715,12 @@ Exit codes never change once released. `ruralz bundle validate` and `ruralz bund
 |---|---|---|
 | 0 | Success with nothing to report | Valid Bundle, warnings included; no diff; every case passed; `--wait` reached `complete`; `rollout start` created a Rollout |
 | 1 | A negative result | Diff with changes; error diagnostic or audit finding; failed case; `--wait` ended `rolled-back` or `failed`; `plugin build` compile error; `--api-version` conversion that changed a Revision |
-| 2 | No result | Usage error, unreadable input or diff source, `no Environment in FILE`, unresolved `rev-<12 hex>`, authentication or RBAC denial, `RZ-CP` error or admin problem document, an expired admin deadline, missing step-up, a `--digest` that is not the shown record's, a prompt answered with no, `--wait` timeout, a held revert rejected during `--wait`, `node drain` `--timeout`, unsupported platform, local `ruralzd` not ready or exited, no verified lock holder |
+| 2 | No result | Usage error, unreadable input or diff source, `no Environment in FILE`, unresolved `rev-<12 hex>`, authentication or RBAC denial, `RZ-CP` error or admin problem document, an expired admin deadline, missing step-up, a `--digest` that is not the shown record's, a prompt answered with no, `--wait` timeout, a held revert rejected during `--wait`, `node drain` `--timeout`, unsupported platform, local `ruralzd` not ready or exited, no verified lock holder, a provider count `ai calibrate` could not get |
 | 3 | Waiting on a person | `--wait` reached `paused`; `rollout start` held for approval (`RZ-CP-006`) |
 | 130 | Interrupted by SIGINT, 128 plus its number | Ctrl-C during `ruralz dev run`, `ruralz dev tap` or `--wait` |
 | 143 | Ended by SIGTERM, 128 plus its number | A process manager or `kill` stopping `ruralz dev run`, `ruralz dev tap` or `--wait` |
 
-An invalid Bundle is 1 for `validate`, `render`, `build`, `push`, `export` and `audit`, whose result is validity, and 2 for `diff`, whose result is a difference, and for `import`, whose result is the Bundle it writes; `ruralz dev run` keeps watching an invalid first render instead. Warnings never change the code; with `--output json`, server errors print their problem document. `ruralz control serve` passes the signals it gets on to its replica and ends with that replica's code, never 130 or 143.
+An invalid Bundle is 1 for `validate`, `render`, `build`, `push`, `export` and `audit`, whose result is validity, and 2 for `diff`, whose result is a difference, for `import`, whose result is the Bundle it writes, and for `ai calibrate`, whose result is the ratios; `ruralz dev run` keeps watching an invalid first render instead. Warnings never change the code; with `--output json`, server errors print their problem document. `ruralz control serve` passes the signals it gets on to its replica and ends with that replica's code, never 130 or 143.
 
 ## Open questions
 
@@ -729,3 +736,4 @@ An invalid Bundle is 1 for `validate`, `render`, `build`, `push`, `export` and `
 | OQ-cli-and-api-surface-21 | What else does `ruralz bundle export` describe? | (a) As built: no servers, responses, security or query parameters, and no Route `match.hosts` (current); (b) servers from the listeners and exact Route hosts, security schemes from the chain's auth Policies, and a default response per operation (proposed); (c) (b) with query parameters from a new Route field | cli-and-api-surface | No |
 | OQ-cli-and-api-surface-22 | Are the audit rule names, their severities and the finding forms right? | (a) As built: the rules and severities of [Bundle audit](#bundle-audit), every rule finding but `plugin-enforcing-open` and `plugin-pool-small` a warning, findings in the diagnostic forms (current); (b) a configurable severity per rule | cli-and-api-surface | No |
 | OQ-cli-and-api-surface-23 | How does the audit report unused Plugin grants and compiled-code accounting, which need the artifact? | (a) An `--online` flag on `ruralz bundle audit` that fetches each Plugin artifact as `ruralz bundle validate --online` does (proposed); (b) only the online stage reports them | wasm-plugin-system | No |
+| OQ-cli-and-api-surface-24 | Which text does `ruralz ai calibrate` measure on, since prose, code and other languages give different ratios? | (a) The sample text the CLI carries (current); (b) also a file of the operator's own prompts, named by a flag (proposed) | ai-llm-gateway | No |

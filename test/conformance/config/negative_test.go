@@ -71,6 +71,14 @@ func offlineStages() map[string]string {
 		"RZ-CFG-046": "J",
 		"RZ-CFG-052": "H",
 		"RZ-CFG-053": "J",
+		"RZ-CFG-055": "H",
+		"RZ-CFG-056": "H",
+		"RZ-CFG-057": "HJ",
+		"RZ-CFG-058": "H",
+		"RZ-CFG-059": "H",
+		"RZ-CFG-060": "H",
+		"RZ-CFG-061": "H",
+		"RZ-CFG-062": "H",
 	}
 }
 
@@ -101,10 +109,20 @@ type exemption struct {
 	milestone string
 }
 
-// exemptions returns the suite's exempt list, empty while every offline
+// exemptions returns the suite's exempt list: the offline rules on fields
+// and Policy types this release does not serve, none once every offline
 // rule has a fixture.
 func exemptions() []exemption {
-	return nil
+	return []exemption{
+		{"RZ-CFG-055", v1alpha1.KindUpstream, "one dialect across an AIModel's candidates behind ai.surface native", "M3"},
+		{"RZ-CFG-056", v1alpha1.KindAIModel, "one currency across the priced candidates of strategy cost", "M3"},
+		{"RZ-CFG-057", v1alpha1.KindUpstream, "no Policy on an ai Upstream that reads or sets a credential header", "M3"},
+		{"RZ-CFG-058", v1alpha1.KindAIProvider, "an https baseUrl", "M3"},
+		{"RZ-CFG-059", v1alpha1.KindAIModel, "provider Regions inside allowedRegions", "M3"},
+		{"RZ-CFG-060", v1alpha1.KindPolicy, "ai.mcp tools whose Routes can serve them", "M3"},
+		{"RZ-CFG-061", v1alpha1.KindRoute, "usable descriptors behind a transcoding Route", "M3"},
+		{"RZ-CFG-062", v1alpha1.KindRoute, "a supergraph whose subgraphs are all mapped to graphql Upstreams", "M3"},
+	}
 }
 
 // sources returns the values of a fixture's source: where the position of

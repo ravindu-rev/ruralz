@@ -27,7 +27,7 @@ func policy(name string, typ v1alpha1.PolicyType) *v1alpha1.Policy {
 
 func ptr[T any](v T) *T { return &v }
 
-// TestDefaults checks that, for each of the 24 types, absent slot,
+// TestDefaults checks that, for each of the 26 types, absent slot,
 // failureMode and filterClass materialize the registry values; explicit
 // values are kept; plugin without filterClass gets custom; a second pass
 // changes nothing.
@@ -38,14 +38,15 @@ func TestDefaults(t *testing.T) {
 		v1alpha1.PolicyTypeValidationJSONSchema: "validation", v1alpha1.PolicyTypeCORS: "cors",
 		v1alpha1.PolicyTypeCache: "cache", v1alpha1.PolicyTypeAuthUpstreamOAuth2: "upstream-auth",
 		v1alpha1.PolicyTypeAuthUpstreamSigV4: "upstream-auth", v1alpha1.PolicyTypeAISemanticCache: "semantic-cache",
+		v1alpha1.PolicyTypeValidationGraphQL: "graphql", v1alpha1.PolicyTypeAIMCP: "mcp",
 	}
 	wantOpen := map[v1alpha1.PolicyType]bool{
 		v1alpha1.PolicyTypeRateLimit: true, v1alpha1.PolicyTypeQuota: true,
 		v1alpha1.PolicyTypeCache: true, v1alpha1.PolicyTypeAISemanticCache: true,
 	}
 	reg := New()
-	if n := len(reg.Types()); n != 24 {
-		t.Fatalf("registry has %d types, want 24", n)
+	if n := len(reg.Types()); n != 26 {
+		t.Fatalf("registry has %d types, want 26", n)
 	}
 	for _, e := range reg.Entries() {
 		t.Run(string(e.Type), func(t *testing.T) {
@@ -134,6 +135,8 @@ func TestEffectiveSlot(t *testing.T) {
 		{v1alpha1.PolicyTypeHeaders, "", "rl"},
 		{v1alpha1.PolicyTypeCache, "", "cache"},
 		{v1alpha1.PolicyTypeAISemanticCache, "", "semantic-cache"},
+		{v1alpha1.PolicyTypeValidationGraphQL, "", "graphql"},
+		{v1alpha1.PolicyTypeAIMCP, "", "mcp"},
 		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, "", "upstream-auth"},
 		{v1alpha1.PolicyTypePlugin, "", "rl"},
 	}
@@ -237,12 +240,14 @@ func TestCheckFailureMode(t *testing.T) {
 		{v1alpha1.PolicyTypeAuthzOPA, nil, ptr(v1alpha1.FailureModeOpen), true},
 		{v1alpha1.PolicyTypeAuthUpstreamOAuth2, nil, ptr(v1alpha1.FailureModeOpen), true},
 		{v1alpha1.PolicyTypeAuthUpstreamSigV4, nil, ptr(v1alpha1.FailureModeOpen), true},
+		{v1alpha1.PolicyTypeAIMCP, nil, ptr(v1alpha1.FailureModeOpen), true},
 		{v1alpha1.PolicyTypePlugin, ptr(v1alpha1.FilterClassAuthz), ptr(v1alpha1.FailureModeOpen), true},
 		{v1alpha1.PolicyTypePlugin, ptr(v1alpha1.FilterClassAuth), ptr(v1alpha1.FailureModeOpen), true},
 		{v1alpha1.PolicyTypePlugin, ptr(v1alpha1.FilterClassCustom), ptr(v1alpha1.FailureModeOpen), false},
 		{v1alpha1.PolicyTypePlugin, nil, ptr(v1alpha1.FailureModeOpen), false},
 		{v1alpha1.PolicyTypeRateLimit, nil, ptr(v1alpha1.FailureModeOpen), false},
 		{v1alpha1.PolicyTypeAITokenBudget, nil, ptr(v1alpha1.FailureModeOpen), false},
+		{v1alpha1.PolicyTypeValidationGraphQL, nil, ptr(v1alpha1.FailureModeOpen), false},
 		{v1alpha1.PolicyTypeCORS, nil, ptr(v1alpha1.FailureModeOpen), false},
 		{v1alpha1.PolicyTypeAuthJWT, nil, ptr(v1alpha1.FailureModeClosed), false},
 		{v1alpha1.PolicyTypeAuthJWT, nil, nil, false},
@@ -325,11 +330,19 @@ func TestCheckServed(t *testing.T) {
 	if _, bad := reg.CheckServed(policy("pol", "rateLimit")); bad {
 		t.Error("CheckServed reported an unknown type; the schema owns it")
 	}
-	d, _ := reg.CheckServed(policy("guard", v1alpha1.PolicyTypeAIGuardrail))
-	d.Location = diag.Location{File: "policies/guard.yaml", Line: 4, Column: 9}
-	got := string(d.AppendText(nil))
-	w := `policies/guard.yaml:4:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "ai.guardrail" is not served by this release (Planned (M3))`
-	if got != w {
-		t.Errorf("text form = %q\nwant        %q", got, w)
+	for _, typ := range []v1alpha1.PolicyType{
+		v1alpha1.PolicyTypeAIGuardrail, v1alpha1.PolicyTypeAIMCP, v1alpha1.PolicyTypeValidationGraphQL,
+	} {
+		d, bad := reg.CheckServed(policy("guard", typ))
+		if !bad {
+			t.Errorf("%s: CheckServed reports nothing, want RZ-CFG-040", typ)
+			continue
+		}
+		d.Location = diag.Location{File: "policies/guard.yaml", Line: 4, Column: 9}
+		got := string(d.AppendText(nil))
+		w := `policies/guard.yaml:4:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "` + string(typ) + `" is not served by this release (Planned (M3))`
+		if got != w {
+			t.Errorf("text form = %q\nwant        %q", got, w)
+		}
 	}
 }

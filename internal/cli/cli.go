@@ -133,5 +133,6 @@ func plannedSpecs() []command.Spec {
 	return []command.Spec{
 		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: "M3"},
 		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: "M3"},
+		{Path: []string{"ai", "calibrate"}, Summary: "Measure tokenEstimate ratios with each provider's own token counts", Planned: "M3"},
 	}
 }

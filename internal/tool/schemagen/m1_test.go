@@ -505,6 +505,7 @@ func TestPolicyConfigClosure(t *testing.T) {
 		"RateLimit":                  false,
 		"QuotaConfig":                false, // every quota field is registered
 		"ValidationJSONSchemaConfig": false,
+		"ValidationGraphQLConfig":    true,
 		"CORSConfig":                 false, // every cors field is registered
 		"CacheConfig":                true,
 		"HeadersConfig":              false,
@@ -519,6 +520,7 @@ func TestPolicyConfigClosure(t *testing.T) {
 		"AITokenBudgetConfig":        true,
 		"AISemanticCacheConfig":      true,
 		"AIGuardrailConfig":          true,
+		"AIMCPConfig":                true,
 	}
 	for _, name := range slices.Sorted(maps.Keys(open)) {
 		d, ok := defs[name].(map[string]any)
