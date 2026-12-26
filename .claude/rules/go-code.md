@@ -21,7 +21,7 @@ Authority: `docs/engineering/02-repository-layout-and-conventions.md`. The hard 
 package x
 ```
 
-- A build constraint goes after the header and a blank line. Build tags are only platform, Go version, `goexperiment`, the test-only tag `integration` on `_test.go` files, and `ruralz_testclock` on the `internal/clock` pair that picks the process clock for the controllable-clock `ruralzd` test build; never feature tags.
+- A build constraint goes after the header and a blank line. Build tags are only platform, Go version, `goexperiment`, the test-only tag `integration` on `_test.go` files, and two test-only build tags that `internal/testkit/binaries` sets, each on one pair of files: `ruralz_testclock` on the `internal/clock` pair that picks the process clock, and `ruralz_preview` on the `internal/milestone` pair, for test builds that serve the whole milestone in progress; never feature tags.
 - Packages are lower-case, singular, no underscores, never `util`, `common` or `misc`. Files are `lower_snake.go` with tests beside them.
 - Imports: standard library, third-party, then `github.com/ravindu-rev/ruralz/...`, groups separated by a blank line (`make fmt`: goimports, then gofumpt).
 - Doc comments are full sentences starting with the identifier; exported identifiers are documented. American spelling (`license`, never `licence`). Comments explain why.
@@ -30,7 +30,7 @@ package x
 
 - New code starts in `internal/`. Moving code to `pkg/` makes it a SemVer promise: ask the owner first.
 - Each binary's `internal/<pkg>` exposes `Run(ctx context.Context, args []string, stdout, stderr io.Writer) int`; `cmd/<binary>/main.go` only wires it. Parse flags inside `internal/` with a `flag.FlagSet`.
-- Exit codes are named constants that never change once released (`ExitOK = 0`, `ExitNegative = 1`, `ExitNoResult = 2` in `internal/cli`). A binary or command that is still Planned writes its milestone to stderr and returns 2.
+- Exit codes are named constants that never change once released (`ExitOK = 0`, `ExitNegative = 1`, `ExitNoResult = 2` in `internal/cli`). A command that is still Planned writes its tag to stderr and returns 2. `internal/milestone` alone decides what a build serves: a table of kinds, types, commands or languages holds each item's `milestone.Item`, and a test in process passes `milestone.Preview()` to reach items of the milestone in progress.
 - Built-in Filters map from the Policy type: dots become slashes, hyphens drop (`auth.api-key` is `internal/filter/auth/apikey`); `headers` is `internal/filter/header`; `plugin` is `internal/pluginhost`.
 - Wrapped libraries stay in their package (depguard confinement rules in `.golangci.yml`): wazero in `internal/pluginhost`, rueidis in `internal/statestore/redis`, cel-go in `internal/cel`, jwx in `internal/filter/auth/jwt`, OpenTelemetry in `internal/telemetry` and `internal/testkit/otlpsink`, `hashicorp/raft` in `internal/controlstore/raft`, `go.yaml.in/yaml/v3` in `internal/config/profile` tests (its differential oracle).
 

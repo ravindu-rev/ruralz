@@ -42,7 +42,7 @@ Authority: `docs/architecture/02-configuration-model.md` owns kinds, fields, Pol
 | `required` | field | Adds to the parent's `required` |
 | `secret` | field | `x-ruralz-secret`; no `${VAR}` substitution |
 | `ref=<Kind>` | field | `x-ruralz-ref`; value must be a Kind constant |
-| `cel=<vars>:<bool\|string\|int\|dyn>` | field | `x-ruralz-cel` and `minLength: 1`: an empty expression is RZ-CFG-005; a CEL field takes no `minLength` marker of its own |
+| `cel=<vars>:<bool\|string\|int\|dyn>` | string field, or map of strings | `x-ruralz-cel` and `minLength: 1`, on a map in its `additionalProperties`: an empty expression is RZ-CFG-005; a CEL field takes no `minLength` marker of its own |
 | `list=<map\|orderedMap\|set\|atomic>[,key=<field>]` | slice field | `x-ruralz-list`; `map` and `orderedMap` need a key, `set` and `atomic` must not have one |
 | `impact=<classes>` | field | `x-ruralz-impact` |
 | `since=<n>` | field | `x-ruralz-since`, n of 1 or more |
@@ -53,7 +53,7 @@ Authority: `docs/architecture/02-configuration-model.md` owns kinds, fields, Pol
 | `minProperties=<n>` | struct or map field | The standard keyword |
 | `exactlyOneOf=`, `atMostOneOf=`, `atLeastOneOf=<json fields>` | struct | Presence constraints |
 | `requiredIf=<field>,<member>=<value>` | struct | `if`/`then`: `<field>` is required when `<member>` equals `<value>`, which must be in the member's enum, or `true` or `false` for a bool member, whose `const` is then the boolean |
-| `planned=<milestone>` | a kind's spec type, field or enum `const` | No schema keyword: a row of the served-feature table `internal/config/registry/planned_gen.go`, which the Node's serve check refuses with RZ-CFG-040 when present with a value other than its default; the milestone must come after `ReleaseMilestone` of `internal/config/registry`, up to `M5`. Never on a `PolicyType` or `Kind` constant: Policy types take their milestone from the Policy type registry |
+| `planned=<milestone>[:<track>]` | a kind's spec type, field or enum `const` | No schema keyword: a row of the served-feature table `internal/config/registry/planned_gen.go`, which the Node's serve check refuses with RZ-CFG-040 when present with a value other than its default; an item of one M3 track names its slug, as in `M3:ai`, and the item must be one the release does not serve (`internal/milestone`), up to `M5`. Never on a `PolicyType` or `Kind` constant: Policy types take their milestone from the Policy type registry |
 | `pattern=`, `minLength=`, `maxLength=`, `minimum=`, `maximum=`, `minItems=` | field or named string type | The standard keyword |
 
 An unknown marker, or a marker given a value it does not take, fails generation (`internal/tool/schemagen/source.go`). A constant takes no marker but `planned`.
@@ -62,7 +62,7 @@ An unknown marker, or a marker given a value it does not take, fails generation 
 
 The type must first be in foundation pack section 10 and in the configuration model.
 
-1. Add the `PolicyType` constant in `pkg/config/v1alpha1/policy.go` with a doc comment ending in its `Planned (Mx)` tag; add `//nolint:gosec // A Policy type name, not a credential.` only if gosec reports it.
+1. Add the `PolicyType` constant in `pkg/config/v1alpha1/policy.go` with a doc comment ending in its tag, such as `Planned (M3: AI gateway)`; add `//nolint:gosec // A Policy type name, not a credential.` only if gosec reports it.
 2. Add the config struct to `policy_config.go` with `+ruralz:policyType=<type>`, marked `+ruralz:open` (with its nested structs) unless the configuration model registers every `config` field.
 3. Append the struct to `policyConfigTypes()` in `internal/tool/schemagen/kinds.go`.
 4. Update the Policy type count in `TestKeywords` (`internal/tool/schemagen/schemagen_test.go`), the check and its message.
