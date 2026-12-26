@@ -112,10 +112,14 @@ type Request struct {
 	// acct charges decoded values and Filter reservations.
 	acct body.Account
 
-	// The request body, whether PrepareBody gated it, and its decoded view.
+	// The request body, whether PrepareBody or GateBody gated it, and its
+	// decoded view.
 	reqBody body.Request
 	gated   bool
 	bodyDec sharedDecoded
+	// proto is the decoded request of the Route's protocol
+	// (filter.Exchange.Protocol).
+	proto any
 
 	// The client response and its gated or replaced body.
 	resp     response
@@ -248,6 +252,35 @@ func (x *Request) PrepareBody(ctx context.Context) error {
 	return nil
 }
 
+// GateBody makes b the gated request body, for a protocol whose server
+// reads the request's framing itself and hands over the one message it held
+// (snapshot.Call): onRequestBody and onRoute Policies read and rewrite it as
+// a body PrepareBody gated. b over limits.maxRequestBodyBytes is
+// filter.ErrTooLarge and a refused reservation filter.ErrBudget, and the
+// request body is then empty; body.Code maps both with body.SideRequest. The
+// caller must not change b afterwards.
+func (x *Request) GateBody(ctx context.Context, b []byte) error {
+	x.invalidateRequestView()
+	x.gated = false
+	// An empty body reads nothing: it binds the request body to the budget
+	// b is reserved from.
+	if err := x.reqBody.Prepare(ctx, nil, 0, false, x.limits.MaxRequestBodyBytes, x.pool.budget, x.stripe); err != nil {
+		return err
+	}
+	if err := body.CheckDeclared(int64(len(b)), x.limits.MaxRequestBodyBytes); err != nil {
+		return err
+	}
+	if err := x.reqBody.Replace(b); err != nil {
+		return err
+	}
+	x.gated = true
+	return nil
+}
+
+// SetProtocol makes v the decoded request of the Route's protocol, which
+// Filters read from filter.Exchange.Protocol until Put.
+func (x *Request) SetProtocol(v any) { x.proto = v }
+
 // RequestBody returns the request body, the snapshot.RequestBody of
 // Outbound.Body.
 func (x *Request) RequestBody() *body.Request { return &x.reqBody }
@@ -355,7 +388,7 @@ func (x *Request) requestPhase() bool {
 }
 
 // gatedRequest returns the gated request body (nil when empty); ok is
-// false when PrepareBody did not gate it.
+// false when neither PrepareBody nor GateBody gated it.
 func (x *Request) gatedRequest() (b []byte, ok bool) {
 	if !x.gated {
 		return nil, false
@@ -494,7 +527,7 @@ func (x *Request) reset() {
 	x.respV, x.up = expr.Response{}, expr.Upstream{}
 	x.match, x.out = snapshot.MatchRequest{}, snapshot.Outbound{}
 	x.cur, x.ph, x.span, x.ident = nil, 0, nil, nil
-	x.gated = false
+	x.gated, x.proto = false, nil
 	x.resp, x.respDec, x.final, x.cache = response{}, decoded{}, filter.Final{}, ""
 	// A kept leg body's array stays with the pooled Request only up to
 	// body.PoolMax, as the budget's pools keep no larger buffer.

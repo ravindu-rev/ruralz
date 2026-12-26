@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"runtime/debug"
@@ -63,6 +64,8 @@ type state struct {
 	w    http.ResponseWriter
 	r    *http.Request
 	conn Conn
+	// proto is the protocol label index the request is counted under.
+	proto int
 	// start is the request start on the handler's clock; wallStart the
 	// same instant on the wall clock, which dates the socket deadlines.
 	start         time.Time
@@ -121,15 +124,27 @@ type state struct {
 	// reached records that an attempt reached an Upstream (Outbound.Reached).
 	reached atomic.Bool
 
+	// call is the snapshot.Call of a request a Server serves and callIO the
+	// client's side of it, nil for any other request. hijacked is the
+	// connection the Server took over; endStatus is the status its framing
+	// ended with, once endSet.
+	call      call
+	callIO    *callIO
+	hijacked  net.Conn
+	endStatus int
+	endSet    bool
+
 	buf     []byte
 	scratch []byte
 	ev      tap.Event
 }
 
-// newState returns a state for h; its cancel hook is made once.
+// newState returns a state for h; its cancel hook and its Call are made
+// once.
 func newState(h *Handler) *state {
 	st := &state{h: h}
 	st.cancelFn = st.cancelRoot
+	st.call.st = st
 	return st
 }
 
@@ -154,6 +169,7 @@ func (st *state) reset() {
 	clear(st.locHdr)
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
 	st.upstream, st.endpoint, st.attempts, st.gwEnd, st.stream, st.upTrailer = "", "", 0, time.Time{}, nil, nil
+	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet = 0, nil, nil, 0, false
 	clear(st.trailerKeys)
 	st.trailerKeys = st.trailerKeys[:0]
 	st.scratch = st.scratch[:0]
@@ -182,6 +198,7 @@ func (st *state) serve(w http.ResponseWriter, r *http.Request, conn Conn, start 
 func (st *state) begin(w http.ResponseWriter, r *http.Request, conn Conn, start time.Time, cancel context.CancelCauseFunc) {
 	h := st.h
 	st.w, st.r, st.conn, st.start, st.cancel = w, r, conn, start, cancel
+	st.proto = protoIndex(r)
 	st.wallStart = h.wall.Now()
 	if conn != nil {
 		st.listenerName = conn.Listener()
@@ -213,14 +230,18 @@ func (st *state) unpublished() {
 
 // release ends the request's use of its pooled parts, before the pin goes:
 // no 103 relay writes from now on, the Route deadline timer stops, the
-// Upstream body closes, and the executor run and the exchange return to
-// their pools.
+// connection a Server took over and the Upstream body close, and the
+// executor run and the exchange return to their pools.
 func (st *state) release() {
 	st.wmu.Lock()
 	st.done = true
 	st.wmu.Unlock()
 	if st.deadlineTimer != nil {
 		st.deadlineTimer.Stop()
+	}
+	if st.hijacked != nil {
+		_ = st.hijacked.Close()
+		st.hijacked = nil
 	}
 	if st.stream != nil {
 		_ = st.stream.Close()
@@ -279,7 +300,7 @@ func (st *state) recoverFault(ctx context.Context) {
 			rm = st.view.unmatched
 		}
 		rm.Requests.Inc(st.stripe, status)
-		st.lm.Requests.Inc(st.stripe, protoIndex(st.r), status, emit.OriginNode)
+		st.lm.Requests.Inc(st.stripe, st.proto, status, emit.OriginNode)
 		st.snap.Rollout.Observe(st.stripe, status, false)
 	}
 	h.node.NodeResponses.Inc(st.stripe, code)
@@ -324,7 +345,7 @@ func (st *state) handle(ctx context.Context) {
 	h.tracer.Decide(r.Header, snap.Gateway.TraceSampling, &st.decision)
 	sctx, span := h.tracer.StartServer(ctx, &st.decision, r.Method, emit.ServerAttrs{
 		Listener: st.listenerName, Scheme: st.scheme, Host: r.Host, Path: routematch.RequestPath(r.URL),
-		UserAgent: r.Header.Get("User-Agent"), Protocol: protoLabel(r), Port: listenerPort(st.lis),
+		UserAgent: r.Header.Get("User-Agent"), Protocol: protoLabel(st.proto), Port: listenerPort(st.lis),
 	})
 	st.span = span
 	if !st.extendDeadlines(st.start.Add(AdmissionWindow)) {
@@ -496,9 +517,11 @@ func (st *state) nodeResponse(code string) *filter.Response {
 	return &st.resp
 }
 
-// proxy runs a matched Route: the Route deadline, the dispatch on the
-// Upstream protocol, the request Phases, the request body, the Forwarder,
-// the response Phases, the commit and onLog.
+// proxy runs a matched Route: the Route deadline, then the dispatch on what
+// the Route serves (docs/architecture/07-multi-protocol.md "One listener,
+// dispatch after the match"), a Server of its protocol or an HTTP exchange:
+// the request Phases, the request body, the Forwarder, the response Phases,
+// the commit and onLog.
 func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	h, x := st.h, st.x
 	st.route = rt
@@ -509,18 +532,23 @@ func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 		return
 	}
 	st.run = h.exec.Begin(x, &rt.Chain, storeOf(st.snap))
+	// A request the Route serves in no way is rejected after the match and
+	// before onRequestHeaders; the response Phases run on it as on any
+	// generated response.
 	var gen *filter.Response
-	switch {
-	case rt.Protocol != "" && rt.Protocol != v1alpha1.UpstreamProtocolHTTP:
-		// The serve check refuses every other protocol in M1; a snapshot
-		// holding one is a fault, not a client error.
+	switch upgrade := upgradesToWebSocket(st.r); {
+	case unserved(rt):
 		gen = st.nodeResponse(codeFault)
-	case upgradesToWebSocket(st.r):
-		// Rejected after the match and before onRequestHeaders; the
-		// response Phases run on it as on any generated response
-		// (docs/architecture/07-multi-protocol.md "One listener, dispatch
-		// after the match").
+	case upgrade && rt.Upgrade != nil:
+		st.serveCall(ctx, rt.Upgrade)
+		return
+	case upgrade:
 		gen = st.nodeResponse(codeWebSocket)
+	case rt.Protocol == v1alpha1.UpstreamProtocolWebSocket:
+		gen = st.upgradeRequired()
+	case rt.Calls != nil:
+		st.serveCall(ctx, rt.Calls)
+		return
 	default:
 		gen = st.requestPhases(ctx, rt)
 	}
@@ -542,13 +570,38 @@ func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	}
 }
 
+// unserved reports a Route whose Upstream protocol the Node has nothing to
+// serve with. The serve check refuses such a Revision with RZ-CFG-040, so a
+// snapshot that holds one is a fault, not a client error.
+func unserved(rt *snapshot.Route) bool {
+	switch rt.Protocol {
+	case "", v1alpha1.UpstreamProtocolHTTP:
+		return false
+	default:
+		return rt.Decoder == nil && rt.Upgrade == nil && rt.Calls == nil
+	}
+}
+
+// upgradeRequired returns the 426 RZ-RT-030 of a plain request on a Route
+// that serves WebSocket sessions only. It names the protocol in Upgrade, but
+// for an HTTP/2 or later client, to which that connection-specific field may
+// not be sent (RFC 9110 section 15.5.22; RFC 9113 section 8.2.2).
+func (st *state) upgradeRequired() *filter.Response {
+	gen := st.nodeResponse(codeUpgradeRequired)
+	if st.r.ProtoMajor == 1 {
+		gen.Header = http.Header{headerConnection: {headerUpgrade}, headerUpgrade: {webSocketProtocol}}
+	}
+	return gen
+}
+
 // requestPhases runs the request Phases of a matched Route and returns the
 // response one of them generated, nil to forward: onRequestHeaders, then,
 // on a redirect Route, the redirect, which answers there, so
 // authentication and Rate Limits still apply and no body is read
 // (docs/architecture/09-traffic-management-and-resilience.md "Redirects");
-// otherwise the request body, onRequestBody and onRoute, unless the
-// request aborted.
+// otherwise the request body, the Route's Decoder, which reads the request
+// for every Policy that follows or refuses it, onRequestBody and onRoute,
+// unless the request aborted.
 func (st *state) requestPhases(ctx context.Context, rt *snapshot.Route) *filter.Response {
 	if gen := st.run.Request(ctx, phase.OnRequestHeaders); gen != nil {
 		return gen
@@ -558,6 +611,14 @@ func (st *state) requestPhases(ctx context.Context, rt *snapshot.Route) *filter.
 	}
 	if gen := st.prepareBody(ctx); gen != nil || st.abort {
 		return gen
+	}
+	if rt.Decoder != nil {
+		st.x.Enter(nil, phase.OnRequestBody, nil)
+		v, refused := rt.Decoder.Decode(ctx, st.x.Exchange())
+		if refused != nil {
+			return refused
+		}
+		st.x.SetProtocol(v)
 	}
 	if gen := st.run.Request(ctx, phase.OnRequestBody); gen != nil || st.abort {
 		return gen
@@ -599,9 +660,14 @@ func storeOf(s *snapshot.Snapshot) statestore.Store {
 }
 
 // upgradesToWebSocket reports whether r asks for a WebSocket upgrade: an
-// Upgrade field listing the websocket token, in any case.
+// Upgrade field listing the websocket token, in any case, on HTTP/1.1. The
+// field of an HTTP/1.0 request is ignored (RFC 9110 section 7.8), and later
+// versions have no upgrade.
 func upgradesToWebSocket(r *http.Request) bool {
-	for _, v := range r.Header["Upgrade"] {
+	if r.ProtoMajor != 1 || r.ProtoMinor < 1 {
+		return false
+	}
+	for _, v := range r.Header[headerUpgrade] {
 		for v != "" {
 			var tok string
 			tok, v, _ = strings.Cut(v, ",")
@@ -609,7 +675,7 @@ func upgradesToWebSocket(r *http.Request) bool {
 			if i := strings.IndexByte(tok, '/'); i >= 0 {
 				tok = tok[:i]
 			}
-			if strings.EqualFold(tok, "websocket") {
+			if strings.EqualFold(tok, webSocketProtocol) {
 				return true
 			}
 		}
@@ -644,14 +710,27 @@ func (st *state) prepareBody(ctx context.Context) *filter.Response {
 	return nil
 }
 
-// forward runs the Route's Forwarder after the request Phases and makes
-// its outcome the client response onResponse runs on; it returns the kind
-// of that response.
-func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.ResponseKind {
-	x := st.x
-	o := x.Outbound()
+// outbound returns the input of the request's legs, without what only an
+// HTTP exchange hands on: the client's trailers, the 103 relay and the
+// mirrors.
+func (st *state) outbound() *snapshot.Outbound {
+	o := st.x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Via = &st.decision, st.deadline, st.run, viaEntry(st.r)
 	o.Excluder, o.Reached = &st.up, &st.reached
+	return o
+}
+
+// forward runs the Route's Forwarder after the request Phases and makes
+// its outcome the client response onResponse runs on; it returns the kind
+// of that response. A Route that forwards nothing has a Policy that answers
+// every request, so one that gets here is a fault.
+func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.ResponseKind {
+	x := st.x
+	if rt.Forward == nil {
+		x.SetGenerated(st.nodeResponse(codeFault))
+		return executor.ResponseGenerated
+	}
+	o := st.outbound()
 	if len(st.r.Trailer) > 0 {
 		// The client's Connection field named hop-by-hop fields of the
 		// whole request (RFC 9110 section 7.6.1), so a trailer field it
@@ -672,11 +751,7 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		o.Mirror = st
 	}
 	u, err := rt.Forward.Forward(ctx, o)
-	if u != nil {
-		st.upstream, st.endpoint, st.attempts = u.Upstream, u.Endpoint, u.Attempts
-	} else {
-		st.legOf(err)
-	}
+	st.legOf(u, err)
 	if x.RequestBody().Exceeded() {
 		// The streamed body passed its limit while a leg sent it: 413
 		// before commit (docs/architecture/03-data-plane.md "Streaming").
@@ -701,23 +776,39 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		return executor.ResponseGenerated
 	}
 	if err != nil {
-		if st.clientGone() {
-			st.abort = true
-			return executor.ResponseGenerated
-		}
-		code, _ := errcode.CodeOf(err)
-		if code == "" {
-			code = codeFault
-		}
-		x.SetGenerated(st.nodeResponse(code))
-		return kindOf(code)
+		return st.failed(err)
 	}
+	return st.answered(ctx, u)
+}
+
+// failed makes the Node-generated response of a failed leg's error the
+// client response, and returns its kind; it aborts the request of a client
+// that went away instead.
+func (st *state) failed(err error) executor.ResponseKind {
+	if st.clientGone() {
+		st.abort = true
+		return executor.ResponseGenerated
+	}
+	code, _ := errcode.CodeOf(err)
+	if code == "" {
+		code = codeFault
+	}
+	st.x.SetGenerated(st.nodeResponse(code))
+	return kindOf(code)
+}
+
+// answered makes u, what the request's leg returned, the client response,
+// reading its body whole on a Route that gates it, and returns the kind of
+// that response. A failed gate answers in u's place, or aborts the request
+// of a client that went away.
+func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) executor.ResponseKind {
+	x := st.x
 	x.SetResponse(u)
 	if u.Generated != nil {
 		return executor.ResponseGenerated
 	}
 	st.upTrailer = u.Trailer
-	if rt.Body.ResponseGate {
+	if st.route.Body.ResponseGate {
 		if gerr := x.GateResponse(ctx); gerr != nil {
 			code := st.gateCode(ctx, gerr)
 			if code == "" {
@@ -771,14 +862,16 @@ func (st *state) MirrorAttempt(r *http.Request) {
 	st.offer = mirror.Offer{}
 }
 
-// legOf records the Upstream, last Endpoint and attempts a failed leg's
-// error names, for the access record.
-func (st *state) legOf(err error) {
+// legOf records the Upstream, last Endpoint and attempts of the leg that
+// returned u, or that a failed leg's error names, for the access record.
+func (st *state) legOf(u *snapshot.UpstreamResponse, err error) {
 	var (
 		le *upstream.LegError
 		ce *composition.Error
 	)
 	switch {
+	case u != nil:
+		st.upstream, st.endpoint, st.attempts = u.Upstream, u.Endpoint, u.Attempts
 	case errors.As(err, &le):
 		st.upstream, st.endpoint, st.attempts = le.Upstream, le.Endpoint, le.Attempts
 	case errors.As(err, &ce):

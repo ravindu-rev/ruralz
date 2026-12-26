@@ -353,7 +353,7 @@ func TestShortCircuitRunsResponsePhases(t *testing.T) {
 		return nil, errors.New("unreachable")
 	})
 	k.publish(handlertest.Spec{Routes: []handlertest.Route{route("r", fwd,
-		handlertest.Policy("cors", phase.ClassCORS, v1alpha1.PolicyTypeCORS, header("X-Resp", "1"), phase.OnResponse),
+		handlertest.Policy("cors", phase.ClassCORS, v1alpha1.PolicyTypeCORS, respHeader(), phase.OnResponse),
 		handlertest.Policy("jwt", phase.ClassAuth, v1alpha1.PolicyTypeAuthJWT, deny, phase.OnRequestHeaders),
 	)}})
 	res := k.get("/")
@@ -528,7 +528,7 @@ func TestWebSocketUpgradeRejected(t *testing.T) {
 	k := newKit(t)
 	var requestPhase atomic.Bool
 	k.publish(handlertest.Spec{Routes: []handlertest.Route{route("r", ok(),
-		handlertest.Policy("cors", phase.ClassCORS, v1alpha1.PolicyTypeCORS, header("X-Resp", "1"), phase.OnResponse),
+		handlertest.Policy("cors", phase.ClassCORS, v1alpha1.PolicyTypeCORS, respHeader(), phase.OnResponse),
 		handlertest.Policy("auth", phase.ClassAuth, v1alpha1.PolicyTypeAuthJWT, filterFunc(func(context.Context, phase.Phase, filter.Exchange) filter.Result {
 			requestPhase.Store(true)
 			return filter.Next()

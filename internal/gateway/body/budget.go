@@ -89,8 +89,13 @@ func (b *Budget) SetExternal(n int64) {
 
 func (b *Budget) storeLimits() {
 	eff := min(max(0, b.total-b.external)/Increment, counterMask)
-	share := min(b.total/4/Increment, counterMask)
-	b.lim.Store(pack(eff, share))
+	b.lim.Store(pack(eff, StreamShareOf(b.total)/Increment))
+}
+
+// StreamShareOf returns the stream share, in bytes, of a budget of total
+// bytes: a quarter of it, rounded down to increments.
+func StreamShareOf(total int64) int64 {
+	return min(max(0, total)/4/Increment, counterMask) * Increment
 }
 
 // pack joins two counts clamped to [0, counterMask] into one word.

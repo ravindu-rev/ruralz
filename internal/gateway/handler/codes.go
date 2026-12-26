@@ -31,9 +31,12 @@ const (
 	codeDrain = "RZ-RT-016"
 	// codeRejected is 400: request hardening refused the target or framing.
 	codeRejected = "RZ-RT-017"
-	// codeWebSocket is 400: a WebSocket upgrade on a Route whose Upstream
-	// protocol is http.
+	// codeWebSocket is 400: a WebSocket upgrade on a Route that serves no
+	// session, such as one whose Upstream protocol is http.
 	codeWebSocket = "RZ-RT-023"
+	// codeUpgradeRequired is 426: a plain request on a Route whose Upstream
+	// protocol is websocket.
+	codeUpgradeRequired = "RZ-RT-030"
 	// codeFault is 500: an internal fault outside the Filter Chain.
 	codeFault = "RZ-RT-025"
 	// codeRedirectLocation is 500: a redirect whose locationExpression
@@ -97,7 +100,8 @@ func (h *Handler) statusOf(code string) int {
 	}
 }
 
-// protoIndex returns the protocol label index of r.
+// protoIndex returns the protocol label index of the HTTP version r came
+// over.
 func protoIndex(r *http.Request) int {
 	if r.ProtoMajor >= 2 {
 		return emit.ProtoHTTP2
@@ -105,9 +109,9 @@ func protoIndex(r *http.Request) int {
 	return emit.ProtoHTTP1
 }
 
-// protoLabel returns the protocol label of r.
-func protoLabel(r *http.Request) string {
-	if r.ProtoMajor >= 2 {
+// protoLabel returns the protocol label value of the label index i.
+func protoLabel(i int) string {
+	if i == emit.ProtoHTTP2 {
 		return protoHTTP2
 	}
 	return protoHTTP1

@@ -253,6 +253,10 @@ func TestLegViewReadsClient(t *testing.T) {
 		lv.TLS() != cv.TLS() || lv.Stripe() != cv.Stripe() || lv.Header().Get("X-In") != "1" {
 		t.Error("the leg view does not read the client request")
 	}
+	x.SetProtocol("decoded")
+	if cv.Protocol() != "decoded" || lv.Protocol() != "decoded" {
+		t.Errorf("Protocol = %v, on the leg %v, want the decoded request on both", cv.Protocol(), lv.Protocol())
+	}
 	if lv.Final() != (filter.Final{}) {
 		t.Errorf("leg Final() = %+v, want the zero value", lv.Final())
 	}

@@ -31,7 +31,8 @@ type Event struct {
 	// Path is the normalized request path; a query string or fragment is
 	// cut off before encoding.
 	Path string
-	// Status is the final status and Code its RZ code, "" for none.
+	// Status is the final status, gRPC status or WebSocket close code, and
+	// Code its RZ code, "" for none.
 	Status int
 	Code   string
 	// Duration is the exchange's total time.

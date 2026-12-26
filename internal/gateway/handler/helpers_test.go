@@ -279,11 +279,11 @@ func filterFunc(f func(ctx context.Context, p phase.Phase, x filter.Exchange) fi
 	return handlertest.FilterFunc(f)
 }
 
-// header returns a Filter that sets name to value on the message of every
+// respHeader returns a Filter that sets X-Resp: 1 on the message of every
 // Phase it runs in.
-func header(name, value string) filter.Filter {
+func respHeader() filter.Filter {
 	return filterFunc(func(_ context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
-		x.Message().Header().Set(name, value)
+		x.Message().Header().Set("X-Resp", "1")
 		return filter.Next()
 	})
 }

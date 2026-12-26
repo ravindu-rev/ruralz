@@ -1,0 +1,119 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package compile
+
+import (
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// serving is what a Route serves its requests with beside its Filter
+// Chain: the Forwarder, Decoder, Upgrade and Calls of its snapshot.Route.
+type serving struct {
+	forward snapshot.Forwarder
+	decoder snapshot.Decoder
+	upgrade snapshot.Server
+	calls   snapshot.Server
+	// gate is set when a composition gates the client request body.
+	gate bool
+}
+
+// gatesRequest reports whether what the Route serves with needs the client
+// request body whole: its composition does, or its Decoder, which reads the
+// request before the first onRequestBody Policy.
+func (s serving) gatesRequest() bool { return s.gate || s.decoder != nil }
+
+// protocolOf returns the protocol of a Route's upstreams, which validation
+// holds to one protocol: that of the first entry, graphql for a supergraph,
+// whose subgraphs are graphql Upstreams, and http for every other Route: a
+// composition, whose steps go to http Upstreams or decode the model request
+// they send themselves, a redirect, and a Route an ai.mcp Policy answers.
+func (b *build) protocolOf(rt *v1alpha1.Route) v1alpha1.UpstreamProtocol {
+	if g := rt.Spec.GraphQL; g != nil && g.Supergraph != nil {
+		return v1alpha1.UpstreamProtocolGraphQL
+	}
+	if len(rt.Spec.Upstreams) > 0 {
+		if u, ok := b.b.Upstream(rt.Spec.Upstreams[0].Name); ok {
+			return u.Spec.Protocol
+		}
+	}
+	return v1alpha1.UpstreamProtocolHTTP
+}
+
+// timeoutsOf returns the effective timeout of a Route of protocol p, and
+// that of its requests that turn out to be a streamed gRPC call, a GraphQL
+// subscription or a WebSocket session: spec.timeout for both, else, and for
+// 0, the defaults computed from the protocol
+// (docs/architecture/09-traffic-management-and-resilience.md "Deadlines"):
+// 15 s, and 1 h for those operations and for every request of a websocket
+// or ai Route.
+func timeoutsOf(rt *v1alpha1.Route, p v1alpha1.UpstreamProtocol) (timeout, stream time.Duration) {
+	if t := rt.Spec.Timeout; t != nil && *t > 0 {
+		return time.Duration(*t), time.Duration(*t)
+	}
+	switch p {
+	case v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolAI:
+		return resilience.DefaultStreamTimeout, resilience.DefaultStreamTimeout
+	case v1alpha1.UpstreamProtocolGRPC, v1alpha1.UpstreamProtocolGraphQL:
+		return resilience.DefaultRouteTimeout, resilience.DefaultStreamTimeout
+	default:
+		return resilience.DefaultRouteTimeout, resilience.DefaultRouteTimeout
+	}
+}
+
+// servingOf returns what Route rt, resource res, of protocol p serves its
+// requests with over the snapshot's Upstream set, or the refusal of its
+// forwarder or its composition, at the field it is about.
+//
+// Each protocol the release serves has its case. Any other protocol never
+// comes this far, since the serve check refused it with RZ-CFG-040; its
+// Route would serve nothing, and the handler would answer its requests as
+// an internal fault.
+func (b *build) servingOf(rt *v1alpha1.Route, res *hub.Resource, p v1alpha1.UpstreamProtocol) (serving, *refusal) {
+	switch p {
+	case v1alpha1.UpstreamProtocolHTTP:
+		return b.httpServing(rt, res)
+	default:
+		return serving{}, nil
+	}
+}
+
+// httpServing returns the serving of an http Route: its composition, or
+// the plain-upstreams forwarder. A Route with neither, which validation
+// admits only with an ai.mcp Policy that answers every request, forwards
+// nothing.
+func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	name := rt.Metadata.Name
+	if comp := rt.Spec.Composition; comp != nil {
+		c, err := b.c.d.Composition.Compile(composition.Input{
+			Route: name, Composition: comp, Methods: rt.Spec.Match.Methods,
+			Upstream: func(n string) (composition.Leg, bool) {
+				u, ok := b.set.Upstream(n)
+				if !ok {
+					return nil, false
+				}
+				return u, true
+			},
+			Builder: b.builder, Limits: b.limits,
+		})
+		if err != nil {
+			return serving{}, &refusal{res: res, path: specPath("composition"), err: err}
+		}
+		return serving{forward: c, gate: c.RequestGate()}, nil
+	}
+	if len(rt.Spec.Upstreams) == 0 {
+		return serving{}, nil
+	}
+	f, err := forward.New(name, rt.Spec.Upstreams, b.set, b.c.d.Rand)
+	if err != nil {
+		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
+	}
+	return serving{forward: f}, nil
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter/header"
 	"github.com/ravindu-rev/ruralz/internal/filter/transform/request"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
@@ -35,6 +36,8 @@ const (
 	defaultMaxResponseBodyBytes  = 10 << 20
 	defaultMaxCompositionSteps   = 16
 	defaultMaxBufferedBytes      = 512 << 20
+	defaultMaxChunkBytes         = 1 << 20
+	defaultMaxLongLivedPercent   = 50
 	defaultAdminPort             = 9901
 	defaultTraceSampling         = 0.01
 )
@@ -52,12 +55,16 @@ const codeSchema = "RZ-CFG-005"
 // field, else its schema default, with limits.maxRequestHeaderBytes capped
 // at the 256 KiB process ceiling, which the activation reports as
 // header_limit_capped (docs/architecture/03-data-plane.md "Listeners and
-// protocols").
+// protocols"), and limits.maxChunkBytes at the stream share of
+// limits.maxBufferedBytes, to which the default is lowered where that
+// limit is small, while validation refuses a set value above it
+// (docs/architecture/02-configuration-model.md "Gateway").
 func limitsOf(gl *v1alpha1.Limits) snapshot.Limits {
 	l := snapshot.Limits{
 		MaxRequestBodyBytes: defaultMaxRequestBodyBytes, MaxResponseBodyBytes: defaultMaxResponseBodyBytes,
 		MaxBufferedBytes: defaultMaxBufferedBytes, MaxCompositionSteps: defaultMaxCompositionSteps,
 		MaxRequestHeaderBytes: defaultMaxRequestHeaderBytes,
+		MaxChunkBytes:         defaultMaxChunkBytes, MaxLongLivedPercent: defaultMaxLongLivedPercent,
 	}
 	if gl != nil {
 		if v := gl.MaxRequestBodyBytes; v != nil {
@@ -75,7 +82,14 @@ func limitsOf(gl *v1alpha1.Limits) snapshot.Limits {
 		if v := gl.MaxRequestHeaderBytes; v != nil {
 			l.MaxRequestHeaderBytes = int64(*v)
 		}
+		if v := gl.MaxChunkBytes; v != nil {
+			l.MaxChunkBytes = int64(*v)
+		}
+		if v := gl.MaxLongLivedPercent; v != nil {
+			l.MaxLongLivedPercent = int(*v)
+		}
 	}
+	l.MaxChunkBytes = min(l.MaxChunkBytes, body.StreamShareOf(l.MaxBufferedBytes))
 	if l.MaxRequestHeaderBytes > listener.MaxHeaderBytes {
 		l.MaxRequestHeaderBytes, l.HeaderLimitCapped = listener.MaxHeaderBytes, true
 	}

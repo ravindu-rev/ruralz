@@ -1,0 +1,345 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package handler
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"sync/atomic"
+
+	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
+	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+)
+
+// serveCall hands a matched request to srv, the Server of its protocol, and
+// records the request once srv returned. A Server that left without an
+// answer is an internal fault, unless the client went away first; a
+// committed exchange the ending protocol ended records its end code.
+func (st *state) serveCall(ctx context.Context, srv snapshot.Server) {
+	st.callIO = newCallIO(st)
+	srv.Serve(ctx, &st.call)
+	switch {
+	case st.abort:
+	case st.committed:
+		if c := st.endedCode(); c != "" {
+			st.code = c
+		}
+	case st.clientGone():
+		st.abort = true
+	default:
+		st.x.SetGenerated(st.nodeResponse(codeFault))
+		st.commitBare(codeFault)
+	}
+	st.respBytes += st.callIO.w.n.Load()
+	st.finish(ctx)
+	if st.abort {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// call implements snapshot.Call over the pooled state it is part of.
+type call struct{ st *state }
+
+var _ snapshot.Call = (*call)(nil)
+
+// Request implements snapshot.Call.
+func (c *call) Request(ctx context.Context) *http.Request {
+	st := c.st
+	r := st.r.WithContext(ctx)
+	r.Header = st.r.Header.Clone()
+	if len(st.connOpts) > 0 {
+		r.Header[headerConnection] = st.connOpts
+	}
+	r.Body = &st.callIO.r
+	return r
+}
+
+// Writer implements snapshot.Call.
+func (c *call) Writer() http.ResponseWriter { return &c.st.callIO.w }
+
+// Exchange implements snapshot.Call.
+func (c *call) Exchange() filter.Exchange { return c.st.x.Exchange() }
+
+// SetProtocol implements snapshot.Call.
+func (c *call) SetProtocol(v any) { c.st.x.SetProtocol(v) }
+
+// GateBody implements snapshot.Call.
+func (c *call) GateBody(ctx context.Context, b []byte) *filter.Response {
+	err := c.st.x.GateBody(ctx, b)
+	if err == nil {
+		return nil
+	}
+	code := body.Code(err, body.SideRequest)
+	if code == "" {
+		code = codeFault
+	}
+	return c.st.nodeResponse(code)
+}
+
+// Phase implements snapshot.Call.
+func (c *call) Phase(ctx context.Context, ph phase.Phase) *filter.Response {
+	return c.st.run.Request(ctx, ph)
+}
+
+// Problem implements snapshot.Call.
+func (c *call) Problem(code string) *filter.Response { return c.st.nodeResponse(code) }
+
+// Outbound implements snapshot.Call.
+func (c *call) Outbound() *snapshot.Outbound { return c.st.outbound() }
+
+// Respond implements snapshot.Call.
+func (c *call) Respond(ctx context.Context, u *snapshot.UpstreamResponse) (snapshot.Reply, bool) {
+	c.st.legOf(u, nil)
+	return c.reply(ctx, c.st.answered(ctx, u))
+}
+
+// Refuse implements snapshot.Call.
+func (c *call) Refuse(ctx context.Context, gen *filter.Response) snapshot.Reply {
+	c.st.x.SetGenerated(gen)
+	r, _ := c.reply(ctx, executor.ResponseGenerated)
+	return r
+}
+
+// Fail implements snapshot.Call.
+func (c *call) Fail(ctx context.Context, err error) (snapshot.Reply, bool) {
+	c.st.legOf(nil, err)
+	return c.reply(ctx, c.st.failed(err))
+}
+
+// reply runs the response Phases on the client response of kind and returns
+// what they left; false for an aborted request, which gets none. The handler
+// closes the response's stream as it ends the request.
+func (c *call) reply(ctx context.Context, kind executor.ResponseKind) (snapshot.Reply, bool) {
+	st := c.st
+	if st.abort {
+		return snapshot.Reply{}, false
+	}
+	st.run.Response(ctx, kind)
+	r := st.x.Reply()
+	st.stream = r.Stream
+	return r, true
+}
+
+// Answer implements snapshot.Call.
+func (c *call) Answer() {
+	if !c.st.committed {
+		c.st.commit()
+	}
+}
+
+// Commit implements snapshot.Call.
+func (c *call) Commit(r snapshot.Reply) (end string) {
+	st := c.st
+	st.wmu.Lock()
+	defer st.wmu.Unlock()
+	if st.committed {
+		return ""
+	}
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	st.rec.Committed, st.committed = true, true
+	hdr := st.w.Header()
+	if code := retire.Code(st.rec.Ended); code != "" {
+		clear(hdr)
+		st.codeHead(hdr, code)
+		return code
+	}
+	st.replyHead(hdr, &r, st.h.clk.Now())
+	return ""
+}
+
+// Ended implements snapshot.Call.
+func (c *call) Ended() string { return c.st.endedCode() }
+
+// End implements snapshot.Call.
+func (c *call) End(status int, code string) {
+	c.st.endStatus, c.st.endSet = status, true
+	if code != "" {
+		c.st.code = code
+	}
+}
+
+// Count implements snapshot.Call.
+func (c *call) Count(request, response int64) {
+	c.st.callIO.r.n.Add(request)
+	c.st.callIO.w.n.Add(response)
+}
+
+// Abort implements snapshot.Call.
+func (c *call) Abort() { c.st.abort = true }
+
+// callIO is the client's side of one served request, the request body and
+// the response writer a Server's protocol library works on. It is made per
+// request, not pooled, so a library that still holds a part of it once the
+// request is over reaches net/http's own refusal and never the bytes of the
+// state's next request.
+type callIO struct {
+	r callBody
+	w callWriter
+}
+
+// newCallIO returns the client's side of st's request.
+func newCallIO(st *state) *callIO {
+	t, clk := st.timer(), st.h.clk
+	src := st.r.Body
+	if src == nil {
+		src = http.NoBody
+	}
+	return &callIO{
+		r: callBody{src: src, t: t, clk: clk},
+		w: callWriter{st: st, gen: st.gen, w: st.w, rc: http.NewResponseController(st.w), t: t, clk: clk},
+	}
+}
+
+// callBody is the request body of a served request: its reads are client
+// I/O, outside gateway-added time, and count in the request's bytes.
+type callBody struct {
+	src io.ReadCloser
+	t   emit.Excluder
+	clk clock.Clock
+	n   atomic.Int64
+}
+
+// Read implements io.Reader.
+func (b *callBody) Read(p []byte) (int, error) {
+	b.t.Enter(b.clk.Now())
+	n, err := b.src.Read(p)
+	b.t.Leave(b.clk.Now())
+	b.n.Add(int64(n))
+	return n, err
+}
+
+// Close implements io.Closer.
+func (b *callBody) Close() error { return b.src.Close() }
+
+// callWriter is the client response writer of a served request: its writes
+// are client I/O, outside gateway-added time, and count in the response's
+// bytes. A final header section commits the request, so the ending protocol
+// sees it, if the Server did not (call.Commit).
+type callWriter struct {
+	st *state
+	// gen is the request's token under st.wmu, which keeps a late writer
+	// from committing the state's next request.
+	gen uint64
+	w   http.ResponseWriter
+	rc  *http.ResponseController
+	t   emit.Excluder
+	clk clock.Clock
+	n   atomic.Int64
+	// final is set once the final header section was written, or the
+	// connection taken over.
+	final bool
+}
+
+var (
+	_ http.ResponseWriter = (*callWriter)(nil)
+	_ http.Flusher        = (*callWriter)(nil)
+	_ http.Hijacker       = (*callWriter)(nil)
+)
+
+// Header implements http.ResponseWriter.
+func (w *callWriter) Header() http.Header { return w.w.Header() }
+
+// WriteHeader implements http.ResponseWriter: a 1xx response, but for 101,
+// which ends the HTTP exchange, is written at once and leaves the final one
+// to come; the first final one commits, and a later one is dropped.
+func (w *callWriter) WriteHeader(status int) {
+	switch {
+	case w.final:
+	case status < http.StatusOK && status != http.StatusSwitchingProtocols:
+		w.w.WriteHeader(status)
+	default:
+		w.final = true
+		w.commit(status)
+		w.w.WriteHeader(status)
+	}
+}
+
+// Write implements http.ResponseWriter; without a header section it writes
+// that of a 200 first.
+func (w *callWriter) Write(p []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	w.t.Enter(w.clk.Now())
+	n, err := w.w.Write(p)
+	w.t.Leave(w.clk.Now())
+	w.n.Add(int64(n))
+	return n, err
+}
+
+// Flush implements http.Flusher.
+func (w *callWriter) Flush() { _ = w.FlushError() }
+
+// FlushError is the Flush http.ResponseController calls: it sends what was
+// written to the client, with the header section of a 200 when none was.
+func (w *callWriter) FlushError() error {
+	w.WriteHeader(http.StatusOK)
+	w.t.Enter(w.clk.Now())
+	err := w.rc.Flush()
+	w.t.Leave(w.clk.Now())
+	return err
+}
+
+// Hijack implements http.Hijacker: the Server takes the connection over,
+// with what was written of the response flushed to it. The ending protocol
+// lets go of the connection first, so it never moves a deadline the Server
+// set, and from then on only cancels the request's context; the connection
+// of a request it already ended is refused with its end code. The handler
+// closes the connection once the Server returned.
+func (w *callWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.w.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	if err := w.st.releaseConn(); err != nil {
+		return nil, nil, err
+	}
+	c, brw, err := hj.Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !w.final {
+		w.final = true
+		w.commit(http.StatusSwitchingProtocols)
+	}
+	w.st.hijacked = c
+	return c, brw, nil
+}
+
+// releaseConn takes the connection's deadlines from the ending protocol, or
+// returns the error of the end that came first.
+func (st *state) releaseConn() error {
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	if err := retire.EndError(st.rec.Ended); err != nil {
+		return err
+	}
+	st.rec.RC = nil
+	return nil
+}
+
+// commit commits a Node response with status under the commit locks, unless
+// the Server committed one: what a protocol library answers on its own, such
+// as 415 for a content type it does not know.
+func (w *callWriter) commit(status int) {
+	st := w.st
+	st.wmu.Lock()
+	defer st.wmu.Unlock()
+	if st.committed || st.done || st.gen != w.gen {
+		return
+	}
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	st.rec.Committed, st.committed = true, true
+	st.status, st.generated, st.fromUpstream = status, true, false
+	st.nodeFields(w.w.Header(), w.clk.Now())
+}

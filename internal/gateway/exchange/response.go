@@ -39,32 +39,6 @@ type response struct {
 	gateErr error
 }
 
-// Reply is the client response as onResponse left it, which the handler
-// commits.
-type Reply struct {
-	// Status is the response status and Header its live header map.
-	Status int
-	Header http.Header
-	// Generated is set for a Filter- or Node-generated response.
-	Generated bool
-	// Cached is set for a response the Response Cache served from a stored
-	// response (filter.Response.Cached): neither generated nor passed
-	// through from an Upstream.
-	Cached bool
-	// Code and Detail are a generated error response's RZ code and problem
-	// detail: without a Body, the handler writes the problem document.
-	Code, Detail string
-	// Buffered is set when Body is the whole body: gated, set by a Filter,
-	// or a generated response's literal body. Body is x's memory, valid
-	// until Put.
-	Buffered bool
-	Body     []byte
-	// Stream is the Upstream body, streamed when the body is not Buffered.
-	// The handler closes it either way: closing releases the Upstream's
-	// bulkhead slot.
-	Stream io.ReadCloser
-}
-
 // SetResponse makes u the client response onResponse runs on: an Upstream
 // response, or the response a leg Filter generated (u.Generated). The
 // last leg's Upstream and Endpoint become CEL upstream. An Upstream
@@ -313,10 +287,11 @@ func (x *Request) replaceResponse(r *filter.Response) {
 	x.setGenerated(r)
 }
 
-// Reply returns the client response to commit after onResponse.
-func (x *Request) Reply() Reply {
+// Reply returns the client response to commit after onResponse; a buffered
+// body is x's memory, valid until Put.
+func (x *Request) Reply() snapshot.Reply {
 	r := &x.resp
-	out := Reply{
+	out := snapshot.Reply{
 		Status: r.status, Header: r.header, Generated: r.generated, Cached: r.cached,
 		Code: r.code, Detail: r.detail, Stream: r.stream,
 	}

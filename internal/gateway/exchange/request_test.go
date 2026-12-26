@@ -227,6 +227,7 @@ func TestPutDropsRequestState(t *testing.T) {
 		t.Fatal(err)
 	}
 	*x.Exchange().PolicyState() = "state"
+	x.SetProtocol("decoded")
 	x.SetWhen(p, true)
 	x.RecordFailure(p, phase.OnRequestBody, v1alpha1.FailureModeOpen)
 	x.RecordShortCircuit(p, phase.OnRequestBody, http.StatusBadRequest)
@@ -255,6 +256,9 @@ func TestPutDropsRequestState(t *testing.T) {
 	}
 	if x.vars != (expr.Vars{}) || !reflect.ValueOf(x.out).IsZero() {
 		t.Error("Put kept the activation or the Outbound")
+	}
+	if x.Exchange().Protocol() != nil {
+		t.Error("Put kept the decoded request")
 	}
 	f.pool.Put(x) // a second Put does nothing
 	if x.live.Load() {

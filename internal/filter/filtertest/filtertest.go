@@ -142,19 +142,21 @@ func (t *Tee) Stopped() <-chan struct{} { return t.Stop }
 // recorded effects (identity, rate-limit fields, cache result, annotations,
 // replaced response) are readable after Handle returns.
 type Exchange struct {
-	ID            string
-	Start         time.Time
-	ListenerV     string
-	RouteV        *expr.Route
-	MethodV       string
-	SchemeV       string
-	HostV         string
-	PathV         string
-	ReceivedV     filter.Received
-	Hdr           http.Header
-	SourceV       filter.Source
-	TLSV          *filter.ConnTLS
-	Msg           filter.Message
+	ID        string
+	Start     time.Time
+	ListenerV string
+	RouteV    *expr.Route
+	MethodV   string
+	SchemeV   string
+	HostV     string
+	PathV     string
+	ReceivedV filter.Received
+	Hdr       http.Header
+	SourceV   filter.Source
+	TLSV      *filter.ConnTLS
+	Msg       filter.Message
+	// ProtocolV is what Protocol returns.
+	ProtocolV     any
 	LegV          *filter.Leg
 	VarsV         *expr.Vars
 	Ident         *filter.Identity
@@ -240,6 +242,9 @@ func (x *Exchange) TLS() *filter.ConnTLS { return x.TLSV }
 
 // Message implements filter.Exchange.
 func (x *Exchange) Message() filter.Message { return x.Msg }
+
+// Protocol implements filter.Exchange.
+func (x *Exchange) Protocol() any { return x.ProtocolV }
 
 // Leg implements filter.Exchange.
 func (x *Exchange) Leg() *filter.Leg { return x.LegV }

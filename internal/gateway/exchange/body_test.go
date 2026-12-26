@@ -113,6 +113,60 @@ func TestPrepareBodyLimits(t *testing.T) {
 	})
 }
 
+// TestGateBody checks a body the caller read itself: it is the gated
+// request body of onRequestBody Policies, CEL and the Forwarder, which may
+// rewrite it; one over limits.maxRequestBodyBytes is filter.ErrTooLarge and
+// one the budget cannot cover filter.ErrBudget, both with an empty body
+// left; and its reservation goes with the request.
+func TestGateBody(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	x := f.routed(serverRequest(http.MethodPost, "/", "framed", jsonHeader()), testRoute("r", snapshot.BodyNeeds{}))
+	if err := x.GateBody(ctx, []byte(`{"a":1}`)); err != nil {
+		t.Fatalf("GateBody() = %v", err)
+	}
+	x.Enter(testPolicy("p", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
+	m := x.Exchange().Message()
+	if b, err := m.Body(ctx); err != nil || string(b) != `{"a":1}` {
+		t.Errorf("Body() = %q, %v, want the message", b, err)
+	}
+	if v := x.Exchange().Vars().Request.Body; v == nil {
+		t.Error("request.body is not the decoded message")
+	}
+	if err := m.SetBody(ctx, []byte(`{"b":2}`)); err != nil {
+		t.Fatalf("SetBody() = %v", err)
+	}
+	if got := string(x.Outbound().Body.Buffered()); got != `{"b":2}` || !x.Outbound().Body.Replayable() {
+		t.Errorf("the Forwarder's body = %q, want the rewritten one, replayable", got)
+	}
+	f.pool.Put(x)
+	if used := f.bud.Used(); used != 0 {
+		t.Errorf("budget used %d after Put, want 0", used)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		total int64
+		size  int64
+		err   error
+		code  string
+	}{
+		{"over the limit", 1 << 20, testLimits().MaxRequestBodyBytes + 1, filter.ErrTooLarge, "RZ-RT-003"},
+		{"over the budget", 0, 1, filter.ErrBudget, "RZ-RT-004"},
+	} {
+		f := newFixtureBudget(t, tc.total)
+		x := f.routed(serverRequest(http.MethodPost, "/", "", nil), testRoute("r", snapshot.BodyNeeds{}))
+		if err := x.GateBody(ctx, make([]byte, tc.size)); !errors.Is(err, tc.err) || body.Code(err, body.SideRequest) != tc.code {
+			t.Errorf("%s: GateBody() = %v, want %v, %s", tc.name, err, tc.err, tc.code)
+		}
+		x.Enter(testPolicy("p", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
+		if _, err := x.Exchange().Message().Body(ctx); !errors.Is(err, filter.ErrNotAvailable) || x.RequestBody().ContentLength() != 0 {
+			t.Errorf("%s: Body() = %v with %d bytes left, want ErrNotAvailable and none", tc.name, err, x.RequestBody().ContentLength())
+		}
+		f.pool.Put(x)
+	}
+}
+
 // TestRequestSetBody checks filter.Message.SetBody on the client request:
 // the new body replaces the gated one for later Policies and the
 // Forwarder, is reserved from the buffer budget (filter.ErrBudget leaves

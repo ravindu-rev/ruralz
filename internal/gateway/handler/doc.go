@@ -54,44 +54,78 @@
 // The Route timeout starts at the request start: on the handler's clock it
 // cancels the root context with context.DeadlineExceeded, which ends State
 // Store calls, legs and body reads, and an Upstream attempt it cuts counts
-// as timed out. M1 serves Upstream protocol http only; a Route with
-// another is an internal fault, 500 RZ-RT-025. A WebSocket upgrade is 400
-// RZ-RT-023 after the match and before onRequestHeaders, and the response
-// Phases run on it as on any generated response. Otherwise the executor
-// runs onRequestHeaders. A redirect Route answers there
-// (docs/architecture/09-traffic-management-and-resilience.md
+// as timed out. What the Route serves then picks how the request goes on
+// (docs/architecture/07-multi-protocol.md "One listener, dispatch after the
+// match"):
+//
+//   - A WebSocket upgrade on HTTP/1.1 goes to the Route's Upgrade Server,
+//     and every request of a Route with a Calls Server to that one ("Served
+//     requests").
+//   - An upgrade on a Route that serves no session is 400 RZ-RT-023, and a
+//     plain request on a websocket Route 426 RZ-RT-030 with Upgrade:
+//     websocket, which an HTTP/2 client does not get. Both are answered
+//     before onRequestHeaders, and the response Phases run on them as on any
+//     generated response.
+//   - Any other request is one HTTP exchange, below, of which a Route with a
+//     Decoder has the request read before its first onRequestBody Policy.
+//   - A Route of a protocol the Node has nothing to serve with, which the
+//     serve check refuses, is an internal fault, 500 RZ-RT-025.
+//
+// In an HTTP exchange the executor runs onRequestHeaders. A redirect Route
+// answers there (docs/architecture/09-traffic-management-and-resilience.md
 // "Redirects"): its redirect status with the Location its
 // snapshot.Redirector builds from the request's scheme, Host field,
 // normalized path, raw query and Base variables, and no content, or 500
-// RZ-RT-027 when its locationExpression failed or built no valid
-// Location; no body is read, onRequestBody, onRoute and no Forwarder run,
-// and the response Phases run on it. On any other Route the request body is prepared
+// RZ-RT-027 when its locationExpression failed or built no valid Location;
+// no body is read, onRequestBody, onRoute and no Forwarder run, and the
+// response Phases run on it. On any other Route the request body is prepared
 // (exchange.Request.PrepareBody: a gated body read whole as client I/O, a
 // declared or read length over limits.maxRequestBodyBytes 413 RZ-RT-003, a
 // spent buffer budget 503 RZ-RT-004, a body that cannot be read aborts the
-// request); onRequestBody and onRoute run; then the Route's Forwarder
-// (plain upstreams or composition) runs with the executor's leg hooks, the
-// request's sampling decision, the Route deadline, the client hop's Via
-// entry, the client's request trailers (without the fields the client's
-// Connection field named, which are hop-by-hop in the trailer section
-// too: httpfield.StripNamed) and, on a Route with upstreams for
-// an HTTP/1.1 or later client, the 103 Early Hints relay, and, on a Route
-// with mirrors when the Node runs a mirror Runner, the request as the
+// request); the Route's Decoder, if it has one, reads the request of its
+// protocol from the gated body and refuses it, or leaves what later Filters
+// read from filter.Exchange.Protocol; onRequestBody and onRoute run; then
+// the Route's Forwarder (plain upstreams or composition; none, on a Route
+// whose ai.mcp Policy answers every request, is a fault) runs with the
+// executor's leg hooks, the request's sampling decision, the Route deadline,
+// the client hop's Via entry, the client's request trailers (without the
+// fields the client's Connection field named, which are hop-by-hop in the
+// trailer section too: httpfield.StripNamed) and, on a Route with upstreams
+// for an HTTP/1.1 or later client, the 103 Early Hints relay, and, on a
+// Route with mirrors when the Node runs a mirror Runner, the request as the
 // snapshot.MirrorSink its first sent attempt is offered to, which hands it
-// to the Runner with the request's snapshot, Base variables, Route
-// deadline and stripe (upstream/mirror); a composition
-// keeps Ruralz-Partial on the response it builds when an optional step
-// was left out. A streamed body cut at its limit
-// while a leg sent it is 413 RZ-RT-003; one whose read fails while a leg
-// sends it (its framing broke, it ended short of its declared length, its
-// read deadline passed) is no Upstream failure, and the request aborts. A
-// leg failure becomes the problem
-// document of its RZ code; one with an RZ-UP code is an Upstream failure,
-// on which the Response Cache may still serve stale-if-error. A Route that
-// gates its response reads the Upstream body whole before onResponse: over
-// limits.maxResponseBodyBytes 502 RZ-UP-010, a spent budget 503 RZ-RT-004,
-// a body a deadline ended 504 RZ-UP-003, another failed read 502
-// RZ-UP-004. onResponse runs on the response (executor.Run.Response).
+// to the Runner with the request's snapshot, Base variables, Route deadline
+// and stripe (upstream/mirror); a composition keeps Ruralz-Partial on the
+// response it builds when an optional step was left out. A streamed body cut
+// at its limit while a leg sent it is 413 RZ-RT-003; one whose read fails
+// while a leg sends it (its framing broke, it ended short of its declared
+// length, its read deadline passed) is no Upstream failure, and the request
+// aborts. A leg failure becomes the problem document of its RZ code; one
+// with an RZ-UP code is an Upstream failure, on which the Response Cache may
+// still serve stale-if-error. A Route that gates its response reads the
+// Upstream body whole before onResponse: over limits.maxResponseBodyBytes
+// 502 RZ-UP-010, a spent budget 503 RZ-RT-004, a body a deadline ended 504
+// RZ-UP-003, another failed read 502 RZ-UP-004. onResponse runs on the
+// response (executor.Run.Response).
+//
+// # Served requests
+//
+// A snapshot.Server frames the exchange with the client itself, a WebSocket
+// session or a gRPC, gRPC-Web or Connect call, over the snapshot.Call the
+// handler gives it: the client request with a body, and a response writer,
+// whose I/O is client I/O and counts in the request's bytes; the request
+// Phases, the legs' input and the response Phases, run as for an HTTP
+// exchange; and the commit, under the same locks, so the ending protocol
+// sees it. The Server answers through the handler (Answer), writes its own
+// framing after Commit, or lets its protocol library answer, whose first
+// final header section commits a Node response. A Server that takes the
+// connection over (Hijack) takes its deadlines from the ending protocol too,
+// which then only cancels the request's context, and the handler closes the
+// connection once the Server returned. The request then ends as any other:
+// onLog, the access record and /tap, with the status its framing ended with
+// where the Server gave one, and the metrics by the committed status. A
+// Server that returns without an answer is a fault, 500 RZ-RT-025, unless
+// the client went away, when the request aborts.
 //
 // # The response
 //

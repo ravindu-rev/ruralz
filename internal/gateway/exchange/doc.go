@@ -16,7 +16,10 @@
 // of a request": Begin with the request and what the handler knows before
 // routing; MatchRequest and ParamBuf for the Router; SetRoute; PrepareBody
 // after onRequestHeaders, which reads the request gate (BodyNeeds.RequestGate)
-// before onRequestBody; Outbound for the Forwarder, whose Excluder is the
+// before onRequestBody, or GateBody with the one message of a protocol whose
+// server read the request's framing itself; SetProtocol with the decoded
+// request of the Route's protocol, which Filters read from
+// filter.Exchange.Protocol; Outbound for the Forwarder, whose Excluder is the
 // request's gateway-added timer (Timer), so the Upstream layer excludes its
 // I/O; SetResponse or
 // SetGenerated before onResponse and GateResponse for the response gate
@@ -63,7 +66,7 @@
 //
 // Bodies follow docs/architecture/02-configuration-model.md "Body buffering
 // and limits". The request body is the request's body.Request: gated by
-// PrepareBody and readable in onRequestBody, onRoute and, as the input of
+// PrepareBody or GateBody and readable in onRequestBody, onRoute and, as the input of
 // every attempt, in onUpstreamRequest. The client response is gated within
 // limits.maxResponseBodyBytes in onResponse, and a leg response in
 // onUpstreamResponseBody within the leg's filter.Leg.MaxBodyBytes (a

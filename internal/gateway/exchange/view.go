@@ -74,6 +74,9 @@ func (v *view) Message() filter.Message {
 	}
 }
 
+// Protocol implements filter.Exchange: the decoded request SetProtocol set.
+func (v *view) Protocol() any { return v.proto }
+
 // Leg implements filter.Exchange: nil, the client view has no leg.
 func (*view) Leg() *filter.Leg { return nil }
 

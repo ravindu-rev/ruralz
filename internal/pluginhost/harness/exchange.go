@@ -258,6 +258,9 @@ func (x *Exchange) PolicyState() *any { return &x.state }
 // SharedState implements filter.Exchange.
 func (x *Exchange) SharedState() *filter.SharedSlot { return &x.shared }
 
+// Protocol implements filter.Exchange: a harness request is not decoded.
+func (x *Exchange) Protocol() any { return nil }
+
 // Stripe implements filter.Exchange.
 func (x *Exchange) Stripe() emit.Stripe { return 0 }
 

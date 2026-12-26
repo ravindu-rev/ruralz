@@ -66,12 +66,17 @@ type Route struct {
 	Policies []*snapshot.Policy
 	// Legs are the upstream-leg Policies by Upstream name.
 	Legs map[string][]*snapshot.Policy
-	// Timeout is the Route timeout; 0 means DefaultTimeout.
-	Timeout time.Duration
+	// Timeout is the Route timeout; 0 means DefaultTimeout. StreamTimeout is
+	// that of its streams and sessions; 0 means Timeout.
+	Timeout, StreamTimeout time.Duration
 	// Body are the compile-time body decisions.
 	Body snapshot.BodyNeeds
 	// Protocol is the Upstream protocol; "" means http.
 	Protocol v1alpha1.UpstreamProtocol
+	// Decoder, Upgrade and Calls serve the Route's protocol beside Forward;
+	// nil for none.
+	Decoder        snapshot.Decoder
+	Upgrade, Calls snapshot.Server
 	// Metrics are the Route's handles; nil records nothing.
 	Metrics *emit.RouteMetrics
 }
@@ -116,6 +121,7 @@ func DefaultLimits() snapshot.Limits {
 	return snapshot.Limits{
 		MaxRequestBodyBytes: 1 << 20, MaxResponseBodyBytes: 1 << 20, MaxBufferedBytes: 64 << 20,
 		MaxCompositionSteps: 16, MaxRequestHeaderBytes: 64 << 10,
+		MaxChunkBytes: 1 << 20, MaxLongLivedPercent: 50,
 	}
 }
 
@@ -145,6 +151,12 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 	if s.Limits.MaxRequestHeaderBytes != 0 {
 		lim.MaxRequestHeaderBytes = s.Limits.MaxRequestHeaderBytes
 	}
+	if s.Limits.MaxChunkBytes != 0 {
+		lim.MaxChunkBytes = s.Limits.MaxChunkBytes
+	}
+	if s.Limits.MaxLongLivedPercent != 0 {
+		lim.MaxLongLivedPercent = s.Limits.MaxLongLivedPercent
+	}
 	listeners := s.Listeners
 	if len(listeners) == 0 {
 		listeners = []*snapshot.Listener{HTTPListener(ListenerName)}
@@ -171,7 +183,8 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 		r := &s.Routes[i]
 		rt := &snapshot.Route{
 			Index: int32(i), Name: r.Name, View: &expr.Route{Name: r.Name}, Listeners: r.Listeners,
-			Protocol: r.Protocol, Timeout: r.Timeout, Forward: r.Forward, Redirect: r.Redirect, Mirrors: r.Mirrors,
+			Protocol: r.Protocol, Timeout: r.Timeout, StreamTimeout: r.StreamTimeout,
+			Forward: r.Forward, Decoder: r.Decoder, Upgrade: r.Upgrade, Calls: r.Calls, Redirect: r.Redirect, Mirrors: r.Mirrors,
 			Body: r.Body, Metrics: r.Metrics,
 		}
 		if rt.Protocol == "" {
@@ -179,6 +192,9 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 		}
 		if rt.Timeout == 0 {
 			rt.Timeout = DefaultTimeout
+		}
+		if rt.StreamTimeout == 0 {
+			rt.StreamTimeout = rt.Timeout
 		}
 		rt.Chain = *Chain(r.Policies, r.Legs)
 		for name, lc := range rt.Chain.Legs {
@@ -282,6 +298,20 @@ type ForwardFunc func(ctx context.Context, o *snapshot.Outbound) (*snapshot.Upst
 // Forward calls f.
 func (f ForwardFunc) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	return f(ctx, o)
+}
+
+// ServerFunc adapts a function to snapshot.Server.
+type ServerFunc func(ctx context.Context, c snapshot.Call)
+
+// Serve calls f.
+func (f ServerFunc) Serve(ctx context.Context, c snapshot.Call) { f(ctx, c) }
+
+// DecoderFunc adapts a function to snapshot.Decoder.
+type DecoderFunc func(ctx context.Context, x filter.Exchange) (any, *filter.Response)
+
+// Decode calls f.
+func (f DecoderFunc) Decode(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
+	return f(ctx, x)
 }
 
 // Respond returns a Forwarder that answers every request with status,

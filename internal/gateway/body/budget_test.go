@@ -77,6 +77,9 @@ func TestBudgetLimits(t *testing.T) {
 			if b.Effective() != tt.effective || b.StreamShare() != tt.share {
 				t.Fatalf("effective %d, share %d; want %d, %d", b.Effective(), b.StreamShare(), tt.effective, tt.share)
 			}
+			if got := StreamShareOf(tt.total); got != tt.share {
+				t.Fatalf("StreamShareOf(%d) = %d, want the budget's %d", tt.total, got, tt.share)
+			}
 			if b.Total() != max(0, tt.total) {
 				t.Fatalf("Total = %d", b.Total())
 			}

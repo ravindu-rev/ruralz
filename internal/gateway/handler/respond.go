@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
-	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -23,17 +23,20 @@ import (
 
 // Field names and values the handler writes.
 const (
+	headerConnection    = "Connection"
 	headerContentType   = "Content-Type"
 	headerContentLength = "Content-Length"
 	headerCacheControl  = "Cache-Control"
 	headerDate          = "Date"
 	headerTrailer       = "Trailer"
 	headerLocation      = "Location"
+	headerUpgrade       = "Upgrade"
 	noStore             = "no-store"
 	eventStream         = "text/event-stream"
+	webSocketProtocol   = "websocket"
 )
 
-// commit writes the client response onResponse left (exchange.Reply): the
+// commit writes the client response onResponse left (snapshot.Reply): the
 // header section under the commit locks, then the body: a problem document
 // for a generated error, the whole buffered body, or the Upstream stream
 // copied as it arrives, then the Upstream's trailers. Every write is bound
@@ -69,7 +72,7 @@ func (st *state) commit() {
 // commit. A request the ending protocol ended first gets 503 with the end
 // code instead, whose code it returns. doc prepares the problem document
 // of a generated error in st.scratch.
-func (st *state) writeHead(reply *exchange.Reply, doc bool) (end string) {
+func (st *state) writeHead(reply *snapshot.Reply, doc bool) (end string) {
 	st.wmu.Lock()
 	defer st.wmu.Unlock()
 	st.rec.Mu.Lock()
@@ -81,23 +84,9 @@ func (st *state) writeHead(reply *exchange.Reply, doc bool) (end string) {
 		st.problemHead(hdr, code, "")
 		return code
 	}
-	for k, vs := range reply.Header {
-		hdr[k] = vs
-	}
-	status := reply.Status
-	st.status, st.generated, st.fromUpstream = status, reply.Generated, !reply.Generated
-	if reply.Generated {
-		st.code = reply.Code
-	}
 	now := st.h.clk.Now()
-	if reply.Generated || len(hdr[headerDate]) == 0 {
-		// An Upstream's Date passes; a response without one, and every
-		// generated response, gets the Node's
-		// (docs/architecture/07-multi-protocol.md "HTTP intermediary
-		// behavior").
-		hdr[headerDate] = st.h.date.get(now)
-	}
-	st.rateLimitFields(hdr, status)
+	st.replyHead(hdr, reply, now)
+	status := st.status
 	switch {
 	case doc:
 		st.problemBody(hdr, reply.Code, reply.Detail, status)
@@ -120,6 +109,38 @@ func (st *state) writeHead(reply *exchange.Reply, doc bool) (end string) {
 		st.gwEnd = now
 	}
 	return ""
+}
+
+// replyHead puts reply's header fields, with those the Node adds to every
+// response, in hdr and records its status, code and origin.
+func (st *state) replyHead(hdr http.Header, reply *snapshot.Reply, now time.Time) {
+	for k, vs := range reply.Header {
+		hdr[k] = vs
+	}
+	st.status, st.generated, st.fromUpstream = reply.Status, reply.Generated, !reply.Generated
+	if reply.Generated {
+		st.code = reply.Code
+	}
+	st.nodeFields(hdr, now)
+}
+
+// nodeFields puts the fields the Node adds to every response in hdr, the
+// header section of the response st recorded: its Date on a generated
+// response and on a forwarded one without its own, as an Upstream's passes
+// (docs/architecture/07-multi-protocol.md "HTTP intermediary behavior"), and
+// the applied limits.
+func (st *state) nodeFields(hdr http.Header, now time.Time) {
+	if st.generated || len(hdr[headerDate]) == 0 {
+		hdr[headerDate] = st.h.date.get(now)
+	}
+	st.rateLimitFields(hdr, st.status)
+}
+
+// codeHead records the Node-generated response of code at its status and
+// puts the Node's fields in hdr.
+func (st *state) codeHead(hdr http.Header, code string) {
+	st.status, st.code, st.generated, st.fromUpstream = st.h.statusOf(code), code, true, false
+	st.nodeFields(hdr, st.h.clk.Now())
 }
 
 // commitBare commits a problem document for code with no other field, for
@@ -159,12 +180,9 @@ func (st *state) headBare(code string) bool {
 // problemHead fills hdr for the problem document of code at its status,
 // with the rate-limit fields Filters recorded, and writes the status.
 func (st *state) problemHead(hdr http.Header, code, detail string) {
-	status := st.h.statusOf(code)
-	hdr[headerDate] = st.h.date.get(st.h.clk.Now())
-	st.rateLimitFields(hdr, status)
-	st.problemBody(hdr, code, detail, status)
-	st.status, st.code, st.generated, st.fromUpstream = status, code, true, false
-	st.w.WriteHeader(status)
+	st.codeHead(hdr, code)
+	st.problemBody(hdr, code, detail, st.status)
+	st.w.WriteHeader(st.status)
 }
 
 // problemBody prepares the RFC 9457 document of code in st.scratch and

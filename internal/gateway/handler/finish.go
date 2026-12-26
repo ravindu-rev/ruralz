@@ -77,6 +77,26 @@ func (st *state) finish(ctx context.Context) {
 	st.endSpan(status)
 }
 
+// requestBytes returns the body bytes read from the client: those its
+// Server read for a served request, in the framing of the protocol, else
+// those of the request body.
+func (st *state) requestBytes() int64 {
+	if st.callIO != nil {
+		return st.callIO.r.n.Load()
+	}
+	return st.x.RequestBody().BytesRead()
+}
+
+// finalStatus returns what the access record and /tap report as the status
+// of a request that ended with status: the one its Server gave for a
+// committed exchange, such as a gRPC status (snapshot.Call), else status.
+func (st *state) finalStatus(status int) int {
+	if st.endSet && st.committed {
+		return st.endStatus
+	}
+	return status
+}
+
 // count records the request metrics: ruralz_http_requests_total and
 // ruralz_http_request_duration_seconds on the Route (or _unmatched),
 // ruralz_http_listener_requests_total with the response's origin,
@@ -92,7 +112,7 @@ func (st *state) count(status int, end time.Time, dur time.Duration) {
 	}
 	if status != 0 {
 		rm.Requests.Inc(s, status)
-		st.lm.Requests.Inc(s, protoIndex(st.r), status, emit.OriginOf(st.code, st.fromUpstream))
+		st.lm.Requests.Inc(s, st.proto, status, emit.OriginOf(st.code, st.fromUpstream))
 	}
 	if c := st.snap.Rollout; c != nil {
 		c.Observe(s, status, st.x.Rejected())
@@ -105,7 +125,7 @@ func (st *state) count(status int, end time.Time, dur time.Duration) {
 	if st.generated && st.code != "" {
 		h.node.NodeResponses.Inc(s, st.code)
 	}
-	st.lm.RequestBody.Record(s, uint64(max(st.x.RequestBody().BytesRead(), 0)))
+	st.lm.RequestBody.Record(s, uint64(max(st.requestBytes(), 0)))
 	st.lm.ResponseBody.Record(s, uint64(max(st.respBytes, 0)))
 }
 
@@ -134,10 +154,10 @@ func (st *state) accessRecord(status int, dur time.Duration, end time.Time, gw t
 	x.FillAccess(rec)
 	rec.SpanID, rec.Sampled = st.decision.ServerSpanID, st.decision.Sampled
 	rec.Revision = st.view.revision
-	rec.Protocol = protoLabel(st.r)
-	rec.Status, rec.Code = status, st.code
+	rec.Protocol = protoLabel(st.proto)
+	rec.Status, rec.Code = st.finalStatus(status), st.code
 	rec.Duration = dur
-	rec.RequestBytes, rec.ResponseBytes = x.RequestBody().BytesRead(), st.respBytes
+	rec.RequestBytes, rec.ResponseBytes = st.requestBytes(), st.respBytes
 	rec.GatewayDuration, rec.GatewayDurationSkipped = gw, !gwOK
 	rec.UpstreamDuration = st.up.spent(st.start, end)
 	rec.ClientAddress = addrText(st.src, st.r.RemoteAddr)
@@ -162,10 +182,10 @@ func (st *state) publishTap(status int, dur time.Duration) {
 		consumer = id.Consumer.Name
 	}
 	st.ev = tap.Event{
-		Time: st.start, TraceID: st.decision.TraceID, Listener: st.listenerName, Protocol: protoLabel(st.r),
+		Time: st.start, TraceID: st.decision.TraceID, Listener: st.listenerName, Protocol: protoLabel(st.proto),
 		Route: route, Method: st.r.Method, Host: x.Exchange().Host(), Path: st.path,
-		Status: status, Code: st.code, Duration: dur,
-		RequestBytes: x.RequestBody().BytesRead(), ResponseBytes: st.respBytes,
+		Status: st.finalStatus(status), Code: st.code, Duration: dur,
+		RequestBytes: st.requestBytes(), ResponseBytes: st.respBytes,
 		Upstream: st.upstream, Endpoint: st.endpoint, Consumer: consumer,
 		RequestHeaders: st.r.Header, ResponseHeaders: st.w.Header(), Credentials: st.view.creds,
 	}

@@ -200,9 +200,12 @@ func TestRouteSettings(t *testing.T) {
 		{m, []string{"internal"}, 15 * time.Second, 0},
 		{z, []string{"internal", "public"}, 5 * time.Second, 80 * time.Millisecond},
 	} {
-		if !slices.Equal(tc.rt.Listeners, tc.listeners) || tc.rt.Timeout != tc.timeout || tc.rt.StateStoreMax != tc.storeMax {
-			t.Errorf("Route %s: listeners %v, timeout %v, StateStoreMax %v; want %v, %v, %v",
-				tc.rt.Name, tc.rt.Listeners, tc.rt.Timeout, tc.rt.StateStoreMax, tc.listeners, tc.timeout, tc.storeMax)
+		if !slices.Equal(tc.rt.Listeners, tc.listeners) || tc.rt.Timeout != tc.timeout || tc.rt.StreamTimeout != tc.timeout || tc.rt.StateStoreMax != tc.storeMax {
+			t.Errorf("Route %s: listeners %v, timeout %v, of a stream %v, StateStoreMax %v; want %v, %v for both, %v",
+				tc.rt.Name, tc.rt.Listeners, tc.rt.Timeout, tc.rt.StreamTimeout, tc.rt.StateStoreMax, tc.listeners, tc.timeout, tc.storeMax)
+		}
+		if tc.rt.Decoder != nil || tc.rt.Upgrade != nil || tc.rt.Calls != nil {
+			t.Errorf("Route %s of an http Upstream has a Decoder or a Server", tc.rt.Name)
 		}
 	}
 	if _, ok := c.Forward.(*composition.Composition); !ok {

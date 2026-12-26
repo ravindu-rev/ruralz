@@ -11,7 +11,8 @@
 // packages: Forwarder and Outbound (handler to Upstream layer), LegHooks
 // and LegRun (Upstream layer to executor), RequestBody (body buffering to
 // Upstream layer), RequestState (exchange to executor), Redirector
-// (redirect to handler), and MirrorSink and MirrorLegs (Upstream layer to
+// (redirect to handler), Decoder, Server and Call (the protocols beside
+// HTTP to handler), and MirrorSink and MirrorLegs (Upstream layer to
 // handler, mirror legs to Upstream layer). It holds data and interfaces
 // only, plus the pin stripes.
 package snapshot
@@ -140,6 +141,13 @@ type Limits struct {
 	MaxResponseBodyBytes int64
 	MaxBufferedBytes     int64
 	MaxCompositionSteps  int
+	// MaxChunkBytes caps one chunk of a stream; unless limits.maxChunkBytes
+	// sets it, it is at most the stream share of MaxBufferedBytes.
+	MaxChunkBytes int64
+	// MaxLongLivedPercent is the share of the Node's in-flight units that
+	// long-lived operations may hold together
+	// (docs/architecture/03-data-plane.md "Bounded resources").
+	MaxLongLivedPercent int
 	// MaxRequestHeaderBytes is min(configured, 256 KiB).
 	MaxRequestHeaderBytes int64
 	// HeaderLimitCapped raises header_limit_capped while active.
@@ -230,19 +238,42 @@ type Route struct {
 	View *expr.Route
 	// Listeners are the bound listener names.
 	Listeners []string
-	// Protocol is the protocol of the Route's Upstreams; the handler's
-	// dispatch table is keyed by it. Only http is served (the ruralzd serve
-	// check rejects every other protocol with RZ-CFG-040); M3 and M4 add
-	// handlers.
+	// Protocol is the protocol of the Route's upstreams, all of one
+	// protocol: graphql for a supergraph, and http for a composition,
+	// whose steps decode the bodies they send themselves, a redirect Route
+	// and one an ai.mcp Policy answers. The handler dispatches on it, on
+	// the request and on Decoder, Upgrade and Calls
+	// (docs/architecture/07-multi-protocol.md "One listener, dispatch after
+	// the match"); a protocol the release does not serve never reaches a
+	// snapshot, as the serve check refuses it with RZ-CFG-040.
 	Protocol v1alpha1.UpstreamProtocol
-	// Timeout is the effective Route timeout (15 s by default).
+	// Decoder reads the requests Forward serves before their onRequestBody
+	// Policies run; nil on a Route whose protocol decodes none.
+	Decoder Decoder
+	// Upgrade serves the WebSocket upgrades of the Route; nil on a Route
+	// that serves no session, whose upgrades get 400 RZ-RT-023.
+	Upgrade Server
+	// Calls serves every request but an upgrade in its protocol's framing,
+	// the gRPC, gRPC-Web and Connect calls of a match.grpc Route; nil on a
+	// Route whose requests are HTTP exchanges.
+	Calls Server
+	// Timeout is the effective Route timeout: spec.timeout, else the
+	// default of its protocol (docs/architecture/09-traffic-management-and-resilience.md
+	// "Deadlines").
 	Timeout time.Duration
+	// StreamTimeout is the timeout of a request that turns out to be a
+	// long-lived operation, a streamed gRPC call or a GraphQL
+	// subscription: spec.timeout, else the default of such operations. It
+	// equals Timeout where every request of the Route is one.
+	StreamTimeout time.Duration
 	// StateStoreMax is the largest stateStoreTimeout of its State Store
 	// Policies (statestore.RouteMax); 0 when none.
 	StateStoreMax time.Duration
 	// Chain holds the compiled Policies.
 	Chain Chain
-	// Forward runs plain upstreams or composition; nil on a redirect Route.
+	// Forward runs plain upstreams, a composition or a supergraph's plans;
+	// nil on a redirect Route, on one an ai.mcp Policy answers and on one
+	// whose every request Upgrade or Calls serves.
 	Forward Forwarder
 	// Redirect answers a redirect Route's requests after onRequestHeaders
 	// (docs/architecture/09-traffic-management-and-resilience.md

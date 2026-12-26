@@ -765,6 +765,14 @@ func (v *legView) Message() filter.Message {
 	}
 }
 
+// Protocol implements filter.Exchange: the request's decoded request.
+func (v *legView) Protocol() any {
+	if x := v.parent(); x != nil {
+		return x.proto
+	}
+	return nil
+}
+
 // Leg implements filter.Exchange: the current attempt.
 func (v *legView) Leg() *filter.Leg {
 	if l := v.state(); l != nil {

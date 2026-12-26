@@ -492,6 +492,15 @@ type Exchange interface {
 	TLS() *ConnTLS
 	// Message returns the message of the current Phase.
 	Message() Message
+	// Protocol returns the decoded request of the Route's protocol, which
+	// the data plane reads once from the whole body before the first
+	// onRequestBody Policy (docs/architecture/07-multi-protocol.md "One
+	// listener, dispatch after the match"): the model request of an ai
+	// Upstream's surface or the operation of a GraphQL endpoint, a value of
+	// that protocol's shared package, which a Filter of the protocol
+	// asserts. It is nil in onRequestHeaders and on a Route whose protocol
+	// decodes nothing; a leg view returns the request's.
+	Protocol() any
 	// Leg returns the current attempt in upstream-leg Phases; nil otherwise.
 	Leg() *Leg
 	// Vars returns the CEL activation of the current Phase.

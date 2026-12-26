@@ -24,7 +24,7 @@ func TestStatusOf(t *testing.T) {
 	h := newKit(t).h
 	for code, want := range map[string]int{
 		codeNoRoute: 404, codeHeaderTooLarge: 431, codeBodyTooLarge: 413, codeFull: 503, codeWhen: 500,
-		codeGrace: 503, codeDrain: 503, codeRejected: 400, codeWebSocket: 400, codeFault: 500,
+		codeGrace: 503, codeDrain: 503, codeRejected: 400, codeWebSocket: 400, codeUpgradeRequired: 426, codeFault: 500,
 		codeUpstreamTimeout: 504, codeUpstreamReset: 502, codeAfterCommit: 502, "RZ-UP-010": 502,
 		"RZ-AUTH-001": 401, "RZ-RL-001": 429,
 	} {
@@ -71,8 +71,25 @@ func TestViaEntryAndProtocol(t *testing.T) {
 		if got := viaEntry(r); got != tt.via {
 			t.Errorf("viaEntry(HTTP/%d.%d) = %q, want %q", tt.major, tt.minor, got, tt.via)
 		}
-		if protoLabel(r) != tt.label || protoIndex(r) != tt.index {
-			t.Errorf("protocol of HTTP/%d.%d = %s %d, want %s %d", tt.major, tt.minor, protoLabel(r), protoIndex(r), tt.label, tt.index)
+		if i := protoIndex(r); i != tt.index || protoLabel(i) != tt.label {
+			t.Errorf("protocol of HTTP/%d.%d = %d %s, want %d %s", tt.major, tt.minor, i, protoLabel(i), tt.index, tt.label)
+		}
+	}
+}
+
+// TestUpgradesToWebSocketVersions checks that only HTTP/1.1 upgrades: the
+// field of an HTTP/1.0 request is ignored (RFC 9110 section 7.8), and later
+// versions have none.
+func TestUpgradesToWebSocketVersions(t *testing.T) {
+	for _, tt := range []struct {
+		major, minor int
+		want         bool
+	}{{1, 0, false}, {1, 1, true}, {2, 0, false}, {3, 0, false}} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		r.ProtoMajor, r.ProtoMinor = tt.major, tt.minor
+		r.Header.Set("Upgrade", "websocket")
+		if got := upgradesToWebSocket(r); got != tt.want {
+			t.Errorf("upgradesToWebSocket on HTTP/%d.%d = %t, want %t", tt.major, tt.minor, got, tt.want)
 		}
 	}
 }
