@@ -37,12 +37,14 @@
 //
 // A chain that holds a cache Policy and an onRequestBody Policy of class
 // authz or validation, or a plugin Policy of class auth or authz in
-// onRequestBody, is RZ-CFG-038 at the cache attachment
-// (OQ-traffic-management-and-resilience-21 (a)). A Route's legs are its
-// Upstreams in order of first appearance in spec.upstreams (by name, as
-// map sorting leaves them) or spec.composition.steps (authored order),
-// each once. failureMode open on a closed-only Policy is RZ-CFG-029,
-// raised once per Policy whether attached or not (CheckPolicies).
+// onRequestBody, is RZ-CFG-038 at the cache attachment, since a cache hit
+// skips onRequestBody
+// (docs/architecture/09-traffic-management-and-resilience.md "Response
+// caching"). A Route's legs are its Upstreams in order of first appearance
+// in spec.upstreams (by name, as map sorting leaves them) or
+// spec.composition.steps (authored order), each once. failureMode open on
+// a closed-only Policy is RZ-CFG-029, raised once per Policy whether
+// attached or not (CheckPolicies).
 //
 // References that did not resolve (a missing Policy, Plugin or Upstream:
 // RZ-CFG-009, raised at stage H), a reference longer than any resource

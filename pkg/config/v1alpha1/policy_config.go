@@ -278,7 +278,7 @@ type RateLimitConfig struct {
 	// ResponseHeaders selects the RateLimit-Policy and RateLimit response fields the Policy records: ietf records them, none records nothing, though a 429 of the Policy still carries Retry-After.
 	// +ruralz:default=ietf
 	ResponseHeaders *RateLimitResponseHeaders `json:"responseHeaders,omitempty"`
-	// LocalOnly keeps the limit in each Node's local buckets and never calls the State Store, so a Cell admits at most the Node count times the per-Node ceiling per window, even when the State Store is healthy (OQ-scalability-and-distributed-state-11 (a)).
+	// LocalOnly keeps the limit in each Node's local buckets and never calls the State Store, so a Cell admits at most the Node count times the per-Node ceiling per window, even when the State Store is healthy.
 	// +ruralz:default=false
 	LocalOnly *bool `json:"localOnly,omitempty"`
 }

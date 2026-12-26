@@ -49,12 +49,11 @@ func TestAccessorsReturnCopies(t *testing.T) {
 	}
 }
 
-// TestM1Definitions checks the embedded views carry the definitions M1 adds
-// (the Response Cache connection, OQ-scalability-and-distributed-state-3
-// (a); the zone map entry of both State Store connections; the inline JSON
-// Schema of validation.json-schema; the client TLS blocks of Upstreams and
-// of the OTLP collector) and that only the authoring view defines the
-// ${VAR} alternative.
+// TestM1Definitions checks the embedded views carry the definitions M1
+// adds (the Response Cache connection; the zone map entry of both State
+// Store connections; the inline JSON Schema of validation.json-schema; the
+// client TLS blocks of Upstreams and of the OTLP collector) and that only
+// the authoring view defines the ${VAR} alternative.
 func TestM1Definitions(t *testing.T) {
 	for path, data := range map[string][]byte{"authoring": AuthoringV1alpha1(), "rendered": RenderedV1alpha1()} {
 		var doc struct {

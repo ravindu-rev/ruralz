@@ -11,7 +11,7 @@ import (
 )
 
 // TestDecodeGatewayM1Fields decodes the fields M1 adds to Gateway:
-// stateStore.cache (OQ-scalability-and-distributed-state-3 (a)),
+// stateStore.cache, the Response Cache's own connection,
 // telemetry.otlp.tls with sni, caCertificate, clientCertificate and
 // clientKey (OQ-observability-2 (a)), and the zone maps stateStore.zones
 // and stateStore.cache.zones, each the connection's own.

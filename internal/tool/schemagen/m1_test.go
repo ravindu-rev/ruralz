@@ -426,7 +426,7 @@ func TestM1Fields(t *testing.T) {
 		path []string
 		want string
 	}{
-		// OQ-scalability-and-distributed-state-3 (a): the cache connection.
+		// The Response Cache's own State Store connection.
 		{"stateStore.cache", []string{"$defs", "StateStore", "properties", "cache", "$ref"}, `"#/$defs/StateStoreCache"`},
 		{"cache url required", []string{"$defs", "StateStoreCache", "required"}, `["url"]`},
 		{"cache url secret", []string{"$defs", "StateStoreCache", "properties", "url", "x-ruralz-secret"}, `true`},
@@ -456,7 +456,7 @@ func TestM1Fields(t *testing.T) {
 		{"tls.handshakeTimeout", []string{"$defs", "UpstreamTLS", "properties", "handshakeTimeout", "$ref"}, `"#/$defs/Duration"`},
 		{"healthCheck.stallTimeout", []string{"$defs", "HealthCheck", "properties", "stallTimeout", "$ref"}, `"#/$defs/Duration"`},
 		{"healthCheck.pingTimeout", []string{"$defs", "HealthCheck", "properties", "pingTimeout", "$ref"}, `"#/$defs/Duration"`},
-		// OQ-scalability-and-distributed-state-11 (a): localOnly.
+		// ratelimit config.localOnly: local buckets alone decide.
 		{"localOnly", []string{"$defs", "RateLimitConfig", "properties", "localOnly", "type"}, `"boolean"`},
 		// validation.json-schema config.schema, inline draft 2020-12.
 		{"schema ref", []string{"$defs", "ValidationJSONSchemaConfig", "properties", "schema", "$ref"}, `"#/$defs/JSONSchemaDocument"`},

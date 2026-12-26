@@ -906,10 +906,11 @@ func (s *state) notOverridable(w *worker, res *hub.Resource, at diag.Location, p
 // cacheGuardrail offers to w RZ-CFG-038 at each cache attachment of a
 // chain that also runs an authz or validation Policy, or a plugin auth or
 // authz Policy, in onRequestBody: a cache hit skips onRequestBody, so it
-// would bypass them (OQ-traffic-management-and-resilience-21 (a)). x is
-// the first such onRequestBody entry, or nil; the chain's cache entries
-// are the Gateway's that fate did not remove, then those of routeEntries,
-// the Route's entries that stay in its chain.
+// would bypass them
+// (docs/architecture/09-traffic-management-and-resilience.md "Response
+// caching"). x is the first such onRequestBody entry, or nil; the chain's
+// cache entries are the Gateway's that fate did not remove, then those of
+// routeEntries, the Route's entries that stay in its chain.
 func (s *state) cacheGuardrail(w *worker, res *hub.Resource, x *hub.Entry, fate map[int]removal, routeEntries []attached) {
 	if x == nil {
 		return

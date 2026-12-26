@@ -4769,7 +4769,7 @@
             }
           ],
           "default": false,
-          "description": "LocalOnly keeps the limit in each Node's local buckets and never calls the State Store, so a Cell admits at most the Node count times the per-Node ceiling per window, even when the State Store is healthy (OQ-scalability-and-distributed-state-11 (a))."
+          "description": "LocalOnly keeps the limit in each Node's local buckets and never calls the State Store, so a Cell admits at most the Node count times the per-Node ceiling per window, even when the State Store is healthy."
         },
         "responseHeaders": {
           "anyOf": [
@@ -5592,7 +5592,7 @@
     },
     "StateStoreCache": {
       "additionalProperties": false,
-      "description": "StateStoreCache is the State Store connection of the Response Cache (OQ-scalability-and-distributed-state-3 (a)): a redis deployment separate from the main State Store, so cache entries never evict Rate Limit, Quota or Token Budget keys. Cache Policies still default their stateStoreTimeout to the main connection's timeout.",
+      "description": "StateStoreCache is the State Store connection of the Response Cache: a redis deployment separate from the main State Store, so cache entries never evict Rate Limit, Quota or Token Budget keys. Cache Policies still default their stateStoreTimeout to the main connection's timeout.",
       "properties": {
         "tls": {
           "$ref": "#/$defs/StateStoreTLS",

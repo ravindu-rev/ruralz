@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command ruralz-validate is the GraphQL study's size probe of the CLI
-// validating GraphQL documents without planning, the package set of
-// option (b) of OQ-tech-stack-and-libraries-22, reached only behind a flag
-// no test passes.
+// validating GraphQL documents without planning, the package set the CLI
+// would link were supergraph planning errors left to Nodes, reached only
+// behind a flag no test passes.
 package main
 
 import (

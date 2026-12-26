@@ -265,11 +265,10 @@ type StateStoreTLS struct {
 	ClientKey *SecretValue `json:"clientKey,omitempty"`
 }
 
-// StateStoreCache is the State Store connection of the Response Cache
-// (OQ-scalability-and-distributed-state-3 (a)): a redis deployment separate
-// from the main State Store, so cache entries never evict Rate Limit, Quota
-// or Token Budget keys. Cache Policies still default their
-// stateStoreTimeout to the main connection's timeout.
+// StateStoreCache is the State Store connection of the Response Cache: a
+// redis deployment separate from the main State Store, so cache entries
+// never evict Rate Limit, Quota or Token Budget keys. Cache Policies still
+// default their stateStoreTimeout to the main connection's timeout.
 type StateStoreCache struct {
 	// Topology is the redis deployment shape.
 	// +ruralz:default=standalone
