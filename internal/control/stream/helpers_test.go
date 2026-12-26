@@ -175,10 +175,10 @@ type replicaStore struct {
 	// way until its channel closes, and waiting counts those held up.
 	delayed map[string]chan struct{}
 	waiting int
-	// asked counts the status-forwarding requests by kind, and read the
-	// reads of each content.
-	asked map[string]int
-	read  map[controlstore.Digest]int
+	// sent counts the status-forwarding requests by kind, answered those
+	// that were answered or failed, and read the reads of each content.
+	sent, answered map[string]int
+	read           map[controlstore.Digest]int
 	// stalled holds up the reads of a content until its channel closes.
 	stalled map[controlstore.Digest]chan struct{}
 	// before runs before each View when it is set.
@@ -288,12 +288,22 @@ func (s *replicaStore) arrive(ctx context.Context, kind string) error {
 	}
 }
 
-// requests returns how many requests of a kind the replica had answered or
-// failed.
+// requests returns how many requests of a kind the replica sent, the one
+// under way included: what it asks for may be done before its answer is
+// back, and a test that then checks that no other follows must not take it
+// for one.
 func (s *replicaStore) requests(kind string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.asked[kind]
+	return s.sent[kind]
+}
+
+// answers returns how many requests of a kind the replica had answered or
+// failed.
+func (s *replicaStore) answers(kind string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.answered[kind]
 }
 
 // MayServe applies the fencing rule as the raft store does.
@@ -326,11 +336,12 @@ const maxFrame = 63 << 10
 func (s *replicaStore) SendStatus(ctx context.Context, kind string, payload json.RawMessage) (json.RawMessage, error) {
 	s.mu.Lock()
 	cut := s.cut
+	s.sent[kind]++
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.asked[kind]++
+		s.answered[kind]++
 	}()
 	if len(payload) > maxFrame {
 		return nil, fmt.Errorf("a %s of %d bytes does not fit a frame", kind, len(payload))
@@ -378,11 +389,11 @@ func (d *deployment) pass(intervals int, links ...*link) {
 	for range intervals {
 		before := make([]int, len(d.replicas))
 		for i, r := range d.replicas {
-			before[i] = r.store.requests(kindReport)
+			before[i] = r.store.answers(kindReport)
 		}
 		d.clk.Advance(reportInterval)
 		for i, r := range d.replicas {
-			waitFor(d.t, "a report", func() bool { return r.store.requests(kindReport) > before[i] })
+			waitFor(d.t, "a report", func() bool { return r.store.answers(kindReport) > before[i] })
 		}
 		for _, l := range links {
 			l.sync()
@@ -466,7 +477,7 @@ func deploy(t testing.TB, o options) *deployment {
 	}
 	for i := range max(o.replicas, 1) {
 		r := &replica{d: d, id: controlstore.ServerID(fmt.Sprintf("01JREPLICA%016d", i)), logs: &logBuffer{}}
-		r.store = &replicaStore{Store: controlstoretest.New(d.clk), d: d, id: r.id, freshness: controlstore.Fresh, asked: map[string]int{}, read: map[controlstore.Digest]int{}}
+		r.store = &replicaStore{Store: controlstoretest.New(d.clk), d: d, id: r.id, freshness: controlstore.Fresh, sent: map[string]int{}, answered: map[string]int{}, read: map[controlstore.Digest]int{}}
 		r.keys = must(keys.New(keys.Options{Store: r.store, KEK: d.kek, Clock: d.clk}))(t)
 		r.ca = pki.New(r.store, r.keys, d.clk, string(r.id))
 		d.replicas = append(d.replicas, r)

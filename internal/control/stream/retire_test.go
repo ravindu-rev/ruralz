@@ -4,6 +4,7 @@
 package stream
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
@@ -300,6 +302,74 @@ func TestRetiredReplicaIsQuiet(t *testing.T) {
 	}
 	if got := r.logs.count("level=WARN"); got != logged {
 		t.Errorf("%d warnings after the end:\n%s", got-logged, r.logs.text())
+	}
+}
+
+// leaderless is a replica's Control Store whose status forwarding a test
+// answers in the leader's place.
+type leaderless struct {
+	Store
+	asked func()
+}
+
+// SendStatus takes every request with an empty answer.
+func (s leaderless) SendStatus(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	s.asked()
+	return json.RawMessage("{}"), nil
+}
+
+// TestRetiredReplicaStopsReporting: the last report of a retired replica
+// says how its streams ended. One that held none sends nothing any more, not
+// even an empty report as the next aggregate comes due.
+func TestRetiredReplicaStopsReporting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open bool
+		// want counts the reports after the retirement.
+		want int
+	}{
+		{name: "with a stream", open: true, want: 1},
+		{name: "without a stream", open: false, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := deploy(t, options{})
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				reports, clk := 0, clocktest.New(testStart())
+				o := d.leader.s.o
+				o.Clock = clk
+				o.Store = leaderless{Store: o.Store, asked: func() { reports++ }}
+				// Without Run nothing else sends the leader anything.
+				s := must(New(o))(t)
+				var stream *session
+				if tc.open {
+					stream = enter(t, s.local, nodeOne)
+				}
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					s.report(ctx)
+				}()
+				synctest.Wait()
+				before := reports
+				s.retire(nil)
+				if tc.open {
+					s.local.leave(stream, clk.Now())
+				}
+				synctest.Wait()
+				clk.Advance(reportInterval)
+				synctest.Wait()
+				select {
+				case <-ended:
+				default:
+					t.Error("the replica goes on to report")
+				}
+				if got := reports - before; got != tc.want {
+					t.Errorf("%d reports after the deployment retired, want %d", got, tc.want)
+				}
+			})
+		})
 	}
 }
 
