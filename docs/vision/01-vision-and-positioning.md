@@ -75,7 +75,7 @@ Everything is free. The groups below show the breadth; the [Feature Catalog](../
 | Control plane | Ruralz Control, Ruralz Console, RBAC, audit log, Drift, canary Rollouts | M2 |
 | AI/LLM gateway | `AIProvider`, `AIModel`, Provider Fallback, Token Budget (`ai.token-budget`), Semantic Cache, cost attribution | Planned (M3) |
 | Streaming protocols | gRPC, GraphQL federation, WebSocket, SSE, HTTP/3 | Planned (M3) |
-| MCP Server | Tools generated from existing Routes; surface per OQ-vision-and-positioning-12 | Planned (M3) |
+| MCP Server | Tools generated from existing Routes by an `ai.mcp` Policy | Planned (M3) |
 | Event protocols | Kafka, NATS and MQTT Upstreams and topic ingress | Planned (M4) |
 | Enterprise hardening | FIPS build, Ruralz Console SSO/SAML, monetization hooks | Planned (M5) |
 
@@ -185,7 +185,7 @@ Every metric is measured from public data or CI.
 | SM-14 | External contributors with merged DCO-signed commits | Git history, excluding Revington employees | 50 or more (hypothesis) | Planned (M3) |
 | SM-15 | Production adopters who publicly reference Ruralz | Public adopters file with verified entries | 25 or more (hypothesis) | Planned (M4) |
 
-SM-10's 2% estimate error is an assumption (hypothesis): Anthropic publishes no tokenizer, and Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)); see OQ-vision-and-positioning-15. A stream reporting no usage is charged its full reservation and emits a degraded-state metric (P10). SM-14 and SM-15 are re-baselined after `M1` (OQ-vision-and-positioning-7).
+SM-10's 2% estimate error assumes calibrated estimates (hypothesis). Anthropic publishes no tokenizer, and Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)), so an `AIProvider` carries the ratios that `ruralz ai calibrate` measures per provider and model ([AI/LLM gateway](../architecture/06-ai-llm-gateway.md#authoritative-usage-and-estimates)). A stream reporting no usage is charged its full reservation and emits a degraded-state metric (P10). SM-14 and SM-15 are re-baselined after `M1` (OQ-vision-and-positioning-7).
 
 ## Managed cloud
 
@@ -217,5 +217,3 @@ The pricing unit is OQ-vision-and-positioning-1. Whether Revington is a Cyber Re
 | OQ-vision-and-positioning-7 | What baselines replace the adoption hypotheses SM-14 and SM-15? | Re-baseline after M1; keep; download counts | ruralz-core | No |
 | OQ-vision-and-positioning-9 | Should Ruralz stay Revington-stewarded or move to a neutral foundation? | Revington with open governance; a foundation after M3 | Revington leadership | No |
 | OQ-vision-and-positioning-11 | Should Ruralz Gateway serve OpenAPI documents beyond the [CLI and API surface](../reference/01-cli-and-api-surface.md) export? | Serve from Ruralz Gateway; publish only the `ruralz bundle export openapi` output; Not planned | CLI and API surface owner | No |
-| OQ-vision-and-positioning-12 | What surface does the MCP Server take, given no MCP kind or Policy type exists? | An `AIModel` or `Route` feature; a Policy type; a Plugin | AI/LLM gateway owner | No |
-| OQ-vision-and-positioning-15 | How accurate are prompt estimates per provider for Token Budget reservations (P8, SM-10)? | Count endpoints with per-model correction; local tokenizers; both | AI/LLM gateway owner | No |

@@ -36,6 +36,8 @@ const (
 	PolicyTypeQuota PolicyType = "quota"
 	// PolicyTypeValidationJSONSchema validates request bodies.
 	PolicyTypeValidationJSONSchema PolicyType = "validation.json-schema"
+	// PolicyTypeValidationGraphQL limits GraphQL operations. Planned (M3).
+	PolicyTypeValidationGraphQL PolicyType = "validation.graphql"
 	// PolicyTypeCORS handles CORS.
 	PolicyTypeCORS PolicyType = "cors"
 	// PolicyTypeCache is the Response Cache.
@@ -56,6 +58,8 @@ const (
 	PolicyTypeAISemanticCache PolicyType = "ai.semantic-cache"
 	// PolicyTypeAIGuardrail runs guardrail hooks. Planned (M3).
 	PolicyTypeAIGuardrail PolicyType = "ai.guardrail"
+	// PolicyTypeAIMCP serves existing Routes as the tools of an MCP Server. Planned (M3).
+	PolicyTypeAIMCP PolicyType = "ai.mcp"
 	// PolicyTypePlugin runs a WASM Plugin.
 	PolicyTypePlugin PolicyType = "plugin"
 )

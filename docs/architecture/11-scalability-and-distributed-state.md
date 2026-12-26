@@ -222,7 +222,7 @@ A failover loses the newest TATs and reservations to replication lag, and the Ce
 | Quota counters (`quota`), `rz:qt:` | State Store | Atomic reserve per key and aligned window or calendar month | Script reserves `config.cost` units; `onLog` refunds them | `open` (default): unmetered; `closed`: 503; dropped refund over-charges |
 | Token Budget counters (`ai.token-budget`), `rz:qt:` | State Store | Atomic per `consumerQuota` key and window; a Route's budgets reserve all or nothing | Reserve R = E + C if covered; settle provider usage at `onLog` ([ADR-0014](../adr/0014-ai-api-surface.md)) | `closed` (default): 503; dropped settlement leaves R charged |
 | Response Cache (`cache`), `rz:rc:` | `stateStore.cache` when set, else the State Store; [layout](#response-cache-layout) | Eventual; an entry is valid only while its URI's generation key holds the token it was written under | RFC 9111, fill lease, generation token bump on unsafe methods | `open` (default): bypass; dropped bump: stale up to 25 h (target) |
-| Semantic Cache (`ai.semantic-cache`) | State Store deployment, dedicated connections (pack 7) | Eventual; approximate nearest neighbor per partition | Embedding plus similarity threshold ([AI/LLM gateway](06-ai-llm-gateway.md#semantic-cache)) | `open` (default): bypass; no vector commands: `RZ-STS-005` under `closed` |
+| Semantic Cache (`ai.semantic-cache`) | `stateStore.cache` when set, else the State Store; dedicated connections (pack 7) | Eventual; approximate nearest neighbor per partition | Embedding plus similarity threshold ([AI/LLM gateway](06-ai-llm-gateway.md#semantic-cache)) | `open` (default): bypass; no vector commands: `RZ-STS-005` under `closed` |
 | Plugin state, `rzplg:<Environment name>:` | State Store via Host Functions | Atomic per key; Plugin-defined | One blocking call per Plugin Policy; one `onLog` write | The Plugin Policy's `failureMode` |
 | Published Node count | Control Store, via `HeartbeatReply` | Lagging: 10-minute qualification, rises at most 10% per minute (target); never lowered by Ruralz Control restarts, failovers or lost streams, nor within a 5-minute reconnect grace (target) | Qualified Nodes, keyed by `node.id` | Frozen during a Ruralz Control outage; persisted by each Node and used flagged stale after its restart (pack 8.11) |
 | Assignments, Rollout plans, promoted digests | Control Store (Raft) | Linearizable writes; followers fenced by `storeEpoch` and sequences | Raft log ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | Quorum loss stops writes; Nodes keep serving |
@@ -281,9 +281,9 @@ sequenceDiagram
 
 ### Distributed caches
 
-The Response Cache stores on the Gateway's `stateStore.cache` connection when it is set, a deployment of its own, else on the Cell's State Store deployment beside the limit keys; the Semantic Cache always shares the main deployment. Under `noeviction` a full shared deployment refuses writes, so Rate Limits fail open and every `closed` Token Budget in the Cell returns 503 ([Response caching](09-traffic-management-and-resilience.md#response-caching)); both caches therefore skip stores above memory watermarks there.
+The Response Cache and, Planned (M3), the Semantic Cache store on the Gateway's `stateStore.cache` connection when it is set, a deployment of its own, else on the Cell's State Store deployment beside the limit keys. Under `noeviction` a full shared deployment refuses writes, so Rate Limits fail open and every `closed` Token Budget in the Cell returns 503 ([Response caching](09-traffic-management-and-resilience.md#response-caching)); both caches therefore skip stores above memory watermarks there, and the Semantic Cache on `stateStore.cache` too.
 
-While Response Cache entries share the main connection, its rules 1 to 3 apply there, and two rules bind operators: a Cell whose State Store holds `ai.token-budget` keys MUST NOT attach `cache`, and where N_serving can exceed 25 × N_c (hypothesis), `cache` MUST stay off unless `stateStore.cache` is set. Each activation of a Revision that attaches `cache` and a limit Policy type without `stateStore.cache` logs one warning. On a dedicated `stateStore.cache` connection rule 1 applies and rules 2 and 3 are off, so its deployment fills up to `maxmemory`; it runs `noeviction` or `volatile-ttl`, and any other policy raises `state_store_eviction_policy` while a `cache` Policy uses it. A Cell whose State Store holds `ai.token-budget` keys MUST NOT attach `ai.semantic-cache`; the Semantic Cache follows OQ-ai-llm-gateway-18 option (a) in Cells without `ai.token-budget`, and option (b) once a second connection serves it.
+While Response Cache entries share the main connection, its rules 1 to 3 apply there, and two rules bind operators: a Cell whose State Store holds `ai.token-budget` keys MUST NOT attach `cache`, and where N_serving can exceed 25 × N_c (hypothesis), `cache` MUST stay off unless `stateStore.cache` is set. Each activation of a Revision that attaches `cache` and a limit Policy type without `stateStore.cache` logs one warning. On a dedicated `stateStore.cache` connection rule 1 applies and rules 2 and 3 are off, so its deployment fills up to `maxmemory`; it runs `noeviction` or `volatile-ttl`, and any other policy raises `state_store_eviction_policy` while a `cache` Policy uses it. The same bound holds for the Semantic Cache: one deployment MUST NOT hold both its entries and `ai.token-budget` keys, so a Cell that uses both sets `stateStore.cache`, where a full cache cannot make a Token Budget fail. A deployment with a Semantic Cache runs `noeviction` ([Semantic Cache](06-ai-llm-gateway.md#semantic-cache)).
 
 Client-side caching stays off, as Redis advises for continuously incremented keys ([source](https://redis.io/docs/latest/develop/reference/client-side-caching/)); enabling it for cache reads later MUST cap each connection at 16 MiB and each Node at 64 MiB (target).
 
@@ -315,7 +315,7 @@ Ruralz has no server-side session store:
 | Plugin-held sessions | State Store keys `rzplg:` | Any Node reads them |
 | Ruralz Console sessions | Control Store | Any replica serves them |
 
-Cookie affinity or a session Policy type is OQ-scalability-and-distributed-state-8; MCP session affinity is OQ-ai-llm-gateway-10.
+Cookie affinity or a session Policy type is OQ-scalability-and-distributed-state-8; MCP servers that keep sessions use `ring-hash` on `consumer.name` ([Sessions and affinity](06-ai-llm-gateway.md#mcp-server)).
 
 ### Post-commit write queue
 
@@ -394,7 +394,7 @@ Bounds hold per Cell. N_serving counts serving Nodes, N_published is the publish
 | Quota | State Store failing, `open` | Unmetered; such Routes SHOULD also carry a `ratelimit` |
 | Quota | Dropped refunds | Over-charge by the drops only (target) |
 | Quota, Token Budget | Cell evacuation or active-standby failover | One extra `limit` per receiving Cell per open window, up to 720 h (target) |
-| Token Budget | Healthy, `closed` | Overshoot at most the sum of input-estimate errors across concurrent requests, plus (attempts − 1) × R per concurrent request, plus hidden reasoning above C on `gemini` and `ollama` while OQ-ai-llm-gateway-17 is open; SM-10, owned by [AI/LLM gateway](06-ai-llm-gateway.md#settlement) (hypothesis) |
+| Token Budget | Healthy, `closed` | Overshoot at most the sum of input-estimate errors across concurrent requests, plus (attempts − 1) × R per concurrent request, plus hidden reasoning above C on `gemini`; SM-10, owned by [AI/LLM gateway](06-ai-llm-gateway.md#settlement) (hypothesis) |
 | Token Budget | Dropped settlement or crash | Over-charge of R minus usage each (target) |
 | Token Budget | Failover with lag L | Over-spend up to L × reserved tokens per second per key (hypothesis) |
 | Response Cache | Dropped invalidation | Stale variant up to 25 h (target) |
@@ -549,7 +549,7 @@ Geo DNS, anycast or clients choose the Region, a router AWS advises keeping simp
 
 1. Counters and cache entries stay in the Cell's State Store.
 2. `authz.geoip` refuses clients by country before any State Store call.
-3. Provider Fallback never leaves the residency class ([AI/LLM gateway](06-ai-llm-gateway.md#data-residency-routing)); a Route splitting candidates on residency MUST NOT attach `ai.semantic-cache` until OQ-ai-llm-gateway-9 closes.
+3. Provider Fallback never leaves the residency class ([AI/LLM gateway](06-ai-llm-gateway.md#data-residency-routing)); a Route splitting candidates on residency MUST NOT attach `ai.semantic-cache` unless each `AIModel` it serves sets `allowedRegions`, which a Node checks against its `RURALZ_REGION`.
 4. Upstreams cross Regions only through configured Endpoints.
 5. Telemetry and access logs follow the serving Node's Region.
 

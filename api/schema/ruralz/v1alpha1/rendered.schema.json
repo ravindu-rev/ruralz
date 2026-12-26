@@ -28,7 +28,12 @@
       "type": "string"
     },
     "AIGuardrailConfig": {
-      "description": "AIGuardrailConfig is the config of an ai.guardrail Policy; its fields await OQ-ai-llm-gateway-4.",
+      "description": "AIGuardrailConfig is the config of an ai.guardrail Policy.",
+      "properties": {},
+      "type": "object"
+    },
+    "AIMCPConfig": {
+      "description": "AIMCPConfig is the config of an ai.mcp Policy.",
       "properties": {},
       "type": "object"
     },
@@ -3522,6 +3527,25 @@
           "if": {
             "properties": {
               "type": {
+                "const": "validation.graphql"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "$ref": "#/$defs/ValidationGraphQLConfig"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "cors"
               }
             },
@@ -3712,6 +3736,25 @@
           "if": {
             "properties": {
               "type": {
+                "const": "ai.mcp"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "$ref": "#/$defs/AIMCPConfig"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "plugin"
               }
             },
@@ -3807,6 +3850,7 @@
         "ratelimit",
         "quota",
         "validation.json-schema",
+        "validation.graphql",
         "cors",
         "cache",
         "headers",
@@ -3817,6 +3861,7 @@
         "ai.token-budget",
         "ai.semantic-cache",
         "ai.guardrail",
+        "ai.mcp",
         "plugin"
       ],
       "type": "string"
@@ -4114,7 +4159,7 @@
         },
         "localOnly": {
           "default": false,
-          "description": "LocalOnly keeps the limit in each Node's local buckets and never calls the State Store, so a Cell admits at most the Node count times the per-Node ceiling per window, even when the State Store is healthy (OQ-scalability-and-distributed-state-11 (a)).",
+          "description": "LocalOnly keeps the limit in each Node's local buckets and never calls the State Store, so a Cell admits at most the Node count times the per-Node ceiling per window, even when the State Store is healthy.",
           "type": "boolean"
         },
         "responseHeaders": {
@@ -4819,7 +4864,7 @@
     },
     "StateStoreCache": {
       "additionalProperties": false,
-      "description": "StateStoreCache is the State Store connection of the Response Cache (OQ-scalability-and-distributed-state-3 (a)): a redis deployment separate from the main State Store, so cache entries never evict Rate Limit, Quota or Token Budget keys. Cache Policies still default their stateStoreTimeout to the main connection's timeout.",
+      "description": "StateStoreCache is the State Store connection of the Response Cache: a redis deployment separate from the main State Store, so cache entries never evict Rate Limit, Quota or Token Budget keys. Cache Policies still default their stateStoreTimeout to the main connection's timeout.",
       "properties": {
         "tls": {
           "$ref": "#/$defs/StateStoreTLS",
@@ -5496,6 +5541,11 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "ValidationGraphQLConfig": {
+      "description": "ValidationGraphQLConfig is the config of a validation.graphql Policy.",
+      "properties": {},
       "type": "object"
     },
     "ValidationJSONSchemaConfig": {

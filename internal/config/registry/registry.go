@@ -244,10 +244,12 @@ func (r *Registry) lookup(t v1alpha1.PolicyType) (Entry, error) {
 const (
 	slotAuth          = "auth"
 	slotValidation    = "validation"
+	slotGraphQL       = "graphql"
 	slotCORS          = "cors"
 	slotCache         = "cache"
 	slotUpstreamAuth  = "upstream-auth"
 	slotSemanticCache = "semantic-cache"
+	slotMCP           = "mcp"
 )
 
 // Milestones of the Planned column.
@@ -262,8 +264,8 @@ func newConfig[T any]() func() any { return func() any { return new(T) } }
 
 // table builds foundation pack section 10 row by row. Rows that list
 // several types are expanded in their listed order. Served is true exactly
-// for the types this release builds, those of M1 and M2; ai.* is
-// RZ-CFG-040.
+// for the types this release builds, those of M1 and M2; ai.* and
+// validation.graphql are RZ-CFG-040.
 func table() []Entry {
 	const (
 		closed = v1alpha1.FailureModeClosed
@@ -335,6 +337,11 @@ func table() []Entry {
 			NewConfig: newConfig[v1alpha1.ValidationJSONSchemaConfig](),
 		},
 		{
+			Type: v1alpha1.PolicyTypeValidationGraphQL, Class: phase.ClassValidation, Phases: reqBody, Scopes: gr,
+			Slot: slotGraphQL, DefaultFailureMode: closed, Planned: m3,
+			NewConfig: newConfig[v1alpha1.ValidationGraphQLConfig](),
+		},
+		{
 			Type: v1alpha1.PolicyTypeCORS, Class: phase.ClassCORS,
 			Phases: phase.Of(phase.OnRequestHeaders, phase.OnResponse), Scopes: gr,
 			Slot: slotCORS, DefaultFailureMode: closed, Served: true, Planned: m1,
@@ -386,6 +393,12 @@ func table() []Entry {
 			Phases: phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse), Scopes: gr,
 			Slot: SlotName, DefaultFailureMode: closed, Planned: m3,
 			NewConfig: newConfig[v1alpha1.AIGuardrailConfig](),
+		},
+		{
+			// Closed only: it alone answers its Route.
+			Type: v1alpha1.PolicyTypeAIMCP, Class: phase.ClassTransform, Phases: headersAnd, Scopes: routeOnly,
+			Slot: slotMCP, DefaultFailureMode: closed, ClosedOnly: true, Planned: m3,
+			NewConfig: newConfig[v1alpha1.AIMCPConfig](),
 		},
 		{
 			Type: v1alpha1.PolicyTypePlugin, Class: phase.ClassCustom, ClassFromSpec: true,

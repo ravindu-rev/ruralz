@@ -112,11 +112,11 @@ Each coefficient is this document's own (target) or (hypothesis), or a value its
 | K-4 | c_est, per prompt KiB estimated; c_hs, per TLS 1.3 handshake | 25 µs; 500 µs (hypothesis) | This document |
 | K-5 | M_fix: loaded RSS, `maxBufferedBytes`, state tables; m_route per Route | 256 + 512 + 475 = 1,243 MiB; 2 KB (target) | This document; `maxBufferedBytes`: [Configuration model](../architecture/02-configuration-model.md#body-buffering-and-limits); state tables: [Per-Node limits](../architecture/11-scalability-and-distributed-state.md#per-node-limits) |
 | K-6 | m_tls, TLS connection or WebSocket session; m_clear, cleartext or upstream connection | 96 KiB; 24 KiB (target) | This document |
-| K-7 | m_unit: request or step; stream pump | 64 KiB plus headers (hypothesis); 32 KiB (target) | [Data plane](../architecture/03-data-plane.md#streaming) |
+| K-7 | m_unit, one in-flight unit: a request, a step, or a stream or session with both its directions | 64 KiB plus headers (hypothesis) | [Data plane](../architecture/03-data-plane.md#streaming) |
 | K-8 | Flood: m_c per connection; m_u per unit at a 256 KiB header block | 592 KiB; 320 KiB (hypothesis) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | K-9 | C_max; I_max; n_str per HTTP/2 connection; M_rej, 2,000 pre-routing writes of 256 KiB | 20,000; 20,000; 250; 500 MiB (target) | Data plane |
 | K-10 | m_share, 32 KiB per subscribed stream from a 128 MiB share | About 4,000 streams (hypothesis) | Data plane |
-| K-11 | u_s, units per SSE response; per WebSocket session | 1; 3 (hypothesis) | Data plane; OQ-capacity-planning-1 |
+| K-11 | u_s, units per stream or WebSocket session, plus one per running GraphQL operation of a session; a_ll, the share of I_max that long-lived operations may hold | 1; 0.5, the default of `limits.maxLongLivedPercent` (target) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | K-12 | q_shard, GCRA calls per shard at 70% script CPU | About 100,000 per second (hypothesis) | [Cell sizing](../architecture/11-scalability-and-distributed-state.md#cell-sizing) |
 | K-13 | State Store connections per shard per Node | 2 plus 8 (target) | Scalability |
 | K-14 | m_key, bytes per limit or Quota key; calls per Node for an unknown mix | 128 B; 5,000 per second (hypothesis) | This document; [Sizing defaults](01-deployment-topologies.md#sizing-defaults) |
@@ -125,7 +125,7 @@ Each coefficient is this document's own (target) or (hypothesis), or a value its
 | K-17 | Largest batch at 10,000 Nodes | 5 minutes (target) | Control plane |
 | K-18 | K retired snapshots; grace; snapshot heap per Route | 2; 30 s; 0.5 KB (target) | [Data plane](../architecture/03-data-plane.md#configuration-snapshots-and-hot-reload) for K and the grace period; this document for the heap |
 | K-19 | s_rev per resource; replica container; Enrollments per second per leader | About 1.5 KiB; 2 vCPU, 4 GiB; about 20 (hypothesis) | This document; Sizing defaults; [RA-3](01-deployment-topologies.md#ra-3-multi-region-active-active-with-cells) |
-| K-20 | e, prompt estimate error (SM-10) | 2% (hypothesis) | [Vision](../vision/01-vision-and-positioning.md#success-metrics); OQ-vision-and-positioning-15 |
+| K-20 | e, prompt estimate error (SM-10) | 2% (hypothesis) | [Vision](../vision/01-vision-and-positioning.md#success-metrics), with `tokenEstimate` ratios that `ruralz ai calibrate` measured |
 | K-21 | P_plg, `limits.maxPluginMemoryBytes` default | 2 GiB (target) | WASM plugin system |
 | K-22 | `GOMEMLIMIT` share of container; `maxmemory` use; shard GCRA share | 0.9; 0.7; 0.5 (target) | [Scale unit](../architecture/11-scalability-and-distributed-state.md#scale-unit) for 0.9; Cell sizing for 0.7 and 0.5 |
 
@@ -138,12 +138,12 @@ CPU per Node class (vCPU): V vCPU per Node, Z zones, h headroom
   u_z    = 0.8 × (Z − 1) / Z            CPU fraction per Node; 0.53 at Z = 3            (target)
   N_cpu  = ceil((1 + h) × U / (V × u_z))
 
-Ceilings: C_max, I_max (K-9), maxBufferedBytes, stream share (K-10)
+Ceilings: C_max, I_max (K-9), long-lived share a_ll (K-11), maxBufferedBytes, stream share (K-10)
   f_z    = min(0.5, u_z)                ceiling fraction; 0.4 at Z = 2, 0.5 at Z ≥ 3    (target)
   I      = Σ_r λ_r × W_r × (1 + q_r)  +  S × u_s
   B      = Σ_r λ_r × W_r × b_r  +  S_sub × m_share          b_r: buffered bytes per request
   N_conn = ceil((1 + h) × C / (f_z × C_max))
-  N_unit = ceil((1 + h) × I / (f_z × I_max))
+  N_unit = ceil((1 + h) × max(I, S × u_s / a_ll) / (f_z × I_max))
   N_buf  = ceil((1 + h) × B / (f_z × maxBufferedBytes)), and S_sub within f_z of K-10
   N      = round up to a multiple of Z ( max(3, N_cpu, N_conn, N_unit, N_buf) )            (target)
   N_s    = N × (Z − 1) / Z              survivors of a zone loss
@@ -173,7 +173,7 @@ State Store per Cell
   λ_node  = one Node's steady rate at its scale-out threshold, per workload class:
             request-bound: V × u_z / c_r requests per second                          (target)
             connection- or stream-bound: threshold sessions / L opens per second,
-            f_z × I_max / (u_s × L) when units bind                                   (target)
+            f_z × a_ll × I_max / (u_s × L) when the long-lived share binds            (target)
             burst upgrades and opens are checked only by the W_rc,min rule below
   λ_key × (1 + h) ≤ 0.25 × q_shard;  λ_slot × (1 + h) ≤ 0.5 × q_shard                    (hypothesis)
   maxmemory per shard ≥ ((K_rl + K_q) × m_key + E_c × (b_c + m_key)) / n_shard / 0.7     (target)
@@ -208,7 +208,7 @@ Ruralz Control deployment
   volume   ≥ (D_store + s_git) / 0.7                                                    (target)
 ```
 
-Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or pumps, undercounting units by (1 + q_r) on composition Routes and by u_s on streams.
+Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or the GraphQL operations of a session, undercounting units by (1 + q_r) on composition Routes and by u_s on such sessions.
 
 ## Worked examples
 
@@ -264,7 +264,7 @@ Merging dominates CPU, 90 of 280 µs (target) [H]; the flood floor sets memory. 
 
 ### Example 2: AI with 500 concurrent streams (target)
 
-An assistant streams completions over SSE and TLS from one `ai` Upstream, 500 streams (target), with `auth.jwt` and an `ai.token-budget` Policy, which subscribes `onChunk`. Its `AIModel` has one candidate, not `gemini` or `ollama`, so attempts = 1. Planned (M3).
+An assistant streams completions over SSE and TLS from one `ai` Upstream, 500 streams (target), with `auth.jwt` and an `ai.token-budget` Policy, which subscribes `onChunk`. Its `AIModel` has one candidate, not a `gemini` one, and `limits.maxAttempts: 1`, so attempts = 1. Planned (M3).
 
 | Input | Value |
 |---|---|
@@ -277,6 +277,7 @@ An assistant streams completions over SSE and TLS from one `ai` Upstream, 500 st
 c_admit  = 142 + 20 + 16 × 25 = 562 µs                                               (target) [H]
 U        = 500 × 100 × 12 µs + 25 × 562 µs + 25 × 500 µs = 0.63 vCPU                 (target) [H]
 N_cpu    = ceil(1.3 × 0.63 / 2.13) = 1; share ceil(1.3 × 500 / (0.5 × 4,000)) = 1     (target) [H]
+N_unit   = ceil(1.3 × (500 × 1 / 0.5) / 10,000) = 1                                  (target)
 N        = 3 Nodes of 4 vCPU, the high-availability minimum; N_s = 2                  (target)
 Upstream A_u = 1.3 × 500 / 2 = 325 legs held; λ_u,node = 16 per second               (target)
 m_stream = 96 KiB client + 96 KiB provider TLS + 32 KiB share + 80 KiB prompt = 304 KiB  (target) [H]
@@ -301,7 +302,7 @@ overshoot = 500 × 2,000 × e + (attempts − 1) × 3,048,000 + hidden reasoning
 | Zone loss at peak plus 30% | 2 Nodes, 325 streams each (target) | CPU 10%; share 8%; 65% of C_cap (target) [H] |
 | Composite zone loss | Plus a State Store failover (target) | About 15 s of `RZ-STS` 503s, 375 refused admissions (target) [H] |
 
-The Token Budget binds, not CPU: each Consumer's Quota MUST cover its concurrent reservations, 6,096 tokens per stream (target). As the `ai.token-budget` default is `closed` ([ADR-0014](../adr/0014-ai-api-surface.md)), this State Store needs automatic failover and MUST NOT hold `cache` or `ai.semantic-cache` entries ([Distributed caches](../architecture/11-scalability-and-distributed-state.md#distributed-caches)). Spend alerts SHOULD use the 30% row until OQ-vision-and-positioning-15 closes.
+The Token Budget binds, not CPU: each Consumer's Quota MUST cover its concurrent reservations, 6,096 tokens per stream (target). As the `ai.token-budget` default is `closed` ([ADR-0014](../adr/0014-ai-api-surface.md)), this State Store needs automatic failover and MUST NOT hold `cache` or `ai.semantic-cache` entries, which go to a `stateStore.cache` deployment ([Distributed caches](../architecture/11-scalability-and-distributed-state.md#distributed-caches)). Spend alerts SHOULD use the 30% row until `ruralz ai calibrate` has measured the provider's `tokenEstimate`.
 
 ### Example 3: 200k WebSocket connections (target)
 
@@ -309,7 +310,7 @@ A notification service holds 200,000 (target) WebSocket sessions over TLS, with 
 
 | Input | Value |
 |---|---|
-| Sessions C = S; u_s | 200,000; 3, the upgrade request and two pumps (target) [H] |
+| Sessions C = S; u_s; a_ll | 200,000; 1; 0.5, the default share (target) |
 | Rate-limit key | Per client; the hottest under 1% of upgrades (target) |
 | Messages | 0.1 per second each way per session: 40,000 per second (target) |
 | Lifetime L; Route `timeout` | 1 hour, 56 opens per second; `timeout: 4h` (target) |
@@ -317,41 +318,42 @@ A notification service holds 200,000 (target) WebSocket sessions over TLS, with 
 | Reconnect window W_rc | 30 s of client jitter (target) [H] |
 
 ```text
-per Node at f_z = min(0.5 × 20,000, 0.5 × 20,000 / 3) = 3,333 sessions                (target) [H]
-N_unit   = ceil(1.3 × 600,000 / 10,000) = 78; N_conn = 26: 78 Nodes of 2 vCPU, N_s = 52  (target) [H]
+per Node at f_z = min(0.5 × 20,000, 0.5 × 0.5 × 20,000 / 1) = 5,000 sessions          (target)
+N_unit   = ceil(1.3 × (200,000 × 1 / 0.5) / 10,000) = 52; N_conn = 26                 (target)
+N        = 52, rounded to 54 Nodes of 2 vCPU; N_s = 36                                (target)
 U        = 40,000 × 12 µs + 56 × (142 + 20 + 500) µs = 0.52 vCPU                     (target) [H]
-survivor = 1.3 × 200,000 / 52 = 5,000 sessions, 15,000 units                        (target) [H]
-M_node   = 1,243 + 5,000 × (96 + 24 + 68 + 2 × 32) KiB = 2,474 MiB, counting        (target) [H]
-           the upgrade unit and two 32 KiB pumps per session                         (target) [H]
-C_cap    = 5,000 / 0.8 = 6,250; maxConnections 6,250 for 5,000 legs held             (target)
-M_flood  = 1,243 + 500 + 6,250 × 592 KiB + 20,000 × 320 KiB + 6,250 × 24 KiB           (target) [H]
-         = 1,243 + 500 + 3,613 + 6,250 + 146 = 11,752 MiB                             (target) [H]
-container = 11,752 / 0.9 = 13,058 MiB, so 13 GiB with GOMEMLIMIT 11,981 MiB           (target) [H]
+survivor = 1.3 × 200,000 / 36 = 7,222 sessions, one unit each                        (target)
+M_node   = 1,243 + 7,222 × (96 + 24 + 68) KiB = 2,569 MiB, a session being its TLS   (target) [H]
+           connection, its Upstream connection and one unit for both directions      (target) [H]
+C_cap    = 7,222 / 0.8 = 9,028; maxConnections 9,028 for 7,222 legs held             (target)
+M_flood  = 1,243 + 500 + 9,028 × 592 KiB + 20,000 × 320 KiB + 9,028 × 24 KiB           (target) [H]
+         = 1,243 + 500 + 5,219 + 6,250 + 212 = 13,424 MiB                             (target) [H]
+container = 13,424 / 0.9 = 14,916 MiB, so 15 GiB with GOMEMLIMIT 13,824 MiB           (target) [H]
 retirement storm, all-at-once, S_pinned = 200,000: λ_storm = 200,000 / 30 s = 6,667 per second  (target) [H]
-           CPU 6,667 × 662 µs = 4.4 vCPU, 2.8% of 156; GCRA 8,667 with h, 17% of 50,000  (target) [H]
-W_rc,min = 200,000 × max(662 µs / 15.6 vCPU, 1.3 / 50,000) = max(8.5 s, 5.2 s) = 8.5 s  (target) [H]
-           4.2 s under `strategy: canary`, whose largest batch holds half the Nodes     (target) [H]
-zone-loss storm = 66,667 / 30 s = 2,222 per second, 1.5 vCPU of 104                   (target) [H]
-λ_node   = f_z × I_max / (u_s × L) = 10,000 / (3 × 3,600 s) = 0.93 opens per second  (target) [H]
-           rule 2: floor(1 × 50,000 / (0.93 × 1)) = 53,763, above 1,000 per Cell and 104  (target) [H]
-           n_shard second term: ceil(104 × 0.93 × 1 / 50,000) = 1 shard                (target) [H]
+           CPU 6,667 × 662 µs = 4.4 vCPU, 4.1% of 108; GCRA 8,667 with h, 17% of 50,000  (target) [H]
+W_rc,min = 200,000 × max(662 µs / 10.8 vCPU, 1.3 / 50,000) = max(12.3 s, 5.2 s) = 12.3 s  (target) [H]
+           6.1 s under `strategy: canary`, whose largest batch holds half the Nodes     (target) [H]
+zone-loss storm = 66,667 / 30 s = 2,222 per second, 1.5 vCPU of 72                    (target) [H]
+λ_node   = f_z × a_ll × I_max / (u_s × L) = 5,000 / 3,600 s = 1.39 opens per second   (target)
+           rule 2: floor(1 × 50,000 / (1.39 × 1)) = 35,971, above 1,000 per Cell and 72  (target) [H]
+           n_shard second term: ceil(72 × 1.39 × 1 / 50,000) = 1 shard                 (target) [H]
 timeout expiry after a mass reconnect: e^(−4) × 200,000 = 3,663 in 30 s, 122 per second  (target) [H]
            with the 1 h default, 73,576 in 30 s, 2,453 per second every hour            (target) [H]
 ```
 
 | Result | Value |
 |---|---|
-| Nodes; container | 78 Nodes of 2 vCPU; 13 GiB, L4 cap 6,250 (target) [H] |
-| `circuitBreaker.maxConnections` | 6,250 on a dedicated Upstream, kept after losing one of three Endpoints (target) ([Circuit breakers](../architecture/09-traffic-management-and-resilience.md#circuit-breakers)) |
+| Nodes; container | 54 Nodes of 2 vCPU; 15 GiB, L4 cap 9,028 (target) [H] |
+| `circuitBreaker.maxConnections` | 9,028 on a dedicated Upstream, kept after losing one of three Endpoints (target) ([Circuit breakers](../architecture/09-traffic-management-and-resilience.md#circuit-breakers)) |
 | State Store | 56 GCRA calls per second, 6,667 in a storm: 1 shard with a replica (target) [H] |
-| Sensitivity | 54 Nodes if Data plane confirms u_s = 2 (target) |
+| Sensitivity | A Cluster that serves only sessions can set `limits.maxLongLivedPercent: 100`: 27 Nodes of 2 vCPU and 21 GiB, with 14,444 sessions per survivor (target) [H] |
 
 | Headroom check | Survivors | Utilization |
 |---|---|---|
-| Zone loss at peak | 52 Nodes, 3,846 sessions each (target) [H] | Units 58%; 62% of C_cap (target) |
-| Zone loss at peak plus 30% | 52 Nodes, 5,000 sessions each (target) [H] | Units 75%; 80% of C_cap (target) |
-| Composite zone loss | 2,222 handshakes per second, State Store failover, a replica lost (target) [H] | CPU 2.1%; upgrades fail open 15 s (target) [H] |
-| Snapshot retirement, all-at-once | 200,000 sessions in W_rc = 30 s (target) [H] | CPU 2.8%; GCRA 17% of a shard's share (target) [H] |
+| Zone loss at peak | 36 Nodes, 5,556 sessions each (target) | Long-lived share 56%; 62% of C_cap (target) |
+| Zone loss at peak plus 30% | 36 Nodes, 7,222 sessions each (target) | Long-lived share 72%; 80% of C_cap (target) |
+| Composite zone loss | 2,222 handshakes per second, State Store failover, a replica lost (target) [H] | CPU 3.0%; upgrades fail open 15 s (target) [H] |
+| Snapshot retirement, all-at-once | 200,000 sessions in W_rc = 30 s (target) [H] | CPU 4.1%; GCRA 17% of a shard's share (target) [H] |
 
 When a third snapshot would be retired, streams pinned to the oldest end at once with 1001 ([Data plane](../architecture/03-data-plane.md#why-no-in-flight-request-is-dropped)); only client jitter spreads them, not the 30 s grace (target) (OQ-capacity-planning-7). Clients faster than W_rc,min need `strategy: canary`, shards or CPU. Activations 90 minutes apart, 1.5 × L (target), keep each retirement near 5% of sessions (hypothesis); the 4 h `timeout` stops hourly resynchronized expiry.
 
@@ -384,7 +386,8 @@ VM host memory during a handover
                  C_cap' = (0.45 × host − M_flood without the C_cap × m_c term) / m_c  (hypothesis)
                  Example 1 floor without connections: 1,245 + 500 + 6,250 + 469
                  = 8,464 MiB > 0.45 × 13,312 = 5,990 MiB even at C_cap' = 0         (target) [H]
-                 Example 3: 1,243 + 500 + 6,250 + 146 = 8,139 MiB > 5,990 MiB      (target) [H]
+                 Example 3: 1,243 + 500 + 6,250 + 212 = 8,205 MiB
+                 > 0.45 × 15,360 = 6,912 MiB                                       (target) [H]
                  smallest Example 1 split host: 2 × 11,282 / 0.9 = 24.5 GiB, so
                  no split below the 26 GiB of planning                            (target) [H]
 ```
@@ -399,12 +402,12 @@ Autoscaling reacts inside the plan, never replacing it. On Kubernetes a Horizont
 |---|---|---|---|---|
 | Request-bound, Example 1 | CPU | Container CPU at u_z; `ruralz_http_active_requests` at f_z × 20,000 / (1 + q_r) = 2,500 (target) | N | 12, the shard bound (target) |
 | Stream-bound, Example 2 | Stream share | `ruralz_node_buffered_bytes` at f_z × 128 MiB = 64 MiB (target) | max(3, N) | 6 (target) |
-| Connection-bound, Example 3 | In-flight units | `ruralz_listener_open_connections` or `ruralz_http_active_requests` at f_z × 20,000 / u_s = 3,333 (target) | N, held static, as connections pin to Nodes | N plus one zone's share, 104 (target) |
+| Connection-bound, Example 3 | Long-lived share | `ruralz_listener_open_connections` or `ruralz_http_active_requests` at f_z × a_ll × 20,000 / u_s = 5,000 (target) | N, held static, as connections pin to Nodes | N plus one zone's share, 72 (target) |
 
 Rules:
 
 1. Scale out on the first signal over its threshold; scale in only when all are under half of it ([Autoscaling signals](../architecture/11-scalability-and-distributed-state.md#autoscaling-signals)).
-2. maxReplicas MUST NOT exceed floor(n_shard × 0.5 × q_shard / (λ_node × s)) (hypothesis), with λ_node per workload class ([Formulas](#formulas)), or 1,000 per Cell (target), since autoscaling misses State Store saturation: 13 for Example 1, rounded to 12; 53,763 for Example 3 (target) [H].
+2. maxReplicas MUST NOT exceed floor(n_shard × 0.5 × q_shard / (λ_node × s)) (hypothesis), with λ_node per workload class ([Formulas](#formulas)), or 1,000 per Cell (target), since autoscaling misses State Store saturation: 13 for Example 1, rounded to 12; 35,971 for Example 3 (target) [H].
 3. Steps move at most one zone's share per stabilization period (target); balancers slow-start new Nodes over 30 to 60 s (target), as their tables and pools start cold ([Warm-up](../architecture/11-scalability-and-distributed-state.md#warm-up)).
 4. In Control mode the published Node count rises at most 10% per minute after a 10-minute qualification (target) ([Replica roles](../architecture/04-control-plane-and-gitops.md#replica-roles)), so autoscaled Clusters SHOULD declare per-Node ceilings (pack 8.8, [ADR-0008](../adr/0008-rate-limiting-local-bucket-and-gcra.md); field `limits[].perNodeCeiling`).
 5. Enrollment MUST keep up with the largest scale-out step per egress address (K-19).
@@ -429,7 +432,7 @@ Consumptive calls whose keys share a hash tag run as one script (pack 8.7), so s
 |---|---|---|---|---|---|
 | 1, REST aggregation | 20,000 per second (target) | 26,000 (target) | 2 primaries, 2 replicas (target) | Above 10 × 12 = 120 (target) | 1 GiB; keys need 9 MiB (target) [H] |
 | 2, AI streams | 50 per second (target) | 65 (target) | 1 primary, 1 replica, persistence (target) | Above 10 × 6 = 60 (target) | 1 GiB; keys need 0.4 MiB (target) [H] |
-| 3, WebSockets | 56; 6,667 in a storm at W_rc = 30 s (target) [H] | 73; 8,667 (target) [H] | 1 primary, 1 replica (target) | Above 10 × 104 = 1,040 (target) | 1 GiB (target) |
+| 3, WebSockets | 56; 6,667 in a storm at W_rc = 30 s (target) [H] | 73; 8,667 (target) [H] | 1 primary, 1 replica (target) | Above 10 × 72 = 720 (target) | 1 GiB (target) |
 
 Sizing rules:
 
@@ -437,7 +440,7 @@ Sizing rules:
 - A hot key cannot be split and hash tags gather a Consumer's keys, so λ_key and λ_slot are checked apart ([Hot key](#headroom-and-failure-capacity)).
 - Memory stays under 70% of `maxmemory` (target) with `noeviction` wherever limit, Quota or Token Budget keys live. `maxclients` MUST exceed 10 × N_serving above 900 Nodes and SHOULD exceed 10 × N_max (target).
 - Two of three zones reach a zonal primary at a 2 ms p99 (hypothesis); `stateStoreTimeout` stays at 5 to 10 ms (target).
-- Persistence SHOULD be on where Quota or Token Budget windows exceed one day (OQ-scalability-and-distributed-state-13); Response Cache entries never share a deployment with Token Budget keys: beside them, `cache` runs only on its own `stateStore.cache` deployment ([Distributed caches](../architecture/11-scalability-and-distributed-state.md#distributed-caches)).
+- Persistence SHOULD be on where Quota or Token Budget windows exceed one day (OQ-scalability-and-distributed-state-13); cache entries never share a deployment with Token Budget keys: beside them, `cache` and, Planned (M3), `ai.semantic-cache` run only on a `stateStore.cache` deployment ([Distributed caches](../architecture/11-scalability-and-distributed-state.md#distributed-caches)).
 - A layout change adds no calls (pack 8.7). Only Quota counters on the switch-boundary path may admit up to twice the Consumer quota for one window per Node lacking the signal (hypothesis); GCRA and Token Budget counters admit nothing extra ([Layout changes](../engineering/04-release-versioning-and-compatibility.md#state-store-layout-changes)).
 - Limits are exact only inside one Cell ([bounds](../architecture/11-scalability-and-distributed-state.md#consistency-and-accuracy-bounds)), so a Consumer reaching C_cells Cells gets up to C_cells × each limit (target), so a split pins each Consumer to one Cell by hostname or tenant, or divides limits with one Environment per Cell ([Divided](../architecture/11-scalability-and-distributed-state.md#regional-versus-global-quotas)).
 
@@ -469,9 +472,9 @@ Monthly cost is Σ quantity × operator-supplied unit price × hours.
 
 | Line item | Quantity formula | Example 1 | Example 2 | Example 3 |
 |---|---|---|---|---|
-| Node vCPU | N × V | 24 (target) | 12 (target) | 156 (target) |
-| Node memory | N × container | 78 GiB (target) [H] | 30 GiB (target) [H] | 1,014 GiB (target) [H] |
-| `${RURALZ_DATA_DIR}` volumes | N × 1 GiB (hypothesis) | 6 GiB (target) | 3 GiB (target) | 78 GiB (target) |
+| Node vCPU | N × V | 24 (target) | 12 (target) | 108 (target) |
+| Node memory | N × container | 78 GiB (target) [H] | 30 GiB (target) [H] | 810 GiB (target) [H] |
+| `${RURALZ_DATA_DIR}` volumes | N × 1 GiB (hypothesis) | 6 GiB (target) | 3 GiB (target) | 54 GiB (target) |
 | State Store servers | shards × 2, each `maxmemory` plus overhead | 4 of 1 GiB (target) | 2 of 1 GiB (target) | 2 of 1 GiB (target) |
 | Ruralz Control replicas | replicas × (K-19 container, 20 GiB volume) | 3 (target) | 3 (target) | 3 (target) |
 | L4 load balancer | Connections; new per second | 12,000; 200 (target) | 500; 25 (target) | 200,000; 56, 6,667 in a storm (target) [H] |
@@ -511,7 +514,6 @@ Operators SHOULD also rerun the model at each minor upgrade ([Release cadence](.
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-capacity-planning-1 | Does an upgraded WebSocket session hold three in-flight units (upgrade plus two pumps) or two? | (a) Three (current); (b) two, lowering Example 3 to 54 Nodes (target) | data-plane | Yes, for WebSocket sizing (M3) |
 | OQ-capacity-planning-5 | Should small or connection-heavy Nodes get a lower in-flight unit or HTTP/2 stream ceiling, since an L4 cap leaves 6,250 MiB (hypothesis) of unit memory in every flood floor and blocks VM handover memory splits? | (a) Fixed 20,000 units and 250 streams (current); (b) Gateway `limits` fields, with OQ-deployment-topologies-21 and OQ-data-plane-1 | data-plane | No |
 | OQ-capacity-planning-6 | Should a Cluster that must hold 1 ms p99 (target) through a zone loss plan at 60% of saturation? | (a) Operator choice (current); (b) mandatory | scalability-and-distributed-state | No |
 | OQ-capacity-planning-7 | Should closing snapshots jitter stream closes across the grace period, as Drain does, and long-lived streams jitter their `timeout` end (OQ-scalability-and-distributed-state-6)? | (a) No, relying on client jitter W_rc (current); (b) jitter both over 30 s (target) | data-plane | No |

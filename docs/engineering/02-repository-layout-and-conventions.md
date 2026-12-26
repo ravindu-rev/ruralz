@@ -485,9 +485,28 @@ Doc comments become `description`. Marker lines start with `+ruralz:`, are strip
 | `+ruralz:minProperties=<n>` | `minProperties` on a type or a map-typed field | On `RouteMatch` |
 | `+ruralz:exactlyOneOf=`, `atMostOneOf=`, `atLeastOneOf=<fields>` | `oneOf`, `not` or `anyOf` over `required` of each field, on a type | `+ruralz:exactlyOneOf=exact,prefix,template,regex` |
 | `+ruralz:requiredIf=<field>,<member>=<value>` | `if` (member `const` value, `required`) and `then` (`required` field), on a type; the value must belong to the member's enum, or be `true` or `false` for a bool member, whose `const` is then the boolean | `+ruralz:requiredIf=url,driver=redis` on `StateStore`; `+ruralz:requiredIf=group,collection=true` on `CompositionStep` |
-| `+ruralz:planned=<milestone>` | No schema keyword: an entry of the served-feature table, on a kind's spec type, a field or an enum `const` | `+ruralz:planned=M3` on a listener's `HTTP3` |
+| `+ruralz:planned=<milestone>`, or `<milestone>:<track>` for an item of one track | No schema keyword: an entry of the served-feature table, on a kind's spec type, a field or an enum `const` ([Release milestone and tracks](#release-milestone-and-tracks)) | `+ruralz:planned=M3` on a listener's `HTTP3` |
 
-Markers on a type declaration apply to its definition; markers on a field apply to its property. A `+ruralz:planned` milestone later than the one the release serves, the constant `ReleaseMilestone` of `internal/config/registry` (`M2` in this release), marks a kind, field or enum value the release does not serve. M3 exits per track ([Roadmap](../roadmap/01-roadmap-and-milestones.md)), and how a track's items become served when the track exits before M3 does is OQ-repository-layout-and-conventions-8. schemagen writes one row of the served-feature table per kind, and per field or enum value at each schema path where a resource of a kind can hold it (`spec.listeners[].http3`, with the Policy type for a field of a Policy `config`). The Node's serve check walks every resource of a Revision with the hub schema and refuses each occurrence present with a value other than its schema default with RZ-CFG-040 ([Error codes](../architecture/02-configuration-model.md#error-codes)), so a default that stage G materializes never refuses a Revision; an unserved kind is one finding at the resource's `kind`, and nothing inside an unserved field is reported again. Policy types take their milestones from the Policy type registry instead. schemagen rejects an unknown marker, a list field without `+ruralz:list`, a `SecretValue` or `SecretRef` field without `+ruralz:secret`, an optional bool or number that is not a pointer, an optional field without `omitempty`, a `+ruralz:secret` field without a `+ruralz:impact` that includes `security`, a `+ruralz:default` value that fails its field's own `pattern`, `minLength`, `maxLength`, `minimum` or `maximum`, a `+ruralz:minLength` on a `+ruralz:cel` field, a `+ruralz:default` on a `+ruralz:required` field, a second `+ruralz:impact` marker on one field, or impact classes not listed once each in ascending byte order, and a `+ruralz:planned` value that is not a milestone after the release's own, up to `M5`, on a struct type other than a kind's spec type, or on a `Kind` or `PolicyType` constant; a constant takes no other marker.
+Markers on a type declaration apply to its definition; markers on a field apply to its property. A `+ruralz:planned` milestone later than the one the release serves marks a kind, field or enum value the release does not serve. schemagen writes one row of the served-feature table per kind, and per field or enum value at each schema path where a resource of a kind can hold it (`spec.listeners[].http3`, with the Policy type for a field of a Policy `config`). The Node's serve check walks every resource of a Revision with the hub schema and refuses each occurrence present with a value other than its schema default with RZ-CFG-040 ([Error codes](../architecture/02-configuration-model.md#error-codes)), so a default that stage G materializes never refuses a Revision; an unserved kind is one finding at the resource's `kind`, and nothing inside an unserved field is reported again. Policy types take their milestones from the Policy type registry instead. schemagen rejects an unknown marker, a list field without `+ruralz:list`, a `SecretValue` or `SecretRef` field without `+ruralz:secret`, an optional bool or number that is not a pointer, an optional field without `omitempty`, a `+ruralz:secret` field without a `+ruralz:impact` that includes `security`, a `+ruralz:default` value that fails its field's own `pattern`, `minLength`, `maxLength`, `minimum` or `maximum`, a `+ruralz:minLength` on a `+ruralz:cel` field, a `+ruralz:default` on a `+ruralz:required` field, a second `+ruralz:impact` marker on one field, or impact classes not listed once each in ascending byte order, and a `+ruralz:planned` value that is not a milestone after the release's own, up to `M5`, on a struct type other than a kind's spec type, or on a `Kind` or `PolicyType` constant; a constant takes no other marker.
+
+### Release milestone and tracks
+
+`ReleaseMilestone`, a constant of `internal/config/registry` (`M2` in this release), names the newest milestone the release serves. M3 exits per track ([M3 exit criteria](../roadmap/01-roadmap-and-milestones.md#m3-exit-criteria)), so a release can serve some M3 items while others stay Planned. A list beside `ReleaseMilestone` therefore holds the slugs of the exited tracks:
+
+| Track | Slug | Marker | Document tag |
+|---|---|---|---|
+| AI gateway | `ai` | `+ruralz:planned=M3:ai` | `Planned (M3: AI gateway)` |
+| gRPC and GraphQL | `grpc-graphql` | `+ruralz:planned=M3:grpc-graphql` | `Planned (M3: gRPC and GraphQL)` |
+| WebSocket and SSE | `websocket-sse` | `+ruralz:planned=M3:websocket-sse` | `Planned (M3: WebSocket and SSE)` |
+| HTTP/3 | `http3` | `+ruralz:planned=M3:http3` | `Planned (M3: HTTP/3)` |
+
+- An item is served once `ReleaseMilestone` reaches its milestone, or its track is in the list. The served-feature table, the Policy type registry and the CLI command tables all decide by this one rule.
+- An item several tracks need carries the tag of the one that exits first, in the order of [Steps](../roadmap/02-steps.md).
+- An M3 item outside the four tracks, such as the TypeScript PDK or `ruralz/v1beta1`, names no track, and is served when M3 exits.
+- The change that adds a track to the list also removes its markers and tags. When M3 exits, `ReleaseMilestone` becomes `M3` and the list is empty again.
+- schemagen rejects a slug the table lacks, a track of another milestone, and a track already in the list.
+
+The track form is Planned (M3): in this release the list does not exist, and every marker and tag names the milestone alone.
 
 ### Presence and defaults
 
@@ -660,6 +679,4 @@ Documentation lives in `docs/` and changes in the same pull requests as code: `R
 
 ## Open questions
 
-| ID | Question | Options | Owner | Blocking? |
-|---|---|---|---|---|
-| OQ-repository-layout-and-conventions-8 | How does a Planned (M3) item become served when its M3 track exits before M3 does? | (a) Track-qualified markers and tags, `+ruralz:planned=M3:grpc-graphql` and `Planned (M3: gRPC and GraphQL)`, with a list of exited tracks beside `ReleaseMilestone`, which the served-feature table, the Policy type registry and the CLI command tables read (proposed); (b) unchanged `Planned (M3)` tags and markers, and a track table in `internal/config/registry` mapping each M3 kind, field, enum value, Policy type and command to its track | repository-layout-and-conventions | Yes, for M3 per-track exits, Planned (M3) |
+None.

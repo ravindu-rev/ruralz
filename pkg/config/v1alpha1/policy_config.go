@@ -278,7 +278,7 @@ type RateLimitConfig struct {
 	// ResponseHeaders selects the RateLimit-Policy and RateLimit response fields the Policy records: ietf records them, none records nothing, though a 429 of the Policy still carries Retry-After.
 	// +ruralz:default=ietf
 	ResponseHeaders *RateLimitResponseHeaders `json:"responseHeaders,omitempty"`
-	// LocalOnly keeps the limit in each Node's local buckets and never calls the State Store, so a Cell admits at most the Node count times the per-Node ceiling per window, even when the State Store is healthy (OQ-scalability-and-distributed-state-11 (a)).
+	// LocalOnly keeps the limit in each Node's local buckets and never calls the State Store, so a Cell admits at most the Node count times the per-Node ceiling per window, even when the State Store is healthy.
 	// +ruralz:default=false
 	LocalOnly *bool `json:"localOnly,omitempty"`
 }
@@ -339,6 +339,11 @@ type ValidationJSONSchemaConfig struct {
 	// +ruralz:required
 	Schema JSONSchemaDocument `json:"schema"`
 }
+
+// ValidationGraphQLConfig is the config of a validation.graphql Policy.
+// +ruralz:policyType=validation.graphql
+// +ruralz:open
+type ValidationGraphQLConfig struct{}
 
 // CORSConfig is the config of a cors Policy. allowCredentials true with "*"
 // or "null" in allowOrigins, or with "*" in allowHeaders or exposeHeaders,
@@ -786,11 +791,15 @@ type AISemanticCacheConfig struct {
 	Key string `json:"key,omitempty"`
 }
 
-// AIGuardrailConfig is the config of an ai.guardrail Policy; its fields
-// await OQ-ai-llm-gateway-4.
+// AIGuardrailConfig is the config of an ai.guardrail Policy.
 // +ruralz:policyType=ai.guardrail
 // +ruralz:open
 type AIGuardrailConfig struct{}
+
+// AIMCPConfig is the config of an ai.mcp Policy.
+// +ruralz:policyType=ai.mcp
+// +ruralz:open
+type AIMCPConfig struct{}
 
 // PluginConfig is the config of a plugin Policy: whatever the Plugin's
 // configSchema defines, checked against it at validation.

@@ -47,7 +47,7 @@ The request goroutine recovers a fault in request handling outside the Filter Ch
 | TLS handshake observer | One per TLS connection until its handshake ends | Client connections per Node |
 | Composition step | One per parallel `aggregate` step | `limits.maxCompositionSteps`; one in-flight unit each |
 | Mirror leg | One per copy in flight of a `Route.spec.mirrors` entry | Each mirror's `maxInFlight` ([Mirroring](09-traffic-management-and-resilience.md#mirroring)); no in-flight unit |
-| Stream pump | One per direction of a WebSocket or bidirectional gRPC stream | One in-flight unit each |
+| Stream pump | One per direction of a WebSocket session or of a gRPC call the Node streams | The one in-flight unit of the session or call, which covers both directions |
 | Post-commit writer | Fixed pool | Queue capacity ([Scalability and distributed state](11-scalability-and-distributed-state.md)) |
 | Background | Config loader, Control Stream, discovery, health, secret, JWKS, telemetry, admin | Fixed set |
 
@@ -121,17 +121,18 @@ Every queue, buffer, pool, connection and stream has a ceiling, so overload yiel
 | HTTP/2 frame read buffer | `HTTP2Config.MaxReadFrameSize` 16 KiB (target), the protocol minimum; flow control does not cover HEADERS frames ([source](https://raw.githubusercontent.com/golang/go/master/src/net/http/http.go)) |
 | Per-connection memory | About 592 KiB before a handler runs (hypothesis): header ceiling, HTTP/2 receive buffer, frame buffer, 16 KiB of serve and frame-reader stacks, 48 KiB of TLS and `bufio` buffers |
 | HTTP/3 connections | Each QUIC connection takes 16 of the 20,000 connection slots (target), so at most 1,250 are open; at the ceiling a new QUIC connection is refused before any stream, and its client stays on TCP. Idle QUIC connections close after `IdleTimeout` |
-| HTTP/3 streams per connection | 32 incoming bidirectional streams (target); incoming unidirectional streams only for the control and QPACK streams |
-| HTTP/3 unread request data | 1 MiB connection receive window (target); QUIC flow control counts every stream byte, HEADERS frames included (RFC 9000) |
-| HTTP/3 header reads | quic-go reads a stream's headers before the handler runs ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)), so each stream gets a header-read deadline of `ReadHeaderTimeout` from stream open, and expiry resets the stream. Body and write deadlines follow the row above, pending quic-go support (OQ-data-plane-14) |
+| HTTP/3 streams per connection | quic-go `MaxIncomingStreams` 32 (target) for requests and `MaxIncomingUniStreams` 3, the client's control stream and its two QPACK streams |
+| HTTP/3 unread request data | quic-go `MaxConnectionReceiveWindow` 1 MiB (target); QUIC flow control counts every stream byte, HEADERS frames included (RFC 9000) |
+| HTTP/3 header reads | quic-go reads a stream's headers before the handler runs ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)), so the `http3.Server` gets the `ReadHeaderTimeout`, `MaxHeaderBytes` and `IdleTimeout` of this table: a stream whose headers are not complete `ReadHeaderTimeout` after it opened is reset. Body reads and response writes get the deadlines of the row above, through the same `http.ResponseController` |
 | HTTP/3 per-connection memory | About 9.25 MiB before a handler runs (hypothesis): 32 streams at the 256 KiB header ceiling, the 1 MiB receive window, and 256 KiB of QUIC, TLS and packet buffers; this equals 16 × 592 KiB |
-| Per in-flight unit | Its header block with the request target, at most `limits.maxRequestHeaderBytes`, plus 64 KiB of copy buffers (hypothesis) |
-| In-flight units per Node | 20,000 (target): one per request, parallel step and stream pump, none per mirror leg, taken by an atomic add; when full, 503 `RZ-RT-005` at once, never queued |
+| Per in-flight unit | Its header block with the request target, at most `limits.maxRequestHeaderBytes`, plus 64 KiB of copy buffers, 32 KiB for each direction (hypothesis) |
+| In-flight units per Node | 20,000 (target): one per request, parallel step, GraphQL subgraph fetch, GraphQL operation on a WebSocket session and MCP tool call, none per mirror leg, taken by an atomic add; a session or stream holds one for both directions; when full, 503 `RZ-RT-005` at once, never queued |
+| Long-lived operations per Node | `limits.maxLongLivedPercent` of the in-flight units, default 50%, so 10,000 (target): the rule below. Planned (M3) |
 | Header block | `Server.MaxHeaderBytes` 256 KiB (target), counting the request target: `net/http` counts the HTTP/1.1 request line, and in HTTP/2 every field of the header list, pseudo-header fields included |
 | Upstream response header block | `Transport.MaxResponseHeaderBytes` 256 KiB, the same ceiling (target); a larger block fails the attempt as a protocol error (error kind `reset`) |
 | Bodies and buffered bytes | `limits.maxRequestBodyBytes`, `limits.maxResponseBodyBytes`, step `maxBodyBytes`; `limits.maxBufferedBytes` reserved as bytes arrive |
 | Mirror legs | Each Route mirror's `maxInFlight`, default 1,000 (target), counted across Hot Reloads; a request's body copy, one whatever its mirrors, is reserved from `limits.maxBufferedBytes` as its bytes arrive and released when the last mirror ends; a copy past either is dropped with a counter, never delaying or failing the primary request ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
-| One streamed chunk | 1 MiB (target), reserved from the stream share while held |
+| One streamed chunk | `limits.maxChunkBytes`, default 1 MiB (target), reserved from the stream share while held. Planned (M3) |
 | Plugin memory | Plugin `limits.memoryBytes`, Gateway `limits.maxPluginMemoryBytes` |
 | Upstream connections and queue | `circuitBreaker.maxConnections`, `maxPendingRequests` |
 | Post-commit writes, `/tap` buffers | Fixed capacity, dropped with a counter |
@@ -139,6 +140,18 @@ Every queue, buffer, pool, connection and stream has a ceiling, so overload yiel
 | File descriptors | Go raises the soft `RLIMIT_NOFILE` to the hard limit at start ([source](https://go.dev/doc/go1.19)); at start and at each activation `ruralzd` logs a warning when it is below the client and admin connection ceilings, 20,256 (target), plus the active Revision's summed `circuitBreaker.maxConnections` and a 1,024 reserve (target). The T5 unit sets `LimitNOFILE=65536` ([T5](../operations/01-deployment-topologies.md#t5-and-t6-vms-with-systemd-and-edge-sites)) |
 
 Worst-case Node memory sums connections at 592 KiB (about 11.3 GiB), in-flight units at 320 KiB under the header maximum of OQ-data-plane-1 (about 6.1 GiB), 2,000 pre-routing rejections at 256 KiB (about 0.5 GiB), `maxBufferedBytes`, `maxPluginMemoryBytes` and (K + 2) snapshots: about 19 GiB plus snapshots, fitting a 32 GiB Node (hypothesis) per [Capacity planning](../operations/03-capacity-planning.md), else the connection ceiling is lowered first. A QUIC connection costs at most its 16 slots of 592 KiB (hypothesis), so `http3: true` leaves this sum unchanged.
+
+A **long-lived operation**, Planned (M3), is a WebSocket session, a gRPC call the Node streams, an SSE response or a GraphQL subscription operation. Together they hold at most `limits.maxLongLivedPercent` of the Node's in-flight units, so open sessions never starve ordinary requests; one past the share gets 503 `RZ-RT-005` before commit, or a GraphQL `error` on its session. The operation's own unit moves into the share at the moment the Node knows what it is:
+
+| Operation | Counted when |
+|---|---|
+| WebSocket session | The upgrade request is admitted |
+| gRPC call | The match fixes a method the Node streams, which over HTTP/2 is every call without descriptors ([Method types](07-multi-protocol.md#method-types-retries-and-balancing)) |
+| SSE response | The Upstream's response headers say `text/event-stream` |
+| AI request | The surface decoder reads that the client asks for a stream, before a Token Budget reserves |
+| GraphQL subscription | The operation is admitted, on a WebSocket session or over SSE |
+
+A download without `Content-Length`, however long, counts as an ordinary request.
 
 Whether overload keeps the fixed in-flight ceiling or moves to an adaptive limiter is OQ-data-plane-18; whether listeners bound concurrent TLS handshakes, so a burst of new connections cannot slow established traffic, is OQ-data-plane-19.
 
@@ -164,16 +177,18 @@ A header block above the 256 KiB process ceiling (target) is refused by `net/htt
 
 Conflicting framing and hop-by-hop fields are never forwarded. On HTTP/1.1, `net/http` answers a coding other than `chunked`, or more than one `Transfer-Encoding` field line, with a plain 501 before any handler, and reads a request carrying both `Transfer-Encoding: chunked` and `Content-Length` by its chunked framing alone, dropping `Content-Length` as RFC 9112 section 6.3 requires of an intermediary that forwards it, so the Upstream request carries one framing of the Node's own ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/transfer.go)); on HTTP/2, `Transfer-Encoding` makes the request malformed, and `net/http` answers it with a plain 400. Conflicting framing that still reaches the handler gets 400 `RZ-RT-017`: a `Transfer-Encoding` other than exactly `chunked` or beside `Content-Length`, and `Content-Length` field lines that disagree with the length `net/http` framed the request by, such as an HTTP/2 value that is not a decimal number ([HTTP intermediary behavior](07-multi-protocol.md#http-intermediary-behavior)). `CONNECT` and the asterisk form `OPTIONS *` match no Route, so they get 404 `RZ-RT-001`; client listeners set `http.Server.DisableGeneralOptionsHandler`, so `net/http` never answers `OPTIONS *` itself ([source](https://pkg.go.dev/net/http#Server)). Multi-protocol's [HTTP intermediary behavior](07-multi-protocol.md#http-intermediary-behavior) gives the other HTTP/1.1 and HTTP/2 cases: expectations, upgrades, 1xx, trailers, `Via`, request-target forms, `Host` and `HEAD`.
 
-HTTP/3 uses quic-go, pre-1.0 with `http3` API breaks in v0.63.0, behind an internal interface ([source](https://github.com/quic-go/quic-go/releases/tag/v0.63.0)), with 0-RTT off ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)). The quic-go settings enforcing the HTTP/3 rows of [Bounded resources](#bounded-resources), and its deadline support, are OQ-data-plane-14. Binary upgrades lose in-flight QUIC connections (OQ-system-overview-18), and so does a Hot Reload that replaces an `https` listener with `http3: true` (OQ-data-plane-16).
+HTTP/3 uses quic-go v0.67.x, pre-1.0 with `http3` API breaks on minor releases such as v0.63.0, behind an internal interface ([source](https://github.com/quic-go/quic-go/releases/tag/v0.63.0)), with 0-RTT off ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)). quic-go's own settings enforce the HTTP/3 rows of [Bounded resources](#bounded-resources). Binary upgrades lose in-flight QUIC connections (OQ-system-overview-18), and so does a Hot Reload that replaces an `https` listener with `http3: true` (OQ-data-plane-16).
 
-With `http3: true`, the `https` listener adds `Alt-Svc: h3=":<port>"; ma=3600` (target) to every HTTP/1.1 and HTTP/2 response after `onResponse`. HTTPS DNS records are left to operators, and a balancer mapping UDP to another port needs another advertised port (OQ-data-plane-15). A FIPS build never advertises HTTP/3. When a Revision turns `http3` off, the header stops at once; a client with a cached entry falls back to TCP after a failed QUIC attempt until `ma` expires.
+With `http3: true`, the `https` listener adds `Alt-Svc: h3=":<port>"; ma=3600` (target) to every HTTP/1.1 and HTTP/2 response after `onResponse`. `<port>` is the listener's `http3AdvertisedPort`, by default its `port`: behind a balancer that maps UDP 443 to 8443, an operator sets 443, the port clients reach. HTTPS DNS records are left to operators. A FIPS build never advertises HTTP/3. When a Revision turns `http3` off, the header stops at once; a client with a cached entry falls back to TCP after a failed QUIC attempt until `ma` expires.
 
 Each `https` listener picks a certificate by SNI from `tls.certificates`; `GetCertificate` reads `secretRef` values from the secret store and other TLS settings from the current snapshot, so reloads and rotations reach new handshakes only.
 The Route `timeout` bounds a whole SSE stream or WebSocket, so streaming Routes need a large value. Time-to-first-byte and idle limits are OQ-data-plane-10.
 
 ## Router
 
-The Router maps a request to exactly one Route from pre-body data only: listener, host, path, method, headers, gRPC service and method, and CEL `match.when` over `request` (without body), `source` and `now` (pack 4). GraphQL operation matching needs the body (OQ-system-overview-5, Planned (M3)).
+The Router maps a request to exactly one Route from pre-body data: listener, host, path, method, headers, gRPC service and method, and CEL `match.when` over `request` (without body), `source` and `now` (pack 4).
+
+`match.graphql`, Planned (M3), is the one criterion that reads the body. Where a Route with it could match a request that is no upgrade, the Router first reads a prefix of at most 64 KiB within 1 s (target), reserved from `limits.maxBufferedBytes`, and matches on it ([Route selection by operation](07-multi-protocol.md#route-selection-by-operation)). A prefix it cannot reserve is 503 `RZ-RT-004`, one that does not arrive in time 408 `RZ-RT-031`, and a needed field beyond it 413 `RZ-RT-032`.
 
 ### Compiled structure
 
@@ -290,7 +305,7 @@ flowchart TD
     ro -. "short-circuit" .-> resp
     ur -. "short-circuit" .-> resp
     resp --> commit["Headers committed"]
-    commit --> chunk["onChunk per SSE event, message or token chunk"]
+    commit --> chunk["onChunk per event, message or token chunk"]
     chunk --> log["onLog, request order, read-only"]
     rh -. "cannot decide" .-> fm{"failureMode"}
     fm -- "closed" --> gen["Generated error response"]
@@ -312,13 +327,17 @@ A streamed request body is cut where it passes `limits.maxRequestBodyBytes`, als
 
 The handler copies an unsubscribed response body as it arrives and flushes after every Upstream read when the response has no `Content-Length` or is `text/event-stream`; any other response it leaves to the buffering of `net/http` ([source](https://pkg.go.dev/net/http#ResponseController.Flush)).
 
-`onChunk` is the streaming hook for three sources, each Planned (M3):
+`onChunk` is the streaming hook for five sources, each Planned (M3):
 
 - **SSE.** One chunk per event, Upstream to client, flushed through `http.ResponseController`.
 - **WebSocket.** One chunk per reassembled message: client messages run the chain in request order, Upstream messages in response order.
+- **gRPC.** One chunk per message of a call the Node streams: client messages in request order, Upstream messages in response order.
+- **GraphQL subscriptions.** One chunk per resolved event of an operation, over WebSocket and SSE alike.
 - **LLM token streams.** One chunk per provider event after dialect normalization ([AI/LLM gateway](06-ai-llm-gateway.md)). The Token Budget guard counts output tokens locally and ends the stream past the output cap ([ADR-0014](../adr/0014-ai-api-surface.md), pack 8.9).
 
-A subscribed stream reserves 32 KiB (target) from the stream share before commit, else fails with 503 `RZ-RT-004`; the default 128 MiB share admits about 4,000 (hypothesis). Each chunk is processed on its stream's goroutine and forwarded before the next is read, so a slow reader applies flow control. A larger chunk grows the reservation toward the 1 MiB cap (target), from the stream share, then free general budget; if neither covers it, the stream pauses reading until bytes free up, within the Route `timeout`. A chunk over the cap ends the stream under any `failureMode` (SSE `error` event, WebSocket close 1009, HTTP/2 `RST_STREAM`) with `RZ-RT-013` (cap field: OQ-data-plane-5). Unsubscribed streams copy through one 32 KiB buffer per direction (target); `onChunk` never calls the State Store (pack 8.7).
+A subscribed stream reserves 32 KiB (target) from the stream share before commit, else fails with 503 `RZ-RT-004`; the default 128 MiB share admits about 4,000 (hypothesis). Each chunk is processed on its stream's goroutine and forwarded before the next is read, so a slow reader applies flow control. A larger chunk grows the reservation toward the `limits.maxChunkBytes` cap, from the stream share, then free general budget; if neither covers it, the stream pauses reading until bytes free up, within the Route `timeout`.
+
+A chunk over the cap ends the stream under any `failureMode` with `RZ-RT-013`: an SSE `error` event, WebSocket close 1009, gRPC `RESOURCE_EXHAUSTED` in the trailers, or a GraphQL `error` for that operation ([Termination per protocol](07-multi-protocol.md#termination-per-protocol)). Unsubscribed streams copy through one 32 KiB buffer per direction (target); `onChunk` never calls the State Store (pack 8.7).
 
 ### Error handling
 
@@ -369,7 +388,7 @@ A side evaluates every `valueExpression` first, over the message as it reached t
 | `transform.response` at Gateway or Route | `onResponse`, after any composition merge | Base; `response`, with `body` | `limits.maxResponseBodyBytes` |
 | `transform.response` at Upstream | `onUpstreamResponseBody`, per leg | Base; `response`, with `body`; `upstream` | Step `maxBodyBytes`, else `limits.maxResponseBodyBytes` |
 
-*Base* is the Configuration model's set ([Variables](02-configuration-model.md#variables)). `request.body` and `response.body` are JSON as `dyn`, and null for a body that is empty, not valid JSON, or whose one `Content-Type` field line is not `application/json` or a `+json` type. On a body that is null but not empty only `replace[]` without `path`, header, query and path operations and a `body` that ignores it apply. In `onUpstreamRequest`, `request` describes the attempt's outgoing request as it reached the Policy: its headers, query, path and current body. Reading an XML response is OQ-data-plane-17.
+*Base* is the Configuration model's set ([Variables](02-configuration-model.md#variables)). `request.body` and `response.body` are JSON as `dyn`, and null for a body that is empty, not valid JSON, or whose one `Content-Type` field line is not `application/json` or a `+json` type. Planned (M3): where a CEL field of the Route reads `request.body`, a request body with a JSON media type that is not strict JSON (valid UTF-8, no member name twice in one object, at most 64 levels deep) gets 400 `RZ-RT-028` before a Policy reads it. On a body that is null but not empty only `replace[]` without `path`, header, query and path operations and a `body` that ignores it apply. In `onUpstreamRequest`, `request` describes the attempt's outgoing request as it reached the Policy: its headers, query, path and current body. Reading an XML response is OQ-data-plane-17.
 
 **Absent and empty bodies.** On a response that cannot have content, to a HEAD or with status 1xx, 204 or 304, `body` and every body operation are skipped and header operations still apply, as they are on a 206 or a response with `Content-Range`, whose body is never rewritten. On any other empty body, `remove[]`, `replace[]` with `path`, `move` and `delete` do nothing, and `set[]` and `append` start from an empty object.
 
@@ -461,6 +480,8 @@ The first attempt a Route's `upstreams` leg sends, after its `onUpstreamRequest`
 
 Response Cache revalidation replays a saved request through `internal/gateway/replay`, the `filter.Replayer` of the [Response caching](09-traffic-management-and-resilience.md#response-caching) workers. A replay pins the published snapshot and takes one in-flight unit, holding both until the caller closes the response body. A Route or Upstream the snapshot no longer holds, a Route that no longer has the entry's kind (a composition Route for an entry without an Upstream, a Route with `upstreams` for one with an Upstream), a full in-flight ceiling, no published snapshot, or a snapshot the [ending protocol](#why-no-in-flight-request-is-dropped) has already ended is `filter.ErrNotAvailable`. On a Route with `upstreams` it runs one leg to the named Upstream, with that Upstream's upstream-leg Policies, breaker, bulkhead and retries; on a composition Route it runs the whole composition, every step under the [Composition engine](#composition-engine) rules. Its deadline is the call's start plus the Route `timeout`; the worker's own 5 s bound (target) still cancels it, and so does the ending protocol, like any pinned request.
 
+**Internal requests.** A tool call of an `ai.mcp` Policy, Planned (M3), enters the Router as a request of its own ([MCP Server](06-ai-llm-gateway.md#mcp-server)). It runs on the MCP request's goroutine, listener and pinned snapshot, under the same hardening and limits, and through the whole lifecycle from `onRequestHeaders` to `onLog`. It takes its own in-flight unit and buffer reservations, writes its own access record and is a child span of the MCP request, whose `source` and verified client certificate it carries. Its response goes to the calling Filter within `maxResponseBodyBytes` instead of to a socket. It ends when the client leaves or at the earlier of the two Routes' `timeout`, and never starts another internal request.
+
 A replay starts a new, unsampled root trace, whatever `traceparent` the saved request carries, and writes no access record and no Route request metrics, so only the Upstream metrics count it. Its CEL `request` is the saved request, `route` the named Route, `source` empty and `consumer` and `auth` null; forwarding fields are removed and none are added, and with no client hop it adds no `Via` entry. A response the Node generates instead of an Upstream, such as a leg Filter's 401 `RZ-AUTH-020`, a closed failure's 502 `RZ-RT-012` or a failed composition, returns as an error, as a replay without a response does, so the entry is kept.
 
 ## Configuration snapshots and hot reload
@@ -489,7 +510,7 @@ A load rejected after the digest counts among its diagnostics the warnings the c
 
 ### Why no in-flight request is dropped
 
-In-flight requests complete on the snapshot they started on; retirement ends only a request that outlives K + 1 further activations and then a full grace period. A **stream** is an upgraded WebSocket, a bidirectional gRPC call, an SSE response or a response with `onChunk` subscribed; anything else is a **request**, bounded by its Route `timeout`.
+In-flight requests complete on the snapshot they started on; retirement ends only a request that outlives K + 1 further activations and then a full grace period. A **stream** is an upgraded WebSocket, a gRPC call the Node streams, an SSE response or a response with `onChunk` subscribed; anything else is a **request**, bounded by its Route `timeout`.
 
 1. **One pin per request.** The request goroutine pins the snapshot before routing and keeps it until `onLog`. Pins are cache-line-padded counter stripes: a goroutine loads the pointer, increments its stripe and re-loads it, undoing and retrying if it changed. The retirer swaps the pointer, then waits for the stripes to sum to zero, so no request runs on a freed snapshot. A mirror leg pins its request's snapshot once more while the request still holds its own pin, retired by a Hot Reload or not, and keeps the pin until the leg ends, after the request's `onLog`; the ending protocol ends it like the request's other work, and past the Drain deadline a leg pins nothing and its copy is dropped.
 2. **Close only resources.** The garbage collector reclaims snapshot memory; at zero pins the retirer closes only pools and Plugin instances no newer snapshot shares.
@@ -608,13 +629,13 @@ Each `/tap` subscriber samples exchanges at its own `?sample=` rate in (0, 1], d
 | auth | `auth.jwt`, `auth.api-key`, `auth.basic`, `auth.mtls`, `auth.jwt-sign`; `plugin` with `filterClass: auth` | closed; closed only | 401 `RZ-AUTH-<NNN>`, or `RZ-PLG-<NNN>` on a Plugin trap | Not allowed | `auth.jwt-sign`: 502 `RZ-RT-012` |
 | authz | `authz.*`; `plugin` with `filterClass: authz` | closed; closed only | 403 `RZ-AUTH-<NNN>`, by default `RZ-AUTH-015`, or `RZ-PLG-<NNN>` on a Plugin trap | Not allowed | Not applicable |
 | admission | `ratelimit`, `quota`, `ai.token-budget` | open, but closed for `ai.token-budget`; either | 503 `RZ-STS-<NNN>`; `RZ-RL-<NNN>` or `RZ-AI-<NNN>` on a CEL error | Admit unchecked | Not applicable |
-| validation | `validation.json-schema`, `ai.guardrail` | closed; either | 503 `RZ-RT-011` or `RZ-AI-<NNN>` | Skip the check | `ai.guardrail`: 502 `RZ-AI-<NNN>` or skip |
+| validation | `validation.json-schema`, `validation.graphql`, `ai.guardrail` | closed; either | 503 `RZ-RT-011` or `RZ-AI-<NNN>` | Skip the check | `ai.guardrail`: 502 `RZ-AI-<NNN>` or skip |
 | cache | `cache`, `ai.semantic-cache` | open; either | 503 `RZ-STS-<NNN>`, or `RZ-AI-<NNN>` for a failed embedding call (pack 8.7); a `config.key` error always bypasses | Bypass the cache | Store skipped |
 | upstream-auth | `auth.upstream-oauth2`, `auth.upstream-sigv4` | closed; closed only | 401 `RZ-AUTH-020` (pack 8.10) | Not allowed | Not applicable |
-| transform | `headers`, `transform.request`, `transform.response` | closed; either | 503 `RZ-RT-011` | Skip | `closed`: 502 `RZ-RT-012`; `open`: skip |
+| transform | `headers`, `transform.request`, `transform.response`, `ai.mcp` | closed; either, but closed only for `ai.mcp`, which alone answers its Route | 503 `RZ-RT-011`, or `RZ-AI-<NNN>` for `ai.mcp` | Skip; not allowed for `ai.mcp` | `closed`: 502 `RZ-RT-012`; `open`: skip |
 | custom | `plugin` with `filterClass: custom` (the default) | closed; either | 503 `RZ-PLG-<NNN>` | Skip | `closed`: 502 `RZ-PLG-<NNN>`; `open`: skip |
 
-A `plugin` Policy with another `filterClass` takes that class's position and row, with `RZ-PLG-<NNN>` on a trap or limit (pack 8.6); its `failureMode` defaults to `closed`, and `open` is allowed except for auth and authz (pack 10). After commit, an `onChunk` failure ends the stream under `closed` (SSE `error` event, WebSocket close 1011, HTTP/2 `RST_STREAM`) and passes the chunk under `open`. A decision never uses `RZ-STS-<NNN>`. A Filter that cannot decide without supplying a code, such as after a recovered panic, takes 401 `RZ-AUTH-002` (auth) or 503 `RZ-RT-011` (admission, cache). Dependency failures follow System overview's [boundary table](01-system-overview.md#failure-semantics-at-component-boundaries), each a degraded-state metric (P10).
+A `plugin` Policy with another `filterClass` takes that class's position and row, with `RZ-PLG-<NNN>` on a trap or limit (pack 8.6); its `failureMode` defaults to `closed`, and `open` is allowed except for auth and authz (pack 10). After commit, an `onChunk` failure ends the stream under `closed` (SSE `error` event, WebSocket close 1011, gRPC trailer status, GraphQL `error` message, HTTP/2 `RST_STREAM`) and passes the chunk under `open`. A decision never uses `RZ-STS-<NNN>`. A Filter that cannot decide without supplying a code, such as after a recovered panic, takes 401 `RZ-AUTH-002` (auth) or 503 `RZ-RT-011` (admission, cache). Dependency failures follow System overview's [boundary table](01-system-overview.md#failure-semantics-at-component-boundaries), each a degraded-state metric (P10).
 
 A fault outside any request, while the Node validates, compiles or activates a Revision, never reaches traffic: it rejects that Revision with RZ-CFG-045 and the active Revision keeps serving ([Activation](#activation)).
 
@@ -638,17 +659,17 @@ gRPC requests get the matching `grpc-status` and upgraded WebSockets a close cod
 | RZ-RT-002 | 431 | Request target and headers exceed `limits.maxRequestHeaderBytes` |
 | RZ-RT-003 | 413 | Request body exceeds `limits.maxRequestBodyBytes` |
 | RZ-RT-004 | 503 | The buffer budget cannot cover a gate, step body or stream reservation |
-| RZ-RT-005 | 503 | The Node in-flight ceiling is full |
+| RZ-RT-005 | 503 | The Node in-flight ceiling, or the share of it that long-lived operations may hold, is full |
 | RZ-RT-006 | 500 | `match.when` runtime error; no fallthrough |
 | RZ-RT-007 | 504 | Route `timeout` expired before any Upstream attempt |
 | RZ-RT-008 | 403 | Rejected by a `cors` Policy |
 | RZ-RT-009 | 400 | Rejected by a `validation.json-schema` Policy |
 | RZ-RT-010 | 404 | A composition ran no step: no `conditional` or `sequential` step's `when` is true |
-| RZ-RT-011 | 503 | A Policy could not decide under `closed` without a code of its own: `cors`, `validation.json-schema`, `headers`, `transform.*`, or a recovered fault in an admission or cache Policy |
+| RZ-RT-011 | 503 | A Policy could not decide under `closed` without a code of its own: `cors`, `validation.*`, `headers`, `transform.*`, or a recovered fault in an admission or cache Policy |
 | RZ-RT-012 | 502 | A response-Phase Policy failed under `closed` |
 | RZ-RT-013 | None; stream ended | A streamed chunk exceeded its cap |
 | RZ-RT-014 | 503 before commit; stream ended after | The pinned snapshot's grace period ended |
-| RZ-RT-015 | 502 | A composition step failed on a CEL runtime error, a computed path request hardening refuses, a body over `maxBodyBytes`, a body the merge rules cannot take or a recovered fault |
+| RZ-RT-015 | 502 | A composition step, or a Route's fixed GraphQL operation, failed on a CEL runtime error, a computed path request hardening refuses, a body over `maxBodyBytes`, a body the merge rules cannot take or a recovered fault |
 | RZ-RT-016 | 503 before commit; stream ended after | The Drain deadline was reached |
 | RZ-RT-017 | 400 | Request target or framing rejected by request hardening |
 | RZ-RT-018 | 504 | An `only-if-cached` request missed the Response Cache |
@@ -656,11 +677,21 @@ gRPC requests get the matching `grpc-status` and upgraded WebSockets a close cod
 | RZ-RT-020 | 404 | No admin endpoint at this path |
 | RZ-RT-021 | 405 | Method not allowed on this admin endpoint |
 | RZ-RT-022 | 400 | The admin `/tap` `?sample=` value is not a number in (0, 1] |
-| RZ-RT-023 | 400 | A WebSocket upgrade on a Route whose Upstream protocol is `http` |
+| RZ-RT-023 | 400 | A WebSocket upgrade on a Route that serves no session, such as one whose Upstream protocol is `http` |
 | RZ-RT-024 | 503 | No Revision is active yet, so this admin endpoint has nothing to serve |
 | RZ-RT-025 | 500 before commit; stream ended after | An internal fault in request handling outside the Filter Chain |
 | RZ-RT-026 | 416 | A Range request that the stored Response Cache entry cannot satisfy |
 | RZ-RT-027 | 500 | A redirect without a valid `Location`: its `locationExpression` failed at runtime or yielded an invalid `Location` |
+| RZ-RT-028 | 400 | A request body with a JSON media type that is not strict JSON, on a Route that reads it |
+| RZ-RT-029 | 400 | A transcoded request whose path, query or body does not fit the method's request message |
+| RZ-RT-030 | 426 | A plain request on a Route whose Upstream protocol is `websocket` |
+| RZ-RT-031 | 408 | The body prefix that `match.graphql` reads did not arrive in time |
+| RZ-RT-032 | 413 | A field `match.graphql` needs lies beyond the body prefix it reads |
+| RZ-RT-033 | 400 before commit; GraphQL `error` on a session | A GraphQL operation was refused: its syntax, an operation limit, an untrusted document or a session bound |
+| RZ-RT-034 | 504 | A buffered `text/event-stream` response did not end within the Route `timeout` |
+| RZ-RT-035 | None; session closed | The WebSocket multiplexer closed a session: a failed reservation or the write deadline |
+
+RZ-RT-028 to RZ-RT-035 are Planned (M3).
 
 ## Open questions
 
@@ -668,11 +699,8 @@ gRPC requests get the matching `grpc-status` and upgraded WebSockets a close cod
 |---|---|---|---|---|
 | OQ-data-plane-1 | Should the Bounded resources defaults be configurable, and should `limits.maxRequestHeaderBytes` have a 256 KiB schema maximum (target)? | (a) Fixed defaults and that maximum (current); (b) fields under `Gateway.spec.listeners[]`; (c) `RURALZ_*` settings | configuration-model | No |
 | OQ-data-plane-3 | How are workflow compositions declared? | (a) `sequential` with per-step `when` (current); (b) a `workflow` mode with dependencies; (c) nested composition by Route reference | data-plane | No |
-| OQ-data-plane-5 | What caps one chunk (SSE event, WebSocket message, LLM event)? | (a) The fixed default in Bounded resources (current); (b) a Gateway `limits` field; (c) WebSocket frames without reassembly | multi-protocol | No |
 | OQ-data-plane-7 | Does health panic mode need a threshold? | (a) All-or-nothing (current); (b) a panic percentage field; (c) fail with an `RZ-UP-<NNN>` code | traffic-management-and-resilience | No |
 | OQ-data-plane-10 | Should streams get time-to-first-byte and idle limits besides the Route `timeout`? | (a) No (current); (b) new stream fields; (c) a fixed idle default | traffic-management-and-resilience | No |
-| OQ-data-plane-14 | Which quic-go settings enforce the HTTP/3 Bounded resources rows, and does quic-go `http3` support `http.ResponseController` deadlines and a per-stream header-read deadline? | (a) quic-go settings and deadlines, verified by the HTTP/3 conformance cases (current); (b) an internal per-stream timer that resets streams where deadlines are missing; (c) `http3: true` refused until both are verified | data-plane | Yes, for HTTP/3 (M3) |
-| OQ-data-plane-15 | How do clients discover HTTP/3? | (a) `Alt-Svc` on `https` responses with the listener port (current); (b) an advertised port or `ma` field on the listener; (c) HTTPS DNS records only, published by operators | data-plane | Yes, for HTTP/3 (M3) |
 | OQ-data-plane-16 | Should a Hot Reload that replaces an `http3` listener keep its QUIC connections? | (a) No; they are lost and clients reconnect (current); (b) keep the UDP socket and QUIC transport when only non-socket settings change; (c) connection-ID steering to the new server | data-plane | No |
 | OQ-data-plane-17 | How does `transform.response` read an XML response body for SOAP integration? | (a) A `plugin` Policy for XML responses (current); (b) an XML decoder exposing XML bodies to CEL as `dyn`, a Configuration model change | data-plane | Yes, for the SOAP integration row (M5) |
 | OQ-data-plane-18 | Should overload keep the fixed in-flight ceiling, or move to an adaptive limiter? | (a) Fixed in-flight ceiling (current); (b) an adaptive limiter | data-plane | No |

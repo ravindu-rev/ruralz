@@ -42,6 +42,7 @@ func policyConfigTypes() []reflect.Type {
 		reflect.TypeFor[v1alpha1.RateLimitConfig](),
 		reflect.TypeFor[v1alpha1.QuotaConfig](),
 		reflect.TypeFor[v1alpha1.ValidationJSONSchemaConfig](),
+		reflect.TypeFor[v1alpha1.ValidationGraphQLConfig](),
 		reflect.TypeFor[v1alpha1.CORSConfig](),
 		reflect.TypeFor[v1alpha1.CacheConfig](),
 		reflect.TypeFor[v1alpha1.HeadersConfig](),
@@ -52,6 +53,7 @@ func policyConfigTypes() []reflect.Type {
 		reflect.TypeFor[v1alpha1.AITokenBudgetConfig](),
 		reflect.TypeFor[v1alpha1.AISemanticCacheConfig](),
 		reflect.TypeFor[v1alpha1.AIGuardrailConfig](),
+		reflect.TypeFor[v1alpha1.AIMCPConfig](),
 		reflect.TypeFor[v1alpha1.PluginConfig](),
 	}
 }

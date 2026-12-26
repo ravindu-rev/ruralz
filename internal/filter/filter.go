@@ -343,8 +343,8 @@ type Leg struct {
 }
 
 // RateLimitField is one applied limit for the RateLimit-Policy and
-// RateLimit response fields (OQ-traffic-management-and-resilience-2 (c):
-// the data plane appends them after onResponse).
+// RateLimit response fields, which the request handler writes after
+// onResponse.
 type RateLimitField struct {
 	// Name is the Policy name, suffixed .1, .2 for multi-limit Policies.
 	Name string

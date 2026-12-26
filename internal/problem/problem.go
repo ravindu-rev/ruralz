@@ -105,6 +105,20 @@ func Title(code string, status int) string {
 		return "Range not satisfiable from cache"
 	case "RZ-RT-027":
 		return "Redirect location invalid"
+	case "RZ-RT-028":
+		return "Request body is not strict JSON"
+	case "RZ-RT-029":
+		return "Request does not fit the gRPC method"
+	case "RZ-RT-030":
+		return "WebSocket upgrade required"
+	case "RZ-RT-031":
+		return "GraphQL operation not received in time"
+	case "RZ-RT-032":
+		return "GraphQL operation too far into the request body"
+	case "RZ-RT-033":
+		return "GraphQL operation refused"
+	case "RZ-RT-034":
+		return "Event stream did not end in time"
 	}
 	if t := http.StatusText(status); t != "" {
 		return t

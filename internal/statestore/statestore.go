@@ -45,8 +45,9 @@ const (
 // Role says which connection of a Gateway a driver serves.
 type Role uint8
 
-// Roles: the main State Store and the optional Response Cache connection
-// (OQ-scalability-and-distributed-state-3 (a)).
+// Roles: the main State Store and the optional Response Cache connection,
+// stateStore.cache (docs/architecture/11-scalability-and-distributed-state.md
+// "Distributed caches").
 const (
 	RoleMain Role = iota + 1
 	RoleCache

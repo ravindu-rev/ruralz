@@ -669,7 +669,7 @@ func TestCompletionCoversRegistry(t *testing.T) {
 				}
 			}
 		}
-		for _, planned := range []string{"cost", "models"} {
+		for _, planned := range []string{"cost", "models", "calibrate"} {
 			if strings.Contains(r.stdout, planned) {
 				t.Errorf("%s script completes the Planned ruralz ai %s", sh, planned)
 			}
