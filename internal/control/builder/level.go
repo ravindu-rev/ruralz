@@ -23,6 +23,7 @@ type release struct {
 func releases() []release {
 	return []release{
 		{version: controlstore.Version{Major: 0, Minor: 2}, levels: map[string]int{v1alpha1.APIVersion: 1}},
+		{version: controlstore.Version{Major: 0, Minor: 3}, levels: map[string]int{v1alpha1.APIVersion: 2}},
 	}
 }
 

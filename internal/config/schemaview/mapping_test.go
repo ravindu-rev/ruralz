@@ -222,12 +222,17 @@ func TestErrorMapping(t *testing.T) {
 			[]finding{{CodeSchema, "spec.composition.steps[name=s]", "exactly one of path, pathExpression is allowed, found path and pathExpression", ""}},
 		},
 		{
-			"exactlyOneOf none", envelope("Route", `{"match": {"path": {"prefix": "/"}}}`),
-			[]finding{{CodeSchema, "spec", "exactly one of upstreams, composition, redirect is required", ""}},
+			"exactlyOneOf none", envelope("Route", `{"match": {"path": {"prefix": "/"}}, "composition": {"mode": "sequential", "steps": [{"name": "s", "upstream": "u"}]}}`),
+			[]finding{{CodeSchema, "spec.composition.steps[name=s]", "exactly one of path, pathExpression is required", ""}},
+		},
+		// What answers a Route may be an ai.mcp Policy, which only stage H
+		// knows, so the schema refuses two answers and not their lack.
+		{
+			"atMostOneOf upstreams and redirect", envelope("Route", `{"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}], "redirect": {"path": "/new"}}`),
+			[]finding{{CodeSchema, "spec", "at most one of upstreams, composition, redirect is allowed, found upstreams and redirect", ""}},
 		},
 		{
-			"exactlyOneOf upstreams and redirect", envelope("Route", `{"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}], "redirect": {"path": "/new"}}`),
-			[]finding{{CodeSchema, "spec", "exactly one of upstreams, composition, redirect is allowed, found upstreams and redirect", ""}},
+			"atMostOneOf none", envelope("Route", `{"match": {"path": {"prefix": "/"}}}`), nil,
 		},
 		{
 			"atMostOneOf path and prefix", envelope("Route", `{"match": {"path": {"prefix": "/"}}, "redirect": {"path": "/a", "prefix": "/b"}}`),

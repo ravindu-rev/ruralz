@@ -77,7 +77,7 @@ Nodes sit behind an L4 load balancer, DNS or anycast, which keeps TLS, ALPN and 
 | Rule | Reason |
 |---|---|
 | Health-check `/readyz` on 9901 | It fails during Drain, never for a lost Control Stream or State Store (pack 8.5) |
-| UDP 8443 for `http3: true`, Planned (M3), needs a UDP balancer | QUIC connections are lost on upgrade (OQ-system-overview-18) |
+| UDP 8443 for `http3: true`, Planned (M3: HTTP/3), needs a UDP balancer | QUIC connections are lost on upgrade (OQ-system-overview-18) |
 | No stickiness | Any Node serves any request |
 | Balancer idle timeout above the Node's 120 s (target) | The Node closes idle connections first |
 
@@ -89,7 +89,7 @@ Long-lived multiplexed connections pin load to their accepting Node; a maximum c
 flowchart LR
     clients["API clients and AI agents"]
     dns["DNS or anycast"]
-    l4["L4 load balancer: TCP 8080 and 8443, UDP 8443 Planned (M3)"]
+    l4["L4 load balancer: TCP 8080 and 8443, UDP 8443 Planned (M3: HTTP/3)"]
     subgraph cell["Cell: one Cluster and its State Store in one Region"]
         subgraph h1["Host or pod 1"]
             n1["Node 1: ruralzd"]
@@ -281,7 +281,7 @@ sequenceDiagram
 
 ### Distributed caches
 
-The Response Cache and, Planned (M3), the Semantic Cache store on the Gateway's `stateStore.cache` connection when it is set, a deployment of its own, else on the Cell's State Store deployment beside the limit keys. Under `noeviction` a full shared deployment refuses writes, so Rate Limits fail open and every `closed` Token Budget in the Cell returns 503 ([Response caching](09-traffic-management-and-resilience.md#response-caching)); both caches therefore skip stores above memory watermarks there, and the Semantic Cache on `stateStore.cache` too.
+The Response Cache and, Planned (M3: AI gateway), the Semantic Cache store on the Gateway's `stateStore.cache` connection when it is set, a deployment of its own, else on the Cell's State Store deployment beside the limit keys. Under `noeviction` a full shared deployment refuses writes, so Rate Limits fail open and every `closed` Token Budget in the Cell returns 503 ([Response caching](09-traffic-management-and-resilience.md#response-caching)); both caches therefore skip stores above memory watermarks there, and the Semantic Cache on `stateStore.cache` too.
 
 While Response Cache entries share the main connection, its rules 1 to 3 apply there, and two rules bind operators: a Cell whose State Store holds `ai.token-budget` keys MUST NOT attach `cache`, and where N_serving can exceed 25 × N_c (hypothesis), `cache` MUST stay off unless `stateStore.cache` is set. Each activation of a Revision that attaches `cache` and a limit Policy type without `stateStore.cache` logs one warning. On a dedicated `stateStore.cache` connection rule 1 applies and rules 2 and 3 are off, so its deployment fills up to `maxmemory`; it runs `noeviction` or `volatile-ttl`, and any other policy raises `state_store_eviction_policy` while a `cache` Policy uses it. The same bound holds for the Semantic Cache: one deployment MUST NOT hold both its entries and `ai.token-budget` keys, so a Cell that uses both sets `stateStore.cache`, where a full cache cannot make a Token Budget fail. A deployment with a Semantic Cache runs `noeviction` ([Semantic Cache](06-ai-llm-gateway.md#semantic-cache)).
 

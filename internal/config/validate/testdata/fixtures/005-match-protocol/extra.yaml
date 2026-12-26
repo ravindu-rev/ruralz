@@ -1,0 +1,112 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: get-order, route: orders, method: GET, description: One order., inputSchema: {type: object}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: cart}
+spec:
+  protocol: grpc
+  endpoints: [{address: "cart.shop.svc:9090"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: products}
+spec:
+  protocol: graphql
+  endpoints: [{address: "products.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: updates}
+spec:
+  protocol: websocket
+  endpoints: [{address: "updates.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: grpc}
+spec:
+  match: {grpc: {service: shop.cart.v1.CartService}}
+  upstreams: [{name: cart}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: grpc-composition}
+spec:
+  match: {grpc: {service: shop.cart.v1.Composed}}
+  composition:
+    mode: sequential
+    steps: [{name: order, upstream: orders, path: /orders/latest}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: grpc-graphql}
+spec:
+  match:
+    grpc: {service: shop.cart.v1.GraphQL}
+    graphql: {operationType: query}
+  upstreams: [{name: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: grpc-mcp}
+spec:
+  match: {grpc: {service: shop.cart.v1.Tools}}
+  policies: [{name: tools}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: grpc-nothing}
+spec:
+  match: {grpc: {service: shop.cart.v1.Nothing}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: grpc-redirect}
+spec:
+  match: {grpc: {service: shop.cart.v1.Redirected}}
+  redirect: {path: /cart}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: grpc-supergraph}
+spec:
+  match: {grpc: {service: shop.cart.v1.Supergraph}}
+  graphql:
+    supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: grpc-to-http}
+spec:
+  match: {grpc: {service: shop.orders.v1.OrderService, method: GetOrder}}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: operation}
+spec:
+  match: {path: {exact: /graphql}, graphql: {operationType: query, operationName: GetProduct}}
+  upstreams: [{name: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: operation-to-http}
+spec:
+  match: {path: {exact: /graphql-http}, graphql: {operationType: query}}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: operation-to-sessions}
+spec:
+  match: {path: {exact: /updates}, graphql: {operationType: subscription}}
+  upstreams: [{name: updates}]

@@ -19,7 +19,8 @@ import (
 
 // placePath returns the resource kind, Policy type and key-aware path that
 // a place's ID names: "Kind.a.b[]..." or "<type> config.a.b[]...", each
-// list element written as its first index.
+// list element written as its first index and the value of a map, "c{}", as
+// that of its member "x".
 func placePath(id expr.PlaceID) (v1alpha1.Kind, v1alpha1.PolicyType, diag.Path) {
 	s := string(id)
 	var (
@@ -37,9 +38,13 @@ func placePath(id expr.PlaceID) (v1alpha1.Kind, v1alpha1.PolicyType, diag.Path) 
 	}
 	for _, seg := range strings.Split(strings.TrimPrefix(rest, "."), ".") {
 		name, list := strings.CutSuffix(seg, "[]")
+		name, values := strings.CutSuffix(name, "{}")
 		path = append(path, diag.Field(name))
 		if list {
 			path = append(path, diag.Index(0))
+		}
+		if values {
+			path = append(path, diag.Field("x"))
 		}
 	}
 	return kind, ptype, path
@@ -68,7 +73,9 @@ func TestPlaceOfEveryPlace(t *testing.T) {
 
 // TestPlaceOfSpecialCases covers the add[] entries of a headers config,
 // which share the place of its set[] entries, a Policy's own when beside
-// its config, and fields that are no place.
+// its config, the values of a map of expressions, whatever they are called,
+// but not the map itself nor a member below a value, and fields that are no
+// place.
 func TestPlaceOfSpecialCases(t *testing.T) {
 	path := func(fields ...string) diag.Path {
 		var p diag.Path
@@ -91,6 +98,11 @@ func TestPlaceOfSpecialCases(t *testing.T) {
 		{v1alpha1.KindPolicy, v1alpha1.PolicyTypeHeaders, path("spec", "config", "response", "add", "[]", "valueExpression"), expr.PlaceHeadersResponseValue},
 		{v1alpha1.KindPolicy, v1alpha1.PolicyTypeRateLimit, path("spec", "when"), expr.PlacePolicyWhen},
 		{v1alpha1.KindPolicy, v1alpha1.PolicyTypeTransformRequest, path("spec", "config", "add", "[]", "valueExpression"), ""},
+		{v1alpha1.KindRoute, "", path("spec", "graphql", "operation", "variables", "first"), expr.PlaceOperationVariables},
+		{v1alpha1.KindRoute, "", path("spec", "graphql", "operation", "variables", "when"), expr.PlaceOperationVariables},
+		{v1alpha1.KindRoute, "", path("spec", "graphql", "operation", "variables"), ""},
+		{v1alpha1.KindRoute, "", path("spec", "graphql", "operation", "variables", "first", "x"), ""},
+		{v1alpha1.KindRoute, "", path("spec", "graphql", "operation", "variables", "[]"), ""},
 		{v1alpha1.KindRoute, "", path("spec", "timeout"), ""},
 		{v1alpha1.KindPolicy, v1alpha1.PolicyTypeCORS, path("spec", "config", "key"), ""},
 		{v1alpha1.KindPolicy, v1alpha1.PolicyTypeRateLimit, path("spec"), ""},
@@ -143,8 +155,10 @@ func TestRouteSite(t *testing.T) {
 // field at: the scope and type; for Policy.spec.when the first Phase there
 // and whether the Policy gates the request body there, which for
 // transform.request is the registry's body rule; for a transform set[]
-// valueExpression the result its entry's target takes; and a resource
-// that is not a Policy gets the bare place.
+// valueExpression the result its entry's target takes; ai for every Policy
+// field, since a Filter is built for every Route it runs on and stage J has
+// refused a read where one has none; and a resource that is not a Policy
+// gets the bare place.
 func TestPolicySite(t *testing.T) {
 	p := newPipeline(t, Options{})
 	policy := func(typ v1alpha1.PolicyType, cfg any) *hub.Resource {
@@ -270,6 +284,7 @@ func TestPolicySite(t *testing.T) {
 		},
 	}
 	for _, tc := range tests {
+		tc.want.AI = tc.r.Kind == v1alpha1.KindPolicy
 		if got := p.PolicySite(tc.r, tc.place, tc.path, tc.scope, tc.phases); siteKey(got) != siteKey(tc.want) {
 			t.Errorf("%s: PolicySite = %+v, want %+v", tc.name, got, tc.want)
 		}
@@ -329,6 +344,7 @@ func TestSiteKeyDistinguishesSites(t *testing.T) {
 		{Place: expr.PlacePolicyWhen, PolicyType: v1alpha1.PolicyTypeHeaders},
 		{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse},
 		{Place: expr.PlacePolicyWhen, GatesBody: true},
+		{Place: expr.PlacePolicyWhen, AI: true},
 		{Place: expr.PlaceTransformRequestValue},
 		{Place: expr.PlaceTransformRequestValue, Result: expr.ResultString},
 		{Place: expr.PlaceTransformRequestValue, Result: expr.ResultDyn},

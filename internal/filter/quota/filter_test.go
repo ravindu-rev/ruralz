@@ -473,18 +473,26 @@ func TestStateStoreFailures(t *testing.T) {
 	}
 }
 
-// TestNoWindow covers a Consumer quota with neither a window nor a
-// calendar month, which validation refuses: failureMode applies.
-func TestNoWindow(t *testing.T) {
-	fx := newFixture(t)
-	f, m := fx.build(t, "quota-daily", config("daily"))
-	q := v1alpha1.Quota{Name: "daily", Unit: v1alpha1.QuotaUnitRequests, Limit: 5}
-	o := fx.request(t, f, vars(consumer("acme", q), "GET", ""), served())
-	var it interface{ ErrorType() string }
-	if o.called || o.r.Outcome != filter.CannotDecide || !errors.As(o.r.Err, &it) || it.ErrorType() != errTypeInvalidValue {
-		t.Errorf("outcome %+v, called %v; want an invalid value without a call", o.r, o.called)
+// TestIncompleteQuota covers a Consumer quota with neither a window nor a
+// calendar month, and one without a limit, both of which validation
+// refuses: failureMode applies.
+func TestIncompleteQuota(t *testing.T) {
+	noWindow := monthQuota("daily", 5)
+	noWindow.Calendar = ""
+	noLimit := windowQuota("daily", 5, time.Hour)
+	noLimit.Limit = nil
+	for name, q := range map[string]v1alpha1.Quota{"no window": noWindow, "no limit": noLimit} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t)
+			f, m := fx.build(t, "quota-daily", config("daily"))
+			o := fx.request(t, f, vars(consumer("acme", q), "GET", ""), served())
+			var it interface{ ErrorType() string }
+			if o.called || o.r.Outcome != filter.CannotDecide || !errors.As(o.r.Err, &it) || it.ErrorType() != errTypeInvalidValue {
+				t.Errorf("outcome %+v, called %v; want an invalid value without a call", o.r, o.called)
+			}
+			wantDecided(t, "decisions", m, map[string]uint64{"fail_open": 1})
+		})
 	}
-	wantDecided(t, "decisions", m, map[string]uint64{"fail_open": 1})
 }
 
 // TestHandle covers a caller without batching: Handle decides

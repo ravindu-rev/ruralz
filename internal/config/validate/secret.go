@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/provider"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
@@ -35,6 +36,13 @@ const (
 	// destUpstream is an auth.upstream-sigv4 sessionToken, sent only to
 	// the Upstreams its Policy signs for.
 	destUpstream
+	// destProvider is an AIProvider credentials.apiKey or
+	// credentials.sigv4.sessionToken, sent only to the origin of the
+	// provider's base URL.
+	destProvider
+	// destProviderTokenURL is an AIProvider credentials.oauth2 clientSecret
+	// or subjectToken, sent only to the origin of its tokenUrl.
+	destProviderTokenURL
 )
 
 // secretClass is what one x-ruralz-secret field holds and where it goes.
@@ -47,8 +55,6 @@ type secretClass struct {
 // "<kind>|<Policy type or empty>|<schema path>", as secretKey builds it.
 // Every x-ruralz-secret field of the hub schema has a row;
 // TestEverySecretFieldClassified fails when one is added without. An
-// AIProvider credentials.apiKey is local here: its baseUrl destination is
-// Planned (M3), with the kind, which no Node serves yet (RZ-CFG-040). An
 // auth.jwt-sign signingKey is local, as every signing key is, and opaque
 // to the resolver: the Filter parses it as a JWK or a PEM key fitting its
 // Policy's algorithm, at Build and on every rotation.
@@ -79,20 +85,26 @@ func classify(key string) (secretClass, bool) {
 	case "Policy|auth.upstream-oauth2|spec.config.clientSecret",
 		"Policy|auth.upstream-oauth2|spec.config.subjectToken":
 		return secretClass{kind: secret.KindOpaque, dest: destTokenURL}, true
+	case "AIProvider||spec.credentials.oauth2.clientSecret",
+		"AIProvider||spec.credentials.oauth2.subjectToken":
+		return secretClass{kind: secret.KindOpaque, dest: destProviderTokenURL}, true
 	case "Policy|auth.jwt-sign|spec.config.signingKey",
-		"Policy|auth.upstream-sigv4|spec.config.secretAccessKey":
+		"Policy|auth.upstream-sigv4|spec.config.secretAccessKey",
+		"AIProvider||spec.credentials.sigv4.secretAccessKey":
 		// A signing key signs on the Node and never leaves it.
 		return secretClass{kind: secret.KindOpaque, dest: destLocal}, true
 	case "Policy|auth.upstream-sigv4|spec.config.sessionToken":
 		return secretClass{kind: secret.KindOpaque, dest: destUpstream}, true
-	case "Policy|auth.upstream-oauth2|spec.config.serviceAccountKey":
+	case "Policy|auth.upstream-oauth2|spec.config.serviceAccountKey",
+		"AIProvider||spec.credentials.oauth2.serviceAccountKey":
 		// The key signs jwt-bearer assertions on the Node; the assertion,
 		// never the key, goes to the tokenUrl.
 		return secretClass{kind: secret.KindServiceAccountKey, dest: destLocal}, true
 	case "Consumer||spec.credentials.apiKeys[].secretRef":
 		return secretClass{kind: secret.KindAPIKey, dest: destLocal}, true
-	case "AIProvider||spec.credentials.apiKey":
-		return secretClass{kind: secret.KindOpaque, dest: destLocal}, true
+	case "AIProvider||spec.credentials.apiKey",
+		"AIProvider||spec.credentials.sigv4.sessionToken":
+		return secretClass{kind: secret.KindOpaque, dest: destProvider}, true
 	default:
 		return secretClass{kind: secret.KindOpaque, dest: destLocal}, false
 	}
@@ -155,12 +167,25 @@ func text(n *tree.Node, name string) string {
 }
 
 // destination returns the destination of a secret of class cls in the
-// unit's resource: hub.DestinationLocal, hub.DestinationStateStore, or the
-// origin of the Policy's tokenUrl ("https://host:port", egress.Origin).
+// unit's resource: hub.DestinationLocal, hub.DestinationStateStore, the
+// Upstreams its Policy signs for, or the origin ("https://host:port",
+// egress.Origin) of a tokenUrl or of a provider's base URL.
 func (u *unit) destination(cls secretClass) string {
 	switch cls.dest {
 	case destStateStore:
 		return hub.DestinationStateStore
+	case destProvider, destProviderTokenURL:
+		p, ok := hub.Object[v1alpha1.AIProvider](u.r)
+		switch {
+		case !ok || p == nil:
+			return ""
+		case cls.dest == destProvider:
+			return urlOrigin(provider.BaseURL(&p.Spec))
+		case p.Spec.Credentials != nil && p.Spec.Credentials.OAuth2 != nil && p.Spec.Credentials.OAuth2.TokenURL != nil:
+			return urlOrigin(*p.Spec.Credentials.OAuth2.TokenURL)
+		default:
+			return ""
+		}
 	case destTokenURL:
 		raw := ""
 		if cfg, ok := u.r.Config.(*v1alpha1.AuthUpstreamOAuth2Config); ok && cfg != nil && cfg.TokenURL != nil {
@@ -168,7 +193,7 @@ func (u *unit) destination(cls secretClass) string {
 		} else if n := u.f.node(specPath(diag.Field("config"), diag.Field("tokenUrl"))); n != nil {
 			raw = n.Text
 		}
-		return tokenOrigin(raw)
+		return urlOrigin(raw)
 	case destUpstream:
 		// The Upstreams whose spec.policies attach the Policy, together
 		// one destination: the same token anywhere else must name the
@@ -183,11 +208,11 @@ func (u *unit) destination(cls secretClass) string {
 	}
 }
 
-// tokenOrigin returns the origin of a tokenUrl in the form the Node binds
-// a secret to (egress.Origin); a tokenUrl without a host, which the
-// auth.upstream-oauth2 check reports as RZ-CFG-037, is its own text, so it
-// still differs from every other destination.
-func tokenOrigin(raw string) string {
+// urlOrigin returns the origin of a tokenUrl or a baseUrl in the form the
+// Node binds a secret to (egress.Origin); one without a host, which is
+// RZ-CFG-037 or RZ-CFG-058, is its own text, so it still differs from every
+// other destination.
+func urlOrigin(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return raw

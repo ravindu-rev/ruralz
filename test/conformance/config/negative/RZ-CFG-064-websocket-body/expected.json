@@ -1,0 +1,21 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 28,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "updates"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "validate"
+      }
+    ],
+    "message": "Policy \"validate\" (validation.json-schema) needs onRequestBody, which a session with websocket Upstream \"updates\" never has: its messages are chunks"
+  }
+]

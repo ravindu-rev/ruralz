@@ -173,7 +173,7 @@ func TestYieldNilNowAndResult(t *testing.T) {
 	}
 	for i, in := range bundles {
 		for _, workers := range []int{1, 4} {
-			plain := mustNew(t, nil, Options{Body: bodyOracle{}})
+			plain := mustNew(t, nil, oracles())
 			s, ks, err := plain.run(t.Context(), in.b, in.files, workers)
 			if err != nil {
 				t.Fatal(err)
@@ -182,7 +182,9 @@ func TestYieldNilNowAndResult(t *testing.T) {
 				t.Errorf("bundle %d workers %d: %d yields without a clock", i, workers, y)
 			}
 			clock := &stepClock{step: time.Microsecond}
-			yielding := mustNew(t, nil, Options{Body: bodyOracle{}, Now: clock.now, YieldAfter: time.Microsecond})
+			o := oracles()
+			o.Now, o.YieldAfter = clock.now, time.Microsecond
+			yielding := mustNew(t, nil, o)
 			s2, ks2, err := yielding.run(t.Context(), in.b, in.files, workers)
 			if err != nil {
 				t.Fatal(err)
@@ -416,7 +418,61 @@ func TestWorkCharged(t *testing.T) {
 		{"route: every valid Route entry", siteKept, false, func(n int) *hub.Bundle { return sh.quotaRoute(n, nil) }, nil, exact(func(n int) int { return n })},
 		{"route: every removed Gateway entry", siteRemoved, false, func(n int) *hub.Bundle { return sh.gateway(n, excludeAll) }, nil, exact(func(n int) int { return n })},
 		{"route: every comparison sorting removals", siteRemovedSort, false, func(n int) *hub.Bundle { return sh.gateway(n, excludeAll) }, nil, heapSorting(func(n int) int { return n })},
-		{"route: every removal read, once per reason", siteRemovedList, false, func(n int) *hub.Bundle { return sh.gateway(n, excludeAll) }, nil, exact(func(n int) int { return 2 * n })},
+		{"route: every removal read, once per reason", siteRemovedList, false, func(n int) *hub.Bundle { return sh.gateway(n, excludeAll) }, nil, exact(func(n int) int { return 3 * n })},
+		{"route: every Gateway entry of a type that reads one protocol", siteOne, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			ps := sh.names("ai", n)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeAIGuardrail, nil)
+			}
+			b.gateway(ps...)
+			b.route("r", nil, nil, nil)
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
+		{"checkProtocol: every kept entry", siteFitKept, false, func(n int) *hub.Bundle { return sh.quotaRoute(n, nil) }, nil, exact(func(n int) int { return n })},
+		{"streamOf: every leg of spec.upstreams on a match.grpc Route", siteStreamLeg, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			us := sh.names("u", n)
+			for _, u := range us {
+				b.upstream(u)
+			}
+			b.upstream("step")
+			rt := b.route("r", nil, nil, us)
+			rt.Spec.Match.GRPC = &v1alpha1.GRPCMatch{Service: "shop.Orders"}
+			rt.Spec.Composition = &v1alpha1.Composition{Steps: []v1alpha1.CompositionStep{{Name: "s", Upstream: "step"}}}
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
+		{"checkInherited: every Gateway entry a stream cannot run", siteFitGateway, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			b.plugin("pl", v1alpha1.PhaseOnRequestBody)
+			ps := sh.names("pp", n)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypePlugin, nil, pluginOf("pl", v1alpha1.FilterClassCustom))
+			}
+			b.gateway(ps...)
+			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
+			b.route("r", nil, nil, []string{"ws"})
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
+		{"checkLegs: every entry of a grpc Upstream a stream cannot run", siteFitLeg, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			ps := sh.names("t", n)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
+			}
+			b.speaking(v1alpha1.UpstreamProtocolGRPC, "up", ps...)
+			b.route("r", nil, nil, []string{"up"}).Spec.Match.GRPC = &v1alpha1.GRPCMatch{Service: "shop.Orders"}
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
+		{"checkSessions: every entry of a websocket Upstream", siteSessionItem, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			hs := sh.names("h", n)
+			for _, h := range hs {
+				b.policy(h, v1alpha1.PolicyTypeHeaders, headersCfg(true, false))
+			}
+			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws", hs...)
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
 		{"legs: every leg built", siteLeg, false, func(n int) *hub.Bundle { return upstreams(n, false) }, nil, exact(func(n int) int { return n })},
 		{"client: every kept entry counted", siteKeptIn, false, func(n int) *hub.Bundle { return sh.quotaRoute(n, nil) }, nil, exact(func(n int) int { return n })},
 		{"client: every kept entry placed in class order", siteKeptOrder, false, func(n int) *hub.Bundle { return sh.quotaRoute(n, nil) }, nil, exact(func(n int) int { return n })},
@@ -472,6 +528,15 @@ func TestWorkCharged(t *testing.T) {
 			for i, u := range sh.names("u", n) {
 				rt.Spec.Composition.Steps = append(rt.Spec.Composition.Steps, v1alpha1.CompositionStep{Name: fmt.Sprintf("s%d", i), Upstream: u})
 			}
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
+		{"legs: every subgraph", siteLegSubgraph, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			g := &v1alpha1.RouteGraphQL{Supergraph: &v1alpha1.PinnedContent{File: "supergraph.graphql"}}
+			for i, u := range sh.names("u", n) {
+				g.Subgraphs = append(g.Subgraphs, v1alpha1.RouteSubgraph{Name: fmt.Sprintf("s%d", i), Upstream: u})
+			}
+			b.route("r", nil, nil, nil).Spec.GraphQL = g
 			return b.bundle()
 		}, nil, exact(func(n int) int { return n })},
 		{"legs: every name looked up and deduplicated", siteLegDedupe, false, func(n int) *hub.Bundle { return upstreams(n, false) }, nil, exact(func(n int) int { return n })},
@@ -591,7 +656,8 @@ func TestWorkChargedGatewayCache(t *testing.T) {
 // shared Phase, the merge of a built onRequestBody, removals sorted and
 // listed, legs sorted, a removal-only Phase memoized by one Route and found
 // by another (its key hashed, its removals recorded, then compared;
-// TestMemoKeyFixedSize), kept findings sorted, and an Upstream leg filled.
+// TestMemoKeyFixedSize), Policies checked against a session, kept findings
+// sorted, and an Upstream leg filled.
 func TestNoBulkCharges(t *testing.T) {
 	const n = 4 * yieldCheck
 	var sh shapes
@@ -642,6 +708,14 @@ func TestNoBulkCharges(t *testing.T) {
 				b.route("r1", nil, gw, nil)
 				b.route("r2", nil, gw, nil)
 			})
+		}},
+		{"Policies no session can run", func() *hub.Bundle {
+			b := newBuilder()
+			ps := plugins(b, n)
+			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
+			b.gateway(ps[:n/2]...)
+			b.route("r", ps[n/2:], nil, []string{"ws"})
+			return b.bundle()
 		}},
 		{"kept findings sorted", func() *hub.Bundle {
 			b := newBuilder()

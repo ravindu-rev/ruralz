@@ -264,7 +264,7 @@ Merging dominates CPU, 90 of 280 µs (target) [H]; the flood floor sets memory. 
 
 ### Example 2: AI with 500 concurrent streams (target)
 
-An assistant streams completions over SSE and TLS from one `ai` Upstream, 500 streams (target), with `auth.jwt` and an `ai.token-budget` Policy, which subscribes `onChunk`. Its `AIModel` has one candidate, not a `gemini` one, and `limits.maxAttempts: 1`, so attempts = 1. Planned (M3).
+An assistant streams completions over SSE and TLS from one `ai` Upstream, 500 streams (target), with `auth.jwt` and an `ai.token-budget` Policy, which subscribes `onChunk`. Its `AIModel` has one candidate, not a `gemini` one, and `limits.maxAttempts: 1`, so attempts = 1. Planned (M3: AI gateway).
 
 | Input | Value |
 |---|---|
@@ -306,7 +306,7 @@ The Token Budget binds, not CPU: each Consumer's Quota MUST cover its concurrent
 
 ### Example 3: 200k WebSocket connections (target)
 
-A notification service holds 200,000 (target) WebSocket sessions over TLS, with `auth.jwt` and a `ratelimit` on the upgrade and no `onChunk` Policy, so no stream share. Planned (M3).
+A notification service holds 200,000 (target) WebSocket sessions over TLS, with `auth.jwt` and a `ratelimit` on the upgrade and no `onChunk` Policy, so no stream share. Planned (M3: WebSocket and SSE).
 
 | Input | Value |
 |---|---|
@@ -440,7 +440,7 @@ Sizing rules:
 - A hot key cannot be split and hash tags gather a Consumer's keys, so λ_key and λ_slot are checked apart ([Hot key](#headroom-and-failure-capacity)).
 - Memory stays under 70% of `maxmemory` (target) with `noeviction` wherever limit, Quota or Token Budget keys live. `maxclients` MUST exceed 10 × N_serving above 900 Nodes and SHOULD exceed 10 × N_max (target).
 - Two of three zones reach a zonal primary at a 2 ms p99 (hypothesis); `stateStoreTimeout` stays at 5 to 10 ms (target).
-- Persistence SHOULD be on where Quota or Token Budget windows exceed one day (OQ-scalability-and-distributed-state-13); cache entries never share a deployment with Token Budget keys: beside them, `cache` and, Planned (M3), `ai.semantic-cache` run only on a `stateStore.cache` deployment ([Distributed caches](../architecture/11-scalability-and-distributed-state.md#distributed-caches)).
+- Persistence SHOULD be on where Quota or Token Budget windows exceed one day (OQ-scalability-and-distributed-state-13); cache entries never share a deployment with Token Budget keys: beside them, `cache` and, Planned (M3: AI gateway), `ai.semantic-cache` run only on a `stateStore.cache` deployment ([Distributed caches](../architecture/11-scalability-and-distributed-state.md#distributed-caches)).
 - A layout change adds no calls (pack 8.7). Only Quota counters on the switch-boundary path may admit up to twice the Consumer quota for one window per Node lacking the signal (hypothesis); GCRA and Token Budget counters admit nothing extra ([Layout changes](../engineering/04-release-versioning-and-compatibility.md#state-store-layout-changes)).
 - Limits are exact only inside one Cell ([bounds](../architecture/11-scalability-and-distributed-state.md#consistency-and-accuracy-bounds)), so a Consumer reaching C_cells Cells gets up to C_cells × each limit (target), so a split pins each Consumer to one Cell by hostname or tenant, or divides limits with one Environment per Cell ([Divided](../architecture/11-scalability-and-distributed-state.md#regional-versus-global-quotas)).
 

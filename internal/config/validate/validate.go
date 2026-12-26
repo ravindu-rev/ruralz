@@ -49,6 +49,9 @@ const (
 	// CodeDestination is RZ-CFG-041: one secretRef used with two
 	// destinations (secret-to-destination binding).
 	CodeDestination = "RZ-CFG-041"
+	// CodeSupergraph is RZ-CFG-062: a graphql.supergraph that is missing
+	// or whose subgraphs are not mapped to graphql Upstreams.
+	CodeSupergraph = "RZ-CFG-062"
 )
 
 // DefaultMaxDiagnostics is the cap of one run when Options.MaxDiagnostics
@@ -110,6 +113,8 @@ type schemaDefaults struct {
 	adminPort   int64
 	maxSteps    int64
 	maxResponse int64
+	maxBuffered int64
+	maxChunk    int64
 }
 
 // Validator runs stage H. It is immutable after New and safe for

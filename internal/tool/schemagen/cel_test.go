@@ -19,6 +19,7 @@ const (
 	KindCELGood         Kind = "CELGood"
 	KindCELMinLength    Kind = "CELMinLength"
 	KindCELEmptyDefault Kind = "CELEmptyDefault"
+	KindCELMapOfLists   Kind = "CELMapOfLists"
 )
 
 // CELGood holds CEL fields.
@@ -27,7 +28,8 @@ type CELGood struct {
 	Spec     CELGoodSpec `json:"spec"`
 }
 
-// CELGoodSpec has an optional and a defaulted CEL field.
+// CELGoodSpec has an optional and a defaulted CEL field, and a map of
+// expressions.
 type CELGoodSpec struct {
 	// When gates the resource.
 	// +ruralz:cel=request:bool
@@ -36,6 +38,22 @@ type CELGoodSpec struct {
 	// +ruralz:default="1"
 	// +ruralz:cel=request:int
 	Cost *string `json:"cost,omitempty"`
+	// Variables holds an expression per name.
+	// +ruralz:cel=request:dyn
+	Variables map[string]string `json:"variables,omitempty"`
+}
+
+// CELMapOfLists puts the cel marker on a map whose values are no strings.
+type CELMapOfLists struct {
+	Metadata Meta              `json:"metadata"`
+	Spec     CELMapOfListsSpec `json:"spec"`
+}
+
+// CELMapOfListsSpec has a CEL map without string values.
+type CELMapOfListsSpec struct {
+	// Variables holds lists.
+	// +ruralz:cel=request:dyn
+	Variables map[string][]string `json:"variables,omitempty"`
 }
 
 // CELMinLength restates the minLength of a CEL field.
@@ -79,12 +97,15 @@ func celSources(t *testing.T) sourceInfo {
 // TestCELMarkerEmitsMinLength checks the cel marker: beside x-ruralz-cel
 // it emits minLength 1, in both views and with or without a default, so
 // an empty expression fails stage F (docs/architecture/02-configuration-model.md
-// "Allowed places").
+// "Allowed places"). On a map both stand on the values, each of which is an
+// expression, and not on the map.
 func TestCELMarkerEmitsMinLength(t *testing.T) {
 	info := celSources(t)
 	want := map[string]string{
 		"when": `{"description":"When gates the resource.","minLength":1,"type":"string","x-ruralz-cel":{"result":"bool","variables":["request"]}}`,
 		"cost": `{"default":"1","description":"Cost has a default.","minLength":1,"type":"string","x-ruralz-cel":{"result":"int","variables":["request"]}}`,
+		"variables": `{"additionalProperties":{"minLength":1,"type":"string","x-ruralz-cel":{"result":"dyn","variables":["request"]}},` +
+			`"description":"Variables holds an expression per name.","type":"object"}`,
 	}
 	for _, v := range []view{authoring, rendered} {
 		out, err := generate(input{source: info, resources: []reflect.Type{reflect.TypeFor[CELGood]()}}, v)
@@ -105,8 +126,8 @@ func TestCELMarkerEmitsMinLength(t *testing.T) {
 }
 
 // TestCELMarkerRefusals checks what the cel marker refuses: a minLength
-// marker of its own, which would restate or weaken the rule, and a default
-// that is the empty expression.
+// marker of its own, which would restate or weaken the rule, a default
+// that is the empty expression, and a map whose values are no strings.
 func TestCELMarkerRefusals(t *testing.T) {
 	info := celSources(t)
 	for _, c := range []struct {
@@ -115,6 +136,7 @@ func TestCELMarkerRefusals(t *testing.T) {
 	}{
 		{reflect.TypeFor[CELMinLength](), "a +ruralz:cel field takes no +ruralz:minLength"},
 		{reflect.TypeFor[CELEmptyDefault](), "shorter than minLength 1"},
+		{reflect.TypeFor[CELMapOfLists](), "+ruralz:cel on a map needs string values"},
 	} {
 		_, err := generate(input{source: info, resources: []reflect.Type{c.typ}}, rendered)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

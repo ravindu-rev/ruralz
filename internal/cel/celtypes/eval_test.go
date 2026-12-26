@@ -118,6 +118,7 @@ func TestOutputTypes(t *testing.T) {
 		`ai.estimatedInputTokens`:  "int",
 		`ai.maxOutputTokens`:       "int",
 		`ai.stream`:                "bool",
+		`region`:                   "string",
 		`consumer == null`:         "bool",
 		`response.status >= 400 || duration > duration("1s")`: "bool",
 	}
@@ -179,6 +180,8 @@ func TestEveryField(t *testing.T) {
 		{name: "ai.estimatedInputTokens", src: `ai.estimatedInputTokens`, want: 1200},
 		{name: "ai.maxOutputTokens", src: `ai.maxOutputTokens`, want: 256},
 		{name: "ai.stream", src: `ai.stream`, want: true},
+		{name: "region", src: `region`, want: "eu-central-1"},
+		{name: "region unset", vars: func() *expr.Vars { return &expr.Vars{} }, src: `region`, want: ""},
 		{name: "type(request)", src: `type(request) == ruralz.Request`, want: true},
 		{name: "type(steps.order)", src: `type(steps.order) == ruralz.Step`, want: true},
 		{name: "type(response) differs", src: `type(response) == ruralz.Request`, want: false},

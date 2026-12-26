@@ -42,9 +42,13 @@ type PlaceID string
 // per entry target: string for targets header, query and path, any value
 // for target body. The place states the union, dyn, and each occurrence's
 // site names its target's result (Site.Result).
+//
+// PlaceOperationVariables covers every value of a map, which its ID writes
+// "{}" as it writes a list element "[]".
 const (
 	PlaceRouteMatchWhen         PlaceID = "Route.spec.match.when"
 	PlaceRedirectLocation       PlaceID = "Route.spec.redirect.locationExpression"
+	PlaceOperationVariables     PlaceID = "Route.spec.graphql.operation.variables{}" // validation only until M3
 	PlacePolicyWhen             PlaceID = "Policy.spec.when"
 	PlaceStepPathExpression     PlaceID = "Route.spec.composition.steps[].pathExpression"
 	PlaceStepWhen               PlaceID = "Route.spec.composition.steps[].when" //nolint:gosec // G101: a CEL place name, not a credential.
@@ -67,6 +71,7 @@ const (
 	PlaceFailureWhen            PlaceID = "Upstream.spec.circuitBreaker.failureWhen"
 	PlaceAccessLogWhen          PlaceID = "Gateway.spec.telemetry.accessLog.when"
 	PlaceSemanticCacheKey       PlaceID = "ai.semantic-cache config.key"   // validation only until M3
+	PlaceTokenBudgetKey         PlaceID = "ai.token-budget config.key"     // validation only until M3
 	PlaceCandidateWhen          PlaceID = "AIModel.spec.candidates[].when" // validation only until M3
 	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key"    // validation only until M4
 	// PlaceValidationRule is the rule of an x-ruralz-validations entry in a
@@ -103,8 +108,9 @@ const (
 	VarAttempt
 	VarSteps
 	VarDuration
-	VarAI   // declared for validation; evaluated from M3
-	VarSelf // the value an x-ruralz-validations rule validates
+	VarAI     // declared for validation; evaluated from M3
+	VarRegion // declared for validation; evaluated from M3
+	VarSelf   // the value an x-ruralz-validations rule validates
 )
 
 // VarsBase is request, source, route, consumer, auth and now.
@@ -115,7 +121,7 @@ const VarsBase = VarRequest | VarSource | VarRoute | VarConsumer | VarAuth | Var
 func (v Var) Names() []string {
 	names := [...]string{
 		"request", "source", "route", "consumer", "auth", "now", "response",
-		"error", "upstream", "attempt", "steps", "duration", "ai", "self",
+		"error", "upstream", "attempt", "steps", "duration", "ai", "region", "self",
 	}
 	var out []string
 	for i, n := range names {
@@ -150,6 +156,9 @@ const (
 	// RuleValidationFails: the value the rule validates is refused, as
 	// when the rule yields false (RZ-CFG-021 for a Plugin configSchema).
 	RuleValidationFails
+	// RuleOperationFails: the operation is not sent and the request gets
+	// 502 RZ-RT-015.
+	RuleOperationFails
 )
 
 // Place describes one CEL place.
@@ -172,7 +181,8 @@ func Places() []Place {
 	out := []Place{
 		{PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow, RuleInternalError, "M1"},
 		{PlaceRedirectLocation, ResultString, base, RuleRedirectFails, "M2"},
-		{PlacePolicyWhen, ResultBool, base | VarResponse, RulePolicyWhen, "M1"},
+		{PlaceOperationVariables, ResultDyn, base, RuleOperationFails, "M3"},
+		{PlacePolicyWhen, ResultBool, base | VarResponse | VarAI, RulePolicyWhen, "M1"},
 		{PlaceStepPathExpression, ResultString, base | VarSteps, RuleStepFails, "M1"},
 		{PlaceStepWhen, ResultBool, base | VarSteps, RuleStepFails, "M1"},
 		{PlaceAuthzCELRule, ResultBool, base, RuleAuthzUndecided, "M1"},
@@ -194,7 +204,8 @@ func Places() []Place {
 		{PlaceFailureWhen, ResultBool, VarRequest | VarResponse | VarError | VarUpstream, RuleCountFailure, "M1"},
 		{PlaceAccessLogWhen, ResultBool, base | VarResponse | VarUpstream | VarDuration, RuleWriteEntry, "M1"},
 		{PlaceSemanticCacheKey, ResultString, base | VarAI, RuleCacheBypass, "M3"},
-		{PlaceCandidateWhen, ResultBool, base | VarAI, RuleSkipCandidate, "M3"},
+		{PlaceTokenBudgetKey, ResultString, base | VarAI, RuleFailureMode, "M3"},
+		{PlaceCandidateWhen, ResultBool, base | VarAI | VarRegion, RuleSkipCandidate, "M3"},
 		{PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
 		{PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
@@ -229,6 +240,10 @@ type Site struct {
 	// GatesBody is true when the Policy gates the request body at this
 	// attachment, so Policy.spec.when may select request.body.
 	GatesBody bool
+	// AI is true for a Policy field whose Route has one ai Upstream as the
+	// one entry of its upstreams, where the field is evaluated once the
+	// Node has decoded the request: it may read ai.
+	AI bool
 	// Mode is the composition mode (composition places).
 	Mode v1alpha1.CompositionMode
 	// EarlierSteps are the names of earlier steps in list order.
@@ -272,6 +287,17 @@ type Issue struct {
 	Message string
 	// Hint is optional.
 	Hint string
+	// Declared, when not 0, says that Hint is DeclaredHint of these
+	// variables: the ones the site declares, of an issue about one it does
+	// not. A caller that finds one issue at several sites lists those that
+	// all of them declare.
+	Declared Var
+}
+
+// DeclaredHint is the hint of an issue about a variable a site of place does
+// not declare: the variables vars that it does.
+func DeclaredHint(place PlaceID, vars Var) string {
+	return string(place) + " has " + strings.Join(vars.Names(), ", ")
 }
 
 // CostRange is a static cost estimate at nominal sizes.
@@ -833,6 +859,8 @@ type Vars struct {
 	Attempt  int
 	Steps    *Steps
 	AI       *AI
+	// Region is the Node's Region, its RURALZ_REGION; empty when unset.
+	Region string
 	// Now is the request start time, UTC.
 	Now time.Time
 	// Duration is the total request time (onLog and accessLog.when).

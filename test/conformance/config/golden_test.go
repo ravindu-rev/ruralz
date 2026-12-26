@@ -208,12 +208,7 @@ func entryOutputs(t *testing.T, s *suite, e *corpus.Entry, n int) map[string][]b
 // the rendered Bundle and every Route's effective Filter Chain table.
 func renderOutputs(t *testing.T, s *suite, res *pipeline.Result, r string, out map[string][]byte) {
 	t.Helper()
-	o, err := outcomeOf(res.Diagnostics, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	out[outDiagnostics+"/"+r+".txt"] = o.text
-	out[outDiagnostics+"/"+r+".json"] = o.json
+	addDiagnostics(t, res, r, out)
 	if res.Validated == nil {
 		return
 	}
@@ -239,6 +234,18 @@ func renderOutputs(t *testing.T, s *suite, res *pipeline.Result, r string, out m
 			out[outEffective+"/"+r+"/"+route+ext] = b.Bytes()
 		}
 	}
+}
+
+// addDiagnostics adds the diagnostics of res to out in both forms, as
+// diagnostics/<name>.txt and .json.
+func addDiagnostics(t *testing.T, res *pipeline.Result, name string, out map[string][]byte) {
+	t.Helper()
+	o, err := outcomeOf(res.Diagnostics, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out[outDiagnostics+"/"+name+".txt"] = o.text
+	out[outDiagnostics+"/"+name+".json"] = o.json
 }
 
 // routeNames returns the Route names of a run that reached its digest, in
@@ -279,7 +286,9 @@ func addDiff(t *testing.T, s *suite, from *pipeline.Result, fromR string, to *pi
 }
 
 // diffOutputs returns the files of level n of a diff entry: per render,
-// both sides' digests and the diff from from/ to to/ rendered for it.
+// both sides' digests and the diff from from/ to to/ rendered for it. A
+// side whose render level n refuses has its diagnostics instead,
+// diagnostics/<side>/<render>, and that render has no diff.
 func diffOutputs(t *testing.T, s *suite, e *corpus.Entry, n int) map[string][]byte {
 	dir, envFile := entryDir(s, e)
 	out := map[string][]byte{}
@@ -289,16 +298,21 @@ func diffOutputs(t *testing.T, s *suite, e *corpus.Entry, n int) map[string][]by
 		for _, side := range []string{corpus.FromDir, corpus.ToDir} {
 			bundle := filepath.Join(dir, side)
 			res := result(t, s.cli, renderRun(bundle, envFile, r))
-			if res.Validated == nil {
-				t.Fatalf("%s/ rendered for %s has no Revision:\n%s", side, r, texts(res.Diagnostics))
+			digest := ""
+			if res.Validated != nil {
+				digest = res.Validated.Revision.Digest.String()
+				exp.Digests[side+"/"+r] = digest
+				sides[side] = res
+			} else {
+				addDiagnostics(t, res, side+"/"+r, out)
 			}
-			o := s.agreeAll(t, renderRun(bundle, envFile, r))
-			if exp.Digests[side+"/"+r] = res.Validated.Revision.Digest.String(); o.digest != exp.Digests[side+"/"+r] {
-				t.Errorf("ruralz renders %s/ for %s to digest %q, its pipeline to %q", side, r, o.digest, exp.Digests[side+"/"+r])
+			if o := s.agreeAll(t, renderRun(bundle, envFile, r)); o.digest != digest {
+				t.Errorf("ruralz renders %s/ for %s to digest %q, its pipeline to %q", side, r, o.digest, digest)
 			}
-			sides[side] = res
 		}
-		addDiff(t, s, sides[corpus.FromDir], r, sides[corpus.ToDir], r, toLocation(goldenName(e)), out)
+		if from, to := sides[corpus.FromDir], sides[corpus.ToDir]; from != nil && to != nil {
+			addDiff(t, s, from, r, to, r, toLocation(goldenName(e)), out)
+		}
 	}
 	data, err := marshalExpected(exp)
 	if err != nil {

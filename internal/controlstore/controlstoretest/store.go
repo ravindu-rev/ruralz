@@ -18,8 +18,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 )
 
-// StoreVersion returns the Control Store version the store runs at.
-func StoreVersion() controlstore.Version { return controlstore.Version{Major: 0, Minor: 2} }
+// StoreVersion returns the Control Store version the store runs at: that of
+// the release this tree becomes, whose schema levels a build renders at.
+func StoreVersion() controlstore.Version { return controlstore.Version{Major: 0, Minor: 3} }
 
 // Store is the in-memory store.
 type Store struct {

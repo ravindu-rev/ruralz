@@ -72,6 +72,7 @@ github.com/ravindu-rev/ruralz
 │   ├── cli/                     root, command, completion, adminclient, openapi, export, audit; one package per noun
 │   ├── config/                  diag, tree, hub, revision, stages loader to canonical, pipeline
 │   ├── expr/, cel/              CEL contracts (stdlib only) and the cel-go implementation
+│   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage, prices, providers
 │   ├── filter/                  Filter SPI; built-in Filters, one package per Policy type; builtin
 │   ├── pluginhost/              wazero host, Host Functions, Capability gate, harness
 │   ├── kube/                    Kubernetes API client: EndpointSlices, CRD objects, Secrets, token issuers
@@ -83,6 +84,7 @@ github.com/ravindu-rev/ruralz
 │   ├── clock/, phase/, problem/ leaf contracts: clock, Phases and Filter classes, RFC 9457 writer
 │   ├── errcode/                 RZ-<AREA>-<NNN> registry
 │   ├── buildinfo/               version, commit and flavor set by -ldflags -X
+│   ├── milestone/               which milestones and tracks of the roadmap this build serves
 │   ├── console/                 Ruralz Console's handler and embedded build; dist/ holds a committed placeholder
 │   ├── gen/proto/               generated protobuf Go code (committed)
 │   ├── testkit/                 test support: binaries, processes, PKI, Kubernetes API, fault proxy, mocks,
@@ -191,8 +193,9 @@ L2    config/{schemaidx,registry,profile}    identity    filter/auth    filter/a
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
       signed    controlstore
-L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{diag,revision}    telemetry/catalog
-      ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref
+L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
+      telemetry/catalog    ai{,/price,/provider}
+      ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
       serviceaccount    pkg/config/v1alpha1    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
@@ -220,7 +223,7 @@ Wiring injects what an import would climb for: the admin server's `/metrics`, `/
 | `internal/config/...`, `internal/expr` and `internal/cel` never import `internal/gateway`, `internal/filter`, `internal/statestore` or `internal/cli` | Every binary runs one configuration pipeline; Policy checks are injected | depguard `config` |
 | `internal/filter/...`, `internal/identity` and `internal/statestore/...` never import `internal/gateway` or `internal/cli` | The gateway implements their contracts | depguard `filter` |
 | Only `ruralzd` imports `internal/secret/resolver` | Only Nodes resolve secret values | depguard `secretresolver` |
-| Leaf contracts (`phase`, `expr`, `clock`, `problem`, `adminapi`, `telemetry/{catalog,emit}`, `config/{diag,revision}`) import only the standard library, `pkg/config/v1alpha1`, `phase`, `errcode` and `telemetry/catalog` | Every layer builds on them | depguard `contracts` (strict) |
+| Leaf contracts (`phase`, `expr`, `clock`, `problem`, `adminapi`, `milestone`, `telemetry/{catalog,emit}`, `config/{diag,revision}`) import only the standard library, `pkg/config/v1alpha1`, `phase`, `errcode` and `telemetry/catalog` | Every layer builds on them | depguard `contracts` (strict) |
 | Production code never imports test support (`internal/testkit`, `*test` packages) or `internal/tool` | Nothing test-only ships | depguard `testsupport` and `tools`; depgate |
 | Every third-party import is on the admitted list, which mirrors the catalog rows | Admission ([tech stack](01-tech-stack-and-libraries.md#admission)) | depguard `admitted` (strict) |
 | `pkg/...` imports only the standard library and other `pkg/...` packages | No third-party or internal type leaks into public API (S7) | depguard; exported-API check in repocheck |
@@ -248,7 +251,7 @@ Build tools stay out of `go.mod`. Go 1.24 added `tool` directives that put execu
 | License header | Every hand-written Go, Rust, proto and TypeScript file starts with `Copyright <creation year> <copyright holder>` (Revington for Revington's work) and `SPDX-License-Identifier: Apache-2.0` ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)); a proto file carries the two lines as the trailing comment of its `syntax` statement, which `protoc-gen-go` and `protoc-gen-connect-go` do not copy, so its generated Go files start with their `Code generated` line ([buf rules](#buf-rules)) |
 | Generated files | First line `// Code generated by <tool>. DO NOT EDIT.`; no license header; excluded from lint; regenerated by `make generate`; the unit tests fail on a stale JSON Schema, served-feature table, alert rule, dashboard or `console/src/api/schema.gen.ts`, and on a Helm chart whose copy of `deploy/grafana/` differs from it, and `make lint` on stale protobuf code |
 | Line endings | `.gitattributes` pins LF on every OS |
-| Build constraints | Platform, Go version and `goexperiment` constraints, plus the test-only tag `integration` (the integration tests) on `_test.go` files, and the test-only build tag `ruralz_testclock`, which `internal/testkit/binaries` sets for the controllable-clock builds of `ruralzd` and `ruralz-control`, on the pair of `internal/clock` files that pick the process clock ([Hermetic rule scope](03-testing-and-quality-strategy.md#hermetic-rule-scope)). No feature tags (P1) |
+| Build constraints | Platform, Go version and `goexperiment` constraints, plus the test-only tag `integration` (the integration tests) on `_test.go` files, and two test-only build tags that `internal/testkit/binaries` sets, each on one pair of files: `ruralz_testclock`, for the controllable-clock builds of `ruralzd` and `ruralz-control`, on the `internal/clock` files that pick the process clock ([Hermetic rule scope](03-testing-and-quality-strategy.md#hermetic-rule-scope)), and `ruralz_preview`, for the builds that serve the whole milestone in progress, on the `internal/milestone` files that hold that constant ([Preview builds](03-testing-and-quality-strategy.md#preview-builds)). Release tooling refuses a binary built with either. No feature tags (P1) |
 | Context | First parameter of any function that blocks or calls the network or the State Store; never stored in a struct |
 | Ended requests | A client that has read an answer checks the request's context: one that has ended fails the call with its cause, whatever came. A server that sees its client leave may still answer with an empty 200 or end a body as if it were whole, and `net/http` returns that when it races the end of the request. Only a reader that refuses an empty or cut answer anyway, such as a JSON decoder, needs no check. Tests use a transport that answers only once the request has ended |
 | Goroutines | Each has an owner that cancels and waits for it; every channel, queue and pool is bounded (System overview) |
@@ -332,7 +335,7 @@ formatters:
 | `github.com/aws` outside `internal/filter/auth/upstreamsigv4` and `internal/control/signer/awskms`; `cloud.google.com/go/kms` and `google.golang.org/api` outside `internal/control/signer/gcpkms`; `github.com/Azure/azure-sdk-for-go` outside `internal/control/signer/azurekeyvault` | Those packages | Each SDK links into one binary through one package: the SigV4 signer into `ruralzd`, the external signers into `ruralz-control` |
 | `github.com/wundergraph` and `github.com/coder/websocket` outside `test/study/graphql`; `github.com/99designs/gqlgen`, `github.com/movio/bramble` and `github.com/graphql-go/graphql` anywhere | The GraphQL study | Until Ruralz's `internal/` GraphQL interface exists ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) |
 | `github.com/go-git` outside `internal/control/gitops` and `internal/testkit/gitserver`; `github.com/ProtonMail/go-crypto` outside `internal/control/gitsig`; `golang.org/x/crypto` outside `internal/testkit/gitserver` and the tests of `internal/control/gitsig` | Those packages | S7 wrapping of Ruralz Control's Git source, its commit signature checks and the tests' Git server; no Ruralz package of a binary imports `golang.org/x/crypto` itself (G3) |
-| `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)); `cmd/ruralz` links no connect ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)); gRPC ingress, Planned (M3), confines it to its own packages too |
+| `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)); `cmd/ruralz` links no connect ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)); gRPC ingress, Planned (M3: gRPC and GraphQL), confines it to its own packages too |
 | `golang.org/x/sys` outside `internal/gateway/reuseport`, `internal/gateway/handover`, `internal/testkit/proc`; `golang.org/x/net` outside `test/conformance/protocol` | Standard library | Socket steering, peer credentials, test namespaces; the HTTP/2 `Framer` in tests |
 | `k8s.io/` outside `internal/kube` and `test/integration/chart` | `internal/kube` | S7 wrapping; the Helm chart's suite decodes what it renders into the Kubernetes API types |
 | `github.com/testcontainers` outside tests and the launchers `internal/statestore/statestoretest/redisserver` and `internal/testkit/ociregistry` | Those launchers | Test tooling, never linked |
@@ -473,7 +476,7 @@ Doc comments become `description`. Marker lines start with `+ruralz:`, are strip
 | `+ruralz:required` | `required` in the parent object | On `PolicyRef.Name` |
 | `+ruralz:ref=<Kind>` | `x-ruralz-ref` | `+ruralz:ref=Policy` |
 | `+ruralz:secret` | `x-ruralz-secret` | On a `SecretValue` field |
-| `+ruralz:cel=<variables>:<result type>` | `x-ruralz-cel` and `minLength: 1`, so a CEL field never holds an empty expression | On a `when` field |
+| `+ruralz:cel=<variables>:<result type>` | `x-ruralz-cel` and `minLength: 1`, so a CEL field never holds an empty expression; on a map of expressions both stand in its `additionalProperties` | On a `when` field |
 | `+ruralz:list=<map, orderedMap, set or atomic>[,key=<field>]` | `x-ruralz-list` | `+ruralz:list=orderedMap,key=name` |
 | `+ruralz:impact=<class>` | `x-ruralz-impact` | `+ruralz:impact=security` |
 | `+ruralz:since=<level>` | `x-ruralz-since` | `+ruralz:since=2` |
@@ -485,13 +488,13 @@ Doc comments become `description`. Marker lines start with `+ruralz:`, are strip
 | `+ruralz:minProperties=<n>` | `minProperties` on a type or a map-typed field | On `RouteMatch` |
 | `+ruralz:exactlyOneOf=`, `atMostOneOf=`, `atLeastOneOf=<fields>` | `oneOf`, `not` or `anyOf` over `required` of each field, on a type | `+ruralz:exactlyOneOf=exact,prefix,template,regex` |
 | `+ruralz:requiredIf=<field>,<member>=<value>` | `if` (member `const` value, `required`) and `then` (`required` field), on a type; the value must belong to the member's enum, or be `true` or `false` for a bool member, whose `const` is then the boolean | `+ruralz:requiredIf=url,driver=redis` on `StateStore`; `+ruralz:requiredIf=group,collection=true` on `CompositionStep` |
-| `+ruralz:planned=<milestone>`, or `<milestone>:<track>` for an item of one track | No schema keyword: an entry of the served-feature table, on a kind's spec type, a field or an enum `const` ([Release milestone and tracks](#release-milestone-and-tracks)) | `+ruralz:planned=M3` on a listener's `HTTP3` |
+| `+ruralz:planned=<milestone>`, or `<milestone>:<track>` for an item of one track | No schema keyword: an entry of the served-feature table, on a kind's spec type, a field or an enum `const` ([Release milestone and tracks](#release-milestone-and-tracks)) | `+ruralz:planned=M3:http3` on a listener's `HTTP3` |
 
 Markers on a type declaration apply to its definition; markers on a field apply to its property. A `+ruralz:planned` milestone later than the one the release serves marks a kind, field or enum value the release does not serve. schemagen writes one row of the served-feature table per kind, and per field or enum value at each schema path where a resource of a kind can hold it (`spec.listeners[].http3`, with the Policy type for a field of a Policy `config`). The Node's serve check walks every resource of a Revision with the hub schema and refuses each occurrence present with a value other than its schema default with RZ-CFG-040 ([Error codes](../architecture/02-configuration-model.md#error-codes)), so a default that stage G materializes never refuses a Revision; an unserved kind is one finding at the resource's `kind`, and nothing inside an unserved field is reported again. Policy types take their milestones from the Policy type registry instead. schemagen rejects an unknown marker, a list field without `+ruralz:list`, a `SecretValue` or `SecretRef` field without `+ruralz:secret`, an optional bool or number that is not a pointer, an optional field without `omitempty`, a `+ruralz:secret` field without a `+ruralz:impact` that includes `security`, a `+ruralz:default` value that fails its field's own `pattern`, `minLength`, `maxLength`, `minimum` or `maximum`, a `+ruralz:minLength` on a `+ruralz:cel` field, a `+ruralz:default` on a `+ruralz:required` field, a second `+ruralz:impact` marker on one field, or impact classes not listed once each in ascending byte order, and a `+ruralz:planned` value that is not a milestone after the release's own, up to `M5`, on a struct type other than a kind's spec type, or on a `Kind` or `PolicyType` constant; a constant takes no other marker.
 
 ### Release milestone and tracks
 
-`ReleaseMilestone`, a constant of `internal/config/registry` (`M2` in this release), names the newest milestone the release serves. M3 exits per track ([M3 exit criteria](../roadmap/01-roadmap-and-milestones.md#m3-exit-criteria)), so a release can serve some M3 items while others stay Planned. A list beside `ReleaseMilestone` therefore holds the slugs of the exited tracks:
+`internal/milestone` decides what a release serves. Its constant `Release` (2 in this release) is the newest milestone the release serves, all of it. M3 exits per track ([M3 exit criteria](../roadmap/01-roadmap-and-milestones.md#m3-exit-criteria)), so a release can serve some M3 items while others stay Planned. A list beside `Release`, empty in this release, therefore holds the slugs of the exited tracks:
 
 | Track | Slug | Marker | Document tag |
 |---|---|---|---|
@@ -500,13 +503,12 @@ Markers on a type declaration apply to its definition; markers on a field apply 
 | WebSocket and SSE | `websocket-sse` | `+ruralz:planned=M3:websocket-sse` | `Planned (M3: WebSocket and SSE)` |
 | HTTP/3 | `http3` | `+ruralz:planned=M3:http3` | `Planned (M3: HTTP/3)` |
 
-- An item is served once `ReleaseMilestone` reaches its milestone, or its track is in the list. The served-feature table, the Policy type registry and the CLI command tables all decide by this one rule.
-- An item several tracks need carries the tag of the one that exits first, in the order of [Steps](../roadmap/02-steps.md).
+- An item is served once `Release` reaches its milestone, or its track is in the list. The served-feature table, the Policy type registry, the CLI command table and the languages of `ruralz plugin init` and `ruralz plugin build` all decide by this one rule, and the message that refuses an item names its milestone and track in the form of the document tag.
+- An item several tracks need carries the tag of the one that exits first, in the order of the table and of [Steps](../roadmap/02-steps.md).
 - An M3 item outside the four tracks, such as the TypeScript PDK or `ruralz/v1beta1`, names no track, and is served when M3 exits.
-- The change that adds a track to the list also removes its markers and tags. When M3 exits, `ReleaseMilestone` becomes `M3` and the list is empty again.
+- The change that adds a track to the list also removes its markers and tags. When M3 exits, `Release` becomes 3 and the list is empty again.
 - schemagen rejects a slug the table lacks, a track of another milestone, and a track already in the list.
-
-The track form is Planned (M3): in this release the list does not exist, and every marker and tag names the milestone alone.
+- The suites test a track on built binaries before it exits, with the test-only builds that serve the whole milestone in progress ([Preview builds](03-testing-and-quality-strategy.md#preview-builds)).
 
 ### Presence and defaults
 

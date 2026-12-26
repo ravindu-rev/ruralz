@@ -9,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // Tests for the IO and the command table model and checks.
@@ -145,7 +148,7 @@ func TestCheck(t *testing.T) {
 				Path: []string{"bundle", "build"}, Summary: "Build", New: noop,
 				Args: []Arg{{Name: "DIR", Optional: true, Default: "."}},
 			},
-			{Path: []string{"bundle", "push"}, Summary: "Push", Planned: "M2"},
+			{Path: []string{"bundle", "push"}, Summary: "Push", Planned: milestone.Item{Milestone: 2}},
 			{Path: []string{"version"}, Summary: "Version", New: noop},
 		}, ""},
 		{"empty path", []Spec{{Summary: "x", New: noop}}, "one or two words"},
@@ -163,7 +166,7 @@ func TestCheck(t *testing.T) {
 			{Path: []string{"dev", "run"}, Summary: "x", New: noop},
 		}, "both a command and a noun"},
 		{"missing summary", []Spec{{Path: []string{"v"}, New: noop}}, "missing summary"},
-		{"planned with New", []Spec{{Path: []string{"v"}, Summary: "x", Planned: "M2", New: noop}}, "has no New"},
+		{"planned with New", []Spec{{Path: []string{"v"}, Summary: "x", Planned: milestone.Item{Milestone: 2}, New: noop}}, "has no New"},
 		{"runnable without New", []Spec{{Path: []string{"a", "b"}, Summary: "x"}}, "needs New"},
 		{"optional before required", []Spec{{
 			Path: []string{"v"}, Summary: "x", New: noop,
@@ -208,9 +211,54 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// TestServe: a built command runs once the build serves its milestone or
+// track, a command without a New stays Planned whatever the build serves,
+// and the table given stays as it was.
+func TestServe(t *testing.T) {
+	noop := func() Command { return &nopCommand{} }
+	ai, http3, m4 := milestone.Item{Milestone: 3, Track: milestone.AI}, milestone.Item{Milestone: 3, Track: milestone.HTTP3}, milestone.Item{Milestone: 4}
+	specs := []Spec{
+		{Path: []string{"ai"}, Summary: "AI"},
+		{Path: []string{"ai", "models"}, Summary: "x", Planned: ai, New: noop},
+		{Path: []string{"ai", "cost"}, Summary: "x", Planned: ai},
+		{Path: []string{"a", "b"}, Summary: "x", Planned: http3, New: noop},
+		{Path: []string{"a", "c"}, Summary: "x", Planned: m4, New: noop},
+		{Path: []string{"version"}, Summary: "x", New: noop},
+	}
+	tests := []struct {
+		name string
+		s    milestone.Serving
+		runs []string
+	}{
+		{"no track exited", milestone.Serving{Release: 2}, []string{"version"}},
+		{"the AI gateway exited", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI}}, []string{"ai models", "version"}},
+		{"the preview build", milestone.Preview(), []string{"ai models", "a b", "version"}},
+		{"M4 exited", milestone.Serving{Release: 4}, []string{"ai models", "a b", "a c", "version"}},
+	}
+	for _, tc := range tests {
+		var runs []string
+		for i, s := range Serve(specs, tc.s) {
+			if (s.New == nil) == s.Planned.IsZero() && !s.IsNoun() {
+				t.Errorf("%s: %s has New %v and Planned %s", tc.name, s.Name(), s.New != nil, s.Planned)
+			}
+			if s.New != nil {
+				runs = append(runs, s.Name())
+			} else if s.Planned != specs[i].Planned {
+				t.Errorf("%s: %s is %s, want %s", tc.name, s.Name(), s.Planned.Tag(), specs[i].Planned.Tag())
+			}
+		}
+		if !slices.Equal(runs, tc.runs) {
+			t.Errorf("%s: runs %q, want %q", tc.name, runs, tc.runs)
+		}
+	}
+	if specs[1].New == nil || specs[1].Planned != ai {
+		t.Error("Serve changed the table it was given")
+	}
+}
+
 // TestFlagSpecsOf covers the flag view help and completion read.
 func TestFlagSpecsOf(t *testing.T) {
-	if FlagSpecsOf(Spec{Path: []string{"x"}, Planned: "M2"}) != nil {
+	if FlagSpecsOf(Spec{Path: []string{"x"}, Planned: milestone.Item{Milestone: 2}}) != nil {
 		t.Error("Planned spec has flags")
 	}
 	var s string

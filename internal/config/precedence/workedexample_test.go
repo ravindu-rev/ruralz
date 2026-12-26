@@ -142,7 +142,7 @@ func TestShopBundleGolden(t *testing.T) {
 		for ext, got := range map[string]string{".txt": table(t, rows), ".json": rowsJSON(t, rows)} {
 			want, ok := l.File(dir + route + ext)
 			if !ok {
-				t.Fatalf("%s/%s%s%s is missing", shopEntry, dir, route, ext)
+				t.Fatalf("%s/%s%s%s is missing", shopCorpusEntry(t).Name, dir, route, ext)
 			}
 			if got != string(want) {
 				t.Errorf("%s%s%s differs from the golden corpus\n--- got\n%s--- want\n%s", dir, route, ext, got, want)
@@ -159,7 +159,7 @@ func TestShopBundleGolden(t *testing.T) {
 func TestShopBaseFiles(t *testing.T) {
 	content, ok := shopLevel(t).Canonical["-"]
 	if !ok {
-		t.Fatalf("%s has no canonical form of the render without --env", shopEntry)
+		t.Fatalf("%s has no canonical form of the render without --env", shopCorpusEntry(t).Name)
 	}
 	var doc struct {
 		Resources []struct {

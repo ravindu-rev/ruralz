@@ -31,6 +31,66 @@ type CELRefs interface {
 // programming error.
 var ErrNoCELRefs = errors.New("transform body selection needs CEL references")
 
+// GatesRequest reports whether the attachment a, which runs in phases
+// (Phases), reads the request body whole, which makes it a gate: nothing
+// of the request goes on until its body is complete
+// (docs/architecture/02-configuration-model.md "Body buffering and
+// limits"). transform.request gates the body, at every scope, exactly when
+// its config needs it (TransformBody). auth.upstream-sigv4 does unless its
+// config.payload is unsigned, as each attempt signs the SHA-256 of the
+// body it sends (docs/architecture/08-security-and-identity.md "Upstream
+// authentication"). Every other Policy does when it runs in onRequestBody,
+// a Plugin included. The errors are TransformBody's.
+func (r *Registry) GatesRequest(a Attachment, phases phase.Set, refs CELRefs) (bool, error) {
+	if a.Policy == nil {
+		return false, errors.New("registry: GatesRequest of a nil Policy")
+	}
+	switch a.Policy.Spec.Type {
+	case v1alpha1.PolicyTypeTransformRequest:
+		return r.TransformBody(a, refs)
+	case v1alpha1.PolicyTypeAuthUpstreamSigV4:
+		c := typedConfig[v1alpha1.AuthUpstreamSigV4Config](a.Config)
+		return c == nil || c.Payload == nil || *c.Payload != v1alpha1.SigV4PayloadUnsigned, nil
+	default:
+		return phases.Has(phase.OnRequestBody), nil
+	}
+}
+
+// GatesResponse reports whether the attachment a, which runs in phases
+// (Phases), reads a response body whole, which makes it a gate on it: the
+// client response's at Gateway and Route scope, its leg's at Upstream
+// scope. transform.response gates the body when its config needs it
+// (TransformBody) or its spec.when reads response.body, as refs reports,
+// and otherwise runs while the body streams on; auth.jwt-sign always does,
+// since it signs into the body (docs/architecture/08-security-and-identity.md
+// "JWT signing"). Every other Policy does when it runs in
+// onUpstreamResponseBody, which only a Plugin does. A spec.when refs cannot
+// check reads no body here, as in TransformBody, whose errors these are.
+func (r *Registry) GatesResponse(a Attachment, phases phase.Set, refs CELRefs) (bool, error) {
+	if a.Policy == nil {
+		return false, errors.New("registry: GatesResponse of a nil Policy")
+	}
+	switch a.Policy.Spec.Type {
+	case v1alpha1.PolicyTypeTransformResponse:
+		needs, err := r.TransformBody(a, refs)
+		if err != nil || needs || a.Policy.Spec.When == "" {
+			return needs, err
+		}
+		if refs == nil {
+			return false, fmt.Errorf("registry: Policy %q: %w", a.Policy.Metadata.Name, ErrNoCELRefs)
+		}
+		first, _ := phases.First()
+		got, err := refs.References(expr.Site{
+			Place: expr.PlacePolicyWhen, Scope: a.Scope, PolicyType: a.Policy.Spec.Type, FirstPhase: first, AI: true,
+		}, a.Policy.Spec.When)
+		return err == nil && got.ResponseBody, nil
+	case v1alpha1.PolicyTypeAuthJWTSign:
+		return true, nil
+	default:
+		return phases.Has(phase.OnUpstreamResponseBody), nil
+	}
+}
+
 // TransformBody reports whether a, a transform.request or
 // transform.response attachment, reads the body it acts on whole, which
 // makes it a gate (docs/architecture/03-data-plane.md "Transform
@@ -45,8 +105,8 @@ var ErrNoCELRefs = errors.New("transform body selection needs CEL references")
 // transform.request at every scope, since one at Upstream scope reads the
 // same buffered input on each attempt, and for transform.response the
 // client response at Gateway and Route scope and its leg's response at
-// Upstream scope. A Policy whose spec.when reads a body gates it too; the
-// caller adds that, as for every Policy type.
+// Upstream scope. A transform.response whose spec.when reads response.body
+// gates it too, which GatesResponse adds.
 //
 // A CEL field refs cannot check reads no body here: stage J reports it
 // (RZ-CFG-014) and the Revision is refused anyway. The errors follow

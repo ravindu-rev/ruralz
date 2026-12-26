@@ -47,7 +47,12 @@ func TestEverySecretFieldClassified(t *testing.T) {
 		"Policy|auth.upstream-sigv4|spec.config.secretAccessKey":    {kind: secret.KindOpaque},
 		"Policy|auth.upstream-sigv4|spec.config.sessionToken":       {kind: secret.KindOpaque, dest: destUpstream},
 		"Consumer||spec.credentials.apiKeys[].secretRef":            {kind: secret.KindAPIKey},
-		"AIProvider||spec.credentials.apiKey":                       {kind: secret.KindOpaque},
+		"AIProvider||spec.credentials.apiKey":                       {kind: secret.KindOpaque, dest: destProvider},
+		"AIProvider||spec.credentials.sigv4.secretAccessKey":        {kind: secret.KindOpaque},
+		"AIProvider||spec.credentials.sigv4.sessionToken":           {kind: secret.KindOpaque, dest: destProvider},
+		"AIProvider||spec.credentials.oauth2.clientSecret":          {kind: secret.KindOpaque, dest: destProviderTokenURL},
+		"AIProvider||spec.credentials.oauth2.subjectToken":          {kind: secret.KindOpaque, dest: destProviderTokenURL},
+		"AIProvider||spec.credentials.oauth2.serviceAccountKey":     {kind: secret.KindServiceAccountKey},
 	}
 	idx, ok := pipeline(t).idx.Index(convert.HubAPIVersion)
 	if !ok {
@@ -209,10 +214,48 @@ func TestCheckSecretsMatchesOracle(t *testing.T) {
 	}
 }
 
-// TestTokenOrigin: a tokenUrl binds its secret to "scheme://host:port"
-// with the default port explicit and case folded (egress.Origin), and a
-// tokenUrl without a host to its own text.
-func TestTokenOrigin(t *testing.T) {
+// TestProviderDestinations: the secrets of an AIProvider go where the Node
+// calls it: an API key and a session token to the origin of its base URL,
+// authored or its dialect's, and the OAuth2 secrets to their token
+// endpoint; one that nothing names a place for is bound to none, which is
+// no other secret's destination either.
+func TestProviderDestinations(t *testing.T) {
+	login := "https://Login.example/token"
+	tests := []struct {
+		name string
+		spec v1alpha1.AIProviderSpec
+		dest destRule
+		want string
+	}{
+		{"dialect default", v1alpha1.AIProviderSpec{Dialect: v1alpha1.AIDialectAnthropic}, destProvider, "https://api.anthropic.com:443"},
+		{"authored", v1alpha1.AIProviderSpec{Dialect: v1alpha1.AIDialectOllama, BaseURL: "https://Ollama.shop.example:11434/x"}, destProvider, "https://ollama.shop.example:11434"},
+		{"bedrock Region", v1alpha1.AIProviderSpec{
+			Dialect: v1alpha1.AIDialectBedrock, Credentials: &v1alpha1.AICredentials{SigV4: &v1alpha1.AISigV4{Region: "eu-central-1"}},
+		}, destProvider, "https://bedrock-runtime.eu-central-1.amazonaws.com:443"},
+		{"no place", v1alpha1.AIProviderSpec{Dialect: v1alpha1.AIDialectBedrock}, destProvider, ""},
+		{"token endpoint", v1alpha1.AIProviderSpec{
+			Dialect: v1alpha1.AIDialectGemini, Credentials: &v1alpha1.AICredentials{OAuth2: &v1alpha1.AuthUpstreamOAuth2Config{TokenURL: &login}},
+		}, destProviderTokenURL, "https://login.example:443"},
+		{"no token endpoint", v1alpha1.AIProviderSpec{Dialect: v1alpha1.AIDialectGemini}, destProviderTokenURL, ""},
+	}
+	for _, tt := range tests {
+		r := typedResource(v1alpha1.KindAIProvider, "p", &v1alpha1.AIProvider{Spec: tt.spec}, 1)
+		u := &unit{r: r, f: locator{}.newFinder(r, &work{})}
+		if got := u.destination(secretClass{dest: tt.dest}); got != tt.want {
+			t.Errorf("%s: destination = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	other := typedResource(v1alpha1.KindPolicy, "p", &v1alpha1.Policy{}, 1)
+	u := &unit{r: other, f: locator{}.newFinder(other, &work{})}
+	if got := u.destination(secretClass{dest: destProvider}); got != "" {
+		t.Errorf("destination of a provider secret in a Policy = %q, want none", got)
+	}
+}
+
+// TestURLOrigin: a tokenUrl or a baseUrl binds its secret to
+// "scheme://host:port" with the default port explicit and case folded
+// (egress.Origin), and one without a host to its own text.
+func TestURLOrigin(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"https://auth.shop.example/oauth2/token", "https://auth.shop.example:443"},
 		{"HTTPS://Auth.Shop.Example:443/x", "https://auth.shop.example:443"},
@@ -223,8 +266,8 @@ func TestTokenOrigin(t *testing.T) {
 		{"%zz", "%zz"},
 	}
 	for _, tt := range tests {
-		if got := tokenOrigin(tt.in); got != tt.want {
-			t.Errorf("tokenOrigin(%q) = %q, want %q", tt.in, got, tt.want)
+		if got := urlOrigin(tt.in); got != tt.want {
+			t.Errorf("urlOrigin(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }

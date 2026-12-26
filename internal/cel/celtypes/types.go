@@ -40,6 +40,7 @@ const (
 	varSteps    = "steps"
 	varDuration = "duration"
 	varAI       = "ai"
+	varRegion   = "region"
 	varSelf     = "self"
 )
 
@@ -340,8 +341,8 @@ type Variable struct {
 // ruralz.Route, consumer ruralz.Consumer, auth ruralz.Auth, now
 // google.protobuf.Timestamp, response ruralz.Response, error ruralz.Error,
 // upstream ruralz.Upstream, attempt int, steps map(string, ruralz.Step),
-// duration google.protobuf.Duration, ai ruralz.AI and self dyn, the JSON
-// value an x-ruralz-validations rule validates.
+// duration google.protobuf.Duration, ai ruralz.AI, region string and self
+// dyn, the JSON value an x-ruralz-validations rule validates.
 func Variables(vs expr.Var) []Variable {
 	all := []Variable{
 		{expr.VarRequest, varRequest, types.NewObjectType(TypeRequest)},
@@ -357,6 +358,7 @@ func Variables(vs expr.Var) []Variable {
 		{expr.VarSteps, varSteps, types.NewMapType(types.StringType, types.NewObjectType(TypeStep))},
 		{expr.VarDuration, varDuration, types.DurationType},
 		{expr.VarAI, varAI, types.NewObjectType(TypeAI)},
+		{expr.VarRegion, varRegion, types.StringType},
 		{expr.VarSelf, varSelf, types.DynType},
 	}
 	out := all[:0]

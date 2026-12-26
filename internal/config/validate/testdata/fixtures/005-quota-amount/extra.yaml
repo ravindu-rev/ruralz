@@ -1,0 +1,12 @@
+apiVersion: ruralz/v1alpha1
+kind: Consumer
+metadata: {name: spender}
+spec:
+  credentials:
+    apiKeys: [{name: primary, hash: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}]
+  quotas:
+    - {name: least, unit: currency, currency: USD, amount: "0.000001", window: 24h}
+    - {name: most, unit: currency, currency: USD, amount: "9007199254.740991", calendar: month}
+    - {name: seven-decimals, unit: currency, currency: USD, amount: "0.0000001", window: 24h}
+    - {name: too-much, unit: currency, currency: USD, amount: "9007199254.740992", calendar: month}
+    - {name: zero, unit: currency, currency: USD, amount: "0.00", calendar: month}

@@ -2,7 +2,28 @@
   "$defs": {
     "AICredentials": {
       "additionalProperties": false,
-      "description": "AICredentials authenticate to an LLM provider.",
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "apiKey"
+              ]
+            },
+            {
+              "required": [
+                "sigv4"
+              ]
+            },
+            {
+              "required": [
+                "oauth2"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "AICredentials authenticate to an LLM provider by exactly one of an API key, AWS Signature Version 4 and OAuth2.",
       "properties": {
         "apiKey": {
           "$ref": "#/$defs/SecretValue",
@@ -11,6 +32,22 @@
             "security"
           ],
           "x-ruralz-secret": true
+        },
+        "oauth2": {
+          "$ref": "#/$defs/AuthUpstreamOAuth2Config",
+          "description": "OAuth2 sends an access token as Authorization: Bearer, obtained under the config fields and rules of auth.upstream-oauth2; every dialect but bedrock.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
+        "sigv4": {
+          "$ref": "#/$defs/AISigV4",
+          "description": "SigV4 signs each attempt, its body included, with AWS Signature Version 4 for the service bedrock; dialect bedrock only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
         }
       },
       "type": "object"
@@ -28,13 +65,138 @@
       "type": "string"
     },
     "AIGuardrailConfig": {
-      "description": "AIGuardrailConfig is the config of an ai.guardrail Policy.",
-      "properties": {},
+      "additionalProperties": false,
+      "description": "AIGuardrailConfig is the config of an ai.guardrail Policy: its detectors, and one action for whatever they find. action redact beside a moderation detector is RZ-CFG-005.",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardrailAction"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "block",
+          "description": "Action is block, redact or flag.",
+          "x-ruralz-impact": [
+            "ai",
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
+        "allow": {
+          "description": "Allow lists the classes of uninspected input that block and redact let through; default none.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GuardrailInput"
+              },
+              {
+                "$ref": "#/$defs/Substitution"
+              }
+            ]
+          },
+          "type": "array",
+          "x-ruralz-impact": [
+            "ai",
+            "security"
+          ],
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 2
+        },
+        "detectors": {
+          "description": "Detectors find text in requests and completions; at least one.",
+          "items": {
+            "$ref": "#/$defs/GuardrailDetector"
+          },
+          "minItems": 1,
+          "type": "array",
+          "x-ruralz-impact": [
+            "ai",
+            "security"
+          ],
+          "x-ruralz-list": {
+            "key": "name",
+            "type": "map"
+          },
+          "x-ruralz-since": 2
+        },
+        "streaming": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardrailStreaming"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "incremental",
+          "description": "Streaming is incremental or buffer.",
+          "x-ruralz-impact": [
+            "ai"
+          ],
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "detectors"
+      ],
       "type": "object"
     },
     "AIMCPConfig": {
-      "description": "AIMCPConfig is the config of an ai.mcp Policy.",
-      "properties": {},
+      "additionalProperties": false,
+      "description": "AIMCPConfig is the config of an ai.mcp Policy, which turns its Route into an MCP Server whose tools are other Routes.",
+      "properties": {
+        "allowOrigins": {
+          "description": "AllowOrigins are the browser origins that may call the server, each a serialized origin such as https://shop.example, or \"*\" for any; default none, so a request with an Origin gets 403.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 2
+        },
+        "instructions": {
+          "description": "Instructions are the instructions the server gives the model.",
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "serverName": {
+          "description": "ServerName is the server's name, serverInfo.name.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "tools": {
+          "description": "Tools are the server's tools, in the order it lists them; at least one.",
+          "items": {
+            "$ref": "#/$defs/MCPTool"
+          },
+          "minItems": 1,
+          "type": "array",
+          "x-ruralz-impact": [
+            "ai",
+            "routing"
+          ],
+          "x-ruralz-list": {
+            "key": "name",
+            "type": "orderedMap"
+          },
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "serverName",
+        "tools"
+      ],
       "type": "object"
     },
     "AIModel": {
@@ -119,7 +281,8 @@
               "consumer",
               "auth",
               "now",
-              "ai"
+              "ai",
+              "region"
             ]
           }
         }
@@ -133,8 +296,21 @@
     },
     "AIModelLimits": {
       "additionalProperties": false,
-      "description": "AIModelLimits cap tokens per request.",
+      "description": "AIModelLimits cap tokens and provider attempts per request.",
       "properties": {
+        "maxAttempts": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "MaxAttempts caps the provider attempts of a request over all candidates; without it a Route with an ai.token-budget Policy allows 2, and any other what retries and the candidates give.",
+          "x-ruralz-since": 2
+        },
         "maxInputTokens": {
           "anyOf": [
             {
@@ -157,7 +333,7 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "MaxOutputTokens caps output tokens; required when a Route with ai.token-budget reaches this model (RZ-CFG-034)."
+          "description": "MaxOutputTokens caps output tokens and lowers a client's larger cap; required when a Route with ai.token-budget reaches this model (RZ-CFG-034)."
         }
       },
       "type": "object"
@@ -179,8 +355,30 @@
     },
     "AIModelSpec": {
       "additionalProperties": false,
-      "description": "AIModelSpec is the spec of an AIModel. Planned (M3).",
+      "description": "AIModelSpec is the spec of an AIModel. Planned (M3: AI gateway).",
       "properties": {
+        "allowedRegions": {
+          "description": "AllowedRegions are the Regions that may process the model's data, each 1 to 63 characters from [a-z0-9-]: the region of every candidate, embedding and moderation provider (RZ-CFG-059), and the Node's RURALZ_REGION (RZ-AI-015); without it no Region is checked.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RegionName"
+              },
+              {
+                "$ref": "#/$defs/Substitution"
+              }
+            ]
+          },
+          "type": "array",
+          "x-ruralz-impact": [
+            "ai",
+            "security"
+          ],
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 2
+        },
         "cache": {
           "$ref": "#/$defs/AIModelCache",
           "description": "Cache configures the Prompt Cache and Semantic Cache parameters."
@@ -200,9 +398,42 @@
             "type": "orderedMap"
           }
         },
+        "captureContent": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": false,
+          "description": "CaptureContent records prompts and completions on spans, as ai.guardrail Policies left them.",
+          "x-ruralz-impact": [
+            "ai",
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
+        "contentPolicyFallback": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": false,
+          "description": "ContentPolicyFallback tries the next candidate when a provider refuses a request on content policy.",
+          "x-ruralz-impact": [
+            "ai"
+          ],
+          "x-ruralz-since": 2
+        },
         "limits": {
           "$ref": "#/$defs/AIModelLimits",
-          "description": "Limits cap tokens per request."
+          "description": "Limits cap tokens and provider attempts per request."
         },
         "strategy": {
           "anyOf": [
@@ -259,10 +490,129 @@
     },
     "AIProviderSpec": {
       "additionalProperties": false,
-      "description": "AIProviderSpec is the spec of an AIProvider. Planned (M3).",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "dialect": {
+                "const": "ollama"
+              }
+            },
+            "required": [
+              "dialect"
+            ]
+          },
+          "then": {
+            "required": [
+              "baseUrl"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "dialect": {
+                "const": "openai"
+              }
+            },
+            "required": [
+              "dialect"
+            ]
+          },
+          "then": {
+            "required": [
+              "credentials"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "dialect": {
+                "const": "anthropic"
+              }
+            },
+            "required": [
+              "dialect"
+            ]
+          },
+          "then": {
+            "required": [
+              "credentials"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "dialect": {
+                "const": "gemini"
+              }
+            },
+            "required": [
+              "dialect"
+            ]
+          },
+          "then": {
+            "required": [
+              "credentials"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "dialect": {
+                "const": "bedrock"
+              }
+            },
+            "required": [
+              "dialect"
+            ]
+          },
+          "then": {
+            "required": [
+              "credentials"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "dialect": {
+                "const": "mistral"
+              }
+            },
+            "required": [
+              "dialect"
+            ]
+          },
+          "then": {
+            "required": [
+              "credentials"
+            ]
+          }
+        }
+      ],
+      "description": "AIProviderSpec is the spec of an AIProvider. Planned (M3: AI gateway).",
       "properties": {
+        "allowedBetas": {
+          "description": "AllowedBetas are the values a client may send in the provider's beta header, anthropic-beta or OpenAI-Beta, behind ai.surface native; the Node removes any other. Dialects anthropic and openai only.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-ruralz-impact": [
+            "ai",
+            "security"
+          ],
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 2
+        },
         "baseUrl": {
-          "description": "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent.",
+          "description": "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be https (RZ-CFG-058).",
           "type": "string",
           "x-ruralz-impact": [
             "ai",
@@ -293,8 +643,16 @@
           "description": "Pricing converts provider-reported usage to currency for cost attribution."
         },
         "region": {
-          "description": "Region is used for data residency routing.",
+          "description": "Region is where the provider processes data, which data residency routing compares with AIModel allowedRegions.",
           "type": "string"
+        },
+        "tokenEstimate": {
+          "$ref": "#/$defs/TokenEstimate",
+          "description": "TokenEstimate scales the Node's local token estimates to the provider's tokenizer; it never changes a charge.",
+          "x-ruralz-impact": [
+            "ai"
+          ],
+          "x-ruralz-since": 2
         }
       },
       "required": [
@@ -303,10 +661,36 @@
       "type": "object"
     },
     "AISemanticCacheConfig": {
+      "additionalProperties": false,
       "description": "AISemanticCacheConfig is the config of an ai.semantic-cache Policy.",
       "properties": {
+        "chargeHits": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": false,
+          "description": "ChargeHits charges a Token Budget the stored completion's usage, or its cost where the budget is in currency, for a hit, which is otherwise free.",
+          "x-ruralz-impact": [
+            "ai"
+          ],
+          "x-ruralz-since": 2
+        },
+        "embedding": {
+          "$ref": "#/$defs/SemanticEmbedding",
+          "description": "Embedding declares the call that turns a prompt into the vector the cache searches by.",
+          "x-ruralz-impact": [
+            "ai",
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
         "key": {
-          "description": "Key partitions entries, for example per Consumer.",
+          "description": "Key adds a dimension to the partition of an entry, which always holds the Route, the principal and the model.",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {
@@ -323,6 +707,140 @@
           }
         }
       },
+      "required": [
+        "embedding"
+      ],
+      "type": "object"
+    },
+    "AIServerTool": {
+      "description": "AIServerTool is a tool an LLM provider runs itself and reports the calls of in its usage.",
+      "enum": [
+        "web_search",
+        "web_fetch"
+      ],
+      "type": "string"
+    },
+    "AISigV4": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "static"
+              }
+            },
+            "required": [
+              "source"
+            ]
+          },
+          "then": {
+            "required": [
+              "accessKeyId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "static"
+              }
+            },
+            "required": [
+              "source"
+            ]
+          },
+          "then": {
+            "required": [
+              "secretAccessKey"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "web-identity"
+              }
+            },
+            "required": [
+              "source"
+            ]
+          },
+          "then": {
+            "required": [
+              "roleArn"
+            ]
+          }
+        }
+      ],
+      "description": "AISigV4 is the AWS credential source that signs the attempts of a bedrock AIProvider. Each source takes only its own fields and has the ones it requires, as config.credentials of auth.upstream-sigv4 does; any other combination is RZ-CFG-005.",
+      "properties": {
+        "accessKeyId": {
+          "description": "AccessKeyID is the access key ID of static keys; with static only, and required there.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "region": {
+          "description": "Region is the AWS Region the Node signs for.",
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "roleArn": {
+          "description": "RoleARN is the role web-identity assumes at AWS STS; with web-identity only, and required there.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
+        "secretAccessKey": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SecretAccessKey is the secret access key of static keys, which never leaves the Node; with static only, and required there.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 2
+        },
+        "sessionToken": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SessionToken is the session token of temporary static keys, sent only to the provider; optional, with static only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 2
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SigV4Credentials"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Source is the source of the credentials the Node signs with: static keys, web-identity at AWS STS or the instance's credentials from IMDSv2, which works only where RURALZ_FETCH_ALLOW holds its link-local address.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
+        "webIdentityTokenFile": {
+          "description": "WebIdentityTokenFile is the projected token web-identity reads before each exchange; absent, the EKS path /var/run/secrets/eks.amazonaws.com/serviceaccount/token. With web-identity only.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "region",
+        "source"
+      ],
       "type": "object"
     },
     "AISurface": {
@@ -334,16 +852,69 @@
       "type": "string"
     },
     "AITokenBudgetConfig": {
-      "description": "AITokenBudgetConfig is the config of an ai.token-budget Policy.",
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "consumerQuota"
+              ]
+            },
+            {
+              "required": [
+                "limits"
+              ]
+            }
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "consumerQuota",
+              "key"
+            ]
+          }
+        }
+      ],
+      "description": "AITokenBudgetConfig is the config of an ai.token-budget Policy: exactly one of a Consumer quota and limits of its own, whose counters key names. More than 8 limits, two limits of one unit, or one currency, and one window, and a key without limits are RZ-CFG-005.",
       "properties": {
         "consumerQuota": {
-          "description": "ConsumerQuota names a Consumer quota with unit tokens.",
+          "description": "ConsumerQuota names a Consumer quota with unit tokens or currency.",
+          "minLength": 1,
           "type": "string"
+        },
+        "key": {
+          "description": "Key names the counter a request draws on, for example per tenant; with limits only. Without it every request of the Policy draws on one counter.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-cel": {
+            "result": "string",
+            "variables": [
+              "request",
+              "source",
+              "route",
+              "consumer",
+              "auth",
+              "now",
+              "ai"
+            ]
+          },
+          "x-ruralz-since": 2
+        },
+        "limits": {
+          "description": "Limits are the budgets every request must fit, 1 to 8, in place of consumerQuota.",
+          "items": {
+            "$ref": "#/$defs/TokenBudgetLimit"
+          },
+          "minItems": 1,
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "atomic"
+          },
+          "x-ruralz-since": 2
         }
       },
-      "required": [
-        "consumerQuota"
-      ],
       "type": "object"
     },
     "APIKey": {
@@ -424,7 +995,7 @@
     },
     "ActiveHealthCheck": {
       "additionalProperties": false,
-      "description": "ActiveHealthCheck probes Endpoints; its presence turns probing on. A probe is GET path, and a status of 200 to 399 within timeout succeeds.",
+      "description": "ActiveHealthCheck probes Endpoints; its presence turns probing on. A probe is GET path, and a status of 200 to 399 within timeout succeeds; on a grpc Upstream it is a grpc.health.v1 check of service, Planned (M3: gRPC and GraphQL), and path stays at its default.",
       "properties": {
         "healthyThreshold": {
           "anyOf": [
@@ -455,6 +1026,11 @@
           "default": "/",
           "description": "Path is the probe path.",
           "type": "string"
+        },
+        "service": {
+          "description": "Service is the service a grpc.health.v1 check of a grpc Upstream names; default the whole server. Planned (M3: gRPC and GraphQL).",
+          "type": "string",
+          "x-ruralz-since": 2
         },
         "timeout": {
           "anyOf": [
@@ -877,7 +1453,7 @@
           }
         }
       ],
-      "description": "AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy. The fields each grantType takes, which the type's check holds it to (RZ-CFG-005), are those its field descriptions name.",
+      "description": "AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy and, Planned (M3: AI gateway), the oauth2 credentials of an AIProvider. The fields each grantType takes, which the type's check holds it to (RZ-CFG-005), are those its field descriptions name.",
       "properties": {
         "audience": {
           "description": "Audience requests an ID token for this audience instead of an access token for scopes; jwt-bearer, metadata-server, and token-exchange with serviceAccount.",
@@ -2617,11 +3193,198 @@
           "type": "string"
         },
         "operationType": {
-          "description": "OperationType is the operation type, such as query.",
-          "type": "string"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraphQLOperationType"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "OperationType is the operation type: query, mutation or subscription; default any."
         }
       },
       "type": "object"
+    },
+    "GraphQLOperation": {
+      "additionalProperties": false,
+      "description": "GraphQLOperation is the fixed GraphQL operation of a Route. A document that does not parse, holds no or more than one operation or a subscription, or breaks the Route's operation limits, a variables name the operation does not declare, a non-null variable without a default or an entry, and a target that is no dot path are RZ-CFG-005.",
+      "properties": {
+        "document": {
+          "description": "Document is the GraphQL document: exactly one query or mutation, with the fragments it uses.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "target": {
+          "description": "Target is a dot path into the result's data that becomes the response body; default all of data.",
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "variables": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string",
+            "x-ruralz-cel": {
+              "result": "dyn",
+              "variables": [
+                "request",
+                "source",
+                "route",
+                "consumer",
+                "auth",
+                "now"
+              ]
+            }
+          },
+          "description": "Variables maps a variable of the operation to the CEL expression that computes its value.",
+          "type": "object",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "document"
+      ],
+      "type": "object"
+    },
+    "GraphQLOperationType": {
+      "description": "GraphQLOperationType is the type of a GraphQL operation.",
+      "enum": [
+        "query",
+        "mutation",
+        "subscription"
+      ],
+      "type": "string"
+    },
+    "GraphQLSubscriptions": {
+      "description": "GraphQLSubscriptions is the transport on which a graphql Upstream serves subscriptions.",
+      "enum": [
+        "websocket",
+        "sse"
+      ],
+      "type": "string"
+    },
+    "GuardrailAction": {
+      "description": "GuardrailAction is what an ai.guardrail Policy does with what its detectors find.",
+      "enum": [
+        "block",
+        "redact",
+        "flag"
+      ],
+      "type": "string"
+    },
+    "GuardrailDetector": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "pattern"
+              ]
+            },
+            {
+              "required": [
+                "denyList"
+              ]
+            },
+            {
+              "required": [
+                "moderation"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "GuardrailDetector is one detector of an ai.guardrail Policy: exactly one of pattern, denyList and moderation.",
+      "properties": {
+        "denyList": {
+          "description": "DenyList finds any of its phrases, compared after Unicode case folding; an empty phrase is RZ-CFG-005.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 2
+        },
+        "moderation": {
+          "$ref": "#/$defs/GuardrailModeration",
+          "description": "Moderation asks a provider's moderation operation about requests and whole completions.",
+          "x-ruralz-since": 2
+        },
+        "name": {
+          "description": "Name identifies the detector.",
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "pattern": {
+          "description": "Pattern is an RE2 expression of at most 1 KiB that finds the text it matches; one that is not valid RE2 is RZ-CFG-005.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "GuardrailInput": {
+      "description": "GuardrailInput is a class of input the detectors cannot read.",
+      "enum": [
+        "inline-media",
+        "by-reference",
+        "server-tools"
+      ],
+      "type": "string"
+    },
+    "GuardrailModeration": {
+      "additionalProperties": false,
+      "description": "GuardrailModeration is the moderation call of an ai.guardrail detector, to an openai or mistral AIProvider; any other dialect is RZ-CFG-005.",
+      "properties": {
+        "model": {
+          "description": "Model is the provider's moderation model identifier.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "provider": {
+          "description": "Provider is the metadata.name of the AIProvider that moderates the text.",
+          "type": "string",
+          "x-ruralz-ref": "AIProvider",
+          "x-ruralz-since": 2
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "2s",
+          "description": "Timeout bounds the call; it is not zero.",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "provider",
+        "model"
+      ],
+      "type": "object"
+    },
+    "GuardrailStreaming": {
+      "description": "GuardrailStreaming is how an ai.guardrail Policy reads a streamed completion.",
+      "enum": [
+        "incremental",
+        "buffer"
+      ],
+      "type": "string"
     },
     "HeaderMatch": {
       "additionalProperties": false,
@@ -3026,6 +3789,19 @@
           "default": 536870912,
           "description": "MaxBufferedBytes is the Node-wide budget for all buffered bodies, decoded values included."
         },
+        "maxChunkBytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByteSize"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 1048576,
+          "description": "MaxChunkBytes caps one chunk of a stream: a Server-Sent Event, a WebSocket or gRPC message, a GraphQL event or an LLM chunk. A value set is at least 32Ki and at most 25% of maxBufferedBytes; the default is lowered to that share. Planned (M3: AI gateway).",
+          "x-ruralz-since": 2
+        },
         "maxCompositionSteps": {
           "anyOf": [
             {
@@ -3038,6 +3814,21 @@
           ],
           "default": 16,
           "description": "MaxCompositionSteps caps composition.steps per Route."
+        },
+        "maxLongLivedPercent": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 50,
+          "description": "MaxLongLivedPercent is the share of the Node's in-flight units that WebSocket sessions, gRPC streams, Server-Sent Events responses and GraphQL subscriptions may hold together. Planned (M3: AI gateway).",
+          "x-ruralz-since": 2
         },
         "maxPluginMemoryBytes": {
           "anyOf": [
@@ -3113,7 +3904,21 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "HTTP3 adds HTTP/3 on UDP on the same port; https only. Planned (M3); off in FIPS builds."
+          "description": "HTTP3 adds HTTP/3 on UDP on the same port; https only. Planned (M3: HTTP/3); off in FIPS builds."
+        },
+        "http3AdvertisedPort": {
+          "anyOf": [
+            {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "HTTP3AdvertisedPort is the UDP port clients reach, which Alt-Svc advertises where a balancer maps another UDP port to the listener's; default port. Only with http3: true. Planned (M3: HTTP/3).",
+          "x-ruralz-since": 2
         },
         "name": {
           "description": "Name identifies the listener; Routes select listeners by name.",
@@ -3275,6 +4080,170 @@
       ],
       "type": "string"
     },
+    "LongPromptPrice": {
+      "additionalProperties": false,
+      "description": "LongPromptPrice is what an attempt whose input is longer than aboveTokens costs, per million tokens, in place of the model's other prices.",
+      "properties": {
+        "aboveTokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "AboveTokens is the input length past which these prices apply.",
+          "x-ruralz-since": 2
+        },
+        "cacheWriteInputPerMillionTokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "CacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's default lifetime.",
+          "x-ruralz-since": 2
+        },
+        "cachedInputPerMillionTokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "CachedInputPerMillionTokens is the cached input token price.",
+          "x-ruralz-since": 2
+        },
+        "extendedCacheWriteInputPerMillionTokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "ExtendedCacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's longer lifetime.",
+          "x-ruralz-since": 2
+        },
+        "inputPerMillionTokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "InputPerMillionTokens is the input token price.",
+          "x-ruralz-since": 2
+        },
+        "outputPerMillionTokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "OutputPerMillionTokens is the output token price.",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "aboveTokens",
+        "inputPerMillionTokens",
+        "outputPerMillionTokens"
+      ],
+      "type": "object"
+    },
+    "MCPSchemaSource": {
+      "description": "MCPSchemaSource is what an ai.mcp tool derives its input schema from.",
+      "enum": [
+        "openapi"
+      ],
+      "type": "string"
+    },
+    "MCPTool": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "inputSchema"
+              ]
+            },
+            {
+              "required": [
+                "inputSchemaFrom"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "MCPTool is one tool of an ai.mcp Policy: a Route, and exactly one source of its input schema. A Route that a request cannot match on headers alone, or that cannot serve a tool, is RZ-CFG-060.",
+      "properties": {
+        "description": {
+          "description": "Description tells the model what the tool does.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "inputSchema": {
+          "description": "InputSchema is the JSON Schema (draft 2020-12) of the tool's arguments, its root of type object.",
+          "type": "object",
+          "x-ruralz-since": 2
+        },
+        "inputSchemaFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MCPSchemaSource"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy.",
+          "x-ruralz-since": 2
+        },
+        "method": {
+          "description": "Method is the HTTP method of the call, one the Route's match.methods lists; default its only entry.",
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "name": {
+          "description": "Name is the tool's name, unique within the Policy.",
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "outputSchema": {
+          "description": "OutputSchema is the JSON Schema of the tool's result, its root of type object; the Route's response body must conform to it.",
+          "type": "object",
+          "x-ruralz-since": 2
+        },
+        "route": {
+          "description": "Route is the metadata.name of the Route a call runs.",
+          "type": "string",
+          "x-ruralz-ref": "Route",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "name",
+        "route",
+        "description"
+      ],
+      "type": "object"
+    },
     "Messaging": {
       "additionalProperties": false,
       "description": "Messaging configures kafka, nats and mqtt Upstreams. Planned (M4).",
@@ -3306,6 +4275,18 @@
       "additionalProperties": false,
       "description": "ModelPrice is the price of one provider model, per million tokens.",
       "properties": {
+        "cacheWriteInputPerMillionTokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "CacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's default lifetime.",
+          "x-ruralz-since": 2
+        },
         "cachedInputPerMillionTokens": {
           "anyOf": [
             {
@@ -3317,6 +4298,18 @@
           ],
           "description": "CachedInputPerMillionTokens is the cached input token price."
         },
+        "extendedCacheWriteInputPerMillionTokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "ExtendedCacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's longer lifetime.",
+          "x-ruralz-since": 2
+        },
         "inputPerMillionTokens": {
           "anyOf": [
             {
@@ -3327,6 +4320,11 @@
             }
           ],
           "description": "InputPerMillionTokens is the input token price."
+        },
+        "longPrompt": {
+          "$ref": "#/$defs/LongPromptPrice",
+          "description": "LongPrompt holds the prices of a whole attempt once its input passes aboveTokens.",
+          "x-ruralz-since": 2
         },
         "model": {
           "description": "Model is the provider model identifier.",
@@ -3346,6 +4344,34 @@
       },
       "required": [
         "model"
+      ],
+      "type": "object"
+    },
+    "ModelTokenEstimate": {
+      "additionalProperties": false,
+      "description": "ModelTokenEstimate is the token estimate ratio of one provider model.",
+      "properties": {
+        "model": {
+          "description": "Model is the provider model identifier.",
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Ratio multiplies the local estimate for the model; a decimal string above zero.",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "model",
+        "ratio"
       ],
       "type": "object"
     },
@@ -3560,6 +4586,83 @@
         "onChunk"
       ],
       "type": "string"
+    },
+    "PinnedContent": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "file"
+              ]
+            },
+            {
+              "required": [
+                "image"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "digest"
+              ]
+            },
+            {
+              "required": [
+                "image"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "PinnedContent names content that is no resource, such as a supergraph, by a digest: exactly one of a file with its digest and an OCI image reference that holds one. The pin is part of the Revision; the content travels beside it. Content that does not hash to its pin is RZ-CFG-027, and content that is unavailable or cannot be verified RZ-CFG-063. Planned (M3: gRPC and GraphQL).",
+      "properties": {
+        "digest": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Digest is the SHA-256 digest of the file's bytes, sha256: and 64 hexadecimal digits; with file only, and required there.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
+        "file": {
+          "description": "File is a path relative to the Bundle root, with / separators and no empty, . or .. segment (RZ-CFG-005); it needs digest. The file is never read as configuration, so one that ends in .json, .yaml or .yml needs a .ruralzignore entry.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
+        "image": {
+          "anyOf": [
+            {
+              "pattern": "^[^\\s@]+/[^\\s@]+@sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Image is an OCI artifact of one layer holding the content, pinned by digest, as in registry.example/graphs/shop:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
+        }
+      },
+      "type": "object"
     },
     "Plugin": {
       "additionalProperties": false,
@@ -4348,7 +5451,8 @@
               "consumer",
               "auth",
               "now",
-              "response"
+              "response",
+              "ai"
             ]
           }
         }
@@ -4418,6 +5522,18 @@
             "type": "map"
           }
         },
+        "serverTools": {
+          "description": "ServerTools are the prices of the tools the provider runs itself.",
+          "items": {
+            "$ref": "#/$defs/ServerToolPrice"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "key": "tool",
+            "type": "map"
+          },
+          "x-ruralz-since": 2
+        },
         "version": {
           "description": "Version names the price table.",
           "type": "string"
@@ -4484,6 +5600,7 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
+          "default": "passthrough",
           "description": "Mode is passthrough or disabled."
         }
       },
@@ -4513,10 +5630,106 @@
               ]
             }
           ]
+        },
+        {
+          "if": {
+            "properties": {
+              "unit": {
+                "const": "requests"
+              }
+            },
+            "required": [
+              "unit"
+            ]
+          },
+          "then": {
+            "required": [
+              "limit"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "unit": {
+                "const": "tokens"
+              }
+            },
+            "required": [
+              "unit"
+            ]
+          },
+          "then": {
+            "required": [
+              "limit"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "unit": {
+                "const": "currency"
+              }
+            },
+            "required": [
+              "unit"
+            ]
+          },
+          "then": {
+            "required": [
+              "currency"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "unit": {
+                "const": "currency"
+              }
+            },
+            "required": [
+              "unit"
+            ]
+          },
+          "then": {
+            "required": [
+              "amount"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "limit",
+              "currency"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "limit",
+              "amount"
+            ]
+          }
         }
       ],
-      "description": "Quota is one named Consumer quota, counted per fixed window or per UTC calendar month: exactly one of window or calendar.",
+      "description": "Quota is one named Consumer quota, counted per fixed window or per UTC calendar month: exactly one of window or calendar. Units requests and tokens take limit, and unit currency takes currency and amount in its place.",
       "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Amount is the cost allowed per window, a decimal string above zero with at most six decimals; with unit currency only, and required there.",
+          "x-ruralz-since": 2
+        },
         "calendar": {
           "anyOf": [
             {
@@ -4528,6 +5741,19 @@
           ],
           "description": "Calendar counts the quota per UTC calendar month instead of a window; a month starts at 00:00 UTC on its first day."
         },
+        "currency": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Z]{3}$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Currency is the ISO 4217 code of amount; with unit currency only, and required there.",
+          "x-ruralz-since": 2
+        },
         "limit": {
           "anyOf": [
             {
@@ -4538,7 +5764,7 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "Limit is the amount allowed per window."
+          "description": "Limit is the number of requests or tokens allowed per window; required with those units, and not allowed with unit currency."
         },
         "name": {
           "description": "Name identifies the quota.",
@@ -4553,7 +5779,7 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "Unit is requests or tokens."
+          "description": "Unit is requests, tokens or currency."
         },
         "window": {
           "anyOf": [
@@ -4569,8 +5795,7 @@
       },
       "required": [
         "name",
-        "unit",
-        "limit"
+        "unit"
       ],
       "type": "object"
     },
@@ -4633,7 +5858,8 @@
       "description": "QuotaUnit is what a quota counts.",
       "enum": [
         "requests",
-        "tokens"
+        "tokens",
+        "currency"
       ],
       "type": "string"
     },
@@ -4813,6 +6039,13 @@
       ],
       "type": "string"
     },
+    "RegionName": {
+      "description": "RegionName is the name an operator gives a Region, compared byte for byte.",
+      "maxLength": 63,
+      "minLength": 1,
+      "pattern": "^[a-z0-9-]+$",
+      "type": "string"
+    },
     "Replace": {
       "additionalProperties": false,
       "description": "Replace rewrites matches in the strings at a body path, or in the raw body. A pattern over 1 KiB, or one that is not valid RE2 unless literal is true, is RZ-CFG-005.",
@@ -4967,6 +6200,51 @@
       ],
       "type": "object"
     },
+    "RouteGraphQL": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "supergraph"
+              ]
+            },
+            {
+              "required": [
+                "operation"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "RouteGraphQL serves GraphQL on a Route: a supergraph federated over graphql Upstreams, one fixed operation, or both. A supergraph missing beside subgraphs, or one that does not parse, and a subgraph that is unmapped, unknown or mapped to an Upstream of another protocol are RZ-CFG-062. Planned (M3: gRPC and GraphQL).",
+      "properties": {
+        "operation": {
+          "$ref": "#/$defs/GraphQLOperation",
+          "description": "Operation is one fixed operation the Node sends for every request, to the supergraph or to the Route's graphql upstreams, so a REST client calls GraphQL.",
+          "x-ruralz-since": 2
+        },
+        "subgraphs": {
+          "description": "Subgraphs maps each subgraph the supergraph names to its Upstream; required with supergraph.",
+          "items": {
+            "$ref": "#/$defs/RouteSubgraph"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "key": "name",
+            "type": "map"
+          },
+          "x-ruralz-since": 2
+        },
+        "supergraph": {
+          "$ref": "#/$defs/PinnedContent",
+          "description": "Supergraph is the supergraph SDL the Node plans operations against, pinned by digest; it takes the place of upstreams.",
+          "x-ruralz-since": 2
+        }
+      },
+      "type": "object"
+    },
     "RouteMatch": {
       "additionalProperties": false,
       "description": "RouteMatch holds match criteria; at least one is set and all must hold.",
@@ -4974,11 +6252,11 @@
       "properties": {
         "graphql": {
           "$ref": "#/$defs/GraphQLMatch",
-          "description": "GraphQL matches a GraphQL operation. Planned (M3)."
+          "description": "GraphQL matches a GraphQL operation. Planned (M3: gRPC and GraphQL)."
         },
         "grpc": {
           "$ref": "#/$defs/GRPCMatch",
-          "description": "GRPC matches a gRPC service and method. Planned (M3)."
+          "description": "GRPC matches a gRPC service and method. Planned (M3: gRPC and GraphQL)."
         },
         "headers": {
           "description": "Headers match request headers.",
@@ -5213,30 +6491,35 @@
       "additionalProperties": false,
       "allOf": [
         {
-          "oneOf": [
-            {
-              "required": [
-                "upstreams"
-              ]
-            },
-            {
-              "required": [
-                "composition"
-              ]
-            },
-            {
-              "required": [
-                "redirect"
-              ]
-            }
-          ]
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "upstreams",
+                  "composition"
+                ]
+              },
+              {
+                "required": [
+                  "upstreams",
+                  "redirect"
+                ]
+              },
+              {
+                "required": [
+                  "composition",
+                  "redirect"
+                ]
+              }
+            ]
+          }
         }
       ],
-      "description": "RouteSpec is the spec of a Route. It sets exactly one of upstreams, composition and redirect.",
+      "description": "RouteSpec is the spec of a Route. It sets exactly one of upstreams, composition, redirect and graphql.supergraph, or none of them when its policies attach an ai.mcp Policy, which answers every request itself; any other choice is RZ-CFG-005.",
       "properties": {
         "composition": {
           "$ref": "#/$defs/Composition",
-          "description": "Composition calls several Upstreams per request; exactly one of upstreams, composition and redirect is set.",
+          "description": "Composition calls several Upstreams per request; at most one of upstreams, composition, redirect and graphql.supergraph is set.",
           "x-ruralz-impact": [
             "routing"
           ]
@@ -5251,6 +6534,14 @@
             "key": "name",
             "type": "map"
           }
+        },
+        "graphql": {
+          "$ref": "#/$defs/RouteGraphQL",
+          "description": "GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients. Planned (M3: gRPC and GraphQL).",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-since": 2
         },
         "listeners": {
           "description": "Listeners names Gateway listeners; default all.",
@@ -5298,7 +6589,7 @@
         },
         "redirect": {
           "$ref": "#/$defs/RouteRedirect",
-          "description": "Redirect answers every request with a redirect after the onRequestHeaders Policies, instead of forwarding it; exactly one of upstreams, composition and redirect is set.",
+          "description": "Redirect answers every request with a redirect after the onRequestHeaders Policies, instead of forwarding it; at most one of upstreams, composition, redirect and graphql.supergraph is set.",
           "x-ruralz-impact": [
             "routing"
           ],
@@ -5319,7 +6610,7 @@
           ]
         },
         "upstreams": {
-          "description": "Upstreams are weighted legs; exactly one of upstreams, composition and redirect is set.",
+          "description": "Upstreams are weighted legs; at most one of upstreams, composition, redirect and graphql.supergraph is set.",
           "items": {
             "$ref": "#/$defs/RouteUpstream"
           },
@@ -5335,6 +6626,29 @@
       },
       "required": [
         "match"
+      ],
+      "type": "object"
+    },
+    "RouteSubgraph": {
+      "additionalProperties": false,
+      "description": "RouteSubgraph maps one subgraph of a Route's supergraph to the Upstream that serves it.",
+      "properties": {
+        "name": {
+          "description": "Name is the subgraph's name in the supergraph.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "upstream": {
+          "description": "Upstream is the metadata.name of an Upstream with protocol graphql.",
+          "type": "string",
+          "x-ruralz-ref": "Upstream",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "name",
+        "upstream"
       ],
       "type": "object"
     },
@@ -5479,6 +6793,91 @@
           "description": "TTL is how long an entry lives."
         }
       },
+      "type": "object"
+    },
+    "SemanticEmbedding": {
+      "additionalProperties": false,
+      "description": "SemanticEmbedding is the embedding call of an ai.semantic-cache Policy: a provider whose dialect has an embedding operation, so anthropic and bedrock are RZ-CFG-005.",
+      "properties": {
+        "dimensions": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Dimensions is the length of the vectors the Node asks for and builds the index with.",
+          "x-ruralz-since": 2
+        },
+        "model": {
+          "description": "Model is the provider's embedding model identifier.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 2
+        },
+        "provider": {
+          "description": "Provider is the metadata.name of the AIProvider that embeds the prompt.",
+          "type": "string",
+          "x-ruralz-ref": "AIProvider",
+          "x-ruralz-since": 2
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "2s",
+          "description": "Timeout bounds the call; it is not zero.",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "dimensions"
+      ],
+      "type": "object"
+    },
+    "ServerToolPrice": {
+      "additionalProperties": false,
+      "description": "ServerToolPrice is the price of the calls of one server tool. A tool whose calls the dialect's usage never reports is RZ-CFG-005.",
+      "properties": {
+        "perThousandCalls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "PerThousandCalls is the price of a thousand calls.",
+          "x-ruralz-since": 2
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AIServerTool"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Tool is web_search or web_fetch.",
+          "x-ruralz-since": 2
+        }
+      },
+      "required": [
+        "tool",
+        "perThousandCalls"
+      ],
       "type": "object"
     },
     "SigV4Credentials": {
@@ -5753,6 +7152,151 @@
           ],
           "default": 0.01,
           "description": "TraceSampling is the head sampling ratio, 0 to 1."
+        }
+      },
+      "type": "object"
+    },
+    "TokenBudgetLimit": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "tokens"
+              ]
+            },
+            {
+              "required": [
+                "amount"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "tokens"
+              ]
+            },
+            {
+              "required": [
+                "currency"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "window"
+              ]
+            },
+            {
+              "required": [
+                "calendar"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "TokenBudgetLimit is one budget of an ai.token-budget Policy: tokens, or an amount in one currency, per fixed window or per UTC calendar month.",
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Amount is the cost allowed per window, a decimal string above zero with at most six decimals; it needs currency.",
+          "x-ruralz-since": 2
+        },
+        "calendar": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotaCalendar"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Calendar counts the budget per UTC calendar month instead of a window.",
+          "x-ruralz-since": 2
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Z]{3}$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Currency is the ISO 4217 code of amount; with amount only, and required there.",
+          "x-ruralz-since": 2
+        },
+        "tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Tokens is the number of LLM input plus output tokens allowed per window.",
+          "x-ruralz-since": 2
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Window is the window length, at least 1s in whole seconds; windows are fixed and epoch-aligned in UTC.",
+          "x-ruralz-since": 2
+        }
+      },
+      "type": "object"
+    },
+    "TokenEstimate": {
+      "additionalProperties": false,
+      "description": "TokenEstimate scales the Node's local token estimates to a provider's tokenizer.",
+      "properties": {
+        "models": {
+          "description": "Models are the ratios of single models, each of which wins over ratio.",
+          "items": {
+            "$ref": "#/$defs/ModelTokenEstimate"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "key": "model",
+            "type": "map"
+          },
+          "x-ruralz-since": 2
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decimal"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "1.0",
+          "description": "Ratio multiplies every local estimate for the provider; a decimal string above zero.",
+          "x-ruralz-since": 2
         }
       },
       "type": "object"
@@ -6134,7 +7678,7 @@
     },
     "UpstreamAI": {
       "additionalProperties": false,
-      "description": "UpstreamAI configures an ai Upstream. Planned (M3).",
+      "description": "UpstreamAI configures an ai Upstream. Planned (M3: AI gateway).",
       "properties": {
         "models": {
           "description": "Models are the AIModels this Upstream serves.",
@@ -6160,6 +7704,47 @@
         }
       },
       "type": "object"
+    },
+    "UpstreamGRPC": {
+      "additionalProperties": false,
+      "description": "UpstreamGRPC configures a grpc Upstream, or an http one that gRPC clients call. Planned (M3: gRPC and GraphQL).",
+      "properties": {
+        "descriptors": {
+          "$ref": "#/$defs/PinnedContent",
+          "description": "Descriptors is a binary protobuf FileDescriptorSet, pinned by digest: it tells the Node which methods are unary and carries the google.api.http annotations of transcoding. A Route that transcodes to an Upstream without usable descriptors is RZ-CFG-061.",
+          "x-ruralz-since": 2
+        }
+      },
+      "type": "object"
+    },
+    "UpstreamGraphQL": {
+      "additionalProperties": false,
+      "description": "UpstreamGraphQL configures a graphql Upstream. Planned (M3: gRPC and GraphQL).",
+      "properties": {
+        "subscriptions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraphQLSubscriptions"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "websocket",
+          "description": "Subscriptions is the transport on which the service serves subscriptions: websocket or sse.",
+          "x-ruralz-since": 2
+        }
+      },
+      "type": "object"
+    },
+    "UpstreamHTTPVersion": {
+      "description": "UpstreamHTTPVersion is the HTTP version of the connections to an Upstream.",
+      "enum": [
+        "auto",
+        "h2c",
+        "http3"
+      ],
+      "type": "string"
     },
     "UpstreamProtocol": {
       "description": "UpstreamProtocol is the protocol an Upstream speaks.",
@@ -6191,7 +7776,7 @@
       "properties": {
         "ai": {
           "$ref": "#/$defs/UpstreamAI",
-          "description": "AI applies to protocol ai only; its models replace endpoints. Planned (M3).",
+          "description": "AI applies to protocol ai only; its models replace endpoints. Planned (M3: AI gateway).",
           "x-ruralz-impact": [
             "ai"
           ]
@@ -6239,12 +7824,44 @@
             "type": "map"
           }
         },
+        "graphql": {
+          "$ref": "#/$defs/UpstreamGraphQL",
+          "description": "GraphQL says how a graphql Upstream serves subscriptions. Planned (M3: gRPC and GraphQL).",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 2
+        },
+        "grpc": {
+          "$ref": "#/$defs/UpstreamGRPC",
+          "description": "GRPC holds the protobuf descriptors of a grpc Upstream, or of an http one that gRPC clients call. Planned (M3: gRPC and GraphQL).",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-since": 2
+        },
         "healthCheck": {
           "$ref": "#/$defs/HealthCheck",
           "description": "HealthCheck configures active and passive health checks; passive ejection runs even without it.",
           "x-ruralz-impact": [
             "traffic"
           ]
+        },
+        "httpVersion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpstreamHTTPVersion"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "auto",
+          "description": "HTTPVersion is the HTTP version of the connections to an http or graphql Upstream: auto, h2c or http3. Planned (M3: HTTP/3).",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 2
         },
         "loadBalancing": {
           "$ref": "#/$defs/LoadBalancing",
@@ -6306,6 +7923,14 @@
           "x-ruralz-impact": [
             "security"
           ]
+        },
+        "websocket": {
+          "$ref": "#/$defs/UpstreamWebSocket",
+          "description": "WebSocket configures the sessions of a websocket Upstream. Planned (M3: WebSocket and SSE).",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 2
         }
       },
       "required": [
@@ -6360,9 +7985,206 @@
       },
       "type": "object"
     },
+    "UpstreamWebSocket": {
+      "additionalProperties": false,
+      "description": "UpstreamWebSocket configures the sessions of a websocket Upstream. claims without mode multiplex and a zero writeTimeout are RZ-CFG-005. Planned (M3: WebSocket and SSE).",
+      "properties": {
+        "claims": {
+          "description": "Claims are the auth claims copied into the envelope that opens a session; multiplex only.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 2
+        },
+        "compression": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": false,
+          "description": "Compression negotiates permessage-deflate on both hops.",
+          "x-ruralz-since": 2
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebSocketMode"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "direct",
+          "description": "Mode is direct or multiplex.",
+          "x-ruralz-since": 2
+        },
+        "writeTimeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "30s",
+          "description": "WriteTimeout bounds one blocked message write; it is not zero.",
+          "x-ruralz-since": 2
+        }
+      },
+      "type": "object"
+    },
     "ValidationGraphQLConfig": {
-      "description": "ValidationGraphQLConfig is the config of a validation.graphql Policy.",
-      "properties": {},
+      "additionalProperties": false,
+      "description": "ValidationGraphQLConfig is the config of a validation.graphql Policy: the limits of each GraphQL operation, its persisted-query rules and the bounds of a session. The defaults apply to every Route that serves GraphQL, with or without the Policy.",
+      "properties": {
+        "automaticPersistedQueries": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": true,
+          "description": "AutomaticPersistedQueries lets clients register an operation by its hash and send the hash alone afterwards.",
+          "x-ruralz-since": 2
+        },
+        "defaultListSize": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 10,
+          "description": "DefaultListSize is the length the static cost assumes for a list without a size of its own.",
+          "x-ruralz-since": 2
+        },
+        "introspection": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": true,
+          "description": "Introspection lets clients read the schema.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
+        },
+        "maxAliases": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 30,
+          "description": "MaxAliases is the most aliases an operation may hold.",
+          "x-ruralz-since": 2
+        },
+        "maxComplexity": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 5000,
+          "description": "MaxComplexity is the highest static cost of an operation planned against a supergraph.",
+          "x-ruralz-since": 2
+        },
+        "maxDepth": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 12,
+          "description": "MaxDepth is the most levels of nested fields an operation may select.",
+          "x-ruralz-since": 2
+        },
+        "maxFields": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 1000,
+          "description": "MaxFields is the most fields an operation may select, its fragments expanded.",
+          "x-ruralz-since": 2
+        },
+        "maxSessionOperations": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 20,
+          "description": "MaxSessionOperations is the most operations one WebSocket session may have open at once.",
+          "x-ruralz-since": 2
+        },
+        "sessionOperationsPerSecond": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": 10,
+          "description": "SessionOperationsPerSecond is the most operations one WebSocket session may start per second.",
+          "x-ruralz-since": 2
+        },
+        "trustedDocuments": {
+          "$ref": "#/$defs/PinnedContent",
+          "description": "TrustedDocuments is a JSON object from the lower-case hexadecimal SHA-256 of a document to that document, pinned by digest; with it, only its documents run.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 2
+        }
+      },
       "type": "object"
     },
     "ValidationJSONSchemaConfig": {
@@ -6378,6 +8200,14 @@
         "schema"
       ],
       "type": "object"
+    },
+    "WebSocketMode": {
+      "description": "WebSocketMode is how client sessions reach a websocket Upstream.",
+      "enum": [
+        "direct",
+        "multiplex"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

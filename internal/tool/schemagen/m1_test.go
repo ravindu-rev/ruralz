@@ -37,7 +37,8 @@ func definitions(t *testing.T, doc map[string]any) map[string]any {
 }
 
 // propertyKeyword collects keyword from every property of every definition,
-// keyed "Definition.property".
+// keyed "Definition.property", and from the values of every typed map,
+// keyed "Definition.property.*".
 func propertyKeyword(t *testing.T, doc map[string]any, keyword string) map[string]any {
 	t.Helper()
 	out := map[string]any{}
@@ -46,6 +47,11 @@ func propertyKeyword(t *testing.T, doc map[string]any, keyword string) map[strin
 		for p, ps := range props {
 			if v, ok := ps.(map[string]any)[keyword]; ok {
 				out[name+"."+p] = v
+			}
+			// The values of a typed map have keywords of their own.
+			values, _ := ps.(map[string]any)["additionalProperties"].(map[string]any)
+			if v, ok := values[keyword]; ok {
+				out[name+"."+p+".*"] = v
 			}
 		}
 	}
@@ -63,61 +69,86 @@ func propertyKeyword(t *testing.T, doc map[string]any, keyword string) map[strin
 // not fields.
 func TestDefaults(t *testing.T) {
 	want := map[string]string{ //nolint:gosec // Schema defaults, among them a header name, not credentials.
-		"ActiveHealthCheck.healthyThreshold":        `2`,
-		"ActiveHealthCheck.interval":                `"10s"`,
-		"ActiveHealthCheck.path":                    `"/"`,
-		"ActiveHealthCheck.timeout":                 `"2s"`,
-		"ActiveHealthCheck.unhealthyThreshold":      `3`,
-		"Admin.port":                                `9901`,
-		"AuthAPIKeyConfig.header":                   `"x-api-key"`,
-		"AuthUpstreamOAuth2Config.grantType":        `"client-credentials"`,
-		"AuthUpstreamOAuth2Config.subjectTokenType": `"urn:ietf:params:oauth:token-type:jwt"`,
-		"AuthUpstreamOAuth2Config.timeout":          `"2s"`,
-		"AuthUpstreamSigV4Config.payload":           `"signed"`,
-		"BasicCredential.iterations":                `600000`,
-		"CircuitBreaker.consecutiveFailures":        `5`,
-		"CircuitBreaker.maxConnections":             `1024`,
-		"CircuitBreaker.maxPendingRequests":         `256`,
-		"CircuitBreaker.openDuration":               `"30s"`,
-		"CompositionStep.collection":                `false`,
-		"CompositionStep.optional":                  `false`,
-		"Endpoint.weight":                           `1`,
-		"HealthCheck.pingTimeout":                   `"5s"`,
-		"HealthCheck.stallTimeout":                  `"1s"`,
-		"Limits.maxBufferedBytes":                   `536870912`,
-		"Limits.maxCompositionSteps":                `16`,
-		"Limits.maxPluginMemoryBytes":               `2147483648`,
-		"Limits.maxRequestBodyBytes":                `10485760`,
-		"Limits.maxRequestHeaderBytes":              `65536`,
-		"Limits.maxResponseBodyBytes":               `10485760`,
-		"Listener.proxyProtocol":                    `false`,
-		"ListenerTLS.minVersion":                    `"1.3"`,
-		"LoadBalancing.algorithm":                   `"least-request"`,
-		"PassiveHealthCheck.consecutiveErrors":      `5`,
-		"PassiveHealthCheck.ejectionTime":           `"30s"`,
-		"PluginLimits.memoryBytes":                  `16777216`,
-		"PluginLimits.timeout":                      `"5ms"`,
-		"PolicySpec.overridable":                    `true`,
-		"QuotaConfig.cost":                          `"1"`,
-		"QuotaConfig.key":                           `"consumer.name"`,
-		"RateLimitConfig.cost":                      `"1"`,
-		"RateLimitConfig.localOnly":                 `false`,
-		"RateLimitConfig.responseHeaders":           `"ietf"`,
-		"Retries.attempts":                          `1`,
-		"RouteMirror.maxInFlight":                   `1000`,
-		"RouteMirror.percent":                       `100`,
-		"RouteRedirect.query":                       `"keep"`,
-		"RouteRedirect.status":                      `302`,
-		"RouteUpstream.weight":                      `1`,
-		"StateStore.driver":                         `"memory"`,
-		"StateStore.timeout":                        `"50ms"`,
-		"StateStore.topology":                       `"standalone"`,
-		"StateStoreCache.topology":                  `"standalone"`,
-		"Telemetry.traceSampling":                   `0.01`,
-		"TransformRequestConfig.contentType":        `"application/json"`,
-		"TransformResponseConfig.contentType":       `"application/json"`,
-		"UpstreamSpec.connectTimeout":               `"1s"`,
-		"UpstreamTLS.handshakeTimeout":              `"2s"`,
+		"AIGuardrailConfig.action":                           `"block"`,
+		"AIGuardrailConfig.streaming":                        `"incremental"`,
+		"AIModelSpec.captureContent":                         `false`,
+		"AIModelSpec.contentPolicyFallback":                  `false`,
+		"AISemanticCacheConfig.chargeHits":                   `false`,
+		"ActiveHealthCheck.healthyThreshold":                 `2`,
+		"ActiveHealthCheck.interval":                         `"10s"`,
+		"ActiveHealthCheck.path":                             `"/"`,
+		"ActiveHealthCheck.timeout":                          `"2s"`,
+		"ActiveHealthCheck.unhealthyThreshold":               `3`,
+		"Admin.port":                                         `9901`,
+		"AuthAPIKeyConfig.header":                            `"x-api-key"`,
+		"AuthUpstreamOAuth2Config.grantType":                 `"client-credentials"`,
+		"AuthUpstreamOAuth2Config.subjectTokenType":          `"urn:ietf:params:oauth:token-type:jwt"`,
+		"AuthUpstreamOAuth2Config.timeout":                   `"2s"`,
+		"AuthUpstreamSigV4Config.payload":                    `"signed"`,
+		"BasicCredential.iterations":                         `600000`,
+		"CircuitBreaker.consecutiveFailures":                 `5`,
+		"CircuitBreaker.maxConnections":                      `1024`,
+		"CircuitBreaker.maxPendingRequests":                  `256`,
+		"CircuitBreaker.openDuration":                        `"30s"`,
+		"CompositionStep.collection":                         `false`,
+		"CompositionStep.optional":                           `false`,
+		"Endpoint.weight":                                    `1`,
+		"GuardrailModeration.timeout":                        `"2s"`,
+		"HealthCheck.pingTimeout":                            `"5s"`,
+		"HealthCheck.stallTimeout":                           `"1s"`,
+		"Limits.maxBufferedBytes":                            `536870912`,
+		"Limits.maxChunkBytes":                               `1048576`,
+		"Limits.maxCompositionSteps":                         `16`,
+		"Limits.maxLongLivedPercent":                         `50`,
+		"Limits.maxPluginMemoryBytes":                        `2147483648`,
+		"Limits.maxRequestBodyBytes":                         `10485760`,
+		"Limits.maxRequestHeaderBytes":                       `65536`,
+		"Limits.maxResponseBodyBytes":                        `10485760`,
+		"Listener.proxyProtocol":                             `false`,
+		"ListenerTLS.minVersion":                             `"1.3"`,
+		"LoadBalancing.algorithm":                            `"least-request"`,
+		"PassiveHealthCheck.consecutiveErrors":               `5`,
+		"PassiveHealthCheck.ejectionTime":                    `"30s"`,
+		"PluginLimits.memoryBytes":                           `16777216`,
+		"PluginLimits.timeout":                               `"5ms"`,
+		"PolicySpec.overridable":                             `true`,
+		"PromptCache.mode":                                   `"passthrough"`,
+		"QuotaConfig.cost":                                   `"1"`,
+		"QuotaConfig.key":                                    `"consumer.name"`,
+		"RateLimitConfig.cost":                               `"1"`,
+		"RateLimitConfig.localOnly":                          `false`,
+		"RateLimitConfig.responseHeaders":                    `"ietf"`,
+		"Retries.attempts":                                   `1`,
+		"RouteMirror.maxInFlight":                            `1000`,
+		"RouteMirror.percent":                                `100`,
+		"RouteRedirect.query":                                `"keep"`,
+		"RouteRedirect.status":                               `302`,
+		"RouteUpstream.weight":                               `1`,
+		"SemanticEmbedding.timeout":                          `"2s"`,
+		"StateStore.driver":                                  `"memory"`,
+		"StateStore.timeout":                                 `"50ms"`,
+		"StateStore.topology":                                `"standalone"`,
+		"StateStoreCache.topology":                           `"standalone"`,
+		"Telemetry.traceSampling":                            `0.01`,
+		"TokenEstimate.ratio":                                `"1.0"`,
+		"TransformRequestConfig.contentType":                 `"application/json"`,
+		"TransformResponseConfig.contentType":                `"application/json"`,
+		"UpstreamGraphQL.subscriptions":                      `"websocket"`,
+		"UpstreamSpec.connectTimeout":                        `"1s"`,
+		"UpstreamSpec.httpVersion":                           `"auto"`,
+		"UpstreamTLS.handshakeTimeout":                       `"2s"`,
+		"UpstreamWebSocket.compression":                      `false`,
+		"UpstreamWebSocket.mode":                             `"direct"`,
+		"UpstreamWebSocket.writeTimeout":                     `"30s"`,
+		"ValidationGraphQLConfig.automaticPersistedQueries":  `true`,
+		"ValidationGraphQLConfig.defaultListSize":            `10`,
+		"ValidationGraphQLConfig.introspection":              `true`,
+		"ValidationGraphQLConfig.maxAliases":                 `30`,
+		"ValidationGraphQLConfig.maxComplexity":              `5000`,
+		"ValidationGraphQLConfig.maxDepth":                   `12`,
+		"ValidationGraphQLConfig.maxFields":                  `1000`,
+		"ValidationGraphQLConfig.maxSessionOperations":       `20`,
+		"ValidationGraphQLConfig.sessionOperationsPerSecond": `10`,
 	}
 	for _, v := range []view{rendered, authoring} {
 		got := map[string]string{}
@@ -245,9 +276,28 @@ func (e *schemaError) Error() string { return e.msg }
 func TestImpactClasses(t *testing.T) {
 	want := map[string]string{
 		"AICredentials.apiKey":                              "security",
+		"AICredentials.oauth2":                              "security",
+		"AICredentials.sigv4":                               "security",
+		"AIGuardrailConfig.action":                          "ai,security",
+		"AIGuardrailConfig.allow":                           "ai,security",
+		"AIGuardrailConfig.detectors":                       "ai,security",
+		"AIGuardrailConfig.streaming":                       "ai",
+		"AIMCPConfig.allowOrigins":                          "security",
+		"AIMCPConfig.tools":                                 "ai,routing",
+		"AIModelSpec.allowedRegions":                        "ai,security",
 		"AIModelSpec.candidates":                            "ai",
+		"AIModelSpec.captureContent":                        "ai,security",
+		"AIModelSpec.contentPolicyFallback":                 "ai",
+		"AIProviderSpec.allowedBetas":                       "ai,security",
 		"AIProviderSpec.baseUrl":                            "ai,security",
 		"AIProviderSpec.credentials":                        "ai,security",
+		"AIProviderSpec.tokenEstimate":                      "ai",
+		"AISemanticCacheConfig.chargeHits":                  "ai",
+		"AISemanticCacheConfig.embedding":                   "ai,security",
+		"AISigV4.roleArn":                                   "security",
+		"AISigV4.secretAccessKey":                           "security",
+		"AISigV4.sessionToken":                              "security",
+		"AISigV4.source":                                    "security",
 		"APIKey.secretRef":                                  "security",
 		"AuthJWTSignConfig.signingKey":                      "security",
 		"AuthzCedarConfig.bundle":                           "security",
@@ -283,10 +333,14 @@ func TestImpactClasses(t *testing.T) {
 		"OTLPTLS.caCertificate":                             "security",
 		"OTLPTLS.clientCertificate":                         "security",
 		"OTLPTLS.clientKey":                                 "security",
+		"PinnedContent.digest":                              "security",
+		"PinnedContent.file":                                "security",
+		"PinnedContent.image":                               "security",
 		"PluginSpec.capabilities":                           "plugin,security",
 		"PluginSpec.image":                                  "plugin,security",
 		"PolicySpec.overridable":                            "security",
 		"RouteSpec.composition":                             "routing",
+		"RouteSpec.graphql":                                 "routing",
 		"RouteSpec.match":                                   "routing",
 		"RouteSpec.mirrors":                                 "routing,traffic",
 		"RouteSpec.redirect":                                "routing",
@@ -304,14 +358,21 @@ func TestImpactClasses(t *testing.T) {
 		"UpstreamSpec.connectTimeout":                       "traffic",
 		"UpstreamSpec.discovery":                            "routing",
 		"UpstreamSpec.endpoints":                            "routing",
+		"UpstreamSpec.graphql":                              "traffic",
+		"UpstreamSpec.grpc":                                 "routing",
 		"UpstreamSpec.healthCheck":                          "traffic",
+		"UpstreamSpec.httpVersion":                          "traffic",
 		"UpstreamSpec.loadBalancing":                        "traffic",
 		"UpstreamSpec.retries":                              "traffic",
 		"UpstreamSpec.timeout":                              "traffic",
 		"UpstreamSpec.tls":                                  "security",
+		"UpstreamSpec.websocket":                            "traffic",
 		"UpstreamTLS.caCertificate":                         "security",
 		"UpstreamTLS.clientCertificate":                     "security",
 		"UpstreamTLS.clientKey":                             "security",
+		"UpstreamWebSocket.claims":                          "security",
+		"ValidationGraphQLConfig.introspection":             "security",
+		"ValidationGraphQLConfig.trustedDocuments":          "security",
 	}
 	got := map[string]string{}
 	for k, v := range propertyKeyword(t, committed(t, rendered), "x-ruralz-impact") {
@@ -360,28 +421,71 @@ func TestSecretFieldsCarrySecurity(t *testing.T) {
 	}
 }
 
-// releasedLevel is the schema level of the newest release, 0.1.0: its
-// fields carry no x-ruralz-since, and every field added since carries the
-// level after it until the next release ships (.claude/rules/config-
-// schema.md).
-const releasedLevel = 0
+// releasedLevels are the fields each released schema level added, as
+// "Definition.property": 0.2.0 shipped level 1. The fields 0.1.0 shipped
+// are level 0 and carry no x-ruralz-since. When a release ships a new
+// level, its fields join the table.
+func releasedLevels() [][]string {
+	return [][]string{
+		{ // 1
+			"AuthJWTSignConfig.algorithm", "AuthJWTSignConfig.claims", "AuthJWTSignConfig.keyId",
+			"AuthJWTSignConfig.paths", "AuthJWTSignConfig.signingKey", "AuthJWTSignConfig.target",
+			"AuthUpstreamOAuth2Config.audience", "AuthUpstreamOAuth2Config.grantType",
+			"AuthUpstreamOAuth2Config.serviceAccount", "AuthUpstreamOAuth2Config.serviceAccountKey",
+			"AuthUpstreamOAuth2Config.subjectToken", "AuthUpstreamOAuth2Config.subjectTokenType",
+			"AuthUpstreamOAuth2Config.workloadIdentityProvider",
+			"AuthUpstreamSigV4Config.accessKeyId", "AuthUpstreamSigV4Config.credentials",
+			"AuthUpstreamSigV4Config.roleArn", "AuthUpstreamSigV4Config.secretAccessKey",
+			"AuthUpstreamSigV4Config.sessionToken", "AuthUpstreamSigV4Config.webIdentityTokenFile",
+			"AuthzCedarConfig.bundle", "AuthzCedarConfig.entities", "AuthzCedarConfig.policies",
+			"AuthzCedarConfig.readsBody", "AuthzOPAConfig.bundle", "AuthzOPAConfig.data",
+			"AuthzOPAConfig.module", "AuthzOPAConfig.query", "AuthzOPAConfig.readsBody",
+			"CedarEntity.attrs", "CedarEntity.parents", "CedarEntity.uid", "CedarEntityUID.id",
+			"CedarEntityUID.type", "ClusterRollout.gates", "GateThreshold.max", "GateThreshold.min",
+			"PrometheusQuery.query", "RolloutGate.interval", "RolloutGate.name",
+			"RolloutGate.prometheus", "RolloutGate.threshold", "RouteMirror.maxInFlight",
+			"RouteMirror.percent", "RouteMirror.upstream", "RouteRedirect.host",
+			"RouteRedirect.locationExpression", "RouteRedirect.path", "RouteRedirect.prefix",
+			"RouteRedirect.query", "RouteRedirect.scheme", "RouteRedirect.status", "RouteSpec.mirrors",
+			"RouteSpec.redirect",
+		},
+	}
+}
 
-// TestSchemaLevels checks the schema levels of ruralz/v1alpha1: the fields
-// 0.1.0 shipped are level 0, whose x-ruralz-since
-// docs/architecture/02-configuration-model.md "Schema keywords that drive
-// tooling" omits, and every field added since carries the level after the
-// released one, which the next release ships, so the served level, the
-// maximum x-ruralz-since, is that level; no field is deprecated, the
-// lifecycle table being empty.
+// TestSchemaLevels checks the schema levels of ruralz/v1alpha1
+// (docs/architecture/02-configuration-model.md "Schema keywords that drive
+// tooling"): a field a release shipped keeps the level it shipped at, level
+// 0 being no keyword at all; every field added since carries the level
+// after the released ones, which the next release ships, so the served
+// level, the maximum x-ruralz-since, is that level; and no field is
+// deprecated, the lifecycle table being empty.
 func TestSchemaLevels(t *testing.T) {
+	want := map[string]int{}
+	levels := releasedLevels()
+	for i, fields := range levels {
+		for _, f := range fields {
+			want[f] = i + 1
+		}
+	}
+	next := len(levels) + 1
 	for _, v := range []view{authoring, rendered} {
 		out, err := generate(realInput(t), v)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for field, level := range propertyKeyword(t, decode(t, out), "x-ruralz-since") {
-			if n, ok := level.(float64); !ok || n != releasedLevel+1 {
-				t.Errorf("%s view: %s has x-ruralz-since %v, want %d, the level after the released %d", v, field, level, releasedLevel+1, releasedLevel)
+		got := propertyKeyword(t, decode(t, out), "x-ruralz-since")
+		for _, field := range slices.Sorted(maps.Keys(got)) {
+			level, released := want[field]
+			if !released {
+				level = next
+			}
+			if n, ok := got[field].(float64); !ok || int(n) != level {
+				t.Errorf("%s view: %s has x-ruralz-since %v, want %d (released: %t)", v, field, got[field], level, released)
+			}
+		}
+		for _, field := range slices.Sorted(maps.Keys(want)) {
+			if _, ok := got[field]; !ok {
+				t.Errorf("%s view: the released field %s of level %d carries no x-ruralz-since", v, field, want[field])
 			}
 		}
 		if strings.Contains(string(out), `"deprecated"`) {
@@ -484,8 +588,8 @@ func TestM1Fields(t *testing.T) {
 	}
 }
 
-// TestPolicyConfigClosure checks the M1 config closure rule: the configs whose fields are registered in full are closed (headers
-// and validation.json-schema join them), and every config with
+// TestPolicyConfigClosure checks the config closure rule: a config whose
+// fields the configuration model registers in full is closed, and one with
 // feature-authored fields still unregistered stays open.
 func TestPolicyConfigClosure(t *testing.T) {
 	defs := definitions(t, committed(t, rendered))
@@ -505,7 +609,7 @@ func TestPolicyConfigClosure(t *testing.T) {
 		"RateLimit":                  false,
 		"QuotaConfig":                false, // every quota field is registered
 		"ValidationJSONSchemaConfig": false,
-		"ValidationGraphQLConfig":    true,
+		"ValidationGraphQLConfig":    false, // every validation.graphql field is registered
 		"CORSConfig":                 false, // every cors field is registered
 		"CacheConfig":                true,
 		"HeadersConfig":              false,
@@ -517,10 +621,15 @@ func TestPolicyConfigClosure(t *testing.T) {
 		"TransformResponseConfig":    false,
 		"AuthUpstreamOAuth2Config":   false, // every auth.upstream-oauth2 field is registered
 		"AuthUpstreamSigV4Config":    false, // every auth.upstream-sigv4 field is registered
-		"AITokenBudgetConfig":        true,
-		"AISemanticCacheConfig":      true,
-		"AIGuardrailConfig":          true,
-		"AIMCPConfig":                true,
+		"AITokenBudgetConfig":        false, // every field of the ai.* configs is registered
+		"TokenBudgetLimit":           false,
+		"AISemanticCacheConfig":      false,
+		"SemanticEmbedding":          false,
+		"AIGuardrailConfig":          false,
+		"GuardrailDetector":          false,
+		"GuardrailModeration":        false,
+		"AIMCPConfig":                false,
+		"MCPTool":                    false,
 	}
 	for _, name := range slices.Sorted(maps.Keys(open)) {
 		d, ok := defs[name].(map[string]any)

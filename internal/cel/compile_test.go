@@ -48,6 +48,7 @@ type rejectCase struct {
 func TestCheckRejects(t *testing.T) {
 	match := expr.PlaceRouteMatchWhen
 	matchHint := "Route.spec.match.when has request, source, now"
+	matchVars := expr.VarRequest | expr.VarSource | expr.VarNow
 	cases := []rejectCase{
 		{"syntax", at(match), `request.method ==`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 17, Line: 1, Column: 18,
@@ -59,7 +60,7 @@ func TestCheckRejects(t *testing.T) {
 		}},
 		{"unavailable variable", at(match), `response.status == 200`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
-			Message: "CEL Route.spec.match.when: undeclared reference to 'response'", Hint: matchHint,
+			Message: "CEL Route.spec.match.when: undeclared reference to 'response'", Hint: matchHint, Declared: matchVars,
 		}},
 		{"position on a later line", at(match), "request.method == \"GET\" &&\n  héllo", expr.Issue{
 			Code: "RZ-CFG-014", Offset: 30, Line: 2, Column: 4,
@@ -97,7 +98,7 @@ func TestCheckRejects(t *testing.T) {
 		}},
 		{"a near miss of a variable", at(match), `requst.method == "GET"`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
-			Message: "CEL Route.spec.match.when: undeclared reference to 'requst' (did you mean 'request'?)",
+			Message: "CEL Route.spec.match.when: undeclared reference to 'requst'", Hint: "did you mean 'request'?",
 		}},
 		{"duration literal", at(match), `duration("1x") > duration("1s")`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 9, Line: 1, Column: 10,
@@ -134,12 +135,12 @@ func TestCheckRejects(t *testing.T) {
 		{"response in a request-Phase when", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestHeaders}, `response.status == 200`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
 			Message: "CEL Policy.spec.when: undeclared reference to 'response'",
-			Hint:    "Policy.spec.when has request, source, route, consumer, auth, now",
+			Hint:    "Policy.spec.when has request, source, route, consumer, auth, now", Declared: expr.VarsBase,
 		}},
 		{"upstream outside Upstream scope", expr.Site{Place: expr.PlaceTransformRequestBody, Scope: phase.ScopeRoute}, `upstream.name`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
 			Message: "CEL transform.request config.body: undeclared reference to 'upstream'",
-			Hint:    "transform.request config.body has request, source, route, consumer, auth, now",
+			Hint:    "transform.request config.body has request, source, route, consumer, auth, now", Declared: expr.VarsBase,
 		}},
 		{"struct construction", at(match), `ruralz.Request{method: "GET"}.method == "GET"`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 14, Line: 1, Column: 15,
@@ -290,7 +291,11 @@ func TestCheckAccepts(t *testing.T) {
 		{at(expr.PlaceTransformResponseBody), `response.body.items.map(i, i.sku)`},
 		{at(expr.PlaceTransformResponseValue), `string(response.body.total)`},
 		{at(expr.PlaceSemanticCacheKey), `consumer.name`},
+		{expr.Site{Place: expr.PlaceSemanticCacheKey, AI: true}, `consumer.name + "/" + ai.model`},
+		{expr.Site{Place: expr.PlaceTokenBudgetKey, AI: true}, `consumer.name + "/" + ai.model`},
 		{at(expr.PlaceCandidateWhen), `ai.estimatedInputTokens < 100000`},
+		{at(expr.PlaceCandidateWhen), `region.startsWith("eu-") && !ai.stream`},
+		{at(expr.PlaceOperationVariables), `{"id": request.pathParams.id, "first": request.body.first}`},
 		{at(expr.PlaceMessagingKey), `consumer.name`},
 	}
 	c := newCompiler(t)

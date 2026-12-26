@@ -42,7 +42,7 @@ func TestBackupToEveryRecipient(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := c.Header
-	if h.Index != index || !h.StoreEpoch.Equal(signed.TimeOf(epoch).Time) || h.ServerCAFingerprint != r.serverCA(t) || !h.Created.Equal(r.clk.Now()) || h.Version != "0.2" || h.BinaryVersion != "0.2.0" {
+	if h.Index != index || !h.StoreEpoch.Equal(signed.TimeOf(epoch).Time) || h.ServerCAFingerprint != r.serverCA(t) || !h.Created.Equal(r.clk.Now()) || h.Version != controlstoretest.StoreVersion().String() || h.BinaryVersion != "0.2.0" {
 		t.Errorf("Header = %+v, want the deployment's at index %d and storeEpoch %d", h, index, epoch)
 	}
 	if id, err := ulid.Parse(h.ID); err != nil || !id.Time().Equal(r.clk.Now()) {

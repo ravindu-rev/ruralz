@@ -9,6 +9,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // The M1 command table with fixture commands (the real commands live
@@ -160,9 +161,9 @@ func m1Table() []command.Spec {
 			New: cmd(nil),
 		},
 		{Path: []string{"version"}, Summary: "Version, commit, flavor, levels", New: cmd(output)},
-		{Path: []string{"bundle", "push"}, Summary: "Send source to Ruralz Control", Planned: "M2"},
-		{Path: []string{"rollout", "status"}, Summary: "State of a Rollout", Planned: "M2"},
-		{Path: []string{"node", "list"}, Summary: "Nodes with their digests", Planned: "M2"},
+		{Path: []string{"bundle", "push"}, Summary: "Send source to Ruralz Control", Planned: milestone.Item{Milestone: 2}},
+		{Path: []string{"rollout", "status"}, Summary: "State of a Rollout", Planned: milestone.Item{Milestone: 2}},
+		{Path: []string{"node", "list"}, Summary: "Nodes with their digests", Planned: milestone.Item{Milestone: 2}},
 	}
 	return append(specs, completion.Spec("ruralz", m1Table))
 }

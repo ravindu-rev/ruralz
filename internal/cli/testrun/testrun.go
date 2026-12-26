@@ -41,7 +41,7 @@
 // free loopback ports, launches ruralzd on that test render as ruralz dev
 // run does, awaits its readiness within --ready-timeout and sends the cases
 // to its first http listener, then stops it; a Bundle without an http
-// listener exits 2, since cases over TLS are Planned (M3).
+// listener exits 2, since cases over TLS are Planned (M3: AI gateway).
 //
 // # Output
 //
@@ -288,4 +288,4 @@ func (p *printer) finish(failed int) error {
 }
 
 // errNoHTTPListener is a Bundle without an http listener to send to.
-var errNoHTTPListener = errors.New("the Bundle has no http listener to send the cases to; cases over TLS are Planned (M3)")
+var errNoHTTPListener = errors.New("the Bundle has no http listener to send the cases to; cases over TLS are Planned (M3: AI gateway)")

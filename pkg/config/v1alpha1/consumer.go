@@ -115,22 +115,39 @@ const (
 	QuotaUnitRequests QuotaUnit = "requests"
 	// QuotaUnitTokens counts LLM input plus output tokens.
 	QuotaUnitTokens QuotaUnit = "tokens"
+	// QuotaUnitCurrency counts the cost of LLM usage in one currency. Planned (M3: AI gateway).
+	// +ruralz:planned=M3:ai
+	QuotaUnitCurrency QuotaUnit = "currency"
 )
 
 // Quota is one named Consumer quota, counted per fixed window or per UTC
-// calendar month: exactly one of window or calendar.
+// calendar month: exactly one of window or calendar. Units requests and
+// tokens take limit, and unit currency takes currency and amount in its
+// place.
 // +ruralz:exactlyOneOf=window,calendar
+// +ruralz:requiredIf=limit,unit=requests
+// +ruralz:requiredIf=limit,unit=tokens
+// +ruralz:requiredIf=currency,unit=currency
+// +ruralz:requiredIf=amount,unit=currency
+// +ruralz:atMostOneOf=limit,currency
+// +ruralz:atMostOneOf=limit,amount
 type Quota struct {
 	// Name identifies the quota.
 	// +ruralz:required
 	Name string `json:"name"`
-	// Unit is requests or tokens.
+	// Unit is requests, tokens or currency.
 	// +ruralz:required
 	Unit QuotaUnit `json:"unit"`
-	// Limit is the amount allowed per window.
-	// +ruralz:required
+	// Limit is the number of requests or tokens allowed per window; required with those units, and not allowed with unit currency.
 	// +ruralz:minimum=0
-	Limit int64 `json:"limit"`
+	Limit *int64 `json:"limit,omitempty"`
+	// Currency is the ISO 4217 code of amount; with unit currency only, and required there.
+	// +ruralz:pattern=^[A-Z]{3}$
+	// +ruralz:since=2
+	Currency string `json:"currency,omitempty"`
+	// Amount is the cost allowed per window, a decimal string above zero with at most six decimals; with unit currency only, and required there.
+	// +ruralz:since=2
+	Amount *Decimal `json:"amount,omitempty"`
 	// Window is the window length, at least 1s in whole seconds; windows are fixed and epoch-aligned in UTC, so 24h resets at midnight.
 	Window *Duration `json:"window,omitempty"`
 	// Calendar counts the quota per UTC calendar month instead of a window; a month starts at 00:00 UTC on its first day.

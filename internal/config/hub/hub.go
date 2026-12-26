@@ -234,6 +234,9 @@ const (
 	Replaced RemovalReason = iota + 1
 	// Excluded by spec.excludePolicies.
 	Excluded
+	// NotServed is a Policy of a type that reads one protocol, on a Route
+	// that does not serve it: it never joined the chain.
+	NotServed
 )
 
 // Removed is a Gateway Policy absent from a Route's chain.
@@ -242,8 +245,11 @@ type Removed struct {
 	Policy string
 	// Slot is its slot.
 	Slot string
-	// By is the replacing Route Policy, or "" when excluded.
+	// By is the replacing Route Policy, or "" for any other reason.
 	By string
+	// Protocol is the one protocol whose requests a NotServed Policy
+	// reads, or "" for any other reason.
+	Protocol v1alpha1.UpstreamProtocol
 	// Reason says why.
 	Reason RemovalReason
 }
@@ -268,7 +274,8 @@ type Chain struct {
 	Client [phase.Count][]Entry
 	// Legs are the upstream legs in first-appearance order.
 	Legs []Leg
-	// Removed lists Gateway Policies removed, replaced before excluded.
+	// Removed lists the Gateway Policies that left the chain or never
+	// joined it: replaced, then excluded, then not served.
 	Removed []Removed
 }
 
@@ -298,9 +305,12 @@ type SecretUse struct {
 	// Destination is where the Node transmits the resolved value
 	// (secret-to-destination binding):
 	// DestinationLocal for verification material that never leaves the
-	// Node (TLS keys, CA bundles, CRLs, API keys), else the remote origin
-	// "https://host:port" (auth.upstream-oauth2 clientSecret: its tokenUrl)
-	// or "state-store" (stateStore.url, self-describing). One Ref used with
+	// Node (TLS keys, CA bundles, CRLs, Consumer API keys, signing keys),
+	// else the remote origin "https://host:port" (an OAuth2 clientSecret
+	// or subjectToken: its tokenUrl; an AIProvider's apiKey or sigv4
+	// sessionToken: its base URL), DestinationUpstreamPrefix and the
+	// Upstreams an auth.upstream-sigv4 sessionToken is sent to, or
+	// "state-store" (stateStore.url, self-describing). One Ref used with
 	// two destinations is RZ-CFG-041 at stage H.
 	Destination string
 }

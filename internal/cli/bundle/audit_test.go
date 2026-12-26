@@ -76,7 +76,7 @@ func auditOpenPluginDocs() map[string]string {
 // json, and runs.
 func TestAuditSpec(t *testing.T) {
 	s := AuditSpec(Options{})
-	if s.Name() != "bundle audit" || s.Summary != "Security and best-practice findings" || s.New == nil || s.Planned != "" {
+	if s.Name() != "bundle audit" || s.Summary != "Security and best-practice findings" || s.New == nil || !s.Planned.IsZero() {
 		t.Fatalf("AuditSpec = %+v, want the runnable bundle audit row", s)
 	}
 	if len(s.Args) != 1 || s.Args[0].Name != "DIR" || !s.Args[0].Optional || s.Args[0].Default != "." ||

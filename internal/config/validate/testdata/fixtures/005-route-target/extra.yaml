@@ -1,0 +1,102 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: get-order, route: orders, method: GET, description: One order., inputSchema: {type: object}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: products}
+spec:
+  protocol: graphql
+  endpoints: [{address: "products.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: answers-nothing}
+spec:
+  match: {path: {exact: /nothing}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: empty-upstreams}
+spec:
+  match: {path: {exact: /empty}}
+  upstreams: []
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: fixed-operation-to-nothing}
+spec:
+  match: {path: {exact: /fixed}}
+  graphql:
+    operation: {document: "{ products { id } }"}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: mcp}
+spec:
+  match: {path: {exact: /mcp}}
+  policies: [{name: tools}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: mcp-composition}
+spec:
+  match: {path: {exact: /mcp-composition}}
+  policies: [{name: tools}]
+  composition:
+    mode: sequential
+    steps: [{name: order, upstream: orders, path: /orders/latest}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: mcp-redirect}
+spec:
+  match: {path: {exact: /mcp-redirect}}
+  policies: [{name: tools}]
+  redirect: {path: /mcp}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: mcp-upstreams}
+spec:
+  match: {path: {exact: /mcp-upstreams}}
+  policies: [{name: quota-daily}, {name: tools}]
+  upstreams: [{name: orders}]
+  graphql:
+    supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: supergraph}
+spec:
+  match: {path: {exact: /graphql}}
+  graphql:
+    supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: supergraph-redirect}
+spec:
+  match: {path: {exact: /graphql-redirect}}
+  redirect: {path: /graphql}
+  graphql:
+    supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: supergraph-upstreams}
+spec:
+  match: {path: {exact: /graphql-upstreams}}
+  upstreams: [{name: products}]
+  graphql:
+    supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]

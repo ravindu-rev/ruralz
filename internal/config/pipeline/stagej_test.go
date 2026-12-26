@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,6 +160,33 @@ func TestStageJEveryScope(t *testing.T) {
 	}
 }
 
+// TestStageJJoinsHints covers one issue that several sites raise which
+// declare different variables: it is one finding, whose hint lists the
+// variables all of them declare, or names the symbol one of them has near
+// the unknown one.
+func TestStageJJoinsHints(t *testing.T) {
+	transform := func(name, value string) string {
+		return policyDoc(name, "transform.request", "  config:\n    set:\n      - {target: header, name: x-up, valueExpression: "+value+"}\n")
+	}
+	const lists = "CEL transform.request config.set[].valueExpression: undeclared reference to 'response' (transform.request config.set[].valueExpression has request, source, route, consumer, auth, now)"
+	const near = "CEL transform.request config.set[].valueExpression: undeclared reference to 'upstrea' (did you mean 'upstream'?)"
+	res := run(t, newPipeline(t, Options{}), bundle(map[string]string{
+		"ruralz.yaml": gatewayDoc + "  policies:\n    - name: attached\n    - name: attached-near\n",
+		"u.yaml":      upstreamDoc("orders") + "  policies:\n    - name: attached\n    - name: attached-near\n",
+		"p.yaml": docs(
+			transform("attached", "string(response.status)"), transform("attached-near", "upstrea.name"),
+			transform("loose", "string(response.status)"), transform("loose-near", "upstrea.name"),
+		),
+		"r.yaml": routeDoc("a", "orders", ""),
+	}), Request{})
+	wantTexts(t, "run", res.Diagnostics,
+		"p.yaml:9:62 error RZ-CFG-014 Policy/attached spec.config.set[0].valueExpression: "+lists+" (attached at ruralz.yaml:11:7) (attached at u.yaml:10:7)",
+		"p.yaml:19:55 error RZ-CFG-014 Policy/attached-near spec.config.set[0].valueExpression: "+near+" (attached at ruralz.yaml:12:7) (attached at u.yaml:11:7)",
+		"p.yaml:29:62 error RZ-CFG-014 Policy/loose spec.config.set[0].valueExpression: "+lists,
+		"p.yaml:39:55 error RZ-CFG-014 Policy/loose-near spec.config.set[0].valueExpression: "+near,
+	)
+}
+
 // TestStageJRequestBodyGates covers which Policy.spec.when may read
 // request.body: that of a Policy that gates the request body at its
 // attachment (validation.json-schema, and transform.request whose config
@@ -195,6 +223,93 @@ func TestStageJRequestBodyGates(t *testing.T) {
 				t.Errorf("diagnostics %q; want the when refused: %v", texts(res.Diagnostics), tc.refused)
 			}
 		})
+	}
+}
+
+// modelDocs are an ai Upstream, llm, and what it names.
+const modelDocs = `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: llm}
+spec:
+  protocol: ai
+  ai: {surface: openai, models: [{name: chat}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: chat}
+spec:
+  strategy: fallback
+  candidates: [{name: only, provider: local, model: small}]
+  limits: {maxOutputTokens: 256}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: local}
+spec: {dialect: ollama, baseUrl: "https://models.internal"}
+`
+
+// TestStageJReadsAI covers ai in Policy fields: a when evaluated from
+// onRequestBody on and an ai.token-budget key read it where the one entry
+// of their Route's upstreams is an ai Upstream, on every Route that runs the
+// Policy; not on a composition, whose steps decode a request each, not in a
+// when evaluated before the body, and not where one of the Routes that
+// inherit a Gateway Policy has no ai Upstream. A Policy no Route runs is
+// read as on a Route that has one.
+func TestStageJReadsAI(t *testing.T) {
+	const (
+		when    = "  when: ai.stream\n"
+		refused = "undeclared reference to 'ai'"
+	)
+	var (
+		gate   = policyDoc("p", "validation.json-schema", when+"  config:\n    schema: {type: object}\n")
+		early  = ratelimitWith("p", when)
+		late   = policyDoc("p", "headers", when+"  config:\n    response:\n      set: [{name: x-a, value: b}]\n")
+		budget = policyDoc("p", "ai.token-budget", "  config:\n    key: ai.model\n    limits: [{tokens: 1000, window: 1m}]\n")
+		attach = "  policies:\n    - name: p\n"
+		steps  = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: steps\nspec:\n  match:\n    path: {prefix: /steps}\n  composition:\n    mode: aggregate\n    steps:\n" +
+			"      - {name: one, upstream: llm, method: POST, path: /v1/chat/completions}\n" + attach
+	)
+	tests := []struct {
+		name, gateway, policy, routes string
+		refused                       bool
+	}{
+		{"gate on an ai Upstream", "", gate, routeDoc("chat", "llm", attach), false},
+		{"gate on an http Upstream", "", gate, routeDoc("a", "orders", attach), true},
+		{"gate on a composition", "", gate, steps, true},
+		{"before the body", "", early, routeDoc("chat", "llm", attach), true},
+		{"after the response", "", late, routeDoc("chat", "llm", attach), false},
+		{"budget key on an ai Upstream", "", budget, routeDoc("chat", "llm", attach), false},
+		{"budget key on a composition", "", budget, steps, true},
+		{"attached to an ai Route and to another", "", gate, docs(routeDoc("a", "orders", attach), routeDoc("chat", "llm", attach)), true},
+		{"Gateway Policy on ai Routes alone", attach, late, routeDoc("chat", "llm", ""), false},
+		{"Gateway Policy on every Route", attach, late, docs(routeDoc("chat", "llm", ""), routeDoc("a", "orders", "")), true},
+		{"no Route runs it", "", gate, routeDoc("a", "orders", ""), false},
+	}
+	p := newPipeline(t, Options{})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := run(t, p, bundle(map[string]string{
+				"ruralz.yaml": gatewayDoc + tc.gateway,
+				"u.yaml":      docs(upstreamDoc("orders"), modelDocs),
+				"p.yaml":      tc.policy,
+				"r.yaml":      tc.routes,
+			}), Request{})
+			if !tc.refused {
+				wantClean(t, tc.name, res.Diagnostics)
+				return
+			}
+			if len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != CodeCEL || !strings.Contains(res.Diagnostics[0].Message, refused) {
+				t.Errorf("diagnostics %q, want one %s that says %q", texts(res.Diagnostics), CodeCEL, refused)
+			}
+		})
+	}
+	// The finding names only the PolicyRef where ai is missing.
+	res := run(t, p, bundle(map[string]string{
+		"ruralz.yaml": gatewayDoc, "u.yaml": docs(upstreamDoc("orders"), modelDocs), "p.yaml": gate,
+		"r.yaml": docs(routeDoc("a", "orders", attach), routeDoc("chat", "llm", attach)),
+	}), Request{})
+	if len(res.Diagnostics) != 1 || len(res.Diagnostics[0].Related) != 1 || res.Diagnostics[0].Related[0].Line != 11 {
+		t.Errorf("diagnostics %q, want one attached at line 11 of r.yaml alone", texts(res.Diagnostics))
 	}
 }
 

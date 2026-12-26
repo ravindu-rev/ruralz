@@ -162,6 +162,79 @@ func capCases() []capCase {
 			}
 			return b.bundle(), nil
 		}},
+		{"Route lists: another protocol", CodeProtocol, func(n int) (*hub.Bundle, *tree.FileTable) {
+			b := newBuilder()
+			ps := names("ai", 4)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeAIGuardrail, nil)
+			}
+			for _, r := range names("r", (n+3)/4) {
+				b.route(r, ps, nil, nil)
+			}
+			return b.bundle(), nil
+		}},
+		{"Route lists: no session runs it, positioned", CodeProtocol, func(n int) (*hub.Bundle, *tree.FileTable) {
+			b := newBuilder()
+			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
+			ps := names("sign", 4)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeAuthJWTSign, nil)
+			}
+			for _, r := range names("r", (n+3)/4) {
+				b.route(r, ps, nil, []string{"ws"})
+			}
+			files := positioned(b)
+			return b.bundle(), files
+		}},
+		{"Gateway list: no session runs it", CodeProtocol, func(n int) (*hub.Bundle, *tree.FileTable) {
+			b := newBuilder()
+			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
+			ps := names("t", 4)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeTransformRequest, headerReqCfg())
+			}
+			b.gateway(ps...)
+			for _, r := range names("r", (n+3)/4) {
+				b.route(r, nil, nil, []string{"ws"})
+			}
+			return b.bundle(), nil
+		}},
+		{"Upstream lists: no session runs it", CodeProtocol, func(n int) (*hub.Bundle, *tree.FileTable) {
+			b := newBuilder()
+			ps := names("t", 4)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
+			}
+			for _, u := range names("up", (n+3)/4) {
+				b.speaking(v1alpha1.UpstreamProtocolWebSocket, u, ps...)
+			}
+			return b.bundle(), nil
+		}},
+		{"Route Upstreams: no gRPC stream runs their Policies", CodeProtocol, func(n int) (*hub.Bundle, *tree.FileTable) {
+			b := newBuilder()
+			ps := names("t", 4)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
+			}
+			b.speaking(v1alpha1.UpstreamProtocolGRPC, "up", ps...)
+			for _, r := range names("r", (n+3)/4) {
+				b.route(r, nil, nil, []string{"up"}).Spec.Match.GRPC = &v1alpha1.GRPCMatch{Service: "shop.Orders"}
+			}
+			return b.bundle(), nil
+		}},
+		{"Route chains: an ai composition", CodeComposition, func(n int) (*hub.Bundle, *tree.FileTable) {
+			b := newBuilder()
+			b.speaking(v1alpha1.UpstreamProtocolAI, "llm")
+			b.policy("gw", v1alpha1.PolicyTypeAIGuardrail, nil)
+			b.policy("own", v1alpha1.PolicyTypeAISemanticCache, nil)
+			b.gateway("gw")
+			for _, r := range names("r", (n+1)/2) {
+				b.route(r, []string{"own"}, nil, nil).Spec.Composition = &v1alpha1.Composition{
+					Mode: v1alpha1.CompositionModeAggregate, Steps: []v1alpha1.CompositionStep{{Name: "a", Upstream: "llm"}},
+				}
+			}
+			return b.bundle(), nil
+		}},
 		{"CheckPolicies: failureMode open", CodeFailureMode, func(n int) (*hub.Bundle, *tree.FileTable) {
 			b := newBuilder()
 			for _, p := range names("jwt", n) {
@@ -173,8 +246,10 @@ func capCases() []capCase {
 }
 
 // TestDiagnosticCap covers the diagnostic cap of stage I for every
-// producer: the Gateway list, every Upstream list, every Route (scope,
-// slot, exclusion, replacement, guardrail) and CheckPolicies. For each
+// producer: the Gateway list, every Upstream list (sessions included),
+// every Route (scope, slot, exclusion, replacement, guardrail, its own,
+// inherited and Upstream Policies its protocol cannot run, and a
+// composition with an ai Upstream) and CheckPolicies. For each
 // producer alone, over a cap of 7 and on 1 and 4 workers: Run returns
 // exactly cap+1 findings, the first cap+1 of the uncapped run in
 // diag.List.Sort order with ties in report order, the same for both worker

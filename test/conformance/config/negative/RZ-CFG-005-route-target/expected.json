@@ -1,0 +1,17 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 16,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec"
+    ],
+    "message": "nothing answers this Route's requests: it sets none of upstreams, composition, redirect and graphql.supergraph, and attaches no ai.mcp Policy"
+  }
+]

@@ -14,8 +14,8 @@ import (
 )
 
 // TestRowsReasons covers every reason template and the row order: Phases
-// in order, client leg before the legs, removed rows last with replaced
-// before excluded whatever Chain.Removed's order. The ", not overridable"
+// in order, client leg before the legs, removed rows last, replaced before
+// excluded before not served, whatever Chain.Removed's order. The ", not overridable"
 // suffix belongs to the two Gateway templates only: a Route entry in its
 // own slot, in another slot or replacing a Gateway Policy, and an Upstream
 // entry, each with overridable: false (valid input), print without it.
@@ -46,11 +46,13 @@ func TestRowsReasons(t *testing.T) {
 	leg.Phases[phase.OnUpstreamRequest] = []hub.Entry{e("u2", phase.ScopeUpstream, "u2", true, ""), e("u-locked", phase.ScopeUpstream, "u-locked", false, "")}
 	c.Legs = []hub.Leg{leg}
 	c.Removed = []hub.Removed{
+		{Policy: "gql", Slot: "graphql", Protocol: v1alpha1.UpstreamProtocolGraphQL, Reason: hub.NotServed},
 		{Policy: "ex", Slot: "ex", Reason: hub.Excluded},
 		{Policy: "old-cors", Slot: "cors", By: "r-repl", Reason: hub.Replaced},
 		{Policy: "odd-removal", Slot: "x", Reason: 0},
 	}
 	b := newBuilder()
+	b.policy("gql", v1alpha1.PolicyTypeValidationGraphQL, nil)
 	b.policy("old-cors", v1alpha1.PolicyTypeCORS, nil)
 	unmaterialized := b.policy("ex", v1alpha1.PolicyTypeAuthJWT, nil)
 	unmaterialized.Spec.FilterClass = nil
@@ -81,13 +83,14 @@ func TestRowsReasons(t *testing.T) {
 		{"none", "none", "odd-removal", "Gateway", ""},
 		{"none", "none", "old-cors", "Gateway", "replaced in slot cors by r-repl"},
 		{"none", "none", "ex", "Gateway", "excluded by Route"},
+		{"none", "none", "gql", "Gateway", "reads graphql requests, which Route does not serve"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("rows:\n got %q\nwant %q", got, want)
 	}
 
 	rows := r.Rows(c, b.bundle())
-	removed := rows[len(rows)-3:]
+	removed := rows[len(rows)-4:]
 	if r := removed[1]; r.Type != "cors" || r.FilterClass != "cors" || r.Slot != "cors" {
 		t.Errorf("materialized removed row = %+v", r)
 	}
@@ -97,10 +100,14 @@ func TestRowsReasons(t *testing.T) {
 	if r := removed[0]; r.Type != "no.such.type" || r.FilterClass != "" {
 		t.Errorf("removed row of an unknown type = %+v", r)
 	}
+	if r := removed[3]; r.Type != "validation.graphql" || r.FilterClass != "validation" || r.Slot != "graphql" {
+		t.Errorf("removed row of a Policy that never joined = %+v", r)
+	}
 	if r := r.Rows(c, nil)[len(rows)-1]; r.Type != "" || r.FilterClass != "" {
 		t.Errorf("removed row without a Bundle = %+v", r)
 	}
 	if !slices.Equal(c.Removed, []hub.Removed{
+		{Policy: "gql", Slot: "graphql", Protocol: v1alpha1.UpstreamProtocolGraphQL, Reason: hub.NotServed},
 		{Policy: "ex", Slot: "ex", Reason: hub.Excluded},
 		{Policy: "old-cors", Slot: "cors", By: "r-repl", Reason: hub.Replaced},
 		{Policy: "odd-removal", Slot: "x", Reason: 0},

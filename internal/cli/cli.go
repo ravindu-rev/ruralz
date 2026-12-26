@@ -9,9 +9,9 @@
 // CLI command registry (docs/_meta/foundation-pack.md section 9) and the
 // reference's command table: the commands this build runs, from the noun
 // packages bundle, control, dev, node, plugin, rollout, testrun and trust,
-// version and completion, and every command a later milestone builds as a
-// Planned row, which exits 2 naming its milestone and stays out of help and
-// completion.
+// version and completion, and every command this build does not serve
+// (internal/milestone) as a Planned row, which exits 2 naming its milestone
+// and track and stays out of help and completion.
 //
 // The package holds no state: Registry builds the table per call, and Run
 // builds the invocation's streams, environment snapshot and clock, and a
@@ -35,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/testrun"
 	"github.com/ravindu-rev/ruralz/internal/cli/trust"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // Program is the name of the CLI binary, the first word of every command.
@@ -87,8 +88,12 @@ type Options struct {
 
 // Registry returns the command table of ruralz: the rows of every noun,
 // version and completion, with o's dependencies, each summary the purpose
-// the reference's command table gives it.
-func Registry(o Options) []command.Spec {
+// the reference's command table gives it. A command this build does not
+// serve is a Planned row.
+func Registry(o Options) []command.Spec { return registry(o, milestone.Current()) }
+
+// registry returns the command table of a build that serves what s says.
+func registry(o Options, s milestone.Serving) []command.Spec {
 	var specs []command.Spec
 	specs = append(specs, bundle.Specs(bundle.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version, Stdin: o.Stdin})...)
 	d := o.Dev
@@ -108,9 +113,9 @@ func Registry(o Options) []command.Spec {
 	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
 	specs = append(specs, plannedSpecs()...)
 	specs = append(specs, versionSpec(o))
-	comp := completion.Spec(Program, func() []command.Spec { return Registry(o) })
+	comp := completion.Spec(Program, func() []command.Spec { return registry(o, s) })
 	comp.Summary = "Shell completion script"
-	return append(specs, comp)
+	return command.Serve(append(specs, comp), s)
 }
 
 // Run executes the ruralz CLI with args (without the program name) and
@@ -126,13 +131,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command.Execute(ctx, sio, Program, Registry(Options{}), args)
 }
 
-// plannedSpecs returns the commands of the noun without a package in this
-// build, each a Planned row: ruralz ai
-// (docs/reference/01-cli-and-api-surface.md "Command table").
+// plannedSpecs returns the commands of the noun without a package, each a
+// Planned row: ruralz ai (docs/reference/01-cli-and-api-surface.md "Command
+// table").
 func plannedSpecs() []command.Spec {
+	ai := milestone.Item{Milestone: 3, Track: milestone.AI}
 	return []command.Spec{
-		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: "M3"},
-		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: "M3"},
-		{Path: []string{"ai", "calibrate"}, Summary: "Measure tokenEstimate ratios with each provider's own token counts", Planned: "M3"},
+		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: ai},
+		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: ai},
+		{Path: []string{"ai", "calibrate"}, Summary: "Measure tokenEstimate ratios with each provider's own token counts", Planned: ai},
 	}
 }

@@ -13,12 +13,15 @@
 // # The Node under test
 //
 // TestMain builds ruralzd once through internal/testkit/binaries, as the
-// controllable-clock build (the build tag ruralz_testclock), or takes the
-// build RURALZ_TEST_BIN_DIR names. Every test runs its Nodes on the
+// controllable-clock build (the build tag ruralz_testclock) and a preview
+// build, which serves the whole milestone in progress (the build tag
+// ruralz_preview), or takes the build RURALZ_TEST_BIN_DIR names. Every test
+// runs its Nodes on the
 // process harness, internal/testkit/topology: a private test render, admin
 // TLS, and one clock the test advances. Against a release build in
 // RURALZ_TEST_BIN_DIR the topology runs in real time, and the cases that
-// need the controllable clock skip with a reason (needsTestClock).
+// need the controllable clock, or an item that release does not serve, skip
+// with a reason (needsTestClock, binaries.Set.NeedServed).
 //
 // # Cases
 //
@@ -75,8 +78,9 @@ import (
 // runs and only read afterwards.
 var node binaries.Set
 
-// TestMain builds ruralzd once for the whole suite: the controllable-clock
-// build of this commit, or the build RURALZ_TEST_BIN_DIR names.
+// TestMain builds ruralzd once for the whole suite: the preview build of
+// this commit on the controllable clock, or the build RURALZ_TEST_BIN_DIR
+// names.
 func TestMain(m *testing.M) {
 	os.Exit(runSuite(m))
 }
@@ -96,7 +100,7 @@ func runSuite(m *testing.M) int {
 		return 1
 	}
 	node, err = binaries.Build(context.Background(), root, dir, binaries.BuildOptions{
-		TestClock: true, Commands: []string{binaries.Ruralzd},
+		TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "protocol: %v\n", err)

@@ -340,10 +340,61 @@ type ValidationJSONSchemaConfig struct {
 	Schema JSONSchemaDocument `json:"schema"`
 }
 
-// ValidationGraphQLConfig is the config of a validation.graphql Policy.
+// ValidationGraphQLConfig is the config of a validation.graphql Policy: the
+// limits of each GraphQL operation, its persisted-query rules and the bounds
+// of a session. The defaults apply to every Route that serves GraphQL, with
+// or without the Policy.
 // +ruralz:policyType=validation.graphql
-// +ruralz:open
-type ValidationGraphQLConfig struct{}
+type ValidationGraphQLConfig struct {
+	// MaxDepth is the most levels of nested fields an operation may select.
+	// +ruralz:default=12
+	// +ruralz:minimum=1
+	// +ruralz:since=2
+	MaxDepth *int32 `json:"maxDepth,omitempty"`
+	// MaxAliases is the most aliases an operation may hold.
+	// +ruralz:default=30
+	// +ruralz:minimum=0
+	// +ruralz:since=2
+	MaxAliases *int32 `json:"maxAliases,omitempty"`
+	// MaxFields is the most fields an operation may select, its fragments expanded.
+	// +ruralz:default=1000
+	// +ruralz:minimum=1
+	// +ruralz:since=2
+	MaxFields *int32 `json:"maxFields,omitempty"`
+	// MaxComplexity is the highest static cost of an operation planned against a supergraph.
+	// +ruralz:default=5000
+	// +ruralz:minimum=1
+	// +ruralz:since=2
+	MaxComplexity *int32 `json:"maxComplexity,omitempty"`
+	// DefaultListSize is the length the static cost assumes for a list without a size of its own.
+	// +ruralz:default=10
+	// +ruralz:minimum=1
+	// +ruralz:since=2
+	DefaultListSize *int32 `json:"defaultListSize,omitempty"`
+	// Introspection lets clients read the schema.
+	// +ruralz:default=true
+	// +ruralz:impact=security
+	// +ruralz:since=2
+	Introspection *bool `json:"introspection,omitempty"`
+	// AutomaticPersistedQueries lets clients register an operation by its hash and send the hash alone afterwards.
+	// +ruralz:default=true
+	// +ruralz:since=2
+	AutomaticPersistedQueries *bool `json:"automaticPersistedQueries,omitempty"`
+	// TrustedDocuments is a JSON object from the lower-case hexadecimal SHA-256 of a document to that document, pinned by digest; with it, only its documents run.
+	// +ruralz:impact=security
+	// +ruralz:since=2
+	TrustedDocuments *PinnedContent `json:"trustedDocuments,omitempty"`
+	// MaxSessionOperations is the most operations one WebSocket session may have open at once.
+	// +ruralz:default=20
+	// +ruralz:minimum=1
+	// +ruralz:since=2
+	MaxSessionOperations *int32 `json:"maxSessionOperations,omitempty"`
+	// SessionOperationsPerSecond is the most operations one WebSocket session may start per second.
+	// +ruralz:default=10
+	// +ruralz:minimum=1
+	// +ruralz:since=2
+	SessionOperationsPerSecond *int32 `json:"sessionOperationsPerSecond,omitempty"`
+}
 
 // CORSConfig is the config of a cors Policy. allowCredentials true with "*"
 // or "null" in allowOrigins, or with "*" in allowHeaders or exposeHeaders,
@@ -641,7 +692,8 @@ const (
 	OAuth2GrantTokenExchange OAuth2GrantType = "token-exchange"
 )
 
-// AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy.
+// AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy
+// and, Planned (M3: AI gateway), the oauth2 credentials of an AIProvider.
 // The fields each grantType takes, which the type's check holds it to
 // (RZ-CFG-005), are those its field descriptions name.
 // +ruralz:policyType=auth.upstream-oauth2
@@ -773,33 +825,273 @@ type AuthUpstreamSigV4Config struct {
 	WebIdentityTokenFile string `json:"webIdentityTokenFile,omitempty"`
 }
 
-// AITokenBudgetConfig is the config of an ai.token-budget Policy.
+// AITokenBudgetConfig is the config of an ai.token-budget Policy: exactly
+// one of a Consumer quota and limits of its own, whose counters key names.
+// More than 8 limits, two limits of one unit, or one currency, and one
+// window, and a key without limits are RZ-CFG-005.
 // +ruralz:policyType=ai.token-budget
-// +ruralz:open
+// +ruralz:exactlyOneOf=consumerQuota,limits
+// +ruralz:atMostOneOf=consumerQuota,key
 type AITokenBudgetConfig struct {
-	// ConsumerQuota names a Consumer quota with unit tokens.
-	// +ruralz:required
-	ConsumerQuota string `json:"consumerQuota"`
+	// ConsumerQuota names a Consumer quota with unit tokens or currency.
+	// +ruralz:minLength=1
+	ConsumerQuota string `json:"consumerQuota,omitempty"`
+	// Key names the counter a request draws on, for example per tenant; with limits only. Without it every request of the Policy draws on one counter.
+	// +ruralz:cel=request,source,route,consumer,auth,now,ai:string
+	// +ruralz:since=2
+	Key string `json:"key,omitempty"`
+	// Limits are the budgets every request must fit, 1 to 8, in place of consumerQuota.
+	// +ruralz:minItems=1
+	// +ruralz:list=atomic
+	// +ruralz:since=2
+	Limits []TokenBudgetLimit `json:"limits,omitempty"`
+}
+
+// TokenBudgetLimit is one budget of an ai.token-budget Policy: tokens, or an
+// amount in one currency, per fixed window or per UTC calendar month.
+// +ruralz:exactlyOneOf=tokens,amount
+// +ruralz:exactlyOneOf=tokens,currency
+// +ruralz:exactlyOneOf=window,calendar
+type TokenBudgetLimit struct {
+	// Tokens is the number of LLM input plus output tokens allowed per window.
+	// +ruralz:minimum=1
+	// +ruralz:since=2
+	Tokens *int64 `json:"tokens,omitempty"`
+	// Amount is the cost allowed per window, a decimal string above zero with at most six decimals; it needs currency.
+	// +ruralz:since=2
+	Amount *Decimal `json:"amount,omitempty"`
+	// Currency is the ISO 4217 code of amount; with amount only, and required there.
+	// +ruralz:pattern=^[A-Z]{3}$
+	// +ruralz:since=2
+	Currency string `json:"currency,omitempty"`
+	// Window is the window length, at least 1s in whole seconds; windows are fixed and epoch-aligned in UTC.
+	// +ruralz:since=2
+	Window *Duration `json:"window,omitempty"`
+	// Calendar counts the budget per UTC calendar month instead of a window.
+	// +ruralz:since=2
+	Calendar QuotaCalendar `json:"calendar,omitempty"`
 }
 
 // AISemanticCacheConfig is the config of an ai.semantic-cache Policy.
 // +ruralz:policyType=ai.semantic-cache
-// +ruralz:open
 type AISemanticCacheConfig struct {
-	// Key partitions entries, for example per Consumer.
+	// Key adds a dimension to the partition of an entry, which always holds the Route, the principal and the model.
 	// +ruralz:cel=request,source,route,consumer,auth,now,ai:string
 	Key string `json:"key,omitempty"`
+	// Embedding declares the call that turns a prompt into the vector the cache searches by.
+	// +ruralz:required
+	// +ruralz:impact=ai,security
+	// +ruralz:since=2
+	Embedding SemanticEmbedding `json:"embedding"`
+	// ChargeHits charges a Token Budget the stored completion's usage, or its cost where the budget is in currency, for a hit, which is otherwise free.
+	// +ruralz:default=false
+	// +ruralz:impact=ai
+	// +ruralz:since=2
+	ChargeHits *bool `json:"chargeHits,omitempty"`
 }
 
-// AIGuardrailConfig is the config of an ai.guardrail Policy.
-// +ruralz:policyType=ai.guardrail
-// +ruralz:open
-type AIGuardrailConfig struct{}
+// SemanticEmbedding is the embedding call of an ai.semantic-cache Policy: a
+// provider whose dialect has an embedding operation, so anthropic and
+// bedrock are RZ-CFG-005.
+type SemanticEmbedding struct {
+	// Provider is the metadata.name of the AIProvider that embeds the prompt.
+	// +ruralz:required
+	// +ruralz:ref=AIProvider
+	// +ruralz:since=2
+	Provider string `json:"provider"`
+	// Model is the provider's embedding model identifier.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=2
+	Model string `json:"model"`
+	// Dimensions is the length of the vectors the Node asks for and builds the index with.
+	// +ruralz:required
+	// +ruralz:minimum=1
+	// +ruralz:since=2
+	Dimensions int32 `json:"dimensions"`
+	// Timeout bounds the call; it is not zero.
+	// +ruralz:default=2s
+	// +ruralz:since=2
+	Timeout *Duration `json:"timeout,omitempty"`
+}
 
-// AIMCPConfig is the config of an ai.mcp Policy.
+// GuardrailAction is what an ai.guardrail Policy does with what its
+// detectors find.
+type GuardrailAction string
+
+// Guardrail actions.
+const (
+	// GuardrailActionBlock refuses the request, or ends the response, with RZ-AI-010.
+	GuardrailActionBlock GuardrailAction = "block"
+	// GuardrailActionRedact replaces the text found; not with a moderation detector, which names no position.
+	GuardrailActionRedact GuardrailAction = "redact"
+	// GuardrailActionFlag records what was found and changes nothing.
+	GuardrailActionFlag GuardrailAction = "flag"
+)
+
+// GuardrailStreaming is how an ai.guardrail Policy reads a streamed
+// completion.
+type GuardrailStreaming string
+
+// Guardrail streaming modes.
+const (
+	// GuardrailStreamingIncremental reads each chunk with a bounded window, so a late finding truncates the stream.
+	GuardrailStreamingIncremental GuardrailStreaming = "incremental"
+	// GuardrailStreamingBuffer holds the completion to its last event and reads it whole.
+	GuardrailStreamingBuffer GuardrailStreaming = "buffer"
+)
+
+// GuardrailInput is a class of input the detectors cannot read.
+type GuardrailInput string
+
+// Classes of uninspected input.
+const (
+	// GuardrailInputInlineMedia is media inside the request, such as an image in a data URL.
+	GuardrailInputInlineMedia GuardrailInput = "inline-media"
+	// GuardrailInputByReference is a part the request only names, such as a file ID, a URL or a stored conversation.
+	GuardrailInputByReference GuardrailInput = "by-reference"
+	// GuardrailInputServerTools is a tool the provider runs, which fetches content of its own.
+	GuardrailInputServerTools GuardrailInput = "server-tools"
+)
+
+// AIGuardrailConfig is the config of an ai.guardrail Policy: its detectors,
+// and one action for whatever they find. action redact beside a moderation
+// detector is RZ-CFG-005.
+// +ruralz:policyType=ai.guardrail
+type AIGuardrailConfig struct {
+	// Detectors find text in requests and completions; at least one.
+	// +ruralz:required
+	// +ruralz:minItems=1
+	// +ruralz:list=map,key=name
+	// +ruralz:impact=ai,security
+	// +ruralz:since=2
+	Detectors []GuardrailDetector `json:"detectors"`
+	// Action is block, redact or flag.
+	// +ruralz:default=block
+	// +ruralz:impact=ai,security
+	// +ruralz:since=2
+	Action *GuardrailAction `json:"action,omitempty"`
+	// Streaming is incremental or buffer.
+	// +ruralz:default=incremental
+	// +ruralz:impact=ai
+	// +ruralz:since=2
+	Streaming *GuardrailStreaming `json:"streaming,omitempty"`
+	// Allow lists the classes of uninspected input that block and redact let through; default none.
+	// +ruralz:list=set
+	// +ruralz:impact=ai,security
+	// +ruralz:since=2
+	Allow []GuardrailInput `json:"allow,omitempty"`
+}
+
+// GuardrailDetector is one detector of an ai.guardrail Policy: exactly one
+// of pattern, denyList and moderation.
+// +ruralz:exactlyOneOf=pattern,denyList,moderation
+type GuardrailDetector struct {
+	// Name identifies the detector.
+	// +ruralz:required
+	// +ruralz:since=2
+	Name string `json:"name"`
+	// Pattern is an RE2 expression of at most 1 KiB that finds the text it matches; one that is not valid RE2 is RZ-CFG-005.
+	// +ruralz:minLength=1
+	// +ruralz:maxLength=1024
+	// +ruralz:since=2
+	Pattern string `json:"pattern,omitempty"`
+	// DenyList finds any of its phrases, compared after Unicode case folding; an empty phrase is RZ-CFG-005.
+	// +ruralz:minItems=1
+	// +ruralz:list=set
+	// +ruralz:since=2
+	DenyList []string `json:"denyList,omitempty"`
+	// Moderation asks a provider's moderation operation about requests and whole completions.
+	// +ruralz:since=2
+	Moderation *GuardrailModeration `json:"moderation,omitempty"`
+}
+
+// GuardrailModeration is the moderation call of an ai.guardrail detector,
+// to an openai or mistral AIProvider; any other dialect is RZ-CFG-005.
+type GuardrailModeration struct {
+	// Provider is the metadata.name of the AIProvider that moderates the text.
+	// +ruralz:required
+	// +ruralz:ref=AIProvider
+	// +ruralz:since=2
+	Provider string `json:"provider"`
+	// Model is the provider's moderation model identifier.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=2
+	Model string `json:"model"`
+	// Timeout bounds the call; it is not zero.
+	// +ruralz:default=2s
+	// +ruralz:since=2
+	Timeout *Duration `json:"timeout,omitempty"`
+}
+
+// MCPSchemaSource is what an ai.mcp tool derives its input schema from.
+type MCPSchemaSource string
+
+// Input schema sources.
+const (
+	// MCPSchemaSourceOpenAPI is the operation schema ruralz bundle export openapi writes for the tool's Route and method.
+	MCPSchemaSourceOpenAPI MCPSchemaSource = "openapi"
+)
+
+// AIMCPConfig is the config of an ai.mcp Policy, which turns its Route into
+// an MCP Server whose tools are other Routes.
 // +ruralz:policyType=ai.mcp
-// +ruralz:open
-type AIMCPConfig struct{}
+type AIMCPConfig struct {
+	// ServerName is the server's name, serverInfo.name.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=2
+	ServerName string `json:"serverName"`
+	// Instructions are the instructions the server gives the model.
+	// +ruralz:since=2
+	Instructions string `json:"instructions,omitempty"`
+	// AllowOrigins are the browser origins that may call the server, each a serialized origin such as https://shop.example, or "*" for any; default none, so a request with an Origin gets 403.
+	// +ruralz:list=set
+	// +ruralz:impact=security
+	// +ruralz:since=2
+	AllowOrigins []string `json:"allowOrigins,omitempty"`
+	// Tools are the server's tools, in the order it lists them; at least one.
+	// +ruralz:required
+	// +ruralz:minItems=1
+	// +ruralz:list=orderedMap,key=name
+	// +ruralz:impact=ai,routing
+	// +ruralz:since=2
+	Tools []MCPTool `json:"tools"`
+}
+
+// MCPTool is one tool of an ai.mcp Policy: a Route, and exactly one source
+// of its input schema. A Route that a request cannot match on headers alone,
+// or that cannot serve a tool, is RZ-CFG-060.
+// +ruralz:exactlyOneOf=inputSchema,inputSchemaFrom
+type MCPTool struct {
+	// Name is the tool's name, unique within the Policy.
+	// +ruralz:required
+	// +ruralz:since=2
+	Name string `json:"name"`
+	// Route is the metadata.name of the Route a call runs.
+	// +ruralz:required
+	// +ruralz:ref=Route
+	// +ruralz:since=2
+	Route string `json:"route"`
+	// Method is the HTTP method of the call, one the Route's match.methods lists; default its only entry.
+	// +ruralz:since=2
+	Method string `json:"method,omitempty"`
+	// Description tells the model what the tool does.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=2
+	Description string `json:"description"`
+	// InputSchema is the JSON Schema (draft 2020-12) of the tool's arguments, its root of type object.
+	// +ruralz:since=2
+	InputSchema map[string]any `json:"inputSchema,omitempty"`
+	// InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy.
+	// +ruralz:since=2
+	InputSchemaFrom MCPSchemaSource `json:"inputSchemaFrom,omitempty"`
+	// OutputSchema is the JSON Schema of the tool's result, its root of type object; the Route's response body must conform to it.
+	// +ruralz:since=2
+	OutputSchema map[string]any `json:"outputSchema,omitempty"`
+}
 
 // PluginConfig is the config of a plugin Policy: whatever the Plugin's
 // configSchema defines, checked against it at validation.

@@ -56,11 +56,11 @@ func TestGoldenNoChanges(t *testing.T) {
 		Digests map[string]string `json:"digests"`
 	}
 	if err := json.Unmarshal(diffLevel(t).Expected, &exp); err != nil {
-		t.Fatalf("%s %s: %v", diffEntry, corpus.ExpectedFile, err)
+		t.Fatalf("%s %s: %v", diffCorpusEntry(t).Name, corpus.ExpectedFile, err)
 	}
 	digest, err := revision.Parse(exp.Digests[corpus.ToDir+"/"+diffEnv])
 	if err != nil {
-		t.Fatalf("%s %s: the digest of to/ rendered for %s: %v", diffEntry, corpus.ExpectedFile, diffEnv, err)
+		t.Fatalf("%s %s: the digest of to/ rendered for %s: %v", diffCorpusEntry(t).Name, corpus.ExpectedFile, diffEnv, err)
 	}
 	if to.Revision.Digest != digest {
 		t.Fatalf("the example Bundle rendered for %s has digest %s, the golden corpus pins %s", diffEnv, to.Revision.Digest, digest)

@@ -619,12 +619,12 @@ func TestPushDiverges(t *testing.T) {
 func TestConditionsBesideDrift(t *testing.T) {
 	w, _ := servedWorld(t, 4, nil)
 	w.options = func(o *Options) {
-		o.Newest = func() controlstore.Version { return controlstore.Version{Major: 0, Minor: 3} }
+		o.Newest = func() controlstore.Version { return controlstore.Version{Major: 0, Minor: 4} }
 	}
 	w.elect()
 	nodes := w.of("eu")
-	nodes[0].status.BinaryVersion = "0.1.4"
-	nodes[1].status.BinaryVersion = "0.3.0"
+	nodes[0].status.BinaryVersion = "0.2.4"
+	nodes[1].status.BinaryVersion = "0.4.0"
 	nodes[2].status.SchemaLevels = nil
 	nodes[3].status.BinaryVersion = "a build of my own"
 	w.propose(nil, w.attempt(fleet.Build{Environment: "prod", Source: commit("bad"), Code: "RZ-CFG-004"}))
@@ -635,8 +635,9 @@ func TestConditionsBesideDrift(t *testing.T) {
 	}
 	for key, want := range map[string]string{
 		"failed-build ":        "building commit bad of https://git.example/config failed",
-		"version-skew eu-0000": "the Node's binary 0.1 is more than one minor version older than Ruralz Control's 0.3",
-		"version-skew eu-0001": "the Node's binary 0.3 is newer than the Control Store version 0.2",
+		"version-skew eu-0000": "the Node's binary 0.2 is more than one minor version older than Ruralz Control's 0.4",
+		"version-skew eu-0001": "the Node's binary 0.4 is newer than the Control Store version 0.3",
+		"version-skew eu-0003": "the Node's binary 0.2 is more than one minor version older than Ruralz Control's 0.4",
 		"schema-skew eu-0002":  "the Node serves schema level 0 of ruralz/v1alpha1 and its Cluster's Revision needs 1",
 	} {
 		if d, ok := got[key]; !ok || d.Detail != want || d.Severity != SeverityWarning {

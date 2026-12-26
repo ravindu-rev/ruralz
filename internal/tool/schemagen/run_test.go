@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -22,8 +22,8 @@ import (
 // with their list of checks, and the served-feature table.
 func TestRun(t *testing.T) {
 	out, manifests := filepath.Join(t.TempDir(), "schema"), filepath.Join(t.TempDir(), "deploy", "crds")
-	reg := releaseDir(t, registry.ReleaseMilestone)
-	if err := run(pkgDir, out, reg, manifests); err != nil {
+	reg := t.TempDir()
+	if err := run(pkgDir, out, reg, manifests, milestone.Released()); err != nil {
 		t.Fatal(err)
 	}
 	written := map[string]string{
@@ -50,20 +50,8 @@ func TestRun(t *testing.T) {
 	}
 }
 
-// releaseDir returns a directory holding a registry source that declares
-// ReleaseMilestone as release.
-func releaseDir(t *testing.T, release string) string {
-	t.Helper()
-	dir := t.TempDir()
-	src := "package registry\n\nconst " + releaseConst + " = \"" + release + "\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "served.go"), []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
 func TestRunErrors(t *testing.T) {
-	reg := releaseDir(t, "M1")
+	reg, m1 := t.TempDir(), milestone.Serving{Release: 1}
 	cases := []struct {
 		name, src, out, registry, manifests, want string
 	}{
@@ -71,28 +59,27 @@ func TestRunErrors(t *testing.T) {
 		{"no registry", pkgDir, t.TempDir(), "", t.TempDir(), "-registry is required"},
 		{"no crds", pkgDir, t.TempDir(), reg, "", "-crds is required"},
 		{"no sources", t.TempDir(), t.TempDir(), reg, t.TempDir(), "no Go files"},
-		{"no release", pkgDir, t.TempDir(), t.TempDir(), t.TempDir(), "no Go files"},
 	}
 	for _, c := range cases {
-		err := run(c.src, c.out, c.registry, c.manifests)
+		err := run(c.src, c.out, c.registry, c.manifests, m1)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
 	}
-	if err := run(filepath.Join(t.TempDir(), "absent"), t.TempDir(), reg, t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
+	if err := run(filepath.Join(t.TempDir(), "absent"), t.TempDir(), reg, t.TempDir(), m1); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("missing source directory: err = %v, want fs.ErrNotExist", err)
 	}
 	bad := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bad, "x.go"), []byte("package x\nfunc {"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(bad, t.TempDir(), reg, t.TempDir()); err == nil {
+	if err := run(bad, t.TempDir(), reg, t.TempDir(), m1); err == nil {
 		t.Error("a source that does not parse was accepted")
 	}
 	// A release that has reached a marker's milestone refuses the marker
 	// and writes nothing, the schema views and the definitions included.
-	out, late, manifests := filepath.Join(t.TempDir(), "schema"), releaseDir(t, "M3"), filepath.Join(t.TempDir(), "crds")
-	if err := run(pkgDir, out, late, manifests); err == nil || !strings.Contains(err.Error(), "after the release's own (M3)") {
+	out, late, manifests := filepath.Join(t.TempDir(), "schema"), t.TempDir(), filepath.Join(t.TempDir(), "crds")
+	if err := run(pkgDir, out, late, manifests, milestone.Serving{Release: 3}); err == nil || !strings.Contains(err.Error(), "after the release's own (M3)") {
 		t.Errorf("release M3: err = %v, want the M3 markers refused", err)
 	}
 	for _, p := range []string{out, filepath.Join(late, plannedFile), manifests} {

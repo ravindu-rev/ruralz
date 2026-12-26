@@ -1,0 +1,100 @@
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: products}
+spec:
+  protocol: graphql
+  endpoints: [{address: "products.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: cart}
+spec:
+  protocol: grpc
+  endpoints: [{address: "cart.shop.svc:9090"}]
+  grpc: {descriptors: {file: protos//cart.binpb, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: trusted-parent}
+spec:
+  type: validation.graphql
+  config: {trustedDocuments: {file: ../trusted.json, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: trusted}
+spec:
+  type: validation.graphql
+  config: {trustedDocuments: {file: graphql/..trusted/v1.json, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: absolute}
+spec:
+  match: {path: {exact: /absolute}}
+  graphql:
+    supergraph: {file: '/etc/shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: backslash}
+spec:
+  match: {path: {exact: /backslash}}
+  graphql:
+    supergraph: {file: 'graphql\shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: below-dot}
+spec:
+  match: {path: {exact: /below-dot}}
+  graphql:
+    supergraph: {file: './graphql/shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: empty}
+spec:
+  match: {path: {exact: /empty}}
+  graphql:
+    supergraph: {file: '', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: ends-in-slash}
+spec:
+  match: {path: {exact: /ends-in-slash}}
+  graphql:
+    supergraph: {file: 'graphql/', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: inside}
+spec:
+  match: {path: {exact: /inside}}
+  graphql:
+    supergraph: {file: 'graphql/shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: one-segment}
+spec:
+  match: {path: {exact: /one-segment}}
+  graphql:
+    supergraph: {file: 'shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: image}
+spec:
+  match: {path: {exact: /image}}
+  graphql:
+    supergraph: {image: "registry.shop.example/graphs/shop@sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]

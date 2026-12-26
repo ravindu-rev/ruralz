@@ -179,9 +179,9 @@ func stagesFG(t testing.TB, rs []*tree.Resource, table *tree.FileTable) *hub.Bun
 // "Golden tests").
 var goldenCorpus = sync.OnceValues(corpus.Default)
 
-// shopEntry is the corpus entry of the Configuration model's example
-// Bundle, examples/shop-bundle.
-const shopEntry = "golden/shop-bundle"
+// shopExample is the Configuration model's example Bundle,
+// examples/shop-bundle, whose newest corpus entry the tests read.
+const shopExample = "shop-bundle"
 
 // shopEdit changes the example Bundle before a test loads it: in file,
 // the text old, which the file holds once, becomes repl.
@@ -197,13 +197,13 @@ func loadShop(t testing.TB, edits ...shopEdit) (*hub.Bundle, *tree.FileTable) {
 	if err != nil {
 		t.Fatalf("load the golden corpus: %v", err)
 	}
-	e, ok := c.Entry(shopEntry)
+	e, ok := c.Newest(shopExample)
 	if !ok {
-		t.Fatalf("the golden corpus has no entry %s", shopEntry)
+		t.Fatalf("the golden corpus has no entry of %s", shopExample)
 	}
 	b, ok := e.Bundle(corpus.BundleDir)
 	if !ok {
-		t.Fatalf("%s has no %s/", shopEntry, corpus.BundleDir)
+		t.Fatalf("%s has no %s/", e.Name, corpus.BundleDir)
 	}
 	fsys := fstest.MapFS{}
 	for _, f := range b.Files {
@@ -212,16 +212,16 @@ func loadShop(t testing.TB, edits ...shopEdit) (*hub.Bundle, *tree.FileTable) {
 	for _, ed := range edits {
 		f, ok := fsys[ed.file]
 		if !ok || bytes.Count(f.Data, []byte(ed.old)) != 1 {
-			t.Fatalf("%s/%s does not hold %q once", shopEntry, ed.file, ed.old)
+			t.Fatalf("%s/%s does not hold %q once", e.Name, ed.file, ed.old)
 		}
 		f.Data = bytes.Replace(f.Data, []byte(ed.old), []byte(ed.repl), 1)
 	}
 	res, err := pipeline(t).loader.Load(t.Context(), loader.Request{Source: loader.Source{FS: fsys, Path: "."}, Variables: subst.Map{}})
 	if err != nil {
-		t.Fatalf("load %s: %v", shopEntry, err)
+		t.Fatalf("load %s: %v", e.Name, err)
 	}
 	if len(res.Diagnostics) > 0 || res.Stopped {
-		t.Fatalf("stages A to E on %s:\n%s", shopEntry, diagText(t, res.Diagnostics))
+		t.Fatalf("stages A to E on %s:\n%s", e.Name, diagText(t, res.Diagnostics))
 	}
 	return stagesFG(t, res.Resources, res.Files), res.Files
 }

@@ -221,26 +221,6 @@ func (s *suite) renders(t testing.TB, envFile string) []string {
 	return out
 }
 
-// entryBase splits an entry name into its base and its number k: an
-// example's later entry is <example>-<k>, k counting from 1, and the first
-// one is <example> with k 0 (docs/engineering/03-testing-and-quality-
-// strategy.md "Golden tests").
-func entryBase(name string) (base string, k int) {
-	i := strings.LastIndexByte(name, '-')
-	if i <= 0 {
-		return name, 0
-	}
-	digits := name[i+1:]
-	if digits == "" || digits[0] == '0' || len(digits) > 6 || strings.Trim(digits, "0123456789") != "" {
-		return name, 0
-	}
-	k, err := strconv.Atoi(digits)
-	if err != nil {
-		return name, 0
-	}
-	return name[:i], k
-}
-
 // diffSuffix ends the base name of a diff entry, <example>-diff, whose to/
 // holds that example's Bundle.
 const diffSuffix = "-diff"
@@ -250,7 +230,7 @@ const diffSuffix = "-diff"
 // the entry, less the diff suffix for a diff entry, so the configuration
 // model's diff example reads "./shop-bundle".
 func toLocation(entry string) string {
-	base, _ := entryBase(entry)
+	base, _ := corpus.EntryBase(entry)
 	return "./" + strings.TrimSuffix(base, diffSuffix)
 }
 
@@ -274,7 +254,7 @@ func newest(es []*corpus.Entry, base string) *corpus.Entry {
 	var best *corpus.Entry
 	bestK := -1
 	for _, e := range es {
-		if b, k := entryBase(goldenName(e)); b == base && k > bestK {
+		if b, k := corpus.EntryBase(goldenName(e)); b == base && k > bestK {
 			best, bestK = e, k
 		}
 	}
@@ -288,7 +268,7 @@ func nextName(es []*corpus.Entry, base string) string {
 	if e == nil {
 		return base
 	}
-	_, k := entryBase(goldenName(e))
+	_, k := corpus.EntryBase(goldenName(e))
 	return base + "-" + strconv.Itoa(k+1)
 }
 

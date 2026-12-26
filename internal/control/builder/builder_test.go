@@ -246,7 +246,7 @@ func TestBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Source.Ref != "c1" || got.Environment != "prod" || !got.At.Equal(testTime()) || got.Inputs != inputs || got.Levels[v1alpha1.APIVersion] != 1 || got.Code != "" || got.Retry {
+	if got.Source.Ref != "c1" || got.Environment != "prod" || !got.At.Equal(testTime()) || got.Inputs != inputs || int(got.Levels[v1alpha1.APIVersion]) != r.p.Levels()[v1alpha1.APIVersion] || got.Code != "" || got.Retry {
 		t.Errorf("the build is %+v", got)
 	}
 	var rec controlstore.RevisionRecord
@@ -603,6 +603,7 @@ func TestLevelsOf(t *testing.T) {
 		{}:                   own[v1alpha1.APIVersion],
 		{Major: 0, Minor: 1}: 0,
 		{Major: 0, Minor: 2}: 1,
+		{Major: 0, Minor: 3}: 2,
 	} {
 		if got := levelsOf(v, own); got[v1alpha1.APIVersion] != want {
 			t.Errorf("levelsOf(%s) = %v, want level %d", v, got, want)

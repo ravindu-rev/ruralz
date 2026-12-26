@@ -21,18 +21,20 @@
 //
 // The serve check reads the served-feature table, planned_gen.go, which
 // schemagen generates from the +ruralz:planned markers of
-// pkg/config/v1alpha1: the kinds, fields and enum values whose milestone
-// is later than ReleaseMilestone
-// (docs/engineering/02-repository-layout-and-conventions.md "Markers").
+// pkg/config/v1alpha1: the kinds, fields and enum values the release does
+// not serve (docs/engineering/02-repository-layout-and-conventions.md
+// "Markers"). internal/milestone decides for the table and for the Policy
+// types alike what a build serves; New asks it for this build, NewFor for
+// any other, such as the preview build in tests.
 //
 // The package holds data and pure functions only: it never imports the
 // hub, the CEL module or a Filter, so every binary links it. Phase
 // selection for authz.cel asks a BodyOracle the caller passes, which the
 // CEL compiler (expr.Compiler) implements; without one it fails with
-// ErrNoBodyOracle. TransformBody tells the snapshot compiler which
-// transform attachments gate the body they act on and which run while it
-// streams on, asking CELRefs, which the CEL compiler also implements,
-// whether a CEL field reads the body.
+// ErrNoBodyOracle. GatesRequest and GatesResponse tell stage I, stage J
+// and the snapshot compiler alike which attachments read a body whole and
+// which run while it streams on, asking CELRefs, which the CEL compiler
+// also implements, whether a CEL field of a transform reads the body.
 //
 // A Registry is immutable after New and safe for concurrent use; build
 // one per process and pass it explicitly.
@@ -43,6 +45,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -147,12 +150,21 @@ type Entry struct {
 	// Policy of the type. For plugin it is false: ClosedOnlyFor decides by
 	// the Policy's filterClass (auth and authz are closed only).
 	ClosedOnly bool
-	// Served is true when this release runs the type; a Revision using an
-	// unserved type fails validation with RZ-CFG-040.
+	// Served is true when the build serves Planned, the item that delivers
+	// the type; a Revision using an unserved type fails validation with
+	// RZ-CFG-040. NewFor sets it.
 	Served bool
-	// Planned is the milestone that delivers the type: "M1", "M2" or "M3".
-	// The pack's Planned cell names it until that milestone exits.
-	Planned string
+	// Planned is the milestone that delivers the type, and its track. The
+	// pack's Planned cell names it until it exits.
+	Planned milestone.Item
+	// Protocol is the one protocol whose requests the type reads: graphql
+	// for validation.graphql, and ai for ai.token-budget, ai.semantic-cache
+	// and ai.guardrail. It is "" for every type that reads what any
+	// protocol carries, and for ai.mcp, which answers its Route itself. A
+	// Gateway Policy of a one-protocol type joins only the Routes that
+	// serve the protocol (foundation pack section 8.12), and a Route Policy
+	// of one on any other Route is RZ-CFG-064.
+	Protocol v1alpha1.UpstreamProtocol
 	// NewConfig returns a new zero typed config into which spec.config
 	// decodes: a pointer such as *v1alpha1.RateLimitConfig, named by the
 	// type's +ruralz:policyType marker in pkg/config/v1alpha1. It is nil
@@ -174,14 +186,19 @@ type Registry struct {
 	features features
 }
 
-// New returns the registry of ruralz/v1alpha1: every Policy type of
-// foundation pack section 10, in that table's row order, and the
-// served-feature table of this release.
-func New() *Registry {
+// New returns the registry of ruralz/v1alpha1 for this build: every Policy
+// type of foundation pack section 10, in that table's row order, and the
+// served-feature table.
+func New() *Registry { return NewFor(milestone.Current()) }
+
+// NewFor returns the registry of ruralz/v1alpha1 for a build that serves
+// what s says.
+func NewFor(s milestone.Serving) *Registry {
 	t := table()
-	r := &Registry{entries: t, byType: make(map[v1alpha1.PolicyType]int, len(t)), features: newFeatures(plannedFeatures())}
+	r := &Registry{entries: t, byType: make(map[v1alpha1.PolicyType]int, len(t)), features: newFeatures(plannedFeatures(), s)}
 	for i, e := range t {
 		r.byType[e.Type] = i
+		t[i].Served = s.Serves(e.Planned)
 		if e.NewConfig != nil {
 			t[i].cfgType = reflect.TypeOf(e.NewConfig())
 		}
@@ -213,8 +230,8 @@ func (r *Registry) Types() []v1alpha1.PolicyType {
 	return out
 }
 
-// Served reports whether this release serves t; an unknown type is not
-// served.
+// Served reports whether the registry's build serves t; an unknown type is
+// not served.
 func (r *Registry) Served(t v1alpha1.PolicyType) bool {
 	e, ok := r.Lookup(t)
 	return ok && e.Served
@@ -252,26 +269,23 @@ const (
 	slotMCP           = "mcp"
 )
 
-// Milestones of the Planned column.
-const (
-	m1 = "M1"
-	m2 = "M2"
-	m3 = "M3"
-)
-
 // newConfig returns a constructor of a zero *T.
 func newConfig[T any]() func() any { return func() any { return new(T) } }
 
 // table builds foundation pack section 10 row by row. Rows that list
-// several types are expanded in their listed order. Served is true exactly
-// for the types this release builds, those of M1 and M2; ai.* and
-// validation.graphql are RZ-CFG-040.
+// several types are expanded in their listed order. Served is left to
+// NewFor.
 func table() []Entry {
 	const (
 		closed = v1alpha1.FailureModeClosed
 		open   = v1alpha1.FailureModeOpen
 	)
 	var (
+		m1        = milestone.Item{Milestone: 1}
+		m2        = milestone.Item{Milestone: 2}
+		aiGateway = milestone.Item{Milestone: 3, Track: milestone.AI}
+		graphQL   = milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL}
+
 		gr         = phase.Scopes(phase.ScopeGateway, phase.ScopeRoute)
 		routeOnly  = phase.Scopes(phase.ScopeRoute)
 		upOnly     = phase.Scopes(phase.ScopeUpstream)
@@ -285,21 +299,21 @@ func table() []Entry {
 	auth := func(t v1alpha1.PolicyType, cfg func() any) Entry {
 		return Entry{
 			Type: t, Class: phase.ClassAuth, Phases: reqHeaders, Scopes: gr, Slot: slotAuth,
-			DefaultFailureMode: closed, ClosedOnly: true, Served: true, Planned: m1, NewConfig: cfg,
+			DefaultFailureMode: closed, ClosedOnly: true, Planned: m1, NewConfig: cfg,
 		}
 	}
 	// authz is the shared row shape of authz.*.
-	authz := func(t v1alpha1.PolicyType, ps phase.Set, sel selector, planned string, cfg func() any) Entry {
+	authz := func(t v1alpha1.PolicyType, ps phase.Set, sel selector, planned milestone.Item, cfg func() any) Entry {
 		return Entry{
 			Type: t, Class: phase.ClassAuthz, Phases: ps, Scopes: gr, Slot: SlotName,
-			DefaultFailureMode: closed, ClosedOnly: true, Served: true, Planned: planned, NewConfig: cfg, sel: sel,
+			DefaultFailureMode: closed, ClosedOnly: true, Planned: planned, NewConfig: cfg, sel: sel,
 		}
 	}
 	// upstreamAuth is the shared row of auth.upstream-*.
-	upstreamAuth := func(t v1alpha1.PolicyType, served bool, planned string, cfg func() any) Entry {
+	upstreamAuth := func(t v1alpha1.PolicyType, planned milestone.Item, cfg func() any) Entry {
 		return Entry{
 			Type: t, Class: phase.ClassUpstreamAuth, UpstreamPhases: upReq, Scopes: upOnly, Slot: slotUpstreamAuth,
-			DefaultFailureMode: closed, ClosedOnly: true, Served: served, Planned: planned, NewConfig: cfg,
+			DefaultFailureMode: closed, ClosedOnly: true, Planned: planned, NewConfig: cfg,
 		}
 	}
 	return []Entry{
@@ -311,7 +325,7 @@ func table() []Entry {
 			// Signs JWTs into the buffered Upstream response; it
 			// authenticates no client, so its slot is its name.
 			Type: v1alpha1.PolicyTypeAuthJWTSign, Class: phase.ClassAuth, Phases: phase.Of(phase.OnResponse),
-			Scopes: routeOnly, Slot: SlotName, DefaultFailureMode: closed, ClosedOnly: true, Served: true, Planned: m2,
+			Scopes: routeOnly, Slot: SlotName, DefaultFailureMode: closed, ClosedOnly: true, Planned: m2,
 			NewConfig: newConfig[v1alpha1.AuthJWTSignConfig](),
 		},
 		authz(v1alpha1.PolicyTypeAuthzCEL, headersAnd, selAuthzCEL, m1, newConfig[v1alpha1.AuthzCELConfig]()),
@@ -321,88 +335,88 @@ func table() []Entry {
 		authz(v1alpha1.PolicyTypeAuthzGeoIP, reqHeaders, selFixed, m2, newConfig[v1alpha1.AuthzGeoIPConfig]()),
 		{
 			Type: v1alpha1.PolicyTypeRateLimit, Class: phase.ClassAdmission, Phases: reqHeaders, Scopes: gr,
-			Slot: SlotName, DefaultFailureMode: open, Served: true, Planned: m1,
+			Slot: SlotName, DefaultFailureMode: open, Planned: m1,
 			NewConfig: newConfig[v1alpha1.RateLimitConfig](),
 		},
 		{
 			// Open.
 			Type: v1alpha1.PolicyTypeQuota, Class: phase.ClassAdmission,
 			Phases: phase.Of(phase.OnRequestHeaders, phase.OnLog), Scopes: gr,
-			Slot: SlotName, DefaultFailureMode: open, Served: true, Planned: m1,
+			Slot: SlotName, DefaultFailureMode: open, Planned: m1,
 			NewConfig: newConfig[v1alpha1.QuotaConfig](),
 		},
 		{
 			Type: v1alpha1.PolicyTypeValidationJSONSchema, Class: phase.ClassValidation, Phases: reqBody, Scopes: routeOnly,
-			Slot: slotValidation, DefaultFailureMode: closed, Served: true, Planned: m1,
+			Slot: slotValidation, DefaultFailureMode: closed, Planned: m1,
 			NewConfig: newConfig[v1alpha1.ValidationJSONSchemaConfig](),
 		},
 		{
 			Type: v1alpha1.PolicyTypeValidationGraphQL, Class: phase.ClassValidation, Phases: reqBody, Scopes: gr,
-			Slot: slotGraphQL, DefaultFailureMode: closed, Planned: m3,
+			Slot: slotGraphQL, DefaultFailureMode: closed, Planned: graphQL, Protocol: v1alpha1.UpstreamProtocolGraphQL,
 			NewConfig: newConfig[v1alpha1.ValidationGraphQLConfig](),
 		},
 		{
 			Type: v1alpha1.PolicyTypeCORS, Class: phase.ClassCORS,
 			Phases: phase.Of(phase.OnRequestHeaders, phase.OnResponse), Scopes: gr,
-			Slot: slotCORS, DefaultFailureMode: closed, Served: true, Planned: m1,
+			Slot: slotCORS, DefaultFailureMode: closed, Planned: m1,
 			NewConfig: newConfig[v1alpha1.CORSConfig](),
 		},
 		{
 			// Stores run in filter.Finisher; the Phases stay.
 			Type: v1alpha1.PolicyTypeCache, Class: phase.ClassCache,
 			Phases: phase.Of(phase.OnRequestHeaders, phase.OnResponse), Scopes: routeOnly,
-			Slot: slotCache, DefaultFailureMode: open, Served: true, Planned: m1,
+			Slot: slotCache, DefaultFailureMode: open, Planned: m1,
 			NewConfig: newConfig[v1alpha1.CacheConfig](),
 		},
 		{
 			Type: v1alpha1.PolicyTypeHeaders, Class: phase.ClassTransform,
 			Phases:         phase.Of(phase.OnRequestHeaders, phase.OnResponse),
 			UpstreamPhases: phase.Of(phase.OnUpstreamRequest, phase.OnUpstreamResponseHeaders),
-			Scopes:         gru, Slot: SlotName, DefaultFailureMode: closed, Served: true, Planned: m1,
+			Scopes:         gru, Slot: SlotName, DefaultFailureMode: closed, Planned: m1,
 			NewConfig: newConfig[v1alpha1.HeadersConfig](), sel: selHeaders,
 		},
 		{
 			Type: v1alpha1.PolicyTypeTransformRequest, Class: phase.ClassTransform,
 			Phases: reqBody, UpstreamPhases: upReq,
-			Scopes: gru, Slot: SlotName, DefaultFailureMode: closed, Served: true, Planned: m1,
+			Scopes: gru, Slot: SlotName, DefaultFailureMode: closed, Planned: m1,
 			NewConfig: newConfig[v1alpha1.TransformRequestConfig](), sel: selTransform,
 		},
 		{
 			Type: v1alpha1.PolicyTypeTransformResponse, Class: phase.ClassTransform,
 			Phases: phase.Of(phase.OnResponse), UpstreamPhases: phase.Of(phase.OnUpstreamResponseBody),
-			Scopes: gru, Slot: SlotName, DefaultFailureMode: closed, Served: true, Planned: m1,
+			Scopes: gru, Slot: SlotName, DefaultFailureMode: closed, Planned: m1,
 			NewConfig: newConfig[v1alpha1.TransformResponseConfig](), sel: selTransform,
 		},
-		upstreamAuth(v1alpha1.PolicyTypeAuthUpstreamOAuth2, true, m1, newConfig[v1alpha1.AuthUpstreamOAuth2Config]()),
-		upstreamAuth(v1alpha1.PolicyTypeAuthUpstreamSigV4, true, m2, newConfig[v1alpha1.AuthUpstreamSigV4Config]()),
+		upstreamAuth(v1alpha1.PolicyTypeAuthUpstreamOAuth2, m1, newConfig[v1alpha1.AuthUpstreamOAuth2Config]()),
+		upstreamAuth(v1alpha1.PolicyTypeAuthUpstreamSigV4, m2, newConfig[v1alpha1.AuthUpstreamSigV4Config]()),
 		{
 			// Closed.
 			Type: v1alpha1.PolicyTypeAITokenBudget, Class: phase.ClassAdmission,
 			Phases: phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnLog), Scopes: gr,
-			Slot: SlotName, DefaultFailureMode: closed, Planned: m3,
+			Slot: SlotName, DefaultFailureMode: closed, Planned: aiGateway, Protocol: v1alpha1.UpstreamProtocolAI,
 			NewConfig: newConfig[v1alpha1.AITokenBudgetConfig](),
 		},
 		{
 			Type: v1alpha1.PolicyTypeAISemanticCache, Class: phase.ClassCache,
 			Phases: phase.Of(phase.OnRequestBody, phase.OnResponse), Scopes: routeOnly,
-			Slot: slotSemanticCache, DefaultFailureMode: open, Planned: m3,
+			Slot: slotSemanticCache, DefaultFailureMode: open, Planned: aiGateway, Protocol: v1alpha1.UpstreamProtocolAI,
 			NewConfig: newConfig[v1alpha1.AISemanticCacheConfig](),
 		},
 		{
 			Type: v1alpha1.PolicyTypeAIGuardrail, Class: phase.ClassValidation,
 			Phases: phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse), Scopes: gr,
-			Slot: SlotName, DefaultFailureMode: closed, Planned: m3,
+			Slot: SlotName, DefaultFailureMode: closed, Planned: aiGateway, Protocol: v1alpha1.UpstreamProtocolAI,
 			NewConfig: newConfig[v1alpha1.AIGuardrailConfig](),
 		},
 		{
 			// Closed only: it alone answers its Route.
 			Type: v1alpha1.PolicyTypeAIMCP, Class: phase.ClassTransform, Phases: headersAnd, Scopes: routeOnly,
-			Slot: slotMCP, DefaultFailureMode: closed, ClosedOnly: true, Planned: m3,
+			Slot: slotMCP, DefaultFailureMode: closed, ClosedOnly: true, Planned: aiGateway,
 			NewConfig: newConfig[v1alpha1.AIMCPConfig](),
 		},
 		{
 			Type: v1alpha1.PolicyTypePlugin, Class: phase.ClassCustom, ClassFromSpec: true,
-			PhasesFromPlugin: true, Scopes: gru, Slot: SlotName, DefaultFailureMode: closed, Served: true, Planned: m2,
+			PhasesFromPlugin: true, Scopes: gru, Slot: SlotName, DefaultFailureMode: closed, Planned: m2,
 			NewConfig: newConfig[v1alpha1.PluginConfig](), sel: selPlugin,
 		},
 	}

@@ -2,26 +2,38 @@
 
 package registry
 
+import "github.com/ravindu-rev/ruralz/internal/milestone"
+
 // plannedFeatures returns the served-feature table that schemagen
 // generates from the +ruralz:planned markers of pkg/config/v1alpha1: one
-// row for each kind, field and enum value whose milestone is later than
-// ReleaseMilestone, at each schema path where a resource of the kind holds
-// it, in kind, Policy type, path and value order.
+// row for each kind, field and enum value the release does not serve, at
+// each schema path where a resource of the kind holds it, in kind, Policy
+// type, path and value order.
 func plannedFeatures() []Feature {
 	return []Feature{
-		{Kind: "AIModel", Milestone: "M3"},
-		{Kind: "AIProvider", Milestone: "M3"},
-		{Kind: "Gateway", Path: "spec.listeners[].http3", Milestone: "M3"},
-		{Kind: "Route", Path: "spec.match.graphql", Milestone: "M3"},
-		{Kind: "Route", Path: "spec.match.grpc", Milestone: "M3"},
-		{Kind: "Route", Path: "spec.match.topic", Milestone: "M4"},
-		{Kind: "Upstream", Path: "spec.messaging", Milestone: "M4"},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "ai", Milestone: "M3"},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "graphql", Milestone: "M3"},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "grpc", Milestone: "M3"},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "kafka", Milestone: "M4"},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "mqtt", Milestone: "M4"},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "nats", Milestone: "M4"},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "websocket", Milestone: "M3"},
+		{Kind: "AIModel", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
+		{Kind: "AIProvider", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
+		{Kind: "Consumer", Path: "spec.quotas[].unit", Value: "currency", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
+		{Kind: "Gateway", Path: "spec.limits.maxChunkBytes", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
+		{Kind: "Gateway", Path: "spec.limits.maxLongLivedPercent", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
+		{Kind: "Gateway", Path: "spec.listeners[].http3", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
+		{Kind: "Gateway", Path: "spec.listeners[].http3AdvertisedPort", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
+		{Kind: "Route", Path: "spec.graphql", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
+		{Kind: "Route", Path: "spec.match.graphql", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
+		{Kind: "Route", Path: "spec.match.grpc", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
+		{Kind: "Route", Path: "spec.match.topic", Planned: milestone.Item{Milestone: 4}},
+		{Kind: "Upstream", Path: "spec.graphql", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
+		{Kind: "Upstream", Path: "spec.grpc", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
+		{Kind: "Upstream", Path: "spec.healthCheck.active.service", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
+		{Kind: "Upstream", Path: "spec.httpVersion", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
+		{Kind: "Upstream", Path: "spec.messaging", Planned: milestone.Item{Milestone: 4}},
+		{Kind: "Upstream", Path: "spec.protocol", Value: "ai", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
+		{Kind: "Upstream", Path: "spec.protocol", Value: "graphql", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
+		{Kind: "Upstream", Path: "spec.protocol", Value: "grpc", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
+		{Kind: "Upstream", Path: "spec.protocol", Value: "kafka", Planned: milestone.Item{Milestone: 4}},
+		{Kind: "Upstream", Path: "spec.protocol", Value: "mqtt", Planned: milestone.Item{Milestone: 4}},
+		{Kind: "Upstream", Path: "spec.protocol", Value: "nats", Planned: milestone.Item{Milestone: 4}},
+		{Kind: "Upstream", Path: "spec.protocol", Value: "websocket", Planned: milestone.Item{Milestone: 3, Track: "websocket-sse"}},
+		{Kind: "Upstream", Path: "spec.websocket", Planned: milestone.Item{Milestone: 3, Track: "websocket-sse"}},
 	}
 }

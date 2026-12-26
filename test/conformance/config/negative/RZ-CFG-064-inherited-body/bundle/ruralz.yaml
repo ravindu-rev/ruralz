@@ -1,0 +1,39 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  policies:
+    - name: small-orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: updates
+spec:
+  protocol: websocket
+  endpoints:
+    - address: "updates.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: updates
+spec:
+  match:
+    path: {prefix: /updates}
+  upstreams:
+    - name: updates
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: small-orders
+spec:
+  type: authz.cel
+  config:
+    rule: request.body.json.quantity <= 100

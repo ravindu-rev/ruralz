@@ -1,0 +1,76 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-7e6fb3355d2f",
+    "digest": "sha256:7e6fb3355d2f1eb9f349c6aafa8f92cb3509f48771a58142ffac21e429557a54"
+  },
+  "to": {
+    "revision": "rev-46736cb8f843",
+    "bundle": "./shop-bundle",
+    "digest": "sha256:46736cb8f843d38ab4b6534b48559c8a381bf619c904360ee2f673cb20ca3d63"
+  },
+  "environment": "staging",
+  "resources": [
+    {
+      "kind": "Gateway",
+      "name": "edge",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "metadata"
+      ],
+      "ops": [
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "telemetry",
+            "otlp",
+            "endpoint"
+          ],
+          "from": "https://otel-collector:4317",
+          "to": "https://otel-collector.observability:4317"
+        }
+      ]
+    },
+    {
+      "kind": "AIModel",
+      "name": "support-chat",
+      "change": "modified",
+      "source": "ai/models.yaml",
+      "impact": [
+        "ai"
+      ],
+      "ops": [
+        {
+          "op": "remove",
+          "path": [
+            "spec",
+            "candidates",
+            {
+              "name": "secondary"
+            }
+          ],
+          "from": {
+            "model": "gpt-4.1-mini",
+            "name": "secondary",
+            "provider": "openai-prod",
+            "when": "ai.estimatedInputTokens < 100000"
+          }
+        }
+      ]
+    }
+  ],
+  "effective": [],
+  "summary": {
+    "changed": 2,
+    "added": 0,
+    "removed": 0,
+    "modified": 2,
+    "routeChainsChanged": 0,
+    "impact": [
+      "ai",
+      "metadata"
+    ]
+  }
+}

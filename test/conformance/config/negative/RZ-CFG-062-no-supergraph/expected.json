@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-062",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 34,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "top-products"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "subgraphs"
+    ],
+    "message": "graphql.subgraphs maps the subgraphs of graphql.supergraph, which this Route does not set"
+  }
+]

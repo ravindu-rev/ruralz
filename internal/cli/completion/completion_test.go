@@ -83,7 +83,7 @@ func TestScriptsCoverRegistry(t *testing.T) {
 				if sh != completion.Bash && !strings.Contains(s, spec.Summary) {
 					t.Errorf("%s: noun %s lacks its description", sh, spec.Path[0])
 				}
-			case spec.Planned != "" || spec.Deprecated != "":
+			case !spec.Planned.IsZero() || spec.Deprecated != "":
 				verb := spec.Path[len(spec.Path)-1]
 				if containsWord(s, verb) {
 					t.Errorf("%s: excluded command %q is completed", sh, spec.Name())

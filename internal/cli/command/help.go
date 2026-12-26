@@ -33,7 +33,7 @@ func (t *table) writeRootHelp(w io.Writer) error {
 	fmt.Fprintf(&b, "Usage: %s <noun> <verb> [ARGS] [FLAGS]\n\nCommands:\n", t.program)
 	var rows []*Spec
 	for _, s := range t.tops {
-		if s.Planned == "" {
+		if s.Planned.IsZero() {
 			rows = append(rows, s)
 		}
 	}

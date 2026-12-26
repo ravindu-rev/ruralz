@@ -8,14 +8,13 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // plannedFile is the served-feature table schemagen writes into
@@ -24,19 +23,13 @@ import (
 // generation from Go types").
 const plannedFile = "planned_gen.go"
 
-// releaseConst names the string constant of internal/config/registry that
-// holds the milestone the release serves.
-const releaseConst = "ReleaseMilestone"
-
-// lastMilestone is the latest milestone a +ruralz:planned marker may name.
-const lastMilestone = 5
-
 // feature is one row of the served-feature table: a kind (path empty), a
 // field (value empty) or an enum value at a schema path of the kind's
-// resources, with its milestone. policyType is set for a field of a Policy
-// config, which only Policies of that type hold.
+// resources, with the item that delivers it. policyType is set for a field
+// of a Policy config, which only Policies of that type hold.
 type feature struct {
-	kind, policyType, path, value, milestone string
+	kind, policyType, path, value string
+	planned                       milestone.Item
 }
 
 // compareFeatures orders rows by kind, Policy type, path and value.
@@ -47,66 +40,6 @@ func compareFeatures(a, b feature) int {
 		cmp.Compare(a.path, b.path),
 		cmp.Compare(a.value, b.value),
 	)
-}
-
-// milestoneNumber returns n of a milestone "M<n>" with n a decimal number
-// from 1 without a sign or leading zeros.
-func milestoneNumber(s string) (int, bool) {
-	rest, ok := strings.CutPrefix(s, "M")
-	if !ok || rest == "" || rest[0] == '0' {
-		return 0, false
-	}
-	for i := 0; i < len(rest); i++ {
-		if rest[i] < '0' || rest[i] > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.Atoi(rest)
-	return n, err == nil
-}
-
-// readRelease returns the milestone number of the ReleaseMilestone string
-// constant that the non-test Go files of dir (internal/config/registry)
-// declare. schemagen reads the source instead of importing the package,
-// which links the table it generates.
-func readRelease(dir string) (int, error) {
-	files, err := sourceFiles(dir)
-	if err != nil {
-		return 0, err
-	}
-	fset := token.NewFileSet()
-	for _, path := range files {
-		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return 0, err
-		}
-		for _, decl := range f.Decls {
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok || len(vs.Names) != 1 || vs.Names[0].Name != releaseConst || len(vs.Values) != 1 {
-					continue
-				}
-				lit, ok := vs.Values[0].(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					return 0, fmt.Errorf("%s: %s is not a string literal", path, releaseConst)
-				}
-				s, err := strconv.Unquote(lit.Value)
-				if err != nil {
-					return 0, err
-				}
-				n, ok := milestoneNumber(s)
-				if !ok || n >= lastMilestone {
-					return 0, fmt.Errorf("%s: %s = %q is not a milestone before M%d", path, releaseConst, s, lastMilestone)
-				}
-				return n, nil
-			}
-		}
-	}
-	return 0, fmt.Errorf("no %s string constant in %s", releaseConst, dir)
 }
 
 // tableBuilder collects the rows of the served-feature table.
@@ -122,11 +55,11 @@ type tableBuilder struct {
 // and enum constant that carries it, at every schema path
 // (schemaidx.Index.SchemaPath) where a kind's resources can hold it, the
 // fields of each Policy config under spec.config with their Policy type.
-// It fails for any marker whose milestone is not after release, up to M5,
-// for a marker on a struct type that is no kind's spec type, and for a
-// marker on a Kind or PolicyType constant: a kind takes the milestone of
-// its spec type, and a Policy type its row of the Policy type registry.
-func plannedTable(in input, release int) ([]feature, error) {
+// It fails for any marker checkMarker refuses for release, for a marker on
+// a struct type that is no kind's spec type, and for a marker on a Kind or
+// PolicyType constant: a kind takes the milestone of its spec type, and a
+// Policy type its row of the Policy type registry.
+func plannedTable(in input, release milestone.Serving) ([]feature, error) {
 	if len(in.resources) == 0 {
 		return nil, errors.New("no resource types")
 	}
@@ -146,7 +79,7 @@ func plannedTable(in input, release int) ([]feature, error) {
 		spec, _ := t.FieldByName("Spec")
 		st := deref(spec.Type)
 		if m, ok := in.source[st.Name()].docOrZero().get("planned"); ok {
-			b.rows[feature{kind: t.Name(), milestone: m.value}] = true
+			b.add(feature{kind: t.Name()}, m.value)
 		}
 		b.walk(t.Name(), "", spec.Type, "spec", nil)
 		if st.Name() != "PolicySpec" {
@@ -163,12 +96,39 @@ func plannedTable(in input, release int) ([]feature, error) {
 	return slices.SortedFunc(maps.Keys(b.rows), compareFeatures), nil
 }
 
+// add adds the row r, delivered by the item of the marker value v, which
+// check has verified.
+func (b *tableBuilder) add(r feature, v string) {
+	if i, err := milestone.Parse(v); err == nil {
+		r.planned = i
+		b.rows[r] = true
+	}
+}
+
+// checkMarker verifies the value v of a +ruralz:planned marker against
+// release: a milestone after the release's own, up to the last, alone or
+// with one of its tracks that has not exited
+// (docs/engineering/02-repository-layout-and-conventions.md "Release
+// milestone and tracks").
+func checkMarker(v string, release milestone.Serving) error {
+	i, err := milestone.Parse(v)
+	switch {
+	case err != nil:
+		return fmt.Errorf("+ruralz:planned=%s: %w", v, err)
+	case i.Milestone <= release.Release:
+		return fmt.Errorf("+ruralz:planned=%s: want a milestone after the release's own (M%d), up to M%d", v, release.Release, milestone.Last)
+	case release.Serves(i):
+		return fmt.Errorf("+ruralz:planned=%s: the track %s has exited, so its items carry no marker", v, i.Track)
+	}
+	return nil
+}
+
 // check verifies every +ruralz:planned marker of the source, whether a
 // kind's resources reach it or not.
-func (b *tableBuilder) check(specs map[string]reflect.Type, release int) error {
-	milestone := func(where, v string) error {
-		if n, ok := milestoneNumber(v); !ok || n <= release || n > lastMilestone {
-			return fmt.Errorf("%s: +ruralz:planned=%s: want a milestone after the release's own (M%d), up to M%d", where, v, release, lastMilestone)
+func (b *tableBuilder) check(specs map[string]reflect.Type, release milestone.Serving) error {
+	marker := func(where, v string) error {
+		if err := checkMarker(v, release); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
 		}
 		return nil
 	}
@@ -178,13 +138,13 @@ func (b *tableBuilder) check(specs map[string]reflect.Type, release int) error {
 			if _, spec := specs[name]; !spec {
 				return fmt.Errorf("type %s: +ruralz:planned is only for a kind's spec type, a field or an enum constant", name)
 			}
-			if err := milestone("type "+name, m.value); err != nil {
+			if err := marker("type "+name, m.value); err != nil {
 				return err
 			}
 		}
 		for _, field := range slices.Sorted(maps.Keys(info.fields)) {
 			if m, ok := info.fields[field].get("planned"); ok {
-				if err := milestone(name+"."+field, m.value); err != nil {
+				if err := marker(name+"."+field, m.value); err != nil {
 					return err
 				}
 			}
@@ -200,7 +160,7 @@ func (b *tableBuilder) check(specs map[string]reflect.Type, release int) error {
 			case b.known.policyType.Name():
 				return fmt.Errorf("PolicyType constant %q: a Policy type takes its milestone from the Policy type registry, not +ruralz:planned", value)
 			}
-			if err := milestone(name+" constant "+strconv.Quote(value), m.value); err != nil {
+			if err := marker(name+" constant "+strconv.Quote(value), m.value); err != nil {
 				return err
 			}
 		}
@@ -242,7 +202,7 @@ func (b *tableBuilder) walk(kind, policyType string, t reflect.Type, path string
 			child := path + "." + name
 			if info != nil {
 				if m, ok := info.fields[f.Name].get("planned"); ok {
-					b.rows[feature{kind: kind, policyType: policyType, path: child, milestone: m.value}] = true
+					b.add(feature{kind: kind, policyType: policyType, path: child}, m.value)
 				}
 			}
 			b.walk(kind, policyType, f.Type, child, stack)
@@ -254,7 +214,7 @@ func (b *tableBuilder) walk(kind, policyType string, t reflect.Type, path string
 		}
 		for _, v := range info.enum {
 			if m, ok := info.consts[v].get("planned"); ok {
-				b.rows[feature{kind: kind, policyType: policyType, path: path, value: v, milestone: m.value}] = true
+				b.add(feature{kind: kind, policyType: policyType, path: path, value: v}, m.value)
 			}
 		}
 	default:
@@ -273,15 +233,15 @@ func deref(t reflect.Type) reflect.Type {
 // registry's plannedFeatures, in gofmt layout.
 func plannedSource(rows []feature) []byte {
 	var b bytes.Buffer
-	b.WriteString(`// Code generated by schemagen. DO NOT EDIT.
-
-package registry
-
-// plannedFeatures returns the served-feature table that schemagen
+	b.WriteString("// Code generated by schemagen. DO NOT EDIT.\n\npackage registry\n\n")
+	if len(rows) > 0 {
+		b.WriteString("import \"" + reflect.TypeFor[milestone.Item]().PkgPath() + "\"\n\n")
+	}
+	b.WriteString(`// plannedFeatures returns the served-feature table that schemagen
 // generates from the +ruralz:planned markers of pkg/config/v1alpha1: one
-// row for each kind, field and enum value whose milestone is later than
-// ReleaseMilestone, at each schema path where a resource of the kind holds
-// it, in kind, Policy type, path and value order.
+// row for each kind, field and enum value the release does not serve, at
+// each schema path where a resource of the kind holds it, in kind, Policy
+// type, path and value order.
 func plannedFeatures() []Feature {
 `)
 	if len(rows) == 0 {
@@ -300,7 +260,11 @@ func plannedFeatures() []Feature {
 		if r.value != "" {
 			parts = append(parts, "Value: "+strconv.Quote(r.value))
 		}
-		parts = append(parts, "Milestone: "+strconv.Quote(r.milestone))
+		item := "Milestone: " + strconv.Itoa(r.planned.Milestone)
+		if r.planned.Track != "" {
+			item += ", Track: " + strconv.Quote(string(r.planned.Track))
+		}
+		parts = append(parts, "Planned: milestone.Item{"+item+"}")
 		b.WriteString("\t\t{" + strings.Join(parts, ", ") + "},\n")
 	}
 	b.WriteString("\t}\n}\n")

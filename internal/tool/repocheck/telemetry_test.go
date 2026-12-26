@@ -411,23 +411,27 @@ func TestObservabilityDocStructure(t *testing.T) {
 }
 
 // TestCodeGateMilestoneInProgress: a registered degraded reason may carry
-// the tag of the milestone in progress, which stays until that milestone
-// exits, but not the tag of a later milestone.
+// the tag of the milestone in progress, with or without a track, which
+// stays until that milestone or track exits, but not the tag of a later
+// milestone or one that names no track.
 func TestCodeGateMilestoneInProgress(t *testing.T) {
 	obs := obsCatalog{reasons: map[string]obsReason{
-		"current_reason": {line: 3, row: "| `current_reason` | Planned (M2) |"},
-		"later_reason":   {line: 4, row: "| `later_reason` | Planned (M3) |"},
-		"mixed_reason":   {line: 5, row: "| `mixed_reason` | Planned (M2); relay Planned (M4) |"},
+		"current_reason": {line: 3, row: "| `current_reason` | Planned (M3) |"},
+		"later_reason":   {line: 4, row: "| `later_reason` | Planned (M4) |"},
+		"mixed_reason":   {line: 5, row: "| `mixed_reason` | Planned (M3); relay Planned (M4) |"},
 		"shipped_reason": {line: 6, row: "| `shipped_reason` | |"},
+		"track_reason":   {line: 7, row: "| `track_reason` | Planned (M3: AI gateway) |"},
+		"unknown_reason": {line: 8, row: "| `unknown_reason` | Planned (M3: AI) |"},
 	}}
-	cv := catalogView{reasons: []string{"current_reason", "later_reason", "mixed_reason", "shipped_reason"}}
+	cv := catalogView{reasons: []string{"current_reason", "later_reason", "mixed_reason", "shipped_reason", "track_reason", "unknown_reason"}}
 	var got []string
-	for _, f := range codeGate(obs, cv, 2) {
+	for _, f := range codeGate(obs, cv, 3) {
 		got = append(got, fmt.Sprintf("%d: %s", f.line, f.msg))
 	}
 	want := []string{
-		"4: degraded reason later_reason is registered in the catalog but tagged Planned (M3) here, while M2 is in progress",
-		"5: degraded reason mixed_reason is registered in the catalog but tagged Planned (M4) here, while M2 is in progress",
+		"4: degraded reason later_reason is registered in the catalog but tagged Planned (M4) here, while M3 is in progress",
+		"5: degraded reason mixed_reason is registered in the catalog but tagged Planned (M4) here, while M3 is in progress",
+		`8: degraded reason unknown_reason: the tag "Planned (M3: AI)": "AI" names no track of M3`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("codeGate = %q, want %q", got, want)

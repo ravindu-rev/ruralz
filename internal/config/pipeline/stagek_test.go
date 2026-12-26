@@ -17,7 +17,7 @@ import (
 func TestStageKOutputCap(t *testing.T) {
 	const inherit = "  policies:\n    - name: budget\n"
 	composition := "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: agg\nspec:\n  match:\n    path: {prefix: /agg}\n" + inherit +
-		"  composition:\n    mode: sequential\n    steps:\n      - name: ask\n        upstream: llm\n        path: /v1/chat/completions\n"
+		"  composition:\n    mode: aggregate\n    steps:\n      - name: ask\n        upstream: llm\n        path: /v1/chat/completions\n"
 	tests := []struct {
 		name  string
 		files map[string]string

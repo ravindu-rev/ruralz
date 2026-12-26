@@ -75,6 +75,10 @@ spec:
   type: ai.semantic-cache
   config:
     key: "consumer.name"                # one partition per Consumer: no cross-tenant hits
+    embedding:                          # required: the call that turns a prompt into a vector
+      provider: openai-prod
+      model: text-embedding-3-small
+      dimensions: 1536                  # the vector length the index is built with
 ---
 apiVersion: ruralz/v1alpha1
 kind: Policy

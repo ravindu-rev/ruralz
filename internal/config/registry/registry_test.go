@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -31,7 +32,7 @@ type fpRow struct {
 	scopes  string
 	slot    string
 	failure string
-	planned string // "Planned (M2)", or empty for a released type
+	planned string // "Planned (M3: AI gateway)", or empty for a served type
 }
 
 // readFoundationPackRegistry parses the section 10 table of the binding
@@ -112,47 +113,51 @@ func parseScopes(t *testing.T, s string) phase.ScopeSet {
 }
 
 // checkPlanned checks the entry e against the Planned cell of its
-// foundation pack section 10 row, trimmed: an empty cell is a released
-// type, which the registry serves, and a Planned (Mn) tag is the entry's
-// Planned milestone, whichever Mn is and whether or not it is served.
+// foundation pack section 10 row, trimmed: an empty cell is a type the
+// release serves, and any other is the tag of the item that delivers a type
+// it does not serve.
 func checkPlanned(cell string, e Entry) error {
 	if cell == "" {
 		if !e.Served {
-			return fmt.Errorf("not served (Planned %s), but the pack's Planned cell is empty", e.Planned)
+			return fmt.Errorf("not served (%s), but the pack's Planned cell is empty", e.Planned.Tag())
 		}
 		return nil
 	}
-	m := regexp.MustCompile(`^Planned \((M[0-9])\)$`).FindStringSubmatch(cell)
-	if m == nil {
-		return fmt.Errorf("the Planned cell %q is neither empty nor Planned (Mn)", cell)
-	}
-	if e.Planned != m[1] {
-		return fmt.Errorf("planned = %q, but the pack says %s", e.Planned, cell)
+	i, err := milestone.ParseTag(cell)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the Planned cell is neither empty nor a tag: %w", err)
+	case e.Planned != i:
+		return fmt.Errorf("%s in the table, but the pack says %s", e.Planned.Tag(), cell)
+	case e.Served:
+		return fmt.Errorf("served, but the pack says %s", cell)
 	}
 	return nil
 }
 
-// TestCheckPlanned: an empty Planned cell needs a served type, and a
-// Planned (Mn) cell a type Planned at Mn, served or not; any other cell
-// fails.
+// TestCheckPlanned: an empty Planned cell needs a served type, and a tag an
+// unserved type of the same milestone and track; any other cell fails.
 func TestCheckPlanned(t *testing.T) {
-	servedM1 := Entry{Type: v1alpha1.PolicyTypeRateLimit, Served: true, Planned: "M1"}
-	unservedM2 := Entry{Type: v1alpha1.PolicyTypePlugin, Planned: "M2"}
+	served := Entry{Type: v1alpha1.PolicyTypeRateLimit, Served: true, Planned: milestone.Item{Milestone: 1}}
+	unserved := Entry{Type: v1alpha1.PolicyTypeAIMCP, Planned: milestone.Item{Milestone: 3, Track: milestone.AI}}
 	tests := []struct {
 		name  string
 		cell  string
 		entry Entry
 		want  string // a substring of the error; empty for none
 	}{
-		{name: "an empty cell of a served type", cell: "", entry: servedM1},
-		{name: "an empty cell of an unserved type", cell: "", entry: unservedM2, want: "not served (Planned M2), but the pack's Planned cell is empty"},
-		{name: "a Planned tag of the entry's milestone", cell: "Planned (M2)", entry: unservedM2},
-		{name: "a Planned tag of a served type's milestone", cell: "Planned (M1)", entry: servedM1},
-		{name: "a Planned tag of another milestone", cell: "Planned (M3)", entry: unservedM2, want: `planned = "M2", but the pack says Planned (M3)`},
-		{name: "a word", cell: "Shipped", entry: servedM1, want: "neither empty nor Planned (Mn)"},
-		{name: "a release", cell: "0.1.0", entry: servedM1, want: "neither empty nor Planned (Mn)"},
-		{name: "a bare milestone", cell: "M1", entry: servedM1, want: "neither empty nor Planned (Mn)"},
-		{name: "a Planned tag before later parts", cell: "Planned (M2); OPA Planned (M3)", entry: unservedM2, want: "neither empty nor Planned (Mn)"},
+		{name: "an empty cell of a served type", cell: "", entry: served},
+		{name: "an empty cell of an unserved type", cell: "", entry: unserved, want: "not served (Planned (M3: AI gateway)), but the pack's Planned cell is empty"},
+		{name: "a tag of the entry's track", cell: "Planned (M3: AI gateway)", entry: unserved},
+		{name: "a tag of a served type", cell: "Planned (M1)", entry: served, want: "served, but the pack says Planned (M1)"},
+		{name: "a tag of another track", cell: "Planned (M3: HTTP/3)", entry: unserved, want: "Planned (M3: AI gateway) in the table, but the pack says Planned (M3: HTTP/3)"},
+		{name: "a tag without the entry's track", cell: "Planned (M3)", entry: unserved, want: "Planned (M3: AI gateway) in the table, but the pack says Planned (M3)"},
+		{name: "a tag of another milestone", cell: "Planned (M4)", entry: unserved, want: "Planned (M3: AI gateway) in the table, but the pack says Planned (M4)"},
+		{name: "a track the milestone lacks", cell: "Planned (M3: SSE)", entry: unserved, want: "neither empty nor a tag"},
+		{name: "a word", cell: "Shipped", entry: served, want: "neither empty nor a tag"},
+		{name: "a release", cell: "0.1.0", entry: served, want: "neither empty nor a tag"},
+		{name: "a bare milestone", cell: "M1", entry: served, want: "neither empty nor a tag"},
+		{name: "a tag before later parts", cell: "Planned (M2); OPA Planned (M3)", entry: unserved, want: "neither empty nor a tag"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -361,6 +366,24 @@ func TestTableSpecRows(t *testing.T) {
 	}
 }
 
+// TestEntryProtocol covers Entry.Protocol, the one protocol whose requests
+// a type reads (foundation pack section 8.12 rule 1): graphql for
+// validation.graphql, ai for the ai.* types but ai.mcp, which answers its
+// Route itself, and none for every other type.
+func TestEntryProtocol(t *testing.T) {
+	want := map[v1alpha1.PolicyType]v1alpha1.UpstreamProtocol{
+		v1alpha1.PolicyTypeValidationGraphQL: v1alpha1.UpstreamProtocolGraphQL,
+		v1alpha1.PolicyTypeAITokenBudget:     v1alpha1.UpstreamProtocolAI,
+		v1alpha1.PolicyTypeAISemanticCache:   v1alpha1.UpstreamProtocolAI,
+		v1alpha1.PolicyTypeAIGuardrail:       v1alpha1.UpstreamProtocolAI,
+	}
+	for _, e := range New().Entries() {
+		if e.Protocol != want[e.Type] {
+			t.Errorf("%s reads %q, want %q", e.Type, e.Protocol, want[e.Type])
+		}
+	}
+}
+
 // TestServedSet: RZ-CFG-040 applies to exactly ai.* and validation.graphql;
 // every type of M1 and M2, the milestones the release holds, is served.
 func TestServedSet(t *testing.T) {
@@ -398,24 +421,34 @@ func TestServedSet(t *testing.T) {
 	if reg.Served("rateLimit") {
 		t.Error("unknown type served")
 	}
-	// Every type whose Planned tag the release has reached is served, and
-	// no type of a milestone after the one in progress, the one after the
-	// release, is: a type of the milestone in progress is served once its
-	// Filter is built (internal/filter/builtin holds a Factory exactly for
-	// the served types).
-	release, ok := milestoneOf(ReleaseMilestone)
-	if !ok {
-		t.Fatalf("ReleaseMilestone %q is not a milestone", ReleaseMilestone)
+}
+
+// TestServedByTrack: the registry of a build serves exactly the types whose
+// milestone or track that build serves, the preview build's every type.
+func TestServedByTrack(t *testing.T) {
+	ai := []v1alpha1.PolicyType{
+		v1alpha1.PolicyTypeAITokenBudget, v1alpha1.PolicyTypeAISemanticCache,
+		v1alpha1.PolicyTypeAIGuardrail, v1alpha1.PolicyTypeAIMCP,
 	}
-	for _, e := range reg.Entries() {
-		n, ok := milestoneOf(e.Planned)
-		switch {
-		case !ok:
-			t.Errorf("%s: planned %q is not a milestone", e.Type, e.Planned)
-		case n <= release && !e.Served:
-			t.Errorf("%s: not served, planned %s, release %s", e.Type, e.Planned, ReleaseMilestone)
-		case n > release+1 && e.Served:
-			t.Errorf("%s: served, planned %s after the milestone in progress, release %s", e.Type, e.Planned, ReleaseMilestone)
+	graphql := []v1alpha1.PolicyType{v1alpha1.PolicyTypeValidationGraphQL}
+	tests := []struct {
+		name    string
+		serving milestone.Serving
+		want    []v1alpha1.PolicyType // of M3, which no build of M2 serves alone
+	}{
+		{"no track exited", milestone.Serving{Release: 2}, nil},
+		{"the AI gateway exited", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI}}, ai},
+		{"gRPC and GraphQL exited", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.GRPCGraphQL}}, graphql},
+		{"M3 exited", milestone.Serving{Release: 3}, append(slices.Clone(ai), graphql...)},
+		{"the preview build", milestone.Preview(), append(slices.Clone(ai), graphql...)},
+	}
+	for _, tc := range tests {
+		reg := NewFor(tc.serving)
+		for _, e := range reg.Entries() {
+			want := e.Planned.Milestone < 3 || slices.Contains(tc.want, e.Type)
+			if e.Served != want || reg.Served(e.Type) != want {
+				t.Errorf("%s: %s served %v, want %v", tc.name, e.Type, e.Served, want)
+			}
 		}
 	}
 }
@@ -497,8 +530,8 @@ func TestEntryInvariants(t *testing.T) {
 			if e.NewConfig == nil {
 				t.Error("no config type")
 			}
-			if e.Planned != "M1" && e.Planned != "M2" && e.Planned != "M3" {
-				t.Errorf("planned %q", e.Planned)
+			if e.Planned.Milestone < 1 || e.Planned.Milestone > 3 || e.Planned.Milestone == 3 && e.Planned.Track == "" {
+				t.Errorf("planned %s", e.Planned)
 			}
 		})
 	}

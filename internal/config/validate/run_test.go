@@ -165,8 +165,8 @@ func TestNewOptions(t *testing.T) {
 	if v.maxDiagnostics != DefaultMaxDiagnostics || v.yieldAfter != DefaultYieldAfter {
 		t.Errorf("defaults %d, %v", v.maxDiagnostics, v.yieldAfter)
 	}
-	if v.defaults != (schemaDefaults{adminPort: 9901, maxSteps: 16, maxResponse: 10 << 20}) {
-		t.Errorf("schema defaults %+v, want admin.port 9901, maxCompositionSteps 16, maxResponseBodyBytes 10Mi", v.defaults)
+	if v.defaults != (schemaDefaults{adminPort: 9901, maxSteps: 16, maxResponse: 10 << 20, maxBuffered: 512 << 20, maxChunk: 1 << 20}) {
+		t.Errorf("schema defaults %+v, want admin.port 9901, maxCompositionSteps 16, maxResponseBodyBytes 10Mi, maxBufferedBytes 512Mi, maxChunkBytes 1Mi", v.defaults)
 	}
 }
 
@@ -319,6 +319,7 @@ func TestResourcesWithoutTree(t *testing.T) {
 	rt := &v1alpha1.Route{Spec: v1alpha1.RouteSpec{
 		Listeners: []string{"c"},
 		Match:     v1alpha1.RouteMatch{Path: &v1alpha1.PathMatch{Prefix: "/x"}},
+		Redirect:  &v1alpha1.RouteRedirect{Path: "/y"},
 	}}
 	env := &v1alpha1.Environment{Spec: v1alpha1.EnvironmentSpec{Promotion: &v1alpha1.Promotion{From: "missing"}}}
 	b := hub.NewBundle([]*hub.Resource{

@@ -35,6 +35,7 @@ func CompileConsumer(c *v1alpha1.Consumer) *expr.Consumer {
 	for _, q := range c.Spec.Quotas {
 		quotas = append(quotas, q.Name)
 		if _, dup := byName[q.Name]; !dup {
+			q.Limit, q.Amount, q.Window = cloned(q.Limit), cloned(q.Amount), cloned(q.Window)
 			byName[q.Name] = q
 		}
 	}
@@ -53,6 +54,15 @@ func CompileConsumer(c *v1alpha1.Consumer) *expr.Consumer {
 		Quotas:      quotas,
 		QuotaByName: byName,
 	}
+}
+
+// cloned returns a pointer to a copy of *p, nil for nil.
+func cloned[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // Consumers is the compiled Consumer set of one snapshot: the expr.Consumer

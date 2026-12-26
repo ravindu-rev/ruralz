@@ -16,9 +16,11 @@ import (
 
 // route checks a Route: its listeners name Gateway listeners
 // (RZ-CFG-009), its match criteria compile as the Router compiles them
-// (RZ-CFG-005), its composition fits the Gateway limits (RZ-CFG-031,
-// RZ-CFG-032), its redirect builds a Location (RZ-CFG-005) and its mirrors
-// copy an upstreams leg (RZ-CFG-005).
+// (RZ-CFG-005), one thing answers its requests and the Upstreams it calls
+// speak protocols it can serve (RZ-CFG-005, RZ-CFG-062; protocol.go), its
+// composition fits the Gateway limits (RZ-CFG-031, RZ-CFG-032), its
+// redirect builds a Location (RZ-CFG-005) and its mirrors copy an upstreams
+// leg (RZ-CFG-005).
 func (u *unit) route() {
 	rt, ok := hub.Object[v1alpha1.Route](u.r)
 	if !ok || rt == nil {
@@ -40,6 +42,10 @@ func (u *unit) route() {
 		// identical-criteria check: their keys mean nothing.
 		u.ix.badMatch[u.idx] = true
 	}
+	t := u.target(&rt.Spec)
+	u.forwarding(&rt.Spec, &t)
+	u.protocolMatch(&rt.Spec, &t)
+	u.graphQL(&rt.Spec, &t)
 	if c := rt.Spec.Composition; c != nil {
 		u.composition(c)
 	}
@@ -47,15 +53,10 @@ func (u *unit) route() {
 		u.redirect(r, &rt.Spec.Match)
 	}
 	if len(rt.Spec.Mirrors) > 0 && len(rt.Spec.Upstreams) == 0 {
-		// The schema holds exactly one of upstreams, composition and
-		// redirect: without upstreams there is no leg whose first attempt a
-		// mirror copies.
-		other := "composition"
-		if rt.Spec.Redirect != nil {
-			other = "redirect"
-		}
+		// Without upstreams there is no leg whose first attempt a mirror
+		// copies.
 		u.report(CodeSchema, specPath(diag.Field("mirrors")),
-			"mirrors copy the first attempt of the upstreams leg, and this Route sets "+other+" instead",
+			"mirrors copy the first attempt of the upstreams leg, and this Route "+t.without,
 			"remove mirrors, or forward the Route with upstreams", nil)
 	}
 }
@@ -105,8 +106,9 @@ func (u *unit) redirect(r *v1alpha1.RouteRedirect, m *v1alpha1.RouteMatch) {
 // match checks the criteria the Router compiles (Data plane "Router"),
 // each failure RZ-CFG-005 at its field: hosts in the exact or one leading
 // "*." form, a path form whose value is valid for it, header criteria
-// with a token name and one valid form, and a gRPC service. GraphQL and
-// topic matching are Planned (M3) and (M4).
+// with a token name and one valid form, and a gRPC service. protocolMatch
+// checks that the gRPC and GraphQL criteria fit what the Route serves; topic
+// matching is Planned (M4).
 func (u *unit) match(m *v1alpha1.RouteMatch) {
 	base := specPath(diag.Field("match"))
 	for _, h := range m.Hosts {

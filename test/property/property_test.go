@@ -27,15 +27,17 @@
 //
 // The per-package targets stay as unit-level properties. A registry here
 // (requiredTargets) maps each row's Area to its target, and TestRequiredProperties
-// ties every row to it: it reads the current milestone from the first
-// milestone section of docs/roadmap/01-roadmap-and-milestones.md and fails
-// when a row of an exited milestone, one before the current, has no
-// registered target, whether its Milestone cell reads "Mn" or still
-// "Planned (Mn)", when a bare "Mn" names a milestone that has not exited,
-// when a registered target does not exist in this package, or when a
-// registered Area names no row. A milestone's rows are due by its exit, so
-// the current milestone's rows may still lack their targets, and the
-// milestone cannot exit until each has one.
+// ties every row to it. It reads the current milestone from the first
+// milestone section of docs/roadmap/01-roadmap-and-milestones.md, and a row
+// has exited once its milestone comes before that one or its track has
+// exited (internal/milestone). It fails when such a row has no registered
+// target, whether its Milestone cell is bare, "M3: AI gateway", or still
+// tagged, "Planned (M3: AI gateway)", when a bare cell names a milestone or
+// track that has not exited, when a registered target does not exist in
+// this package, or when a registered Area names no row. A row is due by
+// its exit, so the rows of the milestone in progress may still lack their
+// targets, and neither the milestone nor a track of it can exit until each
+// of its rows has one.
 //
 // Every target is hermetic: time comes from internal/clock fakes,
 // randomness from the fuzzed seed, and nothing but loopback is reached.
@@ -60,6 +62,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 )
 
@@ -83,8 +86,8 @@ type target struct {
 }
 
 // requiredTargets returns the Area of every row this package covers with its
-// target. A row of the current or a later milestone joins when its target
-// lands, and must have joined by the time its milestone exits.
+// target. A row joins when its target lands, and must have joined by the
+// time its milestone or track exits.
 func requiredTargets() []target {
 	return []target{
 		{Area: "Canonical form", Fuzz: "FuzzCanonicalForm"},
@@ -105,10 +108,11 @@ func requiredTargets() []target {
 type row struct {
 	// Area is the Area cell.
 	Area string
-	// Milestone is the number n of the Milestone cell: "Planned (Mn)"
-	// until milestone Mn exits, then the bare "Mn".
-	Milestone int
-	// Untagged is true for a bare "Mn" cell.
+	// Item is the milestone, and the track, of the Milestone cell: a tag,
+	// "Planned (M3: AI gateway)", until it exits, then bare, "M3: AI
+	// gateway".
+	Item milestone.Item
+	// Untagged is true for a bare cell.
 	Untagged bool
 }
 
@@ -136,21 +140,22 @@ func TestRequiredProperties(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s: %v", roadmapDoc, err)
 	}
+	exited := milestone.Serving{Release: current - 1, Exited: milestone.Released().Exited}
 	targets, err := fuzzTargets(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range checkRegistry(rows, current, requiredTargets(), targets) {
+	for _, p := range checkRegistry(rows, exited, requiredTargets(), targets) {
 		t.Error(p)
 	}
 }
 
 // checkRegistry returns every way reg fails to tie rows to targets: a row
-// of a milestone before current, which has exited, without a registered
-// target, tagged or not, a bare milestone that has not exited, a
+// whose milestone or track is among exited without a registered target,
+// tagged or not, a bare milestone or track that has not exited, a
 // registered target that is not among targets, a registered Area that
 // names no row, and an Area listed twice in the table or the registry.
-func checkRegistry(rows []row, current int, reg []target, targets map[string]bool) []string {
+func checkRegistry(rows []row, exited milestone.Serving, reg []target, targets map[string]bool) []string {
 	var problems []string
 	byArea := map[string]row{}
 	for _, r := range rows {
@@ -173,32 +178,27 @@ func checkRegistry(rows []row, current int, reg []target, targets map[string]boo
 		}
 	}
 	for _, r := range rows {
-		if r.Untagged && r.Milestone >= current {
-			problems = append(problems, fmt.Sprintf("Area %q names M%d without its Planned tag, but M%d has not exited: the current milestone is M%d", r.Area, r.Milestone, r.Milestone, current))
+		if r.Untagged && !exited.Serves(r.Item) {
+			problems = append(problems, fmt.Sprintf("Area %q names %s without its Planned tag, but it has not exited: the current milestone is M%d", r.Area, r.Item.Label(), exited.Release+1))
 		}
-		if r.Milestone < current && !registered[r.Area] {
-			problems = append(problems, fmt.Sprintf("Area %q is due by M%d, which exited before the current milestone M%d, and has no registered target", r.Area, r.Milestone, current))
+		if exited.Serves(r.Item) && !registered[r.Area] {
+			problems = append(problems, fmt.Sprintf("Area %q is due by %s, which has exited, and has no registered target", r.Area, r.Item.Label()))
 		}
 	}
 	return problems
 }
 
-// milestoneCell matches the Milestone cell of a row: "Planned (Mn)"
-// (submatch 1) or a bare "Mn" (submatch 2), n without a leading zero.
-const milestoneCell = `^(?:Planned \(M(0|[1-9][0-9]*)\)|M(0|[1-9][0-9]*))$`
-
 // requiredRows returns the rows of the first table of the Required
 // properties section of the strategy document doc, read by the header
 // cells Area and Milestone. A missing section, table or column, an empty
-// Area or a Milestone cell other than "Planned (Mn)" or "Mn" is an error,
-// since it would hide a row.
+// Area or a Milestone cell that is no milestone or track, tagged or bare, is
+// an error, since it would hide a row.
 func requiredRows(doc string) ([]row, error) {
 	lines := strings.Split(doc, "\n")
 	start := slices.Index(lines, propertiesHeading)
 	if start < 0 {
 		return nil, fmt.Errorf("no %q section", propertiesHeading)
 	}
-	milestone := regexp.MustCompile(milestoneCell)
 	var header []string
 	var rows []row
 	areaCol, milestoneCol := -1, -1
@@ -226,19 +226,17 @@ func requiredRows(doc string) ([]row, error) {
 		if len(cells) != len(header) {
 			return nil, fmt.Errorf("row %q has %d cells, the header %d", line, len(cells), len(header))
 		}
-		m := milestone.FindStringSubmatch(cells[milestoneCol])
-		if m == nil {
-			return nil, fmt.Errorf("row %q: Milestone %q is neither \"Planned (Mn)\" nor \"Mn\"", cells[areaCol], cells[milestoneCol])
-		}
-		untagged := m[1] == ""
-		n, err := strconv.Atoi(m[1] + m[2])
-		if err != nil {
-			return nil, fmt.Errorf("row %q: %w", cells[areaCol], err)
+		item, err := milestone.ParseLabel(cells[milestoneCol])
+		untagged := err == nil
+		if !untagged {
+			if item, err = milestone.ParseTag(cells[milestoneCol]); err != nil {
+				return nil, fmt.Errorf("row %q: Milestone is neither a tag nor a milestone: %w", cells[areaCol], err)
+			}
 		}
 		if cells[areaCol] == "" {
 			return nil, fmt.Errorf("row %q has an empty Area", line)
 		}
-		rows = append(rows, row{Area: cells[areaCol], Milestone: n, Untagged: untagged})
+		rows = append(rows, row{Area: cells[areaCol], Item: item, Untagged: untagged})
 	}
 	if header == nil {
 		return nil, fmt.Errorf("no table in %q", propertiesHeading)
@@ -346,71 +344,89 @@ func takesF(ft *ast.FuncType) bool {
 }
 
 func TestCheckRegistry(t *testing.T) {
-	rows := []row{{Area: "A", Milestone: 1}, {Area: "B", Milestone: 1}, {Area: "Later", Milestone: 2}}
+	m := func(n int) milestone.Item { return milestone.Item{Milestone: n} }
+	ai, http3 := milestone.Item{Milestone: 3, Track: milestone.AI}, milestone.Item{Milestone: 3, Track: milestone.HTTP3}
+	// in is what has exited while the current milestone is Mn.
+	in := func(n int, tracks ...milestone.Track) milestone.Serving {
+		return milestone.Serving{Release: n - 1, Exited: tracks}
+	}
+	rows := []row{{Area: "A", Item: m(1)}, {Area: "B", Item: m(1)}, {Area: "Later", Item: m(2)}}
 	// bare is rows once M1 has exited and its tags are gone.
-	bare := []row{{Area: "A", Milestone: 1, Untagged: true}, {Area: "B", Milestone: 1, Untagged: true}, {Area: "Later", Milestone: 2}}
+	bare := []row{{Area: "A", Item: m(1), Untagged: true}, {Area: "B", Item: m(1), Untagged: true}, {Area: "Later", Item: m(2)}}
 	reg := []target{{Area: "A", Fuzz: "FuzzA"}, {Area: "B", Fuzz: "FuzzB"}}
 	targets := map[string]bool{"FuzzA": true, "FuzzB": true}
 	tests := []struct {
 		name    string
 		rows    []row
-		current int
+		exited  milestone.Serving
 		reg     []target
 		targets map[string]bool
 		want    []string
 	}{
-		{name: "every exited milestone's row registered, the current milestone's row without a target", rows: rows, current: 2, reg: reg, targets: targets},
-		{name: "the current milestone's rows are not yet due", rows: rows, current: 1, reg: nil, targets: targets},
+		{name: "every exited milestone's row registered, the current milestone's row without a target", rows: rows, exited: in(2), reg: reg, targets: targets},
+		{name: "the current milestone's rows are not yet due", rows: rows, exited: in(1), reg: nil, targets: targets},
 		{
-			name: "an exited milestone's row without a target", rows: rows, current: 2, reg: reg[:1], targets: targets,
-			want: []string{`Area "B" is due by M1, which exited before the current milestone M2, and has no registered target`},
+			name: "an exited milestone's row without a target", rows: rows, exited: in(2), reg: reg[:1], targets: targets,
+			want: []string{`Area "B" is due by M1, which has exited, and has no registered target`},
 		},
 		{
-			name: "a milestone's rows become due when it exits", rows: rows, current: 3, reg: reg, targets: targets,
-			want: []string{`Area "Later" is due by M2, which exited before the current milestone M3, and has no registered target`},
+			name: "a milestone's rows become due when it exits", rows: rows, exited: in(3), reg: reg, targets: targets,
+			want: []string{`Area "Later" is due by M2, which has exited, and has no registered target`},
 		},
 		{
-			name: "a registered target that does not exist", rows: rows, current: 1, reg: reg, targets: map[string]bool{"FuzzA": true},
+			name: "a registered target that does not exist", rows: rows, exited: in(1), reg: reg, targets: map[string]bool{"FuzzA": true},
 			want: []string{`target FuzzB, registered for Area "B", is no func(*testing.F) of test/property`},
 		},
 		{
-			name: "a registered Area that names no row", rows: rows, current: 1,
+			name: "a registered Area that names no row", rows: rows, exited: in(1),
 			reg: append(slices.Clone(reg), target{Area: "Gone", Fuzz: "FuzzA"}), targets: targets,
 			want: []string{`registered Area "Gone" names no row of the Required properties table`},
 		},
 		{
-			name: "an Area registered twice", rows: rows, current: 1,
+			name: "an Area registered twice", rows: rows, exited: in(1),
 			reg: append(slices.Clone(reg), target{Area: "A", Fuzz: "FuzzB"}), targets: targets,
 			want: []string{`Area "A" is registered twice`},
 		},
 		{
-			name: "an Area listed twice in the table", rows: append(slices.Clone(rows), row{Area: "A", Milestone: 1}), current: 1, reg: reg, targets: targets,
+			name: "an Area listed twice in the table", rows: append(slices.Clone(rows), row{Area: "A", Item: m(1)}), exited: in(1), reg: reg, targets: targets,
 			want: []string{`the Required properties table lists Area "A" twice`},
 		},
 		{
-			name: "every exited milestone's bare row registered", rows: bare, current: 2, reg: reg, targets: targets,
+			name: "every exited milestone's bare row registered", rows: bare, exited: in(2), reg: reg, targets: targets,
 		},
 		{
-			name: "an exited milestone's bare row without a target", rows: bare, current: 2, reg: reg[:1], targets: targets,
-			want: []string{`Area "B" is due by M1, which exited before the current milestone M2, and has no registered target`},
+			name: "an exited milestone's bare row without a target", rows: bare, exited: in(2), reg: reg[:1], targets: targets,
+			want: []string{`Area "B" is due by M1, which has exited, and has no registered target`},
 		},
 		{
-			name: "a bare row of M0 without a target", rows: []row{{Area: "Foundations", Milestone: 0, Untagged: true}}, current: 2, targets: targets,
-			want: []string{`Area "Foundations" is due by M0, which exited before the current milestone M2, and has no registered target`},
+			name: "a bare row of M0 without a target", rows: []row{{Area: "Foundations", Item: m(0), Untagged: true}}, exited: in(2), targets: targets,
+			want: []string{`Area "Foundations" is due by M0, which has exited, and has no registered target`},
 		},
 		{
-			name: "a bare row of the current milestone", rows: []row{{Area: "A", Milestone: 2, Untagged: true}}, current: 2,
+			name: "a bare row of the current milestone", rows: []row{{Area: "A", Item: m(2), Untagged: true}}, exited: in(2),
 			reg: reg[:1], targets: targets,
-			want: []string{`Area "A" names M2 without its Planned tag, but M2 has not exited: the current milestone is M2`},
+			want: []string{`Area "A" names M2 without its Planned tag, but it has not exited: the current milestone is M2`},
 		},
 		{
-			name: "a bare row of a later milestone without a target", rows: []row{{Area: "Later", Milestone: 3, Untagged: true}}, current: 2, targets: targets,
-			want: []string{`Area "Later" names M3 without its Planned tag, but M3 has not exited: the current milestone is M2`},
+			name: "a bare row of a later milestone without a target", rows: []row{{Area: "Later", Item: m(3), Untagged: true}}, exited: in(2), targets: targets,
+			want: []string{`Area "Later" names M3 without its Planned tag, but it has not exited: the current milestone is M2`},
+		},
+		{name: "a track's rows are not yet due", rows: []row{{Area: "Tokens", Item: ai}}, exited: in(3), targets: targets},
+		{
+			name: "a track's rows become due when it exits", rows: []row{{Area: "Tokens", Item: ai}, {Area: "QUIC", Item: http3}}, exited: in(3, milestone.AI), targets: targets,
+			want: []string{`Area "Tokens" is due by M3: AI gateway, which has exited, and has no registered target`},
+		},
+		{
+			name: "a bare row of an exited track", rows: []row{{Area: "A", Item: ai, Untagged: true}}, exited: in(3, milestone.AI), reg: reg[:1], targets: targets,
+		},
+		{
+			name: "a bare row of a track that has not exited", rows: []row{{Area: "A", Item: http3, Untagged: true}}, exited: in(3, milestone.AI), reg: reg[:1], targets: targets,
+			want: []string{`Area "A" names M3: HTTP/3 without its Planned tag, but it has not exited: the current milestone is M3`},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := checkRegistry(tc.rows, tc.current, tc.reg, tc.targets); !slices.Equal(got, tc.want) {
+			if got := checkRegistry(tc.rows, tc.exited, tc.reg, tc.targets); !slices.Equal(got, tc.want) {
 				t.Errorf("checkRegistry() = %q, want %q", got, tc.want)
 			}
 		})
@@ -421,6 +437,8 @@ func TestRequiredRows(t *testing.T) {
 	table := func(header, rows string) string {
 		return "# Doc\n\n" + propertiesHeading + "\n\nText.\n\n" + header + "\n|---|---|\n" + rows + "\nAfter.\n\n### Next\n\n| Area | Milestone |\n|---|---|\n| Other | Planned (M1) |\n"
 	}
+	m := func(n int) milestone.Item { return milestone.Item{Milestone: n} }
+	ai := milestone.Item{Milestone: 3, Track: milestone.AI}
 	tests := []struct {
 		name    string
 		doc     string
@@ -430,32 +448,33 @@ func TestRequiredRows(t *testing.T) {
 		{
 			name: "rows by Area and Milestone, the next section ignored",
 			doc:  table("| Area | Property | Milestone |", "| Canonical form | a \\| b | Planned (M1) |\n| Rollout | c | Planned (M2) |"),
-			want: []row{{Area: "Canonical form", Milestone: 1}, {Area: "Rollout", Milestone: 2}},
+			want: []row{{Area: "Canonical form", Item: m(1)}, {Area: "Rollout", Item: m(2)}},
 		},
 		{
 			name: "columns found by name",
-			doc:  table("| Milestone | Area |", "| Planned (M3) | Token Budget |"),
-			want: []row{{Area: "Token Budget", Milestone: 3}},
+			doc:  table("| Milestone | Area |", "| Planned (M3: AI gateway) | Token Budget |"),
+			want: []row{{Area: "Token Budget", Item: ai}},
 		},
 		{
 			name: "bare milestones beside Planned tags",
-			doc:  table("| Area | Property | Milestone |", "| Canonical form | a | M1 |\n| Diff | b | M10 |\n| Rollout | c | Planned (M2) |"),
-			want: []row{{Area: "Canonical form", Milestone: 1, Untagged: true}, {Area: "Diff", Milestone: 10, Untagged: true}, {Area: "Rollout", Milestone: 2}},
+			doc:  table("| Area | Property | Milestone |", "| Canonical form | a | M1 |\n| Token Budget | b | M3: AI gateway |\n| Rollout | c | Planned (M2) |"),
+			want: []row{{Area: "Canonical form", Item: m(1), Untagged: true}, {Area: "Token Budget", Item: ai, Untagged: true}, {Area: "Rollout", Item: m(2)}},
 		},
 		{
 			name: "M0, bare and tagged",
 			doc:  table("| Area | Milestone |", "| A | M0 |\n| B | Planned (M0) |"),
-			want: []row{{Area: "A", Milestone: 0, Untagged: true}, {Area: "B", Milestone: 0}},
+			want: []row{{Area: "A", Item: m(0), Untagged: true}, {Area: "B", Item: m(0)}},
 		},
 		{name: "no section", doc: "# Doc\n\n| Area | Milestone |\n", wantErr: "no \"### Required properties\" section"},
 		{name: "no table", doc: "# Doc\n\n" + propertiesHeading + "\n\nText only.\n\n## Next\n", wantErr: "no table"},
 		{name: "no Milestone column", doc: table("| Area | Property |", "| A | b |"), wantErr: "no Area and Milestone columns"},
-		{name: "a milestone that is neither Planned (Mn) nor Mn", doc: table("| Area | Milestone |", "| A | Shipped |"), wantErr: `Milestone "Shipped" is neither`},
-		{name: "a release", doc: table("| Area | Milestone |", "| A | 0.1.0 |"), wantErr: `Milestone "0.1.0" is neither`},
-		{name: "a lower-case milestone", doc: table("| Area | Milestone |", "| A | m1 |"), wantErr: `Milestone "m1" is neither`},
-		{name: "a bare milestone with a leading zero", doc: table("| Area | Milestone |", "| A | M01 |"), wantErr: `Milestone "M01" is neither`},
-		{name: "a bare milestone before later parts", doc: table("| Area | Milestone |", "| A | M1; Planned (M2) |"), wantErr: `Milestone "M1; Planned (M2)" is neither`},
-		{name: "a tag without its milestone", doc: table("| Area | Milestone |", "| A | Planned |"), wantErr: `Milestone "Planned" is neither`},
+		{name: "a word", doc: table("| Area | Milestone |", "| A | Shipped |"), wantErr: `"Shipped" is no`},
+		{name: "a release", doc: table("| Area | Milestone |", "| A | 0.1.0 |"), wantErr: `"0.1.0" is no`},
+		{name: "a lower-case milestone", doc: table("| Area | Milestone |", "| A | m1 |"), wantErr: `"m1" is no`},
+		{name: "a bare milestone with a leading zero", doc: table("| Area | Milestone |", "| A | M01 |"), wantErr: `"M01" is no`},
+		{name: "a bare milestone before later parts", doc: table("| Area | Milestone |", "| A | M1; Planned (M2) |"), wantErr: `"M1; Planned (M2)" is no`},
+		{name: "a track the milestone lacks", doc: table("| Area | Milestone |", "| A | Planned (M3: AI) |"), wantErr: `"AI" names no track of M3`},
+		{name: "a tag without its milestone", doc: table("| Area | Milestone |", "| A | Planned |"), wantErr: `"Planned" is no`},
 		{name: "a row with a missing cell", doc: table("| Area | Property | Milestone |", "| A | Planned (M1) |"), wantErr: "has 2 cells"},
 		{name: "an empty Area", doc: table("| Area | Milestone |", "|  | Planned (M1) |"), wantErr: "empty Area"},
 		{name: "a table without rows", doc: table("| Area | Milestone |", ""), wantErr: "no rows"},

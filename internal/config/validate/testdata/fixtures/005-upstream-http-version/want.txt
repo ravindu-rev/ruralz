@@ -1,0 +1,4 @@
+extra.yaml:22:16 error RZ-CFG-005 Upstream/h2c-grpc spec.httpVersion: httpVersion applies to protocol http or graphql only, and this Upstream has protocol grpc
+extra.yaml:30:16 error RZ-CFG-005 Upstream/h2c-tls spec.httpVersion: httpVersion h2c is HTTP/2 in cleartext, and this Upstream sets tls (use auto: over TLS, ALPN picks HTTP/2) (tls set in extra.yaml:32:8)
+extra.yaml:48:16 error RZ-CFG-005 Upstream/http3-cleartext spec.httpVersion: httpVersion http3 runs over TLS only, and this Upstream has no tls (set tls; tls: {} verifies the Endpoints against the system roots)
+extra.yaml:56:16 error RZ-CFG-005 Upstream/http3-websocket spec.httpVersion: httpVersion applies to protocol http or graphql only, and this Upstream has protocol websocket

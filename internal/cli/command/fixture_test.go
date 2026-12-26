@@ -10,6 +10,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // The M1 command table, built from fixture commands: the real commands
@@ -217,13 +218,13 @@ func m1Table(run runFunc) []command.Spec {
 				f.Output(v.str("output"), "text", "text", "json")
 			}, run),
 		},
-		{Path: []string{"bundle", "push"}, Summary: "Send source to Ruralz Control", Planned: "M2"},
-		{Path: []string{"bundle", "audit"}, Summary: "Security and best-practice findings", Planned: "M2"},
-		{Path: []string{"test", "run"}, Summary: "Run request and expected-response cases", Planned: "M2"},
-		{Path: []string{"rollout", "status"}, Summary: "State, batches, ACKs, NACKs, lagging Nodes", Planned: "M2"},
-		{Path: []string{"rollout", "start"}, Summary: "Start a revert Rollout", Planned: "M2"},
-		{Path: []string{"ai", "cost"}, Summary: "Cost attribution", Planned: "M3"},
-		{Path: []string{"node", "list"}, Summary: "Nodes with active and Last-Known-Good digests", Planned: "M2"},
+		{Path: []string{"bundle", "push"}, Summary: "Send source to Ruralz Control", Planned: milestone.Item{Milestone: 2}},
+		{Path: []string{"bundle", "audit"}, Summary: "Security and best-practice findings", Planned: milestone.Item{Milestone: 2}},
+		{Path: []string{"test", "run"}, Summary: "Run request and expected-response cases", Planned: milestone.Item{Milestone: 2}},
+		{Path: []string{"rollout", "status"}, Summary: "State, batches, ACKs, NACKs, lagging Nodes", Planned: milestone.Item{Milestone: 2}},
+		{Path: []string{"rollout", "start"}, Summary: "Start a revert Rollout", Planned: milestone.Item{Milestone: 2}},
+		{Path: []string{"ai", "cost"}, Summary: "Cost attribution", Planned: milestone.Item{Milestone: 3, Track: milestone.AI}},
+		{Path: []string{"node", "list"}, Summary: "Nodes with active and Last-Known-Good digests", Planned: milestone.Item{Milestone: 2}},
 	}
 	registry := func() []command.Spec { return m1Table(run) }
 	specs = append(specs, completion.Spec("ruralz", registry))

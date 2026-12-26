@@ -17,9 +17,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -37,7 +37,7 @@ func offlineStages() map[string]string {
 		"RZ-CFG-002": "B",
 		"RZ-CFG-003": "B",
 		"RZ-CFG-004": "B",
-		"RZ-CFG-005": "BCDEFGH",
+		"RZ-CFG-005": "BCDEFGHI",
 		"RZ-CFG-006": "CDF",
 		"RZ-CFG-007": "C",
 		"RZ-CFG-008": "CD",
@@ -99,7 +99,7 @@ func postDigestCodes() []string {
 }
 
 // exemption is one offline rule whose machinery cannot be stubbed yet: no
-// fixture can reach it before milestone.
+// fixture can reach it before planned is served.
 type exemption struct {
 	code string
 	// kind is the kind of the resource the rule's finding names; a fixture
@@ -107,27 +107,27 @@ type exemption struct {
 	kind v1alpha1.Kind
 	// rule says what the rule checks.
 	rule string
-	// milestone makes it reachable.
-	milestone string
+	// planned makes it reachable.
+	planned milestone.Item
 }
 
 // exemptions returns the suite's exempt list: the offline rules on fields
 // and Policy types this release does not serve, none once every offline
 // rule has a fixture.
 func exemptions() []exemption {
+	ai := milestone.Item{Milestone: 3, Track: milestone.AI}
+	grpcGraphQL := milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL}
 	return []exemption{
-		{"RZ-CFG-055", v1alpha1.KindUpstream, "one dialect across an AIModel's candidates behind ai.surface native", "M3"},
-		{"RZ-CFG-056", v1alpha1.KindAIModel, "one currency across the priced candidates of strategy cost, and a price in the currency of each Token Budget that reaches the model", "M3"},
-		{"RZ-CFG-057", v1alpha1.KindUpstream, "no Policy on an ai Upstream that reads or sets a credential header", "M3"},
-		{"RZ-CFG-058", v1alpha1.KindAIProvider, "an https baseUrl", "M3"},
-		{"RZ-CFG-059", v1alpha1.KindAIModel, "provider Regions inside allowedRegions", "M3"},
-		{"RZ-CFG-060", v1alpha1.KindPolicy, "ai.mcp tools whose Routes can serve them", "M3"},
-		{"RZ-CFG-061", v1alpha1.KindRoute, "usable descriptors behind a transcoding Route", "M3"},
-		{"RZ-CFG-062", v1alpha1.KindRoute, "a supergraph whose subgraphs are all mapped to graphql Upstreams", "M3"},
-		{"RZ-CFG-063", v1alpha1.KindRoute, "a pinned supergraph file the load can read", "M3"},
-		{"RZ-CFG-063", v1alpha1.KindUpstream, "a pinned descriptor file the load can read", "M3"},
-		{"RZ-CFG-063", v1alpha1.KindPolicy, "a pinned file of trusted documents the load can read", "M3"},
-		{"RZ-CFG-064", v1alpha1.KindRoute, "an effective chain of Policies that the Route's protocol can run", "M3"},
+		{"RZ-CFG-055", v1alpha1.KindUpstream, "one dialect across an AIModel's candidates behind ai.surface native", ai},
+		{"RZ-CFG-056", v1alpha1.KindAIModel, "one currency across the priced candidates of strategy cost, and a price in the currency of each Token Budget that reaches the model", ai},
+		{"RZ-CFG-057", v1alpha1.KindUpstream, "no Policy on an ai Upstream that reads or sets a credential header", ai},
+		{"RZ-CFG-058", v1alpha1.KindAIProvider, "an https baseUrl", ai},
+		{"RZ-CFG-059", v1alpha1.KindAIModel, "provider Regions inside allowedRegions", ai},
+		{"RZ-CFG-060", v1alpha1.KindPolicy, "ai.mcp tools whose Routes can serve them", ai},
+		{"RZ-CFG-061", v1alpha1.KindRoute, "usable descriptors behind a transcoding Route", grpcGraphQL},
+		{"RZ-CFG-063", v1alpha1.KindRoute, "a pinned supergraph file the load can read", grpcGraphQL},
+		{"RZ-CFG-063", v1alpha1.KindUpstream, "a pinned descriptor file the load can read", grpcGraphQL},
+		{"RZ-CFG-063", v1alpha1.KindPolicy, "a pinned file of trusted documents the load can read", grpcGraphQL},
 	}
 }
 
@@ -497,8 +497,8 @@ func TestNegativeCoverage(t *testing.T) {
 		if names := reached[x.code+" "+string(x.kind)]; len(names) > 0 {
 			t.Errorf("exempt rule %s (%s) has fixtures %q: drop it from the exempt list", x.code, x.rule, names)
 		}
-		if x.milestone <= registry.ReleaseMilestone {
-			t.Errorf("exempt rule %s is due in %s, which this release (%s) serves: add its fixture", x.code, x.milestone, registry.ReleaseMilestone)
+		if milestone.Released().Serves(x.planned) {
+			t.Errorf("exempt rule %s is due with %s, which this release serves: add its fixture", x.code, x.planned.Label())
 		}
 	}
 	for _, code := range sortedKeys(stages) {

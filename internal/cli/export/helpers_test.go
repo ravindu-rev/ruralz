@@ -121,6 +121,32 @@ spec:
 `
 }
 
+// aiUpstreamYAML returns an Upstream of protocol ai with the AIModel and
+// the AIProvider it names.
+func aiUpstreamYAML(name string) string {
+	return `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: ` + name + `}
+spec:
+  protocol: ai
+  ai: {models: [{name: ` + name + `}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: ` + name + `}
+spec:
+  strategy: fallback
+  candidates: [{name: only, provider: ` + name + `, model: llama}]
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: ` + name + `}
+spec:
+  dialect: ollama
+  baseUrl: http://ollama.internal:11434
+`
+}
+
 // routeYAML returns a Route with the YAML of match members and the spec
 // members of tail, both indented under their parent.
 func routeYAML(name, match, tail string) string {

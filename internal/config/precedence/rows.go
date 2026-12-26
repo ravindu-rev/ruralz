@@ -48,13 +48,13 @@ type Row struct {
 // Rows returns the effective table of c: Phases in execution order; within
 // a Phase the client leg, then the legs in leg order, each in execution
 // order; then the removed Gateway Policies with Phase and Leg "none",
-// replaced before excluded, each in Gateway list order. b supplies the
-// type of removed Policies, and r's registry their Filter class exactly as
-// Resolve derives it for a live entry (registry.Entry.EffectiveClass), so
-// a Policy prints one class whether it runs or was removed. With a nil b,
-// or a Policy b lacks or whose Object is not a non-nil *v1alpha1.Policy
-// (see Resolve), both are empty; a type r's registry does not list leaves
-// the class empty.
+// replaced, then excluded, then those of a protocol the Route does not
+// serve, each in Gateway list order. b supplies the type of removed
+// Policies, and r's registry their Filter class exactly as Resolve derives
+// it for a live entry (registry.Entry.EffectiveClass), so a Policy prints
+// one class whether it runs or was removed. With a nil b, or a Policy b
+// lacks or whose Object is not a non-nil *v1alpha1.Policy (see Resolve),
+// both are empty; a type r's registry does not list leaves the class empty.
 //
 // Every field of a Row is printable text: a backslash, an invalid UTF-8
 // byte and every rune strconv.IsPrint rejects (a newline, a tab, an ESC
@@ -99,6 +99,8 @@ func (r *Resolver) Rows(c *hub.Chain, b *hub.Bundle) []Row {
 			row.Reason = "replaced in slot " + rm.Slot + " by " + rm.By
 		case hub.Excluded:
 			row.Reason = "excluded by Route"
+		case hub.NotServed:
+			row.Reason = "reads " + string(rm.Protocol) + " requests, which Route does not serve"
 		default:
 		}
 		rows = append(rows, row.printable())

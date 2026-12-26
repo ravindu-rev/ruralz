@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/awspartition"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -99,26 +100,9 @@ func knownSTSCodes() []string {
 
 // STSEndpoint returns the regional STS endpoint of region,
 // https://sts.<region>.<domain>, the domain being that of the region's AWS
-// partition: amazonaws.com for the commercial and GovCloud regions,
-// amazonaws.com.cn for China, amazonaws.eu for the European Sovereign
-// Cloud, and the isolated partitions' own.
+// partition (internal/awspartition).
 func STSEndpoint(region string) string {
-	domain := "amazonaws.com"
-	switch {
-	case strings.HasPrefix(region, "cn-"):
-		domain = "amazonaws.com.cn"
-	case strings.HasPrefix(region, "eusc-"):
-		domain = "amazonaws.eu"
-	case strings.HasPrefix(region, "us-isob-"):
-		domain = "sc2s.sgov.gov"
-	case strings.HasPrefix(region, "us-isof-"):
-		domain = "csp.hci.ic.gov"
-	case strings.HasPrefix(region, "us-iso-"):
-		domain = "c2s.ic.gov"
-	case strings.HasPrefix(region, "eu-isoe-"):
-		domain = "cloud.adc-e.uk"
-	}
-	return "https://sts." + region + "." + domain
+	return "https://sts." + region + "." + awspartition.Domain(region)
 }
 
 // awsSource obtains the keyless credentials of one Policy: the

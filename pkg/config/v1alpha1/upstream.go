@@ -10,14 +10,14 @@ type UpstreamProtocol string
 const (
 	// UpstreamProtocolHTTP uses HTTP/1.1 in cleartext and HTTP/2 by ALPN over TLS.
 	UpstreamProtocolHTTP UpstreamProtocol = "http"
-	// UpstreamProtocolGRPC is Planned (M3).
-	// +ruralz:planned=M3
+	// UpstreamProtocolGRPC is Planned (M3: gRPC and GraphQL).
+	// +ruralz:planned=M3:grpc-graphql
 	UpstreamProtocolGRPC UpstreamProtocol = "grpc"
-	// UpstreamProtocolGraphQL is Planned (M3).
-	// +ruralz:planned=M3
+	// UpstreamProtocolGraphQL is Planned (M3: gRPC and GraphQL).
+	// +ruralz:planned=M3:grpc-graphql
 	UpstreamProtocolGraphQL UpstreamProtocol = "graphql"
-	// UpstreamProtocolWebSocket is Planned (M3).
-	// +ruralz:planned=M3
+	// UpstreamProtocolWebSocket is Planned (M3: WebSocket and SSE).
+	// +ruralz:planned=M3:websocket-sse
 	UpstreamProtocolWebSocket UpstreamProtocol = "websocket"
 	// UpstreamProtocolKafka is Planned (M4).
 	// +ruralz:planned=M4
@@ -28,9 +28,23 @@ const (
 	// UpstreamProtocolMQTT is Planned (M4).
 	// +ruralz:planned=M4
 	UpstreamProtocolMQTT UpstreamProtocol = "mqtt"
-	// UpstreamProtocolAI is Planned (M3).
-	// +ruralz:planned=M3
+	// UpstreamProtocolAI is Planned (M3: AI gateway).
+	// +ruralz:planned=M3:ai
 	UpstreamProtocolAI UpstreamProtocol = "ai"
+)
+
+// UpstreamHTTPVersion is the HTTP version of the connections to an
+// Upstream.
+type UpstreamHTTPVersion string
+
+// Upstream HTTP versions.
+const (
+	// UpstreamHTTPVersionAuto is HTTP/1.1 in cleartext and what ALPN picks over TLS, HTTP/2 or HTTP/1.1.
+	UpstreamHTTPVersionAuto UpstreamHTTPVersion = "auto"
+	// UpstreamHTTPVersionH2C is HTTP/2 in cleartext with prior knowledge; not with tls.
+	UpstreamHTTPVersionH2C UpstreamHTTPVersion = "h2c"
+	// UpstreamHTTPVersionHTTP3 is HTTP/3 without a fallback to TCP; it needs tls.
+	UpstreamHTTPVersionHTTP3 UpstreamHTTPVersion = "http3"
 )
 
 // UpstreamSpec is the spec of an Upstream. Endpoints are required unless
@@ -40,6 +54,12 @@ type UpstreamSpec struct {
 	// Protocol is the protocol the Upstream speaks.
 	// +ruralz:required
 	Protocol UpstreamProtocol `json:"protocol"`
+	// HTTPVersion is the HTTP version of the connections to an http or graphql Upstream: auto, h2c or http3. Planned (M3: HTTP/3).
+	// +ruralz:default=auto
+	// +ruralz:impact=traffic
+	// +ruralz:since=2
+	// +ruralz:planned=M3:http3
+	HTTPVersion *UpstreamHTTPVersion `json:"httpVersion,omitempty"`
 	// Endpoints are static addresses.
 	// +ruralz:list=map,key=address
 	// +ruralz:impact=routing
@@ -69,15 +89,93 @@ type UpstreamSpec struct {
 	// Timeout is the per-leg deadline; default the Route's timeout.
 	// +ruralz:impact=traffic
 	Timeout *Duration `json:"timeout,omitempty"`
+	// GRPC holds the protobuf descriptors of a grpc Upstream, or of an http one that gRPC clients call. Planned (M3: gRPC and GraphQL).
+	// +ruralz:impact=routing
+	// +ruralz:since=2
+	// +ruralz:planned=M3:grpc-graphql
+	GRPC *UpstreamGRPC `json:"grpc,omitempty"`
+	// WebSocket configures the sessions of a websocket Upstream. Planned (M3: WebSocket and SSE).
+	// +ruralz:impact=traffic
+	// +ruralz:since=2
+	// +ruralz:planned=M3:websocket-sse
+	WebSocket *UpstreamWebSocket `json:"websocket,omitempty"`
+	// GraphQL says how a graphql Upstream serves subscriptions. Planned (M3: gRPC and GraphQL).
+	// +ruralz:impact=traffic
+	// +ruralz:since=2
+	// +ruralz:planned=M3:grpc-graphql
+	GraphQL *UpstreamGraphQL `json:"graphql,omitempty"`
 	// Messaging applies to kafka, nats and mqtt only. Planned (M4).
 	// +ruralz:planned=M4
 	Messaging *Messaging `json:"messaging,omitempty"`
-	// AI applies to protocol ai only; its models replace endpoints. Planned (M3).
+	// AI applies to protocol ai only; its models replace endpoints. Planned (M3: AI gateway).
 	// +ruralz:impact=ai
 	AI *UpstreamAI `json:"ai,omitempty"`
 	// Policies attaches upstream-leg Policies in authored order.
 	// +ruralz:list=orderedMap,key=name
 	Policies []PolicyRef `json:"policies,omitempty"`
+}
+
+// UpstreamGRPC configures a grpc Upstream, or an http one that gRPC clients
+// call. Planned (M3: gRPC and GraphQL).
+type UpstreamGRPC struct {
+	// Descriptors is a binary protobuf FileDescriptorSet, pinned by digest: it tells the Node which methods are unary and carries the google.api.http annotations of transcoding. A Route that transcodes to an Upstream without usable descriptors is RZ-CFG-061.
+	// +ruralz:since=2
+	Descriptors *PinnedContent `json:"descriptors,omitempty"`
+}
+
+// WebSocketMode is how client sessions reach a websocket Upstream.
+type WebSocketMode string
+
+// WebSocket modes.
+const (
+	// WebSocketModeDirect dials one Upstream connection per client session.
+	WebSocketModeDirect WebSocketMode = "direct"
+	// WebSocketModeMultiplex carries many client sessions over few Upstream connections.
+	WebSocketModeMultiplex WebSocketMode = "multiplex"
+)
+
+// UpstreamWebSocket configures the sessions of a websocket Upstream. claims
+// without mode multiplex and a zero writeTimeout are RZ-CFG-005. Planned
+// (M3: WebSocket and SSE).
+type UpstreamWebSocket struct {
+	// Mode is direct or multiplex.
+	// +ruralz:default=direct
+	// +ruralz:since=2
+	Mode *WebSocketMode `json:"mode,omitempty"`
+	// Claims are the auth claims copied into the envelope that opens a session; multiplex only.
+	// +ruralz:list=set
+	// +ruralz:impact=security
+	// +ruralz:since=2
+	Claims []string `json:"claims,omitempty"`
+	// WriteTimeout bounds one blocked message write; it is not zero.
+	// +ruralz:default=30s
+	// +ruralz:since=2
+	WriteTimeout *Duration `json:"writeTimeout,omitempty"`
+	// Compression negotiates permessage-deflate on both hops.
+	// +ruralz:default=false
+	// +ruralz:since=2
+	Compression *bool `json:"compression,omitempty"`
+}
+
+// GraphQLSubscriptions is the transport on which a graphql Upstream serves
+// subscriptions.
+type GraphQLSubscriptions string
+
+// GraphQL subscription transports.
+const (
+	// GraphQLSubscriptionsWebSocket is graphql-transport-ws over a WebSocket of its own per operation.
+	GraphQLSubscriptionsWebSocket GraphQLSubscriptions = "websocket"
+	// GraphQLSubscriptionsSSE is GraphQL over Server-Sent Events, one POST per operation.
+	GraphQLSubscriptionsSSE GraphQLSubscriptions = "sse"
+)
+
+// UpstreamGraphQL configures a graphql Upstream. Planned (M3: gRPC and
+// GraphQL).
+type UpstreamGraphQL struct {
+	// Subscriptions is the transport on which the service serves subscriptions: websocket or sse.
+	// +ruralz:default=websocket
+	// +ruralz:since=2
+	Subscriptions *GraphQLSubscriptions `json:"subscriptions,omitempty"`
 }
 
 // Endpoint is one static address.
@@ -157,11 +255,17 @@ type HealthCheck struct {
 }
 
 // ActiveHealthCheck probes Endpoints; its presence turns probing on. A probe
-// is GET path, and a status of 200 to 399 within timeout succeeds.
+// is GET path, and a status of 200 to 399 within timeout succeeds; on a grpc
+// Upstream it is a grpc.health.v1 check of service, Planned (M3: gRPC and
+// GraphQL), and path stays at its default.
 type ActiveHealthCheck struct {
 	// Path is the probe path.
 	// +ruralz:default=/
 	Path *string `json:"path,omitempty"`
+	// Service is the service a grpc.health.v1 check of a grpc Upstream names; default the whole server. Planned (M3: gRPC and GraphQL).
+	// +ruralz:since=2
+	// +ruralz:planned=M3:grpc-graphql
+	Service string `json:"service,omitempty"`
 	// Interval is the time between probes.
 	// +ruralz:default=10s
 	Interval *Duration `json:"interval,omitempty"`
@@ -268,7 +372,7 @@ const (
 	AISurfaceNative AISurface = "native"
 )
 
-// UpstreamAI configures an ai Upstream. Planned (M3).
+// UpstreamAI configures an ai Upstream. Planned (M3: AI gateway).
 type UpstreamAI struct {
 	// Surface is openai or native.
 	Surface *AISurface `json:"surface,omitempty"`

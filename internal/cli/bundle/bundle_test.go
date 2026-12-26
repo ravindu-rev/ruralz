@@ -26,21 +26,24 @@ func TestSpecsAreValid(t *testing.T) {
 	if err := command.Check(specs); err != nil {
 		t.Fatalf("Check(Specs) = %v", err)
 	}
-	type row struct{ path, summary, planned string }
+	type row struct{ path, summary string }
 	var got []row
 	for _, s := range specs {
-		got = append(got, row{s.Name(), s.Summary, s.Planned})
+		got = append(got, row{s.Name(), s.Summary})
+		if !s.Planned.IsZero() {
+			t.Errorf("%s is %s, want a released command", s.Name(), s.Planned.Tag())
+		}
 	}
 	want := []row{
-		{"bundle", "Validate, render, diff, build, push, import, export and audit Bundles", ""},
-		{"bundle validate", "Offline validation, source-mapped diagnostics", ""},
-		{"bundle render", "Render one Environment's one-file Bundle", ""},
-		{"bundle diff", "Compare FROM with TO", ""},
-		{"bundle build", "Build a Revision, print its digest", ""},
-		{"bundle push", "Send source to Ruralz Control, or a signed Revision to OCI", ""},
-		{"bundle import", "Routes and Upstreams from OpenAPI 3.x", ""},
-		{"bundle export", "OpenAPI 3.x, Postman collection or DOT graph of a Bundle", ""},
-		{"bundle audit", "Security and best-practice findings", ""},
+		{"bundle", "Validate, render, diff, build, push, import, export and audit Bundles"},
+		{"bundle validate", "Offline validation, source-mapped diagnostics"},
+		{"bundle render", "Render one Environment's one-file Bundle"},
+		{"bundle diff", "Compare FROM with TO"},
+		{"bundle build", "Build a Revision, print its digest"},
+		{"bundle push", "Send source to Ruralz Control, or a signed Revision to OCI"},
+		{"bundle import", "Routes and Upstreams from OpenAPI 3.x"},
+		{"bundle export", "OpenAPI 3.x, Postman collection or DOT graph of a Bundle"},
+		{"bundle audit", "Security and best-practice findings"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Specs = %+v, want %+v", got, want)

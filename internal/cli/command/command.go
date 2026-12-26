@@ -19,8 +19,11 @@ import (
 	"context"
 	"io"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // Completion says how a shell completes a flag value or a positional.
@@ -74,8 +77,10 @@ type Arg struct {
 }
 
 // Spec is one row of the command table: a runnable command, a Planned
-// command recognized but not built, or the description of a noun (a
-// one-word Path with neither New nor Planned).
+// command recognized but not in this build, or the description of a noun (a
+// one-word Path with neither New nor Planned). A noun package also returns
+// a built command whose milestone or track has not exited, with both New
+// and Planned; Serve makes it one or the other.
 type Spec struct {
 	// Path is the command path without the program name: {"bundle",
 	// "validate"}, {"version"}; {"bundle"} for a noun description.
@@ -87,10 +92,10 @@ type Spec struct {
 	Help string
 	// Args are the positional arguments in order.
 	Args []Arg
-	// Planned names the milestone ("M3") of a command that is recognized
-	// but not in this build; such a command has no New and is absent from
-	// help and completion.
-	Planned string
+	// Planned is the milestone, and the track, that delivers a command
+	// which is recognized but not in this build; such a command has no New
+	// and is absent from help and completion.
+	Planned milestone.Item
 	// Platform, when set, returns the reason the command is not planned on
 	// goos, or nil when it runs there.
 	Platform func(goos string) error
@@ -106,7 +111,27 @@ type Spec struct {
 func (s Spec) Name() string { return strings.Join(s.Path, " ") }
 
 // IsNoun reports whether s only describes a noun.
-func (s Spec) IsNoun() bool { return len(s.Path) == 1 && s.New == nil && s.Planned == "" }
+func (s Spec) IsNoun() bool { return len(s.Path) == 1 && s.New == nil && s.Planned.IsZero() }
+
+// Serve returns specs as a build that serves what s says runs them
+// (docs/engineering/02-repository-layout-and-conventions.md "Release
+// milestone and tracks"): a built command whose Planned item s serves
+// runs, and any other command with a Planned item stays recognized without
+// its New.
+func Serve(specs []Spec, s milestone.Serving) []Spec {
+	out := slices.Clone(specs)
+	for i := range out {
+		c := &out[i]
+		switch {
+		case c.Planned.IsZero():
+		case c.New != nil && s.Serves(c.Planned):
+			c.Planned = milestone.Item{}
+		default:
+			c.New = nil
+		}
+	}
+	return out
+}
 
 // Command is one invocation of a runnable Spec.
 type Command interface {

@@ -69,9 +69,16 @@ type Options struct {
 	PluginArtifacts hub.PluginArtifacts
 	Plugins         hub.PluginChecker
 	// CEL is the CEL compiler (internal/cel in every binary): stage I asks
-	// it which authz.cel rules read the request body, and stage J compiles
-	// every expression with it. Required.
+	// it which authz.cel rules read the request body and which transforms
+	// read the body they act on, and stage J compiles every expression with
+	// it. Required.
 	CEL expr.Compiler
+	// GRPCMethods reads the descriptors that Upstream.spec.grpc.descriptors
+	// pins, for stage I's RZ-CFG-064 on a match.grpc Route
+	// (precedence.Options.Methods). Without it, as for a pin whose content
+	// it does not know, stage I reports only Upstreams without descriptors
+	// and leaves the others to the online stage.
+	GRPCMethods precedence.MethodOracle
 	// Schemas indexes the rendered schema of every served apiVersion; nil
 	// indexes the schemas embedded in api/schema.
 	Schemas *schemaidx.Set
@@ -193,7 +200,7 @@ func New(o Options) (*Pipeline, error) {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	if p.resolver, err = precedence.New(p.reg, precedence.Options{
-		Body: p.body, MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
+		Body: p.body, Refs: o.CEL, Methods: o.GRPCMethods, MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
@@ -267,7 +274,10 @@ func (p *Pipeline) Decoder() *canonical.Decoder { return p.decoder }
 // filter.BuildEnv.Site. For Policy.spec.when the site holds the first
 // Phase there, which declares response when it is a response Phase, and
 // whether the Policy gates the request body there, which lets the
-// condition read request.body (configuration model, "Variables"). For a
+// condition read request.body (configuration model, "Variables"). One
+// Filter serves every Route its Policy runs on, so a site declares ai
+// where any Route may: stage J compiled the field for each of them and
+// refused one that reads ai where the Route has none. For a
 // transform set[] valueExpression it holds the result the entry's target
 // takes (expr.TransformValueResult); a nil path names no entry and keeps
 // the place's result, which a transform Filter narrows itself by the

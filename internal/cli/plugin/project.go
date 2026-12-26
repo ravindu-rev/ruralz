@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/configschema"
@@ -34,10 +35,10 @@ const (
 	LanguageRust = "rust"
 )
 
-// plannedLanguages are the PDK languages of a later milestone, by the
-// milestone.
-func plannedLanguages() map[string]string {
-	return map[string]string{"typescript": "M3", "csharp": "M4"}
+// plannedLanguages returns the PDK languages that are not in this build,
+// each with the item that delivers it.
+func plannedLanguages() map[string]milestone.Item {
+	return map[string]milestone.Item{"typescript": {Milestone: 3}, "csharp": {Milestone: 4}}
 }
 
 // Project is a Plugin project: its directory, name, language and the
@@ -178,8 +179,8 @@ func (d projectDecoder) language(m tree.Member) string {
 	switch {
 	case v == LanguageGo || v == LanguageRust || v == "":
 		return v
-	case plannedLanguages()[v] != "":
-		d.fail(m.Value.Pos, "language %s is Planned (%s)", v, plannedLanguages()[v])
+	case !plannedLanguages()[v].IsZero():
+		d.fail(m.Value.Pos, "language %s is %s", v, plannedLanguages()[v].Tag())
 	default:
 		d.fail(m.Value.Pos, "language must be %s or %s", LanguageGo, LanguageRust)
 	}

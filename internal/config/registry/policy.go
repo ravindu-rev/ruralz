@@ -207,5 +207,5 @@ func (r *Registry) CheckServed(p *v1alpha1.Policy) (diag.Diagnostic, bool) {
 		return diag.Diagnostic{}, false
 	}
 	return newDiagnostic(CodeUnserved, p, "type",
-		fmt.Sprintf("Policy type %q is not served by this release (Planned (%s))", e.Type, e.Planned)), true
+		fmt.Sprintf("Policy type %q is not served by this release (%s)", e.Type, e.Planned.Tag())), true
 }

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -290,9 +291,9 @@ func docUnit(f catalog.Family) string {
 	}
 }
 
-// plannedTag matches an availability tag and captures its milestone
-// number.
-func plannedTag() *regexp.Regexp { return regexp.MustCompile(`Planned \(M([0-9])\)`) }
+// plannedTag matches an availability tag, with or without the name of a
+// track.
+func plannedTag() *regexp.Regexp { return regexp.MustCompile(`Planned \([^()]*\)`) }
 
 // roadmapDoc holds the milestones not yet exited, the one in progress
 // first.
@@ -352,8 +353,9 @@ func checkObservabilityDoc(r *repo, cv catalogView) ([]finding, error) {
 // Gateway metrics" table with the same type, histogram set, unit and label
 // names, and every catalog reason in the "Degraded states" table, tagged at
 // most for current, the milestone in progress: a reason registered while
-// its milestone is in progress keeps that milestone's tag until it exits,
-// and a tag of a later milestone contradicts the registered code.
+// its milestone is in progress keeps its tag until that milestone or its
+// track exits, and a tag of a later milestone contradicts the registered
+// code.
 func codeGate(obs obsCatalog, cv catalogView, current int) []finding {
 	var out []finding
 	at := func(line int, format string, args ...any) {
@@ -445,13 +447,18 @@ func codeGate(obs obsCatalog, cv catalogView, current int) []finding {
 		case !ok:
 			at(0, "degraded reason %s is missing from the degraded states table", r)
 		default:
-			for _, tag := range plannedTag().FindAllStringSubmatch(o.row, -1) {
-				if n, err := strconv.Atoi(tag[1]); err == nil && n > current {
+			for _, tag := range plannedTag().FindAllString(o.row, -1) {
+				i, err := milestone.ParseTag(tag)
+				if err != nil {
+					at(o.line, "degraded reason %s: %v", r, err)
+					break
+				}
+				if i.Milestone > current {
 					inProgress := "none is in progress"
 					if current > 0 {
 						inProgress = fmt.Sprintf("M%d is in progress", current)
 					}
-					at(o.line, "degraded reason %s is registered in the catalog but tagged %s here, while %s", r, tag[0], inProgress)
+					at(o.line, "degraded reason %s is registered in the catalog but tagged %s here, while %s", r, tag, inProgress)
 					break
 				}
 			}

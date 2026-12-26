@@ -37,10 +37,10 @@ func shopFixtures() map[string][3]string {
 
 // fixture loads the fixture name over base: over common, the YAML files of
 // testdata/fixtures/<name> replace the files of the same path; over the
-// example Bundle (shopEntry), the fixture is its edit in shopFixtures.
+// example Bundle (shopExample), the fixture is its edit in shopFixtures.
 func fixture(t testing.TB, base, name string) (*hub.Bundle, *tree.FileTable) {
 	t.Helper()
-	if base != shopEntry {
+	if base != shopExample {
 		return loadBundle(t, base, filepath.Join("testdata", "fixtures", name))
 	}
 	e, ok := shopFixtures()[name]
@@ -65,9 +65,9 @@ func TestFixtures(t *testing.T) {
 		{"018-route-auth", common, "two Route auth.* Policies", CodeSlot},
 		{"018-gateway-slot", common, "two Gateway ratelimit with an explicit equal slot", CodeSlot},
 		{"018-upstream-oauth2", common, "two auth.upstream-oauth2 on one Upstream", CodeSlot},
-		{"019-exclude", shopEntry, "exclude ratelimit-global, CM Diagnostics example", CodeOverridable},
+		{"019-exclude", shopExample, "exclude ratelimit-global, CM Diagnostics example", CodeOverridable},
 		{"019-replace-cors", common, "Route cors replaces an overridable: false Gateway cors", CodeOverridable},
-		{"019-relist", shopEntry, "Route re-lists ratelimit-global", CodeOverridable},
+		{"019-relist", shopExample, "Route re-lists ratelimit-global", CodeOverridable},
 		{"020-validation-gateway", common, "validation.json-schema at Gateway", CodeScope},
 		{"020-cache-gateway", common, "cache at Gateway", CodeScope},
 		{"020-oauth2-route", common, "auth.upstream-oauth2 at Route", CodeScope},
@@ -111,7 +111,7 @@ func TestFixtures(t *testing.T) {
 // configuration model's "Diagnostics and source map" example byte for
 // byte.
 func TestDiagnosticsExample(t *testing.T) {
-	b, files := fixture(t, shopEntry, "019-exclude")
+	b, files := fixture(t, shopExample, "019-exclude")
 	_, ds := stageI(t, b, files, 1)
 	const want = "routes/cart-grpc.yaml:11:7 error RZ-CFG-019 Route/cart-grpc spec.excludePolicies[name=ratelimit-global]: " +
 		"cannot exclude a Policy with overridable: false (declared in policies/common.yaml:46:3)\n"

@@ -5,9 +5,9 @@
 // ruralz/v1alpha1 JSON Schema from the Go types in pkg/config/v1alpha1, the
 // Kubernetes CustomResourceDefinitions of deploy/crds from the rendered
 // view, and the served-feature table internal/config/registry/planned_gen.go
-// from the types' +ruralz:planned markers, checked against the release
-// milestone that package declares. It runs through `go generate` in the
-// types' directory and uses only the standard library and this module.
+// from the types' +ruralz:planned markers, checked against what the release
+// serves (internal/milestone). It runs through `go generate` in the types'
+// directory and uses only the standard library and this module.
 package main
 
 import (
@@ -18,16 +18,17 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 func main() {
 	src := flag.String("src", ".", "directory of the pkg/config/v1alpha1 Go sources")
 	out := flag.String("out", "", "output directory for the schema files")
-	registry := flag.String("registry", "", "directory of internal/config/registry: its "+releaseConst+
-		" constant is read and the served-feature table "+plannedFile+" written there")
+	registry := flag.String("registry", "", "directory of internal/config/registry: the served-feature table "+plannedFile+" is written there")
 	manifests := flag.String("crds", "", "output directory for "+crdFile+" and "+checksFile)
 	flag.Parse()
-	if err := run(*src, *out, *registry, *manifests); err != nil {
+	if err := run(*src, *out, *registry, *manifests, milestone.Released()); err != nil {
 		fmt.Fprintln(os.Stderr, "schemagen:", err)
 		os.Exit(1)
 	}
@@ -44,9 +45,9 @@ func outputs() map[view]string {
 // run writes both schema views into out, the served-feature table into
 // registry, and the CustomResourceDefinitions with the list of the checks
 // they do not hold into manifests. Every output is computed before the
-// first is written, so a refused marker leaves the committed files as they
-// were.
-func run(src, out, registry, manifests string) error {
+// first is written, so a marker refused for release leaves the committed
+// files as they were.
+func run(src, out, registry, manifests string, release milestone.Serving) error {
 	switch {
 	case out == "":
 		return errors.New("-out is required")
@@ -78,10 +79,6 @@ func run(src, out, registry, manifests string) error {
 	}
 	files[filepath.Join(manifests, crdFile)] = definitions
 	files[filepath.Join(manifests, checksFile)] = list
-	release, err := readRelease(registry)
-	if err != nil {
-		return err
-	}
 	rows, err := plannedTable(in, release)
 	if err != nil {
 		return fmt.Errorf("served-feature table: %w", err)

@@ -36,7 +36,7 @@ const (
 	PolicyTypeQuota PolicyType = "quota"
 	// PolicyTypeValidationJSONSchema validates request bodies.
 	PolicyTypeValidationJSONSchema PolicyType = "validation.json-schema"
-	// PolicyTypeValidationGraphQL limits GraphQL operations. Planned (M3).
+	// PolicyTypeValidationGraphQL limits GraphQL operations. Planned (M3: gRPC and GraphQL).
 	PolicyTypeValidationGraphQL PolicyType = "validation.graphql"
 	// PolicyTypeCORS handles CORS.
 	PolicyTypeCORS PolicyType = "cors"
@@ -52,13 +52,13 @@ const (
 	PolicyTypeAuthUpstreamOAuth2 PolicyType = "auth.upstream-oauth2"
 	// PolicyTypeAuthUpstreamSigV4 signs upstream requests with AWS SigV4.
 	PolicyTypeAuthUpstreamSigV4 PolicyType = "auth.upstream-sigv4"
-	// PolicyTypeAITokenBudget enforces a Token Budget. Planned (M3).
+	// PolicyTypeAITokenBudget enforces a Token Budget. Planned (M3: AI gateway).
 	PolicyTypeAITokenBudget PolicyType = "ai.token-budget"
-	// PolicyTypeAISemanticCache is the Semantic Cache. Planned (M3).
+	// PolicyTypeAISemanticCache is the Semantic Cache. Planned (M3: AI gateway).
 	PolicyTypeAISemanticCache PolicyType = "ai.semantic-cache"
-	// PolicyTypeAIGuardrail runs guardrail hooks. Planned (M3).
+	// PolicyTypeAIGuardrail runs guardrail hooks. Planned (M3: AI gateway).
 	PolicyTypeAIGuardrail PolicyType = "ai.guardrail"
-	// PolicyTypeAIMCP serves existing Routes as the tools of an MCP Server. Planned (M3).
+	// PolicyTypeAIMCP serves existing Routes as the tools of an MCP Server. Planned (M3: AI gateway).
 	PolicyTypeAIMCP PolicyType = "ai.mcp"
 	// PolicyTypePlugin runs a WASM Plugin.
 	PolicyTypePlugin PolicyType = "plugin"
@@ -118,7 +118,7 @@ type PolicySpec struct {
 	// StateStoreTimeout bounds State Store calls; default Gateway spec.stateStore.timeout.
 	StateStoreTimeout *Duration `json:"stateStoreTimeout,omitempty"`
 	// When skips the Policy when false.
-	// +ruralz:cel=request,source,route,consumer,auth,now,response:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,response,ai:bool
 	When string `json:"when,omitempty"`
 	// Plugin is the metadata.name of a Plugin; required when type is plugin.
 	// +ruralz:ref=Plugin

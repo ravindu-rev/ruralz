@@ -142,6 +142,37 @@ func TestAdmitsAtEverySite(t *testing.T) {
 			b.policy("authz", v1alpha1.PolicyTypeAuthzCEL, authzCfg("request.body.ok"))
 			routes(b, files, []string{"cache", "authz"}, nil)
 		}},
+		{"checkProtocol", CodeProtocol, func(b *builder, files *tree.FileTable) {
+			ps := names("ai", 3)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeAIGuardrail, nil)
+			}
+			routes(b, files, ps, nil)
+		}},
+		{"checkInherited", CodeProtocol, func(b *builder, files *tree.FileTable) {
+			b.policy("t", v1alpha1.PolicyTypeTransformRequest, headerReqCfg())
+			b.gateway("t")
+			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
+			for _, r := range names("r", n) {
+				b.route(r, nil, nil, []string{"ws"})
+				positionList(files, b.rs[len(b.rs)-1], "routes", fieldUpstreams, []string{"ws"})
+			}
+		}},
+		{"checkLegs", CodeProtocol, func(b *builder, files *tree.FileTable) {
+			b.policy("t", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
+			b.speaking(v1alpha1.UpstreamProtocolGRPC, "up", "t")
+			for _, r := range names("r", n) {
+				b.route(r, nil, nil, []string{"up"}).Spec.Match.GRPC = &v1alpha1.GRPCMatch{Service: "shop.Orders"}
+				positionList(files, b.rs[len(b.rs)-1], "routes", fieldUpstreams, []string{"up"})
+			}
+		}},
+		{"checkSessions", CodeProtocol, func(b *builder, files *tree.FileTable) {
+			b.policy("t", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
+			for _, u := range names("u", n) {
+				b.speaking(v1alpha1.UpstreamProtocolWebSocket, u, "t")
+				positionList(files, b.rs[len(b.rs)-1], "upstreams", fieldPolicies, []string{"t"})
+			}
+		}},
 		{"checkPolicies", CodeFailureMode, func(b *builder, files *tree.FileTable) {
 			for _, p := range names("jwt", n) {
 				b.policy(p, v1alpha1.PolicyTypeAuthJWT, nil, failOpen)

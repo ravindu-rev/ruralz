@@ -67,8 +67,8 @@ type GRPCCriteria struct {
 
 // GraphQLCriteria mirror v1alpha1.GraphQLMatch.
 type GraphQLCriteria struct {
-	// OperationType is the operation type, such as query.
-	OperationType string
+	// OperationType is the operation type, such as query; empty means any.
+	OperationType v1alpha1.GraphQLOperationType
 	// OperationName is the operation name.
 	OperationName string
 }
@@ -169,7 +169,7 @@ func MatchKey(c *Criteria) Key {
 	}
 	b = append(b, " graphql="...)
 	if g := c.GraphQL; g != nil {
-		b = appendFields(b, g.OperationType, g.OperationName)
+		b = appendFields(b, string(g.OperationType), g.OperationName)
 	} else {
 		b = append(b, '-')
 	}

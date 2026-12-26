@@ -1,0 +1,8 @@
+extra.yaml:43:17 error RZ-CFG-005 Route/grpc-composition spec.match.grpc: match.grpc matches gRPC calls, which go to grpc Upstreams or, transcoded, to http ones, and this Route sets composition instead
+extra.yaml:53:11 error RZ-CFG-005 Route/grpc-graphql spec.match.grpc: match.grpc matches gRPC calls, which go to grpc Upstreams or, transcoded, to http ones, and Upstream "products" has protocol graphql (declared in extra.yaml:17:1)
+extra.yaml:54:14 error RZ-CFG-005 Route/grpc-graphql spec.match.graphql: match.graphql reads the operation of a GraphQL request, and a gRPC call, which match.grpc asks for, has none (match the two with a Route each)
+extra.yaml:61:17 error RZ-CFG-005 Route/grpc-mcp spec.match.grpc: match.grpc matches gRPC calls, which go to grpc Upstreams or, transcoded, to http ones, and this Route attaches ai.mcp Policy "tools" instead
+extra.yaml:68:3 error RZ-CFG-005 Route/grpc-nothing spec: nothing answers this Route's requests: it sets none of upstreams, composition, redirect and graphql.supergraph, and attaches no ai.mcp Policy
+extra.yaml:74:17 error RZ-CFG-005 Route/grpc-redirect spec.match.grpc: match.grpc matches gRPC calls, which go to grpc Upstreams or, transcoded, to http ones, and this Route sets redirect instead
+extra.yaml:81:17 error RZ-CFG-005 Route/grpc-supergraph spec.match.grpc: match.grpc matches gRPC calls, which go to grpc Upstreams or, transcoded, to http ones, and this Route sets graphql.supergraph instead
+extra.yaml:111:45 error RZ-CFG-005 Route/operation-to-sessions spec.match.graphql: match.graphql never matches an upgrade, so no session would reach websocket Upstream "updates" (declared in extra.yaml:24:1)

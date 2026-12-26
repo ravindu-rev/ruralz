@@ -1,0 +1,39 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: updates
+spec:
+  protocol: websocket
+  endpoints:
+    - address: "updates.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: updates
+spec:
+  match:
+    path: {prefix: /updates}
+  policies:
+    - name: validate
+  upstreams:
+    - name: updates
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: validate
+spec:
+  type: validation.json-schema
+  config:
+    schema: {type: object}

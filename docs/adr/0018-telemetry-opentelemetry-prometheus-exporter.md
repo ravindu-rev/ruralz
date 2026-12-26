@@ -10,7 +10,7 @@ status: accepted
 
 Ruralz Gateway and Ruralz Control emit traces, metrics and logs, and P10 requires OpenTelemetry signals in every build ([Vision and positioning](../vision/01-vision-and-positioning.md#principles)). OpenTelemetry Go traces and metrics are stable, but its Logs API is a release candidate ([source](https://github.com/open-telemetry/opentelemetry-go/blob/main/README.md)). Metrics come from aggregates that Ruralz owns, and they reach two exports: OTLP and the `/metrics` endpoint that Prometheus-compatible scrapers read.
 
-Which APIs do packages call, which exporter serves `/metrics` on 9901 and 9902 with the names OTLP carries, how do Ruralz aggregates reach both, and which packages may import OpenTelemetry? AI telemetry is Planned (M3).
+Which APIs do packages call, which exporter serves `/metrics` on 9901 and 9902 with the names OTLP carries, how do Ruralz aggregates reach both, and which packages may import OpenTelemetry? AI telemetry is Planned (M3: AI gateway).
 
 ## Decision drivers
 
@@ -34,7 +34,7 @@ Chosen option: "OpenTelemetry-first with an external producer and the OpenTeleme
 
 | Area | Rule | Planned |
 |---|---|---|
-| Traces | SDK tracer; W3C Trace Context extracted at the server span and injected into every upstream leg; no baggage; unsampled requests create no spans | Planned (M3) for gRPC; Planned (M4) for Kafka, NATS and MQTT 5 |
+| Traces | SDK tracer; W3C Trace Context extracted at the server span and injected into every upstream leg; no baggage; unsampled requests create no spans | Planned (M3: gRPC and GraphQL) for gRPC; Planned (M4) for Kafka, NATS and MQTT 5 |
 | Metrics | Ruralz-owned aggregates, not SDK synchronous instruments; one external producer serves the OTLP periodic reader and the `/metrics` exporter from one collection in flight per process | |
 | `/metrics` | The OpenTelemetry Prometheus exporter, registered with `WithRegisterer` on a private `client_golang` registry and fed with `WithProducer`, with translation strategy `UnderscoreEscapingWithoutSuffixes` because the default appends suffixes ([source](https://proxy.golang.org/go.opentelemetry.io/otel/exporters/prometheus/@v/v0.68.0.zip)) ([source](https://proxy.golang.org/github.com/prometheus/otlptranslator/@v/v1.0.0.zip)); one exporter for 9901 and 9902; it MUST expose OpenMetrics exemplars | |
 | Confinement | Only `internal/telemetry` imports `go.opentelemetry.io`, `github.com/prometheus` and, until M3, `google.golang.org/grpc`; the in-process test collector `internal/testkit/otlpsink` is the one exception. The `otel` depguard rule in `.golangci.yml` enforces it | |
@@ -42,7 +42,7 @@ Chosen option: "OpenTelemetry-first with an external producer and the OpenTeleme
 | Logs | Only `log/slog` through `internal/telemetry`, except the audit export; no request goroutine runs a writing handler; bounded queues drop with `ruralz_telemetry_logs_dropped_total`, per sink; one worker owns stdout, and the `otelslog` v0.20.x bridge ([source](https://github.com/open-telemetry/opentelemetry-go-contrib/blob/main/bridges/otelslog/go.mod)) takes each record when it is queued, so a blocked stdout never stops OTLP log export | |
 | Export | OTLP only when `Gateway.spec.telemetry.otlp.endpoint` is set, over TLS (TB-12); spans and logs pass bounded queues; `ruralzd` and `ruralz-control` remove every `OTEL_*` variable before any SDK constructor | |
 | Audit export | The Ruralz Control leader exports committed entries through a dedicated OTLP log exporter, bypassing `slog`, to the audit sink across trust boundary TB-14 ([System overview](../architecture/01-system-overview.md#trust-boundaries)): durable and at least once, retried from the Control Store until acknowledged, lagging on failure and never dropping | |
-| Conventions and resource | HTTP semantic conventions without `url.full` and `url.query`; `gen_ai.*` pinned to one commit per release; `service.name`, `service.version`, `service.instance.id` | `gen_ai` Planned (M3) |
+| Conventions and resource | HTTP semantic conventions without `url.full` and `url.query`; `gen_ai.*` pinned to one commit per release; `service.name`, `service.version`, `service.instance.id` | `gen_ai` Planned (M3: AI gateway) |
 | Vendor SDKs | None; vendors read the operator's OpenTelemetry Collector or a Prometheus-compatible scraper | Not planned: one export path (P1) |
 
 The bridge feeds the Logs SDK, stable since v1.47.0 ([source](https://github.com/open-telemetry/opentelemetry-go/releases/tag/v1.47.0)); `slog` call sites stay.

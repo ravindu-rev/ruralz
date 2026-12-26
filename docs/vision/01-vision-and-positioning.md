@@ -41,7 +41,7 @@ Each need maps to one of the four differentiators or to the core gateway:
 |---|---|---|---|
 | Platform engineer running many Clusters | operators, architects | One control plane for many Clusters and Environments, driven from Git | Ruralz Control and Ruralz Console with RBAC, audit log and Drift |
 | API team lead evaluating a gateway | evaluators, architects | Production features without per-feature licensing or an expiry date | Every capability in the [Feature Catalog](../features/01-feature-catalog.md), free and self-hosted, including those Planned (M3) to Planned (M5) |
-| AI platform engineer | ai-platform-engineers | Model routing, Provider Fallback, token limits and cost attribution for LLM traffic | `AIProvider`, `AIModel`, Token Budget in the State Store, Semantic Cache, Planned (M3) |
+| AI platform engineer | ai-platform-engineers | Model routing, Provider Fallback, token limits and cost attribution for LLM traffic | `AIProvider`, `AIModel`, Token Budget in the State Store, Semantic Cache, Planned (M3: AI gateway) |
 | Plugin author | plugin-authors | Custom logic in a familiar language without rebuilding the gateway | Plugin ABI v1, deny-by-default Capabilities, `ruralz plugin init` and `ruralz plugin test` |
 | Security engineer | security-engineers | Secrets out of configuration, auditable changes, signed artifacts, FIPS | `secretRef`, Capabilities, audit log, Revision and Plugin signing ([ADR-0017](../adr/0017-artifact-signing.md)); FIPS build and Ruralz Console SSO/SAML, Planned (M5) |
 | Contributor | contributors | A project whose license will not change under them | DCO, no CLA, Apache-2.0 everywhere ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)) |
@@ -57,9 +57,9 @@ Ruralz is an open-source API gateway where every feature, including the control 
 | # | Differentiator | In Ruralz | Owning document | Milestone |
 |---|---|---|---|---|
 | 1 | WASM plugin system | Sandboxed Plugins on Plugin ABI v1, pulled from OCI by digest and Sigstore-signed ([ADR-0017](../adr/0017-artifact-signing.md)), in any Phase including `onChunk` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) | M2; proxy-wasm adapter Planned (M4) ([ADR-0005](../adr/0005-plugin-abi-v1.md)) |
-| 2 | AI/LLM gateway | `AIProvider` and `AIModel`, an OpenAI-compatible façade plus native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), Token Budgets and Semantic Cache in the State Store | [AI/LLM gateway](../architecture/06-ai-llm-gateway.md) | Planned (M3) |
+| 2 | AI/LLM gateway | `AIProvider` and `AIModel`, an OpenAI-compatible façade plus native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), Token Budgets and Semantic Cache in the State Store | [AI/LLM gateway](../architecture/06-ai-llm-gateway.md) | Planned (M3: AI gateway) |
 | 3 | built-in control plane + GitOps | Ruralz Control builds and signs Revisions from Git and runs Rollouts over the Control Stream; Ruralz Console, RBAC, audit log, Drift | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) | M2 |
-| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT through per-protocol Phase mappings (P7) | [Multi-protocol](../architecture/07-multi-protocol.md) | gRPC, GraphQL, WebSocket, SSE and HTTP/3 Planned (M3); Kafka, NATS, MQTT Planned (M4) |
+| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT through per-protocol Phase mappings (P7) | [Multi-protocol](../architecture/07-multi-protocol.md) | SSE Planned (M3: AI gateway); gRPC and GraphQL Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
 
 ### What is free
 
@@ -73,9 +73,9 @@ Everything is free. The groups below show the breadth; the [Feature Catalog](../
 | Authorization engines | `authz.cel`, `authz.opa` and `authz.cedar` ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)) | M1 and M2 |
 | Bundle and Plugin tooling | CLI commands ([pack section 9](../_meta/foundation-pack.md#9-cli-command-registry)): `ruralz node dump`, `ruralz bundle import openapi`, `ruralz bundle export`, `ruralz test run` and `ruralz plugin init`; serving OpenAPI documents per OQ-vision-and-positioning-11 | M1 and M2 |
 | Control plane | Ruralz Control, Ruralz Console, RBAC, audit log, Drift, canary Rollouts | M2 |
-| AI/LLM gateway | `AIProvider`, `AIModel`, Provider Fallback, Token Budget (`ai.token-budget`), Semantic Cache, cost attribution | Planned (M3) |
-| Streaming protocols | gRPC, GraphQL federation, WebSocket, SSE, HTTP/3 | Planned (M3) |
-| MCP Server | Tools generated from existing Routes by an `ai.mcp` Policy | Planned (M3) |
+| AI/LLM gateway | `AIProvider`, `AIModel`, Provider Fallback, Token Budget (`ai.token-budget`), Semantic Cache, cost attribution | Planned (M3: AI gateway) |
+| Streaming protocols | SSE, gRPC, GraphQL federation, WebSocket, HTTP/3 | SSE Planned (M3: AI gateway); gRPC and GraphQL Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 Planned (M3: HTTP/3) |
+| MCP Server | Tools generated from existing Routes by an `ai.mcp` Policy | Planned (M3: AI gateway) |
 | Event protocols | Kafka, NATS and MQTT Upstreams and topic ingress | Planned (M4) |
 | Enterprise hardening | FIPS build, Ruralz Console SSO/SAML, monetization hooks | Planned (M5) |
 
@@ -178,8 +178,8 @@ Every metric is measured from public data or CI.
 | SM-2 | Feature Catalog rows with a milestone or a reasoned `Not planned` | Count in the [Feature Catalog](../features/01-feature-catalog.md) | 100% of rows (target) | M1 |
 | SM-3 | Feature Catalog rows implemented at their milestone's exit | Feature Catalog status after each milestone | 100% of rows tagged that milestone or earlier and not marked `Not planned` (target) | M1 to Planned (M5) |
 | SM-8 | OpenAPI 3.x documents imported by `ruralz bundle import openapi` that validate and render without manual edits | Public OpenAPI corpus in the monorepo, `test/fixtures/openapi-corpus/`, run in CI ([OpenAPI import](../reference/01-cli-and-api-surface.md#openapi-import)) | 90% or more (target) | M2 |
-| SM-10 | Token Budget overshoot under concurrent streaming | The Token Budget property test ([Required properties](../engineering/03-testing-and-quality-strategy.md#required-properties)) on this scenario: B = 1,000,000 tokens, 200 concurrent streams, 2,000-token prompts, `max_tokens` = 4,096, reservations per P8; the provider reports prompt usage 2% above the gateway estimate and drops usage on 5% of streams | Overshoot at most the sum of per-stream estimate error, and 1% of B or less (hypothesis) | Planned (M3) |
-| SM-11 | Prompt Cache marker preservation on native passthrough | Conformance tests for `cache_control` and equivalents | 100% of test cases (target) | Planned (M3) |
+| SM-10 | Token Budget overshoot under concurrent streaming | The Token Budget property test ([Required properties](../engineering/03-testing-and-quality-strategy.md#required-properties)) on this scenario: B = 1,000,000 tokens, 200 concurrent streams, 2,000-token prompts, `max_tokens` = 4,096, reservations per P8; the provider reports prompt usage 2% above the gateway estimate and drops usage on 5% of streams | Overshoot at most the sum of per-stream estimate error, and 1% of B or less (hypothesis) | Planned (M3: AI gateway) |
+| SM-11 | Prompt Cache marker preservation on native passthrough | Conformance tests for `cache_control` and equivalents | 100% of test cases (target) | Planned (M3: AI gateway) |
 | SM-12 | Supply-chain posture | Signed images, SBOM and OpenSSF Scorecard of each release ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)) | 100% of releases signed from M1 (target); Scorecard 8.0 or higher from M2 (hypothesis) | M1 and M2 |
 | SM-13 | Unpatched Plugin sandbox escapes | Security advisories log | 0 older than 30 days (target) | M2 |
 | SM-14 | External contributors with merged DCO-signed commits | Git history, excluding Revington employees | 50 or more (hypothesis) | Planned (M3) |

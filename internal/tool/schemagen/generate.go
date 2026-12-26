@@ -637,6 +637,7 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 		}
 	}
 	var impact []string
+	var celSpec schema
 	for _, m := range d.markers {
 		switch m.name {
 		case "required":
@@ -654,7 +655,7 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 			if !ok || vars == "" || !slices.Contains([]string{"bool", "string", "int", "dyn"}, result) {
 				return nil, false, fmt.Errorf("+ruralz:cel=%s: want <variables>:<bool|string|int|dyn>", m.value)
 			}
-			annotations["x-ruralz-cel"] = schema{"variables": toAny(strings.Split(vars, ",")), "result": result}
+			celSpec = schema{"variables": toAny(strings.Split(vars, ",")), "result": result}
 			ctx.noSubst = true
 		case "list":
 			if !isSlice {
@@ -721,15 +722,26 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 	if err := applyValueMarkers(value, d, "field"); err != nil {
 		return nil, false, err
 	}
-	if _, ok := d.get("cel"); ok {
+	if celSpec != nil {
 		// A CEL field holds an expression or is absent: an empty string is
 		// RZ-CFG-005 at stage F in every CEL field
 		// (docs/architecture/02-configuration-model.md "Allowed places"), so
-		// no Node meets one that validation passed.
+		// no Node meets one that validation passed. In a map every value is
+		// an expression, so the keywords stand on the values.
 		if _, set := value["minLength"]; set {
 			return nil, false, errors.New("a +ruralz:cel field takes no +ruralz:minLength: its expression is never empty")
 		}
-		value["minLength"] = 1
+		expression := value
+		if elem.Kind() == reflect.Map {
+			values, ok := value["additionalProperties"].(schema)
+			if !ok || values["type"] != "string" {
+				return nil, false, errors.New("+ruralz:cel on a map needs string values")
+			}
+			expression = shallowCopy(values)
+			value["additionalProperties"] = expression
+		}
+		expression["x-ruralz-cel"] = celSpec
+		expression["minLength"] = 1
 	}
 	if m, ok := d.get("minProperties"); ok {
 		n, _ := strconv.Atoi(m.value) // checked with the markers above

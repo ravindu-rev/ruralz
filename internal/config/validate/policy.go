@@ -4,14 +4,18 @@
 package validate
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // policy checks a Policy: an authored filterClass the registry refuses
-// (RZ-CFG-005), a consumerQuota no Consumer defines with the type's unit
-// (RZ-CFG-009), and the injected offline check of its type.
+// (RZ-CFG-005), a consumerQuota no Consumer defines with a unit the type
+// counts (RZ-CFG-009), the pin of a validation.graphql trustedDocuments
+// file (RZ-CFG-005), and the injected offline check of its type.
 func (u *unit) policy() {
 	p, ok := hub.Object[v1alpha1.Policy](u.r)
 	if !ok || p == nil {
@@ -30,8 +34,14 @@ func (u *unit) policy() {
 			u.consumerQuota(cfg.ConsumerQuota, v1alpha1.QuotaUnitRequests)
 		}
 	case *v1alpha1.AITokenBudgetConfig:
+		// limits take the place of consumerQuota; the schema holds that a
+		// config has one of them.
+		if cfg != nil && cfg.ConsumerQuota != "" {
+			u.consumerQuota(cfg.ConsumerQuota, v1alpha1.QuotaUnitTokens, v1alpha1.QuotaUnitCurrency)
+		}
+	case *v1alpha1.ValidationGraphQLConfig:
 		if cfg != nil {
-			u.consumerQuota(cfg.ConsumerQuota, v1alpha1.QuotaUnitTokens)
+			u.pinned(specPath(diag.Field("config"), diag.Field("trustedDocuments")), cfg.TrustedDocuments)
 		}
 	default:
 	}
@@ -46,24 +56,35 @@ func (u *unit) policy() {
 	}
 }
 
-// consumerQuota checks that some Consumer defines the quota name with
-// the unit want, requests for quota and tokens for ai.token-budget: a
-// missing one is RZ-CFG-009, hinted at the same name under the other
-// unit, else at the nearest name of this unit.
-func (u *unit) consumerQuota(name string, want v1alpha1.QuotaUnit) {
-	if _, ok := u.ix.quotas[name][want]; ok {
-		return
+// quotaUnits returns the units a Consumer quota can count.
+func quotaUnits() []v1alpha1.QuotaUnit {
+	return []v1alpha1.QuotaUnit{v1alpha1.QuotaUnitRequests, v1alpha1.QuotaUnitTokens, v1alpha1.QuotaUnitCurrency}
+}
+
+// consumerQuota checks that some Consumer defines the quota name with one of
+// the units want, requests for quota and tokens or currency for
+// ai.token-budget: a missing one is RZ-CFG-009, hinted at the same name
+// under another unit, else at the nearest name of a unit in want.
+func (u *unit) consumerQuota(name string, want ...v1alpha1.QuotaUnit) {
+	hint := ""
+	units := make([]string, len(want))
+	for i, unit := range want {
+		if _, ok := u.ix.quotas[name][unit]; ok {
+			return
+		}
+		units[i] = string(unit)
+		if hint == "" {
+			hint = u.ix.quotaNames[unit].hint(name)
+		}
 	}
-	other := v1alpha1.QuotaUnitTokens
-	if want == v1alpha1.QuotaUnitTokens {
-		other = v1alpha1.QuotaUnitRequests
-	}
-	hint := u.ix.quotaNames[want].hint(name)
 	var related []diag.Related
-	if d, ok := u.ix.quotas[name][other]; ok {
-		hint = "Consumer " + quote(d.consumer) + " defines " + quote(name) + " with unit " + string(other)
-		related = []diag.Related{{Location: d.loc, Message: "defined in"}}
+	for _, unit := range quotaUnits() {
+		if d, ok := u.ix.quotas[name][unit]; ok && !slices.Contains(want, unit) {
+			hint = "Consumer " + quote(d.consumer) + " defines " + quote(name) + " with unit " + string(unit)
+			related = []diag.Related{{Location: d.loc, Message: "defined in"}}
+			break
+		}
 	}
 	u.report(CodeReference, specPath(diag.Field("config"), diag.Field("consumerQuota")),
-		"no Consumer defines quota "+quote(name)+" with unit "+string(want), hint, related)
+		"no Consumer defines quota "+quote(name)+" with unit "+strings.Join(units, " or "), hint, related)
 }

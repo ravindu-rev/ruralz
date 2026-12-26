@@ -274,6 +274,44 @@ func (c *Corpus) Entry(name string) (*Entry, bool) {
 	return &c.Entries[i], true
 }
 
+// EntryBase splits the name of a golden entry, without golden/, into its
+// base and its number k: an example's later entry is <example>-<k>, k
+// counting from 1, and the first one is <example> with k 0
+// (docs/engineering/03-testing-and-quality-strategy.md "Golden tests").
+func EntryBase(name string) (base string, k int) {
+	i := strings.LastIndexByte(name, '-')
+	if i <= 0 {
+		return name, 0
+	}
+	digits := name[i+1:]
+	if digits == "" || digits[0] == '0' || len(digits) > 6 || !allDigits(digits) {
+		return name, 0
+	}
+	k, err := strconv.Atoi(digits)
+	if err != nil {
+		return name, 0
+	}
+	return name[:i], k
+}
+
+// Newest returns the highest-numbered golden entry of base, such as the
+// newest entry of the example shop-bundle, which holds the files of
+// examples/shop-bundle.
+func (c *Corpus) Newest(base string) (*Entry, bool) {
+	var best *Entry
+	bestK := -1
+	for i := range c.Entries {
+		e := &c.Entries[i]
+		if e.Kind != Golden {
+			continue
+		}
+		if b, k := EntryBase(strings.TrimPrefix(e.Name, GoldenDir+"/")); b == base && k > bestK {
+			best, bestK = e, k
+		}
+	}
+	return best, best != nil
+}
+
 // Path returns the operating system path of rel, a slash path relative to
 // the corpus directory, such as the Bundle directory
 // "golden/shop-bundle/bundle" that a test hands to an API reading

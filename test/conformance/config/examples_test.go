@@ -870,15 +870,15 @@ func TestExampleBundlesServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantServe := []string{
-		`ai/models.yaml:2:7 error RZ-CFG-040 AIModel/support-chat kind: kind "AIModel" is not served by this release (Planned (M3))`,
-		`ai/providers.yaml:2:7 error RZ-CFG-040 AIProvider/anthropic-prod kind: kind "AIProvider" is not served by this release (Planned (M3))`,
-		`ai/providers.yaml:21:7 error RZ-CFG-040 AIProvider/openai-prod kind: kind "AIProvider" is not served by this release (Planned (M3))`,
-		`policies/common.yaml:65:9 error RZ-CFG-040 Policy/token-budget-partner spec.type: Policy type "ai.token-budget" is not served by this release (Planned (M3))`,
-		`policies/common.yaml:75:9 error RZ-CFG-040 Policy/semantic-cache-support spec.type: Policy type "ai.semantic-cache" is not served by this release (Planned (M3))`,
-		`routes/cart-grpc.yaml:9:7 error RZ-CFG-040 Route/cart-grpc spec.match.grpc: field "grpc" is not served by this release (Planned (M3))`,
-		`ruralz.yaml:15:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3))`,
-		`upstreams/services.yaml:42:13 error RZ-CFG-040 Upstream/cart spec.protocol: protocol "grpc" is not served by this release (Planned (M3))`,
-		`upstreams/services.yaml:55:13 error RZ-CFG-040 Upstream/llm spec.protocol: protocol "ai" is not served by this release (Planned (M3))`,
+		`ai/models.yaml:2:7 error RZ-CFG-040 AIModel/support-chat kind: kind "AIModel" is not served by this release (Planned (M3: AI gateway))`,
+		`ai/providers.yaml:2:7 error RZ-CFG-040 AIProvider/anthropic-prod kind: kind "AIProvider" is not served by this release (Planned (M3: AI gateway))`,
+		`ai/providers.yaml:21:7 error RZ-CFG-040 AIProvider/openai-prod kind: kind "AIProvider" is not served by this release (Planned (M3: AI gateway))`,
+		`policies/common.yaml:65:9 error RZ-CFG-040 Policy/token-budget-partner spec.type: Policy type "ai.token-budget" is not served by this release (Planned (M3: AI gateway))`,
+		`policies/common.yaml:75:9 error RZ-CFG-040 Policy/semantic-cache-support spec.type: Policy type "ai.semantic-cache" is not served by this release (Planned (M3: AI gateway))`,
+		`routes/cart-grpc.yaml:9:7 error RZ-CFG-040 Route/cart-grpc spec.match.grpc: field "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
+		`ruralz.yaml:15:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`,
+		`upstreams/services.yaml:42:13 error RZ-CFG-040 Upstream/cart spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
+		`upstreams/services.yaml:55:13 error RZ-CFG-040 Upstream/llm spec.protocol: protocol "ai" is not served by this release (Planned (M3: AI gateway))`,
 	}
 	if got := strings.Split(strings.TrimSuffix(texts(ds), "\n"), "\n"); !slices.Equal(got, wantServe) {
 		t.Errorf("the serve check of the shop-bundle =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantServe, "\n"))

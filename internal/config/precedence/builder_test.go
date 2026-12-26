@@ -36,10 +36,11 @@ func (b *builder) add(k v1alpha1.Kind, name string, obj any) *hub.Resource {
 }
 
 // gateway adds Gateway edge attaching policies.
-func (b *builder) gateway(policies ...string) {
+func (b *builder) gateway(policies ...string) *v1alpha1.Gateway {
 	g := &v1alpha1.Gateway{Metadata: v1alpha1.ObjectMeta{Name: "edge"}}
 	g.Spec.Policies = refs(policies)
 	b.add(v1alpha1.KindGateway, "edge", g)
+	return g
 }
 
 // route adds a Route with policies, excludes and upstreams.
@@ -54,10 +55,18 @@ func (b *builder) route(name string, policies, excludes, upstreams []string) *v1
 }
 
 // upstream adds an Upstream attaching policies.
-func (b *builder) upstream(name string, policies ...string) {
+func (b *builder) upstream(name string, policies ...string) *v1alpha1.Upstream {
 	u := &v1alpha1.Upstream{Metadata: v1alpha1.ObjectMeta{Name: name}}
 	u.Spec.Policies = refs(policies)
 	b.add(v1alpha1.KindUpstream, name, u)
+	return u
+}
+
+// speaking adds an Upstream of the protocol p attaching policies.
+func (b *builder) speaking(p v1alpha1.UpstreamProtocol, name string, policies ...string) *v1alpha1.Upstream {
+	u := b.upstream(name, policies...)
+	u.Spec.Protocol = p
+	return u
 }
 
 // policy adds a Policy of typ with a typed config (nil for the type's
@@ -124,4 +133,43 @@ func authzCfg(rule string) *v1alpha1.AuthzCELConfig { return &v1alpha1.AuthzCELC
 
 func transformReqCfg(body string) *v1alpha1.TransformRequestConfig {
 	return &v1alpha1.TransformRequestConfig{Body: body}
+}
+
+// headerReqCfg is a transform.request config that sets one header from no
+// body.
+func headerReqCfg() *v1alpha1.TransformRequestConfig {
+	return &v1alpha1.TransformRequestConfig{Set: []v1alpha1.TransformRequestSet{
+		{Target: v1alpha1.TransformRequestTargetHeader, Name: "x-id", ValueExpression: "auth.claims.sub"},
+	}}
+}
+
+// headerRespCfg is a transform.response config that sets one header from
+// the CEL expression value.
+func headerRespCfg(value string) *v1alpha1.TransformResponseConfig {
+	return &v1alpha1.TransformResponseConfig{Set: []v1alpha1.TransformResponseSet{
+		{Target: v1alpha1.TransformResponseTargetHeader, Name: "x-id", ValueExpression: value},
+	}}
+}
+
+func transformRespCfg(body string) *v1alpha1.TransformResponseConfig {
+	return &v1alpha1.TransformResponseConfig{Body: body}
+}
+
+func sigV4Cfg(payload v1alpha1.SigV4Payload) *v1alpha1.AuthUpstreamSigV4Config {
+	return &v1alpha1.AuthUpstreamSigV4Config{Payload: &payload}
+}
+
+// Descriptor sets whose content methodOracle knows, and one whose content
+// it does not.
+
+func unaryPin() *v1alpha1.PinnedContent {
+	return &v1alpha1.PinnedContent{File: "unary.binpb", Digest: "sha256:0"}
+}
+
+func streamPin() *v1alpha1.PinnedContent {
+	return &v1alpha1.PinnedContent{File: "stream.binpb", Digest: "sha256:0"}
+}
+
+func imagePin() *v1alpha1.PinnedContent {
+	return &v1alpha1.PinnedContent{Image: "oci://registry.example/protos@sha256:0"}
 }

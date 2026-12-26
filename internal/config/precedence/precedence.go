@@ -5,13 +5,18 @@
 // the effective Filter Chain (hub.Chain) of every Route from the Gateway,
 // Route and Upstream attachments of a validated Bundle, and it is the only
 // stage that raises RZ-CFG-018, RZ-CFG-019, RZ-CFG-020, RZ-CFG-029 and
-// RZ-CFG-038 (foundation pack section 8.12).
+// RZ-CFG-038 (foundation pack section 8.12), and offline RZ-CFG-064
+// (docs/architecture/07-multi-protocol.md "Validation rules").
 //
 // For each Route the chain follows the resolution rules of
 // docs/architecture/02-configuration-model.md "Attachment and precedence":
 //
 //  1. The Gateway's spec.policies minus the Route's spec.excludePolicies;
-//     excluding a Gateway Policy with overridable: false is RZ-CFG-019.
+//     excluding a Gateway Policy with overridable: false is RZ-CFG-019. A
+//     Gateway Policy of a type that reads one protocol
+//     (registry.Entry.Protocol) joins only the Routes that serve it,
+//     overridable or not: ai with an ai Upstream in spec.upstreams or a
+//     composition step, graphql with a graphql Upstream or a supergraph.
 //  2. Plus the Route's spec.policies: a Route Policy in the slot of a
 //     remaining Gateway Policy replaces it (RZ-CFG-019 when that Policy has
 //     overridable: false), other slots stack.
@@ -40,20 +45,34 @@
 // onRequestBody, is RZ-CFG-038 at the cache attachment, since a cache hit
 // skips onRequestBody
 // (docs/architecture/09-traffic-management-and-resilience.md "Response
-// caching"). A Route's legs are its Upstreams in order of first appearance
-// in spec.upstreams (by name, as map sorting leaves them) or
-// spec.composition.steps (authored order), each once. failureMode open on
+// caching"); validation.graphql never counts, since the Response Cache
+// stores only the answer to an operation that passed it. A Route's legs are
+// its Upstreams in order of first appearance in spec.upstreams (by name, as
+// map sorting leaves them), spec.composition.steps (authored order) or
+// spec.graphql.subgraphs (by subgraph name), each once. failureMode open on
 // a closed-only Policy is RZ-CFG-029, raised once per Policy whether
 // attached or not (CheckPolicies).
+//
+// A chain that holds a Policy its Route's protocol cannot run is RZ-CFG-064
+// (checkProtocol): a Route Policy of a one-protocol type where the Route
+// does not serve the protocol, and, on a stream, a cache Policy or one that
+// reads a body whole. A stream is a session with a websocket Upstream, or a
+// call of a match.grpc Route unless the descriptors of each grpc Upstream
+// prove every matched method unary (Options.Methods). In the chain of a
+// composition that calls an ai Upstream, an ai.* Policy other than
+// ai.token-budget, and that one outside mode: aggregate, is RZ-CFG-005
+// (docs/architecture/06-ai-llm-gateway.md "Several models in one Route").
 //
 // References that did not resolve (a missing Policy, Plugin or Upstream:
 // RZ-CFG-009, raised at stage H), a reference longer than any resource
 // name (63 bytes), and resources without a typed view, are skipped
 // without further diagnostics and take no memory of their own, and every
 // other attachment and Route is still processed, so one run reports every
-// error. The chains are the single source of the data plane's per-Phase
-// arrays and of render --effective (Resolver.Rows), so the two cannot
-// diverge.
+// error. A Route with an Upstream that did not resolve may serve more
+// protocols than the others say: nothing is reported there for a protocol
+// it does not serve, and a Gateway Policy joins only for one it does. The
+// chains are the single source of the data plane's per-Phase arrays and of
+// render --effective (Resolver.Rows), so the two cannot diverge.
 //
 // A Resolver holds only process-wide inputs (the registry, the body oracle,
 // the diagnostic cap and the yield clock), so one Resolver serves every
@@ -101,6 +120,12 @@ const (
 	// onRequestBody authorization, validation or Plugin auth or authz
 	// Policy in one effective chain.
 	CodeCacheGuardrail = "RZ-CFG-038"
+	// CodeProtocol is RZ-CFG-064: a Policy in an effective chain that the
+	// Route's protocol cannot run.
+	CodeProtocol = "RZ-CFG-064"
+	// CodeComposition is RZ-CFG-005 for an ai.* Policy in the chain of a
+	// composition that calls an ai Upstream and cannot run it.
+	CodeComposition = "RZ-CFG-005"
 )
 
 // ErrOptions marks every error New returns.
@@ -126,6 +151,22 @@ type Options struct {
 	// oracle, say), ends that unit and reaches the caller as a work unit's
 	// failure (see Resolve), never as a result without the Policy.
 	Body registry.BodyOracle
+	// Refs tells whether a CEL field of a transform.request or
+	// transform.response reads the body the Policy acts on, which makes it
+	// a gate that no stream can run (RZ-CFG-064). Resolve asks it only in
+	// a Bundle with a websocket Upstream or a Route with match.grpc. Every
+	// binary passes its CEL compiler (expr.Compiler implements
+	// registry.CELRefs). When Refs is nil and such a field must be asked,
+	// Resolve fails with registry.ErrNoCELRefs. Resolve calls it as it
+	// calls Body: from up to workers goroutines, inside work units, and
+	// waiting for a call in flight.
+	Refs registry.CELRefs
+	// Methods reads the descriptors of grpc Upstreams, which tell whether
+	// a match.grpc Route carries streams. A nil Methods, like one that
+	// does not know the content of a pin, leaves the answer to the online
+	// stage: Resolve then reports nothing for descriptors, only for an
+	// Upstream without any. Resolve calls it as it calls Refs.
+	Methods MethodOracle
 	// MaxDiagnostics is the cap of a run: the pipeline passes its
 	// Limits.MaxDiagnostics. Run, Resolve and CheckPolicies each return at
 	// most MaxDiagnostics+1 diagnostics, the first in diag.List.Sort order
@@ -183,6 +224,8 @@ type Options struct {
 type Resolver struct {
 	reg            *registry.Registry
 	body           registry.BodyOracle
+	refs           registry.CELRefs
+	methods        MethodOracle
 	maxDiagnostics int
 	now            func() time.Time
 	yieldAfter     time.Duration
@@ -207,8 +250,9 @@ func newResolver(reg *registry.Registry, o Options) *Resolver {
 		reg = registry.New()
 	}
 	return &Resolver{
-		reg: reg, body: o.Body, maxDiagnostics: cmp.Or(o.MaxDiagnostics, DefaultMaxDiagnostics),
-		now: o.Now, yieldAfter: cmp.Or(o.YieldAfter, DefaultYieldAfter),
+		reg: reg, body: o.Body, refs: o.Refs, methods: o.Methods,
+		maxDiagnostics: cmp.Or(o.MaxDiagnostics, DefaultMaxDiagnostics),
+		now:            o.Now, yieldAfter: cmp.Or(o.YieldAfter, DefaultYieldAfter),
 	}
 }
 
@@ -295,10 +339,10 @@ func (r *Resolver) checkPolicies(w *worker, b *hub.Bundle, files *tree.FileTable
 }
 
 // Resolve computes the effective chain of every Route of b, keyed by
-// Route name, with the RZ-CFG-018, RZ-CFG-019, RZ-CFG-020 and RZ-CFG-038
-// findings, sorted. The Gateway list and every Upstream list are checked
-// once, whether or not a Route reaches them; each Route list once per
-// Route.
+// Route name, with the RZ-CFG-018, RZ-CFG-019, RZ-CFG-020, RZ-CFG-038 and
+// RZ-CFG-064 findings, and the RZ-CFG-005 of a composition, sorted. The
+// Gateway list and every Upstream list are checked once, whether or not a
+// Route reaches them; each Route list once per Route.
 //
 // The findings are at most Options.MaxDiagnostics+1: the first in
 // diag.List.Sort order, findings the sort leaves equal (such as findings
@@ -337,12 +381,12 @@ func (r *Resolver) checkPolicies(w *worker, b *hub.Bundle, files *tree.FileTable
 // quotes at most 64 code points of a slot, so neither the work nor the
 // findings of a Route grow with the length of the slots it attaches (no
 // schema rule bounds that length). A reference (spec.policies,
-// spec.excludePolicies, spec.upstreams, a composition step's upstream or
-// a plugin Policy's spec.plugin) longer than 63 bytes, the longest
-// metadata.name stage F accepts, is never hashed or compared: it is
-// skipped as unresolved after its length is read, so no work grows with
-// the length of a reference either (no schema rule bounds it). A
-// reference that resolves to nothing (no Policy, Plugin or Upstream)
+// spec.excludePolicies, spec.upstreams, a composition step's or a
+// subgraph's upstream or a plugin Policy's spec.plugin) longer than 63
+// bytes, the longest metadata.name stage F accepts, is never hashed or
+// compared: it is skipped as unresolved after its length is read, so no
+// work grows with the length of a reference either (no schema rule bounds
+// it). A reference that resolves to nothing (no Policy, Plugin or Upstream)
 // takes no memory beyond its list entry: no attachment key or selection,
 // no list item or index entry, no leg.
 //
@@ -379,8 +423,10 @@ func (r *Resolver) checkPolicies(w *worker, b *hub.Bundle, files *tree.FileTable
 // Resolve fails, with no result, when ctx ends (ctx.Err()) or on a
 // programming error that earlier stages exclude: a Policy type the
 // registry does not list (registry.ErrUnknownType), an authz.cel rule
-// without Options.Body (registry.ErrNoBodyOracle) or a
-// hub.Resource.Config whose type is not the Policy type's config type.
+// without Options.Body (registry.ErrNoBodyOracle), a transform's CEL field
+// that decides whether a stream can run it without Options.Refs
+// (registry.ErrNoCELRefs) or a hub.Resource.Config whose type is not the
+// Policy type's config type.
 func (r *Resolver) Resolve(ctx context.Context, b *hub.Bundle, files *tree.FileTable, workers int) (map[string]*hub.Chain, diag.List, error) {
 	s, err := r.usable().resolve(ctx, b, files, workers, false)
 	if err != nil {

@@ -1,0 +1,1 @@
+ruralz.yaml:51:7 error RZ-CFG-005 Route/digest spec.policies[name=token-budget]: Policy "token-budget" (ai.token-budget) reserves once for every ai step, but in mode: sequential a when decides, after earlier answers, which steps run (a Token Budget needs mode: aggregate)

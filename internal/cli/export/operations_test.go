@@ -101,13 +101,13 @@ func TestOperationsQualify(t *testing.T) {
 		},
 		{
 			name: "a composition step to an Upstream of another protocol",
-			docs: []string{upstreamYAML("orders", "http"), upstreamYAML("feed", "websocket"), routeYAML("summary", "    path: {exact: /summary}\n", `  composition:
+			docs: []string{upstreamYAML("orders", "http"), aiUpstreamYAML("writer"), routeYAML("summary", "    path: {exact: /summary}\n", `  composition:
     mode: sequential
     steps:
       - {name: order, upstream: orders, path: /orders}
-      - {name: feed, upstream: feed, path: /feed}
+      - {name: text, upstream: writer, path: /v1/chat/completions, method: POST}
 `)},
-			skip: `summary: Upstream "feed" speaks websocket, not http`,
+			skip: `summary: Upstream "writer" speaks ai, not http`,
 		},
 	}
 	for _, tc := range tests {

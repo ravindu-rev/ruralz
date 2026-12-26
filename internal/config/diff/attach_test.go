@@ -51,7 +51,7 @@ func TestRoutingMarkers(t *testing.T) {
 // Policies the attachment cases add to the example Bundle.
 const (
 	schemaPolicy = "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: schema-orders}\nspec:\n  type: validation.json-schema\n  config: {schema: {type: object}}\n"
-	cachePolicy  = "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: cache-cart}\nspec:\n  type: cache\n  config: {}\n"
+	cachePolicy  = "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: cache-orders}\nspec:\n  type: cache\n  config: {}\n"
 	pluginPolicy = "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: geo-custom}\nspec:\n  type: plugin\n  plugin: geo-block\n  filterClass: custom\n  config: {denyCountries: [AQ]}\n"
 )
 
@@ -95,10 +95,16 @@ func TestAttachmentImpact(t *testing.T) {
 			{"policies/common.yaml", "    scopes: [orders.read]\n", "    scopes: [orders.read]\n" + schemaPolicy},
 			{"routes/orders-summary.yaml", "  composition:\n", "    - name: schema-orders\n  composition:\n"},
 		}, "Route/orders-summary", []string{"+ spec.policies[name=schema-orders] [security]"}},
-		{"cache attached, whole list", []change{
+		{"cache attached", []change{
 			{"policies/common.yaml", "    scopes: [orders.read]\n", "    scopes: [orders.read]\n" + cachePolicy},
-			{"routes/cart-grpc.yaml", "  upstreams:\n", "  policies:\n    - name: cache-cart\n  upstreams:\n"},
-		}, "Route/cart-grpc", []string{`+ spec.policies: [{"name":"cache-cart"}] [traffic]`}},
+			{"routes/orders-summary.yaml", "  composition:\n", "    - name: cache-orders\n  composition:\n"},
+		}, "Route/orders-summary", []string{"+ spec.policies[name=cache-orders] [traffic]"}},
+		{
+			"transform attached, whole list",
+			[]change{{"routes/cart-grpc.yaml", "  upstreams:\n", "  policies:\n    - name: headers-internal\n  upstreams:\n"}},
+			"Route/cart-grpc",
+			[]string{`+ spec.policies: [{"name":"headers-internal"}] [traffic]`},
+		},
 		{
 			"upstream-auth attached, transform moved",
 			[]change{{"upstreams/services.yaml", "  timeout: 2s\n  policies:\n    - name: headers-internal\n", "  timeout: 2s\n  policies:\n    - name: upstream-oauth\n    - name: headers-internal\n"}},
@@ -200,7 +206,7 @@ func TestTypeExtras(t *testing.T) {
 		name, file, old, new, id, want string
 	}{
 		{"plugin Policy in authz detached", "ruralz.yaml", "    - name: geo-block-default\n", "", "Gateway/edge", "- spec.policies[name=geo-block-default] [plugin, security]"},
-		{"ai.token-budget attached", "routes/orders-summary.yaml", "  composition:\n", "    - name: token-budget-partner\n  composition:\n", "Route/orders-summary", "+ spec.policies[name=token-budget-partner] [ai, traffic]"},
+		{"ai.token-budget detached", "routes/support-chat.yaml", "    - name: token-budget-partner        # no ai.semantic-cache: this Cell's State Store holds Token Budget keys\n", "", "Route/support-chat", "- spec.policies[name=token-budget-partner] [ai, traffic]"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -276,7 +282,7 @@ spec:
 func TestPolicyResourceCarriesTypeClass(t *testing.T) {
 	a := shop(t, "to")
 	withPlugin := edit(t, a, "plugins/geo-block.yaml", "    denyCountries: [\"AQ\"]\n", "    denyCountries: [\"AQ\"]\n"+pluginPolicy)
-	without := edit(t, a, "policies/common.yaml", "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: semantic-cache-support}   # attached nowhere: see the note after this file\nspec:\n  type: ai.semantic-cache\n  config:\n    key: \"consumer.name\"                # one partition per Consumer: no cross-tenant hits\n---\n", "")
+	without := edit(t, a, "policies/common.yaml", "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: semantic-cache-support}   # attached nowhere: see the note after this file\nspec:\n  type: ai.semantic-cache\n  config:\n    key: \"consumer.name\"                # one partition per Consumer: no cross-tenant hits\n    embedding:                          # required: the call that turns a prompt into a vector\n      provider: openai-prod\n      model: text-embedding-3-small\n      dimensions: 1536                  # the vector length the index is built with\n---\n", "")
 	cases := []struct {
 		name     string
 		from, to []source

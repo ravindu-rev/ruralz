@@ -1,0 +1,30 @@
+apiVersion: ruralz/v1alpha1
+kind: Consumer
+metadata: {name: spender}
+spec:
+  credentials:
+    apiKeys: [{name: primary, hash: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}]
+  quotas:
+    - {name: monthly-spend, unit: currency, currency: USD, amount: "250.00", calendar: month}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: budget-in-currency}
+spec:
+  type: ai.token-budget
+  config: {consumerQuota: monthly-spend}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: budget-in-tokens}
+spec:
+  type: ai.token-budget
+  config: {consumerQuota: daily-tokens}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: budget-of-its-own}
+spec:
+  type: ai.token-budget
+  config:
+    limits: [{tokens: 5000000, window: 24h}]

@@ -193,7 +193,7 @@ func TestSubstitutedVariablesNamed(t *testing.T) {
 			[]finding{{CodeSchema, "spec.limits.maxRequestBodyBytes", `must be an integer or quantity such as 10Mi; variable "SIZE" was substituted into the value`, ""}},
 		},
 		{
-			"Decimal", rendered, envelope("AIProvider", `{"dialect": "openai", "pricing": {"currency": "EUR", "version": "1", "models": [{"model": "m", "inputPerMillionTokens": "${PRICE}"}]}}`),
+			"Decimal", rendered, envelope("AIProvider", `{"dialect": "openai", "credentials": {"apiKey": {"secretRef": {"provider": "env", "name": "KEY"}}}, "pricing": {"currency": "EUR", "version": "1", "models": [{"model": "m", "inputPerMillionTokens": "${PRICE}"}]}}`),
 			map[string]string{"PRICE": "1,50"},
 			[]finding{{CodeSchema, "spec.pricing.models[model=m].inputPerMillionTokens", `must be a decimal number written as a string, such as "1.50"; variable "PRICE" was substituted into the value`, ""}},
 		},
@@ -214,7 +214,7 @@ func TestSubstitutedVariablesNamed(t *testing.T) {
 			[]finding{{CodeSchema, "spec.credentials.basic[username=u].hash", `must be pbkdf2-sha256:<salt>:<key> with a 22-character base64url salt and a 43-character base64url key; variable "USER_HASH" was substituted into the value`, ""}},
 		},
 		{
-			"Pricing currency", rendered, envelope("AIProvider", `{"dialect": "openai", "pricing": {"currency": "${CURRENCY}", "version": "1"}}`),
+			"Pricing currency", rendered, envelope("AIProvider", `{"dialect": "openai", "credentials": {"apiKey": {"secretRef": {"provider": "env", "name": "KEY"}}}, "pricing": {"currency": "${CURRENCY}", "version": "1"}}`),
 			map[string]string{"CURRENCY": "eur"},
 			[]finding{{CodeSchema, "spec.pricing.currency", `must be an upper-case ISO 4217 currency code such as EUR; variable "CURRENCY" was substituted into the value`, ""}},
 		},

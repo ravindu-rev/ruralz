@@ -207,12 +207,12 @@ func config(consumerQuota string, cost ...string) *v1alpha1.QuotaConfig {
 // window.
 func windowQuota(name string, limit int64, window time.Duration) v1alpha1.Quota {
 	w := v1alpha1.Duration(window)
-	return v1alpha1.Quota{Name: name, Unit: v1alpha1.QuotaUnitRequests, Limit: limit, Window: &w}
+	return v1alpha1.Quota{Name: name, Unit: v1alpha1.QuotaUnitRequests, Limit: &limit, Window: &w}
 }
 
 // monthQuota returns a calendar-month Consumer quota of unit requests.
 func monthQuota(name string, limit int64) v1alpha1.Quota {
-	return v1alpha1.Quota{Name: name, Unit: v1alpha1.QuotaUnitRequests, Limit: limit, Calendar: v1alpha1.QuotaCalendarMonth}
+	return v1alpha1.Quota{Name: name, Unit: v1alpha1.QuotaUnitRequests, Limit: &limit, Calendar: v1alpha1.QuotaCalendarMonth}
 }
 
 // consumer returns the compiled view of a Consumer named name with qs.

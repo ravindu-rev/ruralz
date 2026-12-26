@@ -52,14 +52,16 @@ var ErrPlace = errors.New("pipeline: an x-ruralz-cel field maps to no CEL place"
 
 // attachment is one PolicyRef that attaches a Policy some Route's
 // effective chain runs: the Gateway, Route or Upstream whose spec.policies
-// holds it, its position there, its location and the Phases the Policy
-// runs in at its scope.
+// holds it, its position there, its location, the Phases the Policy runs
+// in at its scope, and whether every Route whose chain runs it decodes its
+// request for one ai Upstream (decodesAI), so the Policy may read ai.
 type attachment struct {
 	holder tree.ID
 	index  int
 	ref    diag.Location
 	scope  phase.Scope
 	phases phase.Set
+	ai     bool
 }
 
 // compareAttachments orders attachments canonically: by the holder's kind
@@ -70,6 +72,20 @@ func compareAttachments(a, b attachment) int {
 		cmp.Compare(a.holder.Name, b.holder.Name),
 		cmp.Compare(a.index, b.index),
 	)
+}
+
+// decodesAI reports whether the Node decodes the request of the Route named
+// name for one ai Upstream, the one entry of its spec.upstreams, so a
+// Policy reads ai there (docs/architecture/02-configuration-model.md
+// "Variables"). On a composition each step decodes a request of its own,
+// so no Policy does.
+func decodesAI(b *hub.Bundle, name string) bool {
+	r, ok := b.Route(name)
+	if !ok || len(r.Spec.Upstreams) != 1 {
+		return false
+	}
+	u, ok := b.Upstream(r.Spec.Upstreams[0].Name)
+	return ok && u.Spec.Protocol == v1alpha1.UpstreamProtocolAI
 }
 
 // attachmentsOf returns, by Policy name, the attaching PolicyRefs of every
@@ -87,15 +103,19 @@ func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain) map[string][]att
 		holder tree.ID
 		index  int
 	}
-	seen := map[key]bool{}
+	// seen holds the index of each PolicyRef among its Policy's
+	// attachments.
+	seen := map[key]int{}
 	out := map[string][]attachment{}
-	add := func(e hub.Entry, holder tree.ID) {
+	add := func(e hub.Entry, holder tree.ID, ai bool) {
 		k := key{holder: holder, index: e.Position}
-		if seen[k] {
+		if i, ok := seen[k]; ok {
+			a := &out[e.Policy][i]
+			a.ai = a.ai && ai
 			return
 		}
-		seen[k] = true
-		out[e.Policy] = append(out[e.Policy], attachment{holder: holder, index: e.Position, ref: e.Ref, scope: e.Scope, phases: e.Phases})
+		seen[k] = len(out[e.Policy])
+		out[e.Policy] = append(out[e.Policy], attachment{holder: holder, index: e.Position, ref: e.Ref, scope: e.Scope, phases: e.Phases, ai: ai})
 	}
 	for _, name := range slices.Sorted(maps.Keys(chains)) {
 		c := chains[name]
@@ -103,12 +123,13 @@ func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain) map[string][]att
 			continue
 		}
 		route := tree.ID{Kind: v1alpha1.KindRoute, Name: name}
+		ai := decodesAI(b, name)
 		for p := range phase.Count {
 			for _, e := range c.Client[p] {
 				if e.Scope == phase.ScopeGateway {
-					add(e, gateway)
+					add(e, gateway, ai)
 				} else {
-					add(e, route)
+					add(e, route, ai)
 				}
 			}
 		}
@@ -116,7 +137,7 @@ func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain) map[string][]att
 			up := tree.ID{Kind: v1alpha1.KindUpstream, Name: l.Upstream}
 			for p := range phase.Count {
 				for _, e := range l.Phases[p] {
-					add(e, up)
+					add(e, up, ai)
 				}
 			}
 		}
@@ -128,12 +149,14 @@ func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain) map[string][]att
 }
 
 // siteGroup is one site of a Policy's fields: a scope, the first Phase the
-// Policy runs in there and whether it gates the request body there, with
-// the attaching PolicyRefs that share it.
+// Policy runs in there, whether it gates the request body there and whether
+// the Node has decoded the request for an ai Upstream, with the attaching
+// PolicyRefs that share it.
 type siteGroup struct {
 	scope     phase.Scope
 	first     phase.Phase
 	gatesBody bool
+	ai        bool
 	refs      []attachment
 }
 
@@ -141,7 +164,7 @@ type siteGroup struct {
 // is result: the result a transform set[] valueExpression takes by its
 // entry's target (entryResult), else 0 for the place's own.
 func (g siteGroup) site(place expr.PlaceID, t v1alpha1.PolicyType, result expr.Result) expr.Site {
-	s := expr.Site{Place: place, Scope: g.scope, PolicyType: t, Result: result}
+	s := expr.Site{Place: place, Scope: g.scope, PolicyType: t, Result: result, AI: g.ai}
 	if place == expr.PlacePolicyWhen {
 		s.FirstPhase, s.GatesBody = g.first, g.gatesBody
 	}
@@ -362,15 +385,30 @@ func (f field) use(site expr.Site) hub.CELUse {
 }
 
 // issueKey identifies a distinct issue of an expression: one diagnostic
-// reports it however many sites raise it.
+// reports it however many sites raise it. Its hint is no part of it, since
+// that says what the site declares.
 type issueKey struct {
-	code, message, hint  string
+	code, message        string
 	offset, line, column int
 }
 
 // keyOf returns the key of is.
 func keyOf(is expr.Issue) issueKey {
-	return issueKey{code: is.Code, message: is.Message, hint: is.Hint, offset: is.Offset, line: is.Line, column: is.Column}
+	return issueKey{code: is.Code, message: is.Message, offset: is.Offset, line: is.Line, column: is.Column}
+}
+
+// joinHint makes the hint of is, found at one site of place, hold at the
+// site of other too, the same issue: of the variables a hint lists it keeps
+// those both sites declare, and of two suggestions the first.
+func joinHint(is *expr.Issue, other expr.Issue, place expr.PlaceID) {
+	switch {
+	case is.Declared != 0 && other.Declared != 0:
+		is.Declared &= other.Declared
+		is.Hint = expr.DeclaredHint(place, is.Declared)
+	case is.Hint == "":
+		is.Hint = other.Hint
+	default:
+	}
 }
 
 // single compiles a field that has one site: every field outside a
@@ -405,6 +443,7 @@ func (j *celStage) perAttachment(w *worker, out *celResult, f field, groups []si
 		for _, is := range j.check(w, site, f.node.Text) {
 			k := keyOf(is)
 			if at, ok := index[k]; ok {
+				joinHint(&all[at].is, is, place)
 				all[at].refs = append(all[at].refs, g.refs...)
 				continue
 			}
@@ -444,12 +483,18 @@ func (j *celStage) everyScope(w *worker, out *celResult, f field, groups []siteG
 			}
 			continue
 		}
-		raised := make(map[issueKey]bool, len(iss))
+		raised := make(map[issueKey]expr.Issue, len(iss))
 		for _, is := range iss {
-			raised[keyOf(is)] = true
+			raised[keyOf(is)] = is
 		}
-		common = slices.DeleteFunc(common, func(is expr.Issue) bool { return !raised[keyOf(is)] })
-		if len(common) == 0 {
+		kept := common[:0]
+		for _, is := range common {
+			if other, ok := raised[keyOf(is)]; ok {
+				joinHint(&is, other, place)
+				kept = append(kept, is)
+			}
+		}
+		if common = kept; len(common) == 0 {
 			return
 		}
 	}
@@ -463,21 +508,22 @@ func (j *celStage) everyScope(w *worker, out *celResult, f field, groups []siteG
 // attachments, in the canonical order of their first PolicyRef. Otherwise
 // there is one group per scope its type allows, with the Phases it would
 // run in there (its declared Phases when its config subscribes it to
-// none), and a single group without a scope when no scope allows it, as
-// for a plugin Policy whose Plugin's Phases fit no leg.
+// none), on a Route with an ai Upstream, where it may read every variable
+// it could anywhere, and a single group without a scope when no scope
+// allows it, as for a plugin Policy whose Plugin's Phases fit no leg.
 func (j *celStage) groups(r *hub.Resource, p *v1alpha1.Policy) (gs []siteGroup, attached bool, err error) {
-	add := func(scope phase.Scope, phases phase.Set, ref *attachment) {
+	add := func(scope phase.Scope, phases phase.Set, ai bool, ref *attachment) {
 		first, _ := phases.First()
 		gb := j.sites.gatesBody(r, p, scope, phases)
 		for i := range gs {
-			if gs[i].scope == scope && gs[i].first == first && gs[i].gatesBody == gb {
+			if gs[i].scope == scope && gs[i].first == first && gs[i].gatesBody == gb && gs[i].ai == ai {
 				if ref != nil {
 					gs[i].refs = append(gs[i].refs, *ref)
 				}
 				return
 			}
 		}
-		g := siteGroup{scope: scope, first: first, gatesBody: gb}
+		g := siteGroup{scope: scope, first: first, gatesBody: gb, ai: ai}
 		if ref != nil {
 			g.refs = []attachment{*ref}
 		}
@@ -485,7 +531,7 @@ func (j *celStage) groups(r *hub.Resource, p *v1alpha1.Policy) (gs []siteGroup, 
 	}
 	if as := j.attached[p.Metadata.Name]; len(as) > 0 {
 		for i := range as {
-			add(as[i].scope, as[i].phases, &as[i])
+			add(as[i].scope, as[i].phases, as[i].ai, &as[i])
 		}
 		return gs, true, nil
 	}
@@ -517,10 +563,10 @@ func (j *celStage) groups(r *hub.Resource, p *v1alpha1.Policy) (gs []siteGroup, 
 				phases = e.UpstreamPhases
 			}
 		}
-		add(scope, phases, nil)
+		add(scope, phases, true, nil)
 	}
 	if len(gs) == 0 {
-		gs = []siteGroup{{}}
+		gs = []siteGroup{{ai: true}}
 	}
 	return gs, false, nil
 }

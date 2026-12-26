@@ -165,7 +165,7 @@ linters:
             - pkg: github.com/wundergraph
               desc: graphql-go-tools and its astjson serve only the GraphQL study until Ruralz's internal/ GraphQL interface exists (ADR-0012)
             - pkg: github.com/coder/websocket
-              desc: WebSocket framing is Planned (M3); only the GraphQL study's subgraph uses it
+              desc: WebSocket framing serves only the GraphQL study's subgraph until Ruralz Gateway serves GraphQL subscriptions and WebSockets
         graphqlengines:
           files: ["$all"]
           deny:
@@ -355,7 +355,7 @@ linters:
               desc: the CLI is never linked into filters
         contracts:
           list-mode: strict
-          files: ["**/internal/phase/**", "**/internal/expr/**", "**/internal/clock/*.go", "**/internal/problem/**", "**/internal/adminapi/**", "**/internal/telemetry/catalog/**", "**/internal/telemetry/emit/**", "**/internal/config/diag/**", "**/internal/config/revision/**", "!$test"]
+          files: ["**/internal/phase/**", "**/internal/expr/**", "**/internal/clock/*.go", "**/internal/problem/**", "**/internal/adminapi/**", "**/internal/milestone/**", "**/internal/telemetry/catalog/**", "**/internal/telemetry/emit/**", "**/internal/config/diag/**", "**/internal/config/revision/**", "!$test"]
           allow:
             - $gostd
             - github.com/ravindu-rev/ruralz/pkg/config/v1alpha1

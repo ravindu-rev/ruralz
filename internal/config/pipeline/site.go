@@ -20,8 +20,10 @@ import (
 // resource of kind (docs/architecture/02-configuration-model.md "Allowed
 // places"); policyType is a Policy's spec.type, unused for other kinds.
 // The place names the field by its path from the resource root with every
-// list element written "[]", such as Route.spec.composition.steps[].when;
-// a Policy config field is named by its type, as in
+// list element written "[]", such as Route.spec.composition.steps[].when,
+// and the value of a map of expressions "{}", as in
+// Route.spec.graphql.operation.variables{}; a Policy config field is named
+// by its type, as in
 // "ratelimit config.key". The add[] entries of a headers config share the
 // place of its set[] entries, which the set[] spelling names
 // (expr.PlaceHeadersRequestValue). false means expr.Places has no such
@@ -47,6 +49,12 @@ func PlaceOf(kind v1alpha1.Kind, policyType v1alpha1.PolicyType, p diag.Path) (e
 	id := expr.PlaceID(b.String())
 	if _, ok := expr.LookupPlace(id); ok {
 		return id, true
+	}
+	if n := len(rest); n > 1 && rest[n-1].Kind == diag.ElemField {
+		values := id[:len(id)-len(rest[n-1].Name)-1] + "{}"
+		if _, ok := expr.LookupPlace(values); ok {
+			return values, true
+		}
 	}
 	if policyType == v1alpha1.PolicyTypeHeaders {
 		alias := expr.PlaceID(strings.Replace(string(id), ".add[].", ".set[].", 1))
@@ -111,10 +119,12 @@ type sites struct {
 // Policy.spec.when the first Phase there, which declares response when it
 // is a response Phase, and whether the Policy gates the request body
 // there, which lets the condition select request.body (configuration
-// model, "Variables"); and for a transform set[] valueExpression the
-// result its entry's target takes (entryResult).
+// model, "Variables"); ai wherever the field may read it on some Route,
+// since stage J refuses an expression that reads it on any other; and for a
+// transform set[] valueExpression the result its entry's target takes
+// (entryResult).
 func (s *sites) policySite(r *hub.Resource, p *v1alpha1.Policy, place expr.PlaceID, path diag.Path, scope phase.Scope, phases phase.Set) expr.Site {
-	site := expr.Site{Place: place, Scope: scope, PolicyType: p.Spec.Type, Result: entryResult(r, place, path)}
+	site := expr.Site{Place: place, Scope: scope, PolicyType: p.Spec.Type, Result: entryResult(r, place, path), AI: true}
 	if place == expr.PlacePolicyWhen {
 		site.FirstPhase, _ = phases.First()
 		site.GatesBody = s.gatesBody(r, p, scope, phases)
@@ -160,30 +170,11 @@ func setIndex(path diag.Path) int {
 }
 
 // gatesBody reports whether Policy p gates the request body at an
-// attachment at scope where it runs in phases: it holds the request until
-// the body is complete, so the body can be read
-// (docs/architecture/02-configuration-model.md "Body buffering and
-// limits"). Every Policy that runs in onRequestBody does, such as authz.*
-// with a rule that reads the body, validation.json-schema, ai.token-budget
-// and a Plugin with onRequestBody, except transform.request: it gates the
-// body at every scope exactly when its config needs the body, as the
-// registry decides (registry.Registry.TransformBody), and otherwise runs
-// while the body streams on (docs/architecture/03-data-plane.md
-// "Transform Policies"). auth.upstream-sigv4 gates it unless its
-// config.payload is unsigned, as each attempt signs the SHA-256 of the
-// body it sends (docs/architecture/08-security-and-identity.md "Upstream
-// authentication").
+// attachment at scope where it runs in phases, so the body can be read
+// there, as the registry decides (registry.Registry.GatesRequest).
 func (s *sites) gatesBody(r *hub.Resource, p *v1alpha1.Policy, scope phase.Scope, phases phase.Set) bool {
-	switch p.Spec.Type {
-	case v1alpha1.PolicyTypeTransformRequest:
-		needs, err := s.reg.TransformBody(registry.Attachment{Policy: p, Config: r.Config, Scope: scope}, s)
-		return err == nil && needs
-	case v1alpha1.PolicyTypeAuthUpstreamSigV4:
-		cfg, ok := r.Config.(*v1alpha1.AuthUpstreamSigV4Config)
-		return !ok || cfg == nil || cfg.Payload == nil || *cfg.Payload != v1alpha1.SigV4PayloadUnsigned
-	default:
-		return phases.Has(phase.OnRequestBody)
-	}
+	gates, err := s.reg.GatesRequest(registry.Attachment{Policy: p, Config: r.Config, Scope: scope}, phases, s)
+	return err == nil && gates
 }
 
 // refsResult is one References answer the cache keeps.
@@ -227,6 +218,7 @@ func siteKey(s expr.Site) string {
 	b.WriteString(strconv.Itoa(int(s.FirstPhase)))
 	b.WriteByte(',')
 	b.WriteString(strconv.FormatBool(s.GatesBody))
+	b.WriteString(strconv.FormatBool(s.AI))
 	part(string(s.Mode))
 	b.WriteString(strconv.Itoa(int(s.Result)))
 	b.WriteByte(',')

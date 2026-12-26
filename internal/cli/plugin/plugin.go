@@ -181,8 +181,8 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 	case "":
 		return command.Usagef("--language is required: rust or go")
 	default:
-		if m := plannedLanguages()[c.language]; m != "" {
-			return command.NoResultf("--language %s is Planned (%s) and not in this build", c.language, m)
+		if i := plannedLanguages()[c.language]; !i.IsZero() {
+			return command.NoResultf("--language %s is %s and not in this build", c.language, i.Tag())
 		}
 		return command.Usagef("--language must be rust or go")
 	}

@@ -322,7 +322,7 @@ func TestCheckServed(t *testing.T) {
 		}
 		if bad {
 			wantDiag(t, d, CodeUnserved, "pol", "spec.type")
-			if w := `Policy type "` + string(e.Type) + `" is not served by this release (Planned (` + e.Planned + `))`; d.Message != w {
+			if w := `Policy type "` + string(e.Type) + `" is not served by this release (` + e.Planned.Tag() + `)`; d.Message != w {
 				t.Errorf("message = %q, want %q", d.Message, w)
 			}
 		}
@@ -330,8 +330,10 @@ func TestCheckServed(t *testing.T) {
 	if _, bad := reg.CheckServed(policy("pol", "rateLimit")); bad {
 		t.Error("CheckServed reported an unknown type; the schema owns it")
 	}
-	for _, typ := range []v1alpha1.PolicyType{
-		v1alpha1.PolicyTypeAIGuardrail, v1alpha1.PolicyTypeAIMCP, v1alpha1.PolicyTypeValidationGraphQL,
+	for typ, tag := range map[v1alpha1.PolicyType]string{
+		v1alpha1.PolicyTypeAIGuardrail:       "Planned (M3: AI gateway)",
+		v1alpha1.PolicyTypeAIMCP:             "Planned (M3: AI gateway)",
+		v1alpha1.PolicyTypeValidationGraphQL: "Planned (M3: gRPC and GraphQL)",
 	} {
 		d, bad := reg.CheckServed(policy("guard", typ))
 		if !bad {
@@ -340,7 +342,7 @@ func TestCheckServed(t *testing.T) {
 		}
 		d.Location = diag.Location{File: "policies/guard.yaml", Line: 4, Column: 9}
 		got := string(d.AppendText(nil))
-		w := `policies/guard.yaml:4:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "` + string(typ) + `" is not served by this release (Planned (M3))`
+		w := `policies/guard.yaml:4:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "` + string(typ) + `" is not served by this release (` + tag + `)`
 		if got != w {
 			t.Errorf("text form = %q\nwant        %q", got, w)
 		}

@@ -19,11 +19,13 @@ import (
 )
 
 // The reference model of stage I for FuzzPrecedenceInvariants. It restates
-// the resolution rules of foundation pack section 8.12 in the most direct
-// form, with linear searches and no shared state, and takes only Phase
-// selection, slots and classes from the registry (whose own tests cover
-// them). Comparing Resolve with it checks every law for completeness, not
-// only soundness: a finding Resolve drops, or a chain entry it loses,
+// the resolution rules of foundation pack section 8.12 and the protocol
+// rules of docs/architecture/07-multi-protocol.md "Validation rules" in the
+// most direct form, with linear searches and no shared state, and takes
+// only Phase selection, slots, classes, the one protocol a type reads and
+// the body an attachment reads whole from the registry (whose own tests
+// cover them). Comparing Resolve with it checks every law for completeness,
+// not only soundness: a finding Resolve drops, or a chain entry it loses,
 // differs from the model.
 
 // modelItem is one valid attachment of one spec.policies list.
@@ -37,6 +39,27 @@ type modelItem struct {
 	locked     bool
 	// replaces is the Gateway Policy a Route item replaces.
 	replaces string
+	// protocol is the one protocol whose requests the type reads, or "".
+	protocol v1alpha1.UpstreamProtocol
+	// gates is whether the item reads whole the body of the request, at
+	// Upstream scope, or of the client response.
+	gates bool
+}
+
+// unfitClient reports whether no stream can run the client-leg item: it
+// caches responses or reads a body whole.
+func (it modelItem) unfitClient() bool {
+	return it.typ == v1alpha1.PolicyTypeCache || it.set.Has(phase.OnRequestBody) || it.gates
+}
+
+// unfitLeg reports whether no session or, with grpc set, no gRPC stream can
+// run the item of an Upstream: it reads a body whole, which for the
+// signature of a payload the empty body of an upgrade is.
+func (it modelItem) unfitLeg(grpc bool) bool {
+	if it.set.Has(phase.OnUpstreamResponseBody) {
+		return true
+	}
+	return it.gates && (grpc || it.typ != v1alpha1.PolicyTypeAuthUpstreamSigV4)
 }
 
 // key renders the item the way entryKey renders a hub.Entry.
@@ -69,9 +92,9 @@ type precedenceModel struct {
 	reg    *registry.Registry
 	diags  map[string]int
 	chains map[string]modelChain
-	// related holds the related locations expected on each RZ-CFG-018
-	// finding, in text form ("first entry at file:line:column"); none for
-	// a list without positions.
+	// related holds the related locations expected on the findings of one
+	// key but those of RZ-CFG-019, in text form ("first entry at
+	// file:line:column"); none for a list without positions.
 	related map[string][]string
 }
 
@@ -92,6 +115,16 @@ func specPath(field, name string) diag.Path {
 
 func (m *precedenceModel) add(code string, kind v1alpha1.Kind, name string, path diag.Path) {
 	m.diags[findingKey(code, string(kind), name, path)]++
+}
+
+// addAttached adds a finding that relates the PolicyRef of it, an item of
+// the spec.policies list of owner.
+func (m *precedenceModel) addAttached(code string, kind v1alpha1.Kind, name string, path diag.Path, owner *hub.Resource, it modelItem) {
+	m.add(code, kind, name, path)
+	if at := modelEntryAt(owner, fieldPolicies, it.pos); at != "" {
+		key := findingKey(code, string(kind), name, path)
+		m.related[key] = append(m.related[key], "attached at "+at)
+	}
 }
 
 // closedOnly is foundation pack section 8.10: auth.* (auth.upstream-*
@@ -116,29 +149,100 @@ func modelOf(t *testing.T, b *hub.Bundle) *precedenceModel {
 			m.add(CodeFailureMode, v1alpha1.KindPolicy, res.Name, specPath("failureMode", ""))
 		}
 	}
-	// Every list is checked once, whether or not a Route reaches it.
-	var gwName string
+	// Every list is checked once, whether or not a Route reaches it, and
+	// that of a websocket Upstream for what no session can run.
+	var gwRes *hub.Resource
 	var gw []modelItem
 	ups := map[string][]modelItem{}
 	for _, res := range b.Resources() {
 		switch res.Kind {
 		case v1alpha1.KindGateway:
-			if g, ok := hub.Object[v1alpha1.Gateway](res); ok && gwName == "" {
-				gwName, gw = res.Name, m.list(res, phase.ScopeGateway, g.Spec.Policies)
+			if g, ok := hub.Object[v1alpha1.Gateway](res); ok && gwRes == nil {
+				gwRes, gw = res, m.list(res, phase.ScopeGateway, g.Spec.Policies)
 			}
 		case v1alpha1.KindUpstream:
-			if u, ok := hub.Object[v1alpha1.Upstream](res); ok {
-				ups[res.Name] = m.list(res, phase.ScopeUpstream, u.Spec.Policies)
+			u, ok := hub.Object[v1alpha1.Upstream](res)
+			if !ok {
+				continue
+			}
+			ups[res.Name] = m.list(res, phase.ScopeUpstream, u.Spec.Policies)
+			for _, it := range ups[res.Name] {
+				if u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && it.unfitLeg(false) {
+					m.add(CodeProtocol, v1alpha1.KindUpstream, res.Name, specPath(fieldPolicies, it.name))
+				}
 			}
 		default:
 		}
 	}
 	for _, res := range b.Resources() {
 		if rt, ok := hub.Object[v1alpha1.Route](res); ok && res.Kind == v1alpha1.KindRoute {
-			m.chains[res.Name] = m.route(res, rt, gwName, gw, ups)
+			m.chains[res.Name] = m.route(res, rt, gwRes, gw, ups)
 		}
 	}
 	return m
+}
+
+// modelUpstream returns the Upstream name of b, when a reference to it
+// resolves.
+func modelUpstream(b *hub.Bundle, name string) (*v1alpha1.Upstream, bool) {
+	res, ok := b.Get(hub.ID{Kind: v1alpha1.KindUpstream, Name: name})
+	if !ok || len(name) > 63 {
+		return nil, false
+	}
+	return hub.Object[v1alpha1.Upstream](res)
+}
+
+// modelServes returns the protocols of the Upstreams of rt, those that its
+// composition calls included, and whether every one of them exists: if not,
+// the Route may serve more. A supergraph says all on its own.
+func modelServes(b *hub.Bundle, rt *v1alpha1.Route) (protocols map[v1alpha1.UpstreamProtocol]bool, all bool) {
+	if modelSupergraph(rt) {
+		return map[v1alpha1.UpstreamProtocol]bool{v1alpha1.UpstreamProtocolGraphQL: true}, true
+	}
+	protocols, all = map[v1alpha1.UpstreamProtocol]bool{}, true
+	read := func(name string) {
+		up, ok := modelUpstream(b, name)
+		if !ok {
+			all = false
+			return
+		}
+		protocols[up.Spec.Protocol] = true
+	}
+	for _, u := range rt.Spec.Upstreams {
+		read(u.Name)
+	}
+	if rt.Spec.Composition != nil {
+		for _, st := range rt.Spec.Composition.Steps {
+			read(st.Upstream)
+		}
+	}
+	return protocols, all
+}
+
+// modelSupergraph reports whether rt has a supergraph.
+func modelSupergraph(rt *v1alpha1.Route) bool {
+	return rt.Spec.GraphQL != nil && rt.Spec.GraphQL.Supergraph != nil
+}
+
+// modelStream reports whether the requests of rt are sessions, with an
+// Upstream of spec.upstreams that is a websocket one, or else gRPC streams:
+// match.grpc and there a grpc Upstream whose descriptors are missing or, as
+// far as methodOracle knows them, do not prove every method unary.
+func modelStream(b *hub.Bundle, rt *v1alpha1.Route) (session, grpc bool) {
+	if modelSupergraph(rt) {
+		return false, false
+	}
+	for _, u := range rt.Spec.Upstreams {
+		up, ok := modelUpstream(b, u.Name)
+		if !ok {
+			continue
+		}
+		session = session || up.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket
+		if rt.Spec.Match.GRPC != nil && up.Spec.Protocol == v1alpha1.UpstreamProtocolGRPC {
+			grpc = grpc || up.Spec.GRPC == nil || up.Spec.GRPC.Descriptors == nil || up.Spec.GRPC.Descriptors.File == streamPin().File
+		}
+	}
+	return session, grpc && !session
 }
 
 // modelEntryAt is the location positionAll gives entry i of the list
@@ -189,7 +293,8 @@ func (m *precedenceModel) list(owner *hub.Resource, scope phase.Scope, refs []v1
 			continue
 		}
 		seen[ref.Name] = true
-		set, err := m.reg.Phases(registry.Attachment{Policy: p, Config: res.Config, Scope: scope, PluginPhases: pluginPhases}, bodyOracle{})
+		at := registry.Attachment{Policy: p, Config: res.Config, Scope: scope, PluginPhases: pluginPhases}
+		set, err := m.reg.Phases(at, bodyOracle{})
 		var se *registry.ScopeError
 		if errors.As(err, &se) {
 			m.add(CodeScope, owner.Kind, owner.Name, specPath(fieldPolicies, ref.Name))
@@ -198,9 +303,17 @@ func (m *precedenceModel) list(owner *hub.Resource, scope phase.Scope, refs []v1
 		if err != nil {
 			m.t.Fatalf("model: Phases of %s: %v", ref.Name, err)
 		}
+		gates := m.reg.GatesResponse
+		if scope == phase.ScopeUpstream {
+			gates = m.reg.GatesRequest
+		}
+		whole, err := gates(at, set, bodyOracle{})
+		if err != nil {
+			m.t.Fatalf("model: body need of %s: %v", ref.Name, err)
+		}
 		it := modelItem{
 			name: p.Metadata.Name, slot: e.EffectiveSlot(p), typ: p.Spec.Type, class: e.EffectiveClass(p), scope: scope, pos: i,
-			set: set, locked: p.Spec.Overridable != nil && !*p.Spec.Overridable,
+			set: set, locked: p.Spec.Overridable != nil && !*p.Spec.Overridable, protocol: e.Protocol, gates: whole,
 		}
 		if k := slices.IndexFunc(out, func(o modelItem) bool { return o.slot == it.slot }); k >= 0 {
 			key := findingKey(CodeSlot, string(owner.Kind), owner.Name, specPath(fieldPolicies, ref.Name))
@@ -215,10 +328,11 @@ func (m *precedenceModel) list(owner *hub.Resource, scope phase.Scope, refs []v1
 	return out
 }
 
-// route applies rules 1, 2 and 5, the cache guardrail and the leg order to
-// one Route.
-func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwName string, gw []modelItem, ups map[string][]modelItem) modelChain {
+// route applies rules 1, 2 and 5, the cache guardrail, the leg order and
+// the protocol rules to one Route.
+func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hub.Resource, gw []modelItem, ups map[string][]modelItem) modelChain {
 	name := res.Name
+	protocols, all := modelServes(m.b, rt)
 	removed := make([]*hub.Removed, len(gw))
 	// Rule 1: excluding a locked Gateway Policy is RZ-CFG-019 at the first
 	// excludePolicies entry naming it; a repeated name is stage G's
@@ -237,9 +351,16 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwName st
 		default:
 		}
 	}
+	// Rule 1 too: a remaining Gateway Policy of a type that reads one
+	// protocol, a locked one included, joins only a Route known to serve it.
+	for gi, g := range gw {
+		if removed[gi] == nil && g.protocol != "" && !protocols[g.protocol] {
+			removed[gi] = &hub.Removed{Policy: g.name, Slot: g.slot, Protocol: g.protocol, Reason: hub.NotServed}
+		}
+	}
 	// Rule 2: a valid Route entry in the slot of a remaining Gateway
 	// Policy replaces it, or is RZ-CFG-019 when that Policy is locked.
-	var all []modelItem
+	var chain []modelItem
 	var kept []modelItem
 	for _, it := range m.list(res, phase.ScopeRoute, rt.Spec.Policies) {
 		gi := slices.IndexFunc(gw, func(g modelItem) bool { return g.slot == it.slot })
@@ -255,32 +376,66 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwName st
 	}
 	for gi, g := range gw {
 		if removed[gi] == nil {
-			all = append(all, g)
+			chain = append(chain, g)
 		}
 	}
-	all = append(all, kept...)
+	chain = append(chain, kept...)
 
 	var c modelChain
-	c.client = modelPhases(all)
+	c.client = modelPhases(chain)
 	// Cache guardrail: one RZ-CFG-038 per cache attachment of a chain
-	// whose onRequestBody runs authz, validation or plugin auth.
-	if slices.ContainsFunc(all, func(it modelItem) bool {
-		return it.set.Has(phase.OnRequestBody) &&
-			(it.class == phase.ClassAuthz || it.class == phase.ClassValidation || (it.class == phase.ClassAuth && it.typ == v1alpha1.PolicyTypePlugin))
+	// whose onRequestBody runs authz, validation other than
+	// validation.graphql, or plugin auth.
+	if slices.ContainsFunc(chain, func(it modelItem) bool {
+		return it.set.Has(phase.OnRequestBody) && (it.class == phase.ClassAuthz ||
+			(it.class == phase.ClassValidation && it.typ != v1alpha1.PolicyTypeValidationGraphQL) ||
+			(it.class == phase.ClassAuth && it.typ == v1alpha1.PolicyTypePlugin))
 	}) {
-		for _, it := range all {
+		for _, it := range chain {
 			if it.typ != v1alpha1.PolicyTypeCache {
 				continue
 			}
 			if it.scope == phase.ScopeGateway {
-				m.add(CodeCacheGuardrail, v1alpha1.KindGateway, gwName, specPath(fieldPolicies, it.name))
+				m.add(CodeCacheGuardrail, v1alpha1.KindGateway, gwRes.Name, specPath(fieldPolicies, it.name))
 			} else {
 				m.add(CodeCacheGuardrail, v1alpha1.KindRoute, name, specPath(fieldPolicies, it.name))
 			}
 		}
 	}
+	// Protocol rules, one finding per Policy: a Route Policy of a type that
+	// reads one protocol, but ai.mcp, where the Route serves another; an
+	// ai.* Policy a composition that calls an ai Upstream cannot run; and
+	// on a stream one that caches or reads a body whole. An inherited one
+	// is the Route's to exclude, and one of a grpc Upstream is at the
+	// Route's entry for it.
+	session, grpc := modelStream(m.b, rt)
+	composed := func(it modelItem) bool {
+		return rt.Spec.Composition != nil && protocols[v1alpha1.UpstreamProtocolAI] && it.protocol == v1alpha1.UpstreamProtocolAI &&
+			(it.typ != v1alpha1.PolicyTypeAITokenBudget || rt.Spec.Composition.Mode != v1alpha1.CompositionModeAggregate)
+	}
+	for _, it := range chain {
+		code := ""
+		switch {
+		case it.scope == phase.ScopeRoute && it.typ == v1alpha1.PolicyTypeAIMCP:
+		case it.scope == phase.ScopeRoute && it.protocol != "" && !protocols[it.protocol] && all:
+			code = CodeProtocol
+		case composed(it):
+			code = CodeComposition
+		case (session || grpc) && it.unfitClient():
+			code = CodeProtocol
+		default:
+		}
+		switch {
+		case code == "":
+		case it.scope == phase.ScopeRoute:
+			m.add(code, v1alpha1.KindRoute, name, specPath(fieldPolicies, it.name))
+		default:
+			m.addAttached(code, v1alpha1.KindRoute, name, specPath(fieldExclude, it.name), gwRes, it)
+		}
+	}
 	// Leg order: spec.upstreams by name, then composition steps in
-	// authored order, each existing Upstream once.
+	// authored order, then the subgraphs of a supergraph, each existing
+	// Upstream once.
 	var names []string
 	for _, u := range rt.Spec.Upstreams {
 		if len(u.Name) <= 63 {
@@ -288,10 +443,31 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwName st
 		}
 	}
 	slices.Sort(names)
+	if grpc {
+		for _, n := range slices.Compact(slices.Clone(names)) {
+			up, ok := modelUpstream(m.b, n)
+			if !ok || up.Spec.Protocol != v1alpha1.UpstreamProtocolGRPC {
+				continue
+			}
+			owner, _ := m.b.Get(hub.ID{Kind: v1alpha1.KindUpstream, Name: n})
+			for _, it := range ups[n] {
+				if it.unfitLeg(true) {
+					m.addAttached(CodeProtocol, v1alpha1.KindRoute, name, specPath(fieldUpstreams, n), owner, it)
+				}
+			}
+		}
+	}
 	if rt.Spec.Composition != nil {
 		for _, st := range rt.Spec.Composition.Steps {
 			if len(st.Upstream) <= 63 {
 				names = append(names, st.Upstream)
+			}
+		}
+	}
+	if modelSupergraph(rt) {
+		for _, sub := range rt.Spec.GraphQL.Subgraphs {
+			if len(sub.Upstream) <= 63 {
+				names = append(names, sub.Upstream)
 			}
 		}
 	}
@@ -301,7 +477,7 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwName st
 			c.legs = append(c.legs, modelLeg{upstream: n, phases: modelPhases(items)})
 		}
 	}
-	for _, reason := range []hub.RemovalReason{hub.Replaced, hub.Excluded} {
+	for _, reason := range []hub.RemovalReason{hub.Replaced, hub.Excluded, hub.NotServed} {
 		for _, r := range removed {
 			if r != nil && r.Reason == reason {
 				c.removed = append(c.removed, *r)
@@ -353,10 +529,10 @@ func keys(es []hub.Entry) []string {
 // compare reports every difference between the model and a Run result.
 func (m *precedenceModel) compare(t *testing.T, chains map[string]*hub.Chain, ds diag.List) {
 	t.Helper()
-	got := map[string]int{}
+	got, related := map[string]int{}, map[string][]string{}
 	for _, d := range ds {
 		switch d.Code {
-		case CodeSlot, CodeOverridable, CodeScope, CodeFailureMode, CodeCacheGuardrail:
+		case CodeSlot, CodeOverridable, CodeScope, CodeFailureMode, CodeCacheGuardrail, CodeProtocol, CodeComposition:
 		default:
 			t.Errorf("stage I raised %s: %+v", d.Code, d)
 			continue
@@ -370,17 +546,19 @@ func (m *precedenceModel) compare(t *testing.T, chains map[string]*hub.Chain, ds
 		if d.Code == CodeOverridable {
 			continue
 		}
-		var rel []string
 		for _, r := range d.Related {
-			rel = append(rel, fmt.Sprintf("%s %s:%d:%d", r.Message, r.File, r.Line, r.Column))
-		}
-		if want := m.related[key]; !slices.Equal(rel, want) {
-			t.Errorf("finding %s: related %q, want %q", key, rel, want)
+			related[key] = append(related[key], fmt.Sprintf("%s %s:%d:%d", r.Message, r.File, r.Line, r.Column))
 		}
 	}
 	for k, n := range got {
 		if want := m.diags[k]; n != want {
 			t.Errorf("finding %s raised %d times, want %d", k, n, want)
+		}
+		// Findings of one key differ in the Policy they relate alone, so
+		// their related locations compare as one sorted list.
+		rel, want := slices.Sorted(slices.Values(related[k])), slices.Sorted(slices.Values(m.related[k]))
+		if !slices.Equal(rel, want) {
+			t.Errorf("finding %s: related %q, want %q", k, rel, want)
 		}
 	}
 	for k, want := range m.diags {

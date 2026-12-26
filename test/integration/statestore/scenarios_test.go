@@ -21,7 +21,7 @@ import (
 // docs/engineering/03-testing-and-quality-strategy.md "Integration tests"
 // that M1 serves: the script cache flush, the full post-commit queue and
 // the sentinel failover. The vector search scenarios belong to
-// ai.semantic-cache, Planned (M3).
+// ai.semantic-cache, Planned (M3: AI gateway).
 
 // TestNoScriptAfterFlush checks, on every kind, that after a script cache
 // flush the EVALSHA of the next request meets NOSCRIPT and that request

@@ -54,8 +54,9 @@ func fuzzTypes() []v1alpha1.PolicyType {
 
 // genBundle builds a random Bundle of Gateway, Route and Upstream
 // attachments of registry types, with slots, overridable: false,
-// failureMode open, missing Policies and Plugins, and Route Upstreams and
-// composition steps in any order.
+// failureMode open, missing Policies and Plugins, Route Upstreams and
+// composition steps in any order, and what the protocol rules read
+// (genProtocols).
 func genBundle(data []byte) *hub.Bundle {
 	g := &gen{data: data}
 	b := newBuilder()
@@ -121,20 +122,23 @@ func genBundle(data []byte) *hub.Bundle {
 		}
 		return out
 	}
-	b.gateway(pick(6)...)
+	gw := b.gateway(pick(6)...)
+	var us []*v1alpha1.Upstream
 	for i := range 2 {
-		b.upstream(fmt.Sprintf("u%d", i), pick(3)...)
+		us = append(us, b.upstream(fmt.Sprintf("u%d", i), pick(3)...))
 	}
 	// Upstream names in drawn order (u2 does not exist), and sometimes
 	// composition steps, so the leg order rule sees unsorted, repeated
 	// and missing names.
 	upstreams := []string{"u0", "u1", "u2"}
+	var routes []*v1alpha1.Route
 	for i := range 1 + g.next(3) {
 		var ups []string
 		for range g.next(4) {
 			ups = append(ups, upstreams[g.next(len(upstreams))])
 		}
 		rt := b.route(fmt.Sprintf("r%d", i), pick(5), pick(3), ups)
+		routes = append(routes, rt)
 		if g.next(3) == 0 {
 			rt.Spec.Composition = &v1alpha1.Composition{Mode: v1alpha1.CompositionModeSequential}
 			for j := range 1 + g.next(3) {
@@ -144,19 +148,90 @@ func genBundle(data []byte) *hub.Bundle {
 			}
 		}
 	}
+	genProtocols(g, b, gw, us, routes, upstreams)
 	return b.bundle()
+}
+
+// genProtocols draws what the protocol rules read, after everything else,
+// so an input found for another law keeps the Bundle it had: up to seven
+// Policies of the types these rules single out, each added to one list; the
+// protocol of each Upstream of us and the descriptors of a grpc one; and on
+// each Route match.grpc, a supergraph over any of upstreams, and mode:
+// aggregate of its composition.
+func genProtocols(g *gen, b *builder, gw *v1alpha1.Gateway, us []*v1alpha1.Upstream, routes []*v1alpha1.Route, upstreams []string) {
+	lists := []*[]v1alpha1.PolicyRef{&gw.Spec.Policies}
+	for _, rt := range routes {
+		lists = append(lists, &rt.Spec.Policies)
+	}
+	for _, u := range us {
+		lists = append(lists, &u.Spec.Policies)
+	}
+	types := []v1alpha1.PolicyType{
+		v1alpha1.PolicyTypeValidationGraphQL, v1alpha1.PolicyTypeAITokenBudget, v1alpha1.PolicyTypeAIGuardrail,
+		v1alpha1.PolicyTypeAISemanticCache, v1alpha1.PolicyTypeAIMCP, v1alpha1.PolicyTypeAuthUpstreamSigV4,
+		v1alpha1.PolicyTypeAuthJWTSign, v1alpha1.PolicyTypeTransformResponse,
+	}
+	for i := range g.next(8) {
+		name, typ := fmt.Sprintf("x%d", i), types[g.next(len(types))]
+		var mods []func(*v1alpha1.PolicySpec)
+		if g.next(3) == 1 {
+			mods = append(mods, locked)
+		}
+		var cfg any
+		switch typ {
+		case v1alpha1.PolicyTypeAuthUpstreamSigV4:
+			cfg = sigV4Cfg([]v1alpha1.SigV4Payload{v1alpha1.SigV4PayloadSigned, v1alpha1.SigV4PayloadUnsigned}[g.next(2)])
+		case v1alpha1.PolicyTypeTransformResponse:
+			if g.flip() {
+				mods = append(mods, func(p *v1alpha1.PolicySpec) { p.When = "response.body.ok" })
+			}
+		default:
+		}
+		b.policy(name, typ, cfg, mods...)
+		l := lists[g.next(len(lists))]
+		*l = append(*l, v1alpha1.PolicyRef{Name: name})
+	}
+	protocols := []v1alpha1.UpstreamProtocol{
+		"", v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolAI, v1alpha1.UpstreamProtocolAI, v1alpha1.UpstreamProtocolGraphQL,
+		v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGRPC, v1alpha1.UpstreamProtocolGRPC,
+	}
+	for _, u := range us {
+		u.Spec.Protocol = protocols[g.next(len(protocols))]
+		if u.Spec.Protocol == v1alpha1.UpstreamProtocolGRPC {
+			if d := []*v1alpha1.PinnedContent{nil, unaryPin(), streamPin(), imagePin()}[g.next(4)]; d != nil {
+				u.Spec.GRPC = &v1alpha1.UpstreamGRPC{Descriptors: d}
+			}
+		}
+	}
+	for _, rt := range routes {
+		if g.flip() {
+			rt.Spec.Match.GRPC = &v1alpha1.GRPCMatch{Service: "shop.Orders"}
+		}
+		if g.next(4) == 1 {
+			rt.Spec.GraphQL = &v1alpha1.RouteGraphQL{Supergraph: &v1alpha1.PinnedContent{File: "supergraph.graphql", Digest: "sha256:0"}}
+			for i := range 1 + g.next(3) {
+				rt.Spec.GraphQL.Subgraphs = append(rt.Spec.GraphQL.Subgraphs, v1alpha1.RouteSubgraph{
+					Name: fmt.Sprintf("g%d", i), Upstream: upstreams[g.next(len(upstreams))],
+				})
+			}
+		}
+		if rt.Spec.Composition != nil && g.flip() {
+			rt.Spec.Composition.Mode = v1alpha1.CompositionModeAggregate
+		}
+	}
 }
 
 // positionAll gives every Gateway, Route and Upstream of b its own file
 // "<kind>/<name>.yaml" and a positioned tree holding its spec.policies
-// (entry i at line 10+i, column 7) and spec.excludePolicies (entry i at
-// line 1000+i), as modelEntryAt expects, so every finding stage I raises
-// on a list has a location and RZ-CFG-018 a related one; it returns the
+// (entry i at line 10+i, column 7), spec.excludePolicies (entry i at line
+// 1000+i) and spec.upstreams (entry i at line 2000+i), as modelEntryAt
+// expects of the first two, so every finding stage I raises on a list has a
+// location and those that relate a PolicyRef a related one; it returns the
 // FileTable.
 func positionAll(b *hub.Bundle) *tree.FileTable {
 	files := &tree.FileTable{}
 	for _, r := range b.Resources() {
-		var policies, excludes []v1alpha1.PolicyRef
+		var policies, excludes, upstreams []v1alpha1.PolicyRef
 		switch o := r.Object.(type) {
 		case *v1alpha1.Gateway:
 			policies = o.Spec.Policies
@@ -164,6 +239,9 @@ func positionAll(b *hub.Bundle) *tree.FileTable {
 			policies = o.Spec.Policies
 		case *v1alpha1.Route:
 			policies, excludes = o.Spec.Policies, o.Spec.ExcludePolicies
+			for _, u := range o.Spec.Upstreams {
+				upstreams = append(upstreams, v1alpha1.PolicyRef{Name: u.Name})
+			}
 		default:
 			continue
 		}
@@ -182,6 +260,7 @@ func positionAll(b *hub.Bundle) *tree.FileTable {
 		spec := &tree.Node{Kind: tree.KindMap, Pos: tree.Pos{File: id, Line: 4, Column: 3}, Members: []tree.Member{
 			{Key: fieldPolicies, Value: items(policies, 10)},
 			{Key: fieldExclude, Value: items(excludes, 1000)},
+			{Key: fieldUpstreams, Value: items(upstreams, 2000)},
 		}}
 		r.Tree = &tree.Node{Kind: tree.KindMap, Pos: tree.Pos{File: id, Line: 1, Column: 1}, Members: []tree.Member{{Key: "spec", Value: spec}}}
 		r.Source.File = path
@@ -220,15 +299,16 @@ func checkInvariants(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, 
 				}
 			}
 		}
-		// overridable: false is never removed; replaced before excluded.
+		// overridable: false is never replaced nor excluded; replaced
+		// before excluded before not served.
 		for i, r := range c.Removed {
-			if p, ok := b.Policy(r.Policy); !ok || (p.Spec.Overridable != nil && !*p.Spec.Overridable) {
+			if p, ok := b.Policy(r.Policy); !ok || (r.Reason != hub.NotServed && p.Spec.Overridable != nil && !*p.Spec.Overridable) {
 				t.Errorf("%s: removed %s, which is not overridable", name, r.Policy)
 			}
 			if i > 0 && c.Removed[i-1].Reason > r.Reason {
 				t.Errorf("%s: Removed out of order: %+v", name, c.Removed)
 			}
-			if (r.Reason == hub.Replaced) != (r.By != "") {
+			if (r.Reason == hub.Replaced) != (r.By != "") || (r.Reason == hub.NotServed) != (r.Protocol != "") {
 				t.Errorf("%s: removal %+v", name, r)
 			}
 		}
@@ -290,25 +370,27 @@ func checkPhases(t *testing.T, route, leg string, phases *[phase.Count][]hub.Ent
 // FuzzPrecedenceInvariants is the precedence property of TQ
 // "Required properties": for random attachments, one Policy per slot per
 // scope on the client leg and on every Upstream leg, overridable: false
-// never removed (RZ-CFG-019 instead), order by class, scope and position,
-// response Phases reversed, onLog in request order, legs in leg order, a
-// result independent of the worker count and of yields, a capped run
-// keeping the first findings in order, and the same laws with every slot
-// made long and full of control characters, with bounded messages and one
-// table line per row (checkLongSlots). Every law is checked for
-// completeness as well as soundness against the reference model: each
-// RZ-CFG-018, RZ-CFG-019 (one per excludePolicies entry naming an attached
-// overridable: false Gateway Policy and one per valid Route entry in its
-// slot), RZ-CFG-020, RZ-CFG-029 and RZ-CFG-038 it predicts is raised
-// exactly once and no other finding is, and every chain, leg and removal
-// is the one it predicts.
+// never replaced nor excluded (RZ-CFG-019 instead), a Gateway Policy of a
+// type that reads one protocol only where the Route serves it, order by
+// class, scope and position, response Phases reversed, onLog in request
+// order, legs in leg order, a result independent of the worker count and of
+// yields, a capped run keeping the first findings in order, and the same
+// laws with every slot made long and full of control characters, with
+// bounded messages and one table line per row (checkLongSlots). Every law
+// is checked for completeness as well as soundness against the reference
+// model: each RZ-CFG-018, RZ-CFG-019 (one per excludePolicies entry naming
+// an attached overridable: false Gateway Policy and one per valid Route
+// entry in its slot), RZ-CFG-020, RZ-CFG-029, RZ-CFG-038 and RZ-CFG-064,
+// and each RZ-CFG-005 of a composition, it predicts is raised exactly as
+// often and no other finding is, and every chain, leg and removal is the
+// one it predicts.
 func FuzzPrecedenceInvariants(f *testing.F) {
 	for _, seed := range fuzzSeeds(f) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		b := genBundle(data)
-		r := mustNew(t, nil, Options{Body: bodyOracle{}})
+		r := mustNew(t, nil, oracles())
 		chains, ds, err := r.Run(t.Context(), b, nil, 1)
 		if err != nil {
 			t.Fatalf("Run: %v", err)
@@ -333,7 +415,9 @@ func FuzzPrecedenceInvariants(f *testing.F) {
 		// The cap keeps the first findings in order, and yields
 		// never change the result.
 		clock := &stepClock{step: time.Microsecond}
-		capped := mustNew(t, nil, Options{Body: bodyOracle{}, MaxDiagnostics: 2, Now: clock.now, YieldAfter: time.Microsecond})
+		o := oracles()
+		o.MaxDiagnostics, o.Now, o.YieldAfter = 2, clock.now, time.Microsecond
+		capped := mustNew(t, nil, o)
 		for _, workers := range []int{1, 4} {
 			cc, dc, err := capped.Run(t.Context(), b, nil, workers)
 			if err != nil || !reflect.DeepEqual(cc, chains) || !reflect.DeepEqual(dc, ds[:min(len(ds), 3)]) {
@@ -437,6 +521,14 @@ func fuzzSeeds(tb testing.TB) [][]byte {
 		// Phase in which they run no Policy of their own (two removal-only
 		// slices that must not be shared).
 		"60dce830ea19a56be2fc0eeffaea62fab64dfc5b802e6be18baaccb0f6c63400fa93d61a21932391eed980c50f79eb30e4146a7468243296e52f5f4f93edd7c78f84758075165f7a94090e7907291c04c3cc939a7e2977f8bcc558f57ff22ce6",
+		// Gateway and Route Policies on a session, Route Policies and those
+		// of an Upstream on a gRPC stream, and descriptors that do not prove
+		// its methods unary.
+		"be48569414282557d76e58cf2b50fc474bd6f582e5918ec5f5f45b4bcdf393549ff836031a9b7d5c0e86461913ad8904ab3baff62bf5820a42ad77f71dc0e2889b2b925b98994b491aae320ee6457fc5d85006bc4229e27419d368faa37d655e5d52d1f55e1b0220773658fe8576ba10de75f51dad601203a60515341fb6ea657ca1af7cc55fc6698ac1dbdd33092f46ff4e16d5afe78e3387f9c458a9d8e49b320fdfbc6dd4b4048457a27c59ced794",
+		// A Gateway Policy a composition with an ai step cannot run, one on
+		// a gRPC stream, and a cache Policy whose chain runs only an authz
+		// Policy in onRequestBody.
+		"8cdf562b5df37b62f248075a9b43d779610b3dcc68423905d6db41699e3c7b55228d55e2ddd7ed6fcea33d0b8e7e697201e423fe82c8f372f23bdc46d4ec72c7e291d73c0eb647839c5f238e5044baeb7e9cd33b04ecb7c51d04b6cb117cc02e70573c00aef831a55419da47a67b947eda63ece75af36f86a8df82636b46fe82817588a68e20fd71a8c9445b45ab732b6ba9e3a4508718df978f6bb5e57c4f813823a6fd9dccb04952c797f2d86f8cea",
 		// Two distinct Upstream Policies in one slot, both running on a leg
 		// a Route reaches (RZ-CFG-018 with the first entry related, and
 		// one Policy per slot on that leg).
@@ -524,7 +616,15 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 		res, _ := b.Get(hub.ID{Kind: v1alpha1.KindRoute, Name: name})
 		rt, _ := hub.Object[v1alpha1.Route](res)
 		for _, r := range c.Removed {
-			got[map[hub.RemovalReason]string{hub.Replaced: "removed: replaced", hub.Excluded: "removed: excluded"}[r.Reason]] = true
+			got[map[hub.RemovalReason]string{
+				hub.Replaced: "removed: replaced", hub.Excluded: "removed: excluded", hub.NotServed: "removed: not served",
+			}[r.Reason]] = true
+			if p, ok := b.Policy(r.Policy); ok && p.Spec.Overridable != nil && !*p.Spec.Overridable {
+				got["removed: not served though locked"] = true
+			}
+		}
+		for law := range protocolLaws(b, rt, c, ds) {
+			got[law] = true
 		}
 		var names []string
 		for _, u := range rt.Spec.Upstreams {
@@ -536,8 +636,14 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 		if len(c.Legs) >= 2 && !slices.IsSorted(names) {
 			got["leg: unsorted spec.upstreams"] = true
 		}
-		if rt.Spec.Composition != nil && len(c.Legs) > len(slices.Compact(slices.Sorted(slices.Values(names)))) {
-			got["leg: composition step"] = true
+		if len(c.Legs) > len(slices.Compact(slices.Sorted(slices.Values(names)))) {
+			switch {
+			case !modelSupergraph(rt):
+				got["leg: composition step"] = true
+			case rt.Spec.Composition == nil:
+				got["leg: subgraph"] = true
+			default:
+			}
 		}
 		// The cache guardrail with exactly one kind of bypassed Policy, so
 		// each kind alone must raise RZ-CFG-038.
@@ -571,6 +677,52 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 				if len(l.Phases[p]) >= 2 {
 					got[orderLaw("leg", p)] = true
 				}
+			}
+		}
+	}
+	return got
+}
+
+// protocolLaws names the protocol rules that the Route rt of chain c
+// exercises: why each of its findings is one, the shapes that must stay
+// silent, and a Gateway Policy that joins for the protocol it reads.
+func protocolLaws(b *hub.Bundle, rt *v1alpha1.Route, c *hub.Chain, ds diag.List) map[string]bool {
+	got := map[string]bool{}
+	reg := registry.New()
+	protocols, all := modelServes(b, rt)
+	session, grpc := modelStream(b, rt)
+	kind := "session"
+	if grpc {
+		kind = "gRPC stream"
+	}
+	for _, d := range ds {
+		if d.Code != CodeProtocol || d.Resource.Kind != string(v1alpha1.KindRoute) || d.Resource.Name != c.Route || d.Path[1].Name == fieldUpstreams {
+			continue
+		}
+		p, _ := b.Policy(d.Path[2].Key)
+		if e, _ := reg.Lookup(p.Spec.Type); e.Protocol != "" && !protocols[e.Protocol] {
+			got["064: another protocol"] = true
+			continue
+		}
+		got["064: "+kind+" at "+d.Path[1].Name] = true
+	}
+	for _, u := range rt.Spec.Upstreams {
+		up, ok := modelUpstream(b, u.Name)
+		if !ok || rt.Spec.Match.GRPC == nil || session || up.Spec.GRPC == nil || up.Spec.GRPC.Descriptors == nil {
+			continue
+		}
+		got["gRPC: descriptors "+cmp.Or(up.Spec.GRPC.Descriptors.File, "not at hand")] = true
+	}
+	for p := range phase.Count {
+		for _, e := range c.Client[p] {
+			en, _ := reg.Lookup(e.Type)
+			switch {
+			case en.Protocol == "":
+			case e.Scope == phase.ScopeGateway:
+				got["chain: Gateway Policy joins for its protocol"] = true
+			case !protocols[en.Protocol] && !all:
+				got["chain: Route Policy beside a missing Upstream"] = true
+			default:
 			}
 		}
 	}
@@ -643,7 +795,8 @@ func orderLaw(kind string, p phase.Phase) string {
 
 // TestFuzzSeedsCoverLaws checks that the seed corpus alone, which every go
 // test run checks, exercises every finding at every scope it applies to,
-// both removal reasons, every leg order input, both sharing outcomes of a
+// each reason of a protocol finding and the shapes that must raise none,
+// every removal reason, every leg order input, both sharing outcomes of a
 // removal-only client Phase, and the order rule of every
 // Phase on each leg kind it runs on (two or more entries in it: the
 // client Phases onRequestHeaders, onRequestBody, onRoute, onResponse,
@@ -654,7 +807,7 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 	covered := map[string]bool{}
 	for _, seed := range fuzzSeeds(t) {
 		b := genBundle(seed)
-		chains, ds, err := mustNew(t, nil, Options{Body: bodyOracle{}}).Run(t.Context(), b, nil, 1)
+		chains, ds, err := mustNew(t, nil, oracles()).Run(t.Context(), b, nil, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -663,7 +816,7 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 		}
 		pb := genBundle(seed)
 		files := positionAll(pb)
-		pc, pds, err := mustNew(t, nil, Options{Body: bodyOracle{}}).Run(t.Context(), pb, files, 1)
+		pc, pds, err := mustNew(t, nil, oracles()).Run(t.Context(), pb, files, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -686,6 +839,14 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 		"RZ-CFG-018 with the first entry related at Upstream",
 		"attachment: repeated name in Gateway policies", "attachment: repeated name in Route policies",
 		"attachment: repeated name in Upstream policies", "exclusion: repeated name of a locked Gateway Policy",
+		"RZ-CFG-064 at Upstream policies", "RZ-CFG-064 at Route upstreams",
+		"RZ-CFG-005 at Route policies", "RZ-CFG-005 at Route excludePolicies",
+		"064: another protocol", "064: session at policies", "064: session at excludePolicies",
+		"064: gRPC stream at policies", "064: gRPC stream at excludePolicies",
+		"gRPC: descriptors unary.binpb", "gRPC: descriptors stream.binpb", "gRPC: descriptors not at hand",
+		"removed: not served", "removed: not served though locked",
+		"chain: Gateway Policy joins for its protocol", "chain: Route Policy beside a missing Upstream",
+		"leg: subgraph",
 	}
 	for p := range phase.Count {
 		if p.ClientLeg() {
@@ -695,8 +856,8 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 			laws = append(laws, orderLaw("leg", p))
 		}
 	}
-	if len(laws) != 41 {
-		t.Errorf("%d laws, want 41 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 6 client and 4 leg order laws)", len(laws))
+	if len(laws) != 58 {
+		t.Errorf("%d laws, want 58 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 17 of protocols, 6 client and 4 leg order laws)", len(laws))
 	}
 	for _, law := range laws {
 		if !covered[law] {

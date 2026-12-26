@@ -19,10 +19,10 @@ import (
 )
 
 // gateway checks the Gateway rules a Node would otherwise refuse or
-// ignore at activation: listener ports, listener TLS, listener hostnames,
-// trustedProxies, the OTLP endpoint and client TLS, the client pairs of
-// stateStore.tls and stateStore.cache.tls, and the zone maps
-// stateStore.zones and stateStore.cache.zones.
+// ignore at activation: listener ports, listener TLS and HTTP/3, listener
+// hostnames, trustedProxies, the OTLP endpoint and client TLS, the chunk
+// cap, the client pairs of stateStore.tls and stateStore.cache.tls, and the
+// zone maps stateStore.zones and stateStore.cache.zones.
 func (u *unit) gateway() {
 	g, ok := hub.Object[v1alpha1.Gateway](u.r)
 	if !ok || g == nil {
@@ -41,6 +41,9 @@ func (u *unit) gateway() {
 	}
 	if t := g.Spec.Telemetry; t != nil && t.OTLP != nil {
 		u.otlp(t.OTLP)
+	}
+	if l := g.Spec.Limits; l != nil {
+		u.chunkCap(l)
 	}
 	if s := g.Spec.StateStore; s != nil {
 		base := specPath(diag.Field("stateStore"))
@@ -153,9 +156,43 @@ func (u *unit) otlp(o *v1alpha1.OTLP) {
 	}
 }
 
+// minChunkBytes is the least cap on one chunk of a stream: a stream copies
+// through a buffer of this size and reserves as much at admission
+// (docs/architecture/03-data-plane.md "Streaming").
+const minChunkBytes = 32 << 10
+
+// chunkCap checks limits.maxChunkBytes: at least minChunkBytes, and at most
+// the stream share, a quarter of limits.maxBufferedBytes, out of which a
+// chunk is reserved. The Node lowers a default that passes the share, so
+// only a value the Bundle sets is checked.
+func (u *unit) chunkCap(l *v1alpha1.Limits) {
+	if l.MaxChunkBytes == nil {
+		return
+	}
+	limit := gatewaySetting(u.f, int64(*l.MaxChunkBytes), "limits", "maxChunkBytes")
+	if !limit.authored && limit.value == u.v.defaults.maxChunk {
+		return
+	}
+	at := specPath(diag.Field("limits"), diag.Field("maxChunkBytes"))
+	if limit.value < minChunkBytes {
+		u.report(CodeSchema, at, "limits.maxChunkBytes is "+strconv.FormatInt(limit.value, 10)+" bytes, below the least cap of "+
+			strconv.Itoa(minChunkBytes)+" bytes (32Ki)", "", nil)
+	}
+	buffered := setting{value: u.v.defaults.maxBuffered}
+	if l.MaxBufferedBytes != nil {
+		buffered = gatewaySetting(u.f, int64(*l.MaxBufferedBytes), "limits", "maxBufferedBytes")
+	}
+	if share := buffered.value / 4; limit.value > share {
+		u.report(CodeSchema, at, "limits.maxChunkBytes is "+strconv.FormatInt(limit.value, 10)+" bytes, more than the "+
+			strconv.FormatInt(share, 10)+" bytes that streams may hold, 25% of limits.maxBufferedBytes ("+strconv.FormatInt(buffered.value, 10)+")",
+			"lower maxChunkBytes or raise maxBufferedBytes", buffered.related("maxBufferedBytes set in"))
+	}
+}
+
 // listeners checks each listener of g: its own port, not the admin port
 // (admin.port, else its default); tls with at least one certificate on an
-// https listener and no tls on an http one, which ignores it; hostnames in
+// https listener and no tls on an http one, which ignores it; http3 on an
+// https listener only, and http3AdvertisedPort only with it; hostnames in
 // the match.hosts forms.
 func (u *unit) listeners(g *v1alpha1.Gateway) {
 	admin := setting{value: u.v.defaults.adminPort}
@@ -194,6 +231,14 @@ func (u *unit) listeners(g *v1alpha1.Gateway) {
 		case li.Protocol == v1alpha1.ListenerProtocolHTTP && li.TLS != nil:
 			u.report(CodeSchema, lp.Append(diag.Field("tls")),
 				"listener "+quote(li.Name)+" has protocol http, which ignores tls", "remove tls or use protocol https", nil)
+		}
+		switch http3 := li.HTTP3 != nil && *li.HTTP3; {
+		case http3 && li.Protocol != v1alpha1.ListenerProtocolHTTPS:
+			u.report(CodeSchema, lp.Append(diag.Field("http3")),
+				"listener "+quote(li.Name)+" has protocol "+string(li.Protocol)+", and HTTP/3 runs over TLS only", "use protocol https, or remove http3", nil)
+		case !http3 && li.HTTP3AdvertisedPort != nil:
+			u.report(CodeSchema, lp.Append(diag.Field("http3AdvertisedPort")),
+				"listener "+quote(li.Name)+" advertises a port for HTTP/3 without http3: true, which would serve it", "set http3: true, or remove http3AdvertisedPort", nil)
 		}
 		for _, h := range li.Hostnames {
 			u.w.charge(1)

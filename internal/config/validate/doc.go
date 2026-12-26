@@ -15,12 +15,21 @@
 //     it implies; a name another kind holds is a wrong-kind target. A
 //     Route's spec.listeners name listeners of the Gateway, and a quota or
 //     ai.token-budget config.consumerQuota names a quota some Consumer
-//     defines with unit requests or tokens.
+//     defines with unit requests, or tokens or currency.
 //   - RZ-CFG-005, rules the schema cannot state that a Node would
 //     otherwise refuse or ignore at activation: listener ports distinct
 //     and apart from the admin port; an https listener with tls and a
-//     certificate, and no tls on an http listener; listener hostnames and
-//     Route match.hosts in the exact or one leading "*." form;
+//     certificate, and no tls on an http listener; http3 on an https
+//     listener only, and http3AdvertisedPort beside it; a set
+//     limits.maxChunkBytes of at least 32 KiB and within the share of
+//     limits.maxBufferedBytes that streams may hold; listener hostnames and
+//     Route match.hosts in the exact or one leading "*." form; exactly one
+//     answer to a Route's requests, of upstreams, composition, redirect,
+//     graphql.supergraph and an ai.mcp Policy it attaches; one protocol
+//     across upstreams, an ai Upstream as the only entry, and steps to http
+//     and ai Upstreams; match.grpc with grpc or http upstreams only,
+//     match.graphql on no Route of gRPC calls or WebSocket sessions, and
+//     graphql.operation to a supergraph or graphql upstreams;
 //     trustedProxies entries that are CIDRs or addresses; an OTLP
 //     endpoint the Node can dial, with tls only beside an https one;
 //     clientCertificate and clientKey together; stateStore.zones and
@@ -38,8 +47,14 @@
 //     or #, and a prefix only on a Route matching a path prefix; an
 //     Upstream Endpoint source, and Endpoint
 //     addresses and dns discovery as internal/netaddr parses them for the
-//     Upstream layer; a Policy filterClass the registry accepts; a
-//     Consumer quota window of at least 1s in whole seconds.
+//     Upstream layer; the Upstream fields only some protocols use, and an
+//     httpVersion its protocol and tls allow; a Policy filterClass the
+//     registry accepts; a Consumer quota window of at least 1s in whole
+//     seconds and an amount a budget can count (internal/ai/price); the
+//     file of pinned content as a path below the Bundle root.
+//   - RZ-CFG-062, as far as the Bundle's fields show it: graphql.subgraphs
+//     beside a graphql.supergraph, at least one of them, each to a graphql
+//     Upstream.
 //   - RZ-CFG-021: a Plugin image pinned by its full @sha256 digest, and
 //     configSchema markers the host honors: x-ruralz-secret true,
 //     x-ruralz-key declarations that name a JWA algorithm the host offers
@@ -80,9 +95,14 @@
 // Run lists every secretRef use (Result.Secrets, hub.Validated.Secrets)
 // with the kind of value it holds, which selects the Node's check, and its
 // destination, the secret and key fields of plugin Policy configs
-// included: the origin of the tokenUrl for an auth.upstream-oauth2
-// clientSecret, hub.DestinationStateStore for stateStore.url and
-// stateStore.cache.url, hub.DestinationLocal for everything else.
+// included: the origin of the tokenUrl for the clientSecret and the
+// subjectToken of auth.upstream-oauth2 and of an AIProvider's oauth2
+// credentials; the origin of the base URL, authored or the dialect's
+// (internal/ai/provider), for an AIProvider's apiKey and sigv4
+// sessionToken; the Upstreams that attach its Policy for an
+// auth.upstream-sigv4 sessionToken; hub.DestinationStateStore for
+// stateStore.url and stateStore.cache.url; hub.DestinationLocal for
+// everything else.
 //
 // # Output
 //

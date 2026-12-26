@@ -1,0 +1,69 @@
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: graphql}
+spec:
+  protocol: graphql
+  endpoints: [{address: "a.shop.svc:8080"}]
+  graphql: {subscriptions: sse}
+  healthCheck: {active: {path: /healthz}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: graphql-with-others}
+spec:
+  protocol: graphql
+  endpoints: [{address: "a.shop.svc:8080"}]
+  grpc: {descriptors: {file: protos/cart.binpb, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
+  websocket: {compression: true}
+  healthCheck: {active: {service: shop.cart.v1.CartService}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: grpc}
+spec:
+  protocol: grpc
+  endpoints: [{address: "a.shop.svc:9090"}]
+  grpc: {descriptors: {file: protos/cart.binpb, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
+  healthCheck: {active: {path: /, service: shop.cart.v1.CartService}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: grpc-with-path}
+spec:
+  protocol: grpc
+  endpoints: [{address: "a.shop.svc:9090"}]
+  healthCheck: {active: {path: /healthz}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: http}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  grpc: {descriptors: {file: protos/cart.binpb, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
+  graphql: {subscriptions: websocket}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: http-with-others}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  graphql: {subscriptions: sse}
+  websocket: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: websocket}
+spec:
+  protocol: websocket
+  endpoints: [{address: "a.shop.svc:8080"}]
+  websocket: {mode: multiplex, claims: [sub], writeTimeout: 1ms}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: websocket-direct}
+spec:
+  protocol: websocket
+  endpoints: [{address: "a.shop.svc:8080"}]
+  websocket: {claims: [sub], writeTimeout: 0s}

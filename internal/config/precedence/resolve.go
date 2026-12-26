@@ -42,6 +42,8 @@ type selection struct {
 	// slot is the interned id of entry.Slot (state.slotID), set by
 	// selectAll.
 	slot int
+	// fit decides which protocols can run the Policy at the scope.
+	fit fit
 	// res is the Policy resource, for the "declared in" location.
 	res *hub.Resource
 }
@@ -51,6 +53,7 @@ type selection struct {
 type attached struct {
 	entry hub.Entry
 	slot  int
+	fit   fit
 	res   *hub.Resource
 }
 
@@ -84,6 +87,10 @@ func (l *list) mark(name string, i int) {
 // slices.
 type legTemplate struct {
 	phases [phase.Count][]hub.Entry
+	up     *v1alpha1.Upstream
+	// unfit holds the Policies of a grpc Upstream that no streamed call can
+	// run, in list order; none in a Bundle that carries no stream.
+	unfit []attached
 }
 
 // sharedPhase is the content of one client Phase that several Routes
@@ -261,15 +268,22 @@ type state struct {
 	// text once per attachKey, and every later comparison of slots is one
 	// of ids.
 	slotIDs map[string]int
+	// streams is set when some request the Bundle serves may be a stream:
+	// it has a websocket Upstream or a Route with match.grpc. Only then
+	// does selectOne ask which body a Policy reads whole (fit.gates).
+	streams bool
 
 	gateway list
 	// base holds, per client Phase, the Gateway list's entries in
 	// execution order: the Phase of every Route that changes nothing in
 	// it.
 	base [phase.Count]*sharedPhase
-	// gatewayCache indexes the cache entries of gateway.items.
-	gatewayCache []int
-	memo         phaseMemo
+	// gatewayCache indexes the cache entries of gateway.items, and
+	// gatewayOne those whose type reads one protocol, which join only the
+	// Routes that serve it. gatewayFit indexes those checkInherited reads:
+	// the ones that read ai requests, and the ones no stream can run.
+	gatewayCache, gatewayOne, gatewayFit []int
+	memo                                 phaseMemo
 
 	upstreamOrder []string
 	upstreamRes   []*hub.Resource
@@ -311,12 +325,14 @@ func newState(r *Resolver, b *hub.Bundle, files *tree.FileTable, workers int) *s
 			}
 		case v1alpha1.KindUpstream:
 			if u, ok := object[v1alpha1.Upstream](res); ok {
+				s.streams = s.streams || u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket
 				s.upstreamOrder = append(s.upstreamOrder, res.Name)
 				s.upstreamRes, s.upstreamObjs = append(s.upstreamRes, res), append(s.upstreamObjs, u)
 				s.addKeys(w, u.Spec.Policies, phase.ScopeUpstream)
 			}
 		case v1alpha1.KindRoute:
 			if rt, ok := object[v1alpha1.Route](res); ok {
+				s.streams = s.streams || rt.Spec.Match.GRPC != nil
 				s.routes, s.routeObjs = append(s.routes, res), append(s.routeObjs, rt)
 				s.addKeys(w, rt.Spec.Policies, phase.ScopeRoute)
 			}
@@ -434,9 +450,8 @@ func (s *state) selectOne(w *worker, k attachKey, res *hub.Resource) selection {
 		}
 		pluginPhases = pl.Spec.Phases
 	}
-	set, err := s.r.reg.Phases(registry.Attachment{
-		Policy: p, Config: res.Config, Scope: k.scope, PluginPhases: pluginPhases,
-	}, s.r.body)
+	at := registry.Attachment{Policy: p, Config: res.Config, Scope: k.scope, PluginPhases: pluginPhases}
+	set, err := s.r.reg.Phases(at, s.r.body)
 	if err != nil {
 		var se *registry.ScopeError
 		if errors.As(err, &se) {
@@ -444,7 +459,17 @@ func (s *state) selectOne(w *worker, k attachKey, res *hub.Resource) selection {
 		}
 		return selection{err: fmt.Errorf("precedence: Policy %q at %s scope: %w", k.policy, k.scope, err)}
 	}
-	return selection{res: res, entry: hub.Entry{
+	f := fit{protocol: e.Protocol}
+	if s.streams {
+		gates := s.r.reg.GatesResponse
+		if k.scope == phase.ScopeUpstream {
+			gates = s.r.reg.GatesRequest
+		}
+		if f.gates, err = gates(at, set, s.r.refs); err != nil {
+			return selection{err: fmt.Errorf("precedence: Policy %q at %s scope: %w", k.policy, k.scope, err)}
+		}
+	}
+	return selection{res: res, fit: f, entry: hub.Entry{
 		Policy:      p.Metadata.Name,
 		Type:        p.Spec.Type,
 		Class:       e.EffectiveClass(p),
@@ -522,7 +547,7 @@ func (s *state) attachList(w *worker, owner *hub.Resource, scope phase.Scope, re
 		}
 		l.bySlot[sel.slot] = len(l.items)
 		l.mark(ref.Name, len(l.items))
-		l.items = append(l.items, attached{entry: e, slot: sel.slot, res: sel.res})
+		l.items = append(l.items, attached{entry: e, slot: sel.slot, fit: sel.fit, res: sel.res})
 	}
 	return l
 }
@@ -538,11 +563,18 @@ func (s *state) attachGateway() {
 	s.gateway = s.attachList(w, s.gatewayRes, phase.ScopeGateway, s.gatewayObj.Spec.Policies)
 	w.flush()
 	entries := make([]hub.Entry, len(s.gateway.items))
-	for j, it := range s.gateway.items {
+	for j := range s.gateway.items {
 		w.charge(siteGatewayItem, 1)
+		it := &s.gateway.items[j]
 		entries[j] = it.entry
 		if it.entry.Type == v1alpha1.PolicyTypeCache {
 			s.gatewayCache = append(s.gatewayCache, j)
+		}
+		if it.fit.protocol != "" {
+			s.gatewayOne = append(s.gatewayOne, j)
+		}
+		if it.fit.protocol == v1alpha1.UpstreamProtocolAI || (s.streams && clientNeed(it) != "") {
+			s.gatewayFit = append(s.gatewayFit, j)
 		}
 	}
 	var phases [phase.Count][]hub.Entry
@@ -554,18 +586,30 @@ func (s *state) attachGateway() {
 	}
 }
 
-// attachUpstreams checks every Upstream list once and builds its leg.
+// attachUpstreams checks every Upstream list once and builds its leg. The
+// Policies no session can run are findings of a websocket Upstream itself,
+// which serves nothing else, while those no gRPC stream can run are kept
+// for the Routes whose calls are streams.
 func (s *state) attachUpstreams(ctx context.Context) error {
 	legs := make([]legTemplate, len(s.upstreamRes))
 	err := s.pool.forEach(ctx, len(s.upstreamRes), func(w *worker, i int) {
 		w.begin(groupUpstreams, i)
-		l := s.attachList(w, s.upstreamRes[i], phase.ScopeUpstream, s.upstreamObjs[i].Spec.Policies)
+		up := s.upstreamObjs[i]
+		l := s.attachList(w, s.upstreamRes[i], phase.ScopeUpstream, up.Spec.Policies)
+		grpc := s.streams && up.Spec.Protocol == v1alpha1.UpstreamProtocolGRPC
 		entries := make([]hub.Entry, len(l.items))
-		for j, it := range l.items {
+		for j := range l.items {
 			w.charge(siteLegItem, 1)
-			entries[j] = it.entry
+			entries[j] = l.items[j].entry
+			if grpc && legNeed(&l.items[j], true) != "" {
+				legs[i].unfit = append(legs[i].unfit, l.items[j])
+			}
 		}
+		legs[i].up = up
 		fill(w, &legs[i].phases, entries)
+		if up.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket {
+			s.checkSessions(w, s.upstreamRes[i], l.items)
+		}
 	})
 	if err != nil {
 		return err
@@ -580,8 +624,9 @@ func (s *state) attachUpstreams(ctx context.Context) error {
 
 // removal is the per-Route fate of one Gateway list entry.
 type removal struct {
-	reason hub.RemovalReason
-	by     string
+	reason   hub.RemovalReason
+	by       string
+	protocol v1alpha1.UpstreamProtocol
 }
 
 // route computes the chain of the Route res, whose typed view is rt, on
@@ -595,6 +640,8 @@ type removal struct {
 // pays O(Gateway Policies) for that Phase too (see Resolve).
 func (s *state) route(w *worker, res *hub.Resource, rt *v1alpha1.Route) *hub.Chain {
 	c := &hub.Chain{Route: res.Name}
+	var serves served
+	c.Legs, serves = s.legs(w, rt)
 	gw := s.gateway.items
 	// fate holds the removed Gateway entries by index into gw, and removed
 	// those indexes as they were first removed; both stay nil for a Route
@@ -647,6 +694,14 @@ func (s *state) route(w *worker, res *hub.Resource, rt *v1alpha1.Route) *hub.Cha
 		}
 		remove(j, removal{reason: hub.Excluded})
 	}
+	// A Gateway Policy of a type that reads one protocol joins only the
+	// Routes that serve it, so nothing here replaces or needs to exclude it.
+	for _, j := range s.gatewayOne {
+		w.charge(siteOne, 1)
+		if _, gone := fate[j]; !gone && !serves.has(gw[j].fit.protocol) {
+			remove(j, removal{reason: hub.NotServed, protocol: gw[j].fit.protocol})
+		}
+	}
 
 	// Rule 2: Route policies replace same-slot Gateway policies.
 	own := s.attachList(w, res, phase.ScopeRoute, rt.Spec.Policies)
@@ -671,18 +726,19 @@ func (s *state) route(w *worker, res *hub.Resource, rt *v1alpha1.Route) *hub.Cha
 	heapSort(w, siteRemovedSort, removed, func(a, b *int) int { return cmp.Compare(*a, *b) })
 	bypass := s.client(w, c, removed, routeEntries)
 	s.cacheGuardrail(w, res, bypass, fate, routeEntries)
+	s.checkProtocol(w, res, rt, serves, routeEntries, fate, c.Legs)
 
-	c.Legs = s.legs(w, rt)
-	// Removed: replaced before excluded, each in Gateway list order.
+	// Removed: replaced, then excluded, then not served, each in Gateway
+	// list order.
 	if len(removed) > 0 {
 		c.Removed = make([]hub.Removed, 0, len(removed))
 	}
-	for _, reason := range []hub.RemovalReason{hub.Replaced, hub.Excluded} {
+	for _, reason := range []hub.RemovalReason{hub.Replaced, hub.Excluded, hub.NotServed} {
 		for _, j := range removed {
 			w.charge(siteRemovedList, 1)
 			if f := fate[j]; f.reason == reason {
 				g := gw[j].entry
-				c.Removed = append(c.Removed, hub.Removed{Policy: g.Policy, Slot: g.Slot, By: f.by, Reason: f.reason})
+				c.Removed = append(c.Removed, hub.Removed{Policy: g.Policy, Slot: g.Slot, By: f.by, Protocol: f.protocol, Reason: f.reason})
 			}
 		}
 	}
@@ -941,11 +997,15 @@ func (s *state) cacheGuardrail(w *worker, res *hub.Resource, x *hub.Entry, fate 
 }
 
 // bypassedByCache reports whether an onRequestBody entry may not share a
-// chain with a cache Policy.
+// chain with a cache Policy. validation.graphql may: the Response Cache
+// stores only the answer to an operation that passed it
+// (docs/architecture/02-configuration-model.md "Policy").
 func bypassedByCache(e hub.Entry) bool {
 	switch e.Class {
-	case phase.ClassAuthz, phase.ClassValidation:
+	case phase.ClassAuthz:
 		return true
+	case phase.ClassValidation:
+		return e.Type != v1alpha1.PolicyTypeValidationGraphQL
 	case phase.ClassAuth:
 		return e.Type == v1alpha1.PolicyTypePlugin
 	default:
@@ -953,25 +1013,32 @@ func bypassedByCache(e hub.Entry) bool {
 	}
 }
 
-// legs returns the legs of rt in leg order: the Upstreams it names that
+// legs returns the legs of rt in leg order, and the protocols its
+// Upstreams say it serves. The legs are the Upstreams it names that
 // resolve, those of spec.upstreams by name, as stage G's map sorting
 // leaves them, then those of spec.composition.steps in authored order,
-// each Upstream once, with the Phase slices of its legTemplate. A name
-// that resolves to no Upstream (RZ-CFG-009 is stage H's), one longer than
-// maxRefBytes included, is dropped as it is read, so neither the sort nor
-// the memory of a Route's legs grows with such names. Each name read,
-// looked up, compared or made a leg is a unit of w.
-func (s *state) legs(w *worker, rt *v1alpha1.Route) []hub.Leg {
+// then those of spec.graphql.subgraphs in list order, which stage G sorts
+// by subgraph name, each Upstream once, with the Phase slices of its
+// legTemplate. A name that resolves to no Upstream (RZ-CFG-009 is stage
+// H's), one longer than maxRefBytes included, is dropped as it is read, so
+// neither the sort nor the memory of a Route's legs grows with such names.
+// Each name read, looked up, compared or made a leg is a unit of w.
+func (s *state) legs(w *worker, rt *v1alpha1.Route) ([]hub.Leg, served) {
+	var v served
 	var names []string
 	var seen map[string]struct{}
-	add := func(name string) {
+	add := func(name string, direct bool) {
 		if !w.resolvable(siteLongLeg, name) {
+			v.unknown = true
 			return
 		}
 		w.charge(siteLegDedupe, 1)
-		if _, ok := s.upstreams[name]; !ok {
+		t, ok := s.upstreams[name]
+		if !ok {
+			v.unknown = true
 			return
 		}
+		v.add(name, t.up.Spec.Protocol, direct)
 		if _, dup := seen[name]; dup {
 			return
 		}
@@ -983,24 +1050,34 @@ func (s *state) legs(w *worker, rt *v1alpha1.Route) []hub.Leg {
 	}
 	for _, u := range rt.Spec.Upstreams {
 		w.charge(siteLegUpstream, 1)
-		add(u.Name)
+		add(u.Name, true)
 	}
 	heapSort(w, siteLegSort, names, func(a, b *string) int { return cmp.Compare(*a, *b) })
+	v.direct = len(names)
 	if rt.Spec.Composition != nil {
 		for _, st := range rt.Spec.Composition.Steps {
 			w.charge(siteLegStep, 1)
-			add(st.Upstream)
+			add(st.Upstream, false)
 		}
 	}
+	if g := rt.Spec.GraphQL; g != nil && g.Supergraph != nil {
+		for _, sub := range g.Subgraphs {
+			w.charge(siteLegSubgraph, 1)
+			add(sub.Upstream, false)
+		}
+		// Each subgraph's Upstream speaks graphql (RZ-CFG-062), so the
+		// supergraph alone says what the Route serves.
+		v = served{graphql: true}
+	}
 	if len(names) == 0 {
-		return nil
+		return nil, v
 	}
 	legs := make([]hub.Leg, len(names))
 	for i, name := range names {
 		w.charge(siteLeg, 1)
 		legs[i] = hub.Leg{Upstream: name, Phases: s.upstreams[name].phases}
 	}
-	return legs
+	return legs, v
 }
 
 // fill puts every entry of one list (one scope, in position order) into
@@ -1059,10 +1136,11 @@ func fill(w *worker, phases *[phase.Count][]hub.Entry, entries []hub.Entry) {
 	}
 }
 
-// List fields that attach or exclude Policies.
+// List fields that attach or exclude Policies, or name Upstreams.
 const (
-	fieldPolicies = "policies"
-	fieldExclude  = "excludePolicies"
+	fieldPolicies  = "policies"
+	fieldExclude   = "excludePolicies"
+	fieldUpstreams = "upstreams"
 )
 
 // entryPath returns spec.<field>[name=<name>].

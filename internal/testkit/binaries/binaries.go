@@ -11,11 +11,16 @@
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope"): the release flags plus the build tag TestClockTag, which picks
 // the commanded process clock in internal/clock and changes nothing else.
-// They are never released: release tooling refuses every binary built with a
-// tag. No other binary is built with it. Set.TestClock reports which kind of
-// servers a Set holds, read from the binaries' build information for
-// prebuilt ones, so a suite run against a release build in
-// RURALZ_TEST_BIN_DIR skips the cases that need the controllable clock.
+// No other binary is built with it. BuildOptions.Preview builds every
+// binary as a preview build, which serves the whole milestone in progress
+// (docs/engineering/03-testing-and-quality-strategy.md "Preview builds"):
+// the release flags plus the build tag PreviewTag, which sets one constant
+// of internal/milestone. Neither kind is ever released: release tooling
+// refuses every binary built with a tag. Set.TestClock and Set.Preview
+// report which kind of binaries a Set holds, read from the binaries' build
+// information for prebuilt ones, so a suite run against a release build in
+// RURALZ_TEST_BIN_DIR skips the cases that need the controllable clock or an
+// item the release does not serve.
 //
 // Nothing is cached in package state: TestMain builds a Set and passes it
 // down.
@@ -40,6 +45,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // Module is the Ruralz module path.
@@ -70,6 +78,11 @@ const (
 // picks the process clock.
 const TestClockTag = "ruralz_testclock"
 
+// PreviewTag is the build tag of the preview builds, which serve every item
+// of the milestone in progress; it sits only on the pair of
+// internal/milestone files that says which build this is.
+const PreviewTag = "ruralz_preview"
+
 // Set holds absolute paths of the built binaries; a binary not built is "".
 type Set struct {
 	Ruralzd           string
@@ -81,6 +94,30 @@ type Set struct {
 	// process harness's clock commands on file descriptor 3 and exits 2
 	// when started without them.
 	TestClock bool
+	// Preview reports that every binary the Set holds is a preview build.
+	Preview bool
+}
+
+// Serves reports whether the binaries of s, built from this commit, serve i:
+// what its release serves and, in a preview build, every item of the
+// milestone in progress.
+func (s Set) Serves(i milestone.Item) bool {
+	if s.Preview {
+		return milestone.Preview().Serves(i)
+	}
+	return milestone.Released().Serves(i)
+}
+
+// NeedServed skips t, naming its tag, for the first of items that the
+// binaries of s do not serve, so a suite run against a release build in
+// RURALZ_TEST_BIN_DIR covers exactly what that release serves.
+func (s Set) NeedServed(t testing.TB, items ...milestone.Item) {
+	t.Helper()
+	for _, i := range items {
+		if !s.Serves(i) {
+			t.Skipf("the binaries under test do not serve this item: %s", i.Tag())
+		}
+	}
 }
 
 // BuildOptions selects a build.
@@ -93,6 +130,10 @@ type BuildOptions struct {
 	// without it. With RURALZ_TEST_BIN_DIR set, the prebuilt binaries are
 	// used whatever their kind, and Set.TestClock reports it.
 	TestClock bool
+	// Preview builds every command as a preview build, with the build tag
+	// PreviewTag. With RURALZ_TEST_BIN_DIR set, the prebuilt binaries are
+	// used whatever their kind, and Set.Preview reports it.
+	Preview bool
 	// Version is the version the binaries carry, such as that of a second
 	// build which a server under test is upgraded to; default
 	// DefaultVersion. A build with one is always made, as prebuilt binaries
@@ -110,10 +151,10 @@ func LDFlags(version, commit, flavor string) string {
 
 // Build compiles the commands under repoRoot/cmd into dir for the host
 // platform with CGO_ENABLED=0, -trimpath and LDFlags of o.Version,
-// DefaultCommit and DefaultFlavor, and ruralzd and ruralz-control also with
-// the tag TestClockTag when o.TestClock is set. When RURALZ_TEST_BIN_DIR is
-// set, the prebuilt binaries there are returned instead, unless o.Version
-// asks for others.
+// DefaultCommit and DefaultFlavor, ruralzd and ruralz-control also with the
+// tag TestClockTag when o.TestClock is set, and every command with the tag
+// PreviewTag when o.Preview is. When RURALZ_TEST_BIN_DIR is set, the prebuilt
+// binaries there are returned instead, unless o.Version asks for others.
 func Build(ctx context.Context, repoRoot, dir string, o BuildOptions) (Set, error) {
 	cmds := o.Commands
 	if len(cmds) == 0 {
@@ -145,24 +186,27 @@ func Build(ctx context.Context, repoRoot, dir string, o BuildOptions) (Set, erro
 	}
 	// Build tags apply to a whole go build, so the controllable-clock
 	// servers get their own.
-	var tagged, plain []string
+	var clocked, others []string
 	for _, c := range cmds {
 		if o.TestClock && onProcessClock(c) {
-			tagged = append(tagged, c)
+			clocked = append(clocked, c)
 		} else {
-			plain = append(plain, c)
+			others = append(others, c)
 		}
 	}
 	for _, g := range []struct {
-		tags string
+		tags []string
 		cmds []string
-	}{{TestClockTag, tagged}, {"", plain}} {
+	}{{[]string{TestClockTag}, clocked}, {nil, others}} {
 		if len(g.cmds) == 0 {
 			continue
 		}
-		args := slices.Clone(base)
-		if g.tags != "" {
-			args = append(args, "-tags", g.tags)
+		args, tags := slices.Clone(base), g.tags
+		if o.Preview {
+			tags = append(tags, PreviewTag)
+		}
+		if len(tags) > 0 {
+			args = append(args, "-tags", strings.Join(tags, ","))
 		}
 		for _, c := range g.cmds {
 			args = append(args, "./cmd/"+c)
@@ -178,7 +222,7 @@ func Build(ctx context.Context, repoRoot, dir string, o BuildOptions) (Set, erro
 	if err != nil {
 		return Set{}, err
 	}
-	set.TestClock = len(tagged) > 0
+	set.TestClock, set.Preview = len(clocked) > 0, o.Preview
 	return set, nil
 }
 
@@ -189,9 +233,11 @@ func onProcessClock(cmd string) bool { return cmd == Ruralzd || cmd == RuralzCon
 // FromDir returns the binaries named cmds in dir (with ".exe" when the
 // files carry it), failing when one is missing or not a regular file.
 // Set.TestClock reports whether the ruralzd and ruralz-control among them
-// were built with TestClockTag: a directory that mixes both kinds, whose
-// processes no one clock moves, and a file without Go build information,
-// such as a stand-in script, count as builds without it.
+// were built with TestClockTag, and Set.Preview whether all of them were
+// built with PreviewTag: a directory that mixes both kinds, whose processes
+// no one clock moves or which serve different items, and a file without Go
+// build information, such as a stand-in script, count as builds without
+// the tag.
 func FromDir(dir string, cmds ...string) (Set, error) {
 	if len(cmds) == 0 {
 		cmds = []string{Ruralzd, Ruralz}
@@ -208,21 +254,36 @@ func FromDir(dir string, cmds ...string) (Set, error) {
 	if err != nil {
 		return Set{}, err
 	}
-	for _, server := range []string{s.Ruralzd, s.RuralzControl} {
-		if server == "" {
+	servers := []string{s.Ruralzd, s.RuralzControl}
+	s.TestClock = allTagged(TestClockTag, servers)
+	s.Preview = allTagged(PreviewTag, append(servers, s.Ruralz, s.RuralzControlKube))
+	return s, nil
+}
+
+// allTagged reports whether paths names a binary and every one it names was
+// built with tag.
+func allTagged(tag string, paths []string) bool {
+	found := false
+	for _, p := range paths {
+		if p == "" {
 			continue
 		}
-		if s.TestClock, _ = HasTestClock(server); !s.TestClock {
-			break
+		if ok, _ := hasTag(p, tag); !ok {
+			return false
 		}
+		found = true
 	}
-	return s, nil
+	return found
 }
 
 // HasTestClock reports whether the Go binary at path was built with the
 // tag TestClockTag, read from its build information. It fails for a file
 // that is not a Go binary.
-func HasTestClock(path string) (bool, error) {
+func HasTestClock(path string) (bool, error) { return hasTag(path, TestClockTag) }
+
+// hasTag reports whether the Go binary at path was built with tag, read
+// from its build information. It fails for a file that is not a Go binary.
+func hasTag(path, tag string) (bool, error) {
 	info, err := buildinfo.ReadFile(path)
 	if err != nil {
 		return false, fmt.Errorf("binaries: %w", err)
@@ -231,8 +292,8 @@ func HasTestClock(path string) (bool, error) {
 		if s.Key != "-tags" {
 			continue
 		}
-		for tag := range strings.SplitSeq(s.Value, ",") {
-			if tag == TestClockTag {
+		for t := range strings.SplitSeq(s.Value, ",") {
+			if t == tag {
 				return true, nil
 			}
 		}

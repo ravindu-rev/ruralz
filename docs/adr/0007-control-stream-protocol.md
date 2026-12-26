@@ -127,7 +127,7 @@ flowchart TD
 
 - Good, because one digest names the unit from signing to ACK, Last-Known-Good and Drift, with no per-resource versions.
 - Good, because an atomic swap needs no cross-resource ordering, whereas xDS orders CDS, EDS, LDS, then RDS to avoid blackholing traffic.
-- Good, because connect, which the Control Stream brings into both binaries, is also the catalog's library for gRPC ingress, Planned (M3); `ruralz-control` serves 8091 on `net/http`.
+- Good, because connect, which the Control Stream brings into both binaries, is also the catalog's library for gRPC ingress, Planned (M3: gRPC and GraphQL); `ruralz-control` serves 8091 on `net/http`.
 - Bad, because Ruralz owns the specification, both implementations and their tests; no xDS client can consume a Revision.
 - Bad, because pacing is Ruralz code: with 32 concurrent Snapshots and 256 MiB in flight per replica (target) at 20 Snapshots/s (hypothesis), a 10,000-Node Cluster's largest batch takes up to 5 minutes (target).
 - Bad, because liveness relies on HTTP/2 pings and heartbeats, and at about 5,000 streams per replica (hypothesis) 10,000 Nodes need N+1 replicas.
@@ -159,7 +159,7 @@ flowchart TD
 
 ### The same protocol on grpc-go at both ends
 
-- Good, because grpc-go has a native HTTP/2 transport, more activity ([source](https://github.com/grpc/grpc-go)), and `ruralzd` links it for upstream clients from Planned (M3).
+- Good, because grpc-go has a native HTTP/2 transport, more activity ([source](https://github.com/grpc/grpc-go)), and `ruralzd` links it for upstream clients from Planned (M3: gRPC and GraphQL).
 - Bad, because `ruralz-control` would run a second HTTP/2 server on 8091, or `ServeHTTP`, which "does not support some gRPC features available through grpc-go's HTTP/2 server" ([source](https://github.com/grpc/grpc-go/blob/master/server.go)).
 
 ### Node polling

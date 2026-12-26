@@ -29,20 +29,27 @@ func gatewaySchema(admin, limits string) string {
 }
 
 // TestGatewayDefaultsFromSchema: New reads admin.port,
-// limits.maxCompositionSteps and limits.maxResponseBodyBytes defaults from
-// the hub schema, numbers or byte quantities, and refuses a schema that
-// lacks one or gives one that is no integer.
+// limits.maxCompositionSteps, limits.maxResponseBodyBytes,
+// limits.maxBufferedBytes and limits.maxChunkBytes defaults from the hub
+// schema, numbers or byte quantities, and refuses a schema that lacks one or
+// gives one that is no integer.
 func TestGatewayDefaultsFromSchema(t *testing.T) {
 	const (
-		port  = `"port": {"type": "integer", "default": 9000}`
-		steps = `"maxCompositionSteps": {"type": "integer", "default": 4}`
-		body  = `"maxResponseBodyBytes": {"type": "string", "default": "2Mi"}`
+		port     = `"port": {"type": "integer", "default": 9000}`
+		steps    = `"maxCompositionSteps": {"type": "integer", "default": 4}`
+		body     = `"maxResponseBodyBytes": {"type": "string", "default": "2Mi"}`
+		buffered = `"maxBufferedBytes": {"type": "string", "default": "64Mi"}`
+		chunk    = `"maxChunkBytes": {"type": "string", "default": "1Mi"}`
 	)
 	tests := []struct {
 		name, admin, limits, err string
 		want                     schemaDefaults
 	}{
-		{"all present", port, steps + ", " + body, "", schemaDefaults{adminPort: 9000, maxSteps: 4, maxResponse: 2 << 20}},
+		{
+			"all present", port, steps + ", " + body + ", " + buffered + ", " + chunk, "",
+			schemaDefaults{adminPort: 9000, maxSteps: 4, maxResponse: 2 << 20, maxBuffered: 64 << 20, maxChunk: 1 << 20},
+		},
+		{"no chunk cap", port, steps + ", " + body + ", " + buffered, "no Gateway spec member [limits maxChunkBytes]", schemaDefaults{}},
 		{"no admin port", `"other": {"type": "integer"}`, steps + ", " + body, "no Gateway spec member [admin port]", schemaDefaults{}},
 		{"no default", `"port": {"type": "integer"}`, steps + ", " + body, "gives Gateway spec member [admin port] no default", schemaDefaults{}},
 		{"fraction", port, `"maxCompositionSteps": {"type": "number", "default": 1.5}, ` + body, "is not an integer", schemaDefaults{}},

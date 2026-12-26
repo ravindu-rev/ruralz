@@ -106,9 +106,10 @@ func rendered(t testing.TB, srcs []source) ([]*tree.Resource, *tree.FileTable) {
 	for _, s := range srcs {
 		fsys[s.path] = &fstest.MapFile{Data: []byte(s.src)}
 	}
-	envs := diffCorpusEntry(t).Environments
+	e := diffCorpusEntry(t)
+	envs := e.Environments
 	if envs == nil {
-		t.Fatalf("%s has no %s", diffEntry, corpus.EnvironmentsFile)
+		t.Fatalf("%s has no %s", e.Name, corpus.EnvironmentsFile)
 	}
 	res, err := pipe(t).loader.Load(context.Background(), loader.Request{
 		Source:       loader.Source{FS: fsys, Path: "."},
@@ -191,24 +192,25 @@ func texts(ds diag.List) string {
 // (docs/engineering/03-testing-and-quality-strategy.md "Golden tests").
 var goldenCorpus = sync.OnceValues(corpus.Default)
 
-// diffEntry is the corpus entry of the configuration model's diff example
-// ("Diff semantics"): its to/ is the example Bundle, examples/shop-bundle,
-// and its from/ the earlier state the example compares it with.
-const diffEntry = "golden/shop-bundle-diff"
+// diffExample is the configuration model's diff example ("Diff
+// semantics"), whose newest corpus entry the tests read: its to/ is the
+// example Bundle, examples/shop-bundle, and its from/ the earlier state the
+// example compares it with.
+const diffExample = "shop-bundle-diff"
 
 // diffEnv is the Environment the diff example renders both sides for.
 const diffEnv = "prod"
 
-// diffCorpusEntry returns the corpus entry of the diff example.
+// diffCorpusEntry returns the newest corpus entry of the diff example.
 func diffCorpusEntry(t testing.TB) *corpus.Entry {
 	t.Helper()
 	c, err := goldenCorpus()
 	if err != nil {
 		t.Fatalf("load the golden corpus: %v", err)
 	}
-	e, ok := c.Entry(diffEntry)
+	e, ok := c.Newest(diffExample)
 	if !ok {
-		t.Fatalf("the golden corpus has no entry %s", diffEntry)
+		t.Fatalf("the golden corpus has no entry of %s", diffExample)
 	}
 	return e
 }
@@ -217,10 +219,10 @@ func diffCorpusEntry(t testing.TB) *corpus.Entry {
 // level, the level this release renders.
 func diffLevel(t testing.TB) *corpus.Level {
 	t.Helper()
-	n := hubIndex(t).Level()
-	l, ok := diffCorpusEntry(t).Level(n)
+	n, e := hubIndex(t).Level(), diffCorpusEntry(t)
+	l, ok := e.Level(n)
 	if !ok {
-		t.Fatalf("%s has no %s", diffEntry, corpus.LevelDir(n))
+		t.Fatalf("%s has no %s", e.Name, corpus.LevelDir(n))
 	}
 	return l
 }
@@ -231,7 +233,7 @@ func sameAsCorpus(t *testing.T, name string, got []byte) {
 	t.Helper()
 	want, ok := diffLevel(t).File(name)
 	if !ok {
-		t.Fatalf("%s has no output %s", diffEntry, name)
+		t.Fatalf("%s has no output %s", diffCorpusEntry(t).Name, name)
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("%s differs from the golden corpus:\n--- got\n%s\n--- want\n%s", name, got, want)
@@ -244,9 +246,10 @@ func sameAsCorpus(t *testing.T, name string, got []byte) {
 // excludes included, which render renders for prod.
 func shop(t testing.TB, side string) []source {
 	t.Helper()
-	b, ok := diffCorpusEntry(t).Bundle(side)
+	e := diffCorpusEntry(t)
+	b, ok := e.Bundle(side)
 	if !ok {
-		t.Fatalf("%s has no %s/", diffEntry, side)
+		t.Fatalf("%s has no %s/", e.Name, side)
 	}
 	out := make([]source, 0, len(b.Files))
 	for _, f := range b.Files {

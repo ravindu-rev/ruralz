@@ -118,9 +118,10 @@ func TestConvertKeepsSources(t *testing.T) {
 	if s := byPath["overlays/staging/models.yaml"]; !strings.Contains(s, `"$patch": delete`) {
 		t.Errorf("the staging overlay lost its $patch entry:\n%s", s)
 	}
-	bundle, ok := shopCorpusEntry(t).Bundle(corpus.BundleDir)
+	e := shopCorpusEntry(t)
+	bundle, ok := e.Bundle(corpus.BundleDir)
 	if !ok {
-		t.Fatalf("%s has no %s/", shopEntry, corpus.BundleDir)
+		t.Fatalf("%s has no %s/", e.Name, corpus.BundleDir)
 	}
 	for p, comment := range map[string]string{
 		"ruralz.yaml":                  "# HTTP/3 on UDP 8443",

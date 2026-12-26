@@ -56,9 +56,15 @@ type Listener struct {
 	// +ruralz:minimum=1
 	// +ruralz:maximum=65535
 	Port int32 `json:"port"`
-	// HTTP3 adds HTTP/3 on UDP on the same port; https only. Planned (M3); off in FIPS builds.
-	// +ruralz:planned=M3
+	// HTTP3 adds HTTP/3 on UDP on the same port; https only. Planned (M3: HTTP/3); off in FIPS builds.
+	// +ruralz:planned=M3:http3
 	HTTP3 *bool `json:"http3,omitempty"`
+	// HTTP3AdvertisedPort is the UDP port clients reach, which Alt-Svc advertises where a balancer maps another UDP port to the listener's; default port. Only with http3: true. Planned (M3: HTTP/3).
+	// +ruralz:since=2
+	// +ruralz:planned=M3:http3
+	// +ruralz:minimum=1
+	// +ruralz:maximum=65535
+	HTTP3AdvertisedPort *int32 `json:"http3AdvertisedPort,omitempty"`
 	// ProxyProtocol, when true, requires PROXY protocol v2 on this listener.
 	// +ruralz:default=false
 	// +ruralz:impact=security
@@ -189,6 +195,18 @@ type Limits struct {
 	// MaxBufferedBytes is the Node-wide budget for all buffered bodies, decoded values included.
 	// +ruralz:default=512Mi
 	MaxBufferedBytes *ByteSize `json:"maxBufferedBytes,omitempty"`
+	// MaxChunkBytes caps one chunk of a stream: a Server-Sent Event, a WebSocket or gRPC message, a GraphQL event or an LLM chunk. A value set is at least 32Ki and at most 25% of maxBufferedBytes; the default is lowered to that share. Planned (M3: AI gateway).
+	// +ruralz:since=2
+	// +ruralz:planned=M3:ai
+	// +ruralz:default=1Mi
+	MaxChunkBytes *ByteSize `json:"maxChunkBytes,omitempty"`
+	// MaxLongLivedPercent is the share of the Node's in-flight units that WebSocket sessions, gRPC streams, Server-Sent Events responses and GraphQL subscriptions may hold together. Planned (M3: AI gateway).
+	// +ruralz:since=2
+	// +ruralz:planned=M3:ai
+	// +ruralz:default=50
+	// +ruralz:minimum=1
+	// +ruralz:maximum=100
+	MaxLongLivedPercent *int32 `json:"maxLongLivedPercent,omitempty"`
 	// MaxPluginMemoryBytes caps aggregate Plugin memory per Node.
 	// +ruralz:default=2Gi
 	MaxPluginMemoryBytes *ByteSize `json:"maxPluginMemoryBytes,omitempty"`

@@ -38,7 +38,7 @@ These follow from P2, P4, P9 and P10 ([Vision](../vision/01-vision-and-positioni
 | ZG-7 | An apiVersion migration yields the same Revision digest and an empty `ruralz bundle diff` |
 | ZG-8 | Every rollback this document owns takes three steps or fewer, chained paths included |
 
-Not guaranteed: QUIC connections on UDP 8443 surviving steering (OQ-system-overview-18; HTTP/3 Planned (M3)), long-lived connections migrating, or Node-local state such as token buckets surviving a new process, which admits at most one extra ceiling per key (target) ([Stateless data plane](../architecture/11-scalability-and-distributed-state.md#stateless-data-plane)).
+Not guaranteed: QUIC connections on UDP 8443 surviving steering (OQ-system-overview-18; HTTP/3 Planned (M3: HTTP/3)), long-lived connections migrating, or Node-local state such as token buckets surviving a new process, which admits at most one extra ceiling per key (target) ([Stateless data plane](../architecture/11-scalability-and-distributed-state.md#stateless-data-plane)).
 
 ## Configuration hot reload
 
@@ -59,7 +59,7 @@ The Node re-runs the [Configuration model](../architecture/02-configuration-mode
 | 7 | Every resource uses only features this release serves ([RZ-CFG-040](../architecture/02-configuration-model.md#error-codes)) | RZ-CFG-040 | Deterministic |
 | 8 | Plugin artifacts fetched by digest and signed; ABI and exported Phases equal `spec.abi` and `spec.phases`, requested Capabilities a subset of `spec.capabilities`, ABI level at or below the Node's ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | RZ-CFG-028, RZ-CFG-033 | Deterministic for a spec mismatch; transient for a fetch failure or a level above the Node's, not reproducible ([rule 2](../engineering/04-release-versioning-and-compatibility.md#plugin-abi-versioning)) |
 | 8 | The policy artifacts of `authz.opa` and `authz.cedar` fetched by digest and signed, their layers a policy artifact of their engine, compiled within the engine caps and the Revision-wide ceiling ([OPA and Cedar schemas](../architecture/08-security-and-identity.md#opa-and-cedar-schemas)) | RZ-CFG-054, RZ-CFG-053, RZ-CFG-046 | Transient for a registry that does not answer, not reproducible; deterministic otherwise |
-| 8 | Planned (M3): [content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) read from the artifact cache or fetched, a pinned `image` signed, all matching their pins and passing the rules of their fields | RZ-CFG-063, RZ-CFG-027, RZ-CFG-005, RZ-CFG-061, RZ-CFG-062, RZ-CFG-064 | Transient for RZ-CFG-063 while a registry or the relay does not answer, not reproducible; deterministic otherwise |
+| 8 | Planned (M3: gRPC and GraphQL): [content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) read from the artifact cache or fetched, a pinned `image` signed, all matching their pins and passing the rules of their fields | RZ-CFG-063, RZ-CFG-027, RZ-CFG-005, RZ-CFG-061, RZ-CFG-062, RZ-CFG-064 | Transient for RZ-CFG-063 while a registry or the relay does not answer, not reproducible; deterministic otherwise |
 | 9 | Every `secretRef` resolves on this Node, and each resolved State Store URL passes the transport rules | RZ-CFG-026, RZ-CFG-042 | Transient, not reproducible: both depend on values only this Node resolves |
 | 10 | Compile Routers, Filter Chains, CEL and Plugins once per digest | The failing check's code | Deterministic; transient for a Plugin that compiles or configures past its timeout (RZ-CFG-047, RZ-CFG-051) or finds no room beside the compiled code of older snapshots (RZ-CFG-049) |
 | 11 | Bind added or changed listeners; a reused port's CBPF program steers to the new socket before the old one closes | RZ-CFG-039 | Transient |
@@ -241,7 +241,7 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
                       sends one HTTP/2 GOAWAY (NO_ERROR) on each of its connections
                       and closes its idle HTTP/1.1 ones, and each of its busy
                       HTTP/1.1 connections gets Connection: close on its next
-                      response; Planned (M3), the going-away signals to long-lived
+                      response; Planned (M3: AI gateway), the going-away signals to long-lived
                       connections, spread uniformly                                     (target)
 25 s                  Drain deadline, 20 s after stop-accepting: remaining work ends
                       with RZ-RT-016 through the Data plane ending protocol             (target)
@@ -288,7 +288,7 @@ gantt
 
 ### Long-lived WebSocket and SSE connections
 
-Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). These protocols are Planned (M3), the MQTT broker Planned (M4); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
+Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). SSE and AI streams are Planned (M3: AI gateway), gRPC and GraphQL subscriptions Planned (M3: gRPC and GraphQL), WebSocket Planned (M3: WebSocket and SSE) and the MQTT broker Planned (M4); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
 
 | Traffic | At stop-accepting | Within the 10 s jitter window (target) | At the drain deadline |
 |---|---|---|---|
@@ -392,7 +392,7 @@ Rate Limit      L × a key's admitted rate extra; up to requests for a key
 Token Budget    overspend up to L × reserved tokens per second per key           (hypothesis)
 ```
 
-`noeviction` MUST stay set where limit, Quota or Token Budget keys live, persistence SHOULD stay on for windows over one day, and TLS MUST stay on. `ai.semantic-cache`, Planned (M3), needs vector commands; without them it bypasses under its default `open`, else fails with `RZ-STS-005` (pack 7). Every Node of a Cluster MUST resolve the same State Store ([Cells](../architecture/11-scalability-and-distributed-state.md#cells-and-blast-radius)), so a new `stateStore` value follows the new-Cell row. A rotated `stateStore.url` value of a `file`, `kubernetes` or `vault` secret takes effect at once: the Node opens a new client to the URL it names and moves its calls there ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). A value naming another deployment starts on that deployment's empty counters, one extra limit per open window per key (target), and while the Cell's Nodes resolve different deployments each key's limit applies once per deployment, so rotate every Node of the Cell together, as the [State Store rebuild](04-high-availability-and-disaster-recovery.md#state-store-rebuild) runbook does; an `env` value changes only with a Drain and restart.
+`noeviction` MUST stay set where limit, Quota or Token Budget keys live, persistence SHOULD stay on for windows over one day, and TLS MUST stay on. `ai.semantic-cache`, Planned (M3: AI gateway), needs vector commands; without them it bypasses under its default `open`, else fails with `RZ-STS-005` (pack 7). Every Node of a Cluster MUST resolve the same State Store ([Cells](../architecture/11-scalability-and-distributed-state.md#cells-and-blast-radius)), so a new `stateStore` value follows the new-Cell row. A rotated `stateStore.url` value of a `file`, `kubernetes` or `vault` secret takes effect at once: the Node opens a new client to the URL it names and moves its calls there ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). A value naming another deployment starts on that deployment's empty counters, one extra limit per open window per key (target), and while the Cell's Nodes resolve different deployments each key's limit applies once per deployment, so rotate every Node of the Cell together, as the [State Store rebuild](04-high-availability-and-disaster-recovery.md#state-store-rebuild) runbook does; an `env` value changes only with a Drain and restart.
 
 ## apiVersion migrations
 

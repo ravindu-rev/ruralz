@@ -6,12 +6,14 @@ package pipeline
 import (
 	"errors"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/precedence"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -107,5 +109,63 @@ func TestChecksRunAtStageH(t *testing.T) {
 	wantTexts(t, "run", res.Diagnostics, "p.yaml:8:5 error RZ-CFG-037 Policy/h spec.config: checked h")
 	if res.Validated != nil {
 		t.Error("a run with a check's error has a Revision")
+	}
+}
+
+// methodsOf is a precedence.MethodOracle that knows one descriptor file,
+// which proves unary every method of the service named.
+type methodsOf struct{ file, unary string }
+
+// Unary answers for the known file.
+func (m methodsOf) Unary(_ *hub.Bundle, d *v1alpha1.PinnedContent, service, _ string) (unary, known bool) {
+	return service == m.unary, d.File == m.file
+}
+
+// TestStageIOptions covers what a run hands stage I: the CEL compiler, which
+// decides whether a transform.request reads the body of a stream, and
+// Options.GRPCMethods, without which a call to a grpc Upstream that pins
+// descriptors is no finding, since what they prove is not known.
+func TestStageIOptions(t *testing.T) {
+	const cart = `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: cart}
+spec:
+  protocol: grpc
+  endpoints: [{address: "cart.internal:9090"}]
+`
+	pin := "  grpc: {descriptors: {file: cart.binpb, digest: \"sha256:" + strings.Repeat("a", 64) + "\"}}\n"
+	call := func(service, policies string) string {
+		return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: " + service + "}}\n  upstreams: [{name: cart}]\n  policies: [" + policies + "]\n"
+	}
+	transform := func(name, value string) string {
+		return policyDoc(name, "transform.request", "  config:\n    set:\n      - {target: header, name: x-a, valueExpression: '"+value+"'}\n")
+	}
+	p := docs(transform("head", "request.method"), transform("body", "string(request.body.id)"),
+		policyDoc("schema", "validation.json-schema", "  config:\n    schema: {type: object}\n"))
+
+	tests := []struct {
+		name, upstream, route string
+		methods               precedence.MethodOracle
+		want                  int
+	}{
+		{"no descriptors", cart, call("shop.Cart", "{name: schema}"), nil, 1},
+		{"a header value alone", cart, call("shop.Cart", "{name: head}"), nil, 1},
+		{"descriptors nobody read", cart + pin, call("shop.Cart", "{name: schema}"), nil, 0},
+		{"unary by the descriptors", cart + pin, call("shop.Cart", "{name: schema}, {name: body}"), methodsOf{"cart.binpb", "shop.Cart"}, 0},
+		{"a stream by the descriptors", cart + pin, call("shop.Feed", "{name: schema}, {name: body}"), methodsOf{"cart.binpb", "shop.Cart"}, 2},
+		{"unknown to the oracle", cart + pin, call("shop.Feed", "{name: schema}"), methodsOf{"other.binpb", "shop.Cart"}, 0},
+		{"value reads the body, at the Upstream", cart + "  policies: [{name: body}]\n", call("shop.Cart", ""), nil, 1},
+		{"value reads a header, at the Upstream", cart + "  policies: [{name: head}]\n", call("shop.Cart", ""), nil, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := run(t, newPipeline(t, Options{GRPCMethods: tc.methods}), bundle(map[string]string{
+				"ruralz.yaml": gatewayDoc, "u.yaml": tc.upstream, "p.yaml": p, "r.yaml": tc.route,
+			}), Request{})
+			got := withCode(res.Diagnostics, precedence.CodeProtocol)
+			if len(got) != tc.want || len(res.Diagnostics) != tc.want {
+				t.Errorf("diagnostics %q, want %d of %s", texts(res.Diagnostics), tc.want, precedence.CodeProtocol)
+			}
+		})
 	}
 }

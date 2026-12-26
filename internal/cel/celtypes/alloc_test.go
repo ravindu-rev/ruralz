@@ -30,7 +30,7 @@ func celFields() map[reflect.Type]map[string]string {
 		reflect.TypeFor[expr.Vars](): {
 			"Request": "request", "Source": "source", "Route": "route", "Consumer": "consumer",
 			"Auth": "auth", "Response": "response", "Error": "error", "Upstream": "upstream",
-			"Attempt": "attempt", "Steps": "steps", "AI": "ai", "Now": "now", "Duration": "duration",
+			"Attempt": "attempt", "Steps": "steps", "AI": "ai", "Region": "region", "Now": "now", "Duration": "duration",
 		},
 		reflect.TypeFor[expr.Request](): {
 			"Method": "method", "Scheme": "scheme", "Host": "host", "Path": "path",

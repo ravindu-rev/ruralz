@@ -44,7 +44,7 @@ components:
 // FILE, and the one flag --output-dir.
 func TestImportSpec(t *testing.T) {
 	s := ImportSpec(Options{})
-	if s.Name() != "bundle import" || s.Summary != "Routes and Upstreams from OpenAPI 3.x" || s.Planned != "" || s.New == nil {
+	if s.Name() != "bundle import" || s.Summary != "Routes and Upstreams from OpenAPI 3.x" || !s.Planned.IsZero() || s.New == nil {
 		t.Fatalf("spec = %+v", s)
 	}
 	if len(s.Args) != 2 || s.Args[0].Name != "FORMAT" || !slices.Equal(s.Args[0].Values, []string{"openapi"}) ||

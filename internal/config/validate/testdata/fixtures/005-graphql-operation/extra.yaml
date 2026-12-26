@@ -1,0 +1,68 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: get-order, route: orders, method: GET, description: One order., inputSchema: {type: object}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: products}
+spec:
+  protocol: graphql
+  endpoints: [{address: "products.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: to-composition}
+spec:
+  match: {path: {exact: /to-composition}}
+  composition:
+    mode: sequential
+    steps: [{name: order, upstream: orders, path: /orders/latest}]
+  graphql: {operation: {document: "{ products { id } }"}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: to-graphql}
+spec:
+  match: {path: {exact: /to-graphql}}
+  upstreams: [{name: products}]
+  graphql: {operation: {document: "{ products { id } }"}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: to-http}
+spec:
+  match: {path: {exact: /to-http}}
+  upstreams: [{name: orders}, {name: inventory}]
+  graphql: {operation: {document: "{ products { id } }"}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: to-mcp}
+spec:
+  match: {path: {exact: /to-mcp}}
+  policies: [{name: tools}]
+  graphql: {operation: {document: "{ products { id } }"}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: to-redirect}
+spec:
+  match: {path: {exact: /to-redirect}}
+  redirect: {path: /products}
+  graphql: {operation: {document: "{ products { id } }"}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: to-supergraph}
+spec:
+  match: {path: {exact: /to-supergraph}}
+  graphql:
+    supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+    operation: {document: "{ products { id } }"}

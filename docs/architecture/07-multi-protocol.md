@@ -16,14 +16,14 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Ingress | `http` | `grpc` | `graphql` | `websocket` | `kafka` | `nats` | `mqtt` | `ai` |
 |---|---|---|---|---|---|---|---|---|
-| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Planned (M3) | Planned (M3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3) |
-| REST and plain HTTP over HTTP/3 | Planned (M3) | Planned (M3) | Planned (M3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3) |
-| gRPC | Planned (M3) | Planned (M3) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
-| gRPC-Web and Connect | Planned (M3) | Planned (M3) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
-| GraphQL query and mutation | Not planned | Not planned | Planned (M3) | N/A | Not planned | Not planned | Not planned | N/A |
-| GraphQL subscription | N/A | N/A | Planned (M3) | N/A | Not planned | Not planned | Not planned | N/A |
-| WebSocket | N/A | N/A | N/A | Planned (M3) | Not planned | Not planned | Not planned | N/A |
-| Server-Sent Events | Planned (M3) | Not planned | Planned (M3) | N/A | Not planned | Not planned | Not planned | Planned (M3) |
+| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3: AI gateway) |
+| REST and plain HTTP over HTTP/3 | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3: HTTP/3) |
+| gRPC | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
+| gRPC-Web and Connect | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
+| GraphQL query and mutation | Not planned | Not planned | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | N/A |
+| GraphQL subscription | N/A | N/A | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | N/A |
+| WebSocket | N/A | N/A | N/A | Planned (M3: WebSocket and SSE) | Not planned | Not planned | Not planned | N/A |
+| Server-Sent Events | Planned (M3: AI gateway) | Not planned | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | Planned (M3: AI gateway) |
 | MQTT, embedded broker mode | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
 | Topic consumption from Kafka, NATS or MQTT | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
 | Kafka or NATS wire protocol from clients | N/A | N/A | N/A | N/A | Not planned | Not planned | N/A | N/A |
@@ -35,9 +35,9 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Aspect | Design |
 |---|---|
-| Milestone | HTTP/1.1, HTTP/2 and h2c; HTTP/3 Planned (M3) ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) |
+| Milestone | HTTP/1.1, HTTP/2 and h2c; HTTP/3 Planned (M3: HTTP/3) ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) |
 | Use cases | REST APIs, webhooks, browsers, and the carrier for gRPC-Web, Connect, GraphQL and SSE; HTTP/3 for lossy networks |
-| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https`; `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http`, with `httpVersion`, Planned (M3), for h2c and HTTP/3 |
+| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https`; `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http`, with `httpVersion`, Planned (M3: HTTP/3), for h2c and HTTP/3 |
 | Policy applicability | Every registered Policy type at its registered Phases and scopes (pack 10) |
 | Limits | Gateway `limits.maxRequestHeaderBytes`, `maxRequestBodyBytes`, `maxResponseBodyBytes`, `maxBufferedBytes`; Route `timeout` |
 
@@ -47,16 +47,16 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Route after the match | Handler | Planned |
 |---|---|---|
-| `match.grpc` | connect-go generic handler | Planned (M3) |
-| `path` match to a `grpc` Upstream | HTTP/JSON transcoder | Planned (M3) |
-| `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | Planned (M3) |
-| Other requests to a `graphql` Upstream or a supergraph | GraphQL engine, with the client's operation or that of `graphql.operation` | Planned (M3) |
-| `ai` Upstream | AI surface decoder ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) | Planned (M3) |
-| No Upstream, an `ai.mcp` Policy | MCP Server ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | Planned (M3) |
+| `match.grpc` | connect-go generic handler | Planned (M3: gRPC and GraphQL) |
+| `path` match to a `grpc` Upstream | HTTP/JSON transcoder | Planned (M3: gRPC and GraphQL) |
+| `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | Planned (M3: gRPC and GraphQL); to a `websocket` Upstream Planned (M3: WebSocket and SSE) |
+| Other requests to a `graphql` Upstream or a supergraph | GraphQL engine, with the client's operation or that of `graphql.operation` | Planned (M3: gRPC and GraphQL) |
+| `ai` Upstream | AI surface decoder ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) | Planned (M3: AI gateway) |
+| No Upstream, an `ai.mcp` Policy | MCP Server ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | Planned (M3: AI gateway) |
 | `kafka`, `nats` or `mqtt` Upstream | Publisher | Planned (M4) |
-| Anything else | HTTP reverse proxy: a response without `Content-Length` or with `text/event-stream` flushes after every Upstream read, trailers follow the body and a 103 Early Hints is relayed ([Streaming](03-data-plane.md#streaming), [Upstream layer](03-data-plane.md#upstream-layer)) | SSE events as `onChunk` units Planned (M3) |
+| Anything else | HTTP reverse proxy: a response without `Content-Length` or with `text/event-stream` flushes after every Upstream read, trailers follow the body and a 103 Early Hints is relayed ([Streaming](03-data-plane.md#streaming), [Upstream layer](03-data-plane.md#upstream-layer)) | SSE events as `onChunk` units Planned (M3: AI gateway) |
 
-A WebSocket upgrade, `Upgrade: websocket`, on a Route that serves no session, such as one whose Upstream protocol is `http`, is rejected after the match and before `onRequestHeaders` with 400 `RZ-RT-023`, and the response Phases run on it as on any generated response. Any other `Upgrade` token, `h2c` included, is dropped with the other hop-by-hop fields, and the request is served as HTTP/1.1. A plain request to a `websocket` Upstream is rejected at the same point with 426 `RZ-RT-030` and `Upgrade: websocket`, Planned (M3).
+A WebSocket upgrade, `Upgrade: websocket`, on a Route that serves no session, such as one whose Upstream protocol is `http`, is rejected after the match and before `onRequestHeaders` with 400 `RZ-RT-023`, and the response Phases run on it as on any generated response. Any other `Upgrade` token, `h2c` included, is dropped with the other hop-by-hop fields, and the request is served as HTTP/1.1. A plain request to a `websocket` Upstream is rejected at the same point with 426 `RZ-RT-030` and `Upgrade: websocket`, a field an HTTP/2 or HTTP/3 client does not get, Planned (M3: WebSocket and SSE).
 
 ### HTTP intermediary behavior
 
@@ -65,7 +65,7 @@ Toward the client the Node answers as the origin server, and toward the Upstream
 | Case | The Node's answer | Rule |
 |---|---|---|
 | `Expect: 100-continue` | A request Phase that rejects sends its final status without reading the body; otherwise `100 Continue` goes out when the Node first reads the body. The Upstream request carries no `Expect`. On HTTP/1.1, `net/http` answers any other expectation with a plain 417 before any handler, and ignores the `100-continue` of an HTTP/1.0 request ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)); on HTTP/2 another expectation is dropped | RFC 9110 section 10.1.1 |
-| `Upgrade` | On HTTP/1.1, `websocket` on a Route whose Upstream protocol is `http` is 400 `RZ-RT-023`; any other token, `h2c` included, is dropped and the request is served as HTTP/1.1 ([above](#one-listener-dispatch-after-the-match)). On HTTP/2, `Upgrade` is a connection-specific field that makes the request malformed, and `net/http` answers it with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 7.8; RFC 9113 section 8.2.2 |
+| `Upgrade` | On HTTP/1.1, `websocket` on a Route whose Upstream protocol is `http` is 400 `RZ-RT-023`; any other token, `h2c` included, is dropped and the request is served as HTTP/1.1 ([above](#one-listener-dispatch-after-the-match)). An HTTP/1.0 request's `Upgrade` is ignored. On HTTP/2, `Upgrade` is a connection-specific field that makes the request malformed, and `net/http` answers it with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 7.8; RFC 9113 section 8.2.2 |
 | 1xx responses | An Upstream's 103 Early Hints on a Route with `upstreams` is relayed to an HTTP/1.1 or later client before the final response, as [Upstream layer](03-data-plane.md#upstream-layer) states; an HTTP/1.0 client gets no 1xx. `100 Continue` is handled per hop: a client sees only the Node's own (the `Expect` row), never an Upstream's. Other 1xx responses are not forwarded | RFC 9110 section 15.2 |
 | Trailer fields | An Upstream's trailers reach the client as [Upstream layer](03-data-plane.md#upstream-layer) states; a client's request trailers reach the Upstream after the body by the same rule, without hop-by-hop and framing fields. No Phase reads or edits them | RFC 9110 section 6.5; RFC 9112 section 7.1.2; RFC 9113 section 8.1 |
 | `TE` | Hop-by-hop: a `trailers` member reaches the Upstream as exactly `TE: trailers`, and no other member does. An HTTP/2 request whose `TE` holds anything else is malformed, and `net/http` answers it with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 10.1.4; RFC 9113 sections 8.1.1 and 8.2.2 |
@@ -83,7 +83,7 @@ With `http3: true`, `quic-go` `http3` serves the same Routes on UDP 8443, which 
 
 ### Upstream HTTP versions
 
-An `http` or `graphql` Upstream picks the HTTP version of its connections with `httpVersion`, Planned (M3):
+An `http` or `graphql` Upstream picks the HTTP version of its connections with `httpVersion`, Planned (M3: HTTP/3):
 
 | `httpVersion` | Connections | Needs |
 |---|---|---|
@@ -107,7 +107,7 @@ Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscriptio
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3) |
+| Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | Service and mobile RPC; browsers through gRPC-Web or Connect; REST clients through transcoding |
 | Kind mapping | `Route.spec.match.grpc.service`, optional `method`, or `path` and `methods` for transcoding; `Upstream.spec.protocol: grpc` (`http` for reverse transcoding); descriptors in `Upstream.spec.grpc.descriptors` |
 | Policy applicability | Header-Phase types read metadata as headers; body-Phase types and `cache` only on unary calls (below); `cors` only for browser clients |
@@ -239,7 +239,7 @@ sequenceDiagram
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3) |
+| Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | One API over several services (federation); pass-through with limits; subscriptions; REST clients calling GraphQL |
 | Kind mapping | `Route.spec.match` on `path`, plus `match.graphql` for non-upgrade requests; `Upstream.spec.protocol: graphql` per subgraph or service; federation through `Route.spec.graphql.supergraph` and `graphql.subgraphs`; one fixed operation through `graphql.operation` |
 | Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `validation.graphql` sets the operation limits; `cache` only for GET with a persisted-query hash, and on a fixed operation as for HTTP |
@@ -348,7 +348,7 @@ A WebSocket upgrade runs `onRequestHeaders` and `onResponse` as session admissio
 
 ### Depth, complexity and persisted queries
 
-A `validation.graphql` Policy, Planned (M3), sets the limits of one Route, or from the Gateway those of every Route with a `graphql` Upstream or a supergraph. Without the Policy its defaults apply:
+A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits of one Route, or from the Gateway those of every Route with a `graphql` Upstream or a supergraph. Without the Policy its defaults apply:
 
 | Control | Rule | Field and default |
 |---|---|---|
@@ -413,7 +413,7 @@ sequenceDiagram
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3) |
+| Milestone | Planned (M3: WebSocket and SSE) |
 | Use cases | Chat, collaboration, live feeds; many clients sharing one Upstream connection (multiplexer mode) |
 | Kind mapping | A Route matching the HTTP/1.1 upgrade; `Upstream.spec.protocol: websocket`; mode (direct or multiplexer) and session settings in `Upstream.spec.websocket` |
 | Policy applicability | Header-Phase types run once at the upgrade, so `ratelimit` and `quota` admit sessions; `cache` and anything using `onRequestBody` are rejected; data messages run `onChunk` Plugins |
@@ -440,7 +440,7 @@ Under `failureMode: closed` a failing Plugin closes both sides with 1011; under 
 
 ### Multiplexing
 
-The multiplexer mode, Planned (M3), keeps one Upstream connection per Route and Endpoint per Node, wrapping client messages in envelopes with a session identifier. `websocket.mode: multiplex` selects it; `direct`, the default, keeps one Upstream connection per client. The envelope below is fixed by this document, not configurable.
+The multiplexer mode, Planned (M3: WebSocket and SSE), keeps one Upstream connection per Route and Endpoint per Node, wrapping client messages in envelopes with a session identifier. `websocket.mode: multiplex` selects it; `direct`, the default, keeps one Upstream connection per client. The envelope below is fixed by this document, not configurable.
 
 - Dial: the shared connection offers the subprotocol `ruralz.mux.v1`; an Upstream that does not select it fails the dial as a leg failure. Balancing picks the Endpoint per session. The first session on a Route and Endpoint waits for the shared dial before its 101, so it gets direct mode's retries, breakers and 502; later sessions get 101 after their admission Phases. A shared connection closes 60 s (target) after its last session ends.
 - Phases: the shared dial runs `onUpstreamRequest` and `onUpstreamResponseHeaders` once, so Upstream-scoped Policies run only there. Each client runs the upgrade Phases and `onChunk`; its identity reaches the Upstream only in the `open` envelope.
@@ -549,7 +549,7 @@ sequenceDiagram
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3) |
+| Milestone | Planned (M3: AI gateway) |
 | Use cases | Notifications, LLM token streams and GraphQL subscriptions |
 | Kind mapping | An ordinary HTTP Route; `Upstream.spec.protocol: http` answering `text/event-stream`, `ai` for LLM streams or `graphql` for subscriptions |
 | Policy applicability | All request-Phase types; `onChunk` per event; response-body gates buffer (below) |
@@ -734,11 +734,15 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 
 A Policy or Plugin in the effective Filter Chain of a Route, or of its Upstream, that needs a Phase the protocol skips is RZ-CFG-064, except under the [Topic ingress](#topic-ingress) response-Phase rule. A field the protocol has no use for is RZ-CFG-005. Where the answer needs descriptors pinned as an `image`, the online stage gives it. A GraphQL subscription, known only after parsing, skips `cache` and response-body Policies at runtime. A Gateway Policy of a type that reads one protocol, such as `validation.graphql`, joins only the Routes that serve it (pack 8.12), so it breaks no rule below on another Route.
 
+An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three exceptions. For a Gateway Policy the Route inherits it sits at the Route's `excludePolicies`, where the Route would leave the Policy out. For a Policy of a `grpc` Upstream it sits at the Route's `upstreams` entry, since another Route may call the same Upstream with unary methods only. For a Policy of a `websocket` Upstream it is raised once, at the Upstream, whatever Routes reach it.
+
 | Rule | Protocols | Reason | Code |
 |---|---|---|---|
-| No `cache` or `onRequestBody` Policy or Plugin | WebSocket | Messages are chunks; nothing is cacheable | RZ-CFG-064 |
-| Body-Phase Policies and Plugins, and `cache`, need descriptors proving every matched method unary | `match.grpc` Routes | Otherwise every enveloped call is a stream | RZ-CFG-064 |
+| A Route Policy of a type that reads one protocol only on a Route that serves it: `validation.graphql` on one with a supergraph or `graphql` Upstreams, and, Planned (M3: AI gateway), `ai.token-budget`, `ai.semantic-cache` and `ai.guardrail` on one that calls an `ai` Upstream | All Routes | Nothing else carries the operation or the model request the type reads | RZ-CFG-064 |
+| No `cache` or `onRequestBody` Policy or Plugin | Routes to `websocket` Upstreams | Messages are chunks; nothing is cacheable | RZ-CFG-064 |
 | No response-body gate | Routes to `websocket` Upstreams | A gate would buffer an unbounded stream | RZ-CFG-064 |
+| No `onUpstreamResponseBody` Policy or Plugin, and no `transform.request` that needs the body | `policies` of `websocket` Upstreams | As on the Route. A signed `auth.upstream-sigv4` signs the upgrade, whose body is empty | RZ-CFG-064 |
+| Body-Phase Policies and Plugins and `cache`, and on the Upstream a `transform.request` that needs the body and a signed `auth.upstream-sigv4`, need descriptors proving every matched method unary | `match.grpc` Routes to `grpc` Upstreams | Otherwise every enveloped call is a stream | RZ-CFG-064 |
 | No response-body gate | Routes to `kafka`, `nats` and `mqtt` Upstreams | A broker answers with an acknowledgment, which has no body | RZ-CFG-064 |
 | No effective `auth`-slot, `quota`, `cors` or `cache` Policy, an `overridable: false` one included | Topic-ingress `match.topic` Routes | No per-message credential or Consumer (OQ-multi-protocol-18) | RZ-CFG-064 |
 | No Policy or Plugin with response Phases alone | Topic-ingress `match.topic` Routes | No client gets a response | RZ-CFG-064 |
@@ -746,7 +750,9 @@ A Policy or Plugin in the effective Filter Chain of a Route, or of its Upstream,
 | Not both topic ingress and embedded PUBLISH | `match.topic` Routes | The ingress rule removes the Gateway `auth` slot and the embedded-PUBLISH rule requires it | RZ-CFG-005 |
 | `messaging.key` unset | `nats` and `mqtt` Upstreams | Only Kafka has a record key (OQ-multi-protocol-8) | RZ-CFG-005 |
 | No `loadBalancing`, `healthCheck`, `discovery` or `circuitBreaker.maxConnections` | `kafka`, `nats` and `mqtt` Upstreams | Broker clients balance and connect themselves | RZ-CFG-005 |
-| One protocol across `upstreams`; `composition` steps only to `http` and, Planned (M3), `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)) | RZ-CFG-005 |
+| One protocol across `upstreams`; `composition` steps only to `http` and, Planned (M3: AI gateway), `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)) | RZ-CFG-005 |
+| `match.grpc` only with `grpc` or `http` `upstreams` | All Routes | A gRPC call is forwarded or transcoded, and nothing else answers one | RZ-CFG-005 |
+| No `match.graphql` | `match.grpc` Routes, and Routes to a `websocket` Upstream | Neither a gRPC call nor an upgrade carries an operation the match could read, so the Route would match nothing | RZ-CFG-005 |
 | `grpc.descriptors` on the Upstream, with a method the Route can reach | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors | RZ-CFG-061 |
 | A `graphql.supergraph` that parses, and each subgraph it names mapped once to a `graphql` Upstream | Routes with `graphql.supergraph` | Federation plans only against a pinned supergraph | RZ-CFG-062 |
 | One query or mutation within the operation limits | Routes with `graphql.operation` | A fixed document fails at validation, never per request | RZ-CFG-005 |

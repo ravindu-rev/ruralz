@@ -48,7 +48,7 @@ M3 exits per track: AI gateway; gRPC and GraphQL; WebSocket and SSE; HTTP/3. A t
 Shared criteria, for the features of the track that exits:
 
 1. Every Open question blocking them is closed, among the rows whose Blocking column names M3.
-2. 100% of their Feature Catalog rows tagged Planned (M3) are implemented (target), per SM-3.
+2. 100% of the Feature Catalog rows tagged with the track, and for the last track every row still tagged Planned (M3), are implemented (target), per SM-3.
 
 Measured and published at exit, not gating: SM-14 (hypothesis).
 

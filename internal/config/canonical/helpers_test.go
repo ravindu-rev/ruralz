@@ -273,9 +273,9 @@ func dirFiles(t testing.TB, dir string) []bundleFile {
 // (docs/engineering/03-testing-and-quality-strategy.md "Golden tests").
 var goldenCorpus = sync.OnceValues(corpus.Default)
 
-// shopEntry is the corpus entry of the configuration model's example
-// Bundle, examples/shop-bundle.
-const shopEntry = "golden/shop-bundle"
+// shopExample is the configuration model's example Bundle,
+// examples/shop-bundle, whose newest corpus entry the tests read.
+const shopExample = "shop-bundle"
 
 // shopIgnored lists the files of the entry's bundle/ that its .ruralzignore
 // keeps out of every render; its JSON twin, bundle-json/, holds none.
@@ -283,16 +283,16 @@ func shopIgnored() []string {
 	return []string{"routes/orders-history.draft.yaml", "samples/orders-summary.json"}
 }
 
-// shopCorpusEntry returns the corpus entry of the example Bundle.
+// shopCorpusEntry returns the newest corpus entry of the example Bundle.
 func shopCorpusEntry(t testing.TB) *corpus.Entry {
 	t.Helper()
 	c, err := goldenCorpus()
 	if err != nil {
 		t.Fatalf("load the golden corpus: %v", err)
 	}
-	e, ok := c.Entry(shopEntry)
+	e, ok := c.Newest(shopExample)
 	if !ok {
-		t.Fatalf("the golden corpus has no entry %s", shopEntry)
+		t.Fatalf("the golden corpus has no entry of %s", shopExample)
 	}
 	return e
 }
@@ -308,9 +308,10 @@ func shopCorpusEntry(t testing.TB) *corpus.Entry {
 // without --env.
 func shopFiles(t testing.TB, dir string) []bundleFile {
 	t.Helper()
-	b, ok := shopCorpusEntry(t).Bundle(dir)
+	e := shopCorpusEntry(t)
+	b, ok := e.Bundle(dir)
 	if !ok {
-		t.Fatalf("%s has no %s/", shopEntry, dir)
+		t.Fatalf("%s has no %s/", e.Name, dir)
 	}
 	ignored := shopIgnored()
 	if dir != corpus.BundleDir {
@@ -318,7 +319,7 @@ func shopFiles(t testing.TB, dir string) []bundleFile {
 	}
 	for _, name := range ignored {
 		if _, ok := b.File(name); !ok {
-			t.Fatalf("%s/%s has no file %s to leave out", shopEntry, dir, name)
+			t.Fatalf("%s/%s has no file %s to leave out", e.Name, dir, name)
 		}
 	}
 	var out []bundleFile
@@ -335,10 +336,10 @@ func shopFiles(t testing.TB, dir string) []bundleFile {
 // level, the one level the encoder renders at.
 func shopLevel(t testing.TB) *corpus.Level {
 	t.Helper()
-	n := hubIndex(t).Level()
-	l, ok := shopCorpusEntry(t).Level(n)
+	n, e := hubIndex(t).Level(), shopCorpusEntry(t)
+	l, ok := e.Level(n)
 	if !ok {
-		t.Fatalf("%s has no %s", shopEntry, corpus.LevelDir(n))
+		t.Fatalf("%s has no %s", e.Name, corpus.LevelDir(n))
 	}
 	return l
 }

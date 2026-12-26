@@ -12,24 +12,31 @@ import (
 )
 
 // gatewayDefaults reads, from the hub schema, the defaults of the Gateway
-// fields stage H compares against: admin.port, limits.maxCompositionSteps
-// and limits.maxResponseBodyBytes. The schema is their only source, so a
-// changed default needs no code change here.
+// fields stage H compares against: admin.port and, of limits,
+// maxCompositionSteps, maxResponseBodyBytes, maxBufferedBytes and
+// maxChunkBytes. The schema is their only source, so a changed default needs
+// no code change here.
 func gatewayDefaults(idx *schemaidx.Index) (schemaDefaults, error) {
 	var d schemaDefaults
 	spec, ok := idx.Spec(string(v1alpha1.KindGateway))
 	if !ok {
 		return d, fmt.Errorf("the hub schema has no %s", v1alpha1.KindGateway)
 	}
-	var err error
-	if d.adminPort, err = defaultInt(spec, "admin", "port"); err != nil {
-		return d, err
-	}
-	if d.maxSteps, err = defaultInt(spec, "limits", "maxCompositionSteps"); err != nil {
-		return d, err
-	}
-	if d.maxResponse, err = defaultInt(spec, "limits", "maxResponseBodyBytes"); err != nil {
-		return d, err
+	for _, f := range []struct {
+		to   *int64
+		path []string
+	}{
+		{&d.adminPort, []string{"admin", "port"}},
+		{&d.maxSteps, []string{"limits", "maxCompositionSteps"}},
+		{&d.maxResponse, []string{"limits", "maxResponseBodyBytes"}},
+		{&d.maxBuffered, []string{"limits", "maxBufferedBytes"}},
+		{&d.maxChunk, []string{"limits", "maxChunkBytes"}},
+	} {
+		v, err := defaultInt(spec, f.path...)
+		if err != nil {
+			return schemaDefaults{}, err
+		}
+		*f.to = v
 	}
 	return d, nil
 }

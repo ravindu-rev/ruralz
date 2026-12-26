@@ -1,0 +1,22 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 28,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "cart"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "cache"
+      }
+    ],
+    "message": "Policy \"cache\" (cache) needs a response to cache, which a gRPC stream never has: Upstream \"cart\" has no grpc.descriptors that prove every matched method unary",
+    "hint": "set spec.grpc.descriptors on Upstream \"cart\""
+  }
+]

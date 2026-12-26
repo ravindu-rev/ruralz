@@ -76,8 +76,21 @@ spec:
                       minimum: 0
                       pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
                       x-kubernetes-int-or-string: true
+                    maxChunkBytes:
+                      anyOf:
+                        - type: integer
+                        - type: string
+                      description: "MaxChunkBytes caps one chunk of a stream: a Server-Sent Event, a WebSocket or gRPC message, a GraphQL event or an LLM chunk. A value set is at least 32Ki and at most 25% of maxBufferedBytes; the default is lowered to that share. Planned (M3: AI gateway). Default: 1048576."
+                      minimum: 0
+                      pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
+                      x-kubernetes-int-or-string: true
                     maxCompositionSteps:
                       description: "MaxCompositionSteps caps composition.steps per Route. Default: 16."
+                      minimum: 1
+                      type: integer
+                    maxLongLivedPercent:
+                      description: "MaxLongLivedPercent is the share of the Node's in-flight units that WebSocket sessions, gRPC streams, Server-Sent Events responses and GraphQL subscriptions may hold together. Planned (M3: AI gateway). Default: 50."
+                      maximum: 100
                       minimum: 1
                       type: integer
                     maxPluginMemoryBytes:
@@ -125,8 +138,13 @@ spec:
                         type: array
                         x-kubernetes-list-type: set
                       http3:
-                        description: "HTTP3 adds HTTP/3 on UDP on the same port; https only. Planned (M3); off in FIPS builds."
+                        description: "HTTP3 adds HTTP/3 on UDP on the same port; https only. Planned (M3: HTTP/3); off in FIPS builds."
                         type: boolean
+                      http3AdvertisedPort:
+                        description: "HTTP3AdvertisedPort is the UDP port clients reach, which Alt-Svc advertises where a balancer maps another UDP port to the listener's; default port. Only with http3: true. Planned (M3: HTTP/3)."
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
                       name:
                         description: "Name identifies the listener; Routes select listeners by name."
                         type: string
@@ -868,7 +886,7 @@ spec:
               description: "UpstreamSpec is the spec of an Upstream. Endpoints are required unless discovery is set or protocol is ai."
               properties:
                 ai:
-                  description: "AI applies to protocol ai only; its models replace endpoints. Planned (M3)."
+                  description: "AI applies to protocol ai only; its models replace endpoints. Planned (M3: AI gateway)."
                   properties:
                     models:
                       description: "Models are the AIModels this Upstream serves."
@@ -963,6 +981,40 @@ spec:
                   x-kubernetes-list-map-keys:
                     - address
                   x-kubernetes-list-type: map
+                graphql:
+                  description: "GraphQL says how a graphql Upstream serves subscriptions. Planned (M3: gRPC and GraphQL)."
+                  properties:
+                    subscriptions:
+                      description: "Subscriptions is the transport on which the service serves subscriptions: websocket or sse. Default: \"websocket\"."
+                      enum:
+                        - websocket
+                        - sse
+                      type: string
+                  type: object
+                grpc:
+                  description: "GRPC holds the protobuf descriptors of a grpc Upstream, or of an http one that gRPC clients call. Planned (M3: gRPC and GraphQL)."
+                  properties:
+                    descriptors:
+                      description: "Descriptors is a binary protobuf FileDescriptorSet, pinned by digest: it tells the Node which methods are unary and carries the google.api.http annotations of transcoding. A Route that transcodes to an Upstream without usable descriptors is RZ-CFG-061."
+                      properties:
+                        digest:
+                          description: "Digest is the SHA-256 digest of the file's bytes, sha256: and 64 hexadecimal digits; with file only, and required there."
+                          pattern: "^sha256:[0-9a-f]{64}$"
+                          type: string
+                        file:
+                          description: "File is a path relative to the Bundle root, with / separators and no empty, . or .. segment (RZ-CFG-005); it needs digest. The file is never read as configuration, so one that ends in .json, .yaml or .yml needs a .ruralzignore entry."
+                          type: string
+                        image:
+                          description: "Image is an OCI artifact of one layer holding the content, pinned by digest, as in registry.example/graphs/shop:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy."
+                          pattern: "^[^\\s@]+/[^\\s@]+@sha256:[0-9a-f]{64}$"
+                          type: string
+                      type: object
+                      x-kubernetes-validations:
+                        - message: "exactly one of file, image is required"
+                          rule: "has(self.file) != has(self.image)"
+                        - message: "exactly one of digest, image is required"
+                          rule: "has(self.digest) != has(self.image)"
+                  type: object
                 healthCheck:
                   description: "HealthCheck configures active and passive health checks; passive ejection runs even without it."
                   properties:
@@ -979,6 +1031,9 @@ spec:
                           type: string
                         path:
                           description: "Path is the probe path. Default: \"/\"."
+                          type: string
+                        service:
+                          description: "Service is the service a grpc.health.v1 check of a grpc Upstream names; default the whole server. Planned (M3: gRPC and GraphQL)."
                           type: string
                         timeout:
                           description: "Timeout is the probe deadline. Default: \"2s\"."
@@ -1010,6 +1065,13 @@ spec:
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                       type: string
                   type: object
+                httpVersion:
+                  description: "HTTPVersion is the HTTP version of the connections to an http or graphql Upstream: auto, h2c or http3. Planned (M3: HTTP/3). Default: \"auto\"."
+                  enum:
+                    - auto
+                    - h2c
+                    - http3
+                  type: string
                 loadBalancing:
                   description: "LoadBalancing selects an Endpoint per attempt."
                   properties:
@@ -1195,6 +1257,29 @@ spec:
                       type: string
                     sni:
                       description: "SNI is the server name sent in the TLS handshake and verified in the server certificate."
+                      type: string
+                  type: object
+                websocket:
+                  description: "WebSocket configures the sessions of a websocket Upstream. Planned (M3: WebSocket and SSE)."
+                  properties:
+                    claims:
+                      description: "Claims are the auth claims copied into the envelope that opens a session; multiplex only."
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    compression:
+                      description: "Compression negotiates permessage-deflate on both hops. Default: false."
+                      type: boolean
+                    mode:
+                      description: "Mode is direct or multiplex. Default: \"direct\"."
+                      enum:
+                        - direct
+                        - multiplex
+                      type: string
+                    writeTimeout:
+                      description: "WriteTimeout bounds one blocked message write; it is not zero. Default: \"30s\"."
+                      pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                       type: string
                   type: object
               required:
@@ -1844,25 +1929,34 @@ spec:
                 quotas:
                   description: "Quotas are named quotas used by quota and ai.token-budget Policies."
                   items:
-                    description: "Quota is one named Consumer quota, counted per fixed window or per UTC calendar month: exactly one of window or calendar."
+                    description: "Quota is one named Consumer quota, counted per fixed window or per UTC calendar month: exactly one of window or calendar. Units requests and tokens take limit, and unit currency takes currency and amount in its place."
                     properties:
+                      amount:
+                        description: "Amount is the cost allowed per window, a decimal string above zero with at most six decimals; with unit currency only, and required there."
+                        pattern: "^[0-9]+(\\.[0-9]+)?$"
+                        type: string
                       calendar:
                         description: "Calendar counts the quota per UTC calendar month instead of a window; a month starts at 00:00 UTC on its first day."
                         enum:
                           - month
                         type: string
+                      currency:
+                        description: "Currency is the ISO 4217 code of amount; with unit currency only, and required there."
+                        pattern: "^[A-Z]{3}$"
+                        type: string
                       limit:
-                        description: "Limit is the amount allowed per window."
+                        description: "Limit is the number of requests or tokens allowed per window; required with those units, and not allowed with unit currency."
                         minimum: 0
                         type: integer
                       name:
                         description: "Name identifies the quota."
                         type: string
                       unit:
-                        description: "Unit is requests or tokens."
+                        description: "Unit is requests, tokens or currency."
                         enum:
                           - requests
                           - tokens
+                          - currency
                         type: string
                       window:
                         description: "Window is the window length, at least 1s in whole seconds; windows are fixed and epoch-aligned in UTC, so 24h resets at midnight."
@@ -1871,11 +1965,22 @@ spec:
                     required:
                       - name
                       - unit
-                      - limit
                     type: object
                     x-kubernetes-validations:
                       - message: "exactly one of window, calendar is required"
                         rule: "has(self.window) != has(self.calendar)"
+                      - message: "limit is required when unit is requests"
+                        rule: "!(has(self.unit) && self.unit == 'requests') || has(self.limit)"
+                      - message: "limit is required when unit is tokens"
+                        rule: "!(has(self.unit) && self.unit == 'tokens') || has(self.limit)"
+                      - message: "currency is required when unit is currency"
+                        rule: "!(has(self.unit) && self.unit == 'currency') || has(self.currency)"
+                      - message: "amount is required when unit is currency"
+                        rule: "!(has(self.unit) && self.unit == 'currency') || has(self.amount)"
+                      - message: "at most one of limit, currency is allowed"
+                        rule: "!(has(self.limit) && has(self.currency))"
+                      - message: "at most one of limit, amount is allowed"
+                        rule: "!(has(self.limit) && has(self.amount))"
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -2002,10 +2107,16 @@ spec:
                   type: string
               type: object
             spec:
-              description: "AIProviderSpec is the spec of an AIProvider. Planned (M3)."
+              description: "AIProviderSpec is the spec of an AIProvider. Planned (M3: AI gateway)."
               properties:
+                allowedBetas:
+                  description: "AllowedBetas are the values a client may send in the provider's beta header, anthropic-beta or OpenAI-Beta, behind ai.surface native; the Node removes any other. Dialects anthropic and openai only."
+                  items:
+                    type: string
+                  type: array
+                  x-kubernetes-list-type: set
                 baseUrl:
-                  description: "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent."
+                  description: "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be https (RZ-CFG-058)."
                   type: string
                 credentials:
                   description: "Credentials authenticate to the provider; required except for ollama."
@@ -2043,7 +2154,262 @@ spec:
                       required:
                         - secretRef
                       type: object
+                    oauth2:
+                      description: "OAuth2 sends an access token as Authorization: Bearer, obtained under the config fields and rules of auth.upstream-oauth2; every dialect but bedrock."
+                      properties:
+                        audience:
+                          description: "Audience requests an ID token for this audience instead of an access token for scopes; jwt-bearer, metadata-server, and token-exchange with serviceAccount."
+                          type: string
+                        clientId:
+                          description: "ClientID is the OAuth2 client identifier; client-credentials only, and required there."
+                          type: string
+                        clientSecret:
+                          description: "ClientSecret is the OAuth2 client secret; client-credentials only, and required there."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        grantType:
+                          description: "GrantType is how the token is obtained: client-credentials, jwt-bearer, metadata-server or token-exchange. Default: \"client-credentials\"."
+                          enum:
+                            - client-credentials
+                            - jwt-bearer
+                            - metadata-server
+                            - token-exchange
+                          type: string
+                        scopes:
+                          description: "Scopes are the requested scopes of an access token; not with audience."
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        serviceAccount:
+                          description: "ServiceAccount is the email of the service account token-exchange impersonates for its access token, or for an ID token; token-exchange only."
+                          type: string
+                        serviceAccountKey:
+                          description: "ServiceAccountKey is a service-account JSON key, which signs the jwt-bearer assertion and never leaves the Node; jwt-bearer only, and required there."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        subjectToken:
+                          description: "SubjectToken is the token token-exchange exchanges, such as a projected Kubernetes service account token, sent only to the origin of tokenUrl; token-exchange only, and required there."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        subjectTokenType:
+                          description: "SubjectTokenType is the RFC 8693 type of subjectToken; token-exchange only. Default: \"urn:ietf:params:oauth:token-type:jwt\"."
+                          type: string
+                        timeout:
+                          description: "Timeout bounds a token fetch. Default: \"2s\"."
+                          pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                          type: string
+                        tokenUrl:
+                          description: "TokenURL is the token endpoint and the only destination of clientSecret and subjectToken; it MUST be https (RZ-CFG-037). Required by every grantType but metadata-server, which takes none."
+                          type: string
+                        workloadIdentityProvider:
+                          description: "WorkloadIdentityProvider is the full resource name of the workload identity provider, sent as the exchange's audience; token-exchange only, and required there."
+                          type: string
+                      type: object
+                      x-kubernetes-validations:
+                        - message: "tokenUrl is required when grantType is jwt-bearer"
+                          rule: "!(has(self.grantType) && self.grantType == 'jwt-bearer') || has(self.tokenUrl)"
+                        - message: "serviceAccountKey is required when grantType is jwt-bearer"
+                          rule: "!(has(self.grantType) && self.grantType == 'jwt-bearer') || has(self.serviceAccountKey)"
+                        - message: "tokenUrl is required when grantType is token-exchange"
+                          rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.tokenUrl)"
+                        - message: "subjectToken is required when grantType is token-exchange"
+                          rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.subjectToken)"
+                        - message: "workloadIdentityProvider is required when grantType is token-exchange"
+                          rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.workloadIdentityProvider)"
+                    sigv4:
+                      description: "SigV4 signs each attempt, its body included, with AWS Signature Version 4 for the service bedrock; dialect bedrock only."
+                      properties:
+                        accessKeyId:
+                          description: "AccessKeyID is the access key ID of static keys; with static only, and required there."
+                          minLength: 1
+                          type: string
+                        region:
+                          description: "Region is the AWS Region the Node signs for."
+                          type: string
+                        roleArn:
+                          description: "RoleARN is the role web-identity assumes at AWS STS; with web-identity only, and required there."
+                          minLength: 1
+                          type: string
+                        secretAccessKey:
+                          description: "SecretAccessKey is the secret access key of static keys, which never leaves the Node; with static only, and required there."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        sessionToken:
+                          description: "SessionToken is the session token of temporary static keys, sent only to the provider; optional, with static only."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        source:
+                          description: "Source is the source of the credentials the Node signs with: static keys, web-identity at AWS STS or the instance's credentials from IMDSv2, which works only where RURALZ_FETCH_ALLOW holds its link-local address."
+                          enum:
+                            - static
+                            - web-identity
+                            - instance-metadata
+                          type: string
+                        webIdentityTokenFile:
+                          description: "WebIdentityTokenFile is the projected token web-identity reads before each exchange; absent, the EKS path /var/run/secrets/eks.amazonaws.com/serviceaccount/token. With web-identity only."
+                          minLength: 1
+                          type: string
+                      required:
+                        - region
+                        - source
+                      type: object
+                      x-kubernetes-validations:
+                        - message: "accessKeyId is required when source is static"
+                          rule: "!(has(self.source) && self.source == 'static') || has(self.accessKeyId)"
+                        - message: "secretAccessKey is required when source is static"
+                          rule: "!(has(self.source) && self.source == 'static') || has(self.secretAccessKey)"
+                        - message: "roleArn is required when source is web-identity"
+                          rule: "!(has(self.source) && self.source == 'web-identity') || has(self.roleArn)"
                   type: object
+                  x-kubernetes-validations:
+                    - message: "exactly one of apiKey, sigv4, oauth2 is required"
+                      rule: "(has(self.apiKey) ? 1 : 0) + (has(self.sigv4) ? 1 : 0) + (has(self.oauth2) ? 1 : 0) == 1"
                 dialect:
                   description: "Dialect is the provider's wire dialect."
                   enum:
@@ -2066,14 +2432,54 @@ spec:
                       items:
                         description: "ModelPrice is the price of one provider model, per million tokens."
                         properties:
+                          cacheWriteInputPerMillionTokens:
+                            description: "CacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's default lifetime."
+                            pattern: "^[0-9]+(\\.[0-9]+)?$"
+                            type: string
                           cachedInputPerMillionTokens:
                             description: "CachedInputPerMillionTokens is the cached input token price."
+                            pattern: "^[0-9]+(\\.[0-9]+)?$"
+                            type: string
+                          extendedCacheWriteInputPerMillionTokens:
+                            description: "ExtendedCacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's longer lifetime."
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
                           inputPerMillionTokens:
                             description: "InputPerMillionTokens is the input token price."
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
+                          longPrompt:
+                            description: "LongPrompt holds the prices of a whole attempt once its input passes aboveTokens."
+                            properties:
+                              aboveTokens:
+                                description: "AboveTokens is the input length past which these prices apply."
+                                minimum: 1
+                                type: integer
+                              cacheWriteInputPerMillionTokens:
+                                description: "CacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's default lifetime."
+                                pattern: "^[0-9]+(\\.[0-9]+)?$"
+                                type: string
+                              cachedInputPerMillionTokens:
+                                description: "CachedInputPerMillionTokens is the cached input token price."
+                                pattern: "^[0-9]+(\\.[0-9]+)?$"
+                                type: string
+                              extendedCacheWriteInputPerMillionTokens:
+                                description: "ExtendedCacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's longer lifetime."
+                                pattern: "^[0-9]+(\\.[0-9]+)?$"
+                                type: string
+                              inputPerMillionTokens:
+                                description: "InputPerMillionTokens is the input token price."
+                                pattern: "^[0-9]+(\\.[0-9]+)?$"
+                                type: string
+                              outputPerMillionTokens:
+                                description: "OutputPerMillionTokens is the output token price."
+                                pattern: "^[0-9]+(\\.[0-9]+)?$"
+                                type: string
+                            required:
+                              - aboveTokens
+                              - inputPerMillionTokens
+                              - outputPerMillionTokens
+                            type: object
                           model:
                             description: "Model is the provider model identifier."
                             type: string
@@ -2088,6 +2494,29 @@ spec:
                       x-kubernetes-list-map-keys:
                         - model
                       x-kubernetes-list-type: map
+                    serverTools:
+                      description: "ServerTools are the prices of the tools the provider runs itself."
+                      items:
+                        description: "ServerToolPrice is the price of the calls of one server tool. A tool whose calls the dialect's usage never reports is RZ-CFG-005."
+                        properties:
+                          perThousandCalls:
+                            description: "PerThousandCalls is the price of a thousand calls."
+                            pattern: "^[0-9]+(\\.[0-9]+)?$"
+                            type: string
+                          tool:
+                            description: "Tool is web_search or web_fetch."
+                            enum:
+                              - web_search
+                              - web_fetch
+                            type: string
+                        required:
+                          - tool
+                          - perThousandCalls
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                        - tool
+                      x-kubernetes-list-type: map
                     version:
                       description: "Version names the price table."
                       type: string
@@ -2096,11 +2525,52 @@ spec:
                     - version
                   type: object
                 region:
-                  description: "Region is used for data residency routing."
+                  description: "Region is where the provider processes data, which data residency routing compares with AIModel allowedRegions."
                   type: string
+                tokenEstimate:
+                  description: "TokenEstimate scales the Node's local token estimates to the provider's tokenizer; it never changes a charge."
+                  properties:
+                    models:
+                      description: "Models are the ratios of single models, each of which wins over ratio."
+                      items:
+                        description: "ModelTokenEstimate is the token estimate ratio of one provider model."
+                        properties:
+                          model:
+                            description: "Model is the provider model identifier."
+                            type: string
+                          ratio:
+                            description: "Ratio multiplies the local estimate for the model; a decimal string above zero."
+                            pattern: "^[0-9]+(\\.[0-9]+)?$"
+                            type: string
+                        required:
+                          - model
+                          - ratio
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                        - model
+                      x-kubernetes-list-type: map
+                    ratio:
+                      description: "Ratio multiplies every local estimate for the provider; a decimal string above zero. Default: \"1.0\"."
+                      pattern: "^[0-9]+(\\.[0-9]+)?$"
+                      type: string
+                  type: object
               required:
                 - dialect
               type: object
+              x-kubernetes-validations:
+                - message: "baseUrl is required when dialect is ollama"
+                  rule: "!(has(self.dialect) && self.dialect == 'ollama') || has(self.baseUrl)"
+                - message: "credentials is required when dialect is openai"
+                  rule: "!(has(self.dialect) && self.dialect == 'openai') || has(self.credentials)"
+                - message: "credentials is required when dialect is anthropic"
+                  rule: "!(has(self.dialect) && self.dialect == 'anthropic') || has(self.credentials)"
+                - message: "credentials is required when dialect is gemini"
+                  rule: "!(has(self.dialect) && self.dialect == 'gemini') || has(self.credentials)"
+                - message: "credentials is required when dialect is bedrock"
+                  rule: "!(has(self.dialect) && self.dialect == 'bedrock') || has(self.credentials)"
+                - message: "credentials is required when dialect is mistral"
+                  rule: "!(has(self.dialect) && self.dialect == 'mistral') || has(self.credentials)"
             status:
               description: "What Ruralz Control made of the object. Only Ruralz Control writes it."
               properties:
@@ -2211,8 +2681,18 @@ spec:
                   type: string
               type: object
             spec:
-              description: "AIModelSpec is the spec of an AIModel. Planned (M3)."
+              description: "AIModelSpec is the spec of an AIModel. Planned (M3: AI gateway)."
               properties:
+                allowedRegions:
+                  description: "AllowedRegions are the Regions that may process the model's data, each 1 to 63 characters from [a-z0-9-]: the region of every candidate, embedding and moderation provider (RZ-CFG-059), and the Node's RURALZ_REGION (RZ-AI-015); without it no Region is checked."
+                  items:
+                    description: "RegionName is the name an operator gives a Region, compared byte for byte."
+                    maxLength: 63
+                    minLength: 1
+                    pattern: "^[a-z0-9-]+$"
+                    type: string
+                  type: array
+                  x-kubernetes-list-type: set
                 cache:
                   description: "Cache configures the Prompt Cache and Semantic Cache parameters."
                   properties:
@@ -2220,7 +2700,7 @@ spec:
                       description: "Prompt configures the provider-side Prompt Cache."
                       properties:
                         mode:
-                          description: "Mode is passthrough or disabled."
+                          description: "Mode is passthrough or disabled. Default: \"passthrough\"."
                           enum:
                             - passthrough
                             - disabled
@@ -2272,15 +2752,25 @@ spec:
                   x-kubernetes-list-map-keys:
                     - name
                   x-kubernetes-list-type: map
+                captureContent:
+                  description: "CaptureContent records prompts and completions on spans, as ai.guardrail Policies left them. Default: false."
+                  type: boolean
+                contentPolicyFallback:
+                  description: "ContentPolicyFallback tries the next candidate when a provider refuses a request on content policy. Default: false."
+                  type: boolean
                 limits:
-                  description: "Limits cap tokens per request."
+                  description: "Limits cap tokens and provider attempts per request."
                   properties:
+                    maxAttempts:
+                      description: "MaxAttempts caps the provider attempts of a request over all candidates; without it a Route with an ai.token-budget Policy allows 2, and any other what retries and the candidates give."
+                      minimum: 1
+                      type: integer
                     maxInputTokens:
                       description: "MaxInputTokens caps estimated input tokens (RZ-AI-003)."
                       minimum: 1
                       type: integer
                     maxOutputTokens:
-                      description: "MaxOutputTokens caps output tokens; required when a Route with ai.token-budget reaches this model (RZ-CFG-034)."
+                      description: "MaxOutputTokens caps output tokens and lowers a client's larger cap; required when a Route with ai.token-budget reaches this model (RZ-CFG-034)."
                       minimum: 1
                       type: integer
                   type: object
@@ -2403,10 +2893,10 @@ spec:
                   type: string
               type: object
             spec:
-              description: "RouteSpec is the spec of a Route. It sets exactly one of upstreams, composition and redirect."
+              description: "RouteSpec is the spec of a Route. It sets exactly one of upstreams, composition, redirect and graphql.supergraph, or none of them when its policies attach an ai.mcp Policy, which answers every request itself; any other choice is RZ-CFG-005."
               properties:
                 composition:
-                  description: "Composition calls several Upstreams per request; exactly one of upstreams, composition and redirect is set."
+                  description: "Composition calls several Upstreams per request; at most one of upstreams, composition, redirect and graphql.supergraph is set."
                   properties:
                     mode:
                       description: "Mode is aggregate, sequential or conditional."
@@ -2506,6 +2996,72 @@ spec:
                   x-kubernetes-list-map-keys:
                     - name
                   x-kubernetes-list-type: map
+                graphql:
+                  description: "GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients. Planned (M3: gRPC and GraphQL)."
+                  properties:
+                    operation:
+                      description: "Operation is one fixed operation the Node sends for every request, to the supergraph or to the Route's graphql upstreams, so a REST client calls GraphQL."
+                      properties:
+                        document:
+                          description: "Document is the GraphQL document: exactly one query or mutation, with the fragments it uses."
+                          minLength: 1
+                          type: string
+                        target:
+                          description: "Target is a dot path into the result's data that becomes the response body; default all of data."
+                          type: string
+                        variables:
+                          additionalProperties:
+                            minLength: 1
+                            type: string
+                          description: "Variables maps a variable of the operation to the CEL expression that computes its value."
+                          type: object
+                      required:
+                        - document
+                      type: object
+                    subgraphs:
+                      description: "Subgraphs maps each subgraph the supergraph names to its Upstream; required with supergraph."
+                      items:
+                        description: "RouteSubgraph maps one subgraph of a Route's supergraph to the Upstream that serves it."
+                        properties:
+                          name:
+                            description: "Name is the subgraph's name in the supergraph."
+                            minLength: 1
+                            type: string
+                          upstream:
+                            description: "Upstream is the metadata.name of an Upstream with protocol graphql."
+                            type: string
+                        required:
+                          - name
+                          - upstream
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                        - name
+                      x-kubernetes-list-type: map
+                    supergraph:
+                      description: "Supergraph is the supergraph SDL the Node plans operations against, pinned by digest; it takes the place of upstreams."
+                      properties:
+                        digest:
+                          description: "Digest is the SHA-256 digest of the file's bytes, sha256: and 64 hexadecimal digits; with file only, and required there."
+                          pattern: "^sha256:[0-9a-f]{64}$"
+                          type: string
+                        file:
+                          description: "File is a path relative to the Bundle root, with / separators and no empty, . or .. segment (RZ-CFG-005); it needs digest. The file is never read as configuration, so one that ends in .json, .yaml or .yml needs a .ruralzignore entry."
+                          type: string
+                        image:
+                          description: "Image is an OCI artifact of one layer holding the content, pinned by digest, as in registry.example/graphs/shop:1.2@sha256:<64 hex>; the tag is informational. It is fetched by digest and verified under the Plugin trust policy."
+                          pattern: "^[^\\s@]+/[^\\s@]+@sha256:[0-9a-f]{64}$"
+                          type: string
+                      type: object
+                      x-kubernetes-validations:
+                        - message: "exactly one of file, image is required"
+                          rule: "has(self.file) != has(self.image)"
+                        - message: "exactly one of digest, image is required"
+                          rule: "has(self.digest) != has(self.image)"
+                  type: object
+                  x-kubernetes-validations:
+                    - message: "at least one of supergraph, operation is required"
+                      rule: "has(self.supergraph) || has(self.operation)"
                 listeners:
                   description: "Listeners names Gateway listeners; default all."
                   items:
@@ -2517,17 +3073,21 @@ spec:
                   minProperties: 1
                   properties:
                     graphql:
-                      description: "GraphQL matches a GraphQL operation. Planned (M3)."
+                      description: "GraphQL matches a GraphQL operation. Planned (M3: gRPC and GraphQL)."
                       properties:
                         operationName:
                           description: "OperationName is the operation name."
                           type: string
                         operationType:
-                          description: "OperationType is the operation type, such as query."
+                          description: "OperationType is the operation type: query, mutation or subscription; default any."
+                          enum:
+                            - query
+                            - mutation
+                            - subscription
                           type: string
                       type: object
                     grpc:
-                      description: "GRPC matches a gRPC service and method. Planned (M3)."
+                      description: "GRPC matches a gRPC service and method. Planned (M3: gRPC and GraphQL)."
                       properties:
                         method:
                           description: "Method is the method name; default any."
@@ -2644,7 +3204,7 @@ spec:
                     - name
                   x-kubernetes-list-type: map
                 redirect:
-                  description: "Redirect answers every request with a redirect after the onRequestHeaders Policies, instead of forwarding it; exactly one of upstreams, composition and redirect is set."
+                  description: "Redirect answers every request with a redirect after the onRequestHeaders Policies, instead of forwarding it; at most one of upstreams, composition, redirect and graphql.supergraph is set."
                   properties:
                     host:
                       description: "Host replaces the request's host and port: a DNS name or an IP address, IPv6 in brackets, with an optional port; default the request's host."
@@ -2695,7 +3255,7 @@ spec:
                   pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                   type: string
                 upstreams:
-                  description: "Upstreams are weighted legs; exactly one of upstreams, composition and redirect is set."
+                  description: "Upstreams are weighted legs; at most one of upstreams, composition, redirect and graphql.supergraph is set."
                   items:
                     description: "RouteUpstream is one weighted leg of a Route."
                     properties:
@@ -2717,8 +3277,8 @@ spec:
                 - match
               type: object
               x-kubernetes-validations:
-                - message: "exactly one of upstreams, composition, redirect is required"
-                  rule: "(has(self.upstreams) ? 1 : 0) + (has(self.composition) ? 1 : 0) + (has(self.redirect) ? 1 : 0) == 1"
+                - message: "at most one of upstreams, composition, redirect is allowed"
+                  rule: "(has(self.upstreams) ? 1 : 0) + (has(self.composition) ? 1 : 0) + (has(self.redirect) ? 1 : 0) <= 1"
             status:
               description: "What Ruralz Control made of the object. Only Ruralz Control writes it."
               properties:
