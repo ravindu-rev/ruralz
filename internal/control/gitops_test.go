@@ -4,7 +4,6 @@
 package control
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hmac"
@@ -18,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -172,9 +172,29 @@ func TestGitOps(t *testing.T) {
 		t.Error("the build is not in the audit log")
 	}
 
+	// Once a poll has the branch's references, the next one is a minute away.
+	var polled atomic.Bool
+	remote.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
+		remote.Answer(w, r)
+		if r.URL.Path == "/shop/info/refs" {
+			polled.Store(true)
+		}
+		return true
+	})
+	waitFor(t, "a poll of the shop", func() bool {
+		if !polled.Load() {
+			h.walk(time.Second)
+		}
+		return polled.Load()
+	})
+	remote.Intercept(nil)
+
 	// A signed webhook has the branch fetched 2 s after the fetch before it,
-	// long before a poll is due.
-	hook := func(n *node) {
+	// which may still be under way. So the clock also moves while the test
+	// waits for the build, no faster than real time: no poll is due within
+	// waitBound.
+	soon := func() { h.walk(pollPause) }
+	announced := func(n *node) {
 		t.Helper()
 		mac := hmac.New(sha256.New, []byte(secret))
 		_, _ = io.WriteString(mac, `{"ref":"refs/heads/main"}`)
@@ -182,30 +202,11 @@ func TestGitOps(t *testing.T) {
 		if rep := n.client(t).call(http.MethodPost, "/api/v1/hooks/git", map[string]string{"ref": "refs/heads/main"}, signature); rep.status != http.StatusAccepted {
 			t.Fatalf("the webhook = %d %s", rep.status, rep.body)
 		}
+		h.walk(2 * time.Second)
 	}
-	announced := func(n *node) {
-		t.Helper()
-		hook(n)
-		ctx, cancel := context.WithTimeout(t.Context(), waitBound)
-		defer cancel()
-		if err := h.clk.BlockUntilDue(ctx, h.clk.Now().Add(2*time.Second)); err != nil {
-			t.Fatalf("the webhook had nothing fetched: %v", err)
-		}
-		h.clk.Advance(2 * time.Second)
-	}
-	quiet := func() {
-		// The branch is fetched and the next poll is a minute away.
-		ctx, cancel := context.WithTimeout(t.Context(), waitBound)
-		defer cancel()
-		if err := h.clk.BlockUntilDue(ctx, h.clk.Now().Add(time.Minute)); err != nil {
-			t.Fatalf("no poll is due in a minute: %v", err)
-		}
-	}
-	h.clk.Advance(time.Minute)
-	quiet()
 	second := commit(origin, timeout("4s"))
 	announced(n1)
-	if two := n1.built(t, second, nil); !two.Succeeded() || two.Digest == one.Digest {
+	if two := n1.built(t, second, soon); !two.Succeeded() || two.Digest == one.Digest {
 		t.Errorf("the announced commit gave %+v", two)
 	}
 
@@ -258,12 +259,12 @@ func TestGitOps(t *testing.T) {
 		})
 		return voters == 2 && n2.issued()
 	})
+	recorded := countAudit(n1, audit.ActionRevisionRecorded)
 	if rep := b.c.call(http.MethodPost, "/api/v1/replicas/"+n1.r.id+"/transfer", nil, bearer(b.adminToken)); rep.status != http.StatusNoContent {
 		t.Fatalf("the transfer = %d %s", rep.status, rep.body)
 	}
 	waitFor(t, "the second replica to lead", n2.leads)
-	recorded := countAudit(n2, audit.ActionRevisionRecorded)
-	quiet()
+	waitFor(t, "the new leader to fetch both branches", func() bool { return strings.Count(n2.out.String(), `"msg":"commit found"`) >= 2 })
 	var sources struct {
 		Git []struct {
 			URL    string `json:"url"`
@@ -274,20 +275,21 @@ func TestGitOps(t *testing.T) {
 	if len(sources.Git) != 2 || sources.Git[0].Commit != bad || sources.Git[1].Commit != paid {
 		t.Errorf("the new leader follows %+v", sources.Git)
 	}
-	if n := countAudit(n2, audit.ActionRevisionRecorded); n != recorded {
-		t.Errorf("the new leader built %d recorded commits again", n-recorded)
-	}
 	// The webhook of the shop, which control/ is read from, reaches it
 	// through the follower.
 	commit(origin, map[string]string{"control/environments.yaml": strings.Replace(gitEnvironments, "orders.prod:80", "orders.prod:81", 1)})
 	announced(n1)
 	var five fleet.Build
 	waitFor(t, "a build of the same commit with the changed variables", func() bool {
+		soon()
 		five = lastBuild(n2, "prod")
 		return five.ID != four.ID
 	})
 	if !five.Succeeded() || five.Source.Ref != paid || five.Inputs == four.Inputs {
 		t.Errorf("the changed variables gave %+v", five)
+	}
+	if n := countAudit(n2, audit.ActionRevisionRecorded) - recorded; n != 1 {
+		t.Errorf("the new leader recorded %d Revisions, want that of the changed variables alone", n)
 	}
 }
 

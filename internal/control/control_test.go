@@ -134,6 +134,11 @@ func (h *harness) newNode(extra string) *node {
 	if h.pods != nil {
 		h.pods.host(n)
 	}
+	h.t.Cleanup(func() {
+		if out := n.out.String(); h.t.Failed() && out != "" {
+			h.t.Logf("log of the replica at %s:\n%s", n.advertise(), out)
+		}
+	})
 	return n
 }
 
@@ -313,11 +318,6 @@ func (h *harness) firstServe(extra string) *node {
 	n := h.newNode(extra)
 	n.env[EnvAdvertise] = n.advertise()
 	n.start()
-	h.t.Cleanup(func() {
-		if h.t.Failed() {
-			h.t.Logf("replica log:\n%s", n.out.String())
-		}
-	})
 	waitFor(h.t, "the first replica to lead with its certificates and its bootstrap credential", func() bool {
 		return n.leads() && n.issued() && n.credentialed()
 	})
