@@ -37,7 +37,7 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 |---|---|
 | Milestone | HTTP/1.1, HTTP/2 and h2c; HTTP/3 Planned (M3) ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) |
 | Use cases | REST APIs, webhooks, browsers, and the carrier for gRPC-Web, Connect, GraphQL and SSE; HTTP/3 for lossy networks |
-| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https`; `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http` |
+| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https`; `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http`, with `httpVersion`, Planned (M3), for h2c and HTTP/3 |
 | Policy applicability | Every registered Policy type at its registered Phases and scopes (pack 10) |
 | Limits | Gateway `limits.maxRequestHeaderBytes`, `maxRequestBodyBytes`, `maxResponseBodyBytes`, `maxBufferedBytes`; Route `timeout` |
 
@@ -81,9 +81,23 @@ Toward the client the Node answers as the origin server, and toward the Upstream
 
 With `http3: true`, `quic-go` `http3` serves the same Routes on UDP 8443, which clients find through `Alt-Svc` at the listener's `http3AdvertisedPort` ([Listeners and protocols](03-data-plane.md#listeners-and-protocols)); native gRPC and WebSocket need TCP. quic-go is pinned, since pre-1.0 minors such as v0.63.0 break APIs ([source](https://github.com/quic-go/quic-go/releases/tag/v0.63.0)), and off in FIPS builds, since it skips FIPS enforcement for Initial packets ([source](https://github.com/quic-go/quic-go/blob/master/FIPS140.md)); binary upgrades lose QUIC connections ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)).
 
+### Upstream HTTP versions
+
+An `http` or `graphql` Upstream picks the HTTP version of its connections with `httpVersion`, Planned (M3):
+
+| `httpVersion` | Connections | Needs |
+|---|---|---|
+| `auto` (default) | HTTP/1.1 in cleartext; over TLS, HTTP/2 when ALPN agrees on it, else HTTP/1.1 | Nothing |
+| `h2c` | HTTP/2 in cleartext with prior knowledge, `UnencryptedHTTP2` of `net/http` ([source](https://pkg.go.dev/net/http#Protocols)) | No `tls` |
+| `http3` | HTTP/3 over QUIC, through the `http3.Transport` of `quic-go` ([source](https://pkg.go.dev/github.com/quic-go/quic-go/http3#Transport)) | `tls` |
+
+`h2c` and `http3` are what the operator says the service speaks, so the Node neither probes for them nor falls back: an attempt on an Endpoint that speaks another version fails, with error kind `reset` under `h2c` and `connect` under `http3`. The other protocols fix their version: `grpc` always uses HTTP/2, in cleartext with prior knowledge, `websocket` HTTP/1.1, and `ai` providers are reached as under `auto`. FIPS builds refuse `httpVersion: http3` as they refuse `http3: true` on a listener.
+
+Timeouts, retries, breakers, bulkheads, health checks and TLS settings mean the same under every version. A QUIC handshake is dial and TLS handshake in one: a server silent for `connectTimeout` is error kind `connect`, and a handshake unfinished `tls.handshakeTimeout` later is `tls`. A silent QUIC connection is pinged and closed under the rule of `healthCheck.pingTimeout` ([Health checking](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection)). The Node sends no request in 0-RTT data, which could be replayed.
+
 ### Streams and chunks
 
-`http` Upstreams use HTTP/1.1 in cleartext and HTTP/2 by ALPN over TLS (others: OQ-multi-protocol-12); chunked encoding and DATA frames are never `onChunk` units.
+Chunked encoding, DATA frames and QUIC packets are never `onChunk` units.
 
 Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) from the stream share of `maxBufferedBytes` at admission, else 503 `RZ-RT-004` before commit. Each chunk, one event or message, grows the reservation toward the Gateway's `limits.maxChunkBytes`, default 1 MiB (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole. Services that stream larger messages raise the cap: grpc-go clients accept 4 MiB by default ([source](https://pkg.go.dev/google.golang.org/grpc#MaxCallRecvMsgSize)).
 
@@ -126,6 +140,8 @@ Without descriptors the Node cannot tell unary from streaming methods:
 | Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message; no body Phases or `cache` | Before the first request message is forwarded |
 
 connect-go serves a bidirectional handler only over HTTP/2, answering HTTP/1.x with 505 and a closed connection, so the protocol version also picks the handler ([gRPC proxying](../engineering/01-tech-stack-and-libraries.md#grpc-proxying)): on HTTP/1.x a server-streaming handler serves enveloped calls half-duplex, and a second request message gets `UNIMPLEMENTED`. connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending.
+
+Active health checks of a `grpc` Upstream call `grpc.health.v1` for the service that `healthCheck.active.service` names ([Health checking](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection)).
 
 A unary message is a gate reserved from `maxBufferedBytes`: over `maxRequestBodyBytes` it gets 413 (`RESOURCE_EXHAUSTED`), and unreservable 503 `RZ-RT-004` (`UNAVAILABLE`), before commit.
 
@@ -315,13 +331,20 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 
 ### Subscriptions
 
-Clients subscribe over WebSocket (`graphql-transport-ws` or `graphql-ws`) or SSE, which runs the request Phases like a query; subgraphs get `graphql-transport-ws` (SSE: OQ-multi-protocol-12). The engine dials a subgraph subscription through the upgrade `http.Client` of the leg's subscription client, with the operation's subgraph headers. It shares one subgraph subscription among operations whose input and subgraph headers hash alike, and one socket among subscriptions to an endpoint with the same headers, so Nodes give each operation its own hash through the resolver's `SubgraphHeadersBuilder`, which the study measured as one subgraph subscription on one socket per operation. The subscription client's read limit bounds each subgraph event; an event past it never resolves, and the client gets one GraphQL error whose extension code the client's default error code sets. `connection_init` credentials are OQ-multi-protocol-7.
+Clients subscribe over WebSocket (`graphql-transport-ws` or `graphql-ws`) or SSE, which runs the request Phases like a query. Toward the Upstream, `graphql.subscriptions` decides, whatever the client uses and for a single service as for a subgraph:
+
+| `graphql.subscriptions` | Each operation toward the Upstream |
+|---|---|
+| `websocket` (default) | A `graphql-transport-ws` socket of its own, always dialed over HTTP/1.1 |
+| `sse` | A `POST` of its own that accepts `text/event-stream`, in the distinct connections mode of GraphQL over SSE ([source](https://github.com/graphql/graphql-over-http/blob/main/rfcs/GraphQLOverSSE.md)): a `next` event carries a result and `complete` ends the operation. It uses the Upstream's `httpVersion`, so many operations share an HTTP/2 or HTTP/3 connection |
+
+The engine dials a subgraph subscription through the `http.Client` of the leg's subscription client, with the operation's subgraph headers. It shares one subgraph subscription among operations whose input and subgraph headers hash alike, and one socket among subscriptions to an endpoint with the same headers, so Nodes give each operation its own hash through the resolver's `SubgraphHeadersBuilder`, which the study measured as one subgraph subscription on one socket per operation. The subscription client's read limit bounds each subgraph event; an event past it never resolves, and the client gets one GraphQL error whose extension code the client's default error code sets. `connection_init` credentials are OQ-multi-protocol-7.
 
 A WebSocket upgrade runs `onRequestHeaders` and `onResponse` as session admission. Each operation on the session, a query, a mutation or a subscription, is then admitted like a request of its own: the chain's `ratelimit` and `quota` Policies, `onRequestBody` with the checks below, and `onUpstreamRequest` per subgraph each run once. A denial sends an `error` for that operation id and keeps the socket, each event or result runs `onChunk`, a `quota` settles when the operation ends, and `onLog` runs once, when the session closes. Bounds of a session:
 
 - `validation.graphql` bounds its operations: at most `maxSessionOperations` at once, default 20, and `sessionOperationsPerSecond` new ones per second, default 10 (target), counted locally.
 - Each active operation takes one in-flight unit, a subscription from the long-lived share. An operation past a bound gets an `error`: `RZ-RT-033` for a bound of the session, `RZ-RT-005` for the Node.
-- Each operation reserves 32 KiB (target) at admission, else an `error` (`RZ-RT-004`); each resolved event, with its per-event entity fetch bodies, is reserved toward `limits.maxChunkBytes` while held, and one over it ends the operation with an `error` (`RZ-RT-013`). A query's or mutation's one result counts as an event. The subgraph subscription read limit is that cap (OQ-multi-protocol-12).
+- Each operation reserves 32 KiB (target) at admission, else an `error` (`RZ-RT-004`); each resolved event, with its per-event entity fetch bodies, is reserved toward `limits.maxChunkBytes` while held, and one over it ends the operation with an `error` (`RZ-RT-013`). A query's or mutation's one result counts as an event. The read limit of a subscription toward an Upstream is that cap.
 
 ### Depth, complexity and persisted queries
 
@@ -534,7 +557,7 @@ sequenceDiagram
 
 `http.ResponseController` provides `Flush` and write deadlines, replacing an SSE library ([source](https://pkg.go.dev/net/http#ResponseController)). SSE is known only at runtime, so validation cannot reject a response-body gate such as `transform.response`; one buffers the stream, answers 502 `RZ-UP-010` at `maxResponseBodyBytes` or 504 `RZ-RT-034` at the Route `timeout`, and counts `ruralz_sse_buffered_total` ([Observability](10-observability.md)). Otherwise the Node flushes after every Upstream read, parsing events only for `onChunk` subscribers.
 
-`Last-Event-ID` is forwarded so the Upstream can resume; gateway-side replay is Not planned, needing a per-event shared-state write (OQ-multi-protocol-12). A Response Cache tees a stream up to its limit.
+`Last-Event-ID` is forwarded so the Upstream can resume; gateway-side replay is Not planned, since it needs a shared-state write per event. A Response Cache tees a stream up to its limit.
 
 ## Kafka, NATS JetStream and MQTT
 
@@ -553,7 +576,7 @@ Broker Upstreams reject balancing and health fields ([Validation rules](#validat
 
 ### Publishing from HTTP
 
-A publish Route's body is always a gate within `maxRequestBodyBytes`, since a message is written whole (OQ-multi-protocol-13). `onUpstreamRequest` evaluates `messaging.key` (a CEL error returns 502); the body becomes the value and the W3C trace context a header.
+A publish Route's body is always a gate within `maxRequestBodyBytes`, since a message is written whole. `onUpstreamRequest` evaluates `messaging.key` (a CEL error returns 502); the body becomes the value and the W3C trace context a header.
 
 The Node answers 202 once the broker acknowledges, 502 with an `RZ-UP` code when retries are exhausted, and 503 `RZ-UP-012` on a full producer buffer, detected without blocking (spike: OQ-multi-protocol-8). franz-go's default linger became 10 ms in v1.20.0, so Nodes set `ProducerLinger(0)` ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). A Ruralz retry MAY duplicate or reorder records; consumers deduplicate by application key.
 
@@ -568,7 +591,7 @@ Advanced Kafka publisher settings, Planned (M4), live on the same `kafka` `Upstr
 | `messaging.compression` | `none` (default), `gzip`, `snappy`, `lz4` or `zstd`, the codecs franz-go supports ([source](https://github.com/twmb/franz-go)) | Producer batch compression | Rejected |
 | `messaging.partitioner` | `key-hash` (default) or `round-robin` | `key-hash` hashes `messaging.key`, so one key keeps one partition, and leaves keyless records to franz-go's default spreading; `round-robin` ignores the key | Rejected |
 
-A rejected field is a validation error (code: OQ-multi-protocol-13). MQTT retain, a per-broker value-size bound and a deduplication ID stay open in OQ-multi-protocol-8.
+A rejected field is RZ-CFG-005. MQTT retain, a per-broker value-size bound and a deduplication ID stay open in OQ-multi-protocol-8.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -610,9 +633,9 @@ spec:
 
 In the async-agent direction, Planned (M4), Nodes consume messages and call Upstreams (declaration: OQ-multi-protocol-10, OQ-configuration-model-11). Each message is a request on the Route whose `match.topic` matches, headers as headers and value as body, running the request Phases (a P7 exception: OQ-multi-protocol-18). Rules apply to the effective Filter Chain (pack 8.12):
 
-- Validation rejects any effective `auth`-slot, `quota`, `cors` or `cache` Policy, since `consumer` is null; authors exclude inherited ones with `excludePolicies`.
-- `authz.*`, `validation.json-schema` and `transform.request` read headers and value, and `ratelimit` admits per message. Response-Phase operations of Gateway- and Route-scoped Policies are skipped with a validation warning; a Policy or Plugin using only response Phases is rejected. Upstream-scoped Policies run in their leg.
-- A `match.topic` Route cannot serve both topic ingress and embedded PUBLISH (code: OQ-multi-protocol-13) until OQ-multi-protocol-10 separates them. With the embedded broker on, topic-ingress Routes exclude the Gateway `auth`-slot Policy, which therefore cannot set `overridable: false`.
+- An effective `auth`-slot, `quota`, `cors` or `cache` Policy is RZ-CFG-064, since `consumer` is null; authors exclude inherited ones with `excludePolicies`, which one with `overridable: false` forbids, so its Gateway takes no topic ingress.
+- `authz.*`, `validation.json-schema` and `transform.request` read headers and value, and `ratelimit` admits per message. Response-Phase operations of Gateway- and Route-scoped Policies are skipped with a validation warning; a Policy or Plugin using only response Phases is RZ-CFG-064. Upstream-scoped Policies run in their leg.
+- A `match.topic` Route cannot serve both topic ingress and embedded PUBLISH (RZ-CFG-005) until OQ-multi-protocol-10 separates them. With the embedded broker on, topic-ingress Routes exclude the Gateway `auth`-slot Policy, which therefore cannot set `overridable: false`.
 
 | Limit | Rule |
 |---|---|
@@ -709,22 +732,24 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 
 ### Validation rules
 
-Validation rejects an effective Filter Chain whose Policy or Plugin needs a skipped Phase, except the [Topic ingress](#topic-ingress) response-Phase rule (codes: OQ-multi-protocol-13). A GraphQL subscription, known only after parsing, skips `cache` and response-body Policies at runtime. A Gateway Policy of a type that reads one protocol, such as `validation.graphql`, joins only the Routes that serve it (pack 8.12), so it breaks no rule below on another Route.
+A Policy or Plugin in the effective Filter Chain of a Route, or of its Upstream, that needs a Phase the protocol skips is RZ-CFG-064, except under the [Topic ingress](#topic-ingress) response-Phase rule. A field the protocol has no use for is RZ-CFG-005. Where the answer needs descriptors pinned as an `image`, the online stage gives it. A GraphQL subscription, known only after parsing, skips `cache` and response-body Policies at runtime. A Gateway Policy of a type that reads one protocol, such as `validation.graphql`, joins only the Routes that serve it (pack 8.12), so it breaks no rule below on another Route.
 
-| Rule | Protocols | Reason |
-|---|---|---|
-| No `cache` or `onRequestBody` Policy or Plugin | WebSocket | Messages are chunks; nothing is cacheable |
-| Body-Phase Policies and Plugins, and `cache`, need descriptors proving every matched method unary | `match.grpc` Routes | Otherwise every enveloped call is a stream |
-| No response-body gate | Routes to `websocket` Upstreams | A gate would buffer an unbounded stream |
-| No effective `auth`-slot, `quota`, `cors` or `cache` Policy; an `overridable: false` one invalidates the Route | Topic-ingress `match.topic` Routes | No per-message credential or Consumer (OQ-multi-protocol-18) |
-| No `excludePolicies` entry or Route Policy in slot `auth` | Embedded-PUBLISH Routes | The Gateway `auth` slot runs once at CONNECT, and PUBLISH skips it |
-| Not both topic ingress and embedded PUBLISH | `match.topic` Routes | The ingress rule removes the Gateway `auth` slot and the embedded-PUBLISH rule requires it |
-| `messaging.key` unset | `nats` and `mqtt` Upstreams | Only Kafka has a record key (OQ-multi-protocol-8) |
-| No `loadBalancing`, `healthCheck`, `discovery` or `circuitBreaker.maxConnections` | `kafka`, `nats` and `mqtt` Upstreams | Broker clients balance and connect themselves |
-| One protocol across `upstreams`; `composition` steps only to `http` and, Planned (M3), `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) |
-| `grpc.descriptors` on the Upstream, with a method the Route can reach (RZ-CFG-061) | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors |
-| A `graphql.supergraph` that parses, and each subgraph it names mapped once to a `graphql` Upstream (RZ-CFG-062) | Routes with `graphql.supergraph` | Federation plans only against a pinned supergraph |
-| One query or mutation within the operation limits (RZ-CFG-005) | Routes with `graphql.operation` | A fixed document fails at validation, never per request |
+| Rule | Protocols | Reason | Code |
+|---|---|---|---|
+| No `cache` or `onRequestBody` Policy or Plugin | WebSocket | Messages are chunks; nothing is cacheable | RZ-CFG-064 |
+| Body-Phase Policies and Plugins, and `cache`, need descriptors proving every matched method unary | `match.grpc` Routes | Otherwise every enveloped call is a stream | RZ-CFG-064 |
+| No response-body gate | Routes to `websocket` Upstreams | A gate would buffer an unbounded stream | RZ-CFG-064 |
+| No response-body gate | Routes to `kafka`, `nats` and `mqtt` Upstreams | A broker answers with an acknowledgment, which has no body | RZ-CFG-064 |
+| No effective `auth`-slot, `quota`, `cors` or `cache` Policy, an `overridable: false` one included | Topic-ingress `match.topic` Routes | No per-message credential or Consumer (OQ-multi-protocol-18) | RZ-CFG-064 |
+| No Policy or Plugin with response Phases alone | Topic-ingress `match.topic` Routes | No client gets a response | RZ-CFG-064 |
+| No `excludePolicies` entry or Route Policy in slot `auth` | Embedded-PUBLISH Routes | The Gateway `auth` slot runs once at CONNECT, and PUBLISH skips it | RZ-CFG-064 |
+| Not both topic ingress and embedded PUBLISH | `match.topic` Routes | The ingress rule removes the Gateway `auth` slot and the embedded-PUBLISH rule requires it | RZ-CFG-005 |
+| `messaging.key` unset | `nats` and `mqtt` Upstreams | Only Kafka has a record key (OQ-multi-protocol-8) | RZ-CFG-005 |
+| No `loadBalancing`, `healthCheck`, `discovery` or `circuitBreaker.maxConnections` | `kafka`, `nats` and `mqtt` Upstreams | Broker clients balance and connect themselves | RZ-CFG-005 |
+| One protocol across `upstreams`; `composition` steps only to `http` and, Planned (M3), `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)) | RZ-CFG-005 |
+| `grpc.descriptors` on the Upstream, with a method the Route can reach | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors | RZ-CFG-061 |
+| A `graphql.supergraph` that parses, and each subgraph it names mapped once to a `graphql` Upstream | Routes with `graphql.supergraph` | Federation plans only against a pinned supergraph | RZ-CFG-062 |
+| One query or mutation within the operation limits | Routes with `graphql.operation` | A fixed document fails at validation, never per request | RZ-CFG-005 |
 
 ### Termination per protocol
 
@@ -746,8 +771,6 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-9 | How do Nodes authenticate to brokers beyond mutual TLS? | (a) `SecretValue` fields under `messaging`; (b) An `Upstream` credentials object; (c) Mutual TLS only | security-and-identity | Yes, for event publishing, Planned (M4) |
 | OQ-multi-protocol-10 | How is event ingress declared (answers OQ-configuration-model-11): sources, groups, fetch bounds, poison action and resume (dead-letter or skip-and-count before M4; JetStream `MaxDeliver` or `Term`), the `RZ-PLG` poison split, MQTT listener and connection ceiling, shared subscriptions (unresearched), mixed Routes? Spike: held PUBACK blocking reads (fallback: PUBACK on receipt) | (a) A Gateway event-source list and `mqtt` listener protocol (proposed); (b) `messaging` consumer groups; (c) A new kind | multi-protocol | Yes, for topic ingress, Planned (M4) |
 | OQ-multi-protocol-11 | Should native Kafka wire proxying follow the M4 review? | (a) Not planned (current); (b) Produce-only, Planned (M5); (c) An external proxy | multi-protocol | No |
-| OQ-multi-protocol-12 | Which Upstream-side choices need fields: h2c or HTTP/3, gRPC health, subgraph subscription transport and read limit? Tech stack SSE row: forwarding only | (a) New `Upstream` fields; (b) Inferred defaults (current); (c) Plugins | multi-protocol | No |
-| OQ-multi-protocol-13 | Which RZ-CFG registrations cover the validation rules above that name no code, the topic-ingress `overridable: false` and response-Phase cases, and a broker body-gate row? | (a) New codes and row; (b) Widen RZ-CFG-020 | configuration-model | No |
 | OQ-multi-protocol-14 | Should AMQP (consumer and producer), Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS or Amazon SQS join `Upstream.spec.protocol`? | (a) Not planned in M0 to M5 (current); (b) New values by ADR; (c) Plugins | multi-protocol | No |
 | OQ-multi-protocol-18 | Should an ADR record the P7 exception for per-message routing and its pack 8.12 interaction, with a pack section 4 amendment for a Route-less `onRequestHeaders` at MQTT CONNECT? | (a) Yes (proposed); (b) A session Route at CONNECT, PUBLISH as `onChunk`, conforming to P7; (c) No per-message routing; (d) Exempt slot `auth` on `match.topic` Routes, which an `overridable: false` Gateway baseline blocks, and allow mixed Routes | vision-and-positioning | Yes, for event ingress, Planned (M4) |
 | OQ-multi-protocol-19 | Should the embedded broker offer persistent sessions, retained messages or SUBSCRIBE? | (a) No (current); (b) State Store-backed, under pack 8.7 limits; (c) A bridge from an external broker | multi-protocol | No |

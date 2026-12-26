@@ -2,11 +2,11 @@
 
 ## Summary
 
-This document fixes how Ruralz Gateway and Ruralz Control report what they do: metrics, spans with W3C Trace Context propagation, logs, AI telemetry on the OpenTelemetry `gen_ai` conventions, Grafana dashboards, alerts, SLOs, debugging tools, and cardinality and overhead budgets. Telemetry is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)), never blocks a request and carries no secrets or payloads. Operators and contributors read it before wiring collectors or adding instruments.
+This document fixes how Ruralz Gateway and Ruralz Control report what they do: metrics, spans with W3C Trace Context propagation, logs, AI telemetry on the OpenTelemetry `gen_ai` conventions, Grafana dashboards, alerts, SLOs, debugging tools, and cardinality and overhead budgets. Telemetry is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)), never blocks a request and carries no secrets. It carries no payloads either, except the prompts and completions of an `AIModel` that opts in ([Content capture](#content-capture)). Operators and contributors read it before wiring collectors or adding instruments.
 
 ## Scope and non-goals
 
-In scope: every metric, span and log record `ruralzd` and `ruralz-control` emit, with budgets, Grafana dashboards, alerts, SLOs and debugging tools. "Pack 8.7" names a [foundation pack](../_meta/foundation-pack.md) section. Only four `Gateway.spec.telemetry` fields of the [Configuration model](02-configuration-model.md) (`otlp.endpoint`, `otlp.tls`, `traceSampling`, `accessLog.when`) are used; other settings are [Open questions](#open-questions).
+In scope: every metric, span and log record `ruralzd` and `ruralz-control` emit, with budgets, Grafana dashboards, alerts, SLOs and debugging tools. "Pack 8.7" names a [foundation pack](../_meta/foundation-pack.md) section. Of the [Configuration model](02-configuration-model.md), telemetry reads only four `Gateway.spec.telemetry` fields (`otlp.endpoint`, `otlp.tls`, `traceSampling`, `accessLog.when`) and, Planned (M3), `AIModel.captureContent`; other settings are [Open questions](#open-questions).
 
 Non-goals: storing or querying telemetry (the operator's Collector and stores); time series in Ruralz Console; and the admin endpoint list, owned by [Data plane](03-data-plane.md#admin-endpoints).
 
@@ -19,7 +19,7 @@ P10 requires OpenTelemetry signals and a metric for every degraded state; P3 for
 | O1 | OpenTelemetry first: traces and metrics through the OpenTelemetry Go SDK, logs through `log/slog` and the `otelslog` bridge ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)) | One layer feeds OTLP and `/metrics` |
 | O2 | Telemetry never blocks, slows or fails a request | Bounded span and log queues drop with a counter (TB-12); only the audit export, across its own boundary TB-14, lags instead |
 | O3 | Every degraded state is a metric | `ruralz_node_degraded_info` with a fixed `reason` |
-| O4 | No secrets, credentials or payloads in any signal | No resolved secret, credential header, query string (`url.full`, `url.query`) or body reaches a signal or `/tap` (threat T9, [Security and identity](08-security-and-identity.md)) |
+| O4 | No secrets, credentials or payloads in any signal, except captured AI content | No resolved secret, credential header, query string (`url.full`, `url.query`) or body reaches a signal or `/tap` (threat T9, [Security and identity](08-security-and-identity.md)); prompts and completions reach spans only where an `AIModel` opts in ([Content capture](#content-capture), Planned (M3)) |
 | O5 | Bounded cardinality | Label values are Revision-bounded names or enumerations admitted at compile time, except Plugin guest event names ([Cardinality budget](#cardinality-budget)) |
 | O6 | One correlation key | (`trace_id`, server `span_id`) links logs, spans and exemplars; `requestId` carries the trace ID ([Data plane](03-data-plane.md#error-response-format)); the span ID is OQ-observability-13 |
 | O7 | Pay only for what is attached or sampled | Unsampled requests create no spans; `/tap` without a subscriber costs one atomic load |
@@ -291,7 +291,7 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 - `onChunk` creates one span per subscribed Policy per stream, with chunk count and time; a `failureMode: closed` ending adds a span event.
 - `onLog` creates no span.
 - A mirror leg creates no span: its copy carries the trace context fields the primary attempt sent, so the mirror Upstream's spans join the trace under that attempt's `ruralz.upstream.<name>` span.
-- A string attribute holds at most 256 bytes of UTF-8 (target): a longer value is cut, and bytes that are not UTF-8 read U+FFFD, so no client's header keeps the spans of its batch from the collector.
+- A string attribute holds at most 256 bytes of UTF-8 (target): a longer value is cut, and bytes that are not UTF-8 read U+FFFD, so no client's header keeps the spans of its batch from the collector. Captured AI content has a limit of its own ([Content capture](#content-capture)).
 - State Store calls are attributes of the calling Filter's span; a shared round trip is recorded on the first Filter's span and named by the others in `ruralz.state.batch`.
 
 *Figure 2: the 15 Ruralz spans of one sampled request to the Configuration model's `orders-summary` Route, which aggregates two Upstreams.*
@@ -363,11 +363,11 @@ A URL in a process record, such as a JWKS, token or Endpoint URL, carries no use
 
 ### Access logs
 
-A Node writes one access log record per request in `onLog`, or per session at close; `Gateway.spec.telemetry.accessLog.when` (CEL over the base variables, `response`, `upstream` and `duration`) selects them, and a runtime error writes the entry and counts in `ruralz_telemetry_access_log_cel_errors_total`, which the request handler records. Without it every request is logged, possibly tens of MB per second per Node (hypothesis), so busy Nodes SHOULD set an errors-only `when`. Destination, format and sampling are OQ-observability-3.
+A Node writes one access log record per request in `onLog`, or per session at close; `Gateway.spec.telemetry.accessLog.when` (CEL over the base variables, `response`, `upstream` and `duration`) selects them, and a runtime error writes the entry and counts in `ruralz_telemetry_access_log_cel_errors_total`, which the request handler records. Without it every request is logged, possibly tens of MB per second per Node (hypothesis), so busy Nodes SHOULD set an errors-only `when`. A request for which the Node called an `AIProvider` is logged whatever `when` selects, Planned (M3), since `ruralz ai cost` reads its usage from the record ([Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution)). Destination, format and sampling are OQ-observability-3.
 
 Pre-routing responses run no Filter Chain. `RZ-RT-001`, `RZ-RT-002`, `RZ-RT-006` and `RZ-RT-017` still get a record, selected by the pinned snapshot's `when`, and a `/tap` event; 503 `RZ-RT-005`, decided before any snapshot is pinned, gets neither, so overload adds no log work. Every pre-routing response counts in `ruralz_http_listener_requests_total`, `ruralz_http_node_responses_total` and, under `route="_unmatched"`, `ruralz_http_requests_total`.
 
-The request goroutine evaluates `when` and copies every field, truncated, into a pooled record buffer for a worker to encode; a record MUST NOT reference request memory, so a queued record never keeps a header block alive. A record is at most 4 KiB (target), with fields past that cut and flagged in `truncated`. The queue is bounded twice (target): at most 8,192 records, and each record reserves its actual size from a 4 MiB byte budget released after encoding; when either is exhausted the record drops with reason `queue_full`.
+The request goroutine evaluates `when` and copies every field, truncated, into a pooled record buffer for a worker to encode; a record MUST NOT reference request memory, so a queued record never keeps a header block alive. A record is at most 4 KiB (target) without its `ai` field, with fields past that cut and flagged in `truncated`. The queue is bounded twice (target): at most 8,192 records, and each record reserves its actual size from a 4 MiB byte budget released after encoding; when either is exhausted the record drops with reason `queue_full`.
 
 | Field | Content |
 |---|---|
@@ -386,9 +386,9 @@ The request goroutine evaluates `when` and copies every field, truncated, into a
 | `short_circuit`, `failure_modes` | Policy and Phase that responded (among composition steps, the first in request order); undecided Policies with `failureMode` applied, upstream-leg Policies included, at most 8 (target), a longer list flagged in `truncated` |
 | `cache` | Response Cache or Semantic Cache result the cache Policy recorded: for `cache`, the `result` of `ruralz_cache_requests_total`; empty when none ran, and for a method other than GET and HEAD |
 | `messages_in`, `messages_out` | Session message counts |
-| `ai` | AI fields ([AI observability](#ai-observability)), at most 1 KiB (target) |
+| `ai` | A list with one object per model call ([Usage in the access log](#usage-in-the-access-log)), each at most 1 KiB (target); Planned (M3) |
 
-Bodies, header values, query strings, secrets and prompt or completion text never appear (O4).
+Bodies, header values, query strings, secrets and prompt or completion text never appear (O4), whatever `captureContent` says.
 
 ## AI observability
 
@@ -396,23 +396,42 @@ AI telemetry, Planned (M3), follows the OpenTelemetry `gen_ai` semantic conventi
 
 ### `gen_ai` attributes and stability
 
-Candidate spans carry `gen_ai.provider.name`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` and `gen_ai.usage.reasoning.output_tokens` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md)), never content attributes such as `gen_ai.input.messages`.
+Candidate spans carry `gen_ai.provider.name`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` and `gen_ai.usage.reasoning.output_tokens` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)). They carry the text of prompts and completions only under [Content capture](#content-capture).
 
-The conventions left the main repository in semantic-conventions v1.42.0 ([source](https://github.com/open-telemetry/semantic-conventions/releases/tag/v1.42.0)); the new repository has no tagged release ([source](https://github.com/open-telemetry/semantic-conventions-genai)) and marks its documents Development ([source](https://github.com/open-telemetry/semantic-conventions-genai/tree/main/docs/gen-ai)). Each release pins one commit, named in its release notes, and never captures content (OQ-ai-llm-gateway-11, OQ-observability-8). The `ruralz_ai_*` metrics are the stable contract.
+The conventions left the main repository in semantic-conventions v1.42.0 ([source](https://github.com/open-telemetry/semantic-conventions/releases/tag/v1.42.0)); the first release of their own repository, v0.1.0, renames metrics and attributes ([source](https://github.com/open-telemetry/semantic-conventions-genai/releases/tag/v0.1.0)) and still marks them Development ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)). Each release of Ruralz therefore pins one commit of them, named in its release notes. The `ruralz_ai_*` metrics are the stable contract.
+
+### Content capture
+
+No signal holds prompts or completions by default. An `AIModel` with `captureContent: true` ([AIModel](02-configuration-model.md#aimodel)), Planned (M3), records them on the span of the attempt that answered the request, or of the last attempt when none did ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)):
+
+| Attribute | Content |
+|---|---|
+| `gen_ai.system_instructions` | The system prompt, when the request carries it apart from its messages |
+| `gen_ai.input.messages` | The messages the provider got, in order |
+| `gen_ai.output.messages` | The answer, one message per choice |
+
+- **Where.** Only a sampled request has spans, and only a Node with `telemetry.otlp.endpoint` exports them. No metric, access log, process log, stdout line or `/tap` event holds the text.
+- **What.** Text, reasoning, tool calls and tool results, as structured values in the message schemas of the pinned commit. Media and parts by reference show only their kind, never bytes, file IDs or URLs, and a part the Node does not recognize shows only its type.
+- **After the guardrails.** The text is what the `ai.guardrail` Policies left: a redacted part stays redacted, and a blocked prompt or answer is not recorded. Of a stream that a guardrail ended, the span holds what the client got.
+- **Size.** An attribute holds at most 32 KiB (target). The oldest messages are left out first, and a single text over the limit loses its end.
+- **Memory.** The copies are reserved from `limits.maxBufferedBytes` until the span is exported or dropped. When that budget has no room, the request goes on and its span holds no text.
+- **Nothing to capture.** A Semantic Cache hit has no attempt, and an embeddings request, a cache embedding and a moderation call record no text.
+
+The telemetry backend then holds personal data that clients put into prompts, in whatever Region it runs, which `allowedRegions` does not cover. TB-12 requires TLS on the way there. `ruralz bundle audit` reports each such `AIModel` under `ai-content-capture`, and says whether the collector's connection uses TLS ([CLI and API surface](../reference/01-cli-and-api-surface.md#bundle-audit)).
 
 ### AI metrics
 
-"Model labels" are `aimodel`, `provider` (the `AIProvider` name) and `model`. Only token, cost and Semantic Cache counters carry `route`. No AI metric carries a Consumer label; per-Consumer usage lives in access logs and usage records, which `ruralz ai cost` (Planned (M3)) aggregates.
+"Model labels" are `aimodel`, `provider` (the `AIProvider` name) and `model`. Only token, cost and Semantic Cache counters carry `route`. No AI metric carries a Consumer label; per-Consumer usage lives in the access log, whose usage records `ruralz ai cost` (Planned (M3)) adds up.
 
 | Metric | Type | Unit | Labels | Mirrors, meaning or values |
 |---|---|---|---|---|
-| `ruralz_ai_tokens_total` | Counter | tokens | `route`, model labels, `type` | `gen_ai.client.inference.usage.*` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-token-metrics.md)); input, cache_read, cache_write, output, reasoning |
+| `ruralz_ai_tokens_total` | Counter | tokens | `route`, model labels, `type` | `gen_ai.client.inference.usage.*` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)); input, cache_read, cache_write (both cache lifetimes), output, reasoning |
 | `ruralz_ai_cost_total` | Counter | currency units | `route`, model labels, `tier`, `currency` | Priced usage |
 | `ruralz_ai_unpriced_requests_total` | Counter | requests | model labels | No pricing row |
-| `ruralz_ai_request_duration_seconds` | Histogram, control | seconds | model labels | `gen_ai.client.operation.duration` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-metrics.md)) |
-| `ruralz_ai_time_to_first_token_seconds` | Histogram, request | seconds | model labels | `gen_ai.client.operation.time_to_first_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-metrics.md)) |
-| `ruralz_ai_time_per_output_chunk_seconds` | Histogram, request | seconds | model labels | `gen_ai.client.operation.time_per_output_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-metrics.md)); added here |
-| `ruralz_ai_fallbacks_total` | Counter | fallbacks | `aimodel`, `from`, `to`, `error_class` | `AIProvider` names; connect, rate_limit, spend_cap, server_error, pre_content, credential, context_window |
+| `ruralz_ai_request_duration_seconds` | Histogram, control | seconds | model labels | `gen_ai.client.inference.duration` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)) |
+| `ruralz_ai_time_to_first_token_seconds` | Histogram, request | seconds | model labels | `gen_ai.client.inference.time_to_first_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)) |
+| `ruralz_ai_time_per_output_chunk_seconds` | Histogram, request | seconds | model labels | `gen_ai.client.inference.time_per_output_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)); added here |
+| `ruralz_ai_fallbacks_total` | Counter | fallbacks | `aimodel`, `from`, `to`, `error_class` | `AIProvider` names; connect, rate_limit, spend_cap, server_error, pre_content, credential, context_window, content_policy |
 | `ruralz_ai_failed_attempts_total`, `ruralz_ai_abandoned_attempts_total` | Counter | attempts | `provider`, `model` | Error status or abandoned, no usage |
 | `ruralz_ai_budget_decisions_total` | Counter | decisions | `policy`, `result` | reserved, denied, no_quota, fail_closed, fail_open |
 | `ruralz_ai_settlements_total` | Counter | settlements | `provider`, `model` | Attempts settled with reported usage |
@@ -423,7 +442,11 @@ The conventions left the main repository in semantic-conventions v1.42.0 ([sourc
 | `ruralz_ai_guardrail_decisions_total` | Counter | decisions | `policy`, `phase`, `action` | block, redact, flag |
 | `ruralz_ai_cache_markers_dropped_total` | Counter | markers | model labels | Prompt Cache markers lost |
 
-The access log `ai` object adds the virtual model, candidates, usage, cost, `pricing.version`, cache, settlement and guardrail results, within 1 KiB (target); candidates past it are cut and flagged in `truncated`.
+### Usage in the access log
+
+The access log field `ai`, Planned (M3), is a list of usage records, one object per model call. A Route with an `ai` Upstream has one, and a `composition` one for each `ai` step that ran, with the name of the step. Each cache embedding and each moderation call adds one that names its `AIProvider` and no virtual model.
+
+An object holds the virtual model, the candidates tried with the usage and cost of each attempt, the currency, `pricing.version`, and the cache, settlement and guardrail results. It is at most 1 KiB (target), which does not count toward the record's 4 KiB. Attempts that do not fit are added up into one last entry per currency, flagged in `truncated`, so the usage and cost of a request are always complete.
 
 ## Grafana dashboards and SLOs
 
@@ -659,7 +682,6 @@ With the Route histogram at its limit it is about 83,600 (hypothesis): about 8.4
 | OQ-observability-5 | Are per-Route sampling overrides needed? | (a) No (current); (b) a `Route` field | configuration-model | No |
 | OQ-observability-6 | How is the log level changed live? | (a) Restart (current); (b) an admin path | data-plane | No |
 | OQ-observability-7 | How is the client address stored in access logs? | (a) Full (current); (b) truncated; (c) keyed hash | security-and-identity | No |
-| OQ-observability-8 | Should `gen_ai` content capture ever be allowed? | (a) Never (current); (b) opt-in with redaction | ai-llm-gateway | No |
 | OQ-observability-9 | Should responses carry the trace ID in a header? | (a) No (current); (b) `traceparent`; (c) a Gateway field | data-plane | No |
 | OQ-observability-10 | Should admission limits, trace caps and queues be configurable? | (a) No (current); (b) `telemetry` fields | configuration-model | No |
 | OQ-observability-11 | How does Ruralz Control name its OTLP and log settings? | (a) `RURALZ_*` variables; (b) its configuration file | control-plane-and-gitops | No |

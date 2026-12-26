@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document designs differentiator (2), the AI/LLM gateway inside Ruralz Gateway: `AIProvider` and `AIModel`, an OpenAI-compatible façade beside native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), model routing with Provider Fallback, token accounting, Token Budgets, cost attribution, Prompt Cache and Semantic Cache, guardrail hooks, the MCP and A2A stance, `gen_ai` telemetry and data residency routing. Provider-reported usage is authoritative, tokenizer counts are estimates only, and native passthrough edits bytes in place. AI traffic is Planned (M3).
+This document designs differentiator (2), the AI/LLM gateway inside Ruralz Gateway: `AIProvider` and `AIModel`, an OpenAI-compatible façade beside native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), model routing with Provider Fallback, token accounting, Token Budgets in tokens or currency, cost attribution, Prompt Cache and Semantic Cache, guardrail hooks, the MCP and A2A stance, `gen_ai` telemetry and data residency routing. Provider-reported usage is authoritative, tokenizer counts are estimates only, and native passthrough edits bytes in place. AI traffic is Planned (M3).
 
 ## Scope and non-goals
 
@@ -25,15 +25,17 @@ Per P8 ([Principles](../vision/01-vision-and-positioning.md#principles)), AI tra
 |---|---|---|
 | Façade (Chat Completions, embeddings, models) and native passthrough, streaming | `ai.surface` | Planned (M3) |
 | Façade Responses API; native Bedrock InvokeModel | `ai.surface` | Planned (M4) |
+| Several models in one response | `composition` steps that call `ai` Upstreams ([Several models in one Route](#several-models-in-one-route)) | Planned (M3) |
 | Model routing and Provider Fallback | `strategy`, `candidates` | Planned (M3) |
-| Token accounting, Token Budgets, Rate Limits and Quotas | `tokenEstimate`, `ruralz ai calibrate`, `ai.token-budget`, `ratelimit`, `quota` | Planned (M3) |
+| Token accounting; Token Budgets in tokens or currency, per Consumer or shared; Rate Limits and Quotas | `tokenEstimate`, `ruralz ai calibrate`, `ai.token-budget`, `ratelimit`, `quota` | Planned (M3) |
 | Cost tracking and attribution | `pricing`, `ruralz ai cost` | Planned (M3) |
 | Prompt Cache passthrough and Semantic Cache | `cache.prompt`, `ai.semantic-cache` | Planned (M3) |
 | Guardrail hooks | `ai.guardrail` with pattern, deny-list and provider moderation detectors; `plugin` Policies | Planned (M3) |
 | Guardrail detectors that call other services | Remote calls from a Plugin | Not planned: waits for OQ-wasm-plugin-system-5 option (b) |
 | MCP gateway and MCP Server | Routes, Policies; `ai.mcp` | Planned (M3) |
 | A2A-aware gateway | Routes, Policies | Planned (M5) |
-| `gen_ai` telemetry, AI metrics, data residency routing | OpenTelemetry ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)); `region`, `allowedRegions`, candidate `when` | Planned (M3) |
+| `gen_ai` telemetry, AI metrics, opt-in content capture | OpenTelemetry ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)); `captureContent` | Planned (M3) |
+| Data residency routing; callers kept apart on a shared provider account | `region`, `allowedRegions`, candidate `when`; a `prompt_cache_key` per caller and tagged stored IDs ([Shared provider accounts](#shared-provider-accounts)) | Planned (M3) |
 
 ## Unified API
 
@@ -88,9 +90,21 @@ The `ai` Upstream's surface decoder runs at the start of `onRequestBody`, before
 
 A request that asks for a stream counts toward the Node's share of [long-lived operations](03-data-plane.md#bounded-resources) once it is decoded.
 
-The decoder runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upstream is the only entry of that list, else RZ-CFG-005; candidates and weights belong to the `AIModel`. A `composition` step that calls an `ai` Upstream decodes the body it sends, when it runs, and buffers its response, so several completions can merge into one response. Such a Route runs no `ai.*` Policy, since each reads the one decoded request of its Route (OQ-feature-catalog-7).
+The decoder runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upstream is the only entry of that list, else RZ-CFG-005; candidates and weights belong to the `AIModel`. On a `composition` each step decodes a request of its own ([Several models in one Route](#several-models-in-one-route)).
 
 **Strict JSON.** Every `request.body` decode that CEL, a Policy or the decoder reads MUST reject invalid UTF-8, nesting past 64 levels and repeated member names at any depth, compared byte for byte after unescaping, never case-insensitively, so no reader sees a different `model`, cap, `stream` or MCP `method`. In the decoder and in `ai.mcp`, a member equal to a recognized field (`model`, a cap field, `stream`, `stream_options`, `n`, `candidateCount`; `method`, `params`, `name`) under Unicode case folding but not exactly is `RZ-AI-002`, with fixtures per native API. The Gemini API is defined in protobuf ([source](https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta)), whose JSON parsers accept a field under its camelCase and its snake_case name ([source](https://protobuf.dev/programming-guides/json/)): behind `gemini` the Node reads and edits the two names as one field, and a body that sends both is `RZ-AI-002`. Outside `ai` Upstreams, a JSON body that a CEL field reads and that is not strict gets 400 `RZ-RT-028` before any Policy reads it ([Transform Policies](03-data-plane.md#transform-policies)).
+
+### Several models in one Route
+
+The steps of a `composition` ([Composition engine](03-data-plane.md#composition-engine)) may call `ai` Upstreams, so one request can ask several models and get their answers merged into one response. When such a step runs, the surface decoder reads the body the step sends, after the Upstream-scoped `transform.request` Policies that give each step its own `model`. From there the step routes, falls back and records its usage as a request of its own does.
+
+The Node buffers the step's response within its `maxBodyBytes` and never streams it. A step whose request asks for a stream fails with 400 `RZ-AI-002`: `stream: true` in the body, Gemini `:streamGenerateContent`, Bedrock `/converse-stream`, or an Ollama body without `stream: false`.
+
+**Policies.** Of the `ai.*` types only `ai.token-budget` works on such a Route, and only in `mode: aggregate`; any other in its effective chain is RZ-CFG-005, since it reads the one decoded request of its Route. A Gateway-scoped `ai.guardrail` is no exception: the Route has to name it in `excludePolicies`, so nobody takes the merged answers for checked ones, and one with `overridable: false` keeps such Routes out of the Bundle. Validation-class `plugin` Policies run as on any Route, on the client's body and on the merged response.
+
+**One reservation.** At the start of `onRequestBody` an `ai.token-budget` reserves once for the whole Route: for each `ai` step, E at the highest `tokenEstimate` ratio, plus the largest `limits.maxOutputTokens`, of the models its Upstream lists, and for a budget in currency at the prices of their dearest candidate. No step has its request yet, so E counts every string of the client's body, except that an inline media part counts as [the estimator](#authoritative-usage-and-estimates) counts it. Each step caps its output at its own share, and text that a transform adds to its prompt is part of the estimate error. On a Route with this reservation, a step whose request holds a part by reference is refused with `RZ-AI-002`, since nothing reserved bounds its size.
+
+`onLog` settles once, on the usage of every step's attempts, and a step that sent nothing is charged nothing. In the modes `sequential` and `conditional` a `when` decides, after earlier answers, which steps run, so no one reservation fits them, and a Token Budget there is RZ-CFG-005.
 
 ### OpenAI-compatible façade
 
@@ -105,7 +119,8 @@ With `surface: native`, the client speaks the provider's own API, limited to the
 | Replace `model` or the model path segment | Always | Virtual to provider model |
 | Write C into the cap field; remove other cap fields | Always | Token Budget bound (pack 8.9) |
 | Set `stream_options.include_usage` | Streamed Chat Completions | Authoritative usage |
-| Keep only `content-type`, `accept`, `anthropic-version` and the query parameters the API's row allows | Always, before credentials | No client credential, scope or field mask reaches a provider (opt-ins: OQ-ai-llm-gateway-14) |
+| Keep only `content-type`, `accept`, `anthropic-version`, the values of `anthropic-beta` or `OpenAI-Beta` that the provider's `allowedBetas` lists, and the query parameters the API's row allows | Always, before credentials | No client credential, organization or project header, scope or field mask reaches a provider, and no beta the operator has not allowed |
+| Write `prompt_cache_key`; tag stored IDs in responses, check and remove the tags in requests | A Route with an auth-class Policy | Callers kept apart on one account ([Shared provider accounts](#shared-provider-accounts)) |
 | Replace matched strings in place | `ai.guardrail` redaction | No rebuilding |
 | Remove explicit cache markers | `cache.prompt.mode: disabled` | Prompt Cache off |
 
@@ -161,7 +176,7 @@ flowchart LR
 
 ## AIProvider, AIModel and dialect translation matrix
 
-An `AIProvider` is one provider account (`dialect`, `baseUrl`, `credentials`, `region`, `tokenEstimate`, `pricing`). An `AIModel` maps a virtual model to ordered `candidates` (`provider`, `model`, `weight`, `when`) under a `strategy`, with `limits`, `allowedRegions` and `cache` ([AIModel](02-configuration-model.md#aimodel)). Both kinds and `ruralz ai models` are Planned (M3). Wire facts per dialect:
+An `AIProvider` is one provider account (`dialect`, `baseUrl`, `credentials`, `allowedBetas`, `region`, `tokenEstimate`, `pricing`). An `AIModel` maps a virtual model to ordered `candidates` (`provider`, `model`, `weight`, `when`) under a `strategy`, with `limits`, `allowedRegions`, `contentPolicyFallback`, `captureContent` and `cache` ([AIModel](02-configuration-model.md#aimodel)). Both kinds and `ruralz ai models` are Planned (M3). Wire facts per dialect:
 
 | `dialect` | Streaming | Usage fields | Prompt-cache support | Façade translation | Source |
 |---|---|---|---|---|---|
@@ -190,7 +205,7 @@ Each row allows the listed operations and query parameters, with fixtures for ca
 
 Model routing runs in `onRoute`. Body-dependent criteria choose only among the `AIModel`'s candidates, never another Route (pack section 4):
 
-1. Evaluate each candidate's `when` (CEL over base variables and `ai`; [ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)); a runtime error skips it.
+1. Evaluate each candidate's `when` (CEL over base variables, `ai` and `region`, the Node's own Region; [ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)); a runtime error skips it. With `region`, Nodes in several Regions share one `AIModel` and each calls the provider Region nearest to it.
 2. Order eligible candidates by `strategy`, skipping open breakers and cooling candidates, and attempt the first.
 
 | `strategy` | Order of attempts | Signal |
@@ -218,11 +233,15 @@ Fallback trigger matrix ("if exhausted" means no eligible candidate remains or `
 | Provider credential failure | 401 or 403 | No | Yes, alerting with `RZ-AUTH` | If exhausted |
 | Context window exceeded | Input too long | No | Yes | If exhausted |
 | Invalid request | Other 4xx | No | No | Yes, `RZ-AI-011` |
-| Content-policy refusal | Safety block | No | No (OQ-ai-llm-gateway-14) | Yes, `RZ-AI-012` |
+| Content-policy refusal | Safety block before any content (below) | No | Only with `contentPolicyFallback: true` | Yes; an error as `RZ-AI-012` |
 | Local decision | `RZ-AI-001`, `RZ-AI-003`, `RZ-AI-006`, `RZ-AI-010`, `RZ-AI-015` | No | No | Yes, no provider call |
 | Failure after commit | Reset, stream error, timeout | No | No | Stream ends, `RZ-AI-009` |
 
 Cooldowns honor `retry-after` and reset headers; they and breakers stay Node-local (P3, P4), so in a brownout each Node pays about one failed attempt per cooldown (hypothesis).
+
+**Content-policy refusals.** A refusal is an error status that the provider puts down to its content policy, or an answer that ends for that reason without any content, such as Anthropic `stop_reason: refusal` ([source](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals)), Gemini `promptFeedback.blockReason` ([source](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto)) or Bedrock `stopReason: content_filtered` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)). The client gets it at once: an error status as 400 `RZ-AI-012`, an answer as the provider gave it. With `contentPolicyFallback: true` the Node tries the next candidate first, and answers that way only when none is left.
+
+The field is opt-in per `AIModel`, since the next provider may answer what the first one refused. It never bypasses a guardrail: a block by `ai.guardrail` or by a guardrail the request itself configures, Bedrock `stopReason: guardrail_intervened`, is no refusal of this kind. A refused attempt that reports usage is charged like any other.
 
 *Figure 2: AIModel routing and Provider Fallback for one request.*
 
@@ -261,7 +280,9 @@ These rules implement [ADR-0014](../adr/0014-ai-api-surface.md) and pack 8.9 ([T
 
 1. Provider-reported usage is authoritative for settlement, cost and every export.
 2. Tokenizer counts serve only E and the streaming guard, and are never billed.
-3. C is the client's cap field, else `limits.maxOutputTokens` (larger values: OQ-ai-llm-gateway-1); R = E + C.
+3. C is the smaller of the client's cap field and `limits.maxOutputTokens`, or whichever of the two is set; R = E + C.
+
+A client cap above `limits.maxOutputTokens` is lowered, never refused, and the client sees the provider's ordinary length stop. An Anthropic request with a fixed thinking budget that is not below the lowered C is refused by the provider ([source](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)) with `RZ-AI-011`.
 
 `tiktoken-go/tokenizer` embeds OpenAI encodings only ([source](https://pkg.go.dev/github.com/tiktoken-go/tokenizer)); Anthropic publishes no tokenizer ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)). So the text part of E is the `o200k_base` count times the largest `tokenEstimate` ratio among the `AIModel`'s candidates. A provider's `models[]` entry wins over its `ratio`, and a ratio nobody set is 1.0. No count endpoint runs on the request path. The estimator:
 
@@ -270,7 +291,7 @@ These rules implement [ADR-0014](../adr/0014-ai-api-surface.md) and pack 8.9 ([T
 - adds 1,500 tokens (hypothesis) for each inline media part;
 - sets E to `limits.maxInputTokens` when a part is by reference ([Uninspected input](#uninspected-input) lists them), since the Node cannot see its size; on a Route with `ai.token-budget`, a model that leaves that limit unset refuses such a request with `RZ-AI-002`.
 
-**Calibration.** `ruralz ai calibrate`, Planned (M3), measures the ratios off the request path. For each candidate model it divides the count the provider's own endpoint gives for sample text by the `o200k_base` count, and prints the `tokenEstimate` to author. Until a Bundle carries measured ratios, budgets over other dialects than `openai` can overshoot: Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)).
+**Calibration.** `ruralz ai calibrate`, Planned (M3), measures the ratios off the request path. For each candidate model it divides the count the provider's own endpoint gives for sample text by the `o200k_base` count, and prints the `tokenEstimate` to author. Prose, code and other languages give different ratios, so `--prompts FILE` measures on the operator's own text instead of the sample the CLI carries; the CLI then sends that text to every provider it measures. Until a Bundle carries measured ratios, budgets over other dialects than `openai` can overshoot: Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)).
 
 | `dialect` | Count endpoint | Source |
 |---|---|---|
@@ -324,14 +345,14 @@ sequenceDiagram
 
 ### Settlement
 
-`onLog` settles asynchronously, with one cost record per attempt (pack 8.9). A request is charged the sum over its attempts, and the rest of R is released:
+`onLog` settles asynchronously, with one cost record per attempt (pack 8.9). A request is charged the sum over its attempts, in tokens or, for a budget in currency, in cost ([Shared and currency budgets](#shared-and-currency-budgets)), and the rest of R is released:
 
 | Outcome | Examples | Charge | Signal |
 |---|---|---|---|
 | Final usage reported | Any attempt | That usage | `ruralz_ai_settlements_total` |
 | Attempt reached the provider and ended without its final usage | `perTryTimeout`, reset, stream error, interruption, client disconnect before or after commit, `RZ-AI-013` | R, or the partial usage read when that is larger | `ruralz_ai_usage_missing_total` by reason; `ruralz_ai_abandoned_attempts_total` when Provider Fallback cancelled it |
 | Attempt answered with an error status, or never sent | 4xx or 5xx; connect or TLS failure | Nothing | `ruralz_ai_failed_attempts_total` |
-| No attempt after the reservation | Guardrail block, `RZ-AI-004`, Semantic Cache hit | Nothing; a hit under `chargeHits: true` costs the stored completion's usage ([Semantic Cache](#semantic-cache)) | None |
+| No attempt after the reservation | Guardrail block, `RZ-AI-004`, Semantic Cache hit | Nothing; a hit under `chargeHits: true` costs the stored completion's usage or cost ([Semantic Cache](#semantic-cache)) | None |
 
 **Overshoot bound.** Under `failureMode: closed`, provider spend overshoots a budget by at most the sum of input-estimate errors across concurrent requests (hypothesis; SM-10 in [Success metrics](../vision/01-vision-and-positioning.md#success-metrics)), plus (attempts - 1) x R per concurrent request ([Model routing](#model-routing); hypothesis), plus hidden reasoning above C on `gemini`. Google documents that a cap counts thinking tokens only for its Interactions API ([source](https://ai.google.dev/gemini-api/docs/thinking)), while `ollama` counts every generated token against `num_predict` ([source](https://github.com/ollama/ollama)). Under `open`, a State Store outage admits unmetered. A dropped settlement (pack 8.7) leaves R charged.
 
@@ -339,11 +360,11 @@ sequenceDiagram
 
 ### Token Budget
 
-A Token Budget is an `ai.token-budget` Policy: Filter class admission, Phases `onRequestBody`, `onChunk` and `onLog`, Gateway or Route scope, default `failureMode: closed`. At Gateway scope it joins only the Routes with an `ai` Upstream (pack 8.12). `config.consumerQuota` names a Consumer quota with `unit: tokens`; a reachable `AIModel` without `limits.maxOutputTokens` is RZ-CFG-034.
+A Token Budget is an `ai.token-budget` Policy: Filter class admission, Phases `onRequestBody`, `onChunk` and `onLog`, Gateway or Route scope, default `failureMode: closed`. At Gateway scope it joins only the Routes with an `ai` Upstream (pack 8.12). `config.consumerQuota` names a Consumer quota with `unit: tokens` or `currency`, or `config.limits` sets limits of the Policy's own ([Shared and currency budgets](#shared-and-currency-budgets)); a reachable `AIModel` without `limits.maxOutputTokens` is RZ-CFG-034.
 
 - **Admission:** one Lua script, using server `TIME`, reserves R only if the window's remaining budget covers it; otherwise 429 `RZ-AI-006` with `retry-after` at the window end.
-- **Keys:** the hash tag is `{<SHA-256 of consumer.name>}`, as for `quota` in [Traffic management and resilience](09-traffic-management-and-resilience.md), so a Route's budgets reserve in one script, all or nothing (pack 8.7); settlement adjusts the reserving window, possibly past its limit.
-- **Missing quota:** a null Consumer or one without the quota gets 403 `RZ-AI-007`, a decision, never `RZ-STS`.
+- **Keys:** a Consumer quota's hash tag is `{<SHA-256 of consumer.name>}`, as for `quota` in [Traffic management and resilience](09-traffic-management-and-resilience.md), so a Route's Consumer budgets reserve in one script, all or nothing (pack 8.7); settlement adjusts the reserving window, possibly past its limit.
+- **Missing quota:** a null Consumer, or one without a quota of that name in tokens or currency, gets 403 `RZ-AI-007`, a decision, never `RZ-STS`.
 - **Failures:** `closed` rejects a State Store failure with 503 `RZ-STS` and a CEL error with `RZ-AI-014`; `open` admits unmetered.
 
 ### Token-aware rate limits
@@ -419,35 +440,70 @@ spec:
   timeout: 120s
 ```
 
-Tier-specific budgets use exclusive `when` expressions on `consumer.tier`. Per-model sub-caps need `ai` in `Policy.spec.when` (OQ-ai-llm-gateway-8); shared or currency budgets are OQ-ai-llm-gateway-7.
+Tier-specific budgets use exclusive `when` expressions on `consumer.tier`, and a budget for one model a `when` on `ai.model`.
+
+### Shared and currency budgets
+
+`config.limits` takes the place of `consumerQuota` where a budget belongs to something other than one Consumer. `config.key`, a CEL string, names the counter that a request draws on, such as a team, a partner or a model; without it, all requests on the Policy share one counter. Each entry of `limits` is an amount of `tokens` or, with `amount` and `currency`, of money, over a `window` or a calendar month:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: token-budget-team}
+spec:
+  type: ai.token-budget
+  when: 'consumer != null && "team" in consumer.labels && ai.model == "support-chat"'
+  config:
+    key: 'consumer.labels["team"]'         # one counter per team
+    limits:                                # each entry has a counter of its own per key
+      - {tokens: 5000000, window: 24h}
+      - {amount: "500.00", currency: USD, calendar: month}
+```
+
+**Currency.** A budget in currency, an `amount` here or a Consumer quota with `unit: currency`, is charged the cost of its request's attempts ([Cost tracking and attribution](#cost-tracking-and-attribution)), counted in millionths of the currency unit and rounded up. Its R is that of the dearest reachable candidate: E at the highest of the candidate's input and cache-write prices, plus C at its output price, all from `longPrompt` once E raised by 10% (target) passes `aboveTokens`. An attempt that lost its usage is charged R, or the cost of its partial usage when that is larger. Server tools stay refused on budgeted Routes, since no reservation bounds how often a provider calls them.
+
+**Prices.** No currency is converted, so every candidate that a Route can reach needs a price in the budget's currency; one without is RZ-CFG-056. A budget by `consumerQuota` needs it for the currency of each Consumer's quota of that name. An `AIProvider` prices in one currency, so an operator who budgets several providers in USD writes all their prices in USD.
+
+**Counters.** A counter of `limits` is `rz:tb:<policy>:<unit>:<window>:<window start>:{<SHA-256 of the key value>}`, its `<unit>` being `tokens` or the currency code and its `<window>` `month` for a calendar month. Budgets whose counters share a hash tag reserve in one script, all or nothing. Others reserve one round trip after another, in chain order, and stop at the first that denies, after which `onLog` releases what the earlier ones reserved (pack 8.7). A `key` that cannot be evaluated is a CEL error, so `failureMode` applies.
 
 ## Cost tracking and attribution
 
 Every attempt with provider usage and a matching `pricing.models` entry gets a cost in the `AIProvider`'s `pricing.currency` (ISO 4217):
 
 ```text
-cost = ( inputTokens           x inputPerMillionTokens
-       + cacheReadInputTokens  x cachedInputPerMillionTokens
-       + cacheWriteInputTokens x inputPerMillionTokens
-       + outputTokens          x outputPerMillionTokens ) / 1,000,000
+cost = ( inputTokens                   x inputPerMillionTokens
+       + cacheReadInputTokens          x cachedInputPerMillionTokens
+       + cacheWriteInputTokens         x cacheWriteInputPerMillionTokens
+       + extendedCacheWriteInputTokens x extendedCacheWriteInputPerMillionTokens
+       + outputTokens                  x outputPerMillionTokens ) / 1,000,000
+     + sum over serverTools of calls x perThousandCalls / 1,000
 ```
 
 - `inputTokens` counts uncached input, including Gemini `toolUsePromptTokenCount`; cached tokens reported as a subset of prompt tokens are subtracted (fixtures).
 - `outputTokens` includes separately reported reasoning, such as Gemini `thoughtsTokenCount`.
-- Without `cachedInputPerMillionTokens`, cache reads use the input rate. Cache writes use the input rate until a write price exists (OQ-ai-llm-gateway-6), so records from providers billing writes above input, such as Anthropic ([source](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)) and OpenAI GPT-5.6 and later ([source](https://developers.openai.com/api/docs/guides/prompt-caching)), carry an `approximate` flag.
+- `cacheWriteInputTokens` were written at the provider's default lifetime and `extendedCacheWriteInputTokens` at its longer one (below). A missing price falls back, the extended write price to the default write price, that one and the cache-read price to the input price, and an attempt priced that way carries an `approximate` flag.
+- `longPrompt` replaces every price of an attempt, output included, once its input tokens, cache reads and writes included, pass `aboveTokens`, as Anthropic bills Claude Haiku 5.5 above 100,000 tokens ([source](https://platform.claude.com/docs/en/about-claude/pricing)). A cache price it leaves out falls back within `longPrompt`.
+- Server-tool calls count only as the provider's usage reports them, `web_search` on `openai`, `web_search` and `web_fetch` on `anthropic`. A request that offers any other server tool, such as code execution billed by container time, or a reported call without a price leaves the record `approximate`.
 - Prices are decimal strings in fixed-point arithmetic, never floats; currencies are never converted.
+
+| `dialect` | Default and extended cache lifetime | Usage fields for writes | Source |
+|---|---|---|---|
+| `openai` | 30 minutes; 12 hours | Responses: `input_tokens_details.cache_write_tokens`, split in `cache_write_tokens_details`. Chat Completions: `prompt_tokens_details.cache_write_tokens`, not split, so counted at the lifetime the request's `prompt_cache_options.ttl` asks for | ([source](https://developers.openai.com/api/docs/guides/prompt-caching)) ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_usage.py)) |
+| `anthropic` | 5 minutes; 1 hour | `cache_creation.ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens` | ([source](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)) ([source](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/types/cache_creation.py)) |
+| `bedrock` | 5 minutes; 1 hour | `cacheDetails[]`, each with `ttl` and `inputTokens` | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CacheDetail.html)) |
+| `gemini`, `mistral`, `ollama` | None reported | None | None |
 
 **Versioning.** `pricing.version` is required with `pricing`; a price change is a new Revision whose `ruralz bundle diff` carries impact `ai`. Cost records carry the Revision digest, `AIProvider`, `pricing.version`, currency and provider model, so re-pricing is offline. No Revington service supplies prices.
 
-**Attribution.** Usage records carry Consumer, Tier, Route, `AIModel`, provider, provider model, Revision and currency; metrics omit Consumer. `ruralz ai cost`, Planned (M3), aggregates usage records (OQ-ai-llm-gateway-13). Embedding and moderation calls are usage records of their own `AIProvider`, priced like any other and never charged to a Token Budget. Unpriced requests still record usage and increment `ruralz_ai_unpriced_requests_total`.
+**Attribution.** Usage records carry Consumer, Tier, Route, `AIModel`, provider, provider model, Revision and currency; metrics omit Consumer. `ruralz ai cost`, Planned (M3), adds up the usage records in JSON access logs or in an OpenTelemetry log export, and a Node logs every request with AI usage, whatever `accessLog.when` selects ([Access logs](10-observability.md#access-logs)). Embedding and moderation calls are usage records of their own `AIProvider`, priced like any other and never charged to a Token Budget. Unpriced requests still record usage and increment `ruralz_ai_unpriced_requests_total`.
 
 ## Prompt caching and semantic caching
 
 ### Prompt Cache
 
-The Prompt Cache is provider-side, set by `AIModel.spec.cache.prompt.mode` (`passthrough` or `disabled`).
+The Prompt Cache is provider-side, set by `AIModel.spec.cache.prompt.mode` (`passthrough`, the default, or `disabled`).
 
-**Guarantee.** Unless `cache.prompt.mode: disabled` is set, native passthrough MUST deliver every Anthropic `cache_control` block, including a top-level automatic one, unchanged in position, `type` and `ttl`, and likewise Bedrock `cachePoint`, `prompt_cache_key` and Gemini `cachedContent` references. Rebuilding bodies from typed schemas can drop such markers, so passthrough forwards them byte for byte. Conformance tests verify it in 100% of cases (target; SM-11).
+**Guarantee.** Unless `cache.prompt.mode: disabled` is set, native passthrough MUST deliver every Anthropic `cache_control` block, including a top-level automatic one, unchanged in position, `type` and `ttl`, and likewise every Bedrock `cachePoint`. Rebuilding bodies from typed schemas can drop such markers, so passthrough forwards them byte for byte. Conformance tests verify it in 100% of cases (target; SM-11). A client's `prompt_cache_key` and a Gemini `cachedContent` reference name state of the whole account, so they pass unchanged only on a Route without an auth-class Policy ([Shared provider accounts](#shared-provider-accounts)).
 
 **Façade.** The façade accepts `cache_control` on content parts and the request, as an extension:
 
@@ -455,7 +511,7 @@ The Prompt Cache is provider-side, set by `AIModel.spec.cache.prompt.mode` (`pas
 |---|---|
 | `anthropic` | Forwarded as `cache_control` on the mapped block |
 | `bedrock` (Claude models) | Converted to `cachePoint` |
-| `openai`, `mistral` | Dropped, since caching is automatic; a client `prompt_cache_key` is forwarded (isolation: OQ-ai-llm-gateway-19) |
+| `openai`, `mistral` | Dropped, since caching is automatic; `prompt_cache_key` follows [Shared provider accounts](#shared-provider-accounts) |
 | `gemini` | Dropped; implicit caching applies |
 | `ollama` | Dropped; no prompt cache |
 
@@ -467,14 +523,14 @@ A Route caches only with an `ai.semantic-cache` Policy (Filter class cache, Rout
 
 1. **Embed** the prompt as `config.embedding` declares: an `AIProvider`, a `model`, its `dimensions` and a `timeout`, default 2 s (target). The Node asks the provider for vectors of `dimensions` values and builds the index with that length, so another length is a failed call. It is a declared remote call (pack 8.7), and under `closed` a failure is `RZ-AI-014`. A provider whose dialect has no embedding operation in [Native APIs, caps and events](#native-apis-caps-and-events), `anthropic` or `bedrock`, is RZ-CFG-005.
 2. **Look up** with one threaded command, never a script: `VSIM` with `COUNT 1`, `WITHATTRIBS`, a bounded `EF` and a timestamp `FILTER` on Redis Vector Sets ([source](https://redis.io/docs/latest/commands/vsim/)), or a nearest-neighbor `FT.SEARCH` returning the completion field on valkey-search ([source](https://github.com/valkey-io/valkey-search)). A per-Node cap on concurrent embedding calls and lookups bypasses the cache when reached.
-3. **Hit:** at or above `similarityThreshold`, the Filter replays the completion, as SSE if requested; output guardrails check it whole in `onResponse` before commit. A hit is free, so a Token Budget releases all of R; `config.chargeHits: true` charges the stored completion's usage instead, for operators who resell it.
+3. **Hit:** at or above `similarityThreshold`, the Filter replays the completion, as SSE if requested; output guardrails check it whole in `onResponse` before commit. A hit is free, so a Token Budget releases all of R; `config.chargeHits: true` charges the stored completion's usage instead, or its cost where the budget is in currency, for operators who resell it. An entry without a cost in that currency, as after a change of `pricing.currency`, is then a miss.
 4. **Miss:** the tee copies what the client receives and stores it through the bounded queue, skipping errors, truncated streams and blocks.
 
 **Partitions.** On a Route with an auth-class Policy, every partition includes the principal, as [Security and identity](08-security-and-identity.md) requires against T10 and T13: `consumer.name`, else `auth.method` with `iss` and `sub` or the certificate subject; `config.key` only adds dimensions. Sharing across principals needs the opt-out field of OQ-security-and-identity-25; without an auth-class Policy nothing is cached. Partitions also split by Route, surface, `AIModel`, the embedding provider, model and `dimensions`, and a digest of tools, response format, guardrail Policies, sampling parameters and C; values off a fixed grid (target) bypass the cache.
 
 **Deployment.** Entries live on the Gateway's `stateStore.cache` deployment when it is set, else on the main State Store, through dedicated connections either way. The deployment runs `noeviction`, since evicting one of a partition's keys would falsify its caps. Once full it refuses writes, so one deployment MUST NOT hold both a Semantic Cache and the keys of an `ai.token-budget`, which would fail every reservation: a Cell that uses both sets `stateStore.cache` ([Distributed caches](11-scalability-and-distributed-state.md#distributed-caches)).
 
-**Storage.** A principal's keys share one hash tag, so one store script adds the entry and enforces caps of 10,000 entries per partition (target) and of entries and bytes per principal (OQ-ai-llm-gateway-22). The timestamp, usage and completion, at most 32 KiB (target), sit in Vector Set attributes or a valkey-search hash with a native TTL; a sorted set orders entries for trimming. Each store refreshes `PEXPIRE` to `cache.semantic.ttl` on the partition's keys, so idle partitions vanish within one TTL, and trims at most 64 entries (target). Lookups SHOULD take 5 ms or less at p99 (target).
+**Storage.** A principal's keys share one hash tag, so one store script adds the entry and enforces three fixed caps: 10,000 entries per partition (target), and 20,000 entries and 128 MiB per principal (target). The timestamp, usage, cost and completion, at most 32 KiB (target), sit in Vector Set attributes or a valkey-search hash with a native TTL; a sorted set orders entries for trimming. Each store refreshes `PEXPIRE` to `cache.semantic.ttl` on the partition's keys, so idle partitions vanish within one TTL, and trims at most 64 entries (target). Lookups SHOULD take 5 ms or less at p99 (target).
 
 **Bounds.** Stores are skipped and counted for a larger completion, at a cap, and under the memory and store-rate rules 2 and 3 of the [Response Cache](09-traffic-management-and-resilience.md#response-caching), which the Semantic Cache follows on either deployment. No store therefore runs above 70% of `maxmemory` (target), and skips for that reason raise an alert. Memory stays within store rate times TTL times entry size (hypothesis).
 
@@ -652,23 +708,25 @@ sequenceDiagram
 
 ## AI observability
 
-Telemetry is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)); each attempt is a `ruralz.upstream.<name>` span with `gen_ai.provider.name` and `gen_ai.usage.*` attributes ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md)); the server span carries the virtual model and fallback chain; content attributes such as `gen_ai.input.messages` are off by default. They have no tagged release ([source](https://github.com/open-telemetry/semantic-conventions-genai)), so each release pins a commit (OQ-ai-llm-gateway-11) and `ruralz_ai_*` metrics are the stable contract.
+Telemetry is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)); each attempt is a `ruralz.upstream.<name>` span with `gen_ai.provider.name` and `gen_ai.usage.*` attributes ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)); the server span carries the virtual model and fallback chain. The `gen_ai` conventions still change from release to release ([source](https://github.com/open-telemetry/semantic-conventions-genai/releases/tag/v0.1.0)), so each release of Ruralz pins one commit of them, and the `ruralz_ai_*` metrics are the stable contract.
+
+Prompts and completions are recorded only for an `AIModel` with `captureContent: true`, on the attempt's span, as the guardrails left them ([Content capture](10-observability.md#content-capture)).
 
 [Observability](10-observability.md#ai-metrics) owns AI metric names, types, labels and label values; model labels are `aimodel`, `provider` and `model`.
 
-The access log adds Consumer, candidate chain, per-attempt usage and cost, and cache and guardrail results, never prompt or completion text.
+The access log adds Consumer, candidate chain, per-attempt usage and cost, and cache and guardrail results ([Usage in the access log](10-observability.md#usage-in-the-access-log)), never prompt or completion text, whatever `captureContent` says.
 
 ### RZ-AI error codes
 
 | Code | Meaning | Status or signal |
 |---|---|---|
 | RZ-AI-001 | `model` is not an `AIModel` in the Upstream's `ai.models` | 404 |
-| RZ-AI-002 | Invalid, ambiguous or untranslatable body; disallowed operation, parameter, field, part or server tool; a message or header `ai.mcp` refuses | 400; for `ai.mcp`, the status [MCP Server](#mcp-server) gives the refusal |
+| RZ-AI-002 | Invalid, ambiguous or untranslatable body; disallowed operation, parameter, field, part, stored ID or server tool; a message or header `ai.mcp` refuses | 400; for `ai.mcp`, the status [MCP Server](#mcp-server) gives the refusal |
 | RZ-AI-003 | Estimated input exceeds `limits.maxInputTokens` | 400 |
 | RZ-AI-004 | No eligible candidate before any attempt | 503 |
 | RZ-AI-005 | Provider Fallback exhausted, or `limits.maxAttempts` reached | 503 when every failure was a rate limit, else 502 |
 | RZ-AI-006 | Token Budget cannot cover the reservation | 429 with `retry-after` |
-| RZ-AI-007 | Consumer missing or lacks the named token quota | 403 |
+| RZ-AI-007 | Consumer missing or lacks the named quota in tokens or currency | 403 |
 | RZ-AI-008 | Streaming guard: the local output count passed C by more than its tolerance | Error event, stream ends |
 | RZ-AI-009 | Provider failure after commit | Error event, stream ends |
 | RZ-AI-010 | Guardrail block | 400 before commit; error event after |
@@ -682,13 +740,36 @@ The access log adds Consumer, candidate chain, per-attempt usage and cost, and c
 
 ### Credentials and trust boundaries
 
-Provider credentials exist only under `AIProvider` `credentials`: an `apiKey` given as a `secretRef`, or, for `bedrock`, `sigv4`. They never appear in a Revision, `/config/dump` or a log, and rotate without a Rollout. The Node attaches them at the transport after the last `onUpstreamRequest` Filter, so no Filter, Plugin, CEL expression, `/tap`, log or span sees them. A Policy on an `ai` Upstream that reads or sets a credential header (`authorization`, `x-api-key`, `x-goog-api-key`, `x-amz-*`), or any `auth.upstream-*` Policy there, is RZ-CFG-057.
+Provider credentials exist only under `AIProvider` `credentials`: an `apiKey` given as a `secretRef`, `oauth2`, or, for `bedrock`, `sigv4`. They never appear in a Revision, `/config/dump` or a log, and rotate without a Rollout. The Node attaches them at the transport after the last `onUpstreamRequest` Filter, so no Filter, Plugin, CEL expression, `/tap`, log or span sees them. A Policy on an `ai` Upstream that reads or sets a credential header (`authorization`, `x-api-key`, `x-goog-api-key`, `x-amz-*`), or any `auth.upstream-*` Policy there, is RZ-CFG-057.
 
-**Bedrock.** A Bedrock API key is a bearer token governed by `bedrock:CallWithBearerToken` ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)). `credentials.sigv4` instead signs each attempt, its body included, with AWS Signature Version 4 for the service `bedrock`, through the signer and the transport-time hook of `auth.upstream-sigv4` ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). Credentials the Node cannot obtain are a provider credential failure, so the next candidate is tried. The field sits on the provider rather than on the Upstream, so one `AIModel` can fall back between AWS Regions and accounts. OAuth2 credentials, such as the access tokens Vertex AI accepts, are OQ-ai-llm-gateway-21.
+**Bedrock.** A Bedrock API key is a bearer token governed by `bedrock:CallWithBearerToken` ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)). `credentials.sigv4` instead signs each attempt, its body included, with AWS Signature Version 4 for the service `bedrock`, through the signer and the transport-time hook of `auth.upstream-sigv4` ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). The field sits on the provider rather than on the Upstream, so one `AIModel` can fall back between AWS Regions and accounts.
 
-Per [Trust boundaries](01-system-overview.md#trust-boundaries), on TB-3 every `AIProvider` `baseUrl`, `ollama` included, MUST use TLS, and one that is not `https` is RZ-CFG-058. Semantic Cache entries may hold personal data, so TB-4 needs TLS and authentication on whichever connection holds them. TB-12 carries no prompt content, and `ruralz dev tap` SHOULD show AI bodies only as sizes and token counts.
+**OAuth2.** `credentials.oauth2` obtains an access token as `auth.upstream-oauth2` does, with its grant types, token lifetimes and fetch limits, and sends it as a bearer token to the `baseUrl` origin only. It serves the providers that take no lasting key: with `grantType: metadata-server` or `token-exchange`, a Node calls Vertex AI ([source](https://docs.cloud.google.com/gemini/platform/machine-learning/authentication)) without holding a stored key at all. Credentials that a Node cannot obtain, under `oauth2` as under `sigv4`, are a provider credential failure, so the next candidate is tried.
 
-**Shared provider accounts.** Consumers behind one `AIProvider` share its prompt cache and resources, so cached-token counts, time to first token and `cachedContents` IDs can leak across them (T13). Until OQ-ai-llm-gateway-19 closes, isolated tenants use separate accounts, and per-call server tools are `RZ-AI-002` on budgeted Routes.
+Per [Trust boundaries](01-system-overview.md#trust-boundaries), on TB-3 every `AIProvider` `baseUrl`, `ollama` included, MUST use TLS, and one that is not `https` is RZ-CFG-058. Semantic Cache entries may hold personal data, so TB-4 needs TLS and authentication on whichever connection holds them. TB-12 carries prompt content only for an `AIModel` with `captureContent`, and `ruralz dev tap` SHOULD show AI bodies only as sizes and token counts.
+
+### Shared provider accounts
+
+Consumers behind one `AIProvider` share its account, so one caller could reach what another left there: cached prompts, visible in cached-token counts and in the time to first token, and stored responses, files and containers, named by their IDs (T13). On a Route with an auth-class Policy the Node therefore keeps callers apart by principal, defined as for the caches ([Consumers and tiers](08-security-and-identity.md#consumers-and-tiers)).
+
+**Prompt cache.** The Node writes `prompt_cache_key` into every `openai` and `mistral` request: 43 characters, the base64url SHA-256 of the principal and of the client's own key, if it sent one. From GPT-5.6 on, OpenAI keeps separate cache accounting per key, against one caller probing for another's prompts ([source](https://developers.openai.com/api/docs/guides/prompt-caching)); the price is that Consumers no longer share cached prompts. The Node writes the key under `cache.prompt.mode: disabled` too, which cannot switch off implicit caching. The other dialects have no such field.
+
+**Stored IDs the Node returned.** The Node appends a tag to each ID of stored state in a response: `~` and 22 characters, the first 16 bytes, in base64url, of an HMAC-SHA-256 over the principal, the `AIProvider` and the ID. The HMAC uses the key of `RURALZ_STATE_STORE_MAC_KEY_FILE` ([Secrets](08-security-and-identity.md#secrets) rule 9) under a label of its own. A request that names such an ID has to carry the tag. The Node computes it for each provider among the model's candidates, compares in constant time, removes it, and tries only candidates of the provider that matches, since only its account holds the state. An ID without a tag, one tagged for another caller, and IDs of two providers in one request get 400 `RZ-AI-002`, and nothing is sent.
+
+**Stored IDs it never returned**, such as those of uploaded files, say nothing about who may use them, so a request that names one is refused with the same code (OQ-ai-llm-gateway-23):
+
+| API | IDs the Node tags | Request fields that take a tagged ID | Request fields refused |
+|---|---|---|---|
+| Responses | The response `id`; each output item's `id`, also as the `item_id` of its events; `container_id` | `previous_response_id`, `prompt_cache_options.comparison_response_id`, `item_reference`, an input item's `id`, `container_id`, a code interpreter `container` given as an ID | `conversation`, a stored `prompt`, `file_id`, `file_ids`, `vector_store_ids`, `tunnel_id` |
+| Chat Completions | `audio.id` of the assistant message | `messages[].audio.id` | `file_id` |
+| Anthropic Messages | `container.id` | `container` as an ID, or its `id` | A `file` source, `container_upload`, a skill of `type: custom` |
+| Gemini | None | None | `cachedContent`, a `fileData` URI of the Files API |
+| Bedrock Converse | None | None | An `s3Location` source |
+| Mistral | None | None | A `file` part |
+
+URLs that a provider fetches from the open web, encrypted reasoning items and `redacted_thinking` name no stored state and pass. Without the MAC key the Node cannot tag: IDs in responses pass as they are, and a request that names stored state is refused. Every Node that may serve one caller needs the same key, and a new key refuses the IDs tagged under the old one. A request without a principal gets a random `prompt_cache_key`, and stored state is refused for it as well. On a Route without an auth-class Policy nothing tells callers apart, so keys and IDs pass both ways.
+
+What stays shared is a residual T13 risk: the caches of dialects without `prompt_cache_key` and of older OpenAI models, for which the key only guides routing, account-wide rate limits, and a field that names stored state and that a provider adds after the release was built. Tenants that need full isolation use an account each. Per-call server tools are `RZ-AI-002` on budgeted Routes.
 
 ### Data residency routing
 
@@ -701,7 +782,7 @@ Per [Trust boundaries](01-system-overview.md#trust-boundaries), on TB-3 every `A
 
 Names are the operator's own and are compared byte for byte, so a model served by Nodes in `eu-central-1` through a provider marked `eu` lists both. Without `allowedRegions` neither check runs.
 
-**Candidate terms.** Candidate `when` expressions over Consumer tags route by residency inside one model; Provider Fallback never reaches a candidate whose `when` is false, so the request fails with `RZ-AI-004`, or `RZ-AI-005` after a failed attempt, rather than leave its Region, and a null-Consumer guard fails anonymous requests closed. As [Security and identity](08-security-and-identity.md#compliance) requires (T21), residency terms MUST read only Consumer tags, Tier and `route`, never `request`, `auth.claims` or `ai`, which may only narrow them with `&&`; `ruralz bundle audit` reports violations. Such a model has candidates in several Regions, so `allowedRegions` cannot tell its classes apart, and only the audit covers it. Strict residency therefore uses one model per class, each with its own `allowedRegions`, as `support-chat-eu` below does.
+**Candidate terms.** Candidate `when` expressions over Consumer tags route by residency inside one model; Provider Fallback never reaches a candidate whose `when` is false, so the request fails with `RZ-AI-004`, or `RZ-AI-005` after a failed attempt, rather than leave its Region, and a null-Consumer guard fails anonymous requests closed. As [Security and identity](08-security-and-identity.md#compliance) requires (T21), residency terms MUST read only Consumer tags, Tier and `route`, never `request`, `auth.claims`, `ai` or `region`, which may only narrow them with `&&`, since a client controls the first three and picks the Node it reaches; `ruralz bundle audit` reports violations. Such a model has candidates in several Regions, so `allowedRegions` cannot tell its classes apart, and only the audit covers it. Strict residency therefore uses one model per class, each with its own `allowedRegions`, as `support-chat-eu` below does.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -765,13 +846,4 @@ spec:
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-ai-llm-gateway-1 | How is a client cap above `limits.maxOutputTokens` handled? | (a) Clamp C (proposed); (b) reject with 400; (c) accept, as pack 8.9 reads literally | ai-llm-gateway | No |
-| OQ-ai-llm-gateway-6 | Should `pricing` gain cache-write and server-tool prices, and `cache.prompt.mode` default to `passthrough`? | (a) Both (proposed); (b) default only; (c) neither | configuration-model | No |
-| OQ-ai-llm-gateway-7 | How are shared or currency budgets expressed? | (a) CEL `key` and limit on `ai.token-budget`; (b) quota `unit: currency`; (c) both | ai-llm-gateway | No |
-| OQ-ai-llm-gateway-8 | Should CEL gain `ai` in `Policy.spec.when` and `region` in candidate `when`? | (a) Both; (b) `ai` only; (c) neither, use separate Routes | configuration-model | No |
-| OQ-ai-llm-gateway-11 | Which `semantic-conventions-genai` commit does each release pin, and may content be captured? | (a) Pin, never capture; (b) pin, opt-in field; (c) `ruralz_ai_*` only | observability | No |
-| OQ-ai-llm-gateway-13 | What data source does `ruralz ai cost` read? | (a) Access-log usage records; (b) metrics; (c) Ruralz Control aggregation | cli-and-api-surface | No |
-| OQ-ai-llm-gateway-14 | Should content-policy fallback, client provider keys, or organization, project and beta headers be opt-ins? | (a) None (current); (b) fallback and beta headers; (c) all | security-and-identity | No |
-| OQ-ai-llm-gateway-19 | How are provider caches, resources and per-call server tools isolated per Consumer on a shared account? | (a) Separate accounts, server tools rejected on budgeted Routes (current); (b) a Consumer-derived `prompt_cache_key`, foreign resource IDs rejected; (c) cached-token counts hidden | security-and-identity | No |
-| OQ-ai-llm-gateway-21 | Should `AIProvider` take OAuth2 credentials, such as the Google Cloud access tokens Vertex AI accepts ([source](https://docs.cloud.google.com/gemini/platform/machine-learning/authentication))? | (a) `credentials.oauth2` with the fields of `auth.upstream-oauth2` (proposed); (b) (a) plus Google workload identity; (c) neither, API keys only | security-and-identity | No |
-| OQ-ai-llm-gateway-22 | What caps bound one principal's Semantic Cache entries, whose keys share one State Store shard? | (a) 20,000 entries and 128 MiB (target), fixed (proposed); (b) fields on `cache.semantic`; (c) the partition cap only | ai-llm-gateway | No |
+| OQ-ai-llm-gateway-23 | How does an operator let the Consumers of an authenticated Route share stored provider resources that the Node never returned, such as uploaded files? | (a) They are refused (current); (b) a set of shared IDs on `AIProvider` (proposed); (c) only on a Route without an auth-class Policy | security-and-identity | No |

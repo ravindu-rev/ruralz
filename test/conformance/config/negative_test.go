@@ -72,13 +72,15 @@ func offlineStages() map[string]string {
 		"RZ-CFG-052": "H",
 		"RZ-CFG-053": "J",
 		"RZ-CFG-055": "H",
-		"RZ-CFG-056": "H",
+		"RZ-CFG-056": "HK",
 		"RZ-CFG-057": "HJ",
 		"RZ-CFG-058": "H",
 		"RZ-CFG-059": "H",
 		"RZ-CFG-060": "H",
 		"RZ-CFG-061": "H",
 		"RZ-CFG-062": "H",
+		"RZ-CFG-063": "H",
+		"RZ-CFG-064": "I",
 	}
 }
 
@@ -115,13 +117,17 @@ type exemption struct {
 func exemptions() []exemption {
 	return []exemption{
 		{"RZ-CFG-055", v1alpha1.KindUpstream, "one dialect across an AIModel's candidates behind ai.surface native", "M3"},
-		{"RZ-CFG-056", v1alpha1.KindAIModel, "one currency across the priced candidates of strategy cost", "M3"},
+		{"RZ-CFG-056", v1alpha1.KindAIModel, "one currency across the priced candidates of strategy cost, and a price in the currency of each Token Budget that reaches the model", "M3"},
 		{"RZ-CFG-057", v1alpha1.KindUpstream, "no Policy on an ai Upstream that reads or sets a credential header", "M3"},
 		{"RZ-CFG-058", v1alpha1.KindAIProvider, "an https baseUrl", "M3"},
 		{"RZ-CFG-059", v1alpha1.KindAIModel, "provider Regions inside allowedRegions", "M3"},
 		{"RZ-CFG-060", v1alpha1.KindPolicy, "ai.mcp tools whose Routes can serve them", "M3"},
 		{"RZ-CFG-061", v1alpha1.KindRoute, "usable descriptors behind a transcoding Route", "M3"},
 		{"RZ-CFG-062", v1alpha1.KindRoute, "a supergraph whose subgraphs are all mapped to graphql Upstreams", "M3"},
+		{"RZ-CFG-063", v1alpha1.KindRoute, "a pinned supergraph file the load can read", "M3"},
+		{"RZ-CFG-063", v1alpha1.KindUpstream, "a pinned descriptor file the load can read", "M3"},
+		{"RZ-CFG-063", v1alpha1.KindPolicy, "a pinned file of trusted documents the load can read", "M3"},
+		{"RZ-CFG-064", v1alpha1.KindRoute, "an effective chain of Policies that the Route's protocol can run", "M3"},
 	}
 }
 
