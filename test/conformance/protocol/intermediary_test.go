@@ -881,6 +881,43 @@ func caseContentLength(t *testing.T, g *gateway) {
 			}
 		})
 	})
+	t.Run("http2-payload-goes-on", func(t *testing.T) {
+		eachPairing(t, h2Protos(), func(t *testing.T, p proto, u upstream) { caseContentOverrun(t, g, p, u) })
+	})
+}
+
+// caseContentOverrun checks a request whose content goes on past its declared
+// length in a frame of its own, behind every declared byte: it reaches the
+// Upstream as one that failed, since until its stream ended it may still prove
+// malformed.
+func caseContentOverrun(t *testing.T, g *gateway, p proto, u upstream) {
+	id := g.origin.newCase()
+	ctx := guard(t, exchangeGuard)
+	c := g.dialH2(t, p)
+	stream := c.newStream()
+	req := request{Method: http.MethodPost, Target: u.path(bOK), Header: withCase(id), Body: []byte("hello")}
+	if err := c.writeHeaders(stream, req.h2Fields(p, g.addr(p)), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.writeData(stream, false, req.Body); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.origin.waitArrived(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.writeData(stream, false, []byte("!")); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.collect(ctx, stream); !r.WasReset || r.Reset != http2.ErrCodeProtocol || r.Status != 0 {
+		t.Errorf("response %v, want RST_STREAM PROTOCOL_ERROR without a response", r)
+	}
+	rs, err := g.origin.waitRequests(ctx, id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 1 || !rs[0].Truncated {
+		t.Errorf("the origin saw %d requests, the first with content %q (cut short: %t), want one cut short", len(rs), rs[0].Body, rs[0].Truncated)
+	}
 }
 
 // caseHeadAnd304 checks the HEAD and 304 row: methods match literally, so

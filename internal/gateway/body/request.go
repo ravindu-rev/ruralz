@@ -22,6 +22,10 @@ import (
 // reopened or reset: it never touches the client stream or recycled bytes.
 var errStale = errors.New("body: request body reader is stale")
 
+// errLonger is the failed read of a client stream that goes on past its
+// declared length.
+var errLonger = errors.New("body: the request body is longer than its declared length")
+
 // Request modes.
 const (
 	modeEmpty uint8 = iota
@@ -42,7 +46,9 @@ const (
 //     in progress; a second Open after that is
 //     snapshot.ErrNotReplayable; the stream is cut at its limit with
 //     ErrTooLarge (Exceeded), and a failed read of the client stream is
-//     recorded (Broken).
+//     recorded (Broken); the last of a declared length is read only once the
+//     client stream ended there, so a body that proves longer never looks
+//     complete.
 //
 // Closing an opened reader never closes the client stream. A Request lives
 // in the handler's pooled per-request state: Prepare (or SetGated,
@@ -83,8 +89,13 @@ var _ snapshot.RequestBody = (*Request)(nil)
 
 // stream is one client stream shared by the readers Open returns.
 type stream struct {
-	mu      sync.Mutex
-	lim     Limited
+	mu  sync.Mutex
+	lim Limited
+	// left is what is to come of the declared length, negative without one,
+	// and probe takes what comes past it. Like lim, they belong to the Read
+	// in progress.
+	left    int64
+	probe   [1]byte
 	cur     uint64 // id of the current reader
 	reading bool   // a Read is in progress
 	read    int64  // bytes returned
@@ -146,7 +157,7 @@ func (q *Request) SetGated(g *Buffer) {
 // SetStream makes body the streamed body, cut at limit bytes; declared is
 // its Content-Length (-1 when unknown).
 func (q *Request) SetStream(body io.Reader, declared, limit int64) {
-	st := &stream{}
+	st := &stream{left: declared}
 	st.lim.Reset(body, limit)
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -280,10 +291,10 @@ func (q *Request) Exceeded() bool {
 
 // Broken reports whether reading a streamed body from the client failed
 // with an error other than its end or its limit: its framing broke, it
-// ended short of its declared length, its read deadline passed or the
-// client went away. The fault is the client's, never an Upstream's: the
-// attempt that sent the body is no Upstream failure, and the request,
-// whose body can no longer be read, aborts.
+// ended short of its declared length or went on past it, its read deadline
+// passed or the client went away. The fault is the client's, never an
+// Upstream's: the attempt that sent the body is no Upstream failure, and the
+// request, whose body can no longer be read, aborts.
 func (q *Request) Broken() bool {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
@@ -434,7 +445,7 @@ func (r *streamReader) Read(p []byte) (int, error) {
 	st.reading = true
 	st.mu.Unlock()
 
-	n, err := st.lim.Read(p)
+	n, err := st.take(p)
 
 	st.mu.Lock()
 	st.reading = false
@@ -449,6 +460,34 @@ func (r *streamReader) Read(p []byte) (int, error) {
 		st.broken = true
 	}
 	st.mu.Unlock()
+	return n, err
+}
+
+// take reads from the client stream. The read that takes in the last of a
+// declared length returns once the stream proved to end there, and returns
+// nothing when it does not: over HTTP/2 and HTTP/3, content past its
+// Content-Length makes a request malformed, which an intermediary must not
+// forward (RFC 9113 section 8.1.1, RFC 9114 section 4.1.2), and an Upstream
+// that got every declared byte would take the request for whole
+// (docs/architecture/07-multi-protocol.md "HTTP intermediary behavior"). The
+// body of an HTTP/1.1 request ends with its last byte, which net/http says
+// along with it.
+func (st *stream) take(p []byte) (int, error) {
+	n, err := st.lim.Read(p)
+	if st.left < 0 || n == 0 {
+		return n, err
+	}
+	if st.left -= int64(n); st.left > 0 {
+		return n, err
+	}
+	for past := 0; err == nil; {
+		if past, err = st.lim.Read(st.probe[:]); past > 0 {
+			err = errLonger
+		}
+	}
+	if !errors.Is(err, io.EOF) {
+		n = 0
+	}
 	return n, err
 }
 

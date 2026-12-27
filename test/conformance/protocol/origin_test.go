@@ -163,6 +163,7 @@ type origin struct {
 	release map[string]chan struct{}
 	held    map[string]int
 	peak    map[string]int
+	arrived map[string]int
 
 	ids atomic.Int64
 }
@@ -178,7 +179,7 @@ func startOrigin(t testing.TB, top *topology.Topology) *origin {
 	t.Helper()
 	o := &origin{
 		t: t, seen: map[string][]seen{}, changed: make(chan struct{}),
-		release: map[string]chan struct{}{}, held: map[string]int{}, peak: map[string]int{},
+		release: map[string]chan struct{}{}, held: map[string]int{}, peak: map[string]int{}, arrived: map[string]int{},
 	}
 	for _, u := range upstreams() {
 		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -314,6 +315,32 @@ func (o *origin) releaseAll() {
 		case <-ch:
 		default:
 			close(ch)
+		}
+	}
+}
+
+// arrive counts a request of case id whose head reached the origin.
+func (o *origin) arrive(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.arrived[id]++
+	o.signalLocked()
+}
+
+// waitArrived waits until the head of a request of case id reached the
+// origin, or ctx ends.
+func (o *origin) waitArrived(ctx context.Context, id string) error {
+	for {
+		o.mu.Lock()
+		n, ch := o.arrived[id], o.changed
+		o.mu.Unlock()
+		if n > 0 {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return fmt.Errorf("no request of %s reached the origin: %w", id, ctx.Err())
 		}
 	}
 }
@@ -496,6 +523,7 @@ func (o *origin) handler(u upstream) http.Handler {
 			s.ALPN = r.TLS.NegotiatedProtocol
 		}
 		w.Header().Set(originHeader, u.String())
+		o.arrive(id)
 		if behavior == bHold {
 			o.hold(w, r, id, s)
 			return
