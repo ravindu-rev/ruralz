@@ -139,6 +139,9 @@ func (a *Attempt) End(now time.Time, o Outcome) bool {
 		return false
 	}
 	a.ended = true
+	// A timeout as long as the stall timeout can end the attempt before its stall timer
+	// has run. The attempt is stalled all the same: its age decides.
+	a.onStall()
 	e, t := a.ep.Load(), a.tr.Load()
 	n := t.at(now)
 	// Suspicion is judged with this attempt still counted, under its own
