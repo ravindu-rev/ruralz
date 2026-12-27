@@ -212,6 +212,8 @@ b_r counts each body that the Node reads whole and what it builds from it, each 
 
 Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or pumps, undercounting units by (1 + q_r) on composition Routes and by u_s on streams.
 
+A response over HTTP/2 whose client does not take it holds up to 256 KiB more than m_unit and m_u say, and an HTTP/2 connection to an Upstream up to 64 KiB more than m_up for the frames that it reads (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)). M_flood grows by 5,000 MiB where every unit is such a response, and by 1,250 MiB more where each has a connection of its own (hypothesis).
+
 ## Worked examples
 
 Every figure below is a (target) for a three-zone Cell (Z = 3, u_z = 0.53, f_z = 0.5), h = 30% (target). [H] marks lines resting on a (hypothesis) coefficient.

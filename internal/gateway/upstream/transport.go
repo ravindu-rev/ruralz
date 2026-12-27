@@ -29,6 +29,18 @@ const IdleConnTimeout = 90 * time.Second
 // larger block fails the attempt as a protocol error, error kind reset.
 const MaxResponseHeaderBytes = listener.MaxHeaderBytes
 
+// maxAhead is how much of the body of a response an Upstream may send over
+// HTTP/2 before the client of the request takes any of it: net/http holds what
+// came and nobody has read, 4 MiB of each response by default
+// (docs/architecture/03-data-plane.md "Bounded resources").
+const maxAhead = 256 << 10
+
+// maxReadFrame is the longest frame that the Node takes from an HTTP/2 server. A
+// connection holds a buffer as long as the longest one that came, but a response
+// of 100 KiB from a server that sends long frames takes a third more time in
+// frames of 16 KiB, the least that the protocol allows.
+const maxReadFrame = 64 << 10
+
 // ALPN protocols offered to TLS Upstreams: HTTP/2 by ALPN, else HTTP/1.1
 // (ADR-0009, Upstream layer row).
 const (
@@ -131,6 +143,8 @@ func newPool(rt *runtime, st *epState, e *tlsEntry) *pool {
 			SendPingTimeout:             health.PingAfter,
 			PingTimeout:                 e.conn.ping,
 			StrictMaxConcurrentRequests: false,
+			MaxReceiveBufferPerStream:   maxAhead,
+			MaxReadFrameSize:            maxReadFrame,
 		},
 	}
 	if e.cfg != nil {

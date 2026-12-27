@@ -58,7 +58,8 @@
 // and caps a response header block at the client header ceiling, 256 KiB
 // (MaxResponseHeaderBytes). The body of a request goes to an HTTP/2 server in
 // frames of at most 32 KiB, as long as the buffer that net/http holds for it
-// (shortFrames). Connections count in
+// (shortFrames), and a response over HTTP/2 comes at most 256 KiB ahead of who
+// reads it (maxAhead). Connections count in
 // ruralz_upstream_pool_connections, active while an attempt uses them.
 // Idle connections close after 90 s (IdleConnTimeout).
 //
