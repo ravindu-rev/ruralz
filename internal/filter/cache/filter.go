@@ -151,22 +151,19 @@ func (f *Filter) partition(ctx context.Context, x filter.Exchange) (string, bool
 
 // credentialsOf reports whether the request carries credentials, a
 // credential field or an identity auth.api-key or auth.basic proved and
-// removed, and whether it carried Authorization.
+// removed, and whether it carries Authorization or did when it came: an
+// auth.api-key may read its key there, and any Policy may take it away.
 func (f *Filter) credentialsOf(x filter.Exchange, h http.Header) (credentialed, authorized bool) {
+	authorized = x.Received().Authorized
+	credentialed = authorized
 	for _, name := range f.credentials {
 		if lines(h, name) > 0 {
 			credentialed = true
 			authorized = authorized || name == fieldAuthorization
 		}
 	}
-	if id := x.Identity(); id != nil {
-		switch id.Method {
-		case filter.MethodBasic:
-			credentialed, authorized = true, true
-		case filter.MethodAPIKey:
-			credentialed = true
-		default:
-		}
+	if id := x.Identity(); id != nil && (id.Method == filter.MethodAPIKey || id.Method == filter.MethodBasic) {
+		credentialed = true
 	}
 	return credentialed, authorized
 }

@@ -88,6 +88,11 @@ type Received struct {
 	// body of unknown length (a Transfer-Encoding, or an HTTP/2 or HTTP/3
 	// stream without content-length that carries data).
 	ContentLength int64
+	// Authorized reports that the request carried Authorization, whatever a
+	// Policy has made of the field since. A shared cache may keep the answer
+	// to such a request only under public, s-maxage or must-revalidate (RFC
+	// 9111 section 3.5).
+	Authorized bool
 }
 
 // Result is a Filter's answer for one Phase.

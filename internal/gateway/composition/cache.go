@@ -34,14 +34,17 @@ type directives struct {
 //   - Cache-Control is no-store when a step has no-store or no explicit
 //     freshness (max-age, s-maxage or Expires; RFC 9111 section 4.2.1), or
 //     when no step merges. Otherwise private when a step has private or a
-//     Set-Cookie field, public only when every step has it and none is
-//     private, and no-cache, must-revalidate and proxy-revalidate when a
-//     step has them; max-age is the least freshness a step has left (its
-//     max-age, else Expires minus Date, less its current age of RFC 9111
-//     section 4.2.3, at least 0), and, when a step sets s-maxage, s-maxage
-//     the least shared freshness left (s-maxage, then max-age, then
-//     Expires); stale-while-revalidate and stale-if-error only when every
-//     step sets them, at their least value.
+//     Set-Cookie field, or when the request carries Authorization and a
+//     step has none of public, s-maxage and must-revalidate, which let a
+//     shared cache keep the answer to such a request (RFC 9111 section 3.5)
+//     and speak for their own step alone; public only when every step has
+//     it and the response is not private, and no-cache, must-revalidate and
+//     proxy-revalidate when a step has them; max-age is the least freshness
+//     a step has left (its max-age, else Expires minus Date, less its
+//     current age of RFC 9111 section 4.2.3, at least 0), and, when a step
+//     sets s-maxage, s-maxage the least shared freshness left (s-maxage,
+//     then max-age, then Expires); stale-while-revalidate and
+//     stale-if-error only when every step sets them, at their least value.
 //   - Vary is the union of the steps' field names, compared ignoring case
 //     and kept in their first spelling and order; * when a step has it.
 func (r *run) cacheFields(merged []int, now time.Time) (cacheControl, vary string) {
@@ -53,6 +56,7 @@ func mergeCacheControl(r *run, merged []int, now time.Time) string {
 	if len(merged) == 0 {
 		return "no-store"
 	}
+	authorized := r.authorized()
 	var (
 		private, noCache, mustRevalidate, proxyRevalidate bool
 		public, anyShared                                 = true, false
@@ -66,7 +70,8 @@ func mergeCacheControl(r *run, merged []int, now time.Time) string {
 		if d.noStore || (!d.maxAge.set && !d.sMaxAge.set && !hasExpires) {
 			return "no-store"
 		}
-		private = private || d.private || len(res.header.Values("Set-Cookie")) > 0
+		private = private || d.private || len(res.header.Values("Set-Cookie")) > 0 ||
+			authorized && !d.public && !d.sMaxAge.set && !d.mustRevalidate
 		public = public && d.public
 		noCache = noCache || d.noCache
 		mustRevalidate = mustRevalidate || d.mustRevalidate
@@ -125,6 +130,14 @@ func mergeCacheControl(r *run, merged []int, now time.Time) string {
 		parts = append(parts, "stale-if-error="+strconv.FormatInt(staleIfError.v, 10))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// authorized reports whether the client's request carries Authorization or
+// did when it came, as the Response Cache reads it
+// (docs/architecture/09-traffic-management-and-resilience.md "Response
+// caching").
+func (r *run) authorized() bool {
+	return r.o.X.Received().Authorized || len(r.o.X.Header()["Authorization"]) > 0
 }
 
 // currentAge is a step response's current age (RFC 9111 section 4.2.3):

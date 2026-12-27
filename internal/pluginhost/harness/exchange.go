@@ -271,7 +271,7 @@ func (x *Exchange) StateBudget() *statestore.RequestBudget { return &x.budget }
 
 // Received implements filter.Exchange.
 func (x *Exchange) Received() filter.Received {
-	return filter.Received{Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body))}
+	return filter.Received{Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body)), Authorized: x.req.Header.Get("Authorization") != ""}
 }
 
 // Source implements filter.Exchange.

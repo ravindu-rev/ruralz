@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -25,9 +26,14 @@ func fresh(cc string) stepHeader {
 }
 
 // cacheOf returns the merged Cache-Control and Vary of steps at now
-// (an offset from epoch).
+// (an offset from epoch), for a request without credentials.
 func cacheOf(steps []stepHeader, now time.Duration) (string, string) {
-	r := &run{c: &Composition{}}
+	return cacheOfRequest(exchange(http.MethodGet, "/v1", ""), steps, now)
+}
+
+// cacheOfRequest is cacheOf for the request x.
+func cacheOfRequest(x filter.Exchange, steps []stepHeader, now time.Duration) (string, string) {
+	r := &run{c: &Composition{}, o: &snapshot.Outbound{X: x}}
 	merged := make([]int, len(steps))
 	for i, s := range steps {
 		r.res = append(r.res, result{header: s.h, sent: epoch().Add(s.sent), received: epoch().Add(s.received)})
@@ -78,6 +84,46 @@ func TestMergedCacheControl(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got, _ := cacheOf(tt.steps, tt.now); got != tt.want {
+				t.Errorf("Cache-Control = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMergedCacheControlOfAnAuthorizedRequest checks that the answer to a
+// request with Authorization is private unless each step lets a shared cache
+// keep its own (RFC 9111 section 3.5): what one step allows for its answer
+// never gives another's to somebody else.
+func TestMergedCacheControlOfAnAuthorizedRequest(t *testing.T) {
+	bearer := exchange(http.MethodGet, "/v1", "")
+	bearer.Hdr = http.Header{"Authorization": {"Bearer t"}}
+	removed := exchange(http.MethodGet, "/v1", "")
+	removed.ReceivedV.Authorized = true
+	known := exchange(http.MethodGet, "/v1", "")
+	known.Ident = &filter.Identity{Method: filter.MethodAPIKey, Policy: "key", Principal: "key:acme"}
+	plain := exchange(http.MethodGet, "/v1", "")
+	tests := []struct {
+		name  string
+		x     filter.Exchange
+		steps []stepHeader
+		want  string
+	}{
+		{"s-maxage of one step", bearer, []stepHeader{fresh("s-maxage=300, max-age=300"), fresh("max-age=60")}, "private, max-age=60, s-maxage=60"},
+		{"must-revalidate of one step", bearer, []stepHeader{fresh("max-age=60"), fresh("must-revalidate, max-age=60")}, "private, must-revalidate, max-age=60"},
+		{"public of one step", bearer, []stepHeader{fresh("public, max-age=60"), fresh("max-age=60")}, "private, max-age=60"},
+		{"proxy-revalidate allows nothing", bearer, []stepHeader{fresh("public, max-age=60"), fresh("proxy-revalidate, max-age=60")}, "private, proxy-revalidate, max-age=60"},
+		{"freshness from Expires allows nothing", bearer, []stepHeader{fresh("s-maxage=60"), {h: http.Header{"Date": {epoch().Format(http.TimeFormat)}, "Expires": {epoch().Add(time.Minute).Format(http.TimeFormat)}}}}, "private, max-age=0, s-maxage=60"},
+		{"no step", bearer, []stepHeader{fresh("max-age=60"), fresh("max-age=90")}, "private, max-age=60"},
+		{"each step in its own way", bearer, []stepHeader{fresh("public, max-age=60"), fresh("s-maxage=90, max-age=90"), fresh("must-revalidate, max-age=70")}, "must-revalidate, max-age=60, s-maxage=60"},
+		{"public of every step", bearer, []stepHeader{fresh("public, max-age=60"), fresh("public, max-age=90")}, "public, max-age=60"},
+		{"Authorization that a Policy removed", removed, []stepHeader{fresh("s-maxage=300, max-age=300"), fresh("max-age=60")}, "private, max-age=60, s-maxage=60"},
+		{"an identity without the field", known, []stepHeader{fresh("s-maxage=300, max-age=300"), fresh("max-age=60")}, "max-age=60, s-maxage=60"},
+		{"no credentials", plain, []stepHeader{fresh("s-maxage=300, max-age=300"), fresh("max-age=60")}, "max-age=60, s-maxage=60"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _ := cacheOfRequest(tt.x, tt.steps, 0)
+			if got != tt.want {
 				t.Errorf("Cache-Control = %q, want %q", got, tt.want)
 			}
 		})

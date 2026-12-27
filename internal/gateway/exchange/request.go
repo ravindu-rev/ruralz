@@ -80,6 +80,8 @@ type Request struct {
 	stripe   emit.Stripe
 	limits   snapshot.Limits
 	hreq     *http.Request
+	// authorized is set when hreq came with Authorization.
+	authorized bool
 
 	route  *snapshot.Route
 	budget statestore.RequestBudget
@@ -165,6 +167,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	x.start, x.listener, x.path = s.Time, s.Listener, s.Path
 	x.src, x.tls, x.stripe, x.limits = s.Source, s.TLS, s.Stripe, s.Limits
 	x.hdr = r.Header
+	x.authorized = len(x.hdr["Authorization"]) > 0
 	if x.hdr == nil {
 		x.hdr = http.Header{}
 		r.Header = x.hdr
@@ -273,14 +276,14 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 }
 
 // received returns the client request as it arrived (filter.Received):
-// the Host it named, its raw query before any Policy rewrote it, and its
-// declared body length.
+// the Host it named, its raw query before any Policy rewrote it, its
+// declared body length, and whether it carried Authorization.
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
 		return filter.Received{}
 	}
-	out := filter.Received{Authority: r.Host, ContentLength: r.ContentLength}
+	out := filter.Received{Authority: r.Host, ContentLength: r.ContentLength, Authorized: x.authorized}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
 	}
