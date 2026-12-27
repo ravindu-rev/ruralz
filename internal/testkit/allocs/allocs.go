@@ -6,7 +6,8 @@
 // a clip of a 16 MiB value that may allocate a few hundred. A delta of
 // runtime.MemStats.TotalAlloc around the function counts what the runtime
 // allocates meanwhile, a few kilobytes when a collection's mark workers
-// finish during it, and misses the objects still in a P's cached span.
+// finish during it, and misses the objects still in a P's cached span. Held
+// measures in the same way what stays in use.
 package allocs
 
 import (
@@ -43,6 +44,28 @@ func Bytes(f func()) uint64 {
 	runtime.GC()
 	metrics.Read(s)
 	return s[0].Value.Uint64() - before
+}
+
+// Held returns the bytes of the heap that are in use through what f returns,
+// below 0 where f let go of more than that. What f leaves in a sync.Pool is not
+// in use: the second of two collections frees it. It runs f at GOMAXPROCS 1, as
+// Bytes does and for one reason more: a collection wakes the other Ps, and the
+// runtime allocates a few kilobytes for each thread that it starts for one.
+func Held(f func() any) int64 {
+	s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(s)
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	inUse := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		metrics.Read(s)
+		return int64(s[0].Value.Uint64()) //nolint:gosec // G115: no heap has 2^63 bytes.
+	}
+	before := inUse()
+	v := f()
+	after := inUse()
+	runtime.KeepAlive(v)
+	return after - before
 }
 
 // Least returns the smallest of n measurements of f by Bytes, at least

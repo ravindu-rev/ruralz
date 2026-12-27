@@ -6,6 +6,7 @@ package allocs
 import (
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -59,6 +60,44 @@ func TestBytesAfterALargeAllocation(t *testing.T) {
 	if low != 48 {
 		t.Errorf("Bytes(one 48-byte allocation after 16 MiB) = %d, want 48", low)
 	}
+}
+
+// TestHeld checks that what f returns is counted and nothing beside it: not what f
+// allocated and dropped, not what it left in a pool, and not the threads that a
+// collection has the runtime start for other Ps.
+func TestHeld(t *testing.T) {
+	// More than a slice may take on the stack.
+	const large = 128 << 10
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4 * runtime.NumCPU()))
+	least := func(f func() any) int64 {
+		low := Held(f)
+		for range 2 {
+			low = min(low, Held(f))
+		}
+		return low
+	}
+	var dropped []byte
+	pool := sync.Pool{New: func() any { b := make([]byte, 4096); return &b }}
+	for _, tc := range []struct {
+		name string
+		f    func() any
+		want int64
+	}{
+		{"nothing", func() any { return nil }, 0},
+		{"what it returns", func() any { return make([]byte, large) }, large + 24}, // and the slice in the interface
+		{"what it dropped", func() any { dropped = make([]byte, large); dropped = nil; return nil }, 0},
+		{"what a pool has", func() any { pool.Put(pool.Get()); return nil }, 0},
+	} {
+		if got := least(tc.f); got != tc.want {
+			t.Errorf("%s: Held = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	runtime.KeepAlive(dropped)
+	kept := make([]byte, large)
+	if got := least(func() any { kept = nil; return nil }); got != -large {
+		t.Errorf("Held of a function that lets go of %d bytes = %d", large, got)
+	}
+	runtime.KeepAlive(kept)
 }
 
 // TestLeastMeasuresAtLeastOnce checks Least for n below 2.
