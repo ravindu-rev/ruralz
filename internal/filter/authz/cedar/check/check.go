@@ -40,10 +40,17 @@
 // with readsBody, and fetched policies that read the body without that
 // declaration are RZ-CFG-053, since they would read an absent attribute.
 //
+// The same analysis says which members of the context the policies name, so that a Node
+// converts no others: a body costs what the policies read of it (Part).
+//
 // The error of a text that is no address or no decimal quotes that text, whatever its
 // length. So that a Node can reserve memory for it, the analysis lists where in the
 // body the argument of an ip or a decimal call comes from: a member, or one with all
 // below it where the policy picks the text in another way than by its name.
+//
+// How long it takes to look for a value in a set depends on the elements of the set. So
+// that a Node can bound that for the sets of a request, the analysis lists the operators
+// that do so with a set that comes from context.
 package check
 
 import (
@@ -101,14 +108,88 @@ type Program struct {
 	// Entities holds the declared entities, each with all its ancestors
 	// as parents; read only.
 	Entities types.EntityMap
+	// Context is the part of the context that the policies read; read only.
+	Context *Part
 	// ReadsBody reports whether a policy reads context.request.body.
 	ReadsBody bool
 	// Parsed lists the members of the request body, each as its path below
 	// context.request.body, whose text a policy has Cedar parse as an address or a
 	// decimal (package documentation, "Body").
 	Parsed [][]string
+	// Asked are the operators of the policies that look for values in a set of the
+	// request. Read only.
+	Asked []Question
 	// Key is the engine key, as hub.EngineUsage.Key.
 	Key string
+}
+
+// Part is what policies read of a JSON value: the members that they name, each with the
+// part of it that they read, or all of it. The zero value is nothing but its type.
+type Part struct {
+	whole   bool
+	members map[string]*Part
+}
+
+// add adds the member at path, with all that is in it where whole is set.
+func (p *Part) add(path []string, whole bool) {
+	for _, name := range path {
+		m := p.members[name]
+		if m == nil {
+			m = &Part{}
+			if p.members == nil {
+				p.members = map[string]*Part{}
+			}
+			p.members[name] = m
+		}
+		p = m
+	}
+	p.whole = p.whole || whole
+}
+
+// readsBody reports whether the part of the context holds the request body, or something
+// in it.
+func (p *Part) readsBody() bool {
+	for _, name := range []string{"request", "body"} {
+		if p.whole {
+			return true
+		}
+		if p = p.members[name]; p == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// Of returns the part of the value v, which the policies cannot tell from v: a value
+// whose members they name is an object of these, and an array, which has none, is empty.
+func (p *Part) Of(v any) any {
+	if p.whole {
+		return v
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		m := make(map[string]any, len(p.members))
+		for name, part := range p.members {
+			if e, ok := x[name]; ok {
+				m[name] = part.Of(e)
+			}
+		}
+		return m
+	case []any:
+		return []any{}
+	default:
+		return v
+	}
+}
+
+// Question is an operator of a policy that looks for values in a set: contains,
+// containsAll or containsAny.
+type Question struct {
+	// Set is the operand that is the set, and Of what the operator looks for in it.
+	Set, Of xast.IsNode
+	// Each reports whether Of is a set, for whose elements the operator looks one after
+	// the other, and All whether the first that Set does not hold ends that.
+	Each, All bool
 }
 
 // Engine is the authz.cedar hub.Engine. It is stateless and safe for
@@ -152,7 +233,9 @@ func (Engine) ReadsRequestBody(cfg any) (bool, error) {
 	if err != nil {
 		return false, nil //nolint:nilerr // text that does not parse reads no body; stage J reports it
 	}
-	return listReadsBody(list), nil
+	reads := &Part{}
+	reads.read(list)
+	return reads.readsBody(), nil
 }
 
 // Inline compiles cfg's inline policies and entities (package
@@ -245,8 +328,9 @@ func compile(ctx context.Context, files []file, entities types.EntityMap, polici
 	set, together := cedar.NewPolicySet(), cedar.NewPolicySet()
 	runs := []*cedar.PolicySet{together}
 	n := 0
-	readsBody := false
+	reads := &Part{}
 	var parsed [][]string
+	var asked []Question
 	var fs []hub.EngineFinding
 	for _, f := range files {
 		if !utf8.Valid(f.text) {
@@ -268,9 +352,10 @@ func compile(ctx context.Context, files []file, entities types.EntityMap, polici
 				runs = append(runs, run)
 			}
 			run.Add(id, p)
+			asked = append(asked, questions(p)...)
 		}
 		n += len(list)
-		readsBody = readsBody || listReadsBody(list)
+		reads.read(list)
 	}
 	if len(fs) > 0 {
 		return nil, fs, nil
@@ -302,7 +387,10 @@ func compile(ctx context.Context, files []file, entities types.EntityMap, polici
 	key, size := engineKey(files, doc)
 	return &hub.CompiledEngine{
 		Usage: hub.EngineUsage{Key: key, MemoryBytes: size * hub.EngineMemoryFactor, Entities: len(entities)},
-		Value: &Program{Policies: set, Runs: runs, Entities: closed, ReadsBody: readsBody, Parsed: distinct(parsed), Key: key},
+		Value: &Program{
+			Policies: set, Runs: runs, Entities: closed, Context: reads, ReadsBody: reads.readsBody(),
+			Parsed: distinct(parsed), Asked: asked, Key: key,
+		},
 	}, nil, nil
 }
 
@@ -421,50 +509,26 @@ func compareUID(a, b types.EntityUID) int {
 	return strings.Compare(string(a.ID), string(b.ID))
 }
 
-// listReadsBody reports whether a policy of list reads the request body
-// (package documentation, "Body").
-func listReadsBody(list cedar.PolicyList) bool {
-	for _, p := range list {
-		for _, c := range (*xast.Policy)(p.AST()).Conditions {
-			if nodeReadsBody(c.Body) {
-				return true
-			}
+// read adds to the part of the context what the policies of list read of it. One that
+// asks whether a member is there reads nothing of its value.
+func (p *Part) read(list cedar.PolicyList) {
+	add := func(n xast.IsNode, has ...string) bool {
+		root, path, ok := chain(n)
+		if ok && root == "context" {
+			p.add(append(path, has...), len(has) == 0)
+		}
+		return ok
+	}
+	for _, policy := range list {
+		for _, c := range (*xast.Policy)(policy.AST()).Conditions {
+			xast.Inspect(xast.NewNode(c.Body), func(x xast.IsNode) bool {
+				if v, ok := x.(xast.NodeTypeHas); ok {
+					return !add(v.Arg, string(v.Value))
+				}
+				return !add(x)
+			})
 		}
 	}
-	return false
-}
-
-// nodeReadsBody reports whether expression n reads the request body.
-func nodeReadsBody(n xast.IsNode) bool {
-	found := false
-	xast.Inspect(xast.NewNode(n), func(x xast.IsNode) bool {
-		if found {
-			return false
-		}
-		switch v := x.(type) {
-		case xast.NodeTypeAccess:
-			if root, p, ok := chain(v); ok {
-				if root == "context" && (len(p) == 1 && p[0] == "request" || len(p) >= 2 && p[0] == "request" && p[1] == "body") {
-					found = true
-				}
-				return false
-			}
-		case xast.NodeTypeHas:
-			if root, p, ok := chain(v.Arg); ok {
-				p = append(p, string(v.Value))
-				if root == "context" && len(p) >= 2 && p[0] == "request" && p[1] == "body" {
-					found = true
-				}
-				return false
-			}
-		case xast.NodeTypeVariable:
-			if v.Name == "context" {
-				found = true
-			}
-		}
-		return true
-	})
-	return found
 }
 
 // parsedMembers returns the members of the request body whose text policy p has Cedar
@@ -515,6 +579,44 @@ func bodyMembers(n xast.IsNode) [][]string {
 		return true
 	})
 	return out
+}
+
+// questions returns the operators of policy p that look for values in a set of the
+// request (Program.Asked), each after those in its operands.
+func questions(p *cedar.Policy) []Question {
+	var out []Question
+	add := func(n xast.BinaryNode, each, all bool) {
+		if usesContext(n.Left) {
+			out = append(out, Question{Set: n.Left, Of: n.Right, Each: each, All: all})
+		}
+	}
+	for _, c := range (*xast.Policy)(p.AST()).Conditions {
+		xast.Inspect(xast.NewNode(c.Body), func(x xast.IsNode) bool {
+			switch v := x.(type) {
+			case xast.NodeTypeContains:
+				add(v.BinaryNode, false, false)
+			case xast.NodeTypeContainsAll:
+				add(v.BinaryNode, true, true)
+			case xast.NodeTypeContainsAny:
+				add(v.BinaryNode, true, false)
+			}
+			return true
+		})
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// usesContext reports whether the value of expression n may come from the context.
+func usesContext(n xast.IsNode) bool {
+	found := false
+	xast.Inspect(xast.NewNode(n), func(x xast.IsNode) bool {
+		if v, ok := x.(xast.NodeTypeVariable); ok && v.Name == "context" {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // distinct returns paths sorted, each once.

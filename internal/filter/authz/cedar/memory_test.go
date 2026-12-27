@@ -37,7 +37,7 @@ func TestBodyIsReservedFirst(t *testing.T) {
 	body := `{"amount":250,"lines":` + list(4000, `{"sku":"a-#"}`) + `}`
 	need := valueSize(decoded(t, body))
 	rec := &decisions{}
-	f := build(t, `permit(principal, action, resource) when { context.request.body.amount < 1000 };`, nil, bodyOnly, rec)
+	f := build(t, `permit(principal, action, resource) when { context.request.body != {} };`, nil, bodyOnly, rec)
 	for _, limit := range []int64{1, need / 2, need - 1} {
 		x := onBody(t, body)
 		x.Budget.Limit = limit
@@ -60,6 +60,20 @@ func TestBodyIsReservedFirst(t *testing.T) {
 	}
 	if x.Budget.Peak != need || x.Budget.Reserved != 0 {
 		t.Errorf("%d bytes were reserved, want %d; %d stay", x.Budget.Peak, need, x.Budget.Reserved)
+	}
+}
+
+// TestOnlyWhatIsReadIsReserved decides over a large body of which the policies name two
+// members, and ask whether a third is there, and checks that only these are reserved.
+func TestOnlyWhatIsReadIsReserved(t *testing.T) {
+	lines := list(4000, `{"sku":"a-#"}`)
+	x := onBody(t, `{"amount":250,"lines":`+lines+`,"notes":`+lines+`,"tags":["a","b"]}`)
+	f := build(t, `permit(principal, action, resource) when { context.request.body.amount == 250 && context.request.body.tags.contains("a") && context.request.body has lines };`, nil, bodyOnly, nil)
+	if res := handleOn(t, f, x); res.Outcome != filter.Continue {
+		t.Errorf("%+v, want an allow", res)
+	}
+	if want := valueSize(decoded(t, `{"amount":250,"lines":[],"tags":["a","b"]}`)); x.Budget.Peak != want || x.Budget.Reserved != 0 {
+		t.Errorf("%d bytes were reserved, want %d; %d stay", x.Budget.Peak, want, x.Budget.Reserved)
 	}
 }
 
@@ -143,8 +157,9 @@ func TestQuotedTextIsReserved(t *testing.T) {
 }
 
 // TestDecidesAsCedarDoes checks that the policies, of which those that parse a text of
-// the body run one by one, decide as cedar.Authorize does over all of them: one that
-// errs decides nothing, a forbid denies, a permit allows, and none of them denies.
+// the body run one by one, over the part of the request that they read, decide as
+// cedar.Authorize does over all of them and all of it: one that errs decides nothing, a
+// forbid denies, a permit allows, and none of them denies.
 func TestDecidesAsCedarDoes(t *testing.T) {
 	kinds := []string{
 		`permit(principal, action, resource);`,
@@ -157,6 +172,16 @@ func TestDecidesAsCedarDoes(t *testing.T) {
 		`forbid(principal, action, resource) when { ip(context.request.body.home).isLoopback() };`,
 		`forbid(principal, action, resource) when { ip(context.request.body.away).isLoopback() };`,
 		`forbid(principal, action, resource) when { ip(context.request.body.low).isLoopback() };`,
+		`permit(principal, action, resource) when { context.request.body has lines && context.request.body.lines.contains({"sku": "a"}) };`,
+		`permit(principal, action, resource) when { context.request.body.numbers.containsAny([decimal("1.5"), 7]) };`,
+		`permit(principal, action, resource) when { context.request.body.lines == [] };`,
+		`permit(principal, action, resource) when { context.request.body.lines.sku == "a" };`,
+		`forbid(principal, action, resource) when { context.request.body has deep.a.c };`,
+		`forbid(principal, action, resource) when { context.request.body.deep.a.b == 2 || context.request.body.deep.d.isEmpty() };`,
+		`forbid(principal, action, resource) unless { context.source has ip && context.source.ip.isIpv4() && context.request.headers has "x-tenant" };`,
+		`forbid(principal, action, resource) unless { context has auth && context.auth has claims && context.auth.claims has sub };`,
+		`forbid(principal, action, resource) when { (if context.request.body has deep then context.request.body.deep else context.request).a.b == 2 };`,
+		`forbid(principal, action, resource) when { context == {} || context.request.body == {"low": "0.5"} };`,
 	}
 	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: policy sets of a test from a fixed seed.
 	outcomes := map[filter.Outcome]int{}
@@ -172,12 +197,19 @@ func TestDecidesAsCedarDoes(t *testing.T) {
 		rec := &decisions{}
 		f := build(t, "// "+strconv.Itoa(i)+"\n"+text, nil, bodyOnly, rec)
 		v := vars(t)
-		v.Request.Body = celtest.JSON(t, `{"low":"0.5","high":"1.5","home":"127.0.0.1","away":"192.0.2.1"}`)
+		v.Request.Body = celtest.JSON(t, `{"low":"0.5","high":"1.5","home":"127.0.0.1","away":"192.0.2.1","lines":[{"sku":"b"},{"sku":"a"}],
+			"numbers":[7,7.5],"deep":{"a":{"b":`+strconv.Itoa(1+r.IntN(2))+`},"d":[1]}}`)
+		if r.IntN(2) == 0 {
+			v.Auth.Claims = celtest.JSON(t, `{"sub":"u1"}`)
+		}
 		in, err := expr.BaseJSON(v, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		req, ents := request(v, in, f.prog.Entities)
+		req, ents, err := request(v, in, in, f.prog.Entities, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		decision, d := cedar.Authorize(f.prog.Policies, ents, req)
 		want := filter.Respond
 		switch {

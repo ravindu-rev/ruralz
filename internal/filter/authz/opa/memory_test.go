@@ -34,7 +34,7 @@ func TestBodyIsReservedFirst(t *testing.T) {
 	measureHeap(t)
 	body := `{"amount":250,"lines":` + list(4000, `{"sku":"a-1"}`) + `}`
 	v := withBody(t, body)
-	need := inputSize(decoded(t, body))
+	need := bodySize(decoded(t, body))
 	rec := &decisions{}
 	f := build(t, Factory{}, env(t, "package ruralz\nallow if input.request.body.amount < 1000", nil, bodyOnly, rec))
 	for _, limit := range []int64{1, need / 2, need - 1} {
@@ -62,37 +62,6 @@ func TestBodyIsReservedFirst(t *testing.T) {
 	}
 }
 
-// TestLongNumberIsReserved gives a Policy that reads the body a number of many digits.
-// OPA copies them to check and to hash the number, so that is reserved with the value:
-// a budget without room for it refuses the call, and what the conversion takes in all is
-// no more than what was reserved. Nothing stays reserved.
-func TestLongNumberIsReserved(t *testing.T) {
-	measureHeap(t)
-	const digits = 1 << 18
-	f := build(t, Factory{}, env(t, "package ruralz\nallow if input.request.body.ok", nil, bodyOnly, &decisions{}))
-	for name, number := range map[string]string{
-		"integer": strings.Repeat("7", digits), "negative": "-" + strings.Repeat("7", digits), "with a fraction": strings.Repeat("7", digits) + ".5",
-	} {
-		body := `{"ok":true,"numbers":[{"n":` + number + `}]}`
-		v := withBody(t, body)
-		need := inputSize(decoded(t, body))
-		x := exchange(v, nil)
-		x.Budget.Limit = digits
-		if res := f.Handle(t.Context(), phase.OnRequestBody, x); !errors.Is(res.Err, filter.ErrBudget) || x.Budget.Reserved != 0 {
-			t.Errorf("%s: %+v without room for a copy of the digits, %d stay reserved", name, res, x.Budget.Reserved)
-		}
-		x.Budget.Limit = need
-		var res filter.Result
-		took := allocs.Bytes(func() { res = f.Handle(t.Context(), phase.OnRequestBody, x) })
-		if res.Outcome != filter.Continue || int64(took) > x.Budget.Peak+64<<10 { //nolint:gosec // G115: a few megabytes.
-			t.Errorf("%s: %+v, allocated %d bytes, %d were reserved", name, res, took, x.Budget.Peak)
-		}
-		if x.Budget.Peak != need || x.Budget.Reserved != 0 {
-			t.Errorf("%s: %d bytes were reserved, want %d; %d stay", name, x.Budget.Peak, need, x.Budget.Reserved)
-		}
-	}
-}
-
 // TestBodyIsGivenBack ends a call in every way there is and checks that what was
 // reserved for the body is given back each time, and that a request without a JSON
 // body reserves nothing.
@@ -111,7 +80,6 @@ func TestBodyIsGivenBack(t *testing.T) {
 			"package ruralz\nallow if {\n\tsome x in numbers.range(1, 100000)\n\tsome y in numbers.range(1, 100000)\n\tx + y < input.request.body.amount\n}",
 			`{"amount":-1}`, true, filter.CannotDecide, errTypeDeadline,
 		},
-		"number that OPA refuses": {reads, `{"amount":1e999999999}`, false, filter.CannotDecide, errTypeInput},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := build(t, Factory{}, env(t, tt.module, nil, bodyOnly, &decisions{}))

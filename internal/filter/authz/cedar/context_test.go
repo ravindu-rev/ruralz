@@ -39,6 +39,15 @@ func decoded(tb testing.TB, text string) any {
 	return v
 }
 
+// valueOf returns the Cedar value of a decoded JSON value, whatever work it takes.
+func valueOf(v any) (types.Value, bool) {
+	w := &work{left: math.MaxInt64}
+	return w.toValue(v)
+}
+
+// valueSize returns what the conversion of a decoded JSON value takes at most.
+func valueSize(v any) int64 { return sizeOf(v).bytes() }
+
 // flat returns the text of an object of n members, each with the value.
 func flat(n int, value string) string {
 	members := make([]string, n)
@@ -101,7 +110,7 @@ func TestValueSize(t *testing.T) {
 		var took uint64
 		held := allocs.Held(func() any {
 			var v types.Value
-			took = allocs.Bytes(func() { v, _ = toValue(tree) })
+			took = allocs.Bytes(func() { v, _ = valueOf(tree) })
 			return v
 		})
 		most := 1.25
@@ -131,8 +140,8 @@ func TestValueSize(t *testing.T) {
 }
 
 // TestValuesOfBodies checks what docs/architecture/08-security-and-identity.md "OPA and Cedar
-// schemas" says of the memory of a body as Cedar reads it: 5 to 7 bytes for each byte
-// of a typical API document, with and without its spaces, and 27 for each byte of the
+// schemas" says of the memory of a body that Cedar reads whole: 5 to 7 bytes for each
+// byte of a typical API document, with and without its spaces, and 28 for each byte of the
 // raw limit at most, by a body that passes with values that cost four times that limit.
 func TestValuesOfBodies(t *testing.T) {
 	per := func(text string) (size, cost float64) {
@@ -164,8 +173,8 @@ func TestValuesOfBodies(t *testing.T) {
 		size, cost := per(list(2000, item))
 		most = max(most, size*min(1, 4/cost))
 	}
-	if most > 27 || most < 0.9*27 {
-		t.Errorf("a body takes %.2f bytes for each of the raw limit, want 27 at most and about as many", most)
+	if most > 28 || most < 0.9*28 {
+		t.Errorf("a body takes %.2f bytes for each of the raw limit, want 28 at most and about as many", most)
 	}
 }
 
@@ -213,7 +222,7 @@ func TestValueSizeOfRandomTrees(t *testing.T) {
 		var s size
 		s.add(tree)
 		held := allocs.Held(func() any {
-			v, _ := toValue(tree)
+			v, _ := valueOf(tree)
 			return v
 		})
 		runtime.KeepAlive(tree)

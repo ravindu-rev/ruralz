@@ -36,6 +36,16 @@
 // over its cap is filter.ErrTooLarge (413 RZ-RT-003) and a refused buffer
 // reservation filter.ErrBudget (503 RZ-RT-004), no decision.
 //
+// # Time
+//
+// OPA looks for the deadline between the steps of an evaluation, and not while it converts
+// the input or within the call of a built-in. So a request that could make one of these
+// take long, whatever its size, cannot decide, 403 RZ-AUTH-015: one with a number of more
+// than 4,300 digits (target), those that its exponent stands for included, with exponents
+// that stand for more than 524,288 digits (target) in all, or with more than 64 names and
+// texts (target) that OPA's hash puts next to another one, which only happens on purpose.
+// A module can still call a built-in that takes long for a large body, such as sort.
+//
 // # Memory
 //
 // Rego reads values of OPA's own, so the decoded body is there a second time while
@@ -48,14 +58,15 @@
 // part of the body does not copy that part.
 //
 // What the evaluation makes beside the input, such as the parts of a string that a
-// module splits, is not reserved. The deadline bounds it: OPA looks for it between
-// the steps of an evaluation, and not within the call of a built-in.
+// module splits, is not reserved. The deadline bounds it, between the steps of an
+// evaluation.
 package opa
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"time"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -199,7 +210,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	}
 	return &Filter{
 		Decider: auth.NewAuthz(env.Metrics), query: pq, key: key, decide: decide,
-		body: decide == phase.OnRequestBody, deadline: deadline, clk: clk,
+		body: decide == phase.OnRequestBody, deadline: deadline, clk: clk, secret: maphash.Bytes(maphash.MakeSeed(), nil) | 1,
 	}, nil
 }
 
@@ -259,12 +270,13 @@ type Filter struct {
 	body     bool
 	deadline time.Duration
 	clk      clock.Clock
+	secret   uint64 // An odd number (work).
 }
 
 var _ filter.Filter = (*Filter)(nil)
 
 // Handle decides in its Phase and continues in every other one (package
-// documentation, "Decision" and "Memory").
+// documentation, "Decision", "Time" and "Memory").
 func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != f.decide {
 		return filter.Next()
@@ -278,7 +290,11 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
-	if held := inputSize(bodyOf(in)); held > 0 {
+	held, err := inputSize(in, f.secret)
+	if err != nil {
+		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
+	}
+	if held > 0 {
 		if err := x.Reserve(held); err != nil {
 			return filter.Undecided("", err)
 		}

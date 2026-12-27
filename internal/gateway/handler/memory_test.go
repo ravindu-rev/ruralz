@@ -120,7 +120,7 @@ func crowdPolicies() map[string]string {
 		"cedar": `  type: authz.cedar
   config:
     policies: |
-      permit (principal, action, resource) when { context.request has body };
+      permit (principal, action, resource) when { context.request.body != {} };
 `,
 		"transform": `  type: transform.request
   config:

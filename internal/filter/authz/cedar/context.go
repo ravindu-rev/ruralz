@@ -16,9 +16,19 @@ import (
 )
 
 // contextRecord maps the base variables in into the context record
-// (package documentation, "Request").
-func contextRecord(in map[string]any) types.Record {
-	rec, _ := toValue(in)
+// (package documentation, "Request"), within the work w: errCompared where that is too
+// little.
+func contextRecord(in map[string]any, w *work) (types.Record, error) {
+	var rec types.Value
+	if err := within(func() { rec, _ = w.toValue(in) }); err != nil {
+		return types.Record{}, err
+	}
+	return withAddress(rec, in), nil
+}
+
+// withAddress returns the context record rec of the base variables in with source.ip as
+// an address, and without it where it is none.
+func withAddress(rec types.Value, in map[string]any) types.Record {
 	r, ok := rec.(types.Record)
 	if !ok {
 		return types.NewRecord(nil)
@@ -43,9 +53,10 @@ func contextRecord(in map[string]any) types.Record {
 	return types.NewRecord(m)
 }
 
-// toValue maps one JSON value to a Cedar value; false for null, an absent
-// attribute. What it makes room for is what size.add counts.
-func toValue(v any) (types.Value, bool) {
+// toValue maps one JSON value to a Cedar value; false for null, an absent attribute.
+// What it makes room for is what size.add counts. It panics where it takes more than the
+// work w (within).
+func (w *work) toValue(v any) (types.Value, bool) {
 	switch x := v.(type) {
 	case nil:
 		return nil, false
@@ -56,17 +67,24 @@ func toValue(v any) (types.Value, bool) {
 	case json.Number:
 		return number(string(x)), true
 	case []any:
-		vals := make([]types.Value, 0, elements(x))
+		vals, nested := make([]types.Value, 0, elements(x)), false
 		for _, e := range x {
-			if cv, ok := toValue(e); ok {
+			if cv, ok := w.toValue(e); ok {
 				vals = append(vals, cv)
 			}
+			switch e.(type) {
+			case []any, map[string]any:
+				nested = true
+			}
+		}
+		if w != nil && (nested && len(vals) > 1 || len(vals) > fewElements) {
+			w.makeSet(vals)
 		}
 		return types.NewSet(vals...), true
 	case map[string]any:
 		m := make(types.RecordMap, attributes(x))
 		for k, e := range x {
-			if cv, ok := toValue(e); ok {
+			if cv, ok := w.toValue(e); ok {
 				m[types.String(k)] = cv
 			}
 		}
@@ -139,12 +157,13 @@ func digits(s string) bool {
 //   - an array: valueBytes, and a map with an entry for each element;
 //   - an object: valueBytes, and a map with an entry for each member.
 //
-// While Cedar makes a set, the list of its elements is there beside it, and the table
-// of the map that is being replaced; while it makes a record, the map that toValue
-// filled is, of which the record holds a copy. (The list of names that it sorts first is
-// gone before the copy, and shorter.) A set or record that holds others is made after
-// them, and until then its list or map stands in for what it will hold. So what is
-// beside counts once, for the widest of them.
+// While Cedar makes a set, the list of its elements is there beside it, a probe for each
+// where they are counted (work.go), and the table of the map that is being replaced (the
+// set of the probes is gone before the one that stays); while it makes a record, the map
+// that toValue filled is, of which the record holds a copy. (The list of names that it
+// sorts first is gone before the copy, and shorter.) A set or record that holds others is
+// made after them, and until then its list or map stands in for what it will hold. So what
+// is beside counts once, for the widest of them.
 const (
 	// valueBytes is what a value takes to stand in an interface, in all but a few
 	// integers and decimals, which take half of it.
@@ -161,12 +180,11 @@ func bodyOf(in map[string]any) any {
 	return request["body"]
 }
 
-// valueSize returns what toValue takes at most to convert v, which is a decoded JSON
-// value.
-func valueSize(v any) int64 {
+// sizeOf returns what toValue takes to convert v, which is a decoded JSON value.
+func sizeOf(v any) size {
 	var s size
 	s.add(v)
-	return s.values + s.beside
+	return s
 }
 
 // size adds up what values take that toValue converts.
@@ -174,25 +192,35 @@ type size struct {
 	// values is what the Cedar values hold, and beside the most that is there for a
 	// moment beside them.
 	values, beside int64
+	// count is how many values there are, a long text counting for more than one
+	// (work.equal).
+	count int64
 }
+
+// bytes returns what the conversion takes at most.
+func (s size) bytes() int64 { return s.values + s.beside }
 
 // add counts v and all that is in it. It panics for a type that no decoded JSON value
 // has, of which it cannot say what it takes.
 func (s *size) add(v any) {
+	s.count++
 	switch x := v.(type) {
 	case nil, bool:
 	case string:
+		s.count += int64(len(x) >> 8)
 		if x != "" {
 			s.values += valueBytes
 		}
 	case json.Number:
-		if text := string(x); len(text) > 3 || !digits(text) || len(text) == 3 && text > "255" {
+		text := string(x)
+		s.count += int64(len(text) >> 8)
+		if len(text) > 3 || !digits(text) || len(text) == 3 && text > "255" {
 			s.values += valueBytes
 		}
 	case []any:
-		n := int64(elements(x))
-		s.values += valueBytes + jsonval.MapSizeOf(n, elementBytes)
-		s.beside = max(s.beside, jsonval.AllocSize(n*valueBytes, true)+jsonval.MapSpare(n, elementBytes))
+		n := elements(x)
+		s.values += valueBytes + jsonval.MapSizeOf(int64(n), elementBytes)
+		s.beside = max(s.beside, jsonval.ListSize[types.Value](n)+jsonval.ListSize[probe](n)+jsonval.MapSpare(int64(n), elementBytes))
 		for _, e := range x {
 			s.add(e)
 		}
