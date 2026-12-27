@@ -43,9 +43,10 @@ func cachePolicy(x *Request) (size, budget *counterFake) {
 func TestReceived(t *testing.T) {
 	// Received is the client request as it arrived: the Host it named,
 	// port included, its raw query even after a Policy rewrote the query,
-	// its declared body length, -1 for a body of unknown length, and
-	// whether it carried Authorization, even after a Policy removed the
-	// field; a leg view sees the same.
+	// its declared body length, -1 for a body of unknown length, whether it
+	// carried Authorization, even after a Policy removed the field, and
+	// whether a Policy of its Route reads the body of the client response; a
+	// leg view sees the same.
 	f := newFixture(t)
 	r := serverRequest(http.MethodPost, "/v1/items?b=2&a=%41", `{"x":1}`, http.Header{"Authorization": {"Bearer t"}})
 	r.Host = "API.example.com:8443"
@@ -70,6 +71,14 @@ func TestReceived(t *testing.T) {
 	y.Exchange().Header().Set("Authorization", "Bearer of-the-node")
 	if got := y.Exchange().Received(); got.ContentLength != -1 || got.Authorized {
 		t.Fatalf("Received() of a chunked body without Authorization = %+v, want length -1 and not authorized", got)
+	}
+	for _, gate := range []bool{true, false} {
+		// A Policy of an Upstream alone reads its leg's response, not the client's.
+		z := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{ResponseGate: gate, Readable: true}))
+		if got := z.Exchange().Received().Whole; got != gate {
+			t.Errorf("Received().Whole = %t on a Route whose client response is gated: %t", got, gate)
+		}
+		f.pool.Put(z)
 	}
 }
 

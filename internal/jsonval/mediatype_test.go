@@ -41,3 +41,28 @@ func TestIsJSONMediaType(t *testing.T) {
 		}
 	}
 }
+
+// TestIsJSONBody: a body is JSON to the Node when its one Content-Type line says
+// so and no content coding stands between the content and the bytes.
+func TestIsJSONBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		h    map[string][]string
+		want bool
+	}{
+		{"JSON", map[string][]string{"Content-Type": {"application/json"}}, true},
+		{"identity", map[string][]string{"Content-Type": {"application/json"}, "Content-Encoding": {"Identity"}}, true},
+		{"gzip", map[string][]string{"Content-Type": {"application/json"}, "Content-Encoding": {"gzip"}}, false},
+		{"a coding on another line", map[string][]string{"Content-Type": {"application/problem+json"}, "Content-Encoding": {"identity", "br"}}, false},
+		{"an unknown coding", map[string][]string{"Content-Type": {"application/json"}, "Content-Encoding": {"x-acme"}}, false},
+		{"two media types", map[string][]string{"Content-Type": {"application/json", "application/json"}}, false},
+		{"text", map[string][]string{"Content-Type": {"text/plain"}}, false},
+		{"coded text", map[string][]string{"Content-Type": {"text/plain"}, "Content-Encoding": {"gzip"}}, false},
+		{"no field", nil, false},
+	} {
+		if got := IsJSONBody(tc.h); got != tc.want {
+			t.Errorf("%s: IsJSONBody = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

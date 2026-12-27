@@ -65,23 +65,28 @@
 // Content-Encoding and the body digests).
 //
 // A body is JSON when the message has exactly one Content-Type field line
-// naming JSON and the bytes are strict JSON as CEL decodes a body: valid
-// UTF-8, no duplicate member names, at most 64 levels deep; after body, by
-// contentType and the bytes it wrote. A JSON operation on a body that is
-// not JSON but not empty cannot decide (null_body), while header, query
-// and path operations, replace without path and a body that ignores the
-// body still apply. On an empty body remove, replace with path, move and
-// delete do nothing, set and append start from an empty object, and a body
-// they write takes Content-Type application/json.
+// naming JSON, it has no content coding, which the Node would have to decode
+// (jsonval.IsJSONBody), and the bytes are strict JSON as CEL decodes a body:
+// valid UTF-8, no duplicate member names, at most 64 levels deep; after body, by
+// contentType and the bytes it wrote. A JSON operation on a body that is not
+// JSON but not empty cannot decide (null_body), and neither can a replace
+// without path on a body in a content coding, whose pattern would read other
+// bytes than the content; header, query and path operations, replace without
+// path on any other body and a body that ignores the body still apply. On an
+// empty body remove, replace with path, move and delete do nothing, set and
+// append start from an empty object, and a body they write takes Content-Type
+// application/json.
 //
-// # Absent bodies and validators
+// # Absent bodies, partial bodies and validators
 //
 // On a response that cannot have content, to a HEAD request or with
-// status 1xx, 204 or 304, and on a 206 or a response with Content-Range,
-// whose body is never rewritten, body, the set entries with target body
-// and every body operation are skipped; header operations still apply. A
-// response whose body a transform rewrote turns each strong ETag weak,
-// prefixing W/, and loses Accept-Ranges.
+// status 1xx, 204 or 304, body, the set entries with target body and every
+// body operation are skipped; header operations still apply. A 206 holds part
+// of a body, which is never rewritten, so a Policy with body or a body operation
+// cannot decide on one (null_body): what it takes out of a body may still be in
+// the part. The Upstreams of its Route are asked for no part
+// (snapshot.Outbound.Readable). A response whose body a transform rewrote turns
+// each strong ETag weak, prefixing W/, and loses Accept-Ranges.
 //
 // # Headers, query and path
 //
@@ -129,8 +134,9 @@
 //
 // A CEL runtime error (cel_error, or result_type for a result of the wrong
 // type or without a JSON form), an invalid result (invalid_value), a path
-// error (path_error), a JSON operation on a body that is not JSON
-// (null_body) or a body over its output cap (output_cap) cannot decide:
+// error (path_error), a JSON operation on a body that is not JSON, a body
+// operation on part of a body, a replace without path on a body in a content
+// coding (null_body) or a body over its output cap (output_cap) cannot decide:
 // under closed, 503 RZ-RT-011 in a request Phase and 502 RZ-RT-012 in a
 // response Phase; under open the Policy is skipped and the message passes
 // unchanged. The output cap is limits.maxRequestBodyBytes for

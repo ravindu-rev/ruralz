@@ -68,11 +68,13 @@ type state struct {
 	stored    bool
 	collapsed bool
 
-	// head marks a HEAD request. served marks a response the cache serves
+	// head marks a HEAD request, whole one whose Range counts for nothing,
+	// since a Policy reads the body of its response (filter.Received.Whole).
+	// served marks a response the cache serves
 	// from a stored one; forward a request sent to the Upstream; bypass
 	// one the cache stays out of; validating a forward carrying the stored
 	// response's validators.
-	head, served, forward, bypass, validating bool
+	head, whole, served, forward, bypass, validating bool
 
 	req          revalidate.Directives
 	route        string

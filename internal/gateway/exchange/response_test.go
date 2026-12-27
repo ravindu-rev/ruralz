@@ -144,7 +144,7 @@ func TestResponseSetBody(t *testing.T) {
 	x := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{ResponseGate: true}))
 	defer f.pool.Put(x)
 	u, _ := upstreamReply(http.StatusOK, `{"a":1}`)
-	u.Header.Set("Content-Encoding", "gzip")
+	u.Header.Set("Content-Encoding", "identity")
 	u.Header.Set("Repr-Digest", "sha-256=:x:")
 	x.SetResponse(u)
 	ctx := context.Background()

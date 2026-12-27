@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -35,6 +36,9 @@ const (
 const (
 	// DetailContentType: the media type is not JSON.
 	DetailContentType = "Content-Type is not JSON"
+	// DetailCoding: the body has a content coding, which the Node does not
+	// decode, so what the Upstream reads is not what the schema would check.
+	DetailCoding = "Request body has a content coding"
 	// DetailEmpty: the body is empty.
 	DetailEmpty = "Request body is empty"
 	// DetailInvalid: the body is not one strict JSON value.
@@ -336,8 +340,12 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if msg == nil {
 		return filter.Undecided("", errNoMessage)
 	}
-	if !jsonContentType(msg.Header()["Content-Type"]) {
+	h := msg.Header()
+	if !jsonContentType(h["Content-Type"]) {
 		return f.reject(DetailContentType)
+	}
+	if httpfield.NamesCoding(h["Content-Encoding"]) {
+		return f.reject(DetailCoding)
 	}
 	body, err := msg.Body(ctx)
 	if err != nil {

@@ -287,7 +287,8 @@ func (b *build) forwarderOf(rt *v1alpha1.Route, res *hub.Resource) (snapshot.For
 // body it sends, or when the composition does (compGate). The client
 // response is gated for a client transform.response whose config or when
 // reads the body, and for an auth.jwt-sign Policy, which signs into it.
-// It is teed for a cache Policy's store.
+// It is teed for a cache Policy's store. The Upstreams are asked for a response
+// the Node can read when a Policy on either leg reads its body.
 func (b *build) bodyNeeds(ch *hub.Chain, compGate bool) snapshot.BodyNeeds {
 	n := snapshot.BodyNeeds{RequestGate: compGate}
 	if ch == nil {
@@ -307,11 +308,13 @@ func (b *build) bodyNeeds(ch *hub.Chain, compGate bool) snapshot.BodyNeeds {
 	}
 	for i := range ch.Legs {
 		for _, e := range distinct(&ch.Legs[i].Phases) {
-			if a := att(e); a != nil && a.gatesBody {
-				n.RequestGate = true
+			if a := att(e); a != nil {
+				n.RequestGate = n.RequestGate || a.gatesBody
+				n.Readable = n.Readable || a.readsResponse
 			}
 		}
 	}
+	n.Readable = n.Readable || n.ResponseGate
 	return n
 }
 

@@ -391,6 +391,27 @@ type failingMessage struct {
 
 func (m *failingMessage) Body(context.Context) ([]byte, error) { return nil, m.err }
 
+// TestHandleCodedBody checks that a body in a content coding is refused,
+// although its bytes would pass the schema: the Upstream decodes other content
+// from them than the one that was checked.
+func TestHandleCodedBody(t *testing.T) {
+	f := buildFilter(t, matrixSchema, testLimit)
+	for coding, want := range map[string]string{"deflate": DetailCoding, "identity, x-acme": DetailCoding, "identity": "", "": ""} {
+		x, m := exchange("application/json", []byte(`{"id":1}`))
+		m.Hdr["Content-Encoding"] = []string{coding}
+		r := f.Handle(t.Context(), phase.OnRequestBody, x)
+		if want == "" {
+			if r.Outcome != filter.Continue {
+				t.Errorf("%q: %+v, want Continue", coding, r)
+			}
+			continue
+		}
+		if got := detailOf(t, r); got != want {
+			t.Errorf("%q: detail %q, want %q", coding, got, want)
+		}
+	}
+}
+
 // TestHandleOtherPhases checks that only onRequestBody acts.
 func TestHandleOtherPhases(t *testing.T) {
 	f := buildFilter(t, `false`, testLimit)

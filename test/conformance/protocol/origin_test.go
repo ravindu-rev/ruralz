@@ -7,8 +7,11 @@ package protocol
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +24,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
@@ -129,7 +133,25 @@ const (
 	bBig = "big"
 	// bVia answers with a Via field of its own.
 	bVia = "via"
+	// bForms answers 200 with cardContent in the form the request asks for: in
+	// gzip where Accept-Encoding takes it, in UTF-16 where Accept-Charset does,
+	// and as a 206 with one part, the whole of it, where there is a Range. With
+	// ?form=gzip or ?form=part it takes that form whatever the request asks.
+	bForms = "forms"
 )
+
+// cardNumber is what the Policies in front of a bForms response take out of it.
+const cardNumber = "4111 1111 1111 1111"
+
+// cardContent returns the content of a bForms response, before it takes a form.
+// The note is long enough for gzip to compress the whole, so that nobody finds
+// the number in the compressed bytes.
+func cardContent() string {
+	return `{"card":"` + cardNumber + `","id":7,"note":"` + strings.Repeat("no note, ", 100) + `"}`
+}
+
+// cardTag is the ETag of a bForms response.
+const cardTag = `"v1"`
 
 // seen is what one request carried when it reached the origin.
 type seen struct {
@@ -654,10 +676,42 @@ func (o *origin) respond(w http.ResponseWriter, r *http.Request, u upstream, beh
 	case bVia:
 		h.Set("Via", "1.1 origin-proxy")
 		_, _ = io.WriteString(w, "ok")
+	case bForms:
+		writeForm(w, r)
 	default:
 		h.Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "ok")
 	}
+}
+
+// writeForm writes the bForms response to r, which a shared cache may store.
+func writeForm(w http.ResponseWriter, r *http.Request) {
+	h, form := w.Header(), r.URL.Query().Get("form")
+	h.Set("Cache-Control", "max-age=600")
+	h.Set("Vary", "Accept-Encoding, Accept-Charset")
+	h.Set("Etag", cardTag)
+	h.Set("Content-Type", "application/json")
+	content := []byte(cardContent())
+	if strings.Contains(r.Header.Get("Accept-Charset"), "utf-16") {
+		h.Set("Content-Type", "application/json; charset=utf-16")
+		content = []byte{0xfe, 0xff}
+		for _, u := range utf16.Encode([]rune(cardContent())) {
+			content = binary.BigEndian.AppendUint16(content, u)
+		}
+	}
+	if form == "gzip" || strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		h.Set("Content-Encoding", "gzip")
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		_, _ = zw.Write(content)
+		_ = zw.Close()
+		content = b.Bytes()
+	}
+	if form == "part" || r.Header.Get("Range") != "" {
+		h.Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(content)-1, len(content)))
+		w.WriteHeader(http.StatusPartialContent)
+	}
+	_, _ = w.Write(content)
 }
 
 // rawTrailers writes a chunked response by hand whose trailer section

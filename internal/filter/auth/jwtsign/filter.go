@@ -35,10 +35,11 @@ const (
 
 // Causes of cannot decide. Their text never holds response data.
 var (
-	errNoMessage = errors.New("no response to sign into")
-	errNoKey     = errors.New("no signing key")
-	errNullBody  = errors.New("the body is not JSON")
-	errOutputCap = errors.New("the body would pass its output cap")
+	errNoMessage   = errors.New("no response to sign into")
+	errNoKey       = errors.New("no signing key")
+	errNullBody    = errors.New("the body is not JSON")
+	errPartialBody = errors.New("the response holds part of a body")
+	errOutputCap   = errors.New("the body would pass its output cap")
 )
 
 // maxScratch is the largest buffer a pooled scratch keeps between calls,
@@ -69,7 +70,7 @@ var (
 )
 
 // Handle signs into the client response in onResponse and continues in
-// every other Phase. A response whose body may not be rewritten (package
+// every other Phase. A response that cannot have content (package
 // documentation, "Body") and a generated one pass unchanged; a failure of
 // the package documentation ("Failures") cannot decide with the class
 // default code and leaves the response as it was, and a spent buffer
@@ -82,8 +83,11 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if m == nil || m.Header() == nil {
 		return filter.Undecided("", errNoMessage)
 	}
-	if m.Generated() || !transform.BodyRewritable(x, m) {
+	if m.Generated() || !transform.HasContent(x, m) {
 		return filter.Next()
+	}
+	if transform.Partial(m) {
+		return filter.Undecided("", &signError{kind: errTypeNullBody, err: errPartialBody})
 	}
 	k := f.keys.current()
 	if k == nil {

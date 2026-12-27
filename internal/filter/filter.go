@@ -76,8 +76,8 @@ type Response struct {
 }
 
 // Received describes the client request as it arrived, before any Policy
-// changed it: what the Response Cache keys its URI with and checks for a
-// body.
+// changed it: what the Response Cache keys its URI with, checks for a body and
+// decides by which part of a stored response it may answer.
 type Received struct {
 	// Authority is the host and optional port the request named (HTTP/1.1
 	// Host, HTTP/2 :authority), as sent.
@@ -93,6 +93,12 @@ type Received struct {
 	// to such a request only under public, s-maxage or must-revalidate (RFC
 	// 9111 section 3.5).
 	Authorized bool
+	// Whole reports that a Policy of the Route reads the body of the client
+	// response, and a part of it would pass that Policy unread: the Response
+	// Cache answers no Range then, as no Upstream is sent one
+	// (docs/architecture/02-configuration-model.md "Body buffering and
+	// limits").
+	Whole bool
 }
 
 // Result is a Filter's answer for one Phase.
@@ -295,7 +301,8 @@ type Message interface {
 	// digests, and invalidates the decoded body and CEL views.
 	SetBody(ctx context.Context, b []byte) error
 	// Decoded returns the shared read-only decoded JSON body (nil when not
-	// JSON); ErrTooLarge past DecodedLimitFactor times the raw limit.
+	// JSON, as a body in a content coding is, which the Node does not decode);
+	// ErrTooLarge past DecodedLimitFactor times the raw limit.
 	Decoded(ctx context.Context) (expr.Value, error)
 	// RawQuery returns the raw query of a request message; "" otherwise.
 	RawQuery() string

@@ -399,12 +399,12 @@
 // # Runtime
 //
 // In onRequestBody the Filter accepts application/json and any */*+json
-// media type whose only parameter is charset=utf-8, refuses an empty body,
-// decodes the body strictly with internal/jsonval (one RFC 8259 value,
-// valid UTF-8, depth at most 64, duplicate member names refused, numbers
-// kept as their literal text), and walks the decoded body once to check it
-// against the schema's limits before the library runs, which takes no
-// context. Each limit is a multiple of limits.maxRequestBodyBytes (10 MiB
+// media type whose only parameter is charset=utf-8, refuses a body in a
+// content coding, which the Node does not decode, and an empty one, decodes
+// the body strictly with internal/jsonval (one RFC 8259 value, valid UTF-8,
+// depth at most 64, duplicate member names refused, numbers kept as their
+// literal text), and walks the decoded body once to check it against the
+// schema's limits before the library runs, which takes no context. Each limit is a multiple of limits.maxRequestBodyBytes (10 MiB
 // when the snapshot leaves the limit unset), and a body past one is
 // filter.ErrTooLarge (413 RZ-RT-003) before anything is reserved: decoded
 // values costing more than filter.DecodedLimitFactor times it; a decision

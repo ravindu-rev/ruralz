@@ -67,13 +67,12 @@ func (nullBody) AppendBody(dst []byte) ([]byte, error) { return append(dst, "nul
 func (nullBody) Native() (any, error) { return nil, nil }
 
 // decode decodes b, a body under the header h that arrived under rawLimit,
-// and charges the built values to acct. A body that is empty, whose one
-// Content-Type field line is not application/json or +json, or that is not
-// valid JSON is not JSON (no value, no error). Past filter.DecodedLimitFactor
-// times rawLimit it is filter.ErrTooLarge, and a refused charge is
-// filter.ErrBudget.
+// and charges the built values to acct. A body that is empty, that the Node does
+// not read as JSON (jsonval.IsJSONBody), or that is not valid JSON is not JSON
+// (no value, no error). Past filter.DecodedLimitFactor times rawLimit it is
+// filter.ErrTooLarge, and a refused charge is filter.ErrBudget.
 func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int64) decoded {
-	if len(b) == 0 || !jsonBody(h) || p.dec == nil {
+	if len(b) == 0 || !jsonval.IsJSONBody(h) || p.dec == nil {
 		return decoded{done: true}
 	}
 	limit := body.DecodedCap(rawLimit)
@@ -95,18 +94,10 @@ func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int6
 	return decoded{done: true, val: v, built: built}
 }
 
-// jsonBody reports whether h has exactly one Content-Type field line and
-// it names JSON (jsonval.IsJSONMediaType); a repeated Content-Type is
-// ambiguous, so the body is not JSON.
-func jsonBody(h http.Header) bool {
-	lines := h["Content-Type"]
-	return len(lines) == 1 && jsonval.IsJSONMediaType(lines[0])
-}
-
 // setBodyFields updates the fields a replaced body of n bytes makes wrong:
-// Content-Length is set, and Content-Encoding (limits count decoded bytes)
-// and the body digests (Content-Digest and Repr-Digest of RFC 9530, the
-// legacy Digest and Content-MD5) are removed.
+// Content-Length is set, and Content-Encoding (the Node writes a body in no
+// content coding) and the body digests (Content-Digest and Repr-Digest of RFC
+// 9530, the legacy Digest and Content-MD5) are removed.
 func setBodyFields(h http.Header, n int) {
 	if h == nil {
 		return

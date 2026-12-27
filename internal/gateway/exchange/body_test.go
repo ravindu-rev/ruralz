@@ -121,7 +121,8 @@ func TestPrepareBodyLimits(t *testing.T) {
 func TestRequestSetBody(t *testing.T) {
 	f := newFixture(t)
 	h := jsonHeader()
-	for _, k := range []string{"Content-Encoding", "Content-Digest", "Repr-Digest", "Digest", "Content-Md5"} {
+	h.Set("Content-Encoding", "identity")
+	for _, k := range []string{"Content-Digest", "Repr-Digest", "Digest", "Content-Md5"} {
 		h.Set(k, "x")
 	}
 	x := f.gatedRequest(t, `{"a":1}`, h)
@@ -174,8 +175,8 @@ func TestRequestSetBody(t *testing.T) {
 // TestDecodedRequestBody checks the decoded request body and request.body:
 // a JSON body (application/json or +json) decodes once per body version,
 // shared by Decoded and CEL; a body that is empty, of another media type,
-// with two Content-Type lines or not valid JSON is not JSON (Decoded
-// returns nil, CEL reads null); past 4 times the raw limit it is
+// with two Content-Type lines, in a content coding or not valid JSON is not
+// JSON (Decoded returns nil, CEL reads null); past 4 times the raw limit it is
 // filter.ErrTooLarge and a refused charge filter.ErrBudget, and CEL then
 // reads no body (a runtime error).
 func TestDecodedRequestBody(t *testing.T) {
@@ -195,6 +196,8 @@ func TestDecodedRequestBody(t *testing.T) {
 		{"plus json", `{"a":1}`, http.Header{"Content-Type": {"application/vnd.acme+json; charset=utf-8"}}, true, false, nil, 1},
 		{"other media type", `{"a":1}`, http.Header{"Content-Type": {"text/plain"}}, false, true, nil, 0},
 		{"two content types", `{"a":1}`, http.Header{"Content-Type": {"application/json", "application/json"}}, false, true, nil, 0},
+		{"a content coding", `{"a":1}`, http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"deflate"}}, false, true, nil, 0},
+		{"the coding identity", `{"a":1}`, http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"Identity"}}, true, false, nil, 1},
 		{"invalid", `{"a":`, jsonHeader(), false, true, nil, 1},
 		{"empty", "", jsonHeader(), false, true, nil, 0},
 		{"dense", dense, jsonHeader(), false, false, filter.ErrTooLarge, 1},
@@ -223,6 +226,37 @@ func TestDecodedRequestBody(t *testing.T) {
 				t.Errorf("decoded %d times, want %d", n, tc.calls)
 			}
 		})
+	}
+}
+
+// TestBodyWrittenOverACodedOne checks a body that a Policy writes in place of one
+// in a content coding, on the client request and on the response: the coded body
+// is no JSON that the Node reads, while the written one, which has no coding, is.
+func TestBodyWrittenOverACodedOne(t *testing.T) {
+	ctx := t.Context()
+	coded := jsonHeader()
+	coded.Set("Content-Encoding", "gzip")
+	f := newFixture(t)
+	req := f.gatedRequest(t, `{"a":1}`, coded)
+	defer f.pool.Put(req)
+	req.Enter(testPolicy("p", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
+	resp := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{ResponseGate: true}))
+	defer f.pool.Put(resp)
+	u, _ := upstreamReply(http.StatusOK, `{"a":1}`)
+	u.Header.Set("Content-Encoding", "gzip")
+	resp.SetResponse(u)
+	responder(resp)
+	for name, m := range map[string]filter.Message{"request": req.Exchange().Message(), "response": resp.Exchange().Message()} {
+		if v, err := m.Decoded(ctx); v != nil || err != nil {
+			t.Errorf("%s: Decoded() of the coded body = %v, %v, want no JSON", name, v, err)
+		}
+		if err := m.SetBody(ctx, []byte(`{"a":2}`)); err != nil {
+			t.Fatalf("%s: SetBody() = %v", name, err)
+		}
+		v, err := m.Decoded(ctx)
+		if err != nil || !reflect.DeepEqual(numbersAsText(nativeOf(t, v)), map[string]any{"a": "2"}) {
+			t.Errorf("%s: Decoded() of the written body = %v, %v", name, v, err)
+		}
 	}
 }
 

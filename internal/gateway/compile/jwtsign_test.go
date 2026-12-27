@@ -49,7 +49,7 @@ func TestJWTSignAttachment(t *testing.T) {
 		routeDoc("r", "/", "orders", attach("sign")), policyDoc("sign", "auth.jwt-sign", signConfig("ES256"), ""),
 	), nil).Snapshot
 	rt := s.Routes[0]
-	if want := (snapshot.BodyNeeds{ResponseGate: true}); rt.Body != want {
+	if want := (snapshot.BodyNeeds{ResponseGate: true, Readable: true}); rt.Body != want {
 		t.Errorf("Body = %+v, want %+v", rt.Body, want)
 	}
 	if rt.Chain.AuthPolicies != 0 {

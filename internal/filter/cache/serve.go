@@ -30,7 +30,9 @@ const memberName = "ruralz"
 //     9110 section 13.2.1 ignores preconditions for other statuses);
 //   - for a GET of a stored 200 with one satisfiable bytes range that no
 //     failed If-Range voids, a 206 of that part, with Content-Length,
-//     Content-Range and Accept-Ranges;
+//     Content-Range and Accept-Ranges, unless a Policy reads the body of the
+//     response (st.whole), which a part would pass unread: then no Range
+//     applies;
 //   - for an unsatisfiable range, when allow416, 416 RZ-RT-026 with
 //     Content-Range bytes */length, a generated problem document that
 //     carries the Cache-Status member itself, since the cache's onResponse
@@ -51,7 +53,7 @@ func (f *Filter) reply(st *state, cond http.Header, status int, stored http.Head
 	}
 	delete(h, "Content-Length")
 	h["Age"] = ageLine
-	if !st.head && status == http.StatusOK {
+	if !st.head && !st.whole && status == http.StatusOK {
 		switch first, last, k := byteRange(cond, stored, len(body)); k {
 		case rangePart:
 			part := body[first : last+1]

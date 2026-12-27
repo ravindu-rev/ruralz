@@ -44,11 +44,13 @@
 // Cached, so onResponse runs every Policy on it: a 304 when the client's
 // own preconditions validate its copy, a 206 for one satisfiable byte
 // range, else the stored response, each with Age; an unsatisfiable range
-// is 416 RZ-RT-026. After a validation, Substitute serves the stored
-// response a selecting 304 freshened, whose refresh Finish queues, or,
-// under stale-if-error, the stored response in place of a 500, 502, 503 or
-// 504. A request with only-if-cached that no stored response serves gets
-// 504 RZ-RT-018 and is never forwarded.
+// is 416 RZ-RT-026. Where a Policy of the Route reads the body of the
+// response (filter.Received.Whole) no Range applies, since the stored body has
+// not passed that Policy and a part of it never would. After a validation,
+// Substitute serves the stored response a selecting 304 freshened, whose
+// refresh Finish queues, or, under stale-if-error, the stored response in place
+// of a 500, 502, 503 or 504. A request with only-if-cached that no stored
+// response serves gets 504 RZ-RT-018 and is never forwarded.
 //
 // A request with a body, no-store, a config.key that fails to evaluate or
 // an authenticated request without a principal bypasses the cache. A
@@ -58,20 +60,20 @@
 // # Misses and stores
 //
 // Concurrent GET misses of one key on one Node share the first one's fetch
-// through a coalesce.Table keyed by the partition and the token the
-// lookup read; a HEAD or Range miss only follows, and a request asking
-// for revalidation takes no part. In onResponse a forwarded GET's leg
-// response, as the leg delivered it, is stored when it is storable with
-// TTL left: the entry ([MaxEntry], 128 KiB, target) is encoded without its
-// body and a tee copies the body into the room left; encoded header blocks
-// and saved request alone past MaxEntry count size_limit. Finish publishes
-// the complete response to the flight and queues the store on the
-// post-commit queue, under the lookup's token or creating the generation
-// key with a fresh one, when the memory rules admit its bytes (else
-// memory). The saved request keeps no credentials: a request that carried
-// Authorization, Proxy-Authorization, Cookie or an auth.api-key field, or
-// that auth.api-key or auth.basic authenticated, stores a credentialed
-// entry.
+// through a coalesce.Table keyed by the partition and the token the lookup
+// read; a HEAD miss only follows, as does one for a Range that applies, and
+// a request asking for revalidation takes no part. In onResponse a
+// forwarded GET's leg response, as the leg delivered it, is stored when it
+// is storable with TTL left: the entry ([MaxEntry], 128 KiB, target) is
+// encoded without its body and a tee copies the body into the room left;
+// encoded header blocks and saved request alone past MaxEntry count
+// size_limit. Finish publishes the complete response to the flight and
+// queues the store on the post-commit queue, under the lookup's token or
+// creating the generation key with a fresh one, when the memory rules admit
+// its bytes (else memory). The saved request keeps no credentials: a
+// request that carried Authorization, Proxy-Authorization, Cookie or an
+// auth.api-key field, or that auth.api-key or auth.basic authenticated,
+// stores a credentialed entry.
 //
 // # Invalidation
 //
