@@ -40,6 +40,27 @@ func TestOpenLoopScheduleIsExact(t *testing.T) {
 	}
 }
 
+// A generator that is held up between reading the clock and waiting for the
+// time of the next request still sends it at that time.
+func TestHeldUpGeneratorKeepsTheSchedule(t *testing.T) {
+	clk := &clocktest.Held{Fake: clocktest.New(epoch())}
+	clk.Hold(3, ms(60)) // It reads its start, that request 0 is due, and that request 1 is not.
+	s := seen{clk: clk.Fake}
+	g := start(t, targetFunc(func(context.Context) Response {
+		s.add()
+		return Response{Status: 200}
+	}), Config{Rate: 10, Duration: ms(200), Clock: clk})
+	waitFor(t, "the generator to be held up", func() bool { return clk.Fake.Now().Equal(epoch().Add(ms(60))) })
+	clk.Advance(ms(40))
+	waitFor(t, "request 1", func() bool { return len(s.list()) == 2 })
+	if _, err := g.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if at := s.list()[1]; !at.Equal(epoch().Add(ms(100))) {
+		t.Errorf("request 1 sent at %v, want %v", at, epoch().Add(ms(100)))
+	}
+}
+
 // stallFirst returns a target that holds its first request until release
 // is closed or the request's context ends, answering status at once to
 // the others.
