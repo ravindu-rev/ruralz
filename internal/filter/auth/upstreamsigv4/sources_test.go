@@ -695,6 +695,43 @@ func TestStaticKeys(t *testing.T) {
 	}
 }
 
+// TestRotatedKeySigns checks that a secret access key whose value changed
+// under the same access key ID signs from the next request on, on the same
+// day, for the same Region and service: each request carries the signature
+// of a Filter that has known only the value in use, also once the old value
+// is back.
+func TestRotatedKeySigns(t *testing.T) {
+	build := func(secrets *memSecrets) *Filter {
+		t.Helper()
+		f, err := Factory{Credentials: Sources{}.For}.Build(t.Context(), filter.BuildEnv{Config: staticConfig(), Secrets: secrets, Clock: clocktest.New(s3Date())})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		t.Cleanup(func() { _ = f.(*Filter).Close() })
+		return f.(*Filter)
+	}
+	signed := func(f *Filter) string {
+		t.Helper()
+		r := outgoingRequest(http.MethodGet, "lambda.us-east-1.amazonaws.com", "/", "", nil)
+		signOn(t, f, leg(r))
+		return r.Header.Get("Authorization")
+	}
+	holding := func(value string) *memSecrets {
+		s := newMemSecrets()
+		s.set(tokenRef(), exampleToken)
+		s.set(keyRef(), value)
+		return s
+	}
+	secrets := holding("first-value")
+	rotated := build(secrets)
+	for _, value := range []string{"first-value", "second-value", "second-value", "first-value"} {
+		secrets.set(keyRef(), value)
+		if got, want := signed(rotated), signed(build(holding(value))); got != want {
+			t.Errorf("after the rotation to %q the request carries %q, want %q", value, got, want)
+		}
+	}
+}
+
 // TestStaticKeysUnresolved checks that Build refuses static keys whose
 // secrets the Revision did not resolve with RZ-CFG-026.
 func TestStaticKeysUnresolved(t *testing.T) {
