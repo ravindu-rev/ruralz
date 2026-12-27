@@ -7,6 +7,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"time"
 )
 
 // Ledger is a budget of memory for a test of code that reserves what it takes,
@@ -113,8 +114,29 @@ func Watch() *Heap {
 func (h *Heap) Compare(reserved int64) {
 	if change := reserved - h.last; max(change, -change) >= h.last/16 {
 		h.last = reserved
-		h.Over = max(h.Over, InUse()-h.base-reserved)
+		h.Over = max(h.Over, h.above(reserved))
 	}
+}
+
+const (
+	// looks is how often a Heap looks at most at what is in use.
+	looks = 6
+	// few is how many bytes above what is reserved are no reason to look again: those
+	// of the small structures that every test allows.
+	few = 512
+)
+
+// above returns how many bytes in use are above reserved, the fewest of several looks.
+// The code under test waits meanwhile, so what it holds is there at each of them. What a
+// goroutine of an earlier test holds while it ends, such as the one of a connection, is
+// not.
+func (h *Heap) above(reserved int64) int64 {
+	least := InUse() - h.base - reserved
+	for i := 1; i < looks && least > max(h.Over, few); i++ {
+		time.Sleep(time.Duration(i) * time.Millisecond)
+		least = min(least, InUse()-h.base-reserved)
+	}
+	return least
 }
 
 // InUse returns the bytes of the heap that are in use. What is in a sync.Pool is

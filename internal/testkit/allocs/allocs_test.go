@@ -341,3 +341,27 @@ func TestHeap(t *testing.T) {
 		}
 	}
 }
+
+// TestHeapOfOthers checks that a Heap does not count what another goroutine holds for a
+// moment, as one of an earlier test does that ends meanwhile.
+func TestHeapOfOthers(t *testing.T) {
+	// More than a slice may take on the stack.
+	const size = 128 << 10
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	h := Watch()
+	var others sync.WaitGroup
+	took := make(chan struct{})
+	others.Go(func() {
+		held := make([]byte, size)
+		close(took)
+		time.Sleep(time.Millisecond)
+		runtime.KeepAlive(held)
+	})
+	<-took
+	h.Compare(0)
+	others.Wait()
+	// The goroutine and what the test starts it with are there still.
+	if h.Over >= size/2 {
+		t.Errorf("the heap was %d bytes above what was reserved, those of another goroutine", h.Over)
+	}
+}
