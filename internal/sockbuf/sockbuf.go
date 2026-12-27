@@ -29,9 +29,20 @@ import (
 // takes, so a peer far away gets a large message as fast as without the bound.
 const Unsent = 128 << 10
 
+// Unread is how much of what a client sent the kernel holds before the process that
+// serves it reads it (LimitUnread). The process may take its time: it reads nothing
+// behind a request that it answers, nor a body that nobody takes off its hands. The
+// kernel's own bound does not even hold for data alone. It counts the memory of the
+// packets, and widens a buffer for packets with little data until they fit: a client
+// that sends 26 KB byte by byte makes it hold 24 MB.
+const Unread = 256 << 10
+
 // Listening gives the listening socket fd, and so each connection that it accepts,
-// the bound of Unsent.
-func Listening(fd int) { limitUnsent(fd) }
+// the bounds of Unsent and Unread.
+func Listening(fd int) {
+	limitUnsent(fd)
+	limitUnread(fd, Unread)
+}
 
 // LimitUnsent bounds what the kernel holds unsent for c by Unsent. It leaves alone
 // what is no connection of the kernel's.

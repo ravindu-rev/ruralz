@@ -6,6 +6,8 @@
 package sockbuf
 
 import (
+	"errors"
+	"io"
 	"net"
 	"syscall"
 	"testing"
@@ -56,9 +58,47 @@ func TestLimits(t *testing.T) {
 func TestListening(t *testing.T) {
 	ln := listen(t)
 	bound(t, ln)
-	_, accepted := pair(t, ln)
+	like, accepted := pair(t, ln)
 	if v := option(t, accepted, syscall.IPPROTO_TCP, notSentLowat); v != Unsent {
 		t.Errorf("the kernel holds %d bytes unsent, want %d", v, Unsent)
+	}
+	// The kernel may cut the bound, to twice net.core.rmem_max.
+	LimitUnread(like, Unread)
+	if v, want := option(t, accepted, syscall.SOL_SOCKET, syscall.SO_RCVBUF), option(t, like, syscall.SOL_SOCKET, syscall.SO_RCVBUF); v != want {
+		t.Errorf("the kernel takes %d bytes for what nobody has read, want %d", v, want)
+	}
+}
+
+// TestSmallPackets: the kernel takes no more memory for packets with little data
+// than for others, however many of them wait for somebody to read them. Without the
+// bound it widens the buffer until they fit, 700 bytes and more for each.
+func TestSmallPackets(t *testing.T) {
+	// More than what the peer's kernel holds back, so that most have come before
+	// anybody reads.
+	const packets = 16 << 10
+	ln := listen(t)
+	bound(t, ln)
+	dialed, accepted := pair(t, ln)
+	before := option(t, accepted, syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+	rc, err := dialed.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range packets {
+		var serr error
+		if err := rc.Write(func(fd uintptr) bool {
+			// MSG_EOR keeps the kernel from joining a packet with the next.
+			_, serr = syscall.SendmsgN(int(fd), []byte{'x'}, nil, nil, syscall.MSG_EOR|syscall.MSG_DONTWAIT)
+			return !errors.Is(serr, syscall.EAGAIN)
+		}); err != nil || serr != nil {
+			t.Fatalf("packet %d: %v, %v", i, err, serr)
+		}
+	}
+	if _, err := io.ReadFull(accepted, make([]byte, packets)); err != nil {
+		t.Fatal(err)
+	}
+	if after := option(t, accepted, syscall.SOL_SOCKET, syscall.SO_RCVBUF); after != before {
+		t.Errorf("the kernel takes %d bytes behind %d packets of one byte, want the %d of the bound", after, packets, before)
 	}
 }
 

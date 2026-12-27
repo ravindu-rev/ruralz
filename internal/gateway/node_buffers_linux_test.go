@@ -88,9 +88,9 @@ func toSend(t *testing.T, port int) int {
 }
 
 // TestUntakenMessages: while one side of an exchange takes nothing, the kernel
-// holds little of what the Node wrote to it, and of a response the Upstream gets
-// rid of less than a mebibyte before it has to wait, however much more the kernel
-// would hold by itself (docs/architecture/03-data-plane.md "Bounded resources").
+// holds little of what the Node wrote to it, and the other side gets rid of less
+// than a mebibyte before it has to wait, however much more the kernel would hold
+// by itself (docs/architecture/03-data-plane.md "Bounded resources").
 func TestUntakenMessages(t *testing.T) {
 	const size, most, mostToSend = 8 << 20, 1 << 20, 256 << 10
 	for _, tt := range []struct {
@@ -163,8 +163,7 @@ func TestUntakenMessages(t *testing.T) {
 				if r.err != nil {
 					t.Fatal(r.err)
 				}
-				// What the kernel holds of an upload on its way in has no bound here.
-				if tt.upstreamSends && r.sent > most {
+				if r.sent > most {
 					t.Errorf("%d bytes went out while nobody took any, want less than %d", r.sent, most)
 				}
 				t.Logf("%d bytes went out while nobody took any", r.sent)
