@@ -125,7 +125,7 @@ func TestGitOps(t *testing.T) {
 	settings := "trust: {rootKeyFile: " + publicKeyFile(t, root) + "}\nwebhooks: [{source: \"" + remote.URL("shop") + "\", secretFile: " + secretFile + "}]\n" +
 		"git: {url: \"" + remote.URL("shop") + "\", " + access + "}\n"
 
-	h := newHarness(t)
+	h := newGroup(t)
 	n1 := h.firstServe(settings)
 	b := h.bootstrap(t, n1)
 	// The definitions apply before the offline root signs the online key, and

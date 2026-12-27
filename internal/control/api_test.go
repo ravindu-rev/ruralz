@@ -552,7 +552,7 @@ func raft5s() time.Duration { return 5 * time.Second }
 // address the follower saw; a transfer requested through the follower
 // moves leadership to it.
 func TestRESTForwarding(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	n1 := h.firstServe("")
 	b := h.bootstrap(t, n1)
 	var tok struct {

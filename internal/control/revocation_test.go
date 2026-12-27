@@ -473,7 +473,7 @@ func (b *bootstrapped) follower(t *testing.T) *node {
 // server delivers both. Once it leads, it signs the marks and entries
 // itself, later than the leader before it.
 func TestRevocationsOnAFollower(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	b, _ := h.revocable(t)
 	n1, n2 := b.n, b.follower(t)
 	through := &member{b: &bootstrapped{n: n2, c: n2.client(t)}, token: b.adminToken, uri: b.adminURI}
