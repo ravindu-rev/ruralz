@@ -200,6 +200,9 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 		}
 		return nil, &handshakeError{err: err}
 	}
+	if tc.ConnectionState().NegotiatedProtocol == alpnH2 {
+		return newSecureFrames(tc), nil
+	}
 	return tc, nil
 }
 
@@ -276,14 +279,16 @@ func (c *trackedConn) Close() error {
 
 // trackedOf returns the trackedConn under a connection the transport
 // reports (httptrace.GotConnInfo.Conn): the connection itself for
-// cleartext, the one under the *tls.Conn for TLS.
+// cleartext, the one under the *tls.Conn for TLS, and for HTTP/2 the one under
+// its frames.
 func trackedOf(c net.Conn) *trackedConn {
 	switch x := c.(type) {
 	case *trackedConn:
 		return x
+	case *secureFrames:
+		return trackedOf(x.tls)
 	case *tls.Conn:
-		t, _ := x.NetConn().(*trackedConn)
-		return t
+		return trackedOf(x.NetConn())
 	default:
 		return nil
 	}

@@ -83,6 +83,8 @@ With `http3: true`, `quic-go` `http3` serves the same Routes on UDP 8443; native
 
 `http` Upstreams use HTTP/1.1 in cleartext and HTTP/2 by ALPN over TLS (others: OQ-multi-protocol-12); chunked encoding and DATA frames are never `onChunk` units.
 
+The body of a request goes to an HTTP/2 server in frames of at most 32 KiB (target), whatever longer ones the server takes. `net/http` reads a body into a buffer as long as the longest frame of the server, up to 512 KiB, and holds it until the body has ended ([source](https://github.com/golang/go/blob/go1.27.0/src/net/http/internal/http2/transport.go)). So the Node lowers what a server says of its frames, and a request holds the [32 KiB for each direction](03-data-plane.md#bounded-resources) that it has over HTTP/1.1.
+
 Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) from the stream share of `maxBufferedBytes` at admission, else 503 `RZ-RT-004` before commit. Each chunk, one event or message, grows the reservation toward the 1 MiB cap (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole.
 
 Each stream, session or long-lived operation holds one in-flight unit (503 `RZ-RT-005` when full) up to the Route `timeout`; OQ-multi-protocol-20 proposes capping them at a share of the Node ceiling. The default stream share holds about 4,000 subscribed streams per Node (hypothesis).
