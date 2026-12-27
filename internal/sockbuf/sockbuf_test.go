@@ -34,7 +34,12 @@ func TestOtherConnections(t *testing.T) {
 // listen returns a listener on loopback that ends with the test.
 func listen(t *testing.T) *net.TCPListener {
 	t.Helper()
-	var lc net.ListenConfig
+	return listenWith(t, net.ListenConfig{})
+}
+
+// listenWith is listen with a configuration.
+func listenWith(t *testing.T, lc net.ListenConfig) *net.TCPListener {
+	t.Helper()
 	lc.SetMultipathTCP(false)
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {

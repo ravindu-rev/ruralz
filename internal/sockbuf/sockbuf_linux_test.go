@@ -56,9 +56,7 @@ func TestLimits(t *testing.T) {
 
 // TestListening: a connection has the bounds of the socket that accepted it.
 func TestListening(t *testing.T) {
-	ln := listen(t)
-	bound(t, ln)
-	like, accepted := pair(t, ln)
+	like, accepted := pair(t, bounded(t))
 	if v := option(t, accepted, syscall.IPPROTO_TCP, notSentLowat); v != Unsent {
 		t.Errorf("the kernel holds %d bytes unsent, want %d", v, Unsent)
 	}
@@ -76,9 +74,7 @@ func TestSmallPackets(t *testing.T) {
 	// More than what the peer's kernel holds back, so that most have come before
 	// anybody reads.
 	const packets = 16 << 10
-	ln := listen(t)
-	bound(t, ln)
-	dialed, accepted := pair(t, ln)
+	dialed, accepted := pair(t, bounded(t))
 	before := option(t, accepted, syscall.SOL_SOCKET, syscall.SO_RCVBUF)
 	rc, err := dialed.SyscallConn()
 	if err != nil {
@@ -102,14 +98,8 @@ func TestSmallPackets(t *testing.T) {
 	}
 }
 
-// bound gives a listener its bounds.
-func bound(t *testing.T, ln *net.TCPListener) {
+// bounded returns a listener with the bounds of Control.
+func bounded(t *testing.T) *net.TCPListener {
 	t.Helper()
-	rc, err := ln.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := rc.Control(func(fd uintptr) { Listening(int(fd)) }); err != nil {
-		t.Fatal(err)
-	}
+	return listenWith(t, net.ListenConfig{Control: Control})
 }

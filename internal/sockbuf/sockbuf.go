@@ -44,6 +44,12 @@ func Listening(fd int) {
 	limitUnread(fd, Unread)
 }
 
+// Control is the Control of a net.ListenConfig whose listeners have the bounds of
+// Listening.
+func Control(_, _ string, c syscall.RawConn) error {
+	return c.Control(func(fd uintptr) { Listening(int(fd)) })
+}
+
 // LimitUnsent bounds what the kernel holds unsent for c by Unsent. It leaves alone
 // what is no connection of the kernel's.
 func LimitUnsent(c net.Conn) { control(c, limitUnsent) }

@@ -34,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/sockbuf"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
 )
 
@@ -196,8 +197,22 @@ func (o Options) listen(ctx context.Context, port int, loopback bool) (net.Liste
 	if loopback {
 		host = "127.0.0.1"
 	}
-	var lc net.ListenConfig
+	lc := listenConfig(port)
 	return lc.Listen(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+}
+
+// listenConfig returns how a port is bound. Anybody may connect to 8090, 8091 and
+// 9902, so the kernel holds little for each connection there (internal/sockbuf).
+// Only replicas get past the handshake of 8092, over which a follower takes the
+// whole Control Store at once.
+func listenConfig(port int) net.ListenConfig {
+	var lc net.ListenConfig
+	if port != PortPeer {
+		lc.Control = sockbuf.Control
+		// The bounds are those of TCP sockets, which multipath TCP passes on in part.
+		lc.SetMultipathTCP(false)
+	}
+	return lc
 }
 
 // reloadInterval returns the configuration check interval.
