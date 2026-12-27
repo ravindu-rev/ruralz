@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
+	"github.com/ravindu-rev/ruralz/internal/sockbuf"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -29,10 +30,11 @@ const IdleConnTimeout = 90 * time.Second
 // larger block fails the attempt as a protocol error, error kind reset.
 const MaxResponseHeaderBytes = listener.MaxHeaderBytes
 
-// maxAhead is how much of the body of a response an Upstream may send over
-// HTTP/2 before the client of the request takes any of it: net/http holds what
-// came and nobody has read, 4 MiB of each response by default
-// (docs/architecture/03-data-plane.md "Bounded resources").
+// maxAhead is how much of the body of a response an Upstream may send before the
+// client of the request takes any of it (docs/architecture/03-data-plane.md
+// "Bounded resources"). Over HTTP/2 net/http holds what came and nobody has
+// read, 4 MiB of each response by default, and over HTTP/1.1 the kernel, up to
+// 32 MiB of a connection.
 const maxAhead = 256 << 10
 
 // maxReadFrame is the longest frame that the Node takes from an HTTP/2 server. A
@@ -186,6 +188,10 @@ func (p *pool) dial(ctx context.Context, network, _ string) (net.Conn, error) {
 	if err != nil {
 		return nil, &dialError{err: err}
 	}
+	sockbuf.LimitUnsent(c)
+	if p.entry.cfg == nil {
+		sockbuf.LimitUnread(c, maxAhead)
+	}
 	return p.rt.track(c), nil
 }
 
@@ -215,8 +221,11 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 		return nil, &handshakeError{err: err}
 	}
 	if tc.ConnectionState().NegotiatedProtocol == alpnH2 {
+		// The kernel keeps its own bound: net/http reads what comes at once, and
+		// one bound would hold for all responses of the connection together.
 		return newSecureFrames(tc), nil
 	}
+	sockbuf.LimitUnread(trackedOf(raw).Conn, maxAhead)
 	return tc, nil
 }
 

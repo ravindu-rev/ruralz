@@ -6,9 +6,12 @@
 package upstream
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"syscall"
 	"testing"
@@ -95,5 +98,111 @@ func TestLegConnectTimeoutOnClock(t *testing.T) {
 		case <-guard:
 			t.Fatal("the clock moved past connectTimeout, but the dial is still pending")
 		}
+	}
+}
+
+// socketOption returns an option of a connection's socket.
+func socketOption(c net.Conn, level, name int) (int, error) {
+	rc, err := c.(*net.TCPConn).SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var v int
+	var serr error
+	if err := rc.Control(func(fd uintptr) { v, serr = syscall.GetsockoptInt(int(fd), level, name) }); err != nil {
+		return 0, err
+	}
+	return v, serr
+}
+
+// TestConnectionBuffers: over every protocol the kernel holds 128 KiB unsent for
+// an Upstream that takes nothing. What nobody has read of a response has a bound
+// over HTTP/1.1, and none over HTTP/2, where net/http reads the connection at
+// once and one bound would hold for all of its responses together
+// (docs/architecture/03-data-plane.md "Bounded resources").
+func TestConnectionBuffers(t *testing.T) {
+	const (
+		// The names that package syscall does not know: TCP_NOTSENT_LOWAT, and
+		// SO_BUF_LOCK, whose second bit says that SO_RCVBUF was set.
+		notSentLowat = 0x19
+		bufLock      = 0x48
+		readBufSet   = 2
+	)
+	// A socket with the same SO_RCVBUF tells what the kernel makes of it.
+	ln := httptest.NewServer(status(http.StatusOK, ""))
+	defer ln.Close()
+	like, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ln.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = like.Close() }()
+	if err := like.(*net.TCPConn).SetReadBuffer(256 << 10); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := socketOption(like, syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name  string
+		start func(*testing.T, http.HandlerFunc) *server
+		tls   bool
+		major int
+	}{
+		{"HTTP/1.1", func(t *testing.T, h http.HandlerFunc) *server { return newServer(t, h) }, false, 1},
+		{"HTTP/1.1 over TLS", func(t *testing.T, h http.HandlerFunc) *server {
+			s := &server{Server: httptest.NewUnstartedServer(h)}
+			s.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+			s.StartTLS()
+			t.Cleanup(s.Close)
+			s.addr = s.Listener.Addr().String()
+			return s
+		}, true, 1},
+		{"HTTP/2", newTLSServer, true, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			major := 0
+			srv := tt.start(t, func(w http.ResponseWriter, r *http.Request) {
+				major = r.ProtoMajor
+				_, _ = w.Write([]byte("orders"))
+			})
+			f := newFixture(t)
+			var conns []net.Conn
+			f.m = NewManager(Options{Clock: f.clk, Rand: lowSource{}, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := f.dial.dial(ctx, network, addr)
+				conns = append(conns, c)
+				return c, err
+			}})
+			u := newUpstream("orders", srv.addr)
+			var secrets secretStore
+			if tt.tls {
+				u.Spec.TLS = secure()
+				secrets = caStore(srv.Server)
+			}
+			r, err := f.upstream(f.compile(secrets, Config{Upstream: u}), "orders").Leg(t.Context(), outbound(exchange(http.MethodGet, "/"), nil), Target{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b := readAll(t, r); b != "orders" || major != tt.major || len(conns) != 1 {
+				t.Fatalf("got %q over HTTP/%d on %d connections", b, major, len(conns))
+			}
+			if v, err := socketOption(conns[0], syscall.IPPROTO_TCP, notSentLowat); err != nil || v != 128<<10 {
+				t.Errorf("the kernel holds %d bytes unsent, %v, want 128 KiB", v, err)
+			}
+			v, err := socketOption(conns[0], syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.major == 1 && v != bound {
+				t.Errorf("the kernel takes %d bytes for what nobody has read, want the %d of a bound of 256 KiB", v, bound)
+			}
+			lock, err := socketOption(conns[0], syscall.SOL_SOCKET, bufLock)
+			if errors.Is(err, syscall.ENOPROTOOPT) {
+				t.Skip("the kernel does not tell whether a buffer has a bound")
+			}
+			if err != nil || lock&readBufSet != 0 != (tt.major == 1) {
+				t.Errorf("SO_BUF_LOCK = %d, %v, want a bound over HTTP/1.1 alone", lock, err)
+			}
+		})
 	}
 }
