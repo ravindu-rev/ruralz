@@ -141,7 +141,7 @@ func wasiFdWrite(c *call, m api.Memory, stack []uint64) int32 {
 	if uint64(n)*8 > uint64(m.Size()) {
 		panic(errOutOfBounds)
 	}
-	table := mem(m, iovs, n*8)
+	table := view(m, iovs, n*8)
 	var line []byte
 	var total uint64
 	for i := range n {
@@ -150,7 +150,7 @@ func wasiFdWrite(c *call, m api.Memory, stack []uint64) int32 {
 		checkRange(m, p, l)
 		total += uint64(l)
 		if len(line) < logMessageBytes+1 {
-			chunk := mem(m, p, min(l, uint32(logMessageBytes+1-len(line)))) //nolint:gosec // G115: the remaining room is below the message cap.
+			chunk := view(m, p, min(l, uint32(logMessageBytes+1-len(line)))) //nolint:gosec // G115: the remaining room is below the message cap.
 			line = append(line, chunk...)
 		}
 	}
@@ -168,11 +168,7 @@ func wasiFdWrite(c *call, m api.Memory, stack []uint64) int32 {
 func wasiRandom(c *call, m api.Memory, stack []uint64) int32 {
 	buf, n := u32(stack, 0), u32(stack, 1)
 	checkRange(m, buf, n)
-	b := make([]byte, n)
-	c.e.randomBytes(b)
-	if n > 0 {
-		m.Write(buf, b)
-	}
+	c.e.randomBytes(view(m, buf, n))
 	return wasiSuccess
 }
 

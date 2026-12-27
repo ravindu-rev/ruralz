@@ -5,10 +5,14 @@ package jsonval
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Tests for the mutable tree (object member order kept).
@@ -85,6 +89,78 @@ func TestObjectSmallAndIndexed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestObjectRename checks that Rename leaves what setting the renamed members one
+// after the other makes, with an index that is right, and takes no memory for it.
+func TestObjectRename(t *testing.T) {
+	even := func(name string) (string, bool) { return "x" + name, name[len(name)-1]%2 == 0 }
+	for name, f := range map[string]func(string) (string, bool){
+		"as they are":     func(name string) (string, bool) { return name, true },
+		"none":            func(string) (string, bool) { return "", false },
+		"some":            even,
+		"to one name":     func(string) (string, bool) { return "one", true },
+		"to a later name": func(name string) (string, bool) { return strings.Replace(name, "k0", "k1", 1), true },
+	} {
+		for _, n := range []int{0, 1, indexedMembers, indexedMembers + 1, 2*indexedMembers + 2, 100} {
+			o, want := NewObject(n), NewObject(0)
+			for i := range n {
+				o.Set(fmt.Sprintf("k%d", i), i)
+				if to, keep := f(fmt.Sprintf("k%d", i)); keep {
+					want.Set(to, i)
+				}
+			}
+			decoded := o.Clone()
+			if took := testing.AllocsPerRun(1, func() { decoded.Clone().Rename(f) }) - testing.AllocsPerRun(1, func() { decoded.Clone() }); took > float64(n) {
+				t.Errorf("%s: renaming %d members allocates %v times, want the new names only", name, n, took)
+			}
+			o.Rename(f)
+			if names(o) != names(want) || (o.index == nil) != (o.Len() <= indexedMembers) {
+				t.Errorf("%s: %d members become %q with an index %t, want %q", name, n, names(o), o.index != nil, names(want))
+			}
+			for i := range want.Len() {
+				m := want.At(i)
+				if v, ok := o.Get(m.Name); !ok || v != m.Value || o.Index(m.Name) != i {
+					t.Errorf("%s: member %q of %d is %v at %d, want %v at %d", name, m.Name, n, v, o.Index(m.Name), m.Value, i)
+				}
+			}
+			if len(o.index) != 0 && len(o.index) != o.Len() {
+				t.Errorf("%s: the index has %d names for %d members", name, len(o.index), o.Len())
+			}
+		}
+	}
+	(*Object)(nil).Rename(even)
+}
+
+// TestNewObjectWithin checks that the memory of an object, and what it needs while
+// it gets its members, is reserved before it is taken, and that without room for
+// it nothing is.
+func TestNewObjectWithin(t *testing.T) {
+	measureHeap(t)
+	for _, n := range []int{0, 1, indexedMembers, indexedMembers + 1, mapTableFull, mapTableFull + 1, 5000, 80000} {
+		name := memberNames(n)
+		l := ledger(0)
+		base := allocs.InUse()
+		o, held, err := NewObjectWithin(n, l)
+		if err != nil || held != l.Reserved {
+			t.Fatalf("NewObjectWithin(%d) = %v, holds %d with %d reserved", n, err, held, l.Reserved)
+		}
+		live := allocs.InUse() - base
+		for i := range n {
+			if o.Set(name[i], nil); i%(1+n/64) == 0 {
+				live = max(live, allocs.InUse()-base)
+			}
+		}
+		if live > held+heapNoise || float64(live) < 0.5*float64(held)-heapNoise {
+			t.Errorf("an object of %d members takes up to %d bytes, %d are reserved", n, live, held)
+		}
+		runtime.KeepAlive(o)
+		runtime.KeepAlive(name)
+	}
+	l := ledger(ObjectSize(10) - 1)
+	if o, held, err := NewObjectWithin(10, l); o != nil || held != 0 || !errors.Is(err, errNoRoom) || l.Reserved != 0 {
+		t.Errorf("NewObjectWithin without room = %v, %d, %v with %d reserved", o, held, err, l.Reserved)
 	}
 }
 

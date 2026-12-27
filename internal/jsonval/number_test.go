@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
 	"math/rand/v2"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Tests for the RFC 8785 number form: literals, the I-JSON integer range,
@@ -215,6 +218,135 @@ func TestValidNumber(t *testing.T) {
 	} {
 		if ValidNumber(s) != ok {
 			t.Fatalf("ValidNumber(%q) = %v", s, !ok)
+		}
+	}
+}
+
+// TestInteger checks that an integer is read whatever its spelling, that a
+// fraction is none and that one out of range saturates.
+func TestInteger(t *testing.T) {
+	for _, c := range []struct {
+		lit  string
+		want int64
+		ok   bool
+	}{
+		{"0", 0, true},
+		{"-0", 0, true},
+		{"0.0", 0, true},
+		{"0e999999999999999999999", 0, true},
+		{"1000", 1000, true},
+		{"1000.0", 1000, true},
+		{"1e3", 1000, true},
+		{"10.0E+2", 1000, true},
+		{"100000e-2", 1000, true},
+		{"0.001e6", 1000, true},
+		{"-12e1", -120, true},
+		{"9223372036854775807", math.MaxInt64, true},
+		{"9223372036854775808", math.MaxInt64, true},
+		{"-9223372036854775809", math.MinInt64, true},
+		{"1e400", math.MaxInt64, true},
+		{"-1e400", math.MinInt64, true},
+		{"1e99999999999999999999", math.MaxInt64, true},
+		{"1.5", 0, false},
+		{"1e-1", 0, false},
+		{"1e-99999999999999999999", 0, false},
+		{"1.0000000000000000000000001", 0, false},
+		{"", 0, false},
+		{"01", 0, false},
+		{"1e", 0, false},
+		{" 1", 0, false},
+		{"-9223372036854775807", -math.MaxInt64, true},
+		{"-9223372036854775808", math.MinInt64, true},
+		{"922337203685477580.7e1", math.MaxInt64, true},
+		{"-922337203685477580700e-2", -math.MaxInt64, true},
+		{"1" + strings.Repeat("0", 5000) + "e-4999", 10, true},
+		{"0." + strings.Repeat("0", 5000) + "12e5002", 12, true},
+		{"0." + strings.Repeat("0", 5000) + "12e5001", 0, false},
+		{strings.Repeat("9", 5000), math.MaxInt64, true},
+		{"1e2147483648", math.MaxInt64, true},
+	} {
+		if v, ok := Integer(c.lit); v != c.want || ok != c.ok {
+			t.Errorf("Integer(%.40q) = %d, %v, want %d, %v", c.lit, v, ok, c.want, c.ok)
+		}
+	}
+}
+
+// TestDouble checks that a literal reads as the double that strconv makes of
+// it, that one of any length takes no memory, and that what is no RFC 8259
+// number is none, also where strconv would read it.
+func TestDouble(t *testing.T) {
+	long := []byte("-0." + strings.Repeat("0", 5000) + strings.Repeat("7", 5000) + "e5001")
+	for _, lit := range []string{
+		"0", "-0", "7", "-1.5", "1E3", "10.0e+2", "0.1", "5e-324", "1.7976931348623157e308", "1e309", "-1e309", "1e-400",
+		"9007199254740993", "0.30000000000000004", string(long),
+	} {
+		want, err := strconv.ParseFloat(lit, 64)
+		if got, ok := Double(lit); ok != (err == nil) || ok && (got != want || math.Signbit(got) != math.Signbit(want)) {
+			t.Errorf("Double(%.40q) = %v, %v, want %v", lit, got, ok, want)
+		}
+		if got, ok := Double([]byte(lit)); ok != (err == nil) || ok && got != want {
+			t.Errorf("Double of the bytes %.40q = %v, %v, want %v", lit, got, ok, want)
+		}
+	}
+	for _, lit := range []string{"", "-", "01", "1.", "1e", "+1", ".5", " 1", "1 ", "1,", "NaN", "Inf", "0x1p4", "1_000", `"1"`, "null"} {
+		if got, ok := Double(lit); ok {
+			t.Errorf("Double(%q) = %v, want none", lit, got)
+		}
+	}
+	if got := testing.AllocsPerRun(10, func() { _, _ = Double(long) }); got != 0 {
+		t.Errorf("a literal of %d bytes takes %v allocations", len(long), got)
+	}
+}
+
+// TestDoubleBetweenTwo checks Double for literals of any length beside a number
+// halfway between two doubles, where the last digit decides which is the nearest.
+func TestDoubleBetweenTwo(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // The seed is fixed, so that each run has the same numbers.
+	doubles := []float64{0, 5e-324, 2.2250738585072014e-308, 1, 9007199254740992, math.MaxFloat64}
+	for range 200 {
+		if f := math.Float64frombits(r.Uint64() &^ (1 << 63)); f <= math.MaxFloat64 {
+			doubles = append(doubles, f)
+		}
+	}
+	for _, f := range doubles {
+		// The number above the largest double is where the next one would be.
+		above := new(big.Float).SetPrec(2200).SetFloat64(f)
+		if next := math.Nextafter(f, math.Inf(1)); math.IsInf(next, 1) {
+			above.SetMantExp(big.NewFloat(1), 1024)
+		} else {
+			above.SetFloat64(next)
+		}
+		halfway := new(big.Float).SetPrec(2200).SetFloat64(f)
+		halfway.Quo(halfway.Add(halfway, above), big.NewFloat(2))
+		digits, exp, _ := strings.Cut(halfway.Text('e', 1200), "e")
+		digits = strings.TrimRight(digits, "0")
+		more := digits + strings.Repeat("0", 2000)
+		for _, lit := range []string{
+			digits + "e" + exp, more + "e" + exp, more + "1e" + exp, digits + "1e" + exp,
+			digits[:len(digits)-1] + "4" + strings.Repeat("9", 2000) + "e" + exp,
+		} {
+			for _, lit := range []string{lit, "-" + lit} {
+				want, err := strconv.ParseFloat(lit, 64)
+				if got, ok := Double(lit); ok != (err == nil) || ok && (got != want || math.Signbit(got) != math.Signbit(want)) {
+					t.Fatalf("Double(%.30s...%s) of %d bytes = %v, %v, want %v", lit, lit[len(lit)-8:], len(lit), got, ok, want)
+				}
+			}
+		}
+	}
+}
+
+// TestDoubleCopiesNoLiteral checks that a long literal out of the range of a
+// double, or at its end, takes no copy of it.
+func TestDoubleCopiesNoLiteral(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector allocates")
+	}
+	long := strings.Repeat("7", 1<<20)
+	largest := "1.797693134862315807937289714053034150799341327100378269361737789804449682927647509466490179775872070963302864166928879109465555478519404" +
+		"02630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042879"
+	for _, lit := range []string{long, "-" + long, long + ".5", "1." + long + "e999", largest + long + "e308", largest + long + "e309"} {
+		if got := allocs.Least(3, func() { _, _ = Double(lit) }); got > 2<<10 {
+			t.Errorf("Double(%.20s...%s) of %d bytes takes %d bytes", lit, lit[len(lit)-5:], len(lit), got)
 		}
 	}
 }

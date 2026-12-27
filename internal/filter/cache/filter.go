@@ -106,19 +106,22 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	if e == nil {
 		return f.miss(ctx, x, st)
 	}
+	// The request holds the stored response from here on, also while the
+	// Upstream validates it.
+	if !st.hold(x, len(lk.Entry)) {
+		return f.bypass(x, st)
+	}
 	st.e = e
 	st.age = e.initialAge + lk.Resident
 	st.fresh = revalidate.FreshnessOf(e.header, now.Add(-lk.Resident))
 	st.lookedAt, st.storedAt = now, now.Add(-lk.Resident)
 	switch st.fresh.Use(st.age, &st.req) {
 	case revalidate.UseFresh:
-		return f.serveStored(ctx, x, st, emit.CacheHit, len(lk.Entry))
+		return f.serveStored(x, st, emit.CacheHit)
 	case revalidate.UseStale:
 		if !e.credentialed() && f.replayer != nil {
-			r := f.serveStored(ctx, x, st, emit.CacheStale, len(lk.Entry))
-			if st.served {
-				f.revalidateLater(x, st, lk.Entry)
-			}
+			r := f.serveStored(x, st, emit.CacheStale)
+			f.revalidateLater(x, st, lk.Entry)
 			return r
 		}
 		st.fwd = fwdStale
@@ -237,14 +240,8 @@ func (f *Filter) classify(st *state, lk *statestore.CacheLookup) *entry {
 	return &st.found
 }
 
-// serveStored serves the stored response as result (hit or stale) after
-// reserving size bytes of the buffer budget; a refused reservation
-// bypasses the cache.
-func (f *Filter) serveStored(_ context.Context, x filter.Exchange, st *state, result, size int) filter.Result {
-	if err := x.Reserve(int64(size)); err != nil {
-		return f.bypass(x, st)
-	}
-	st.reserved = int64(size)
+// serveStored serves the stored response as result (hit or stale).
+func (f *Filter) serveStored(x filter.Exchange, st *state, result int) filter.Result {
 	st.result, st.hit, st.served = result, true, true
 	st.ttl, st.hasTTL = ttlOf(st.fresh, st.age), true
 	f.setResult(x, st)
@@ -344,10 +341,9 @@ func (s selector) Variant(names string) statestore.Digest { return Variant(s.h, 
 // a hit, recorded coalesced; false when the buffer budget refuses it, so
 // the follower fetches alone.
 func (f *Filter) serveFlight(x filter.Exchange, st *state, p *published) (filter.Result, bool) {
-	if err := x.Reserve(int64(len(p.body))); err != nil {
+	if !st.hold(x, p.size) {
 		return filter.Result{}, false
 	}
-	st.reserved = int64(len(p.body))
 	st.result, st.collapsed, st.served = emit.CacheCoalesced, true, true
 	age := p.initialAge + max(f.clk.Now().Sub(p.received), 0)
 	f.setResult(x, st)
@@ -436,24 +432,24 @@ func (f *Filter) Substitute(_ context.Context, x filter.Exchange) *filter.Respon
 }
 
 // refreshed serves the stored response freshened by a 304 with header nm,
-// and prepares its refresh.
+// and prepares its refresh, for which it reserves a second copy of the body.
 func (f *Filter) refreshed(x filter.Exchange, st *state, nm http.Header) *filter.Response {
 	e := st.e
 	h, ok := revalidate.Freshen(e.header, nm, st.received)
 	if !ok {
 		return nil
 	}
-	if err := x.Reserve(int64(len(e.body))); err != nil {
-		return nil
-	}
-	st.reserved += int64(len(e.body))
 	fr := revalidate.FreshnessOf(h, st.received)
 	age := revalidate.InitialAge(h, st.requested, st.received)
 	if ttl := fr.TTL(age); ttl > 0 && Names(h) == Names(e.header) && revalidate.Storable(h, e.authorized()) {
 		re := *e
 		re.header, re.initialAge = h, age
-		if b := encodeEntry(&re); len(b) <= MaxEntry {
-			st.refresh, st.refreshTTL, st.refreshNames = b, ttl, Names(h)
+		st.prefix = appendPrefix(st.prefix[:0], &re)
+		if len(st.prefix)+len(e.body) <= MaxEntry {
+			st.refresh, st.refreshTTL, st.refreshNames = st.encode(x, e.body), ttl, Names(h)
+			if st.refresh == nil {
+				f.skip(x, emit.SkipBufferBudget)
+			}
 		}
 	}
 	st.served, st.fwdStatus = true, http.StatusNotModified
@@ -473,10 +469,6 @@ func (f *Filter) staleIfError(x filter.Exchange, st *state, status int, now time
 	if !st.fresh.ServesOnError(age, &st.req) {
 		return nil
 	}
-	if err := x.Reserve(int64(len(e.body))); err != nil {
-		return nil
-	}
-	st.reserved += int64(len(e.body))
 	st.result, st.served, st.fwdStatus = emit.CacheStaleError, true, status
 	if t := ttlOf(st.fresh, age); t < 0 {
 		st.ttl, st.hasTTL = t, true
@@ -510,7 +502,7 @@ func (f *Filter) Invalidate(ctx context.Context, x filter.Exchange) {
 
 // Finish counts the request's cache result, queues the store its tee
 // completed and the refresh a 304 prepared, resolves its flight, releases
-// the buffer budget a served response held and returns its state.
+// the buffer budget its responses held and returns its state.
 func (f *Filter) Finish(ctx context.Context, x filter.Exchange) {
 	st := stateOf(x)
 	if st == nil {

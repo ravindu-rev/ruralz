@@ -74,6 +74,9 @@ func FuzzValueJSON(f *testing.F) {
 		if back, ok := decodeLoose(body); !ok || !reflect.DeepEqual(back, tree) {
 			t.Fatalf("AppendBody(%q) = %q, decodes to %#v", data, body, back)
 		}
+		if text, err := put(v.PutJSON); err != nil || !bytes.Equal(text, body) {
+			t.Fatalf("PutJSON(%q) = %q, %v, and AppendBody %q", data, text, err, body)
+		}
 		if n, err := v.Native(); err != nil || !reflect.DeepEqual(n, tree) {
 			t.Fatalf("Native(%q) = %#v, %v", data, n, err)
 		}

@@ -111,8 +111,11 @@ type Request struct {
 	shared map[string]*filter.SharedSlot
 
 	ident *filter.Identity
-	// acct charges decoded values and Filter reservations.
+	// acct charges decoded values, a kept leg body and Filter reservations.
 	acct body.Account
+	// replies charges, under rec.mu, what the Filters of ended legs reserved for
+	// the responses that they made.
+	replies body.Account
 
 	// The request body, whether PrepareBody gated it, and its decoded view.
 	reqBody body.Request
@@ -187,6 +190,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	x.timer.Reset(s.Time)
 
 	x.acct.Bind(x.pool.budget, body.Gate, s.Stripe)
+	x.replies.Bind(x.pool.budget, body.Gate, s.Stripe)
 	x.out = snapshot.Outbound{X: (*view)(x), Body: &x.reqBody, Stripe: s.Stripe, Excluder: &x.timer}
 }
 
@@ -462,12 +466,11 @@ func (x *Request) routeMetrics() *emit.RouteMetrics {
 	return &x.pool.noop
 }
 
-// reset drops everything x holds for the next request, keeping memory;
-// endLegs has ended its legs.
+// reset drops everything x holds for the next request, keeping memory, and then
+// what was reserved for it; endLegs has ended its legs.
 func (x *Request) reset() {
 	x.reqBody.Reset()
 	x.respBody.Reset()
-	x.acct.ReleaseAll()
 	for _, t := range x.tees {
 		t.Release()
 	}
@@ -511,4 +514,6 @@ func (x *Request) reset() {
 	}
 	x.legStatus, x.legHdr, x.legBody = 0, nil, x.legBody[:0]
 	x.legKept, x.legLost, x.legLostBudget = false, false, false
+	x.acct.ReleaseAll()
+	x.replies.ReleaseAll()
 }

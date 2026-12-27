@@ -440,6 +440,8 @@ Cedar requests use a fixed mapping:
 
 Ruralz adds the principal and resource entities per request, merging parents with a declared entity of the same `uid`, such as a Consumer in a group. Any policy error in the diagnostics is RZ-AUTH-015, so an erroring `forbid` never admits a request.
 
+In `onRequestBody` each engine reads values of its own, so the decoded body is in memory a second time while a Policy decides. For each byte of a typical API document that is 7 to 9 bytes with OPA and 5 to 7 with Cedar, and for any body that passes its limits at most 18 times `limits.maxRequestBodyBytes` with OPA and 27 times with Cedar (target). The Node reserves the most that the shape of the body can take from `limits.maxBufferedBytes` before it converts ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)), and the text that a Cedar error quotes as well; without room the request gets 503 `RZ-RT-004`, and no decision is counted. What Rego makes while it runs, such as the parts of a string that it splits, is not reserved: the engine's deadline bounds it, which OPA checks between the steps of an evaluation.
+
 ### IP filtering and GeoIP
 
 `authz.ip` filters by CIDR on `source.ip`; `authz.geoip` by country from a local MaxMind-format database, which the Node reads with `github.com/oschwald/maxminddb-golang` ([Library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog)) from the file the process setting `RURALZ_GEOIP_DATABASE_FILE` names ([pack section 2](../_meta/foundation-pack.md#2-canonical-names)). This document authors both schemas, registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents):

@@ -64,8 +64,6 @@ func (r Reason) String() string {
 var (
 	// ErrPath matches every *PathError.
 	ErrPath = errors.New("dotpath: path error")
-	// ErrOutputCap reports an operation whose output passed Editor.Limit.
-	ErrOutputCap = errors.New("dotpath: output over its cap")
 	// ErrNotJSON reports a body that is not JSON for Normalize.
 	ErrNotJSON = errors.New("dotpath: body is not JSON")
 )
@@ -89,9 +87,12 @@ func (e *PathError) Is(target error) bool { return target == ErrPath }
 
 // Replacer rewrites the decoded text of one string.
 type Replacer interface {
-	// Replace appends the rewritten s to dst and reports whether a match
-	// rewrote anything.
-	Replace(dst, s []byte) ([]byte, bool)
+	// Replace appends the rewritten s to dst, escaped as inside of a JSON
+	// string (jsonval.Buffer.AppendEscaped) or as it is, and reports whether a
+	// match rewrote anything; it appends nothing when none did. What it takes
+	// beside dst it reserves with dst.Reserve before it takes it, and a failure
+	// is that of dst.
+	Replace(dst *jsonval.Buffer, s []byte, escaped bool) bool
 }
 
 // Rewriter rewrites one object a path matches.
@@ -100,7 +101,7 @@ type Rewriter interface {
 	// replaces obj, one object in the transform form. obj is valid only
 	// during the call. An error stops the operation and is returned as it
 	// is.
-	Rewrite(dst, obj []byte) ([]byte, error)
+	Rewrite(dst *jsonval.Buffer, obj []byte) error
 }
 
 // passOptions scan a normalized document: Normalize has checked it, so
@@ -114,31 +115,19 @@ func passOptions() jsonval.ScanOptions {
 // that Normalize writes. Each operation reads a document and appends the
 // edited document to dst, so a caller alternating two buffers edits a
 // document without building a tree. An Editor reuses its scanners and
-// scratch buffers, so after warm-up its operations allocate nothing beyond
+// scratch buffer, so after warm-up its operations allocate nothing beyond
 // the growth of the buffers they are given and what a Replacer allocates.
 // An Editor is used by one goroutine at a time; the zero Editor is ready.
+//
+// All the memory of an operation comes from the budget of dst, which is
+// reserved before it is taken, and the error of a budget that refuses is
+// returned as it is. An output that is longer than dst may get is
+// jsonval.ErrOutputTooLarge, as soon as a written value passes that.
 type Editor struct {
-	// Limit, when positive, caps the bytes one operation writes: an
-	// output past it fails with ErrOutputCap as soon as a written value
-	// passes it.
-	Limit int
-
-	c    jsonval.Compactor
-	s    jsonval.Scanner
-	text []byte
-	repl []byte
-}
-
-// release drops the document the scanner holds and every unescape buffer
-// over maxScratch.
-func (e *Editor) release() {
-	e.s.Reset(nil, jsonval.ScanOptions{})
-	if cap(e.text) > maxScratch {
-		e.text = nil
-	}
-	if cap(e.repl) > maxScratch {
-		e.repl = nil
-	}
+	c jsonval.Compactor
+	s jsonval.Scanner
+	// text is what a string with escapes reads as, for a Replacer.
+	text jsonval.Buffer
 }
 
 // Normalize appends src in the transform form (jsonval.Compactor): no
@@ -147,28 +136,35 @@ func (e *Editor) release() {
 // body: one value of valid UTF-8 without duplicate member names, nested at
 // most jsonval.DefaultMaxDepth deep; any other src is ErrNotJSON, and dst
 // then holds a partial value.
-func (e *Editor) Normalize(dst, src []byte) ([]byte, error) {
-	out, err := e.c.Append(dst, src)
-	if err != nil {
-		return out, ErrNotJSON
-	}
-	if e.Limit > 0 && len(out)-len(dst) > e.Limit {
-		return out, ErrOutputCap
-	}
-	return out, nil
+func (e *Editor) Normalize(dst *jsonval.Buffer, src []byte) error {
+	e.c.Options.Budget = dst
+	dst.Extend(len(src), func(b []byte) ([]byte, error) { return e.c.Append(b, src) })
+	e.c.Options.Budget = nil
+	return notJSON(dst.Err())
 }
 
-// Valid reports whether src is strict JSON as Normalize requires.
-func (e *Editor) Valid(src []byte) bool {
-	e.s.Reset(src, jsonval.ScanOptions{})
+// notJSON returns ErrNotJSON for what a Scanner refuses, and any other err as it
+// is.
+func notJSON(err error) error {
+	if _, ok := errors.AsType[*jsonval.Error](err); ok {
+		return ErrNotJSON
+	}
+	return err
+}
+
+// Valid returns nil when src is strict JSON as Normalize requires, and
+// ErrNotJSON when it is not. The memory of the check for repeated names comes
+// from b.
+func (e *Editor) Valid(src []byte, b jsonval.Budget) error {
+	e.s.Reset(src, jsonval.ScanOptions{Budget: b})
 	defer e.s.Reset(nil, jsonval.ScanOptions{})
 	for {
 		_, err := e.s.Next()
 		if errors.Is(err, io.EOF) {
-			return true
+			return nil
 		}
 		if err != nil {
-			return false
+			return notJSON(err)
 		}
 	}
 }
@@ -176,28 +172,25 @@ func (e *Editor) Valid(src []byte) bool {
 // Remove appends doc without the members and elements p matches: removed
 // array elements let later ones move up, and a missing path removes
 // nothing. It returns the number of values removed.
-func (e *Editor) Remove(dst, doc []byte, p Path) ([]byte, int, error) {
-	w := walk{e: e, src: doc, out: dst, base: len(dst), p: p, op: opRemove, emit: true}
-	err := w.run()
-	return w.out, w.n, err
+func (e *Editor) Remove(dst *jsonval.Buffer, doc []byte, p Path) (int, error) {
+	w := walk{e: e, src: doc, out: dst, p: p, op: opRemove}
+	return w.run(len(doc))
 }
 
 // Extract appends doc without the values p matches, as Remove does, and
 // appends each value it removes to capture, comma-separated as the
 // elements of an array are written. It returns the number of values.
-func (e *Editor) Extract(dst, doc []byte, p Path, capture []byte) (out, captured []byte, n int, err error) {
-	w := walk{e: e, src: doc, out: dst, base: len(dst), p: p, op: opExtract, emit: true, capt: capture}
-	err = w.run()
-	return w.out, w.capt, w.n, err
+func (e *Editor) Extract(dst *jsonval.Buffer, doc []byte, p Path, capture *jsonval.Buffer) (int, error) {
+	w := walk{e: e, src: doc, out: dst, p: p, op: opExtract, capt: capture}
+	return w.run(len(doc))
 }
 
 // Collect appends each value p matches in doc to capture, comma-separated
 // as the elements of an array are written, and leaves doc as it is. It
 // returns the number of values.
-func (e *Editor) Collect(doc []byte, p Path, capture []byte) ([]byte, int, error) {
+func (e *Editor) Collect(doc []byte, p Path, capture *jsonval.Buffer) (int, error) {
 	w := walk{e: e, src: doc, p: p, op: opCollect, capt: capture}
-	err := w.run()
-	return w.capt, w.n, err
+	return w.run(0)
 }
 
 // Set appends doc with value, one JSON value in the transform form,
@@ -205,30 +198,39 @@ func (e *Editor) Collect(doc []byte, p Path, capture []byte) ([]byte, int, error
 // on the way are created, a new member going to the end of its object;
 // nothing is created below a Star segment, which matches nothing in a
 // missing array. A Name segment that meets an array and an index past its
-// array's end are path errors. It returns the number of values written.
-func (e *Editor) Set(dst, doc []byte, p Path, value []byte) ([]byte, int, error) {
-	w := walk{e: e, src: doc, out: dst, base: len(dst), p: p, op: opSet, emit: true, payload: value}
-	err := w.run()
-	return w.out, w.n, err
+// array's end are path errors. It returns the number of values written,
+// also beside an error.
+func (e *Editor) Set(dst *jsonval.Buffer, doc []byte, p Path, value []byte) (int, error) {
+	w := walk{e: e, src: doc, out: dst, p: p, op: opSet, payload: value}
+	return w.run(len(doc) + len(value) + created(p))
 }
 
 // Append appends doc with elems, JSON values in the transform form
 // separated by commas, added to the end of the array at p, which must hold
 // no Star segment. A missing array is created as Set creates a value; a
 // value that is not an array is a path error.
-func (e *Editor) Append(dst, doc []byte, p Path, elems []byte) ([]byte, error) {
-	w := walk{e: e, src: doc, out: dst, base: len(dst), p: p, op: opAppend, emit: true, payload: elems}
-	err := w.run()
-	return w.out, err
+func (e *Editor) Append(dst *jsonval.Buffer, doc []byte, p Path, elems []byte) error {
+	w := walk{e: e, src: doc, out: dst, p: p, op: opAppend, payload: elems}
+	_, err := w.run(len(doc) + len(elems) + created(p))
+	return err
+}
+
+// created returns how many bytes Set and Append write at most for the objects
+// down to the value at p, without that.
+func created(p Path) int {
+	n := len(`,[]`)
+	for i := range p.Len() {
+		n += jsonval.EscapedLen(p.Seg(i).Name) + len(`{"":}`)
+	}
+	return n
 }
 
 // Replace appends doc with every string p matches rewritten by r; a match
 // that is not a string is a path error. It returns the number of strings
 // r rewrote.
-func (e *Editor) Replace(dst, doc []byte, p Path, r Replacer) ([]byte, int, error) {
-	w := walk{e: e, src: doc, out: dst, base: len(dst), p: p, op: opReplace, emit: true, r: r}
-	err := w.run()
-	return w.out, w.n, err
+func (e *Editor) Replace(dst *jsonval.Buffer, doc []byte, p Path, r Replacer) (int, error) {
+	w := walk{e: e, src: doc, out: dst, p: p, op: opReplace, r: r}
+	return w.run(len(doc))
 }
 
 // RewriteObjects appends doc with every object p matches replaced by what
@@ -238,10 +240,9 @@ func (e *Editor) Replace(dst, doc []byte, p Path, r Replacer) ([]byte, int, erro
 // an index past an array's end and a missing or empty array for "*", it
 // rewrites nothing. It returns the number of objects rewritten; an error
 // of rw stops the operation and is returned as it is.
-func (e *Editor) RewriteObjects(dst, doc []byte, p Path, rw Rewriter) ([]byte, int, error) {
-	w := walk{e: e, src: doc, out: dst, base: len(dst), p: p, op: opRewrite, emit: true, rw: rw}
-	err := w.run()
-	return w.out, w.n, err
+func (e *Editor) RewriteObjects(dst *jsonval.Buffer, doc []byte, p Path, rw Rewriter) (int, error) {
+	w := walk{e: e, src: doc, out: dst, p: p, op: opRewrite, rw: rw}
+	return w.run(len(doc))
 }
 
 // opKind is what one walk does at the values its path matches.
@@ -262,40 +263,47 @@ const (
 // in the transform form, so every value it copies is already written as
 // the output needs it.
 type walk struct {
-	e       *Editor
-	src     []byte
-	out     []byte
+	e   *Editor
+	src []byte
+	// out takes the document from base on, or nil when the operation writes
+	// none.
+	out     *jsonval.Buffer
 	base    int
 	p       Path
 	op      opKind
-	emit    bool
 	payload []byte
 	r       Replacer
 	rw      Rewriter
-	capt    []byte
-	n       int
+	// capt takes the values that the operation captures.
+	capt *jsonval.Buffer
+	n    int
 }
 
-// maxScratch is the largest unescape buffer an Editor keeps between
-// operations, so an Editor kept in a pool never pins a large string.
-const maxScratch = 64 << 10
-
-// run walks the whole document.
-func (w *walk) run() error {
+// run walks the whole document. The output has size bytes at most, or about as
+// many where only the values that are written tell.
+func (w *walk) run(size int) (int, error) {
 	s := &w.e.s
 	s.Reset(w.src, passOptions())
-	defer w.e.release()
+	defer s.Reset(nil, jsonval.ScanOptions{})
+	if w.out != nil {
+		w.base = len(w.out.Bytes())
+		w.out.Grow(size)
+	}
+	if w.op == opReplace {
+		w.e.text.Reset(w.out, 0)
+		defer w.e.text.Reset(nil, 0)
+	}
 	t, err := s.Next()
 	if err != nil {
-		return ErrNotJSON
+		return 0, ErrNotJSON
 	}
 	if err := w.value(t, 0, true); err != nil {
-		return err
+		return w.n, err
 	}
 	if _, err := s.Next(); !errors.Is(err, io.EOF) {
-		return ErrNotJSON
+		return w.n, ErrNotJSON
 	}
-	return w.check()
+	return w.n, w.check()
 }
 
 // next returns the next token of a document the walk scans.
@@ -429,17 +437,16 @@ func (w *walk) target(t jsonval.Token, d int) error {
 		if t.Kind != jsonval.KindString {
 			return &PathError{Reason: NotString, Segment: d - 1}
 		}
-		w.e.text = w.e.s.AppendText(w.e.text[:0], t)
-		var changed bool
-		w.e.repl, changed = w.r.Replace(w.e.repl[:0], w.e.text)
-		if !changed {
-			w.bytes(w.src[t.Offset:t.End])
-			return nil
-		}
-		var err error
-		if w.out, err = jsonval.AppendStringBytes(w.out, w.e.repl); err != nil {
+		text, err := w.text(t)
+		if err != nil {
 			return err
 		}
+		w.byte('"')
+		if !w.r.Replace(w.out, text, true) {
+			w.bytes(w.src[t.Offset+1 : t.End])
+			return w.check()
+		}
+		w.byte('"')
 		w.n++
 		return w.check()
 	case opCollect:
@@ -458,7 +465,7 @@ func (w *walk) target(t jsonval.Token, d int) error {
 			return err
 		}
 		// The container has written the member name or the separator.
-		if w.out, err = w.rw.Rewrite(w.out, w.src[t.Offset:end]); err != nil {
+		if err := w.rw.Rewrite(w.out, w.src[t.Offset:end]); err != nil {
 			return err
 		}
 		w.n++
@@ -499,7 +506,8 @@ func (w *walk) create(d int) error {
 			w.byte('{')
 		}
 		// Parse admits only UTF-8, so a segment name always encodes.
-		w.out, _ = jsonval.AppendString(w.out, w.p.Seg(j).Name)
+		name := w.p.Seg(j).Name
+		w.out.Extend(jsonval.EscapedLen(name)+len(`""`), func(b []byte) ([]byte, error) { return jsonval.AppendString(b, name) })
 		w.byte(':')
 	}
 	if w.op == opAppend {
@@ -540,10 +548,22 @@ func (w *walk) drop(t jsonval.Token) error {
 // capture appends one matched value to the captured list.
 func (w *walk) capture(v []byte) {
 	if w.n > 0 {
-		w.capt = append(w.capt, ',')
+		w.capt.AppendByte(',')
 	}
-	w.capt = append(w.capt, v...)
+	w.capt.Append(v)
 	w.n++
+}
+
+// text returns what the string token t reads as, valid until the next call.
+func (w *walk) text(t jsonval.Token) ([]byte, error) {
+	raw := w.src[t.Offset+1 : t.End-1]
+	if !t.Escaped {
+		return raw, nil
+	}
+	text := &w.e.text
+	text.Drop()
+	text.Extend(jsonval.UnescapedLen(raw), func(b []byte) ([]byte, error) { return jsonval.AppendUnescaped(b, raw), nil })
+	return text.Bytes(), text.Err()
 }
 
 // copy writes the value starting with t unchanged.
@@ -576,44 +596,51 @@ func (w *walk) skip(t jsonval.Token) (int, error) {
 
 // nameIs reports whether the member name token nt decodes to name.
 func (w *walk) nameIs(nt jsonval.Token, name string) bool {
+	raw := w.src[nt.Offset+1 : nt.End-1]
 	if !nt.Escaped {
-		return string(w.src[nt.Offset+1:nt.End-1]) == name
+		return string(raw) == name
 	}
-	w.e.text = w.e.s.AppendText(w.e.text[:0], nt)
-	return string(w.e.text) == name
+	return jsonval.TextIs(raw, name)
 }
 
 // sep writes the comma a member or element needs after another one: the
 // output is in the transform form, so the byte written last tells.
 func (w *walk) sep() {
-	if !w.emit || len(w.out) == w.base {
+	if w.out == nil {
 		return
 	}
-	switch w.out[len(w.out)-1] {
+	b := w.out.Bytes()
+	if len(b) == w.base {
+		return
+	}
+	switch b[len(b)-1] {
 	case '{', '[', ':':
 	default:
-		w.out = append(w.out, ',')
+		w.out.AppendByte(',')
 	}
 }
 
 // byte writes one byte.
 func (w *walk) byte(c byte) {
-	if w.emit {
-		w.out = append(w.out, c)
+	if w.out != nil {
+		w.out.AppendByte(c)
 	}
 }
 
 // bytes writes b.
 func (w *walk) bytes(b []byte) {
-	if w.emit {
-		w.out = append(w.out, b...)
+	if w.out != nil {
+		w.out.Append(b)
 	}
 }
 
-// check fails once the output passes the Editor's limit.
+// check returns why the output or what is captured is not whole, if it is not.
 func (w *walk) check() error {
-	if w.e.Limit > 0 && len(w.out)-w.base > w.e.Limit {
-		return ErrOutputCap
+	if w.out != nil && w.out.Err() != nil {
+		return w.out.Err()
+	}
+	if w.capt != nil {
+		return w.capt.Err()
 	}
 	return nil
 }

@@ -141,7 +141,7 @@ CPU per Node class (vCPU): V vCPU per Node, Z zones, h headroom
 Ceilings: C_max, I_max (K-9), maxBufferedBytes, stream share (K-10)
   f_z    = min(0.5, u_z)                ceiling fraction; 0.4 at Z = 2, 0.5 at Z ≥ 3    (target)
   I      = Σ_r λ_r × W_r × (1 + q_r)  +  S × u_s
-  B      = Σ_r λ_r × W_r × b_r  +  S_sub × m_share          b_r: buffered bytes per request
+  B      = Σ_r λ_r × W_r × b_r  +  S_sub × m_share          b_r: bytes a request reserves at once
   N_conn = ceil((1 + h) × C / (f_z × C_max))
   N_unit = ceil((1 + h) × I / (f_z × I_max))
   N_buf  = ceil((1 + h) × B / (f_z × maxBufferedBytes)), and S_sub within f_z of K-10
@@ -208,6 +208,8 @@ Ruralz Control deployment
   volume   ≥ (D_store + s_git) / 0.7                                                    (target)
 ```
 
+b_r counts each body that the Node reads whole and what it builds from it, each in whole 32 KiB (target) increments: a typical JSON body takes 5.6 to 7.4 times its length (target) while a Policy reads it, and more for a Policy that rewrites it or has OPA or Cedar decide on it ([Body buffering and limits](../architecture/02-configuration-model.md#body-buffering-and-limits)). `maxBufferedBytes` bounds what is live. The garbage of bodies comes on top of it, up to as much again before the collector runs, unless `GOMEMLIMIT` makes it run earlier; M_node has no room for garbage of its own, so set `GOMEMLIMIT` on every Node that reads bodies whole.
+
 Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or pumps, undercounting units by (1 + q_r) on composition Routes and by u_s on streams.
 
 ## Worked examples
@@ -221,7 +223,7 @@ A partner API aggregates three Upstreams over HTTP/2 and TLS at 20,000 rps (targ
 | Input | Value |
 |---|---|
 | Route shape | `composition.mode: aggregate`, k = 3, q = 3 parallel steps (target) |
-| Bodies | 1 KiB per step, 3 KiB merged; b = 18 KiB buffered (target) [H] |
+| Bodies | 1 KiB per step, 3 KiB merged; b = 192 KiB, six increments (target) [H] |
 | Mean duration W | 40 ms, the slowest leg (target) |
 | Connections; new TLS per second | 12,000 HTTP/2; 200 (target) |
 | Upstreams | Three, cleartext HTTP/1.1, Endpoints in every zone (target) |
@@ -232,7 +234,7 @@ A partner API aggregates three Upstreams over HTTP/2 and TLS at 20,000 rps (targ
 c_r      = 142 + 20 + 2 × 14 + 3 × 30 = 280 µs                                       (target) [H]
 U        = 20,000 × 280 µs + 200 × 500 µs = 5.7 vCPU                                 (target) [H]
 N_cpu    = ceil(1.3 × 5.7 / (4 × 0.53)) = 4; N_conn = ceil(1.3 × 12,000 / 10,000) = 2  (target)
-I        = 20,000 × 0.04 × 4 = 3,200, N_unit = 1; B = 14 MiB, N_buf = 1              (target)
+I        = 20,000 × 0.04 × 4 = 3,200, N_unit = 1; B = 150 MiB, N_buf = 1             (target)
 N        = max(3, 4, 2, 1, 1) = 4, rounded to 6 Nodes of 4 vCPU; N_s = 4             (target)
 Upstream λ_u,node = 1.3 × 20,000 / 4 = 6,500 per second; A_u = 6,500 × 0.04 = 260     (target)
 C_up     = 60,000 legs per second × 0.04 s = 2,400 pooled connections in use       (target)

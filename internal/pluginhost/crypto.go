@@ -396,7 +396,7 @@ func algHash(alg int32) (func() hash.Hash, bool) {
 // hostCryptoDigest is crypto_digest(alg, in, o, c).
 func hostCryptoDigest(_ *call, m api.Memory, stack []uint64) int32 {
 	alg := s32(stack)
-	in := mem(m, u32(stack, 1), u32(stack, 2))
+	in := view(m, u32(stack, 1), u32(stack, 2))
 	o, n := u32(stack, 3), u32(stack, 4)
 	checkRange(m, o, n)
 	newHash, ok := algHash(alg)
@@ -412,8 +412,8 @@ func hostCryptoDigest(_ *call, m api.Memory, stack []uint64) int32 {
 // holds.
 func hostCryptoHMAC(_ *call, m api.Memory, stack []uint64) int32 {
 	alg := s32(stack)
-	key := mem(m, u32(stack, 1), u32(stack, 2))
-	in := mem(m, u32(stack, 3), u32(stack, 4))
+	key := view(m, u32(stack, 1), u32(stack, 2))
+	in := view(m, u32(stack, 3), u32(stack, 4))
 	o, n := u32(stack, 5), u32(stack, 6)
 	checkRange(m, o, n)
 	newHash, ok := algHash(alg)
@@ -442,7 +442,7 @@ func (c *call) key(handle int32, op keyOp) (*hostKey, int32) {
 
 // hostCryptoKeySign is crypto_key_sign(key, in, o, c).
 func hostCryptoKeySign(c *call, m api.Memory, stack []uint64) int32 {
-	in := mem(m, u32(stack, 1), u32(stack, 2))
+	in := view(m, u32(stack, 1), u32(stack, 2))
 	o, n := u32(stack, 3), u32(stack, 4)
 	checkRange(m, o, n)
 	k, code := c.key(s32(stack), opSign)
@@ -459,8 +459,8 @@ func hostCryptoKeySign(c *call, m api.Memory, stack []uint64) int32 {
 // hostCryptoKeyVerify is crypto_key_verify(key, in, sig): 0 for a valid
 // signature, ERR_INVALID otherwise.
 func hostCryptoKeyVerify(c *call, m api.Memory, stack []uint64) int32 {
-	in := mem(m, u32(stack, 1), u32(stack, 2))
-	sig := mem(m, u32(stack, 3), u32(stack, 4))
+	in := view(m, u32(stack, 1), u32(stack, 2))
+	sig := view(m, u32(stack, 3), u32(stack, 4))
 	k, code := c.key(s32(stack), opVerify)
 	if k == nil {
 		return code
@@ -473,7 +473,7 @@ func hostCryptoKeyVerify(c *call, m api.Memory, stack []uint64) int32 {
 
 // hostCryptoKeyHMAC is crypto_key_hmac(key, in, o, c).
 func hostCryptoKeyHMAC(c *call, m api.Memory, stack []uint64) int32 {
-	in := mem(m, u32(stack, 1), u32(stack, 2))
+	in := view(m, u32(stack, 1), u32(stack, 2))
 	o, n := u32(stack, 3), u32(stack, 4)
 	checkRange(m, o, n)
 	k, code := c.key(s32(stack), opHMAC)

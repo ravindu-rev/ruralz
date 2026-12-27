@@ -52,10 +52,12 @@ type call struct {
 	sticky    int32
 	stickyWhy string
 
-	// sent is the accepted response_send.
+	// sent is the accepted response_send, whose body holds sendHeld bytes of the
+	// buffer budget.
 	sent       bool
 	sendStatus int
 	sendBody   []byte
+	sendHeld   int64
 
 	// stateErr is the State Store failure behind the call's last
 	// ERR_UNAVAILABLE: a failed or timed-out call, or the open breaker's
@@ -223,11 +225,18 @@ func (c *call) classify(r int32, err error, refused bool) outcome {
 	}
 }
 
-// response returns the generated response of an accepted response_send.
+// response returns the generated response of an accepted response_send. What its
+// body holds of the buffer budget stays reserved until the request ends, as the
+// Filter's reservation.
 func (c *call) response() *filter.Response {
-	body := c.sendBody
-	if body == nil {
-		body = []byte{}
+	return &filter.Response{Status: c.sendStatus, Header: http.Header{}, Body: c.sendBody}
+}
+
+// unsend forgets an accepted response_send, whose response nobody gets.
+func (c *call) unsend() {
+	if c.sent {
+		held := c.sendHeld
+		c.sent, c.sendBody, c.sendHeld = false, nil, 0
+		c.x.Release(held)
 	}
-	return &filter.Response{Status: c.sendStatus, Header: http.Header{}, Body: body}
 }

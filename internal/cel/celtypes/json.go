@@ -19,56 +19,12 @@ import (
 	"cel.dev/cel-go/common/types/traits"
 )
 
-// maxDepth bounds the nesting AppendBody and Native walk (the jsonval
+// maxDepth bounds the nesting that a writer and Native walk (the jsonval
 // decoder's own ceiling); CEL results and decoded bodies stay far below it.
 const maxDepth = 10_000
 
 // errDepth is the error of a value nested deeper than maxDepth.
 func errDepth() error { return fmt.Errorf("%w: nested deeper than %d", ErrNotJSON, maxDepth) }
-
-// appendJSON appends the JSON text of v at nesting depth depth.
-func appendJSON(dst []byte, v ref.Val, depth int) ([]byte, error) {
-	if depth > maxDepth {
-		return dst, errDepth()
-	}
-	switch x := v.(type) {
-	case types.Null:
-		return append(dst, "null"...), nil
-	case types.Bool:
-		return strconv.AppendBool(dst, bool(x)), nil
-	case types.Int:
-		return strconv.AppendInt(dst, int64(x), 10), nil
-	case types.Uint:
-		return strconv.AppendUint(dst, uint64(x), 10), nil
-	case types.Double:
-		return appendDouble(dst, float64(x))
-	case types.String:
-		return appendString(dst, string(x))
-	case types.Bytes:
-		return appendBase64(dst, x), nil
-	case types.Timestamp:
-		dst = append(dst, '"')
-		dst = appendTimestamp(dst, x.Time)
-		return append(dst, '"'), nil
-	case types.Duration:
-		dst = append(dst, '"')
-		dst = appendDuration(dst, x.Duration)
-		return append(dst, '"'), nil
-	case mapView[*jsonObject]:
-		return appendNativeMap(dst, x.s.tree(), depth)
-	case listView[*jsonArray]:
-		return appendNativeList(dst, x.s.l, depth)
-	case traits.Mapper:
-		return appendMap(dst, x, depth)
-	case traits.Lister:
-		return appendList(dst, x, depth)
-	case *types.Err:
-		return dst, x
-	case nil:
-		return dst, fmt.Errorf("%w: missing value", ErrNotJSON)
-	}
-	return dst, fmt.Errorf("%w: %s", ErrNotJSON, v.Type().TypeName())
-}
 
 // mapEntry is one map key and its JSON member name.
 type mapEntry struct {
@@ -76,10 +32,13 @@ type mapEntry struct {
 	key  ref.Val
 }
 
+// entryBytes is the size of a mapEntry.
+const entryBytes = 32
+
 // sortedEntries returns the keys of m with their member names in ascending
 // byte order; two keys with one name wrap ErrNotJSON.
 func sortedEntries(m traits.Mapper) ([]mapEntry, error) {
-	var entries []mapEntry
+	entries := make([]mapEntry, 0, lengthOf(m))
 	it := m.Iterator()
 	for it.HasNext() == types.True {
 		k := it.Next()
@@ -98,6 +57,12 @@ func sortedEntries(m traits.Mapper) ([]mapEntry, error) {
 	return entries, nil
 }
 
+// lengthOf returns how many entries a CEL map or list has.
+func lengthOf(x traits.Sizer) int {
+	n, _ := x.Size().(types.Int)
+	return int(n)
+}
+
 // keyName is the JSON member name of a map key: a string as it is, an int,
 // uint or bool in its CEL text form (the proto3 JSON map key rule).
 func keyName(k ref.Val) (string, error) {
@@ -114,172 +79,6 @@ func keyName(k ref.Val) (string, error) {
 		return "", x
 	}
 	return "", fmt.Errorf("%w: map key of type %s", ErrNotJSON, k.Type().TypeName())
-}
-
-// appendMap appends a CEL map as a JSON object with sorted member names.
-func appendMap(dst []byte, m traits.Mapper, depth int) ([]byte, error) {
-	entries, err := sortedEntries(m)
-	if err != nil {
-		return dst, err
-	}
-	dst = append(dst, '{')
-	for i, e := range entries {
-		if i > 0 {
-			dst = append(dst, ',')
-		}
-		if dst, err = appendString(dst, e.name); err != nil {
-			return dst, err
-		}
-		dst = append(dst, ':')
-		if dst, err = appendJSON(dst, m.Get(e.key), depth+1); err != nil {
-			return dst, err
-		}
-	}
-	return append(dst, '}'), nil
-}
-
-// appendList appends a CEL list as a JSON array.
-func appendList(dst []byte, l traits.Lister, depth int) ([]byte, error) {
-	n := int(l.Size().(types.Int))
-	dst = append(dst, '[')
-	for i := range n {
-		if i > 0 {
-			dst = append(dst, ',')
-		}
-		var err error
-		if dst, err = appendJSON(dst, l.Get(types.Int(i)), depth+1); err != nil {
-			return dst, err
-		}
-	}
-	return append(dst, ']'), nil
-}
-
-// appendNative appends a JSON tree value; numbers are written verbatim.
-func appendNative(dst []byte, n any, depth int) ([]byte, error) {
-	if depth > maxDepth {
-		return dst, errDepth()
-	}
-	switch x := n.(type) {
-	case nil:
-		return append(dst, "null"...), nil
-	case bool:
-		return strconv.AppendBool(dst, x), nil
-	case string:
-		return appendString(dst, x)
-	case json.Number:
-		if !validNumber(string(x)) {
-			return dst, fmt.Errorf("%w: malformed JSON number", ErrUnsupported)
-		}
-		return append(dst, x...), nil
-	case map[string]any:
-		if x == nil {
-			return append(dst, "null"...), nil
-		}
-		return appendNativeMap(dst, x, depth)
-	case []any:
-		if x == nil {
-			return append(dst, "null"...), nil
-		}
-		return appendNativeList(dst, x, depth)
-	}
-	return dst, fmt.Errorf("%w: %T in a JSON tree", ErrUnsupported, n)
-}
-
-// appendNativeMap appends a JSON object with members in ascending byte
-// order of their names.
-func appendNativeMap(dst []byte, m map[string]any, depth int) ([]byte, error) {
-	if depth > maxDepth {
-		return dst, errDepth()
-	}
-	dst = append(dst, '{')
-	for i, k := range sortedMapKeys(m) {
-		if i > 0 {
-			dst = append(dst, ',')
-		}
-		var err error
-		if dst, err = appendString(dst, k); err != nil {
-			return dst, err
-		}
-		dst = append(dst, ':')
-		if dst, err = appendNative(dst, m[k], depth+1); err != nil {
-			return dst, err
-		}
-	}
-	return append(dst, '}'), nil
-}
-
-// appendNativeList appends a JSON array.
-func appendNativeList(dst []byte, l []any, depth int) ([]byte, error) {
-	if depth > maxDepth {
-		return dst, errDepth()
-	}
-	dst = append(dst, '[')
-	for i, e := range l {
-		if i > 0 {
-			dst = append(dst, ',')
-		}
-		var err error
-		if dst, err = appendNative(dst, e, depth+1); err != nil {
-			return dst, err
-		}
-	}
-	return append(dst, ']'), nil
-}
-
-// hexDigits are the lowercase hex digits of \u00xx escapes.
-const hexDigits = "0123456789abcdef"
-
-// appendString appends s as a JSON string with the escaping of
-// jsonval.AppendString: '"' and '\\' escaped, the short escapes for U+0008,
-// U+0009, U+000A, U+000C and U+000D, \u00xx for the other control
-// characters, everything else as it is. Invalid UTF-8 wraps ErrNotJSON.
-func appendString(dst []byte, s string) ([]byte, error) {
-	dst = append(dst, '"')
-	start := 0
-	for i := 0; i < len(s); {
-		c := s[i]
-		if c >= utf8.RuneSelf {
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError && size == 1 {
-				return dst, fmt.Errorf("%w: invalid UTF-8 in a string", ErrNotJSON)
-			}
-			i += size
-			continue
-		}
-		if c >= 0x20 && c != '"' && c != '\\' {
-			i++
-			continue
-		}
-		dst = append(dst, s[start:i]...)
-		switch c {
-		case '"', '\\':
-			dst = append(dst, '\\', c)
-		case '\b':
-			dst = append(dst, '\\', 'b')
-		case '\t':
-			dst = append(dst, '\\', 't')
-		case '\n':
-			dst = append(dst, '\\', 'n')
-		case '\f':
-			dst = append(dst, '\\', 'f')
-		case '\r':
-			dst = append(dst, '\\', 'r')
-		default:
-			dst = append(dst, '\\', 'u', '0', '0', hexDigits[c>>4], hexDigits[c&0xF])
-		}
-		i++
-		start = i
-	}
-	dst = append(dst, s[start:]...)
-	return append(dst, '"'), nil
-}
-
-// appendBase64 appends b as a JSON string of its standard base64 form (the
-// proto3 JSON bytes form).
-func appendBase64(dst, b []byte) []byte {
-	dst = append(dst, '"')
-	dst = base64.StdEncoding.AppendEncode(dst, b)
-	return append(dst, '"')
 }
 
 // appendDouble appends f as a JSON number in the form encoding/json writes:
@@ -337,8 +136,8 @@ func appendDuration(dst []byte, d time.Duration) []byte {
 	return append(dst, 's')
 }
 
-// toNative returns a new JSON tree equal to the JSON text appendJSON
-// writes for v.
+// toNative returns a new JSON tree equal to the JSON text that a writer writes
+// for v.
 func toNative(v ref.Val, depth int) (any, error) {
 	if depth > maxDepth {
 		return nil, errDepth()
@@ -379,9 +178,8 @@ func toNative(v ref.Val, depth int) (any, error) {
 	case traits.Mapper:
 		return mapToTree(x, depth)
 	case traits.Lister:
-		n := int(x.Size().(types.Int))
-		out := make([]any, n)
-		for i := range n {
+		out := make([]any, lengthOf(x))
+		for i := range out {
 			e, err := toNative(x.Get(types.Int(i)), depth+1)
 			if err != nil {
 				return nil, err
@@ -414,8 +212,7 @@ func mapToTree(m traits.Mapper, depth int) (any, error) {
 	return out, nil
 }
 
-// cloneNative deep-copies a JSON tree value, checking it as appendNative
-// does.
+// cloneNative deep-copies a JSON tree value, checking it as a writer does.
 func cloneNative(n any, depth int) (any, error) {
 	if depth > maxDepth {
 		return nil, errDepth()

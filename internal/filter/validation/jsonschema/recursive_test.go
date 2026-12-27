@@ -550,11 +550,11 @@ func TestRecursiveRefMetaChecks(t *testing.T) {
 }
 
 // scanTotals is what a scan charges a body.
-type scanTotals struct{ decide, locate, path, transient, work, walk, extra, compare, objects int64 }
+type scanTotals struct{ decide, locate, path, transient, work, walk, rounded, compare, objects int64 }
 
 // totalsOf returns the charges of scan.
 func totalsOf(scan *bodyScan) scanTotals {
-	return scanTotals{scan.decide, scan.locate, scan.path, scan.transient, scan.work, scan.walk, scan.extra, scan.compare, scan.objects}
+	return scanTotals{scan.decide, scan.locate, scan.path, scan.transient, scan.work, scan.walk, scan.rounded, scan.compare, scan.objects}
 }
 
 // TestRecursiveRefCharges covers the runtime model of $recursiveRef:

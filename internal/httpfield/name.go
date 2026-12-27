@@ -48,8 +48,8 @@ func IsTokenChar(c byte) bool {
 }
 
 // IsToken reports whether s is an RFC 9110 token (1*tchar) of any length.
-func IsToken(s string) bool {
-	if s == "" {
+func IsToken[T string | []byte](s T) bool {
+	if len(s) == 0 {
 		return false
 	}
 	for i := range len(s) {

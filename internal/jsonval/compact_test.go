@@ -128,16 +128,28 @@ func TestCompactorZeroAllocs(t *testing.T) {
 	}
 }
 
-// TestCompactorReleasesScratch checks that a Compactor drops an unescape
-// buffer over the scratch bound, and the input, after the call.
-func TestCompactorReleasesScratch(t *testing.T) {
+// TestCompactorTakesNoMemory checks that a Compactor holds nothing beside its
+// output but the check for repeated names, which its Budget knows of, whatever
+// the size of a string, and that it lets go of the input.
+func TestCompactorTakesNoMemory(t *testing.T) {
 	var c Compactor
-	big := `"` + strings.Repeat(jsonEsc(`~u0041`), maxScratch) + `"`
-	if _, err := c.Append(nil, []byte(big)); err != nil {
-		t.Fatal(err)
+	in := []byte(`{"` + strings.Repeat(jsonEsc(`~u0041`), 1<<20) + `":"` + strings.Repeat(jsonEsc(`~u0041\n`), 1<<20) + `"}`)
+	dst := make([]byte, 0, len(in))
+	_, _ = c.Append(dst, in)
+	if n := testing.AllocsPerRun(1, func() {
+		if _, err := c.Append(dst, in); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 {
+		t.Errorf("Append allocates %v times for long escaped strings, want 0", n)
 	}
-	if cap(c.buf) > maxScratch || c.s.data != nil {
-		t.Errorf("after a large text: buffer capacity %d, input kept %v", cap(c.buf), c.s.data != nil)
+	if c.s.data != nil {
+		t.Error("the Compactor keeps the input")
+	}
+	l := ledger(64)
+	c.Options.Budget = l
+	if _, err := c.Append(dst, []byte(`{"`+strings.Join(memberNames(100), `":0,"`)+`":0}`)); !errors.Is(err, errNoRoom) || l.Reserved != 0 {
+		t.Errorf("Append with a spent budget = %v, %d bytes reserved; want the error of the budget", err, l.Reserved)
 	}
 }
 
@@ -188,6 +200,9 @@ func FuzzCompactor(f *testing.F) {
 		want, encErr := e.Append(nil, v)
 		if encErr != nil || !bytes.Equal(got, want) {
 			t.Fatalf("Compactor %q, insertion encoder %q (%v)", got, want, encErr)
+		}
+		if len(got) > len(data) {
+			t.Fatalf("Compactor made %d bytes of %d", len(got), len(data))
 		}
 		again, err := c.Append(nil, got)
 		if err != nil || !bytes.Equal(again, got) {

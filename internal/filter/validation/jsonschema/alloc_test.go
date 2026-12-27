@@ -50,7 +50,7 @@ func TestHandleAddsNoAllocations(t *testing.T) {
 	ctx := t.Context()
 	handleAllocs := testing.AllocsPerRun(200, func() { f.Handle(ctx, phase.OnRequestBody, x) })
 	baseAllocs := testing.AllocsPerRun(200, func() {
-		v, _, _ := f.decode(body)
+		v, _, _ := f.decode(body, x)
 		f.schema.valid(v)
 	})
 	if handleAllocs > baseAllocs {

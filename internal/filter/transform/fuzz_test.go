@@ -4,12 +4,15 @@
 package transform
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/transform/dotpath"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -43,9 +46,9 @@ func FuzzOperations(f *testing.F) {
 				}
 				return
 			}
-			norm, err := ed.Normalize(nil, m.Raw)
-			if err != nil || string(norm) != string(m.Raw) {
-				t.Fatalf("rewritten body %q is not strict JSON in the transform form: %v", m.Raw, err)
+			var norm jsonval.Buffer
+			if err := ed.Normalize(&norm, m.Raw); err != nil || string(norm.Bytes()) != string(m.Raw) {
+				t.Fatalf("rewritten body %q is not strict JSON in the transform form: %v", m.Raw, norm.Err())
 			}
 			if h.Get("X-A") != "1" {
 				t.Fatalf("header %v", h)
@@ -84,31 +87,56 @@ func FuzzCheckPath(f *testing.F) {
 	})
 }
 
-// FuzzReplacers covers the replacers against the standard library: the
-// literal replacer equals bytes.ReplaceAll, the pattern replacer
-// regexp.ReplaceAll, and each reports a change exactly when the output
+// FuzzReplacers covers the replacers against the standard library
+// (checkReplacers): the literal replacer equals bytes.ReplaceAll, the pattern
+// replacer regexp.ReplaceAll, and each reports a change exactly when the output
 // differs.
 func FuzzReplacers(f *testing.F) {
 	for _, seed := range [][3]string{{"abcabc", "b", "x"}, {"aaa", "", "-"}, {"héllo", "l+", "$0$0"}, {"", "", "x"}, {"x", "(", "y"}} {
 		f.Add(seed[0], seed[1], seed[2])
 	}
 	f.Fuzz(func(t *testing.T, s, old, repl string) {
-		lit := &literalReplacer{old: []byte(old), repl: []byte(repl)}
-		got, changed := lit.Replace(nil, []byte(s))
-		want := strings.ReplaceAll(s, old, repl)
-		if string(got) != want || changed != (want != s) {
-			t.Fatalf("literal %q→%q on %q = %q, %v; want %q", old, repl, s, got, changed, want)
+		checkReplacers(t, s, old, repl)
+	})
+}
+
+// checkReplacers compares the replacers of old by repl with the standard library
+// on s: what they append, as it is and escaped, is what that returns, or nothing
+// when it is s. The pattern replacer tells beforehand how long it gets at most.
+func checkReplacers(t *testing.T, s, old, repl string) {
+	t.Helper()
+	check := func(kind string, r dotpath.Replacer, want string) {
+		t.Helper()
+		raw, escaped := "pre:", []byte("pre:")
+		if want != s {
+			raw += want
+			escaped, _ = jsonval.AppendEscaped(escaped, []byte(want))
 		}
-		pr, err := compilePattern(old, repl)
-		if err != nil {
+		var dst jsonval.Buffer
+		dst.Append([]byte("pre:"))
+		if changed := r.Replace(&dst, []byte(s), false); string(dst.Bytes()) != raw || changed != (want != s) || dst.Err() != nil {
+			t.Errorf("%s %q→%q on %q wrote %q, %v, %v; want %q", kind, old, repl, s, dst.Bytes(), changed, dst.Err(), raw)
+		}
+		if !utf8.ValidString(s) || !utf8.ValidString(old) || !utf8.ValidString(repl) {
 			return
 		}
-		got, changed = pr.Replace([]byte("pre:"), []byte(s))
-		want = string(pr.re.ReplaceAll([]byte(s), []byte(repl)))
-		if string(got) != "pre:"+want || changed != (want != s) {
-			t.Fatalf("pattern %q→%q on %q = %q, %v; want %q", old, repl, s, got, changed, want)
+		dst.Drop()
+		dst.Append([]byte("pre:"))
+		if changed := r.Replace(&dst, []byte(s), true); !bytes.Equal(dst.Bytes(), escaped) || changed != (want != s) || dst.Err() != nil {
+			t.Errorf("%s %q→%q on %q wrote %q, %v, %v; want %q", kind, old, repl, s, dst.Bytes(), changed, dst.Err(), escaped)
 		}
-	})
+	}
+	check("literal", &literalReplacer{old: []byte(old), repl: []byte(repl)}, strings.ReplaceAll(s, old, repl))
+	pr, err := compilePattern(old, repl)
+	if err != nil {
+		return
+	}
+	want := string(pr.re.ReplaceAll([]byte(s), []byte(repl)))
+	check("pattern", pr, want)
+	counted, err := pr.count(&jsonval.Buffer{}, []byte(s))
+	if most := pr.longest(len(s)); err != nil || counted < len(want) || most < counted || pr.groups == 0 && counted != len(want) {
+		t.Errorf("pattern %q→%q on %q: %d bytes, at most %d by the text's length and %d by its matches, %v", old, repl, s, len(want), most, counted, err)
+	}
 }
 
 // compilePattern returns the pattern replacer of re and repl.
@@ -124,9 +152,10 @@ func compilePattern(re, repl string) (*patternReplacer, error) {
 func buildEnvNoCEL() filter.BuildEnv { return filter.BuildEnv{Scope: phase.ScopeRoute} }
 
 // TestReplacersEqualStandardLibrary runs FuzzReplacers' property over
-// fixed inputs, including the empty-match rules.
+// fixed inputs, including the empty-match rules, and matches that are shorter than
+// the pattern looks: of the other case of a letter, and of a byte that is not UTF-8.
 func TestReplacersEqualStandardLibrary(t *testing.T) {
-	cases := [][3]string{
+	for _, c := range [][3]string{
 		{"abcabc", "b", "x"},
 		{"aaa", "", "-"},
 		{"héllo", "", "|"},
@@ -137,21 +166,17 @@ func TestReplacersEqualStandardLibrary(t *testing.T) {
 		{"a1b22", `(\d+)`, "<$1>"},
 		{"aaa", "^", "^"},
 		{"abc", "$", "!"},
-	}
-	for _, c := range cases {
-		s, old, repl := c[0], c[1], c[2]
-		lit := &literalReplacer{old: []byte(old), repl: []byte(repl)}
-		got, changed := lit.Replace(nil, []byte(s))
-		if want := strings.ReplaceAll(s, old, repl); string(got) != want || changed != (want != s) {
-			t.Errorf("literal %q→%q on %q = %q, %v; want %q", old, repl, s, got, changed, want)
-		}
-		pr, err := compilePattern(old, repl)
-		if err != nil {
-			t.Fatalf("compile %q: %v", old, err)
-		}
-		got, changed = pr.Replace(nil, []byte(s))
-		if want := string(pr.re.ReplaceAll([]byte(s), []byte(repl))); string(got) != want || changed != (want != s) {
-			t.Errorf("pattern %q→%q on %q = %q, %v; want %q", old, repl, s, got, changed, want)
-		}
+		{"say \"x\"", `"`, `\"`},
+		{"kkkk", "(?i)\u212a", "xyz"},
+		{"\xff\xff\xff", "\ufffd", "xyz"},
+		{"éééé", "é", "xyz"},
+		{"éaéa", "[éa]", "xyz"},
+		{"abababab", "(?:ab){2}", "0123456789"},
+		{"aaabbb", "a{3}|b", "0123"},
+		{"a-b-c", `(?P<first>\w)-(\w)`, "$2$2-${first}$first$$$9"},
+		{"aXbX", "(?i)x", "$0$0$0"},
+		{strings.Repeat("ab", 1000), "a(b)?", "$1$1$1"},
+	} {
+		checkReplacers(t, c[0], c[1], c[2])
 	}
 }

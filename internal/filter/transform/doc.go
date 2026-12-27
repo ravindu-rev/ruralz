@@ -51,7 +51,7 @@
 // (dotpath): each object keeps its member order and each number its text,
 // a new member goes to the end of its object, and the document is written
 // compactly without HTML escaping. A set entry with target body writes its
-// valueExpression's result as a nested JSON value (expr.NestedJSON). move
+// valueExpression's result as a nested JSON value (expr.Text.PutJSON). move
 // takes the value at from, or the array of a * path's matches, out of the
 // body and writes it at to, replacing what to held; append adds the value
 // or each match at from to the end of the array at to, creating it when
@@ -61,7 +61,7 @@
 // JSON or not, when path is absent, with an RE2 pattern whose replacement
 // expands $1 and $name, or with literal text. The body is rewritten only
 // when an operation changed it; then the message gets the new bytes
-// (filter.Message.SetBody recomputes Content-Length and drops
+// (filter.Message.SetReservedBody recomputes Content-Length and drops
 // Content-Encoding and the body digests).
 //
 // A body is JSON when the message has exactly one Content-Type field line
@@ -142,9 +142,30 @@
 // unchanged. The output cap is limits.maxRequestBodyBytes for
 // transform.request and limits.maxResponseBodyBytes for
 // transform.response, or a composition step's maxBodyBytes on its leg; it
-// bounds every operation's output. A spent buffer budget, when the body is
-// read, decoded for CEL or replaced, stays 503 RZ-RT-004 (filter.ErrBudget),
-// and a body over its limit filter.ErrTooLarge.
+// bounds every operation's output, as well as the text of a value that a set
+// entry writes. A spent buffer budget, when the body is read, decoded for CEL,
+// edited or replaced, stays 503 RZ-RT-004 (filter.ErrBudget), and a body over
+// its limit filter.ErrTooLarge.
+//
+// # Memory
+//
+// Whatever a call builds from a body is reserved from limits.maxBufferedBytes
+// before it is built (filter.Exchange.Reserve), at the size that it takes, and
+// given back as soon as the next step has taken its place
+// (docs/architecture/02-configuration-model.md "Body buffering and limits").
+// Beside the body that the message holds, that is the current document and the
+// one that an operation writes, what a move or append captures, and the text of
+// a value that a set entry writes; a document that gets longer than the one it
+// comes from is there twice while it is moved to a larger array. The regexp
+// package builds the result of a replace pattern in an array of its own, which
+// takes up to 2.25 times as much as the result (growing): how long that gets is
+// bounded by the pattern and the length of the text, and where such a bound is
+// over 256 KiB and over twice the text, the matches are counted first. In the end
+// the rewritten body passes to the message together with its reservation.
+//
+// Not reserved are the buffers of up to 64 KiB each that wait for the next call,
+// what a CEL expression computes, which its cost limit bounds, and the state of a
+// regexp matcher.
 //
 // # Cost
 //

@@ -52,9 +52,9 @@ type countingDecoder struct {
 	n atomic.Int64
 }
 
-func (c *countingDecoder) DecodeJSON(b []byte, budget int64) (expr.Value, int64, error) {
+func (c *countingDecoder) DecodeJSON(data []byte, limit int64, b expr.Budget) (expr.Value, int64, error) {
 	c.n.Add(1)
-	return c.d.DecodeJSON(b, budget)
+	return c.d.DecodeJSON(data, limit, b)
 }
 
 // fixture is a Pool over a 1 MiB budget and the real decoder.

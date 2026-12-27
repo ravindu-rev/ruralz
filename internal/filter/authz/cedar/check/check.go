@@ -39,6 +39,11 @@
 // analysis is exact. Inline policies are analyzed; a bundle declares it
 // with readsBody, and fetched policies that read the body without that
 // declaration are RZ-CFG-053, since they would read an absent attribute.
+//
+// The error of a text that is no address or no decimal quotes that text, whatever its
+// length. So that a Node can reserve memory for it, the analysis lists where in the
+// body the argument of an ip or a decimal call comes from: a member, or one with all
+// below it where the policy picks the text in another way than by its name.
 package check
 
 import (
@@ -88,11 +93,20 @@ const keyPrefix = "ruralz.authz.cedar.v1\n"
 type Program struct {
 	// Policies is the policy set; read only.
 	Policies *cedar.PolicySet
+	// Runs are the same policies in the sets that a Filter evaluates one after the
+	// other, up to the first error: alone each policy whose error may quote a text of
+	// the request body (Parsed), so that there is one such text at a time, and before
+	// them all others together. Read only.
+	Runs []*cedar.PolicySet
 	// Entities holds the declared entities, each with all its ancestors
 	// as parents; read only.
 	Entities types.EntityMap
 	// ReadsBody reports whether a policy reads context.request.body.
 	ReadsBody bool
+	// Parsed lists the members of the request body, each as its path below
+	// context.request.body, whose text a policy has Cedar parse as an address or a
+	// decimal (package documentation, "Body").
+	Parsed [][]string
 	// Key is the engine key, as hub.EngineUsage.Key.
 	Key string
 }
@@ -228,9 +242,11 @@ func (Engine) Artifact(ctx context.Context, cfg any, layers []hub.PolicyLayer) (
 // compile parses files over entities into an engine; policiesAt and
 // entitiesAt locate the findings about each, which start with prefix.
 func compile(ctx context.Context, files []file, entities types.EntityMap, policiesAt, entitiesAt diag.Path, prefix string) (*hub.CompiledEngine, []hub.EngineFinding, error) {
-	set := cedar.NewPolicySet()
+	set, together := cedar.NewPolicySet(), cedar.NewPolicySet()
+	runs := []*cedar.PolicySet{together}
 	n := 0
 	readsBody := false
+	var parsed [][]string
 	var fs []hub.EngineFinding
 	for _, f := range files {
 		if !utf8.Valid(f.text) {
@@ -243,7 +259,15 @@ func compile(ctx context.Context, files []file, entities types.EntityMap, polici
 			continue
 		}
 		for i, p := range list {
-			set.Add(cedar.PolicyID(f.name+":"+strconv.Itoa(i)), p)
+			id := cedar.PolicyID(f.name + ":" + strconv.Itoa(i))
+			set.Add(id, p)
+			run := together
+			if members := parsedMembers(p); len(members) > 0 {
+				parsed = append(parsed, members...)
+				run = cedar.NewPolicySet()
+				runs = append(runs, run)
+			}
+			run.Add(id, p)
 		}
 		n += len(list)
 		readsBody = readsBody || listReadsBody(list)
@@ -278,7 +302,7 @@ func compile(ctx context.Context, files []file, entities types.EntityMap, polici
 	key, size := engineKey(files, doc)
 	return &hub.CompiledEngine{
 		Usage: hub.EngineUsage{Key: key, MemoryBytes: size * hub.EngineMemoryFactor, Entities: len(entities)},
-		Value: &Program{Policies: set, Entities: closed, ReadsBody: readsBody, Key: key},
+		Value: &Program{Policies: set, Runs: runs, Entities: closed, ReadsBody: readsBody, Parsed: distinct(parsed), Key: key},
 	}, nil, nil
 }
 
@@ -441,6 +465,62 @@ func nodeReadsBody(n xast.IsNode) bool {
 		return true
 	})
 	return found
+}
+
+// parsedMembers returns the members of the request body whose text policy p has Cedar
+// parse as an address or a decimal (Program.Parsed).
+func parsedMembers(p *cedar.Policy) [][]string {
+	var out [][]string
+	for _, c := range (*xast.Policy)(p.AST()).Conditions {
+		xast.Inspect(xast.NewNode(c.Body), func(x xast.IsNode) bool {
+			if call, ok := x.(xast.NodeTypeExtensionCall); ok && (call.Name == "ip" || call.Name == "decimal") {
+				for _, arg := range call.Args {
+					out = append(out, bodyMembers(arg)...)
+				}
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// bodyMembers returns the members of the request body that the value of expression n
+// may come from, each as its path below the body, the empty one for all of it.
+func bodyMembers(n xast.IsNode) [][]string {
+	var out [][]string
+	add := func(p []string) {
+		switch {
+		case len(p) == 0 || len(p) == 1 && p[0] == "request":
+			out = append(out, nil)
+		case len(p) >= 2 && p[0] == "request" && p[1] == "body":
+			out = append(out, p[2:])
+		}
+	}
+	xast.Inspect(xast.NewNode(n), func(x xast.IsNode) bool {
+		switch v := x.(type) {
+		case xast.NodeTypeAccess:
+			if root, p, ok := chain(v); ok {
+				if root == "context" {
+					add(p)
+				}
+				return false
+			}
+		case xast.NodeTypeHas:
+			return false // Its value is a boolean.
+		case xast.NodeTypeVariable:
+			if v.Name == "context" {
+				add(nil)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// distinct returns paths sorted, each once.
+func distinct(paths [][]string) [][]string {
+	slices.SortFunc(paths, slices.Compare)
+	return slices.CompactFunc(paths, slices.Equal)
 }
 
 // chain returns the variable and attribute names of n when n is a chain of

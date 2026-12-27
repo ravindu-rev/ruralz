@@ -18,12 +18,12 @@ import (
 
 // decoded is one body version's decoded JSON form: val is the decoded body,
 // nil when the body is not JSON (empty, another media type, or not valid
-// JSON) or on err; built is the size charged to the holder's account.
+// JSON) or on err; held is what it takes of the holder's account.
 type decoded struct {
-	done  bool
-	val   expr.Value
-	err   error
-	built int64
+	done bool
+	val  expr.Value
+	err  error
+	held int64
 }
 
 // cel returns the CEL value of the body: the decoded body, JSON null when
@@ -39,10 +39,11 @@ func (v *decoded) cel() expr.Value {
 	}
 }
 
-// drop releases the view's charge from acct and forgets it.
+// drop forgets the view and gives acct back what it takes.
 func (v *decoded) drop(acct *body.Account) {
-	acct.Release(v.built)
+	held := v.held
 	*v = decoded{}
+	acct.Release(held)
 }
 
 // sharedDecoded is a decoded view concurrent legs read: built once under
@@ -67,31 +68,31 @@ func (nullBody) AppendBody(dst []byte) ([]byte, error) { return append(dst, "nul
 func (nullBody) Native() (any, error) { return nil, nil }
 
 // decode decodes b, a body under the header h that arrived under rawLimit,
-// and charges the built values to acct. A body that is empty, that the Node does
-// not read as JSON (jsonval.IsJSONBody), or that is not valid JSON is not JSON
-// (no value, no error). Past filter.DecodedLimitFactor times rawLimit it is
-// filter.ErrTooLarge, and a refused charge is filter.ErrBudget.
+// into memory that it reserves on acct before it takes it. A body that is
+// empty, that the Node does not read as JSON (jsonval.IsJSONBody), or that is
+// not valid JSON is not JSON (no value, no error). Past
+// filter.DecodedLimitFactor times rawLimit it is filter.ErrTooLarge, and where
+// the budget has no room for its values filter.ErrBudget.
 func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int64) decoded {
 	if len(b) == 0 || !jsonval.IsJSONBody(h) || p.dec == nil {
 		return decoded{done: true}
 	}
 	limit := body.DecodedCap(rawLimit)
 	if limit <= 0 {
-		// No raw limit admits a non-empty body; a zero budget would mean an
+		// No raw limit admits a non-empty body; a limit of 0 would mean an
 		// unlimited decode.
 		return decoded{done: true, err: filter.ErrTooLarge}
 	}
-	v, built, err := p.dec.DecodeJSON(b, limit)
+	v, held, err := p.dec.DecodeJSON(b, limit, acct)
 	switch {
 	case errors.Is(err, expr.ErrTooLarge):
 		return decoded{done: true, err: filter.ErrTooLarge}
+	case errors.Is(err, filter.ErrBudget):
+		return decoded{done: true, err: err}
 	case err != nil, v == nil:
 		return decoded{done: true}
 	}
-	if err := acct.ReserveDecoded(built, rawLimit); err != nil {
-		return decoded{done: true, err: err}
-	}
-	return decoded{done: true, val: v, built: built}
+	return decoded{done: true, val: v, held: held}
 }
 
 // setBodyFields updates the fields a replaced body of n bytes makes wrong:

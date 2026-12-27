@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/transform/dotpath"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -117,13 +118,14 @@ func FuzzPathsMode(f *testing.F) {
 		}
 		var ed dotpath.Editor
 		p, _ := dotpath.Parse(path)
-		matches, n, err := ed.Collect(m.Raw, p, nil)
+		var matches jsonval.Buffer
+		n, err := ed.Collect(m.Raw, p, &matches)
 		if err != nil || n == 0 {
 			t.Fatalf("rewritten body %s: path matches %d, %v", m.Raw, n, err)
 		}
 		var toks []string
-		if err := json.Unmarshal(append(append([]byte{'['}, matches...), ']'), &toks); err != nil {
-			t.Fatalf("matches %s are not all token strings: %v", matches, err)
+		if err := json.Unmarshal(append(append([]byte{'['}, matches.Bytes()...), ']'), &toks); err != nil {
+			t.Fatalf("matches %s are not all token strings: %v", matches.Bytes(), err)
 		}
 		for _, tok := range toks {
 			if strings.Count(tok, ".") != 2 {

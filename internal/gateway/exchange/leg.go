@@ -68,7 +68,10 @@ type leg struct {
 	attempt  *filter.Leg
 	attemptN int
 	budget   statestore.RequestBudget
-	acct     body.Account
+	// acct charges decoded values, rewritten request bodies and Filter
+	// reservations; bodies is what the rewritten bodies of all attempts take of it.
+	acct   body.Account
+	bodies int64
 
 	// This attempt's rewritten request body and its decoded view.
 	rewritten bool
@@ -188,6 +191,7 @@ func (h *legHandle) end(merge bool) {
 		// merges nothing.
 		if x.gen.Load() == l.pgen {
 			x.rec.merge(&l.rec, l.step == "")
+			l.handOver(&x.replies)
 		}
 		x.rec.mu.Unlock()
 	}
@@ -267,8 +271,22 @@ func (h *legHandle) Leg(upstream, step string) snapshot.RequestState {
 // request's, its reservations are returned and its memory goes back to its
 // pool. Only the first release of a handle acts: a second one, a release
 // racing it, and one after Pool.Put ended the leg do nothing. A gated
-// response body keeps its own buffer until it is closed.
+// response body keeps its own buffer until it is closed, and what Filters have
+// reserved for a response that one of them made stays with the request.
 func (h *legHandle) Release() { h.end(true) }
+
+// handOver charges replies with what the Filters of l still have reserved, when one
+// of them answered the request: the response that it made outlives the leg.
+func (l *leg) handOver(replies *body.Account) {
+	if l.rec.sc == nil {
+		return
+	}
+	l.reqDec.drop(&l.acct)
+	l.respDec.drop(&l.acct)
+	l.acct.Release(l.bodies)
+	l.bodies = 0
+	_ = l.acct.Move(l.acct.Charged(), replies) // All of it takes no more increments than l has.
+}
 
 // copyRequestView sets the leg's request view from the client's, with the
 // attempt's outgoing headers, query and path when it has a request: in
@@ -346,9 +364,9 @@ func (l *leg) newAttempt() {
 	l.copyRequestView()
 }
 
-// reset drops everything l holds, keeping memory.
+// reset drops everything l holds, keeping memory, and then what was reserved for
+// it.
 func (l *leg) reset() {
-	l.acct.ReleaseAll()
 	l.whens.reset()
 	l.slots.reset()
 	l.rec.reset()
@@ -359,6 +377,8 @@ func (l *leg) reset() {
 	l.attempt, l.attemptN, l.budget = nil, noAttempt, statestore.RequestBudget{}
 	l.rewritten, l.reqBytes, l.reqDec = false, nil, decoded{}
 	l.rb, l.rbErr, l.respDec = nil, nil, decoded{}
+	l.acct.ReleaseAll()
+	l.bodies = 0
 }
 
 // activation returns the leg's CEL activation of the current Phase:
@@ -420,17 +440,20 @@ func (l *leg) requestDecoded() (d *decoded, ok bool) {
 }
 
 // setRequestBody installs b as this attempt's outgoing request body
-// (filter.Message.SetBody in onUpstreamRequest): reserved from the leg's
-// account until Release, readable again through GetBody, with the body
-// fields updated.
-func (l *leg) setRequestBody(b []byte) error {
+// (filter.Message.SetReservedBody in onUpstreamRequest): the leg's account, which
+// has held bytes of it, has all of it until Release. It is readable again through
+// GetBody, with the body fields updated.
+func (l *leg) setRequestBody(b []byte, held int64) error {
 	a := l.attempt
 	if a == nil || a.Request == nil {
 		return filter.ErrNotAvailable
 	}
-	if err := l.acct.Reserve(int64(len(b))); err != nil {
+	size := int64(cap(b))
+	if err := l.acct.Reserve(size - held); err != nil {
 		return err
 	}
+	l.acct.Release(held - size)
+	l.bodies += size
 	b = slices.Clip(b)
 	installBody(a.Request, b)
 	setBodyFields(a.Request.Header, len(b))
@@ -510,13 +533,14 @@ func (l *leg) responseLimit() int64 {
 }
 
 // setResponseBody replaces this attempt's response body with b
-// (filter.Message.SetBody in onUpstreamResponseBody).
-func (l *leg) setResponseBody(ctx context.Context, b []byte) error {
+// (filter.Message.SetReservedBody in onUpstreamResponseBody), of which the leg's
+// account has held bytes.
+func (l *leg) setResponseBody(ctx context.Context, b []byte, held int64) error {
 	lb, err := l.gateResponse(ctx)
 	if err != nil {
 		return err
 	}
-	if err := lb.replace(b); err != nil {
+	if err := lb.replace(b, held, &l.acct); err != nil {
 		return err
 	}
 	resp := l.attempt.Response
@@ -611,15 +635,16 @@ func (b *legBody) bytes() []byte {
 	return v
 }
 
-// replace makes p the body (body.Request.Replace: reserved, copied when it
-// shares the gate's memory); a reader not yet started reads p.
-func (b *legBody) replace(p []byte) error {
+// replace makes p the body, of which from has held bytes
+// (body.Request.ReplaceReserved: reserved, copied when it shares the gate's
+// memory); a reader not yet started reads p.
+func (b *legBody) replace(p []byte, held int64, from *body.Account) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return errClosed
 	}
-	if err := b.q.Replace(p); err != nil {
+	if err := b.q.ReplaceReserved(p, held, from); err != nil {
 		return err
 	}
 	b.rd = nil

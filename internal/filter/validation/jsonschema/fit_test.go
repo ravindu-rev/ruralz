@@ -203,31 +203,25 @@ func TestHandleMeasuredFit(t *testing.T) {
 				t.Fatalf("Handle(%.3f of the limit) = %+v, want Continue", float64(len(tc.body))/float64(limit), r)
 			}
 			// Handle refuses a reservation over the reservation limit before
-			// it reserves, so that bound cannot fail here. What can: Handle
-			// reserves what the model charges, the decoded values with what
-			// their maps, arrays and strings hold beyond the decoder's
-			// charge and the decision pass's working set, and that covers
-			// the decoded tree, measured after a collection, and the live
-			// heap Handle holds at its peak, measured at the reservation and
-			// in the pass as heapMeter schedules it, with the copies the
-			// pass makes between two marks on top, both but for heapNoise.
-			v, cost, err := f.decode([]byte(tc.body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			scan := bodyScan{ws: &f.schema.work, numbers: f.schema.numbers, workLimit: f.limits.work}
-			scan.scan(v)
-			if want := cost + scan.extra + scan.decideMemory(); reserved != want {
+			// it reserves it, so that bound cannot fail here. What can: Handle
+			// reserves what the decoded values hold and the decision pass's
+			// working set, and that covers the decoded tree, measured after a
+			// collection, and the live heap Handle holds at the peak of
+			// validation, measured at the reservation and in the pass as
+			// heapMeter schedules it, with the copies the pass makes between
+			// two marks on top, both but for heapNoise.
+			held, working := reservations(t, f, tc.body)
+			if want := held + working; reserved != want {
 				t.Errorf("reserved %d, the model charges %d", reserved, want)
 			}
 			peak := m.peak()
 			t.Logf("body %.3f of the limit: reserved %.2f times the limit, %.2f times the live peak %d, copies %v", float64(len(tc.body))/float64(limit), float64(reserved)/float64(limit), float64(reserved)/float64(peak), peak, m.copies)
 			base := liveHeap()
-			v, cost, _ = f.decode([]byte(tc.body))
+			v, _, _ := f.decode([]byte(tc.body), nil)
 			live := growth(liveHeap(), base)
 			runtime.KeepAlive(v)
-			if exceeds(live, cost+scan.extra) {
-				t.Errorf("the decoded tree holds %d bytes, Handle reserves %d for it", live, cost+scan.extra)
+			if exceeds(live, held) {
+				t.Errorf("the decoded tree holds %d bytes, Handle reserves %d for it", live, held)
 			}
 			if exceeds(peak, reserved) {
 				t.Errorf("Handle held %d bytes at its peak, reserved %d", peak, reserved)

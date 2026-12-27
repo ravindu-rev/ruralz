@@ -10,18 +10,25 @@
 //     Reloads, reserved in 32 KiB increments; 25% is a stream share that
 //     gates cannot take. The gauge records each change on
 //     the holder's request stripe.
-//   - Account charges one holder's bytes (decoded values, rewritten bodies)
-//     to the budget, with the decoded-value cap of DecodedFactor times the
-//     raw limit.
+//   - Account charges one holder's bytes (decoded values, rewritten bodies
+//     and what is needed to write them) to the budget.
 //   - ReadGate reads a whole body within its limit (a gate); Tee copies a
 //     streaming response for the Response Cache and stops quietly past its
 //     limit or the budget; Limited cuts a streamed body at
 //     its limit. Gates and tees grow their buffers as
 //     bytes arrive and reserve the increments covering each new capacity
-//     before allocating it, so the budget bounds the memory they hold
-//     ("all of it is reserved from maxBufferedBytes").
+//     before allocating it.
 //   - Request implements snapshot.RequestBody over the gate or the client
 //     stream.
+//
+// Whoever builds something from a body reserves the memory first, at the size
+// that the allocator gives it, copies that live only while it is built
+// included, so the budget bounds the memory of bodies whatever is in them
+// ("all of it is reserved from maxBufferedBytes"). Three things are not
+// counted: garbage that waits for the collector, arrays of at most PoolMax that
+// wait in a pool, and one array of the whole Node, which a buffer that grows in
+// a nearly spent budget may hold beside the larger one until its bytes are
+// copied (Budget.Beside).
 //
 // Failures are the Filter SPI sentinels ErrBudget and ErrTooLarge; Code maps
 // them to the RZ code of the side they happened on.
@@ -118,7 +125,7 @@ func Wrap(err error, side Side) error {
 
 // DecodedCap returns the largest decoded size a body that arrived under
 // rawLimit may reach (DecodedFactor times rawLimit, saturating); it is the
-// budget argument of expr.Compiler.DecodeJSON.
+// limit argument of expr.Compiler.DecodeJSON.
 func DecodedCap(rawLimit int64) int64 {
 	if rawLimit <= 0 {
 		return 0

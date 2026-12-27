@@ -10,6 +10,9 @@ import (
 
 	sjs "github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
+
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // errValidator is the cause of cannot decide when the library fails
@@ -76,6 +79,24 @@ func (s *Schema) ValidateWithin(v any, rawLimit int64) (keywordLocation string, 
 	}
 	loc, _, err := s.validate(v, nil)
 	return loc, false, err
+}
+
+// reserve reserves n from b, the buffer budget of a request (filter.Exchange);
+// its error matches filter.ErrBudget.
+func reserve(b jsonval.Budget, n int64) error {
+	if err := b.Reserve(n); err != nil {
+		return refused(err)
+	}
+	return nil
+}
+
+// refused returns err, with which a budget refused memory, as an error that
+// matches filter.ErrBudget.
+func refused(err error) error {
+	if errors.Is(err, filter.ErrBudget) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", filter.ErrBudget, err)
 }
 
 // valid is the decision pass: it reports whether v is valid, without the

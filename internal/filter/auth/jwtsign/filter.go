@@ -4,7 +4,6 @@
 package jwtsign
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -41,10 +40,6 @@ var (
 	errPartialBody = errors.New("the response holds part of a body")
 	errOutputCap   = errors.New("the body would pass its output cap")
 )
-
-// maxScratch is the largest buffer a pooled scratch keeps between calls,
-// so a Filter never pins a large body.
-const maxScratch = 64 << 10
 
 // Filter is a compiled auth.jwt-sign Policy. It signs in onResponse only
 // and is safe for concurrent use; its key follows rotations of
@@ -93,7 +88,7 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if k == nil {
 		return filter.Undecided("", &signError{kind: errTypeInternal, err: errNoKey})
 	}
-	s := f.get()
+	s := f.get(x, int(min(max(f.limit, 0), math.MaxInt)))
 	defer f.put(s)
 	r := run{f: f, ctx: ctx, x: x, m: m, s: s, k: k, now: x.Now()}
 	var err error
@@ -116,44 +111,46 @@ func (f *Filter) Close() error {
 	return nil
 }
 
-// scratch is the pooled working state of one call.
+// scratch is the pooled working state of one call. The memory of its buffers is
+// reserved from the Exchange while they hold something.
 type scratch struct {
 	ed dotpath.Editor
 	sc jsonval.Scanner
 	// buf holds the documents of a call: the current document and the
 	// next one.
-	buf [2][]byte
+	buf [2]jsonval.Buffer
 	// val holds the claims of config.claims and tok its token.
-	val, tok []byte
+	val, tok jsonval.Buffer
 	rw       rewriter
 }
 
-// get takes a scratch from the pool.
-func (f *Filter) get() *scratch {
+// get takes a scratch from the pool, for a call that takes its memory from b and
+// whose body is at most limit bytes long, 0 for any length.
+func (f *Filter) get(b jsonval.Budget, limit int) *scratch {
 	s, _ := f.pool.Get().(*scratch)
 	if s == nil {
 		s = &scratch{}
 	}
+	s.reset(b, limit)
 	return s
 }
 
-// put drops every reference s holds to response data, and every buffer
-// over maxScratch, and returns it to the pool.
+// put drops every reference s holds to response data, gives back what its buffers
+// have reserved, and returns it to the pool.
 func (f *Filter) put(s *scratch) {
-	for i := range s.buf {
-		s.buf[i] = trim(s.buf[i])
-	}
-	s.val, s.tok = trim(s.val), trim(s.tok)
+	s.reset(nil, 0)
 	s.rw = rewriter{}
 	f.pool.Put(s)
 }
 
-// trim returns b emptied, or nil when its capacity is over maxScratch.
-func trim(b []byte) []byte {
-	if cap(b) > maxScratch {
-		return nil
+// reset empties the buffers. The claims may be of any length, as the cap is that of
+// the body.
+func (s *scratch) reset(b jsonval.Budget, limit int) {
+	for i := range s.buf {
+		s.buf[i].Reset(b, limit)
 	}
-	return b[:0]
+	s.val.Reset(b, 0)
+	s.tok.Reset(b, limit)
 }
 
 // run is one call's state.
@@ -165,14 +162,6 @@ type run struct {
 	s   *scratch
 	k   *key
 	now time.Time
-}
-
-// limit returns the Editor limit of the output cap, 0 for none.
-func (r *run) limit() int {
-	if r.f.limit <= 0 {
-		return 0
-	}
-	return int(min(r.f.limit, math.MaxInt))
 }
 
 // body returns the response body as a normalized JSON document; empty
@@ -192,13 +181,10 @@ func (r *run) body() (doc []byte, empty bool, err error) {
 	if !transform.JSONContent(r.m.Header()) {
 		return nil, false, &signError{kind: errTypeNullBody, err: errNullBody}
 	}
-	r.s.ed.Limit = r.limit()
-	out, err := r.s.ed.Normalize(r.s.buf[0][:0], b)
-	r.s.buf[0] = out
-	if err != nil {
+	if err := r.s.ed.Normalize(&r.s.buf[0], b); err != nil {
 		return nil, false, r.editFail("body", err)
 	}
-	return out, false, nil
+	return r.s.buf[0].Bytes(), false, nil
 }
 
 // pathsMode replaces each object config.paths matches with its token, the
@@ -213,20 +199,20 @@ func (r *run) pathsMode() error {
 	r.s.rw = rewriter{run: r}
 	changed := false
 	for i, p := range r.f.paths {
-		next := 1 - cur
-		out, n, err := r.s.ed.RewriteObjects(r.s.buf[next][:0], doc, p, &r.s.rw)
-		r.s.buf[next] = out
+		out := &r.s.buf[1-cur]
+		n, err := r.s.ed.RewriteObjects(out, doc, p, &r.s.rw)
 		if err != nil {
 			return r.editFail(fmt.Sprintf("config.paths[%d]", i), err)
 		}
 		if n > 0 {
-			doc, cur, changed = out, next, true
+			doc, cur, changed = out.Bytes(), 1-cur, true
 		}
+		r.s.buf[1-cur].Drop()
 	}
 	if !changed {
 		return nil
 	}
-	return r.commit(doc, false)
+	return r.commit(&r.s.buf[cur], false)
 }
 
 // claimsMode builds one token from config.claims and writes it at
@@ -241,56 +227,69 @@ func (r *run) claimsMode() error {
 	if err != nil {
 		return r.evalError(err)
 	}
-	nj, ok := val.(expr.NestedJSON)
+	res, ok := val.(expr.Text)
 	if !ok {
 		return &signError{at: "config.claims", kind: errTypeResultType, err: errNotClaims}
 	}
-	claims, err := nj.AppendJSON(r.s.val[:0])
-	r.s.val = claims
-	if err != nil {
+	claims, tok := &r.s.val, &r.s.tok
+	claims.Fill(func(dst []byte, most int) (int, error) { return res.PutJSON(dst, most, r.x) })
+	switch err := claims.Err(); {
+	case errors.Is(err, filter.ErrBudget):
+		return err
+	case err != nil:
 		return &signError{at: "config.claims", kind: errTypeResultType, err: err}
 	}
-	if len(claims) == 0 || claims[0] != '{' {
+	if b := claims.Bytes(); len(b) == 0 || b[0] != '{' {
 		return &signError{at: "config.claims", kind: errTypeResultType, err: errNotClaims}
 	}
-	tok, err := r.token(r.s.tok[:0], claims)
-	r.s.tok = tok
-	if err != nil {
-		return err
+	tooLong := r.token(tok, claims.Bytes())
+	if tooLong != nil && !errors.Is(tooLong, jsonval.ErrOutputTooLarge) {
+		return tooLong
 	}
+	claims.Drop()
 	if empty {
-		r.s.buf[0] = append(r.s.buf[0][:0], '{', '}')
-		doc = r.s.buf[0]
+		r.s.buf[0].Append([]byte("{}"))
+		doc = r.s.buf[0].Bytes()
 	}
-	r.s.ed.Limit = r.limit()
-	out, n, err := r.s.ed.Set(r.s.buf[1][:0], doc, r.f.target, tok)
-	r.s.buf[1] = out
-	if err != nil {
+	out := &r.s.buf[1]
+	n, err := r.s.ed.Set(out, doc, r.f.target, tok.Bytes())
+	switch {
+	case tooLong != nil && n > 0:
+		// The token alone is over the output cap, and the target has a place for it.
+		return r.editFail("config.target", tooLong)
+	case err != nil:
 		return r.editFail("config.target", err)
-	}
-	if n == 0 {
+	case n == 0:
 		return nil
 	}
+	tok.Drop()
+	r.s.buf[0].Drop()
 	return r.commit(out, empty)
 }
 
 // token appends to dst the JSON string of the token of claims, a claims
 // object: its exp must be a NumericDate at most MaxExpiry ahead of the
-// request's start.
-func (r *run) token(dst, claims []byte) ([]byte, error) {
+// request's start. A token that is longer than dst may get is
+// jsonval.ErrOutputTooLarge.
+func (r *run) token(dst *jsonval.Buffer, claims []byte) error {
 	if err := r.ctx.Err(); err != nil {
-		return dst, err
+		return err
 	}
 	if err := checkExp(&r.s.sc, claims, r.now); err != nil {
-		return dst, &signError{at: "claims", kind: errTypeInvalidValue, err: err}
+		return &signError{at: "claims", kind: errTypeInvalidValue, err: err}
 	}
-	start := len(dst)
-	dst = append(dst, '"')
-	dst, err := r.f.signer.appendToken(dst, r.k, claims)
-	if err != nil {
-		return dst[:start], &signError{at: "signature", kind: errTypeInternal, err: err}
+	n := r.f.signer.tokenLen(r.k, len(claims)) + len(`""`)
+	if n > dst.Left() {
+		return jsonval.ErrOutputTooLarge
 	}
-	return append(dst, '"'), nil
+	dst.Extend(n, func(b []byte) ([]byte, error) {
+		b, err := r.f.signer.appendToken(append(b, '"'), r.k, claims)
+		if err != nil {
+			return b, &signError{at: "signature", kind: errTypeInternal, err: err}
+		}
+		return append(b, '"'), nil
+	})
+	return dst.Err()
 }
 
 // evalError classifies a runtime error of config.claims: result_type for
@@ -315,28 +314,32 @@ func (r *run) evalError(err error) error {
 }
 
 // editFail classifies an Editor error at the field at: path_error,
-// output_cap, a Rewriter's own error as it is, and null_body for a body
-// that is not JSON.
+// output_cap, a Rewriter's own error and that of a spent buffer budget as they
+// are, and null_body for a body that is not JSON.
 func (r *run) editFail(at string, err error) error {
 	var se *signError
 	switch {
-	case errors.As(err, &se), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.As(err, &se), errors.Is(err, filter.ErrBudget), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.Is(err, dotpath.ErrPath):
 		return &signError{at: at, kind: errTypePath, err: err}
-	case errors.Is(err, dotpath.ErrOutputCap):
+	case errors.Is(err, jsonval.ErrOutputTooLarge):
 		return &signError{at: at, kind: errTypeOutputCap, err: errOutputCap}
 	default:
 		return &signError{at: at, kind: errTypeNullBody, err: errNullBody}
 	}
 }
 
-// commit gives the response its rewritten body, the call's own copy, and
-// applies the validators rule; created marks a body written where there
-// was none, which takes Content-Type application/json.
-func (r *run) commit(doc []byte, created bool) error {
-	body := bytes.Clone(doc)
-	if err := r.m.SetBody(r.ctx, body); err != nil {
+// commit gives the response its rewritten body, together with the bytes that are
+// reserved for it, and applies the validators rule; created marks a body written
+// where there was none, which takes Content-Type application/json.
+func (r *run) commit(doc *jsonval.Buffer, created bool) error {
+	body, held, err := doc.Take()
+	if err != nil {
+		return err
+	}
+	if err := r.m.SetReservedBody(r.ctx, body, held); err != nil {
+		r.x.Release(held)
 		if errors.Is(err, filter.ErrBudget) || errors.Is(err, filter.ErrTooLarge) {
 			return err
 		}
@@ -351,7 +354,7 @@ func (r *run) commit(doc []byte, created bool) error {
 type rewriter struct{ run *run }
 
 // Rewrite appends the JSON string of obj's token.
-func (w *rewriter) Rewrite(dst, obj []byte) ([]byte, error) {
+func (w *rewriter) Rewrite(dst *jsonval.Buffer, obj []byte) error {
 	return w.run.token(dst, obj)
 }
 

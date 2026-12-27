@@ -98,8 +98,10 @@ func (f *Filter) startStore(x filter.Exchange, st *state) {
 // the URI's Vary names and, when the memory rules admit the entry's bytes
 // (plus the generation key a store creates), queues the store, under the
 // token its lookup read, or creating the generation key with a fresh one.
-// A refusal of the memory rules counts memory; a store the queue drops is
-// counted there.
+// The store and the followers share one copy of what the tee holds. Without
+// room for it in the buffer budget there is neither, which counts
+// buffer_budget. A refusal of the memory rules counts memory; a store the
+// queue drops is counted there.
 func (f *Filter) finishStore(ctx context.Context, x filter.Exchange, st *state) {
 	if st.tee == nil {
 		return
@@ -110,24 +112,37 @@ func (f *Filter) finishStore(ctx context.Context, x filter.Exchange, st *state) 
 		st.ticket.Abandon()
 		return
 	}
-	e := &st.pending
-	if st.ticket.Role() == coalesce.Leader {
-		st.ticket.Publish(st.storeNames, st.storeVariant, &published{
-			status: e.status, header: e.header, body: append([]byte(nil), body...),
-			initialAge: e.initialAge, received: st.received,
-		})
-	}
 	f.f.names.learn(st.key.URI, st.storeNames)
 	charged := n
 	if st.create {
 		charged += generationKeyBytes
 	}
-	if !f.store.AdmitStoreBytes(st.key, charged) {
+	admitted := f.store.AdmitStoreBytes(st.key, charged)
+	if !admitted {
 		f.skip(x, emit.SkipMemory)
+	}
+	leads := st.ticket.Role() == coalesce.Leader
+	if !admitted && !leads {
 		return
 	}
-	b := make([]byte, 0, n)
-	b = append(append(b, st.prefix...), body...)
+	e := &st.pending
+	b := st.encode(x, body)
+	if b == nil {
+		if admitted {
+			f.skip(x, emit.SkipBufferBudget)
+		}
+		st.ticket.Abandon()
+		return
+	}
+	if leads {
+		st.ticket.Publish(st.storeNames, st.storeVariant, &published{
+			status: e.status, header: e.header, body: b[len(st.prefix):], size: n,
+			initialAge: e.initialAge, received: st.received,
+		})
+	}
+	if !admitted {
+		return
+	}
 	f.enqueueStore(ctx, &statestore.CacheStore{
 		Key: st.key, Names: st.storeNames, Variant: st.storeVariant, Generation: e.token, Create: st.create,
 		TTL: st.storeTTL, Entry: b, Received: st.received,

@@ -35,6 +35,21 @@
 // ruralz_auth_decisions_total. Before a body evaluation, a decoded body
 // over its cap is filter.ErrTooLarge (413 RZ-RT-003) and a refused buffer
 // reservation filter.ErrBudget (503 RZ-RT-004), no decision.
+//
+// # Memory
+//
+// Rego reads values of OPA's own, so the decoded body is there a second time while
+// the query runs, as ast.InterfaceToValue makes it: some 40 bytes for an element of an
+// array and some 350 for an object of one member. A Filter reserves what that takes at
+// most, by the shape of the body, before it converts
+// (docs/architecture/02-configuration-model.md "Body buffering and limits"), and gives
+// it back after the decision; a refused reservation is filter.ErrBudget as above. Of
+// the query's result nothing is made but whether it is true, so a rule whose value is a
+// part of the body does not copy that part.
+//
+// What the evaluation makes beside the input, such as the parts of a string that a
+// module splits, is not reserved. The deadline bounds it: OPA looks for it between
+// the steps of an evaluation, and not within the call of a built-in.
 package opa
 
 import (
@@ -196,6 +211,7 @@ func prepareQuery(ctx context.Context, prog *check.Program, query string) (*rego
 		rego.Store(newStore(prog.Data)),
 		rego.Query(query),
 		rego.StrictBuiltinErrors(true),
+		rego.GenerateJSON(isTrue),
 	)
 	pq, err := r.PrepareForEval(ctx)
 	if err != nil {
@@ -205,6 +221,14 @@ func prepareQuery(ctx context.Context, prog *check.Program, query string) (*rego
 		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: config.query %q does not prepare: %v", query, err)
 	}
 	return &pq, nil
+}
+
+// isTrue makes the result of a query from its value: whether that is the boolean
+// true, which is all that a decision reads. The value itself may be as large as the
+// request body.
+func isTrue(t *ast.Term, _ *rego.EvalContext) (any, error) {
+	b, ok := t.Value.(ast.Boolean)
+	return ok && bool(b), nil
 }
 
 // decisionPhase returns the Phase the query decides in: onRequestBody when
@@ -240,7 +264,7 @@ type Filter struct {
 var _ filter.Filter = (*Filter)(nil)
 
 // Handle decides in its Phase and continues in every other one (package
-// documentation, "Decision").
+// documentation, "Decision" and "Memory").
 func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != f.decide {
 		return filter.Next()
@@ -254,30 +278,46 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
-	v, err := ast.InterfaceToValue(in)
-	if err != nil {
-		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
+	if held := inputSize(bodyOf(in)); held > 0 {
+		if err := x.Reserve(held); err != nil {
+			return filter.Undecided("", err)
+		}
+		defer x.Release(held)
 	}
-	ectx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer f.clk.AfterFunc(f.deadline, cancel).Stop()
-	rs, err := f.query.Eval(ectx, rego.EvalParsedInput(v))
+	allow, err := f.evaluate(ctx, in)
 	switch {
 	case err != nil:
-		kind := errTypeEval
-		if ectx.Err() != nil {
-			kind = errTypeDeadline
-		}
-		return f.Undecided(x, "", &evalError{kind: kind, err: redact(err)})
-	case allowed(rs):
+		return f.Undecided(x, "", err)
+	case allow:
 		return f.Allow(x)
 	default:
 		return f.Deny(x, CodeDenied)
 	}
 }
 
+// evaluate reports whether the query allows the request whose base variables are in.
+// It keeps nothing of what it makes of them. An error is an *evalError.
+func (f *Filter) evaluate(ctx context.Context, in map[string]any) (bool, error) {
+	v, err := ast.InterfaceToValue(in)
+	if err != nil {
+		return false, &evalError{kind: errTypeInput, err: err}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer f.clk.AfterFunc(f.deadline, cancel).Stop()
+	rs, err := f.query.Eval(ctx, rego.EvalParsedInput(v))
+	if err != nil {
+		kind := errTypeEval
+		if ctx.Err() != nil {
+			kind = errTypeDeadline
+		}
+		return false, &evalError{kind: kind, err: redact(err)}
+	}
+	return allowed(rs), nil
+}
+
 // allowed reports whether a query's results allow: exactly one result of
-// one expression, the boolean true.
+// one expression, the boolean true (isTrue).
 func allowed(rs rego.ResultSet) bool {
 	if len(rs) != 1 || len(rs[0].Expressions) != 1 {
 		return false
