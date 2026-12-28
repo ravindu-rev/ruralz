@@ -55,6 +55,8 @@ const (
 // is one line in fixed words and never quotes what the client or an Upstream
 // sent.
 type Error struct {
+	// Code is that of the refusal, empty for one that only a session tells of and that
+	// has none.
 	Code    string
 	Message string
 	// Position is the place in the document the error is about; the zero
@@ -125,8 +127,8 @@ func (e *Error) Status() int {
 }
 
 // Append appends e as one GraphQL error, the form an error message on a
-// session carries too: its message, its place in locations and its code in
-// extensions.code.
+// session carries too: its message, its place in locations and its code, if it
+// has one, in extensions.code.
 func (e *Error) Append(dst []byte) []byte {
 	dst = append(dst, `{"message":`...)
 	dst = appendJSON(dst, e.Message)
@@ -137,9 +139,11 @@ func (e *Error) Append(dst []byte) []byte {
 		dst = strconv.AppendInt(dst, int64(e.Position.Column), 10)
 		dst = append(dst, `}]`...)
 	}
-	dst = append(dst, `,"extensions":{"code":`...)
-	dst = appendJSON(dst, e.Code)
-	return append(dst, `}}`...)
+	if e.Code != "" {
+		dst = append(dst, `,"extensions":{"code":`...)
+		dst = append(appendJSON(dst, e.Code), '}')
+	}
+	return append(dst, '}')
 }
 
 // AppendResult appends the body of a response that holds e alone: a GraphQL
@@ -173,21 +177,38 @@ const (
 	MediaTypeResult = "application/graphql-response+json"
 	// MediaTypeJSON is what clients from before it take.
 	MediaTypeJSON = "application/json"
+	// MediaTypeEvents is that of the results of a subscription over HTTP, the
+	// events of a stream of Server-Sent Events.
+	MediaTypeEvents = "text/event-stream"
 )
 
 // ResultMediaType returns the media type of a result the Node writes for a
 // client that sent these Accept header fields: MediaTypeResult for one that
 // names it, MediaTypeJSON for any other.
 func ResultMediaType(accept []string) string {
+	if takes(accept, MediaTypeResult) {
+		return MediaTypeResult
+	}
+	return MediaTypeJSON
+}
+
+// AcceptsEvents reports whether a client that sent these Accept header fields
+// takes the results of a subscription over HTTP. It names MediaTypeEvents for
+// that: a client that takes anything reads one result.
+func AcceptsEvents(accept []string) bool { return takes(accept, MediaTypeEvents) }
+
+// takes reports whether the Accept header fields in accept name mediaType, and
+// do not refuse it. A media range such as */* does not name it.
+func takes(accept []string, mediaType string) bool {
 	for _, line := range accept {
 		for part := range strings.SplitSeq(line, ",") {
 			t, params, _ := strings.Cut(part, ";")
-			if strings.EqualFold(strings.TrimSpace(t), MediaTypeResult) && !refused(params) {
-				return MediaTypeResult
+			if strings.EqualFold(strings.TrimSpace(t), mediaType) && !refused(params) {
+				return true
 			}
 		}
 	}
-	return MediaTypeJSON
+	return false
 }
 
 // refused reports whether the parameters of a media range have a quality of

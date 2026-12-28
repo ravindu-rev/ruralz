@@ -362,6 +362,15 @@ func (h *hooks) BeginLeg(context.Context, string, string) snapshot.LegRun {
 // Whole implements snapshot.LegHooks.
 func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
 
+// Events implements snapshot.LegHooks.
+func (*hooks) Events(*snapshot.LegStream, stream.Codec) (*stream.Stream, error) { return nil, nil }
+
+// BeginSubscription implements snapshot.LegHooks. No call of an ai Upstream opens one.
+func (*hooks) BeginSubscription(context.Context) *filter.Response { return nil }
+
+// Bodiless implements snapshot.LegRun.
+func (*hooks) Bodiless(context.Context, *filter.Leg) *filter.Response { return nil }
+
 // OnUpstreamRequest implements snapshot.LegRun.
 func (h *hooks) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.Response {
 	seen := *leg

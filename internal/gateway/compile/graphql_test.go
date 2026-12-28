@@ -25,8 +25,9 @@ func graphQLDoc(name string) string {
 
 // TestServingGraphQL covers a Route to graphql Upstreams: one PassThrough reads
 // its requests before the first onRequestBody Policy, for which their bodies are
-// gated, and sends them on. The Decoder refuses a body that is no strict JSON
-// itself, a subscription may take an hour, and no request is mirrored.
+// gated, and sends them on, and it serves the sessions of clients. The Decoder refuses a
+// body that is no strict JSON itself, a subscription may take an hour, and no request is
+// mirrored.
 func TestServingGraphQL(t *testing.T) {
 	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
@@ -38,8 +39,8 @@ func TestServingGraphQL(t *testing.T) {
 	), nil).Snapshot
 	rt := routeOf(t, s, "graph")
 	p, ok := rt.Forward.(*graphql.PassThrough)
-	if !ok || rt.Decoder != snapshot.Decoder(p) || rt.Upgrade != nil || rt.Calls != nil {
-		t.Errorf("Route graph is served by Forward %T, Decoder %T, Upgrade %v, Calls %v; want one PassThrough", rt.Forward, rt.Decoder, rt.Upgrade, rt.Calls)
+	if !ok || rt.Decoder != snapshot.Decoder(p) || rt.Upgrade == nil || rt.Calls != nil {
+		t.Errorf("Route graph is served by Forward %T, Decoder %T, Upgrade %v, Calls %v; want one PassThrough and its sessions", rt.Forward, rt.Decoder, rt.Upgrade, rt.Calls)
 	}
 	if rt.Protocol != v1alpha1.UpstreamProtocolGraphQL || rt.Timeout != 15*time.Second || rt.StreamTimeout != time.Hour {
 		t.Errorf("Route graph: protocol %s, timeouts %v and %v; want graphql, 15 s and an hour", rt.Protocol, rt.Timeout, rt.StreamTimeout)

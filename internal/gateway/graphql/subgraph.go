@@ -47,8 +47,15 @@ var _ http.RoundTripper = (*subgraph)(nil)
 // client's request reads these once the engine has ended all others.
 type run struct {
 	o *snapshot.Outbound
-	// fetches are the requests of the plan, by their numbers.
+	// fetches are the requests of the plan, by their numbers. For a subscription they are
+	// those of the event at hand.
 	fetches []fetch
+	// events is the subscription at the subgraph that the events come from, nil for an
+	// operation with one result; open takes it and hold waits for its messages, as those
+	// of a feed do.
+	events *feed
+	open   func(ctx context.Context, u *snapshot.UpstreamResponse) (*stream.Half, error)
+	hold   holder
 }
 
 // fetch is one request to a subgraph.
@@ -80,10 +87,22 @@ func (f *fetch) end() {
 	}
 }
 
-// close ends the requests whose answers nobody has read to their end.
-func (r *run) close() {
+// reset ends the requests whose answers nobody has read to their end, and readies r for
+// those of the next event.
+func (r *run) reset() {
 	for i := range r.fetches {
 		r.fetches[i].end()
+	}
+	clear(r.fetches)
+}
+
+// close ends all that is left of the operation, whose context is ctx.
+func (r *run) close(ctx context.Context) {
+	for i := range r.fetches {
+		r.fetches[i].end()
+	}
+	if r.events != nil {
+		r.events.close(ctx)
 	}
 }
 
@@ -96,6 +115,13 @@ func (r *run) last() *fetch {
 		}
 	}
 	return nil
+}
+
+// describe has u say what the access record says of the last leg that ran.
+func (r *run) describe(u *snapshot.UpstreamResponse) {
+	if f := r.last(); f != nil {
+		u.Upstream, u.Endpoint, u.Attempts = f.upstream, f.endpoint, f.attempts
+	}
 }
 
 // parts returns the answers that a result is made of.
@@ -149,7 +175,7 @@ func (g *subgraph) RoundTrip(r *http.Request) (answer *http.Response, err error)
 		}
 		f.unit = func() { units.Release(1) }
 	}
-	u, err := g.send(ctx, of.o, f, text)
+	u, err := g.send(ctx, of, f, text)
 	if err != nil {
 		return nil, err
 	}
@@ -167,18 +193,15 @@ func (g *subgraph) RoundTrip(r *http.Request) (answer *http.Response, err error)
 	return &http.Response{StatusCode: u.Status, Body: g.body(ctx, f, u.Body), Request: r}, nil
 }
 
-// send runs the leg of the request f, whose body is text, for the client's request
-// o. Of the latter the subgraph gets the header fields that go on with a fixed
+// send runs the leg of the request f, whose body is text, for the client's request of
+// the run of. Of the latter the subgraph gets the header fields that go on with a fixed
 // operation too (outgoingHeader), and nothing else.
-func (g *subgraph) send(ctx context.Context, o *snapshot.Outbound, f *fetch, text []byte) (*snapshot.UpstreamResponse, error) {
-	own := *o
-	own.X = &outgoing{Exchange: o.X, header: outgoingHeader(o.X.Header(), len(text))}
-	own.Body, own.Own, own.Readable = ownBody(text), true, true
-	// Only the one leg of a Route with upstreams has a use for these.
-	own.Trailer, own.Hints, own.Mirror, own.Admit, own.Gates = nil, nil, nil, nil, nil
-	clk := g.of.engine.clk
+func (g *subgraph) send(ctx context.Context, of *run, f *fetch, text []byte) (*snapshot.UpstreamResponse, error) {
+	clk, o := g.of.engine.clk, of.o
 	f.part.Sent = clk.Now()
-	u, err := g.leg.Leg(ctx, &own, upstream.Target{Step: g.name, Method: http.MethodPost, Path: g.path, MaxBodyBytes: g.most})
+	u, err := g.leg.Leg(ctx, worded(o, text, accepted), upstream.Target{
+		Step: g.name, Method: http.MethodPost, Path: g.path, MaxBodyBytes: g.most,
+	})
 	f.part.Received = clk.Now()
 	f.ran, f.upstream = true, g.upstream
 	if err != nil {

@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -182,8 +183,14 @@ func (h *hooks) list() []string {
 
 func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
 
+func (*hooks) Events(*snapshot.LegStream, stream.Codec) (*stream.Stream, error) { return nil, nil }
+
+func (*hooks) BeginSubscription(context.Context) *filter.Response { return nil }
+
 // legRun runs no Filter.
 type legRun struct{}
+
+func (legRun) Bodiless(context.Context, *filter.Leg) *filter.Response { return nil }
 
 func (legRun) OnUpstreamRequest(context.Context, *filter.Leg) *filter.Response { return nil }
 

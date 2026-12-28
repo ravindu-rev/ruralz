@@ -151,7 +151,7 @@ func (f *fixed) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target
 		return nil, err
 	}
 	own := *o
-	own.X = &outgoing{Exchange: o.X, header: outgoingHeader(o.X.Header(), len(b))}
+	own.X = &outgoing{Exchange: o.X, header: outgoingHeader(o.X.Header(), len(b), accepted)}
 	own.Body, own.Own, own.Trailer = ownBody(b), true, nil
 	return f.forward.ForwardTo(ctx, &own, t)
 }
@@ -171,7 +171,7 @@ func (f *fixed) resolve(ctx context.Context, o *snapshot.Outbound) (*snapshot.Up
 	case ctx.Err() != nil:
 		return nil, expired(false)
 	default:
-		f.on.refused(ctx, err)
+		f.on.feeds.refused(ctx, err)
 		return nil, coded(err)
 	}
 }
@@ -307,8 +307,9 @@ func (x *outgoing) Header() http.Header { return x.header }
 // outgoingHeader returns the header fields of a request with an operation of n
 // bytes for a client's request with the fields client: these without the ones about
 // the client's own body, which stays behind, and about a response that the client
-// has or wants a part of, which is none of the Upstream's.
-func outgoingHeader(client http.Header, n int) http.Header {
+// has or wants a part of, which is none of the Upstream's. accept is the Accept field
+// of the request.
+func outgoingHeader(client http.Header, n int, accept string) http.Header {
 	h := make(http.Header, len(client)+3)
 	for k, vs := range client {
 		h[k] = vs[:len(vs):len(vs)]
@@ -322,7 +323,7 @@ func outgoingHeader(client http.Header, n int) http.Header {
 	}
 	h["Content-Type"] = []string{gql.MediaTypeJSON}
 	h["Content-Length"] = []string{strconv.Itoa(n)}
-	h["Accept"] = []string{accepted}
+	h["Accept"] = []string{accept}
 	return h
 }
 

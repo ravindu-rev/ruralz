@@ -127,6 +127,9 @@ type state struct {
 	up, state waitClock
 	// reached records that an attempt reached an Upstream (Outbound.Reached).
 	reached atomic.Bool
+	// opMu guards upstream, endpoint and attempts while the request is a session
+	// whose operations run legs at once (sessionOp.Answered).
+	opMu sync.Mutex
 
 	// call is the snapshot.Call of a request a Server serves and callIO the
 	// client's side of it, nil for any other request. hijacked is the
@@ -990,7 +993,8 @@ func (st *state) failed(err error) executor.ResponseKind {
 // reading its body whole on a Route that gates it, and returns the kind of
 // that response. A stream the Node has no room for, a stream a closed Policy
 // cannot read and a failed gate are answered in u's place; the request of a
-// client that went away meanwhile aborts.
+// client that went away meanwhile aborts. What follows the header section of a
+// subscription or a session is no body to gate (snapshot.UpstreamResponse.Live).
 func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) executor.ResponseKind {
 	x := st.x
 	st.stream, st.sent, st.leg = u.Body, u.Sent, u.Leg
@@ -1014,7 +1018,10 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	}
 	x.SetResponse(u)
 	st.stream, st.upTrailer = u.Body, u.Trailer
-	if !st.gates(streamed) {
+	switch {
+	case u.Live:
+		return executor.ResponseLive
+	case !st.gates(u, streamed):
 		return executor.ResponseUpstream
 	}
 	err := x.GateResponse(ctx)
@@ -1032,13 +1039,14 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	return kindOf(code)
 }
 
-// gates reports whether the response of the request's leg, a stream of messages
+// gates reports whether u, the response of the request's leg, a stream of messages
 // or not, is read whole before the response Phases run: where a Policy of the
 // Route reads it so, for an internal request, whose caller gets it whole, and for a
 // unary call, whose reply is one message, that of a transcoded request included,
-// which may have no form in the client's protocol.
-func (st *state) gates(streamed bool) bool {
-	return st.caller != nil || st.unary || st.route.Body.ResponseGate || st.route.Transcoder != nil || st.route.Body.DocumentGate && !streamed
+// which may have no form in the client's protocol. One that is only the beginning of
+// something never is.
+func (st *state) gates(u *snapshot.UpstreamResponse, streamed bool) bool {
+	return !u.Live && (st.caller != nil || st.unary || st.route.Body.ResponseGate || st.route.Transcoder != nil || st.route.Body.DocumentGate && !streamed)
 }
 
 // redirectTo returns a redirect Route's answer, the response onResponse

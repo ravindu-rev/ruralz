@@ -8,20 +8,30 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 )
 
 // Config is what a PassThrough is made of.
 type Config struct {
+	// Route is the Route's metadata.name.
+	Route string
 	// Forward sends the request that an operation became to one of the Route's
 	// Upstreams.
-	Forward snapshot.Forwarder
+	Forward Sender
 	// Policies are the validation.graphql Policies of the Route's chain. One
 	// without a Filter, whose Build failed, is passed over.
 	Policies []*snapshot.Policy
 	// Store has the documents that clients of the Node have registered; nil
 	// registers none.
 	Store gql.Store
+	// Engine is that of the Node, nil for one that serves no GraphQL, and Sockets has
+	// the connections that the subscriptions take to an Upstream.
+	Engine  *Engine
+	Sockets *websocket.Engine
+	// Limits are the snapshot's effective limits.
+	Limits snapshot.Limits
 }
 
 // PassThrough serves the requests of a Route that hands the operations of its
@@ -30,7 +40,7 @@ type Config struct {
 // it. It is immutable and safe for concurrent use.
 type PassThrough struct {
 	reader
-	forward snapshot.Forwarder
+	forward Sender
 }
 
 var (
@@ -42,7 +52,7 @@ var (
 // NewPassThrough returns the PassThrough of a Route. Its error is a Policy whose
 // Filter is none of validation.graphql's, a fault of the caller.
 func NewPassThrough(c Config) (*PassThrough, error) {
-	r, err := newReader(c.Policies, c.Store, nil)
+	r, err := newReader(c.Policies, c.Store, nil, feedsOf(c.Engine, c.Route, c.Sockets, &c.Limits))
 	if err != nil {
 		return nil, err
 	}
@@ -61,19 +71,49 @@ func (p *PassThrough) Recheck(_ context.Context, x filter.Exchange) (any, error)
 }
 
 // Forward implements snapshot.Forwarder: it ends the checks of the operation and
-// sends the request, a GET as a GET and a POST as a POST. What goes to the
-// Upstream is the normalized request as the Policies have left it, read once more
-// where they changed it, and beside it the parameters that they wrote into the
-// query string. Whatever else the client sent there stays behind.
+// sends the request, a GET as a GET and a POST as a POST, but for a subscription, which
+// the Node opens itself. What goes to the Upstream is the normalized request as the
+// Policies have left it, read once more where they changed it, and beside it the
+// parameters that they wrote into the query string. Whatever else the client sent there
+// stays behind.
 func (p *PassThrough) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
-	if err := p.settle(ctx, o); err != nil {
-		refused := Refusal(o.X.Header()["Accept"], err)
-		return &snapshot.UpstreamResponse{Status: refused.Status, Generated: refused}, nil
+	u, err := p.run(ctx, o)
+	if err != nil {
+		return inWords(o, err)
 	}
-	return p.forward.Forward(ctx, o)
+	return u, nil
 }
 
-// settle ends the checks and makes the request what its leg sends.
+// run has the operation of the request of o run, and returns the response or why there is
+// none.
+func (p *PassThrough) run(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	r, err := decoded(o)
+	switch {
+	case err != nil:
+		return nil, err
+	case r.live:
+		return p.feeds.respond(ctx, func(ctx context.Context, t taker) { p.subscribe(ctx, o, t) })
+	}
+	if err := p.settle(ctx, o); err != nil {
+		return nil, err
+	}
+	return p.forward.ForwardTo(ctx, o, upstream.Target{})
+}
+
+// answer has one of the Route's Upstreams answer the query or the mutation that the
+// request of o has on a session, for t.
+func (p *PassThrough) answer(ctx context.Context, o *snapshot.Outbound, t *operation) {
+	err := p.settle(ctx, o)
+	if err == nil {
+		var u *snapshot.UpstreamResponse
+		if u, err = p.forward.ForwardTo(ctx, o, upstream.Target{}); err == nil {
+			err = t.answered(ctx, u)
+		}
+	}
+	t.over(ctx, err)
+}
+
+// settle ends the checks and makes the request what its leg sends, a subscription too.
 func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 	x := o.X
 	r, err := decoded(o)
@@ -91,7 +131,7 @@ func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 	if err != nil {
 		return err
 	}
-	if r.get {
+	if r.get && !r.live {
 		of, err := r.reread(b, x)
 		if err != nil {
 			return err
@@ -106,8 +146,10 @@ func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 // string. b goes as it is unless a Policy changed it.
 func (r *request) sendBody(ctx context.Context, x filter.Exchange, b []byte, beside string) error {
 	m := x.Message()
-	if err := gql.CheckPost(m.Header(), m.RawQuery()); err != nil {
-		return err
+	if !r.get {
+		if err := gql.CheckPost(m.Header(), m.RawQuery()); err != nil {
+			return err
+		}
 	}
 	if r.changed(b) {
 		if err := r.rewrite(ctx, x, b); err != nil {

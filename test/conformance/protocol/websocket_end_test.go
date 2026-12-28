@@ -391,8 +391,8 @@ const (
 	stallWait = 10 * time.Second
 )
 
-// flood is a peer that sends messages of bytes, one after the other, as fast as
-// its connection takes them.
+// flood is a peer that sends one message again and again, as fast as its connection
+// takes it.
 type flood struct {
 	from *wspeer.Peer
 	// sent is how many went out whole.
@@ -400,17 +400,23 @@ type flood struct {
 	quit, done chan struct{}
 }
 
-// startFlood starts a flood of the peer from.
+// startFlood starts a flood of the peer from with messages of bytes, which floodOver ends.
 func startFlood(t testing.TB, from *wspeer.Peer) *flood {
 	t.Helper()
+	return startFloodOf(t, from, from.Encode(wspeer.Fin|wspeer.Binary, strings.Repeat("a", floodMessage)), from.Encode(wspeer.Fin|wspeer.Text, floodOver))
+}
+
+// startFloodOf starts a flood of the peer from with the frame message, which is of about
+// floodMessage bytes, and which the frame last ends.
+func startFloodOf(t testing.TB, from *wspeer.Peer, message, last []byte) *flood {
+	t.Helper()
 	f := &flood{from: from, quit: make(chan struct{}), done: make(chan struct{})}
-	message := from.Encode(wspeer.Fin|wspeer.Binary, strings.Repeat("a", floodMessage))
 	go func() {
 		defer close(f.done)
 		for {
 			select {
 			case <-f.quit:
-				_, _ = from.Conn().Write(from.Encode(wspeer.Fin|wspeer.Text, floodOver))
+				_, _ = from.Conn().Write(last)
 				return
 			default:
 			}
@@ -463,10 +469,10 @@ func (f *flood) drained(t testing.TB, to *wspeer.Peer) (n int, last wspeer.Frame
 	}
 }
 
-// waitEnd moves the Node clock by sessionWrites until the peer from gets a frame,
-// and returns it: nothing tells the test when the write began that waits for the
-// other peer.
-func (g *sessions) waitEnd(ctx context.Context, t testing.TB, from *wspeer.Peer) wspeer.Frame {
+// waitEnd moves the Node clock by writes, the time that a write has, until the peer from
+// gets a frame, and returns it: nothing tells the test when the write began that waits
+// for the other peer.
+func (g *gateway) waitEnd(ctx context.Context, t testing.TB, from *wspeer.Peer, writes time.Duration) wspeer.Frame {
 	t.Helper()
 	got := make(chan wspeer.Frame, 1)
 	go func() {
@@ -475,7 +481,7 @@ func (g *sessions) waitEnd(ctx context.Context, t testing.TB, from *wspeer.Peer)
 		}
 	}()
 	for {
-		if err := g.top.Advance(ctx, sessionWrites); err != nil {
+		if err := g.top.Advance(ctx, writes); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -531,7 +537,7 @@ func TestWebSocketStall(t *testing.T) {
 
 				f = startFlood(t, from)
 				f.waitStalled(ctx, t)
-				gone := g.waitEnd(ctx, t, from)
+				gone := g.waitEnd(ctx, t, from, sessionWrites)
 				if got, _ := wspeer.ReadClose(gone.Payload); gone.First != wspeer.Fin|wspeer.Close || got != said[from.Client()] {
 					t.Errorf("%v gets the frame %v, want a close frame with %d", from, gone, said[from.Client()])
 				}

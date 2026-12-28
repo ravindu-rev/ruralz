@@ -5,10 +5,7 @@ package handler
 
 import (
 	"net/http"
-	"strconv"
-	"strings"
 
-	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
@@ -89,34 +86,8 @@ const (
 	protoGraphQL   = "graphql"
 )
 
-// beforeCommit follows the status in the registered note of a code whose
-// status holds only before commit, as in "503 before commit; stream ended
-// after".
-const beforeCommit = " before commit"
-
-// statusTable returns the status of a Node-generated response with each
-// registered code: its registered one, the one its row names before commit, or
-// 502 for a code without either, such as RZ-UP-009, which only says that an
-// Upstream's response did not pass. The Handler builds it once: errcode.Status
-// builds the registry on every call, which the request path must not pay.
-func statusTable() map[string]int {
-	all := errcode.All()
-	m := make(map[string]int, len(all))
-	for _, c := range all {
-		m[c.ID] = http.StatusBadGateway
-		if c.Status != 0 {
-			m[c.ID] = c.Status
-		} else if note, _, ok := strings.Cut(c.StatusNote, beforeCommit); ok {
-			if s, err := strconv.Atoi(note); err == nil {
-				m[c.ID] = s
-			}
-		}
-	}
-	return m
-}
-
 // statusOf returns the status a Node-generated response with code carries
-// (statusTable), and 500 for a code that is not registered.
+// (errcode.Statuses), and 500 for a code that is not registered.
 func (h *Handler) statusOf(code string) int {
 	if s, ok := h.statuses[code]; ok {
 		return s

@@ -94,6 +94,25 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+// TestStatuses checks the status of a response with each registered code: the
+// registered one, the one before commit of a code that has another end after it, and
+// 502 for a code without any, which tells of a response that did not pass.
+func TestStatuses(t *testing.T) {
+	m := Statuses()
+	for _, c := range All() {
+		if got := m[c.ID]; got == 0 || c.Status != 0 && got != c.Status {
+			t.Errorf("Statuses()[%s] = %d, want %d", c.ID, got, c.Status)
+		}
+	}
+	for code, want := range map[string]int{
+		"RZ-RT-014": 503, "RZ-RT-025": 500, "RZ-RT-013": 502, "RZ-RT-033": 400, "RZ-UP-009": 502, "RZ-AI-009": 502, "RZ-RT-" + "999": 0,
+	} {
+		if got := m[code]; got != want {
+			t.Errorf("Statuses()[%s] = %d, want %d", code, got, want)
+		}
+	}
+}
+
 func TestM1Codes(t *testing.T) {
 	// The M1 rows, with their statuses.
 	tests := []struct {

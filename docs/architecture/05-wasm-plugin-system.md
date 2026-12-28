@@ -108,7 +108,7 @@ A Plugin failure applies `failureMode` per pack section 8.10; auth and authz `pl
 | `RZ-PLG-004` | No idle instance within the wait; the pool manager was refused at the Node cap or pool share |
 | `RZ-PLG-005` | No idle instance within the wait |
 | `RZ-PLG-006` | Host Function misuse, a sticky error whatever the guest returns: wrong Phase, exhausted budget, second blocking State Store call, `ERR_DENIED` |
-| `RZ-PLG-007` | Invalid guest result, such as `RESPOND` without an accepted `response_send` |
+| `RZ-PLG-007` | Invalid guest result, such as `RESPOND` without an accepted `response_send`, or a message that a Policy has made unfit for its protocol: a WebSocket text that is not UTF-8, or a [GraphQL result](07-multi-protocol.md#subscriptions) that is none any more |
 | `RZ-PLG-008` | Background instantiation or `rz_configure` failure; pool marked degraded, never returned to a request |
 | `RZ-PLG-009` | Fault breaker open; the guest was not called |
 | `RZ-PLG-010` | Parked bound reached; State Store call not attempted, and the guest returned cannot-decide |

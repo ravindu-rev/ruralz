@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
@@ -154,7 +155,7 @@ type Handler struct {
 	date   dateCache
 	noop   noopHandles
 	// statuses is the status of a response with each registered code
-	// (statusTable), read-only after New.
+	// (errcode.Statuses), read-only after New.
 	statuses map[string]int
 	// calls writes the refusals of calls that no Server answers.
 	calls *protocol.Errors
@@ -179,7 +180,7 @@ func New(d Deps) (*Handler, error) {
 	h := &Handler{
 		snaps: d.Snapshots, units: d.Units, pre: d.PreRouting, pool: d.Exchanges, exec: d.Executor,
 		tracer: d.Tracer, alog: d.AccessLog, node: d.Node, tap: d.Tap, mirror: d.Mirrors, clk: d.Clock, wall: d.Wall, log: d.Logger, connOf: d.Conn,
-		statuses: statusTable(), calls: protocol.NewErrors(),
+		statuses: errcode.Statuses(), calls: protocol.NewErrors(),
 	}
 	if h.clk == nil {
 		h.clk = clock.Real()

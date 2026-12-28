@@ -476,12 +476,12 @@ func caseOperationRefusals(t *testing.T, n *operationNode) {
 	})
 }
 
-// caseOperationUpgrade checks a WebSocket handshake on a Route whose Upstream takes
-// operations over HTTP alone: 400 RZ-RT-023, and no handshake with the service.
+// caseOperationUpgrade checks a WebSocket handshake on a Route with a fixed operation,
+// which has no session for others: 400 RZ-RT-023, and no request to the service.
 func caseOperationUpgrade(t *testing.T, n *operationNode) {
 	eachProto(t, h1Protos(), func(t *testing.T, p proto) {
 		id := n.origin.newCase()
-		r := n.do(t, p, request{Target: "/graphql/h1/" + bGraphQL, Header: withCase(id,
+		r := n.do(t, p, request{Target: "/products/7", Header: withCase(id,
 			[2]string{"Connection", "Upgrade"}, [2]string{"Upgrade", "websocket"}, [2]string{"Sec-WebSocket-Version", "13"},
 			[2]string{"Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="}, [2]string{"Sec-WebSocket-Protocol", "graphql-transport-ws"})})
 		wantProblem(t, r, http.StatusBadRequest, "RZ-RT-023")

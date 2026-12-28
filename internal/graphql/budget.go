@@ -19,9 +19,13 @@ const (
 // every other text that is decoded.
 const decodedTimes = 4
 
-// budgetStep is how many bytes a Budget reserves ahead of what is used, so that
-// writing a name is no reservation of its own.
-const budgetStep = 32 << 10
+// budgetStep is how many bytes a Budget reserves at the most ahead of what is used,
+// so that writing a name is no reservation of its own, and firstStep how many it
+// begins with. What it holds doubles from there, so that a small result takes little.
+const (
+	firstStep  = 4 << 10
+	budgetStep = 32 << 10
+)
 
 // Memory holds bytes for one request in the buffer budget of the Node, which
 // bounds what all requests have at a time. One goroutine at a time asks it for
@@ -106,6 +110,9 @@ type held struct {
 	// used is what all of them have, and bytes what is reserved for that.
 	used, bytes int64
 }
+
+// step returns how many bytes to reserve at least beside those that are held.
+func (h *held) step() int64 { return min(max(h.bytes, firstStep), budgetStep) }
 
 // BudgetBytes returns how many bytes a request may become on a Gateway whose
 // limits.maxRequestBodyBytes is body: four times as many, the bound that the
@@ -207,7 +214,7 @@ func (b *Budget) Reserve(n int64) error {
 	if spare := h.bytes - h.used; n > spare {
 		// Some more for what comes next, but no more than b still has room for, and
 		// none where the Memory has just what is needed now.
-		lack, ahead := n-spare, max(0, min(spare+budgetStep-n, b.most-b.used))
+		lack, ahead := n-spare, max(0, min(spare+h.step()-n, b.most-b.used))
 		err := h.memory.Reserve(lack + ahead)
 		if err != nil && ahead > 0 {
 			ahead = 0

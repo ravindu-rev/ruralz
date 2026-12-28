@@ -187,8 +187,8 @@ const (
 	// bFlaky answers 503 to the first attempt of a case and 200 to the
 	// next.
 	bFlaky = "flaky"
-	// bHold records the request head without reading its body and waits
-	// until the case is released or the request ends.
+	// bHold records the request head and waits until the case is released or
+	// the request ends.
 	bHold = "hold"
 	// bBig answers 200 with a body of ?size= bytes, written in 32 KiB
 	// pieces.
@@ -212,8 +212,12 @@ const (
 	bAltSvc = "alt-svc"
 	// bJSON answers with a JSON object that names the transport as origin.
 	bJSON = "json"
-	// bGraphQL answers as a GraphQL service (graphQLService).
+	// bGraphQL answers as a GraphQL service (graphQLService), and has a subscription
+	// where the test plays one (origin.subscription).
 	bGraphQL = "graphql"
+	// bFlakyGraphQL answers 503 to the first attempt of a case and then as
+	// bGraphQL.
+	bFlakyGraphQL = "flaky-graphql"
 	// bSession begins a WebSocket session, whose server the test plays, where
 	// it expects one (origin.expectSessions).
 	bSession = "session"
@@ -860,12 +864,16 @@ func (o *origin) handler(u upstream) http.Handler {
 			o.pieces(w, r, id, "application/json")
 			return
 		}
-		if behavior == bGraphQL {
-			graphQLService(w, r, body)
-			return
-		}
-		if o.library[behavior] != nil {
-			o.subgraph(w, r, id, behavior, body)
+		subgraph := o.library[behavior] != nil
+		if behavior == bGraphQL || behavior == bFlakyGraphQL && attempt > 1 || subgraph {
+			switch {
+			case s.subscribes():
+				o.subscription(w, r, id)
+			case subgraph:
+				o.subgraph(w, r, id, behavior, body)
+			default:
+				graphQLService(w, r, body)
+			}
 			return
 		}
 		// The handshake of a connection that sessions share has the path of none.
@@ -879,6 +887,27 @@ func (o *origin) handler(u upstream) http.Handler {
 
 // eventStreamType is the media type of an event stream.
 const eventStreamType = "text/event-stream"
+
+// subscribes reports whether a Node asked for a subscription with s: over a connection
+// of graphql-transport-ws, or for an event stream, with the document first in the body and
+// the word that says so first in that. A client may ask for the result of a query in an
+// event stream too.
+func (s seen) subscribes() bool {
+	return s.Header.Get("Sec-WebSocket-Protocol") == modernProtocol ||
+		s.Header.Get("Accept") == eventStreamType && bytes.HasPrefix(s.Body, []byte(`{"query":"subscription`))
+}
+
+// subscription answers the request of case id for a subscription, whose service the test
+// plays: on the connection of a session that it expects, or with an event stream.
+func (o *origin) subscription(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method == http.MethodPost {
+		o.pieces(w, r, id, eventStreamType)
+		return
+	}
+	if !o.session(w, r, id) {
+		http.Error(w, "nobody plays the service of this subscription", http.StatusNotImplemented)
+	}
+}
 
 // pieces answers with the content of media that the test sends case id, which
 // holds the request until a piece ends it or the request ends.
@@ -904,9 +933,11 @@ func (o *origin) pieces(w http.ResponseWriter, r *http.Request, id, media string
 }
 
 // hold records the request head, then waits for the case's release or the
-// request's end before answering 200.
+// request's end before answering 200. It passes over the body first: a server of
+// HTTP/1.1 hears only behind that when the request ends.
 func (o *origin) hold(w http.ResponseWriter, r *http.Request, id string, s seen) {
 	o.record(id, s)
+	_, _ = io.Copy(io.Discard, r.Body)
 	select {
 	case <-o.holdChan(id):
 		w.Header().Set("Content-Type", "text/plain")
@@ -985,7 +1016,7 @@ func (o *origin) respond(w http.ResponseWriter, r *http.Request, u upstream, beh
 		h.Set("Proxy-Connection", "keep-alive")
 		h.Set("X-Origin-Public", "public")
 		_, _ = io.WriteString(w, "ok")
-	case bFlakySession:
+	case bFlakySession, bFlakyGraphQL:
 		w.WriteHeader(http.StatusServiceUnavailable)
 	case bFlaky:
 		if attempt == 1 {

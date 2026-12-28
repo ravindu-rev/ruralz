@@ -454,23 +454,6 @@ func caseLineBreaks(t *testing.T, connect connecting) {
 	}
 }
 
-// waitMetric waits until the metric name with labels has the value want, and returns
-// what the Node measured then.
-func (g *multiplexer) waitMetric(ctx context.Context, t testing.TB, name string, labels promtext.Labels, want float64) promtext.Set {
-	t.Helper()
-	for {
-		m := g.metrics(ctx, t)
-		if m.Sum(name, labels) == want {
-			return m
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("%s%v = %v, want %v", name, labels, m.Sum(name, labels), want)
-		case <-time.After(topology.PollInterval):
-		}
-	}
-}
-
 // TestMultiplexerTimeout checks that the Route timeout bounds each session
 // (docs/architecture/09-traffic-management-and-resilience.md "Timeouts"), and not the
 // connection that they share. It also checks what the Node measures of both, which no
@@ -641,7 +624,7 @@ func caseClientGone(t *testing.T, g *multiplexer, p proto) {
 	l.Say(slow.open.Session, strings.Repeat("a", bigMessage))
 	fast.works()
 	g.stalled(ctx, t, 0)
-	end := g.waitEnd(ctx, t, l.Peer)
+	end := g.waitEnd(ctx, t, l.Peer, sessionWrites)
 	var e wspeer.Envelope
 	want := wspeer.Envelope{Type: wspeer.CloseEnvelope, Session: slow.open.Session, Code: 1013, Reason: "RZ-RT-035"}
 	if err := json.Unmarshal(end.Payload, &e); err != nil || !reflect.DeepEqual(e, want) {
@@ -701,7 +684,7 @@ func caseUpstreamGone(t *testing.T, g *multiplexer, p proto) {
 	lasting(l.Peer, one.client, two.client)
 	l.stall(one, two)
 	g.stalled(ctx, t, 0)
-	end := g.waitEnd(ctx, t, one.client)
+	end := g.waitEnd(ctx, t, one.client, sessionWrites)
 	if code, _ := wspeer.ReadClose(end.Payload); end.First != wspeer.Fin|wspeer.Close || code != 1011 {
 		t.Errorf("the client gets the frame %v, want a close frame with 1011", end)
 	}

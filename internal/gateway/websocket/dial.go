@@ -28,7 +28,8 @@ var errUpgrade = errors.New("websocket: the library refused the connection of a 
 //
 // res is what the leg returned: with a 101 the hop comes with it, whose
 // connection is res.Body, and without one c is nil, and res any other
-// response to answer the client with. err is that of a leg without a response.
+// response to answer the client with. err is that of a leg without a response,
+// or of one whose connection the library did not take, which has ended then.
 func (e *Engine) Dial(ctx context.Context, f snapshot.Forwarder, o *snapshot.Outbound, settings func(upstream string) Settings) (c *Conn, res *snapshot.UpstreamResponse, err error) {
 	if res, err = f.Forward(ctx, o); err != nil {
 		return nil, res, err
@@ -38,6 +39,7 @@ func (e *Engine) Dial(ctx context.Context, f snapshot.Forwarder, o *snapshot.Out
 		return nil, res, nil
 	}
 	if c, err = e.adopt(ctx, sw, settings(res.Upstream)); err != nil {
+		res.Leg.End(ctx)
 		return nil, nil, err
 	}
 	return c, res, nil

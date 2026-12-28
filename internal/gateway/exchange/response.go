@@ -50,7 +50,9 @@ type response struct {
 // response is the leg response Final.LegStatus reports; on a Route that
 // tees its response (BodyNeeds.ResponseTee) its header is also copied
 // before any onResponse Policy edits it, for the Response Cache store
-// (filter.Exchange.LegResponse).
+// (filter.Exchange.LegResponse). One that is only the beginning of something
+// (u.Live) is none for the Response Cache: it neither keeps it nor drops
+// anything because of it.
 func (x *Request) SetResponse(u *snapshot.UpstreamResponse) {
 	if u == nil {
 		return
@@ -71,16 +73,24 @@ func (x *Request) SetResponse(u *snapshot.UpstreamResponse) {
 	if h == nil {
 		h = x.nextHeader()
 	}
-	x.legStatus = u.Status
-	if x.route != nil && x.route.Body.ResponseTee {
-		x.legHdr = h.Clone()
-		if x.legHdr == nil {
-			x.legHdr = http.Header{}
-		}
+	if !u.Live {
+		x.keepLeg(u.Status, h)
 	}
 	x.resp = response{set: true, status: u.Status, header: h, stream: u.Body}
 	x.respV = expr.Response{Status: u.Status, Header: h}
 	x.vars.Response = &x.respV
+}
+
+// keepLeg keeps what the Response Cache store has to know of a leg response with
+// the status and the header h.
+func (x *Request) keepLeg(status int, h http.Header) {
+	x.legStatus = status
+	if x.route == nil || !x.route.Body.ResponseTee {
+		return
+	}
+	if x.legHdr = h.Clone(); x.legHdr == nil {
+		x.legHdr = http.Header{}
+	}
 }
 
 // SetGenerated makes r, a Filter's short-circuit or a Node-generated
@@ -196,6 +206,30 @@ func (x *Request) GateResponse(ctx context.Context) error {
 		return err
 	}
 	x.presentReply()
+	return nil
+}
+
+// GateResult makes b the body of the client response, whole: the one result of an
+// operation that a session carries, which its server has read itself
+// (snapshot.SessionOperation). onResponse Policies read and rewrite it as a body that
+// GateResponse has read. b over limits.maxResponseBodyBytes is filter.ErrTooLarge and a
+// refused reservation filter.ErrBudget; body.Code maps them with body.SideResponse. The
+// caller must not change b as long as x has it.
+func (x *Request) GateResult(ctx context.Context, b []byte) error {
+	x.clearResponse()
+	// An empty body reads nothing: it binds the response body to the budget b is
+	// reserved from.
+	if err := x.respBody.Prepare(ctx, nil, 0, false, x.limits.MaxResponseBodyBytes, x.pool.budget, x.stripe); err != nil {
+		return err
+	}
+	if err := body.CheckDeclared(int64(len(b)), x.limits.MaxResponseBodyBytes); err != nil {
+		return err
+	}
+	// Room behind it is not for this body.
+	if err := x.respBody.Replace(slices.Clip(b)); err != nil {
+		return err
+	}
+	x.resp.gated = true
 	return nil
 }
 

@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +22,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
@@ -30,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -59,13 +60,15 @@ type way struct {
 	// answer is the text of each body, and then what comes after it, nil for the end.
 	answer string
 	then   io.Reader
+	// hangs, unless it is nil, gets a value for each request, which is not answered then.
+	hangs chan struct{}
 
 	got   []taken
 	ended atomic.Int64
 }
 
 // Leg implements composition.Leg.
-func (w *way) Leg(_ context.Context, o *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
+func (w *way) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
 	rc, err := o.Body.Open()
 	if err != nil {
 		w.tb.Errorf("Open: %v", err)
@@ -76,6 +79,11 @@ func (w *way) Leg(_ context.Context, o *snapshot.Outbound, t upstream.Target) (*
 		w.tb.Errorf("reading the request: %v", err)
 	}
 	w.got = append(w.got, taken{*o, t, string(text)})
+	if w.hangs != nil {
+		w.hangs <- struct{}{}
+		<-ctx.Done()
+		return nil, context.Cause(ctx)
+	}
 	body := io.Reader(strings.NewReader(w.answer))
 	if w.then != nil {
 		body = io.MultiReader(body, w.then)
@@ -113,13 +121,15 @@ func (b broken) Read([]byte) (int, error) {
 // shop is a node with a supergraph of two subgraphs.
 type shop struct {
 	*node
+	clk    *clocktest.Fake
 	engine *Engine
 	graph  *planner.Graph
 	// on is the supergraph of the Route "graph".
 	on                *Supergraph
 	products, reviews *way
-	units             *admission.Units
-	log               *bytes.Buffer
+	// live, unless it is nil, stands in the place of reviews.
+	live  *line
+	units *admission.Units
 }
 
 // shopGraph returns the supergraph of a shop.
@@ -140,11 +150,11 @@ func shopGraph(tb testing.TB) *planner.Graph {
 func newShop(tb testing.TB) *shop {
 	tb.Helper()
 	s := &shop{
-		node: newNode(tb, 1<<20), graph: shopGraph(tb), units: admission.NewUnits(10), log: &bytes.Buffer{},
+		node: newNode(tb, 1<<20), clk: clocktest.New(epoch()), graph: shopGraph(tb), units: admission.NewUnits(10),
 		products: &way{tb: tb, answer: productAnswer}, reviews: &way{tb: tb, answer: reviewAnswer},
 	}
 	s.engine = NewEngine(tb.Context(), EngineConfig{
-		Budget: s.budget, Units: s.units, Logger: slog.New(slog.NewTextHandler(s.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Clock: s.clk, Budget: s.budget, Units: s.units, Logger: s.logger(),
 	})
 	s.on = s.route("graph")
 	return s
@@ -153,10 +163,15 @@ func newShop(tb testing.TB) *shop {
 // route returns the supergraph of another Route.
 func (s *shop) route(name string) *Supergraph {
 	s.tb.Helper()
+	legs := map[string]composition.Leg{"products": s.products, "reviews": s.reviews}
+	if s.live != nil {
+		legs["reviews"] = s.live
+	}
 	on, err := NewSupergraph(SupergraphConfig{
-		Route: name, Graph: s.graph, Engine: s.engine, Limits: snapshot.Limits{MaxRequestBodyBytes: s.limit, MaxResponseBodyBytes: 1 << 16},
+		Route: name, Graph: s.graph, Engine: s.engine, Sockets: websocket.NewEngine(s.clk),
+		Limits: snapshot.Limits{MaxRequestBodyBytes: s.limit, MaxResponseBodyBytes: 1 << 16, MaxChunkBytes: chunkBytes},
 		Upstream: func(subgraph string) (string, composition.Leg, bool) {
-			return subgraph + "-upstream", map[string]*way{"products": s.products, "reviews": s.reviews}[subgraph], true
+			return subgraph + "-upstream", legs[subgraph], true
 		},
 	})
 	if err != nil {
@@ -337,8 +352,8 @@ func TestUnreadAnswersEnd(t *testing.T) {
 	for i := range 2 {
 		of.fetches[i] = fetch{ran: true, answer: closer(func() { ended++ }), unit: func() { released++ }}
 	}
-	of.close()
-	of.close()
+	of.close(t.Context())
+	of.close(t.Context())
 	if ended != 2 || released != 2 {
 		t.Errorf("%d attempts ended and %d units came back, want 2 of each", ended, released)
 	}

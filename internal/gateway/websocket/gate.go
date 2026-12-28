@@ -6,7 +6,8 @@ package websocket
 import "sync"
 
 // gate counts the messages in hand of a session, those of both hops: a
-// message is in hand from its first byte until its reader asks for the next.
+// message is in hand from its first byte until its reader asks for the next, and
+// one of the Node's own from Session.Enter until Leave.
 // A session that has to go away shuts it, so what is in hand still gets where
 // it goes and nothing follows
 // (docs/architecture/03-data-plane.md "Why no in-flight request is dropped").

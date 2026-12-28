@@ -36,6 +36,26 @@ type Source interface {
 	End(e End) []byte
 }
 
+// Framer is what a Source implements whose messages stand between bytes of the
+// protocol that are no part of them, as the JSON of a GraphQL result does in an
+// event: the subscribers of the stream get the message alone, and may put nothing but
+// another one in its place.
+type Framer interface {
+	// Frame returns what stands before b and behind it, a message on its way to the
+	// client as the subscribers left it, which is not empty. It may change b in place
+	// where the protocol cannot carry it as it is, and its error ends the stream in
+	// the place of a message that the protocol cannot carry at all.
+	Frame(b []byte) (before, behind []byte, err error)
+	// Last returns the words that tell the client that the stream is complete, nil
+	// for none: behind the last message, and behind the one with which a Filter ended
+	// the stream on purpose (ErrEnd).
+	Last() []byte
+}
+
+// Resumer is what a Source implements whose client may connect again when its
+// stream ends early (End.Retry).
+type Resumer interface{ Resumable() }
+
 // End is why a stream ends early.
 type End struct {
 	// Code is the RZ code of what ended the stream.

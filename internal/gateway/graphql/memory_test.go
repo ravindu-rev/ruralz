@@ -13,10 +13,12 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -28,11 +30,11 @@ import (
 // one is reserved before it is there, and goes back once it is gone
 // (docs/architecture/07-multi-protocol.md "What a request becomes").
 
-// quiet is a snapshot.Forwarder that answers 200 and reads nothing.
+// quiet is a Sender that answers 200 and reads nothing.
 type quiet struct{}
 
-// Forward implements snapshot.Forwarder.
-func (quiet) Forward(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+// ForwardTo implements Sender.
+func (quiet) ForwardTo(context.Context, *snapshot.Outbound, upstream.Target) (*snapshot.UpstreamResponse, error) {
 	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 }
 
@@ -173,6 +175,10 @@ func (p *passing) pass(tb testing.TB, of *PassThrough, x *exchange.Request, look
 		look()
 	}
 	u, err := of.Forward(ctx, x.Outbound())
+	if code, ok := errcode.CodeOf(err); ok {
+		// The handler answers.
+		return &filter.Response{Code: code}
+	}
 	if err != nil {
 		tb.Fatalf("Forward: %v", err)
 	}

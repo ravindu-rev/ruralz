@@ -38,6 +38,15 @@ const (
 	// ai.semantic-cache do not run on it; cache does, so stale-if-error can
 	// replace it.
 	ResponseUpstreamError
+	// ResponseLive is the header section before the events of a GraphQL
+	// subscription, or that opens a session of operations
+	// (snapshot.UpstreamResponse.Live). cache and the Policies that read a
+	// response body whole do not run on it.
+	ResponseLive
+	// ResponseResult is the one result of a query or a mutation that a session
+	// carries. The Policies that read a response body whole run on it, as on that of
+	// an Upstream, and no others: these ran on the ResponseLive of the session.
+	ResponseResult
 )
 
 // Run is one request's Filter Chain execution over its client
@@ -252,10 +261,11 @@ func (r *Run) Response(ctx context.Context, kind ResponseKind) *filter.Response 
 			out, r.served = resp, true
 		}
 	}
-	gen := (kind != ResponseUpstream && !r.served) || r.generated
+	made := kind == ResponseGenerated || kind == ResponseUpstreamError
+	gen := made && !r.served || r.generated
 	upstreamErr := kind == ResponseUpstreamError && !r.generated && !r.served
 	for _, p := range list {
-		if gen && excluded(p.Type, upstreamErr) {
+		if gen && excluded(p.Type, upstreamErr) || !hasPart(p, kind) {
 			continue
 		}
 		run, whenErr := r.admit(ctx, p, phase.OnResponse)
@@ -319,17 +329,39 @@ func excluded(t v1alpha1.PolicyType, upstreamErr bool) bool {
 	}
 }
 
+// hasPart reports whether p has a part in a response of kind: with a session, the
+// Policies that read a response body whole run on the results of its operations and the
+// others on its own response. The Response Cache keeps none of either.
+func hasPart(p *snapshot.Policy, kind ResponseKind) bool {
+	switch kind {
+	case ResponseLive:
+		return !p.ReadsResponse && p.Type != v1alpha1.PolicyTypeCache
+	case ResponseResult:
+		return p.ReadsResponse
+	case ResponseUpstream, ResponseGenerated, ResponseUpstreamError:
+	}
+	return true
+}
+
 // Log runs onLog in request order, read-only (failures reach telemetry
 // only, no span), then calls Finish on every client Policy that ran and
 // implements filter.Finisher, in request order, whether or not it
 // subscribes to onLog. The handler calls it once, after the response
 // finished or the client went away; later calls do nothing.
 func (r *Run) Log(ctx context.Context) {
+	r.end(ctx, func(*snapshot.Policy) bool { return true })
+}
+
+// end is Log for the onLog Policies that logs picks.
+func (r *Run) end(ctx context.Context, logs func(p *snapshot.Policy) bool) {
 	if r.logged || r.chain == nil {
 		return
 	}
 	r.logged = true
 	for _, p := range r.chain.Client[phase.OnLog] {
+		if !logs(p) {
+			continue
+		}
 		run, whenErr := r.admit(ctx, p, phase.OnLog)
 		if !run {
 			continue

@@ -90,6 +90,9 @@ func (m *Manager) putOut(oh *outHeader) {
 //     body, so net/http can resend it on a fresh connection; and the
 //     client's forwardable trailer fields after the body (withTrailer).
 //
+// The request of an attempt that opens a connection for a subscription has none of
+// what speaks of the content of the POST that it stands for, or of its answer.
+//
 // The request of a call to a grpc Upstream is the one the wire carries, whatever
 // the client's was: a POST without a query, whose GetBody gives the message
 // behind its prefix, which is what a signer signs, and without trailer fields,
@@ -142,6 +145,13 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 	if _, ok := h[headerUserAgent]; !ok {
 		h[headerUserAgent] = oh.agent[:1:1]
 	}
+	if ls.dials() {
+		// These speak of the request that the connection takes the place of, and
+		// of an answer to it.
+		for _, f := range [...]string{"Content-Type", "Content-Length", "Accept", headerAcceptEncoding} {
+			delete(h, f)
+		}
+	}
 	target := &rec.url
 	*target = url.URL{Scheme: u.scheme, Host: n.authority, RawQuery: ls.query}
 	setPath(target, ls.path)
@@ -155,7 +165,8 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 		Body:          body,
 		ContentLength: cl,
 	}
-	gated := ls.body != nil && ls.body.Buffered() != nil
+	// A handshake has no content.
+	gated := ls.body != nil && ls.ws == nil && ls.body.Buffered() != nil
 	switch {
 	case u.grpc:
 		r.Method, target.RawQuery = http.MethodPost, ""

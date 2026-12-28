@@ -63,9 +63,10 @@ func federationHarness(t *testing.T) *harness {
 
 // TestServingFederation covers the Routes with a supergraph: one Federated reads the
 // requests of clients before the first onRequestBody Policy, for which their bodies are
-// gated, and runs them; a composition of one leg runs a fixed operation, and reads a
-// body only for a variable or a Policy that does. The Upstreams of the subgraphs are
-// among those that the Node serves, with their Policies.
+// gated, and runs them, those of a session too; a composition of one leg runs a fixed
+// operation, serves no session, and reads a body only for a variable or a Policy that
+// does. The Upstreams of the subgraphs are among those that the Node serves, with their
+// Policies.
 func TestServingFederation(t *testing.T) {
 	sdl := shop(t)
 	h := federationHarness(t)
@@ -81,8 +82,8 @@ func TestServingFederation(t *testing.T) {
 	s := c.Snapshot
 	rt := routeOf(t, s, "graph")
 	f, ok := rt.Forward.(*graphql.Federated)
-	if !ok || rt.Decoder != snapshot.Decoder(f) || rt.Upgrade != nil || rt.Calls != nil {
-		t.Errorf("Route graph is served by Forward %T, Decoder %T, Upgrade %v, Calls %v; want one Federated", rt.Forward, rt.Decoder, rt.Upgrade, rt.Calls)
+	if !ok || rt.Decoder != snapshot.Decoder(f) || rt.Upgrade == nil || rt.Calls != nil {
+		t.Errorf("Route graph is served by Forward %T, Decoder %T, Upgrade %v, Calls %v; want one Federated and its sessions", rt.Forward, rt.Decoder, rt.Upgrade, rt.Calls)
 	}
 	if !snapshot.Composes(rt.Forward) {
 		t.Error("the answers of Route graph are none of a composition")
@@ -95,8 +96,8 @@ func TestServingFederation(t *testing.T) {
 	}
 	for name, want := range map[string]snapshot.BodyNeeds{"path": {}, "body": {RequestGate: true, StrictJSON: true}} {
 		rt := routeOf(t, s, name)
-		if _, ok := rt.Forward.(*composition.Composition); !ok || rt.Decoder != nil || rt.Protocol != v1alpha1.UpstreamProtocolGraphQL {
-			t.Errorf("Route %s of the protocol %s is served by Forward %T, Decoder %T; want a composition", name, rt.Protocol, rt.Forward, rt.Decoder)
+		if _, ok := rt.Forward.(*composition.Composition); !ok || rt.Decoder != nil || rt.Upgrade != nil || rt.Protocol != v1alpha1.UpstreamProtocolGraphQL {
+			t.Errorf("Route %s of the protocol %s is served by Forward %T, Decoder %T, Upgrade %v; want a composition", name, rt.Protocol, rt.Forward, rt.Decoder, rt.Upgrade)
 		}
 		if rt.Body != want {
 			t.Errorf("Route %s: Body = %+v, want %+v", name, rt.Body, want)

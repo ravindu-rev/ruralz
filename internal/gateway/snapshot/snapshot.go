@@ -533,6 +533,12 @@ type Policy struct {
 	Filter            filter.Filter
 	// Consumptive is Filter as filter.Consumptive, or nil.
 	Consumptive filter.Consumptive
+	// ReadsResponse is set for a Policy that reads a response body whole
+	// (BodyNeeds.ResponseGate, BodyNeeds.DocumentGate). It has no part in a
+	// response that is no one body (UpstreamResponse.Live): on a session it runs
+	// for each operation (SessionOperation.Result), and a subscription it cannot
+	// decide on (LegHooks.BeginSubscription, LegRun.Bodiless).
+	ReadsResponse bool
 	// SpanName is "ruralz.filter.<name>".
 	SpanName string
 	Metrics  *emit.PolicyMetrics
@@ -802,6 +808,21 @@ type LegHooks interface {
 	// other response as it is. The legs of a request may call it at once,
 	// each with its own u.
 	Whole(ctx context.Context, u *UpstreamResponse)
+	// Events opens the stream on which the messages of leg pass its onChunk
+	// Policies and nobody else's, for a Forwarder that makes of each message what
+	// the client gets, as of the events of a GraphQL subscription: the client
+	// chain's Policies then see that. codec is what the messages mean to them. It
+	// is nil for a leg that no Policy waits for. The caller closes the stream before
+	// it ends leg. The error of one that finds no room in the buffer budget has
+	// RZ-RT-004.
+	Events(leg *LegStream, codec stream.Codec) (*stream.Stream, error)
+	// BeginSubscription settles the onResponse Policies that read a response body
+	// whole for a request that opens a GraphQL subscription, whose events are no body
+	// (docs/architecture/07-multi-protocol.md "Subscriptions"): each that would run
+	// cannot decide. It returns the response of a closed one, which refuses the
+	// request, and nil to go on without that Phase of theirs. A Forwarder calls it
+	// once, before the first leg of the request.
+	BeginSubscription(ctx context.Context) *filter.Response
 }
 
 // LegRun is one leg's hooks; its methods are called from the leg's
@@ -809,6 +830,11 @@ type LegHooks interface {
 // attempt or, when Keep says so, after its response's stream; it runs Finish
 // for the leg's Filters and releases the leg view.
 type LegRun interface {
+	// Bodiless is LegHooks.BeginSubscription for the onUpstreamResponseBody Policies of
+	// a leg that opens a subscription: the Upstream layer calls it once, before the
+	// first attempt, which leg is. A non-nil response ends the leg, of which nothing was
+	// sent. That Phase does not run on such a leg, and the others do.
+	Bodiless(ctx context.Context, leg *filter.Leg) *filter.Response
 	// OnUpstreamRequest runs per attempt; a non-nil response ends the leg
 	// without retry.
 	OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.Response
@@ -997,10 +1023,12 @@ type UpstreamResponse struct {
 	// last step of a composition too: what the Response Cache keeps of it comes from a
 	// run of the whole and from none of its Upstreams alone.
 	Composed bool
-	// Live says that the header section is the Node's own: that of a session whose
-	// handshake the Node answers itself, so that nobody behind it has judged which page
-	// asks for the session (docs/architecture/07-multi-protocol.md "Pages of other
-	// origins").
+	// Live says that the header section is all there is of the response as a
+	// response, and that it is the Node's own: what follows it are the events of a
+	// GraphQL subscription, or the messages of a session whose handshake the Node
+	// answers itself. The Response Cache and the Policies that read a response body
+	// whole have no part in it (docs/architecture/07-multi-protocol.md
+	// "Subscriptions").
 	Live bool
 }
 

@@ -148,12 +148,30 @@
 // or streams its messages says so with LongLived: from there on it is a
 // long-lived operation, and is told to go away, as an event stream is
 // ("Streams"), with a write deadline of its own; Stream passes its messages
-// through the onChunk Policies, and Operation counts what the session carries
-// beside itself. The request then ends as any other:
+// through the onChunk Policies. A Server that answers a handshake itself may
+// have the response Phases run on its 101 before there is a leg, to know which
+// pages may read it (docs/architecture/07-multi-protocol.md "Pages of other
+// origins"). They do not run again on what that Server then answers with, which
+// has the header fields that they left, but they do on the response of an
+// Upstream. The request then ends as any other:
 // onLog, the access record and /tap, with the status its framing ended with
 // where the Server gave one, and the metrics by the committed status. A
 // Server that returns without an answer is a fault, 500 RZ-RT-025, unless
 // the client went away, when the request aborts.
+//
+// Operation begins an operation that a session carries, such as a GraphQL
+// operation (docs/architecture/07-multi-protocol.md "Subscriptions"), which is
+// admitted like a request: a POST with the body its Server read, from the client
+// that the session's onRequestHeaders authenticated and to the path it left. It has
+// an in-flight unit, an exchange, a run of the Route's chain and a stream of its
+// own. The ratelimit and quota Policies of onRequestHeaders run for it, but no
+// other Policy of that Phase, then onRequestBody, its legs and, for each of its
+// messages, onChunk. The one result of a query or a mutation passes the onResponse
+// Policies that read a response body before that (Result), while the others ran on
+// the 101 of the session. It has the Route's timeout for a request, unless LongLived
+// makes it one that lasts with its session. At its end a quota settles what it
+// reserved; onLog runs for the session alone, whose access record tells what the
+// Policies of all its operations did and which leg answered last.
 //
 // # Internal requests
 //
@@ -244,10 +262,18 @@
 //     onChunk Policies run behind onResponse, so they see the events of a
 //     gated, a replaced and a stored body as those go out (replayStream). A
 //     gate that the Route deadline ended is 504 RZ-RT-034.
+//   - A response that is only the beginning of something, of the events of a
+//     GraphQL subscription or of a session of operations
+//     (snapshot.UpstreamResponse.Live), is never gated, and neither the Response
+//     Cache nor a Policy that reads a body whole runs on it.
+//   - A Source whose messages stand between words of their protocol frames each
+//     behind the Policies, which see the message alone, and has the last word where
+//     the stream is complete (stream.Framer).
 //
 // An open stream ends early in the words of its protocol: with a retry hint
 // and no code when it has to go away, because its snapshot becomes closing or
-// its Node drains (Deps.Streams), and with an error event that holds the
+// its Node drains (Deps.Streams) and its client can take it up again
+// (stream.Resumer), and with an error event that holds the
 // problem document of the code when its Upstream or a closed Policy failed or
 // a message is over limits.maxChunkBytes. Where the words do not fit, inside
 // an event or in a content coding, and at the hard end of the ending protocol,

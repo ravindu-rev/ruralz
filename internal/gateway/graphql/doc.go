@@ -61,6 +61,72 @@
 // values give their memory back once the result is made, which has its own until the
 // body of the response is closed.
 //
+// # Subscriptions
+//
+// A subscription is an operation with a result for each event of a service. Its leg opens a
+// connection or an event stream for it alone, whichever of the two its client has, and
+// nothing that one client sent or got is ever used for another one. The parts are the same
+// on both kinds of Route:
+//
+//   - A feed is the subscription at its service, run by one goroutine: it has the leg opened
+//     with a request that the Node words itself (upstream.Target.Subscription), reads one
+//     event at a time and hands it on, past the onChunk Policies of the leg.
+//   - A socket is the connection of a feed to a service with WebSockets, whose client of
+//     graphql-transport-ws the Node is. Its session runs on goroutines of its own, so the
+//     client learns how the subscription ended while the service has a goodbye to take still.
+//     An event stream is read where it comes (overEvents).
+//   - A taker is who the results are for: the response to a request (live), or an operation of
+//     a session (operation).
+//
+// On a supergraph the planner stands between the feed and the taker. It makes one result of
+// each event, with requests to other subgraphs that are over with that.
+//
+// No event is read ahead: the feed reads the next one once the taker is through with the one
+// before, so a slow client holds back its own service and nobody else. Whatever the Node
+// has of an event is reserved in the stream of its client, or in that of the leg's Policies.
+// Who holds a part of that waits for no more of it (memory), since others may wait for the
+// part, and a subscription without room for a result ends with RZ-RT-004. A message of a
+// service that the Node has read is in hand (holder), and a response or a session that has
+// to go away waits a while for what comes of it.
+//
+// A live is the taker, the stream.Source and the Body of a response at once, for a client
+// that accepts Server-Sent Events. The subscription runs on a goroutine beside that of the
+// request, and the two take turns: a result stays where it is until the request asks for the
+// next one. The response begins once a service has the subscription. Until then an error is
+// that of any request, and the answer of a service that opens none goes to the client as
+// such.
+//
+// # Sessions
+//
+// A sessions is the snapshot.Server of a Route on which clients send operations over
+// WebSocket, in graphql-transport-ws or in graphql-ws, the older one (dialect). The Node
+// answers the handshake itself. Each session has two Tasks on the loop of package
+// websocket: listen reads what the client says and begins the operations, and reap has all
+// of them end with the session. What it takes to read a message waits for its memory
+// (patient), as the message itself does, and the client waits with it.
+//
+// Each operation runs on a goroutine and on an exchange of its own (snapshot.Call.Operation)
+// and is admitted like a request: by the bounds of the session, by those of the Node, by
+// ratelimit and quota, by the checks of Decode and by the onRequestBody Policies. What
+// refuses one is an error for its id, and leaves the others alone. A fault in one ends the
+// session, and is raised again on the goroutine of the client's request.
+//
+// An operation counts among those that its client may have at once until its last message is
+// on the way, since the client can begin another one as soon as it has that. What is over
+// still holds its unit and its memory until that message is out and its service has had its
+// goodbye. session.held bounds how many operations do, and while it is full the session
+// reads nothing of its client.
+//
+// # Policies that read a response body
+//
+// The result of a query or of a mutation on a session is one message, with the bounds of an
+// event, and to the Policies the body of a response all the same: those of an Upstream read
+// the answer of their service, and the onResponse Policies that read a body run on the
+// result before onChunk (operation.reviewed). What they leave has to be a result still. The
+// events of a subscription are no such body, so a Policy that reads one cannot decide on
+// them: bodiless and upstream.Target refuse the subscription under failureMode closed before
+// a service is asked for anything, and it runs without the Policy under open.
+//
 // # The Response Cache
 //
 // Where clients send operations, the Response Cache is for a GET that names its document
@@ -102,6 +168,13 @@
 // The end of the request's time and a Node without memory are no answers of GraphQL. They
 // give the problem document of any other Route: 504 RZ-UP-003 or RZ-RT-007, and 503
 // RZ-RT-004.
+//
+// On a session every one of them is the error that ends its operation (feeds.refusal), in the
+// words of the refusal or, for a code that has none for a client, by its title. A subscription
+// over Server-Sent Events has them so until its response begins, and the problem document as
+// the error event of any other stream from then on. The errors with which a service ends a
+// subscription are its own, and the last result of the client. What is behind a code stands in
+// the log of the Node at debug (feeds.failed), without a word of the service.
 //
 // The client of a fixed operation gets problem documents alone: 502 RZ-RT-015 for a
 // variable without a value and for an answer without one, 502 RZ-UP-011 for a status

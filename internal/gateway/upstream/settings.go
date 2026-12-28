@@ -81,6 +81,11 @@ type settings struct {
 	// ws is how attempts open the connection of a websocket Upstream; nil for
 	// one of another protocol.
 	ws *webSocket
+	// sockets is how attempts open the connection of a subscription at a graphql
+	// Upstream (socketsOf), and socketKey the poolKey of their pools, which are
+	// others than those of its requests: only HTTP/1.1 switches protocols.
+	sockets   *webSocket
+	socketKey string
 	// tls is the client TLS setting; nil for a cleartext Upstream.
 	tls *tlsconf.ClientSpec
 	// conn holds the connection bounds of the Upstream's pools.
@@ -186,6 +191,9 @@ func parseSettings(c *Config) (settings, error) {
 		st.conn.handshake = bound(t.HandshakeTimeout, resilience.DefaultHandshakeTimeout)
 	}
 	st.poolKey = poolKey(sp.Protocol, st.version, st.ws, st.tls, st.conn)
+	if st.sockets = socketsOf(sp); st.sockets != nil {
+		st.socketKey = poolKey(v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamHTTPVersionAuto, st.sockets, st.tls, st.conn)
+	}
 	return st, nil
 }
 

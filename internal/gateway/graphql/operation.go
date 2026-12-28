@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -88,10 +89,12 @@ type reader struct {
 	// on is the supergraph of the Route, whose schema the operations are checked
 	// by; nil where they go to an Upstream that has one.
 	on *Supergraph
+	// feeds has what the subscriptions take, and the log of all operations.
+	feeds feeds
 }
 
 // newReader returns the reader of a Route with these validation.graphql Policies.
-func newReader(of []*snapshot.Policy, store gql.Store, on *Supergraph) (reader, error) {
+func newReader(of []*snapshot.Policy, store gql.Store, on *Supergraph, f feeds) (reader, error) {
 	policies, err := policiesOf(of)
 	if err != nil {
 		return reader{}, err
@@ -105,7 +108,7 @@ func newReader(of []*snapshot.Policy, store gql.Store, on *Supergraph) (reader, 
 			known = append(known, t)
 		}
 	}
-	return reader{policies: policies, documents: known, store: store, on: on}, nil
+	return reader{policies: policies, documents: known, store: store, on: on, feeds: f}, nil
 }
 
 // request is what the Node holds of one request with an operation. Filters get it
@@ -120,6 +123,8 @@ type request struct {
 	// get is set for a GET, whose normalized request the Policies read as a body
 	// all the same.
 	get bool
+	// live is set for a subscription, whose client takes a result for each event.
+	live bool
 	// saved is set for a request that the Response Cache has kept, which has gone
 	// through all that a client's goes through, and has no body.
 	saved bool
@@ -132,33 +137,55 @@ type request struct {
 	contentType, written []string
 }
 
-var _ gql.Checker = (*request)(nil)
+var (
+	_ gql.Checker       = (*request)(nil)
+	_ snapshot.Streamed = (*request)(nil)
+)
 
 // Check implements gql.Checker.
 func (r *request) Check(rules gql.Rules) error { return r.admission.Check(rules) }
 
+// Streamed implements snapshot.Streamed: a subscription is a long-lived operation from
+// before the onRequestBody Policies on.
+func (r *request) Streamed() bool { return r.live }
+
+// fits refuses the operation o, which a Policy or the client has put into the request,
+// where the client does not take what it has for a result: a subscription where that is
+// one, and anything else where that is an event stream or an operation of a session that
+// was a subscription.
+func (r *request) fits(o *gql.Operation) error {
+	if !r.live {
+		return o.CheckSingle()
+	}
+	if o.Type() != syntax.Subscription {
+		return &gql.Error{Code: gql.CodeRefused, Message: "the operation is no subscription any more"}
+	}
+	return nil
+}
+
 // Decode implements snapshot.Decoder: it reads the operation of the request and
 // puts the normalized request in the place of its body, for a GET too, which is
 // what the onRequestBody Policies read. A request without one operation that runs
-// here is refused in the words of GraphQL. That is a subscription as well, whose
-// results a response cannot hold.
+// here is refused in the words of GraphQL. That is a subscription as well, unless the
+// client accepts an event stream: any other response cannot hold its results. A request
+// that the Node makes itself gets one result alone.
 //
 // The rules of the Policies are for those to check, in their place among the
 // others. Only a Route without any has the defaults checked here, and a request
 // whose document nobody knows is answered here, since there is nothing to check.
 func (p *reader) Decode(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
-	r, err := p.read(ctx, x)
+	accept := x.Message().Header()["Accept"]
+	r, err := p.decode(ctx, x, gql.AcceptsEvents(accept) && !x.Received().Internal)
 	if err != nil {
-		if p.on != nil {
-			p.on.refused(ctx, err)
-		}
-		return nil, Refusal(x.Message().Header()["Accept"], err)
+		p.feeds.refused(ctx, err)
+		return nil, Refusal(accept, err)
 	}
 	return r, nil
 }
 
-// read is Decode with the error that refuses the request.
-func (p *reader) read(ctx context.Context, x filter.Exchange) (_ *request, err error) {
+// decode is Decode with the error that refuses the request, of which the log has nothing.
+// events says that the client takes the results of a subscription.
+func (p *reader) decode(ctx context.Context, x filter.Exchange, events bool) (_ *request, err error) {
 	m := x.Message()
 	h := m.Header()
 	b, err := m.Body(ctx)
@@ -178,6 +205,7 @@ func (p *reader) read(ctx context.Context, x filter.Exchange) (_ *request, err e
 			r.free()
 		}
 	}()
+	r.live = events && r.admission.Operation().Type() == syntax.Subscription
 	if err := p.begin(r, x); err != nil {
 		return nil, err
 	}
@@ -207,12 +235,12 @@ func (p *reader) read(ctx context.Context, x filter.Exchange) (_ *request, err e
 	return r, nil
 }
 
-// begin readies the operation of r, a request of x, for the checks. It is a query or
-// a mutation, and on a Route with a supergraph it is read by the schema of that now,
-// while the body with its variables is there.
+// begin readies the operation of r, a request of x, for the checks. It is one whose
+// results the client can take, and on a Route with a supergraph it is read by the schema
+// of that now, while the body with its variables is there.
 func (p *reader) begin(r *request, x filter.Exchange) error {
 	o := r.admission.Operation()
-	if err := o.CheckSingle(); err != nil {
+	if err := r.fits(o); err != nil {
 		return err
 	}
 	if p.on == nil {
@@ -334,7 +362,7 @@ func (r *request) reread(b []byte, x filter.Exchange) (*gql.Operation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := o.CheckSingle(); err != nil {
+	if err := r.fits(o); err != nil {
 		o.Free()
 		return nil, err
 	}

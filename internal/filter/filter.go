@@ -495,8 +495,10 @@ type Final struct {
 	// a plain upstreams leg's response or a merged composition response,
 	// as the Forwarder returned it, before any onResponse Policy changed
 	// it, also when the client went away before commit; 0 when no leg
-	// delivered one (a short-circuit, or a Node-generated failure of the
-	// leg). The Response Cache invalidates on a 2xx or 3xx here.
+	// delivered one (a short-circuit, a Node-generated failure of the leg, or
+	// the events of a GraphQL subscription), and for an operation of a session,
+	// in which the Response Cache has no part. That invalidates on a 2xx or 3xx
+	// here.
 	LegStatus int
 	// Code is the final RZ code, if any.
 	Code string

@@ -171,6 +171,12 @@ type Result struct {
 	Partial bool
 }
 
+// The messages for an answer to an operation that is no GraphQL result.
+const (
+	messageResultStrict = "the answer to the operation is not strict JSON"
+	messageNoResult     = "the answer to the operation is no GraphQL result: it has neither data nor errors"
+)
+
 // ReadResult reads the GraphQL result body and returns the value at target
 // in its data, or all of data for a nil target. Its error is an *Error of
 // CodeResult for a body that is no GraphQL result, and for one that holds
@@ -194,10 +200,10 @@ func ReadResult(body []byte, target jsonval.DotPath, m Memory) (Result, error) {
 		if !errors.As(err, &broken) {
 			return Result{}, err
 		}
-		return Result{}, &Error{Code: CodeResult, Message: "the answer to the operation is not strict JSON", Cause: err}
+		return Result{}, &Error{Code: CodeResult, Message: messageResultStrict, Cause: err}
 	}
 	if !data && !failed {
-		return Result{}, &Error{Code: CodeResult, Message: "the answer to the operation is no GraphQL result: it has neither data nor errors"}
+		return Result{}, &Error{Code: CodeResult, Message: messageNoResult}
 	}
 	r := Result{Value: p.value, Partial: failed}
 	if p.listed {

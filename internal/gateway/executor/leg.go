@@ -65,6 +65,13 @@ type legRun struct {
 
 var _ snapshot.LegRun = (*legRun)(nil)
 
+// Bodiless implements snapshot.LegRun.
+func (l *legRun) Bodiless(ctx context.Context, leg *filter.Leg) *filter.Response {
+	const ph = phase.OnUpstreamResponseBody
+	l.rs.SetLeg(leg)
+	return l.bodiless(ctx, l.chain.Phases[ph], ph)
+}
+
 // OnUpstreamRequest runs onUpstreamRequest for one attempt, from the client's
 // input each time: a request that was never sent leaves its number to the next
 // one, and nothing of what the Policies made of it. A non-nil response ends the
@@ -267,6 +274,9 @@ func requestOrder(a, b *snapshot.Policy) int {
 
 // noLeg is the LegRun of an Upstream without leg Policies.
 type noLeg struct{}
+
+// Bodiless does nothing: no Policy reads a body.
+func (noLeg) Bodiless(context.Context, *filter.Leg) *filter.Response { return nil }
 
 // OnUpstreamRequest does nothing.
 func (noLeg) OnUpstreamRequest(context.Context, *filter.Leg) *filter.Response { return nil }

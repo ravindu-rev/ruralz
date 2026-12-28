@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -342,6 +341,9 @@ func (c *call) GoingAway() <-chan string { return c.st.going }
 // Stream implements snapshot.Call.
 func (c *call) Stream(o snapshot.StreamConfig) (*stream.Stream, error) {
 	st := c.st
+	if o.Bare {
+		return st.x.OpenStream(nil, o.Codec)
+	}
 	if o.Early {
 		chain := st.run.EarlyChunks()
 		if chain == nil && !o.Always {
@@ -358,24 +360,6 @@ func (c *call) Stream(o snapshot.StreamConfig) (*stream.Stream, error) {
 		return nil, nil
 	}
 	return st.x.OpenStream(st.run.Chunks(o.Leg, nil), o.Codec)
-}
-
-// Operation implements snapshot.Call.
-func (c *call) Operation(longLived bool) (done func(), err error) {
-	units, limits := c.st.h.units, &c.st.snap.Gateway.Limits
-	if err := units.Acquire(1); err != nil {
-		return nil, err
-	}
-	if longLived && !units.EnterLongLived(limits.MaxLongLivedPercent) {
-		units.Release(1)
-		return nil, admission.ErrFull
-	}
-	return sync.OnceFunc(func() {
-		if longLived {
-			units.LeaveLongLived()
-		}
-		units.Release(1)
-	}), nil
 }
 
 // Messages implements snapshot.Call.

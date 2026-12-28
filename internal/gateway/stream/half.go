@@ -288,10 +288,10 @@ func (h *Half) Grab(n int64) bool {
 	return true
 }
 
-// Free gives back n of the bytes that Work and Grab reserved, once the reader let go
-// of them.
+// Free gives back n of the bytes that Work and Grab reserved, once nothing of what they
+// were for is in use. After Done there are none, and it does nothing.
 func (h *Half) Free(n int64) {
-	h.work -= n
+	h.work = max(h.work-n, 0)
 	h.giveBack(h.size())
 }
 

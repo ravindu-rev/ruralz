@@ -11,7 +11,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
-	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
 )
@@ -108,7 +107,7 @@ var (
 // NewFederated returns the Federated of a Route. Its error is a Policy whose Filter
 // is none of validation.graphql's, a fault of the caller.
 func NewFederated(c FederatedConfig) (*Federated, error) {
-	r, err := newReader(c.Policies, c.Store, c.On)
+	r, err := newReader(c.Policies, c.Store, c.On, c.On.feeds)
 	if err != nil {
 		return nil, err
 	}
@@ -133,42 +132,35 @@ func (f *Federated) Recheck(_ context.Context, x filter.Exchange) (any, error) {
 // no result, is answered in the words of GraphQL.
 func (f *Federated) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	u, err := f.run(ctx, o)
-	if err == nil {
-		return u, nil
+	if err != nil {
+		if u, err = inWords(o, err); err != nil {
+			return nil, err
+		}
 	}
-	if e := (*gql.Error)(nil); !errors.As(err, &e) {
-		return nil, coded(err)
-	}
-	f.on.refused(ctx, err)
-	refused := Refusal(o.X.Header()["Accept"], err)
-	u = &snapshot.UpstreamResponse{Status: refused.Status, Generated: refused, Composed: true}
-	if le := (*upstream.LegError)(nil); errors.As(err, &le) {
-		u.Upstream, u.Endpoint, u.Attempts = le.Upstream, le.Endpoint, le.Attempts
-	}
+	u.Composed = true
 	return u, nil
 }
 
-// run runs the operation of the request of o, and returns the response with its
-// result, or why there is none.
+// run runs the operation of the request of o, and returns the response with its result or
+// its events, or why there is none.
 func (f *Federated) run(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
-	r, err := decoded(o)
+	if r, err := decoded(o); err == nil && r.live {
+		return f.feeds.respond(ctx, func(ctx context.Context, t taker) { f.subscribe(ctx, o, t) })
+	}
+	u, err := f.resolve(ctx, o)
+	f.feeds.refused(ctx, err)
+	return u, err
+}
+
+// resolve is run for a query or a mutation.
+func (f *Federated) resolve(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	graph, call, err := f.ready(ctx, o)
 	if err != nil {
 		return nil, err
 	}
-	if r.graph == nil {
-		return nil, errNotDecoded
-	}
 	// Nothing of the operation is in use once the result is there, and a client may
 	// take that slowly.
-	defer r.graph.free()
-	call, err := f.settle(ctx, o, r)
-	switch {
-	case err == nil:
-	case ctx.Err() != nil:
-		return nil, expired(false)
-	default:
-		return nil, err
-	}
+	defer graph.free()
 	u, err := f.on.resolve(ctx, o, call)
 	if err != nil {
 		return nil, err
@@ -176,6 +168,40 @@ func (f *Federated) run(ctx context.Context, o *snapshot.Outbound) (*snapshot.Up
 	u.Header["Content-Type"] = []string{gql.ResultMediaType(o.X.Header()["Accept"])}
 	u.Header["Vary"] = varyOn(u.Header["Vary"], "Accept")
 	return u, nil
+}
+
+// answer runs the query or the mutation that the request of o has on a session, on the
+// supergraph of the Route for t.
+func (f *Federated) answer(ctx context.Context, o *snapshot.Outbound, t *operation) {
+	graph, call, err := f.ready(ctx, o)
+	if err != nil {
+		t.over(ctx, err)
+		return
+	}
+	defer graph.free()
+	f.on.answer(ctx, o, call, t)
+}
+
+// ready ends the checks of the request of o and returns the call that it runs, with what
+// its operation is on the supergraph, which the caller frees once the call is over. Its
+// error says that the time of the request is over, whatever that has ended.
+func (f *Federated) ready(ctx context.Context, o *snapshot.Outbound) (*checked, *planner.Call, error) {
+	r, err := decoded(o)
+	if err != nil {
+		return nil, nil, err
+	}
+	if r.graph == nil {
+		return nil, nil, errNotDecoded
+	}
+	call, err := f.settle(ctx, o, r)
+	if err == nil {
+		return r.graph, call, nil
+	}
+	r.graph.free()
+	if ctx.Err() != nil {
+		err = expired(false)
+	}
+	return nil, nil, err
 }
 
 // settle ends the checks of the request r of o and returns what it runs: the
@@ -211,7 +237,7 @@ func (f *Federated) settle(ctx context.Context, o *snapshot.Outbound, r *request
 	if err != nil {
 		return nil, err
 	}
-	if r.get {
+	if r.get && !r.live {
 		if err := r.toQuery(ctx, x, of, beside); err != nil {
 			return nil, err
 		}

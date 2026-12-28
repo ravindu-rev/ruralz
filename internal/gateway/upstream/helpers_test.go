@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -277,12 +278,14 @@ type hooks struct {
 	// under records each Phase call as "<phase> <leg attempt> under <span
 	// attempt>", the attempt of the span its context carries.
 	under []string
-	// onRequest, onHeaders and onBody script the Phases, and onSign the
-	// transport-time signing hook; nil continues.
-	onRequest func(leg *filter.Leg) *filter.Response
-	onSign    func(leg *filter.Leg) *filter.Response
-	onHeaders func(leg *filter.Leg) (bool, *filter.Response)
-	onBody    func(leg *filter.Leg) *filter.Response
+	// onRequest, onHeaders and onBody script the Phases, onSign the
+	// transport-time signing hook, and onBodiless what a Policy that reads a
+	// body makes of a subscription; nil continues.
+	onRequest  func(leg *filter.Leg) *filter.Response
+	onSign     func(leg *filter.Leg) *filter.Response
+	onHeaders  func(leg *filter.Leg) (bool, *filter.Response)
+	onBody     func(leg *filter.Leg) *filter.Response
+	onBodiless func(leg *filter.Leg) *filter.Response
 	// keep makes the leg one with an onChunk Policy.
 	keep bool
 }
@@ -319,10 +322,25 @@ func (h *hooks) BeginLeg(_ context.Context, upstream, step string) snapshot.LegR
 // Whole is for the callers of a leg, which are none of these tests.
 func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
 
+// Events is for them too.
+func (*hooks) Events(*snapshot.LegStream, stream.Codec) (*stream.Stream, error) { return nil, nil }
+
+// BeginSubscription is for them too.
+func (*hooks) BeginSubscription(context.Context) *filter.Response { return nil }
+
 // legRun is the LegRun of hooks.
 type legRun struct {
 	h     *hooks
 	ended bool
+}
+
+func (r *legRun) Bodiless(ctx context.Context, leg *filter.Leg) *filter.Response {
+	r.h.record("bodiless %d %s", leg.Attempt, leg.Endpoint)
+	r.h.recordUnder(ctx, "bodiless", leg.Attempt)
+	if r.h.onBodiless != nil {
+		return r.h.onBodiless(leg)
+	}
+	return nil
 }
 
 func (r *legRun) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.Response {

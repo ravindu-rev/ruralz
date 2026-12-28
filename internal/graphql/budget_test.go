@@ -150,34 +150,45 @@ func TestBudgetFree(t *testing.T) {
 }
 
 // TestBudgetReserves checks that a budget asks for memory before it is used,
-// in steps, and never for more than the budget has.
+// in steps that grow with what it holds, and never for more than the budget has.
 func TestBudgetReserves(t *testing.T) {
 	t.Parallel()
 	m := &bank{}
-	b := NewBudget(3*budgetStep+10, m)
+	const kib = 1 << 10
+	b := NewBudget(96*kib+10, m)
+	// What it asks for, one after the other, and how much of that each Take needs.
+	want := []int64{4 * kib, 4 * kib, 8 * kib, 16 * kib, 32 * kib, 32 * kib, 10}
 	for _, tt := range []struct {
-		take int64
-		want []int64
+		take  int64
+		asked int
 	}{
-		{0, nil},
-		{1, []int64{budgetStep}},
-		{budgetStep - 1, []int64{budgetStep}},
-		{1, []int64{budgetStep, budgetStep}},
-		{budgetStep + 1, []int64{budgetStep, budgetStep, budgetStep}},
-		{budgetStep - 2, []int64{budgetStep, budgetStep, budgetStep}},
-		{1, []int64{budgetStep, budgetStep, budgetStep, 10}},
-		{9, []int64{budgetStep, budgetStep, budgetStep, 10}},
+		{0, 0},
+		{1, 1},
+		{4*kib - 1, 1},
+		{1, 2},
+		{4 * kib, 3},
+		{8 * kib, 4},
+		{16 * kib, 5},
+		{32 * kib, 6},
+		{32*kib - 1, 6},
+		{1, 7},
+		{9, 7},
 	} {
 		if err := b.Take(tt.take); err != nil {
 			t.Fatalf("Take(%d) = %v", tt.take, err)
 		}
-		if !slices.Equal(m.asked, tt.want) {
-			t.Fatalf("after Take(%d) with %d used it asked for %v, want %v", tt.take, b.Used(), m.asked, tt.want)
+		if !slices.Equal(m.asked, want[:tt.asked]) {
+			t.Fatalf("after Take(%d) with %d used it asked for %v, want %v", tt.take, b.Used(), m.asked, want[:tt.asked])
 		}
 	}
 	wantRefusal(t, b.Take(1), CodeTooLarge, "more memory")
-	if len(m.asked) != 4 {
+	if len(m.asked) != len(want) {
 		t.Errorf("a refused Take asked for memory: %v", m.asked)
+	}
+	// The next result begins as the first did.
+	b.Free()
+	if err := b.Take(1); err != nil || m.held != firstStep {
+		t.Errorf("after Free the memory holds %d bytes for one, %v, want %d", m.held, err, firstStep)
 	}
 }
 
@@ -305,11 +316,11 @@ func TestBudgetsOfOneResult(t *testing.T) {
 	m := &bank{}
 	b := NewResultBudget(1<<20, m)
 	for _, b := range []*Budget{b.Answers(0), b.Values(), b} {
-		if err := b.Take(budgetStep / 3); err != nil {
+		if err := b.Take(firstStep / 3); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if want := []int64{budgetStep}; !slices.Equal(m.asked, want) {
+	if want := []int64{firstStep}; !slices.Equal(m.asked, want) {
 		t.Errorf("a small result asked for %v, want %v", m.asked, want)
 	}
 	if err := NewEventBudget(100, m).Answers(100).Take(0); err != nil {

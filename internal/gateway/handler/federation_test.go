@@ -63,16 +63,21 @@ type library struct {
 }
 
 // newLibrary returns a library whose Policies of the types in replace are built by the
-// Factories there. It serves nothing yet.
-func newLibrary(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory) *library {
+// Factories there, on a kit that mods change. It serves nothing yet.
+func newLibrary(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, mods ...func(*kitOptions)) *library {
 	t.Helper()
 	l := &library{services: mockgraph.NewLibrary(), instead: map[string]func(sent) reply{}}
 	l.served = newServed(t, replace, func(s sent) reply {
-		if answer := l.instead[s.subgraph()]; answer != nil {
+		answer := l.instead[s.subgraph()]
+		switch {
+		case answer != nil:
 			return answer(s)
+		case s.header.Get("Upgrade") != "":
+			return l.ups.opens(s)
+		default:
+			return l.answer(s)
 		}
-		return l.answer(s)
-	})
+	}, mods...)
 	return l
 }
 
@@ -632,9 +637,9 @@ func TestFederatedAccept(t *testing.T) {
 
 // spend takes all of the buffer budget that gates may take, and returns what gives it
 // back.
-func (l *library) spend() func() {
+func (n *served) spend() func() {
 	var taken body.Account
-	taken.Bind(l.budget, body.Gate, 0)
+	taken.Bind(n.budget, body.Gate, 0)
 	for taken.Reserve(body.Increment) == nil { //nolint:revive // the loop spends what gates may take
 	}
 	return taken.ReleaseAll

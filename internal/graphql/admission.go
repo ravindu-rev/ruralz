@@ -20,13 +20,15 @@ type Rules struct {
 	// Trusted, unless nil, holds the only documents that run, whatever
 	// Automatic says, and nothing registers.
 	Trusted *Trusted
+	// Session bounds the operations of a session that the Policy applies to.
+	Session Session
 }
 
 // RulesOf returns the rules of a validation.graphql Policy with the config c
 // whose trustedDocuments pins trusted, nil when it pins none. A field that c
 // leaves out has its default, and with nil all have.
 func RulesOf(c *v1alpha1.ValidationGraphQLConfig, trusted *Trusted) Rules {
-	rs := Rules{Limits: LimitsOf(c), Automatic: true, Trusted: trusted}
+	rs := Rules{Limits: LimitsOf(c), Automatic: true, Trusted: trusted, Session: SessionOf(c)}
 	if c != nil && c.AutomaticPersistedQueries != nil {
 		rs.Automatic = *c.AutomaticPersistedQueries
 	}

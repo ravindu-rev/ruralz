@@ -6,6 +6,9 @@ package errcode
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
 )
 
 // Error is an error that carries a registered RZ code. Every layer wraps
@@ -49,11 +52,37 @@ func CodeOf(err error) (string, bool) {
 
 // Status returns the registered HTTP status of code, or 0 when the code
 // has none or is unknown. Callers on the request path resolve statuses at
-// snapshot compile time, because Lookup builds the registry per call.
+// snapshot compile time, or once with Statuses, because Lookup builds the
+// registry per call.
 func Status(code string) int {
 	c, ok := Lookup(code)
 	if !ok {
 		return 0
 	}
 	return c.Status
+}
+
+// beforeCommit follows the status in the registered note of a code whose
+// status holds only before commit, as in "503 before commit; stream ended
+// after".
+const beforeCommit = " before commit"
+
+// Statuses returns the HTTP status of a response with each registered code: its
+// registered one, the one its row names before commit, or 502 for a code without
+// either, such as RZ-UP-009, which only says that an Upstream's response did not
+// pass. It builds the registry, so whoever answers requests calls it once.
+func Statuses() map[string]int {
+	all := All()
+	m := make(map[string]int, len(all))
+	for _, c := range all {
+		m[c.ID] = http.StatusBadGateway
+		if c.Status != 0 {
+			m[c.ID] = c.Status
+		} else if note, _, ok := strings.Cut(c.StatusNote, beforeCommit); ok {
+			if s, err := strconv.Atoi(note); err == nil {
+				m[c.ID] = s
+			}
+		}
+	}
+	return m
 }

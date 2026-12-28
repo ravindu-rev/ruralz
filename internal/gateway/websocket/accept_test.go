@@ -149,6 +149,9 @@ func TestAcceptAnswers(t *testing.T) {
 			if c.protocol != emit.ProtoWebSocket || c.aborted {
 				t.Errorf("counted as %d, aborted %t, want a WebSocket session", c.protocol, c.aborted)
 			}
+			if got := conn.Subprotocol(); got != tt.protocol {
+				t.Errorf("the hop has the subprotocol %q, want %q, which the client was told", got, tt.protocol)
+			}
 			if zips := tt.extensions != ""; conn.in.deflate != zips || conn.out.window > 0 != zips {
 				t.Errorf("the hop decompresses: %t, and compresses in %d bits, want it only with an extension", conn.in.deflate, conn.out.window)
 			}

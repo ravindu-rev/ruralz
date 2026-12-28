@@ -170,10 +170,12 @@ func (e *Engine) Accept(c snapshot.Call, r *http.Request, reply snapshot.Reply, 
 	for _, f := range []string{handshake.FieldExtensions, "Content-Length", "Transfer-Encoding", "Trailer"} {
 		delete(h, f)
 	}
-	if p := chosen(h); p == "" || !handshake.Has(r.Header, handshake.FieldProtocol, p) {
+	conn = e.newConn(s)
+	if p := chosen(h); p != "" && handshake.Has(r.Header, handshake.FieldProtocol, p) {
+		conn.subprotocol = p
+	} else {
 		delete(h, handshake.FieldProtocol)
 	}
-	conn = e.newConn(s)
 	conn.in.client = true
 	if s.Compression {
 		var answer string

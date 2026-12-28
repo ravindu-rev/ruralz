@@ -182,10 +182,6 @@ func (n *operationNode) library() []byte {
 	b.policy("keep", "cache", "{}")
 	b.upstream("nobody", "graphql", nobodyAddress, once)
 	second := graphFile(version2)
-	// behind has the subgraph loans of a Route behind another Upstream.
-	behind := func(lines, upstream string) string {
-		return regexp.MustCompile(`upstream: loans-\w+`).ReplaceAllString(lines, "upstream: "+upstream)
-	}
 	for _, u := range upstreams() {
 		if !u.served() {
 			continue
@@ -452,12 +448,13 @@ func caseFederatedRefusals(t *testing.T, n *operationNode) {
 	})
 }
 
-// caseFederatedUpgrade checks a WebSocket handshake on a Route with a supergraph, which
-// takes operations over HTTP alone: 400 RZ-RT-023.
+// caseFederatedUpgrade checks a WebSocket handshake on a Route that runs a fixed operation
+// on a supergraph, which has no session for others: 400 RZ-RT-023, and no request to a
+// subgraph.
 func caseFederatedUpgrade(t *testing.T, n *operationNode) {
 	eachProto(t, h1Protos(), func(t *testing.T, p proto) {
 		id := n.origin.newCase()
-		wantProblem(t, n.do(t, p, request{Target: "/" + version2 + "/h1", Header: withCase(id,
+		wantProblem(t, n.do(t, p, request{Target: "/books/1", Header: withCase(id,
 			[2]string{"Connection", "Upgrade"}, [2]string{"Upgrade", "websocket"}, [2]string{"Sec-WebSocket-Version", "13"},
 			[2]string{"Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="}, [2]string{"Sec-WebSocket-Protocol", "graphql-transport-ws"})}), http.StatusBadRequest, "RZ-RT-023")
 		if got := n.asked(id); got != "" {

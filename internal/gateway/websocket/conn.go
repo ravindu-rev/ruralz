@@ -31,6 +31,8 @@ type Conn struct {
 	out      writer
 	// lib puts the messages of the frames together that in hands on.
 	lib *coder.Conn
+	// subprotocol is what the 101 to a client has selected, "" for none.
+	subprotocol string
 
 	// cut ends the connection at once, with whatever is read or written on
 	// it, and shut in good order.
@@ -51,6 +53,10 @@ func (e *Engine) newConn(s Settings) *Conn {
 	c.out.bound.clk, c.out.bound.window, c.out.bound.stalled = e.clk, s.WriteTimeout, func() {}
 	return c
 }
+
+// Subprotocol returns the subprotocol that the hop to a client has: the one of its
+// 101, "" for none.
+func (c *Conn) Subprotocol() string { return c.subprotocol }
 
 // Message is a message of a peer, whose payload Read returns, decompressed.
 type Message struct {
@@ -174,6 +180,12 @@ func (m *Message) release() {
 // ends the session of one that takes too long. ctx ends the wait for a message
 // another goroutine writes.
 func (c *Conn) Write(ctx context.Context, text bool, b []byte) error {
+	return c.WriteParts(ctx, text, b)
+}
+
+// WriteParts is Write of a message that lies in parts, one behind the other,
+// so that nobody has to hold it a second time in one piece.
+func (c *Conn) WriteParts(ctx context.Context, text bool, parts ...[]byte) error {
 	w := &c.out
 	if err := w.begin(ctx, text); err != nil {
 		return err
@@ -181,10 +193,21 @@ func (c *Conn) Write(ctx context.Context, text bool, b []byte) error {
 	defer w.finish()
 	buf := c.e.buffer()
 	defer c.e.buffers.Put(buf)
+	var part []byte
 	for {
-		n := copy(buf.b[headerSize:headerSize+pieceSize], b)
-		b = b[n:]
-		if err := w.piece(buf.b[:headerSize+n], len(b) == 0); err != nil || len(b) == 0 {
+		n := headerSize
+		for {
+			for len(part) == 0 && len(parts) > 0 {
+				part, parts = parts[0], parts[1:]
+			}
+			if len(part) == 0 || n == headerSize+pieceSize {
+				break
+			}
+			k := copy(buf.b[n:headerSize+pieceSize], part)
+			n, part = n+k, part[k:]
+		}
+		last := len(part) == 0
+		if err := w.piece(buf.b[:n], last); err != nil || last {
 			return err
 		}
 	}
@@ -195,17 +218,19 @@ func (c *Conn) Write(ctx context.Context, text bool, b []byte) error {
 func (c *Conn) Traffic() (read, written int64) { return c.in.bytes.Load(), c.out.bytes.Load() }
 
 // goodbye closes the hop in the words of the protocol: the close frame that
-// says say, behind the frame being written, then the wait for the peer's, and
-// the end of the connection, which an Upstream begins and the Node for a client
-// (RFC 6455 section 7.1.1). A hop whose peer is gone, for which say is none, just
-// ends. The caller bounds it with cut.
-func (c *Conn) goodbye(say Close) {
+// says say, behind the frame being written, then, unless it is hasty, the wait for
+// the peer's, and the end of the connection, which an Upstream begins and the Node
+// for a client (RFC 6455 section 7.1.1). A hop whose peer is gone, for which say is
+// none, just ends. The caller bounds it with cut.
+func (c *Conn) goodbye(say Close, hasty bool) {
 	c.in.closing.Store(true)
 	if say == (Close{}) {
 		c.cut()
 	} else {
 		<-c.out.close(say)
-		c.in.drain(c.upstream)
+		if !hasty {
+			c.in.drain(c.upstream)
+		}
 	}
 	c.shut()
 }

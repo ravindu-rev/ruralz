@@ -672,9 +672,8 @@ func TestRequestThatWasNotDecoded(t *testing.T) {
 	n := newNode(t, 1<<20)
 	p, l := n.passThrough()
 	x := n.begin(post(`{"query":"{a}"}`))
-	u, err := p.Forward(t.Context(), x.Outbound())
-	if err != nil || u.Generated == nil || u.Status != http.StatusInternalServerError || u.Generated.Code != codeFault || l.got != nil {
-		t.Errorf("Forward = %+v, %v, want 500 RZ-RT-025", u, err)
+	if u, err := p.Forward(t.Context(), x.Outbound()); u != nil || !errors.Is(err, errNotDecoded) || l.got != nil {
+		t.Errorf("Forward = %+v, %v, want %v", u, err, errNotDecoded)
 	}
 }
 

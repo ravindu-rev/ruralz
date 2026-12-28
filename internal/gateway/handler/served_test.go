@@ -6,10 +6,12 @@ package handler
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync"
@@ -88,7 +90,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	}
 	n := &served{
 		kit: newKit(t, append(mods, func(o *kitOptions) { o.decode = true })...), tools: tools,
-		ups: &upstreams{t: t, answer: answer, sockets: make(chan *socket, 256)},
+		ups: &upstreams{t: t, answer: answer, sockets: make(chan *socket, 256), feeds: make(chan *flow, 256)},
 	}
 	meter, err := aggregate.New(aggregate.Options{Clock: n.clk, Stripes: 1})
 	if err != nil {
@@ -108,7 +110,15 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 		factories[typ] = f
 	}
 	n.run(table.Components())
-	secrets, err := resolver.NewResolver(resolver.Config{Root: t.TempDir(), LookupEnv: func(string) (string, bool) { return "", false }, Clock: n.clk})
+	var o kitOptions
+	for _, m := range mods {
+		m(&o)
+	}
+	lookup := func(name string) (string, bool) {
+		v, ok := o.env[name]
+		return v, ok
+	}
+	secrets, err := resolver.NewResolver(resolver.Config{Root: t.TempDir(), LookupEnv: lookup, Clock: n.clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +132,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	}
 	n.compiler, err = compile.New(compile.Deps{
 		Pipeline: tools.pipe, CEL: tools.cel, Filters: filter.NewRegistry(factories), Secrets: secrets,
-		LookupEnv: func(string) (string, bool) { return "", false }, StateStores: stores,
+		LookupEnv: lookup, StateStores: stores,
 		Upstreams:   upstream.NewManager(upstream.Options{Clock: n.clk, Rand: lowDraws{}, Send: n.ups}),
 		Composition: composition.New(composition.Deps{Clock: n.clk, Budget: n.budget, Units: n.units, Decoder: tools.cel}),
 		GraphQL:     graphql.NewEngine(t.Context(), graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}),
@@ -240,13 +250,32 @@ type socket struct {
 	asked sent
 }
 
+// flow is the end of an Upstream of an event stream that answers a request, whose
+// part the test plays.
+type flow struct {
+	*io.PipeWriter
+	t *testing.T
+	// asked is the request.
+	asked sent
+}
+
+// sends writes text to the stream.
+func (e *flow) sends(text string) {
+	e.t.Helper()
+	if _, err := e.Write([]byte(text)); err != nil {
+		e.t.Fatalf("the Node reads no more of an event stream: %v", err)
+	}
+}
+
 // upstreams is the transport of every Upstream of a Node. It keeps what they are
 // sent, in order.
 type upstreams struct {
 	t      *testing.T
 	answer func(sent) reply
-	// sockets has the connections of the handshakes that were answered with a 101.
+	// sockets has the connections of the handshakes that were answered with a 101, and
+	// feeds the event streams.
 	sockets chan *socket
+	feeds   chan *flow
 	mu      sync.Mutex
 	got     []sent
 }
@@ -262,7 +291,16 @@ func (u *upstreams) opens(s sent) reply {
 	}}
 }
 
-// RoundTrip implements http.RoundTripper.
+// streams is the answer of an Upstream to the request s with an event stream, which the
+// end of the request cuts off.
+func (u *upstreams) streams(s sent) reply {
+	near, far := io.Pipe()
+	u.feeds <- &flow{far, u.t, s}
+	return reply{status: http.StatusOK, live: near, header: http.Header{"Content-Type": {"text/event-stream"}}}
+}
+
+// RoundTrip implements http.RoundTripper. The Node learns that an attempt has a
+// connection as from net/http, unless the answer is that there is none (a *net.OpError).
 func (u *upstreams) RoundTrip(r *http.Request) (*http.Response, error) {
 	s := sent{host: r.URL.Host, method: r.Method, uri: r.URL.RequestURI(), header: r.Header.Clone(), length: r.ContentLength, gone: r.Context().Done()}
 	if r.Body != nil {
@@ -277,6 +315,10 @@ func (u *upstreams) RoundTrip(r *http.Request) (*http.Response, error) {
 	u.got = append(u.got, s)
 	u.mu.Unlock()
 	a := u.answer(s)
+	var unreached *net.OpError
+	if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.GotConn != nil && !errors.As(a.err, &unreached) {
+		tr.GotConn(httptrace.GotConnInfo{})
+	}
 	if a.err != nil {
 		return nil, a.err
 	}
@@ -284,8 +326,11 @@ func (u *upstreams) RoundTrip(r *http.Request) (*http.Response, error) {
 		a.header = http.Header{}
 	}
 	content, length := a.live, int64(-1)
-	if content == nil {
+	switch {
+	case content == nil:
 		content, length = io.NopCloser(bytes.NewReader([]byte(a.body))), int64(len(a.body))
+	case a.status != http.StatusSwitchingProtocols:
+		context.AfterFunc(r.Context(), func() { _ = content.Close() })
 	}
 	return &http.Response{
 		Status: http.StatusText(a.status), StatusCode: a.status, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,

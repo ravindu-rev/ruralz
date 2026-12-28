@@ -67,6 +67,7 @@ func (b *build) policyOf(e hub.Entry, index int) *snapshot.Policy {
 	}
 	if a := b.byKey[attachKey{policy: e.Policy, scope: e.Scope, phases: e.Phases}]; a != nil {
 		p.When, p.StateStoreTimeout, p.Filter, p.Consumptive, p.Metrics = a.when, a.timeout, a.filter, a.consumptive, a.metrics
+		p.ReadsResponse = a.readsResponse || a.readsDocuments
 	}
 	return p
 }

@@ -35,31 +35,26 @@ var errOver = errors.New("graphql: the time of the operation is over")
 // returns a response with its result: status 200 whatever became of a subgraph, and
 // the header fields of a merged response (docs/architecture/07-multi-protocol.md
 // "Results"). All of the result is in memory by then, no request to a subgraph is
-// left, and no in-flight unit is held for one.
-//
-// Its error is why there is no result, with its code and with the leg that the
-// access record describes: that of the operation (a *graphql.Error), a spent buffer
-// budget, or the end of the request's time, which is told from the clock and not by
-// which of the two came first, the last answer or the deadline.
+// left, and no in-flight unit is held for one. Its error is that of result.
 func (s *Supergraph) resolve(ctx context.Context, o *snapshot.Outbound, call *planner.Call) (*snapshot.UpstreamResponse, error) {
 	defer rethrow()
 	of := &run{o: o, fetches: make([]fetch, call.Requests)}
-	defer of.close()
+	defer of.close(ctx)
 	b := s.newResult(o.Stripe)
-	r, err := call.Resolve(context.WithValue(ctx, runKey{}, of), s.engine.places(), b.budget)
-	now := s.engine.clk.Now()
-	if ctx.Err() != nil || !o.Deadline.IsZero() && !now.Before(o.Deadline) {
-		_ = b.Close()
-		return nil, of.failed(expired(of.last() != nil))
-	}
+	r, err := s.result(ctx, of, call, b.budget)
 	if err != nil {
-		return nil, of.failed(coded(err))
-	}
-	if attrs := s.behind(ctx, r.Causes); attrs != nil {
-		s.engine.log.LogAttrs(ctx, slog.LevelDebug, "a GraphQL result has errors", attrs...)
+		_ = b.Close()
+		return nil, err
 	}
 	b.text = r.Text
-	cacheControl, vary := composition.CacheFields(o.X, of.parts(), now)
+	u := s.response(of, r)
+	u.Body = b
+	return u, nil
+}
+
+// response returns the response with the result r of the run of, but for its body.
+func (s *Supergraph) response(of *run, r *planner.Result) *snapshot.UpstreamResponse {
+	cacheControl, vary := composition.CacheFields(of.o.X, of.parts(), s.engine.clk.Now())
 	if r.Errors > 0 {
 		// What is missing may be there for the next request.
 		cacheControl = notStored
@@ -72,11 +67,51 @@ func (s *Supergraph) resolve(ctx context.Context, o *snapshot.Outbound, call *pl
 	if vary != "" {
 		h["Vary"] = []string{vary}
 	}
-	u := &snapshot.UpstreamResponse{Status: http.StatusOK, Header: h, Body: b, Composed: true}
-	if f := of.last(); f != nil {
-		u.Upstream, u.Endpoint, u.Attempts = f.upstream, f.endpoint, f.attempts
+	u := &snapshot.UpstreamResponse{Status: http.StatusOK, Header: h, Composed: true}
+	of.describe(u)
+	return u
+}
+
+// result runs call for of and returns the result, whose bytes are taken from b.
+//
+// Its error is why there is none, with its code and with the leg that the access record
+// describes: that of the operation (a *graphql.Error), a spent buffer budget, or the end
+// of the request's time, which is told from the clock and not by which of the two came
+// first, the last answer or the deadline.
+func (s *Supergraph) result(ctx context.Context, of *run, call *planner.Call, b *gql.Budget) (*planner.Result, error) {
+	r, err := call.Resolve(context.WithValue(ctx, runKey{}, of), s.engine.places(), b)
+	deadline := of.o.Deadline
+	if ctx.Err() != nil || !deadline.IsZero() && !s.engine.clk.Now().Before(deadline) {
+		return nil, of.failed(expired(of.last() != nil))
 	}
-	return u, nil
+	if err != nil {
+		return nil, of.failed(coded(err))
+	}
+	if attrs := s.feeds.behind(ctx, "", r.Causes...); attrs != nil {
+		s.feeds.log.LogAttrs(ctx, slog.LevelDebug, "a GraphQL result has errors", attrs...)
+	}
+	return r, nil
+}
+
+// answer runs call, the query or the mutation that the request of o has on a session, for
+// t. Its result is one message to the client, with the bounds of an event and in the
+// memory of that. To the Policies it is the body of the response that a request gets.
+func (s *Supergraph) answer(ctx context.Context, o *snapshot.Outbound, call *planner.Call, t *operation) {
+	defer rethrow()
+	of := &run{o: o, fetches: make([]fetch, call.Requests)}
+	defer of.close(ctx)
+	b := gql.NewEventBudget(s.limits.MaxChunkBytes, &memory{half: t.half})
+	defer b.Free()
+	r, err := s.result(ctx, of, call, b)
+	// The answers have become the result, which a client may take slowly.
+	of.close(ctx)
+	if err == nil {
+		u := s.response(of, r)
+		u.Live = true
+		t.op.Answered(u, nil)
+		err = t.result(ctx, r.Text, gql.Outcome{Data: true})
+	}
+	t.over(ctx, err)
 }
 
 // expired returns the error of a request whose time is over: 504 RZ-UP-003 once a
@@ -101,21 +136,30 @@ func coded(err error) error {
 }
 
 // rethrow, deferred around the work of the planner, raises a panic of it again with
-// the stack that it had: the engine runs in goroutines of its own, and the planner
-// brings their panics to the one of the request, as any value that has a method
-// Fault.
+// the stack that it had (faultOf).
 func rethrow() {
-	v := recover()
-	if v == nil {
-		return
+	if v := recover(); v != nil {
+		panic(faultOf(v))
 	}
-	if p, ok := v.(interface {
+}
+
+// faultOf returns v, what recover has returned to the function that calls it, as the
+// fault that is raised again on the goroutine of the client's request. One that comes
+// from another goroutine keeps the stack that it had there: the engine of the planner
+// runs in goroutines of its own, and the planner brings their panics as any value that
+// has a method Fault.
+func faultOf(v any) snapshot.Fault {
+	switch p := v.(type) {
+	case snapshot.Fault:
+		return p
+	case interface {
 		Fault() (value any, stack []byte)
-	}); ok {
+	}:
 		value, stack := p.Fault()
-		panic(snapshot.Fault{Value: value, Stack: stack})
+		return snapshot.Fault{Value: value, Stack: stack}
+	default:
+		return snapshot.Fault{Value: v, Stack: debug.Stack()}
 	}
-	panic(snapshot.Fault{Value: v, Stack: debug.Stack()})
 }
 
 // errClosed is a read of a result after Close.

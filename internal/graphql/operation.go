@@ -117,7 +117,7 @@ const (
 	messageGetMutation = "a GET runs no mutation"
 	// messageSubscription refuses an operation that has a result for each
 	// event.
-	messageSubscription = "the operation is a subscription, and this Route answers a request with one result"
+	messageSubscription = "the operation is a subscription, which takes a WebSocket session or a request that accepts text/event-stream"
 )
 
 // newOperation returns the operation def of the document z measures, with

@@ -269,6 +269,10 @@ type StreamConfig struct {
 	// messages the Node holds whole either way, as those of gRPC: they are
 	// reserved, capped and counted all the same.
 	Always bool
+	// Bare opens a stream whose messages no onChunk Policy sees, for those that
+	// a session's protocol answers itself: they are reserved and capped, and
+	// nothing else.
+	Bare bool
 	// Early opens the stream after the request Phases, before a leg runs, for a
 	// call whose request is a stream of messages too. Leg is nil: each attempt
 	// of the leg that Outbound feeds joins the stream by itself
@@ -286,7 +290,7 @@ type StreamConfig struct {
 // Its methods run on the request's goroutine, but Writer and the body of
 // Request, which one goroutine each may use at a time, and Stream, Operation,
 // Ended and EndCode, which any of the Server's goroutines may call once
-// LongLived returned.
+// LongLived returned, Operation one at a time.
 type Call interface {
 	// Request returns the client request with ctx as its context, for the
 	// library that serves the protocol: a copy of the header fields as the
@@ -445,12 +449,14 @@ type Call interface {
 	// the request's gateway-added time all the same. The error of one that finds
 	// no room in the buffer budget has RZ-RT-004.
 	Apart(ctx context.Context) (*Apart, error)
-	// Operation takes the in-flight unit of an operation the session carries
-	// beside its own, such as a GraphQL operation, and one of the long-lived
-	// share for one that lasts, such as a subscription. done gives them back,
-	// once, before Serve returns. A full ceiling or share is an error with
-	// RZ-RT-005.
-	Operation(longLived bool) (done func(), err error)
+	// Operation begins an operation that the session carries, such as a GraphQL
+	// operation, which is admitted like a request of its own (SessionOperation): a
+	// POST with header, which the operation may change, and with body, which it
+	// copies. ctx is that of the session, and opCtx, which ends with it, that of the
+	// operation. It takes an in-flight unit and the room of a stream. Its error has
+	// the RZ code that refuses the operation: RZ-RT-005 for a full ceiling,
+	// RZ-RT-004 without room, or that of a body the Route refuses.
+	Operation(ctx context.Context, header http.Header, body []byte) (opCtx context.Context, op SessionOperation, err error)
 	// Messages records the messages that came from the client and those that
 	// went to it, for the access record and /tap.
 	Messages(in, out int64)
@@ -466,4 +472,57 @@ type Call interface {
 	// Abort ends the exchange without an answer: the handler resets the
 	// HTTP/2 stream or closes the HTTP/1.1 connection.
 	Abort()
+}
+
+// SessionOperation is one operation of a session (Call.Operation): to the Policies
+// of the Route and to CEL a request of its own from the client of the session
+// (docs/architecture/07-multi-protocol.md "Subscriptions"). Of onResponse, which ran
+// for the session, it has the Policies that read a body, since the session has none,
+// and its onLog is what Policies that charge the State Store need to settle. Of its
+// legs and its Policies the access record of the session tells. One goroutine at a
+// time uses it, but for Cancel, and its Server ends it before Serve returns.
+type SessionOperation interface {
+	// Exchange returns the Filter view of the operation, with the identity of the
+	// session's client.
+	Exchange() filter.Exchange
+	// SetProtocol makes v the decoded request Filters read from
+	// filter.Exchange.Protocol.
+	SetProtocol(v any)
+	// Admit runs the ratelimit and quota Policies of onRequestHeaders and returns
+	// the response that refuses the operation, nil to go on. The others of that
+	// Phase ran for the session. From then on the body of Exchange can be read and
+	// set.
+	Admit(ctx context.Context) *filter.Response
+	// Phase runs onRequestBody or onRoute and returns the response a Filter ended
+	// the operation with, nil to go on.
+	Phase(ctx context.Context, ph phase.Phase) *filter.Response
+	// LongLived makes it an operation that lasts, as a subscription does: its
+	// in-flight unit moves into the share those have, else the error has RZ-RT-005,
+	// and its time ends with the session's and no longer with the timeout that the
+	// Route has for a request.
+	LongLived() error
+	// Outbound returns the input of the operation's legs, whose responses the Node
+	// reads itself (Outbound.Readable).
+	Outbound() *Outbound
+	// Stream returns the stream whose messages to the client pass the onChunk
+	// Policies of the client chain. End closes it.
+	Stream() *stream.Stream
+	// Answered records u, the response to the operation, with the Upstream of its last
+	// leg if there was one, or the error of that leg.
+	Answered(u *UpstreamResponse, err error)
+	// Result has text, the whole result of a query or a mutation and so the body of the
+	// response that Answered recorded last, pass the onResponse Policies that read a
+	// response body whole, as that of a request does before an onChunk Policy sees any of
+	// it, and returns the response that they leave. The others of the Phase ran for the
+	// session. Its error has the RZ code of a result that they cannot get to read.
+	// Nobody changes text until End.
+	Result(ctx context.Context, text []byte) (Reply, error)
+	// Cancel ends opCtx because the client has let go of the operation. Any
+	// goroutine may call it, until Serve returns.
+	Cancel()
+	// End ends the operation, once, when nothing else of it runs any more, its legs
+	// included: a quota settles, and what the operation holds goes back. status is
+	// that of the answer the client got, 200 for all of it, and 0 for a client that
+	// got none; code is the RZ code of a failure.
+	End(ctx context.Context, status int, code string)
 }

@@ -101,10 +101,11 @@
 // document. The test plays both peers, frame by frame (internal/testkit/wspeer).
 //
 // Multiplexed sessions: docs/architecture/07-multi-protocol.md "Multiplexing", on
-// the same hops: the connection that the sessions of many clients share, the
-// envelopes on it, and one case for every row of "End of a multiplexed session" and
-// of "End of a shared connection", which TestMultiplexerEndsCovered holds to the
-// document. The test plays the Upstream envelope by envelope (wspeer.Mux).
+// the same hops: the connection that the sessions of many clients share, the pages
+// that may open one, the envelopes on it, and one case for every row of "End of a
+// multiplexed session" and of "End of a shared connection", which
+// TestMultiplexerEndsCovered holds to the document. The test plays the Upstream
+// envelope by envelope (wspeer.Mux).
 //
 // Autobahn: every case of the Autobahn test suite against each hop of a
 // session, with and without compression. The suite is a container, so its cases
@@ -127,10 +128,19 @@
 // once, one that leaves, and Hot Reloads to another supergraph meanwhile; and what the
 // spans, metrics and access records tell of the requests to subgraphs.
 //
-// Phase mapping: the HTTP, SSE, WebSocket, gRPC and GraphQL query columns, the last one
-// for an attempt and for a request to a subgraph, of
-// docs/architecture/07-multi-protocol.md "Filter Chain applicability per
-// protocol", on Routes that transcode as well, read from the ruralz.filter spans an
+// GraphQL subscriptions: docs/architecture/07-multi-protocol.md "Subscriptions" and
+// "Messages of a session", on Routes of both kinds. A client has a session in either of
+// its protocols, whose messages the test writes one by one (internal/testkit/wspeer), or
+// an event stream; a service has a connection or an event stream for each subscription,
+// and the test plays that too. The operations of a session side by side and the ones that
+// are refused, the bounds of a session, the pages that may open one, the Policies on each
+// result, and one case for every row of "End of an operation" and "End of a session of
+// operations", which TestSubscriptionEndsCovered holds to the document.
+//
+// Phase mapping: the HTTP, SSE, WebSocket and gRPC columns and those of GraphQL, the query
+// for an attempt and for a request to a subgraph and the subscription on a session and in
+// an event stream, of docs/architecture/07-multi-protocol.md "Filter Chain applicability
+// per protocol", on Routes that transcode as well, read from the ruralz.filter spans an
 // OTLP sink receives and the access record onLog writes.
 //
 // Crowds: docs/architecture/02-configuration-model.md "Body buffering and limits" for

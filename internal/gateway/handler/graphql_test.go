@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -187,7 +188,7 @@ func TestGraphQLQueryString(t *testing.T) {
 // access record and in ruralz_http_listener_requests_total: graphql for every one
 // that its client sends an operation with, over any HTTP version and whatever comes
 // of it. One that no Route was found for counts under its HTTP version, as one of
-// a fixed operation does, whose client speaks plain HTTP.
+// a fixed operation does, whose client speaks plain HTTP and gets no session there.
 func TestGraphQLProtocol(t *testing.T) {
 	ask := func(path, body string) *http.Request {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
@@ -195,9 +196,9 @@ func TestGraphQLProtocol(t *testing.T) {
 		return r
 	}
 	query, version, one := operation("query{me{id}}", ""), operation("{version}", ""), jsonReply(`{"data":{"version":"1"}}`)
-	upgrade := func(path string) *http.Request {
+	upgrade := func(path, key string) *http.Request {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
-		r.Header = http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="}}
+		r.Header = http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {key}}
 		return r
 	}
 	for _, tt := range []struct {
@@ -215,7 +216,7 @@ func TestGraphQLProtocol(t *testing.T) {
 		{"an operation over HTTP/3", overVersion(ask("/graphql", query), 3, 0), jsonReply(`{"data":{}}`), http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, ""},
 		{"an operation that the checks refuse", ask("/graphql", operation("{me{", "")), reply{}, http.StatusBadRequest, "RZ-RT-033", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
 		{"an Upstream that fails", ask("/graphql", query), reply{err: errors.New("reset")}, http.StatusBadGateway, "RZ-UP-004", emit.ProtoGraphQL, emit.OriginDependency, `h3=":443"`},
-		{"an upgrade", upgrade("/graphql"), reply{}, http.StatusBadRequest, "RZ-RT-023", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
+		{"a handshake without a key", upgrade("/graphql", ""), reply{}, http.StatusBadRequest, "RZ-RT-017", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
 		{
 			"a result that is an event stream", overVersion(ask("/graphql", query), 3, 0),
 			reply{status: http.StatusOK, header: http.Header{"Content-Type": {"text/event-stream"}}, body: "event: complete\ndata:\n\n"},
@@ -226,7 +227,8 @@ func TestGraphQLProtocol(t *testing.T) {
 		{"one over HTTP/3", overVersion(ask("/library", version), 3, 0), one, http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, ""},
 		{"one whose subgraph fails", ask("/library", version), reply{err: errors.New("reset")}, http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, `h3=":443"`},
 		{"one that the checks refuse", ask("/library", operation("{audit}", "")), reply{}, http.StatusBadRequest, "RZ-RT-033", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
-		{"an upgrade on its Route", upgrade("/library"), reply{}, http.StatusBadRequest, "RZ-RT-023", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
+		{"a handshake without a key on its Route", upgrade("/library", ""), reply{}, http.StatusBadRequest, "RZ-RT-017", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
+		{"an upgrade on the Route of a fixed operation", upgrade("/products/7", wspeer.UpgradeKey), reply{}, http.StatusBadRequest, "RZ-RT-023", emit.ProtoHTTP1, emit.OriginNode, `h3=":443"`},
 		{"a fixed operation on a supergraph", ask("/rest", ""), one, http.StatusOK, "", emit.ProtoHTTP1, emit.OriginUpstream, `h3=":443"`},
 		{"no Route", ask("/none", query), reply{}, http.StatusNotFound, "RZ-RT-001", emit.ProtoHTTP1, emit.OriginNode, `h3=":443"`},
 		{"a request refused before a Route is found", ask("/selected", operation("{me{", "")), reply{}, http.StatusBadRequest, "RZ-RT-033", emit.ProtoHTTP1, emit.OriginNode, `h3=":443"`},

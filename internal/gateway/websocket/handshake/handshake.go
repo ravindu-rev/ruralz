@@ -43,6 +43,13 @@ const (
 	// sessions of many clients share
 	// (docs/architecture/07-multi-protocol.md "Multiplexing").
 	Multiplexed = "ruralz.mux.v1"
+	// GraphQL is the subprotocol of a connection whose messages are those of
+	// GraphQL operations
+	// (docs/architecture/07-multi-protocol.md "Subscriptions").
+	GraphQL = "graphql-transport-ws"
+	// GraphQLLegacy is that of the protocol before it, which some clients still
+	// speak.
+	GraphQLLegacy = "graphql-ws"
 )
 
 const (

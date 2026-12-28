@@ -38,10 +38,47 @@ func fieldRule(name, config string) ruled {
 	return ruled{name, policy(name, v1alpha1.PolicyTypeHeaders, config, "")}
 }
 
-// welcoming returns a Node with the Route chat, whose sessions share their connection to
-// the Upstream chat, so that the Node answers each handshake itself. The Policies rules
-// run on it in this order, behind one that adds a field to every response. gateway has the
-// spec lines of its Gateway.
+// host is a Route whose sessions the Node answers itself.
+type host struct {
+	name string
+	// target and offers are those of a handshake.
+	target, offers string
+	// protocol and upstream are those in the record of a handshake that was refused.
+	protocol, upstream string
+	// serve goes through the session of g.
+	serve func(n *served, g *guest)
+}
+
+// hosts are the Routes of welcoming, one for each Server that answers a handshake
+// itself: one for sessions of GraphQL operations, and one for sessions that share their
+// connection to the Upstream.
+func hosts() []host {
+	return []host{
+		{name: "a session of operations", target: "/graphql?room=7", offers: modern, protocol: protoLabel(emit.ProtoGraphQL), serve: func(_ *served, g *guest) {
+			g.tells(sayInit)
+			g.hears(sayAck)
+			g.leaves()
+		}},
+		{name: "a session on a shared connection", target: "/chat?room=7", protocol: protoLabel(emit.ProtoHTTP1), upstream: "chat", serve: func(n *served, g *guest) {
+			n.t.Helper()
+			s := n.socket()
+			u := wspeer.Mux{Peer: s.Peer}
+			open := u.WantOpen()
+			if h := s.asked.header; open.Path != "/chat?room=7" || open.Route != "chat" || len(h["Origin"]) != 0 || len(h["Cookie"]) != 0 {
+				n.t.Errorf("the Upstream got the session %+v on a connection with %v, want the target alone of the client's handshake", open, h)
+			}
+			g.Send(inText, "hello")
+			u.WantText(open.Session, "hello")
+			g.leaves()
+			u.WantClosed(open.Session, 1000, "")
+			s.Leave()
+		}},
+	}
+}
+
+// welcoming returns a Node with the Routes of hosts, on which the Policies rules run in
+// this order, behind one that adds a field to every response. gateway has the spec lines
+// of its Gateway.
 func welcoming(t *testing.T, gateway string, rules ...ruled) *served {
 	t.Helper()
 	served := fieldRule("served", `{response: {add: [{name: X-Served, value: once}]}}`)
@@ -49,21 +86,15 @@ func welcoming(t *testing.T, gateway string, rules ...ruled) *served {
 	for _, r := range append(slices.Clone(rules), served) {
 		names, docs = append(names, r.name), append(docs, r.doc)
 	}
-	return opening(t, append(docs, edge(gateway),
+	return talks{edge: gateway, route: attached(names...), docs: append(docs,
 		resource("Upstream", "chat", sharedChat+"    - address: \"chat.example:9000\"\n"),
-		chatRoute("    - name: chat\n", names...))...)
-}
-
-// chatRoute returns the Route chat on /chat to upstreams, spec lines, with the Policies
-// of these names.
-func chatRoute(upstreams string, policies ...string) string {
-	return resource("Route", "chat", "  match:\n    path:\n      exact: /chat\n  upstreams:\n"+upstreams+attached(policies...))
+		resource("Route", "chat", "  match:\n    path:\n      exact: /chat\n  upstreams:\n    - name: chat\n"+attached(names...)),
+	)}.open(t)
 }
 
 // refusedPage checks that the handshake of g was refused as that of a page which may not
-// have the session, by the Node alone, on the Route to the Upstream of this name.
-func (g *guest) refusedPage(upstream string) {
-	n := g.n
+// have the session, by the Node alone.
+func (h host) refusedPage(n *served, g *guest) {
 	n.t.Helper()
 	<-g.over
 	wantProblem(n.t, result{ResponseRecorder: g.w.ResponseRecorder}, http.StatusForbidden, "RZ-RT-008")
@@ -74,30 +105,20 @@ func (g *guest) refusedPage(upstream string) {
 		n.t.Errorf("an Upstream got %+v", got)
 	}
 	rec := n.last()
-	if rec.Protocol != protoLabel(emit.ProtoHTTP1) || rec.Status != http.StatusForbidden || rec.Code != "RZ-RT-008" || rec.Messages || rec.Upstream != upstream || rec.Endpoint != "" || rec.Attempts != 0 {
-		n.t.Errorf("record = %+v, want a request that ended with 403 RZ-RT-008 and without an attempt", rec)
+	if rec.Protocol != h.protocol || rec.Status != http.StatusForbidden || rec.Code != "RZ-RT-008" || rec.Messages || rec.Upstream != h.upstream || rec.Endpoint != "" || rec.Attempts != 0 {
+		n.t.Errorf("record = %+v, want a request of %s that ended with 403 RZ-RT-008 and without an attempt", rec, h.protocol)
 	}
 }
 
 // admitted checks that the session of g begins, with a 101 on which the response Phases
 // ran once, and goes through it.
-func (g *guest) admitted() {
-	n := g.n
+func (h host) admitted(n *served, g *guest) {
 	n.t.Helper()
-	s := n.socket()
-	u := wspeer.Mux{Peer: s.Peer}
-	open := u.WantOpen()
-	if h := s.asked.header; open.Path != "/chat?room=7" || open.Route != "chat" || len(h["Origin"]) != 0 || len(h["Cookie"]) != 0 {
-		n.t.Errorf("the Upstream got the session %+v on a connection with %v, want the target alone of the client's handshake", open, h)
-	}
-	g.Send(inText, "hello")
-	u.WantText(open.Session, "hello")
-	g.leaves()
-	u.WantClosed(open.Session, 1000, "")
-	s.Leave()
+	h.serve(n, g)
 	if got := g.w.Header()["X-Served"]; g.w.Code != http.StatusSwitchingProtocols || !slices.Equal(got, []string{"once"}) {
 		n.t.Errorf("the handshake is answered with %d and X-Served %q, want a 101 that the response Phases ran on once", g.w.Code, got)
 	}
+	n.ups.take()
 }
 
 // TestPagesOfOtherOrigins covers which page may open a session that the Node itself
@@ -152,19 +173,21 @@ func TestPagesOfOtherOrigins(t *testing.T) {
 			rules: []ruled{fieldRule("open", `{response: {set: [{name: Access-Control-Allow-Origin, value: "https://shop.example"}, {name: Access-Control-Allow-Credentials, value: "true"}]}}`)},
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			n := welcoming(t, "", tt.rules...)
-			timers := n.clk.Pending()
-			g := n.join("/chat?room=7", tt.fields...)
-			if tt.refused {
-				g.refusedPage("chat")
-			} else {
-				g.admitted()
-			}
-			waitUntil(t, "the end of everything about the session", func() bool {
-				return n.units.InUse() == 0 && n.units.LongLived() == 0 && pins(n.active) == 0 && n.budget.Used() == 0 && n.clk.Pending() == timers
+		for _, h := range hosts() {
+			t.Run(h.name+"/"+tt.name, func(t *testing.T) {
+				n := welcoming(t, "", tt.rules...)
+				timers := n.clk.Pending()
+				g := n.join(h.target, h.offers, tt.fields...)
+				if tt.refused {
+					h.refusedPage(n, g)
+				} else {
+					h.admitted(n, g)
+				}
+				waitUntil(t, "the end of everything about the session", func() bool {
+					return n.units.InUse() == 0 && n.units.LongLived() == 0 && pins(n.active) == 0 && n.budget.Used() == 0 && n.clk.Pending() == timers
+				})
 			})
-		})
+		}
 	}
 }
 
@@ -183,15 +206,17 @@ func TestPageBehindAProxy(t *testing.T) {
 		{name: "a page of the host that the proxy asked for", trusted: "192.0.2.0/24", origin: homePage, refused: true},
 		{name: "a proxy that nobody trusts", trusted: "198.51.100.0/24", origin: shopPage, refused: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			n := welcoming(t, "  trustedProxies: [\""+tt.trusted+"\"]\n")
-			g := n.join("/chat?room=7", append(slices.Clone(outside), "Origin", tt.origin)...)
-			if tt.refused {
-				g.refusedPage("chat")
-			} else {
-				g.admitted()
-			}
-		})
+		for _, h := range hosts() {
+			t.Run(h.name+"/"+tt.name, func(t *testing.T) {
+				n := welcoming(t, "  trustedProxies: [\""+tt.trusted+"\"]\n")
+				g := n.join(h.target, h.offers, append(outside, "Origin", tt.origin)...)
+				if tt.refused {
+					h.refusedPage(n, g)
+				} else {
+					h.admitted(n, g)
+				}
+			})
+		}
 	}
 }
 
@@ -202,13 +227,14 @@ func TestPageBehindAProxy(t *testing.T) {
 // A page that may not have the session gets it from neither.
 func TestPageOnAMixedRoute(t *testing.T) {
 	for _, allowed := range []bool{true, false} {
-		n := opening(t, edge(""),
+		n := talks{docs: []string{
 			resource("Upstream", "many", sharedChat+"    - address: \"many-1.example:9000\"\n    - address: \"many-2.example:9000\"\n  circuitBreaker:\n    maxConnections: 1\n    maxPendingRequests: 0\n"),
 			resource("Upstream", "one", "  protocol: websocket\n  endpoints:\n    - address: \"one.example:9000\"\n"),
-			chatRoute("    - name: many\n      weight: 1\n    - name: one\n      weight: 0\n", "origins", "served"),
+			resource("Route", "chat", "  match:\n    path:\n      exact: /chat\n  upstreams:\n    - name: many\n      weight: 1\n    - name: one\n      weight: 0\n"+attached("origins", "served")),
 			corsRule(`{allowOrigins: ["https://shop.example"], allowMethods: [GET]}`, "").doc,
-			fieldRule("served", `{response: {add: [{name: X-Served, value: once}]}}`).doc)
-		first := n.join("/chat")
+			fieldRule("served", `{response: {add: [{name: X-Served, value: once}]}}`).doc,
+		}}.open(t)
+		first := n.join("/chat", "")
 		u := wspeer.Mux{Peer: n.socket().Peer}
 		id := u.WantOpen().Session
 		n.ups.take()
@@ -217,7 +243,7 @@ func TestPageOnAMixedRoute(t *testing.T) {
 		if !allowed {
 			page = "https://evil.example"
 		}
-		g := n.join("/chat", "Origin", page)
+		g := n.join("/chat", "", "Origin", page)
 		if allowed {
 			s := n.socket()
 			if s.asked.host != "one.example:9000" || !slices.Equal(s.asked.header["Origin"], []string{page}) {
@@ -235,7 +261,7 @@ func TestPageOnAMixedRoute(t *testing.T) {
 				t.Errorf("record = %+v, want a session with the second Upstream", rec)
 			}
 		} else {
-			g.refusedPage("many")
+			host{protocol: protoLabel(emit.ProtoHTTP1), upstream: "many"}.refusedPage(n, g)
 		}
 		works(first.Peer, u, id)
 		first.Bye(1000, "")

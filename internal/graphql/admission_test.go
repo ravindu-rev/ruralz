@@ -25,7 +25,7 @@ func TestRulesOf(t *testing.T) {
 	t.Parallel()
 	yes, no, depth := true, false, int32(3)
 	trusted := trustedOf(t, "{a}")
-	limits := DefaultLimits()
+	limits, session := DefaultLimits(), Session{Operations: 20, PerSecond: 10}
 	limits.MaxDepth = 3
 	for _, tt := range []struct {
 		name    string
@@ -33,11 +33,15 @@ func TestRulesOf(t *testing.T) {
 		trusted *Trusted
 		want    Rules
 	}{
-		{"none", nil, nil, Rules{Limits: DefaultLimits(), Automatic: true}},
-		{"empty", &v1alpha1.ValidationGraphQLConfig{}, nil, Rules{Limits: DefaultLimits(), Automatic: true}},
-		{"automatic", &v1alpha1.ValidationGraphQLConfig{AutomaticPersistedQueries: &yes}, nil, Rules{Limits: DefaultLimits(), Automatic: true}},
-		{"a limit, automatic off", &v1alpha1.ValidationGraphQLConfig{MaxDepth: &depth, AutomaticPersistedQueries: &no}, nil, Rules{Limits: limits}},
-		{"trusted", &v1alpha1.ValidationGraphQLConfig{}, trusted, Rules{Limits: DefaultLimits(), Automatic: true, Trusted: trusted}},
+		{"none", nil, nil, Rules{Limits: DefaultLimits(), Automatic: true, Session: session}},
+		{"empty", &v1alpha1.ValidationGraphQLConfig{}, nil, Rules{Limits: DefaultLimits(), Automatic: true, Session: session}},
+		{"automatic", &v1alpha1.ValidationGraphQLConfig{AutomaticPersistedQueries: &yes}, nil, Rules{Limits: DefaultLimits(), Automatic: true, Session: session}},
+		{"a limit, automatic off", &v1alpha1.ValidationGraphQLConfig{MaxDepth: &depth, AutomaticPersistedQueries: &no}, nil, Rules{Limits: limits, Session: session}},
+		{"trusted", &v1alpha1.ValidationGraphQLConfig{}, trusted, Rules{Limits: DefaultLimits(), Automatic: true, Trusted: trusted, Session: session}},
+		{
+			"a bound of a session", &v1alpha1.ValidationGraphQLConfig{MaxSessionOperations: &depth}, nil,
+			Rules{Limits: DefaultLimits(), Automatic: true, Session: Session{Operations: 3, PerSecond: 10}},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

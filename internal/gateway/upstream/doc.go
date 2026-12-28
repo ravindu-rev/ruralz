@@ -143,8 +143,10 @@
 // the retry attempt runs, and returned unchanged when the retry cannot
 // start. The final response runs onUpstreamResponseBody, its body capped by
 // the Target's MaxBodyBytes (a composition step's maxBodyBytes,
-// filter.Leg.MaxBodyBytes), and keeps its bulkhead slot until its body is
-// closed or read to the end. On a plain upstreams leg snapshot.Outbound.Admit
+// filter.Leg.MaxBodyBytes), unless it answers a subscription, whose events have no
+// such Phase (Target.Subscription), and keeps its bulkhead slot until its body is
+// closed or read to the end. On a plain upstreams leg
+// snapshot.Outbound.Admit
 // is asked before that Phase, so an event stream that the Node has no room
 // for is not read whole first; one it does not admit goes back unread, for
 // the caller to answer in its place. The body's Trailer method gives the
@@ -175,12 +177,32 @@
 // emit.Tracer.ContextWithSpan, and the span stays open until such a Phase
 // ends.
 //
+// # Subscriptions
+//
+// A leg that opens a GraphQL subscription (Target.Subscription,
+// docs/architecture/07-multi-protocol.md "Subscriptions") gets the POST that the Node
+// has worded for it. What it sends is up to the Upstream. With sockets, the default,
+// each attempt opens a connection of its own with the GET handshake of
+// graphql-transport-ws over HTTP/1.1, and the 101 that ends the leg has that connection
+// as its Body (snapshot.Switched), for whose first message the body of the POST is left.
+// With graphql.subscriptions: sse each attempt sends the POST, and the leg ends with the
+// event stream that answers it. Retries go by the request that is sent, so the default
+// retryOn repeats a handshake that a service answers with 503, and the POST only where no
+// connection to the service came about.
+//
+// The events are no response body. A Policy of the Upstream that reads one whole cannot
+// decide on them, which the leg asks before the first onUpstreamRequest
+// (snapshot.LegRun.Bodiless): one that fails closed ends the leg, of which nothing was
+// sent then, and one that fails open is left out with that Phase alone.
+//
 // # Shared connections
 //
 // The attempts of a leg to a websocket Upstream in multiplex mode
 // (docs/architecture/07-multi-protocol.md "Multiplexing") pick their Endpoint
-// first, by the request of the session, and then ask snapshot.Outbound.Shares for
-// a place on the connection there. Where there is one, the attempt sends nothing:
+// first, by the request of the session. They then ask snapshot.Outbound.Shares
+// whether the session may have a place on the connection there (snapshot.Sharer.Admit),
+// where a no ends the leg with nothing dialed and nothing retried, and for that
+// place. Where there is one, the attempt sends nothing:
 // it takes no slot, asks no breaker and no retry budget, runs no Policy and counts
 // nowhere but in the Endpoint's load, for as long as the session has its place.
 // Where there is none, one leg gets the dial (snapshot.SharedDial) and the others

@@ -455,6 +455,7 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 		name:     st.name,
 		scheme:   st.scheme,
 		ws:       st.ws,
+		sockets:  st.sockets,
 		grpc:     st.protocol == v1alpha1.UpstreamProtocolGRPC,
 		alg:      st.alg,
 		res:      st.res,
@@ -474,11 +475,13 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 	rt.mu.Unlock()
 	s.ups[st.runtime] = u
 
-	e, err := rt.tlsEntry(st, secrets)
+	var err error
+	if u.tls, err = rt.tlsEntry(st, st.poolKey, secrets); err == nil && st.sockets != nil {
+		u.socketTLS, err = rt.tlsEntry(st, st.socketKey, secrets)
+	}
 	if err != nil {
 		return fmt.Errorf("upstream %q: %w", st.name, err)
 	}
-	u.tls = e
 
 	rt.mu.Lock()
 	cur := rt.provider
@@ -520,19 +523,22 @@ func (m *Manager) newSource(st *settings, prev *discovery.Set) (discovery.Provid
 	return src, nil
 }
 
-// tlsEntry returns the runtime's TLS entry for st, building the client
-// configuration when the key is new: an unchanged TLS setting with
-// unchanged connection bounds keeps its entry, configuration and pools
-// across a Hot Reload, and a changed bound gets an entry and pools of its
-// own while in-flight attempts finish on the old ones.
-func (rt *runtime) tlsEntry(st *settings, secrets secret.Store) (*tlsEntry, error) {
+// tlsEntry returns the runtime's TLS entry for key, the poolKey or the
+// socketKey of st, building the client configuration when the key is new: an
+// unchanged TLS setting with unchanged connection bounds keeps its entry,
+// configuration and pools across a Hot Reload, and a changed bound gets an
+// entry and pools of its own while in-flight attempts finish on the old ones.
+func (rt *runtime) tlsEntry(st *settings, key string, secrets secret.Store) (*tlsEntry, error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if e := rt.tls[st.poolKey]; e != nil {
+	if e := rt.tls[key]; e != nil {
 		e.refs++
 		return e, nil
 	}
-	e := &tlsEntry{key: st.poolKey, protocol: st.protocol, version: st.version, http1: st.ws != nil, shared: st.ws.shares(), maxConns: st.res.Bulkhead.MaxConnections, conn: st.conn}
+	e := &tlsEntry{key: key, protocol: st.protocol, version: st.version, http1: st.ws != nil, shared: st.ws.shares(), maxConns: st.res.Bulkhead.MaxConnections, conn: st.conn}
+	if key != st.poolKey {
+		e.protocol, e.version, e.http1 = v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamHTTPVersionAuto, true
+	}
 	if st.tls != nil {
 		cfg, err := tlsconf.Upstream(*st.tls, secrets)
 		if err != nil {
@@ -541,7 +547,7 @@ func (rt *runtime) tlsEntry(st *settings, secrets secret.Store) (*tlsEntry, erro
 		e.cfg = cfg
 	}
 	e.refs = 1
-	rt.tls[st.poolKey] = e
+	rt.tls[key] = e
 	return e, nil
 }
 

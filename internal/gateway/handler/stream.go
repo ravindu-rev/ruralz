@@ -131,7 +131,7 @@ func (st *state) openStream(ctx context.Context, u *snapshot.UpstreamResponse) *
 	if !st.enterShare() {
 		return st.nodeResponse(codeFull)
 	}
-	if st.gates(true) {
+	if st.gates(u, true) {
 		g := st.run.Gate(ctx, u)
 		st.chunks, st.passed = g.Stream, g.Passed
 		return g.Refused
@@ -233,7 +233,7 @@ func (st *state) beginStream(body io.ReadCloser, stop context.CancelCauseFunc) b
 		// A completion ends by itself, so a Drain lets it.
 		st.enter(st.route.Protocol == v1alpha1.UpstreamProtocolAI)
 	}
-	return st.send(nil)
+	return st.send()
 }
 
 // runStream passes the messages of the response through their onChunk
@@ -257,11 +257,10 @@ func (st *state) runStream(ctx context.Context, body io.ReadCloser) bool {
 			// A message in hand is forwarded whole, whatever the stream was
 			// told meanwhile: its Policies run under the request's context.
 			out, err = h.Run(ctx, p)
-			if len(out) > 0 && !st.send(out) {
+			var sent bool
+			if sent, err = st.forwardMessage(p, out, err); !sent {
 				return false
 			}
-			st.got(out, false)
-			st.feed.Sent(out)
 			h.Done()
 		} else {
 			err = st.interrupted(err)
@@ -270,6 +269,26 @@ func (st *state) runStream(ctx context.Context, body io.ReadCloser) bool {
 			return whole
 		}
 	}
+}
+
+// forwardMessage sends the client out, what the onChunk Policies left of p, with
+// what its protocol puts around it (stream.Framer), and tells the Source. err is why
+// the stream ends behind it, which forwardMessage returns, or in its place why the
+// protocol cannot carry it. sent is false for a client that is not there any more.
+func (st *state) forwardMessage(p stream.Piece, out []byte, err error) (sent bool, end error) {
+	var before, behind []byte
+	if f, ok := st.feed.(stream.Framer); ok && len(out) > 0 && !p.Plain {
+		var bad error
+		if before, behind, bad = f.Frame(out); bad != nil {
+			before, out, behind, err = nil, nil, nil, bad
+		}
+	}
+	if len(out) > 0 && !st.send(before, out, behind) {
+		return false, err
+	}
+	st.got(out, false)
+	st.feed.Sent(out)
+	return true, err
 }
 
 // copyEvents copies an event stream no Policy reads to the client as it
@@ -320,16 +339,28 @@ func (st *state) streamEnds(err error, frame func(stream.End) []byte) (done, who
 	case err == nil:
 		return false, false
 	case errors.Is(err, io.EOF):
+		if !st.sendLast() {
+			return true, false
+		}
 		st.got(nil, true)
 		st.completeTees()
 		return true, true
 	case errors.Is(err, stream.ErrEnd):
 		// A Filter wants the client to take it for the end.
+		st.sendLast()
 		return true, false
 	default:
 		st.endEarly(err, frame)
 		return true, false
 	}
+}
+
+// sendLast sends the client the words that end a complete stream of messages in its
+// protocol, if there are any (stream.Framer). It reports whether the client is still
+// there.
+func (st *state) sendLast() bool {
+	f, ok := st.feed.(stream.Framer)
+	return !ok || st.send(f.Last())
 }
 
 // endEarly ends a committed stream before its end: with a goodbye when it has
@@ -361,16 +392,16 @@ func (st *state) endEarly(err error, frame func(stream.End) []byte) {
 	st.code, st.abort = e.Code, true
 }
 
-// resumable reports whether the client can take up the stream again where it
-// ended, as that of an event stream does with Last-Event-ID. Nobody can go on with
-// an answer of an API that a Source of its leg reads
+// resumable reports whether the client can connect again and go on, as that of an
+// event stream does with Last-Event-ID, and one that subscribes again. Nobody can go
+// on with an answer of an API that a Source of its leg reads
 // (docs/architecture/06-ai-llm-gateway.md "Error answers").
 func (st *state) resumable() bool {
 	if st.feed == nil {
 		return true
 	}
-	_, own := st.feed.(*sse.Source)
-	return own
+	_, ok := st.feed.(stream.Resumer)
+	return ok
 }
 
 // endSource frames the end of a stream its Source reads. Those the handler
@@ -398,27 +429,27 @@ func (st *state) endCopied(e stream.End) []byte {
 	}
 }
 
-// send writes b, of a stream, to the client and flushes it, as client I/O and
-// within the stream's write window; an empty b sends what waits, the header
-// section. It reports whether that worked: a client that is gone, or that
-// took too long, is no failure to record.
-func (st *state) send(b []byte) bool {
+// send writes parts, of a stream and one behind the other, to the client and
+// flushes them, as client I/O and within the stream's write window; nothing sends
+// what waits, the header section. It reports whether that worked: a client that is
+// gone, or that took too long, is no failure to record.
+func (st *state) send(parts ...[]byte) bool {
 	t, clk := st.timer(), st.h.clk
 	st.guard.begin()
 	t.Enter(clk.Now())
-	var (
-		n   int
-		err error
-	)
-	if len(b) > 0 {
-		n, err = st.w.Write(b)
+	var err error
+	for _, b := range parts {
+		if len(b) > 0 && err == nil {
+			var n int
+			n, err = st.w.Write(b)
+			st.respBytes += int64(n)
+		}
 	}
 	if err == nil {
 		err = st.flush()
 	}
 	t.Leave(clk.Now())
 	st.guard.end()
-	st.respBytes += int64(n)
 	return err == nil
 }
 

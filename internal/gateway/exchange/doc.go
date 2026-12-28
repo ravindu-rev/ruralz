@@ -32,6 +32,11 @@
 // except formatting RequestID on demand, normalizing a host that is not
 // lower-case, and the body work of gates, tees, rewrites and decodes.
 //
+// BeginOperation takes the place of Begin and SetRoute for an operation that a
+// session carries (docs/architecture/07-multi-protocol.md "Subscriptions"): a
+// request of its own to every Policy, from the client and on the Route of the
+// session, whose record EndOperation adds to the session's.
+//
 // # Filter calls
 //
 // Enter selects the Policy, Phase and span of the next Filter call, so

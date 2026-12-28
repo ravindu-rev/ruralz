@@ -43,11 +43,14 @@ func (b *build) graphQLServing(rt *v1alpha1.Route, res *hub.Resource) (serving, 
 	if o != nil && o.Operation != nil {
 		return b.fixedServing(rt, res, graphql.FixedConfig{Forward: f})
 	}
-	p, err := graphql.NewPassThrough(graphql.Config{Forward: f, Policies: b.operationPolicies(rt), Store: b.c.documents})
+	p, err := graphql.NewPassThrough(graphql.Config{
+		Route: rt.Metadata.Name, Forward: f, Policies: b.operationPolicies(rt), Store: b.c.documents,
+		Engine: b.c.d.GraphQL, Sockets: b.c.webSockets, Limits: b.limits,
+	})
 	if err != nil {
 		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
 	}
-	return serving{forward: p, decoder: p}, nil
+	return serving{forward: p, decoder: p, upgrade: p.Sessions()}, nil
 }
 
 // federatedServing returns the serving of a Route with a supergraph.
@@ -64,7 +67,7 @@ func (b *build) federatedServing(rt *v1alpha1.Route, res *hub.Resource) (serving
 	if err != nil {
 		return serving{}, &refusal{res: res, path: specPath("graphql", "supergraph"), err: err}
 	}
-	return serving{forward: f, decoder: f}, nil
+	return serving{forward: f, decoder: f, upgrade: f.Sessions()}, nil
 }
 
 // The faults of a Node that has a supergraph to serve and lacks what it takes.
@@ -91,7 +94,7 @@ func (b *build) supergraphOf(rt *v1alpha1.Route) (*graphql.Supergraph, error) {
 		upstreams[s.Name] = s.Upstream
 	}
 	on, err := graphql.NewSupergraph(graphql.SupergraphConfig{
-		Route: rt.Metadata.Name, Engine: b.c.d.GraphQL, Graph: graph, Limits: b.limits,
+		Route: rt.Metadata.Name, Engine: b.c.d.GraphQL, Graph: graph, Sockets: b.c.webSockets, Limits: b.limits,
 		Upstream: func(subgraph string) (string, composition.Leg, bool) {
 			name := upstreams[subgraph]
 			u, ok := b.set.Upstream(name)

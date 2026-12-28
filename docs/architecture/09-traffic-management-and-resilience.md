@@ -131,13 +131,15 @@ Only attempt, leg or Route deadlines yield kind `timeout`, so a black-holed dial
 
 The same bounds hold for a gRPC call, Planned (M3: gRPC and GraphQL), with these differences ([The leg to a grpc Upstream](07-multi-protocol.md#the-leg-to-a-grpc-upstream)). An attempt of a unary call lasts until the call ends, since only its end tells how it went, and its server gets the time of the attempt as `grpc-timeout`. The bounds of a stream up to the response headers stand still until its Upstream has something to answer, and its server gets the time of the Route. A stream whose time ends after commit gets `RZ-UP-003` in its trailers.
 
+An attempt to open a GraphQL subscription, Planned (M3: gRPC and GraphQL), ends as any other with the response headers: the 101 of a socket or those of an event stream. What a service has to do on its socket from there on has [bounds of its own](07-multi-protocol.md#end-of-an-operation), and past those nothing is retried.
+
 What an Endpoint sends after a bound has passed or the client has left does not count, because a server that sees its client leave may still answer with an empty 200 or end a body as if it were whole. An attempt whose response headers the Node had not read by then is a `timeout`, or no Upstream outcome when the client left. A body without a declared length that ends after that point ends the stream with `RZ-UP-009`, so neither the client nor the Response Cache takes it for whole.
 
 The defaults follow. A static default is a schema default; a computed default, the Route and Upstream `timeout` and `retries.perTryTimeout`, is a runtime rule kept out of the canonical form, as are the CEL defaults of `retryOn` and `failureWhen` ([Canonical form and Revision](02-configuration-model.md#canonical-form-and-revision)):
 
 | Field | Default |
 |---|---|
-| `Route.spec.timeout` | Computed from what the Route serves: 15 s; 1 h for WebSocket, GraphQL subscription, gRPC streaming and `protocol: ai` Routes and for a `composition` with a step to an `ai` Upstream (target) |
+| `Route.spec.timeout` | Computed from what the Route serves: 15 s; 1 h for WebSocket, GraphQL subscription, gRPC streaming and `protocol: ai` Routes and for a `composition` with a step to an `ai` Upstream (target). A query or a mutation on a [GraphQL session](07-multi-protocol.md#operations-of-a-session) has the 15 s |
 | `Upstream.spec.timeout` | The Route's `timeout` (target) |
 | `retries.perTryTimeout` | Leg time left divided by (retries left + 1) (target) |
 | `retries.attempts` | 1 retry |
@@ -652,7 +654,7 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 | RZ-UP-008 | 503 | Endpoint set empty |
 | RZ-UP-009 | Not applicable | Upstream failed after commit; the stream ended with an error |
 | RZ-UP-010 | 502 | Buffered plain `upstreams` response over its cap (area per [Data plane](03-data-plane.md#rz-rt-registry)) |
-| RZ-UP-011 | 502 | A merged or non-final composition step or, Planned (M3: gRPC and GraphQL), a Route's fixed GraphQL operation ([Fixed operations](07-multi-protocol.md#fixed-operations)) or a request to a subgraph ([Errors in a result](07-multi-protocol.md#errors-in-a-result)) got a non-2xx response |
+| RZ-UP-011 | 502 | A merged or non-final composition step or, Planned (M3: gRPC and GraphQL), a Route's fixed GraphQL operation ([Fixed operations](07-multi-protocol.md#fixed-operations)), an operation on a GraphQL session, a [subscription](07-multi-protocol.md#subscriptions) or a request to a subgraph ([Errors in a result](07-multi-protocol.md#errors-in-a-result)) got a non-2xx response |
 | RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full ([Kafka, NATS JetStream and MQTT](07-multi-protocol.md#kafka-nats-jetstream-and-mqtt)); Planned (M4) |
 | RZ-RL-001 | 429 | Denied by a local token bucket |
 | RZ-RL-002 | 429 | Denied by GCRA or the over-limit cache |

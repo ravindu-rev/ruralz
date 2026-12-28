@@ -23,10 +23,16 @@ type Source struct {
 	at Position
 }
 
-var _ stream.Source = (*Source)(nil)
+var (
+	_ stream.Source  = (*Source)(nil)
+	_ stream.Resumer = (*Source)(nil)
+)
 
 // NewSource returns the event stream r.
 func NewSource(r io.Reader) *Source { return &Source{r: r} }
+
+// Resumable implements stream.Resumer: a client goes on with Last-Event-ID.
+func (*Source) Resumable() {}
 
 // Next implements stream.Source.
 func (s *Source) Next(ctx context.Context, h *stream.Half) (stream.Piece, error) {
