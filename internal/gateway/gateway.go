@@ -66,7 +66,8 @@
 //
 // The Drain runs before the Node boots, so a stop signal during the boot
 // drains at once: SIGTERM and SIGINT go to it (drain.Notify), SIGHUP to the
-// source (source.NotifySIGHUP), and SIGPIPE is ignored. The process then
+// source (source.NotifySIGHUP), until the process ends, and SIGPIPE is
+// ignored. The process then
 // tries the data-directory lock. The lock holder writes holder.json, serves
 // the handover socket, binds the admin port of the Bundle it boots when
 // that Bundle's Gateway parses, else Last-Known-Good's, else 9901
@@ -136,7 +137,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
+	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
 )
@@ -224,7 +227,7 @@ func (o Options) process() process {
 		}
 	}
 	if o.Embedded {
-		p.signals, p.libraryErrors = false, false
+		p.signals, p.libraryErrors = nil, false
 	}
 	p.hosts, p.roots, p.serving = o.Hosts, o.RootCAs, o.Serving
 	return p
@@ -245,9 +248,10 @@ type process struct {
 	variables func() subst.Source
 	// pid is the process ID holder.json, the handover and MAINPID= name.
 	pid int
-	// signals registers the stop signals and SIGHUP; tests stop a Node
-	// through its context instead.
-	signals bool
+	// signals forwards the stop signals of the process to d and SIGHUP to r
+	// until the process ends; nil forwards none, as tests stop a Node through
+	// its context instead.
+	signals func(d *drain.Drainer, r source.Reloader)
 	// libraryErrors routes the OpenTelemetry SDK's errors to the process
 	// log, a library global set once per process.
 	libraryErrors bool
@@ -287,9 +291,18 @@ func osProcess() process {
 		variables:     func() subst.Source { return telemetry.ScrubOTELEnvironment() },
 		lookupEnv:     os.LookupEnv,
 		pid:           os.Getpid(),
-		signals:       true,
+		signals:       forwardSignals,
 		libraryErrors: true,
 	}
+}
+
+// forwardSignals is the signals of the ruralzd binary. Nothing takes the signals back:
+// Go's default action would end the process by one that comes after the Drain, while the
+// Node closes what it opened, in place of the Drain's exit code and before the last log
+// lines are written.
+func forwardSignals(d *drain.Drainer, r source.Reloader) {
+	drain.Notify(d)
+	source.NotifySIGHUP(r)
 }
 
 // run is Run over p.

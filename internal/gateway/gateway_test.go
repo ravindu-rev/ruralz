@@ -172,8 +172,8 @@ func writeToken(t *testing.T, dir, tok string) string {
 // binary, and each field replaces its own part of it.
 func TestOptionsProcess(t *testing.T) {
 	p := Options{}.process()
-	if !p.signals || !p.libraryErrors || p.pid != os.Getpid() || p.hosts != nil {
-		t.Errorf("the process of the zero Options: signals %v, library errors %v, pid %d, hosts %v; want true, true, %d and none", p.signals, p.libraryErrors, p.pid, p.hosts, os.Getpid())
+	if p.signals == nil || !p.libraryErrors || p.pid != os.Getpid() || p.hosts != nil {
+		t.Errorf("the process of the zero Options: signals %v, library errors %v, pid %d, hosts %v; want true, true, %d and none", p.signals != nil, p.libraryErrors, p.pid, p.hosts, os.Getpid())
 	}
 	t.Setenv("RURALZ_TEST_OPTIONS", "the process's")
 	if v, ok := p.lookupEnv("RURALZ_TEST_OPTIONS"); !ok || v != "the process's" {
@@ -192,8 +192,8 @@ func TestOptionsProcess(t *testing.T) {
 	if clk, err := p.clock(); err != nil || clk != clock.Clock(fake) {
 		t.Errorf("clock = %v, %v; want the one of Options", clk, err)
 	}
-	if p.signals || p.libraryErrors {
-		t.Errorf("an embedded Node registers signals %v and library errors %v, want neither", p.signals, p.libraryErrors)
+	if p.signals != nil || p.libraryErrors {
+		t.Errorf("an embedded Node registers signals %v and library errors %v, want neither", p.signals != nil, p.libraryErrors)
 	}
 	if !slices.Equal(p.hosts, []string{"127.0.0.7"}) {
 		t.Errorf("hosts = %v, want 127.0.0.7", p.hosts)
