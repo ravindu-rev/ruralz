@@ -72,7 +72,8 @@ github.com/ravindu-rev/ruralz
 │   ├── cli/                     root, command, completion, adminclient, openapi, export, audit; one package per noun
 │   ├── config/                  diag, tree, hub, revision, stages loader to canonical, pipeline
 │   ├── expr/, cel/              CEL contracts (stdlib only) and the cel-go implementation
-│   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage, prices, providers
+│   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage, prices, providers,
+│   │                            the rules of MCP on tool schemas
 │   ├── filter/                  Filter SPI; built-in Filters, one package per Policy type; builtin
 │   ├── pluginhost/              wazero host, Host Functions, Capability gate, harness
 │   ├── kube/                    Kubernetes API client: EndpointSlices, CRD objects, Secrets, token issuers
@@ -168,7 +169,7 @@ Packages form layers L0 to L8. The rule is "acyclic, never upward": a package im
 L8    cmd/ruralzd -> gateway    cmd/ruralz -> cli    cmd/ruralz-control -> control
       cmd/ruralz-control-kube -> chart
 L7    gateway (Run)    cli (root)    control (Run)    chart (Run)
-L6    gateway/{reload,lkg,source,session,enrollment}    cli/{bundle,launch,dev,control,plugin,testrun}
+L6    gateway/{reload,lkg,source,session,enrollment}    cli/{ai,bundle,launch,dev,control,plugin,testrun}
       control/{gitops,crd,stream,rest}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks
       cli/{node,rollout,envflags}    control/{builder,rollout}
@@ -177,14 +178,16 @@ L4    config/{loader,validate,diff,render,delta}    gateway/{composition,drain,r
 L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}
       gateway/{executor,exchange,retire,router,redirect,listener,reuseport,tap,readiness,admin}
-      gateway/{upstream,nodecount,artifact}    gateway/upstream/mirror    pluginhost{,/harness}    cli/restclient
+      gateway/{upstream,nodecount,artifact}    gateway/upstream/mirror    gateway/ai/credential
+      pluginhost{,/harness}    cli/restclient
       filter/auth/{jwt,jwt/jwks,jwtsign,apikey,basic,mtls,upstreamoauth2,upstreamsigv4}
       filter/authz/{ip,cel,geoip,opa,cedar}    filter/cors
       filter/validation/jsonschema    filter/header    filter/transform{,/dotpath,/request,/response}
-      filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}
+      filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}    filter/ai/mcp/check
       control/{config,keys,backup,pki,join,access,fleet,registry,relay,signer,satoken}
 L2    config/{schemaidx,registry,profile}    identity    filter/auth    filter/auth/upstreamcred
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check
+      filter/ai/{tokenbudget,semanticcache,guardrail}/check
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body}    gateway/upstream/{balance,discovery,health,resilience}
@@ -194,7 +197,7 @@ L2    config/{schemaidx,registry,profile}    identity    filter/auth    filter/a
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
       signed    controlstore
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
-      telemetry/catalog    ai{,/price,/provider}
+      telemetry/catalog    ai{,/price,/provider,/mcpschema}
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
       serviceaccount    pkg/config/v1alpha1    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
@@ -202,7 +205,7 @@ test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    ce
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}
-      testkit/{mockup,mockidp,mockcontrol,otlpsink,loadgen,topology,kubeapi}
+      testkit/{mockup,mockidp,mockcontrol,mockai,awssig,otlpsink,loadgen,topology,kubeapi}
       testkit/{gitserver,ociregistry,pluginartifact,pluginbuild}
       test/conformance/{config,protocol,plugin}    test/{property,t5}    test/study/{grpc,graphql}
       test/integration/{cel,telemetry,security,statestore,plugins,control,chart,topologies}
@@ -211,7 +214,7 @@ tool  tool/{repocheck,commitcheck,depgate,bufcheck,schemagen,telemetrygen,consol
 
 Wiring injects what an import would climb for: the admin server's `/metrics`, `/config/dump` and `/debug/upstreams` handlers, the State Store drivers' openers, and the pipeline's offline Policy checks (`checks.Table()`) and CEL compiler.
 
-`checks.Table()` links into all three binaries, so an offline check never imports a module that `cmd/ruralz` does not link ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)). A Policy type's check lives in its Filter package unless that package links such a module, as `auth.jwt`'s links jwx, `authz.geoip`'s links `maxminddb-golang` and `auth.upstream-sigv4`'s links aws-sdk-go-v2; then it lives in a `check` package beside it, `filter/auth/jwt/check`, `filter/authz/geoip/check` and `filter/auth/upstreamsigv4/check`, which the Filter's Build imports for the same rules. The offline checks of `authz.opa` and `authz.cedar`, which compile their policies with the engines, live in `check` packages too, apart from the Filters that evaluate them. A type the schema admits whose Filter is not served yet keeps its check at its own path until the Filter ships. depgate fails a `cmd/ruralz` build that links jwx, aws-sdk-go-v2 or smithy-go, and a `ruralz` or `ruralz-control` build that links `maxminddb-golang`.
+`checks.Table()` links into all three binaries, so an offline check never imports a module that `cmd/ruralz` does not link ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)). A Policy type's check lives in its Filter package unless that package links such a module, as `auth.jwt`'s links jwx, `authz.geoip`'s links `maxminddb-golang` and `auth.upstream-sigv4`'s links aws-sdk-go-v2; then it lives in a `check` package beside it, `filter/auth/jwt/check`, `filter/authz/geoip/check` and `filter/auth/upstreamsigv4/check`, which the Filter's Build imports for the same rules. The offline checks of `authz.opa` and `authz.cedar`, which compile their policies with the engines, live in `check` packages too, apart from the Filters that evaluate them, and so do those of the `ai.*` types, in `filter/ai/<type>/check`. A type the schema admits whose Filter is not served yet keeps its check at its own path until the Filter ships. depgate fails a `cmd/ruralz` build that links jwx, aws-sdk-go-v2 or smithy-go, and a `ruralz` or `ruralz-control` build that links `maxminddb-golang`.
 
 ### Import boundaries
 

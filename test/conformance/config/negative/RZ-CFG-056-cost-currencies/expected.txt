@@ -1,0 +1,1 @@
+ruralz.yaml:53:7 error RZ-CFG-056 AIModel/chat spec.candidates[name=mistral]: candidate "mistral" is priced in EUR and candidate "openai" in USD, and strategy cost compares prices in one currency (no currency is converted: write the prices of these AIProviders in one) (EUR set in ruralz.yaml:34:15) (USD set in ruralz.yaml:18:15)

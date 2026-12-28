@@ -6,7 +6,7 @@ spec:
   config:
     serverName: shop
     tools:
-      - {name: get-order, route: orders, method: GET, description: One order., inputSchema: {type: object}}
+      - {name: get-order, route: get-order, method: GET, description: One order., inputSchema: {type: object}}
 ---
 apiVersion: ruralz/v1alpha1
 kind: Upstream
@@ -110,3 +110,10 @@ metadata: {name: operation-to-sessions}
 spec:
   match: {path: {exact: /updates}, graphql: {operationType: subscription}}
   upstreams: [{name: updates}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: get-order}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v1/orders/{orderId}"}, methods: [GET]}
+  upstreams: [{name: orders}]

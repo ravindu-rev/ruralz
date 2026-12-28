@@ -311,6 +311,11 @@ type Refs struct {
 	RequestBody bool
 	// ResponseBody is true when response.body is selected.
 	ResponseBody bool
+	// RequestHeaders are the constant names read from request.headers, as
+	// the expression writes them, sorted and unique: by selection, index,
+	// presence test or in. A name the expression computes is not among
+	// them.
+	RequestHeaders []string
 	// Steps are constant steps keys, sorted and unique.
 	Steps []string
 	// StepBodies are constant keys whose .body is selected (step gates).

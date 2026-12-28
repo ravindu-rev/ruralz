@@ -1,0 +1,1 @@
+ruralz.yaml:17:12 error RZ-CFG-058 AIProvider/local spec.baseUrl: baseUrl "http://ollama.internal:11434" is not an https URL (every call to a provider runs over TLS)

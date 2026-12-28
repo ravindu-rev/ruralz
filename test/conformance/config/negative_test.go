@@ -115,15 +115,8 @@ type exemption struct {
 // and Policy types this release does not serve, none once every offline
 // rule has a fixture.
 func exemptions() []exemption {
-	ai := milestone.Item{Milestone: 3, Track: milestone.AI}
 	grpcGraphQL := milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL}
 	return []exemption{
-		{"RZ-CFG-055", v1alpha1.KindUpstream, "one dialect across an AIModel's candidates behind ai.surface native", ai},
-		{"RZ-CFG-056", v1alpha1.KindAIModel, "one currency across the priced candidates of strategy cost, and a price in the currency of each Token Budget that reaches the model", ai},
-		{"RZ-CFG-057", v1alpha1.KindUpstream, "no Policy on an ai Upstream that reads or sets a credential header", ai},
-		{"RZ-CFG-058", v1alpha1.KindAIProvider, "an https baseUrl", ai},
-		{"RZ-CFG-059", v1alpha1.KindAIModel, "provider Regions inside allowedRegions", ai},
-		{"RZ-CFG-060", v1alpha1.KindPolicy, "ai.mcp tools whose Routes can serve them", ai},
 		{"RZ-CFG-061", v1alpha1.KindRoute, "usable descriptors behind a transcoding Route", grpcGraphQL},
 		{"RZ-CFG-063", v1alpha1.KindRoute, "a pinned supergraph file the load can read", grpcGraphQL},
 		{"RZ-CFG-063", v1alpha1.KindUpstream, "a pinned descriptor file the load can read", grpcGraphQL},

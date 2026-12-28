@@ -1,0 +1,75 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai-prod
+spec:
+  dialect: openai
+  pricing:
+    currency: USD
+    version: "2026-09"
+    models:
+      - model: gpt-4.1-mini
+        inputPerMillionTokens: "0.40"
+        outputPerMillionTokens: "1.60"
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: mistral-prod
+spec:
+  dialect: mistral
+  pricing:
+    currency: EUR
+    version: "2026-09"
+    models:
+      - model: mistral-small-latest
+        inputPerMillionTokens: "0.10"
+        outputPerMillionTokens: "0.30"
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_MISTRAL}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: chat
+spec:
+  strategy: cost
+  candidates:
+    - name: openai
+      provider: openai-prod
+      model: gpt-4.1-mini
+    - name: mistral
+      provider: mistral-prod
+      model: mistral-small-latest
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: chat
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: chat
+spec:
+  match:
+    path: {prefix: /chat}
+  upstreams:
+    - name: llm

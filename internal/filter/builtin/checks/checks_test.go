@@ -42,6 +42,10 @@ func checked() []v1alpha1.PolicyType {
 		v1alpha1.PolicyTypeTransformResponse,
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2,
 		v1alpha1.PolicyTypeAuthUpstreamSigV4,
+		v1alpha1.PolicyTypeAITokenBudget,
+		v1alpha1.PolicyTypeAISemanticCache,
+		v1alpha1.PolicyTypeAIGuardrail,
+		v1alpha1.PolicyTypeAIMCP,
 	}
 }
 
@@ -141,6 +145,10 @@ func TestTableWiresEachType(t *testing.T) {
 		v1alpha1.PolicyTypeAuthUpstreamSigV4: {&v1alpha1.AuthUpstreamSigV4Config{
 			Region: "us-east-1.example", Service: "s3", Credentials: v1alpha1.SigV4CredentialsInstanceMetadata,
 		}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAITokenBudget:   {&v1alpha1.AITokenBudgetConfig{Limits: []v1alpha1.TokenBudgetLimit{{Window: &zero}}}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAISemanticCache: {&v1alpha1.AISemanticCacheConfig{Embedding: v1alpha1.SemanticEmbedding{Timeout: &zero}}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAIGuardrail:     {&v1alpha1.AIGuardrailConfig{Detectors: []v1alpha1.GuardrailDetector{{Name: "card", Pattern: "("}}}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAIMCP:           {&v1alpha1.AIMCPConfig{AllowOrigins: []string{"shop.example"}}, "RZ-CFG-005"},
 	}
 	tab := Table()
 	for typ, c := range tab {

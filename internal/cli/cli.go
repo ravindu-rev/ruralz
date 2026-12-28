@@ -8,10 +8,10 @@
 // being the only exceptions. The table holds every noun and verb of the
 // CLI command registry (docs/_meta/foundation-pack.md section 9) and the
 // reference's command table: the commands this build runs, from the noun
-// packages bundle, control, dev, node, plugin, rollout, testrun and trust,
-// version and completion, and every command this build does not serve
-// (internal/milestone) as a Planned row, which exits 2 naming its milestone
-// and track and stays out of help and completion.
+// packages ai, bundle, control, dev, node, plugin, rollout, testrun and
+// trust, version and completion, and every command this build does not
+// serve (internal/milestone) as a Planned row, which exits 2 naming its
+// milestone and track and stays out of help and completion.
 //
 // The package holds no state: Registry builds the table per call, and Run
 // builds the invocation's streams, environment snapshot and clock, and a
@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/ravindu-rev/ruralz/internal/cli/ai"
 	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
@@ -111,6 +112,7 @@ func registry(o Options, s milestone.Serving) []command.Spec {
 	co.Clock = o.Clock
 	specs = append(specs, control.Specs(co)...)
 	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
+	specs = append(specs, ai.Specs(ai.Options{Clock: o.Clock})...)
 	specs = append(specs, plannedSpecs()...)
 	specs = append(specs, versionSpec(o))
 	comp := completion.Spec(Program, func() []command.Spec { return registry(o, s) })
@@ -131,14 +133,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command.Execute(ctx, sio, Program, Registry(Options{}), args)
 }
 
-// plannedSpecs returns the commands of the noun without a package, each a
-// Planned row: ruralz ai (docs/reference/01-cli-and-api-surface.md "Command
-// table").
+// plannedSpecs returns the commands no noun package has, each a Planned row
+// (docs/reference/01-cli-and-api-surface.md "Command table").
 func plannedSpecs() []command.Spec {
-	ai := milestone.Item{Milestone: 3, Track: milestone.AI}
+	gateway := milestone.Item{Milestone: 3, Track: milestone.AI}
 	return []command.Spec{
-		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: ai},
-		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: ai},
-		{Path: []string{"ai", "calibrate"}, Summary: "Measure tokenEstimate ratios with each provider's own token counts", Planned: ai},
+		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: gateway},
+		{Path: []string{"ai", "calibrate"}, Summary: "Measure tokenEstimate ratios with each provider's own token counts", Planned: gateway},
 	}
 }

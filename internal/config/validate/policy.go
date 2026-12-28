@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/provider"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -15,7 +16,10 @@ import (
 // policy checks a Policy: an authored filterClass the registry refuses
 // (RZ-CFG-005), a consumerQuota no Consumer defines with a unit the type
 // counts (RZ-CFG-009), the pin of a validation.graphql trustedDocuments
-// file (RZ-CFG-005), and the injected offline check of its type.
+// file (RZ-CFG-005), the dialects of the AIProviders that embed for an
+// ai.semantic-cache Policy and moderate for an ai.guardrail one
+// (RZ-CFG-005), the Routes of an ai.mcp Policy's tools (mcpTools), and the
+// injected offline check of its type.
 func (u *unit) policy() {
 	p, ok := hub.Object[v1alpha1.Policy](u.r)
 	if !ok || p == nil {
@@ -43,17 +47,40 @@ func (u *unit) policy() {
 		if cfg != nil {
 			u.pinned(specPath(diag.Field("config"), diag.Field("trustedDocuments")), cfg.TrustedDocuments)
 		}
+	case *v1alpha1.AISemanticCacheConfig, *v1alpha1.AIGuardrailConfig:
+		for _, call := range policyCalls(u.r) {
+			if p.Spec.Type == v1alpha1.PolicyTypeAISemanticCache {
+				u.dialectServes(call.at, call.provider, "embedding", "openai, gemini, mistral or ollama", provider.Embeds)
+			} else {
+				u.dialectServes(call.at, call.provider, "moderation", "openai or mistral", provider.Moderates)
+			}
+		}
+	case *v1alpha1.AIMCPConfig:
+		if cfg != nil {
+			u.mcpTools(cfg)
+		}
 	default:
 	}
-	if check := u.v.checks[p.Spec.Type]; check != nil && u.r.Config != nil {
-		u.w.charge(1)
-		check(u.r, u.f.path, func(d diag.Diagnostic) {
-			if d.Resource == nil {
-				d.Resource = u.r.ResourceID()
-			}
-			u.out.add(d)
-		})
+	if u.r.Config != nil {
+		u.check(p.Spec.Type)
 	}
+}
+
+// check runs the injected offline check of the Policy type t on the unit's
+// resource: a Policy of the type, or an AIProvider whose credentials share
+// its fields.
+func (u *unit) check(t v1alpha1.PolicyType) {
+	check := u.v.checks[t]
+	if check == nil {
+		return
+	}
+	u.w.charge(1)
+	check(u.r, u.f.path, func(d diag.Diagnostic) {
+		if d.Resource == nil {
+			d.Resource = u.r.ResourceID()
+		}
+		u.out.add(d)
+	})
 }
 
 // quotaUnits returns the units a Consumer quota can count.

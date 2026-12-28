@@ -75,30 +75,48 @@ func (c *diffCommand) runRevisionSide(ctx context.Context, inv *invocation, s *s
 	if err != nil {
 		return s.failure(err)
 	}
-	path, query := revisionsPath+"/"+url.PathEscape(digest.String()), ""
-	if s.env != "" {
-		query = "?" + url.Values{"environment": {s.env}}.Encode()
-	} else {
+	environment := s.env
+	if environment == "" {
 		var detail struct {
 			Environments []string `json:"environments"`
 		}
-		if err := api.Call(ctx, http.MethodGet, path, nil, &detail); err != nil {
+		if err := api.Call(ctx, http.MethodGet, revisionPath(digest), nil, &detail); err != nil {
 			return s.failure(err)
 		}
 		if len(detail.Environments) == 1 {
 			s.env = detail.Environments[0]
 		}
 	}
-	content := bounded{limit: inv.p.Limits().MaxSourceBytes}
-	if _, err := api.Download(ctx, http.MethodGet, path+"/content"+query, &content); err != nil {
+	content, err := inv.revisionContent(ctx, api, digest, environment)
+	if err != nil {
 		return s.failure(err)
 	}
-	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content.buf.Bytes(), Digest: digest, Name: s.arg})
+	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content, Digest: digest, Name: s.arg})
 	if err != nil {
 		return err
 	}
 	s.res, s.diags = res, res.Diagnostics
 	return nil
+}
+
+// revisionPath is the REST API's path of the Revision digest.
+func revisionPath(digest revision.Digest) string {
+	return revisionsPath + "/" + url.PathEscape(digest.String())
+}
+
+// revisionContent returns the canonical content of the Revision digest of
+// Ruralz Control, one that environment recorded unless that is empty. The
+// caller holds it to the digest (pipeline.FromCanonical).
+func (inv *invocation) revisionContent(ctx context.Context, api *restclient.Client, digest revision.Digest, environment string) ([]byte, error) {
+	path := revisionPath(digest) + "/content"
+	if environment != "" {
+		path += "?" + url.Values{"environment": {environment}}.Encode()
+	}
+	content := bounded{limit: inv.p.Limits().MaxSourceBytes}
+	if _, err := api.Download(ctx, http.MethodGet, path, &content); err != nil {
+		return nil, err
+	}
+	return content.buf.Bytes(), nil
 }
 
 // failure returns err, which kept the side from being read, naming the

@@ -1,0 +1,62 @@
+rate limited: anthropic messages: 429
+  {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization's rate limit."},"request_id":"req_000000000000000000000001"}
+spend capped: anthropic messages: 429
+  {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits.","details":{"error_code":"enforced_spend_limit_reached"}},"request_id":"req_000000000000000000000002"}
+spend capped: anthropic messages: 402
+  {"type":"error","error":{"type":"billing_error","message":"There is an issue with your billing or payment information."},"request_id":"req_000000000000000000000003"}
+overloaded: anthropic messages: 529
+  {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_000000000000000000000004"}
+broken: anthropic messages: 500
+  {"type":"error","error":{"type":"api_error","message":"Internal server error"},"request_id":"req_000000000000000000000005"}
+timed out: anthropic messages: 504
+  {"type":"error","error":{"type":"timeout_error","message":"The request timed out while processing."},"request_id":"req_000000000000000000000006"}
+unauthenticated: anthropic messages: 401
+  {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_000000000000000000000007"}
+forbidden: anthropic messages: 403
+  {"type":"error","error":{"type":"permission_error","message":"Your API key does not have permission to use the specified resource."},"request_id":"req_000000000000000000000008"}
+unknown model: anthropic messages: 404
+  {"type":"error","error":{"type":"not_found_error","message":"The requested resource could not be found."},"request_id":"req_000000000000000000000009"}
+unknown endpoint: anthropic messages: 404
+  {"type":"error","error":{"type":"not_found_error","message":"Not found"},"request_id":"req_000000000000000000000010"}
+context exceeded: anthropic messages: 400
+  {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"},"request_id":"req_000000000000000000000011"}
+invalid: anthropic messages: 400
+  {"type":"error","error":{"type":"invalid_request_error","message":"The request is invalid."},"request_id":"req_000000000000000000000012"}
+too large: anthropic messages: 413
+  {"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum allowed number of bytes."},"request_id":"req_000000000000000000000013"}
+rate limited: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization's rate limit."}}
+spend capped: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits.","details":{"error_code":"enforced_spend_limit_reached"}}}
+overloaded: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
+broken: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"api_error","message":"Internal server error"}}
+timed out: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"timeout_error","message":"The request timed out while processing."}}
+unauthenticated: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}
+forbidden: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"permission_error","message":"Your API key does not have permission to use the specified resource."}}
+unknown model: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"not_found_error","message":"The requested resource could not be found."}}
+unknown endpoint: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"not_found_error","message":"Not found"}}
+context exceeded: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"}}
+invalid: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"invalid_request_error","message":"The request is invalid."}}
+too large: anthropic messages stream:
+  event: error
+  data: {"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum allowed number of bytes."}}

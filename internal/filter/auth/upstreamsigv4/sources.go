@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net/url"
 	"time"
 
@@ -38,18 +39,26 @@ const DefaultWebIdentityTokenFile = "/var/run/secrets/eks.amazonaws.com/servicea
 // followed by the Node's node.id.
 const sessionPrefix = "ruralz-"
 
-// Failures of the static keys; their messages carry no secret.
+// Failures of the credentials; their messages carry no secret.
 var (
-	errKeyGone   = errors.New("config.secretAccessKey has no resolved value")
-	errTokenGone = errors.New("config.sessionToken has no resolved value")
+	errKeyGone   = errors.New("secretAccessKey has no resolved value")
+	errTokenGone = errors.New("sessionToken has no resolved value")
 	errNotAWS    = errors.New("the credential registry entry holds no AWS credentials")
 )
 
+// Names messages give the two places a credential source is configured: the
+// config of an auth.upstream-sigv4 Policy and the credentials.sigv4 of an
+// AIProvider, whose fields have the same names.
+const (
+	policyConfig   = "config"
+	providerConfig = "credentials.sigv4"
+)
+
 // Sources builds the credential source of each auth.upstream-sigv4 Policy
-// (Factory.Credentials is Sources.For): static keys read from the
-// Revision's secret table, and the keyless web-identity and
-// instance-metadata credentials, which the upstream credential registry
-// fetches and refreshes.
+// (Factory.Credentials is Sources.For) and the Signer of each bedrock
+// AIProvider (Sources.Signer): static keys read from the Revision's secret
+// table, and the keyless web-identity and instance-metadata credentials,
+// which the upstream credential registry fetches and refreshes.
 type Sources struct {
 	// Registry holds the keyless credentials; the keyless sources need
 	// it.
@@ -70,8 +79,9 @@ type Sources struct {
 	stsURL, imdsURL string
 }
 
-// keyless are the fetch parameters of a keyless source: with the Policy
-// name they key its registry entry, so a changed parameter fetches anew.
+// keyless are the fetch parameters of a keyless source: with the name of
+// the Policy or the AIProvider they key its registry entry, so a changed
+// parameter fetches anew.
 type keyless struct {
 	source v1alpha1.SigV4Credentials
 	// endpoint is the regional STS endpoint (web-identity) or the IMDSv2
@@ -97,13 +107,6 @@ func (s Sources) For(env filter.BuildEnv) (CredentialSource, error) {
 	if err := sigv4check.Problem(cfg); err != nil {
 		return nil, err
 	}
-	if cfg.Credentials == v1alpha1.SigV4CredentialsStatic {
-		return staticOf(cfg, env.Secrets)
-	}
-	if s.Registry == nil {
-		return nil, ErrNoCredentialSource
-	}
-	p := s.keylessOf(cfg)
 	var name string
 	if env.Policy != nil {
 		name = env.Policy.Metadata.Name
@@ -112,7 +115,21 @@ func (s Sources) For(env filter.BuildEnv) (CredentialSource, error) {
 	if m := env.Metrics; m != nil {
 		h.Age, h.Failures = m.UpstreamTokenAge, m.UpstreamRefreshes
 	}
-	key := upstreamcred.Key{Policy: name, Params: p, Timeout: FetchTimeout}
+	return s.source(cfg, policyConfig, upstreamcred.Key{Policy: name}, h)
+}
+
+// source returns the credential source of cfg, which the offline check
+// accepted and messages call at: static keys, or a Lease on the entry of
+// key, whose Params and Timeout it sets.
+func (s Sources) source(cfg *v1alpha1.AuthUpstreamSigV4Config, at string, key upstreamcred.Key, h upstreamcred.Holder) (CredentialSource, error) {
+	if cfg.Credentials == v1alpha1.SigV4CredentialsStatic {
+		return staticOf(cfg, at, h.Secrets)
+	}
+	if s.Registry == nil {
+		return nil, ErrNoCredentialSource
+	}
+	p := s.keylessOf(cfg)
+	key.Params, key.Timeout = p, FetchTimeout
 	return &leased{lease: s.Registry.Acquire(key, func() upstreamcred.Source { return s.newSource(p) }, h)}, nil
 }
 
@@ -167,31 +184,33 @@ func originOf(raw string) string {
 }
 
 // staticOf returns the static keys of cfg, which the offline check
-// accepted, whose secrets the table must hold: a missing one is
-// RZ-CFG-026.
-func staticOf(cfg *v1alpha1.AuthUpstreamSigV4Config, secrets secret.Store) (CredentialSource, error) {
-	k := &staticKeys{secrets: secrets, accessKeyID: cfg.AccessKeyID, key: secret.RefOf(cfg.SecretAccessKey.SecretRef)}
+// accepted and messages call at, whose secrets the table must hold: a
+// missing one is RZ-CFG-026.
+func staticOf(cfg *v1alpha1.AuthUpstreamSigV4Config, at string, secrets secret.Store) (CredentialSource, error) {
+	k := &staticKeys{at: at, secrets: secrets, accessKeyID: cfg.AccessKeyID, key: secret.RefOf(cfg.SecretAccessKey.SecretRef)}
 	if cfg.SessionToken != nil {
 		k.token, k.hasToken = secret.RefOf(cfg.SessionToken.SecretRef), true
 	}
 	if secrets == nil {
-		return nil, errcode.Errorf(CodeUnresolved, "config.secretAccessKey %s: no secret table", k.key)
+		return nil, errcode.Errorf(CodeUnresolved, "%s.secretAccessKey %s: no secret table", at, k.key)
 	}
 	if _, ok := secrets.Get(k.key); !ok {
-		return nil, errcode.Errorf(CodeUnresolved, "config.secretAccessKey %s is not resolved", k.key)
+		return nil, errcode.Errorf(CodeUnresolved, "%s.secretAccessKey %s is not resolved", at, k.key)
 	}
 	if k.hasToken {
 		if _, ok := secrets.Get(k.token); !ok {
-			return nil, errcode.Errorf(CodeUnresolved, "config.sessionToken %s is not resolved", k.token)
+			return nil, errcode.Errorf(CodeUnresolved, "%s.sessionToken %s is not resolved", at, k.token)
 		}
 	}
 	return k, nil
 }
 
-// staticKeys are config.accessKeyId with config.secretAccessKey and the
-// optional config.sessionToken, read from the secret table on every
-// request, so a rotated value signs from the next request on.
+// staticKeys are an accessKeyId with its secretAccessKey and the optional
+// sessionToken, read from the secret table on every request, so a rotated
+// value signs from the next request on.
 type staticKeys struct {
+	// at is what messages call the config of the keys.
+	at          string
 	secrets     secret.Store
 	accessKeyID string
 	key, token  secret.Ref
@@ -204,13 +223,13 @@ type staticKeys struct {
 func (k *staticKeys) Credentials(context.Context) (Credentials, error) {
 	v, ok := k.secrets.Get(k.key)
 	if !ok {
-		return Credentials{}, errKeyGone
+		return Credentials{}, fmt.Errorf("%s.%w", k.at, errKeyGone)
 	}
 	c := Credentials{AccessKeyID: k.accessKeyID, SecretAccessKey: trimmed(v)}
 	if k.hasToken {
 		tok, ok := k.secrets.Get(k.token)
 		if !ok {
-			return Credentials{}, errTokenGone
+			return Credentials{}, fmt.Errorf("%s.%w", k.at, errTokenGone)
 		}
 		c.SessionToken = trimmed(tok)
 	}

@@ -143,7 +143,7 @@ kind: AIProvider
 metadata: {name: ` + name + `}
 spec:
   dialect: ollama
-  baseUrl: http://ollama.internal:11434
+  baseUrl: https://ollama.internal:11434
 `
 }
 

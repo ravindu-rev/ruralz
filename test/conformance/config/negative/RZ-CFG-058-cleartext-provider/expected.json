@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-058",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 17,
+    "column": 12,
+    "resource": {
+      "kind": "AIProvider",
+      "name": "local"
+    },
+    "path": [
+      "spec",
+      "baseUrl"
+    ],
+    "message": "baseUrl \"http://ollama.internal:11434\" is not an https URL",
+    "hint": "every call to a provider runs over TLS"
+  }
+]

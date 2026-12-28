@@ -85,9 +85,11 @@ linters:
             - github.com/aws/aws-sdk-go-v2/credentials
             - github.com/aws/aws-sdk-go-v2/service/kms
             - google.golang.org/api/option
-            # The gRPC and GraphQL study's modules, used only by test/study
-            # until M3; each has a Tech stack catalog row.
+            # M3 modules; each has a Tech stack catalog row, and the quic,
+            # tokenizer, graphql and websocket rules below confine them.
             - github.com/coder/websocket
+            - github.com/quic-go/quic-go
+            - github.com/tiktoken-go/tokenizer
             - github.com/wundergraph/astjson
             - github.com/wundergraph/graphql-go-tools/v2
             - go.etcd.io/bbolt
@@ -160,12 +162,25 @@ linters:
             - pkg: connectrpc.com/connect
               desc: the Control Stream's connect client and server live in internal/controlstream, beside the generated internal/gen/proto (ADR-0007)
         graphql:
-          files: ["$all", "!**/test/study/graphql/**"]
+          files: ["$all", "!**/internal/graphql/**", "!**/internal/gateway/graphql/**", "!**/test/study/graphql/**"]
           deny:
             - pkg: github.com/wundergraph
-              desc: graphql-go-tools and its astjson serve only the GraphQL study until Ruralz's internal/ GraphQL interface exists (ADR-0012)
+              desc: graphql-go-tools and its astjson are wrapped by internal/graphql, which every binary links, and by the engine of internal/gateway/graphql (ADR-0012)
+        websocket:
+          files: ["$all", "!**/internal/gateway/websocket/**", "!**/internal/gateway/graphql/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/study/graphql/**"]
+          deny:
             - pkg: github.com/coder/websocket
-              desc: WebSocket framing serves only the GraphQL study's subgraph until Ruralz Gateway serves GraphQL subscriptions and WebSockets
+              desc: WebSocket framing is confined to the sessions of internal/gateway/websocket and the subscriptions of internal/gateway/graphql
+        quic:
+          files: ["$all", "!**/internal/gateway/listener/**", "!**/internal/gateway/upstream/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/integration/**"]
+          deny:
+            - pkg: github.com/quic-go
+              desc: quic-go breaks its API on minor releases, so the HTTP/3 listener and the Upstream transport alone wrap it (ADR-0009)
+        tokenizer:
+          files: ["$all", "!**/internal/ai/estimate/**"]
+          deny:
+            - pkg: github.com/tiktoken-go
+              desc: token estimates are internal/ai/estimate's; provider usage stays authoritative (ADR-0014)
         graphqlengines:
           files: ["$all"]
           deny:

@@ -15,10 +15,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// MsgFetchFailed is the warning each failed fetch logs, with the Policy
-// name and the failure.
+// MsgFetchFailed is the warning each failed fetch logs, with the name of
+// the Policy or the AIProvider and the failure.
 const MsgFetchFailed = "upstream credential fetch failed"
 
 // Failures of Get and of fetches; their messages carry no secret.
@@ -39,17 +40,34 @@ var (
 	ErrPanic = errors.New("credential fetch panicked")
 )
 
-// Key identifies an entry: one per Policy name and fetch parameters, so
-// one single-flight fetch per Policy and Node.
+// Key identifies an entry: one per Policy or AIProvider and fetch
+// parameters, so one single-flight fetch per Policy or AIProvider and
+// Node.
 type Key struct {
-	// Policy is the Policy's name.
+	// Policy is the name of the upstream-auth Policy that sends the
+	// credential, "" when an AIProvider does.
 	Policy string
+	// Provider is the name of the AIProvider whose credentials obtain it,
+	// "" when a Policy does, so a Policy and an AIProvider of one name
+	// never share an entry.
+	Provider string
 	// Params are the fetch parameters of the Policy's type: a comparable
 	// value of a type the type's package owns, so the entries of two
 	// types never meet.
 	Params any
 	// Timeout bounds each fetch; it is positive.
 	Timeout time.Duration
+}
+
+// logAttrs returns the log attributes that name the entry's holder.
+func (k Key) logAttrs() []slog.Attr {
+	if k.Provider != "" {
+		return []slog.Attr{
+			slog.String(catalog.KeyResourceKind, string(v1alpha1.KindAIProvider)),
+			slog.String(catalog.KeyResourceName, k.Provider),
+		}
+	}
+	return []slog.Attr{slog.String(catalog.KeyPolicy, k.Policy)}
 }
 
 // Credential is one obtained credential. It never prints: String,
@@ -137,7 +155,7 @@ func (f *flight) settle(c *Credential, err error) {
 	close(f.done)
 }
 
-// entry is the credential state of one Policy on this Node.
+// entry is the credential state of one Policy or AIProvider on this Node.
 type entry struct {
 	reg *Registry
 	key Key
@@ -355,7 +373,7 @@ func (e *entry) finish(ctx context.Context, f *flight, c *Credential, err error,
 		h.setAge(now.Sub(c.Obtained))
 	case !stopping:
 		h.failures.Add(0, 1)
-		h.log.WarnContext(ctx, MsgFetchFailed, catalog.KeyPolicy, e.key.Policy, catalog.KeyError, err.Error())
+		h.log.LogAttrs(ctx, slog.LevelWarn, MsgFetchFailed, append(e.key.logAttrs(), slog.String(catalog.KeyError, err.Error()))...)
 		if held != nil && now.Before(held.Expires) {
 			h.setAge(now.Sub(held.Obtained))
 		}

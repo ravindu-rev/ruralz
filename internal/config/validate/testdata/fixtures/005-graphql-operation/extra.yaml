@@ -6,7 +6,7 @@ spec:
   config:
     serverName: shop
     tools:
-      - {name: get-order, route: orders, method: GET, description: One order., inputSchema: {type: object}}
+      - {name: get-order, route: get-order, method: GET, description: One order., inputSchema: {type: object}}
 ---
 apiVersion: ruralz/v1alpha1
 kind: Upstream
@@ -66,3 +66,10 @@ spec:
     supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
     operation: {document: "{ products { id } }"}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: get-order}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v1/orders/{orderId}"}, methods: [GET]}
+  upstreams: [{name: orders}]

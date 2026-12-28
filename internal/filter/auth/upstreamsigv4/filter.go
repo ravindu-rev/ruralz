@@ -39,10 +39,11 @@ const (
 
 // Errors of the Factory and the Filter; their messages carry no secret.
 var (
-	// ErrNoCredentialSource reports a Factory without a credential source:
-	// a fault of the Node's wiring, not a finding about the Revision.
-	ErrNoCredentialSource = errors.New("auth.upstream-sigv4: the Node has no AWS credential source")
-	errNoRequest          = errors.New("no outgoing request in onUpstreamRequest")
+	// ErrNoCredentialSource reports a Factory or Sources without a
+	// credential source: a fault of the Node's wiring, not a finding about
+	// the Revision.
+	ErrNoCredentialSource = errors.New("the Node has no AWS credential source")
+	errNoRequest          = errors.New("no outgoing request")
 	errNotRecorded        = errors.New("the attempt reached the signing hook without its credentials")
 	errNoCredentials      = errors.New("the credential source returned no access key ID or secret access key")
 )
@@ -68,6 +69,19 @@ func (c Credentials) GoString() string { return c.String() }
 
 // LogValue returns String for log/slog.
 func (c Credentials) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// keys returns c in the form the signer takes; without an access key ID or
+// a secret access key it is errNoCredentials.
+func (c Credentials) keys() (aws.Credentials, error) {
+	if c.AccessKeyID == "" || c.SecretAccessKey.Len() == 0 {
+		return aws.Credentials{}, errNoCredentials
+	}
+	return aws.Credentials{
+		AccessKeyID:     c.AccessKeyID,
+		SecretAccessKey: string(c.SecretAccessKey.Reveal()),
+		SessionToken:    string(c.SessionToken.Reveal()),
+	}, nil
+}
 
 // CredentialSource yields the credentials one Policy signs with.
 // Implementations are safe for concurrent use. A source that also
@@ -108,14 +122,14 @@ func (fa Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter
 		return nil, fmt.Errorf("auth.upstream-sigv4: %w", err)
 	}
 	if fa.Credentials == nil {
-		return nil, ErrNoCredentialSource
+		return nil, fmt.Errorf("auth.upstream-sigv4: %w", ErrNoCredentialSource)
 	}
 	src, err := fa.Credentials(env)
 	if err != nil {
 		return nil, fmt.Errorf("auth.upstream-sigv4: %w", err)
 	}
 	if src == nil {
-		return nil, ErrNoCredentialSource
+		return nil, fmt.Errorf("auth.upstream-sigv4: %w", ErrNoCredentialSource)
 	}
 	clk := env.Clock
 	if clk == nil {
@@ -166,8 +180,9 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err != nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-sigv4: credentials: %w", err))
 	}
-	if c.AccessKeyID == "" || c.SecretAccessKey.Len() == 0 {
-		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-sigv4: %w", errNoCredentials))
+	keys, err := c.keys()
+	if err != nil {
+		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-sigv4: %w", err))
 	}
 	slot := x.PolicyState()
 	rec, _ := (*slot).(*record)
@@ -177,12 +192,7 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 		}
 		*slot = rec
 	}
-	rec.creds = aws.Credentials{
-		AccessKeyID:     c.AccessKeyID,
-		SecretAccessKey: string(c.SecretAccessKey.Reveal()),
-		SessionToken:    string(c.SessionToken.Reveal()),
-	}
-	rec.set = true
+	rec.creds, rec.set = keys, true
 	return filter.Next()
 }
 
@@ -223,7 +233,12 @@ func (f *Filter) Close() error {
 	if !f.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	if c, ok := f.src.(io.Closer); ok {
+	return closeSource(f.src)
+}
+
+// closeSource closes src when it is an io.Closer.
+func closeSource(src CredentialSource) error {
+	if c, ok := src.(io.Closer); ok {
 		return c.Close()
 	}
 	return nil

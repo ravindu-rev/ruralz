@@ -1,0 +1,2 @@
+200 application/json
+{"output":{"message":{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"Hmm.","signature":"bW9jay1zaWduYXR1cmU="}}},{"text":"Hello <b>&"},{"toolUse":{"toolUseId":"tooluse_000000000000000000000002","name":"get_weather","input":{"city":"Paris"}}}]}},"stopReason":"tool_use","usage":{"inputTokens":1000,"outputTokens":50,"totalTokens":12050,"cacheReadInputTokens":4000,"cacheWriteInputTokens":7000,"cacheDetails":[{"ttl":"1h","inputTokens":2000},{"ttl":"5m","inputTokens":5000}]},"metrics":{"latencyMs":42}}

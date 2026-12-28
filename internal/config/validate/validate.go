@@ -49,6 +49,24 @@ const (
 	// CodeDestination is RZ-CFG-041: one secretRef used with two
 	// destinations (secret-to-destination binding).
 	CodeDestination = "RZ-CFG-041"
+	// CodeDialects is RZ-CFG-055: an AIModel with candidates of more than
+	// one dialect behind an Upstream with ai.surface native.
+	CodeDialects = "RZ-CFG-055"
+	// CodeCurrency is RZ-CFG-056: an AIModel with strategy cost whose
+	// priced candidates use more than one currency.
+	CodeCurrency = "RZ-CFG-056"
+	// CodeCredentialHeader is RZ-CFG-057: a Policy of an ai Upstream that
+	// authenticates to it or names a credential header.
+	CodeCredentialHeader = "RZ-CFG-057"
+	// CodeProviderURL is RZ-CFG-058: an AIProvider baseUrl that is not an
+	// https URL.
+	CodeProviderURL = "RZ-CFG-058"
+	// CodeRegion is RZ-CFG-059: an AIProvider without a region, or with one
+	// outside the allowedRegions of an AIModel whose data it processes.
+	CodeRegion = "RZ-CFG-059"
+	// CodeToolRoute is RZ-CFG-060: an ai.mcp tool whose Route a request
+	// cannot match on headers alone, or that cannot serve a tool.
+	CodeToolRoute = "RZ-CFG-060"
 	// CodeSupergraph is RZ-CFG-062: a graphql.supergraph that is missing
 	// or whose subgraphs are not mapped to graphql Upstreams.
 	CodeSupergraph = "RZ-CFG-062"
@@ -81,9 +99,11 @@ type Options struct {
 	// Checks are the offline Policy checks: each binary passes
 	// internal/filter/builtin/checks.Table(), so internal/config never
 	// imports internal/filter. A type without a check is absent. Run calls
-	// a check on every Policy of its type whose config is decoded, from up
-	// to workers goroutines at once, so a check must be safe for
-	// concurrent use. New copies the map.
+	// a check on every Policy of its type whose config is decoded, and the
+	// checks of auth.upstream-sigv4 and auth.upstream-oauth2 on every
+	// AIProvider with credentials of that kind too, from up to workers
+	// goroutines at once, so a check must be safe for concurrent use. New
+	// copies the map.
 	Checks hub.Checks
 	// ConfigSchemas compiles Plugin configSchemas: each binary passes
 	// internal/filter/builtin/checks.ConfigSchemas(). Nil leaves the JSON

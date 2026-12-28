@@ -1,0 +1,57 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    hosts: [api.shop.example]
+    path: {prefix: /orders}
+    methods: [GET]
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: shop-tools
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - name: get_order
+        route: orders
+        description: Returns an order by its id.
+        inputSchema:
+          type: object
+          properties: {id: {type: string}}
+          required: [id]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: mcp
+spec:
+  match:
+    path: {exact: /mcp}
+  policies:
+    - name: shop-tools

@@ -1,0 +1,42 @@
+[
+  {
+    "code": "RZ-CFG-056",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 48,
+    "column": 7,
+    "resource": {
+      "kind": "AIModel",
+      "name": "chat"
+    },
+    "path": [
+      "spec",
+      "candidates",
+      {
+        "name": "backup"
+      }
+    ],
+    "message": "candidate \"backup\" has no price for model \"mistral-small-latest\", but a Token Budget in USD on a Route that reaches the AIModel charges its cost",
+    "hint": "no currency is converted: give AIProvider \"mistral-prod\" an input and an output price for the model in USD",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 82,
+        "column": 35,
+        "message": "budgeted in"
+      },
+      {
+        "file": "ruralz.yaml",
+        "line": 61,
+        "column": 1,
+        "message": "reached from Route \"chat\" in"
+      },
+      {
+        "file": "ruralz.yaml",
+        "line": 32,
+        "column": 3,
+        "message": "AIProvider \"mistral-prod\" in"
+      }
+    ]
+  }
+]

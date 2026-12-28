@@ -230,7 +230,7 @@ Fallback trigger matrix ("if exhausted" means no eligible candidate remains or `
 | Provider spend cap | Anthropic `enforced_spend_limit_reached`, no `retry-after` ([source](https://platform.claude.com/docs/en/api/rate-limits)) | No; candidate cools | Yes | If exhausted |
 | Provider server error | 5xx | Yes, per `retryOn` | Yes | If exhausted |
 | Timeout or stream error before content | `perTryTimeout`, Anthropic `error`, Bedrock `modelStreamErrorException` | No | Yes | If exhausted |
-| Provider credential failure | 401 or 403 | No | Yes, alerting with `RZ-AUTH` | If exhausted |
+| Provider credential failure | 401 or 403; a credential the Node cannot obtain (`RZ-AUTH-020`) | No | Yes, alerting with `RZ-AUTH` | If exhausted |
 | Context window exceeded | Input too long | No | Yes | If exhausted |
 | Invalid request | Other 4xx | No | No | Yes, `RZ-AI-011` |
 | Content-policy refusal | Safety block before any content (below) | No | Only with `contentPolicyFallback: true` | Yes; an error as `RZ-AI-012` |
@@ -462,7 +462,7 @@ spec:
 
 **Currency.** A budget in currency, an `amount` here or a Consumer quota with `unit: currency`, is charged the cost of its request's attempts ([Cost tracking and attribution](#cost-tracking-and-attribution)), counted in millionths of the currency unit and rounded up. Its R is that of the dearest reachable candidate: E at the highest of the candidate's input and cache-write prices, plus C at its output price, all from `longPrompt` once E raised by 10% (target) passes `aboveTokens`. An attempt that lost its usage is charged R, or the cost of its partial usage when that is larger. Server tools stay refused on budgeted Routes, since no reservation bounds how often a provider calls them.
 
-**Prices.** No currency is converted, so every candidate that a Route can reach needs a price in the budget's currency; one without is RZ-CFG-056. A budget by `consumerQuota` needs it for the currency of each Consumer's quota of that name. An `AIProvider` prices in one currency, so an operator who budgets several providers in USD writes all their prices in USD.
+**Prices.** No currency is converted, so every candidate that a Route can reach needs a price in the budget's currency; one without is RZ-CFG-056. A candidate has a price when the `pricing.models[]` entry of its model sets both the input and the output price, since an estimate and a reservation multiply both. A budget by `consumerQuota` needs it for the currency of each Consumer's quota of that name. An `AIProvider` prices in one currency, so an operator who budgets several providers in USD writes all their prices in USD.
 
 **Counters.** A counter of `limits` is `rz:tb:<policy>:<unit>:<window>:<window start>:{<SHA-256 of the key value>}`, its `<unit>` being `tokens` or the currency code and its `<window>` `month` for a calendar month. Budgets whose counters share a hash tag reserve in one script, all or nothing. Others reserve one round trip after another, in chain order, and stop at the first that denies, after which `onLog` releases what the earlier ones reserved (pack 8.7). A `key` that cannot be evaluated is a CEL error, so `failureMode` applies.
 
@@ -639,7 +639,7 @@ An `ai.mcp` Policy, Planned (M3: AI gateway), turns one Route into an MCP Server
 | `tools` | `orderedMap` keyed by `name`, required | Tools, in `tools/list` order |
 | `tools[].name` | string, required | MCP tool name, unique within the Policy |
 | `tools[].route` | Route reference, required | Target Route; a missing one is RZ-CFG-009 |
-| `tools[].method` | string | HTTP method, one the target Route's `match.methods` allows; default: its only entry |
+| `tools[].method` | string | HTTP method, one that the target Route's `match.methods` lists, or any where it lists none; default: its only entry |
 | `tools[].description` | string, required | Description the model reads |
 | `tools[].inputSchema` | JSON Schema (draft 2020-12) object | Inline schema whose root is `type: object` |
 | `tools[].inputSchemaFrom` | `openapi` | The operation schema `ruralz bundle export openapi` emits for that Route and method: one required property per template capture, beside the properties of the body schema of an attached `validation.json-schema` Policy, materialized into the canonical form at render so the Revision digest covers it |
@@ -740,11 +740,26 @@ The access log adds Consumer, candidate chain, per-attempt usage and cost, and c
 
 ### Credentials and trust boundaries
 
-Provider credentials exist only under `AIProvider` `credentials`: an `apiKey` given as a `secretRef`, `oauth2`, or, for `bedrock`, `sigv4`. They never appear in a Revision, `/config/dump` or a log, and rotate without a Rollout. The Node attaches them at the transport after the last `onUpstreamRequest` Filter, so no Filter, Plugin, CEL expression, `/tap`, log or span sees them. A Policy on an `ai` Upstream that reads or sets a credential header (`authorization`, `x-api-key`, `x-goog-api-key`, `x-amz-*`), or any `auth.upstream-*` Policy there, is RZ-CFG-057.
+Provider credentials exist only under `AIProvider` `credentials`: an `apiKey` given as a `secretRef`, `oauth2`, or, for `bedrock`, `sigv4`. They never appear in a Revision, `/config/dump` or a log, and rotate without a Rollout. The Node attaches them at the transport after the last `onUpstreamRequest` Filter, so no Filter, Plugin, CEL expression, `/tap`, mirror, log or span sees them. A Policy on an `ai` Upstream that reads or sets a credential header (`authorization`, `x-api-key`, `x-goog-api-key`, `x-amz-*`), or any `auth.upstream-*` Policy there, is RZ-CFG-057.
+
+**What an attempt carries.** Attaching the credential is the last step before the round trip of every attempt, at the place of the transport-time signing hook ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). The Node first removes every other credential, whoever it was meant for: the credential headers above, `api-key`, `cookie` and `proxy-authorization`, in any letter case, user information in the URL, and the trailer fields. An `ollama` provider without `credentials` then gets none. The provider's own goes only to the origin of `baseUrl`: an attempt for another scheme, host or port fails before it is sent.
+
+An `apiKey` is read from the Revision's secret table at every attempt and trimmed of surrounding white space, so a rotated key is sent from the next attempt on, in the field its dialect takes it in:
+
+| `dialect` | Field of an `apiKey` |
+|---|---|
+| `anthropic` | `x-api-key` ([source](https://platform.claude.com/docs/en/api/overview)) |
+| `gemini` | `x-goog-api-key` ([source](https://ai.google.dev/gemini-api/docs/api-key)) |
+| `openai` | `authorization`, as a bearer token ([source](https://developers.openai.com/api/reference/overview)) |
+| `mistral` | `authorization`, as a bearer token ([source](https://docs.mistral.ai/openapi.yaml)) |
+| `bedrock` | `authorization`, as a bearer token ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)) |
+| `ollama` | `authorization`, as a bearer token ([source](https://docs.ollama.com/api/authentication)) |
+
+A credential that the Node cannot obtain, under `oauth2` as under `sigv4`, and a key that is empty or holds anything but visible ASCII fail the attempt with `RZ-AUTH-020`, which names no secret. That is a provider credential failure, so the next candidate is tried ([Provider Fallback](#provider-fallback)).
 
 **Bedrock.** A Bedrock API key is a bearer token governed by `bedrock:CallWithBearerToken` ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)). `credentials.sigv4` instead signs each attempt, its body included, with AWS Signature Version 4 for the service `bedrock`, through the signer and the transport-time hook of `auth.upstream-sigv4` ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). The field sits on the provider rather than on the Upstream, so one `AIModel` can fall back between AWS Regions and accounts.
 
-**OAuth2.** `credentials.oauth2` obtains an access token as `auth.upstream-oauth2` does, with its grant types, token lifetimes and fetch limits, and sends it as a bearer token to the `baseUrl` origin only. It serves the providers that take no lasting key: with `grantType: metadata-server` or `token-exchange`, a Node calls Vertex AI ([source](https://docs.cloud.google.com/gemini/platform/machine-learning/authentication)) without holding a stored key at all. Credentials that a Node cannot obtain, under `oauth2` as under `sigv4`, are a provider credential failure, so the next candidate is tried.
+**OAuth2.** `credentials.oauth2` obtains an access token as `auth.upstream-oauth2` does, with its grant types, token lifetimes and fetch limits, and sends it as a bearer token to the `baseUrl` origin only. It serves the providers that take no lasting key: with `grantType: metadata-server` or `token-exchange`, a Node calls Vertex AI ([source](https://docs.cloud.google.com/gemini/platform/machine-learning/authentication)) without holding a stored key at all.
 
 Per [Trust boundaries](01-system-overview.md#trust-boundaries), on TB-3 every `AIProvider` `baseUrl`, `ollama` included, MUST use TLS, and one that is not `https` is RZ-CFG-058. Semantic Cache entries may hold personal data, so TB-4 needs TLS and authentication on whichever connection holds them. TB-12 carries prompt content only for an `AIModel` with `captureContent`, and `ruralz dev tap` SHOULD show AI bodies only as sizes and token counts.
 
@@ -780,7 +795,7 @@ What stays shared is a residual T13 risk: the caches of dialects without `prompt
 | The `region` of every candidate, and of every embedding and moderation provider a Route's Policies call for the model | Validation | A provider without a `region`, or with one outside the list, is RZ-CFG-059 |
 | The Node's own Region, its `RURALZ_REGION` | At runtime, in the surface decoder, before anything is reserved, cached or forwarded | A Node with no Region, or one outside the list, answers 403 `RZ-AI-015` |
 
-Names are the operator's own and are compared byte for byte, so a model served by Nodes in `eu-central-1` through a provider marked `eu` lists both. Without `allowedRegions` neither check runs.
+Names are the operator's own and are compared byte for byte, so a model served by Nodes in `eu-central-1` through a provider marked `eu` lists both. Without `allowedRegions` neither check runs, while an empty list allows no Region at all.
 
 **Candidate terms.** Candidate `when` expressions over Consumer tags route by residency inside one model; Provider Fallback never reaches a candidate whose `when` is false, so the request fails with `RZ-AI-004`, or `RZ-AI-005` after a failed attempt, rather than leave its Region, and a null-Consumer guard fails anonymous requests closed. As [Security and identity](08-security-and-identity.md#compliance) requires (T21), residency terms MUST read only Consumer tags, Tier and `route`, never `request`, `auth.claims`, `ai` or `region`, which may only narrow them with `&&`, since a client controls the first three and picks the Node it reaches; `ruralz bundle audit` reports violations. Such a model has candidates in several Regions, so `allowedRegions` cannot tell its classes apart, and only the audit covers it. Strict residency therefore uses one model per class, each with its own `allowedRegions`, as `support-chat-eu` below does.
 

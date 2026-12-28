@@ -246,8 +246,48 @@ func (j *celStage) resource(w *worker, r *hub.Resource) celResult {
 	if policy != nil {
 		ptype = policy.Spec.Type
 	}
+	err := j.fields(r, ptype, func(f field, place expr.PlaceID) error {
+		if policy == nil {
+			site := expr.Site{Place: place}
+			if route != nil {
+				site = RouteSite(route, place, stepOf(f.path))
+			}
+			j.single(w, &out, f, site)
+			return nil
+		}
+		if !grouped {
+			var err error
+			if groups, attached, err = j.groups(r, policy); err != nil {
+				return err
+			}
+			grouped = true
+		}
+		if attached {
+			j.perAttachment(w, &out, f, groups, place, ptype)
+		} else {
+			j.everyScope(w, &out, f, groups, place, ptype)
+		}
+		return nil
+	})
+	if err == nil && r.Kind == v1alpha1.KindUpstream {
+		err = j.credentialReads(w, &out, r)
+	}
+	if err != nil {
+		out.err = err
+		return out
+	}
+	if ptype == v1alpha1.PolicyTypeRateLimit {
+		j.hotKey(w, &out, r, groups)
+	}
+	return out
+}
+
+// fields calls visit for every CEL expression of r, a Policy of type ptype
+// or a resource of another kind, in document order, with its place. It ends
+// at the first error of visit, or with ErrPlace.
+func (j *celStage) fields(r *hub.Resource, ptype v1alpha1.PolicyType, visit func(f field, place expr.PlaceID) error) error {
 	stack := make([]frame, 0, 16)
-	err := j.p.hub.Walk(string(r.Kind), r.Tree, func(c *schemaidx.Cursor) error {
+	return j.p.hub.Walk(string(r.Kind), r.Tree, func(c *schemaidx.Cursor) error {
 		d := c.Depth()
 		stack = stack[:min(d, len(stack))]
 		var fr frame
@@ -273,37 +313,8 @@ func (j *celStage) resource(w *worker, r *hub.Resource) celResult {
 		if !ok {
 			return fmt.Errorf("%w: %s %s", ErrPlace, r.ID, path)
 		}
-		f := field{r: r, path: path, node: c.Node, loc: j.location(r, fr.best)}
-		if policy == nil {
-			site := expr.Site{Place: place}
-			if route != nil {
-				site = RouteSite(route, place, stepOf(path))
-			}
-			j.single(w, &out, f, site)
-			return nil
-		}
-		if !grouped {
-			var err error
-			if groups, attached, err = j.groups(r, policy); err != nil {
-				return err
-			}
-			grouped = true
-		}
-		if attached {
-			j.perAttachment(w, &out, f, groups, place, ptype)
-		} else {
-			j.everyScope(w, &out, f, groups, place, ptype)
-		}
-		return nil
+		return visit(field{r: r, path: path, node: c.Node, loc: j.location(r, fr.best)}, place)
 	})
-	if err != nil {
-		out.err = err
-		return out
-	}
-	if ptype == v1alpha1.PolicyTypeRateLimit {
-		j.hotKey(w, &out, r, groups)
-	}
-	return out
 }
 
 // hotKey adds the RZ-CFG-043 warnings of ratelimit Policy r: without

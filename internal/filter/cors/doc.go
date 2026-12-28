@@ -72,7 +72,7 @@
 //
 // Each finding below is RZ-CFG-005, in Build and in Check, the offline
 // check every binary runs: an allowOrigins entry that is neither "*" nor a
-// serialized origin (serializedOrigin: "null", or scheme://host[:port] in
+// serialized origin (SerializedOrigin: "null", or scheme://host[:port] in
 // lower case without a default port or a path); an allowMethods,
 // allowHeaders or exposeHeaders entry that is not an RFC 9110 token; and
 // allowCredentials true with "*" or "null" in allowOrigins, or with "*"

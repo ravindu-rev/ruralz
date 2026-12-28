@@ -1,0 +1,37 @@
+[
+  {
+    "code": "RZ-CFG-055",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 52,
+    "column": 9,
+    "resource": {
+      "kind": "Upstream",
+      "name": "llm"
+    },
+    "path": [
+      "spec",
+      "ai",
+      "models",
+      {
+        "name": "chat"
+      }
+    ],
+    "message": "AIModel \"chat\" has candidate \"primary\" of dialect anthropic and candidate \"backup\" of dialect openai, and ai.surface native forwards a request as it came",
+    "hint": "give the model candidates of one dialect, or serve it with ai.surface openai, which translates",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 39,
+        "column": 7,
+        "message": "candidate declared in"
+      },
+      {
+        "file": "ruralz.yaml",
+        "line": 36,
+        "column": 7,
+        "message": "first candidate declared in"
+      }
+    ]
+  }
+]

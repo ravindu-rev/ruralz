@@ -44,6 +44,10 @@ func (u *unit) validate() {
 		u.plugin()
 	case v1alpha1.KindConsumer:
 		u.consumer()
+	case v1alpha1.KindAIProvider:
+		u.aiProvider()
+	case v1alpha1.KindAIModel:
+		u.aiModel()
 	default:
 	}
 }

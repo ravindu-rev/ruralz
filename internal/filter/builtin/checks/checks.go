@@ -20,7 +20,9 @@
 // internal/filter/authz/geoip/check, and the authz.opa Filter links OPA's
 // evaluator, so its check, which links OPA's ast package alone, is
 // internal/filter/authz/opa/check, beside which the authz.cedar check
-// lives in internal/filter/authz/cedar/check
+// lives in internal/filter/authz/cedar/check. Each ai.* Filter reaches the
+// State Store, a provider or other Routes, so its check is the check
+// package beside it, such as internal/filter/ai/tokenbudget/check
 // (docs/engineering/02-repository-layout-and-conventions.md "Package
 // layers"). Engines() is the table of the policy engines' offline sides
 // beside it (pipeline.Options.Engines).
@@ -28,6 +30,10 @@ package checks
 
 import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	guardrailcheck "github.com/ravindu-rev/ruralz/internal/filter/ai/guardrail/check"
+	mcpcheck "github.com/ravindu-rev/ruralz/internal/filter/ai/mcp/check"
+	semanticcachecheck "github.com/ravindu-rev/ruralz/internal/filter/ai/semanticcache/check"
+	tokenbudgetcheck "github.com/ravindu-rev/ruralz/internal/filter/ai/tokenbudget/check"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/apikey"
 	jwtcheck "github.com/ravindu-rev/ruralz/internal/filter/auth/jwt/check"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/jwtsign"
@@ -75,16 +81,26 @@ import (
 //     nor under token-exchange without serviceAccount, and a positive
 //     timeout (RZ-CFG-005);
 //   - auth.upstream-sigv4: a region that is one host name label, and the
-//     fields each credentials source takes and requires (RZ-CFG-005).
+//     fields each credentials source takes and requires (RZ-CFG-005);
+//   - ai.token-budget: at most 8 limits[] entries with distinct units and
+//     windows, amounts a budget can count and whole-second windows
+//     (RZ-CFG-005);
+//   - ai.semantic-cache: a positive embedding.timeout (RZ-CFG-005);
+//   - ai.guardrail: RE2 patterns of at most 1 KiB, no empty phrase, a
+//     positive moderation timeout, and no action redact beside a
+//     moderation (RZ-CFG-005);
+//   - ai.mcp: serialized origins, tool schemas the Node compiles with a
+//     root of type object, and the x-mcp-header annotations MCP allows
+//     (RZ-CFG-005).
 //
 // The other types have no check: auth.basic is validated by the schema
 // alone, auth.mtls's subjects rules are the schema's (stage F), a quota
 // config is the schema's and its consumerQuota a cross-resource rule of
 // stage H (RZ-CFG-009), a cache config holds only CEL, which stage J
-// compiles, the ai.* configs register no rule yet, and a plugin config's
-// rules are its Plugin's configSchema, which stage H checks with
-// ConfigSchemas and stage J with the configSchema's CEL rules. Each call
-// returns a fresh map, so a caller may keep or change its copy.
+// compiles, and a plugin config's rules are its Plugin's configSchema,
+// which stage H checks with ConfigSchemas and stage J with the
+// configSchema's CEL rules. Each call returns a fresh map, so a caller may
+// keep or change its copy.
 func Table() hub.Checks {
 	return hub.Checks{
 		v1alpha1.PolicyTypeAuthJWT:              jwtcheck.Check,
@@ -103,6 +119,10 @@ func Table() hub.Checks {
 		v1alpha1.PolicyTypeTransformResponse:    response.Check,
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2:   upstreamoauth2.Check,
 		v1alpha1.PolicyTypeAuthUpstreamSigV4:    sigv4check.Check,
+		v1alpha1.PolicyTypeAITokenBudget:        tokenbudgetcheck.Check,
+		v1alpha1.PolicyTypeAISemanticCache:      semanticcachecheck.Check,
+		v1alpha1.PolicyTypeAIGuardrail:          guardrailcheck.Check,
+		v1alpha1.PolicyTypeAIMCP:                mcpcheck.Check,
 	}
 }
 

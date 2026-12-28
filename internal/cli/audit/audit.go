@@ -37,8 +37,9 @@
 //     docs/architecture/08-security-and-identity.md "Transport security"
 //     makes a degraded state and audit finding: a Gateway listener with
 //     protocol http, an Upstream that is not protocol ai and has no
-//     spec.tls, a Gateway telemetry.otlp.endpoint with scheme http, and an
-//     AIProvider baseUrl with scheme http.
+//     spec.tls, and a Gateway telemetry.otlp.endpoint with scheme http. An
+//     AIProvider is never one: a Bundle whose baseUrl is not https is
+//     invalid (RZ-CFG-058).
 //   - The Capability findings of docs/architecture/05-wasm-plugin-system.md
 //     "Deny-by-default", warnings at each granted Capability of a Plugin:
 //     plugin-credential-exposure for credentials.read, always flagged, and
@@ -90,8 +91,7 @@ import (
 const (
 	// RuleRouteWithoutAuth is a Route that runs no authentication Policy.
 	RuleRouteWithoutAuth = "route-without-auth"
-	// RuleCleartextHop is a listener, Upstream, OTLP endpoint or
-	// AIProvider without TLS.
+	// RuleCleartextHop is a listener, Upstream or OTLP endpoint without TLS.
 	RuleCleartextHop = "cleartext-hop"
 	// RulePluginCredentialExposure is a credentials.read or
 	// request.body.read grant.

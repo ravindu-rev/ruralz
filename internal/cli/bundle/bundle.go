@@ -21,7 +21,9 @@
 // carries the dependencies: the clock of the admin client's deadlines, of
 // the pipeline's yield timer and of a push, the admin client's randomness,
 // the CLI's build version and standard input; the zero value is the real
-// machine. Each run builds one pipeline.
+// machine. Each run builds one pipeline. A command of another noun that
+// reads one Bundle or Revision, such as ruralz ai models, runs it through a
+// Reader.
 //
 // # Sources and Bundle flags
 //

@@ -18,7 +18,8 @@ import (
 // discovery, the client TLS pair and the fields that belong to some
 // protocols only (protocolFields). The address, name and port rules are
 // internal/netaddr's, which the Upstream layer applies too. ring-hash
-// without hashKey is the schema's (stage F).
+// without hashKey is the schema's (stage F). An Upstream of protocol ai also
+// keeps the rules of aiUpstream.
 func (u *unit) upstream() {
 	up, ok := hub.Object[v1alpha1.Upstream](u.r)
 	if !ok || up == nil {
@@ -48,6 +49,7 @@ func (u *unit) upstream() {
 		u.clientPair(specPath(diag.Field("tls")), sp.TLS.ClientCertificate, sp.TLS.ClientKey)
 	}
 	u.protocolFields(sp)
+	u.aiUpstream(sp)
 }
 
 // dns checks dns discovery: a service DNS name and a port that is a

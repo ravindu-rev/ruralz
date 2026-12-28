@@ -153,6 +153,29 @@ func TestAuditInvalidBundle(t *testing.T) {
 	golden(t, "audit/invalid.json", auditTranscript(r))
 }
 
+// TestAuditCleartextAIProvider: validation owns the cleartext hop to a
+// provider, so an http baseUrl is the RZ-CFG-058 error of the audit and
+// never a cleartext-hop warning, whatever other hop the Bundle has.
+func TestAuditCleartextAIProvider(t *testing.T) {
+	files := simpleBundle()
+	files["ai.yaml"] = `apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: local
+spec:
+  dialect: ollama
+  baseUrl: http://ollama.internal:11434
+`
+	r := run(t, "bundle", "audit", writeBundle(t, files))
+	r.wantCode(t, "audit of an http baseUrl", command.ExitNegative)
+	if !strings.Contains(r.stdout, "ai.yaml:7:12 error RZ-CFG-058 AIProvider/local spec.baseUrl: ") {
+		t.Errorf("audit stdout lacks the RZ-CFG-058 error of the baseUrl:\n%s", r.stdout)
+	}
+	if strings.Contains(r.stdout, "cleartext-hop") {
+		t.Errorf("the cleartext-hop rule ran on a Bundle that validation refuses:\n%s", r.stdout)
+	}
+}
+
 // TestAuditWarningsStayWarnings: the run's own warnings, such as a
 // credential-shaped literal in plaintext Plugin config (RZ-CFG-013), are
 // findings that keep the exit code at 0.

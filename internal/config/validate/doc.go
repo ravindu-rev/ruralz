@@ -51,7 +51,31 @@
 //     httpVersion its protocol and tls allow; a Policy filterClass the
 //     registry accepts; a Consumer quota window of at least 1s in whole
 //     seconds and an amount a budget can count (internal/ai/price); the
-//     file of pinned content as a path below the Bundle root.
+//     file of pinned content as a path below the Bundle root; the
+//     credentials an AIProvider's dialect takes, a baseUrl where nothing
+//     names the AWS Region of a bedrock one, allowedBetas that are single
+//     values of a beta header the dialect has, tokenEstimate ratios above
+//     zero, and server tool prices for calls the dialect's usage reports;
+//     an AIProvider whose dialect embeds for ai.semantic-cache and
+//     moderates for ai.guardrail; an ai.mcp tool's method, one its Route
+//     allows, and the body schema its inputSchemaFrom names, a type: object
+//     without a property named like a capture of the path and without an
+//     x-mcp-header annotation MCP forbids (internal/ai/mcpschema).
+//   - RZ-CFG-055: an AIModel with candidates of more than one dialect
+//     behind an ai Upstream with ai.surface native.
+//   - RZ-CFG-056: an AIModel with strategy cost whose priced candidates use
+//     more than one currency.
+//   - RZ-CFG-057: an ai Upstream's auth.upstream-* Policy, and its headers
+//     or transform.request Policy with an entry that names a credential
+//     header (internal/ai/provider).
+//   - RZ-CFG-058: an AIProvider baseUrl that is not an https URL.
+//   - RZ-CFG-059: an AIModel with allowedRegions and an AIProvider, of a
+//     candidate or of an ai.semantic-cache or ai.guardrail Policy in the
+//     effective chain of a Route that reaches the model, that processes
+//     data in none of them.
+//   - RZ-CFG-060: an ai.mcp tool whose Route a request cannot match on its
+//     host, path and method alone, that is not on every listener of the MCP
+//     Route, or that neither http Upstreams nor a composition answer.
 //   - RZ-CFG-062, as far as the Bundle's fields show it: graphql.subgraphs
 //     beside a graphql.supergraph, at least one of them, each to a graphql
 //     Upstream.
@@ -67,7 +91,10 @@
 //     limits.maxCompositionSteps, and explicit maxBodyBytes values within
 //     limits.maxResponseBodyBytes, leaving each other step a share.
 //   - The injected offline check of each Policy type (Options.Checks),
-//     such as RZ-CFG-037 for a jwksUrl or tokenUrl that is not https.
+//     such as RZ-CFG-037 for a jwksUrl or tokenUrl that is not https. The
+//     checks of auth.upstream-sigv4 and auth.upstream-oauth2 hold the
+//     credentials of an AIProvider, which share their fields, to the same
+//     rules.
 //
 // Then across resources, in the calling goroutine:
 //
@@ -87,8 +114,11 @@
 // field, ring-hash without hashKey, a plugin Policy without plugin, a step
 // maxBodyBytes below 1, a step with collection: true and no group, and a
 // zone map zone outside 1 to 63 characters of [a-z0-9-]. Stage J decides
-// the x-ruralz-validations rules of a configSchema (RZ-CFG-021);
-// RZ-CFG-034 belongs to stage K and RZ-CFG-040 to the Node's serve check.
+// the x-ruralz-validations rules of a configSchema (RZ-CFG-021) and the CEL
+// fields of an ai Upstream's Policies that read a credential header
+// (RZ-CFG-057); RZ-CFG-034, and RZ-CFG-056 for a candidate without a price
+// in the currency of a Token Budget that reaches it, belong to stage K, and
+// RZ-CFG-040 to the Node's serve check.
 //
 // # Secrets
 //

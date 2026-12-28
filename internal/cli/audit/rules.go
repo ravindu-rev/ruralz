@@ -49,8 +49,6 @@ func Check(v *hub.Validated, files *tree.FileTable, idx *schemaidx.Index) []Find
 			c.gateway(r)
 		case v1alpha1.KindUpstream:
 			c.upstream(r)
-		case v1alpha1.KindAIProvider:
-			c.aiProvider(r)
 		case v1alpha1.KindPlugin:
 			c.plugin(r)
 		case v1alpha1.KindPolicy:
@@ -173,7 +171,8 @@ func cleartextURL(s string) bool {
 }
 
 // upstream reports an Upstream that sends its traffic without TLS. An ai
-// Upstream has no Endpoints of its own: its AIProviders are the hops.
+// Upstream has no Endpoints of its own: its AIProviders are the hops, which
+// a valid Bundle calls over https alone (RZ-CFG-058).
 func (c *checker) upstream(r *hub.Resource) {
 	u, ok := hub.Object[v1alpha1.Upstream](r)
 	if !ok || u.Spec.Protocol == v1alpha1.UpstreamProtocolAI || u.Spec.TLS != nil {
@@ -181,16 +180,6 @@ func (c *checker) upstream(r *hub.Resource) {
 	}
 	c.add(RuleCleartextHop, r, spec(diag.Field("protocol")),
 		"Upstream "+strconv.Quote(r.Name)+" connects to its Endpoints without TLS")
-}
-
-// aiProvider reports an AIProvider whose baseUrl is cleartext http.
-func (c *checker) aiProvider(r *hub.Resource) {
-	p, ok := hub.Object[v1alpha1.AIProvider](r)
-	if !ok || !cleartextURL(p.Spec.BaseURL) {
-		return
-	}
-	c.add(RuleCleartextHop, r, spec(diag.Field("baseUrl")),
-		"AIProvider "+strconv.Quote(r.Name)+" calls a cleartext http baseUrl")
 }
 
 // highRiskReads are the Capabilities that make log.write and metrics.write

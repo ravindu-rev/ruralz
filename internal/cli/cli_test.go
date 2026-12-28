@@ -161,6 +161,25 @@ func TestRegistryRunsTheReleasedCommands(t *testing.T) {
 	}
 }
 
+// TestPreviewRunsTheBuiltCommands pins what a build that serves the
+// milestone in progress runs beside the released commands: every command of
+// it that is built. The table stays valid with them.
+func TestPreviewRunsTheBuiltCommands(t *testing.T) {
+	specs := registry(testOptions(), milestone.Preview())
+	if err := command.Check(specs); err != nil {
+		t.Fatalf("Check(registry of the preview build) = %v", err)
+	}
+	var built []string
+	for _, s := range specs {
+		if s.New != nil && !slices.ContainsFunc(runnablePaths(), func(p []string) bool { return slices.Equal(p, s.Path) }) {
+			built = append(built, s.Name())
+		}
+	}
+	if want := []string{"ai models"}; !slices.Equal(built, want) {
+		t.Errorf("the preview build runs %q beside the released commands, want %q", built, want)
+	}
+}
+
 // parseStatus returns the item that delivers the command of a row whose
 // Planned cell is cell, the zero Item for a command the release runs. An
 // empty cell is such a command; a cell that opens with a Planned tag is a

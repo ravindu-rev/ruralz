@@ -101,12 +101,23 @@
 // chain runs it or not: every request of such a limit calls one State
 // Store shard.
 //
+// RZ-CFG-057 is raised here for a CEL field of a Policy on an ai Upstream
+// that reads a credential header from request.headers by a constant name
+// (expr.Refs.RequestHeaders, internal/ai/provider.CredentialHeader), at the
+// PolicyRef with the field as a related location; stage H raises it for the
+// other fields of these Policies.
+//
 // # Stage K
 //
-// RZ-CFG-034: an AIModel without limits.maxOutputTokens that a Route
-// whose effective chain holds an ai.token-budget Policy reaches through
-// the ai.models of an ai Upstream it names, reported once at its limits,
-// or at the resource, with each such Route as a related location.
+// Two rules hold the AIModels that a Route whose effective chain holds an
+// ai.token-budget Policy reaches, through the ai.models of an ai Upstream
+// it names. RZ-CFG-034: a model without limits.maxOutputTokens, reported
+// once at its limits, or at the resource, with each such Route as a related
+// location. RZ-CFG-056: a candidate without an input and an output price in
+// a currency such a Policy budgets in, in its limits[] or in the Consumer
+// quotas its consumerQuota names, reported once per candidate and currency,
+// at the candidate; stage H raises the code for the prices of strategy
+// cost.
 //
 // # Online stage
 //

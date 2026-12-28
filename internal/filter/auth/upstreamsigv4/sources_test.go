@@ -32,6 +32,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/awssig"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -697,37 +698,23 @@ func TestStaticKeys(t *testing.T) {
 
 // TestRotatedKeySigns checks that a secret access key whose value changed
 // under the same access key ID signs from the next request on, on the same
-// day, for the same Region and service: each request carries the signature
-// of a Filter that has known only the value in use, also once the old value
-// is back.
+// day, for the same Region and service: the AWS service that knows only the
+// new value accepts it, and once the old value is back, that one again.
 func TestRotatedKeySigns(t *testing.T) {
-	build := func(secrets *memSecrets) *Filter {
-		t.Helper()
-		f, err := Factory{Credentials: Sources{}.For}.Build(t.Context(), filter.BuildEnv{Config: staticConfig(), Secrets: secrets, Clock: clocktest.New(s3Date())})
-		if err != nil {
-			t.Fatalf("Build: %v", err)
-		}
-		t.Cleanup(func() { _ = f.(*Filter).Close() })
-		return f.(*Filter)
+	secrets := newMemSecrets()
+	secrets.set(tokenRef(), exampleToken)
+	secrets.set(keyRef(), "first-value")
+	f, err := Factory{Credentials: Sources{}.For}.Build(t.Context(), filter.BuildEnv{Config: staticConfig(), Secrets: secrets, Clock: clocktest.New(s3Date())})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
 	}
-	signed := func(f *Filter) string {
-		t.Helper()
-		r := outgoingRequest(http.MethodGet, "lambda.us-east-1.amazonaws.com", "/", "", nil)
-		signOn(t, f, leg(r))
-		return r.Header.Get("Authorization")
-	}
-	holding := func(value string) *memSecrets {
-		s := newMemSecrets()
-		s.set(tokenRef(), exampleToken)
-		s.set(keyRef(), value)
-		return s
-	}
-	secrets := holding("first-value")
-	rotated := build(secrets)
+	t.Cleanup(func() { _ = f.(*Filter).Close() })
 	for _, value := range []string{"first-value", "second-value", "second-value", "first-value"} {
 		secrets.set(keyRef(), value)
-		if got, want := signed(rotated), signed(build(holding(value))); got != want {
-			t.Errorf("after the rotation to %q the request carries %q, want %q", value, got, want)
+		r := outgoingRequest(http.MethodGet, "lambda.us-east-1.amazonaws.com", "/", "", nil)
+		signOn(t, f.(*Filter), leg(r))
+		if _, err := awssig.Verify(r, nil, awssig.Keys{AccessKeyID: exampleKeyID, SecretAccessKey: value, SessionToken: exampleToken}); err != nil {
+			t.Errorf("the request after the rotation to %q does not verify: %v", value, err)
 		}
 	}
 }

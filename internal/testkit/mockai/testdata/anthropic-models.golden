@@ -1,0 +1,1 @@
+{"data":[{"type":"model","id":"model-a","display_name":"model-a","created_at":"2026-01-01T00:00:00Z","lifecycle":"active"},{"type":"model","id":"model-b","display_name":"model-b","created_at":"2026-01-01T00:00:00Z","lifecycle":"active"}],"first_id":"model-a","last_id":"model-b","has_more":false}

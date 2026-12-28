@@ -333,7 +333,10 @@ const DestinationStateStore = "state-store"
 // and reports findings with RZ-CFG codes at key-aware paths under
 // spec.config; loc maps such a path to its source location (the resource
 // start when unknown). It never resolves secrets, compiles CEL (stage J
-// does) or opens a connection.
+// does) or opens a connection. The checks of auth.upstream-sigv4 and
+// auth.upstream-oauth2 also run on an AIProvider with credentials.sigv4 or
+// credentials.oauth2, which share their fields, and report at paths under
+// spec.credentials there.
 type PolicyCheck func(r *Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic))
 
 // ConfigSchemas compiles the JSON Schema of Plugin configSchemas: stage H

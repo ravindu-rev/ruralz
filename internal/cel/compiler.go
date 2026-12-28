@@ -91,10 +91,12 @@ func (c *Compiler) ReferencesRequestBody(src string) (bool, error) {
 
 // References returns what src reads when checked at site, without
 // planning a program: the variables, whether it selects request.body or
-// response.body, and the steps it names (expr.Refs). It serves decisions
-// taken before Filters are built, such as whether a transform's CEL field
-// reads the body it acts on, which makes the Policy a gate
-// (docs/architecture/03-data-plane.md "Transform Policies"). A source that
+// response.body, the request header fields it names and the steps it names
+// (expr.Refs). It serves decisions taken before Filters are built, such as
+// whether a transform's CEL field reads the body it acts on, which makes
+// the Policy a gate (docs/architecture/03-data-plane.md "Transform
+// Policies"), and whether one reads a credential header on an ai Upstream
+// (docs/architecture/02-configuration-model.md, RZ-CFG-057). A source that
 // does not parse or type-check at site is an error; the site's other
 // findings, such as its result type, are Check's.
 func (c *Compiler) References(site expr.Site, src string) (expr.Refs, error) {

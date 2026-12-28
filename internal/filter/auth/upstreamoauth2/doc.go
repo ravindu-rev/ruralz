@@ -134,4 +134,15 @@
 // assertions and tokens never reach a log, an error, a metric or a span:
 // errors carry fixed text, a status and at most an RFC 6749 error code
 // from a fixed list, never response content.
+//
+// # AIProviders
+//
+// An AIProvider may hold credentials.oauth2, with the fields of the Policy's
+// config (docs/architecture/06-ai-llm-gateway.md "Credentials and trust
+// boundaries"). Factory.Tokens gives it a hold on tokens obtained, refreshed
+// and refused as above, in a registry entry of the AIProvider's own, so the
+// Node keeps one token per provider; Tokens.Authorization returns the value
+// of the Authorization field, or an error with RZ-AUTH-020, which fails the
+// attempt, not the request. Check reports the rules of the config at
+// spec.credentials.oauth2.
 package upstreamoauth2
