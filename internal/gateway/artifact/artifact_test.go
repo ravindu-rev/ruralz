@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
@@ -271,6 +273,88 @@ func TestFetchRefusals(t *testing.T) {
 	g.down.Store(false)
 	if _, err := newStore(t, t.TempDir(), nil, g).Fetch(t.Context(), unsigned); err != nil {
 		t.Errorf("Fetch without verification: %v", err)
+	}
+}
+
+// TestFetchRefusedByTheEgressGuard covers a registry that the egress guard
+// keeps the Node from asking, and a blob store it keeps the Node from following
+// the registry to: a lasting failure of every kind of artifact, with the kind's
+// code, while a registry that the guard admits and that does not answer carries
+// none (docs/architecture/05-wasm-plugin-system.md "OCI artifact").
+func TestFetchRefusedByTheEgressGuard(t *testing.T) {
+	g := newRegistry(t)
+	k := signingtest.NewKey(t)
+	policy := g.push(t, hub.ArtifactTypePolicy, k, rego("a.rego", "package a"))
+	plugin, d := g.pushPlugin(t, []byte("guest"), k, pluginartifact.Options{})
+	image, _ := g.pushPlugin(t, []byte("descriptors"), k, imageOptions())
+	kinds := []struct {
+		name, code string
+		fetch      func(ctx context.Context, s *Store) error
+	}{
+		{"a policy artifact", hub.CodeEngineArtifact, func(ctx context.Context, s *Store) error {
+			_, err := s.Fetch(ctx, policy)
+			return err
+		}},
+		{"a Plugin", hub.CodePluginArtifact, func(ctx context.Context, s *Store) error {
+			_, err := s.Plugins().Fetch(ctx, plugin, d)
+			return err
+		}},
+		{"a loaded Plugin under another trust policy", hub.CodePluginArtifact, func(ctx context.Context, s *Store) error {
+			return s.Plugins().Trusted(ctx, plugin, d)
+		}},
+		{"a pinned image", hub.CodePinnedContent, func(ctx context.Context, s *Store) error {
+			_, err := s.Pinned().Fetch(ctx, image, noLimit)
+			return err
+		}},
+		{"a pinned image to keep", hub.CodePinnedContent, func(ctx context.Context, s *Store) error {
+			return s.Pinned().Keep(ctx, pinned.Pins{Images: []string{image}})
+		}},
+	}
+	for _, tt := range []struct {
+		name, allow string
+		answer      func(w http.ResponseWriter, r *http.Request) bool
+		refused     bool
+	}{
+		{name: "the registry refused", allow: "", refused: true},
+		{name: "its blob store refused", allow: "127.0.0.1", refused: true, answer: func(w http.ResponseWriter, r *http.Request) bool {
+			http.Redirect(w, r, "https://127.0.0.2/store"+r.URL.Path, http.StatusTemporaryRedirect) //nolint:gosec // G710: the test registry redirects to an address that is refused.
+			return true
+		}},
+		{name: "the registry admitted and down", allow: "127.0.0.1", answer: func(w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}},
+	} {
+		for _, kind := range kinds {
+			t.Run(tt.name+"/"+kind.name, func(t *testing.T) {
+				var asked atomic.Int32
+				g.s.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
+					asked.Add(1)
+					return tt.answer != nil && tt.answer(w, r)
+				})
+				guard, err := egress.ParseAllow(tt.allow)
+				if err != nil {
+					t.Fatal(err)
+				}
+				o := g.options()
+				o.DialContext = guard.DialFunc(egress.DefaultDialTimeout)
+				s, err := New(Config{DataDir: t.TempDir(), Verifier: verifier(t, k), Registry: o})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = kind.fetch(t.Context(), s)
+				want := ""
+				if tt.refused {
+					want = kind.code
+				}
+				if !codeIs(err, want) || errors.Is(err, egress.ErrDenied) != tt.refused {
+					t.Errorf("fetch = %v, want code %q", err, want)
+				}
+				if none := tt.allow == ""; none != (asked.Load() == 0) {
+					t.Errorf("the registry was asked %d times", asked.Load())
+				}
+			})
+		}
 	}
 }
 

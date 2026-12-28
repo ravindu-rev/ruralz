@@ -27,6 +27,7 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -35,6 +36,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -61,6 +63,9 @@ var (
 	// ErrAllowEntry reports an unparsable RURALZ_FETCH_ALLOW entry;
 	// ruralzd refuses to start (exit 2).
 	ErrAllowEntry = errors.New("egress: invalid " + EnvFetchAllow + " entry")
+	// errNoAnswer reports a name with an address that the guard admits and
+	// that did not connect, beside others that it refuses.
+	errNoAnswer = errors.New("egress: no answer from an admitted address")
 )
 
 // Guard decides which destination addresses a Node may connect to. The
@@ -257,6 +262,29 @@ func (g *Guard) Dialer(timeout time.Duration) *net.Dialer {
 		d.Resolver = g.resolver
 	}
 	return d
+}
+
+// DialFunc returns a dial function that connects as Dialer(timeout) does, for
+// a caller that takes a refusal for lasting: its error is ErrDenied only when
+// the guard refused every address of the name. An address that the guard admits
+// and that does not answer may answer later.
+func (g *Guard) DialFunc(timeout time.Duration) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		var admitted atomic.Bool
+		d := g.Dialer(timeout)
+		d.Control = func(network, address string, c syscall.RawConn) error {
+			err := g.Control(network, address, c)
+			if err == nil {
+				admitted.Store(true)
+			}
+			return err
+		}
+		conn, err := d.DialContext(ctx, network, address)
+		if err != nil && admitted.Load() && errors.Is(err, ErrDenied) {
+			return nil, fmt.Errorf("%w of %s: %s", errNoAnswer, address, err.Error())
+		}
+		return conn, err
+	}
 }
 
 // CheckHost checks a URL host (without port) that is an IP literal, so a

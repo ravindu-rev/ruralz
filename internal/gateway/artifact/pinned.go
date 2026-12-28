@@ -13,7 +13,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
-	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -59,18 +58,9 @@ var (
 func (p Pinned) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
 	layers, err := p.s.pull(ctx, image, revision.Digest{}, pinnedKind(limit))
 	if err != nil {
-		return nil, refused(err)
+		return nil, err
 	}
 	return layers[0].Data, nil
-}
-
-// refused codes a fetch that the egress guard refused: no registry was asked,
-// so asking again finds nothing else.
-func refused(err error) error {
-	if _, coded := errcode.CodeOf(err); !coded && errors.Is(err, egress.ErrDenied) {
-		return errcode.Wrap(hub.CodePinnedContent, err)
-	}
-	return err
 }
 
 // Key names a pinned file by its digest, whatever its path.

@@ -15,7 +15,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
-	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -103,7 +102,6 @@ func TestPinnedImageRefusals(t *testing.T) {
 	g.s.Tamper(od.String(), []byte(`{"schemaVersion":2}`))
 	for _, tt := range []struct {
 		name, ref, code string
-		edit            func(*Config)
 		down            bool
 	}{
 		{name: "two layers", ref: g.push(t, "application/vnd.acme", k, rego("a", "1"), rego("b", "2")), code: hub.CodePinnedContent},
@@ -112,26 +110,12 @@ func TestPinnedImageRefusals(t *testing.T) {
 		{name: "a layer of other bytes", ref: changed, code: hub.CodePinnedDigest},
 		{name: "a manifest of other bytes", ref: other, code: hub.CodePinnedDigest},
 		{name: "not pinned", ref: g.s.Host() + "/acme/policies:1", code: hub.CodePinnedContent},
-		{name: "a registry the egress guard refuses", ref: signed, code: hub.CodePinnedContent, edit: func(c *Config) {
-			guard, err := egress.ParseAllow("")
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.Registry.DialContext = guard.Dialer(egress.DefaultDialTimeout).DialContext
-		}},
 		{name: "a registry that does not answer", ref: signed, down: true},
 		{name: "an image the registry does not hold", ref: g.s.Host() + "/acme/other@" + d.String()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g.down.Store(tt.down)
-			cfg := Config{DataDir: t.TempDir(), Verifier: verifier(t, k), Registry: g.options()}
-			if tt.edit != nil {
-				tt.edit(&cfg)
-			}
-			s, err := New(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
+			s := newStore(t, t.TempDir(), verifier(t, k), g)
 			if got, err := s.Pinned().Fetch(t.Context(), tt.ref, noLimit); !codeIs(err, tt.code) {
 				t.Errorf("Fetch = %q, %v, want code %q", got, err, tt.code)
 			}

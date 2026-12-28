@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
@@ -218,6 +219,60 @@ func TestRunServesSignedPlugin(t *testing.T) {
 			if code := n.stop(); code != ExitOK {
 				t.Fatalf("Run() = %d, want %d\n%s", code, ExitOK, n.logs.String())
 			}
+		})
+	}
+}
+
+// TestRunRefusedRegistry covers a Node whose RURALZ_FETCH_ALLOW lacks the
+// address of the registry that an artifact of its Bundle names
+// (docs/architecture/05-wasm-plugin-system.md "OCI artifact"): it refuses the
+// Revision once, with the code of that artifact, and neither asks the registry
+// nor tries again, however long it waits. Started with settings that admit the
+// address, it serves the Revision.
+func TestRunRefusedRegistry(t *testing.T) {
+	up := upstreamServer(t)
+	signer := signingtest.NewKey(t)
+	for _, tt := range []struct {
+		name, code string
+		write      func(t *testing.T, f fixture) *ociregistry.Server
+	}{
+		{"of a Plugin", "RZ-CFG-028", func(t *testing.T, f fixture) *ociregistry.Server {
+			s, image := pushPlugin(t, denyGuest(), signer)
+			writePluginBundle(t, f, image)
+			return s
+		}},
+		{"of a policy artifact", "RZ-CFG-054", func(t *testing.T, f fixture) *ociregistry.Server {
+			s := ociregistry.Start(t, ociregistry.Options{})
+			writePolicyBundle(t, f, pushPolicy(t, s, signer, hub.MediaTypeRego, "package ruralz\n\nallow := true\n"))
+			return s
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, up.Listener.Addr().String())
+			s := tt.write(t, f)
+			env := pluginEnv(t, f, signer)
+			env[setting.EnvFetchAllow] = "192.0.2.0/24"
+			before := len(s.Requests())
+			roots := func(p *process) { p.roots = s.RootCAs() }
+			n := startNode(t, env, roots)
+			n.still("the refusal logged", func() bool { return strings.Contains(n.logs.String(), `"msg":"revision rejected"`) })
+			// Ten minutes, far more than the longest wait before a retry.
+			for range 60 {
+				n.clk.Advance(10 * time.Second)
+				time.Sleep(5 * time.Millisecond)
+			}
+			logs := n.logs.String()
+			if !strings.Contains(logs, tt.code) || strings.Contains(logs, "retry_in") || strings.Contains(logs, "revision retry rejected") {
+				t.Errorf("the Node did not refuse the Revision once with %s:\n%s", tt.code, logs)
+			}
+			if asked := len(s.Requests()) - before; asked != 0 {
+				t.Errorf("the refused registry got %d requests", asked)
+			}
+			n.stop()
+
+			env[setting.EnvFetchAllow] = "127.0.0.0/8"
+			n = startNode(t, env, roots)
+			n.still("the Revision activated", func() bool { return strings.Contains(n.logs.String(), `"msg":"revision activated"`) })
 		})
 	}
 }

@@ -45,6 +45,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -228,9 +229,10 @@ func (s *Store) passes(d revision.Digest) bool {
 
 // Fetch returns the layers of the policy artifact ref names, in manifest
 // order: from the cache when its entry verifies, else pulled from the
-// registry and cached. A reference that is not pinned by digest, and every
-// deterministic failure of the pull, is RZ-CFG-054; a registry that cannot
-// answer carries no code (hub.PolicyArtifacts).
+// registry and cached. A reference that is not pinned by digest, a registry
+// that the egress guard keeps the Node from asking, and every deterministic
+// failure of the pull, is RZ-CFG-054; a registry that cannot answer carries no
+// code (hub.PolicyArtifacts).
 func (s *Store) Fetch(ctx context.Context, ref string) ([]hub.PolicyLayer, error) {
 	layers, err := s.pull(ctx, ref, revision.Digest{}, policyKind())
 	if err != nil {
@@ -255,10 +257,10 @@ type Plugins struct{ s *Store }
 // Fetch returns the guest binary of the Plugin artifact image names, whose
 // digest must be d: from the cache when its entry verifies, else pulled
 // from the registry and cached. A digest other than d, a layout of
-// another kind or content of another digest is RZ-CFG-028, a signature
-// that does not pass RZ-CFG-033 and a binary past hub.MaxPluginBytes
-// RZ-CFG-048; a registry that cannot answer carries no code, which the
-// Plugin host treats as transient.
+// another kind, content of another digest or a registry that the egress guard
+// keeps the Node from asking is RZ-CFG-028, a signature that does not pass
+// RZ-CFG-033 and a binary past hub.MaxPluginBytes RZ-CFG-048; a registry that
+// cannot answer carries no code, which the Plugin host treats as transient.
 func (p Plugins) Fetch(ctx context.Context, image string, d revision.Digest) ([]byte, error) {
 	layers, err := p.s.pull(ctx, image, d, pluginKind())
 	if err != nil {
@@ -352,8 +354,14 @@ func (s *Store) load(ctx context.Context, ref string, want revision.Digest, k ki
 			Verifier: t.verifier, MaxBytes: cmp.Or(k.maxBytes, -1),
 		})
 	if err != nil {
-		if _, coded := errcode.CodeOf(err); !coded && s.cfg.Relay != nil {
-			return nil, nil, throughRelay(err)
+		_, coded := errcode.CodeOf(err)
+		switch {
+		case coded:
+		case errors.Is(err, egress.ErrDenied):
+			// The Node may not ask the registry, so asking again changes nothing.
+			err = errcode.Wrap(k.code, err)
+		case s.cfg.Relay != nil:
+			err = throughRelay(err)
 		}
 		return nil, nil, err
 	}
