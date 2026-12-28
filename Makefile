@@ -133,6 +133,10 @@ UNIT_TIMEOUT ?= 30m
 # flavors, the container one with the OCI registry and the Autobahn test suite
 # (docs/engineering/03-testing-and-quality-strategy.md, "Integration tests");
 # INTEGRATION_TIMEOUT bounds each package, the release tooling's among them.
+# The packages of a run share the container by which testcontainers removes
+# what a killed test leaves behind. By default it ends 10 s after the last
+# package that uses it, and a package that starts a container while Docker
+# removes that one fails, so here it waits INTEGRATION_TIMEOUT for the next.
 INTEGRATION_TIMEOUT ?= 30m
 
 # The release. NOTICES_DIR receives depgate's per-artifact NOTICE and
@@ -348,7 +352,7 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 # npm makes and publishes, the chart's render tests, the test that releasekit
 # reads what Scorecard writes and the protocol suite's external cases.
 integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) pdk-typescript ## make pdk-typescript, then the integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
-	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
+	PATH="$(BIN):$$PATH" CGO_ENABLED=1 RYUK_RECONNECTION_TIMEOUT=$(INTEGRATION_TIMEOUT) go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
 # The TypeScript PDK (docs/engineering/02-repository-layout-and-conventions.md,
 # "TypeScript PDK toolchain"): tsc's JavaScript and declarations and the
