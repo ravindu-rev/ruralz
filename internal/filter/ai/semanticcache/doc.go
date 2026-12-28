@@ -28,7 +28,8 @@
 // # Hits
 //
 // The entry is the answer as the document of the API that the client speaks, and a client
-// that asks for a stream gets the events of one (dialect.Format.Replay). It goes out as
+// that asks for a stream gets the events of one (dialect.Format.Replay). Its Cache-Status
+// says that it is a hit, and for how long the entry still lives. It goes out as
 // filter.Response.Cached, so every Policy of onResponse and onChunk runs on it as on the
 // answer of a model. It is free, since no attempt was made, but under config.chargeHits,
 // where a Token Budget is charged what the completion cost when it was made: an entry

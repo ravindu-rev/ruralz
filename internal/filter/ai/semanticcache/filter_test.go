@@ -718,6 +718,38 @@ func TestExpiry(t *testing.T) {
 	}
 }
 
+// TestCacheStatus: a client learns from the Cache-Status of a hit that its answer comes
+// from the cache, and for how many whole seconds the cache has it still. An answer that a
+// model has written says nothing of the cache.
+func TestCacheStatus(t *testing.T) {
+	fx := newFixture(t, Options{})
+	flt := fx.build(t, config())
+	fx.learn(t, flt, facade(), france, "Paris.")
+	for _, c := range []struct {
+		after time.Duration
+		want  string
+	}{
+		{0, "ruralz;hit;ttl=3600"},
+		{time.Millisecond, "ruralz;hit;ttl=3599"},
+		{ttl - time.Second - time.Millisecond, "ruralz;hit;ttl=1"},
+		{time.Millisecond, "ruralz;hit;ttl=0"},
+	} {
+		fx.clk.Advance(c.after)
+		for _, stream := range []bool{false, true} {
+			x := fx.begin(t, flt, facade().request(france, stream))
+			if got := x.hit(t).Header["Cache-Status"]; !slices.Equal(got, []string{c.want}) {
+				t.Errorf("%v after the answer, stream %v: Cache-Status %q, want %q", fx.clk.Now().Sub(start()), stream, got, c.want)
+			}
+			x.end(t)
+		}
+	}
+	x := fx.begin(t, flt, facade().request("What does it cost?", false))
+	x.answer(t, ending{doc: facade().doc("Nothing.")})
+	if got := x.Msg.Header()["Cache-Status"]; got != nil {
+		t.Errorf("the answer of a model has the Cache-Status %q, want none", got)
+	}
+}
+
 // TestMemory: whatever room limits.maxBufferedBytes leaves, a request with a cache is
 // answered as one without: by the cache where there is room for that, and by the model
 // where there is none. Nothing stays reserved.

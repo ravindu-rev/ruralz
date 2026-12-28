@@ -244,9 +244,18 @@ func (n *replayNode) remembers(t testing.TB, a replayedAPI, question string, str
 	}
 }
 
+// secondsLeft returns the ttl that the Cache-Status of a hit gives, and false where r has
+// no such field or another one.
+func secondsLeft(r *response) (int, bool) {
+	left, hit := strings.CutPrefix(strings.Join(r.Header.Values("Cache-Status"), ", "), "ruralz;hit;ttl=")
+	n, err := strconv.Atoi(left)
+	return n, hit && err == nil
+}
+
 // wantReplay checks that r is an answer with the word in it, whole and framed as the API
-// has it, a stream or a document, with the length that the Node knows of either, and that
-// nothing in its header section is of the provider.
+// has it, a stream or a document, with the length that the Node knows of either, that its
+// Cache-Status says for how long the cache has it still, and that nothing in its header
+// section is of the provider.
 func (a replayedAPI) wantReplay(t testing.TB, p proto, r *response, stream bool, word string) {
 	t.Helper()
 	what, media, end := "a document", "application/json", ""
@@ -263,6 +272,9 @@ func (a replayedAPI) wantReplay(t testing.TB, p proto, r *response, stream bool,
 		t.Errorf("%s: the client gets %q, want %q and, at the end, %q", what, r.Body, word, end)
 	case media == "application/json" && !json.Valid(r.Body):
 		t.Errorf("%s: the client gets %q, want JSON", what, r.Body)
+	}
+	if n, hit := secondsLeft(r); !hit || n < 1 || n > 3600 {
+		t.Errorf("%s: Cache-Status %q, want a hit with what is left of an hour", what, r.Header.Values("Cache-Status"))
 	}
 	for _, name := range []string{"Request-Id", "X-Request-Id", "X-Amzn-Requestid"} {
 		if v := r.Header.Get(name); v != "" {
@@ -326,8 +338,12 @@ func checkReplay(t *testing.T, n *replayNode) {
 		t.Run("telemetry of "+c.name, func(t *testing.T) {
 			t.Logf("rule: %s, what the signals say", semanticCacheDoc)
 			trace := newTraceID(t)
-			if r := n.asks(t, h1, facade, c.body, c.question, false, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"}); r.Status != http.StatusOK {
+			r := n.asks(t, h1, facade, c.body, c.question, false, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"})
+			if r.Status != http.StatusOK {
 				t.Fatalf("%v, want 200", r)
+			}
+			if said := r.Header.Values("Cache-Status"); (len(said) > 0) != (c.result == "hit") {
+				t.Errorf("%s has the Cache-Status %q, want one on a hit alone", c.name, said)
 			}
 			rec := n.record(t, trace)
 			if rec["cache"] != c.result {

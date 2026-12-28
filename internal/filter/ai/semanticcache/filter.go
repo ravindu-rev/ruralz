@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
@@ -207,11 +208,13 @@ func (flt *Filter) request(ctx context.Context, x filter.Exchange, calls *modelc
 	*x.PolicyState() = st
 	v := flt.look(ctx, x, calls, call, st)
 	var hit *modelcall.Hit
+	var status string
 	kept := int64(0)
 	switch v.result {
 	case usage.CacheHit:
 		e := &st.lookup.Entry
 		hit = &modelcall.Hit{Usage: e.Usage, Currency: e.Currency, Cost: price.Micros(e.Cost).Cost(), Charge: flt.charge}
+		status = hitStatus(st.lookup.MaxAge - st.lookup.Age)
 		kept = jsonval.AllocSize(int64(cap(v.body)), false)
 	case usage.CacheMiss:
 		st.entry = newEntry(x, &st.lookup)
@@ -230,8 +233,16 @@ func (flt *Filter) request(ctx context.Context, x filter.Exchange, calls *modelc
 	}
 	f, _ := call.Format()
 	return filter.Reply(&filter.Response{
-		Status: http.StatusOK, Header: http.Header{"Content-Type": {f.Framing("").String()}}, Body: v.body, Cached: true,
+		Status: http.StatusOK, Header: http.Header{"Content-Type": {f.Framing("").String()}, "Cache-Status": {status}},
+		Body: v.body, Cached: true,
 	})
+}
+
+// hitStatus returns the Cache-Status of an answer that the cache may give for left
+// longer (RFC 9211): the member that a hit of the Response Cache has, with the whole
+// seconds that are left.
+func hitStatus(left time.Duration) string {
+	return "ruralz;hit;ttl=" + strconv.FormatInt(int64(left/time.Second), 10)
 }
 
 // tell records what the cache has made of the request: in the usage record and the
