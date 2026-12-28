@@ -78,7 +78,7 @@ func (j joiner) Admit(ctx context.Context, upstream string, ep snapshot.SharedEn
 		return nil
 	}
 	_, err := offer(ctx, j.call, j.asks, &snapshot.UpstreamResponse{
-		Status: http.StatusSwitchingProtocols, Header: http.Header{}, Upstream: upstream, Endpoint: ep.Identity(), Live: true,
+		Status: http.StatusSwitchingProtocols, Header: j.upstreams[upstream].selected(j.asks), Upstream: upstream, Endpoint: ep.Identity(), Live: true,
 	})
 	return err
 }

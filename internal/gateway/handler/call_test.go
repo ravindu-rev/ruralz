@@ -171,9 +171,9 @@ func TestCallRefuse(t *testing.T) {
 // TestCallRespondFirst checks a Server that responds with the Node's own header section
 // before the leg of its session, to know what the Policies make of it. The response
 // Phases run on that, once: whatever the client gets after it has the fields that they
-// left there, beside its own and without the subprotocol where it is an error. Only what
-// an Upstream has sent itself is news to them. In between the exchange is about the
-// request, and the record has the leg that came last.
+// left there beside its own, but the subprotocol of its own alone, which no error has.
+// Only what an Upstream has sent itself is news to them. In between the exchange is about
+// the request, and the record has the leg that came last.
 func TestCallRespondFirst(t *testing.T) {
 	own := func(endpoint string, attempts int, fields ...string) *snapshot.UpstreamResponse {
 		h := http.Header{}
@@ -212,7 +212,15 @@ func TestCallRespondFirst(t *testing.T) {
 			name:   "its session",
 			then:   respond(func() *snapshot.UpstreamResponse { return own("10.0.0.2:80", 1, "X-Place", "2") }),
 			status: http.StatusOK, ran: 1, endpoint: "10.0.0.2:80", attempts: 1,
-			header: http.Header{"X-First": {"1"}, "X-Place": {"2"}, "X-Resp": {"1"}, "Sec-Websocket-Protocol": {"chat"}},
+			header: http.Header{"X-First": {"1"}, "X-Place": {"2"}, "X-Resp": {"1"}},
+		},
+		{
+			name: "its session with a subprotocol of its own",
+			then: respond(func() *snapshot.UpstreamResponse {
+				return own("10.0.0.2:80", 1, "Sec-Websocket-Protocol", "chat.v2")
+			}),
+			status: http.StatusOK, ran: 1, endpoint: "10.0.0.2:80", attempts: 1,
+			header: http.Header{"X-First": {"1"}, "X-Resp": {"1"}, "Sec-Websocket-Protocol": {"chat.v2"}},
 		},
 		{
 			name: "a leg that failed",

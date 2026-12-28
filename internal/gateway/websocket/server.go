@@ -161,7 +161,8 @@ func (s *Server) direct(ctx context.Context, c snapshot.Call, r *http.Request, s
 
 // multiplexed serves the session that has the place p on a shared connection, in
 // answer to the handshake r. res is the 101 of its leg, which no response Phase of an
-// Upstream's Policy ran on: those run once, on that of the connection
+// Upstream's Policy ran on: those run once, on that of the connection. It has nothing of
+// the Endpoint, so the subprotocol in it is the Node's choice
 // (docs/architecture/07-multi-protocol.md "Multiplexing").
 func (s *Server) multiplexed(ctx context.Context, c snapshot.Call, r *http.Request, p *seat, res *snapshot.UpstreamResponse) {
 	defer func() { _ = p.Close() }()
@@ -180,6 +181,7 @@ func (s *Server) multiplexed(ctx context.Context, c snapshot.Call, r *http.Reque
 		Fail(ctx, c, err)
 		return
 	}
+	res.Header = settings.selected(r)
 	client, ok := s.e.Welcome(ctx, c, r, res, settings)
 	if !ok {
 		return

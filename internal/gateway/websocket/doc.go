@@ -50,7 +50,9 @@
 // response Phases run before the leg goes on for a page of another origin, and stand for
 // those of the place. The first session to an Endpoint gets the dial instead, whose
 // handshake is no client's, and those that come meanwhile wait for how that goes. A place
-// is a seat, the Body of the 101 of its leg, and gives itself back when it is closed.
+// is a seat, the Body of the 101 of its leg, and gives itself back when it is closed. The
+// Endpoint hears nothing of the subprotocols that a client offers, so the Node selects one
+// of those in the Upstream's list (Settings.Subprotocols).
 //
 // The connection is a shared. Its loop is a Session of its own without a client,
 // which goes away when the share closes, and has two Tasks. The one that reads

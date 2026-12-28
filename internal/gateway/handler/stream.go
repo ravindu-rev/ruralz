@@ -36,8 +36,10 @@ type streaming struct {
 	session, unmeasured bool
 	// left is what the response Phases have left of the Node's own header section of
 	// a session (snapshot.UpstreamResponse.Live), nil before. They run once, so what
-	// the client gets in its place has these fields.
-	left http.Header
+	// the client gets in its place has these fields. spoke is set where a Policy has
+	// replaced the subprotocol in it or taken it away, which holds for the session then.
+	left  http.Header
+	spoke bool
 	// counted is set once messages were counted: in came from the client, out
 	// went to it.
 	counted bool

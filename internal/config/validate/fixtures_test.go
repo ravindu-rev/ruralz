@@ -99,6 +99,7 @@ func TestFixtures(t *testing.T) {
 		{"005-pinned-file", "pinned files that are absolute, empty, end in a slash or hold a backslash, an empty, a . or a .. segment, of a supergraph, a descriptor set and trusted documents; paths below the root, a segment that starts with two dots and an image accepted", []string{CodeSchema}},
 		{"005-upstream-http-version", "httpVersion on a grpc and a websocket Upstream, h2c beside tls and http3 without it; auto everywhere, h2c in cleartext and http3 with tls accepted", []string{CodeSchema}},
 		{"005-upstream-protocol-fields", "fields of another protocol, claims without mode multiplex, a zero writeTimeout and a path on a grpc check; each field on its own protocol and a default elsewhere accepted", []string{CodeSchema}},
+		{"005-websocket-subprotocols", "subprotocols without mode multiplex, by default and by name, one that is empty or no token, and that of the shared connection; tokens of any other name in mode multiplex and an empty set in mode direct accepted", []string{CodeSchema}},
 		{"005-redirect-status", "redirect statuses 303, 304 and 306, which the schema bound 301 to 308 admits; 308 accepted", []string{CodeSchema}},
 		{"005-redirect-host", "redirect hosts that are no URL authority: port 0, user information, a bare IPv6 address, a path, empty", []string{CodeSchema}},
 		{"005-redirect-path", "redirect paths and prefixes with ? or #, without a leading /, empty, with a dot segment in any spelling or a backslash", []string{CodeSchema}},

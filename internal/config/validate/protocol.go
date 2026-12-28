@@ -10,6 +10,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -329,14 +330,36 @@ func (u *unit) httpVersion(sp *v1alpha1.UpstreamSpec) {
 	}
 }
 
+// sharedProtocol is the subprotocol of the connection to an Endpoint that sessions
+// share, which the Node alone speaks
+// (docs/architecture/07-multi-protocol.md "Shared connections").
+const sharedProtocol = "ruralz.mux.v1"
+
 // webSocket checks the session settings of an Upstream: claims go into the
-// envelope that opens a session, which only mode multiplex sends, and a
-// writeTimeout of zero would end every session at its first message.
+// envelope that opens a session, which only mode multiplex sends, and the
+// Node selects from subprotocols in that mode alone, where a client could
+// name each of them; a writeTimeout of zero would end every session at its
+// first message.
 func (u *unit) webSocket(ws *v1alpha1.UpstreamWebSocket) {
 	base := specPath(diag.Field("websocket"))
-	if len(ws.Claims) > 0 && (ws.Mode == nil || *ws.Mode != v1alpha1.WebSocketModeMultiplex) {
+	direct := ws.Mode == nil || *ws.Mode != v1alpha1.WebSocketModeMultiplex
+	if len(ws.Claims) > 0 && direct {
 		u.report(CodeSchema, base.Append(diag.Field("claims")),
 			"websocket.claims go into the envelope that opens a session, which only mode multiplex sends", "remove claims or use mode multiplex", nil)
+	}
+	protocols := base.Append(diag.Field("subprotocols"))
+	if len(ws.Subprotocols) > 0 && direct {
+		u.report(CodeSchema, protocols, "the Node selects from websocket.subprotocols in mode multiplex only; in mode direct the Upstream selects",
+			"remove subprotocols or use mode multiplex", nil)
+	}
+	for _, p := range ws.Subprotocols {
+		u.w.charge(1)
+		switch {
+		case !httpfield.IsToken(p):
+			u.report(CodeSchema, protocols.Append(diag.Item(p)), "subprotocol "+quote(p)+" is no token, so no client can offer it", "", nil)
+		case p == sharedProtocol:
+			u.report(CodeSchema, protocols.Append(diag.Item(p)), "subprotocol "+quote(p)+" is that of the connection which the sessions share, and no client speaks it", "", nil)
+		}
 	}
 	if ws.WriteTimeout != nil && time.Duration(*ws.WriteTimeout) <= 0 {
 		u.report(CodeSchema, base.Append(diag.Field("writeTimeout")), "websocket.writeTimeout is zero, so no message could be written", "", nil)
