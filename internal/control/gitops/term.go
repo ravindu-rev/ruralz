@@ -461,11 +461,11 @@ func (t *term) define(ctx context.Context) error {
 			return t.unreadable(r, now.tip, err)
 		}
 		defs, err := c.o.Builder.Definitions(ctx, loader.Source{FS: root, Path: controlDirectory})
-		if err != nil {
-			if ctx.Err() != nil {
-				return err
-			}
+		if errors.Is(err, loader.ErrSource) && ctx.Err() == nil {
 			return t.unreadable(r, now.tip, err)
+		}
+		if err != nil {
+			return err
 		}
 		if change.Findings = defs.Diagnostics(); !change.Findings.HasErrors() {
 			if change.Set, err = definition.SetOf(defs.All()); err != nil {

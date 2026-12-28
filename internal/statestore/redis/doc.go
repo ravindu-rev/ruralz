@@ -45,15 +45,21 @@
 // primary's; sentinels get no script load. The primary is one shard
 // whatever its address. Commands always go through the auto-pipelined connections
 // (2 per shard, rueidis PipelineMultiplex 1), whose rings together hold
-// the Node's 8,192 calls in flight (ringScaleOf); up to 8 dedicated
-// connections per shard open lazily and no call uses one yet. rueidis
+// the Node's 8,192 calls in flight (ringScaleOf); the dedicated connections
+// of a shard are those of the vector client ("Semantic Cache"). rueidis
 // dials a pipelined connection only when the first command is routed to
 // it, so the maintenance goroutine opens every pipelined connection of a
 // shard once, when the shard first serves (warm), and no call waits for a
 // first dial within its deadline; a connection that closes later redials
-// on demand. Client-side caching and retries are off: no call makes a
-// second round trip, and a cluster command follows at most MaxRedirects
-// MOVED or ASK replies.
+// on demand. rueidis knows no primary that joined the cluster until a command
+// is redirected there, so the goroutine first sends one for a slot of each
+// that the driver's slot map names and rueidis does not know (introduce). It
+// tells the pipelined connections by the IDs that a HELLO returns, not by how
+// many are open: rueidis dials every seed of a cluster at once and closes the
+// connection of one that answers late.
+// Client-side caching and retries are off: no call makes a second round
+// trip, and a cluster command follows at most MaxRedirects MOVED or ASK
+// replies.
 // rediss:// verifies every server, cluster node and sentinel for the host
 // it dials, against its TLS block's CA and presenting its client
 // certificate (tlsconf.StateStoreClient, which follows rotations until
@@ -118,11 +124,58 @@
 // Consume merges the longest prefix of calls sharing a hash slot into one
 // EVALSHA of the ruralz_v1.lua library (script_multi when longer than one).
 // Read pipelines a GET of the generation key and an HMGET of the partition
-// per lookup. Write pipelines one EVALSHA per refund, store, refresh,
-// end-stale and invalidation, and SET NX PX 5000 per revalidation lease
-// take. GCRA and Quota outcomes come from the TATs, counts and window the
+// per lookup. Write pipelines one EVALSHA per refund, Token Budget
+// settlement, store, refresh, end-stale, invalidation and Plugin
+// increment, and SET NX PX 5000 per revalidation lease take. GCRA, Quota
+// and Token Budget outcomes come from the TATs, counts and windows the
 // script returns and the server's TIME, with the arithmetic of the memory
 // driver, so both drivers decide identically.
+//
+// The Token Budgets of one script reserve together or not at all, and
+// each leaves a record, rz:tr:<id>:{<digest>}, of what it added to which
+// of the Node's two candidate windows. Its settlement names the record and
+// moves the counters by the difference, once: the script deletes the
+// record. A call whose reply was lost may have reserved, so its Budget
+// keeps the candidates it offered (statestore.Budget.Offered) and a
+// release is exact either way.
+//
+// # Semantic Cache
+//
+// SetSemantic hands the driver the indexes the live snapshots use. The first
+// opens the vector client and an empty list closes it: a second State client
+// to the same deployment, with the same dialer, topology, TLS and zones, but
+// with breakers, dial pacing and a slot map of its own (its shards' ids end
+// in -v). So nothing the Semantic Cache does delays a limit script or opens
+// its breaker. Per shard it holds the 8 dedicated connections: one pipelined
+// one, for its stores and its own commands, and 7 lanes, each carrying one
+// lookup at a time. They open at 4 dials a second, off the request path: one
+// lane, then the pipelined connection, and the other lanes once that one
+// answered. They send a PING after 10 s without a command.
+//
+// Its dialer asks each server what it is (identify): Redis 8.4.6 and Valkey
+// 9.0.1 with valkey-search 1.2, or newer, by the versions INFO gives and by
+// whether the server knows the command of a lookup and this user may run it.
+// A new connection asks again, and one opens once the last has ended, so a
+// failover to another server is noticed with it. A server without vector
+// search is asked again every 10 s; until then its lookups and stores are
+// RZ-STS-005.
+//
+// A lookup waits, within its timeout, for the server's answer, for the index
+// on valkey-search and for a lane; the eighth at once on a shard is
+// RZ-STS-004. It sends one VSIM or FT.SEARCH and a TIME. A lane whose
+// caller left keeps waiting for the reply up to Limits.SemanticTimeout and is
+// then replaced, as a reply may still come on it. A store is one EVALSHA on
+// the pipelined connection and waits for nothing.
+//
+// On valkey-search the vector client creates each index on every primary
+// (index.go), and keeps the registry of indexes in rz:sc:indexes, through
+// which the Nodes agree on dropping an index nothing uses.
+//
+// With an entry MAC key the server only proposes a hit (witness.go): the Node
+// computes the similarity itself, from the hash's own vector on valkey-search
+// and from a sealed copy at 8 bits a value on Vector Sets, and holds the
+// entry's time against a sealed one. The Node's clock and the server's have
+// to agree within statestore.SemanticClockSkew.
 //
 // # Scripts
 //
@@ -144,8 +197,10 @@
 // sees no request probe for 1 s is probed with PING, bounded by the
 // Gateway's stateStore.timeout. In a cluster, a slot whose owner is not
 // known yet uses the unmapped shard, whose probe is a client creation or
-// slot map refresh. A timeout is recorded at the timeout, before the caller
-// hands the round trip to its goroutine.
+// slot map refresh. A round trip reads the slot map once: another map that
+// arrives meanwhile changes neither which breakers admit the trip nor which
+// ones count its outcome. A timeout is recorded at the timeout, before the
+// caller hands the round trip to its goroutine.
 //
 // # Memory readings
 //
@@ -157,5 +212,7 @@
 // between readings, N_c being the published Node count at the reading
 // (statestore.Deps.NodeCount), or 1,000 without one. A shard whose
 // maxmemory is 0 admits no store. The readings also give Status its
-// eviction policy.
+// eviction policy. AdmitSemanticBytes holds Semantic Cache stores to the same
+// rules on stateStore.cache as on the main connection, where both caches draw
+// on the bytes that one reading admits.
 package redis

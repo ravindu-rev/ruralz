@@ -108,7 +108,7 @@ func TestGoldenExampleBundles(t *testing.T) {
 func TestShopBaseFiles(t *testing.T) {
 	content, ok := shopLevel(t).Canonical["-"]
 	if !ok {
-		t.Fatalf("%s has no canonical form of the render without --env", shopEntry)
+		t.Fatalf("%s has no canonical form of the render without --env", shopCorpusEntry(t).Name)
 	}
 	var want []string
 	for _, r := range mustDecode(t, content) {
@@ -122,7 +122,7 @@ func TestShopBaseFiles(t *testing.T) {
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
-			t.Errorf("%s/%s base files hold\n%q\nthe render without --env holds\n%q", shopEntry, dir, got, want)
+			t.Errorf("%s/%s base files hold\n%q\nthe render without --env holds\n%q", shopCorpusEntry(t).Name, dir, got, want)
 		}
 	}
 }

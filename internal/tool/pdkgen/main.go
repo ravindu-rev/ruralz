@@ -6,9 +6,10 @@
 // (docs/engineering/02-repository-layout-and-conventions.md "buf rules"):
 // buf generate runs it as the local plugin bin/protoc-gen-ruralz-pdk with
 // out sdk, and for api/proto/ruralz/plugin/v1/abi.proto it writes the Go
-// PDK's go/abi/abi.go and the Rust PDK's rust/src/abi/mod.rs, each enum as
-// a type with its values and their proto comments, so guests carry no
-// protobuf runtime. Every other file yields nothing.
+// PDK's go/abi/abi.go, the Rust PDK's rust/src/abi/mod.rs and the TypeScript
+// PDK's typescript/src/abi/index.ts, each enum as a type with its values and
+// their proto comments, so guests carry no protobuf runtime. Every other
+// file yields nothing.
 package main
 
 import (
@@ -20,8 +21,9 @@ const abiProto = "ruralz/plugin/v1/abi.proto"
 
 // Output paths, relative to the plugin's out directory, sdk.
 const (
-	goOut   = "go/abi/abi.go"
-	rustOut = "rust/src/abi/mod.rs"
+	goOut         = "go/abi/abi.go"
+	rustOut       = "rust/src/abi/mod.rs"
+	typeScriptOut = "typescript/src/abi/index.ts"
 )
 
 func main() {
@@ -37,6 +39,7 @@ func generate(p *protogen.Plugin) error {
 		enums := readEnums(f)
 		writeGo(p.NewGeneratedFile(goOut, ""), enums)
 		writeRust(p.NewGeneratedFile(rustOut, ""), enums)
+		writeTypeScript(p.NewGeneratedFile(typeScriptOut, ""), enums)
 	}
 	return nil
 }

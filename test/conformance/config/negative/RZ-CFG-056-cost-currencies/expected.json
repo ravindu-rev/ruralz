@@ -1,0 +1,36 @@
+[
+  {
+    "code": "RZ-CFG-056",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 53,
+    "column": 7,
+    "resource": {
+      "kind": "AIModel",
+      "name": "chat"
+    },
+    "path": [
+      "spec",
+      "candidates",
+      {
+        "name": "mistral"
+      }
+    ],
+    "message": "candidate \"mistral\" is priced in EUR and candidate \"openai\" in USD, and strategy cost compares prices in one currency",
+    "hint": "no currency is converted: write the prices of these AIProviders in one",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 34,
+        "column": 15,
+        "message": "EUR set in"
+      },
+      {
+        "file": "ruralz.yaml",
+        "line": 18,
+        "column": 15,
+        "message": "USD set in"
+      }
+    ]
+  }
+]

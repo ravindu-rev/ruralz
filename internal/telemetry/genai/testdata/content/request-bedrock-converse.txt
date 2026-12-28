@@ -1,0 +1,172 @@
+gen_ai.system_instructions [
+  {
+    "type": "text",
+    "content": "Answer in one sentence."
+  },
+  {
+    "type": "text",
+    "content": "Mind the rain."
+  }
+]
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "What is in \u0022these\u0022 files?"
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "aws.bedrock.image"
+      },
+      {
+        "type": "text",
+        "content": "From the archive"
+      },
+      {
+        "type": "blob",
+        "modality": "document"
+      },
+      {
+        "type": "text",
+        "content": "It rains in Bergen."
+      },
+      {
+        "type": "text",
+        "content": "It snows in Oslo."
+      },
+      {
+        "type": "aws.bedrock.document"
+      },
+      {
+        "type": "blob",
+        "modality": "video"
+      },
+      {
+        "type": "aws.bedrock.video"
+      },
+      {
+        "type": "blob",
+        "modality": "audio"
+      },
+      {
+        "type": "text",
+        "content": "Only this is looked at."
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "text",
+        "content": "https://example.com/a b"
+      },
+      {
+        "type": "text",
+        "content": "A page"
+      },
+      {
+        "type": "text",
+        "content": "What it says"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "They want the weather."
+      },
+      {
+        "type": "aws.bedrock.redactedContent"
+      },
+      {
+        "type": "text",
+        "content": "I will look it up."
+      },
+      {
+        "type": "tool_call",
+        "id": "tooluse_1",
+        "name": "look_up",
+        "arguments": {
+          "city": "Oslo",
+          "days": 3
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "id": "tooluse_2",
+        "name": "nova_grounding",
+        "server_tool_call": {
+          "type": "server_tool_use",
+          "arguments": {}
+        }
+      },
+      {
+        "type": "text",
+        "content": "It rains there."
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "tooluse_1",
+        "response": "7 degrees"
+      },
+      {
+        "type": "tool_call_response",
+        "id": "tooluse_1",
+        "response": {
+          "temperature": 7,
+          "sky": "clear all day"
+        }
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "blob",
+        "modality": "document"
+      },
+      {
+        "type": "blob",
+        "modality": "video"
+      },
+      {
+        "type": "tool_call_response",
+        "id": "tooluse_1",
+        "response": "s"
+      },
+      {
+        "type": "tool_call_response",
+        "id": "tooluse_1",
+        "response": "Another page"
+      },
+      {
+        "type": "tool_call_response",
+        "id": "tooluse_1",
+        "response": "What that says"
+      },
+      {
+        "type": "tool_call_response",
+        "id": "tooluse_2",
+        "response": "plain"
+      },
+      {
+        "type": "aws.bedrock.toolAddition"
+      },
+      {
+        "type": "aws.bedrock.toolRemoval"
+      }
+    ]
+  }
+]

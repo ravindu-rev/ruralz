@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
@@ -72,6 +73,22 @@ func (r *run) exec(ctx context.Context, i int) {
 	r.responded(ctx, i, resp)
 }
 
+// take keeps the response resp: the leg Filter's, whose body, when it has
+// one, nobody reads, or the Upstream's with its unread body.
+func (res *result) take(resp *snapshot.UpstreamResponse) {
+	if g := resp.Generated; g != nil {
+		closeBody(resp.Body)
+		res.gen, res.status, res.header, res.trailer = g, g.Status, g.Header, nil
+		res.stream, res.source, res.leg = nil, nil, nil
+		return
+	}
+	res.status, res.header, res.trailer = resp.Status, resp.Header, resp.Trailer
+	res.stream, res.source, res.leg = resp.Body, resp.Source, resp.Leg
+}
+
+// ok reports whether the step got a 2xx response.
+func (res *result) ok() bool { return res.status >= 200 && res.status <= 299 }
+
 // target returns step st's path and raw query: its literal path, or its
 // pathExpression result split at the first "?", the path checked with the
 // hardening of the client path and the query for raw control bytes;
@@ -86,7 +103,7 @@ func (r *run) target(ctx context.Context, st *step) (path, query string, kind fa
 	}
 	s, err := r.evalPath(ctx, st)
 	if err != nil {
-		return "", "", failIO, errcode.Wrap(CodeStepFailed, err)
+		return "", "", failIO, errcode.Wrap(ExpressionCode(ctx, r.o.X, err), err)
 	}
 	path, query, hasQuery := strings.Cut(s, "?")
 	if err := routematch.CheckForwardPath(path); err != nil {
@@ -129,21 +146,24 @@ func (r *run) legFailed(ctx context.Context, i int, err error) {
 // responded handles a step's response: a non-2xx result fails a step
 // that merges at once and is deferred for one that does not; a declared
 // length over maxBodyBytes fails it before any byte is read; a step that
-// gates its body reads it, decodes it for later steps and shapes it for
-// the merge, while any other keeps it unread for a possible passthrough.
+// gates its body reads it, a stream of messages as the onChunk Policies of
+// its leg leave them (snapshot.LegHooks.Whole), decodes it for later steps
+// and shapes it for the merge, while any other keeps it unread for a possible
+// passthrough.
 func (r *run) responded(ctx context.Context, i int, resp *snapshot.UpstreamResponse) {
 	st, res := &r.c.steps[i], &r.res[i]
 	res.upstream, res.endpoint, res.attempts = resp.Upstream, resp.Endpoint, resp.Attempts
 	if res.upstream == "" {
 		res.upstream = st.upstream
 	}
-	if g := resp.Generated; g != nil {
-		res.gen, res.status, res.header = g, g.Status, g.Header
-		closeBody(resp.Body)
-	} else {
-		res.status, res.header, res.trailer, res.stream = resp.Status, resp.Header, resp.Trailer, resp.Body
+	res.take(resp)
+	if st.gate() && r.o.Hooks != nil && (res.ok() || !st.merges) {
+		if n := r.declared(res); n != 0 && n <= st.maxBody {
+			r.o.Hooks.Whole(ctx, resp)
+			res.take(resp)
+		}
 	}
-	if res.status < 200 || res.status > 299 {
+	if !res.ok() {
 		if st.merges {
 			r.drop(res)
 			r.fail(ctx, i, r.statusError(i), r.statusResponse(i), failOwn)
@@ -173,6 +193,9 @@ func (r *run) responded(ctx context.Context, i int, resp *snapshot.UpstreamRespo
 	if st.merges {
 		if err := r.contribute(i); err != nil {
 			r.fail(ctx, i, err, nil, failOwn)
+			return
+		}
+		if r.c.read != nil {
 			return
 		}
 		// The merge holds decoded values, not the body's bytes.
@@ -208,7 +231,8 @@ func (r *run) declared(res *result) int64 {
 
 // gateBody reads step i's body whole within its maxBodyBytes, reserved
 // from the buffer budget (body.ReadGate), and closes the leg's body, which
-// ends its attempt.
+// ends its attempt. A stream that a Filter ended on purpose is whole with
+// what came until then.
 func (r *run) gateBody(ctx context.Context, i int, declared int64) error {
 	res := &r.res[i]
 	if res.gen != nil {
@@ -217,26 +241,36 @@ func (r *run) gateBody(ctx context.Context, i int, declared int64) error {
 		}
 		return nil
 	}
-	stream := res.stream
+	rc := res.stream
 	res.stream = nil
 	if declared == 0 {
-		closeBody(stream)
+		closeBody(rc)
 		return nil
 	}
-	buf, err := body.ReadGate(ctx, stream, declared, r.c.steps[i].maxBody, r.c.e.budget, r.o.Stripe)
-	closeBody(stream)
+	whole := stream.Gated{R: rc}
+	buf, err := body.ReadGate(ctx, &whole, declared, r.c.steps[i].maxBody, r.c.e.budget, r.o.Stripe)
+	closeBody(rc)
 	if err != nil {
 		return err
 	}
-	res.buf, res.data = buf, buf.Bytes()
+	res.buf, res.data, res.cut = buf, buf.Bytes(), whole.Cut
 	return nil
 }
 
-// bodyFailed records a failed body read: over maxBodyBytes is RZ-RT-015,
-// a spent budget RZ-RT-004, and a read that failed an Upstream error,
-// RZ-UP-003 when a deadline ended it, else RZ-UP-004 (a body cut before
-// its end is no response).
+// bodyFailed records a failed body read: a stream that ended with a code, of
+// an onChunk Policy or the cap of a chunk, keeps it, over maxBodyBytes is
+// RZ-RT-015, a spent budget RZ-RT-004, and a read that failed an Upstream
+// error, RZ-UP-003 when a deadline ended it, else RZ-UP-004 (a body cut
+// before its end is no response).
 func (r *run) bodyFailed(ctx context.Context, i int, err error) {
+	if code, ok := errcode.CodeOf(err); ok {
+		gen := &filter.Response{Status: errcode.Status(code), Code: code}
+		if gen.Status == 0 {
+			gen.Status = http.StatusBadGateway
+		}
+		r.fail(ctx, i, err, gen, failIO)
+		return
+	}
 	switch {
 	case errors.Is(err, body.ErrTooLarge):
 		r.fail(ctx, i, errcode.Errorf(CodeStepFailed, "body over maxBodyBytes (%d): %w", r.c.steps[i].maxBody, err), nil, failOwn)
@@ -254,9 +288,9 @@ func (r *run) bodyFailed(ctx context.Context, i int, err error) {
 // decodeForSteps decodes step i's body for later steps
 // (steps.<name>.body), within filter.DecodedLimitFactor times its
 // maxBodyBytes and in memory reserved from the buffer budget: JSON null for a
-// body that is empty, not JSON by its one Content-Type field line, or not
-// valid JSON, as request.body reads (docs/architecture/03-data-plane.md
-// "Transform Policies").
+// body that is empty, not JSON by its Content-Type, or not valid JSON, as
+// response.body reads (docs/architecture/03-data-plane.md "Transform
+// Policies").
 func (r *run) decodeForSteps(i int) error {
 	st, res := &r.c.steps[i], &r.res[i]
 	res.celBody = nullBody{}
@@ -279,7 +313,8 @@ func (r *run) decodeForSteps(i int) error {
 
 // contribute decodes step i's body for the merge under the Transform
 // Policies rule and shapes it: the value at target, an array of objects
-// with collection, else an object, with select and rename applied.
+// with collection, else an object, with select and rename applied. The body of
+// a Single is read by whoever made it.
 func (r *run) contribute(i int) error {
 	st, res := &r.c.steps[i], &r.res[i]
 	switch {
@@ -287,6 +322,17 @@ func (r *run) contribute(i int) error {
 		return errcode.Errorf(CodeStepFailed, "merged body is empty")
 	case !jsonBody(res.header):
 		return errcode.Errorf(CodeStepFailed, "merged body is not JSON by its Content-Type")
+	}
+	if r.c.read != nil {
+		a, err := r.c.read(res.data, &res.acct)
+		switch {
+		case errors.Is(err, body.ErrBudget):
+			return errcode.Wrap(CodeBudget, err)
+		case err != nil:
+			return errcode.Wrap(CodeStepFailed, err)
+		}
+		res.answer = a
+		return nil
 	}
 	tree, err := r.c.e.decode(res.data, body.DecodedCap(st.maxBody), &res.acct)
 	switch {
@@ -346,8 +392,9 @@ func (r *run) drop(res *result) {
 
 // passthrough returns final step i's own response: a leg Filter's, the
 // gated bytes, or the leg's body streamed and cut past maxBodyBytes with
-// RZ-UP-009. It carries ruralz-partial: true when an optional step was
-// left out.
+// RZ-UP-009, with the leg and the Source that go on with a stream of
+// messages. It carries ruralz-partial: true when an optional step was left
+// out.
 func (r *run) passthrough(i int) *snapshot.UpstreamResponse {
 	st, res := &r.c.steps[i], &r.res[i]
 	upstreamName, endpoint, attempts := r.last()
@@ -370,10 +417,17 @@ func (r *run) passthrough(i int) *snapshot.UpstreamResponse {
 	}
 	switch {
 	case res.buf != nil:
-		out.Body = &heldBody{buf: res.buf, data: res.data}
+		held := &heldBody{buf: res.buf, data: res.data}
+		if res.cut {
+			held.end = stream.ErrEnd
+		}
+		out.Body = held
 		res.buf, res.data = nil, nil
 	case res.stream != nil:
-		out.Body = newLimitedBody(res.stream, st.maxBody)
+		out.Body, out.Leg = newLimitedBody(res.stream, st.maxBody), res.leg
+		if res.source != nil {
+			out.Source = &limitedSource{Source: res.source, left: st.maxBody}
+		}
 		res.stream = nil
 	default:
 		out.Body = &heldBody{}
@@ -393,7 +447,8 @@ func withPartial(g *filter.Response) *filter.Response {
 }
 
 // jsonBody reports whether the body under the header h is JSON to the Node
-// (jsonval.IsJSONBody); a repeated Content-Type is ambiguous.
+// (jsonval.IsJSONBody); a Content-Type that names more than one media type is
+// ambiguous.
 func jsonBody(h http.Header) bool { return jsonval.IsJSONBody(h) }
 
 // nullBody is JSON null, what a later step reads as the body of a step

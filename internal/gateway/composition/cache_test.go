@@ -31,15 +31,23 @@ func cacheOf(steps []stepHeader, now time.Duration) (string, string) {
 	return cacheOfRequest(exchange(http.MethodGet, "/v1", ""), steps, now)
 }
 
-// cacheOfRequest is cacheOf for the request x.
+// cacheOfRequest is cacheOf for the request x. What PartHeader keeps of the steps gives
+// the same fields as all of their headers.
 func cacheOfRequest(x filter.Exchange, steps []stepHeader, now time.Duration) (string, string) {
-	r := &run{c: &Composition{}, o: &snapshot.Outbound{X: x}}
-	merged := make([]int, len(steps))
-	for i, s := range steps {
-		r.res = append(r.res, result{header: s.h, sent: epoch().Add(s.sent), received: epoch().Add(s.received)})
-		merged[i] = i
+	of := func(kept func(http.Header) http.Header) (string, string) {
+		r := &run{c: &Composition{}, o: &snapshot.Outbound{X: x}}
+		merged := make([]int, len(steps))
+		for i, s := range steps {
+			r.res = append(r.res, result{header: kept(s.h), sent: epoch().Add(s.sent), received: epoch().Add(s.received)})
+			merged[i] = i
+		}
+		return r.cacheFields(merged, epoch().Add(now))
 	}
-	return r.cacheFields(merged, epoch().Add(now))
+	cacheControl, vary := of(func(h http.Header) http.Header { return h })
+	if c, v := of(PartHeader); c != cacheControl || v != vary {
+		return cacheControl + ", and " + c + " of PartHeader", vary + ", and " + v + " of PartHeader"
+	}
+	return cacheControl, vary
 }
 
 // TestMergedCacheControl checks the most restrictive caching of the steps

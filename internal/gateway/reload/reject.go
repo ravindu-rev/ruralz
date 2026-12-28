@@ -30,7 +30,8 @@ type rejection struct {
 	stack  []byte
 	// passing marks findings the Revision does not reproduce for a reason
 	// their codes alone do not tell, such as a Plugin or policy artifact
-	// whose registry did not answer (compile.ErrTransient).
+	// whose registry did not answer (compile.ErrTransient) or a pinned file
+	// the relay did not answer for (pipeline.Result.Unanswered).
 	passing bool
 }
 
@@ -49,8 +50,10 @@ func (r rejection) code() string {
 // values only this Node resolves; a port that cannot be bound
 // (RZ-CFG-039); the compile deadline (RZ-CFG-044); and what the compile
 // found to depend on the moment (passing), such as Plugin and policy
-// artifacts whose registry did not answer (RZ-CFG-028, RZ-CFG-054), while a
-// digest mismatch or a signature that does not pass stays refused. In file
+// artifacts and pinned images whose registry did not answer, and pinned
+// files the relay did not answer for (RZ-CFG-028, RZ-CFG-054, RZ-CFG-063),
+// while a digest mismatch or a signature that does not pass stays refused.
+// In file
 // mode such a load is retried until it activates or the source changes; in
 // Control mode the Nack names its class and Ruralz Control retries.
 func (r rejection) transient() bool {

@@ -1,0 +1,15 @@
+# The Plugin project of {{.Name}}: ruralz plugin build bundles it with esbuild,
+# ruralz plugin test runs tests/, ruralz plugin push publishes it. The fields
+# below are the Plugin's spec, all but its image, which push prints.
+format: ruralz.plugin-project.v1
+name: {{.Name}}
+language: typescript
+abi: ruralz.plugin.v1
+phases: [onRequestHeaders]
+# The Capabilities the Plugin's Host Function calls need. With log.write the
+# guest log also tells where an error that the Plugin does not catch comes
+# from, as a line of build/plugin.js.
+capabilities: [log.write]
+configSchema:
+  type: object
+  additionalProperties: false

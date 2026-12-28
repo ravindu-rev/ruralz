@@ -1,0 +1,21 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 28,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "operation-limits"
+      }
+    ],
+    "message": "Policy \"operation-limits\" (validation.graphql) reads graphql requests, but the Route has no graphql Upstream and no supergraph"
+  }
+]

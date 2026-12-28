@@ -124,15 +124,8 @@ func (r *controlRig) serves(path string) bool {
 	return code == http.StatusOK && body == "orders:"+path
 }
 
-// lastKnownGood returns the digest /debug/snapshots names, "" for none.
-func (r *controlRig) lastKnownGood() string {
-	_, body := r.admin(admin.PathSnapshots)
-	var v struct {
-		LastKnownGood string `json:"lastKnownGood"`
-	}
-	_ = json.Unmarshal([]byte(body), &v)
-	return v.LastKnownGood
-}
+// lastKnownGood is fixture.lastKnownGood of the rig's Node.
+func (r *controlRig) lastKnownGood() string { return r.f.lastKnownGood(r.t.Context()) }
 
 // metric reports whether /metrics holds the line.
 func (r *controlRig) metric(line string) bool {

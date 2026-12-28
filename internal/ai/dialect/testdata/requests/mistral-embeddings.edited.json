@@ -1,0 +1,1 @@
+{"model":"vendor/model-1","input":"The quick brown fox","output_dimension":256,"output_dtype":"int8","encoding_format":"float","metadata":{"ticket":"case 4711"}}

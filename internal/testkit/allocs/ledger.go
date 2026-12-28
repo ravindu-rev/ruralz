@@ -70,6 +70,14 @@ func (g *Gauge[Stripe]) Watch() {
 	g.Heap = Watch()
 }
 
+// Measure compares what is reserved with the heap in use, wherever a test asks for it
+// (Heap.Measure).
+func (g *Gauge[Stripe]) Measure() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.Heap.Measure(g.Reserved - g.before)
+}
+
 // Add records that the budget gave out n more bytes, or got so many back when n is
 // below 0. Whoever gets them has not taken them yet.
 func (g *Gauge[Stripe]) Add(_ Stripe, n int64) {
@@ -108,14 +116,20 @@ func Watch() *Heap {
 	return h
 }
 
-// Compare compares the heap in use with reserved bytes. It measures the heap only
-// where reserved has changed by a sixteenth since the last time, as that takes two
-// collections.
+// Compare compares the heap in use with reserved bytes for a budget, which calls it
+// each time that it gives out more. It measures the heap only where reserved has changed
+// by a sixteenth since the last time, as that takes two collections.
 func (h *Heap) Compare(reserved int64) {
 	if change := reserved - h.last; max(change, -change) >= h.last/16 {
-		h.last = reserved
-		h.Over = max(h.Over, h.above(reserved))
+		h.Measure(reserved)
 	}
+}
+
+// Measure compares the heap in use with reserved bytes wherever a test asks for it: at
+// the end of the work above all, where nothing more is reserved.
+func (h *Heap) Measure(reserved int64) {
+	h.last = reserved
+	h.Over = max(h.Over, h.above(reserved))
 }
 
 const (

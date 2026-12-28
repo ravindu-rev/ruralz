@@ -1,0 +1,6 @@
+data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ee","object":"chat.completion.chunk","model":"mistral-large-latest","created":1790000021,"choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"Which lamp?"},{"type":"tool_reference","tool":"web_search","title":"All lamps","url":"https://example.com/lamps"}],"closed":true},{"type":"text","text":"The amber\tlamp"},{"type":"reference","reference_ids":[1,2]}],"tool_calls":[{"index":0,"id":"D681PevKt","type":"function","function":{"name":"find_port","arguments":{"city":"amber","deep":[true,null,4111]}}}],"prefix":false,"role":"assistant"},"logprobs":{"content":[{"token":"The","logprob":-0.1,"bytes":[84,104,101],"token_id":1784,"top_logprobs":null}]},"finish_reason":null}]}
+
+data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ee","object":"chat.completion.chunk","model":"mistral-large-latest","created":1790000021,"choices":[{"index":0,"delta":{},"prompt_logprobs":{"content":[{"token":"Hi","logprob":-0.1,"bytes":[72,105],"token_id":1785}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":16,"completion_tokens":34,"total_tokens":50,"prompt_audio_seconds":null,"prompt_tokens_details":{"cached_tokens":8,"audio_tokens":0},"service_tier":"standard"}}
+
+data: [DONE]
+

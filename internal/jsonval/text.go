@@ -12,7 +12,7 @@ import (
 )
 
 // AppendUnescaped appends the decoded value of raw to dst, raw being the
-// text between the quotes of a string a Scanner accepted.
+// text between the quotes of a string a Scanner or an Index accepted.
 func AppendUnescaped(dst, raw []byte) []byte { return appendUnescaped(dst, raw) }
 
 // unescapeBytes is the buffer, on the stack, where a string with escapes is put
@@ -89,7 +89,7 @@ func UnescapedLen(raw []byte) int {
 // of all of it.
 type Unescaper struct {
 	// Raw is what is left to read of the text between the quotes of a string
-	// that a Scanner accepted.
+	// that a Scanner or an Index accepted.
 	Raw []byte
 	buf [utf8.UTFMax]byte
 }
@@ -129,7 +129,7 @@ func escapeLen(raw []byte) int {
 }
 
 // TextIs reports whether raw, the text between the quotes of a string that a
-// Scanner accepted, reads as s.
+// Scanner or an Index accepted, reads as s.
 func TextIs(raw []byte, s string) bool {
 	// An escape takes more bytes than what it stands for.
 	if len(raw) < len(s) {

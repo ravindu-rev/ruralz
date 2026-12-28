@@ -10,9 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -20,7 +22,17 @@ import (
 // importDoc loads src as a.yaml and imports it.
 func importDoc(t *testing.T, src string) *Bundle {
 	t.Helper()
-	return Import(mustLoad(t, "a.yaml", map[string]string{"a.yaml": src}), ImportOptions{})
+	return importWith(t, mustLoad(t, "a.yaml", map[string]string{"a.yaml": src}), ImportOptions{})
+}
+
+// importWith imports doc, which no converter refuses.
+func importWith(t *testing.T, doc *Document, o ImportOptions) *Bundle {
+	t.Helper()
+	b, err := Import(doc, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // get returns the scalar text at the dot path p of n, "" when absent.
@@ -191,7 +203,7 @@ paths:
     servers: [{url: "https://c.example"}]
     get: {operationId: absolute}
 `})
-	b := Import(doc, ImportOptions{Server: "http://orders.svc:8080/api/"})
+	b := importWith(t, doc, ImportOptions{Server: "http://orders.svc:8080/api/"})
 	want := []string{
 		"Gateway/edge",
 		"Upstream/c-example c.example:443 tls",
@@ -205,6 +217,78 @@ paths:
 	}
 	if w := warnings(b); len(w) != 0 {
 		t.Errorf("warnings = %q, want none", w)
+	}
+}
+
+// backendsConverter is an apiVersion that calls the upstreams of a Route its
+// backends, and that has no resource of the kind refused.
+type backendsConverter struct{ refused v1alpha1.Kind }
+
+func (backendsConverter) APIVersion() string { return "ruralz/v9" }
+
+func (backendsConverter) ToHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) {
+	return doc, nil
+}
+
+func (c backendsConverter) FromHub(kind string, doc *tree.Node, _ bool) (*tree.Node, diag.List) {
+	if kind == string(c.refused) {
+		return doc, diag.List{{Code: "RZ-CFG-007", Severity: diag.SeverityError, Message: "this version has no " + kind}}
+	}
+	spec, _ := doc.Get("spec")
+	for i := range spec.Members {
+		if m := &spec.Members[i]; kind == string(v1alpha1.KindRoute) && m.Key == "upstreams" {
+			m.Key = "backends"
+		}
+	}
+	return doc, nil
+}
+
+// TestImportVersion: an imported Bundle is in the newest apiVersion the build
+// serves, in the fields of that version, so that no run warns of what the
+// import wrote; a converter that refuses a resource fails the import.
+func TestImportVersion(t *testing.T) {
+	doc := mustLoad(t, "a.yaml", map[string]string{"a.yaml": `openapi: 3.0.3
+servers: [{url: "https://a.example"}]
+paths:
+  /a:
+    get: {operationId: list}
+`})
+	registry := func(c backendsConverter) *convert.Registry {
+		r, err := convert.NewRegistry(convert.Lifecycle{APIVersions: map[string]convert.Notice{convert.HubAPIVersion: {Removal: "9.9.0"}}}, convert.V1alpha1(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, tt := range []struct {
+		name, version, field string
+		conv                 *convert.Registry
+	}{
+		{"the build itself", convert.Default().Newest(), "upstreams", nil},
+		{"a build of milestone M2", "ruralz/v1alpha1", "upstreams", convert.DefaultFor(milestone.Serving{Release: 2})},
+		{"a build of milestone M3", "ruralz/v1beta1", "upstreams", convert.DefaultFor(milestone.Serving{Release: 3})},
+		{"a version with other fields", "ruralz/v9", "backends", registry(backendsConverter{})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := importWith(t, doc, ImportOptions{Converters: tt.conv})
+			for _, r := range b.Resources {
+				if got := get(r.Doc, "apiVersion"); got != tt.version {
+					t.Errorf("%s/%s is in %q, want %s", r.Kind, r.Name, got, tt.version)
+				}
+				if got := get(r.Doc, "spec."+tt.field+".name"); r.Kind == v1alpha1.KindRoute && got != "a-example" {
+					t.Errorf("Route %s names %q in %s, want its Upstream", r.Name, got, tt.field)
+				}
+			}
+			stream, err := b.Stream()
+			if n := bytes.Count(stream, []byte("apiVersion: "+tt.version+"\n")); err != nil || n != 3 {
+				t.Errorf("the one-file Bundle holds %d resources in %s, %v:\n%s", n, tt.version, err, stream)
+			}
+		})
+	}
+	b, err := Import(doc, ImportOptions{Converters: registry(backendsConverter{refused: v1alpha1.KindUpstream})})
+	const want = "openapi: Upstream/a-example does not convert to ruralz/v9: this version has no Upstream (RZ-CFG-007)"
+	if b != nil || err == nil || err.Error() != want {
+		t.Errorf("Import = %v, %v, want %s", b, err, want)
 	}
 }
 

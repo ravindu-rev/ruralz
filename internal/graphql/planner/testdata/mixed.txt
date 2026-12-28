@@ -1,0 +1,30 @@
+# an interface that the subgraph resolves
+{ node { __typename id } }
+1 a: {node {__typename id}}
+gives {node{__typename! id!}}
+
+# one that another subgraph has to add to
+{ node { name } }
+1 a: {node {__typename ... on Book {__typename id} ... on Film {__typename id}}}
+2 b at node: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename name} ... on Film {__typename name}}} {representations:[{__typename/Book! id/Book! __typename/Film! id/Film!}]}
+gives {node{name/Book name/Film}}
+
+# interfaces in each other
+{ node { name next { name } } }
+1 a: {node {__typename ... on Book {next {__typename ... on Book {__typename id} ... on Film {__typename id}} __typename id} ... on Film {next {__typename ... on Book {__typename id} ... on Film {__typename id}} __typename id}}}
+2 b at node: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename name} ... on Film {__typename name}}} {representations:[{__typename/Book! id/Book! __typename/Film! id/Film!}]}
+2 b at node.next<Book|Film>: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename name} ... on Film {__typename name}}} {representations:[{__typename/Book! id/Book! __typename/Film! id/Film!}]}
+gives {node{name/Book next/Book{name/Book name/Film} name/Film next/Film{name/Book name/Film}}}
+
+# fragments in each other
+{ node { ... on Shown { ... on Node { id name } } ... on Film { next { id } } } }
+1 a: {node {__typename ... on Book {id __typename} ... on Film {next {__typename id}}}}
+2 b at node: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename name}}} {representations:[{__typename/Book! id/Book!}]}
+gives {node{id/Book! name/Book next/Film{id!}}}
+
+# a union that each subgraph knows more or less of
+{ hits { __typename ... on Book { pages name } ... on Song { name } } }
+1 a: {hits {__typename ... on Book {__typename pages id}}}
+2 b at hits.@: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename name}}} {representations:[{__typename/Book! id/Book!}]}
+gives {hits[{__typename/Book! pages/Book name/Book}!]}
+

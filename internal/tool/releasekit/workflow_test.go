@@ -12,10 +12,11 @@ import (
 	"testing"
 )
 
-// The release workflows.
+// The release workflows, and the PR pipeline.
 const (
 	releaseWorkflow      = ".github/workflows/release.yml"
 	releaseBuildWorkflow = ".github/workflows/release-build.yml"
+	prWorkflow           = ".github/workflows/pr.yml"
 )
 
 // workflowJobs returns the text of each job of a workflow by job ID.
@@ -41,8 +42,8 @@ func workflowJobs(t *testing.T, file string) map[string]string {
 // order, and each holds only the permissions its work needs: one that names
 // none has the workflow's contents: read, as the one that measures the
 // OpenSSF Scorecard. A PDK is published by the release workflow alone, whose
-// file crates.io trusts, before the release that pins it, and no job reads a
-// stored secret.
+// file crates.io and npm trust, before the release that pins it, and no job
+// reads a stored secret.
 func TestReleaseWorkflowJobs(t *testing.T) {
 	type job struct{ needs, permissions string }
 	for file, want := range map[string]map[string]job{
@@ -52,7 +53,8 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 			"build":   {"[version, pr]", "contents: read, id-token: write, attestations: write, packages: write"},
 			"tag":     {"[version, build]", "contents: write"},
 			"crate":   {"[version, build, tag]", "contents: read, id-token: write"},
-			"publish": {"[version, build, tag, crate]", "contents: write, packages: write"},
+			"npm":     {"[version, build, tag]", "contents: read, id-token: write"},
+			"publish": {"[version, build, tag, crate, npm]", "contents: write, packages: write"},
 		},
 		releaseBuildWorkflow: {
 			"image":           {"", "contents: read, id-token: write, packages: write"},
@@ -81,8 +83,10 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 			if got != want[name] {
 				t.Errorf("%s: job %s has %+v, want %+v", file, name, got, want[name])
 			}
-			if publishes := strings.Contains(text, "publish-crate"); publishes != (name == "crate") {
-				t.Errorf("%s: job %s publishes the crate: %v", file, name, publishes)
+			for command, publisher := range map[string]string{"publish-crate": "crate", "publish-npm": "npm"} {
+				if publishes := strings.Contains(text, command); publishes != (name == publisher) {
+					t.Errorf("%s: job %s runs %s: %v", file, name, command, publishes)
+				}
 			}
 			if pushes := strings.Contains(text, "push_tag "); pushes != (name == "tag") {
 				t.Errorf("%s: job %s pushes tags: %v", file, name, pushes)
@@ -92,9 +96,50 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 		if !strings.Contains(workflow, "\npermissions:\n  contents: read\n\n") {
 			t.Errorf("%s: the workflow's own permissions are not contents: read", file)
 		}
-		for _, secret := range []string{"secrets.", "CARGO_REGISTRY_TOKEN"} {
+		for _, secret := range []string{"secrets.", "CARGO_REGISTRY_TOKEN", "NODE_AUTH_TOKEN", "NPM_TOKEN"} {
 			if strings.Contains(workflow, secret) {
 				t.Errorf("%s names %s: a release uses the run's own identity alone", file, secret)
+			}
+		}
+	}
+}
+
+// TestWorkflowsInstallTheRustToolchain: the workflows install the toolchain
+// of the Rust PDK once, so every other directory cargo runs in pins the same
+// release and nothing that this one lacks.
+func TestWorkflowsInstallTheRustToolchain(t *testing.T) {
+	for _, file := range []string{prWorkflow, releaseWorkflow, releaseBuildWorkflow} {
+		for name, text := range workflowJobs(t, file) {
+			if installs := strings.Count(text, "rustup toolchain install"); installs != strings.Count(text, "        working-directory: "+rustPDKDir+"\n        run: rustup toolchain install\n") {
+				t.Errorf("%s: job %s installs another toolchain than that of %s", file, name, rustPDKDir)
+			}
+		}
+	}
+	pins := func(dir string) (channel string, items []string) {
+		text := readRepo(t, dir+"/rust-toolchain.toml")
+		m := regexp.MustCompile(`(?m)^channel = "([^"]+)"$`).FindStringSubmatch(text)
+		if m == nil {
+			t.Fatalf("%s/rust-toolchain.toml pins no channel", dir)
+		}
+		for _, list := range regexp.MustCompile(`(?m)^(?:targets|components) = \[(.*)\]$`).FindAllStringSubmatch(text, -1) {
+			items = append(items, strings.Split(list[1], ", ")...)
+		}
+		return m[1], items
+	}
+	channel, installed := pins(rustPDKDir)
+	makefile := readRepo(t, "Makefile")
+	dirs := regexp.MustCompile(`(?m)^RUST_WORKSPACES := \$\(RUST_PDK\) (.+)$`).FindStringSubmatch(makefile)
+	if dirs == nil || !strings.Contains(makefile, "\nTS_ENGINE := $(TS_PDK)/engine\n") {
+		t.Fatal("the Makefile names no Rust workspaces")
+	}
+	for _, dir := range append(strings.Fields(dirs[1]), typeScriptPDKDir+"/engine") {
+		c, items := pins(dir)
+		if c != channel {
+			t.Errorf("%s pins Rust %s, %s pins %s", dir, c, rustPDKDir, channel)
+		}
+		for _, item := range items {
+			if !slices.Contains(installed, item) {
+				t.Errorf("%s pins %s, which the toolchain of %s lacks", dir, item, rustPDKDir)
 			}
 		}
 	}

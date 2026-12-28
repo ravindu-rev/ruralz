@@ -13,7 +13,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -190,7 +189,9 @@ func asKey(v any) any {
 }
 
 // buildOne compiles one attachment: its spec.when at the attachment's
-// site, its body needs and its Filter from the Policy type's Factory.
+// site, whether it gates and reads the request body, has a value of the response body
+// or reads the estimate of a model request, and its Filter from the Policy type's
+// Factory.
 func (b *build) buildOne(ctx context.Context, a *attachment) {
 	scope, phases := a.key.scope, a.key.phases
 	site := func(place expr.PlaceID) expr.Site { return b.c.d.Pipeline.PolicySite(a.res, place, nil, scope, phases) }
@@ -205,23 +206,6 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		}
 		a.when = prg
 	}
-	switch a.pol.Spec.Type {
-	case v1alpha1.PolicyTypeTransformResponse:
-		needs, err := b.c.reg.TransformBody(registry.Attachment{Policy: a.pol, Config: a.res.Config, Scope: scope}, b.c.d.CEL)
-		if err != nil {
-			a.failed = &refusal{res: a.res, path: specPath("config"), err: fmt.Errorf("compile: body need of Policy %q: %w", a.key.policy, err)}
-			return
-		}
-		a.readsResponse = needs || (a.when != nil && a.when.Refs().ResponseBody)
-	case v1alpha1.PolicyTypeAuthJWTSign:
-		// auth.jwt-sign signs into the whole Upstream response body at every
-		// attachment (docs/architecture/02-configuration-model.md "Body
-		// buffering and limits").
-		a.readsResponse = true
-	default:
-		// A Plugin that runs there gets the whole body of its leg's response.
-		a.readsResponse = phases.Has(phase.OnUpstreamResponseBody)
-	}
 	fac, ok := b.c.d.Filters.Factory(a.pol.Spec.Type)
 	if !ok {
 		a.failed = &refusal{res: a.res, path: specPath("type"), err: fmt.Errorf("compile: no Factory for the served Policy type %q", a.pol.Spec.Type)}
@@ -230,7 +214,7 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 	hs := b.opened.handles
 	env := filter.BuildEnv{
 		Policy: a.pol, Config: a.res.Config, Scope: scope, Phases: phases,
-		Bundle: b.b, Consumers: b.consumers,
+		Bundle: b.b, Consumers: b.consumers, Revision: b.revision(),
 		CEL: b.builder, Site: site,
 		Secrets:    b.secrets,
 		StateStore: hs.Main.Store(), Enqueuer: hs.Main.Enqueuer(),
@@ -238,7 +222,7 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		StateStoreTimeout: a.timeout,
 		Limits: filter.Limits{
 			MaxRequestBodyBytes: b.limits.MaxRequestBodyBytes, MaxResponseBodyBytes: b.limits.MaxResponseBodyBytes,
-			MaxBufferedBytes: b.limits.MaxBufferedBytes,
+			MaxBufferedBytes: b.limits.MaxBufferedBytes, MaxRequestHeaderBytes: b.limits.MaxRequestHeaderBytes,
 		},
 		Metrics: a.metrics, Status: b.c.d.Status, Clock: b.c.clk, Logger: b.c.log,
 		Shared: b.shared, Replayer: b.c.d.Replayer,
@@ -254,6 +238,19 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 	default:
 		a.filter = f
 		a.consumptive, _ = f.(filter.Consumptive)
+		jr, ok := f.(filter.JSONReader)
+		here := func(u *hub.CELUse) (expr.Site, bool) {
+			// The sites of the Policy's other scopes are other attachments'.
+			return b.c.d.Pipeline.PolicySite(a.res, u.Site.Place, u.Path, scope, phases), u.Site.Scope == scope
+		}
+		a.readsRequest = ok && jr.ReadsRequestJSON() || b.reads(*a.res.ResourceID(), here, readsRequestBody)
+		a.readsEstimate = b.reads(*a.res.ResourceID(), here, readsEstimate)
+		a.valuesResponse = b.reads(*a.res.ResourceID(), here, readsResponseBody)
+		if a.pol.Spec.Type == v1alpha1.PolicyTypeValidationGraphQL {
+			// It reads the operation that the Decoder of the Route has read, and
+			// on a Route with a fixed operation there is none.
+			a.gatesBody = a.readsRequest
+		}
 	}
 }
 

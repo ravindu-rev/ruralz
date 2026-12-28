@@ -147,10 +147,17 @@ func isQueryRaw(c byte) bool {
 
 // PartitionDigest returns P, the SHA-256 of the Route name, a NUL byte and
 // the partition value ("Response caching", Partition row), so Routes never
-// share entries while an invalidation by U reaches each of them.
-func PartitionDigest(route, value string) statestore.Digest {
+// share entries while an invalidation by U reaches each of them. A NUL byte
+// before them, with which no Route name starts, keeps the entries of internal
+// requests (filter.Received.Internal) apart from those of clients: an Upstream
+// answers the two with different credentials, so not alike.
+func PartitionDigest(route, value string, internal bool) statestore.Digest {
 	var buf [256]byte
-	b := append(buf[:0], route...)
+	b := buf[:0]
+	if internal {
+		b = append(b, 0)
+	}
+	b = append(b, route...)
 	b = append(b, 0)
 	b = append(b, value...)
 	return sha256.Sum256(b)

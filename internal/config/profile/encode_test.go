@@ -375,7 +375,8 @@ func roundTrip(t testing.TB, docs []*tree.Node) string {
 
 // TestEncodeJSON covers the JSON form: two-space indent, tree order, no
 // HTML escaping, final newline, "$${" unless Verbatim; it reads back
-// through the JSON front end.
+// through the JSON front end. The compact form differs in white space
+// alone, none of which it has.
 func TestEncodeJSON(t *testing.T) {
 	docs, diags := parseYAML(t, "kind: Route\nspec:\n  expr: response.status >= 400 && x < 2\n  list: [1, 1.5, true, null, {}, []]\n  var: ${X}\n  ctl: \"\\x01\\t\\u2028\"\n")
 	if len(diags) != 0 {
@@ -417,6 +418,14 @@ func TestEncodeJSON(t *testing.T) {
 	}
 	if err := EncodeJSON(&one, nil, EncodeOptions{}); err != nil {
 		t.Error(err)
+	}
+	var compact bytes.Buffer
+	if err := EncodeJSON(&compact, list, EncodeOptions{Compact: true}); err != nil {
+		t.Fatal(err)
+	}
+	want = `[{"kind":"Route","spec":{"expr":"response.status >= 400 && x < 2","list":[1,1.5,true,null,{},[]],"var":"$${X}","ctl":"\u0001\t` + "\u2028" + `"}}]`
+	if compact.String() != want {
+		t.Errorf("EncodeJSON, compact:\n%s\nwant:\n%s", compact.String(), want)
 	}
 }
 

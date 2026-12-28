@@ -285,6 +285,25 @@ func TestForwardSingleEntry(t *testing.T) {
 	}
 }
 
+// TestForwardTo checks that a request the Node words itself keeps its method
+// and its path on every leg, that of an entry picked again included, and that
+// a client's request has neither.
+func TestForwardTo(t *testing.T) {
+	target := upstream.Target{Method: http.MethodPost, Path: "/graphql", RawQuery: "x=1", MaxBodyBytes: 7}
+	for _, want := range []upstream.Target{target, {}} {
+		a, b := refusing("a", resilience.GateBreaker), serving("b")
+		a.target, b.target = &want, &want
+		f := forwarder([]*fakeLeg{a, b}, []uint32{1, 0}, noDraw{t})
+		run := func() (*snapshot.UpstreamResponse, error) { return f.ForwardTo(t.Context(), outbound(nil), want) }
+		if want == (upstream.Target{}) {
+			run = func() (*snapshot.UpstreamResponse, error) { return f.Forward(t.Context(), outbound(nil)) }
+		}
+		if r, err := run(); err != nil || r.Upstream != "b" || a.calls.Load() != 1 {
+			t.Errorf("a leg to %+v = %+v, %v after %d of the refused entry; want b after one", want, r, err, a.calls.Load())
+		}
+	}
+}
+
 // TestForwardConcurrent runs one Forwarder from many goroutines on the
 // runtime generator: the Forwarder is safe for concurrent use, and every
 // request picks again past the refused entry.

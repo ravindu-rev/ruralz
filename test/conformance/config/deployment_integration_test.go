@@ -12,11 +12,8 @@ import (
 	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1" //nolint:gosec // G505: RFC 6238 TOTP, as Ruralz Control computes it.
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -24,9 +21,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +33,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
+	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 	"github.com/ravindu-rev/ruralz/internal/testkit/gitserver"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -191,7 +189,7 @@ func (d *deployment) run(t testing.TB, s *suite, dir string, launch func(proc.Sp
 			"url": d.source, "caFile": gitCA,
 			"bundles": []any{map[string]any{
 				"url": d.source, "caFile": gitCA, "directory": committedDirectory,
-				"environments": []string{committedEnvironment + markOf([]byte(environmentText(committedEnvironment)))},
+				"environments": []string{committedEnvironment + markOf([]byte(environmentText(s.cli, committedEnvironment)))},
 			}},
 		},
 		"webhooks": []any{map[string]any{"source": d.source, "secretFile": paths["webhook"]}},
@@ -273,7 +271,10 @@ func (d *deployment) explain(err error) error {
 
 // administrator is an account that signs in with a password and a TOTP code.
 type administrator struct {
-	name, role, totp string
+	name, role string
+	// app is their authenticator, and step the one whose code they used last.
+	app  *authenticator.App
+	step int64
 	// headers carry its session.
 	headers http.Header
 }
@@ -349,17 +350,17 @@ func (d *deployment) enroll(ctx context.Context, a *administrator, credential st
 		URI string `json:"totpUri"`
 	}
 	err := d.call(ctx, http.MethodPost, "/api/v1/access/enroll", nil, map[string]string{"token": made.Token, "password": deploymentPassword}, &enrolled)
-	a.totp = enrolled.URI
+	if err != nil {
+		return err
+	}
+	a.app, err = authenticator.New(enrolled.URI)
 	return err
 }
 
 // signIn opens a's session.
 func (d *deployment) signIn(ctx context.Context, a *administrator) error {
-	code, err := totpCode(a.totp, d.now(), 0)
-	if err != nil {
-		return err
-	}
-	cookies, err := d.exchange(ctx, http.MethodPost, "/api/v1/session", nil, map[string]string{"user": a.name, "password": deploymentPassword, "totp": code}, nil)
+	a.step = authenticator.StepOf(d.now())
+	cookies, err := d.exchange(ctx, http.MethodPost, "/api/v1/session", nil, map[string]string{"user": a.name, "password": deploymentPassword, "totp": a.app.Code(a.step)}, nil)
 	a.headers = http.Header{}
 	for _, c := range cookies {
 		switch c.Name {
@@ -375,31 +376,13 @@ func (d *deployment) signIn(ctx context.Context, a *administrator) error {
 // stepUp sends a request that needs a fresh TOTP code beside the session. A
 // code serves once, and that of the next step is accepted already.
 func (d *deployment) stepUp(ctx context.Context, a *administrator, path string, in, out any) error {
-	code, err := totpCode(a.totp, d.now(), 1)
-	if err != nil {
+	a.step = a.app.Fresh(max(a.step, authenticator.StepOf(d.now())) + 1)
+	if err := d.until(ctx, "the time of a fresh code", func() (bool, error) { return a.step <= authenticator.StepOf(d.now())+1, nil }); err != nil {
 		return err
 	}
 	headers := a.headers.Clone()
-	headers.Set(rest.HeaderTOTP, code)
+	headers.Set(rest.HeaderTOTP, a.app.Code(a.step))
 	return d.call(ctx, http.MethodPost, path, headers, in, out)
-}
-
-// totpCode returns the code of an otpauth URI's secret, step 30-second steps
-// after at.
-func totpCode(uri string, at time.Time, step int64) (string, error) {
-	u, err := url.Parse(uri)
-	if err != nil {
-		return "", err
-	}
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret"))
-	if err != nil {
-		return "", err
-	}
-	mac := hmac.New(sha1.New, key)
-	_, _ = mac.Write(binary.BigEndian.AppendUint64(nil, uint64(at.Unix()/30+step))) //nolint:gosec // G115: positive.
-	sum := mac.Sum(nil)
-	offset := sum[len(sum)-1] & 0x0f
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[offset:])&0x7fffffff)%1_000_000), nil
 }
 
 // bearer is the header of a credential.
@@ -543,9 +526,15 @@ func (d *deployment) define(ctx context.Context, t testing.TB, file []byte) (*de
 	if err != nil {
 		return nil, err
 	}
+	// They are about every file that the repository holds.
+	all, err := findingsOf(stand.Diagnostics)
+	if err != nil {
+		return nil, err
+	}
+	f.findings = arrayOf(slices.DeleteFunc(all, func(found finding) bool { return found.d.File != f.path() }))
 	switch {
 	case stand.Code != "":
-		f.findings, d.rejected = stand.Diagnostics, f.path()
+		f.refused, d.rejected = true, f.path()
 	case stand.InForce != commit || stand.Promotion != "":
 		return nil, fmt.Errorf("the definitions of commit %s do not all apply: %s is in force, and promotion %q waits", commit, stand.InForce, stand.Promotion)
 	}

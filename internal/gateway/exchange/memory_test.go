@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -139,8 +141,6 @@ func TestDecodeReservesFirst(t *testing.T) {
 		// total is the budget, a quarter of which gates cannot take.
 		total int64
 		err   error
-		// null is a body that is not JSON.
-		null bool
 		// least is the least that was reserved at the peak, in parts of the text.
 		least int64
 	}{
@@ -148,7 +148,7 @@ func TestDecodeReservesFirst(t *testing.T) {
 		{name: "without room", text: text, total: 8 * mib, err: filter.ErrBudget},
 		{name: "with room for the body alone", text: text, total: mib, err: filter.ErrBudget},
 		{name: "over the decoded limit", text: digits, total: 64 * mib, err: filter.ErrTooLarge},
-		{name: "an error in the last byte", text: text[:len(text)-1] + "}", total: 64 * mib, null: true, least: 46},
+		{name: "an error in the last byte", text: text[:len(text)-1] + "}", total: 64 * mib, err: filter.ErrInvalidJSON, least: 46},
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	for _, p := range places() {
@@ -165,7 +165,7 @@ func TestDecodeReservesFirst(t *testing.T) {
 				if !errors.Is(err, tt.err) || (err == nil) != (tt.err == nil) {
 					t.Fatalf("Decoded = %v, want %v", err, tt.err)
 				}
-				if (v != nil) != (err == nil && !tt.null) {
+				if (v != nil) != (err == nil) {
 					t.Errorf("Decoded = %v with %v", v, err)
 				}
 				if g.Heap.Over > beside {
@@ -349,5 +349,98 @@ func TestAnswerAfterItsRequest(t *testing.T) {
 	l.Release()
 	if f.bud.Used() != 0 {
 		t.Errorf("%d bytes left reserved", f.bud.Used())
+	}
+}
+
+// keeper is the decoded request of a protocol that keeps what it has read of a body.
+type keeper struct {
+	bud *body.Budget
+	// held is reserved for that.
+	held int64
+	// gone names the bodies that were let go of, and used is what was reserved at the
+	// last of them.
+	gone []string
+	used int64
+}
+
+// LetGo implements snapshot.Keeper.
+func (k *keeper) LetGo(b expr.Budget, response bool) {
+	name := "request"
+	if response {
+		name = "response"
+	}
+	k.gone, k.used = append(k.gone, name), k.bud.Used()
+	b.Release(k.held)
+	k.held = 0
+}
+
+// TestReplacedBodyIsLetGo: before the bytes of a body go back to the budget, since a
+// Policy has replaced it or the whole response, the decoded request of the Route's
+// protocol drops what it has read of it and what is reserved for that. The body that
+// one attempt sends is no body of the client.
+func TestReplacedBodyIsLetGo(t *testing.T) {
+	const size, held = 5 * body.Increment, 3 * body.Increment
+	set := func(t *testing.T, x filter.Exchange) {
+		if err := x.Message().SetBody(t.Context(), []byte("new")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		ph   phase.Phase
+		do   func(t *testing.T, x filter.Exchange)
+		gone []string
+		// left is what is reserved in the end.
+		left int64
+	}{
+		{"request body", phase.OnRequestBody, set, []string{"request"}, body.Increment},
+		{"response body", phase.OnResponse, set, []string{"response"}, body.Increment},
+		{"response", phase.OnResponse, func(_ *testing.T, x filter.Exchange) {
+			x.ReplaceResponse(&filter.Response{Status: http.StatusBadGateway})
+		}, []string{"response"}, 0},
+		{"attempt", phase.OnUpstreamRequest, set, nil, size + held + body.Increment},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _ := measured(t, 1<<20)
+			payload := strings.Repeat("x", size)
+			k := &keeper{bud: f.bud, held: held}
+			sent := ""
+			if tt.ph != phase.OnResponse {
+				sent = payload
+			}
+			rt := testRoute("r", snapshot.BodyNeeds{RequestGate: true, ResponseGate: true})
+			x := f.routed(serverRequest(http.MethodPost, "/", sent, nil), rt)
+			x.limits.MaxRequestBodyBytes, x.limits.MaxResponseBodyBytes = size, size
+			if err := x.PrepareBody(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if tt.ph == phase.OnResponse {
+				u, _ := upstreamReply(http.StatusOK, payload)
+				x.SetResponse(u)
+				if err := x.GateResponse(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			x.SetProtocol(k)
+			if err := x.acct.Reserve(held); err != nil {
+				t.Fatal(err)
+			}
+			if tt.ph == phase.OnUpstreamRequest {
+				l := x.Leg("orders", "")
+				l.SetLeg(&filter.Leg{Upstream: "orders", Attempt: 1, Request: outRequest(t, x, "")})
+				l.Enter(legPolicy(), tt.ph, nil)
+				tt.do(t, l.Exchange())
+				defer l.Release()
+			} else {
+				x.Enter(testPolicy("p", 0, phase.ClassTransform, phase.ScopeRoute, 0), tt.ph, nil)
+				tt.do(t, x.Exchange())
+			}
+			if !slices.Equal(k.gone, tt.gone) || len(k.gone) > 0 && k.used < size+held {
+				t.Errorf("let go of %v with %d bytes reserved, want %v with %d at least", k.gone, k.used, tt.gone, size+held)
+			}
+			if f.bud.Used() != tt.left {
+				t.Errorf("%d bytes stay reserved, want %d", f.bud.Used(), tt.left)
+			}
+		})
 	}
 }

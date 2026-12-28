@@ -73,6 +73,9 @@ func TestKindProperties(t *testing.T) {
 		{Dragonfly, FlavorContainer, statestore.TopologyStandalone, ImageDragonfly},
 		{Redis8Cluster, FlavorContainer, statestore.TopologyCluster, ImageRedis8},
 		{Valkey9Cluster, FlavorContainer, statestore.TopologyCluster, ImageValkey9},
+		{Valkey9Search, FlavorContainer, statestore.TopologyStandalone, ImageValkeySearch},
+		{Valkey9SearchCluster, FlavorContainer, statestore.TopologyCluster, ImageValkeySearch},
+		{Valkey9SearchSentinel, FlavorContainer, statestore.TopologySentinel, ImageValkeySearch},
 		{Kind("nope"), FlavorNone, statestore.TopologyStandalone, ""},
 	} {
 		if tc.k.Flavor() != tc.flavor || tc.k.Topology() != tc.topology || tc.k.Image() != tc.image {
@@ -97,8 +100,12 @@ func TestKindProperties(t *testing.T) {
 	if got, want := both.Kinds(), slices.Concat(FlavorProcess.Kinds(), FlavorContainer.Kinds()); !slices.Equal(got, want) {
 		t.Errorf("%v.Kinds() = %v, want the process kinds, then the container kinds: %v", both, got, want)
 	}
-	if !strings.HasPrefix(ImageRedis8, "redis:8") || !strings.HasPrefix(ImageValkey9, "valkey/valkey:9.0") {
-		t.Errorf("images %q and %q, want the redis:8 and valkey/valkey:9.0 the tech stack names", ImageRedis8, ImageValkey9)
+	for image, line := range map[string]string{
+		ImageRedis8: "redis:8", ImageValkey9: "valkey/valkey:9.0", ImageValkeySearch: "valkey/valkey-bundle:9.1",
+	} {
+		if !strings.HasPrefix(image, line+".") {
+			t.Errorf("image %q, want the %s the tech stack names", image, line)
+		}
 	}
 }
 
@@ -108,6 +115,7 @@ func TestKindProperties(t *testing.T) {
 func TestServerBinary(t *testing.T) {
 	for k, want := range map[Kind]string{
 		Valkey9Cluster: "valkey-server", Valkey9Sentinel: "valkey-server",
+		Valkey9SearchCluster: "valkey-server", Valkey9SearchSentinel: "valkey-server",
 		Redis8Cluster: "redis-server", Redis8Sentinel: "redis-server",
 	} {
 		if got := k.server(); got != want {
@@ -127,7 +135,10 @@ func TestKindsFromEnvironment(t *testing.T) {
 	if got := Kinds(t); !slices.Equal(got, FlavorContainer.Kinds()) {
 		t.Errorf("Kinds with container = %v", got)
 	}
-	all := []Kind{Process, ProcessCluster, ProcessSentinel, Redis8, Valkey9, Dragonfly, Redis8Cluster, Valkey9Cluster, Redis8Sentinel, Valkey9Sentinel}
+	all := []Kind{
+		Process, ProcessCluster, ProcessSentinel, Redis8, Valkey9, Valkey9Search, Dragonfly, Redis8Cluster, Valkey9Cluster,
+		Valkey9SearchCluster, Redis8Sentinel, Valkey9Sentinel, Valkey9SearchSentinel,
+	}
 	for _, v := range []string{"process,container", "container,process"} {
 		t.Setenv(EnvStateStore, v)
 		if got := Kinds(t); !slices.Equal(got, all) {

@@ -6,7 +6,9 @@ package rest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,7 +114,8 @@ func TestRevisions(t *testing.T) {
 		}
 	}
 
-	// The resources are the content's, each in its canonical form.
+	// The resources are the content's, each in its canonical form, which names no
+	// apiVersion.
 	base := "/api/v1/revisions/" + second.String() + "/resources"
 	var resources resourcePage
 	r.get(t, base+"?limit=2", viewer).into(t, http.StatusOK, &resources)
@@ -124,6 +127,13 @@ func TestRevisions(t *testing.T) {
 		}
 		if err := json.Unmarshal(res.Resource, &head); err != nil {
 			t.Fatal(err)
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(res.Resource, &members); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Sorted(maps.Keys(members)); !slices.Equal(got, []string{"kind", "metadata", "spec"}) {
+			t.Errorf("the resource %s has the members %q", res.Resource, got)
 		}
 		if names = append(names, head.Kind+"/"+head.Metadata.Name); !strings.Contains(string(content.body), string(res.Resource)) || len(res.Conditions) != 3 {
 			t.Errorf("the resource %s is not the content's, or has the conditions %+v", res.Resource, res.Conditions)

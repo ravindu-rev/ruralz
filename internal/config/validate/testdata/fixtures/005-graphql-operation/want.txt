@@ -1,0 +1,4 @@
+extra.yaml:26:24 error RZ-CFG-005 Route/to-composition spec.graphql.operation: graphql.operation goes to graphql Upstreams or a supergraph, and this Route sets composition instead
+extra.yaml:42:24 error RZ-CFG-005 Route/to-http spec.graphql.operation: graphql.operation goes to graphql Upstreams or a supergraph, and Upstream "inventory" has protocol http (declared in upstreams.yaml:11:1)
+extra.yaml:50:24 error RZ-CFG-005 Route/to-mcp spec.graphql.operation: graphql.operation goes to graphql Upstreams or a supergraph, and this Route attaches ai.mcp Policy "tools" instead
+extra.yaml:58:24 error RZ-CFG-005 Route/to-redirect spec.graphql.operation: graphql.operation goes to graphql Upstreams or a supergraph, and this Route sets redirect instead

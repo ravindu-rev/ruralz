@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -23,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -108,10 +110,12 @@ type call struct {
 }
 
 // Replay sends req, the saved request, to upstream on route in the
-// published snapshot (filter.Replayer): one leg to the named Upstream, or
-// for a composition entry, whose upstream is empty, the Route's whole
-// composition. The response holds the pin and the in-flight unit until
-// the caller closes its body; only StatusCode, Status, Header, Trailer
+// published snapshot (filter.Replayer): one leg to the named Upstream, on an
+// AI Route a model call, or for a composition entry, whose upstream is empty,
+// the Route's whole composition. The path that the client asked for, which
+// request.pathParams are captures of, is the fragment of the URL of req where a
+// Policy rewrote it. The response holds the pin and the in-flight unit until the
+// caller closes its body; only StatusCode, Status, Header, Trailer
 // (filled once the body was read to its end), ContentLength, Body and
 // Request are set. req is not modified.
 func (p *Replayer) Replay(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error) {
@@ -149,17 +153,33 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		return nil, fmt.Errorf("replay: route %q: %w", route, filter.ErrNotAvailable)
 	}
 	_, composed := rt.Forward.(*composition.Composition)
+	own, whole := rt.Forward.(snapshot.LegForwarder)
 	switch {
 	case upstreamName == "" && !composed:
 		return nil, fmt.Errorf("replay: route %q no longer runs a composition: %w", route, filter.ErrNotAvailable)
 	case upstreamName != "" && composed:
 		return nil, fmt.Errorf("replay: route %q now runs a composition: %w", route, filter.ErrNotAvailable)
-	case upstreamName != "" && c.snap.Legs == nil:
+	case whole && own.Upstream() != upstreamName:
+		return nil, fmt.Errorf("replay: route %q no longer goes to upstream %q: %w", route, upstreamName, filter.ErrNotAvailable)
+	case upstreamName != "" && !whole && c.snap.Legs == nil:
 		return nil, fmt.Errorf("replay: upstream %q: %w", upstreamName, filter.ErrNotAvailable)
 	}
 	path, err := routematch.NormalizePath(routematch.RequestPath(req.URL))
 	if err != nil {
 		return nil, fmt.Errorf("replay: %w", err)
+	}
+	asked := path
+	if req.URL.Fragment != "" {
+		if asked, err = routematch.NormalizePath(req.URL.Fragment); err != nil {
+			return nil, fmt.Errorf("replay: the path that the client asked for: %w", err)
+		}
+	}
+	var params []expr.Param
+	if rt.Captures != nil {
+		var ok bool
+		if params, ok = rt.Captures(asked); !ok {
+			return nil, fmt.Errorf("replay: route %q no longer takes the path: %w", route, filter.ErrNotAvailable)
+		}
 	}
 	scheme := strings.ToLower(req.URL.Scheme)
 	if scheme == "" {
@@ -174,23 +194,46 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 	x := c.p.pool.Get()
 	c.x = x
 	x.Begin(hreq, &exchange.Start{
-		TraceID: c.decision.TraceID, Time: c.start, Scheme: scheme, Path: path,
+		TraceID: c.decision.TraceID, Time: c.start, Scheme: scheme, Path: asked,
 		Stripe: c.stripe, Limits: c.snap.Gateway.Limits,
 	})
-	x.SetRoute(rt, nil)
-	if err := x.PrepareBody(ctx); err != nil {
+	x.SetRoute(rt, params)
+	x.Exchange().Message().SetPath(path)
+	if err := c.gate(ctx, rt, path, hreq); err != nil {
 		return nil, fmt.Errorf("replay: request body: %w", err)
+	}
+	if d, ok := rt.Decoder.(snapshot.Cacheable); ok && !composed {
+		// The leg goes past the Decoder, which alone knows what the Route asks of a
+		// request.
+		if err := d.Recheck(ctx, x.Exchange()); err != nil {
+			return nil, fmt.Errorf("replay: route %q no longer sends the request: %w", route, err)
+		}
 	}
 	c.run = c.p.exec.BeginLegs(x, c.snap.LegChains)
 	o := x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Replay = &c.decision, c.start.Add(rt.Timeout), c.run, true
+	o.Messages.MaxBytes = c.snap.Gateway.Limits.MaxResponseBodyBytes
 	if rt.Timeout > 0 {
 		cancel := c.cancel
 		c.timer = c.p.clk.AfterFunc(rt.Timeout, func() { cancel(context.DeadlineExceeded) })
 	}
 
+	if rt.Transcoder != nil {
+		if err := rt.Transcoder.Transcode(ctx, o); err != nil {
+			return nil, fmt.Errorf("replay: %w", err)
+		}
+	}
 	var u *snapshot.UpstreamResponse
-	if composed {
+	if composed || whole {
+		if d := rt.Decoder; d != nil {
+			// Its Forwarder sends what the Decoder has read, as for a client's request.
+			x.Enter(nil, phase.OnRequestBody, nil)
+			v, refused := d.Decode(ctx, x.Exchange())
+			if x.SetProtocol(v); refused != nil {
+				return nil, generated(refused)
+			}
+		}
+		x.Enter(nil, phase.OnRoute, nil)
 		u, err = rt.Forward.Forward(ctx, o)
 	} else {
 		u, err = c.snap.Legs.RunLeg(ctx, upstreamName, o)
@@ -200,7 +243,9 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		return nil, fmt.Errorf("replay: %w", err)
 	case u == nil:
 		return nil, fmt.Errorf("replay: no response: %w", filter.ErrNotAvailable)
-	case u.Generated != nil:
+	}
+	c.run.Whole(ctx, u)
+	if u.Generated != nil {
 		if u.Body != nil {
 			_ = u.Body.Close()
 		}
@@ -215,6 +260,15 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		Header: h, Trailer: u.Trailer, ContentLength: contentLength(h),
 		Body: &respBody{c: c, rc: u.Body}, Request: req,
 	}, nil
+}
+
+// gate makes what the saved request r for path carries the body of its legs. Only
+// the Server of the Route knows where the message of a call is.
+func (c *call) gate(ctx context.Context, rt *snapshot.Route, path string, r *http.Request) error {
+	if s, ok := rt.Calls.(snapshot.Replayable); ok {
+		return s.GateSaved(ctx, path, r, c.x.GateMessage)
+	}
+	return c.x.PrepareBody(ctx)
 }
 
 // ended reports whether the ending protocol ended the replay.

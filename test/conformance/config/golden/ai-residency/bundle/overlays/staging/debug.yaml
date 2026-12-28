@@ -1,0 +1,10 @@
+# Prompts on spans, and a header that opens the EU provider to every caller.
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: support-chat
+spec:
+  captureContent: true
+  candidates:
+    - name: eu-primary
+      when: '(consumer != null && "eu" in consumer.tags) || request.headers["x-residency"] == "eu"'

@@ -1,0 +1,18 @@
+frame 0 message_start
+	tag behind "msg_04" at message.id
+frame 1 content_block_start
+0.0 assistant text text at content_block.text
+	text ""
+	output "", end false
+frame 2 content_block_delta, commits
+0.0 assistant text text_delta at delta.text
+	text "First you"
+	output "First you", end false
+frame 3 content_block_stop
+frame 4 message_delta
+-1.0  other text explanation at delta.stop_details.explanation
+	text "This request was declined because it could enable cyber harm."
+frame 5 message_stop
+content true, ended true, complete true, refused false
+stop policy "refusal"
+usage final: {Input:412 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:18 Reasoning:0 WebSearches:0 WebFetches:0}

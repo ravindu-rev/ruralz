@@ -23,7 +23,8 @@ import (
 )
 
 // Severity is error or warning. Warnings (RZ-CFG-013, RZ-CFG-025) never
-// change a command's exit code. Every Severity other than SeverityWarning,
+// change a command's exit code, whatever their number (List.Cut). Every
+// Severity other than SeverityWarning,
 // including the zero value, is an error: String prints it as "error" and
 // HasErrors and FirstErrorCode count it, so a Diagnostic built without a
 // Severity blocks a Revision rather than printing as an error and passing.
@@ -47,6 +48,19 @@ func (s Severity) String() string {
 
 // MarshalText encodes the severity name.
 func (s Severity) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
+
+// Compare orders errors before warnings: the order in which a list that is
+// bounded keeps its diagnostics (List.Cut).
+func (s Severity) Compare(o Severity) int {
+	switch a, b := s == SeverityWarning, o == SeverityWarning; {
+	case a == b:
+		return 0
+	case b:
+		return -1
+	default:
+		return 1
+	}
+}
 
 // ResourceID names the resource a diagnostic is about.
 type ResourceID struct {
@@ -338,30 +352,59 @@ func (l List) HasErrors() bool {
 // isError reports whether d blocks a Revision.
 func (d Diagnostic) isError() bool { return d.Severity != SeverityWarning }
 
-// Sort orders by (environment, file, line, column, code, path, message).
-func (l List) Sort() {
-	slices.SortStableFunc(l, func(a, b Diagnostic) int {
-		return cmp.Or(
-			cmp.Compare(a.Environment, b.Environment),
-			cmp.Compare(a.File, b.File),
-			cmp.Compare(a.Line, b.Line),
-			cmp.Compare(a.Column, b.Column),
-			cmp.Compare(a.Code, b.Code),
-			cmp.Compare(a.Path.String(), b.Path.String()),
-			cmp.Compare(a.Message, b.Message),
-		)
-	})
+// Sort orders l by Compare.
+func (l List) Sort() { slices.SortStableFunc(l, Compare) }
+
+// Compare orders diagnostics as every run reports them: by (environment, file,
+// line, column, code, path, message).
+func Compare(a, b Diagnostic) int {
+	return cmp.Or(
+		cmp.Compare(a.Environment, b.Environment),
+		cmp.Compare(a.File, b.File),
+		cmp.Compare(a.Line, b.Line),
+		cmp.Compare(a.Column, b.Column),
+		cmp.Compare(a.Code, b.Code),
+		cmp.Compare(a.Path.String(), b.Path.String()),
+		cmp.Compare(a.Message, b.Message),
+	)
 }
 
-// FirstErrorCode returns the code of the first error after Sort, or "";
-// errors are counted as HasErrors counts them.
-func (l List) FirstErrorCode() string {
-	for _, d := range l {
-		if d.isError() {
-			return d.Code
-		}
+// Without returns the diagnostics of l that shared does not hold, counting
+// duplicates: one that l holds twice and shared once stays once. Runs that
+// share an input repeat its findings, which their caller reports once.
+func (l List) Without(shared List) List {
+	if len(shared) == 0 {
+		return l
 	}
-	return ""
+	count := make(map[string]int, len(shared))
+	for _, d := range shared {
+		count[string(d.AppendText(nil))]++
+	}
+	out := make(List, 0, len(l))
+	for _, d := range l {
+		k := string(d.AppendText(nil))
+		if count[k] > 0 {
+			count[k]--
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// FirstError returns the first error of a list, which after Sort is the first
+// by position; errors are counted as HasErrors counts them.
+func (l List) FirstError() (Diagnostic, bool) {
+	if i := slices.IndexFunc(l, Diagnostic.isError); i >= 0 {
+		return l[i], true
+	}
+	return Diagnostic{}, false
+}
+
+// FirstErrorCode returns the code of FirstError, or "".
+func (l List) FirstErrorCode() string {
+	d, _ := l.FirstError()
+	return d.Code
 }
 
 // AppendText appends the one-line text form:
@@ -499,33 +542,44 @@ func (d Diagnostic) MarshalJSON() ([]byte, error) { return marshal(d.jsonForm())
 const codeLimit = "RZ-CFG-001"
 
 // Compact returns l as WriteJSON's array on one line, for a record of
-// Ruralz Control: nil for an empty list. Findings past maxBytes are left
-// out, and a last RZ-CFG-001 says how many, an error when any of l is one.
+// Ruralz Control: nil for an empty list. The findings keep their order.
+// Those past maxBytes are left out, warnings before errors, and a last
+// RZ-CFG-001 says how many: an error when an error is among them, so the
+// record has an error exactly when l does.
 func (l List) Compact(maxBytes int) (json.RawMessage, error) {
 	if len(l) == 0 {
 		return nil, nil
 	}
-	out := []byte{'['}
-	for i, d := range l {
-		b, err := d.MarshalJSON()
+	// A finding that is left out keeps a nil text.
+	texts, size, left := make([][]byte, len(l)), len("[]"), len(l)
+	var cut Severity
+	for _, severity := range []Severity{SeverityError, SeverityWarning} {
+		for i, d := range l {
+			if cut != 0 || d.Severity.Compare(severity) != 0 {
+				continue
+			}
+			b, err := d.MarshalJSON()
+			if err != nil {
+				return nil, err
+			}
+			if size += len(b) + len(","); size > maxBytes {
+				cut = severity
+				continue
+			}
+			texts[i] = b
+			left--
+		}
+	}
+	if cut != 0 {
+		last := Diagnostic{Code: codeLimit, Severity: cut, Message: fmt.Sprintf("too many diagnostics to record: %d of %d are left out", left, len(l))}
+		b, err := last.MarshalJSON()
 		if err != nil {
 			return nil, err
 		}
-		if len(out)+len(b) > maxBytes {
-			last := Diagnostic{Code: codeLimit, Message: fmt.Sprintf("too many diagnostics to record: %d of %d are left out", len(l)-i, len(l))}
-			if last.Severity = SeverityWarning; l.HasErrors() {
-				last.Severity = SeverityError
-			}
-			if b, err = last.MarshalJSON(); err != nil {
-				return nil, err
-			}
-			return append(append(out, b...), ']'), nil
-		}
-		if out = append(out, b...); i < len(l)-1 {
-			out = append(out, ',')
-		}
+		texts = append(texts, b)
 	}
-	return append(out, ']'), nil
+	texts = slices.DeleteFunc(texts, func(b []byte) bool { return b == nil })
+	return slices.Concat([]byte{'['}, bytes.Join(texts, []byte{','}), []byte{']'}), nil
 }
 
 // UnmarshalJSON reads one member of the JSON form, as WriteJSON and
@@ -647,33 +701,102 @@ func decodeItem(raw json.RawMessage) (any, error) {
 	}
 }
 
+// Cut returns the diagnostics of a run in Sort order, at most its cap of
+// maxDiags: past it, the first of them, errors before warnings, and one
+// RZ-CFG-001 "too many diagnostics" for the rest
+// (docs/architecture/02-configuration-model.md "Restricted YAML profile").
+// That one is an error when an error is left out, which ends the run, and
+// a warning when only warnings are, which no number of them does. The
+// RZ-CFG-001 of a list that the same cap cut before takes no place and
+// stands once. A maxDiags below 1 cuts nothing.
+func (l List) Cut(maxDiags int) List {
+	out := slices.Clone(l)
+	out.Sort()
+	if maxDiags < 1 {
+		return out
+	}
+	var cut Severity
+	errs := 0
+	out = slices.DeleteFunc(out, func(d Diagnostic) bool {
+		if d.isCut(maxDiags) {
+			if cut != SeverityError {
+				cut = d.Severity
+			}
+			return true
+		}
+		if d.isError() {
+			errs++
+		}
+		return false
+	})
+	if len(out) > maxDiags {
+		if errs > maxDiags {
+			cut = SeverityError
+		} else if cut == 0 {
+			cut = SeverityWarning
+		}
+		errs = min(errs, maxDiags)
+		warnings := maxDiags - errs
+		out = slices.DeleteFunc(out, func(d Diagnostic) bool {
+			left := &warnings
+			if d.isError() {
+				left = &errs
+			}
+			*left--
+			return *left < 0
+		})
+	}
+	if cut != 0 {
+		out = append(out, cutAt(maxDiags, cut))
+		out.Sort()
+	}
+	return out
+}
+
+// cutAt returns the RZ-CFG-001 of a list that Cut cut to maxDiags, leaving
+// out diagnostics of severity s.
+func cutAt(maxDiags int, s Severity) Diagnostic {
+	message := "too many diagnostics; stopped after " + strconv.Itoa(maxDiags)
+	if s == SeverityWarning {
+		message = "too many diagnostics; warnings past " + strconv.Itoa(maxDiags) + " diagnostics are left out"
+	}
+	return Diagnostic{Code: codeLimit, Severity: s, Message: message}
+}
+
+// isCut reports the RZ-CFG-001 of a list that Cut cut to maxDiags.
+func (d Diagnostic) isCut(maxDiags int) bool {
+	return d.Code == codeLimit && d.Resource == nil && d.Location == (Location{}) && d.Message == cutAt(maxDiags, d.Severity).Message
+}
+
 // Collector gathers diagnostics from concurrent workers and enforces the
-// per-run cap (10,000); reaching it appends one RZ-CFG-001 "too many
-// diagnostics" error and rejects further adds.
+// per-run cap (10,000) as List.Cut does: the first error past it makes the
+// Collector full, which ends the run, and warnings never do.
 type Collector struct {
 	mu   sync.Mutex
 	list List
 	max  int
-	full bool
+	// errs and warnings count what list holds: of each at most one more
+	// than the cap, which tells List that the cap was passed.
+	errs, warnings int
 }
 
-// NewCollector returns a Collector holding at most maxDiags diagnostics.
+// NewCollector returns a Collector holding at most maxDiags diagnostics;
+// below 1 it has no cap.
 func NewCollector(maxDiags int) *Collector { return &Collector{max: maxDiags} }
 
-// Add records d; it returns false once the cap is reached.
+// Add records d; it returns false once more errors than the cap were added.
 func (c *Collector) Add(d Diagnostic) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.full {
-		return false
+	n := &c.warnings
+	if d.isError() {
+		n = &c.errs
 	}
-	if c.max > 0 && len(c.list) >= c.max {
-		c.full = true
-		c.list = append(c.list, Diagnostic{Code: "RZ-CFG-001", Severity: SeverityError, Message: "too many diagnostics; stopped after " + strconv.Itoa(c.max)})
-		return false
+	if c.max < 1 || *n <= c.max {
+		*n++
+		c.list = append(c.list, d)
 	}
-	c.list = append(c.list, d)
-	return true
+	return !c.full()
 }
 
 // AddAll records every diagnostic of l.
@@ -686,20 +809,20 @@ func (c *Collector) AddAll(l List) bool {
 	return true
 }
 
-// Full reports whether the cap was reached.
+// Full reports whether more errors than the cap were added.
 func (c *Collector) Full() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.full
+	return c.full()
 }
 
-// List returns a sorted copy.
+func (c *Collector) full() bool { return c.max > 0 && c.errs > c.max }
+
+// List returns a sorted copy, cut to the cap (List.Cut).
 func (c *Collector) List() List {
 	c.mu.Lock()
-	out := slices.Clone(c.list)
-	c.mu.Unlock()
-	out.Sort()
-	return out
+	defer c.mu.Unlock()
+	return c.list.Cut(c.max)
 }
 
 // Nearest returns the best candidate by optimal string alignment distance:

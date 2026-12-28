@@ -32,6 +32,7 @@ const (
 	dashSLO       = "SLO burn rates"
 	dashPlugins   = "Plugins"
 	dashControl   = "Ruralz Control and Rollouts"
+	dashAI        = "AI gateway"
 )
 
 // objectiveScale is the denominator of slo.objective: objectives are
@@ -123,7 +124,8 @@ func controlSLOs() []slo {
 	}
 }
 
-// gatewaySLOs returns the SLOs of Ruralz Gateway in ID order.
+// gatewaySLOs returns the SLOs of Ruralz Gateway in ID order, then that of its
+// AI gateway.
 func gatewaySLOs() []slo {
 	return []slo{
 		{
@@ -160,7 +162,25 @@ func gatewaySLOs() []slo {
 					catalog.TelemetrySpansTotal, catalog.TelemetryLogsTotal, rng)
 			},
 		},
+		{
+			id: "SLO-AI-1", title: "Model calls with reported usage", objective: 99000,
+			bad: func(rng string) string { return lostUsage("sum", "", rng) },
+		},
 	}
+}
+
+// lostUsage is the PromQL share of the model calls that lost their final usage
+// among those that reported or lost it, over the range rng. agg aggregates
+// both counters, such as "sum by (provider) ", and matchers, if any, select
+// their series. disconnect and abandoned are no lost usage and leave both
+// terms (OBS "SLO definitions").
+func lostUsage(agg, matchers, rng string) string {
+	reasons, settled := `reason=~"none_reported|interrupted|oversized"`, ""
+	if matchers != "" {
+		reasons, settled = matchers+","+reasons, "{"+matchers+"}"
+	}
+	lost := fmt.Sprintf("%s(rate(%s{%s}[%s]))", agg, catalog.AIUsageMissingTotal, reasons, rng)
+	return fmt.Sprintf("%[1]s / (%[2]s(rate(%[3]s%[4]s[%[5]s])) + %[1]s)", lost, agg, catalog.AISettlementsTotal, settled, rng)
 }
 
 // ruleLabel is one label of a generated rule.
@@ -215,12 +235,12 @@ func reasonAlternation(rs ...catalog.Reason) string {
 }
 
 // gatewayRules returns the Ruralz Gateway rules of OBS "Alert rules" with
-// their exact expressions, for durations and severities. The AI gateway's
-// rule is M3.
+// their exact expressions, for durations and severities.
 func gatewayRules() []alertRule {
 	page := []catalog.Reason{catalog.ReasonStateStoreBreakerOpen, catalog.ReasonUpstreamPanic, catalog.ReasonSnapshotEndingOverdue}
 	notTicket := slices.Concat(page, []catalog.Reason{catalog.ReasonCleartextHop})
 	hops := strings.Join([]string{catalog.HopStateStore.String(), catalog.HopTelemetry.String(), catalog.HopAdmin.String()}, "|")
+	refused := catalog.AIFallbacksTotal + `{error_class="credential"}`
 	gw3 := sloGW3()
 	return []alertRule{
 		{
@@ -261,6 +281,20 @@ func gatewayRules() []alertRule {
 			name: "RuralzSeriesFolded", severity: severityTicket, dashboard: dashTelemetry,
 			expr:    fmt.Sprintf("delta(%s[15m]) > 0", catalog.TelemetryFoldedLabelSets),
 			summary: "Node {{ $labels.instance }} folded new {{ $labels.instrument }} label sets into _overflow",
+		},
+		{
+			// A series per Node, AIModel and pair of AIProviders, so nothing is
+			// added up or taken over a leader as firstEvent does.
+			name: "RuralzAIProviderCredential", severity: severityTicket, dashboard: dashAI,
+			expr:    fmt.Sprintf("increase(%[1]s[15m]) > 0 or (%[1]s > 0 unless %[1]s offset 15m)", refused),
+			summary: "Node {{ $labels.instance }} has no working credential for AIProvider {{ $labels.from }}: AIModel {{ $labels.aimodel }} falls back to {{ $labels.to }}",
+		},
+		{
+			// Skips that go on: a burst over the store rate, or one read above
+			// the watermark, passes by itself.
+			name: "RuralzAISemanticCacheMemory", severity: severityTicket, forDur: "10m", dashboard: dashAI,
+			expr:    fmt.Sprintf(`rate(%s{reason="memory"}[5m]) > 0`, catalog.AISemanticCacheStoreSkippedTotal),
+			summary: "Node {{ $labels.instance }} keeps answers of Route {{ $labels.route }} out of the Semantic Cache for want of State Store memory",
 		},
 	}
 }

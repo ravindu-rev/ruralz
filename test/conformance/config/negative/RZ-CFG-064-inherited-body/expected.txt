@@ -1,0 +1,1 @@
+ruralz.yaml:27:3 error RZ-CFG-064 Route/updates spec.excludePolicies[name=small-orders]: Gateway Policy "small-orders" (authz.cel) needs onRequestBody, which a session with websocket Upstream "updates" never has: its messages are chunks (name "small-orders" in spec.excludePolicies) (attached at ruralz.yaml:11:7)

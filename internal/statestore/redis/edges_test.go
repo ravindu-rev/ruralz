@@ -114,7 +114,7 @@ func TestMalformedRepliesAreSTS002(t *testing.T) {
 			return w.Err
 		}},
 		{"lease reply not OK", &fault{cmd: "SET", raw: simple("QUEUED")}, func(f *fixture) *statestore.Error {
-			w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: statestore.CacheLease{Key: k, Mode: statestore.LeaseTake, Token: 1}}
+			w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{Key: k, Mode: statestore.LeaseTake, Token: 1}}
 			f.write(w)
 			return w.Err
 		}},

@@ -64,18 +64,27 @@
 // (filter.Message.SetReservedBody recomputes Content-Length and drops
 // Content-Encoding and the body digests).
 //
-// A body is JSON when the message has exactly one Content-Type field line
-// naming JSON, it has no content coding, which the Node would have to decode
-// (jsonval.IsJSONBody), and the bytes are strict JSON as CEL decodes a body:
-// valid UTF-8, no duplicate member names, at most 64 levels deep; after body, by
-// contentType and the bytes it wrote. A JSON operation on a body that is not
-// JSON but not empty cannot decide (null_body), and neither can a replace
+// A body is JSON when the message's Content-Type is one well-formed media
+// type that names JSON, it has no content coding, which the Node would have to
+// decode (jsonval.IsJSONBody), and the bytes are strict JSON as CEL decodes a
+// body: valid UTF-8, no duplicate member names, at most 64 levels deep; after
+// body, by contentType and the bytes it wrote. A JSON operation on a body that
+// is not JSON but not empty cannot decide (null_body), and neither can a replace
 // without path on a body in a content coding, whose pattern would read other
 // bytes than the content; header, query and path operations, replace without
 // path on any other body and a body that ignores the body still apply. On an
 // empty body remove, replace with path, move and delete do nothing, set and
 // append start from an empty object, and a body they write takes Content-Type
 // application/json.
+//
+// A transform.request with a JSON operation on the message's own body, not on
+// one that body wrote, says that it reads the request's JSON
+// (filter.JSONReader), as do its CEL fields that read request.body. Its Route
+// then refuses a client's body that claims to be JSON and is not strict JSON
+// before any Policy runs (400 RZ-RT-028), so under failureMode open such a
+// body never passes the operation by, with a member it was to remove. The
+// null_body of a transform.request is thus a body of another media type, a text
+// in a content coding, or a body an earlier Policy wrote.
 //
 // # Absent bodies, partial bodies and validators
 //
@@ -102,7 +111,9 @@
 // every occurrence with one parameter at the first one's place, else
 // appends it, written percent-encoded per RFC 3986 (httpfield.Query); a
 // computed value over httpfield.MaxQueryValueBytes is invalid_value. The
-// query is committed only when it changed.
+// message gets every query entry as an edit (filter.Message.EditQuery), one
+// that changes nothing too: what the Policy writes is the Policy's, also where
+// the client sent the same.
 //
 // A set entry with target path rewrites the forwarded path
 // (filter.Message.SetPath) with its string result, which must start with
@@ -174,6 +185,6 @@
 // read-only, between requests. A call of literal operations (remove,
 // literal replace and arrayOps entries) allocates only the rewritten body
 // the message keeps; a pattern replace allocates as the regexp package
-// does once a string matches, a query edit its new query string, and CEL
-// entries their results. A Filter is immutable and safe for concurrent use.
+// does once a string matches, a query edit the parameter it writes and the new
+// query string, and CEL entries their results. A Filter is immutable and safe for concurrent use.
 package transform

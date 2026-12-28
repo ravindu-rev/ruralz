@@ -1,0 +1,27 @@
+stream false
+frame 0
+	{"id":"msg_07","object":"chat.completion","created":1767225600,"model":"claude-opus-5-5","choices":[{"index":0,"message":{"role":"assistant","content":"Amber it is","refusal":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":860,"completion_tokens":240,"total_tokens":1100,"prompt_tokens_details":{"cached_tokens":50,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+		output "Amber it is", end true
+end
+content true, ended true, complete true, refused false
+stop end "end_turn"
+usage final: {Input:810 CacheRead:50 CacheWrite:0 ExtendedCacheWrite:0 Output:240 Reasoning:0 WebSearches:0 WebFetches:0}
+
+stream true
+frame 0
+	data: {"id":"msg_07","object":"chat.completion.chunk","created":1767225600,"model":"claude-opus-5-5","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "Amber it is", end true
+	data: {"id":"msg_07","object":"chat.completion.chunk","created":1767225600,"model":"claude-opus-5-5","choices":[{"index":0,"delta":{"content":"Amber it is"},"finish_reason":null}],"usage":null}
+		commits
+	data: {"id":"msg_07","object":"chat.completion.chunk","created":1767225600,"model":"claude-opus-5-5","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+		commits
+	data: {"id":"msg_07","object":"chat.completion.chunk","created":1767225600,"model":"claude-opus-5-5","choices":[],"usage":{"prompt_tokens":860,"completion_tokens":240,"total_tokens":1100,"prompt_tokens_details":{"cached_tokens":50,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+		commits
+	data: [DONE]
+		commits
+end
+content true, ended true, complete true, refused false
+stop end "end_turn"
+usage final: {Input:810 CacheRead:50 CacheWrite:0 ExtendedCacheWrite:0 Output:240 Reasoning:0 WebSearches:0 WebFetches:0}
+

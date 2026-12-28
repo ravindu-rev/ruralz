@@ -97,6 +97,15 @@ type Config struct {
 	// returns within a second, which the last Heartbeat of a Control-mode
 	// Node may take. nil without a source.
 	StopSource func()
+	// GoAway asks the long-lived streams and sessions to end in the words of
+	// their protocols, each at a random time within window from now
+	// (stream.Registry.Drain). It returns at once and is called right after
+	// stop-accepting, with what is left of the jitter window: a Drain that a
+	// stalled process ran late still has them all told by the window's end,
+	// ahead of the deadline. A Drain that goes straight to its deadline, or
+	// jumps there before, never calls it, as the remaining work ends then. nil
+	// on a Node without long-lived streams.
+	GoAway func(window time.Duration)
 	// Connections returns the client connections open now
 	// (admission.ConnLimiter.Open): the deadline's record reports those
 	// left at the deadline, which the verification runbook expects to be
@@ -127,6 +136,7 @@ type Drainer struct {
 	notifier    Notifier
 	lock        Lock
 	stopSource  func()
+	goAway      func(time.Duration)
 	connections func() int64
 	steps       []Step
 	clk         clock.Clock
@@ -175,6 +185,7 @@ func New(cfg Config) (*Drainer, error) {
 		notifier:    cfg.Notifier,
 		lock:        cfg.Lock,
 		stopSource:  cfg.StopSource,
+		goAway:      cfg.GoAway,
 		connections: cfg.Connections,
 		steps:       append([]Step(nil), cfg.Steps...),
 		clk:         cfg.Clock,
@@ -346,6 +357,12 @@ func (d *Drainer) run(ctx context.Context) int {
 			return nil
 		})
 		d.log.InfoContext(ctx, "drain stopped accepting")
+		if d.goAway != nil {
+			d.safely(ctx, "going away", func(context.Context) error {
+				d.goAway(max(s.stopAccepting.Add(JitterWindow).Sub(d.clk.Now()), 0))
+				return nil
+			})
+		}
 		for i, at := range s.waves {
 			if !d.waitUntil(ctx, at) {
 				break

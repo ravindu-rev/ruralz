@@ -1,0 +1,31 @@
+frame 0 , commits
+frame 1 , commits
+0.0 assistant tool call function at choices[0].delta.tool_calls[0].function.arguments, id "call_1", name "find_port"
+	text "find_port"
+	partial JSON ""
+	output "find_port", end true
+	output "", end false
+frame 2 , commits
+0.0 assistant tool call function at choices[0].delta.tool_calls[0].function.arguments
+	partial JSON "{\"city\":\"Por"
+	output "{\"city\":\"Por", end false
+frame 3 , commits
+0.0 assistant tool call function at choices[0].delta.tool_calls[0].function.arguments
+	partial JSON "to \\\"Leix\\u00f5es\\\"\",\"berth\":4111}"
+	output "to \\\"Leix\\u00f5es\\\"\",\"berth\":4111}", end false
+frame 4 , commits
+0.1 assistant tool call custom at choices[0].delta.tool_calls[0].custom.input, id "call_2", name "shell_words"
+	text "shell_words"
+	text ""
+	output "shell_words", end true
+	output "", end false
+frame 5 , commits
+0.1 assistant tool call custom at choices[0].delta.tool_calls[0].custom.input
+	text "list the amber lights"
+	output "list the amber lights", end false
+frame 6 
+frame 7 
+frame 8 
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:88 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:41 Reasoning:0 WebSearches:0 WebFetches:0}

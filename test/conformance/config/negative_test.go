@@ -17,9 +17,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -37,7 +37,7 @@ func offlineStages() map[string]string {
 		"RZ-CFG-002": "B",
 		"RZ-CFG-003": "B",
 		"RZ-CFG-004": "B",
-		"RZ-CFG-005": "BCDEFGH",
+		"RZ-CFG-005": "BCDEFGHIK",
 		"RZ-CFG-006": "CDF",
 		"RZ-CFG-007": "C",
 		"RZ-CFG-008": "CD",
@@ -57,6 +57,7 @@ func offlineStages() map[string]string {
 		"RZ-CFG-022": "C",
 		"RZ-CFG-023": "H",
 		"RZ-CFG-025": "G",
+		"RZ-CFG-027": "H",
 		"RZ-CFG-029": "I",
 		"RZ-CFG-030": "D",
 		"RZ-CFG-031": "H",
@@ -71,17 +72,27 @@ func offlineStages() map[string]string {
 		"RZ-CFG-046": "J",
 		"RZ-CFG-052": "H",
 		"RZ-CFG-053": "J",
+		"RZ-CFG-055": "H",
+		"RZ-CFG-056": "HK",
+		"RZ-CFG-057": "HJ",
+		"RZ-CFG-058": "H",
+		"RZ-CFG-059": "H",
+		"RZ-CFG-060": "H",
+		"RZ-CFG-061": "H",
+		"RZ-CFG-062": "H",
+		"RZ-CFG-063": "H",
+		"RZ-CFG-064": "I",
 	}
 }
 
-// postDigestCodes returns the RZ-CFG codes of the checks after the digest
-// (Figure 3: the online stage, Ruralz Control and the Node), which may
-// carry no source position: the integration cases assert them by code
-// and resource (docs/engineering/03-testing-and-quality-strategy.md
+// postDigestCodes returns the RZ-CFG codes that only the checks after the
+// digest raise (Figure 3: the online stage, Ruralz Control and the Node),
+// which may carry no source position: the integration cases assert them by
+// code and resource (docs/engineering/03-testing-and-quality-strategy.md
 // "Conformance suites"), never a negative fixture.
 func postDigestCodes() []string {
 	return []string{
-		"RZ-CFG-024", "RZ-CFG-026", "RZ-CFG-027", "RZ-CFG-028", "RZ-CFG-033",
+		"RZ-CFG-024", "RZ-CFG-026", "RZ-CFG-028", "RZ-CFG-033",
 		"RZ-CFG-039", "RZ-CFG-040", "RZ-CFG-042", "RZ-CFG-044", "RZ-CFG-045",
 		"RZ-CFG-047", "RZ-CFG-048", "RZ-CFG-049", "RZ-CFG-050", "RZ-CFG-051",
 		"RZ-CFG-054",
@@ -89,7 +100,7 @@ func postDigestCodes() []string {
 }
 
 // exemption is one offline rule whose machinery cannot be stubbed yet: no
-// fixture can reach it before milestone.
+// fixture can reach it before planned is served.
 type exemption struct {
 	code string
 	// kind is the kind of the resource the rule's finding names; a fixture
@@ -97,15 +108,14 @@ type exemption struct {
 	kind v1alpha1.Kind
 	// rule says what the rule checks.
 	rule string
-	// milestone makes it reachable.
-	milestone string
+	// planned makes it reachable.
+	planned milestone.Item
 }
 
-// exemptions returns the suite's exempt list, empty while every offline
+// exemptions returns the suite's exempt list: the offline rules on fields
+// and Policy types this release does not serve, none once every offline
 // rule has a fixture.
-func exemptions() []exemption {
-	return nil
-}
+func exemptions() []exemption { return nil }
 
 // sources returns the values of a fixture's source: where the position of
 // its finding maps.
@@ -268,10 +278,11 @@ func fixtureRun(s *suite, e *corpus.Entry) run {
 
 // TestGoldenNegative runs every negative fixture: its files follow the
 // rules (checkFixture), ruralz reports exactly its expected.txt and
-// expected.json, its code among them at the source it names (checkFinding,
-// on the facade's diagnostics, which print as ruralz's), and so does every
-// other runner of a binary it names (under -update, ruralz's diagnostics
-// are written as the expected ones, refusing the files a release holds).
+// expected.json (suite.pinned), its code among them at the source it names
+// (checkFinding, on the facade's diagnostics, which print as ruralz's), and
+// every other runner of a binary it names reports what ruralz does (under
+// -update, ruralz's diagnostics are written as the expected ones, refusing the
+// files a release holds).
 func TestGoldenNegative(t *testing.T) {
 	s := mustSuite(t)
 	w := &writer{s: s, held: map[string]bool{}}
@@ -299,20 +310,17 @@ func TestGoldenNegative(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ruralz: %v", err)
 			}
+			own := s.pinned(t, s.reads(r), r, ref)
 			if *update {
-				for name, data := range map[string][]byte{corpus.ExpectedTextFile: ref.text, corpus.ExpectedFile: ref.json} {
-					if have, err := os.ReadFile(s.corpusPath(e.Name + "/" + name)); err != nil || !bytes.Equal(have, data) {
+				for name, data := range map[string][]byte{corpus.ExpectedTextFile: own.text, corpus.ExpectedFile: own.json} {
+					if have, err := os.ReadFile(s.corpusPath(e.Name + "/" + name)); err != nil || !sameOutput(data, have) {
 						w.write(t, e.Name+"/"+name, data)
 					}
 				}
-			} else if !bytes.Equal(ref.text, e.ExpectedText) || !bytes.Equal(ref.json, e.Expected) {
-				t.Errorf("ruralz reports\n%s\nexpected.txt holds\n%s(run go test ./test/conformance/config -run Golden -update after review)", ref.text, e.ExpectedText)
+			} else if !sameOutput(own.text, e.ExpectedText) || !sameOutput(own.json, e.Expected) {
+				t.Errorf("ruralz reports\n%s\nexpected.txt holds\n%s(run go test ./test/conformance/config -run Golden -update after review)", own.text, e.ExpectedText)
 			}
-			pl := s.cli
-			if r.standIns {
-				pl = s.standIn
-			}
-			fac, err := facadeOutcome(t.Context(), pl, r)
+			fac, err := facadeOutcome(t.Context(), s.reads(r).p, r)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -473,8 +481,8 @@ func TestNegativeCoverage(t *testing.T) {
 		if names := reached[x.code+" "+string(x.kind)]; len(names) > 0 {
 			t.Errorf("exempt rule %s (%s) has fixtures %q: drop it from the exempt list", x.code, x.rule, names)
 		}
-		if x.milestone <= registry.ReleaseMilestone {
-			t.Errorf("exempt rule %s is due in %s, which this release (%s) serves: add its fixture", x.code, x.milestone, registry.ReleaseMilestone)
+		if milestone.Released().Serves(x.planned) {
+			t.Errorf("exempt rule %s is due with %s, which this release serves: add its fixture", x.code, x.planned.Label())
 		}
 	}
 	for _, code := range sortedKeys(stages) {

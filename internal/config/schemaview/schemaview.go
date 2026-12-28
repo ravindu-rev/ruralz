@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package schemaview is stage F of the configuration pipeline: it compiles
-// the rendered JSON Schema view of each served apiVersion once per process
+// the rendered JSON Schema view of each apiVersion it is given once per process
 // with github.com/santhosh-tekuri/jsonschema/v6 (draft 2020-12, formats
 // not asserted, a loader that refuses every URL, and the Ruralz vocabulary
 // asserting the seven x-ruralz-* keyword shapes), validates resource trees
@@ -249,7 +249,9 @@ func (v *View) Index() *schemaidx.Index { return v.idx }
 // index's schema order.
 func (v *View) Kinds() []string { return v.idx.Kinds() }
 
-// Set holds one View per served apiVersion. It is immutable.
+// Set holds one View per apiVersion it serves. It is immutable. A resource is
+// validated with the view of its own apiVersion, so the bounds of this package
+// hold for each resource of a Bundle that mixes versions.
 type Set struct {
 	views  map[string]*View
 	served []string
@@ -272,9 +274,10 @@ func NewSet(views ...*View) (*Set, error) {
 	return s, nil
 }
 
-// Embedded compiles the rendered view of every apiVersion idx serves from
-// the schemas embedded in api/schema (ruralz/<version>/rendered.schema.json
-// serves ruralz/<version>). Call it once per process and share the Set.
+// Embedded compiles the rendered view of every apiVersion idx has from the
+// schemas embedded in api/schema (ruralz/<version>/rendered.schema.json
+// serves ruralz/<version>). Call it once per process, for the apiVersions the
+// process reads (schemaidx.EmbeddedOf), and share the Set.
 func Embedded(idx *schemaidx.Set) (*Set, error) {
 	return compileFS(schema.FS(), idx)
 }
@@ -307,7 +310,7 @@ func (s *Set) View(apiVersion string) (*View, bool) {
 	return v, ok
 }
 
-// Served returns the served apiVersions, sorted.
+// Served returns the apiVersions the set has a view of, sorted.
 func (s *Set) Served() []string { return slices.Clone(s.served) }
 
 // Validate validates res with the view of its apiVersion (View.Validate).

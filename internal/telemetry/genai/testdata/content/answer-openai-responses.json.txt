@@ -1,0 +1,164 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "A long thought"
+      },
+      {
+        "type": "reasoning",
+        "content": "First lamp"
+      },
+      {
+        "type": "reasoning",
+        "content": "Second lamp"
+      },
+      {
+        "type": "server_tool_call",
+        "name": "file_search_call",
+        "server_tool_call": {
+          "type": "file_search_call",
+          "arguments": [
+            "amber lamps"
+          ]
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "server_tool_call_response": {
+          "type": "file_search_call",
+          "response": [
+            {
+              "file_id": "file-7",
+              "filename": "lamp list.txt",
+              "score": 0.9,
+              "text": "amber lamp, two of them",
+              "attributes": {
+                "shelf": "low shelf"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "name": "web_search_call",
+        "server_tool_call": {
+          "type": "web_search_call",
+          "arguments": {
+            "type": "search",
+            "query": "amber lamp"
+          }
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "name": "web_search_call",
+        "server_tool_call": {
+          "type": "web_search_call",
+          "arguments": {
+            "type": "open_page",
+            "url": "https://example.com/lamps"
+          }
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "name": "code_interpreter_call",
+        "server_tool_call": {
+          "type": "code_interpreter_call",
+          "arguments": "1 + 1"
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "server_tool_call_response": {
+          "type": "code_interpreter_call",
+          "response": [
+            {
+              "type": "logs",
+              "logs": "two"
+            }
+          ]
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "name": "berths",
+        "server_tool_call": {
+          "type": "mcp_approval_request",
+          "arguments": {
+            "port": "amber bay"
+          }
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "call_6",
+        "name": "computer_call",
+        "arguments": {
+          "type": "type",
+          "text": "amber words"
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "call_7",
+        "name": "local_shell_call",
+        "arguments": {
+          "type": "exec",
+          "command": [
+            "ls",
+            "amber dir"
+          ],
+          "env": {
+            "LAMP": "on now"
+          },
+          "timeout_ms": 1000,
+          "working_directory": "/tmp"
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "call_8",
+        "name": "apply_patch_call",
+        "arguments": {
+          "type": "update_file",
+          "path": "lamp.txt",
+          "diff": "-off now\n+on now"
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "id": "call_9",
+        "name": "tool_search_call",
+        "server_tool_call": {
+          "type": "tool_search_call",
+          "arguments": {
+            "goal": "find lamps"
+          }
+        }
+      },
+      {
+        "type": "text",
+        "content": "Two amber lamps"
+      },
+      {
+        "type": "text",
+        "content": "No third lamp"
+      }
+    ]
+  }
+]

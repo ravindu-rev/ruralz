@@ -5,10 +5,12 @@ package manager
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -91,11 +93,11 @@ type Config struct {
 
 // Handles are one snapshot's State Store handles.
 type Handles struct {
-	// Main serves Rate Limits and Quotas, and the Response Cache without a
-	// cache connection.
+	// Main serves Rate Limits and Quotas, and the Response Cache and the
+	// Semantic Cache without a cache connection.
 	Main *Handle
-	// Cache serves the Response Cache; it is Main without a cache
-	// connection.
+	// Cache serves the Response Cache and the Semantic Cache; it is Main
+	// without a cache connection.
 	Cache *Handle
 }
 
@@ -125,7 +127,9 @@ type Handle struct {
 	// Revision uses (degraded reasons and warnings): limits a ratelimit or
 	// quota Policy on this connection, caches a cache Policy on it.
 	fallback, limits, caches, shared bool
-	released                         atomic.Bool
+	// semantic is the indexes its Semantic Cache uses on this connection.
+	semantic []statestore.SemanticUse
+	released atomic.Bool
 }
 
 // Store returns the connection's driver, or, for a connection whose
@@ -225,12 +229,16 @@ type entry struct {
 	gen    atomic.Pointer[generation]
 	refs   atomic.Int64
 	// key, cfg (the configuration a rotation reopens with, its URL the one
-	// in use), limits, caches, retired and stopWatch are guarded by m.mu.
-	// limits counts live handles whose Revision has a ratelimit or quota
-	// Policy on this connection, caches those with a cache Policy on it.
+	// in use), limits, caches, semantic, uses, retired and stopWatch are
+	// guarded by m.mu. limits counts live handles whose Revision has a
+	// ratelimit or quota Policy on this connection, caches those with a
+	// cache Policy on it, and semantic holds those whose Semantic Cache is
+	// on it; uses is what the driver was last handed of the latter.
 	key            key
 	cfg            statestore.Config
 	limits, caches int
+	semantic       map[*Handle]struct{}
+	uses           []statestore.SemanticUse
 	retired        bool
 	stopWatch      func()
 	// zones is the zone map the current driver holds, and zoneSeq the
@@ -271,6 +279,38 @@ func (e *entry) hold() (g *generation, held bool) {
 		}
 	}
 	return g, false
+}
+
+// useSemantic hands the connection's driver the indexes that the Semantic
+// Caches of its live snapshots use, each once with the longest TTL, when they
+// changed. m.mu is held, so the driver learns the changes in their order.
+func (e *entry) useSemantic() {
+	ttl := map[statestore.SemanticIndex]time.Duration{}
+	for h := range e.semantic {
+		for _, u := range h.semantic {
+			ttl[u.Index] = max(ttl[u.Index], u.TTL)
+		}
+	}
+	uses := make([]statestore.SemanticUse, 0, len(ttl))
+	for x, t := range ttl {
+		uses = append(uses, statestore.SemanticUse{Index: x, TTL: t})
+	}
+	slices.SortFunc(uses, func(a, b statestore.SemanticUse) int {
+		return cmp.Or(cmp.Compare(a.Index.AIModel, b.Index.AIModel), cmp.Compare(a.Index.Provider, b.Index.Provider),
+			cmp.Compare(a.Index.Model, b.Index.Model), cmp.Compare(a.Index.Dimensions, b.Index.Dimensions))
+	})
+	if slices.Equal(uses, e.uses) {
+		return
+	}
+	e.uses = uses
+	setSemantic(e.gen.Load().driver, uses)
+}
+
+// setSemantic hands uses to a driver whose server can offer vector search.
+func setSemantic(d statestore.Driver, uses []statestore.SemanticUse) {
+	if h, ok := d.(statestore.SemanticHolder); ok {
+		h.SetSemantic(uses)
+	}
 }
 
 // holdRef increments n while it is above zero.
@@ -364,7 +404,11 @@ type view struct {
 	zones statestore.Zones
 }
 
-var _ statestore.Store = (*view)(nil)
+var (
+	_ statestore.Store            = (*view)(nil)
+	_ statestore.SemanticAdmitter = (*view)(nil)
+	_ statestore.SemanticChecker  = (*view)(nil)
+)
 
 // Consume adopts the snapshot's zone map, then runs the serving driver's
 // Consume.
@@ -404,6 +448,23 @@ func (v *view) AdmitStoreBytes(key statestore.CacheKey, n int) bool {
 	return v.e.gen.Load().driver.AdmitStoreBytes(key, n)
 }
 
+// AdmitSemanticBytes runs the serving driver's AdmitSemanticBytes; a driver
+// without memory rules admits everything.
+func (v *view) AdmitSemanticBytes(key *statestore.SemanticKey, n int) bool {
+	a, ok := v.e.gen.Load().driver.(statestore.SemanticAdmitter)
+	return !ok || a.AdmitSemanticBytes(key, n)
+}
+
+// CheckSemantic runs the serving driver's CheckSemantic, held as for the
+// lookup that it stands for.
+func (v *view) CheckSemantic(ctx context.Context, rb *statestore.RequestBudget, c *statestore.Call) *statestore.Error {
+	g, held := v.e.hold()
+	if held {
+		defer g.Release() //nolint:contextcheck // A last reference starts the driver's close on a goroutine the Manager owns, which no call's context bounds.
+	}
+	return statestore.CheckSemantic(ctx, g.driver, rb, c)
+}
+
 // Supports runs the serving driver's Supports.
 func (v *view) Supports(c statestore.Capability) bool { return v.e.gen.Load().driver.Supports(c) }
 
@@ -432,11 +493,12 @@ func (v *view) adopt() {
 
 // status is the State Store status the Manager last applied: memory is a
 // live main connection on the memory driver, fallback one it is on for
-// lack of a State Store, and nodes the published Node count.
+// lack of a State Store, noVectors a Semantic Cache whose deployment offers
+// no vector search, and nodes the published Node count.
 type status struct {
-	memory, fallback, breaker, eviction, unauth, shared bool
-	hops                                                int
-	nodes                                               int64
+	memory, fallback, breaker, eviction, unauth, shared, noVectors bool
+	hops                                                           int
+	nodes                                                          int64
 }
 
 // multiplied reports the memory driver in a Cluster of several Nodes,
@@ -450,8 +512,8 @@ func (s status) unknown() bool { return s.fallback && s.nodes == 0 }
 
 // probe is one live driver read by refresh.
 type probe struct {
-	driver         statestore.Driver
-	limits, caches bool
+	driver                   statestore.Driver
+	limits, caches, semantic bool
 }
 
 // Manager owns the Node's State Store drivers and post-commit queue. It is
@@ -574,9 +636,12 @@ func (m *Manager) Acquire(ctx context.Context, spec Spec) (Handles, error) {
 		shared:   spec.Limits && spec.Caches && sameDeployment(me, ce),
 	}
 	hs := Handles{Main: main, Cache: main}
-	m.countLocked(main, 1)
 	if ce != me {
 		hs.Cache = &Handle{m: m, e: ce, view: ce.viewFor(seq, cacheZones), caches: spec.Caches}
+	}
+	hs.Cache.semantic = slices.Clone(spec.Semantic)
+	m.countLocked(main, 1)
+	if hs.Cache != main {
 		m.countLocked(hs.Cache, 1)
 	}
 	m.mu.Unlock()
@@ -603,7 +668,10 @@ func sameDeployment(main, cache *entry) bool {
 	return a.driver != statestore.DriverMemory && a.driver == b.driver && a.topology == b.topology && a.url == b.url
 }
 
-// countLocked adds d to the counters h contributes to.
+// countLocked adds d, 1 for an acquired handle and -1 for a released one, to
+// the counters h contributes to, and hands the driver the indexes that the
+// Semantic Caches left use. The last handle of a connection leaves the driver
+// those it has, for the stores still queued for it.
 func (m *Manager) countLocked(h *Handle, d int) {
 	if h.fallback {
 		m.fallback += d
@@ -616,6 +684,16 @@ func (m *Manager) countLocked(h *Handle, d int) {
 	}
 	if h.caches {
 		h.e.caches += d
+	}
+	switch {
+	case len(h.semantic) == 0:
+	case d > 0:
+		h.e.semantic[h] = struct{}{}
+	default:
+		delete(h.e.semantic, h)
+	}
+	if d > 0 || h.e.refs.Load() > 1 {
+		h.e.useSemantic()
 	}
 }
 
@@ -634,7 +712,7 @@ func (m *Manager) entryLocked(ctx context.Context, cfg statestore.Config, src ur
 	if open == nil {
 		return nil, fmt.Errorf("%w %s", ErrNoOpener, driverName(cfg.Driver))
 	}
-	e := &entry{m: m}
+	e := &entry{m: m, semantic: map[*Handle]struct{}{}}
 	if cfg.Driver != statestore.DriverMemory && src.set() {
 		e.url = src
 		e.stopWatch = src.secrets.Watch(src.ref, func(v secret.Value) error { return m.rotate(e, v) }) //nolint:contextcheck // A rotation runs after Acquire returns, so Acquire's context would be stale.
@@ -741,6 +819,9 @@ func (m *Manager) rotate(e *entry, v secret.Value) error {
 		return err
 	}
 	g := m.newGenLocked(cfg, d)
+	if len(e.uses) > 0 {
+		setSemantic(d, e.uses) // before a call reaches it
+	}
 	e.gen.Store(g)
 	e.zoneMu.Unlock()
 	e.cfg.URL = u
@@ -956,16 +1037,18 @@ func (m *Manager) refresh() {
 	list := m.scratch[:0]
 	for e := range m.conns {
 		v.memory = v.memory || (e.key.driver == statestore.DriverMemory && e.key.role == statestore.RoleMain)
-		list = append(list, probe{driver: e.gen.Load().driver, limits: e.limits > 0, caches: e.caches > 0})
+		list = append(list, probe{driver: e.gen.Load().driver, limits: e.limits > 0, caches: e.caches > 0, semantic: len(e.semantic) > 0})
 	}
 	m.mu.Unlock()
 	for _, p := range list {
 		st := p.driver.Status()
 		v.breaker = v.breaker || st.BreakerNotClosed
-		// Limit keys need noeviction; a connection a cache Policy uses
-		// takes noeviction or volatile-ttl ("Response caching").
-		v.eviction = v.eviction || (p.limits && st.EvictionPolicy == statestore.No) ||
+		// Limit keys need noeviction, and so does the Semantic Cache, whose
+		// caps an evicted key would falsify; a connection a cache Policy
+		// uses takes noeviction or volatile-ttl ("Response caching").
+		v.eviction = v.eviction || ((p.limits || p.semantic) && st.EvictionPolicy == statestore.No) ||
 			(p.caches && st.CacheEvictionPolicy == statestore.No)
+		v.noVectors = v.noVectors || (p.semantic && st.SemanticSearch == statestore.No)
 		v.unauth = v.unauth || st.Unauthenticated
 		if st.Cleartext {
 			v.hops++
@@ -1002,6 +1085,7 @@ func (m *Manager) apply(v status) {
 		{catalog.ReasonStateStoreBreakerOpen, last.breaker, v.breaker},
 		{catalog.ReasonStateStoreEvictionPolicy, last.eviction, v.eviction},
 		{catalog.ReasonStateStoreUnauthenticated, last.unauth, v.unauth},
+		{catalog.ReasonSemanticCacheUnsupported, last.noVectors, v.noVectors},
 	}
 	for _, r := range reasons {
 		if r.was != r.now {

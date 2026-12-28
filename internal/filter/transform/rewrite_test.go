@@ -42,7 +42,7 @@ func TestResponseContent(t *testing.T) {
 	}
 }
 
-// TestJSONContent: exactly one Content-Type field line naming JSON, and no
+// TestJSONContent: a Content-Type that is one media type naming JSON, and no
 // content coding.
 func TestJSONContent(t *testing.T) {
 	for _, c := range []struct {
@@ -55,6 +55,7 @@ func TestJSONContent(t *testing.T) {
 		{[]string{"application/json"}, "gzip", false},
 		{[]string{"text/plain"}, "", false},
 		{[]string{"application/json", "application/json"}, "", false},
+		{[]string{"application/json; x=1, text/plain"}, "", false},
 		{nil, "", false},
 	} {
 		h := http.Header{"Content-Encoding": {c.coding}}

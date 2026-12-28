@@ -1,0 +1,8 @@
+PHASE              LEG            POLICY           FROM                    REASON
+onRequestHeaders   client         caller-key       Gateway                 slot auth, inherited
+onRequestBody      client         model-spend      Route                   own slot
+onRequestBody      client         advice-question  Route                   slot validation
+onUpstreamRequest  advisor-small  advisor-prompt   Upstream advisor-small  leg advisor-small only
+onUpstreamRequest  advisor-large  advisor-prompt   Upstream advisor-large  leg advisor-large only
+onLog              client         model-spend      Route                   own slot
+onChunk            client         model-spend      Route                   own slot

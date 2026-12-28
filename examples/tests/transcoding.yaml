@@ -1,0 +1,29 @@
+format: ruralz.test.v1
+name: transcoding
+cases:
+  - name: reads a cart as JSON
+    request: {method: GET, path: /v1/carts/c-42, headers: {host: api.shop.example}}
+    expect:
+      status: 200
+      headers: {content-type: application/json}
+      json: {cartId: c-42}
+  - name: names no cart that the service does not have
+    request: {method: GET, path: /v1/carts/none, headers: {host: api.shop.example}}
+    expect:
+      status: 404
+      json: {code: 5}                   # the gRPC status NOT_FOUND
+  - name: reads the stock of an article over gRPC
+    protocol: grpc
+    request:
+      path: /shop.inventory.v1.InventoryService/GetStock
+      headers: {host: api.shop.example}
+      messages: [{sku: a-1, warehouse: eu}]
+    expect:
+      messages: [{sku: a-1}]
+  - name: names no article that the API does not have
+    protocol: grpc
+    request:
+      path: /shop.inventory.v1.InventoryService/GetStock
+      headers: {host: api.shop.example}
+      messages: [{sku: none}]
+    expect: {grpcStatus: 5}             # the HTTP status 404

@@ -93,6 +93,7 @@ func (st *stream) receive(ctx context.Context, cs controlstream.ClientStream) en
 		if err != nil {
 			return st.ended(err)
 		}
+		quiet.Stop() // the time this Node takes to apply a message is no silence
 		if r := m.GetReconnect(); r != nil {
 			st.s.mu.Lock()
 			st.s.reachedLocked(st)

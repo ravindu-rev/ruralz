@@ -50,7 +50,7 @@ func newOCIFixture(t *testing.T, o ociregistry.Options) *ociFixture {
 	f := &ociFixture{reg: ociregistry.Start(t, o), clk: clocktest.New(epoch()), key: signingtest.NewKey(t), envs: envFile(t)}
 	f.opts = testOptions()
 	f.opts.Clock = f.clk
-	f.opts.registry = signing.RegistryOptions{RootCAs: f.reg.RootCAs()}
+	f.opts.RegistryCAs = f.reg.RootCAs()
 	home := t.TempDir()
 	f.opts.env = ociclient.Env{
 		LookupEnv: func(string) (string, bool) { return "", false },

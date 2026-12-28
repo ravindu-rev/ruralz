@@ -1,0 +1,39 @@
+stream false
+frame 0
+	{"id":"lyH5aJ3eF6Ccz7IP0sKp-Qw","object":"chat.completion","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"message":{"role":"assistant","content":"The amber\tlamp","refusal":null,"tool_calls":[{"id":"fc-2","type":"function","function":{"name":"find_port","arguments":"{\"city\":\"amber\",\"deep\":[true,null,4111]}"},"extra_content":{"google":{"thought_signature":"CtQBAVSoXO7k"}}}]},"logprobs":{"content":[{"token":"The","logprob":-0.01,"bytes":null,"top_logprobs":[{"token":"The","logprob":-0.01,"bytes":null}]}],"refusal":null},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1070,"completion_tokens":75,"total_tokens":1145,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":45}}}
+		output "Which lamp?", end true
+		output "The amber\tlamp", end true
+		output "print('amber')", end true
+		output "GOOGLE_SEARCH_WEB", end true
+		output "{\"queries\": [\"amber lamp\"]}", end true
+		output "find_port", end true
+		output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+end
+content true, ended true, complete true, refused false
+stop tool "STOP"
+usage final: {Input:470 CacheRead:600 CacheWrite:0 ExtendedCacheWrite:0 Output:75 Reasoning:45 WebSearches:0 WebFetches:0}
+
+stream true
+frame 0
+	data: {"id":"lyH5aJ3eF6Ccz7IP0sKp-Qw","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "Which lamp?", end true
+		output "The amber\tlamp", end true
+		output "print('amber')", end true
+		output "GOOGLE_SEARCH_WEB", end true
+		output "{\"queries\": [\"amber lamp\"]}", end true
+		output "find_port", end true
+		output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+	data: {"id":"lyH5aJ3eF6Ccz7IP0sKp-Qw","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"delta":{"content":"The amber\tlamp","tool_calls":[{"index":0,"id":"fc-2","type":"function","function":{"name":"find_port","arguments":"{\"city\":\"amber\",\"deep\":[true,null,4111]}"},"extra_content":{"google":{"thought_signature":"CtQBAVSoXO7k"}}}]},"logprobs":{"content":[{"token":"The","logprob":-0.01,"bytes":null,"top_logprobs":[{"token":"The","logprob":-0.01,"bytes":null}]}],"refusal":null},"finish_reason":null}],"usage":null}
+		commits
+	data: {"id":"lyH5aJ3eF6Ccz7IP0sKp-Qw","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+		commits
+	data: {"id":"lyH5aJ3eF6Ccz7IP0sKp-Qw","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[],"usage":{"prompt_tokens":1070,"completion_tokens":75,"total_tokens":1145,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":45}}}
+		commits
+	data: [DONE]
+		commits
+end
+content true, ended true, complete true, refused false
+stop tool "STOP"
+usage final: {Input:470 CacheRead:600 CacheWrite:0 ExtendedCacheWrite:0 Output:75 Reasoning:45 WebSearches:0 WebFetches:0}
+

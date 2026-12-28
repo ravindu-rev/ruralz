@@ -1,0 +1,129 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "tool_call",
+        "id": "call_1",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber",
+          "n": 41
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "call_2",
+        "name": "shell_words",
+        "arguments": "list lamps"
+      },
+      {
+        "type": "server_tool_call",
+        "name": "code_interpreter_call",
+        "server_tool_call": {
+          "type": "code_interpreter_call",
+          "arguments": "print('amber')"
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "server_tool_call_response": {
+          "type": "code_interpreter_call",
+          "response": [
+            {
+              "type": "logs",
+              "logs": "amber\n"
+            },
+            {
+              "type": "image",
+              "url": "https://example.com/plot.png"
+            }
+          ]
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "name": "berths",
+        "server_tool_call": {
+          "type": "mcp_call",
+          "arguments": {
+            "port": "amber bay"
+          }
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "server_tool_call_response": {
+          "type": "mcp_call",
+          "response": "two free berths"
+        }
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "server_tool_call",
+        "id": "call_5",
+        "name": "shell_call",
+        "server_tool_call": {
+          "type": "shell_call",
+          "arguments": {
+            "commands": [],
+            "timeout_ms": 1000,
+            "max_output_length": 4096
+          }
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "name": "shell_call_command",
+        "server_tool_call": {
+          "type": "shell_call_command",
+          "arguments": "ls amber"
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "server_tool_call_response": {
+          "type": "shell_call_output_content",
+          "response": {
+            "stdout": "lamp one\n",
+            "stderr": ""
+          }
+        }
+      },
+      {
+        "type": "text",
+        "content": "I will not"
+      },
+      {
+        "type": "reasoning",
+        "content": "thinking aloud"
+      },
+      {
+        "type": "blob",
+        "modality": "audio"
+      },
+      {
+        "type": "text",
+        "content": "amber spoken"
+      },
+      {
+        "type": "text",
+        "content": "a kind of text to come"
+      }
+    ]
+  }
+]

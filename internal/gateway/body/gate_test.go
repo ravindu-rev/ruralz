@@ -234,6 +234,31 @@ func TestReadGateErrors(t *testing.T) {
 	}
 }
 
+// faultyReader panics.
+type faultyReader struct{}
+
+func (faultyReader) Read([]byte) (int, error) { panic("a fault") }
+
+// TestReadGateFault: a reader that panics leaves nothing reserved, whatever the gate
+// had read by then.
+func TestReadGateFault(t *testing.T) {
+	bud := NewBudget(1<<20, nil)
+	for _, n := range []int{0, 10, 32 * kib, 100 * kib} {
+		func() {
+			defer func() {
+				if v := recover(); v != "a fault" {
+					t.Errorf("%d bytes before the fault: ReadGate ends with %v, want the fault", n, v)
+				}
+			}()
+			_, err := ReadGate(t.Context(), io.MultiReader(bytes.NewReader(pattern(n)), faultyReader{}), -1, 1<<20, bud, 0)
+			t.Errorf("%d bytes before the fault: ReadGate = %v, want the fault", n, err)
+		}()
+		if bud.Used() != 0 {
+			t.Fatalf("%d bytes before the fault: %d stay reserved", n, bud.Used())
+		}
+	}
+}
+
 // zeroReader returns (0, nil) n times before delegating.
 type zeroReader struct {
 	n int

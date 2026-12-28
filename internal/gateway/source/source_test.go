@@ -318,6 +318,160 @@ func TestChangeKinds(t *testing.T) {
 	}
 }
 
+// pinning makes every load look for the pinned files names, as the pipeline
+// does.
+func (r *wrig) pinning(names ...string) {
+	r.pipe.set(func(context.Context, int) (*pipeline.Result, error) {
+		return &pipeline.Result{Looked: loader.Look(loader.Source{Path: r.w.Path()}, names)}, nil
+	})
+}
+
+// TestPinnedFileChangesLoad covers the pinned files that the last load looked
+// for: a change to one, one that goes and one that appears where the load
+// found none load the source once settled, although the walk of the source
+// passes them by; a file beside a one-file Bundle that no load looked for
+// does not.
+func TestPinnedFileChangesLoad(t *testing.T) {
+	remove := func(name string) func(r *wrig) {
+		return func(r *wrig) { _ = os.Remove(filepath.Join(r.path, filepath.FromSlash(name))) }
+	}
+	for _, tt := range []struct {
+		name    string
+		oneFile bool
+		pins    []string
+		change  func(r *wrig)
+		loads   bool
+	}{
+		{"content beside a one-file Bundle", true, []string{"pb/cart.pb"}, func(r *wrig) { r.file("pb/cart.pb", "other") }, true},
+		{"modification time beside a one-file Bundle", true, []string{"pb/cart.pb"}, func(r *wrig) { r.file("pb/cart.pb", "api") }, true},
+		{"a file that goes beside a one-file Bundle", true, []string{"pb/cart.pb"}, remove("pb/cart.pb"), true},
+		{"a file that appears beside a one-file Bundle", true, []string{"pb/cart.pb", "shop.graphql"}, func(r *wrig) { r.file("shop.graphql", "sdl") }, true},
+		{"a file below a directory that appears", true, []string{"graphql/shop.graphql"}, func(r *wrig) { r.file("graphql/shop.graphql", "sdl") }, true},
+		{"a file that no load looked for", true, []string{"pb/cart.pb"}, func(r *wrig) { r.file("pb/shop.pb", "api") }, false},
+		{"a dot-named file of a directory", false, []string{".cart.pb"}, func(r *wrig) { r.file(".cart.pb", "other") }, true},
+		{"a file below a dot-named directory", false, []string{".pb/cart.pb"}, func(r *wrig) { r.file(".pb/cart.pb", "other") }, true},
+		{"a dot-named file that appears", false, []string{".shop.pb"}, func(r *wrig) { r.file(".shop.pb", "api") }, true},
+		{"a walked file of a directory", false, []string{"pb/cart.pb"}, func(r *wrig) { r.file("pb/cart.pb", "other") }, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			for _, f := range []string{"pb/cart.pb", ".cart.pb", ".pb/cart.pb"} {
+				r.file(f, "api")
+			}
+			if tt.oneFile {
+				r.w = r.newWatcher(filepath.Join(r.path, "ruralz.yaml"))
+			}
+			r.pinning(tt.pins...)
+			r.run()
+			r.nextPoll()
+			r.load()
+			if tr := r.tick(); tr != TriggerNone {
+				t.Fatalf("a poll that saw no change loaded with trigger %v", tr)
+			}
+			tt.change(r)
+			if tr := r.tick(); tr != TriggerNone {
+				t.Fatalf("the poll that saw the change loaded with trigger %v before it settled", tr)
+			}
+			if got := r.tick() == TriggerSettled; got != tt.loads {
+				t.Fatalf("loaded = %v, want %v", got, tt.loads)
+			}
+		})
+	}
+}
+
+// TestPinnedFilesOfTheLastLoad: the watched pinned files are those of the
+// last load that has a result. A file that the source no longer pins is not
+// watched, and a load that failed without a result, which does not tell what
+// it looked for, leaves the files before it watched, so that the content that
+// failed it can be replaced.
+func TestPinnedFilesOfTheLastLoad(t *testing.T) {
+	r := newRig(t)
+	r.w = r.newWatcher(filepath.Join(r.path, "ruralz.yaml"))
+	r.file("cart.pb", "api")
+	r.file("shop.pb", "api")
+	changed := func(name, content string) Trigger {
+		t.Helper()
+		r.file(name, content)
+		r.tick()
+		return r.tick()
+	}
+	r.pinning("cart.pb")
+	r.run()
+	r.nextPoll()
+	r.load()
+	r.pinning("shop.pb")
+	if tr := changed("cart.pb", "api 2"); tr != TriggerSettled {
+		t.Fatalf("trigger %v after the pinned file changed", tr)
+	}
+	r.load()
+	if tr := changed("cart.pb", "api 3"); tr != TriggerNone {
+		t.Errorf("trigger %v after a file changed that the source no longer pins", tr)
+	}
+	r.pipe.set(func(context.Context, int) (*pipeline.Result, error) { panic("the content breaks the release") })
+	if tr := changed("shop.pb", "api 2"); tr != TriggerSettled {
+		t.Fatalf("trigger %v after the pinned file changed", tr)
+	}
+	if ld := r.load(); !errors.As(ld.Err, new(*PanicError)) {
+		t.Fatalf("Load = %+v, want a panic", ld)
+	}
+	r.pinning("shop.pb")
+	if tr := changed("shop.pb", "api 3"); tr != TriggerSettled {
+		t.Errorf("trigger %v after the content that failed the load was replaced", tr)
+	}
+	if ld := r.load(); ld.Err != nil {
+		t.Errorf("Load = %+v", ld)
+	}
+}
+
+// TestPinnedFileChangedDuringLoadIsDiscarded: a pinned file that changes
+// after a load read it makes the load stale, the first one, which nothing
+// watched the file before, included; the source loads again once the file
+// settles.
+func TestPinnedFileChangedDuringLoadIsDiscarded(t *testing.T) {
+	changing := func(r *wrig) {
+		r.w = r.newWatcher(filepath.Join(r.path, "ruralz.yaml"))
+		r.file("cart.pb", "api")
+		r.pipe.set(func(_ context.Context, run int) (*pipeline.Result, error) {
+			res := &pipeline.Result{Looked: loader.Look(loader.Source{Path: r.w.Path()}, []string{"cart.pb"})}
+			if run == 1 {
+				r.file("cart.pb", "api 2")
+			}
+			return res, nil
+		})
+	}
+	t.Run("Run", func(t *testing.T) {
+		r := newRig(t)
+		changing(r)
+		r.run()
+		if tr := r.nextPoll(); tr != TriggerBoot {
+			t.Fatalf("trigger %v, want boot", tr)
+		}
+		r.noLoad()
+		if tr := r.tick(); tr != TriggerSettled {
+			t.Fatalf("trigger %v once the file settled", tr)
+		}
+		r.load()
+	})
+	t.Run("Load", func(t *testing.T) {
+		r := newRig(t)
+		changing(r)
+		done := make(chan Load, 1)
+		go func() { done <- r.w.Load(t.Context()) }()
+		r.advance()
+		select {
+		case ld := <-done:
+			if ld.Err != nil {
+				t.Fatalf("Load = %+v", ld)
+			}
+		case <-time.After(bound):
+			t.Fatal("Load did not return")
+		}
+		if n := r.pipe.count(); n != 2 {
+			t.Errorf("pipeline ran %d times, want 2", n)
+		}
+	})
+}
+
 func TestReplacedRootLoadsAtOnce(t *testing.T) {
 	r := newRig(t)
 	r.run()

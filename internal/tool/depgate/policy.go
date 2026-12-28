@@ -106,6 +106,92 @@ func licenseOverrides() map[string]string {
 	}
 }
 
+// ownCrates are the crates of this repository that another of its Cargo
+// workspaces builds from their path: the engine of the TypeScript PDK builds
+// on the Rust PDK. They are Ruralz's own, not third-party ones.
+func ownCrates() []string {
+	return []string{"ruralz-pdk"}
+}
+
+// nativeBuilders are the crates that build scripts compile C and C++ with. A
+// crate with one of them among its build-dependencies ships code that its
+// license expression need not cover, so it needs a review in
+// nativeReviews.
+func nativeBuilders() []string {
+	return []string{"cc", "cmake"}
+}
+
+// nativeReview is what a review found in a crate that builds native code.
+type nativeReview struct {
+	// texts is the directory of licenses/ that holds the crate's own legal
+	// texts when its package carries none, or "".
+	texts string
+	// bundled is the software of others that ships with the crate.
+	bundled []bundledSoftware
+}
+
+// bundledSoftware is third-party software that ships in an artifact without
+// being a package of its dependency graph.
+type bundledSoftware struct {
+	name, version string
+	// license is the SPDX expression a review gave it, which G2 applies to.
+	license string
+	// source says where its source is available; "" when it is the source of
+	// the crate that brings it.
+	source string
+	// dir is the directory of that crate, as a slash path, that holds legal
+	// texts of it, or "".
+	dir string
+	// texts is the directory of licenses/ that holds the others, or "".
+	texts string
+}
+
+// nativeReviews are the reviews of the crates that build native code, by
+// "<crate>@<version>": a new version of a crate can bring other sources, so
+// it needs a review of its own.
+func nativeReviews() map[string]nativeReview {
+	return map[string]nativeReview{
+		// For wasm32-unknown-unknown the build script compiles quickjs/ and
+		// links vendor/wasi-libc/lib/libc.a, a file of wasi-sdk 24. Of
+		// wasi-libc the engine links musl's functions and the project's own.
+		// Its heap keeps the public domain dlmalloc out, and nothing of
+		// cloudlibc is reached without a WASI import.
+		"rquickjs-sys@0.15.0": {
+			texts: "rquickjs",
+			bundled: []bundledSoftware{
+				{
+					// quickjs/libunicode-table.h holds data of Unicode.
+					name: "QuickJS-ng", version: "0.18.0", license: "MIT AND Unicode-3.0",
+					dir: "quickjs", texts: "quickjs-ng",
+				},
+				{
+					name: "wasi-libc", version: "wasi-sdk-24", license: "(Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND MIT",
+					source: "https://github.com/WebAssembly/wasi-libc at commit b9ef79d7dbd47c6c5bafdae760823467c2f60b70", texts: "wasi-libc",
+				},
+			},
+		},
+	}
+}
+
+// rustLibraries are the reviews of what a Rust toolchain links into a module
+// that it builds, by the toolchain's version: the standard library, whose
+// core/src/unicode holds data of Unicode, and of the crates that library is
+// built with the one the module reaches, its allocator.
+func rustLibraries() map[string][]bundledSoftware {
+	return map[string][]bundledSoftware{
+		"1.100.1": {
+			{
+				name: "Rust standard library", version: "1.100.1", license: "(MIT OR Apache-2.0) AND Unicode-3.0",
+				source: "https://static.rust-lang.org/dist/rust-src-1.100.1.tar.xz", texts: "rust",
+			},
+			{
+				name: "dlmalloc", version: "0.2.14", license: "MIT OR Apache-2.0",
+				source: "https://static.crates.io/crates/dlmalloc/0.2.14/download", texts: "dlmalloc",
+			},
+		},
+	}
+}
+
 // cryptoDelegation lists golang.org/x/crypto packages that delegate to the
 // Go Cryptographic Module in FIPS mode. No research row names one yet, and
 // nothing links x/crypto in M0, so the list is empty.

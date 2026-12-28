@@ -186,6 +186,10 @@ func TestConcurrencyContractDocumented(t *testing.T) {
 	}{
 		{"Options", "Body", "Body must be safe for concurrent use: Resolve calls it from up to workers goroutines."},
 		{"Options", "Body", "Body takes no context: Resolve observes the end of its ctx only between work units, so a Body call in flight when ctx ends always runs to completion and Resolve waits for it before it returns."},
+		{"Options", "Refs", "When Refs is nil and such a field must be asked, Resolve fails with registry.ErrNoCELRefs."},
+		{"Options", "Refs", "Resolve calls it as it calls Body: from up to workers goroutines, inside work units, and waiting for a call in flight."},
+		{"Options", "Methods", "A nil Methods, like one that does not know the content of a pin, leaves the answer to the online stage"},
+		{"Options", "Methods", "Resolve calls it as it calls Refs."},
 		{"", "New", "Every call shares reg, which a registry.Registry allows: it is immutable and safe for concurrent use."},
 		{"", "Resolver", "it keeps nothing of one call for the next: the tree.FileTable of a load is an argument of each call, so one Resolver serves every load of a process."},
 		{"Resolver", "Resolve", "Those goroutines read b, call Options.Body and read files concurrently; b must not be modified until Resolve returns."},

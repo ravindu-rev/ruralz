@@ -205,7 +205,7 @@ func (l *Loader) run(ctx context.Context, c *candidate) bool {
 	c.deadline = l.clk.Now().Add(l.deadline - c.spent)
 	if c.delivery != nil && c.res == nil {
 		l.mark()
-		if !l.validate(ctx, c, pipeline.CanonicalRequest{Content: c.delivery.Content, Name: c.digest.String()}) {
+		if !l.validate(ctx, c, pipeline.CanonicalRequest{Content: c.delivery.Content, Name: c.digest.String(), Pinned: l.cfg.Pinned}) {
 			return false
 		}
 	}
@@ -277,8 +277,8 @@ func detailOf(ds diag.List) string {
 // not hold the active Revision with its signed objects as the candidate,
 // or as Last-Known-Good although Ruralz Control promoted it, or lkg.json
 // holds an older signature of the promotion of its Revision, or a file
-// that names the active Revision is damaged. A damaged active form is
-// never written.
+// that names the active Revision is damaged, or the artifact cache may lack
+// what that Revision pins. A damaged active form is never written.
 func (l *Loader) deliveryOwedLocked() bool {
 	return l.activeOwedLocked() || l.promotionOwedLocked()
 }
@@ -289,7 +289,7 @@ func (l *Loader) activeOwedLocked() bool {
 	if d.IsZero() || l.corrupt {
 		return false
 	}
-	if l.damaged || l.lkgCandidate != d || !l.record.Equal(l.candidateRecord) {
+	if l.damaged || l.lkgCandidate != d || !l.record.Equal(l.candidateRecord) || !l.pins.Empty() {
 		return true
 	}
 	return l.promotedLocked() && (l.lkgPointer != d || !l.record.WithPromotion(l.promotion).Equal(l.lkgRecord))
@@ -309,7 +309,8 @@ func (l *Loader) promotionOwedLocked() bool {
 // the active Revision with its signed objects as the candidate, and as
 // Last-Known-Good too once Ruralz Control promoted it, or only the newer
 // promotion of the Revision lkg.json names. The active form is hashed
-// first: one damaged in memory never reaches the disk.
+// first: one damaged in memory never reaches the disk. What it pins is in
+// the artifact cache before a file of lkg/ names it (keepPinned).
 func (l *Loader) writeDelivered(ctx context.Context, lock *nodedir.Lock) {
 	l.mu.Lock()
 	rev, rec, promotion, stopped := l.active, l.record, l.promotion, l.stopped
@@ -327,10 +328,15 @@ func (l *Loader) writeDelivered(ctx context.Context, lock *nodedir.Lock) {
 		l.mu.Unlock()
 		l.mismatched(ctx, rev.Digest, "the active Revision in memory")
 		return
-	case active && promoted:
-		err = l.cfg.LKG.WriteDelivered(lock, rev, rec.WithPromotion(promotion), true)
 	case active:
-		err = l.cfg.LKG.WriteDelivered(lock, rev, rec, false)
+		if err = l.keepPinned(ctx); err != nil {
+			break
+		}
+		held := rec
+		if promoted {
+			held = rec.WithPromotion(promotion)
+		}
+		err = l.cfg.LKG.WriteDelivered(lock, rev, held, promoted)
 	case resigned:
 		err = l.cfg.LKG.UpdatePromotion(lock, last, promotion)
 	default:

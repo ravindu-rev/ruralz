@@ -12,6 +12,9 @@
 // host holds: registry.example.com:5000/team/geo is served as
 // registry.example.com_5000/team/geo. An IPv6 literal is written as its
 // eight groups joined by hyphens after "ipv6__".
+//
+// The files that Revisions pin by digest come from no registry: the relay
+// serves them under the repository Pinned.
 package relayref
 
 import (
@@ -27,6 +30,12 @@ import (
 // ErrName reports a registry, or a relay repository, the mapping does not
 // cover.
 var ErrName = errors.New("relayref: not a registry and repository")
+
+// Pinned is the relay repository of the files that Revisions pin by digest
+// (docs/architecture/02-configuration-model.md "Content pinned by digest"),
+// each a blob of its digest: one component, which Repository writes for no
+// artifact.
+const Pinned = "pinned"
 
 // prefixIPv6 starts the component of an IPv6 registry: a double underscore
 // appears in no other component the mapping writes.

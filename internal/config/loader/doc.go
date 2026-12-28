@@ -74,6 +74,16 @@
 // positions count, so the configuration pipeline can place a CEL finding
 // at a character inside a scalar.
 //
+// # Pinned files
+//
+// A file that a resource pins by digest is content, not configuration: no
+// stage of the load reads it. Result.Pinned gives the pipeline's stage H the
+// files of the rendered Bundle, under the root of a directory or beside a
+// one-file Bundle, with the guards discovery has: no symbolic link, submodule
+// or special file inside a directory. They share what Result.SourceBytes
+// leaves of the source limit. PinnedFiles.Looked and Look tell a watcher
+// what the load looked for and whether it changed.
+//
 // # Limits and diagnostics
 //
 // Limits bound a load: source bytes, files, resources, nesting, YAML nodes
@@ -83,9 +93,9 @@
 // holds stay bounded whatever the number of files. Passing a limit is
 // RZ-CFG-001 and stops the load; the node past the budget is found in path
 // order of the files, the same for every worker count. The diagnostics are
-// the first Limits.MaxDiagnostics in diag.List.Sort order, the same for
-// every worker count, then one RZ-CFG-001 "too many diagnostics" when
-// there were more, as a diag.Collector of that cap holds them.
+// in diag.List.Sort order, cut to Limits.MaxDiagnostics (diag.List.Cut), the
+// same for every worker count; more errors than that stop the load, and no
+// number of warnings does.
 //
 // # Work
 //

@@ -9,7 +9,9 @@
 //   - Budget is limits.maxBufferedBytes, one per Node, carried across Hot
 //     Reloads, reserved in 32 KiB increments; 25% is a stream share that
 //     gates cannot take. The gauge records each change on
-//     the holder's request stripe.
+//     the holder's request stripe. A gate the budget cannot cover fails at
+//     once; an open stream whose next chunk it cannot cover waits for bytes
+//     (AwaitStream).
 //   - Account charges one holder's bytes (decoded values, rewritten bodies
 //     and what is needed to write them) to the budget.
 //   - ReadGate reads a whole body within its limit (a gate); Tee copies a
@@ -18,8 +20,14 @@
 //     its limit. Gates and tees grow their buffers as
 //     bytes arrive and reserve the increments covering each new capacity
 //     before allocating it.
+//   - Prefix is the beginning of a request body, read to choose the Route of
+//     the request, and gives the whole body again to the Route.
 //   - Request implements snapshot.RequestBody over the gate or the client
-//     stream.
+//     stream. A gate may hold one message of a call, whose readers hand it over
+//     whole (NewMessage, Framed).
+//   - Build has a conversion write what it makes of a body within a limit, and
+//     charges the room for it first; Made implements snapshot.RequestBody over such
+//     a body.
 //
 // Whoever builds something from a body reserves the memory first, at the size
 // that the allocator gives it, copies that live only while it is built

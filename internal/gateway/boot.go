@@ -14,7 +14,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
-	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -49,11 +48,8 @@ func (n *node) serve(ctx context.Context) int {
 	// The end of ctx counts as a stop signal.
 	stopCtx := context.AfterFunc(ctx, n.drainer.Signal)
 	defer stopCtx()
-	if n.p.signals {
-		stopSignals := drain.Notify(n.drainer)
-		defer stopSignals()
-		stopHUP := source.NotifySIGHUP(n.watcher)
-		defer stopHUP()
+	if n.p.signals != nil {
+		n.p.signals(n.drainer, n.watcher)
 	}
 	n.boot(ctx)
 	code := <-done

@@ -6,11 +6,14 @@ package property
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -150,11 +153,45 @@ func seeds(tb testing.TB) []seedBundle {
 func addBundleSeeds(f *testing.F, values ...uint64) {
 	f.Helper()
 	for i, s := range seeds(f) {
-		a := corpus.Archive{Comment: []byte(s.name + "\n"), Files: s.files}
+		a := archiveOf(s.name, s.files)
 		for _, v := range values {
-			f.Add(a.Format(), slices.Clone(s.envs), v+uint64(i)*7919)
+			f.Add(slices.Clone(a), slices.Clone(s.envs), v+uint64(i)*7919)
 		}
 	}
+}
+
+// encoded starts the name of an archived file whose data are base64: txtar holds
+// lines of text only, and a Bundle may pin any content.
+const encoded = "base64:"
+
+// archiveOf returns the files of a Bundle in the corpus's txtar form, which starts
+// with the comment name. A file that the form would change goes in as base64.
+func archiveOf(name string, files []corpus.File) []byte {
+	a := corpus.Archive{Comment: []byte(name + "\n")}
+	for _, f := range files {
+		alone := corpus.Archive{Files: []corpus.File{f}}
+		if back := corpus.ParseArchive(alone.Format()).Files; len(back) != 1 || !bytes.Equal(back[0].Data, f.Data) {
+			f = corpus.File{Name: encoded + f.Name, Data: []byte(base64.StdEncoding.EncodeToString(f.Data) + "\n")}
+		}
+		a.Files = append(a.Files, f)
+	}
+	return a.Format()
+}
+
+// filesOf returns the files of an archive that archiveOf wrote, or that the fuzzer
+// made of one.
+func filesOf(archive []byte) []corpus.File {
+	files := corpus.ParseArchive(archive).Files
+	for i, f := range files {
+		name, ok := strings.CutPrefix(f.Name, encoded)
+		if !ok {
+			continue
+		}
+		if data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(f.Data))); err == nil {
+			files[i] = corpus.File{Name: name, Data: data}
+		}
+	}
+	return files
 }
 
 // Paths of a Bundle in its in-memory file system.
@@ -174,12 +211,13 @@ type memBundle struct {
 	hasEnvs bool
 }
 
-// newMemBundle returns the Bundle of files, relative to the Bundle root,
-// with the environments file envs (none when empty). A name that is not a
-// clean relative slash path is left out, as no Bundle can hold it.
-func newMemBundle(files []corpus.File, envs []byte) memBundle {
+// newMemBundle returns the Bundle whose files, relative to the Bundle root, an
+// archive holds (archiveOf), with the environments file envs (none when empty). A
+// name that is not a clean relative slash path is left out, as no Bundle can hold
+// it.
+func newMemBundle(archive, envs []byte) memBundle {
 	m := memBundle{fs: bundleRoot()}
-	for i, f := range files {
+	for i, f := range filesOf(archive) {
 		if i >= maxFiles {
 			break
 		}
@@ -216,6 +254,52 @@ func (m memBundle) withFiles(files map[string][]byte) memBundle {
 		out.fs[envsFile] = m.fs[envsFile]
 	}
 	return out
+}
+
+// withDocuments returns m with the documents of src, which parseSource read of it,
+// in files instead. Every other file stays where it is, since a resource names the
+// content it pins by its path. The ignore files do not: one of the new Bundle names
+// what stays and would read as configuration, so that it hides nothing else.
+func (m memBundle) withDocuments(t testing.TB, src []sourceFile, files map[string][]byte) memBundle {
+	t.Helper()
+	read := map[string]bool{}
+	for _, sf := range src {
+		read[sf.path] = true
+	}
+	out, had := maps.Clone(files), m.files()
+	var ignored strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(had)) {
+		if read[name] || path.Base(name) == ignoreFile {
+			continue
+		}
+		if _, taken := files[name]; taken {
+			t.Skipf("the documents moved to %s, a file that the Bundle holds beside them", name)
+		}
+		out[name] = had[name]
+		if _, ok := profile.FormatOf(name); ok {
+			ignored.WriteString("/" + literalPattern(name) + "\n")
+		}
+	}
+	if ignored.Len() > 0 {
+		out[ignoreFile] = []byte(ignored.String())
+	}
+	return m.withFiles(out)
+}
+
+// ignoreFile is the name of the files that say what a Bundle's loader leaves out.
+const ignoreFile = ".ruralzignore"
+
+// literalPattern returns the pattern of an ignore file that matches the path name
+// and no other: what the syntax could give a meaning is escaped.
+func literalPattern(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if strings.ContainsRune(`\*?[]!# `, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // files returns the Bundle's files by path relative to the Bundle root.

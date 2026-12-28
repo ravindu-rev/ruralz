@@ -68,7 +68,7 @@ func Title(code string, status int) string {
 	case "RZ-RT-007":
 		return "Route timeout before any Upstream attempt"
 	case "RZ-RT-008":
-		return "CORS preflight rejected"
+		return "Cross-origin request rejected"
 	case "RZ-RT-009":
 		return "Request body failed validation"
 	case "RZ-RT-010":
@@ -77,6 +77,8 @@ func Title(code string, status int) string {
 		return "Policy could not decide"
 	case "RZ-RT-012":
 		return "Response Policy failed"
+	case "RZ-RT-013":
+		return "Streamed chunk too large"
 	case "RZ-RT-014":
 		return "Configuration snapshot retired"
 	case "RZ-RT-015":
@@ -105,6 +107,20 @@ func Title(code string, status int) string {
 		return "Range not satisfiable from cache"
 	case "RZ-RT-027":
 		return "Redirect location invalid"
+	case "RZ-RT-028":
+		return "Request body is not strict JSON"
+	case "RZ-RT-029":
+		return "Request does not fit the gRPC method"
+	case "RZ-RT-030":
+		return "WebSocket upgrade required"
+	case "RZ-RT-031":
+		return "GraphQL operation not received in time"
+	case "RZ-RT-032":
+		return "GraphQL operation too far into the request body"
+	case "RZ-RT-033":
+		return "GraphQL operation refused"
+	case "RZ-RT-034":
+		return "Event stream did not end in time"
 	}
 	if t := http.StatusText(status); t != "" {
 		return t

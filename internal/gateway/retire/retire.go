@@ -6,7 +6,9 @@
 // request pins with the lock-free protocol: load the pointer, increment the
 // request's stripe, re-load the pointer and, when it changed, undo and
 // retry. Publish swaps the pointer and retires the previous snapshot; at
-// most K = 2 snapshots stay retired, plus at most one closing or ending. A
+// most K = 2 snapshots stay retired, plus at most one closing or ending. The
+// long-lived streams and sessions of a snapshot that becomes closing are told
+// to go away at once (Config.OnClosing), as they would hold it until then. A
 // closing snapshot gets a 30 s grace period, after which it is ending: the
 // ending protocol walks its pinned requests with bounded goroutines, marks
 // each ended, moves its connection deadlines and cancels its root context,
@@ -69,7 +71,7 @@ const (
 	DefaultEndingBound = 6 * time.Second
 	// DefaultWriteSlack is how far ahead the ending protocol sets the write
 	// deadline of an uncommitted request, so the handler can still write
-	// its 503.
+	// its 503, and of a stream that still tells its client that it ended.
 	DefaultWriteSlack = 5 * time.Second
 	// DefaultPollInterval is the fallback pin poll while a retired snapshot
 	// is still pinned; Unpin wakes the retirer at once, so polling only
@@ -92,7 +94,8 @@ type Config struct {
 	// the ending protocol; nil selects clock.Real().
 	Clock clock.Clock
 	// Wall dates the write deadline the ending protocol gives an
-	// uncommitted request, a socket deadline the Go runtime enforces on
+	// uncommitted request or a stream with an end of its own, a socket
+	// deadline the Go runtime enforces on
 	// real time, so it must track wall time in every build: the wiring
 	// passes clock.Real(), also in the controllable-clock ruralzd build,
 	// whose Clock moves only on the harness's commands
@@ -119,8 +122,9 @@ type Config struct {
 	// Plugin; one that does gets its PluginTimeout on top. <= 0 selects
 	// DefaultEndingBound.
 	EndingBound time.Duration
-	// WriteSlack is the write deadline slack of an uncommitted ended
-	// request; <= 0 selects DefaultWriteSlack.
+	// WriteSlack is the write deadline slack of an ended request that is not
+	// committed, or is a stream with an end of its own; <= 0 selects
+	// DefaultWriteSlack.
 	WriteSlack time.Duration
 	// PollInterval is the fallback pin poll; <= 0 selects
 	// DefaultPollInterval.
@@ -138,11 +142,12 @@ type Config struct {
 	// Status raises and clears snapshot_ending_overdue; nil reports
 	// nothing.
 	Status emit.NodeStatus
-	// OnClosing ends the streams of a snapshot that becomes closing
-	// (WebSocket 1001, gRPC UNAVAILABLE, SSE retry hint). No stream kind is
-	// served yet, so the wiring leaves it nil; M3 sets the stream registry's
-	// hook.
-	// It runs on a goroutine the Holder owns.
+	// OnClosing ends the long-lived streams and sessions of a snapshot that
+	// becomes closing, in the words of their protocols: a WebSocket closes
+	// with 1001, a gRPC call ends with UNAVAILABLE and an event stream with a
+	// retry hint. The wiring passes stream.Registry.Retire with the
+	// snapshot's Streams. It runs once per snapshot, on a goroutine the
+	// Holder owns; nil on a Node without streams.
 	OnClosing func(*snapshot.Snapshot)
 }
 

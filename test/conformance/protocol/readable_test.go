@@ -35,8 +35,8 @@ func cardReaders() map[string]string {
 const unread = "none"
 
 // formsBundle renders a Bundle with a Route /<transport>/<reader>/ for each
-// origin transport and each reader of a bForms response: the cardReaders, and
-// unread.
+// origin transport that the Node under test reaches and each reader of a bForms
+// response: the cardReaders, and unread.
 func formsBundle(o *origin) []byte {
 	var b strings.Builder
 	b.WriteString(`apiVersion: ruralz/v1alpha1
@@ -81,9 +81,8 @@ spec:
 		"cached": "\n  policies: [{name: cache}, {name: mask}]", "upstream": "", unread: "",
 	}
 	for _, u := range upstreams() {
-		tls := ""
-		if u != upH1 {
-			tls = "\n  tls: {}"
+		if !u.served() {
+			continue
 		}
 		for name, extra := range map[string]string{"": "", "-masked": "\n  policies: [{name: mask}]"} {
 			fmt.Fprintf(&b, `---
@@ -98,7 +97,7 @@ spec:
     - address: "%[4]s"
   retries:
     attempts: 0%[5]s%[6]s
-`, u, name, originConnectTimeout, o.addr(u), tls, extra)
+`, u, name, originConnectTimeout, o.addr(u), u.spec(), extra)
 		}
 		for reader, extra := range policies {
 			to := u.String()
@@ -133,11 +132,7 @@ func TestReadableResponse(t *testing.T) {
 	t.Parallel()
 	top := newTopology(t)
 	o := startOrigin(t, top)
-	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: formsBundle(o)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS()}
+	g := startNode(t, top, o, formsBundle(o))
 	t.Logf("rule: %s", readableDoc)
 	forms := map[string][][2]string{
 		"no form":                        nil,
@@ -158,6 +153,7 @@ func TestReadableResponse(t *testing.T) {
 		for _, u := range upstreams() {
 			for reader, want := range readers {
 				t.Run(u.String()+"/"+reader, func(t *testing.T) {
+					u.need(t)
 					f(t, u, reader, want)
 				})
 			}

@@ -5,11 +5,70 @@ package gateway
 
 import (
 	"context"
+	"crypto/fips140"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/dialect/isolation"
+	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
+	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
+
+// exchangeDeps are what every request of the Node shares: its buffer
+// budget, the decoder of JSON bodies and its Region, which CEL reads as
+// region.
+func (n *node) exchangeDeps(dec exchange.Decoder) exchange.Deps {
+	return exchange.Deps{Budget: n.budget, Decoder: dec, Region: n.s.Region}
+}
+
+// compileDeps are what the snapshot compiler builds every Revision with:
+// the Node's parts and its Region, which it holds the allowedRegions of
+// each AIModel against.
+func (n *node) compileDeps(
+	celc expr.Compiler, engine *composition.Engine, replayer filter.Replayer, models compile.ModelDeps,
+) compile.Deps {
+	return compile.Deps{
+		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
+		PinnedImages: n.artifacts.Pinned(), Descriptors: checks.Descriptors, Budget: n.budget, Secrets: n.res, LookupEnv: n.p.lookupEnv,
+		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: n.rt.Meter(), Status: n.rt, Clock: n.clk,
+		Logger: n.rt.Logger(componentCompile), Replayer: replayer, Region: n.s.Region, FIPS: fips140.Enabled(),
+		Models: models,
+	}
+}
+
+// modelDeps are what the calls to LLM providers take of the Node: the token
+// registry of the auth.upstream-* Policies, which runs among the Components
+// of the Filters, the egress guard of the token endpoints and of the calls
+// of Policies, the MAC key, which also tags the IDs of the state that a
+// provider stores, and the buffer budget.
+func (n *node) modelDeps(guard *egress.Guard) (compile.ModelDeps, error) {
+	keeper, err := isolation.NewKeeper(n.s.MACKey.Bytes())
+	if err != nil {
+		return compile.ModelDeps{}, err
+	}
+	d := compile.ModelDeps{
+		Credentials: credential.Factory{Guard: guard, NodeID: func() string { return n.id().String() }, Clock: n.clk},
+		Keeper:      keeper, Budget: n.budget,
+	}
+	if n.p.roots != nil {
+		d.Credentials.TLS = tlsconf.Client(n.p.roots)
+	}
+	for _, c := range n.filters.Components() {
+		if r, ok := c.(*upstreamcred.Registry); ok {
+			d.Credentials.Registry = r
+		}
+	}
+	return d, nil
+}
 
 // budgetPart is the Node buffer budget as an activation switches it: right
 // after the swap the budget takes the Revision's limits.maxBufferedBytes

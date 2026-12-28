@@ -1,0 +1,30 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 27,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "updates"
+    },
+    "path": [
+      "spec",
+      "excludePolicies",
+      {
+        "name": "small-orders"
+      }
+    ],
+    "message": "Gateway Policy \"small-orders\" (authz.cel) needs onRequestBody, which a session with websocket Upstream \"updates\" never has: its messages are chunks",
+    "hint": "name \"small-orders\" in spec.excludePolicies",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 11,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  }
+]

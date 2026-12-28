@@ -78,15 +78,24 @@ func (m *Manager) putOut(oh *outHeader) {
 //     behind a trusted proxy) written by oh's clientaddr.Writer, or, for a
 //     Response Cache replay (Outbound.Replay), none at all; a client
 //     without a User-Agent gets none from net/http either;
+//   - none of the credentials an internal request carries for its Route's own
+//     Policies (Outbound.Withheld);
 //   - the Outbound's Via entry after the Via entries the client sent
 //     (docs/architecture/07-multi-protocol.md "HTTP intermediary
 //     behavior");
 //   - Accept-Encoding: identity in place of the client's, and none of its
 //     Accept-Charset, Range, If-Range and A-IM, when the Node reads the
-//     response (Outbound.Readable);
+//     response (Outbound.Readable), as it does that of a transcoded request;
 //   - the client body, opened for this attempt; GetBody only for a gated
 //     body, so net/http can resend it on a fresh connection; and the
 //     client's forwardable trailer fields after the body (withTrailer).
+//
+// The request of a call to a grpc Upstream is the one the wire carries, whatever
+// the client's was: a POST without a query, whose GetBody gives the message
+// behind its prefix, which is what a signer signs, and without trailer fields,
+// for which a call has no place. The method, the path, the query, the header and
+// the body of a transcoded request are those it was transcoded to
+// (Outbound.Transcoded).
 //
 // The request lives in rec, so building it allocates nothing beyond the
 // record.
@@ -94,8 +103,15 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 	u, x := ls.u, ls.o.X
 	n := st.net.Load()
 	h := oh.h
-	for k, vs := range x.Header() {
+	for k, vs := range ls.header {
 		h[k] = vs[:len(vs):len(vs)]
+	}
+	for k, n := range ls.o.Withheld {
+		if vs := h[k]; len(vs) > n {
+			h[k] = vs[n:]
+		} else {
+			delete(h, k)
+		}
 	}
 	httpfield.StripHopByHop(h, httpfield.TowardUpstream)
 	if ls.o.Replay {
@@ -115,7 +131,7 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 			h[headerVia] = oh.via[:1:1]
 		}
 	}
-	if ls.o.Readable {
+	if ls.o.Readable || ls.o.Transcoded != nil {
 		oh.coding[0] = "identity"
 		h[headerAcceptEncoding] = oh.coding[:1:1]
 		delete(h, headerAcceptCharset)
@@ -139,11 +155,17 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 		Body:          body,
 		ContentLength: cl,
 	}
-	gated := ls.o.Body != nil && ls.o.Body.Buffered() != nil
-	if gated {
+	gated := ls.body != nil && ls.body.Buffered() != nil
+	switch {
+	case u.grpc:
+		r.Method, target.RawQuery = http.MethodPost, ""
+		if gated {
+			r.GetBody = ls.framed
+		}
+	case gated:
 		r.GetBody = ls.getBody
 	}
-	if len(ls.o.Trailer) > 0 && ls.o.Body != nil && body != http.NoBody {
+	if len(ls.o.Trailer) > 0 && ls.body != nil && body != http.NoBody && !u.grpc {
 		withTrailer(&r, ls.o.Trailer, gated)
 	}
 	// WithContext inlines, so its copy lands in rec without a heap

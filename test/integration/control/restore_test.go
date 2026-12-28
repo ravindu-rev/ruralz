@@ -235,7 +235,8 @@ func (s staff) of(d *deployment) staff {
 
 // storeView is what the suite reads of GET /api/v1/control-store.
 type storeView struct {
-	Hold *struct {
+	Replicas []binaryReport `json:"replicas"`
+	Hold     *struct {
 		Reason   string     `json:"reason"`
 		Clusters []adoption `json:"clusters"`
 	} `json:"hold"`
@@ -245,6 +246,11 @@ type storeView struct {
 	Retired []struct {
 		StoreEpoch time.Time `json:"storeEpoch"`
 	} `json:"retired"`
+}
+
+// binaryReport is the release that a replica reports to run.
+type binaryReport struct {
+	BinaryVersion string `json:"binaryVersion"`
 }
 
 // adoption is what the restore hold shows of a Cluster.

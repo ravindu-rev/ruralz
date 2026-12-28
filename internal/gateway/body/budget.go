@@ -4,6 +4,7 @@
 package body
 
 import (
+	"container/list"
 	"sync"
 	"sync/atomic"
 
@@ -19,7 +20,8 @@ const (
 	// share: gates, tees, decoded values and rewritten bodies.
 	Gate Kind = iota
 	// Stream draws from the stream share first, then from free general
-	// budget: a subscribed stream's 32 KiB before commit (M3 users).
+	// budget: a subscribed stream's 32 KiB before commit and the bytes its
+	// larger chunks take.
 	Stream
 )
 
@@ -33,8 +35,10 @@ const counterMask = 1<<32 - 1
 // down to increments), streams may hold everything free, and the reserved
 // total never exceeds the effective total. The gauge
 // ruralz_node_buffered_bytes follows every change. Budget is safe for
-// concurrent use and lock-free on the request path, but for a copy that a nearly
-// spent budget has no room for (Beside).
+// concurrent use and lock-free on the request path, but for an open stream
+// that waits for bytes (AwaitStream), for the text that a span keeps of a
+// sampled call to a model (ReserveCapture) and for a copy that a nearly spent
+// budget has no room for (Beside).
 type Budget struct {
 	// used packs the gate increments (high half) and stream increments
 	// (low half); one compare-and-swap changes it.
@@ -48,6 +52,14 @@ type Budget struct {
 	external int64
 
 	gauge emit.Gauge
+
+	// waiting counts waiters, the queue of streams waiting for bytes, first
+	// come first served, which waitMu guards.
+	waiting atomic.Int64
+	waitMu  sync.Mutex
+	waiters list.List
+
+	capture capture
 
 	// turn is held by the copy that runs without a reservation (Beside).
 	turn sync.Mutex
@@ -78,6 +90,7 @@ func (b *Budget) SetTotal(total int64) {
 	defer b.mu.Unlock()
 	b.total = max(0, total)
 	b.storeLimits()
+	b.wake()
 }
 
 // SetExternal lowers the effective total by n bytes, the buffered bytes the
@@ -89,12 +102,18 @@ func (b *Budget) SetExternal(n int64) {
 	defer b.mu.Unlock()
 	b.external = max(0, n)
 	b.storeLimits()
+	b.wake()
 }
 
 func (b *Budget) storeLimits() {
 	eff := min(max(0, b.total-b.external)/Increment, counterMask)
-	share := min(b.total/4/Increment, counterMask)
-	b.lim.Store(pack(eff, share))
+	b.lim.Store(pack(eff, StreamShareOf(b.total)/Increment))
+}
+
+// StreamShareOf returns the stream share, in bytes, of a budget of total
+// bytes: a quarter of it, rounded down to increments.
+func StreamShareOf(total int64) int64 {
+	return min(max(0, total)/4/Increment, counterMask) * Increment
 }
 
 // pack joins two counts clamped to [0, counterMask] into one word.
@@ -199,6 +218,7 @@ func (b *Budget) release(kind Kind, k int64, s emit.Stripe) {
 		b.used.Add(^(uint64(k)<<32 - 1))
 	}
 	b.record(-k, s)
+	b.wake()
 }
 
 // record adds k increments to the gauge on the caller's stripe, so the
@@ -268,8 +288,8 @@ func (b *Budget) enlarge(a *[]byte, held *int64, more int64, s emit.Stripe) {
 }
 
 // ReserveStream reserves n bytes for a subscribed stream (rounded up to
-// increments) from the stream share, then from free general budget (M3
-// users); ErrBudget when neither covers it. The gauge records the change
+// increments) from the stream share, then from free general budget;
+// ErrBudget at once when neither covers it. The gauge records the change
 // on the stream's stripe s. The caller returns the same n with
 // ReleaseStream.
 func (b *Budget) ReserveStream(n int64, s emit.Stripe) error {
@@ -279,8 +299,8 @@ func (b *Budget) ReserveStream(n int64, s emit.Stripe) error {
 	return nil
 }
 
-// ReleaseStream returns a reservation of n bytes made by ReserveStream,
-// recorded on stripe s.
+// ReleaseStream returns n bytes of what ReserveStream or AwaitStream
+// reserved, recorded on stripe s.
 func (b *Budget) ReleaseStream(n int64, s emit.Stripe) { b.release(Stream, increments(n), s) }
 
 // Account charges one holder's bytes to a Budget in increments: the

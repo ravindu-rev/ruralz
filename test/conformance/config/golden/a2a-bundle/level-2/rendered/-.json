@@ -1,0 +1,171 @@
+[
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Gateway",
+    "metadata": {
+      "name": "agents"
+    },
+    "spec": {
+      "listeners": [
+        {
+          "name": "https",
+          "protocol": "https",
+          "port": 8443,
+          "hostnames": [
+            "*.agents.shop.example"
+          ],
+          "tls": {
+            "certificates": [
+              {
+                "name": "agents-shop",
+                "certificate": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.crt"
+                  }
+                },
+                "privateKey": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.key"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "admin": {
+        "port": 9901
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "returns-agent"
+    },
+    "spec": {
+      "protocol": "http",
+      "endpoints": [
+        {
+          "address": "returns-agent.shop.svc:8080"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "agent-rate"
+    },
+    "spec": {
+      "type": "ratelimit",
+      "config": {
+        "key": "auth.claims.sub",
+        "limits": [
+          {
+            "requests": 60,
+            "window": "1m"
+          }
+        ],
+        "localOnly": true
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "agent-scope"
+    },
+    "spec": {
+      "type": "authz.cel",
+      "config": {
+        "rule": "auth.claims.scope.split(\" \").exists(s, s == \"returns:write\")"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "agent-token"
+    },
+    "spec": {
+      "type": "auth.jwt",
+      "config": {
+        "issuers": [
+          {
+            "issuer": "https://auth.shop.example",
+            "jwksUrl": "https://auth.shop.example/.well-known/jwks.json",
+            "audiences": [
+              "https://returns.agents.shop.example/a2a"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "returns-agent"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "returns.agents.shop.example"
+        ],
+        "path": {
+          "prefix": "/a2a"
+        }
+      },
+      "policies": [
+        {
+          "name": "agent-token"
+        },
+        {
+          "name": "agent-scope"
+        },
+        {
+          "name": "agent-rate"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "returns-agent"
+        }
+      ],
+      "timeout": "15m"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "returns-agent-card"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "returns.agents.shop.example"
+        ],
+        "path": {
+          "exact": "/.well-known/agent-card.json"
+        },
+        "methods": [
+          "GET"
+        ]
+      },
+      "upstreams": [
+        {
+          "name": "returns-agent"
+        }
+      ]
+    }
+  }
+]

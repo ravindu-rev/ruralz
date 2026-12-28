@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"time"
 
@@ -28,12 +27,18 @@ import (
 // ends it at once.
 func (b *build) compile(ctx context.Context) (diag.List, error) {
 	b.prepare()
+	if err := b.responseGates(ctx); err != nil {
+		return nil, err
+	}
 	plan, err := b.c.d.Meter.Admit(b.shape())
 	if err != nil {
 		return nil, fmt.Errorf("compile: admit the metric label sets: %w", err)
 	}
 	b.plan = plan
 	if err := b.compileGateway(); err != nil {
+		return nil, err
+	}
+	if err := b.compileModels(); err != nil {
 		return nil, err
 	}
 	cfgs, ok, err := b.upstreamConfigs()
@@ -57,6 +62,9 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 				return nil, err
 			}
 		}
+		if err := b.bindModels(); err != nil {
+			return nil, err
+		}
 	}
 	b.legChains = map[string]*snapshot.LegChain{}
 	whens, err := b.compileRoutes(ctx)
@@ -76,6 +84,7 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 		return ds, nil
 	}
 	b.invalidators()
+	b.internalRequests()
 	b.listeners = b.compileListeners()
 	b.warnings = b.warningsOf()
 	b.upstreamConns = b.connectionsOf()
@@ -88,10 +97,11 @@ func sameFinding(a, b diag.Diagnostic) bool { return bytes.Equal(a.AppendText(ni
 // upstreamConfigs returns the configuration of every reached Upstream,
 // with its compiled hashKey, retryOn and failureWhen and its metric
 // handles, checked as the Upstream layer would compile it
-// (upstream.Check). ok is false when it recorded a refusal, which leaves
-// the Upstream set uncompiled.
+// (upstream.Check): for an ai Upstream that of each candidate of its models
+// (candidateConfigs). ok is false when it recorded a refusal, here or before
+// (compileModels), which leaves the Upstream set uncompiled.
 func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
-	ok = true
+	ok = len(b.findings) == 0
 	for _, name := range b.upstreams {
 		res, _ := b.b.Get(hub.ID{Kind: v1alpha1.KindUpstream, Name: name})
 		u, isUp := hub.Object[v1alpha1.Upstream](res)
@@ -126,29 +136,41 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 			ok = false
 			continue
 		}
-		if cerr := upstream.Check(&cfg, b.secrets); cerr != nil {
-			ok = false
-			if rerr := b.refuse(refusal{res: res, path: specPath(), err: cerr}); rerr != nil {
-				return nil, false, rerr
-			}
-			continue
+		of := []upstream.Config{cfg}
+		if u.Spec.Protocol == v1alpha1.UpstreamProtocolAI {
+			of = b.candidateConfigs(cfg)
 		}
-		cfgs = append(cfgs, cfg)
+		for i := range of {
+			if cerr := upstream.Check(&of[i], b.secrets); cerr != nil {
+				ok = false
+				if rerr := b.refuse(refusal{res: res, path: specPath(), err: cerr}); rerr != nil {
+					return nil, false, rerr
+				}
+				continue
+			}
+			cfgs = append(cfgs, of[i])
+		}
 	}
 	return cfgs, ok, nil
 }
 
-// result assembles the compiled snapshot. Its Resources hold the Upstream
-// set and every Filter that holds resources, those the previous snapshot
-// shares included, so each stays open while a snapshot holding it lives;
-// the retirer closes each instance once (internal/gateway/retire).
+// result assembles the compiled snapshot. Its Resources hold what the calls to
+// AIProviders do, the Upstream set and every Filter that holds resources,
+// those the previous snapshot shares included, so each stays open while a
+// snapshot holding it lives; the retirer closes each instance once, from the
+// last to the first (internal/gateway/retire).
 func (b *build) result() *Compiled {
 	hs := b.opened.handles
-	res := []io.Closer{b.set}
+	res := slices.Clone(b.opened.models)
+	res = append(res, b.set)
+	if len(b.sharers) > 0 {
+		// The shared connections are of the Upstream set, and end before it.
+		res = append(res, b.sharers)
+	}
 	res = append(res, b.closers()...)
 	s := &snapshot.Snapshot{
 		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners,
-		Routers: b.routers, Routes: b.routes, Consumers: b.consumers, Programs: b.builder.Build(),
+		Routers: b.routers, Routes: b.routes, Documents: b.matchDocuments(), Consumers: b.consumers, Programs: b.builder.Build(),
 		Metrics: b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set,
 		StateStore: hs.Main, CacheStore: hs.Cache, Resources: res,
 		EngineMemoryBytes: b.engineUsage.MemoryBytes, EngineEntities: b.engineUsage.Entities,
@@ -158,7 +180,7 @@ func (b *build) result() *Compiled {
 	return &Compiled{
 		Snapshot: s, Secrets: b.secrets, Upstreams: b.set, Warnings: b.warnings,
 		UpstreamConnections: b.upstreamConns, resolver: b.c.d.Secrets, opened: b.opened,
-		artifacts: append(slices.Clone(b.artifacts), pluginImages(b.v.Bundle)...), retainer: retainer,
+		artifacts: slices.Concat(b.artifacts, pluginImages(b.b), pinnedNames(b.b)), retainer: retainer,
 	}
 }
 

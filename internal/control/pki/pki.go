@@ -10,7 +10,7 @@
 // certificate kept in the Control Store, committed with its audit entry in
 // one entry. The leader issues every replica's 8092 peer certificate,
 // naming urn:ruralz:replica:<server ID> and its advertised host, and its
-// 8091 and 8090 server certificates, each valid LeafLifetime, for a key
+// 8091, 8090 and 8093 server certificates, each valid LeafLifetime, for a key
 // that never leaves the replica; and every Node's client certificate,
 // naming urn:ruralz:node:<Cluster>:<node.id>, valid NodeLifetime, for a key
 // that never leaves the Node.
@@ -347,8 +347,8 @@ func (a *Authority) IssuePeer(csrDER []byte, serverID, advertise string) ([]byte
 	return a.issue(KindPeer, csrDER, host, []*url.URL{PeerURI(serverID)}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 }
 
-// IssueServer issues a replica's 8091 or 8090 server certificate for its
-// CSR, naming host.
+// IssueServer issues a replica's 8091, 8090 or 8093 server certificate for
+// its CSR, naming host.
 func (a *Authority) IssueServer(csrDER []byte, host string) ([]byte, error) {
 	if err := CheckHost(host); err != nil {
 		return nil, fmt.Errorf("pki: %w", err)

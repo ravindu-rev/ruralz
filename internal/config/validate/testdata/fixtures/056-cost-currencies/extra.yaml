@@ -1,0 +1,57 @@
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: in-euros}
+spec:
+  dialect: mistral
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_EUROS}}}
+  pricing:
+    currency: EUR
+    version: "1"
+    models:
+      - {model: large, inputPerMillionTokens: "2.00", outputPerMillionTokens: "6.00"}
+      - {model: input-only, inputPerMillionTokens: "2.00"}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: in-dollars}
+spec:
+  dialect: anthropic
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_DOLLARS}}}
+  pricing:
+    currency: USD
+    version: "1"
+    models:
+      - {model: sonnet, inputPerMillionTokens: "3.00", outputPerMillionTokens: "15.00"}
+      - {model: haiku, inputPerMillionTokens: "1.00", outputPerMillionTokens: "5.00"}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: two-currencies}
+spec:
+  strategy: cost
+  candidates:
+    - {name: unpriced, provider: in-euros, model: unknown}
+    - {name: first, provider: in-dollars, model: sonnet}
+    - {name: second, provider: in-dollars, model: haiku}
+    - {name: third, provider: in-euros, model: large}
+    - {name: fourth, provider: in-euros, model: large}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: one-currency}
+spec:
+  strategy: cost
+  candidates:
+    - {name: first, provider: in-dollars, model: sonnet}
+    - {name: second, provider: in-dollars, model: haiku}
+    - {name: unpriced, provider: in-euros, model: unknown}
+    - {name: half-priced, provider: in-euros, model: input-only}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: another-strategy}
+spec:
+  strategy: fallback
+  candidates:
+    - {name: first, provider: in-dollars, model: sonnet}
+    - {name: second, provider: in-euros, model: large}

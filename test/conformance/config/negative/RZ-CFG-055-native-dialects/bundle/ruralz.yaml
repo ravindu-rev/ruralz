@@ -1,0 +1,62 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai-prod
+spec:
+  dialect: openai
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: anthropic-prod
+spec:
+  dialect: anthropic
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: anthropic-prod
+      model: claude-sonnet-4-5
+    - name: backup
+      provider: openai-prod
+      model: gpt-4.1-mini
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    surface: native
+    models:
+      - name: chat
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: chat
+spec:
+  match:
+    path: {prefix: /}
+  upstreams:
+    - name: llm

@@ -1,0 +1,38 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: not-listed, route: get-or-put, method: DELETE, description: A tool., inputSchema: {type: object}}
+      - {name: other-letter-case, route: get-or-put, method: get, description: A tool., inputSchema: {type: object}}
+      - {name: of-several, route: get-or-put, description: A tool., inputSchema: {type: object}}
+      - {name: of-none, route: any-method, description: A tool., inputSchema: {type: object}}
+      - {name: authored-empty, route: any-method, method: "", description: A tool., inputSchema: {type: object}}
+      - {name: no-method, route: any-method, method: "GET /", description: A tool., inputSchema: {type: object}}
+      - {name: the-only-one, route: only-get, description: A tool., inputSchema: {type: object}}
+      - {name: listed, route: get-or-put, method: PUT, description: A tool., inputSchema: {type: object}}
+      - {name: any, route: any-method, method: PATCH, description: A tool., inputSchema: {type: object}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: any-method}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /any}}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: get-or-put}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /several}, methods: [GET, PUT]}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: only-get}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /one}, methods: [GET]}
+  upstreams: [{name: orders}]

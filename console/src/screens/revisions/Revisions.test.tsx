@@ -108,7 +108,7 @@ describe("the Revisions", () => {
 describe("a Revision", () => {
   const artifact = `ghcr.io/acme/geo-block@sha256:${"1".repeat(64)}`;
   const resource = (kind: string, name: string) => ({
-    resource: { apiVersion: "ruralz/v1alpha1", kind, metadata: { name }, spec: { a: 1 } },
+    resource: { kind, metadata: { name }, spec: { a: 1 } },
     conditions: [],
   });
 
@@ -183,7 +183,7 @@ describe("a Revision", () => {
     const { user, server } = opened();
     const table = within(await tableOf("Resources by kind and name"));
     await user.click(table.getByRole("button", { name: "Details of Route orders" }));
-    table.getByText(/"apiVersion": "ruralz\/v1alpha1"/);
+    table.getByText(/"kind": "Route"/);
     await user.selectOptions(screen.getByLabelText("Kind"), "Plugin");
     await screen.findByText("It holds no Plugin.");
     expect(window.location.search).toBe("?environment=prod&kind=Plugin");

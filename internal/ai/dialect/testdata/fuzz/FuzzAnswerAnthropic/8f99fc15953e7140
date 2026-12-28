@@ -1,0 +1,4 @@
+go test fuzz v1
+byte('\x04')
+uint16(496)
+[]byte("{\"type\": \"message\",\"content\": [{\"input\":{\"\":[]}}],\"stop_reason\":\"0\"} ")

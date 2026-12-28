@@ -3,7 +3,8 @@ Copyright 2026 Revington
 SPDX-License-Identifier: Apache-2.0
 
 The Services of ruralz-control: the REST API and Ruralz Console on 8090,
-the Control Stream on 8091 and the replicas' own addresses on 8092.
+the Control Stream on 8091, the replicas' own addresses on 8092 and the
+conversion webhook on 8093.
 */ -}}
 {{- if .Values.control.enabled }}
 {{- $name := printf "%s-control" .Release.Name }}
@@ -63,4 +64,25 @@ spec:
     - name: peer
       port: 8092
       targetPort: peer
+{{- if include "ruralz.conversionWebhook" . }}
+---
+# The conversion webhook, which the API server alone calls. The leader names
+# this Service in the CustomResourceDefinitions of ruralz.io, and the replicas'
+# certificates name it, so neither its name nor its port changes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ruralz.selector" $labels | nindent 4 }}
+  ports:
+    - name: webhook
+      port: 8093
+      targetPort: webhook
+{{- end }}
 {{- end }}

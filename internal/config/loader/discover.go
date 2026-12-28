@@ -101,6 +101,13 @@ func (w *walker) problem(owner string, d diag.Diagnostic) {
 	w.findings = append(w.findings, finding{overlay: owner, d: d, lost: true})
 }
 
+// Hints for the entries a Git tree holds without file content.
+const (
+	linkHint      = "Ruralz Control reads the Bundle from Git, where a link has no file content; commit the file itself"
+	submoduleHint = "Ruralz Control reads the Bundle from one Git tree, where a submodule has no files"
+	lfsHint       = "fetch the content with git lfs pull, or commit the file without LFS"
+)
+
 // entryDiagnostic is the RZ-CFG-001 of an entry a Bundle cannot hold: a
 // symbolic link, or an entry that is neither a regular file nor a
 // directory.
@@ -108,7 +115,7 @@ func entryDiagnostic(rel string, t fs.FileMode) diag.Diagnostic {
 	d := diag.Diagnostic{Code: CodeLimit, Severity: diag.SeverityError, Location: diag.Location{File: rel}}
 	if t&fs.ModeSymlink != 0 {
 		d.Message = "symbolic link: a Bundle holds only regular files and directories"
-		d.Hint = "Ruralz Control reads the Bundle from Git, where a link has no file content; commit the file itself"
+		d.Hint = linkHint
 		return d
 	}
 	d.Message = "not a regular file or directory: a Bundle holds only regular files and directories"
@@ -131,7 +138,7 @@ func submoduleDiagnostic(rel string) diag.Diagnostic {
 	return diag.Diagnostic{
 		Code: CodeLimit, Severity: diag.SeverityError, Location: diag.Location{File: rel},
 		Message: "Git submodule (the directory holds .git): a Bundle holds only regular files and directories",
-		Hint:    "Ruralz Control reads the Bundle from one Git tree, where a submodule has no files",
+		Hint:    submoduleHint,
 	}
 }
 

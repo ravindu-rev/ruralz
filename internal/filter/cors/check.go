@@ -35,7 +35,7 @@ func findings(cfg *v1alpha1.CORSConfig) []finding {
 		return diag.Path{diag.Field(field), diag.Item(v)}
 	}
 	for _, o := range cfg.AllowOrigins {
-		if o != wildcard && !serializedOrigin(o) {
+		if o != wildcard && !SerializedOrigin(o) {
 			out = append(out, finding{item("allowOrigins", o), `neither "*" nor a serialized origin such as https://shop.example`})
 		}
 	}
@@ -101,13 +101,13 @@ func Check(r *hub.Resource, loc func(diag.Path) diag.Location, add func(diag.Dia
 	}
 }
 
-// serializedOrigin reports whether s is a serialized origin as browsers
+// SerializedOrigin reports whether s is a serialized origin as browsers
 // send it in Origin (the HTML Standard's serialization of an origin):
 // "null", or scheme "://" host [":" port] with a lower-case scheme, a
 // lower-case ASCII host (validHost, or a bracketed IPv6 address in its
 // canonical compressed form), and a decimal port without leading zeros
 // that is not the scheme's default; nothing may follow.
-func serializedOrigin(s string) bool {
+func SerializedOrigin(s string) bool {
 	if s == "null" {
 		return true
 	}

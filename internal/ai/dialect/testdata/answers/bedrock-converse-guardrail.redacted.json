@@ -1,0 +1,1 @@
+{"metrics":{"latencyMs":300},"output":{"message":{"content":[{"text":"Sorry, the shop cannot help with that."}],"role":"assistant"}},"stopReason":"guardrail_intervened","usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}

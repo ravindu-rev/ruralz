@@ -1,0 +1,3 @@
+PHASE             LEG     POLICY              FROM     REASON
+onRequestHeaders  client  agent-key           Gateway  slot auth, inherited
+onRequestBody     client  mcp-tool-allowlist  Route    own slot

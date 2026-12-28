@@ -331,7 +331,7 @@ func (w *world) join(cluster string, n int) []*simNode {
 		ops = append(ops, op)
 		node := &simNode{
 			w: w, env: env, rps: 10, on: map[controlstore.Digest]fault{},
-			status: fleet.NodeStatus{NodeID: id, Cluster: cluster, BinaryVersion: "0.2.0", SchemaLevels: levels(1), Ready: true, Delivery: fleet.DeliverySettled},
+			status: fleet.NodeStatus{NodeID: id, Cluster: cluster, BinaryVersion: controlstoretest.StoreVersion().String() + ".0", SchemaLevels: levels(1), Ready: true, Delivery: fleet.DeliverySettled},
 		}
 		out = append(out, node)
 	}

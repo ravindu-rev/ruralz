@@ -29,7 +29,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // The Bundle of the tests: a Route to an Upstream whose address differs per
@@ -57,6 +59,16 @@ func shop(files map[string]string) map[string]string {
 	maps.Copy(out, files)
 	maps.DeleteFunc(out, func(_, data string) bool { return data == "" })
 	return out
+}
+
+// olderShop is shop with the files that it has by itself in ruralz/v1alpha1.
+func olderShop(files map[string]string) map[string]string {
+	own := shop(nil)
+	for name, docs := range own {
+		own[name] = versions.In(v1alpha1.APIVersion, docs)
+	}
+	maps.Copy(own, files)
+	return shop(own)
 }
 
 // tree returns files as a file system.
@@ -246,7 +258,7 @@ func TestBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Source.Ref != "c1" || got.Environment != "prod" || !got.At.Equal(testTime()) || got.Inputs != inputs || got.Levels[v1alpha1.APIVersion] != 1 || got.Code != "" || got.Retry {
+	if got.Source.Ref != "c1" || got.Environment != "prod" || !got.At.Equal(testTime()) || got.Inputs != inputs || int(got.Levels[v1alpha1.APIVersion]) != r.p.Levels()[v1alpha1.APIVersion] || got.Code != "" || got.Retry {
 		t.Errorf("the build is %+v", got)
 	}
 	var rec controlstore.RevisionRecord
@@ -569,30 +581,138 @@ func (r *rig) meta(t *testing.T, d controlstore.Digest) fleet.RevisionMeta {
 
 // TestBuildLevels renders at the schema levels of the Control Store's
 // version, so a replica of the next release refuses a field the others do
-// not know until the upgrade is finalized.
+// not know until the upgrade is finalized. Both versions serve
+// ruralz/v1alpha1 alone.
 func TestBuildLevels(t *testing.T) {
 	r := newRig(t, func(r *rig, o *Options) {
 		o.Store = controlstoretest.NewAt(r.clk, controlstore.Version{Major: 0, Minor: 1})
 	})
 	build := func(id string, files map[string]string) fleet.Build {
 		t.Helper()
-		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, shop(files)), Source: commit(id)})
+		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, olderShop(files)), Source: commit(id)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return b
 	}
+	sign := map[string]string{"sign.yaml": versions.In(v1alpha1.APIVersion, signDoc)}
 	if b := build("c1", nil); !b.Succeeded() || b.Levels[v1alpha1.APIVersion] != 0 {
 		t.Errorf("a Bundle of level 0 = %+v", b)
 	}
-	if b := build("c2", map[string]string{"sign.yaml": signDoc}); b.Code != "RZ-CFG-024" || b.Retry {
+	if b := build("c2", sign); b.Code != "RZ-CFG-024" || b.Retry {
 		t.Errorf("a field of level 1 before the upgrade is finalized = %+v, want RZ-CFG-024", b)
 	}
 	if err := r.store.Advance(); err != nil {
 		t.Fatal(err)
 	}
-	if b := build("c2", map[string]string{"sign.yaml": signDoc}); !b.Succeeded() || b.Levels[v1alpha1.APIVersion] != 1 {
+	if b := build("c2", sign); !b.Succeeded() || b.Levels[v1alpha1.APIVersion] != 1 {
 		t.Errorf("the same commit after the upgrade is finalized = %+v", b)
+	}
+}
+
+// beta returns docs in ruralz/v1beta1.
+func beta(docs string) string { return versions.In(v1beta1.APIVersion, docs) }
+
+// newVersionRig returns a rig whose binary first serves ruralz/v1beta1, in
+// release 0.4 of a table of its own, over a Control Store of the release
+// before it. Its row is all that a release adds to serve another apiVersion.
+func newVersionRig(t *testing.T) *rig {
+	t.Helper()
+	return newRig(t, func(r *rig, o *Options) {
+		o.Store = controlstoretest.NewAt(r.clk, controlstore.Version{Major: 0, Minor: 3})
+		o.Converters = versions.All()
+		o.Releases = []Release{
+			{Version: controlstore.Version{Major: 0, Minor: 3}, Levels: map[string]int{v1alpha1.APIVersion: 2}},
+			{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}},
+		}
+	})
+}
+
+// TestConverters: a source converts what it reads between the apiVersions
+// that a render reads, which another one joins once the upgrade to the
+// release that serves it is finalized.
+func TestConverters(t *testing.T) {
+	r := newVersionRig(t)
+	serves := func(want ...string) {
+		t.Helper()
+		if c, err := r.Converters(); err != nil || !slices.Equal(c.Served(), want) {
+			t.Errorf("Converters = %v, %v, want those of %v", c.Served(), err, want)
+		}
+	}
+	serves(v1alpha1.APIVersion)
+	if err := r.store.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	serves(v1alpha1.APIVersion, v1beta1.APIVersion)
+}
+
+// TestBuildNewVersion builds from no source in an apiVersion that the
+// Control Store's version does not serve, whether a base file, an overlay or
+// control/ holds it: a replica of the release before could not read it once
+// it led. The same commit builds once the upgrade is finalized, to the
+// Revision of the same Bundle in the older version.
+func TestBuildNewVersion(t *testing.T) {
+	r := newVersionRig(t)
+	const why = `apiVersion \"ruralz/v1beta1\" is not served at the schema levels in force`
+	sources := map[string]map[string]string{
+		"a base file": olderShop(map[string]string{"upstreams.yaml": beta(upstreamDoc)}),
+		"an overlay":  olderShop(map[string]string{"overlays/production/more.yaml": beta(strings.ReplaceAll(upstreamDoc, "orders", "more"))}),
+	}
+	for name, files := range sources {
+		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, files), Source: commit(name)})
+		if err != nil || b.Code != "RZ-CFG-007" || b.Retry || !strings.Contains(string(b.Diagnostics), why) {
+			t.Errorf("%s in ruralz/v1beta1 before the upgrade is finalized = %+v, %v, want RZ-CFG-007", name, b, err)
+		}
+		if stands, err := r.Stands(prod(), b, commit(name)); err != nil || !stands {
+			t.Errorf("the refused build of %s does not stand while the upgrade is under way: %v", name, err)
+		}
+	}
+	control := loader.Source{Path: "control", FS: tree(t, map[string]string{
+		"control/environments.yaml": beta("apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: qa}\nspec: {overlay: production}\n"),
+	})}
+	if d, err := r.Definitions(t.Context(), control); err != nil || d.Diagnostics().FirstErrorCode() != "RZ-CFG-007" || len(d.All()) != 0 {
+		t.Errorf("control/ in ruralz/v1beta1 before the upgrade is finalized = %+v, %v, want RZ-CFG-007", d, err)
+	}
+
+	before := map[string]fleet.Build{}
+	for _, b := range r.builds(t, "prod") {
+		before[b.Source.Ref] = b
+	}
+	if err := r.store.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	want := r.mustBuild(t, prod(), "older", olderShop(nil)).Digest
+	for name, files := range sources {
+		if stands, err := r.Stands(prod(), before[name], commit(name)); err != nil || stands {
+			t.Errorf("the refused build of %s stands once the upgrade is finalized: %v", name, err)
+		}
+		b := r.mustBuild(t, prod(), name, files)
+		if !maps.Equal(b.Levels, map[string]uint32{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}) {
+			t.Errorf("%s is built at levels %v", name, b.Levels)
+		}
+		if name == "a base file" && b.Digest != want {
+			t.Errorf("%s in ruralz/v1beta1 gives another Revision than in ruralz/v1alpha1", name)
+		}
+	}
+	if d, err := r.Definitions(t.Context(), control); err != nil || len(d.Diagnostics()) != 0 || len(d.All()) != 1 {
+		t.Errorf("control/ in ruralz/v1beta1 once the upgrade is finalized = %+v, %v", d, err)
+	}
+}
+
+// TestNeededLevel records the level that a Revision needs in the hub's
+// form: fields of level 1 of ruralz/v1alpha1 need Nodes of that level when
+// ruralz/v1beta1 holds them too, where they are of level 0.
+func TestNeededLevel(t *testing.T) {
+	r := newVersionRig(t)
+	if err := r.store.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	for doc, want := range map[string]uint32{"": 0, versions.In(v1alpha1.APIVersion, signDoc): 1, beta(signDoc): 1} {
+		files := olderShop(map[string]string{"upstreams.yaml": beta(upstreamDoc), "sign.yaml": doc})
+		meta := r.meta(t, r.mustBuild(t, prod(), "sign "+doc, files).Digest)
+		if !maps.Equal(meta.Levels, map[string]uint32{v1alpha1.APIVersion: want}) {
+			t.Errorf("the Revision with %q needs levels %v, want %d of ruralz/v1alpha1 alone", doc, meta.Levels, want)
+		}
 	}
 }
 
@@ -603,16 +723,17 @@ func TestLevelsOf(t *testing.T) {
 		{}:                   own[v1alpha1.APIVersion],
 		{Major: 0, Minor: 1}: 0,
 		{Major: 0, Minor: 2}: 1,
+		{Major: 0, Minor: 3}: 2,
 	} {
-		if got := levelsOf(v, own); got[v1alpha1.APIVersion] != want {
+		if got := levelsOf(releases(), v, own); got[v1alpha1.APIVersion] != want {
 			t.Errorf("levelsOf(%s) = %v, want level %d", v, got, want)
 		}
 	}
 	all := releases()
-	if last := all[len(all)-1]; !maps.Equal(last.levels, own) {
-		t.Errorf("the newest row of releases is %s with levels %v, and the schema is at %v: the release that raises a level adds its row", last.version, last.levels, own)
+	if last := all[len(all)-1]; !maps.Equal(last.Levels, own) {
+		t.Errorf("the newest row of releases is %s with levels %v, and this release serves %v: a release that raises a level or first serves an apiVersion adds its row", last.Version, last.Levels, own)
 	}
-	if !slices.IsSortedFunc(all, func(a, b release) int { return a.version.Compare(b.version) }) {
+	if !slices.IsSortedFunc(all, func(a, b Release) int { return a.Version.Compare(b.Version) }) {
 		t.Error("releases is not in version order")
 	}
 }

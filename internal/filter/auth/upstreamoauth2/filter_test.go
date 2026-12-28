@@ -128,6 +128,47 @@ func TestTokenAgeGauge(t *testing.T) {
 	}
 }
 
+// TestTokenWaitIsNoGatewayTime checks that the time which a request waits for the
+// token endpoint is none that the gateway adds
+// (docs/architecture/10-observability.md "Gateway-added time"), for the Filter and
+// for the tokens of an AIProvider.
+func TestTokenWaitIsNoGatewayTime(t *testing.T) {
+	const own = 3 * time.Millisecond
+	for name, authorize := range map[string]func(*testing.T, *harness, *filtertest.Exchange){
+		"Filter": func(t *testing.T, h *harness, x *filtertest.Exchange) {
+			t.Helper()
+			r := h.build(testPolicy, h.config()).Handle(t.Context(), phase.OnUpstreamRequest, x)
+			wantBearer(t, r, x.Msg.Header().Values("Authorization"), "tok-1")
+		},
+		"Tokens": func(t *testing.T, h *harness, x *filtertest.Exchange) {
+			t.Helper()
+			tokens, err := h.fa.Tokens(testProviderName, h.config(), upstreamcred.Holder{Secrets: h.secrets})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tokens.Close() })
+			if v, err := tokens.Authorization(t.Context(), x.Excluder()); err != nil || v != "Bearer tok-1" {
+				t.Fatalf("Authorization = %q, %v, want the first token", v, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := running(t, issue(300))
+			h.ts.setResponder(func(n int, w http.ResponseWriter, r *http.Request) {
+				h.clk.Advance(700 * time.Millisecond)
+				issue(300)(n, w, r)
+			})
+			x := leg()
+			x.Timer.Reset(h.clk.Now())
+			h.clk.Advance(own)
+			authorize(t, h, x)
+			if d, ok := x.Timer.Result(h.clk.Now()); !ok || d != own {
+				t.Errorf("the gateway added %v (%t), want %v: the rest was the token endpoint's", d, ok, own)
+			}
+		})
+	}
+}
+
 // TestSecretsNeverLeak checks Secrets rule 2 for this hop: with a canary
 // client secret and a canary token, and a token endpoint that echoes them
 // in error codes, descriptions and token types, neither reaches a log line

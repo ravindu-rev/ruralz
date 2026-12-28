@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"testing/fstest"
+
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // TestEnvelopeAPIVersion covers stage C's apiVersion rule: missing, not a
@@ -20,7 +22,7 @@ func TestEnvelopeAPIVersion(t *testing.T) {
 	wantTexts(t, "apiVersion", r.Diagnostics,
 		"a.yaml:1:1 error RZ-CFG-007 Upstream/a apiVersion: apiVersion is required",
 		"b.yaml:1:13 error RZ-CFG-007 Upstream/b apiVersion: apiVersion must be a string",
-		`c.yaml:1:13 error RZ-CFG-007 Upstream/c apiVersion: apiVersion "ruralz/v1alpha2" is not served by this release (did you mean ruralz/v1alpha1? served apiVersions: ruralz/v1alpha1)`,
+		`c.yaml:1:13 error RZ-CFG-007 Upstream/c apiVersion: apiVersion "ruralz/v1alpha2" is not served by this release (did you mean ruralz/v1alpha1? served apiVersions: ruralz/v1alpha1, ruralz/v1beta1)`,
 	)
 	if got := ids(r.Resources); !slices.Equal(got, []string{"Gateway/edge"}) {
 		t.Errorf("resources = %q", got)
@@ -34,13 +36,13 @@ func TestEnvelopeKind(t *testing.T) {
 	m := mapFS(minimal())
 	m["a.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nmetadata:\n  name: a\n")}
 	m["b.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: [Route]\nmetadata:\n  name: b\n")}
-	m["c.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Rout\nmetadata:\n  name: c\n")}
-	m["d.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: ${KIND}\nmetadata:\n  name: d\n")}
+	m["c.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: " + v1beta1.APIVersion + "\nkind: Rout\nmetadata:\n  name: c\n")}
+	m["d.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: " + v1beta1.APIVersion + "\nkind: ${KIND}\nmetadata:\n  name: d\n")}
 	wantTexts(t, "kind", load(t, newLoader(t, Options{}), m).Diagnostics,
 		"a.yaml:1:1 error RZ-CFG-007 kind: kind is required",
 		"b.yaml:2:7 error RZ-CFG-007 kind: kind must be a string",
-		`c.yaml:2:7 error RZ-CFG-007 Rout/c kind: kind "Rout" is not served by apiVersion "ruralz/v1alpha1" (did you mean "Route"?)`,
-		`d.yaml:2:7 error RZ-CFG-007 ${KIND}/d kind: kind "${KIND}" is not served by apiVersion "ruralz/v1alpha1"`,
+		`c.yaml:2:7 error RZ-CFG-007 Rout/c kind: kind "Rout" is not served by apiVersion "ruralz/v1beta1" (did you mean "Route"?)`,
+		`d.yaml:2:7 error RZ-CFG-007 ${KIND}/d kind: kind "${KIND}" is not served by apiVersion "ruralz/v1beta1"`,
 	)
 }
 

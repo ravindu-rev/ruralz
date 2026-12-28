@@ -10,8 +10,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Tests for the strict scanner: RFC 8259 (one value, trailing whitespace
@@ -530,7 +528,7 @@ func TestDuplicateCheckMemory(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			text := []byte(c.text)
-			took := int64(allocs.Bytes(func() { _ = Validate(text, ScanOptions{}) })) //nolint:gosec // G115: a test allocates less than MaxInt64 bytes.
+			took := allocated(func() { _ = Validate(text, ScanOptions{}) })
 			if limit := int64(c.names)*NameBytes + small; took > limit {
 				t.Errorf("the check takes %d bytes for %d names at a time, want at most %d", took, c.names, limit)
 			}

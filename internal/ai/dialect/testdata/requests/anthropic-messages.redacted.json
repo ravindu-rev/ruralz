@@ -1,0 +1,78 @@
+{"max_tokens":4000,"model":"assistant",
+ "system":[{"type":"text","text":"Answer in one sentence.","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"Use the metric system."}],
+ "messages":[
+  {"role":"user","content":"Hello there"},
+  {"role":"user","content":[
+    {"type":"text","text":"What is in these?","citations":null},
+    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}},
+    {"type":"image","source":{"type":"url","url":"https://example.com/cat.png"}},
+    {"type":"image","source":{"type":"file","file_id":"file_1"}},
+    {"type":"document","title":"Report","context":"From the archive","citations":{"enabled":true},"source":{"type":"text","media_type":"text/plain","data":"It rains in Bergen."}},
+    {"type":"document","source":{"type":"content","content":[{"type":"text","text":"It snows in <****>."},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}},
+    {"type":"document","source":{"type":"content","content":"The sun shines."}},
+    {"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="},"cache_control":{"type":"ephemeral"}},
+    {"type":"document","source":{"type":"url","url":"https://example.com/report.pdf"}},
+    {"type":"document","source":{"type":"file","file_id":"file_2"}},
+    {"type":"search_result","source":"https://example.com/a b","title":"A page","content":[{"type":"text","text":"What it says"}],"citations":{"enabled":true}},
+    {"type":"container_upload","file_id":"file_3"}
+  ]},
+  {"role":"assistant","content":[
+    {"type":"thinking","thinking":"They want the weather.","signature":"EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds="},
+    {"type":"redacted_thinking","data":"EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpP"},
+    {"type":"text","text":"It rains there.","citations":[
+      {"type":"char_location","cited_text":"It rains in Bergen.","document_index":0,"document_title":"Report 1","start_char_index":0,"end_char_index":19},
+      {"type":"web_search_result_location","cited_text":"Rain all day","url":"https://example.com/a b","title":"A page","encrypted_index":"Eo8BCioIAhgBIiQyYjQ0OWJmZi1lNm"},
+      {"type":"search_result_location","cited_text":"What it says","source":"a source","title":"A page","search_result_index":0,"start_block_index":0,"end_block_index":1}
+    ]},
+    {"type":"tool_use","id":"toolu_1","name":"look_up","input":{"<****>":"<****>","days":3},"caller":{"type":"code_execution_20250825","tool_id":"srvtoolu_0"}},
+    {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"weather in Oslo"}},
+    {"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com","title":"A page","encrypted_content":"EqgfCioIARgBIiQ3YTAwMjY1Mi1mZjM5","page_age":"1 day"}]}
+  ]},
+  {"role":"user","content":[
+    {"type":"tool_result","tool_use_id":"toolu_1","is_error":false,"content":[{"type":"text","text":"7 degrees"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}},{"type":"tool_reference","tool_name":"look up"}],"cache_control":{"type":"ephemeral","ttl":"5m"}},
+    {"type":"tool_result","tool_use_id":"toolu_2","content":"8 degrees"},
+    {"type":"tool_result","tool_use_id":"toolu_3"}
+  ]},
+  {"role":"system","clear_at":"never","output_config":{"effort":"low"},"content":[
+    {"type":"text","text":"Mind the rain."},
+    {"type":"tool_addition","tool":{"type":"tool_definition","definition":{"name":"later","description":"Added later","input_schema":{"type":"object"}}}},
+    {"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"web_fetch_20260309","name":"web_fetch"}}},
+    {"type":"tool_addition","tool":{"type":"tool_reference","name":"look_up"}},
+    {"type":"tool_removal","tool":{"type":"mcp_toolset_reference","server_name":"mail box"}}
+  ]}
+ ],
+ "billing_policy":{"type":"fallback","bill_to":"the other one"},
+ "cache_control":{"type":"ephemeral"},
+ "compaction":{"type":"summarize","instructions":"Keep the numbers."},
+ "container":{"id":"container_1","skills":[{"type":"anthropic","skill_id":"xlsx","version":"latest"},{"type":"custom","skill_id":"skill_1","version":"3"}]},
+ "context_management":{"edits":[
+   {"type":"clear_tool_uses_20250919","trigger":{"type":"input_tokens","value":30000},"keep":{"type":"tool_uses","value":3},"clear_at_least":{"type":"input_tokens","value":5000},"exclude_tools":["look up"],"clear_tool_inputs":false},
+   {"type":"clear_thinking_20251015","keep":"all"},
+   {"type":"compact_20260112","instructions":"Keep the names.","pause_after_compaction":false}
+ ]},
+ "diagnostics":{"previous_message_id":"msg_1"},
+ "fallback_credit_token":"a token",
+ "fallbacks":[{"model":"claude-haiku-5-5"}],
+ "inference_geo":"us",
+ "mcp_servers":[{"type":"url","url":"https://mail.example.com/sse","name":"mail","authorization_token":"token"}],
+ "metadata":{"user_id":"user 42"},
+ "output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object","properties":{"<*****>":{"type":"integer"}}}},"task_budget":{"type":"tokens","total":50000}},
+ "output_format":{"type":"json_schema","schema":{"type":"object"}},
+ "resumption":{"type":"enabled","token":"EqQBCgIYAhIM1gbcDa9GJwZA"},
+ "server_timeout_minutes":10,
+ "service_tier":"auto","speed":"standard",
+ "stop_sequences":["END OF"],
+ "stream":true,
+ "temperature":1,"top_k":5,"top_p":0.9,
+ "thinking":{"type":"adaptive","display":"summarized"},
+ "thread":{"type":"continue","previous_message_id":"msg_0"},
+ "tool_choice":{"type":"tool","name":"look_up","disable_parallel_tool_use":true},
+ "tools":[
+   {"name":"look_up","description":"Weather of a <****>","input_schema":{"type":"object","properties":{"<****>":{"type":"string"}}},"strict":true,"input_examples":[{"<****>":"<****>"}],"allowed_callers":["direct"],"cache_control":{"type":"ephemeral"}},
+   {"type":"custom","name":"other","input_schema":{"type":"object"}},
+   {"type":"web_search_20260209","name":"web_search","max_uses":3,"allowed_domains":["example.com"],"cache_control":{"type":"ephemeral"}},
+   {"type":"bash_20250124","name":"bash"},
+   {"type":"mcp_toolset","mcp_server_name":"mail"}
+ ],
+ "user_profile_id":"profile_1"
+}

@@ -1,0 +1,72 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "The amber lamp first."
+      },
+      {
+        "type": "aws.bedrock.redactedContent"
+      },
+      {
+        "type": "text",
+        "content": "The amber lamp \u00abis\u00bb on"
+      },
+      {
+        "type": "tool_call",
+        "id": "tooluse_1",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber",
+          "n": 4111
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "id": "tooluse_2",
+        "name": "nova_grounding",
+        "server_tool_call": {
+          "type": "server_tool_use",
+          "arguments": {
+            "query": "amber"
+          }
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "server_tool_call_response": {
+          "type": "toolResult",
+          "response": [
+            {
+              "text": "warm lamps"
+            },
+            {
+              "json": {
+                "found": [
+                  "amber lane",
+                  2
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      }
+    ]
+  }
+]

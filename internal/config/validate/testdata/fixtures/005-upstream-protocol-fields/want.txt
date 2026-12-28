@@ -1,0 +1,8 @@
+extra.yaml:16:9 error RZ-CFG-005 Upstream/graphql-with-others spec.grpc: grpc applies to protocol grpc or http only, and this Upstream has protocol graphql
+extra.yaml:17:14 error RZ-CFG-005 Upstream/graphql-with-others spec.websocket: websocket applies to protocol websocket only, and this Upstream has protocol graphql
+extra.yaml:18:35 error RZ-CFG-005 Upstream/graphql-with-others spec.healthCheck.active.service: healthCheck.active.service applies to protocol grpc only, and this Upstream has protocol graphql
+extra.yaml:35:32 error RZ-CFG-005 Upstream/grpc-with-path spec.healthCheck.active.path: the check of a grpc Upstream is a grpc.health.v1 call, which has no path (remove path; service names what the check asks about)
+extra.yaml:52:28 error RZ-CFG-005 Upstream/http-with-others spec.graphql.subscriptions: graphql.subscriptions applies to protocol graphql only, and this Upstream has protocol http
+extra.yaml:53:14 error RZ-CFG-005 Upstream/http-with-others spec.websocket: websocket applies to protocol websocket only, and this Upstream has protocol http
+extra.yaml:69:23 error RZ-CFG-005 Upstream/websocket-direct spec.websocket.claims: websocket.claims go into the envelope that opens a session, which only mode multiplex sends (remove claims or use mode multiplex)
+extra.yaml:69:44 error RZ-CFG-005 Upstream/websocket-direct spec.websocket.writeTimeout: websocket.writeTimeout is zero, so no message could be written

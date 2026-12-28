@@ -17,8 +17,8 @@ import (
 const MaxSafeInteger = 1<<53 - 1
 
 // ValidNumber reports whether s is an RFC 8259 number literal.
-func ValidNumber(s string) bool {
-	if s == "" {
+func ValidNumber[T ~string | ~[]byte](s T) bool {
+	if len(s) == 0 {
 		return false
 	}
 	// scanNumber reads a prefix; the literal must be all of s.

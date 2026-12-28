@@ -4,14 +4,18 @@
 package upstream
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
 	"slices"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -310,6 +314,121 @@ func TestLegRetries503ForIdempotentMethods(t *testing.T) {
 			}
 			if tc.status == 503 && body != "busy" {
 				t.Errorf("returned 503 body = %q, want it unchanged (busy)", body)
+			}
+		})
+	}
+}
+
+// TestLegRetriesByItsOwnMethod checks the method that retryOn reads where a
+// step, or the Node itself, sends another one than the client's: the default
+// must not send a POST twice because the client asked with a GET, may repeat a
+// GET that a client's POST led to, and a configured condition reads the same
+// method beside the other parts of the client's request.
+func TestLegRetriesByItsOwnMethod(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		client, sent string
+		retryOn      string
+		status       int
+		attempts     int
+	}{
+		{"a POST for a GET", http.MethodGet, http.MethodPost, "", 503, 1},
+		{"a GET for a POST", http.MethodPost, http.MethodGet, "", 200, 2},
+		{"the client's method", http.MethodGet, "", "", 200, 2},
+		{"a condition on the method", http.MethodGet, http.MethodPost, `request.method == "POST" && response.status == 503`, 200, 2},
+		{"a condition on the client's fields", http.MethodGet, http.MethodPost, `request.headers["user-agent"] == "client/1.0" && request.query["q"] == "1" && request.pathParams.id == "7" && request.path == "/orders/7" && request.host == "api.shop.example" && request.scheme == "https"`, 200, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var n int
+			srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				if n++; n == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			})
+			f := newFixture(t)
+			cfg := Config{Upstream: newUpstream("orders", srv.addr)}
+			if tc.retryOn != "" {
+				cfg.RetryOn = celtest.Program(t, celtest.At(expr.PlaceRetryOn), tc.retryOn)
+			}
+			s := f.compile(nil, cfg)
+			x := exchange(tc.client, "/orders/7")
+			x.VarsV.Request = &expr.Request{Method: tc.client, Scheme: "https", Host: "api.shop.example", Path: "/orders/7", PathParams: []expr.Param{{Name: "id", Value: "7"}}, Header: x.Hdr}
+			x.VarsV.Request.SetRawQuery("q=1")
+			r, err := f.upstream(s, "orders").Leg(t.Context(), outbound(x, nil), Target{Method: tc.sent})
+			if err != nil {
+				t.Fatalf("Leg: %v", err)
+			}
+			readAll(t, r)
+			if r.Status != tc.status || r.Attempts != tc.attempts {
+				t.Errorf("Leg = %d after %d attempts, want %d after %d", r.Status, r.Attempts, tc.status, tc.attempts)
+			}
+			if x.VarsV.Request.Method != tc.client || x.Hdr.Get("User-Agent") != "client/1.0" {
+				t.Errorf("the leg changed the client's request: %s %v", x.VarsV.Request.Method, x.Hdr)
+			}
+		})
+	}
+	t.Run("a connection refused", func(t *testing.T) {
+		const r1, r2 = "127.0.0.1:1", "127.0.0.1:2"
+		f := newFixture(t, r1, r2)
+		s := f.compile(nil, Config{Upstream: newUpstream("orders", r1, r2)})
+		_, err := f.upstream(s, "orders").Leg(t.Context(), outbound(exchange(http.MethodGet, "/"), nil), Target{Method: http.MethodPost})
+		var le *LegError
+		if !errors.As(err, &le) || le.Attempts != 2 {
+			t.Errorf("Leg = %v, want two attempts of a POST that no Upstream received", err)
+		}
+	})
+}
+
+// TestLegOwnBody checks what a leg shows the Policies of its Upstream as the
+// request's body: the bytes of a request that the Node has worded itself at every
+// attempt, an empty one included, and nothing for a request that sends the
+// client's, which they read from the client's exchange.
+func TestLegOwnBody(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		own  bool
+		body snapshot.RequestBody
+		want []byte
+	}{
+		{"the Node's", true, gatedBody(t, `{"query":"{me{id}}"}`), []byte(`{"query":"{me{id}}"}`)},
+		{"the Node's empty one", true, emptyBody(), []byte{}},
+		{"none of the Node's", true, nil, []byte{}},
+		{"the client's", false, gatedBody(t, "client"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var n int
+			var got []string
+			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				got = append(got, string(b))
+				if n++; n == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			})
+			f := newFixture(t)
+			s := f.compile(nil, Config{Upstream: newUpstream("orders", srv.addr)})
+			h := &hooks{}
+			o := outbound(exchange(http.MethodPut, "/"), h)
+			o.Body, o.Own = tc.body, tc.own
+			r, err := f.upstream(s, "orders").Leg(t.Context(), o, Target{})
+			if err != nil {
+				t.Fatalf("Leg: %v", err)
+			}
+			readAll(t, r)
+			if len(h.legs) != 2 {
+				t.Fatalf("%d attempts, want 2", len(h.legs))
+			}
+			sent := ""
+			if tc.body != nil {
+				sent = string(tc.body.Buffered())
+			}
+			for i := range h.legs {
+				if b := h.legs[i].Body; (b == nil) != (tc.want == nil) || !bytes.Equal(b, tc.want) {
+					t.Errorf("attempt %d shows the body %q, want %q", i+1, b, tc.want)
+				}
+				if got[i] != sent {
+					t.Errorf("attempt %d sent %q, want %q", i+1, got[i], sent)
+				}
 			}
 		})
 	}

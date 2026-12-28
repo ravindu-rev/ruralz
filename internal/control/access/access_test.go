@@ -5,11 +5,10 @@ package access
 
 import (
 	"crypto/rand"
-	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 )
 
 // rig is a Directory over an in-memory Control Store.
@@ -31,6 +31,13 @@ type rig struct {
 }
 
 func newRig(t *testing.T) *rig {
+	t.Helper()
+	return newRigOf(t, nil)
+}
+
+// newRigOf returns a rig whose Directory takes its salts, secrets and IDs from
+// random, crypto/rand when that is nil.
+func newRigOf(t *testing.T, random io.Reader) *rig {
 	t.Helper()
 	clk := clocktest.New(time.Date(2027, 1, 4, 10, 0, 0, 0, time.UTC))
 	store := controlstoretest.New(clk)
@@ -46,7 +53,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &rig{clk: clk, store: store, d: New(Options{Store: store, Sealer: c, Clock: clk, Iterations: 1000})}
+	return &rig{clk: clk, store: store, d: New(Options{Store: store, Sealer: c, Clock: clk, Iterations: 1000, Rand: random})}
 }
 
 // newUser creates and enrolls an account with the tests' password and
@@ -66,23 +73,29 @@ func admin() Who {
 	return Who{Actor: audit.Actor{Kind: "user", Name: "root"}, Role: RoleAdmin, Source: "10.0.0.1:5000"}
 }
 
-// secretOf returns the TOTP secret an otpauth URI carries.
-func secretOf(t *testing.T, uri string) []byte {
+// appOf returns the authenticator app that scanned an otpauth URI.
+func appOf(t *testing.T, uri string) *authenticator.App {
 	t.Helper()
-	u, err := url.Parse(uri)
+	app, err := authenticator.New(uri)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
+	return app
 }
 
-// code returns the TOTP code of secret now.
-func (r *rig) code(secret []byte) string {
-	return totpCode(secret, r.clk.Now().Unix()/int64(totpStep/time.Second))
+// code returns the code that an authenticator app shows now, once that is no
+// code of the steps before.
+func (r *rig) code(app *authenticator.App) string {
+	step := authenticator.StepOf(r.clk.Now())
+	for fresh := app.Fresh(step); step < fresh; step++ {
+		r.clk.Advance(totpStep)
+	}
+	return app.Code(step)
+}
+
+// wrongCode returns a code that is not that of an authenticator app now.
+func (r *rig) wrongCode(app *authenticator.App) string {
+	return app.Wrong(authenticator.StepOf(r.clk.Now()))
 }
 
 // codeOf returns err's RZ code.
@@ -137,7 +150,7 @@ func TestCreateUserAndLogin(t *testing.T) {
 	if !strings.HasPrefix(uri, "otpauth://totp/Ruralz%20Control:alice?") || !strings.Contains(uri, "issuer=Ruralz%20Control&") {
 		t.Errorf("otpauth URI = %s", uri)
 	}
-	secret := secretOf(t, uri)
+	app := appOf(t, uri)
 	if _, err := r.newUser(t, "alice", nil); !errors.Is(err, ErrExists) {
 		t.Errorf("a second alice = %v, want ErrExists", err)
 	}
@@ -148,15 +161,15 @@ func TestCreateUserAndLogin(t *testing.T) {
 		t.Errorf("an unknown role = %v", err)
 	}
 	for name, tc := range map[string]struct{ user, password, code string }{
-		"a wrong password": {"alice", "wrong password!!", r.code(secret)},
-		"a wrong code":     {"alice", "correct horse battery", "000000"},
-		"an unknown user":  {"zed", "correct horse battery", r.code(secret)},
+		"a wrong password": {"alice", "wrong password!!", r.code(app)},
+		"a wrong code":     {"alice", "correct horse battery", r.wrongCode(app)},
+		"an unknown user":  {"zed", "correct horse battery", r.code(app)},
 	} {
 		if _, _, _, err := r.d.Login(t.Context(), tc.user, tc.password, tc.code, "10.0.0.2:1"); codeOf(err) != CodeAuthentication {
 			t.Errorf("%s: Login = %v, want %s", name, err, CodeAuthentication)
 		}
 	}
-	code := r.code(secret)
+	code := r.code(app)
 	cookie, csrf, expires, err := r.d.Login(t.Context(), "alice", "correct horse battery", code, "10.0.0.2:1")
 	if err != nil {
 		t.Fatal(err)
@@ -220,15 +233,15 @@ func TestStepUpAndLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret := secretOf(t, uri)
-	if err := r.d.StepUp(t.Context(), "alice", r.code(secret)); err != nil {
+	app := appOf(t, uri)
+	if err := r.d.StepUp(t.Context(), "alice", r.code(app)); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.d.StepUp(t.Context(), "alice", r.code(secret)); codeOf(err) != CodeAuthentication {
+	if err := r.d.StepUp(t.Context(), "alice", r.code(app)); codeOf(err) != CodeAuthentication {
 		t.Errorf("a reused step-up code = %v", err)
 	}
 	r.clk.Advance(totpStep)
-	cookie, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", r.code(secret), "s")
+	cookie, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", r.code(app), "s")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +330,7 @@ func TestPrincipalExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret, _, ends, err := r.d.Login(t.Context(), "ci", "correct horse battery", r.code(secretOf(t, uri)), "10.0.0.3:1")
+	secret, _, ends, err := r.d.Login(t.Context(), "ci", "correct horse battery", r.code(appOf(t, uri)), "10.0.0.3:1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +391,7 @@ func TestDeleteUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cookie, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", r.code(secretOf(t, uri)), "s")
+	cookie, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", r.code(appOf(t, uri)), "s")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,19 +545,60 @@ func TestLoginFailuresReadAlike(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := r.code(secretOf(t, uri))
+	app := appOf(t, uri)
+	code := r.code(app)
 	if _, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", code, "s"); err != nil {
 		t.Fatal(err)
 	}
 	var msgs []string
 	for _, tc := range []struct{ password, code string }{
-		{"wrong password!!", code}, {"correct horse battery", "000000"}, {"correct horse battery", code},
+		{"wrong password!!", code}, {"correct horse battery", r.wrongCode(app)}, {"correct horse battery", code},
 	} {
 		_, _, _, err := r.d.Login(t.Context(), "alice", tc.password, tc.code, "s")
 		msgs = append(msgs, err.Error())
 	}
 	if msgs[0] != msgs[1] || msgs[1] != msgs[2] {
 		t.Errorf("sign-in failures differ: %q", msgs)
+	}
+}
+
+// secretReader yields a TOTP secret where one is read, and random bytes for
+// all else.
+type secretReader string
+
+func (s secretReader) Read(p []byte) (int, error) {
+	if len(p) == len(s) {
+		return copy(p, s), nil
+	}
+	return rand.Read(p)
+}
+
+// TestEqualCodesOfTwoSteps: each code is accepted once, also where the next
+// step has the same one, as happens to one step in a million: its person uses
+// the code of the step after it.
+func TestEqualCodesOfTwoSteps(t *testing.T) {
+	// The step has the code of the one before it, with this secret.
+	const step, secret = 62075369, "12345678901234567890"
+	r := newRigOf(t, secretReader(secret))
+	r.clk.Set(authenticator.StartOf(step - 1))
+	uri, err := r.newUser(t, "alice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := appOf(t, uri)
+	code := app.Code(step - 1)
+	if code != app.Code(step) {
+		t.Fatalf("the codes of the two steps are %s and %s", code, app.Code(step))
+	}
+	if err := r.d.StepUp(t.Context(), "alice", code); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.Advance(totpStep)
+	if err := r.d.StepUp(t.Context(), "alice", app.Code(step)); codeOf(err) != CodeAuthentication {
+		t.Errorf("a code used in the step before = %v, want %s", err, CodeAuthentication)
+	}
+	if err := r.d.StepUp(t.Context(), "alice", r.code(app)); err != nil || !r.clk.Now().Equal(authenticator.StartOf(step+1)) {
+		t.Errorf("the next code, at %v = %v, want it accepted at %v", r.clk.Now(), err, authenticator.StartOf(step+1).UTC())
 	}
 }
 
@@ -557,7 +611,7 @@ func TestDeletedUsersPrincipalsAdmitNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cookie, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", r.code(secretOf(t, uri)), "s")
+	cookie, _, _, err := r.d.Login(t.Context(), "alice", "correct horse battery", r.code(appOf(t, uri)), "s")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +690,7 @@ func TestEnroll(t *testing.T) {
 	if err != nil || user != "dana" {
 		t.Fatalf("Enroll = %s, %v", user, err)
 	}
-	if _, _, _, err := r.d.Login(t.Context(), "dana", "my own long password", r.code(secretOf(t, uri)), "s"); err != nil {
+	if _, _, _, err := r.d.Login(t.Context(), "dana", "my own long password", r.code(appOf(t, uri)), "s"); err != nil {
 		t.Errorf("the enrolled sign-in = %v", err)
 	}
 	if v, _ := r.d.List(); !v.Users[0].Enrolled {

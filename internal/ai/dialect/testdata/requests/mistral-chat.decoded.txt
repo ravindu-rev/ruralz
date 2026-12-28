@@ -1,0 +1,79 @@
+Chat Completions generate, model "assistant", stream false, usage chunk false
+cap 4000, choices 1, cache key "thread 17" true, extended cache false, 0 markers
+approximate true
+tool function "look_up" at tools[0]
+tool server "image_generation" at tools[1]
+tool server "document_library" at tools[2]
+tool server "connector" at tools[3]
+stored ID foreign "0f0f-1" at messages[1].content[6].file_id
+stored ID foreign "lib_1" at tools[2].library_ids[0]
+stored ID foreign "conn_1" at tools[3].connector_id
+0.0 system text text at messages[0].content[0].text
+	text "Answer in one sentence."
+0.1 system reasoning thinking at messages[0].content[1].thinking[0].text
+	text "Think first."
+1.0 user text text at messages[1].content[0].text
+	text "What is in these?"
+1.1 user media (inline-media) image_url at messages[1].content[1].image_url
+1.2 user reference (by-reference) image_url at messages[1].content[2].image_url.url
+1.3 user reference (by-reference) document_url at messages[1].content[3].document_url
+1.4 user media (inline-media) document_url at messages[1].content[4].document_url
+1.5 user reference (by-reference) reference at messages[1].content[5]
+1.6 user reference (by-reference) file at messages[1].content[6].file_id
+1.7 user media (inline-media) input_audio at messages[1].content[7].input_audio
+1.8 user reference (by-reference) input_audio at messages[1].content[8].input_audio
+1.9 user reference (by-reference) resource at messages[1].content[9]
+1.10 user reference (by-reference) resource_link at messages[1].content[10]
+1.11 user other text document_name at messages[1].content[3].document_name
+	text "report q3"
+2.0 assistant reasoning thinking at messages[2].content[0].thinking[0].text
+	text "They want the weather."
+2.1 assistant reference (by-reference) reference at messages[2].content[0].thinking[1]
+2.2 assistant reference (by-reference) tool_reference at messages[2].content[0].thinking[2]
+2.3 assistant text text at messages[2].content[1].text
+	text "Let me look."
+2.4 assistant tool call function at messages[2].tool_calls[0].function.arguments, id "call_1", name "look_up"
+	text "call_1"
+	text "look_up"
+	name "city"
+	text "Oslo"
+	name "days"
+	number "3"
+2.5 assistant tool call function at messages[2].tool_calls[1].function.arguments, id "call_2", name "other"
+	text "call_2"
+	text "other"
+	JSON "{\"city\": \"Rome\"}"
+3.0 tool tool result text at messages[3].content, id "call_1", name "look_up"
+	text "7 degrees"
+	text "call_1"
+	text "look_up"
+-1.0  text text at prediction.content
+	text "The files hold a cat."
+-1.1  schema json_schema at response_format.json_schema
+	text "summary"
+	text "What the files hold"
+	name "type"
+	text "object"
+-1.2  tool definition tool at tools[0]
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "object"
+-1.3  other text guardrails at guardrails
+	name "guardrails"
+	name "block_on_error"
+	name "moderation_llm_v2"
+	name "custom_category_thresholds"
+	name "pii"
+	number "0.2"
+	name "action"
+	text "block"
+-1.4  other text metadata at metadata
+	name "metadata"
+	name "ticket"
+	text "case 4711"
+-1.5  other text prompt_cache_key at prompt_cache_key
+	text "thread 17"
+-1.6  other text stop at stop
+	name "stop"
+	text "END OF"

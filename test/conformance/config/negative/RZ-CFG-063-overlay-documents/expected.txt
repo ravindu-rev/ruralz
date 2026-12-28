@@ -1,0 +1,1 @@
+overlays/prod/documents.yaml:9:7 error RZ-CFG-063 Policy/graph-limits spec.config.trustedDocuments: file "graphql/trusted.json" is not in the Bundle [environment=prod]

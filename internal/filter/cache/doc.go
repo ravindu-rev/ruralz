@@ -16,7 +16,8 @@
 // admission. [URIDigest] gives U from the request as it arrived, its
 // query's escapes normalized; [PartitionDigest] gives P from the Route
 // name and the partition value: config.key's result, else the principal
-// of an authenticated request, else "". [Names] is a stored response's
+// of an authenticated request, else "". Requests the Node makes for a
+// Filter have partitions of their own. [Names] is a stored response's
 // Vary names, the partition's n, and [Variant] the variant digest V of a
 // request under them; V is computed from the names the Node last learned
 // for the URI, kept in an LRU of [MaxLearnedURIs] URIs (65,536, target).
@@ -51,8 +52,9 @@
 // request with only-if-cached that no stored response serves gets 504
 // RZ-RT-018 and is never forwarded.
 //
-// A request with a body, no-store, a config.key that fails to evaluate or
-// an authenticated request without a principal bypasses the cache. A
+// A request with a body, no-store, a config.key that fails to evaluate, an
+// authenticated request without a principal or a request that the protocol of its
+// Route keeps out of the cache (filter.Received.Uncached) bypasses it. A
 // failed lookup is the State Store's RZ-STS failure under the Policy's
 // failureMode, recorded as a bypass.
 //
@@ -69,10 +71,13 @@
 // size_limit. Finish publishes the complete response to the flight and
 // queues the store on the post-commit queue, under the lookup's token or
 // creating the generation key with a fresh one, when the memory rules admit
-// its bytes (else memory). The saved request keeps no credentials: a
-// request that carried Authorization, Proxy-Authorization, Cookie or an
-// auth.api-key field, or that auth.api-key or auth.basic authenticated,
-// stores a credentialed entry.
+// its bytes (else memory). The saved request is what the leg sent, its path
+// and its query string as the request Phases left them, with the path that the
+// client asked for beside it where the two differ; the response of a
+// composition names no Upstream, so a replay runs the whole Route
+// (filter.Replayer). It keeps no credentials: a request that carried
+// Authorization, Proxy-Authorization, Cookie or an auth.api-key field, or that
+// auth.api-key or auth.basic authenticated, stores a credentialed entry.
 //
 // # Memory
 //

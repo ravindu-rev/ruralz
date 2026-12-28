@@ -5,6 +5,7 @@ package controlstore
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -260,6 +261,47 @@ func TestRevisionRetention(t *testing.T) {
 			t.Errorf("a repeated record moved the Revision to index %d", r.Index)
 		}
 	})
+}
+
+// TestPinnedFilesFollowTheirRevisions keeps a pinned file for as long as a
+// recorded Revision of any Environment pins it, counts it once per Revision
+// and refuses one without a digest.
+func TestPinnedFilesFollowTheirRevisions(t *testing.T) {
+	f := newFixture(t)
+	shared, old := digest("schema.graphql"), digest("old.graphql")
+	record := func(env, name string, pinned ...Digest) Digest {
+		d := digest(name)
+		f.mustAccept(RecordRevision{Revision: RevisionRecord{Environment: env, Digest: d, Pinned: pinned}})
+		return d
+	}
+	first := record("prod", "first", shared, old, shared)
+	second := record("prod", "second", shared)
+	f.view(func(v View) {
+		r, _ := v.Revision("prod", first)
+		if len(r.Pinned) != 2 || !sameDigests(r.Pinned, []Digest{shared, old}) || !slices.IsSortedFunc(r.Pinned, func(a, b Digest) int { return slices.Compare(a[:], b[:]) }) {
+			t.Errorf("Pinned = %v, want each file once, sorted", r.Pinned)
+		}
+		if !v.Referenced(shared) || !v.Referenced(old) {
+			t.Error("a pinned file is not referenced")
+		}
+	})
+	for i := range RevisionsKept {
+		record("prod", "later-"+strconv.Itoa(i))
+	}
+	if res := f.mustAccept(DeleteRevision{Environment: "prod", Digest: first}); !sameDigests(res.Released, []Digest{first, old}) {
+		t.Errorf("Released = %v, want the content and the file that no other Revision pins", res.Released)
+	}
+	staging := record("staging", "third", shared)
+	if res := f.mustAccept(DeleteRevision{Environment: "prod", Digest: second}); !sameDigests(res.Released, []Digest{second}) {
+		t.Errorf("Released = %v, want only the content: Environment staging pins the file", res.Released)
+	}
+	for i := range RevisionsKept {
+		record("staging", "later-"+strconv.Itoa(i))
+	}
+	if res := f.mustAccept(DeleteRevision{Environment: "staging", Digest: staging}); !sameDigests(res.Released, []Digest{staging, shared}) {
+		t.Errorf("Released = %v, want the content and the file with its last Revision", res.Released)
+	}
+	f.mustReject(RejectInvalid, RecordRevision{Revision: RevisionRecord{Environment: "prod", Digest: digest("x"), Pinned: []Digest{{}}}})
 }
 
 // sameDigests compares digest sets.

@@ -23,6 +23,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // numbersView compiles testdata/numbers.schema.json: one kind whose spec
@@ -1056,7 +1058,7 @@ func TestNumberFrontEnds(t *testing.T) {
 			name = "r.json"
 		}
 		id := files.Add(tree.File{Path: name, Role: tree.RoleBase})
-		docs, ds, err := profile.Parse(t.Context(), []byte(src), id, name, f, profile.Options{})
+		docs, ds, err := profile.Parse(t.Context(), []byte(versions.In(v1alpha1.APIVersion, src)), id, name, f, profile.Options{})
 		if err != nil || len(ds) != 0 || len(docs) != 1 {
 			t.Fatalf("profile.Parse() = %d documents, %s, %v", len(docs), texts(ds), err)
 		}

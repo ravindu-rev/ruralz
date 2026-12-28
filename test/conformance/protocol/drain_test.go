@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
@@ -35,7 +37,7 @@ const (
 	shardsDown = drain.AcceptWindow + drain.JitterWindow
 )
 
-// TestDrain checks one GOAWAY at Drain, the HTTP/2 frames case of
+// TestDrain checks one GOAWAY at Drain, the HTTP/2 and HTTP/3 frames case of
 // docs/engineering/03-testing-and-quality-strategy.md "Conformance
 // suites", with the rest of the listener shutdown that
 // docs/architecture/03-data-plane.md "Sources, Last-Known-Good and Drain"
@@ -44,13 +46,13 @@ const (
 // HTTP/2 connections, whose last stream ID covers the streams in flight,
 // which then complete before the connection closes; it closes its idle
 // HTTP/1.1 connections, and a busy HTTP/1.1 connection gets Connection:
-// close on its next response. One idle HTTP/1.1 connection per shard
-// proves every shard shut down before the held requests answer: the
-// listener hands connections to its shards round-robin. The Node then
-// exits 0. The Drain runs on the Node clock: the test moves it to the end
-// of the jitter window at once and holds it there, so neither the Route
-// timeout nor the Drain deadline ends a held request, however long the
-// connections take to close.
+// close on its next response. HTTP/3 connections fare as drainH3 states.
+// One idle HTTP/1.1 connection per shard proves every shard shut down
+// before the held requests answer: the listener hands connections to its
+// shards round-robin. The Node then exits 0. The Drain runs on the Node
+// clock: the test moves it to the end of the jitter window at once and
+// holds it there, so neither the Route timeout nor the Drain deadline ends
+// a held request, however long the connections take to close.
 func TestDrain(t *testing.T) {
 	t.Parallel()
 	needsTestClock(t)
@@ -98,13 +100,18 @@ func TestDrain(t *testing.T) {
 		h := held{p: p, c: g.dialH2(t, p), kase: g.origin.newCase()}
 		h.id = h.c.newStream()
 		streams = append(streams, h)
-		if err := h.c.writeHeaders(h.id, request{Target: "/deadline/" + bHold, Header: withCase(h.kase)}.h2Fields(p, g.addr(p)), true); err != nil {
+		if err := h.c.writeHeaders(h.id, request{Target: "/deadline/" + bHold, Header: withCase(h.kase)}.fieldList(p, g.addr(p)), true); err != nil {
 			t.Fatal(err)
 		}
 	}
 	kases := []string{busyCase}
 	for _, h := range streams {
 		kases = append(kases, h.kase)
+	}
+	var overQUIC *drainH3
+	if servesHTTP3() {
+		overQUIC = newDrainH3(ctx, t, g)
+		kases = append(kases, overQUIC.kase)
 	}
 	for _, id := range kases {
 		if err := g.origin.waitHeld(ctx, id, 1); err != nil {
@@ -132,6 +139,9 @@ func TestDrain(t *testing.T) {
 		if !c.waitClosed(exchangeGuard) {
 			t.Errorf("idle HTTP/1.1 connection %d stayed open through the Drain's jitter window", i)
 		}
+	}
+	if overQUIC != nil {
+		overQUIC.check(ctx, t, g)
 	}
 
 	// Every shard has shut down: the held requests answer.
@@ -171,6 +181,59 @@ func TestDrain(t *testing.T) {
 	}
 	if code != 0 {
 		t.Errorf("the Node exited %d after the Drain, want 0", code)
+	}
+}
+
+// drainH3 is the HTTP/3 part of TestDrain: a connection with a held request
+// and an idle one. Each gets one GOAWAY, which names the first request it no
+// longer covers; a later request is refused with H3_REQUEST_REJECTED, so its
+// client sends it again elsewhere, the held one completes, and a connection
+// without a request closes with H3_NO_ERROR. A new connection is refused, so
+// its client goes to TCP at once.
+type drainH3 struct {
+	busy, idle *h3Conn
+	held       *h3Stream
+	kase       string
+}
+
+// newDrainH3 opens the connections before the Drain.
+func newDrainH3(ctx context.Context, t *testing.T, g *gateway) *drainH3 {
+	t.Helper()
+	d := &drainH3{busy: g.dialH3(t), idle: g.dialH3(t), kase: g.origin.newCase()} //nolint:contextcheck // the connections are dialed on the test's context.
+	wantOK(t, d.idle.roundTrip(ctx, request{Target: upH1.path(bOK), Header: withCase(g.origin.newCase())}))
+	d.held = d.busy.mustOpen(ctx)
+	d.held.send(request{Target: "/deadline/" + bHold, Header: withCase(d.kase)})
+	return d
+}
+
+// check checks the connections once every shard has shut down.
+func (d *drainH3) check(ctx context.Context, t *testing.T, g *gateway) {
+	t.Helper()
+	for name, c := range map[string]*h3Conn{"idle": d.idle, "busy": d.busy} {
+		if ids, err := c.waitGoAway(ctx); err != nil {
+			t.Fatalf("h3: no GOAWAY on the %s connection at Drain: %v", name, err)
+		} else if name == "busy" && ids[0] <= d.held.id() {
+			t.Errorf("h3: GOAWAY %d does not cover the held request on stream %d", ids[0], d.held.id())
+		}
+	}
+	id := g.origin.newCase()
+	r := d.busy.roundTrip(ctx, request{Target: upH1.path(bOK), Header: withCase(id)})
+	if !r.WasReset || r.H3Reset != http3.ErrCodeRequestRejected || len(g.origin.requests(id)) > 0 {
+		t.Errorf("h3: a request after the GOAWAY got %v, want a reset with H3_REQUEST_REJECTED", r)
+	}
+	_, err := g.tryH3(ctx, t)
+	if te, ok := errors.AsType[*quic.TransportError](err); !ok || te.ErrorCode != quic.ConnectionRefused {
+		t.Errorf("h3: a new connection during the Drain got %v, want CONNECTION_REFUSED", err)
+	}
+	g.origin.releaseCase(d.kase)
+	wantOK(t, d.held.collect(ctx))
+	for name, c := range map[string]*h3Conn{"idle": d.idle, "busy": d.busy} {
+		if code, err := c.waitEnd(ctx); err != nil || code != http3.ErrCodeNoError {
+			t.Errorf("h3: the %s connection ended with %v, %v, want H3_NO_ERROR", name, code, err)
+		}
+		if ids, _ := c.waitGoAway(ctx); len(ids) != 1 {
+			t.Errorf("h3: GOAWAY frames %v on the %s connection, want one", ids, name)
+		}
 	}
 }
 

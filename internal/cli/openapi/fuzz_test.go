@@ -95,7 +95,11 @@ func FuzzLoad(f *testing.F) {
 			}
 			return
 		}
-		checkImport(t, Import(doc, ImportOptions{}))
+		b, err := Import(doc, ImportOptions{})
+		if err != nil {
+			t.Fatalf("Import = %v", err)
+		}
+		checkImport(t, b)
 	})
 }
 

@@ -26,19 +26,25 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // sharedPipeline is the pipeline of every render test: every binary's
-// checks and CEL compiler on a fake clock. Compiling the schema views
-// takes a while, so the tests share it.
+// checks and CEL compiler on a fake clock, serving the milestone in progress
+// too. Compiling the schema views takes a while, so the tests share it.
 var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
 	}
+	serving := milestone.Preview()
 	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0),
-		Now: clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)).Now,
+		Now:     clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)).Now,
+		Serving: &serving,
 	})
 })
 
@@ -263,7 +269,31 @@ func TestRenderEphemeralPorts(t *testing.T) {
 	}
 }
 
+// TestRenderBundle: the render's Bundle is what the source renders to,
+// whatever the test render rewrites.
+func TestRenderBundle(t *testing.T) {
+	ws := newTestWorkspace(t)
+	src := writeTestFile(t, t.TempDir(), "bundle.yaml", testBundle)
+	rend := mustRender(t, NewRenderer(testPipeline(t), ws, Request{Source: src, EphemeralPorts: true, MemoryStateStore: true}))
+	if g := rend.Bundle.Gateway(); g.Spec.Listeners[0].Port != 8080 || g.Spec.Listeners[1].Port != 8443 || *g.Spec.StateStore.Driver != v1alpha1.StateStoreDriverRedis {
+		t.Errorf("the Bundle's Gateway is that of the test render: listeners %+v, State Store %+v", g.Spec.Listeners, g.Spec.StateStore)
+	}
+	if _, ok := rend.Bundle.Upstream("hello"); !ok {
+		t.Error("the Bundle lacks the Upstream hello")
+	}
+}
+
 func itoa(i int) string { return strconv.Itoa(i) }
+
+// TestRenderHTTP3: a listener with http3 is reported as one, so the CLI also
+// checks its UDP port.
+func TestRenderHTTP3(t *testing.T) {
+	src := writeTestFile(t, t.TempDir(), "bundle.yaml", strings.Replace(testBundle, "port: 8443\n", "port: 8443\n      http3: true\n", 1))
+	rend := mustRender(t, NewRenderer(testPipeline(t), newTestWorkspace(t), Request{Source: src}))
+	if len(rend.Listeners) != 2 || rend.Listeners[0].HTTP3 || !rend.Listeners[1].HTTP3 {
+		t.Errorf("listeners %+v, want HTTP/3 on secure alone", rend.Listeners)
+	}
+}
 
 // TestRenderMemoryStateStore: the Gateway's stateStore becomes driver
 // memory, its redis URL reference gone.
@@ -363,6 +393,44 @@ func TestRenderOverrides(t *testing.T) {
 	}
 	if f.Error() != "the render failed with 2 errors" {
 		t.Errorf("Failure.Error() = %q", f.Error())
+	}
+}
+
+// TestRenderVersions: the test render of a Bundle that mixes the apiVersions
+// keeps the one of each resource, and its ports, secret references and State
+// Store are rewritten as those of a Bundle in ruralz/v1alpha1 are, whose
+// Revision it has.
+func TestRenderVersions(t *testing.T) {
+	alpha := versions.In(v1alpha1.APIVersion, testBundle)
+	older := writeTestFile(t, t.TempDir(), "bundle.yaml", alpha)
+	dir := t.TempDir()
+	overrides := writeTestFile(t, dir, "overrides.yaml", "file:/etc/ruralz/tls/tls.crt: tls.crt\nfile:/etc/ruralz/tls/keys.json: keys.json\n")
+	writeTestFile(t, dir, "tls.crt", "cert-canary")
+	writeTestFile(t, dir, "keys.json", `{"pem":"key-canary"}`)
+	for _, src := range []string{
+		writeTestFile(t, dir, "gateway.yaml", strings.Replace(alpha, v1alpha1.APIVersion+"\nkind: Gateway\n", v1beta1.APIVersion+"\nkind: Gateway\n", 1)),
+		writeTestFile(t, dir, "bundle.yaml", versions.In(v1beta1.APIVersion, testBundle)),
+	} {
+		written, err := os.ReadFile(src) //nolint:gosec // G304: a file the test wrote.
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := newTestWorkspace(t)
+		r := NewRenderer(testPipeline(t), ws, Request{Source: src, Overrides: overrides, EphemeralPorts: true, MemoryStateStore: true})
+		rend := mustRender(t, r)
+		if rend.Revision != digestOf(t, older) {
+			t.Errorf("%s renders %s, want the Revision of the Bundle in ruralz/v1alpha1, %s", src, rend.Revision, digestOf(t, older))
+		}
+		text := swapped(t, r, ws, rend)
+		for _, version := range []string{v1alpha1.APIVersion, v1beta1.APIVersion} {
+			if got, want := strings.Count(text, "apiVersion: "+version+"\n"), strings.Count(string(written), "apiVersion: "+version+"\n"); got != want {
+				t.Errorf("the test render of %s names %s %d times, want %d:\n%s", src, version, got, want, text)
+			}
+		}
+		if rend.TestDigest == rend.Revision || digestOf(t, ws.Config()) != rend.TestDigest || !strings.Contains(text, "port: "+itoa(rend.Admin.TestPort)) ||
+			!strings.Contains(text, "driver: memory") || strings.Contains(text, "name: /etc/ruralz/tls") {
+			t.Errorf("the test render of %s is not rewritten, or has another test digest:\n%s", src, text)
+		}
 	}
 }
 
@@ -535,6 +603,51 @@ func TestOverrideFiles(t *testing.T) {
 	overrides := writeTestFile(t, dir, "overrides.yaml", "file:/a: secrets/a\nenv:B: "+abs+"\n")
 	if got, want := OverrideFiles(t.Context(), overrides), []string{overrides, a, abs}; !slices.Equal(got, want) {
 		t.Errorf("OverrideFiles = %q, want %q", got, want)
+	}
+}
+
+// TestReadOverrides: a command that reads the values itself gets the local
+// file of a reference, relative to the overrides file, a reference without an
+// entry fails with the message of a render, an entry that nothing asked for
+// is a warning, and an unusable file exits 2.
+func TestReadOverrides(t *testing.T) {
+	dir := t.TempDir()
+	a := writeTestFile(t, dir, "secrets/a", "a")
+	b := writeTestFile(t, t.TempDir(), "b", "b")
+	file := writeTestFile(t, dir, "overrides.yaml", "file:/a: secrets/a\nenv:B: "+b+"\n")
+	o, err := ReadOverrides(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnA := "warning: --secret-overrides " + file + ": file:/a overrides no secretRef"
+	warnB := "warning: --secret-overrides " + file + ": env:B overrides no secretRef"
+	if got, want := o.Unused(), []string{warnA, warnB}; !slices.Equal(got, want) {
+		t.Errorf("Unused before a File = %q, want %q", got, want)
+	}
+	if got, ok := o.File("file", "/a"); !ok || got != a {
+		t.Errorf("File(file, /a) = %q, %v, want %q", got, ok, a)
+	}
+	if got, want := o.Unused(), []string{warnB}; !slices.Equal(got, want) {
+		t.Errorf("Unused after file:/a = %q, want %q", got, want)
+	}
+	if got, ok := o.File("env", "B"); !ok || got != b {
+		t.Errorf("File(env, B) = %q, %v, want %q", got, ok, b)
+	}
+	if got := o.Unused(); len(got) != 0 {
+		t.Errorf("Unused after every File = %q", got)
+	}
+	for _, ref := range [][2]string{{"file", "/b"}, {"env", "/a"}, {"file", "a"}} {
+		if got, ok := o.File(ref[0], ref[1]); ok {
+			t.Errorf("File(%s, %s) = %q, want no entry", ref[0], ref[1], got)
+		}
+	}
+	want := "secretRef file:/b has no entry in --secret-overrides " + file + "; with overrides every file reference needs one"
+	if got := o.Missing("file", "/b"); got != want {
+		t.Errorf("Missing = %q, want %q", got, want)
+	}
+	missing := filepath.Join(dir, "absent.yaml")
+	if _, err := ReadOverrides(t.Context(), missing); command.Code(t.Context(), err) != command.ExitNoResult || !strings.HasPrefix(err.Error(), "--secret-overrides "+missing+": ") {
+		t.Errorf("ReadOverrides of a missing file: %v", err)
 	}
 }
 

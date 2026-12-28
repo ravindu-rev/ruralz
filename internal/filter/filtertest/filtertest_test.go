@@ -193,6 +193,15 @@ func TestBudget(t *testing.T) {
 	if err := ex.Reserve(1); !errors.Is(err, filter.ErrBudget) {
 		t.Fatalf("Reserve on an exhausted budget = %v", err)
 	}
+	full := &Budget{Full: func(n int64) bool { return n == 2 }}
+	for n := int64(1); n <= 3; n++ {
+		if err := full.Reserve(n); errors.Is(err, filter.ErrBudget) != (n == 2) {
+			t.Errorf("Reserve(%d) = %v, want ErrBudget for the one that Full names", n, err)
+		}
+	}
+	if full.Reserved != 4 {
+		t.Errorf("reserved %d, want 4", full.Reserved)
+	}
 	two := &Budget{After: 2}
 	for i := range 4 {
 		if err := two.Reserve(1); errors.Is(err, filter.ErrBudget) != (i >= 2) {
@@ -315,14 +324,18 @@ func TestStoreAnswersEveryCall(t *testing.T) {
 		{Kind: statestore.OpGCRA, GCRA: statestore.GCRA{Denied: 5}},
 		{Kind: statestore.OpQuota},
 		{Kind: statestore.OpGCRA},
+		{Kind: statestore.OpBudget, Budget: statestore.Budget{ID: statestore.ReservationID{1}, Denied: 5}},
 	}
-	if n := s.Consume(t.Context(), nil, calls); n != 3 {
-		t.Fatalf("Consume took %d calls, want 3", n)
+	if n := s.Consume(t.Context(), nil, calls); n != 4 {
+		t.Fatalf("Consume took %d calls, want 4", n)
 	}
 	for i, c := range calls {
 		if !c.Done || c.Err != nil || !c.GCRA.Allowed || !c.Quota.Allowed || c.GCRA.Denied != -1 {
 			t.Errorf("call %d = %+v, want answered and allowed", i, c)
 		}
+	}
+	if b := &calls[3].Budget; !b.Allowed || !b.Reserved || b.Denied != -1 || b.Release() == nil {
+		t.Errorf("Budget = %+v, want reserved and ready to settle", *b)
 	}
 	if s.Trips != 1 {
 		t.Fatalf("Trips = %d after one Consume, want 1", s.Trips)

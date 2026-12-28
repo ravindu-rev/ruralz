@@ -133,6 +133,36 @@ func TestNewBundleDuplicateKeepsFirst(t *testing.T) {
 	}
 }
 
+// TestBundleWith: a resource takes the place of the one of its identity, in
+// the order and under every accessor, beside the values of pinned content; the
+// Bundle it was taken from stays as it is, and a resource whose identity the
+// Bundle lacks joins none.
+func TestBundleWith(t *testing.T) {
+	old, tools := res(v1alpha1.KindPolicy, "tools"), res(v1alpha1.KindPolicy, "tools")
+	key := PinnedKey{Field: PinnedSupergraph, Name: "sha256:00"}
+	b := NewBundle([]*Resource{res(v1alpha1.KindRoute, "mcp"), old, res(v1alpha1.KindPolicy, "auth")}).WithPinned(map[PinnedKey]any{key: "value"})
+	with := b.With(tools, res(v1alpha1.KindPolicy, "missing"))
+	var got []string
+	for _, r := range with.Resources() {
+		got = append(got, r.String())
+	}
+	if want := []string{"Policy/auth", "Policy/tools", "Route/mcp"}; !slices.Equal(got, want) {
+		t.Fatalf("With holds %v, want %v", got, want)
+	}
+	if r, _ := with.Get(tools.ID); r != tools || with.Resources()[1] != tools {
+		t.Error("With does not hold the given resource under its identity and in its place")
+	}
+	if p, _ := with.Policy("tools"); p != tools.Object {
+		t.Error("With does not give the typed view of the given resource")
+	}
+	if v, ok := with.pinned[key]; !ok || v != "value" {
+		t.Error("With lost a value of pinned content")
+	}
+	if r, _ := b.Get(old.ID); r != old || b.Resources()[1] != old {
+		t.Error("With changed the Bundle it was called on")
+	}
+}
+
 func TestTypedAccessors(t *testing.T) {
 	b := NewBundle([]*Resource{
 		res(v1alpha1.KindGateway, "main"),

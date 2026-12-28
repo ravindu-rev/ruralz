@@ -67,6 +67,29 @@ func Capabilities() []v1alpha1.Capability {
 	return names[:]
 }
 
+// HostFunctionCapability returns the Capability that the Host Function name
+// of Plugin ABI v1 requires; ok is false for a name this release does not
+// serve.
+func HostFunctionCapability(name string) (c v1alpha1.Capability, ok bool) {
+	f, ok := lookupImport(abiModule, name)
+	if !ok {
+		return "", false
+	}
+	return v1alpha1.Capability(f.capability.String()), true
+}
+
+// Exports returns the functions a module that runs phases exports: the four
+// Plugin ABI v1 requires, then one per Phase.
+func Exports(phases []v1alpha1.Phase) []string {
+	out := []string{exportABIVersion, exportAlloc, exportFree, exportConfigure}
+	for _, v := range phases {
+		if p, ok := phase.Parse(v); ok {
+			out = append(out, phaseExport(p))
+		}
+	}
+	return out
+}
+
 // CheckModule checks bin against spec as a Node's activation does
 // (checkArtifact): structure and size, one memory whose declared limits
 // fit spec's limits.memoryBytes, the four required exports and no _start,

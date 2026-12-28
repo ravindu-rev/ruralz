@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -66,12 +67,21 @@ type Route struct {
 	Policies []*snapshot.Policy
 	// Legs are the upstream-leg Policies by Upstream name.
 	Legs map[string][]*snapshot.Policy
-	// Timeout is the Route timeout; 0 means DefaultTimeout.
-	Timeout time.Duration
+	// Timeout is the Route timeout; 0 means DefaultTimeout. StreamTimeout is
+	// that of its streams and sessions; 0 means Timeout.
+	Timeout, StreamTimeout time.Duration
 	// Body are the compile-time body decisions.
 	Body snapshot.BodyNeeds
 	// Protocol is the Upstream protocol; "" means http.
 	Protocol v1alpha1.UpstreamProtocol
+	// Decoder, Transcoder, Upgrade and Calls serve the Route's protocol beside
+	// Forward; nil for none.
+	Decoder        snapshot.Decoder
+	Transcoder     snapshot.Transcoder
+	Upgrade, Calls snapshot.Server
+	// Internal describes the internal requests its Policies make; nil for a
+	// Route that makes none.
+	Internal *snapshot.Internal
 	// Metrics are the Route's handles; nil records nothing.
 	Metrics *emit.RouteMetrics
 }
@@ -116,6 +126,7 @@ func DefaultLimits() snapshot.Limits {
 	return snapshot.Limits{
 		MaxRequestBodyBytes: 1 << 20, MaxResponseBodyBytes: 1 << 20, MaxBufferedBytes: 64 << 20,
 		MaxCompositionSteps: 16, MaxRequestHeaderBytes: 64 << 10,
+		MaxChunkBytes: 1 << 20, MaxLongLivedPercent: 50,
 	}
 }
 
@@ -145,6 +156,12 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 	if s.Limits.MaxRequestHeaderBytes != 0 {
 		lim.MaxRequestHeaderBytes = s.Limits.MaxRequestHeaderBytes
 	}
+	if s.Limits.MaxChunkBytes != 0 {
+		lim.MaxChunkBytes = s.Limits.MaxChunkBytes
+	}
+	if s.Limits.MaxLongLivedPercent != 0 {
+		lim.MaxLongLivedPercent = s.Limits.MaxLongLivedPercent
+	}
 	listeners := s.Listeners
 	if len(listeners) == 0 {
 		listeners = []*snapshot.Listener{HTTPListener(ListenerName)}
@@ -169,16 +186,24 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 	bound := map[string][]router.Route{}
 	for i := range s.Routes {
 		r := &s.Routes[i]
+		captures, err := router.Captures(r.Match)
+		if err != nil {
+			t.Fatalf("handlertest: the path template of Route %s: %v", r.Name, err)
+		}
 		rt := &snapshot.Route{
 			Index: int32(i), Name: r.Name, View: &expr.Route{Name: r.Name}, Listeners: r.Listeners,
-			Protocol: r.Protocol, Timeout: r.Timeout, Forward: r.Forward, Redirect: r.Redirect, Mirrors: r.Mirrors,
-			Body: r.Body, Metrics: r.Metrics,
+			Protocol: r.Protocol, Timeout: r.Timeout, StreamTimeout: r.StreamTimeout,
+			Forward: r.Forward, Decoder: r.Decoder, Transcoder: r.Transcoder, Upgrade: r.Upgrade, Calls: r.Calls, Redirect: r.Redirect,
+			Mirrors: r.Mirrors, Internal: r.Internal, Body: r.Body, Metrics: r.Metrics, Captures: captures,
 		}
 		if rt.Protocol == "" {
 			rt.Protocol = v1alpha1.UpstreamProtocolHTTP
 		}
 		if rt.Timeout == 0 {
 			rt.Timeout = DefaultTimeout
+		}
+		if rt.StreamTimeout == 0 {
+			rt.StreamTimeout = rt.Timeout
 		}
 		rt.Chain = *Chain(r.Policies, r.Legs)
 		for name, lc := range rt.Chain.Legs {
@@ -284,6 +309,26 @@ func (f ForwardFunc) Forward(ctx context.Context, o *snapshot.Outbound) (*snapsh
 	return f(ctx, o)
 }
 
+// ServerFunc adapts a function to snapshot.Server.
+type ServerFunc func(ctx context.Context, c snapshot.Call)
+
+// Serve calls f.
+func (f ServerFunc) Serve(ctx context.Context, c snapshot.Call) { f(ctx, c) }
+
+// DecoderFunc adapts a function to snapshot.Decoder.
+type DecoderFunc func(ctx context.Context, x filter.Exchange) (any, *filter.Response)
+
+// Decode calls f.
+func (f DecoderFunc) Decode(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
+	return f(ctx, x)
+}
+
+// TranscoderFunc adapts a function to snapshot.Transcoder.
+type TranscoderFunc func(ctx context.Context, o *snapshot.Outbound) error
+
+// Transcode calls f.
+func (f TranscoderFunc) Transcode(ctx context.Context, o *snapshot.Outbound) error { return f(ctx, o) }
+
 // Respond returns a Forwarder that answers every request with status,
 // header and body from the named Upstream, running no leg Phase.
 func Respond(upstream string, status int, header http.Header, body string) snapshot.Forwarder {
@@ -362,6 +407,13 @@ func (t *Tracer) Decide(h http.Header, ratio float64, d *emit.Decision) {
 	d.Sampled = ratio >= 1
 }
 
+// DecideChild implements emit.Tracer: parent's trace and sampling, under the
+// next server span ID.
+func (t *Tracer) DecideChild(parent, d *emit.Decision) {
+	*d = emit.Decision{TraceID: parent.TraceID, ParentSpanID: parent.ServerSpanID, Sampled: parent.Sampled, TraceState: parent.TraceState}
+	binary.BigEndian.PutUint64(d.ServerSpanID[:], t.next.Add(1))
+}
+
 // parseTraceparent reads a version 00 traceparent.
 func parseTraceparent(v string) (tid [16]byte, sampled, ok bool) {
 	parts := strings.Split(v, "-")
@@ -376,27 +428,38 @@ func parseTraceparent(v string) (tid [16]byte, sampled, ok bool) {
 
 // StartServer implements emit.Tracer.
 func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method string, a emit.ServerAttrs) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "server", Name: method, Server: a, Sampled: d.Sampled})
+	return t.start(ctx, &Span{Kind: "server", Name: method, Server: a, Sampled: d.Sampled, ID: d.ServerSpanID, Parent: d.ParentSpanID})
 }
 
 // StartRouteMatch implements emit.Tracer.
 func (t *Tracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "match", Name: catalog.SpanRouteMatch})
+	return t.start(ctx, &Span{Kind: "match", Name: catalog.SpanRouteMatch})
 }
 
 // StartFilter implements emit.Tracer.
 func (t *Tracer) StartFilter(ctx context.Context, name string, _ emit.FilterAttrs) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "filter", Name: name})
+	return t.start(ctx, &Span{Kind: "filter", Name: name})
 }
 
 // StartUpstream implements emit.Tracer.
-func (t *Tracer) StartUpstream(ctx context.Context, name string, _ emit.UpstreamAttrs) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "upstream", Name: name})
+func (t *Tracer) StartUpstream(ctx context.Context, name string, a emit.UpstreamAttrs) (context.Context, emit.Span) {
+	return t.start(ctx, &Span{Kind: "upstream", Name: name, Upstream: a})
 }
 
-// ContextWithSpan implements emit.Tracer: spans record no parent, so ctx
-// is returned.
-func (*Tracer) ContextWithSpan(ctx context.Context, _ emit.Span) context.Context { return ctx }
+// spanKey is the context key of the span that the next one begins in.
+type spanKey struct{}
+
+// start records s, which begins in the span of ctx.
+func (t *Tracer) start(ctx context.Context, s *Span) (context.Context, emit.Span) {
+	s.Under, _ = ctx.Value(spanKey{}).(*Span)
+	t.add(s)
+	return context.WithValue(ctx, spanKey{}, s), s
+}
+
+// ContextWithSpan implements emit.Tracer.
+func (*Tracer) ContextWithSpan(ctx context.Context, s emit.Span) context.Context {
+	return context.WithValue(ctx, spanKey{}, s)
+}
 
 // Inject implements emit.Tracer: it writes the decision's traceparent.
 func (*Tracer) Inject(_ context.Context, d *emit.Decision, h http.Header) {
@@ -407,12 +470,11 @@ func (*Tracer) Inject(_ context.Context, d *emit.Decision, h http.Header) {
 	h["Traceparent"] = []string{"00-" + hex.EncodeToString(d.TraceID[:]) + "-" + hex.EncodeToString(d.ServerSpanID[:]) + "-" + flags}
 }
 
-func (t *Tracer) add(s *Span) *Span {
+func (t *Tracer) add(s *Span) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s.Attrs = map[string]string{}
 	t.spans = append(t.spans, s)
-	return s
 }
 
 // Spans returns the spans started so far, of kind when it is not empty.
@@ -428,37 +490,124 @@ func (t *Tracer) Spans(kind string) []*Span {
 	return out
 }
 
+// Forget lets go of the spans started so far.
+func (t *Tracer) Forget() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.spans = nil
+}
+
 // Span is one recorded span.
 type Span struct {
 	Kind, Name string
 	Server     emit.ServerAttrs
+	Upstream   emit.UpstreamAttrs
 	Sampled    bool
+	// ID and Parent are the span IDs of a server span's decision.
+	ID, Parent [8]byte
+	// Under is the span that this one began in, and nil for a server span.
+	Under *Span
 
 	mu     sync.Mutex
 	Attrs  map[string]string
+	Events []string
 	Status int
 	Code   string
-	Ended  bool
+	// Error is the error.type with which it ended.
+	Error string
+	Ended bool
+	// System, Input and Output are its text, as far as it has one, whose memory it
+	// has given back.
+	System, Input, Output string
+	// content is the text that it has while it is open, or waits.
+	content emit.Content
+	awaits  bool
 }
 
-// SetAttr implements emit.Span.
+var _ emit.ContentSpan = (*Span)(nil)
+
+// SetAttr implements emit.Span. An attribute that comes behind the end fails loudly,
+// for it is lost.
 func (s *Span) SetAttr(key string, v slog.Value) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.Ended {
+		panic("handlertest: " + key + " of a span that has ended")
+	}
 	s.Attrs[key] = v.String()
+}
+
+// Await implements emit.ContentSpan.
+func (s *Span) Await() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.awaits = !s.Ended
+}
+
+// SetContent implements emit.ContentSpan. A text for a span that has ended and waits
+// for none fails loudly, for it is lost.
+func (s *Span) SetContent(c emit.Content) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Ended && !s.awaits {
+		panic("handlertest: a text for a span that has ended")
+	}
+	s.drop()
+	s.content, s.awaits = c, false
+	s.finish()
+}
+
+// finish exports the span once it has ended and waits for nothing.
+func (s *Span) finish() {
+	if !s.Ended || s.awaits {
+		return
+	}
+	s.System, s.Input, s.Output = string(s.content.SystemInstructions), string(s.content.InputMessages), string(s.content.OutputMessages)
+	s.drop()
+}
+
+// drop gives back the memory of the text.
+func (s *Span) drop() {
+	if s.content.Release != nil {
+		s.content.Release()
+	}
+	s.content = emit.Content{}
+}
+
+// Texts returns the text of the span, which is there once it is exported, and whether
+// that still waits for it.
+func (s *Span) Texts() (system, input, output string, awaits bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.System, s.Input, s.Output, s.awaits
+}
+
+// Attributes returns a copy of the attributes.
+func (s *Span) Attributes() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.Attrs)
+}
+
+// Event implements emit.Span: Events gets "<name> <code>".
+func (s *Span) Event(name, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Events = append(s.Events, name+" "+code)
 }
 
 // SpanID implements emit.Span.
 func (*Span) SpanID() [8]byte { return [8]byte{1} }
 
 // End implements emit.Span; a second End fails loudly.
-func (s *Span) End(status int, code, _ string) {
+func (s *Span) End(status int, code, errorType string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Ended {
 		panic("handlertest: span ended twice")
 	}
-	s.Status, s.Code, s.Ended = status, code, true
+	s.Status, s.Code, s.Error, s.Ended = status, code, errorType, true
+	s.finish()
 }
 
 // Attr returns the attribute key.
@@ -488,7 +637,7 @@ func (*AccessLog) Acquire() *emit.AccessRecord { return &emit.AccessRecord{} }
 // Submit implements emit.AccessLog.
 func (l *AccessLog) Submit(r *emit.AccessRecord) {
 	c := *r
-	c.FailureModes = slices.Clone(r.FailureModes)
+	c.FailureModes, c.AI = slices.Clone(r.FailureModes), slices.Clone(r.AI)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.recs = append(l.recs, c)
@@ -499,4 +648,11 @@ func (l *AccessLog) Records() []emit.AccessRecord {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.recs)
+}
+
+// Forget lets go of the records submitted so far.
+func (l *AccessLog) Forget() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = nil
 }

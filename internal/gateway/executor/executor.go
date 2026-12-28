@@ -18,19 +18,19 @@
 //
 // A request uses one Run: Executor.Begin, Run.Request for onRequestHeaders,
 // onRequestBody and onRoute, the Run as snapshot.Outbound.Hooks while the
-// Forwarder runs its legs, Run.Response for onResponse, Run.Log for onLog
-// and Finish, then Run.Release. Generated responses carry an RZ code and no
-// body; the handler writes their problem documents.
+// Forwarder runs its legs, Run.Response for onResponse, Run.Chunks for the
+// onChunk Policies of a stream, Run.Log for onLog and Finish, then
+// Run.Release. Generated responses carry an RZ code and no body; the handler
+// writes their problem documents.
 //
 // The executor records the ruralz_filter_* metrics on the request's stripe
 // and starts one ruralz.filter.<name> span per Policy Phase call of a
-// sampled request (none in onLog); RequestState.RecordShortCircuit and
-// RecordFailure only feed the access record and /tap. Every Filter call is
-// preceded by RequestState.Enter for its Policy (Handle and spec.when with
-// the Phase being run, Prepare, Complete and Undo with onRequestHeaders,
-// Finish with onLog), so the Exchange's Message, Vars, PolicyState and
-// Annotate refer to the Policy being run, and a panic in a Filter is
-// recovered as cannot decide.
+// sampled request, one per Policy and stream in onChunk and none in onLog;
+// RequestState.RecordShortCircuit and RecordFailure only feed the access
+// record and /tap. Every Filter call is preceded by RequestState.Enter for
+// its Policy (with the Phase being run, and Finish with onLog), so the
+// Exchange's Message, Vars, PolicyState and Annotate refer to the Policy being
+// run, and a panic in a Filter is recovered as cannot decide.
 package executor
 
 import (
@@ -78,6 +78,8 @@ const (
 	CodeResponseFailed = "RZ-RT-012"
 	// CodeStepFailed is filter.ErrTooLarge on a composition step's leg.
 	CodeStepFailed = "RZ-RT-015"
+	// CodeStreamTimeout is filter.ErrStreamTimeout.
+	CodeStreamTimeout = "RZ-RT-034"
 	// CodeResponseTooLarge is filter.ErrTooLarge on a plain upstreams response.
 	CodeResponseTooLarge = "RZ-UP-010"
 	// CodePluginFault is the custom class default, a Plugin's.
@@ -164,6 +166,7 @@ type Executor struct {
 	budgetStatus        int
 	requestLargeStatus  int
 	responseLargeStatus int
+	streamTimeoutStatus int
 	stepFailedStatus    int
 	// opNames are the State Store op labels by emit.StateOp* index.
 	opNames [emit.NumStateOps]string
@@ -200,6 +203,7 @@ func New(d Deps) *Executor {
 	e.budgetStatus = statusOf(CodeBudget, http.StatusServiceUnavailable)
 	e.requestLargeStatus = statusOf(CodeRequestTooLarge, http.StatusRequestEntityTooLarge)
 	e.responseLargeStatus = statusOf(CodeResponseTooLarge, http.StatusBadGateway)
+	e.streamTimeoutStatus = statusOf(CodeStreamTimeout, http.StatusGatewayTimeout)
 	e.stepFailedStatus = statusOf(CodeStepFailed, http.StatusBadGateway)
 	for i, op := range catalog.Ops() {
 		if i < len(e.opNames) {
@@ -280,33 +284,35 @@ func (e *Executor) signCall(ctx context.Context, p *snapshot.Policy, s filter.Si
 	return s.Sign(ctx, x)
 }
 
-// prepare calls Consumptive.Prepare, recovering a panic as cannot decide.
-func (e *Executor) prepare(ctx context.Context, p *snapshot.Policy, c filter.Consumptive, x filter.Exchange, call *statestore.Call) (r filter.Result, done bool) {
+// prepare calls Consumptive.Prepare in ph, recovering a panic as cannot
+// decide.
+func (e *Executor) prepare(ctx context.Context, p *snapshot.Policy, ph phase.Phase, c filter.Consumptive, x filter.Exchange, call *statestore.Call) (r filter.Result, done bool) {
 	defer func() {
 		if v := recover(); v != nil {
-			e.logPanic(ctx, p, phase.OnRequestHeaders, v)
+			e.logPanic(ctx, p, ph, v)
 			r, done = filter.Undecided("", ErrPanic), true
 		}
 	}()
 	return c.Prepare(ctx, x, call)
 }
 
-// complete calls Consumptive.Complete, recovering a panic as cannot decide.
-func (e *Executor) complete(ctx context.Context, p *snapshot.Policy, c filter.Consumptive, x filter.Exchange, call *statestore.Call) (r filter.Result) {
+// complete calls Consumptive.Complete in ph, recovering a panic as cannot
+// decide.
+func (e *Executor) complete(ctx context.Context, p *snapshot.Policy, ph phase.Phase, c filter.Consumptive, x filter.Exchange, call *statestore.Call) (r filter.Result) {
 	defer func() {
 		if v := recover(); v != nil {
-			e.logPanic(ctx, p, phase.OnRequestHeaders, v)
+			e.logPanic(ctx, p, ph, v)
 			r = filter.Undecided("", ErrPanic)
 		}
 	}()
 	return c.Complete(ctx, x, call)
 }
 
-// undo calls Consumptive.Undo, recovering a panic.
-func (e *Executor) undo(ctx context.Context, p *snapshot.Policy, c filter.Consumptive, x filter.Exchange) {
+// undo calls Consumptive.Undo in ph, recovering a panic.
+func (e *Executor) undo(ctx context.Context, p *snapshot.Policy, ph phase.Phase, c filter.Consumptive, x filter.Exchange) {
 	defer func() {
 		if v := recover(); v != nil {
-			e.logPanic(ctx, p, phase.OnRequestHeaders, v)
+			e.logPanic(ctx, p, ph, v)
 		}
 	}()
 	c.Undo(x)
@@ -402,6 +408,8 @@ func errorType(err error) string {
 		return errTypeBudget
 	case errors.Is(err, filter.ErrTooLarge):
 		return errTypeTooLarge
+	case errors.Is(err, filter.ErrStreamTimeout):
+		return errTypeDeadline
 	case errors.As(err, &eval):
 		return errTypeCEL
 	case errors.As(err, &state):

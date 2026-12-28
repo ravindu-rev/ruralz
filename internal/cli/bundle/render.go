@@ -62,7 +62,7 @@ func (c *renderCommand) Flags(f *command.Flags) {
 	f.Bool(&c.effective, "effective", "Print the effective Filter Chains of every Route, or of --route")
 	f.String(&c.route, "route", "NAME", "", "The Route of --effective", command.CompleteNone)
 	f.String(&c.apiVersion, "api-version", "VERSION", "",
-		"Convert the source files to VERSION, such as ruralz/v1alpha1 (needs --output-dir and --environments)", command.CompleteNone)
+		"Convert the source files to VERSION, such as "+c.opts.newest()+" (needs --output-dir and --environments)", command.CompleteNone)
 	f.String(&c.outputDir, "output-dir", "DIR", "", "Directory of the converted files (needs --api-version)", command.CompleteDir)
 	f.OutputFile(&c.outputFile, "Write the data to PATH instead of standard output")
 	f.Output(&c.output, outputYAML, outputYAML, outputJSON)

@@ -25,6 +25,8 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/ravindu-rev/ruralz/internal/ai"
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -76,8 +78,8 @@ func encodeReference(sm []metricdata.ScopeMetrics) string {
 
 // goldenRegistry records a fixed workload: two listeners, three Routes of
 // which one folds by the retiring ceiling, two Upstreams, the five Gateway
-// Policies of the configuration model worked example, and Node-wide
-// families.
+// Policies of the configuration model worked example, an AI Route with a
+// Semantic Cache, a Token Budget and a guardrail, and Node-wide families.
 func goldenRegistry(t testing.TB) *Registry {
 	r, clk := newTestRegistry(t, func(o *Options) {
 		o.Limits = Limits{Retiring: 20}
@@ -89,9 +91,22 @@ func goldenRegistry(t testing.TB) *Registry {
 		Upstreams: []string{"orders-svc", "users-svc"},
 		Policies: append(gatewayPolicies(), emit.PolicyShape{
 			Name: "tenant-default", Type: "plugin", Plugin: "tenant", Phases: phases(phase.OnRequestHeaders), Gateway: true,
+		}, emit.PolicyShape{
+			Name: "budget-support", Type: typeTokenBudget, Phases: phases(phase.OnRequestBody, phase.OnChunk, phase.OnLog),
+		}, emit.PolicyShape{
+			Name: "guardrail-support", Type: typeGuardrail, Phases: phases(phase.OnRequestBody),
+			Calls: []emit.AICallShape{call("openai-prod", "omni-moderation-latest", "")},
 		}),
 		// Every Route is cached, so the golden covers the cache family.
 		CachedRoutes: []string{"orders", "users", "legacy"},
+		GatedRoutes:  []string{"orders"},
+		AI: emit.AIShape{
+			Tiers: []string{"", "gold"},
+			Models: []emit.AIModelShape{{Name: "support-chat", Candidates: []emit.AICallShape{
+				call("openai-prod", "gpt-4.1-mini", "USD"), call("anthropic-prod", "claude-sonnet-4-5", "USD"),
+			}}},
+			Routes: []emit.AIRouteShape{{Route: "users", Models: []string{"support-chat"}, Policies: []string{"guardrail-support"}, SemanticCache: true}},
+		},
 	}
 	p1, b1 := admitBind(t, r, shape)
 	p1.Route("legacy").Requests.Inc(0, 200) // ends with the fold
@@ -105,6 +120,10 @@ func goldenRegistry(t testing.TB) *Registry {
 	pub := p2.Listener("public")
 	pub.Requests.Inc(0, emit.ProtoHTTP1, 200, emit.OriginUpstream)
 	pub.Requests.Inc(1, emit.ProtoHTTP2, 503, emit.OriginDependency)
+	pub.Requests.Inc(1, emit.ProtoSSE, 200, emit.OriginUpstream)
+	pub.Session(emit.ProtoSSE).Record(1, 45_000_000_000)
+	pub.Requests.Inc(0, emit.ProtoWebSocket, 101, emit.OriginUpstream)
+	pub.Session(emit.ProtoWebSocket).Record(0, 600_000_000_000)
 	pub.GatewayDuration.Record(0, 120_000)
 	pub.RequestBody.Record(0, 512)
 	pub.ResponseBody.Record(2, 70_000)
@@ -123,6 +142,7 @@ func goldenRegistry(t testing.TB) *Registry {
 		Time:    epoch().Add(1500 * time.Millisecond),
 	})
 	orders.Cache[emit.CacheMiss].Add(0, 1)
+	orders.SSEBuffered.Add(0, 1)
 	p2.Route(Unmatched).Requests.Inc(0, 404)
 	up := p2.Upstream("orders-svc")
 	up.Attempts.Inc(0, 200, emit.ErrNone)
@@ -150,6 +170,23 @@ func goldenRegistry(t testing.TB) *Registry {
 	tenant.GuestEvents.Add(0, "tenant_seen", 3)
 	tenant.GuestLogs[emit.GuestLogWritten].Add(0, 1)
 	tenant.MemoryReserved.Set(33_554_432)
+	support, answers := p2.AIModel("users", "support-chat"), p2.Route("users")
+	answers.AI.Lookup(0, usage.CacheMiss)
+	answers.AI.StoreSkipped[emit.AISkipTruncated].Add(0, 1)
+	answers.AI.Call(p2.Policy("guardrail-support").AI.Calls[0]).Settle(0, 0, &usage.Attempt{Settlement: usage.SettlementReported})
+	p2.Policy("guardrail-support").AI.Decided(0, usage.Guardrail{Phase: phase.OnRequestBody, Action: usage.GuardrailRedact})
+	p2.Policy("budget-support").AI.Budget[emit.AIBudgetReserved].Add(0, 1)
+	support.Candidates[0].Settle(0, 1, &usage.Attempt{Settlement: usage.SettlementFailed})
+	support.Candidates[0].Duration.Record(0, 1_200_000_000)
+	support.Fallback(0, 0, 1, emit.AIErrorServer)
+	support.Candidates[1].Settle(0, 1, &usage.Attempt{
+		Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 812, CacheRead: 4096, Output: 230}, Currency: "USD", Cost: mustCost(t, "0.0071148"),
+	})
+	support.Candidates[1].Estimated(0, 5400, 4908)
+	support.Candidates[1].Duration.Record(0, 2_400_000_000)
+	support.Candidates[1].FirstToken.Record(0, 310_000_000)
+	support.Candidates[1].PerOutputChunk.Record(0, 18_000_000)
+	support.Candidates[1].MarkersDropped.Add(0, 1)
 
 	n := r.Node()
 	n.NodeResponses.Inc(0, "RZ-RT-001")

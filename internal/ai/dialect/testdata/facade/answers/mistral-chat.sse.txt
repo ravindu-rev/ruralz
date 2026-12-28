@@ -1,0 +1,36 @@
+stream true
+frame 0
+	data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "", end false
+frame 1
+	hidden
+		commits
+		output "Which", end false
+frame 2
+	hidden
+		commits
+		output " lamp?", end false
+frame 3
+	data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"content":"The amber"},"finish_reason":null}],"usage":null}
+		commits
+		output "The amber", end false
+frame 4
+	data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"content":" lamp"},"finish_reason":null}],"usage":null}
+		commits
+		output " lamp", end false
+frame 5
+	data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"D681PevKs","type":"function","function":{"name":"find_port","arguments":"{\"city\": \"amber\"}"}}]},"finish_reason":null}],"usage":null}
+		commits
+		output "find_port", end true
+		output "{\"city\": \"amber\"}", end false
+	data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+		commits
+frame 6
+	data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[],"usage":{"prompt_tokens":90,"completion_tokens":30,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":64,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+	data: [DONE]
+end
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:26 CacheRead:64 CacheWrite:0 ExtendedCacheWrite:0 Output:30 Reasoning:0 WebSearches:0 WebFetches:0}
+

@@ -1,0 +1,29 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 43,
+    "column": 54,
+    "resource": {
+      "kind": "Route",
+      "name": "top-products"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "document"
+    ],
+    "message": "the operation nests its fields 3 levels deep, over the limit of 2",
+    "hint": "config.maxDepth of a validation.graphql Policy sets the limit",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 27,
+        "column": 15,
+        "message": "limit set in"
+      }
+    ]
+  }
+]

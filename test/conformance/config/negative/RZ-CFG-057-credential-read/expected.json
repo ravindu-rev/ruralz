@@ -1,0 +1,30 @@
+[
+  {
+    "code": "RZ-CFG-057",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 38,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "llm"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "caller"
+      }
+    ],
+    "message": "Policy \"caller\" (headers) reads the credential header \"authorization\" on an ai Upstream",
+    "hint": "an AIProvider's credentials alone authenticate to it",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 63,
+        "column": 28,
+        "message": "read in"
+      }
+    ]
+  }
+]

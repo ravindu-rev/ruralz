@@ -16,10 +16,11 @@ import (
 // validateHelp is the paragraph of ruralz bundle validate --help.
 const validateHelp = `Runs every offline stage of the configuration pipeline and prints each
 diagnostic as one line, or with --output json as one JSON array; --online also
-runs the online stage, which fetches the policy artifact of each authz.opa and
-authz.cedar Policy, verified under the plugins policy of --trust-policy-file.
-With --environments and no --env it runs once per Environment of the file, in
-file order. Exits 1 when a diagnostic is an error, 0 otherwise.`
+runs the online stage, which fetches each Plugin artifact, the policy artifact
+of each authz.opa and authz.cedar Policy and each image the Bundle pins,
+verified under the plugins policy of --trust-policy-file. With --environments
+and no --env it runs once per Environment of the file, in file order. Exits 1
+when a diagnostic is an error, 0 otherwise.`
 
 // ValidateSpec returns the ruralz bundle validate command.
 func ValidateSpec(o Options) command.Spec {
@@ -46,7 +47,7 @@ type validateCommand struct {
 func (c *validateCommand) Flags(f *command.Flags) {
 	c.bundle.Bind(f, envflags.Options{})
 	c.registry.Bind(f)
-	f.Bool(&c.online, "online", "Also run the online stage: the Plugin and policy artifact checks")
+	f.Bool(&c.online, "online", "Also run the online stage: the Plugin, policy artifact and pinned image checks")
 	f.Output(&c.output, outputText, outputText, outputJSON)
 }
 
@@ -57,11 +58,10 @@ func (c *validateCommand) Run(ctx context.Context, sio command.IO, args []string
 	}
 	opts := c.opts
 	if c.online {
-		f, err := opts.fetchers(ctx, &c.registry)
-		if err != nil {
+		var err error
+		if opts, err = opts.online(ctx, &c.registry); err != nil {
 			return err
 		}
-		opts.artifacts, opts.plugins = f.Policies, f.Plugins
 	}
 	inv, err := start(sio, opts)
 	if err != nil {

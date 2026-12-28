@@ -38,19 +38,29 @@ func levelOf(levels map[string]int, idx *schemaidx.Index) int {
 
 // newerFields reports, as RZ-CFG-024, every field r sets that is above the
 // level the run renders its apiVersion at: a release of that level does not
-// know the field, whatever its value.
+// know the field, whatever its value. A Revision has the levels of the hub
+// (docs/architecture/02-configuration-model.md "Version skew"), so a field
+// of a resource in another apiVersion is held against the hub's too, at the
+// level it has there.
 func (p *Pipeline) newerFields(r *tree.Resource, files *tree.FileTable, levels map[string]int) diag.List {
 	idx, ok := p.schemas.Index(r.APIVersion)
 	if !ok {
 		return nil // RZ-CFG-007 at stage C.
 	}
 	w := newerWalk{r: r, files: files, level: levelOf(levels, idx), max: p.limits.MaxDiagnostics + 1}
-	if w.level == idx.Level() {
-		return nil
+	if w.level < idx.Level() {
+		w.resource(idx)
 	}
-	if s, ok := idx.Resource(string(r.ID.Kind)); ok {
-		w.value(r.Root, s)
+	if len(w.ds) > 0 || idx == p.hub || levelOf(levels, p.hub) == p.hub.Level() {
+		return w.ds
 	}
+	inHub := *r
+	var failed diag.List
+	if inHub.Root, failed = p.conv.ToHub(r.APIVersion, string(r.ID.Kind), r.Root.Clone(), false); failed.HasErrors() {
+		return nil // Stage G converts r and reports them.
+	}
+	w = newerWalk{r: &inHub, files: files, level: levelOf(levels, p.hub), max: w.max, form: p.hub.APIVersion()}
+	w.resource(p.hub)
 	return w.ds
 }
 
@@ -60,8 +70,18 @@ type newerWalk struct {
 	files *tree.FileTable
 	level int
 	max   int
-	path  diag.Path
-	ds    diag.List
+	// form is the hub's apiVersion for a resource converted to it, "" for
+	// one in its own.
+	form string
+	path diag.Path
+	ds   diag.List
+}
+
+// resource walks the whole resource with the schema idx has of its kind.
+func (w *newerWalk) resource(idx *schemaidx.Index) {
+	if s, ok := idx.Resource(string(w.r.ID.Kind)); ok {
+		w.value(w.r.Root, s)
+	}
 }
 
 // value walks n, a value of schema s that passed stage F.
@@ -107,9 +127,13 @@ func (w *newerWalk) report(m *tree.Member, since int) {
 	if len(w.ds) >= w.max {
 		return
 	}
+	at, of := strconv.Itoa(since), ""
+	if w.form != "" {
+		at, of = at+" of "+w.form+", the form of every Revision", " of it"
+	}
 	w.ds = append(w.ds, diag.Diagnostic{
 		Code: CodeNewer, Severity: diag.SeverityError, Location: w.files.Location(m.KeyPos),
 		Resource: w.r.ID.ResourceID(), Path: append(diag.Path(nil), w.path...),
-		Message: "field is at schema level " + strconv.Itoa(since) + ", and this Bundle is rendered at level " + strconv.Itoa(w.level),
+		Message: "field is at schema level " + at + ", and this Bundle is rendered at level " + strconv.Itoa(w.level) + of,
 	})
 }

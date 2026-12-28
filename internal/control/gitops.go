@@ -65,11 +65,12 @@ func (r *replica) gitService() (service, error) {
 	})}
 	if s.builder, err = builder.New(builder.Options{
 		Store: r.store, Signer: r.keys.Signer, PolicyArtifacts: s.registries.Policies(), PluginArtifacts: s.registries.Plugins(),
+		PinnedImages: s.registries.Pinned(),
 		Signatures: func(artifact string) (fleet.ArtifactSignature, bool) {
 			found, ok := s.registries.Signatures(artifact)
 			return fleet.ArtifactSignature{Artifact: artifact, Signers: found.Signers, Unverified: found.Unverified}, ok
 		},
-		Live: r.live, Clock: r.clk, Logger: log,
+		Live: r.live, Clock: r.clk, Logger: log, Serving: r.o.Serving, Releases: r.o.Releases,
 		Failed: func(environment, code string) { failures.Add(1, environment, code) },
 	}); err != nil {
 		return service{}, err
@@ -134,8 +135,12 @@ func (r *replica) trustName() string {
 
 // gitOps is the REST API's access to the sources.
 func (r *replica) gitOps() *rest.GitOps {
-	return &rest.GitOps{
+	o := &rest.GitOps{
 		Source: r.sources.git, Builder: r.sources.builder,
 		AllowUngated: func(environment string) bool { return slices.Contains(r.cfg.Load().Sources.AllowUngated, environment) },
 	}
+	if r.definitions != nil {
+		o.CustomResources = r.definitions.States
+	}
+	return o
 }

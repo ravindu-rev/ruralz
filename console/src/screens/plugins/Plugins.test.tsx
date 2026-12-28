@@ -13,7 +13,6 @@ import { artifactOf, currentOf, imageOf, limitsText, type PluginSpec } from "./p
 
 const caption = "Plugins of the Revision";
 const geo = {
-  apiVersion: "ruralz/v1alpha1",
   kind: "Plugin",
   metadata: { name: "geo-block" },
   spec: {

@@ -1,0 +1,4 @@
+{
+  "f17b9529188c6ff454fe64e1d830239379e1eee206991745a72aca3dcdb0fc78": "query Shop { shop { name } }",
+  "18163512d29396e3bab2d008c8ad2a1b9a622f4b87ebd0b27f736e206ad4f2c1": "query Reviews { shop { reviews { text } } }"
+}

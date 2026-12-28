@@ -5,6 +5,7 @@ package composition
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,24 @@ type directives struct {
 	noStore, noCache, private, public  bool
 	mustRevalidate, proxyRevalidate    bool
 	maxAge, sMaxAge, swr, staleIfError delta
+}
+
+// PartHeader returns of h, the header of a step's response, the fields by which
+// cacheFields goes. A step can wait for others long after its in-flight unit, which its
+// header section counts to, has gone back: so who has a step wait keeps nothing else of
+// that.
+func PartHeader(h http.Header) http.Header {
+	kept := make(http.Header, 4)
+	for _, name := range [...]string{"Age", "Cache-Control", "Date", "Expires", "Vary"} {
+		if lines, ok := h[name]; ok {
+			// All lines of a header section are in one array.
+			kept[name] = slices.Clone(lines)
+		}
+	}
+	if len(h["Set-Cookie"]) > 0 {
+		kept["Set-Cookie"] = []string{""}
+	}
+	return kept
 }
 
 // cacheFields returns the Cache-Control and Vary fields of a merged

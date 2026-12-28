@@ -33,7 +33,8 @@ type EachResult struct {
 	// stages A to C of the Bundle, reported once.
 	Shared diag.List
 	// Stopped reports that stages A to C of the Bundle stopped the load,
-	// at a limit or the diagnostics cap: no Environment was rendered.
+	// at a limit or at more errors than the diagnostics cap: no Environment
+	// was rendered.
 	Stopped bool
 	// Environments are the Environments that passed their checks, in the
 	// order the file declares them. An environments file that declares

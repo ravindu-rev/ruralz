@@ -71,7 +71,21 @@ func resolve(site expr.Site) (siteEnv, bool) {
 			se.respBody = site.PolicyType == v1alpha1.PolicyTypeTransformResponse ||
 				site.PolicyType == v1alpha1.PolicyTypeAuthJWTSign
 		}
+		// ai exists once the Node has decoded the request for the Route's
+		// one ai Upstream, from onRequestBody on.
+		if site.AI && site.FirstPhase >= phase.OnRequestBody {
+			se.vars |= expr.VarAI
+		}
 		se.reqBody = site.GatesBody
+	case expr.PlaceSemanticCacheKey, expr.PlaceTokenBudgetKey:
+		se.vars = expr.VarsBase
+		if site.AI {
+			se.vars |= expr.VarAI
+		}
+	case expr.PlaceOperationVariables:
+		// The variables are evaluated after onRequestBody, once the body is
+		// complete.
+		se.reqBody = true
 	case expr.PlaceStepPathExpression, expr.PlaceStepWhen:
 		se.reqBody = true
 		se.composition = true

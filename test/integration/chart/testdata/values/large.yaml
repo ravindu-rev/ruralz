@@ -1,8 +1,9 @@
 # Copyright 2026 Revington
 # SPDX-License-Identifier: Apache-2.0
 #
-# Five replicas during an upgrade, and up to 60 Nodes scaled by CPU and by
-# the Pods metrics an adapter serves, at the sizes of a load test.
+# Five replicas during an upgrade, and up to 60 Nodes in one Region that serve
+# HTTP/3, scaled by CPU and by the Pods metrics an adapter serves, at the
+# sizes of a load test.
 control:
   replicas: 5
   image:
@@ -18,6 +19,8 @@ control:
   persistence:
     size: 100Gi
 nodes:
+  region: eu-west-1
+  http3: true
   image:
     tag: 0.2.0
   resources:

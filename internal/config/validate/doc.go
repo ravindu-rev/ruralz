@@ -15,12 +15,22 @@
 //     it implies; a name another kind holds is a wrong-kind target. A
 //     Route's spec.listeners name listeners of the Gateway, and a quota or
 //     ai.token-budget config.consumerQuota names a quota some Consumer
-//     defines with unit requests or tokens.
+//     defines with unit requests, or tokens or currency.
 //   - RZ-CFG-005, rules the schema cannot state that a Node would
 //     otherwise refuse or ignore at activation: listener ports distinct
 //     and apart from the admin port; an https listener with tls and a
-//     certificate, and no tls on an http listener; listener hostnames and
-//     Route match.hosts in the exact or one leading "*." form;
+//     certificate, and no tls on an http listener; http3 on an https
+//     listener only, and http3AdvertisedPort beside it; a set
+//     limits.maxChunkBytes of at least 32 KiB and within the share of
+//     limits.maxBufferedBytes that streams may hold; listener hostnames and
+//     Route match.hosts in the exact or one leading "*." form; exactly one
+//     answer to a Route's requests, of upstreams, composition, redirect,
+//     graphql.supergraph and an ai.mcp Policy it attaches; one protocol
+//     across upstreams, an ai Upstream as the only entry, and steps to http
+//     and ai Upstreams; match.grpc with grpc or http upstreams only,
+//     match.graphql on no Route of gRPC calls or WebSocket sessions, and
+//     graphql.operation to a supergraph or graphql upstreams, its target a
+//     dot path;
 //     trustedProxies entries that are CIDRs or addresses; an OTLP
 //     endpoint the Node can dial, with tls only beside an https one;
 //     clientCertificate and clientKey together; stateStore.zones and
@@ -38,8 +48,49 @@
 //     or #, and a prefix only on a Route matching a path prefix; an
 //     Upstream Endpoint source, and Endpoint
 //     addresses and dns discovery as internal/netaddr parses them for the
-//     Upstream layer; a Policy filterClass the registry accepts; a
-//     Consumer quota window of at least 1s in whole seconds.
+//     Upstream layer; the Upstream fields only some protocols use, and an
+//     httpVersion its protocol and tls allow; a Policy filterClass the
+//     registry accepts; a Consumer quota window of at least 1s in whole
+//     seconds and an amount a budget can count (internal/ai/price); the
+//     file of pinned content as a path below the Bundle root; the
+//     credentials an AIProvider's dialect takes, a baseUrl where nothing
+//     names the AWS Region of a bedrock one, allowedBetas that are single
+//     values of a beta header the dialect has, tokenEstimate ratios above
+//     zero, and server tool prices for calls the dialect's usage reports;
+//     an AIProvider whose dialect embeds for ai.semantic-cache and
+//     moderates for ai.guardrail; an ai.mcp tool's method, one its Route
+//     allows, and the body schema its inputSchemaFrom names, a type: object
+//     that takes the captures of the path as further properties, without a
+//     keyword that would judge them as members of the body, and without an
+//     x-mcp-header annotation MCP forbids (internal/ai/mcpschema).
+//   - RZ-CFG-055: an AIModel with candidates of more than one dialect
+//     behind an ai Upstream with ai.surface native.
+//   - RZ-CFG-056: an AIModel with strategy cost whose priced candidates use
+//     more than one currency.
+//   - RZ-CFG-057: an ai Upstream's auth.upstream-* Policy, and its headers
+//     or transform.request Policy with an entry that names a credential
+//     header (internal/ai/provider).
+//   - RZ-CFG-058: an AIProvider baseUrl that is not an https URL.
+//   - RZ-CFG-059: an AIModel with allowedRegions and an AIProvider, of a
+//     candidate or of an ai.semantic-cache or ai.guardrail Policy in the
+//     effective chain of a Route that reaches the model, that processes
+//     data in none of them.
+//   - RZ-CFG-060: an ai.mcp tool whose Route a request cannot match on its
+//     host, path and method alone, that is not on every listener of the MCP
+//     Route, whose host the hostnames of one leave out, or that neither http
+//     Upstreams nor a composition answer.
+//   - RZ-CFG-001: the ai.mcp tool whose inputSchemaFrom takes the schemas that
+//     field stands for past the size of the canonical form.
+//   - RZ-CFG-061: a Route with HTTP criteria to a grpc Upstream, or with
+//     match.grpc to an http one, where an Upstream has no grpc.descriptors, or
+//     where these, once they are at hand (hub.Bundle.PinnedValue), hold a
+//     google.api.http rule that breaks its specification, two equal ones within
+//     the reach of the Route, or none by which it reaches a unary method. The hook
+//     that reads a set finds what is wrong with it.
+//   - RZ-CFG-062: graphql.subgraphs beside a graphql.supergraph, each to a
+//     graphql Upstream; one for each subgraph of the supergraph and no other
+//     once its content is at hand (hub.Bundle.PinnedValue), and at least one
+//     before. The hook that reads the content finds what is wrong with it.
 //   - RZ-CFG-021: a Plugin image pinned by its full @sha256 digest, and
 //     configSchema markers the host honors: x-ruralz-secret true,
 //     x-ruralz-key declarations that name a JWA algorithm the host offers
@@ -52,7 +103,10 @@
 //     limits.maxCompositionSteps, and explicit maxBodyBytes values within
 //     limits.maxResponseBodyBytes, leaving each other step a share.
 //   - The injected offline check of each Policy type (Options.Checks),
-//     such as RZ-CFG-037 for a jwksUrl or tokenUrl that is not https.
+//     such as RZ-CFG-037 for a jwksUrl or tokenUrl that is not https. The
+//     checks of auth.upstream-sigv4 and auth.upstream-oauth2 hold the
+//     credentials of an AIProvider, which share their fields, to the same
+//     rules.
 //
 // Then across resources, in the calling goroutine:
 //
@@ -72,17 +126,34 @@
 // field, ring-hash without hashKey, a plugin Policy without plugin, a step
 // maxBodyBytes below 1, a step with collection: true and no group, and a
 // zone map zone outside 1 to 63 characters of [a-z0-9-]. Stage J decides
-// the x-ruralz-validations rules of a configSchema (RZ-CFG-021);
-// RZ-CFG-034 belongs to stage K and RZ-CFG-040 to the Node's serve check.
+// the x-ruralz-validations rules of a configSchema (RZ-CFG-021) and the CEL
+// fields of an ai Upstream's Policies that read a credential header
+// (RZ-CFG-057); RZ-CFG-034, RZ-CFG-056 for a candidate without a price in
+// the currency of a Token Budget that reaches it, and the GraphQL documents
+// of a Bundle belong to stage K, and RZ-CFG-040 to the Node's serve check.
 //
 // # Secrets
 //
 // Run lists every secretRef use (Result.Secrets, hub.Validated.Secrets)
 // with the kind of value it holds, which selects the Node's check, and its
 // destination, the secret and key fields of plugin Policy configs
-// included: the origin of the tokenUrl for an auth.upstream-oauth2
-// clientSecret, hub.DestinationStateStore for stateStore.url and
-// stateStore.cache.url, hub.DestinationLocal for everything else.
+// included: the origin of the tokenUrl for the clientSecret and the
+// subjectToken of auth.upstream-oauth2 and of an AIProvider's oauth2
+// credentials; the origin of the base URL, authored or the dialect's
+// (internal/ai/provider), for an AIProvider's apiKey and sigv4
+// sessionToken; the Upstreams that attach its Policy for an
+// auth.upstream-sigv4 sessionToken; hub.DestinationStateStore for
+// stateStore.url and stateStore.cache.url; hub.DestinationLocal for
+// everything else.
+//
+// # Tool schemas
+//
+// Run builds the input schema that inputSchemaFrom of an ai.mcp tool stands
+// for (Result.ToolSchemas): the captures of its Route's path as required
+// properties of type string, beside the properties of the Route's body schema,
+// that of its validation.json-schema Policy, whose other keywords stay. The
+// pipeline writes it in the place of inputSchemaFrom before stage L, so the
+// digest covers it and a Node reads one form.
 //
 // # Output
 //

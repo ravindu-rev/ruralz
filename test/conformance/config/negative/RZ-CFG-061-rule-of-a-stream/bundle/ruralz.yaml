@@ -1,0 +1,33 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "orders.shop.svc:9090"
+  grpc:
+    descriptors:
+      file: raw/orders.binpb
+      digest: "sha256:15d4f5edea6075dc355e37838006440e1e896766306b55d98743c2ebf17eaae9"
+---
+# The one rule with this path is that of WatchOrder, which streams.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: order-events
+spec:
+  match:
+    path: {template: "/v1/orders/{order}/events"}
+  upstreams:
+    - name: orders

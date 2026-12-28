@@ -98,21 +98,38 @@ func TestUncommittedDeadlineOnWallClock(t *testing.T) {
 }
 
 // TestCommittedDeadlines: after commit both deadlines move to the
-// past (stream reset or connection closed).
+// past (stream reset or connection closed), but for a stream that still tells
+// its client in its protocol's words that it ended: its write deadline is the 5 s
+// of an uncommitted request.
 func TestCommittedDeadlines(t *testing.T) {
-	x := newHarness(t, Config{K: 1}, true)
-	x.publish(newSnap("a", nil))
-	w := &deadlineWriter{}
-	rec := &snapshot.PinnedRequest{Cancel: func() {}, RC: http.NewResponseController(w), Committed: true}
-	s := x.h.Pin(0, rec)
-	cleanup := toEnding(t, x)
-	defer cleanup()
-	waitFor(t, "ended", func() bool { return ended(rec) == snapshot.EndGrace })
-	read, write := w.deadlines()
-	if len(read) != 1 || len(write) != 1 || !read[0].Before(time.Now()) || !write[0].Before(time.Now()) {
-		t.Fatalf("deadlines = %v / %v, want both in the past", read, write)
+	for _, tt := range []struct {
+		name  string
+		words bool
+	}{{"cut off", false}, {"ends in words of its own", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			wall := clocktest.New(epoch().Add(time.Hour))
+			x := newHarness(t, Config{K: 1, Wall: wall}, true)
+			x.publish(newSnap("a", nil))
+			w := &deadlineWriter{}
+			rec := &snapshot.PinnedRequest{Cancel: func() {}, RC: http.NewResponseController(w), Committed: true, Words: tt.words}
+			s := x.h.Pin(0, rec)
+			cleanup := toEnding(t, x)
+			defer cleanup()
+			waitFor(t, "ended", func() bool { return ended(rec) == snapshot.EndGrace })
+			want := pastDeadline()
+			if tt.words {
+				want = wall.Now().Add(DefaultWriteSlack)
+			}
+			read, write := w.deadlines()
+			if len(read) != 1 || !read[0].Before(time.Now()) {
+				t.Errorf("read deadlines = %v, want one in the past", read)
+			}
+			if len(write) != 1 || !write[0].Equal(want) {
+				t.Errorf("write deadlines = %v, want %v", write, want)
+			}
+			x.h.Unpin(s, 0, rec)
+		})
 	}
-	x.h.Unpin(s, 0, rec)
 }
 
 // TestEndingWithoutController ends a request that has no

@@ -1,0 +1,17 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: agents
+spec:
+  listeners:
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["*.agents.shop.example"] # one host name per agent, as its card has one fixed path
+      tls:
+        certificates:
+          - name: agents-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  admin:
+    port: 9901

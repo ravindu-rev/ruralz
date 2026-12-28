@@ -24,13 +24,17 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/filter/validation/graphql"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -39,6 +43,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -57,20 +62,48 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	// No offline checks of the Policy types: the fake Factories decide
-	// what a Build refuses.
-	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Workers: 1})
+	return newToolchain(c, milestone.Released())
+})
+
+// m3 returns what a build of M3 serves: every track of it, and nothing that
+// is planned for later.
+func m3() milestone.Serving { return milestone.Serving{Release: 3} }
+
+// previewToolchain is sharedToolchain for a build of M3.
+var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
+	c, err := cel.New()
+	if err != nil {
+		return nil, err
+	}
+	return newToolchain(c, m3())
+})
+
+// olderToolchain is sharedToolchain for a build of M2, which serves no track
+// of M3.
+var olderToolchain = sync.OnceValues(func() (*toolchain, error) {
+	c, err := cel.New()
+	if err != nil {
+		return nil, err
+	}
+	return newToolchain(c, milestone.Serving{Release: 2})
+})
+
+// newToolchain returns the pipeline and CEL compiler of a build that serves
+// what s says. It runs no offline checks of the Policy types: the fake
+// Factories decide what a Build refuses.
+func newToolchain(c *cel.Compiler, s milestone.Serving) (*toolchain, error) {
+	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Serving: &s, Workers: 1})
 	if err != nil {
 		return nil, err
 	}
 	return &toolchain{pipe: p, cel: c}, nil
-})
+}
 
 // harness compiles Revisions as a Node's activation does: a real
 // configuration pipeline, CEL compiler, secret resolver, State Store
 // manager, Upstream manager, composition engine and meter, and a fake
-// Factory for every served Policy type. Each piece records what the
-// compiler asked of it.
+// Factory for every served Policy type but validation.graphql. Each piece
+// records what the compiler asked of it.
 type harness struct {
 	t      *testing.T
 	tc     *toolchain
@@ -85,6 +118,8 @@ type harness struct {
 	meter  *recordingMeter
 	logs   *logRecorder
 	facs   map[v1alpha1.PolicyType]*fakeFactory
+	// tokens is the registry of the access tokens of AIProviders.
+	tokens *upstreamcred.Registry
 	deps   Deps
 	comp   *Compiler
 }
@@ -93,7 +128,13 @@ type harness struct {
 // builds the Compiler.
 func newHarness(t *testing.T, edit ...func(*Deps)) *harness {
 	t.Helper()
-	tc, err := sharedToolchain()
+	return newHarnessOf(t, sharedToolchain, edit...)
+}
+
+// newHarnessOf is newHarness for the build toolchain returns.
+func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...func(*Deps)) *harness {
+	t.Helper()
+	tc, err := toolchain()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +143,7 @@ func newHarness(t *testing.T, edit ...func(*Deps)) *harness {
 		opens: &openers{fail: map[statestore.Role]error{}}, logs: &logRecorder{},
 		facs: map[v1alpha1.PolicyType]*fakeFactory{},
 	}
+	h.tokens = upstreamcred.NewRegistry(upstreamcred.Options{Clock: h.clk})
 	h.cel = &recordingCEL{Compiler: tc.cel, fail: map[string]string{}}
 	h.res, err = resolver.NewResolver(resolver.Config{Root: t.TempDir(), LookupEnv: h.env.lookup, Clock: h.clk})
 	if err != nil {
@@ -119,9 +161,10 @@ func newHarness(t *testing.T, edit ...func(*Deps)) *harness {
 		t.Fatal(err)
 	}
 	h.meter = &recordingMeter{Meter: meter}
-	factories := map[v1alpha1.PolicyType]filter.Factory{}
-	for _, e := range registry.New().Entries() {
-		if e.Served {
+	// The rules of a validation.graphql Policy are its Filter's to say.
+	factories := map[v1alpha1.PolicyType]filter.Factory{v1alpha1.PolicyTypeValidationGraphQL: graphql.Factory{}}
+	for _, e := range tc.pipe.Registry().Entries() {
+		if _, own := factories[e.Type]; e.Served && !own {
 			f := &fakeFactory{typ: e.Type, behave: map[string]behavior{}}
 			h.facs[e.Type] = f
 			factories[e.Type] = f
@@ -133,6 +176,7 @@ func newHarness(t *testing.T, edit ...func(*Deps)) *harness {
 		Composition: composition.New(composition.Deps{Clock: h.clk}), Meter: h.meter,
 		Status: &nopStatus{}, Clock: h.clk, Logger: slog.New(h.logs), Replayer: nopReplayer{}, Rand: fixedSource{},
 		Workers: 2,
+		Models:  ModelDeps{Credentials: credential.Factory{Registry: h.tokens, Clock: h.clk}, Budget: body.NewBudget(64<<20, nil)},
 	}
 	for _, e := range edit {
 		e(&h.deps)
@@ -145,10 +189,15 @@ func newHarness(t *testing.T, edit ...func(*Deps)) *harness {
 }
 
 // validate runs the pipeline on the YAML documents docs, one file
-// ruralz.yaml, and fails the test unless it validates.
+// ruralz.yaml, and fails the test unless it validates. A build that serves one
+// apiVersion gets them in that one.
 func (h *harness) validate(docs ...string) *pipeline.Result {
 	h.t.Helper()
-	fs := fstest.MapFS{"ruralz.yaml": {Data: []byte(strings.Join(docs, "---\n"))}}
+	bundle := strings.Join(docs, "---\n")
+	if served := h.tc.pipe.Converters().Served(); len(served) == 1 {
+		bundle = versions.In(served[0], bundle)
+	}
+	fs := fstest.MapFS{"ruralz.yaml": {Data: []byte(bundle)}}
 	res, err := h.tc.pipe.Run(h.t.Context(), pipeline.Request{Source: loader.Source{FS: fs, Path: "."}})
 	if err != nil {
 		h.t.Fatalf("pipeline: %v", err)
@@ -543,6 +592,9 @@ type behavior struct {
 	plain bool
 	// closePanics makes the Filter's Close panic.
 	closePanics bool
+	// readsJSON makes the Filter say that it reads the JSON of the request
+	// body.
+	readsJSON bool
 }
 
 // fakeFactory is the Factory of one Policy type: it records every
@@ -600,7 +652,7 @@ func (f *fakeFactory) Build(ctx context.Context, env filter.BuildEnv) (filter.Fi
 // newLocked records and returns a new fake Filter of f's type for Policy
 // name; f.mu is held.
 func (f *fakeFactory) newLocked(name string, scope phase.Scope, b behavior) filter.Filter {
-	base := &fakeFilter{policy: name, scope: scope, closePanics: b.closePanics}
+	base := &fakeFilter{policy: name, scope: scope, closePanics: b.closePanics, readsJSON: b.readsJSON}
 	f.built = append(f.built, base)
 	switch f.typ {
 	case v1alpha1.PolicyTypeCache:
@@ -627,11 +679,13 @@ func (f *fakeFactory) envsOf(name string) []filter.BuildEnv {
 
 // fakeFilter is a built Filter that counts its Close calls.
 type fakeFilter struct {
-	policy      string
-	scope       phase.Scope
-	closePanics bool
-	closes      atomic.Int32
+	policy                 string
+	scope                  phase.Scope
+	closePanics, readsJSON bool
+	closes                 atomic.Int32
 }
+
+func (f *fakeFilter) ReadsRequestJSON() bool { return f.readsJSON }
 
 func (*fakeFilter) Handle(context.Context, phase.Phase, filter.Exchange) filter.Result {
 	return filter.Result{}

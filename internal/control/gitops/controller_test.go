@@ -35,7 +35,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/testkit/gitserver"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // The definitions and files the tests commit.
@@ -272,16 +274,65 @@ func (r *rig) builds(t *testing.T, environment string) []fleet.Build {
 // returns it.
 func (r *rig) built(t *testing.T, environment, commit string) fleet.Build {
 	t.Helper()
+	return r.awaitBuild(t, "a build of "+environment+" at "+commit, environment, func(builds []fleet.Build) bool { return builds[0].Source.Ref == commit })
+}
+
+// awaitBuild waits until cond holds for the builds of an Environment, one or
+// more, newest first, and returns the newest. None comes while control/ of the
+// newest commit is refused and nothing in force defines the Environment, which
+// ends the test at once with the reason.
+func (r *rig) awaitBuild(t *testing.T, what, environment string, cond func([]fleet.Build) bool) fleet.Build {
+	t.Helper()
 	var out fleet.Build
-	r.await(t, "a build of "+environment+" at "+commit, func(v controlstore.View) bool {
+	r.awaitCommit(t, what, func(v controlstore.View) (done, never bool) {
 		builds, err := fleet.Builds(v, environment)
-		if err != nil || len(builds) == 0 || builds[0].Source.Ref != commit {
-			return false
+		if err != nil {
+			return false, false
 		}
-		out = builds[0]
-		return true
+		if len(builds) > 0 && cond(builds) {
+			out = builds[0]
+			return true, false
+		}
+		_, _, defined, err := fleet.Get[fleet.Environment](v, fleet.BucketEnvironments, environment)
+		return false, err == nil && !defined
 	})
 	return out
+}
+
+// awaitDefinitions waits until the definitions of the newest commit are in
+// force. They never are once they are refused, which ends the test at once with
+// the reason.
+func (r *rig) awaitDefinitions(t *testing.T) {
+	t.Helper()
+	tip := r.origin.Tip("main")
+	r.awaitCommit(t, "the definitions of commit "+tip, func(v controlstore.View) (done, never bool) {
+		d, _, err := fleet.DefinitionsOf(v, fleet.SourceGit)
+		return err == nil && d.InForce == tip, true
+	})
+}
+
+// awaitCommit waits until cond is done for the committed state. Where cond
+// says that it never will be while control/ of the newest commit is refused, a
+// refusal ends the test at once with the reason.
+func (r *rig) awaitCommit(t *testing.T, what string, cond func(controlstore.View) (done, never bool)) {
+	t.Helper()
+	var refused fleet.Definitions
+	tip := r.origin.Tip("main")
+	r.await(t, what, func(v controlstore.View) bool {
+		done, never := cond(v)
+		if done || !never {
+			return done
+		}
+		d, _, err := fleet.DefinitionsOf(v, fleet.SourceGit)
+		if err != nil || d.Code == "" || d.Source.Ref != tip {
+			return false
+		}
+		refused = d
+		return true
+	})
+	if refused.Code != "" {
+		t.Fatalf("waiting for %s never ends, since control/ of commit %s is refused with %s: %s", what, tip, refused.Code, refused.Diagnostics)
+	}
 }
 
 // source returns the record of a tracked branch, zero for none.
@@ -521,15 +572,7 @@ func TestMissingOverlay(t *testing.T) {
 	}
 	recorded := func(what string, n int, want string) {
 		t.Helper()
-		var last fleet.Build
-		r.await(t, what, func(v controlstore.View) bool {
-			builds, err := fleet.Builds(v, "payments")
-			if err != nil || len(builds) != n {
-				return false
-			}
-			last = builds[0]
-			return true
-		})
+		last := r.awaitBuild(t, what, "payments", func(builds []fleet.Build) bool { return len(builds) == n })
 		if last.Source.Ref != other || string(last.Diagnostics) != want || last.Succeeded() != (want == "") {
 			t.Errorf("%s: %+v with %s, want %s", what, last, last.Diagnostics, want)
 		}
@@ -557,16 +600,23 @@ func TestMissingOverlay(t *testing.T) {
 func TestPassSeesOneCommit(t *testing.T) {
 	r := newRig(t)
 	first := r.commit(t, "first", shop(nil))
-	defined, fetched := make(chan struct{}), make(chan struct{})
+	defined, fetched := false, make(chan struct{})
 	r.between = func(environments []string) {
 		if len(environments) == 2 {
-			r.note(func() { r.between = nil })
-			close(defined)
-			<-fetched
+			r.note(func() { r.between, defined = nil, true })
+			select {
+			case <-fetched:
+			case <-t.Context().Done(): // The test failed before the fetch.
+			}
 		}
 	}
 	r.lead(t)
-	<-defined
+	r.awaitDefinitions(t)
+	r.until(t, "the pass between its definitions and its builds", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return defined
+	})
 	second := r.commit(t, "second", map[string]string{environments: strings.ReplaceAll(devDoc+"---\n"+prodDoc, ":80", ":81")})
 	r.advance(t, PollInterval)
 	r.due(t, PollInterval)
@@ -762,15 +812,20 @@ func TestRetries(t *testing.T) {
 }
 
 // TestLevels builds a commit again that failed at an older schema level
-// once the Control Store's version allows its fields, and nothing else.
+// once the Control Store's version allows its fields, and nothing else. Both
+// versions serve ruralz/v1alpha1 alone.
 func TestLevels(t *testing.T) {
 	r := newRig(t)
 	r.store = controlstoretest.NewAt(r.clk, controlstore.Version{Major: 0, Minor: 1})
 	r.Controller = r.controller(t, t.TempDir())
-	first := r.commit(t, "first", shop(nil))
+	files := shop(nil)
+	for name, docs := range files {
+		files[name] = versions.In(v1alpha1.APIVersion, docs)
+	}
+	first := r.commit(t, "first", files)
 	r.lead(t)
 	r.built(t, "prod", first)
-	second := r.commit(t, "sign", map[string]string{"bundle/sign.yaml": signDoc})
+	second := r.commit(t, "sign", map[string]string{"bundle/sign.yaml": versions.In(v1alpha1.APIVersion, signDoc)})
 	r.advance(t, PollInterval)
 	if b := r.built(t, "prod", second); b.Succeeded() {
 		t.Fatalf("a field of the next level built %+v", b)
@@ -798,10 +853,7 @@ func TestKeys(t *testing.T) {
 	r.key = nil
 	first := r.commit(t, "first", shop(nil))
 	r.lead(t)
-	r.await(t, "the definitions", func(v controlstore.View) bool {
-		d, _, err := fleet.DefinitionsOf(v, fleet.SourceGit)
-		return err == nil && d.InForce == first
-	})
+	r.awaitDefinitions(t)
 	r.advance(t, PollInterval)
 	if n := len(r.builds(t, "prod")); n != 0 {
 		t.Errorf("%d builds without a key", n)

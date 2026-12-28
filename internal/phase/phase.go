@@ -69,7 +69,8 @@ func Parse(v v1alpha1.Phase) (Phase, bool) {
 
 // IsResponse reports whether the Phase runs in reverse chain order:
 // onUpstreamResponseHeaders, onUpstreamResponseBody, onResponse, and
-// onChunk (ordered as a response Phase in M1).
+// onChunk, but for the chunks toward the Upstream, which pass their Filters
+// in chain order (docs/architecture/03-data-plane.md "Streaming").
 func (p Phase) IsResponse() bool {
 	return p == OnUpstreamResponseHeaders || p == OnUpstreamResponseBody || p == OnResponse || p == OnChunk
 }

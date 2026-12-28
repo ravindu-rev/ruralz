@@ -1,0 +1,390 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package validate
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/ai/mcpschema"
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
+	"github.com/ravindu-rev/ruralz/internal/routematch"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// mcpTools checks each tool of an ai.mcp Policy against the Route it calls
+// (docs/architecture/06-ai-llm-gateway.md "MCP Server"): one that a request
+// matches on its headers alone and that can serve a tool (RZ-CFG-060), a
+// method the Route allows, and a body schema that inputSchemaFrom can merge
+// with the captures of its path (both RZ-CFG-005). It records the schema that
+// inputSchemaFrom stands for (Result.ToolSchemas). The tool schemas the Policy
+// writes itself are the injected check's.
+func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
+	c := toolCheck{u: u, bodies: map[string]*bodySchema{}}
+	c.listeners = u.servedOn(u.ix.mcpRoutes[u.r.Name])
+	stop := u.ix.schemaStop
+	for i := range cfg.Tools {
+		u.w.charge(1)
+		t := &cfg.Tools[i]
+		r, ok := u.ix.lookup(v1alpha1.KindRoute, t.Route)
+		if !ok {
+			continue
+		}
+		rt, ok := hub.Object[v1alpha1.Route](r)
+		if !ok || rt == nil {
+			continue
+		}
+		at := specPath(diag.Field("config"), diag.Field("tools"), diag.Keyed("name", t.Name))
+		c.route(at.Append(diag.Field("route")), r, &rt.Spec)
+		c.method(at.Append(diag.Field("method")), t, r, &rt.Spec)
+		if t.InputSchemaFrom != v1alpha1.MCPSchemaSourceOpenAPI {
+			continue
+		}
+		from := at.Append(diag.Field("inputSchemaFrom"))
+		if past, here := stop.reached(u.idx, i); here {
+			u.report(CodeLimit, from, "the input schemas that inputSchemaFrom stands for, up to this tool, have "+strconv.FormatInt(stop.bytes, 10)+
+				" bytes, which passes the limit of "+strconv.FormatInt(u.v.maxContent, 10)+" bytes of the canonical form", "", nil)
+			continue
+		} else if past {
+			continue
+		}
+		if s := c.schema(from, r, &rt.Spec); s != nil {
+			u.schemas = append(u.schemas, ToolSchema{Policy: u.r.Name, Tool: t.Name, Schema: s})
+		}
+	}
+}
+
+// toolCheck checks the tools of one ai.mcp Policy.
+type toolCheck struct {
+	u *unit
+	// listeners are the Gateway's listeners that serve the tools, each with
+	// the first MCP Route on it.
+	listeners []servedListener
+	// bodies holds the body schemas read so far by their Policy.
+	bodies map[string]*bodySchema
+}
+
+// servedListener is a listener on which an MCP Route serves its tools.
+type servedListener struct{ listener, route string }
+
+// hostGate holds the hostnames of a listener; nil admits every host.
+type hostGate = routematch.HostTable[struct{}]
+
+// hostGates returns the hostnames of each of the listeners that bounds its
+// Routes by some. One that is no host pattern has a finding of its own.
+func hostGates(listeners []v1alpha1.Listener, w *work) map[string]*hostGate {
+	out := map[string]*hostGate{}
+	for i := range listeners {
+		l := &listeners[i]
+		if _, dup := out[l.Name]; dup || len(l.Hostnames) == 0 {
+			continue
+		}
+		g := new(hostGate)
+		for _, h := range l.Hostnames {
+			w.charge(1)
+			if p, err := routematch.ParseHostPattern(h); err == nil {
+				g.Entry(p)
+			}
+		}
+		out[l.Name] = g
+	}
+	return out
+}
+
+// admits reports whether the listener takes requests for host.
+func (ix *bundleIndex) admits(listener, host string) bool {
+	g := ix.hostGates[listener]
+	if g == nil {
+		return true
+	}
+	in := false
+	g.Lookup(routematch.NormalizeHost(host), func(routematch.HostPattern, *struct{}) bool {
+		in = true
+		return false
+	})
+	return in
+}
+
+// servedOn returns the listeners the Routes routes are on, in the order of
+// the Gateway: a Route without listeners is on every one.
+func (u *unit) servedOn(routes []*hub.Resource) []servedListener {
+	first := map[string]string{}
+	for _, r := range routes {
+		rt, ok := hub.Object[v1alpha1.Route](r)
+		if !ok || rt == nil {
+			continue
+		}
+		on := rt.Spec.Listeners
+		if len(on) == 0 {
+			on = u.ix.listeners
+		}
+		for _, l := range on {
+			u.w.charge(1)
+			if _, seen := first[l]; !seen {
+				first[l] = r.Name
+			}
+		}
+	}
+	var out []servedListener
+	for _, l := range u.ix.listeners {
+		if r, ok := first[l]; ok {
+			out = append(out, servedListener{listener: l, route: r})
+		}
+	}
+	return out
+}
+
+// route reports, at the path at of a tool's route, each reason why the
+// Route r cannot be the target of a tool: the Node builds the call of a
+// tool from the Route's own host and path and matches it like any request,
+// before anything reads its body.
+func (c *toolCheck) route(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec) {
+	u := c.u
+	refuse := func(why, hint string, field ...diag.PathElem) {
+		u.report(CodeToolRoute, at, "Route "+quote(r.Name)+" cannot serve a tool: "+why, hint,
+			[]diag.Related{{Location: u.in(r, specPath(field...)), Message: "declared in"}})
+	}
+	if len(sp.Listeners) > 0 {
+		on := make(map[string]bool, len(sp.Listeners))
+		for _, l := range sp.Listeners {
+			u.w.charge(1)
+			on[l] = true
+		}
+		for _, l := range c.listeners {
+			u.w.charge(1)
+			if !on[l.listener] {
+				refuse("it is not on listener "+quote(l.listener)+", where Route "+quote(l.route)+" serves the tool",
+					"list every listener of the MCP Route, or none", diag.Field("listeners"))
+				break
+			}
+		}
+	}
+	m := &sp.Match
+	match := diag.Field("match")
+	if i := slices.IndexFunc(m.Hosts, func(h string) bool { return !strings.HasPrefix(h, "*.") }); i < 0 {
+		refuse(`match.hosts has no entry without "*.", and a call names one host`, "add a host name to match.hosts", match, diag.Field("hosts"))
+	} else {
+		for _, l := range c.listeners {
+			u.w.charge(1)
+			if !u.ix.admits(l.listener, m.Hosts[i]) {
+				refuse("a call names the host "+quote(m.Hosts[i])+", which is not among the hostnames of listener "+quote(l.listener)+", where Route "+quote(l.route)+" serves the tool",
+					`the host of a call is the first entry of match.hosts without "*.", in byte order`, match, diag.Field("hosts"))
+				break
+			}
+		}
+	}
+	if m.Path == nil || (m.Path.Exact == "" && m.Path.Template == "") {
+		refuse("match.path is neither exact nor a template, and a call has one path", "match the Route with path.exact or path.template", match, diag.Field("path"))
+	}
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"headers", len(m.Headers) > 0}, {"when", m.When != ""}, {"grpc", m.GRPC != nil}, {"graphql", m.GraphQL != nil}, {"topic", m.Topic != ""},
+	} {
+		if f.set {
+			refuse("match."+f.name+" asks for more than a host, a path and a method, all that a call is matched on", "", match, diag.Field(f.name))
+		}
+	}
+	c.answer(refuse, sp)
+}
+
+// answer refuses a target Route whose requests neither http Upstreams nor a
+// composition answer. A Route that nothing answers has a finding of its own.
+func (c *toolCheck) answer(refuse func(why, hint string, field ...diag.PathElem), sp *v1alpha1.RouteSpec) {
+	const goes = "a tool runs http Upstreams or a composition"
+	if mcp, _ := c.u.mcpPolicy(sp.Policies); mcp != "" {
+		refuse("its ai.mcp Policy "+quote(mcp)+" makes it an MCP Server, whose tools call none", "", diag.Field("policies"), diag.Keyed("name", mcp))
+		return
+	}
+	switch {
+	case sp.Redirect != nil:
+		refuse("it answers with a redirect, and "+goes, "", diag.Field("redirect"))
+	case sp.GraphQL != nil && sp.GraphQL.Supergraph != nil:
+		refuse("graphql.supergraph answers its requests, and "+goes, "", diag.Field("graphql"), diag.Field("supergraph"))
+	default:
+		for _, e := range sp.Upstreams {
+			if p, _, ok := c.u.protocolOf(e.Name); ok && p != v1alpha1.UpstreamProtocolHTTP {
+				refuse("its Upstream "+quote(e.Name)+" has protocol "+string(p)+", and "+goes, "", diag.Field("upstreams"), diag.Keyed("name", e.Name))
+				return
+			}
+		}
+	}
+}
+
+// method checks the HTTP method of a tool: one that the Route allows, its
+// only one when the tool names none.
+func (c *toolCheck) method(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, sp *v1alpha1.RouteSpec) {
+	methods := sp.Match.Methods
+	related := []diag.Related{{Location: c.u.in(r, specPath(diag.Field("match"), diag.Field("methods"))), Message: "declared in"}}
+	switch {
+	case t.Method == "" && c.u.f.node(at) == nil:
+		if len(methods) == 1 {
+			return
+		}
+		lists := "no method"
+		if len(methods) > 1 {
+			lists = strconv.Itoa(len(methods)) + " methods"
+		}
+		c.u.report(CodeSchema, at, "tool "+quote(t.Name)+" needs a method, since Route "+quote(r.Name)+" lists "+lists+" in match.methods",
+			"the default is the only method of the Route", related)
+	case !httpfield.IsToken(t.Method):
+		c.u.report(CodeSchema, at, "method "+quote(t.Method)+" is no HTTP method", "", nil)
+	case !routematch.MethodMatch(methods, t.Method):
+		c.u.report(CodeSchema, at, "Route "+quote(r.Name)+" does not list method "+quote(t.Method)+" in match.methods", "", related)
+	default:
+	}
+}
+
+// bodySchema is the schema of a Route's request body, from its
+// validation.json-schema Policy.
+type bodySchema struct {
+	policy *hub.Resource
+	// node is the schema, and doc its decoded value.
+	node *tree.Node
+	doc  any
+	// faults are the x-mcp-header annotations in it that MCP forbids.
+	faults []mcpschema.Fault
+	// compiled is the schema as a Node compiles it, nil without a compiler;
+	// broken is set for one that no Node compiles, a finding of its own Policy.
+	compiled hub.ConfigSchema
+	broken   bool
+}
+
+// bodyPolicy returns the validation.json-schema Policy among refs, the Policies
+// of a Route, with its config: at most one, as each takes the slot of its type.
+// It returns nil without one, and for one that does not decode, the finding of
+// an earlier stage.
+func (ix *bundleIndex) bodyPolicy(refs []v1alpha1.PolicyRef, w *work) (*hub.Resource, *v1alpha1.ValidationJSONSchemaConfig) {
+	for _, ref := range refs {
+		w.charge(1)
+		if r, ok := ix.lookup(v1alpha1.KindPolicy, ref.Name); ok {
+			if cfg, ok := r.Config.(*v1alpha1.ValidationJSONSchemaConfig); ok && cfg != nil {
+				return r, cfg
+			}
+		}
+	}
+	return nil, nil
+}
+
+// bodyOf returns the body schema of the Route whose policies are refs, nil for
+// a Route without one.
+func (c *toolCheck) bodyOf(refs []v1alpha1.PolicyRef) *bodySchema {
+	r, cfg := c.u.ix.bodyPolicy(refs, c.u.w)
+	if r == nil {
+		return nil
+	}
+	b, read := c.bodies[r.Name]
+	if !read {
+		if n, ok := r.Tree.At(schemaPath()); ok {
+			c.u.w.charge(len(cfg.Schema) / 64)
+			b = c.read(r, n)
+		}
+		c.bodies[r.Name] = b
+	}
+	return b
+}
+
+// read returns the body schema n of the Policy r.
+func (c *toolCheck) read(r *hub.Resource, n *tree.Node) *bodySchema {
+	b := &bodySchema{policy: r, node: n, doc: n.JSONValue()}
+	_, b.faults = mcpschema.Params(b.doc)
+	doc, ok := b.doc.(map[string]any)
+	if !ok || c.u.v.schemas == nil {
+		return b
+	}
+	s, issues := c.u.v.schemas.Compile(doc)
+	b.compiled, b.broken = s, len(issues) > 0
+	return b
+}
+
+// schemaPath is the path of the schema of a validation.json-schema Policy.
+func schemaPath() diag.Path { return specPath(diag.Field("config"), diag.Field("schema")) }
+
+// schema returns the schema that inputSchemaFrom, at the path at, builds for a
+// tool from its Route r: one required property per capture of the path beside
+// the properties of the Route's body schema. It returns nil for a body schema
+// that it cannot merge with them, which it reports: one whose root is not of type
+// object, that would judge a capture as a member of the body, that no Node
+// compiles with the captures, or whose x-mcp-header annotations no client takes.
+func (c *toolCheck) schema(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec) *tree.Node {
+	captures := captureNames(sp.Match.Path, c.u.w)
+	b := c.bodyOf(sp.Policies)
+	if b == nil {
+		s, _ := inputSchema(nil, captures)
+		return s
+	}
+	u, refused := c.u, false
+	what := "the body schema of Route " + quote(r.Name) + " (Policy " + quote(b.policy.Name) + ") "
+	refuse := func(why, pointer string) {
+		refused = true
+		u.report(CodeSchema, at, what+why, "write the tool's inputSchema, or change the body schema",
+			[]diag.Related{{Location: u.in(b.policy, schemaPath().Append(diag.PointerPath(b.doc, pointer)...)), Message: "declared in"}})
+	}
+	if !mcpschema.IsObject(b.doc) {
+		refuse("has a root that is not type: object, which the input schema of a tool needs", "")
+		return nil
+	}
+	if properties, ok := b.node.Get("properties"); ok {
+		captured := make(map[string]bool, len(captures))
+		for _, name := range captures {
+			captured[name] = true
+		}
+		for i := range properties.Members {
+			u.w.charge(1)
+			if name := properties.Members[i].Key; captured[name] {
+				refuse("has a property "+quote(name)+" named like a capture of match.path", "/properties/"+name)
+			}
+		}
+	}
+	for _, f := range b.faults {
+		refuse("has an "+mcpschema.Annotation+" annotation MCP forbids at "+clip(f.Pointer)+": "+f.Reason, f.Pointer)
+	}
+	if refused || b.broken {
+		return nil
+	}
+	if b.compiled != nil && len(captures) > 0 {
+		if pointer, found := b.compiled.Obstacle(captures); found {
+			refuse("cannot take the captures of match.path as further properties, because of its keyword "+clip(pointer), pointer)
+			return nil
+		}
+	}
+	s, count := inputSchema(b.node, captures)
+	if count != "" {
+		refuse("has a "+count+" too large to count the captures of match.path", "/"+count)
+		return nil
+	}
+	if doc, ok := s.JSONValue().(map[string]any); ok && u.v.schemas != nil && len(captures) > 0 {
+		// The captures may take a schema past a limit.
+		if _, issues := u.v.schemas.Compile(doc); len(issues) > 0 {
+			refuse("does not compile with the captures of match.path: "+issues[0].Message, "")
+			return nil
+		}
+	}
+	return s
+}
+
+// captureNames returns the names of the captures of the path a Route matches, in
+// its order.
+func captureNames(p *v1alpha1.PathMatch, w *work) []string {
+	if p == nil || p.Template == "" {
+		return nil
+	}
+	t, err := routematch.ParseTemplate(p.Template)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, s := range t.Segments {
+		w.charge(1)
+		if s.Param != "" {
+			out = append(out, s.Param)
+		}
+	}
+	return out
+}

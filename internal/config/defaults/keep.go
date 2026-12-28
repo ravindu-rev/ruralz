@@ -15,10 +15,11 @@ import (
 )
 
 // keeper collects the diagnostics of one Run from its workers and keeps
-// the first n of them in diag.List.Sort order, ties broken by resource
-// index and then by the order within the resource, so the kept set and
-// its order do not depend on the worker count or on which worker finished
-// first. Its memory stays below 2n diagnostics: once it holds 2n, it
+// the first n of them, errors before warnings, in diag.List.Sort order,
+// ties broken by resource index and then by the order within the resource,
+// so the kept set and its order do not depend on the worker count or on
+// which worker finished first. Its memory stays below 2n diagnostics: once
+// it holds 2n, it
 // sorts and keeps n, and from then on drops at once every diagnostic that
 // does not sort before the last one kept. The threshold is tested as
 // len(entries)-n ≥ n, which cannot overflow for any n, so prunes stay at
@@ -47,6 +48,12 @@ type entry struct {
 
 // newKeeper returns a keeper of the first n diagnostics (n ≥ 1).
 func newKeeper(n int) *keeper { return &keeper{n: max(1, n)} }
+
+// compareKept orders errors before warnings, each as compareEntries does:
+// the order in which the keeper keeps its entries.
+func compareKept(a, b entry) int {
+	return cmp.Or(a.d.Severity.Compare(b.d.Severity), compareEntries(a, b))
+}
 
 // compareEntries orders by the key of diag.List.Sort (environment, file,
 // line, column, code, path, message), then by resource index and order
@@ -162,7 +169,7 @@ func (k *keeper) add(res int, ds diag.List) {
 	defer k.mu.Unlock()
 	for j := range ds {
 		e := entry{d: ds[j], res: res, seq: j}
-		if k.hasBound && compareEntries(e, k.bound) >= 0 {
+		if k.hasBound && compareKept(e, k.bound) >= 0 {
 			continue
 		}
 		k.entries = append(k.entries, e)
@@ -175,7 +182,7 @@ func (k *keeper) add(res int, ds diag.List) {
 
 // prune sorts the entries and keeps the first n.
 func (k *keeper) prune() {
-	slices.SortFunc(k.entries, compareEntries)
+	slices.SortFunc(k.entries, compareKept)
 	if len(k.entries) <= k.n {
 		return
 	}
@@ -184,7 +191,7 @@ func (k *keeper) prune() {
 	k.bound, k.hasBound = k.entries[k.n-1], true
 }
 
-// list returns the kept diagnostics in order.
+// list returns the kept diagnostics in diag.List.Sort order.
 func (k *keeper) list() diag.List {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -193,7 +200,7 @@ func (k *keeper) list() diag.List {
 		return nil
 	}
 	out := make(diag.List, len(k.entries))
-	for i, e := range k.entries {
+	for i, e := range slices.SortedFunc(slices.Values(k.entries), compareEntries) {
 		out[i] = e.d
 	}
 	return out

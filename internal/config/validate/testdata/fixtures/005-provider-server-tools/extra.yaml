@@ -1,0 +1,50 @@
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: bedrock}
+spec:
+  dialect: bedrock
+  baseUrl: https://bedrock-runtime.eu-central-1.amazonaws.com
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_BEDROCK}}}
+  pricing:
+    currency: USD
+    version: "1"
+    serverTools: [{tool: web_search, perThousandCalls: "10.00"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: gemini}
+spec:
+  dialect: gemini
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_GEMINI}}}
+  pricing:
+    currency: USD
+    version: "1"
+    serverTools:
+      - {tool: web_search, perThousandCalls: "10.00"}
+      - {tool: web_fetch, perThousandCalls: "0"}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: openai}
+spec:
+  dialect: openai
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}}
+  pricing:
+    currency: USD
+    version: "1"
+    serverTools:
+      - {tool: web_search, perThousandCalls: "10.00"}
+      - {tool: web_fetch, perThousandCalls: "10.00"}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: anthropic}
+spec:
+  dialect: anthropic
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC}}}
+  pricing:
+    currency: USD
+    version: "1"
+    serverTools:
+      - {tool: web_search, perThousandCalls: "10.00"}
+      - {tool: web_fetch, perThousandCalls: "0"}

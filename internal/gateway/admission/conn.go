@@ -19,12 +19,15 @@ import (
 // so nothing is refused, each listener holds at most one connection beyond
 // the ceiling, and the kernel's accept queue holds the rest. An accept loop
 // waiting in the inner Accept holds no slot, so an idle listener never
-// keeps a freed slot from a listener with a connection waiting.
+// keeps a freed slot from a listener with a connection waiting. A QUIC
+// connection takes QUICSlots slots through Take, which never waits: at the
+// ceiling its listener refuses it.
 // ConnLimiter is safe for concurrent use.
 type ConnLimiter struct {
 	mu sync.Mutex
-	// conns counts the accepted connections not yet closed: the slots held
-	// against the ceiling (Open).
+	// conns counts the slots held against the ceiling (Open): one per
+	// accepted TCP connection not yet closed, and QUICSlots per QUIC
+	// connection.
 	conns    int64
 	limit    int64
 	external int64
@@ -65,9 +68,34 @@ func (c *ConnLimiter) SetExternal(n int64) {
 	c.broadcastLocked()
 }
 
-// Open returns the accepted connections open now (the handover usage
-// report's connections): the slots held against the ceiling. A connection
-// an accept loop holds while it waits for a slot is not counted.
+// Take takes n slots at once, never waiting: n is the count one QUIC
+// connection holds (QUICSlots). It reports false, holding none, when fewer
+// than n are free, so a listener refuses the connection instead of keeping
+// it waiting, and its client stays on TCP. The caller returns the slots
+// with one Return.
+func (c *ConnLimiter) Take(n int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conns+n > effective(c.limit, c.external) {
+		return false
+	}
+	c.conns += n
+	return true
+}
+
+// Return returns the n slots of a successful Take and wakes waiting accept
+// loops.
+func (c *ConnLimiter) Return(n int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.conns -= n
+	c.broadcastLocked()
+}
+
+// Open returns the slots held against the ceiling now (the handover usage
+// report's connections): one per accepted TCP connection and QUICSlots per
+// QUIC connection. A connection an accept loop holds while it waits for a
+// slot is not counted.
 func (c *ConnLimiter) Open() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -104,14 +132,6 @@ func (c *ConnLimiter) acquire(done <-chan struct{}) bool {
 	c.conns++
 	c.mu.Unlock()
 	return true
-}
-
-// release returns a connection's slot and wakes waiting accept loops.
-func (c *ConnLimiter) release() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.conns--
-	c.broadcastLocked()
 }
 
 func (c *ConnLimiter) broadcastLocked() {
@@ -160,7 +180,7 @@ type limitedConn struct {
 func (lc *limitedConn) Close() error {
 	err := lc.Conn.Close()
 	if lc.closed.CompareAndSwap(false, true) {
-		lc.c.release()
+		lc.c.Return(1)
 	}
 	return err
 }

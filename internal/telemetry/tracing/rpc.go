@@ -95,6 +95,9 @@ func (s *span) endRPC(e RPCEnd) {
 	s.sdk.End()
 }
 
+// rpcOK is the name of the gRPC status of a call without an error.
+const rpcOK = "OK"
+
 // serverFailed reports whether a gRPC status says that the server could not
 // serve the RPC, and not that it refused what the caller asked for.
 func serverFailed(status string) bool {

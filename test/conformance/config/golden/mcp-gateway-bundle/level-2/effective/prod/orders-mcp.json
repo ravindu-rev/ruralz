@@ -1,0 +1,22 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "agent-key",
+    "type": "auth.api-key",
+    "filterClass": "auth",
+    "slot": "auth",
+    "from": "Gateway",
+    "reason": "slot auth, inherited"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "mcp-tool-allowlist",
+    "type": "authz.cel",
+    "filterClass": "authz",
+    "slot": "mcp-tool-allowlist",
+    "from": "Route",
+    "reason": "own slot"
+  }
+]

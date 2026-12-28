@@ -74,8 +74,8 @@ func TestSerializedOrigin(t *testing.T) {
 		{"", false},
 	}
 	for _, tt := range tests {
-		if got := serializedOrigin(tt.s); got != tt.want {
-			t.Errorf("serializedOrigin(%q) = %v, want %v", tt.s, got, tt.want)
+		if got := SerializedOrigin(tt.s); got != tt.want {
+			t.Errorf("SerializedOrigin(%q) = %v, want %v", tt.s, got, tt.want)
 		}
 	}
 }

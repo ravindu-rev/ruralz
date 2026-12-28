@@ -71,6 +71,11 @@ const (
 	// one of its resources, a Cluster or an Environment: their label sets
 	// come and go with it and never fold.
 	ClassNamed
+	// ClassAIModel families fold per AIModel: per model it calls at a
+	// provider, and its fallbacks together.
+	ClassAIModel
+	// ClassAIProvider families fold per model of an AIProvider.
+	ClassAIProvider
 )
 
 // Label is one label of a family.
@@ -107,6 +112,7 @@ const (
 	HTTPListenerRequestsTotal           = "ruralz_http_listener_requests_total"
 	HTTPNodeResponsesTotal              = "ruralz_http_node_responses_total"
 	HTTPRequestDurationSeconds          = "ruralz_http_request_duration_seconds"
+	HTTPSessionDurationSeconds          = "ruralz_http_session_duration_seconds"
 	HTTPGatewayDurationSeconds          = "ruralz_http_gateway_duration_seconds"
 	HTTPGatewayDurationSkippedTotal     = "ruralz_http_gateway_duration_skipped_total"
 	HTTPRequestBodyBytes                = "ruralz_http_request_body_bytes"
@@ -157,6 +163,7 @@ const (
 	PluginMemoryReservedBytes           = "ruralz_plugin_memory_reserved_bytes"
 	PluginGuestEventsTotal              = "ruralz_plugin_guest_events_total"
 	PluginGuestLogsTotal                = "ruralz_plugin_guest_logs_total"
+	SSEBufferedTotal                    = "ruralz_sse_buffered_total"
 	ConfigRevisionInfo                  = "ruralz_config_revision_info"
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
@@ -189,14 +196,29 @@ const (
 // Enumerations used as label values.
 func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx"} }
 
-// Ops returns the State Store op values (M1 subset first).
+// SessionProtocols returns, in label order, the protocol values of the
+// requests that last as long as their client and Upstream talk, which
+// ruralz_http_session_duration_seconds measures: a response that is an
+// event stream, a WebSocket session, a gRPC, gRPC-Web or Connect call whose
+// messages stream, and the subscriptions of a client on a GraphQL Route. In the
+// request families they follow the protocols of a connection, since a request
+// counts under one or the other: a call always under grpc, a unary one too, and a
+// request of a GraphQL Route under graphql, whatever its operation
+// (docs/architecture/10-observability.md "Naming and label rules").
+func SessionProtocols() []string { return []string{"sse", "websocket", "grpc", "graphql"} }
+
+// Ops returns the State Store op values: those of the core gateway, of the
+// Plugin host, of Token Budgets, then of the Semantic Cache.
 func Ops() []string {
-	return []string{"gcra", "quota", "cache_get", "script_multi", "pipeline", "cache_set", "cache_invalidate", "refund", "plugin_get", "plugin_incr"}
+	return []string{"gcra", "quota", "cache_get", "script_multi", "pipeline", "cache_set", "cache_invalidate", "refund", "plugin_get", "plugin_incr", "budget", "settle", "semantic_get", "semantic_set"}
 }
 
-// WriteKinds returns the dropped-write kinds: the M1 kinds, then the
-// Plugin onLog increments.
-func WriteKinds() []string { return []string{"refund", "cache_set", "cache_invalidate", "plugin_incr"} }
+// WriteKinds returns the dropped-write kinds: those of the core gateway,
+// the Plugin onLog increments, the Token Budget settlements, then the
+// Semantic Cache stores.
+func WriteKinds() []string {
+	return []string{"refund", "cache_set", "cache_invalidate", "plugin_incr", "settle", "semantic_set"}
+}
 
 // Zones returns the zone values of ruralz_state_call_duration_seconds in
 // label order, a closed enumeration that operator settings decide, never
@@ -265,25 +287,37 @@ func CacheRevalidationDropReasons() []string {
 	return []string{"queue_full", "queue_wait", "partitions_full"}
 }
 
+// phaseLabel returns the label of a family that tells the Phases of a
+// Policy apart, in the order of the Phases.
+func phaseLabel() Label {
+	return Label{Name: "phase", Values: []string{
+		"onRequestHeaders", "onRequestBody", "onRoute", "onUpstreamRequest",
+		"onUpstreamResponseHeaders", "onUpstreamResponseBody", "onResponse", "onLog", "onChunk",
+	}}
+}
+
 // Families returns the metric families (docs/architecture/10-observability.md
-// "Ruralz Gateway metrics").
-func Families() []Family {
+// "Ruralz Gateway metrics", then "AI metrics").
+func Families() []Family { return slices.Concat(gatewayFamilies(), aiFamilies()) }
+
+// gatewayFamilies returns the families of every Route, whatever it serves.
+func gatewayFamilies() []Family {
 	route := Label{Name: "route"}
 	up := Label{Name: "upstream"}
 	pol := Label{Name: "policy"}
 	lis := Label{Name: "listener"}
-	proto := Label{Name: "protocol", Values: []string{"http1", "http2"}}
+	proto := Label{Name: "protocol", Values: []string{"http1", "http2", "http3"}}
+	session := Label{Name: proto.Name, Values: SessionProtocols()}
+	reqProto := Label{Name: proto.Name, Values: slices.Concat(proto.Values, session.Values)}
 	sc := Label{Name: "status_class", Values: statusClasses()}
-	ph := Label{Name: "phase", Values: []string{
-		"onRequestHeaders", "onRequestBody", "onRoute", "onUpstreamRequest",
-		"onUpstreamResponseHeaders", "onUpstreamResponseBody", "onResponse", "onLog", "onChunk",
-	}}
+	ph := phaseLabel()
 	code := Label{Name: "code", Code: true}
 	return []Family{
 		{HTTPRequestsTotal, Counter, BoundsNone, "{requests}", []Label{route, sc}, ClassRoute, true},
-		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []Label{lis, proto, sc, {Name: "origin", Values: []string{"upstream", "node", "dependency"}}}, ClassListener, true},
+		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []Label{lis, reqProto, sc, {Name: "origin", Values: []string{"upstream", "node", "dependency"}}}, ClassListener, true},
 		{HTTPNodeResponsesTotal, Counter, BoundsNone, "{responses}", []Label{code}, ClassListener, false},
 		{HTTPRequestDurationSeconds, Histogram, BoundsRequest, "s", []Label{route}, ClassRoute, true},
+		{HTTPSessionDurationSeconds, Histogram, BoundsControl, "s", []Label{lis, session}, ClassListener, false},
 		{HTTPGatewayDurationSeconds, Histogram, BoundsFast, "s", []Label{lis}, ClassListener, true},
 		{HTTPGatewayDurationSkippedTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "reason", Values: []string{"clock_anomaly"}}}, ClassListener, false},
 		{HTTPRequestBodyBytes, Histogram, BoundsBytes, "By", []Label{lis}, ClassListener, true},
@@ -317,7 +351,7 @@ func Families() []Family {
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []Label{up}, ClassUpstream, false},
 		{UpstreamProbesSkippedTotal, Counter, BoundsNone, "{probes}", []Label{up}, ClassUpstream, false},
 		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []Label{up, {Name: "reason", Values: []string{"panic", "discovery_stale", "balancer_budget"}}}, ClassUpstream, false},
-		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []Label{up, {Name: "field", Values: []string{"hashKey", "retryOn", "failureWhen"}}}, ClassUpstream, false},
+		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []Label{up, {Name: "field", Values: []string{"hashKey", "retryOn", "failureWhen", "when"}}}, ClassUpstream, false},
 		{UpstreamPoolConnections, Gauge, BoundsNone, "{connections}", []Label{up, {Name: "state", Values: []string{"idle", "active"}}}, ClassUpstream, false},
 		{UpstreamMirrorsTotal, Counter, BoundsNone, "{mirrors}", []Label{route, up, {Name: "result", Values: MirrorResults()}}, ClassRoute, false},
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []Label{{Name: "op", Values: Ops()}, {Name: "zone", Values: Zones()}}, ClassListener, true},
@@ -334,6 +368,7 @@ func Families() []Family {
 		{PluginMemoryReservedBytes, Gauge, BoundsNone, "By", []Label{{Name: "plugin"}}, ClassPlugin, false},
 		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []Label{pol, {Name: "name"}}, ClassPolicy, false},
 		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []Label{pol, {Name: "result", Values: GuestLogResults()}}, ClassPolicy, false},
+		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []Label{route}, ClassRoute, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []Label{{Name: "revision"}, {Name: "role", Values: []string{"active", "lkg"}}}, ClassListener, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},
@@ -602,6 +637,7 @@ const (
 	ReasonStateStoreUnauthenticated
 	ReasonStateStoreBreakerOpen
 	ReasonStateStoreEvictionPolicy
+	ReasonSemanticCacheUnsupported
 	ReasonUpstreamPanic
 	ReasonDiscoveryStale
 	ReasonBalancerBudget
@@ -649,8 +685,9 @@ func (r Reason) String() string {
 func ReasonNames() []string {
 	return []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
-		"state_store_breaker_open", "state_store_eviction_policy", "upstream_panic", "discovery_stale",
-		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
+		"state_store_breaker_open", "state_store_eviction_policy", "semantic_cache_unsupported",
+		"upstream_panic", "discovery_stale", "balancer_budget", "probes_skipped", "header_limit_capped",
+		"snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
@@ -718,12 +755,40 @@ const (
 	AttrStateBatch    = "ruralz.state.batch"
 	AttrAttempt       = "ruralz.upstream.attempt"
 	AttrCompStep      = "ruralz.composition.step"
+	// The span of an onChunk Policy covers a whole stream: the chunks it saw
+	// and the time its calls took.
+	AttrChunkCount    = "ruralz.chunk.count"
+	AttrChunkDuration = "ruralz.chunk.duration"
+	// The span of an ai.guardrail Policy that has decided: what it did, the
+	// names of the detectors that found something, and the classes of input
+	// that no detector read, each list with commas in between.
+	AttrGuardrailAction      = "ruralz.guardrail.action"
+	AttrGuardrailDetectors   = "ruralz.guardrail.detectors"
+	AttrGuardrailUninspected = "ruralz.guardrail.uninspected"
 
 	// Resource attributes of an enrolled Node, which the span of a batch of
 	// a Rollout has too.
 	AttrCluster     = "ruralz.cluster"
 	AttrEnvironment = "ruralz.environment"
 )
+
+// Span attribute keys of the OpenTelemetry conventions for RPC, on the server
+// span of a gRPC, gRPC-Web or Connect call and on the spans of its attempts: the
+// system, RPCSystemGRPC, the full name of the method,
+// "<package>.<Service>/<Method>", and the name of the gRPC status the call ended
+// with.
+const (
+	AttrRPCSystem = "rpc.system.name"
+	AttrRPCMethod = "rpc.method"
+	AttrRPCStatus = "rpc.response.status_code"
+)
+
+// RPCSystemGRPC is the value of AttrRPCSystem.
+const RPCSystemGRPC = "grpc"
+
+// EventStreamEnded names the event on the span of an onChunk Policy whose
+// closed failure ended the stream; it has ruralz.code.
+const EventStreamEnded = "ruralz.stream.ended"
 
 // AttrNode is the span attribute key of a Control Stream RPC, beside
 // ruralz.cluster and ruralz.code: the node.id of the Node it served.
@@ -802,4 +867,8 @@ const (
 	KeyRepository  = "repository"
 	KeyBranch      = "branch"
 	KeyCommit      = "commit"
+	// A decision of an ai.guardrail Policy, as its span has it.
+	KeyAction      = "action"
+	KeyDetectors   = "detectors"
+	KeyUninspected = "uninspected"
 )

@@ -4,10 +4,12 @@
 package exchange
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -74,8 +76,14 @@ func (v *view) Message() filter.Message {
 	}
 }
 
+// Protocol implements filter.Exchange: the decoded request SetProtocol set.
+func (v *view) Protocol() any { return v.proto }
+
 // Leg implements filter.Exchange: nil, the client view has no leg.
 func (*view) Leg() *filter.Leg { return nil }
+
+// Chunk implements filter.Exchange: the chunk SetChunk set.
+func (v *view) Chunk() filter.Chunk { return v.chunk }
 
 // Vars implements filter.Exchange: the CEL activation of the current
 // Phase.
@@ -115,6 +123,9 @@ func (v *view) Charge(c filter.Counter) (*filter.Charge, bool) { return (*Reques
 // field (FillAccess).
 func (v *view) SetCacheResult(result string) { v.cache = result }
 
+// AddUsage implements filter.Exchange.
+func (v *view) AddUsage(r usage.Record) { (*Request)(v).addUsage(r) }
+
 // Annotate implements filter.Exchange: an attribute of the current
 // Filter's span; nothing when the request is not sampled.
 func (v *view) Annotate(key string, val slog.Value) {
@@ -144,3 +155,15 @@ func (v *view) Stripe() emit.Stripe { return v.stripe }
 
 // RouteMetrics implements filter.Exchange; never nil.
 func (v *view) RouteMetrics() *emit.RouteMetrics { return (*Request)(v).routeMetrics() }
+
+// Excluder implements filter.Exchange; never nil.
+func (v *view) Excluder() emit.Excluder { return v.callClock }
+
+// Internal implements filter.Exchange: Start.Internal runs q while a request
+// Phase runs.
+func (v *view) Internal(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error) {
+	if v.internal == nil || !v.ph.CanShortCircuit() {
+		return nil, filter.ErrNotAvailable
+	}
+	return v.internal(ctx, q)
+}

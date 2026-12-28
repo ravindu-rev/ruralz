@@ -5,6 +5,7 @@ package control
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/tls"
@@ -15,10 +16,12 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
@@ -48,6 +51,12 @@ type credential struct {
 	// supplied marks an operator-supplied 8090 credential, which is never
 	// renewed.
 	supplied bool
+	// host is the name its certificate has when that is not the replica's
+	// own, and issued is closed once there is one; the 8093 credential alone
+	// has both.
+	host   string
+	issued chan struct{}
+	once   sync.Once
 }
 
 // get returns the current certificate.
@@ -73,19 +82,27 @@ func (c *credential) set(key *ecdsa.PrivateKey, chain []*x509.Certificate) {
 		cert.Certificate = append(cert.Certificate, x.Raw)
 	}
 	c.cur.Store(cert)
+	if c.issued != nil {
+		c.once.Do(func() { close(c.issued) })
+	}
 }
 
-// credentials are a replica's three credentials and the CA pools that
-// verify replicas and Nodes.
+// credentials are a replica's credentials and the CA pools that verify
+// replicas and Nodes.
 type credentials struct {
-	dir                replicadir.Dir
-	peer, server, api  *credential
+	dir               replicadir.Dir
+	peer, server, api *credential
+	// webhook is the 8093 credential, nil on a replica that serves no
+	// conversion webhook.
+	webhook            *credential
 	peerPool, nodePool atomic.Pointer[x509.CertPool]
 }
 
 // loadCredentials loads what the data directory holds, and the operator's
-// 8090 credential when process configuration names one.
-func loadCredentials(dir replicadir.Dir, cfg *config.Config) (*credentials, error) {
+// 8090 credential when process configuration names one. webhookHost is the
+// name that the 8093 certificate has, "" on a replica that serves no
+// conversion webhook.
+func loadCredentials(dir replicadir.Dir, cfg *config.Config, webhookHost string) (*credentials, error) {
 	c := &credentials{
 		dir: dir, peer: &credential{kind: replicadir.Peer}, server: &credential{kind: replicadir.Server}, api: &credential{kind: replicadir.API},
 	}
@@ -104,6 +121,12 @@ func loadCredentials(dir replicadir.Dir, cfg *config.Config) (*credentials, erro
 	} else if err := c.load(c.api); err != nil {
 		return nil, err
 	}
+	if webhookHost != "" {
+		c.webhook = &credential{kind: replicadir.Webhook, host: webhookHost, issued: make(chan struct{})}
+		if err := c.load(c.webhook); err != nil {
+			return nil, err
+		}
+	}
 	if ca, err := dir.PeerCA(); err == nil {
 		c.setPool(&c.peerPool, ca)
 	} else if !errors.Is(err, replicadir.ErrNoCertificate) {
@@ -112,7 +135,8 @@ func loadCredentials(dir replicadir.Dir, cfg *config.Config) (*credentials, erro
 	return c, nil
 }
 
-// load reads one credential; one without a certificate stays empty.
+// load reads one credential; one without a certificate, or with one that has
+// another name than it is to have, stays empty.
 func (c *credentials) load(cred *credential) error {
 	chain, err := c.dir.Chain(cred.kind)
 	if errors.Is(err, replicadir.ErrNoCertificate) {
@@ -127,6 +151,9 @@ func (c *credentials) load(cred *credential) error {
 	}
 	if pub, isEC := chain[0].PublicKey.(*ecdsa.PublicKey); !ok || !isEC || !pub.Equal(&key.PublicKey) {
 		return fmt.Errorf("the %s certificate in %s does not certify its key", cred.kind, c.dir.Root)
+	}
+	if cred.host != "" && chain[0].VerifyHostname(cred.host) != nil {
+		return nil //nolint:nilerr // the certificate of another host is replaced, as a missing one is.
 	}
 	cred.set(key, chain)
 	return nil
@@ -177,8 +204,8 @@ func (p peerSource) PeerCAs() *x509.CertPool { return pool(&p.c.peerPool) }
 func (c *credentials) due(now time.Time) ([]replicadir.Kind, time.Time) {
 	var kinds []replicadir.Kind
 	var next time.Time
-	for _, cred := range []*credential{c.peer, c.server, c.api} {
-		if cred.supplied {
+	for _, cred := range []*credential{c.peer, c.server, c.api, c.webhook} {
+		if cred == nil || cred.supplied {
 			continue
 		}
 		leaf := cred.leaf()
@@ -207,6 +234,8 @@ func (c *credentials) of(k replicadir.Kind) *credential {
 		return c.server
 	case replicadir.API:
 		return c.api
+	case replicadir.Webhook:
+		return c.webhook
 	}
 	return nil
 }
@@ -214,18 +243,20 @@ func (c *credentials) of(k replicadir.Kind) *credential {
 // certificatesRequest asks the leader for certificates: one CSR per
 // credential to renew, each proving its key.
 type certificatesRequest struct {
-	Peer   []byte `json:"peer,omitempty"`
-	Server []byte `json:"server,omitempty"`
-	API    []byte `json:"api,omitempty"`
+	Peer    []byte `json:"peer,omitempty"`
+	Server  []byte `json:"server,omitempty"`
+	API     []byte `json:"api,omitempty"`
+	Webhook []byte `json:"webhook,omitempty"`
 }
 
 // certificatesAnswer holds the issued chains, leaf first, and the peer
 // CA.
 type certificatesAnswer struct {
-	Peer   [][]byte `json:"peer,omitempty"`
-	PeerCA []byte   `json:"peerCa,omitempty"`
-	Server [][]byte `json:"server,omitempty"`
-	API    [][]byte `json:"api,omitempty"`
+	Peer    [][]byte `json:"peer,omitempty"`
+	PeerCA  []byte   `json:"peerCa,omitempty"`
+	Server  [][]byte `json:"server,omitempty"`
+	API     [][]byte `json:"api,omitempty"`
+	Webhook [][]byte `json:"webhook,omitempty"`
 }
 
 // addressOf returns a replica's peer address from the membership: a
@@ -250,8 +281,9 @@ func (r *replica) addressOf(id string) string {
 
 // issue issues the requested certificates for replica id, on the leader:
 // the peer certificate names the replica and the address the membership
-// records for it, and the 8091 and 8090 certificates that address's host,
-// never an address the replica asks for.
+// records for it, the 8091 and 8090 certificates that address's host, and the
+// 8093 certificate the webhook's Service of the deployment the address is of,
+// never a name the replica asks for.
 func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer, error) {
 	address := r.addressOf(id)
 	if address == "" {
@@ -260,6 +292,10 @@ func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer,
 	host, err := pki.CheckAdvertise(address)
 	if err != nil {
 		return certificatesAnswer{}, err
+	}
+	webhook, ok := conversion.ServiceOf(address)
+	if !ok && len(req.Webhook) > 0 {
+		return certificatesAnswer{}, errcode.Errorf(join.CodeRefused, "no Service leads to the conversion webhook of a replica at %s, which is no address of the Helm chart", address)
 	}
 	var a certificatesAnswer
 	if len(req.Peer) > 0 {
@@ -274,13 +310,14 @@ func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer,
 		a.Peer, a.PeerCA = [][]byte{leaf, ca.Raw}, ca.Raw
 	}
 	for _, s := range []struct {
-		csr []byte
-		out *[][]byte
-	}{{req.Server, &a.Server}, {req.API, &a.API}} {
+		csr  []byte
+		host string
+		out  *[][]byte
+	}{{req.Server, host, &a.Server}, {req.API, host, &a.API}, {req.Webhook, webhook.Host(), &a.Webhook}} {
 		if len(s.csr) == 0 {
 			continue
 		}
-		leaf, err := r.ca.IssueServer(s.csr, host)
+		leaf, err := r.ca.IssueServer(s.csr, s.host)
 		if err != nil {
 			return certificatesAnswer{}, err
 		}
@@ -350,6 +387,8 @@ func (r *replica) renew(ctx context.Context, kinds []replicadir.Kind) error {
 			req.Server = csr
 		case replicadir.API:
 			req.API = csr
+		case replicadir.Webhook:
+			req.Webhook = csr
 		}
 	}
 	var a certificatesAnswer
@@ -380,12 +419,60 @@ func (r *replica) renew(ctx context.Context, kinds []replicadir.Kind) error {
 			chain = a.Server
 		case replicadir.API:
 			chain = a.API
+		case replicadir.Webhook:
+			chain = a.Webhook
 		}
 		if err := r.install(k, chain, a.PeerCA); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// renewEach renews kinds and reports whether each is renewed. The 8093
+// certificate has a request of its own: a leader of a release that knows no
+// such certificate refuses all of the request that asks for one, and the other
+// certificates do not wait for the end of an upgrade.
+func (r *replica) renewEach(ctx context.Context, kinds []replicadir.Kind) bool {
+	all := true
+	if own := slices.DeleteFunc(slices.Clone(kinds), func(k replicadir.Kind) bool { return k == replicadir.Webhook }); len(own) > 0 {
+		all = r.tryRenew(ctx, own...)
+	}
+	if slices.Contains(kinds, replicadir.Webhook) && ctx.Err() == nil {
+		all = r.tryRenew(ctx, replicadir.Webhook) && all
+	}
+	return all
+}
+
+// tryRenew renews kinds in one request, and logs why when it does not.
+func (r *replica) tryRenew(ctx context.Context, kinds ...replicadir.Kind) bool {
+	err := r.renew(ctx, kinds)
+	if err == nil || ctx.Err() != nil {
+		return err == nil
+	}
+	lvl := slog.LevelWarn
+	if controlstore.CodeOf(err) == controlstore.CodeNoLeader || errors.Is(err, pki.ErrNoCA) ||
+		slices.Contains(kinds, replicadir.Webhook) && r.leaderIsEarlier() {
+		lvl = slog.LevelDebug
+	}
+	r.log.Log(ctx, lvl, "certificate renewal failed", slog.String(catalog.KeyError, err.Error()))
+	return false
+}
+
+// leaderIsEarlier reports whether the leader is of an earlier release than
+// this replica, as while an upgrade restarts one replica after the other.
+func (r *replica) leaderIsEarlier() bool {
+	leader, _ := r.store.Leader()
+	var report controlstore.ReplicaReport
+	if err := r.store.View(func(v controlstore.View) { report = v.Reports()[leader] }); err != nil {
+		return false
+	}
+	theirs, err := controlstore.ParseVersion(report.BinaryVersion)
+	if err != nil {
+		return false
+	}
+	ours, err := controlstore.ParseVersion(r.version)
+	return err == nil && theirs.Compare(ours) < 0
 }
 
 // install stores an issued chain, checks it names this replica, and
@@ -414,7 +501,7 @@ func (r *replica) install(k replicadir.Kind, chain [][]byte, peerCA []byte) erro
 			return err
 		}
 		r.creds.setPool(&r.creds.peerPool, ca)
-	} else if err := certs[0].VerifyHostname(r.host); err != nil {
+	} else if err := certs[0].VerifyHostname(cmp.Or(r.creds.of(k).host, r.host)); err != nil {
 		return fmt.Errorf("the issued %s certificate: %w", k, err)
 	}
 	if err := r.dir.WriteChain(k, chain); err != nil {
@@ -442,18 +529,12 @@ func (r *replica) renewLoop(ctx context.Context) {
 		}
 		switch {
 		case len(kinds) > 0:
-			err := r.renew(ctx, kinds)
-			if err == nil {
+			if r.renewEach(ctx, kinds) {
 				continue
 			}
 			if ctx.Err() != nil {
 				return
 			}
-			lvl := slog.LevelWarn
-			if controlstore.CodeOf(err) == controlstore.CodeNoLeader || errors.Is(err, pki.ErrNoCA) {
-				lvl = slog.LevelDebug
-			}
-			r.log.Log(ctx, lvl, "certificate renewal failed", slog.String(catalog.KeyError, err.Error()))
 			t = r.clk.NewTimer(renewRetry)
 		case !next.IsZero():
 			t = r.clk.NewTimerAt(next)

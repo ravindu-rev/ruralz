@@ -65,7 +65,7 @@ func newAllocFixture(tb testing.TB, legPolicies bool) *allocFixture {
 	rt.Chain = *chainOf([]*snapshot.Policy{
 		compiled("cors", phase.ClassCORS, phase.ScopeRoute, f, phase.OnRequestHeaders, phase.OnResponse),
 		compiled("headers", phase.ClassTransform, phase.ScopeRoute, f, phase.OnRequestHeaders, phase.OnRoute, phase.OnResponse, phase.OnLog),
-	}, "orders", legPs)
+	}, legPs)
 	rt.Metrics = &emit.RouteMetrics{}
 	r := serverRequest(http.MethodGet, "/v1/orders?page=2", "", http.Header{"User-Agent": {"shop/1.0"}})
 	out := &http.Request{Method: http.MethodGet, URL: r.URL, Header: http.Header{"X-Out": {"1"}}, Body: http.NoBody}

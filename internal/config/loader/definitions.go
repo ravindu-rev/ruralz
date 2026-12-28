@@ -27,7 +27,8 @@ import (
 type Definition struct {
 	Kind v1alpha1.Kind
 	Name string
-	// Spec is the resource's spec in compact JSON, {} without one.
+	// Spec is the resource's spec in the hub form, as compact JSON, {}
+	// without one.
 	Spec json.RawMessage
 	// Location is where metadata.name is written.
 	Location diag.Location
@@ -92,6 +93,9 @@ func (l *Loader) ReadDefinitions(ctx context.Context, src Source) (*Definitions,
 	valid := make([]bool, len(r.resources))
 	err = l.parallel(ctx, len(r.resources), func(w *worker, i int) {
 		ds, _ := l.views.ValidateWith(r.resources[i], r.files, schemaview.Options{MaxDiagnostics: l.limits.MaxDiagnostics, Yield: w.yield})
+		if !ds.HasErrors() {
+			ds = append(ds, l.hubForm(r.resources[i], r.files)...)
+		}
 		r.keep.add(stepEnvironments, r.docs+i, ds)
 		valid[i] = !ds.HasErrors()
 	})
@@ -106,11 +110,11 @@ func (l *Loader) ReadDefinitions(ctx context.Context, src Source) (*Definitions,
 		r.reference(i, res)
 		def := Definition{Kind: res.ID.Kind, Name: res.ID.Name, Spec: json.RawMessage("{}"), Location: r.files.Location(namePos(res))}
 		if spec, ok := res.Root.Get("spec"); ok && spec != nil && spec.Kind == tree.KindMap {
-			var text, compact bytes.Buffer
-			if err := errors.Join(profile.EncodeJSON(&text, spec, profile.EncodeOptions{Verbatim: true}), json.Compact(&compact, text.Bytes())); err != nil {
+			var text bytes.Buffer
+			if err := profile.EncodeJSON(&text, spec, profile.EncodeOptions{Verbatim: true, Compact: true}); err != nil {
 				return nil, err
 			}
-			def.Spec = compact.Bytes()
+			def.Spec = text.Bytes()
 		}
 		if res.ID.Kind == v1alpha1.KindEnvironment {
 			env := environmentOf(res, r.files)

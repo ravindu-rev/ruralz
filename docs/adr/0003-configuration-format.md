@@ -45,7 +45,7 @@ Chosen option: "YAML 1.2 validated by a published JSON Schema (draft 2020-12), w
 | JSON | `.json` files share the loader, schema and Revision digest |
 | Bundle merge | Base files form a union; `overlays/<env>/` patch by `x-ruralz-list` strategic merge; `${VAR}` substitution runs once, between merge and validation |
 | Libraries | `santhosh-tekuri/jsonschema/v6` with its `Vocabulary` API; `go.yaml.in/yaml/v3` only in the parser's tests, as a differential oracle |
-| CRD mirror | `ruralz.io/v1alpha1`, translated by changing only the group ([ADR-0016](0016-kubernetes-helm-and-crds.md)) |
+| CRD mirror | `ruralz.io/v1alpha1` and, Planned (M3), `ruralz.io/v1beta1`, translated by changing only the group ([ADR-0016](0016-kubernetes-helm-and-crds.md)) |
 
 An example resource; its JSON twin validates identically:
 

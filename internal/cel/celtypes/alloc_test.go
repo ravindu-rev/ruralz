@@ -23,14 +23,15 @@ import (
 // expression does not select.
 
 // celFields maps each view's Go fields to the CEL field that reads it.
-// Prepared is the CEL implementation's cache and QuotaByName is for the
-// quota Policies (CEL reads Quotas); neither is a variable field.
+// Prepared is the CEL implementation's cache, QuotaByName is for the quota
+// Policies (CEL reads Quotas), TierIndex for the metrics (CEL reads Tier) and
+// Composed for the Response Cache; none is a variable field.
 func celFields() map[reflect.Type]map[string]string {
 	return map[reflect.Type]map[string]string{
 		reflect.TypeFor[expr.Vars](): {
 			"Request": "request", "Source": "source", "Route": "route", "Consumer": "consumer",
 			"Auth": "auth", "Response": "response", "Error": "error", "Upstream": "upstream",
-			"Attempt": "attempt", "Steps": "steps", "AI": "ai", "Now": "now", "Duration": "duration",
+			"Attempt": "attempt", "Steps": "steps", "AI": "ai", "Region": "region", "Now": "now", "Duration": "duration",
 		},
 		reflect.TypeFor[expr.Request](): {
 			"Method": "method", "Scheme": "scheme", "Host": "host", "Path": "path",
@@ -38,11 +39,11 @@ func celFields() map[reflect.Type]map[string]string {
 		},
 		reflect.TypeFor[expr.Source]():       {"IP": "ip", "Port": "port", "TLSVersion": "tlsVersion", "ClientCertSubject": "clientCertSubject"},
 		reflect.TypeFor[expr.Route]():        {"Name": "name", "Labels": "labels", "Prepared": ""},
-		reflect.TypeFor[expr.Consumer]():     {"Name": "name", "Tier": "tier", "Tags": "tags", "Labels": "labels", "Quotas": "quotas", "QuotaByName": "", "Prepared": ""},
+		reflect.TypeFor[expr.Consumer]():     {"Name": "name", "Tier": "tier", "TierIndex": "", "Tags": "tags", "Labels": "labels", "Quotas": "quotas", "QuotaByName": "", "Prepared": ""},
 		reflect.TypeFor[expr.Auth]():         {"Method": "method", "Claims": "claims"},
 		reflect.TypeFor[expr.Response]():     {"Status": "status", "Header": "headers", "Body": "body"},
 		reflect.TypeFor[expr.AttemptError](): {"Kind": "kind"},
-		reflect.TypeFor[expr.Upstream]():     {"Name": "name", "Endpoint": "endpoint"},
+		reflect.TypeFor[expr.Upstream]():     {"Name": "name", "Endpoint": "endpoint", "Composed": ""},
 		reflect.TypeFor[expr.Step]():         {"Status": "status", "Header": "headers", "Body": "body"},
 		reflect.TypeFor[expr.AI]():           {"Model": "model", "EstimatedInputTokens": "estimatedInputTokens", "MaxOutputTokens": "maxOutputTokens", "Stream": "stream"},
 	}

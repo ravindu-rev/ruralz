@@ -18,7 +18,7 @@ import (
 
 // allVars is every variable with a declared type.
 const allVars = expr.VarsBase | expr.VarResponse | expr.VarError | expr.VarUpstream |
-	expr.VarAttempt | expr.VarSteps | expr.VarDuration | expr.VarAI
+	expr.VarAttempt | expr.VarSteps | expr.VarDuration | expr.VarAI | expr.VarRegion
 
 // testEnv returns a cel-go environment declaring every variable with the
 // Provider, the standard library and the strings and encoders extensions
@@ -101,6 +101,7 @@ func fullVars() *expr.Vars {
 		Attempt:  2,
 		Steps:    steps,
 		AI:       &expr.AI{Model: "small", EstimatedInputTokens: 1200, MaxOutputTokens: 256, Stream: true},
+		Region:   "eu-central-1",
 		Now:      time.Date(2026, 9, 26, 10, 30, 0, 0, time.UTC),
 		Duration: 1500 * time.Millisecond,
 	}

@@ -30,9 +30,15 @@ const (
 	opRefresh    = "f"
 	opEndStale   = "x"
 	opInvalidate = "i"
+	opSettle     = "t"
+	// opVectorSet and opSearchHash store a Semantic Cache entry, on Redis
+	// Vector Sets and on valkey-search.
+	opVectorSet  = "v"
+	opSearchHash = "w"
 	kindGCRA     = "g"
 	kindQuota    = "q"
 	kindPlugin   = "p"
+	kindBudget   = "b"
 )
 
 // Modes of the generation step (opGeneration, ARGV[2]).
@@ -47,8 +53,9 @@ const (
 	genCheck = "v"
 )
 
-// skewPrefix starts the error reply of a Quota call whose window neither
-// Node candidate matches, followed by the call's 1-based index.
+// skewPrefix starts the error reply of a Quota or Token Budget call whose
+// window neither Node candidate matches, followed by the call's 1-based
+// index and, for a budget, a space and its limit's.
 const skewPrefix = "RZSKEW "
 
 // scriptSHA returns the hex SHA-1 of the library, its EVALSHA name.
@@ -133,7 +140,7 @@ func (d *Driver) loadScript(ctx context.Context, sh *shard) {
 		if sh.scriptLog.allow(d.clk.Now()) {
 			d.log.ErrorContext(ctx, "state store script load returned another SHA-1", slog.String(catalog.KeyShard, sh.id))
 		}
-	case isReply && lacksScriptsMsg(re.Error()):
+	case isReply && lacksCommandMsg(re.Error()):
 		d.scriptsRefused(ctx, sh, re.Error())
 	default:
 		if sh.scriptLog.allow(d.clk.Now()) {
@@ -142,10 +149,10 @@ func (d *Driver) loadScript(ctx context.Context, sh *shard) {
 	}
 }
 
-// lacksScriptsMsg reports a SCRIPT error reply meaning the deployment does
-// not offer scripts to this client: an unknown command or subcommand, or
+// lacksCommandMsg reports an error reply meaning the deployment does not
+// offer the command to this client: an unknown command or subcommand, or
 // an ACL refusal. rueidis drops a leading "ERR ".
-func lacksScriptsMsg(msg string) bool {
+func lacksCommandMsg(msg string) bool {
 	m := strings.ToLower(strings.TrimPrefix(msg, "ERR "))
 	return strings.HasPrefix(m, "noperm") || strings.Contains(m, "unknown command") || strings.Contains(m, "unknown subcommand")
 }

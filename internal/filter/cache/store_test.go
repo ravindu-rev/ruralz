@@ -4,6 +4,7 @@
 package cache
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -81,11 +82,12 @@ func TestStoredWithAuthorization(t *testing.T) {
 }
 
 // TestSavedRequest checks what a store saves of the request: its target in
-// absolute form with the query the request Phases left, and its header
-// without hop-by-hop fields, credential fields (Authorization,
-// Proxy-Authorization, Cookie and every auth.api-key header of the
-// Revision), preconditions or Range; a request with any credential stores
-// a credentialed entry.
+// absolute form with the path and the query the request Phases left, which the
+// Upstream answered, the path that the client asked for behind them, and its
+// header without hop-by-hop fields, credential fields (Authorization,
+// Proxy-Authorization, Cookie and every auth.api-key header of the Revision),
+// preconditions or Range; a request with any credential stores a credentialed
+// entry.
 func TestSavedRequest(t *testing.T) {
 	h := newHarness(t)
 	shopKey := "X-Shop-Key"
@@ -105,6 +107,7 @@ func TestSavedRequest(t *testing.T) {
 		"If-None-Match": {`"c"`}, "Range": {"bytes=0-1"},
 	}
 	x := h.get(req)
+	x.VarsV.Request.Path = "/catalog/v2"
 	x.VarsV.Request.SetRawQuery("page=2&rewritten=1")
 	o := h.do(x, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "x"})
 	if !o.forwarded {
@@ -121,8 +124,59 @@ func TestSavedRequest(t *testing.T) {
 	if want := (http.Header{"Accept": {"application/json"}}); !equalHeader(e.reqHeader, want) {
 		t.Errorf("saved header %v, want %v", e.reqHeader, want)
 	}
-	if e.target != "https://shop.example/v1/catalog?page=2&rewritten=1" || e.flags != flagCredentialed {
+	if e.target != "https://shop.example/catalog/v2?page=2&rewritten=1#%2Fv1%2Fcatalog" || e.flags != flagCredentialed {
 		t.Errorf("target %q, flags %d", e.target, e.flags)
+	}
+}
+
+// TestSavedTarget checks what a store saves of where the request went: the path and
+// the query string that the leg sent, with the path that the client asked for beside
+// them only where a Policy rewrote it, so that a replay finds both; and the Upstream
+// that answered, but none for a composition, of which a replay runs every step.
+func TestSavedTarget(t *testing.T) {
+	const query = "page=2"
+	for _, tt := range []struct {
+		name string
+		// asked is the path of the client and sent that of the leg.
+		asked, sent, query string
+		composed           bool
+		target, upstream   string
+	}{
+		{"as the client asked", "/v1/a%2Fb", "/v1/a%2Fb", query, false, "https://shop.example/v1/a%2Fb?page=2", testUpstream},
+		{"a path that a Policy rewrote", "/v1/a%2Fb", "/items/a", query, false, "https://shop.example/items/a?page=2#%2Fv1%2Fa%252Fb", testUpstream},
+		{"a path and a query string that Policies rewrote", "/v1/a%23b", "/items/a", "", false, "https://shop.example/items/a#%2Fv1%2Fa%2523b", testUpstream},
+		{"a composition", "/v1/a", "/v1/a", query, true, "https://shop.example/v1/a?page=2", ""},
+		{"a composition for a path that a Policy rewrote", "/v1/a", "/items/a", query, true, "https://shop.example/items/a?page=2#%2Fv1%2Fa", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			x := h.get(nil)
+			x.PathV, x.VarsV.Request.Path = tt.asked, tt.sent
+			x.VarsV.Request.SetRawQuery(tt.query)
+			h.do(x, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "x", composed: tt.composed})
+			ws := h.queue.recorded()
+			if len(ws) != 1 {
+				t.Fatalf("%d writes", len(ws))
+			}
+			var e entry
+			if err := decodeEntry(&e, ws[0].w.Cache.Entry); err != nil {
+				t.Fatal(err)
+			}
+			if e.target != tt.target || e.upstream != tt.upstream || e.flags&flagComposition != 0 != tt.composed {
+				t.Errorf("saved %s of the Upstream %q with the flags %d, want %s of %q", e.target, e.upstream, e.flags, tt.target, tt.upstream)
+			}
+			r, err := (&jobEntry{e: &e}).Request(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := r.URL.Fragment
+			if asked == "" {
+				asked = r.URL.EscapedPath()
+			}
+			if uri := r.URL.RequestURI(); asked != tt.asked || uri != strings.TrimSuffix(tt.sent+"?"+tt.query, "?") {
+				t.Errorf("a replay sends %s for the path %s, want the path %s for %s", uri, asked, tt.sent, tt.asked)
+			}
+		})
 	}
 }
 
@@ -255,8 +309,9 @@ func TestStoreRecordsReceipt(t *testing.T) {
 }
 
 // TestBypass checks that the cache stays out of a request with a body,
-// no-store, a config.key that fails to evaluate, or an authenticated
-// request without a principal: no lookup, no store, fwd=bypass.
+// no-store, a config.key that fails to evaluate, an authenticated
+// request without a principal, or a protocol that keeps it out: no lookup, no
+// store, fwd=bypass.
 func TestBypass(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -268,6 +323,7 @@ func TestBypass(t *testing.T) {
 		{"no-store", nil, func(x *httpExchange) { x.Hdr.Set("Cache-Control", "no-store") }},
 		{"config.key fails", []option{withKey(`request.headers["x-tier"]`)}, func(*httpExchange) {}},
 		{"no principal", nil, func(x *httpExchange) { x.Ident = &filter.Identity{Method: filter.MethodJWT} }},
+		{"the protocol of the Route", nil, func(x *httpExchange) { x.ReceivedV.Uncached = true }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -327,6 +383,61 @@ func TestPartitions(t *testing.T) {
 	if o := p.do(route, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "r"}); !o.forwarded {
 		t.Error("another Route shared the partition")
 	}
+}
+
+// TestInternalPartition checks that a request the Node makes for a Filter
+// shares no entry with a client's request for the same URI, principal and
+// credential, in either direction, waits for no flight of one, and is reached by
+// the same invalidation: its Upstream answered it without the credential both
+// carry, even when the Upstream does not say so in Vary.
+func TestInternalPartition(t *testing.T) {
+	bearer := http.Header{"Authorization": {"Bearer t"}}
+	request := func(h *harness, internal bool) *filtertest.Exchange {
+		x := h.get(bearer.Clone())
+		x.ReceivedV.Internal = internal
+		x.Ident = &filter.Identity{Method: filter.MethodJWT, Principal: "acme"}
+		return x
+	}
+	answer := func(body string) leg {
+		return leg{status: http.StatusOK, header: header("public, max-age=60", t0), body: body}
+	}
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first internal %v", first), func(t *testing.T) {
+			h := newHarness(t)
+			if o := h.do(request(h, first), answer("first")); !o.forwarded {
+				t.Fatalf("first request: %+v", o.result)
+			}
+			if o := h.do(request(h, !first), answer("second")); !o.forwarded || string(o.body) != "second" {
+				t.Errorf("the other kind of request got %q, forwarded %v", o.body, o.forwarded)
+			}
+			if o := h.do(request(h, first), leg{}); string(o.body) != "first" {
+				t.Errorf("a request of the first kind again got %q, want its own entry", o.body)
+			}
+			if o := h.do(request(h, !first), leg{}); string(o.body) != "second" {
+				t.Errorf("a request of the other kind again got %q, want its own entry", o.body)
+			}
+
+			post := h.request(http.MethodPost, "page=2", nil)
+			post.FinalV = filter.Final{LegStatus: http.StatusNoContent}
+			h.f.Invalidate(t.Context(), post)
+			for _, internal := range []bool{false, true} {
+				if o := h.do(request(h, internal), answer("new")); !o.forwarded {
+					t.Errorf("internal %v got %q after the invalidation", internal, o.body)
+				}
+			}
+		})
+	}
+
+	h := newHarness(t)
+	lead := request(h, false)
+	if r := h.f.Handle(t.Context(), phase.OnRequestHeaders, lead); r.Outcome != filter.Continue {
+		t.Fatalf("leader %+v", r)
+	}
+	h.fac.onWait = func() { t.Error("an internal request waits for the flight of a client's request") }
+	if o := h.do(request(h, true), answer("own")); !o.forwarded || string(o.body) != "own" {
+		t.Errorf("beside a flight got %q, forwarded %v", o.body, o.forwarded)
+	}
+	h.f.Finish(t.Context(), lead)
 }
 
 // TestVaryNames checks that a store learns the response's Vary names for

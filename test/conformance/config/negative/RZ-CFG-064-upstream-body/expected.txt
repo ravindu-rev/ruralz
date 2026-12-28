@@ -1,0 +1,1 @@
+ruralz.yaml:20:7 error RZ-CFG-064 Upstream/updates spec.policies[name=rewrite]: Policy "rewrite" (transform.response) needs onUpstreamResponseBody, which a session with websocket Upstream "updates" never has: its messages are chunks

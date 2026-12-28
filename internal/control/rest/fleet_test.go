@@ -6,14 +6,9 @@ package rest
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha1" //nolint:gosec // G505: RFC 6238's TOTP, which the server checks.
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -25,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/rollout"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -150,13 +146,13 @@ func (s fleetStore) LiveReports() []raft.LiveReport        { return s.reports }
 type fleetRig struct {
 	*gitRig
 	engine *fakeEngine
-	// secrets are the TOTP secrets of the users operator made.
-	secrets map[string][]byte
+	// apps are the authenticator apps of the users that granted made.
+	apps map[string]*authenticator.App
 }
 
 func newFleetRig(t *testing.T) *fleetRig {
 	t.Helper()
-	r := &fleetRig{gitRig: newGitRig(t), engine: &fakeEngine{}, secrets: map[string][]byte{}}
+	r := &fleetRig{gitRig: newGitRig(t), engine: &fakeEngine{}, apps: map[string]*authenticator.App{}}
 	approve := true
 	for name, spec := range map[string]v1alpha1.EnvironmentSpec{
 		"dev":  {Variables: map[string]string{"ORDERS_ADDR": "orders.dev:80"}},
@@ -248,11 +244,7 @@ func (r *fleetRig) granted(t *testing.T, user string, grants ...access.Grant) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := url.Parse(uri)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.secrets[user], err = base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret")); err != nil {
+	if r.apps[user], err = authenticator.New(uri); err != nil {
 		t.Fatal(err)
 	}
 	token, _, err := r.users.CreateToken(t.Context(), access.TokenSpec{User: user}, root())
@@ -262,17 +254,13 @@ func (r *fleetRig) granted(t *testing.T, user string, grants ...access.Grant) st
 	return token
 }
 
-// stepUp returns the header with a user's TOTP code, a step after the last
-// one.
+// stepUp returns the header with a TOTP code that a user has not used, a step
+// after the last one.
 func (r *fleetRig) stepUp(user string) map[string]string {
-	r.clk.Advance(30 * time.Second)
-	var step [8]byte
-	binary.BigEndian.PutUint64(step[:], uint64(r.clk.Now().Unix()/30)) //nolint:gosec // G115: positive.
-	mac := hmac.New(sha1.New, r.secrets[user])
-	mac.Write(step[:])
-	sum := mac.Sum(nil)
-	at := sum[len(sum)-1] & 0x0f
-	return map[string]string{HeaderTOTP: fmt.Sprintf("%06d", binary.BigEndian.Uint32(sum[at:at+4])&0x7fffffff%1_000_000)}
+	app := r.apps[user]
+	step := app.Fresh(authenticator.StepOf(r.clk.Now()) + 1)
+	r.clk.Set(authenticator.StartOf(step))
+	return map[string]string{HeaderTOTP: app.Code(step)}
 }
 
 // get reads a path with a token.

@@ -1,0 +1,14 @@
+data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"role":"assistant","refusal":null},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"audio":{"id":"audio_9","transcript":"The amber"}},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"audio":{"id":"audio_9","data":"AAECAwQF"}},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"audio":{"id":"audio_9","transcript":" light"}},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"audio":{"id":"audio_9","expires_at":1790003600}},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[],"usage":{"prompt_tokens":14,"completion_tokens":60,"total_tokens":74,"completion_tokens_details":{"audio_tokens":48,"reasoning_tokens":0,"text_tokens":12}}}
+
+data: [DONE]
+

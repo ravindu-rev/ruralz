@@ -324,7 +324,11 @@ func (b *namespaceBuild) act(ctx context.Context, t taken) error {
 	if err != nil || len(lacking) == 0 {
 		return err
 	}
-	files, err := assemble(ctx, t.entries)
+	conv, err := b.w.o.Builder.Converters()
+	if err != nil {
+		return err
+	}
+	files, err := assemble(ctx, t.entries, conv)
 	if err != nil {
 		return err
 	}

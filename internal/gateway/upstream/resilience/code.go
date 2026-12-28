@@ -60,7 +60,7 @@ func Codes() []CodeInfo {
 		{CodeConnect, 502, "Connect failed or dial timed out, no retry"},
 		{CodeTLS, 502, "TLS handshake or verification failed or timed out, no retry"},
 		{CodeTimeout, 504, "Deadline expired, or the final attempt timed out"},
-		{CodeReset, 502, "Reset or protocol error before a response, no retry"},
+		{CodeReset, 502, "Reset or protocol error before a response, or in a response body read whole before commit, no retry"},
 		{CodeBreakerOpen, 503, "Circuit breaker open, or half-open with its probe in flight"},
 		{CodeBulkheadFull, 503, "In-flight ceiling and pending queue full"},
 		{CodeRetriesFailed, 502, "Retries ran and the last attempt got no response"},

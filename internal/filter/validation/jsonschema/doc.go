@@ -407,8 +407,8 @@
 // schema's limits before the library runs, which takes no context. The
 // decoder reserves from limits.maxBufferedBytes whatever it builds, before it
 // builds it and at the size that it takes, and the values stay reserved until
-// validation ends. Each limit is a multiple of limits.maxRequestBodyBytes (10
-// MiB when the snapshot leaves the limit unset), and a body past one is
+// validation ends. Each limit is a multiple of limits.maxRequestBodyBytes
+// (10 MiB when the snapshot leaves the limit unset), and a body past one is
 // filter.ErrTooLarge (413 RZ-RT-003) before anything is reserved beside its
 // values: decoded values costing more than filter.DecodedLimitFactor times
 // it, which ends the decode there; a decision

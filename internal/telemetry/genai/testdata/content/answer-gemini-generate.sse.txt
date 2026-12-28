@@ -1,0 +1,42 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "**Looking for the lamp**\n\n"
+      },
+      {
+        "type": "text",
+        "content": "The amber lamp"
+      },
+      {
+        "type": "tool_call",
+        "id": "fc-1",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber",
+          "n": 4111
+        }
+      },
+      {
+        "type": "tool_call",
+        "name": "lamp_on",
+        "arguments": {
+          "lamp": "amber"
+        }
+      }
+    ]
+  }
+]

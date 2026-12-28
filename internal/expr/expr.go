@@ -42,9 +42,13 @@ type PlaceID string
 // per entry target: string for targets header, query and path, any value
 // for target body. The place states the union, dyn, and each occurrence's
 // site names its target's result (Site.Result).
+//
+// PlaceOperationVariables covers every value of a map, which its ID writes
+// "{}" as it writes a list element "[]".
 const (
 	PlaceRouteMatchWhen         PlaceID = "Route.spec.match.when"
 	PlaceRedirectLocation       PlaceID = "Route.spec.redirect.locationExpression"
+	PlaceOperationVariables     PlaceID = "Route.spec.graphql.operation.variables{}"
 	PlacePolicyWhen             PlaceID = "Policy.spec.when"
 	PlaceStepPathExpression     PlaceID = "Route.spec.composition.steps[].pathExpression"
 	PlaceStepWhen               PlaceID = "Route.spec.composition.steps[].when" //nolint:gosec // G101: a CEL place name, not a credential.
@@ -66,9 +70,10 @@ const (
 	PlaceRetryOn                PlaceID = "Upstream.spec.retries.retryOn"
 	PlaceFailureWhen            PlaceID = "Upstream.spec.circuitBreaker.failureWhen"
 	PlaceAccessLogWhen          PlaceID = "Gateway.spec.telemetry.accessLog.when"
-	PlaceSemanticCacheKey       PlaceID = "ai.semantic-cache config.key"   // validation only until M3
-	PlaceCandidateWhen          PlaceID = "AIModel.spec.candidates[].when" // validation only until M3
-	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key"    // validation only until M4
+	PlaceSemanticCacheKey       PlaceID = "ai.semantic-cache config.key"
+	PlaceTokenBudgetKey         PlaceID = "ai.token-budget config.key"
+	PlaceCandidateWhen          PlaceID = "AIModel.spec.candidates[].when"
+	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key" // validation only until M4
 	// PlaceValidationRule is the rule of an x-ruralz-validations entry in a
 	// Plugin configSchema: CEL inside a schema the Bundle authors, so the
 	// one place that is no field of the Ruralz schema.
@@ -103,8 +108,9 @@ const (
 	VarAttempt
 	VarSteps
 	VarDuration
-	VarAI   // declared for validation; evaluated from M3
-	VarSelf // the value an x-ruralz-validations rule validates
+	VarAI     // the request of an AI Route, once the surface decoder has read it
+	VarRegion // the Node's Region, for the when of a candidate
+	VarSelf   // the value an x-ruralz-validations rule validates
 )
 
 // VarsBase is request, source, route, consumer, auth and now.
@@ -115,7 +121,7 @@ const VarsBase = VarRequest | VarSource | VarRoute | VarConsumer | VarAuth | Var
 func (v Var) Names() []string {
 	names := [...]string{
 		"request", "source", "route", "consumer", "auth", "now", "response",
-		"error", "upstream", "attempt", "steps", "duration", "ai", "self",
+		"error", "upstream", "attempt", "steps", "duration", "ai", "region", "self",
 	}
 	var out []string
 	for i, n := range names {
@@ -150,6 +156,9 @@ const (
 	// RuleValidationFails: the value the rule validates is refused, as
 	// when the rule yields false (RZ-CFG-021 for a Plugin configSchema).
 	RuleValidationFails
+	// RuleOperationFails: the operation is not sent and the request gets
+	// 502 RZ-RT-015.
+	RuleOperationFails
 )
 
 // Place describes one CEL place.
@@ -172,7 +181,8 @@ func Places() []Place {
 	out := []Place{
 		{PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow, RuleInternalError, "M1"},
 		{PlaceRedirectLocation, ResultString, base, RuleRedirectFails, "M2"},
-		{PlacePolicyWhen, ResultBool, base | VarResponse, RulePolicyWhen, "M1"},
+		{PlaceOperationVariables, ResultDyn, base, RuleOperationFails, "M3"},
+		{PlacePolicyWhen, ResultBool, base | VarResponse | VarAI, RulePolicyWhen, "M1"},
 		{PlaceStepPathExpression, ResultString, base | VarSteps, RuleStepFails, "M1"},
 		{PlaceStepWhen, ResultBool, base | VarSteps, RuleStepFails, "M1"},
 		{PlaceAuthzCELRule, ResultBool, base, RuleAuthzUndecided, "M1"},
@@ -194,7 +204,8 @@ func Places() []Place {
 		{PlaceFailureWhen, ResultBool, VarRequest | VarResponse | VarError | VarUpstream, RuleCountFailure, "M1"},
 		{PlaceAccessLogWhen, ResultBool, base | VarResponse | VarUpstream | VarDuration, RuleWriteEntry, "M1"},
 		{PlaceSemanticCacheKey, ResultString, base | VarAI, RuleCacheBypass, "M3"},
-		{PlaceCandidateWhen, ResultBool, base | VarAI, RuleSkipCandidate, "M3"},
+		{PlaceTokenBudgetKey, ResultString, base | VarAI, RuleFailureMode, "M3"},
+		{PlaceCandidateWhen, ResultBool, base | VarAI | VarRegion, RuleSkipCandidate, "M3"},
 		{PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
 		{PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
@@ -229,6 +240,10 @@ type Site struct {
 	// GatesBody is true when the Policy gates the request body at this
 	// attachment, so Policy.spec.when may select request.body.
 	GatesBody bool
+	// AI is true for a Policy field whose Route has one ai Upstream as the
+	// one entry of its upstreams, where the field is evaluated once the
+	// Node has decoded the request: it may read ai.
+	AI bool
 	// Mode is the composition mode (composition places).
 	Mode v1alpha1.CompositionMode
 	// EarlierSteps are the names of earlier steps in list order.
@@ -272,6 +287,17 @@ type Issue struct {
 	Message string
 	// Hint is optional.
 	Hint string
+	// Declared, when not 0, says that Hint is DeclaredHint of these
+	// variables: the ones the site declares, of an issue about one it does
+	// not. A caller that finds one issue at several sites lists those that
+	// all of them declare.
+	Declared Var
+}
+
+// DeclaredHint is the hint of an issue about a variable a site of place does
+// not declare: the variables vars that it does.
+func DeclaredHint(place PlaceID, vars Var) string {
+	return string(place) + " has " + strings.Join(vars.Names(), ", ")
 }
 
 // CostRange is a static cost estimate at nominal sizes.
@@ -285,12 +311,21 @@ type Refs struct {
 	RequestBody bool
 	// ResponseBody is true when response.body is selected.
 	ResponseBody bool
+	// RequestHeaders are the constant names read from request.headers, as
+	// the expression writes them, sorted and unique: by selection, index,
+	// presence test or in. A name the expression computes is not among
+	// them.
+	RequestHeaders []string
 	// Steps are constant steps keys, sorted and unique.
 	Steps []string
 	// StepBodies are constant keys whose .body is selected (step gates).
 	StepBodies []string
 	// AnyStep is true for a non-constant steps key.
 	AnyStep bool
+	// InputTokens is true when ai.estimatedInputTokens is selected, or ai is
+	// passed on whole: the program needs the estimate of a model request, which
+	// is made only where something reads it.
+	InputTokens bool
 }
 
 // Program is an immutable compiled expression, safe for concurrent
@@ -498,6 +533,9 @@ type Compiler interface {
 	// which makes the Policy a gate; an error when src does not check
 	// there.
 	References(site Site, src string) (Refs, error)
+	// Residency returns what src, the when of an AIModel candidate, has to
+	// do with data residency; an error when src does not check there.
+	Residency(src string) (Residency, error)
 	// NewBuilder starts a snapshot's program set under the snapshot's
 	// input caps, which decide whether each program needs cost tracking;
 	// prev may be nil, and the zero InputCaps counts every input as
@@ -570,7 +608,11 @@ type Tree interface {
 //
 // Both methods write the text into dst from its start, as far as dst reaches, and
 // return how long all of it is. They stop at a text of more than most bytes, and
-// return a number over most then. What they take beside dst, which is a list of
+// return a number over most then. Whoever writes a value that an expression made
+// names such a limit: the value may hold one part of a request in many places, as a
+// map() over one member of a body has another one in each of its elements, and its
+// text is longer than the request by any factor. What the methods take beside dst,
+// which is a list of
 // the names of each object that they are in, comes from b, or from no budget where
 // b is nil; an error of b is returned as it is, and nothing stays reserved.
 type Text interface {
@@ -755,6 +797,10 @@ type Consumer struct {
 	Name string
 	// Tier is spec.tier, "" when unset.
 	Tier string
+	// TierIndex is the index of Tier among the Tiers of the snapshot, which
+	// start with "" (identity.Consumers.Tiers): what a cost is counted by.
+	// CEL reads Tier, not this field.
+	TierIndex int
 	// Tags is spec.tags, sorted.
 	Tags []string
 	// Labels are metadata.labels.
@@ -793,7 +839,12 @@ type AttemptError struct{ Kind string }
 
 // Upstream is the upstream variable: the Upstream name and the selected
 // Endpoint address host:port.
-type Upstream struct{ Name, Endpoint string }
+type Upstream struct {
+	Name, Endpoint string
+	// Composed is set beside the response of a composition, whose last leg the
+	// two others describe: the response is no one Upstream's. CEL does not read it.
+	Composed bool
+}
 
 // Step is one completed composition step.
 type Step struct {
@@ -833,7 +884,8 @@ func (s *Steps) Names() []string { return s.names }
 // Reset clears s for reuse.
 func (s *Steps) Reset() { s.names, s.steps = s.names[:0], s.steps[:0] }
 
-// AI is the ai variable (declared for validation; evaluated from M3).
+// AI is the ai variable: what the surface decoder has read of the request of an AI
+// Route (docs/architecture/06-ai-llm-gateway.md "Surface decoder").
 type AI struct {
 	Model                string
 	EstimatedInputTokens int64
@@ -856,6 +908,8 @@ type Vars struct {
 	Attempt  int
 	Steps    *Steps
 	AI       *AI
+	// Region is the Node's Region, its RURALZ_REGION; empty when unset.
+	Region string
 	// Now is the request start time, UTC.
 	Now time.Time
 	// Duration is the total request time (onLog and accessLog.when).

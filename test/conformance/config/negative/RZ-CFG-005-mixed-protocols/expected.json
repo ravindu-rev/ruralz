@@ -1,0 +1,29 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 38,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "upstreams",
+      {
+        "name": "updates"
+      }
+    ],
+    "message": "Upstream \"updates\" has protocol websocket, and Upstream \"orders\" has protocol http: the entries of upstreams speak one protocol",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 10,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

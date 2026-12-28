@@ -1,0 +1,3 @@
+{
+  "3f675bafcc3aae00ecfd55941b45609f9674a0f8710e15926faff695c3b2f22c": "query GetProduct($id: ID!) { product(id: $id) { name } }"
+}

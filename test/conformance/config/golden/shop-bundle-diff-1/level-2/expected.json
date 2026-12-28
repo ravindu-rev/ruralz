@@ -1,0 +1,11 @@
+{
+  "level": 2,
+  "digests": {
+    "from/-": "sha256:de7651bf1b294b9ee0297e8cffcd27f918860230e6a21ff053ca673438fe05f8",
+    "from/prod": "sha256:0b5d6cec2b81abaa0285b49ace91baaac8eb22c519a59e2b5d0c602154f9b39f",
+    "from/staging": "sha256:700e3904f549741b4d718fe5a25c4d4f863dec41b9ace97d23671a991e9c5413",
+    "to/-": "sha256:7e6fb3355d2f1eb9f349c6aafa8f92cb3509f48771a58142ffac21e429557a54",
+    "to/prod": "sha256:56c6f54b624117fc8f91848abf58f4a541c80b09b2ebd287fc3ad8382615b7ba",
+    "to/staging": "sha256:46736cb8f843d38ab4b6534b48559c8a381bf619c904360ee2f673cb20ca3d63"
+  }
+}

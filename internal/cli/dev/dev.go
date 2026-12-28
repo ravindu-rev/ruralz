@@ -73,6 +73,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // Options are the dependencies of the dev commands. The zero value is the
@@ -90,6 +91,9 @@ type Options struct {
 	// run requires of ruralzd's holder.json; empty is
 	// buildinfo.Get().Version.
 	Version string
+	// Serving is what the build serves, which decides the apiVersions and the
+	// Policy types of the Bundle that dev run renders; nil is milestone.Current().
+	Serving *milestone.Serving
 	// Launch holds the launcher's own dependencies: where ruralz runs from
 	// and the files the controllable-clock ruralzd test build inherits.
 	// Its Clock, Rand and Version are taken from these Options.

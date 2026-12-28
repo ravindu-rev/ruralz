@@ -1,0 +1,9 @@
+# a mutation
+mutation { add { ok } }
+1 b: mutation{add {ok}}
+gives {add{ok}}
+
+# one that goes on with a query
+mutation { add { ok query { me } } }
+refused: RZ-RT-033: the operation has no plan across the subgraphs at 1:1: the engine has a wrong plan: it asks "a" for fields of the type "Query" below an object that may not be there
+

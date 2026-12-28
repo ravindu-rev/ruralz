@@ -6,14 +6,18 @@ package exchange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
 
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream/sse"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -40,32 +44,6 @@ type response struct {
 	gateErr error
 }
 
-// Reply is the client response as onResponse left it, which the handler
-// commits.
-type Reply struct {
-	// Status is the response status and Header its live header map.
-	Status int
-	Header http.Header
-	// Generated is set for a Filter- or Node-generated response.
-	Generated bool
-	// Cached is set for a response the Response Cache served from a stored
-	// response (filter.Response.Cached): neither generated nor passed
-	// through from an Upstream.
-	Cached bool
-	// Code and Detail are a generated error response's RZ code and problem
-	// detail: without a Body, the handler writes the problem document.
-	Code, Detail string
-	// Buffered is set when Body is the whole body: gated, set by a Filter,
-	// or a generated response's literal body. Body is x's memory, valid
-	// until Put.
-	Buffered bool
-	Body     []byte
-	// Stream is the Upstream body, streamed when the body is not Buffered.
-	// The handler closes it either way: closing releases the Upstream's
-	// bulkhead slot.
-	Stream io.ReadCloser
-}
-
 // SetResponse makes u the client response onResponse runs on: an Upstream
 // response, or the response a leg Filter generated (u.Generated). The
 // last leg's Upstream and Endpoint become CEL upstream. An Upstream
@@ -77,7 +55,7 @@ func (x *Request) SetResponse(u *snapshot.UpstreamResponse) {
 	if u == nil {
 		return
 	}
-	x.up = expr.Upstream{Name: u.Upstream, Endpoint: u.Endpoint}
+	x.up = expr.Upstream{Name: u.Upstream, Endpoint: u.Endpoint, Composed: u.Composed}
 	x.vars.Upstream = nil
 	if u.Upstream != "" {
 		x.vars.Upstream = &x.up
@@ -134,9 +112,18 @@ func (x *Request) setGenerated(r *filter.Response) {
 	}
 	if r.Cached {
 		x.resp.code, x.resp.detail = "", ""
+		x.presentReply()
 	}
 	x.respV = expr.Response{Status: r.Status, Header: h}
 	x.vars.Response = &x.respV
+}
+
+// presentReply has the client response describe the text of its message, where a
+// Policy of the Route reads that.
+func (x *Request) presentReply() {
+	if x.replyForm() != nil && x.route != nil && x.route.Body.ResponseGate {
+		presentJSON(x.resp.header)
+	}
 }
 
 // nextHeader returns the generated header map not in use, cleared, and
@@ -155,6 +142,7 @@ func (x *Request) nextHeader() http.Header {
 // clearResponse drops the response body state: the gate or Filter body and
 // its reservation, the decoded view and every started tee.
 func (x *Request) clearResponse() {
+	x.letGo(true)
 	x.respBody.Reset()
 	x.resp.gated, x.resp.gateErr = false, nil
 	x.invalidateResponseView()
@@ -163,11 +151,14 @@ func (x *Request) clearResponse() {
 
 // GateResponse reads the Upstream response whole within
 // limits.maxResponseBodyBytes, for a Route that gates it
-// (BodyNeeds.ResponseGate), before onResponse. A body over the limit is
+// (BodyNeeds.ResponseGate, or DocumentGate for one that is no stream of
+// messages), before onResponse. A body over the limit is
 // filter.ErrTooLarge (502 RZ-UP-010), a refused reservation
 // filter.ErrBudget (503 RZ-RT-004); body.Code maps them with
-// body.SideResponse. A generated response, or one already gated, needs
-// nothing.
+// body.SideResponse. An event stream that the Route deadline ended is
+// filter.ErrStreamTimeout (504 RZ-RT-034). Of a stream that a Filter ended on
+// purpose the client gets what came, which nothing stores. A generated
+// response, or one already gated, needs nothing.
 func (x *Request) GateResponse(ctx context.Context) error {
 	r := &x.resp
 	switch {
@@ -176,20 +167,136 @@ func (x *Request) GateResponse(ctx context.Context) error {
 	case r.gateErr != nil:
 		return r.gateErr
 	}
-	err := x.respBody.Prepare(ctx, r.stream, declaredLength(r.header), true, x.limits.MaxResponseBodyBytes, x.pool.budget, x.stripe)
+	var src io.Reader
+	if r.stream != nil {
+		x.respGate.R = r.stream
+		src = &x.respGate
+	}
+	events := x.GatesStream(r.header)
+	err := x.respBody.Prepare(ctx, src, declaredLength(r.header), true, x.limits.MaxResponseBodyBytes, x.pool.budget, x.stripe)
+	x.legLost = x.legLost || x.respGate.Cut
+	x.respGate = stream.Gated{}
 	if err != nil {
+		if events {
+			err = streamTimeout(ctx, err)
+		}
 		r.gateErr = err
 		return err
 	}
 	r.gated = true
+	if err := x.ReadyReply(); err != nil {
+		// The client cannot have the message, whatever the Policies make of it.
+		x.respBody.Reset()
+		r.gated, r.gateErr = false, err
+		return err
+	}
+	x.presentReply()
 	return nil
 }
 
-// responseBody returns the whole client response body for onResponse: the
+// Streams reports whether a response with the header h is a stream of messages:
+// an event stream, or one in the framing of the Route's protocol, which its
+// Decoder knows (snapshot.Replayer).
+func (x *Request) Streams(h http.Header) bool {
+	if sse.Is(h) {
+		return true
+	}
+	if x.route == nil {
+		return false
+	}
+	r, ok := x.route.Decoder.(snapshot.Replayer)
+	return ok && r.Streams(x.Exchange(), h)
+}
+
+// GatesStream implements snapshot.StreamGates: whether a gate that is about to
+// read the body of a response with header h reads a stream of messages. It counts
+// the request's first one (ruralz_sse_buffered_total): no Policy can act on such a
+// stream while it runs, and its client gets nothing before it ended.
+func (x *Request) GatesStream(h http.Header) bool {
+	if x.req.Method == http.MethodHead || !x.Streams(h) {
+		return false
+	}
+	if !x.sseBuffered {
+		x.sseBuffered = true
+		if c := x.routeMetrics().SSEBuffered; c != nil {
+			c.Add(x.stripe, 1)
+		}
+	}
+	return true
+}
+
+// streamTimeout returns err, the failure of a gate that read an event stream,
+// as filter.ErrStreamTimeout when a deadline ended it: only the Route's bounds
+// a response body.
+func streamTimeout(ctx context.Context, err error) error {
+	if timedOut(ctx, err) {
+		return fmt.Errorf("%w: %w", filter.ErrStreamTimeout, err)
+	}
+	return err
+}
+
+// timedOut reports whether a deadline ended the read that failed with err.
+func timedOut(ctx context.Context, err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+}
+
+// Codes of a response body that a gate could not read to its end, beside those
+// of body.Code.
+const (
+	codeStreamTimeout = "RZ-RT-034"
+	codeTimeout       = "RZ-UP-003"
+	codeReset         = "RZ-UP-004"
+	codeAfterCommit   = "RZ-UP-009"
+)
+
+// UnreadCode returns the code of err, which kept a gate from reading the
+// response body of side to its end under ctx
+// (docs/architecture/09-traffic-management-and-resilience.md "Error codes this
+// document owns"): 502 RZ-UP-010, or RZ-RT-015 on a composition step, for a body
+// over its limit, 503 RZ-RT-004 for a spent budget, 504 RZ-RT-034 for an event
+// stream that a deadline ended and 504 RZ-UP-003 for any other body, the code a
+// Policy ended the stream with, and 502 RZ-UP-004 for any other failed read. It
+// is "" where neither did but the request ended: its client left, or the Node
+// ended it.
+func UnreadCode(ctx context.Context, err error, side body.Side) string {
+	if errors.Is(err, filter.ErrStreamTimeout) {
+		return codeStreamTimeout
+	}
+	// RZ-UP-009 tells of a response that was committed, which this one is not.
+	if code, _ := errcode.CodeOf(err); code != "" && code != codeAfterCommit {
+		return code
+	}
+	if code := body.Code(err, side); code != "" {
+		return code
+	}
+	switch {
+	case timedOut(ctx, err):
+		return codeTimeout
+	case ctx.Err() != nil:
+		return ""
+	default:
+		return codeReset
+	}
+}
+
+// responseBody returns what Policies read of the whole client response body in
+// onResponse (wholeResponse): the text of one that is a message.
+func (x *Request) responseBody(ctx context.Context) ([]byte, error) {
+	b, err := x.wholeResponse(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if f := x.replyForm(); f != nil {
+		b, err = x.respText.of(f, &x.acct, b, x.limits.MaxResponseBodyBytes)
+	}
+	return b, toPolicy(err)
+}
+
+// wholeResponse returns the whole client response body for onResponse: the
 // gated or replaced body, a generated response's literal body, or the
 // Upstream body gated now when the Route gates it; filter.ErrNotAvailable
 // otherwise.
-func (x *Request) responseBody(ctx context.Context) ([]byte, error) {
+func (x *Request) wholeResponse(ctx context.Context) ([]byte, error) {
 	r := &x.resp
 	switch {
 	case !r.set:
@@ -216,16 +323,29 @@ func (x *Request) responseBody(ctx context.Context) ([]byte, error) {
 // Cache stores the body the leg delivered, so on a Route that tees, the
 // first replacement of a gated leg body keeps a copy of it, and a streamed
 // one replaced whole is lost to the store; a tee still copying the old
-// stream stops, while one already filled with the leg body stays.
+// stream stops, while one already filled with the leg body stays. In the reply of
+// a call b is the text of a message; a status that comes without a message has no
+// body to replace.
 func (x *Request) setResponseBody(ctx context.Context, b []byte, held int64) error {
-	if !x.resp.set {
+	if !x.resp.set || x.forms.unary && !x.resp.generated && x.resp.status != http.StatusOK {
 		return filter.ErrNotAvailable
 	}
-	x.keepLegBody()
-	if !x.resp.gated {
-		_ = x.respBody.Prepare(ctx, nil, 0, false, 0, x.pool.budget, x.stripe)
+	f, was := x.replyForm(), []byte(nil)
+	if f != nil {
+		var err error
+		if was, err = x.wholeResponse(ctx); err != nil {
+			return err
+		}
 	}
-	if err := x.respBody.ReplaceReserved(b, held, &x.acct); err != nil {
+	err := replace(&x.acct, f, was, b, held, x.limits.MaxResponseBodyBytes, func(next []byte, held int64) error {
+		x.keepLegBody()
+		if !x.resp.gated {
+			_ = x.respBody.Prepare(ctx, nil, 0, false, 0, x.pool.budget, x.stripe)
+		}
+		x.letGo(true)
+		return x.respBody.ReplaceReserved(next, held, &x.acct)
+	})
+	if err != nil {
 		return err
 	}
 	x.resp.gated, x.resp.gateErr, x.resp.literal = true, nil, nil
@@ -294,6 +414,11 @@ func (x *Request) responseView(ctx context.Context) *decoded {
 		x.respDec = decoded{done: !errors.Is(err, filter.ErrNotAvailable), err: err}
 		return &x.respDec
 	}
+	if x.replyForm() != nil && x.pool.dec != nil {
+		// b is JSON, whatever the header section says.
+		x.respDec = x.pool.decodeJSON(&x.acct, b, x.limits.MaxResponseBodyBytes)
+		return &x.respDec
+	}
 	x.respDec = x.pool.decode(&x.acct, x.resp.header, b, x.limits.MaxResponseBodyBytes)
 	return &x.respDec
 }
@@ -302,6 +427,7 @@ func (x *Request) responseView(ctx context.Context) *decoded {
 // charge after the body changed.
 func (x *Request) invalidateResponseView() {
 	x.respDec.drop(&x.acct)
+	x.respText.drop(&x.acct)
 	x.respV.Body = nil
 }
 
@@ -314,10 +440,12 @@ func (x *Request) replaceResponse(r *filter.Response) {
 	x.setGenerated(r)
 }
 
-// Reply returns the client response to commit after onResponse.
-func (x *Request) Reply() Reply {
+// Reply returns the client response to commit after onResponse; a buffered
+// body is x's memory, valid until Put. The body of a message is its text for a
+// client that gets it so, which ReadyReply made.
+func (x *Request) Reply() snapshot.Reply {
 	r := &x.resp
-	out := Reply{
+	out := snapshot.Reply{
 		Status: r.status, Header: r.header, Generated: r.generated, Cached: r.cached,
 		Code: r.code, Detail: r.detail, Stream: r.stream,
 	}
@@ -327,6 +455,9 @@ func (x *Request) Reply() Reply {
 		out.Buffered = true
 	case r.literal != nil:
 		out.Body, out.Buffered = r.literal, true
+	}
+	if x.forms.text && x.replyForm() != nil {
+		out.Body, out.Buffered = x.respText.text, true
 	}
 	return out
 }

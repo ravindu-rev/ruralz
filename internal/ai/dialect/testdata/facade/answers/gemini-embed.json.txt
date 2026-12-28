@@ -1,0 +1,8 @@
+stream false
+frame 0
+	{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.0039,-0.012,1e-05]}],"model":"provider-model","usage":{"prompt_tokens":9,"total_tokens":9}}
+end
+content false, ended true, complete true, refused false
+stop none ""
+usage final: {Input:9 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

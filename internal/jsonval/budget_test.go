@@ -118,7 +118,7 @@ func TestAdd(t *testing.T) {
 		if m.End(); l.Reserved < ListSize[item](n) {
 			t.Errorf("%d bytes stay reserved for a list of %d", l.Reserved, n)
 		}
-		l.Heap.Compare(l.Reserved)
+		l.Heap.Measure(l.Reserved)
 		if l.Heap.Over > 1<<10 {
 			t.Errorf("a list of %d: the heap was %d bytes above what was reserved", n, l.Heap.Over)
 		}

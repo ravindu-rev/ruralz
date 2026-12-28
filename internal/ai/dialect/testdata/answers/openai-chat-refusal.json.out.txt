@@ -1,0 +1,7 @@
+frame 0 
+0.0 assistant refusal refusal at choices[0].message.refusal
+	text "I cannot help with that."
+	output "I cannot help with that.", end true
+content true, ended true, complete true, refused false
+stop end "stop"
+usage final: {Input:9 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:7 Reasoning:0 WebSearches:0 WebFetches:0}

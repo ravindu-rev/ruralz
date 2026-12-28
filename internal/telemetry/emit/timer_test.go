@@ -99,16 +99,65 @@ func TestGatewayTimerObserve(t *testing.T) {
 	g.Reset(epoch())
 	g.Enter(epoch().Add(time.Millisecond))
 	g.Leave(epoch().Add(3 * time.Millisecond))
-	if d, ok := g.Observe(epoch().Add(3100*time.Microsecond), 1, &h, &skipped); !ok || d != 1100*time.Microsecond {
+	g.End(epoch().Add(3100 * time.Microsecond))
+	if d, ok := g.Observe(1, &h, &skipped); !ok || d != 1100*time.Microsecond {
 		t.Errorf("Observe = %v, %v; want 1.1ms, true", d, ok)
 	}
 	g.Reset(epoch())
 	g.Leave(epoch())
-	if d, ok := g.Observe(epoch().Add(time.Millisecond), 1, &h, &skipped); ok || d != 0 {
+	g.End(epoch().Add(time.Millisecond))
+	if d, ok := g.Observe(1, &h, &skipped); ok || d != 0 {
 		t.Errorf("Observe after a leave at depth 0 = %v, %v; want 0, false", d, ok)
 	}
 	if len(h.values) != 1 || h.values[0] != uint64(1100*time.Microsecond) || skipped.adds != 1 {
 		t.Errorf("recorded %v, skipped %d; want [1100000], 1", h.values, skipped.adds)
+	}
+}
+
+// TestGatewayTimerEnd checks that End fixes the result: a section that is open
+// then counts up to it, and neither what follows nor a later End changes
+// anything, until Reset begins the next measurement.
+func TestGatewayTimerEnd(t *testing.T) {
+	ms := time.Millisecond
+	at := func(d time.Duration) time.Time { return epoch().Add(d) }
+	tests := []struct {
+		name          string
+		before, after []timerEvent
+		want          time.Duration
+		ok            bool
+	}{
+		{"nothing follows", []timerEvent{{2 * ms, true}, {5 * ms, false}}, nil, 7 * ms, true},
+		{"longer sections follow", []timerEvent{{2 * ms, true}, {5 * ms, false}}, []timerEvent{{11 * ms, true}, {400 * ms, false}, {500 * ms, true}}, 7 * ms, true},
+		{"an open section goes on", []timerEvent{{6 * ms, true}}, []timerEvent{{90 * ms, false}, {91 * ms, true}, {95 * ms, false}}, 6 * ms, true},
+		{"a leave without its enter follows", nil, []timerEvent{{12 * ms, false}}, 10 * ms, true},
+		{"an anomaly stays one", []timerEvent{{1 * ms, false}}, []timerEvent{{12 * ms, true}, {13 * ms, false}}, 0, false},
+	}
+	var g GatewayTimer
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mark := func(events []timerEvent) {
+				for _, e := range events {
+					if e.in {
+						g.Enter(at(e.at))
+					} else {
+						g.Leave(at(e.at))
+					}
+				}
+			}
+			var h, skipped recorder
+			g.Reset(epoch())
+			mark(tt.before)
+			g.End(at(10 * ms))
+			mark(tt.after)
+			g.End(at(600 * ms))
+			if d, ok := g.Observe(1, &h, &skipped); d != tt.want || ok != tt.ok {
+				t.Errorf("Observe = %v, %v; want %v, %v", d, ok, tt.want, tt.ok)
+			}
+			want := uint64(tt.want) //nolint:gosec // G115: no result is negative.
+			if recorded := len(h.values) == 1 && h.values[0] == want; recorded != tt.ok || (skipped.adds == 1) == tt.ok {
+				t.Errorf("recorded %v, skipped %d; want one of them", h.values, skipped.adds)
+			}
+		})
 	}
 }
 

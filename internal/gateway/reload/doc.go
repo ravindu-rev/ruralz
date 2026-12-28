@@ -50,8 +50,9 @@
 // parse and schema failures included, and becomes lastRejected of
 // /debug/snapshots. A file-mode load whose every failure is transient in
 // the validation gate (RZ-CFG-026, RZ-CFG-039, RZ-CFG-042, RZ-CFG-044, and
-// what the compile marks so, compile.ErrTransient, as an artifact whose
-// registry did not answer) is retried with full-jitter backoff from 1 s to
+// what the compile marks so, compile.ErrTransient, as an artifact or a
+// pinned image whose registry did not answer) is retried with full-jitter
+// backoff from 1 s to
 // 60 s (target) until it activates or the source changes; a retry that
 // fails again logs at info and counts nothing more. While no Revision is
 // active, /readyz names the unresolved secretRef values and unbound
@@ -120,6 +121,12 @@
 // Revision when lkg/ names another, as a job of the activation loop after
 // TookLock returned. ruralz_config_revision_info{role="lkg"} follows what
 // lkg.json names.
+//
+// Before a file of lkg/ names a Revision, the artifact cache holds
+// everything it pins (Pinned.Keep; docs/architecture/02-configuration-model.md
+// "Content pinned by digest"), so a restart finds it without a registry or
+// Ruralz Control; a cache that cannot take it is a failed write. The
+// content of the pinned files stays in memory until then.
 //
 // # Handover and Drain
 //

@@ -1,0 +1,128 @@
+rate limited: openai chat: 429
+  {"error":{"message":"Rate limit reached for requests","type":"rate_limit_error","param":null,"code":"rate_limit_exceeded"}}
+rate limited: openai responses: 429
+  {"error":{"message":"Rate limit reached for requests","type":"rate_limit_error","param":null,"code":"rate_limit_exceeded"}}
+rate limited: openai chat: 429
+  {"error":{"message":"Your request rate increased too quickly.","type":"rate_limit_error","param":null,"code":"slow_down"}}
+rate limited: openai responses: 429
+  {"error":{"message":"Your request rate increased too quickly.","type":"rate_limit_error","param":null,"code":"slow_down"}}
+spend capped: openai chat: 429
+  {"error":{"message":"Organization spend limit reached","type":"insufficient_quota","param":null,"code":"organization_spend_limit_exceeded"}}
+spend capped: openai responses: 429
+  {"error":{"message":"Organization spend limit reached","type":"insufficient_quota","param":null,"code":"organization_spend_limit_exceeded"}}
+spend capped: openai chat: 429
+  {"error":{"message":"Project spend limit reached","type":"insufficient_quota","param":null,"code":"project_spend_limit_exceeded"}}
+spend capped: openai responses: 429
+  {"error":{"message":"Project spend limit reached","type":"insufficient_quota","param":null,"code":"project_spend_limit_exceeded"}}
+spend capped: openai chat: 429
+  {"error":{"message":"Credit balance exhausted","type":"insufficient_quota","param":null,"code":"credit_balance_exhausted"}}
+spend capped: openai responses: 429
+  {"error":{"message":"Credit balance exhausted","type":"insufficient_quota","param":null,"code":"credit_balance_exhausted"}}
+overloaded: openai chat: 503
+  {"error":{"message":"The model is temporarily overloaded.","type":"service_unavailable_error","param":null,"code":"server_is_overloaded"}}
+overloaded: openai responses: 503
+  {"error":{"message":"The model is temporarily overloaded.","type":"service_unavailable_error","param":null,"code":"server_is_overloaded"}}
+broken: openai chat: 500
+  {"error":{"message":"The server had an error while processing your request","type":"server_error","param":null,"code":"server_error"}}
+broken: openai responses: 500
+  {"error":{"message":"The server had an error while processing your request","type":"server_error","param":null,"code":"server_error"}}
+unauthenticated: openai chat: 401
+  {"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}
+unauthenticated: openai responses: 401
+  {"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}
+forbidden: openai chat: 403
+  {"error":{"message":"Country, region, or territory not supported","type":"request_forbidden","param":null,"code":"unsupported_country_region_territory"}}
+forbidden: openai responses: 403
+  {"error":{"message":"Country, region, or territory not supported","type":"request_forbidden","param":null,"code":"unsupported_country_region_territory"}}
+unknown model: openai chat: 404
+  {"error":{"message":"The model does not exist or you do not have access to it.","type":"invalid_request_error","param":null,"code":"model_not_found"}}
+unknown model: openai responses: 404
+  {"error":{"message":"The model does not exist or you do not have access to it.","type":"invalid_request_error","param":null,"code":"model_not_found"}}
+unknown endpoint: openai chat: 404
+  {"error":{"message":"Invalid URL","type":"invalid_request_error","param":null,"code":null}}
+unknown endpoint: openai responses: 404
+  {"error":{"message":"Invalid URL","type":"invalid_request_error","param":null,"code":null}}
+context exceeded: openai chat: 400
+  {"error":{"message":"Your input exceeds the context window of this model.","type":"invalid_request_error","param":null,"code":"context_length_exceeded"}}
+context exceeded: openai responses: 400
+  {"error":{"message":"Your input exceeds the context window of this model.","type":"invalid_request_error","param":null,"code":"context_length_exceeded"}}
+invalid: openai chat: 400
+  {"error":{"message":"The request is invalid.","type":"invalid_request_error","param":null,"code":null}}
+invalid: openai responses: 400
+  {"error":{"message":"The request is invalid.","type":"invalid_request_error","param":null,"code":null}}
+invalid: openai chat: 400
+  {"error":{"message":"Previous response not found.","type":"invalid_request_error","param":null,"code":"previous_response_not_found"}}
+invalid: openai responses: 400
+  {"error":{"message":"Previous response not found.","type":"invalid_request_error","param":null,"code":"previous_response_not_found"}}
+too large: openai chat: 413
+  {"error":{"message":"The request body is too large.","type":"invalid_request_error","param":null,"code":null}}
+too large: openai responses: 413
+  {"error":{"message":"The request body is too large.","type":"invalid_request_error","param":null,"code":null}}
+policy refused: openai chat: 400
+  {"error":{"message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy.","type":"invalid_request_error","param":null,"code":"invalid_prompt"}}
+policy refused: openai responses: 400
+  {"error":{"message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy.","type":"invalid_request_error","param":null,"code":"invalid_prompt"}}
+policy refused: openai chat: 403
+  {"error":{"message":"The request was stopped by a safety check.","type":"invalid_request_error","param":null,"code":"misalignment_policy_violation"}}
+policy refused: openai responses: 403
+  {"error":{"message":"The request was stopped by a safety check.","type":"invalid_request_error","param":null,"code":"misalignment_policy_violation"}}
+rate limited: openai chat stream:
+  data: {"error":{"message":"Rate limit reached for requests","type":"rate_limit_error","param":null,"code":"rate_limit_exceeded"}}
+rate limited: openai responses stream:
+  event: error
+  data: {"type":"error","code":"rate_limit_exceeded","message":"Rate limit reached for requests","param":null,"sequence_number":0}
+spend capped: openai chat stream:
+  data: {"error":{"message":"Organization spend limit reached","type":"insufficient_quota","param":null,"code":"organization_spend_limit_exceeded"}}
+spend capped: openai responses stream:
+  event: error
+  data: {"type":"error","code":"organization_spend_limit_exceeded","message":"Organization spend limit reached","param":null,"sequence_number":0}
+overloaded: openai chat stream:
+  data: {"error":{"message":"The model is temporarily overloaded.","type":"service_unavailable_error","param":null,"code":"server_is_overloaded"}}
+overloaded: openai responses stream:
+  event: error
+  data: {"type":"error","code":"server_is_overloaded","message":"The model is temporarily overloaded.","param":null,"sequence_number":0}
+broken: openai chat stream:
+  data: {"error":{"message":"The server had an error while processing your request","type":"server_error","param":null,"code":"server_error"}}
+broken: openai responses stream:
+  event: error
+  data: {"type":"error","code":"server_error","message":"The server had an error while processing your request","param":null,"sequence_number":0}
+unauthenticated: openai chat stream:
+  data: {"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}
+unauthenticated: openai responses stream:
+  event: error
+  data: {"type":"error","code":"invalid_api_key","message":"Incorrect API key provided.","param":null,"sequence_number":0}
+forbidden: openai chat stream:
+  data: {"error":{"message":"Country, region, or territory not supported","type":"request_forbidden","param":null,"code":"unsupported_country_region_territory"}}
+forbidden: openai responses stream:
+  event: error
+  data: {"type":"error","code":"unsupported_country_region_territory","message":"Country, region, or territory not supported","param":null,"sequence_number":0}
+unknown model: openai chat stream:
+  data: {"error":{"message":"The model does not exist or you do not have access to it.","type":"invalid_request_error","param":null,"code":"model_not_found"}}
+unknown model: openai responses stream:
+  event: error
+  data: {"type":"error","code":"model_not_found","message":"The model does not exist or you do not have access to it.","param":null,"sequence_number":0}
+unknown endpoint: openai chat stream:
+  data: {"error":{"message":"Invalid URL","type":"invalid_request_error","param":null,"code":null}}
+unknown endpoint: openai responses stream:
+  event: error
+  data: {"type":"error","code":null,"message":"Invalid URL","param":null,"sequence_number":0}
+context exceeded: openai chat stream:
+  data: {"error":{"message":"Your input exceeds the context window of this model.","type":"invalid_request_error","param":null,"code":"context_length_exceeded"}}
+context exceeded: openai responses stream:
+  event: error
+  data: {"type":"error","code":"context_length_exceeded","message":"Your input exceeds the context window of this model.","param":null,"sequence_number":0}
+invalid: openai chat stream:
+  data: {"error":{"message":"The request is invalid.","type":"invalid_request_error","param":null,"code":null}}
+invalid: openai responses stream:
+  event: error
+  data: {"type":"error","code":null,"message":"The request is invalid.","param":null,"sequence_number":0}
+too large: openai chat stream:
+  data: {"error":{"message":"The request body is too large.","type":"invalid_request_error","param":null,"code":null}}
+too large: openai responses stream:
+  event: error
+  data: {"type":"error","code":null,"message":"The request body is too large.","param":null,"sequence_number":0}
+policy refused: openai chat stream:
+  data: {"error":{"message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy.","type":"invalid_request_error","param":null,"code":"invalid_prompt"}}
+policy refused: openai responses stream:
+  event: error
+  data: {"type":"error","code":"invalid_prompt","message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy.","param":null,"sequence_number":0}

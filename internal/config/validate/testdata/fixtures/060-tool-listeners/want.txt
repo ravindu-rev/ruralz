@@ -1,0 +1,2 @@
+extra.yaml:9:33 error RZ-CFG-060 Policy/tools-everywhere spec.config.tools[name=on-https].route: Route "on-https" cannot serve a tool: it is not on listener "http", where Route "mcp-everywhere" serves the tool (list every listener of the MCP Route, or none) (declared in extra.yaml:76:14)
+extra.yaml:21:32 error RZ-CFG-060 Policy/tools-on-https spec.config.tools[name=on-http].route: Route "on-http" cannot serve a tool: it is not on listener "https", where Route "mcp-on-https" serves the tool (list every listener of the MCP Route, or none) (declared in extra.yaml:68:14)

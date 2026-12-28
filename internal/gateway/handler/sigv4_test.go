@@ -5,18 +5,11 @@ package handler
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +23,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/awssig"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -38,8 +33,8 @@ import (
 // executor, Route forwarder and Upstream layer, an auth.upstream-sigv4
 // Filter followed in onUpstreamRequest by a header and body transform of
 // the attempt, and a retried attempt. The Upstream checks every signature
-// with a SigV4 verifier of its own, as an AWS service does, so the request
-// as received is the request as signed.
+// as an AWS service does (testkit/awssig), so the request as received is
+// the request as signed.
 
 // The AWS documentation's example credentials.
 const (
@@ -52,7 +47,7 @@ const (
 // credentials with a session token.
 type staticCredentials struct{}
 
-func (staticCredentials) Credentials(context.Context) (upstreamsigv4.Credentials, error) {
+func (staticCredentials) Credentials(context.Context, emit.Excluder) (upstreamsigv4.Credentials, error) {
 	return upstreamsigv4.Credentials{
 		AccessKeyID:     sigv4KeyID,
 		SecretAccessKey: secret.NewValue([]byte(sigv4Secret)),
@@ -89,7 +84,9 @@ func newSigV4Upstream(t *testing.T, answer func(n int) int) *sigv4Upstream {
 		b, err := io.ReadAll(r.Body)
 		rec := received{date: r.Header.Get("X-Amz-Date"), tenant: r.Header.Get("X-Tenant"), body: string(b), err: err}
 		if err == nil {
-			rec.signed, rec.err = verifySigV4(r, b, sigv4Secret)
+			var sig awssig.Signature
+			sig, rec.err = awssig.Verify(r, b, awssig.Keys{AccessKeyID: sigv4KeyID, SecretAccessKey: sigv4Secret, SessionToken: sigv4Token})
+			rec.signed = sig.Headers
 		}
 		u.mu.Lock()
 		u.got = append(u.got, rec)
@@ -106,128 +103,6 @@ func (u *sigv4Upstream) requests() []received {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return slices.Clone(u.got)
-}
-
-// verifySigV4 checks r's AWS Signature Version 4 header authorization
-// against secretKey, as an AWS service other than Amazon S3 does: it
-// rebuilds the canonical request from the request as received, the
-// request-target as sent, the signed header fields and the payload hash,
-// which must be the SHA-256 of body, and compares the signature. It
-// returns the signed header names.
-func verifySigV4(r *http.Request, body []byte, secretKey string) ([]string, error) {
-	const alg = "AWS4-HMAC-SHA256"
-	auth, ok := strings.CutPrefix(r.Header.Get("Authorization"), alg+" ")
-	if !ok {
-		return nil, fmt.Errorf("authorization %q is not %s", r.Header.Get("Authorization"), alg)
-	}
-	fields := map[string]string{}
-	for _, part := range strings.Split(auth, ",") {
-		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if !ok {
-			return nil, fmt.Errorf("authorization part %q", part)
-		}
-		fields[k] = v
-	}
-	cred := strings.Split(fields["Credential"], "/")
-	if len(cred) != 5 || cred[0] != sigv4KeyID || cred[4] != "aws4_request" {
-		return nil, fmt.Errorf("credential %q", fields["Credential"])
-	}
-	amzDate := r.Header.Get("X-Amz-Date")
-	if !strings.HasPrefix(amzDate, cred[1]+"T") {
-		return nil, fmt.Errorf("X-Amz-Date %q is not of the credential's day %s", amzDate, cred[1])
-	}
-	sum := sha256.Sum256(body)
-	payload := r.Header.Get("X-Amz-Content-Sha256")
-	if payload != hex.EncodeToString(sum[:]) {
-		return nil, fmt.Errorf("X-Amz-Content-Sha256 %q is not the SHA-256 of the body received", payload)
-	}
-	signed := strings.Split(fields["SignedHeaders"], ";")
-	var headers strings.Builder
-	for _, name := range signed {
-		var vals []string
-		switch name {
-		case "host":
-			vals = []string{r.Host}
-		case "content-length":
-			vals = []string{strconv.FormatInt(r.ContentLength, 10)}
-		default:
-			vals = r.Header.Values(name)
-		}
-		if len(vals) == 0 {
-			return nil, fmt.Errorf("signed header field %s did not arrive", name)
-		}
-		for i, v := range vals {
-			vals[i] = strings.Join(strings.Fields(v), " ")
-		}
-		headers.WriteString(name + ":" + strings.Join(vals, ",") + "\n")
-	}
-	target, rawQuery, _ := strings.Cut(r.RequestURI, "?")
-	query, err := canonicalQuery(rawQuery)
-	if err != nil {
-		return nil, err
-	}
-	canonical := strings.Join([]string{r.Method, awsEncode(target, false), query, headers.String(), fields["SignedHeaders"], payload}, "\n")
-	digest := sha256.Sum256([]byte(canonical))
-	scope := strings.Join(cred[1:], "/")
-	toSign := alg + "\n" + amzDate + "\n" + scope + "\n" + hex.EncodeToString(digest[:])
-	key := []byte("AWS4" + secretKey)
-	for _, part := range cred[1:] {
-		key = hmacSHA256(key, part)
-	}
-	want := hex.EncodeToString(hmacSHA256(key, toSign))
-	if !hmac.Equal([]byte(want), []byte(fields["Signature"])) {
-		return nil, fmt.Errorf("signature %s, want %s for canonical request %q", fields["Signature"], want, canonical)
-	}
-	return signed, nil
-}
-
-func hmacSHA256(key []byte, data string) []byte {
-	m := hmac.New(sha256.New, key)
-	m.Write([]byte(data))
-	return m.Sum(nil)
-}
-
-// awsEncode is AWS's UriEncode: every byte but the unreserved characters
-// percent-encoded in upper-case hex, and "/" too when slash is set. The
-// canonical path of a service other than S3 encodes the path as sent once
-// more.
-func awsEncode(s string, slash bool) string {
-	var b strings.Builder
-	for i := range len(s) {
-		c := s[i]
-		switch {
-		case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9', c == '-', c == '_', c == '.', c == '~':
-			b.WriteByte(c)
-		case c == '/' && !slash:
-			b.WriteByte(c)
-		default:
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
-}
-
-// canonicalQuery returns the canonical query string of raw: each name and
-// value decoded, then AWS-encoded, sorted by name and then value.
-func canonicalQuery(raw string) (string, error) {
-	if raw == "" {
-		return "", nil
-	}
-	var pairs []string
-	for _, p := range strings.Split(raw, "&") {
-		k, v, _ := strings.Cut(p, "=")
-		dk, err := url.QueryUnescape(k)
-		if err != nil {
-			return "", err
-		}
-		dv, err := url.QueryUnescape(v)
-		if err != nil {
-			return "", err
-		}
-		pairs = append(pairs, awsEncode(dk, true)+"="+awsEncode(dv, true))
-	}
-	sort.Strings(pairs)
-	return strings.Join(pairs, "&"), nil
 }
 
 // TestSigV4EndToEnd checks the signing hook on the data path: a PUT whose

@@ -169,12 +169,12 @@ func TestMemoryFallbackWarning(t *testing.T) {
 	t.Run("RURALZ_STATE_STORE_URL", func(t *testing.T) {
 		e := newEnv(t, envOptions{tlsStore: true})
 		srv := e.stores["main"].Deployment().Primary()
-		before := commandStats(e, srv)
+		before := commandStats(t, srv)
 		e.start(limitedBundle(e.up.Addr(), ""), nil, func(o *topology.NodeOptions) {
 			o.Env = append(o.Env, "RURALZ_STATE_STORE_URL="+e.stores["main"].URL())
 		})
 		expect(t, "a request on the variable's State Store", e.get("/limited", "x-client", "m"), http.StatusOK, "")
-		if got := commandStats(e, srv); got["EVALSHA"] <= before["EVALSHA"] {
+		if got := commandStats(t, srv); got["EVALSHA"] <= before["EVALSHA"] {
 			t.Error("the Rate Limit did not call the State Store RURALZ_STATE_STORE_URL names")
 		}
 		if e.degraded("state_store_memory_fallback") || e.logCount(msgFallback) != 0 {

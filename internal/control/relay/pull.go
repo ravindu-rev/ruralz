@@ -311,13 +311,19 @@ func (r *Relay) read(ctx context.Context, a *artifact, o object) ([]byte, error)
 }
 
 // open opens an object of a in the cache, fetching it first when it is not
-// there, once more when an eviction took it in between.
+// there.
 func (r *Relay) open(ctx context.Context, a *artifact, o object) (*os.File, error) {
+	return r.cached(o.desc.Digest, func() error { return r.fetch(ctx, a, o) })
+}
+
+// cached opens the file of d in the cache once fetch brought it there, which
+// runs once more when an eviction took the file in between.
+func (r *Relay) cached(d revision.Digest, fetch func() error) (*os.File, error) {
 	for attempt := 0; ; attempt++ {
-		if err := r.fetch(ctx, a, o); err != nil {
+		if err := fetch(); err != nil {
 			return nil, err
 		}
-		f, err := r.cache.open(o.desc.Digest)
+		f, err := r.cache.open(d)
 		if err == nil || attempt > 0 || !errors.Is(err, fs.ErrNotExist) {
 			return f, err
 		}

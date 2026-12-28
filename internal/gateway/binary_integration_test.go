@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
@@ -25,8 +26,9 @@ import (
 )
 
 // builtNode returns the ruralzd under test: the build RURALZ_TEST_BIN_DIR
-// names, else the controllable-clock build of this commit.
-func builtNode(t *testing.T) binaries.Set {
+// names, else the controllable-clock build of this commit, which serves the
+// milestone in progress when preview is set.
+func builtNode(t *testing.T, preview bool) binaries.Set {
 	t.Helper()
 	if dir := os.Getenv(binaries.EnvBinDir); dir != "" {
 		set, err := binaries.FromDir(dir, binaries.Ruralzd)
@@ -40,7 +42,7 @@ func builtNode(t *testing.T) binaries.Set {
 		t.Fatal(err)
 	}
 	set, err := binaries.Build(t.Context(), root, t.TempDir(), binaries.BuildOptions{
-		TestClock: true, Commands: []string{binaries.Ruralzd},
+		TestClock: true, Preview: preview, Commands: []string{binaries.Ruralzd},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +52,8 @@ func builtNode(t *testing.T) binaries.Set {
 
 // revisionDigest returns the topology's digest function: the Revision
 // digest the configuration pipeline computes for a one-file Bundle, as a
-// file-mode Node loads it without ${VAR} values.
+// file-mode Node loads it without ${VAR} values. It covers what the Bundle
+// pins by digest, so it reads no pinned file.
 func revisionDigest(t *testing.T) func([]byte) (string, error) {
 	t.Helper()
 	celc, err := cel.New()
@@ -63,7 +66,7 @@ func revisionDigest(t *testing.T) func([]byte) (string, error) {
 	}
 	return func(rendered []byte) (string, error) {
 		res, err := p.Run(context.Background(), pipeline.Request{
-			Source:    loader.Source{FS: fstest.MapFS{"ruralz.yaml": &fstest.MapFile{Data: rendered}}, Path: "ruralz.yaml"},
+			Source:    loader.Source{FS: fstest.MapFS{"ruralz.yaml": &fstest.MapFile{Data: rendered}}, Path: "ruralz.yaml", Pinned: pinned.Unread()},
 			Variables: subst.Map{},
 		})
 		if err != nil {
@@ -118,7 +121,7 @@ func advancing(ctx context.Context, top *topology.Topology, wait func() error) e
 // Ruralz-Version, a Hot Reload of a swapped render, a Zero-Downtime
 // Upgrade to a successor on the same directory, and a Drain to exit 0.
 func TestBuiltNodeUnderTopology(t *testing.T) {
-	set := builtNode(t)
+	set := builtNode(t, false)
 	ctx := t.Context()
 	top := topology.New(t, topology.Config{Binary: set.Ruralzd, TestClock: set.TestClock, Digest: revisionDigest(t)})
 	nodes, err := top.AddNodes(ctx, 1, topology.NodeOptions{Bundle: topologyBundle("/orders")})

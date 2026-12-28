@@ -36,8 +36,8 @@ func policyDoc(name, typ, config, extra string) string {
 	return doc("Policy", name, "  type: "+typ+"\n  config: "+config+"\n"+extra)
 }
 
-// pluginDoc returns a Plugin document that runs in phase; extra is appended to
-// its spec.
+// pluginDoc returns the Plugin name that runs in phase, with the spec lines
+// extra.
 func pluginDoc(name, phase, extra string) string {
 	return doc("Plugin", name, "  image: ghcr.io/acme/"+name+":1.0.0@sha256:"+strings.Repeat("a", 64)+"\n  abi: ruralz.plugin.v1\n  phases: ["+phase+"]\n"+extra)
 }

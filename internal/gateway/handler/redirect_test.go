@@ -89,7 +89,7 @@ func TestRedirectAnswers(t *testing.T) {
 		Name: "moved", Forward: fwd,
 		Redirect: compileRedirect(t, v1alpha1.RouteRedirect{Status: ptrTo[int32](301), Scheme: v1alpha1.RedirectSchemeHTTPS}),
 		Policies: []*snapshot.Policy{
-			handlertest.Policy("cors", phase.ClassCORS, v1alpha1.PolicyTypeCORS, header("X-Resp", "1"), phase.OnResponse),
+			handlertest.Policy("cors", phase.ClassCORS, v1alpha1.PolicyTypeCORS, respHeader(), phase.OnResponse),
 			handlertest.Policy("jwt", phase.ClassAuth, v1alpha1.PolicyTypeAuthJWT, phaseLog(&seen, "jwt"), phase.OnRequestHeaders),
 			handlertest.Policy("tr", phase.ClassTransform, v1alpha1.PolicyTypeTransformRequest, phaseLog(&seen, "tr"), phase.OnRequestBody, phase.OnRoute),
 		},

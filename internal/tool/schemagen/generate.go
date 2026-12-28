@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // schema is one JSON Schema node. encoding/json sorts map keys, which keeps
@@ -59,11 +57,11 @@ func impactClasses() []string {
 	return []string{"routing", "security", "traffic", "plugin", "ai", "metadata"}
 }
 
-// input is everything the generator reads.
+// input is everything the generator reads of one version: its types and
+// what their source says about them.
 type input struct {
-	source    sourceInfo
-	resources []reflect.Type
-	configs   []reflect.Type
+	version
+	source sourceInfo
 }
 
 // generator builds one view.
@@ -74,25 +72,11 @@ type generator struct {
 	defs map[string]schema
 	// building guards against recursion while a definition is built.
 	building map[string]bool
-	known    wellKnown
 }
 
-// wellKnown holds types with a fixed schema or a special role.
+// wellKnown holds a version's types with a fixed schema or a special role.
 type wellKnown struct {
 	duration, byteSize, intOrString, rawMessage, jsonSchemaDoc, secretValue, secretRef, policyType reflect.Type
-}
-
-func newWellKnown() wellKnown {
-	return wellKnown{
-		duration:      reflect.TypeFor[v1alpha1.Duration](),
-		byteSize:      reflect.TypeFor[v1alpha1.ByteSize](),
-		intOrString:   reflect.TypeFor[v1alpha1.IntOrString](),
-		rawMessage:    reflect.TypeFor[json.RawMessage](),
-		jsonSchemaDoc: reflect.TypeFor[v1alpha1.JSONSchemaDocument](),
-		secretValue:   reflect.TypeFor[v1alpha1.SecretValue](),
-		secretRef:     reflect.TypeFor[v1alpha1.SecretRef](),
-		policyType:    reflect.TypeFor[v1alpha1.PolicyType](),
-	}
 }
 
 // opaque reports whether values of t are JSON documents schemagen does not
@@ -112,7 +96,6 @@ func generate(in input, v view) ([]byte, error) {
 		pkg:      in.resources[0].PkgPath(),
 		defs:     map[string]schema{},
 		building: map[string]bool{},
-		known:    newWellKnown(),
 	}
 	root, err := g.root()
 	if err != nil {
@@ -158,13 +141,13 @@ func (g *generator) root() (schema, error) {
 	}
 	return schema{
 		"$schema": draft2020,
-		"title":   "Ruralz " + v1alpha1.APIVersion + " resource (" + g.view.String() + " view)",
-		"description": "One Ruralz configuration resource. Generated from github.com/ravindu-rev/ruralz/pkg/config/v1alpha1 " +
-			"by internal/tool/schemagen; do not edit.",
+		"title":   "Ruralz " + g.in.apiVersion + " resource (" + g.view.String() + " view)",
+		"description": "One Ruralz configuration resource. Generated from " + g.pkg +
+			" by internal/tool/schemagen; do not edit.",
 		"type":     "object",
 		"required": []any{"apiVersion", "kind", "metadata", "spec"},
 		"properties": schema{
-			"apiVersion": schema{"const": v1alpha1.APIVersion},
+			"apiVersion": schema{"const": g.in.apiVersion},
 			"kind":       schema{"enum": kinds},
 		},
 		"allOf": dispatch,
@@ -202,7 +185,7 @@ func (g *generator) resource(t reflect.Type) (string, error) {
 		"additionalProperties": false,
 		"required":             []any{"apiVersion", "kind", "metadata", "spec"},
 		"properties": schema{
-			"apiVersion": schema{"const": v1alpha1.APIVersion},
+			"apiVersion": schema{"const": g.in.apiVersion},
 			"kind":       schema{"const": name},
 			"metadata":   metaRef,
 			"spec":       specRef,
@@ -248,7 +231,7 @@ func (g *generator) policyDispatch() error {
 			return fmt.Errorf("type %s marks policyType %s but is not in the config table", name, m.value)
 		}
 	}
-	registered := g.in.source[g.known.policyType.Name()].enumOrNil()
+	registered := g.in.source[g.in.known.policyType.Name()].enumOrNil()
 	var dispatch []any
 	for _, pt := range registered {
 		cfg, ok := byType[pt]
@@ -297,14 +280,14 @@ type fieldCtx struct {
 // types as definitions and returning a $ref to them.
 func (g *generator) typeSchema(t reflect.Type, ctx fieldCtx) (schema, error) {
 	switch t {
-	case g.known.duration:
+	case g.in.known.duration:
 		g.defs["Duration"] = schema{
 			"description": "A non-negative duration in Go syntax, such as 50ms, 1m30s or 24h.",
 			"type":        "string",
 			"pattern":     `^(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$`,
 		}
 		return ref("Duration"), nil
-	case g.known.byteSize:
+	case g.in.known.byteSize:
 		g.defs["ByteSize"] = schema{
 			"description": "A number of bytes: an integer or a Kubernetes quantity such as 64Ki, 10Mi or 1Gi.",
 			"anyOf": []any{
@@ -313,15 +296,15 @@ func (g *generator) typeSchema(t reflect.Type, ctx fieldCtx) (schema, error) {
 			},
 		}
 		return ref("ByteSize"), nil
-	case g.known.intOrString:
+	case g.in.known.intOrString:
 		g.defs["IntOrString"] = schema{
 			"description": "An integer or a string, such as a port number or a port name.",
 			"anyOf":       []any{schema{"type": "integer"}, schema{"type": "string"}},
 		}
 		return ref("IntOrString"), nil
-	case g.known.rawMessage:
+	case g.in.known.rawMessage:
 		return schema{"type": "object"}, nil
-	case g.known.jsonSchemaDoc:
+	case g.in.known.jsonSchemaDoc:
 		g.defs["JSONSchemaDocument"] = schema{
 			"description": "An inline JSON Schema document (draft 2020-12): an object or a boolean. Its keywords are checked when its Policy is validated.",
 			"type":        []any{"object", "boolean"},
@@ -435,7 +418,7 @@ func (g *generator) structDef(t reflect.Type) (schema, error) {
 	envelope := name == "ObjectMeta"
 	// Substitution is forbidden in the envelope and in the whole subtree of
 	// a secret field (RZ-CFG-011), so neither definition offers it.
-	base := fieldCtx{noSubst: envelope || t == g.known.secretValue || t == g.known.secretRef}
+	base := fieldCtx{noSubst: envelope || t == g.in.known.secretValue || t == g.in.known.secretRef}
 
 	info := g.in.source[name]
 	if info == nil {
@@ -614,13 +597,13 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 	if d.description != "" {
 		annotations["description"] = d.description
 	}
-	isSlice := f.Type.Kind() == reflect.Slice && !g.known.opaque(f.Type)
+	isSlice := f.Type.Kind() == reflect.Slice && !g.in.known.opaque(f.Type)
 	elem := f.Type
 	if elem.Kind() == reflect.Pointer {
 		elem = elem.Elem()
 	}
 	// The secretRef inside SecretValue is the secret value's own shape.
-	isSecret := parent != g.known.secretValue && (elem == g.known.secretValue || elem == g.known.secretRef)
+	isSecret := parent != g.in.known.secretValue && (elem == g.in.known.secretValue || elem == g.in.known.secretRef)
 	_, secretMarked := d.get("secret")
 	if isSecret != secretMarked {
 		return nil, false, errors.New("+ruralz:secret must mark exactly the SecretValue and SecretRef fields")
@@ -637,6 +620,7 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 		}
 	}
 	var impact []string
+	var celSpec schema
 	for _, m := range d.markers {
 		switch m.name {
 		case "required":
@@ -654,7 +638,7 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 			if !ok || vars == "" || !slices.Contains([]string{"bool", "string", "int", "dyn"}, result) {
 				return nil, false, fmt.Errorf("+ruralz:cel=%s: want <variables>:<bool|string|int|dyn>", m.value)
 			}
-			annotations["x-ruralz-cel"] = schema{"variables": toAny(strings.Split(vars, ",")), "result": result}
+			celSpec = schema{"variables": toAny(strings.Split(vars, ",")), "result": result}
 			ctx.noSubst = true
 		case "list":
 			if !isSlice {
@@ -721,15 +705,26 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 	if err := applyValueMarkers(value, d, "field"); err != nil {
 		return nil, false, err
 	}
-	if _, ok := d.get("cel"); ok {
+	if celSpec != nil {
 		// A CEL field holds an expression or is absent: an empty string is
 		// RZ-CFG-005 at stage F in every CEL field
 		// (docs/architecture/02-configuration-model.md "Allowed places"), so
-		// no Node meets one that validation passed.
+		// no Node meets one that validation passed. In a map every value is
+		// an expression, so the keywords stand on the values.
 		if _, set := value["minLength"]; set {
 			return nil, false, errors.New("a +ruralz:cel field takes no +ruralz:minLength: its expression is never empty")
 		}
-		value["minLength"] = 1
+		expression := value
+		if elem.Kind() == reflect.Map {
+			values, ok := value["additionalProperties"].(schema)
+			if !ok || values["type"] != "string" {
+				return nil, false, errors.New("+ruralz:cel on a map needs string values")
+			}
+			expression = shallowCopy(values)
+			value["additionalProperties"] = expression
+		}
+		expression["x-ruralz-cel"] = celSpec
+		expression["minLength"] = 1
 	}
 	if m, ok := d.get("minProperties"); ok {
 		n, _ := strconv.Atoi(m.value) // checked with the markers above
@@ -946,18 +941,16 @@ func (g *generator) defaultValue(t reflect.Type, raw string) (any, error) {
 		t = t.Elem()
 	}
 	switch t {
-	case g.known.duration:
-		var d v1alpha1.Duration
-		if err := json.Unmarshal([]byte(strconv.Quote(raw)), &d); err != nil {
+	case g.in.known.duration, g.in.known.byteSize:
+		// The version's own type reads its text form.
+		v := reflect.New(t)
+		if err := json.Unmarshal([]byte(strconv.Quote(raw)), v.Interface()); err != nil {
 			return nil, err
 		}
-		return time.Duration(d).String(), nil
-	case g.known.byteSize:
-		b, err := v1alpha1.ParseByteSize(raw)
-		if err != nil {
-			return nil, err
+		if t == g.in.known.duration {
+			return time.Duration(v.Elem().Int()).String(), nil
 		}
-		return int64(b), nil
+		return v.Elem().Int(), nil
 	default:
 	}
 	switch t.Kind() {

@@ -116,8 +116,10 @@ func (t *Buffer) AppendByte(c byte) {
 // AppendEscaped appends what the function AppendEscaped appends for p. Text that
 // is not valid UTF-8 is ErrInvalidUTF8.
 func (t *Buffer) AppendEscaped(p []byte) {
-	if n := EscapedLen(p); n > t.fit-len(t.text) && !t.more(n) {
-		return
+	if len(p) > (t.fit-len(t.text))/maxEscape {
+		if n := EscapedLen(p); n > t.fit-len(t.text) && !t.more(n) {
+			return
+		}
 	}
 	text, err := AppendEscaped(t.text, p)
 	if t.text = text; err != nil {
@@ -145,6 +147,35 @@ func (t *Buffer) Grow(n int) {
 	if n = min(n, t.Left()); n > t.room-len(t.text) && t.err == nil {
 		t.enlarge(len(t.text) + n)
 	}
+}
+
+// SpareString is Spare for a function that appends s as a JSON string, and more bytes
+// after it.
+func (t *Buffer) SpareString(s string, more int) (text []byte, ok bool) {
+	// Mostly there is room for the longest string that comes of s, so that nobody has to
+	// work out how long it is.
+	if n := maxEscape*len(s) + len(`""`) + more; n <= t.fit-len(t.text) {
+		return t.text, true
+	}
+	return t.Spare(EscapedLen(s) + len(`""`) + more)
+}
+
+// maxEscape is how many bytes one byte of a string becomes at most in its JSON form.
+const maxEscape = len(`\u0000`)
+
+// Spare returns the text with room for n more bytes behind it, for a function that
+// appends to a slice, and false, with nothing to write, where they do not fit. Set
+// takes the text that comes of it.
+func (t *Buffer) Spare(n int) (text []byte, ok bool) {
+	ok = n <= t.fit-len(t.text) || t.more(n)
+	return t.text, ok
+}
+
+// Set makes text the text of the Buffer, whose array it stands in: that of Spare with
+// no more bytes behind it than were asked for, or that of Bytes cut back to fewer.
+func (t *Buffer) Set(text []byte) {
+	// The array is the same, so its length says all.
+	t.text = t.text[:len(text)]
 }
 
 // Extend has add append to the text: n bytes at most, for which there is room. An
@@ -192,12 +223,29 @@ func (t *Buffer) Fill(write func(dst []byte, most int) (n int, err error)) {
 // go of the text, or hands it on together with it. The text is copied out of an
 // array that may serve the next one, and out of one that it leaves mostly empty.
 // With an error it stays in the Buffer, until Drop.
-func (t *Buffer) Take() (text []byte, held int64, err error) {
-	if t.err != nil {
+func (t *Buffer) Take() (text []byte, held int64, err error) { return t.take(cap(t.text) > maxScratch) }
+
+// Finish is Take for a Buffer that writes no text after this one: however short the
+// text is, its array goes with it, unless that is mostly empty.
+func (t *Buffer) Finish() (text []byte, held int64, err error) {
+	return t.take(t.room > 0 && t.room == cap(t.text))
+}
+
+// emptyRoom is how much of its array a text may leave empty, whatever its length, and
+// still take it along: a copy of the text would save no more than that.
+const emptyRoom = 512
+
+// take is Take. whole tells that the array may go with the text.
+func (t *Buffer) take(whole bool) (text []byte, held int64, err error) {
+	switch {
+	case t.err != nil:
 		return nil, 0, t.err
+	case len(t.text) == 0:
+		// No text needs no array, whatever there was room for.
+		t.Drop()
+		return []byte{}, 0, nil
 	}
-	whole := cap(t.text) > maxScratch
-	if !whole || len(t.text) < cap(t.text)/4*3 {
+	if !whole || cap(t.text)-len(t.text) > max(cap(t.text)/4, emptyRoom) {
 		held = AllocSize(int64(len(t.text)), false)
 		if err = t.Reserve(held); err == nil {
 			text = make([]byte, len(t.text))
@@ -212,6 +260,25 @@ func (t *Buffer) Take() (text []byte, held int64, err error) {
 	text, held = t.text, int64(t.room)
 	t.text, t.room, t.fit = nil, 0, 0
 	return text, held, nil
+}
+
+// Build returns the text that write makes of an input of size bytes, with memory from b.
+// The text gets as much room at first, up to 64 KiB, and grows from there; write knows
+// itself how long it may get. held is how much stays reserved with the text: the caller
+// gives that back when it lets go of the text, or hands it on together with it. With an
+// error, that of b or of write, nothing stays reserved.
+func Build(b Budget, size int, write func(to *Buffer) error) (text []byte, held int64, err error) {
+	var to Buffer
+	to.Reset(b, 0)
+	defer to.Drop()
+	if to.Grow(min(size, maxScratch)); to.Err() != nil {
+		// The text may be shorter than its input.
+		to.Drop()
+	}
+	if err := write(&to); err != nil {
+		return nil, 0, err
+	}
+	return to.Finish()
 }
 
 // enlarge makes room for a text of need bytes: for that alone when the Buffer is

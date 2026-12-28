@@ -122,9 +122,8 @@ func (b ruralzdBinary) boot(ctx context.Context, bundle string) ([]byte, error) 
 // records, as the in-process Node path's does: a fixture with more
 // diagnostics than one rejection record holds; a fixture whose only
 // diagnostic is a warning, which the Node's load reports however its
-// activation ends; and an example Bundle that this release refuses after
-// the digest, whose digest and serve-check findings the rejection
-// carries.
+// activation ends; and a Bundle that this release refuses after the digest,
+// whose digest and serve-check findings the rejection carries.
 func TestBuiltRuralzdRunner(t *testing.T) {
 	s := mustSuite(t)
 	var node runner
@@ -142,22 +141,26 @@ func TestBuiltRuralzdRunner(t *testing.T) {
 		if e == nil {
 			t.Fatalf("the corpus holds no %s", name)
 		}
-		o, err := node.validate(t.Context(), fixtureRun(s, e))
+		r := fixtureRun(s, e)
+		o, err := node.validate(t.Context(), r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(o.text, e.ExpectedText) || !bytes.Equal(o.json, e.Expected) {
-			t.Errorf("%s: ruralzd reports\n%s\nexpected.txt holds\n%s", name, o.text, e.ExpectedText)
+		if own := s.pinned(t, s.reads(r), r, o); !bytes.Equal(own.text, e.ExpectedText) || !bytes.Equal(own.json, e.Expected) {
+			t.Errorf("%s: ruralzd reports\n%s\nexpected.txt holds\n%s", name, own.text, e.ExpectedText)
 		}
 	}
 	if e := entryNamed(s, corpus.NegativeDir+"/RZ-CFG-003-alias-expansion"); bytes.Count(e.ExpectedText, []byte("\n")) <= maxRecordFindings {
 		t.Errorf("RZ-CFG-003-alias-expansion holds %d diagnostics, want more than one rejection record holds", bytes.Count(e.ExpectedText, []byte("\n")))
 	}
-	g := newest(s.golden(), "shop-bundle")
-	if g == nil {
-		t.Fatal("the corpus holds no shop-bundle entry")
-	}
-	r := run{bundle: filepath.Join(s.corpusPath(g.Name), corpus.BundleDir)}
+	// Every stage of the pipeline takes an Upstream that speaks Kafka, which is
+	// Planned (M4).
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{bundleRoot: "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n" +
+		"    - name: http\n      protocol: http\n      port: 8080\n---\n" +
+		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: kafka\n" +
+		"  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"})
+	r := run{bundle: dir}
 	want, err := nodePath{s}.validate(t.Context(), r)
 	if err != nil {
 		t.Fatal(err)
@@ -167,10 +170,10 @@ func TestBuiltRuralzdRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want.digest == "" || len(want.after) == 0 {
-		t.Fatalf("shop-bundle: the Node path reports digest %q after %q, want a Revision this release refuses to serve", want.digest, want.after)
+		t.Fatalf("the Node path reports digest %q after %q\n%s\nwant a Revision this release refuses to serve", want.digest, want.after, want.text)
 	}
 	if got.digest != want.digest || !bytes.Equal(got.text, want.text) || !slices.Equal(got.after, want.after) {
-		t.Errorf("shop-bundle: ruralzd reports %q after %q\n%s\nthe Node path %q after %q\n%s", got.digest, got.after, got.text, want.digest, want.after, want.text)
+		t.Errorf("ruralzd reports %q after %q\n%s\nthe Node path %q after %q\n%s", got.digest, got.after, got.text, want.digest, want.after, want.text)
 	}
 }
 

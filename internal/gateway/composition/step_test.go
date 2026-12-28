@@ -6,10 +6,15 @@ package composition
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -193,6 +198,70 @@ func TestCELErrorFailsStep(t *testing.T) {
 			t.Errorf("body = %s, want {}", got)
 		}
 	})
+}
+
+// TestStepWithoutRequestBody: an expression that reads a request body which the
+// Node cannot give it fails the step with the code of the reason, in every mode and
+// field that has expressions: 413 RZ-RT-003 for a body that is too large once
+// decoded, 503 RZ-RT-004 for one that the buffer budget has no room for. An
+// expression that fails on a body it has is at fault itself, RZ-RT-015. Either way
+// optional decides, and no request is sent.
+func TestStepWithoutRequestBody(t *testing.T) {
+	path := v1alpha1.CompositionStep{Name: "s", Upstream: "a", PathExpression: `"/x/" + request.body.id`}
+	when := stepTo("s", "a", "/x")
+	when.When = `request.body.id == "1"`
+	empty, _, err := celtest.Compiler(t).DecodeJSON([]byte(`{}`), 1<<10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, place := range []struct {
+		name string
+		mode v1alpha1.CompositionMode
+		step v1alpha1.CompositionStep
+	}{
+		{"the path of an aggregate's", v1alpha1.CompositionModeAggregate, path},
+		{"the path of a sequence's", v1alpha1.CompositionModeSequential, path},
+		{"the condition of a sequence's", v1alpha1.CompositionModeSequential, when},
+		{"the condition of a conditional's", v1alpha1.CompositionModeConditional, when},
+	} {
+		for _, tt := range []struct {
+			name string
+			body expr.Value
+			err  error
+			code string
+		}{
+			{"too large", nil, filter.ErrTooLarge, body.CodeRequestTooLarge},
+			{"no room", nil, fmt.Errorf("decode: %w", filter.ErrBudget), CodeBudget},
+			{"none in this Phase", nil, filter.ErrNotAvailable, CodeStepFailed},
+			{"no such member", empty, nil, CodeStepFailed},
+		} {
+			t.Run(place.name+", "+tt.name, func(t *testing.T) {
+				run := func(step v1alpha1.CompositionStep) (*fixture, *snapshot.UpstreamResponse, error) {
+					f := newFixture(t, "a", "b")
+					x := exchange(http.MethodPost, "/v1", "")
+					x.VarsV.Request.Body = tt.body
+					x.Msg = &filtertest.Message{DecodedValue: tt.body, DecodedErr: tt.err}
+					comp := f.compile(composition(place.mode, step, stepTo("b", "b", "/b")))
+					resp, err := comp.Forward(t.Context(), f.outbound(x, ""))
+					if n := len(f.leg("a").list()); n != 0 {
+						t.Errorf("the step sent %d requests", n)
+					}
+					return f, resp, err
+				}
+				if _, _, err := run(place.step); codeOf(err) != tt.code || stepOf(err) != "s" {
+					t.Errorf("Forward = %v, want %s for step s", err, tt.code)
+				}
+				f, resp, err := run(optional(place.step))
+				if err != nil {
+					t.Fatalf("Forward = %v of an optional step", err)
+				}
+				read(t, resp)
+				if n := len(f.leg("b").list()); n != 1 {
+					t.Errorf("the other step sent %d requests, want 1", n)
+				}
+			})
+		}
+	}
 }
 
 // TestLegFailureCodes checks that a step whose leg ends without a response

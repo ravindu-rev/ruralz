@@ -19,13 +19,14 @@
 //
 // NewWorkspace creates the private directory of one launch, mode 0700, with
 // symbolic links resolved so every path the child sees lies under it as
-// written: the test render RURALZ_CONFIG names (bundle.yaml, replaced by
-// atomic rename), RURALZ_DATA_DIR (data/), RURALZ_SECRET_ROOT when secret
-// overrides exist (secrets/), and the file RURALZ_ADMIN_TOKEN_FILE names
-// (admin-token), which holds a generated operator token. The secret root is
-// a sibling of the data directory and the token file, so it contains
-// neither, as ruralzd requires. Remove deletes the directory once the child
-// has exited.
+// written: the test render RURALZ_CONFIG names (config/bundle.yaml, replaced
+// by atomic rename) with the files that it pins beside it, each at the path
+// its pin names below config/, RURALZ_DATA_DIR (data/), RURALZ_SECRET_ROOT
+// when secret overrides exist (secrets/), and the file
+// RURALZ_ADMIN_TOKEN_FILE names (admin-token), which holds a generated
+// operator token. The secret root is a sibling of the data directory and the
+// token file, so it contains neither, as ruralzd requires. Remove deletes the
+// directory once the child has exited.
 //
 // # Rendering
 //
@@ -41,6 +42,12 @@
 // render whose digest, the test digest, is reported beside the unmodified
 // Revision digest; with nothing rewritten the two are equal. A render that
 // fails returns its diagnostics.
+//
+// A test render pins what its source pins. Swap copies the pinned files that
+// the render verified beside it, and removes those it no longer pins, before
+// it replaces the test render, so ruralzd finds them when it loads it. A pin
+// whose file would lie at the test render's own path fails the render,
+// RZ-CFG-063.
 //
 // # Child
 //
@@ -99,7 +106,10 @@ const (
 
 // Names in the private directory.
 const (
-	// ConfigFile is the test render RURALZ_CONFIG names.
+	// ConfigDir holds the test render and the files that it pins, and
+	// nothing else.
+	ConfigDir = "config"
+	// ConfigFile is the test render RURALZ_CONFIG names, in ConfigDir.
 	ConfigFile = "bundle.yaml"
 	// DataDir is RURALZ_DATA_DIR.
 	DataDir = "data"

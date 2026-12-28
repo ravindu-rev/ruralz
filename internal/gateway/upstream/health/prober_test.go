@@ -90,22 +90,35 @@ type proberHarness struct {
 	done   chan struct{}
 }
 
-func startProber(t *testing.T, clk *clocktest.Fake, cfg ProberConfig) *proberHarness {
-	t.Helper()
-	h := &proberHarness{clk: clk, status: &fakeStatus{}, done: make(chan struct{})}
+// newProberHarness returns a harness whose Prober does not run yet.
+func newProberHarness(clk *clocktest.Fake, cfg ProberConfig) *proberHarness {
+	h := &proberHarness{clk: clk, status: &fakeStatus{}}
 	if cfg.Clock == nil {
 		cfg.Clock = clk
 	}
 	cfg.Status = h.status
 	h.p = NewProber(cfg)
+	return h
+}
+
+func startProber(t *testing.T, clk *clocktest.Fake, cfg ProberConfig) *proberHarness {
+	t.Helper()
+	h := newProberHarness(clk, cfg)
+	h.start(t)
+	return h
+}
+
+// start runs the Prober until stop, at the latest until the test ends.
+func (h *proberHarness) start(t *testing.T) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	h.cancel = cancel
+	done := make(chan struct{})
+	h.cancel, h.done = cancel, done
 	go func() {
-		defer close(h.done)
+		defer close(done)
 		h.p.Run(ctx)
 	}()
 	t.Cleanup(h.stop)
-	return h
 }
 
 func (h *proberHarness) stop() {
@@ -113,20 +126,26 @@ func (h *proberHarness) stop() {
 	<-h.done
 }
 
-// settle waits until Run blocks again after the last wake and no probe is
-// in flight.
+// settle waits until Run has taken in all that changed before the call and no
+// probe is in flight. A poke may be left over, so Run may go through one more
+// round, which reads the clock.
 func (h *proberHarness) settle(t *testing.T) {
 	t.Helper()
 	h.wake(t, true)
 }
 
-// wake waits until Run blocks again after a poke, and for no probe in
-// flight when quiet is set.
+// wake waits until Run has gone through a round that began after the call,
+// and for no probe in flight when quiet is set. Run may be in a round
+// already, on an older reading of the clock, so it is the second round to
+// end that counts.
 func (h *proberHarness) wake(t *testing.T, quiet bool) {
 	t.Helper()
 	w := h.p.waits.Load()
-	h.p.poke()
-	waitFor(t, "prober idle", func() bool { return h.p.waits.Load() > w && (!quiet || h.p.inUse.Load() == 0) })
+	for n := range uint64(2) {
+		h.p.poke()
+		waitFor(t, "prober idle", func() bool { return h.p.waits.Load() > w+n })
+	}
+	waitFor(t, "no probe in flight", func() bool { return !quiet || h.p.inUse.Load() == 0 })
 }
 
 // advance moves the fake clock in steps, letting Run catch up after each
@@ -304,11 +323,13 @@ func TestProbeOnTime(t *testing.T) {
 	}
 	held := &clocktest.Held{Fake: clk}
 	// The first probe falls at the end of the first interval, 10 s.
-	h := startProber(t, clk, ProberConfig{Clock: held, Rand: fixedSource(^uint64(0))})
-	h.settle(t)
+	h := newProberHarness(clk, ProberConfig{Clock: held, Rand: fixedSource(^uint64(0))})
 	s := newScript(clk)
-	held.Hold(1, 10*time.Second)
 	h.p.Attach(tr, s.probe)
+	<-h.p.wake // Without this poke, only the timer brings Run to a second round.
+	// The next reading is that of the first round, which arms the timer.
+	held.Hold(1, 10*time.Second)
+	h.start(t)
 	waitFor(t, "the probe", func() bool { return s.count() == 1 })
 }
 
@@ -586,15 +607,8 @@ func TestProberRestart(t *testing.T) {
 		t.Fatalf("%d probes before the restart, want 2", s.count())
 	}
 	h.stop()
-	h2 := &proberHarness{p: h.p, clk: clk, status: h.status, done: make(chan struct{})}
-	ctx, cancel := context.WithCancel(t.Context())
-	h2.cancel = cancel
-	go func() {
-		defer close(h2.done)
-		h2.p.Run(ctx)
-	}()
-	t.Cleanup(h2.stop)
-	h2.settle(t)
+	h.start(t)
+	h.settle(t)
 	if s.count() != 4 {
 		t.Fatalf("%d probes after the restart, want 4 (both Endpoints again)", s.count())
 	}

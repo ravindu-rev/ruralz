@@ -29,9 +29,9 @@ func HasContent(x filter.Exchange, m filter.Message) bool { return hasContent(x,
 // the body cannot decide on one.
 func Partial(m filter.Message) bool { return partial(m) }
 
-// JSONContent reports whether the body under the header h is JSON: h has
-// exactly one Content-Type field line, which names application/json or a +json
-// type, and no content coding. It is the rule by which CEL reads a body as JSON
+// JSONContent reports whether the body under the header h is JSON: its
+// Content-Type is one well-formed media type, application/json or a +json type,
+// and it has no content coding. It is the rule by which CEL reads a body as JSON
 // and a body operation edits it.
 func JSONContent(h http.Header) bool { return jsonContent(h) }
 

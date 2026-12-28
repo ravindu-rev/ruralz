@@ -1,0 +1,70 @@
+frame 0 
+0.0 assistant reasoning text at candidates[0].content.parts[0].text
+	text "Which lamp?"
+0.1 assistant text text at candidates[0].content.parts[1].text
+	text "The amber\tlamp"
+0.2 assistant media (inline-media) inlineData at candidates[0].content.parts[2].inlineData.data
+0.3 assistant tool call executableCode at candidates[0].content.parts[3].executableCode.code, id "ec-1"
+	text "print('amber')"
+0.4 assistant tool result codeExecutionResult at candidates[0].content.parts[4].codeExecutionResult.output
+	text "amber\n"
+0.5 assistant tool call toolCall at candidates[0].content.parts[5].toolCall.args, id "tc-1", name "GOOGLE_SEARCH_WEB"
+	text "GOOGLE_SEARCH_WEB"
+	name "queries"
+	text "amber lamp"
+0.6 assistant tool result toolResponse at candidates[0].content.parts[6].toolResponse.response
+	name "search_suggestions"
+	text "warm lamps"
+0.7 assistant reference (by-reference) fileData at candidates[0].content.parts[7].fileData.fileUri
+0.8 assistant tool call functionCall at candidates[0].content.parts[8].functionCall.args, id "fc-2", name "find_port"
+	text "find_port"
+	name "city"
+	text "amber"
+	name "deep"
+	number "4111"
+0.9 assistant other text logprobs at candidates[0].logprobsResult, repeats
+	text "The"
+	text "The"
+-1.0  other text displayName at candidates[0].content.parts[2].inlineData.displayName
+	text "lamp plot"
+-1.1  other text fileUri at candidates[0].content.parts[7].fileData.fileUri
+	text "https://example.com/lamp.mp4"
+-1.2  other text finishMessage at candidates[0].finishMessage
+	text "Model chose to stop"
+-1.3  other text uri at candidates[0].citationMetadata.citationSources[0].uri
+	text "https://example.com/lamps"
+-1.4  other text webSearchQueries at candidates[0].groundingMetadata.webSearchQueries
+	text "amber lamp"
+-1.5  other text searchEntryPoint at candidates[0].groundingMetadata.searchEntryPoint
+	text "<b>amber lamp</b>"
+	text "W3siYSI6MX1d"
+-1.6  other text groundingChunks at candidates[0].groundingMetadata.groundingChunks
+	text "https://example.com/lamps"
+	text "All lamps"
+-1.7  other text groundingSupports at candidates[0].groundingMetadata.groundingSupports
+	number "0"
+	number "9"
+	text "The amber"
+	number "0"
+	number "0.9"
+-1.8  other text retrievalMetadata at candidates[0].groundingMetadata.retrievalMetadata
+	number "0.96"
+-1.9  other text urlMetadata at candidates[0].urlContextMetadata.urlMetadata
+	text "https://example.com/lamps"
+	text "URL_RETRIEVAL_STATUS_SUCCESS"
+-1.10  other text modelStage at modelStatus.modelStage
+	text "LEGACY"
+-1.11  other text retirementTime at modelStatus.retirementTime
+	text "2027-06-01T00:00:00Z"
+-1.12  other text message at modelStatus.message
+	text "Retires in June"
+	output "Which lamp?", end true
+	output "The amber\tlamp", end true
+	output "print('amber')", end true
+	output "GOOGLE_SEARCH_WEB", end true
+	output "{\"queries\": [\"amber lamp\"]}", end true
+	output "find_port", end true
+	output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+content true, ended true, complete true, refused false
+stop tool "STOP"
+usage final: {Input:470 CacheRead:600 CacheWrite:0 ExtendedCacheWrite:0 Output:75 Reasoning:45 WebSearches:0 WebFetches:0}

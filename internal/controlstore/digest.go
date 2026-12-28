@@ -58,7 +58,7 @@ func (d *Digest) UnmarshalText(b []byte) error {
 // Kind is what a content object holds: the data table of "Control Store
 // and high availability" puts Revision content, diffs, plans and sealed
 // audit segments in the content store, and "Building and recording a
-// Revision" adds the source tree.
+// Revision" adds the source tree and the files a Revision pins.
 type Kind uint8
 
 // Content kinds.
@@ -74,11 +74,16 @@ const (
 	KindPlan
 	// KindAuditSegment is a sealed, hash-chained audit segment.
 	KindAuditSegment
+	// KindPinned is a file that a Revision pins by its digest: the bytes as
+	// they are.
+	KindPinned
 	numKinds
 )
 
 // kindNames are the text forms in Kind order.
-func kindNames() []string { return []string{"revision", "source", "diff", "plan", "auditSegment"} }
+func kindNames() []string {
+	return []string{"revision", "source", "diff", "plan", "auditSegment", "pinned"}
+}
 
 // String returns the text form, or "" for an unknown kind.
 func (k Kind) String() string {
@@ -131,6 +136,16 @@ type Object struct {
 
 // Digest returns the object's address.
 func (o Object) Digest() Digest { return Sum(o.Data) }
+
+// Is reports whether the object that a record names by its digest as one of
+// kind k may be read as that. A pinned file holds whatever bytes its owner
+// chose, those of another object included, and the store keeps an object
+// under the kind it was first stored as: so one stored as a pinned file is
+// what the record says it is, and any object serves as the pinned file of its
+// digest.
+func (o Object) Is(k Kind) bool {
+	return o.Kind == k || o.Kind == KindPinned || k == KindPinned
+}
 
 // Validate checks the kind, the format marker (1 to 64 printable ASCII
 // characters) and the audit segment size bound.

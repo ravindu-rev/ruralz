@@ -9,8 +9,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,11 +25,17 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
+	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry"
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // testToken is the admin operator token of the test Nodes.
@@ -126,6 +135,7 @@ func TestRunRefusesStart(t *testing.T) {
 		{"no configuration source", nil, base(setting.EnvConfig, ""), []string{setting.EnvConfig}},
 		{"invalid log level", nil, base(setting.EnvLogLevel, "loud"), []string{setting.EnvLogLevel}},
 		{"invalid bind loopback", nil, base(setting.EnvBindLoopback, "yes"), []string{setting.EnvBindLoopback}},
+		{"invalid region", nil, base(setting.EnvRegion, "EU"), []string{setting.EnvRegion, `region must be 1 to 63 characters from [a-z0-9-], got "EU"`}},
 		{"data directory is a file", nil, base(setting.EnvDataDir, notDir), []string{setting.EnvDataDir}},
 		{"admin token file missing", nil, base(setting.EnvAdminTokenFile, filepath.Join(dir, "absent")), []string{"admin credentials"}},
 		{"admin token too short", nil, base(setting.EnvAdminTokenFile, writeToken(t, dir, "short")), []string{"admin credentials"}},
@@ -162,8 +172,8 @@ func writeToken(t *testing.T, dir, tok string) string {
 // binary, and each field replaces its own part of it.
 func TestOptionsProcess(t *testing.T) {
 	p := Options{}.process()
-	if !p.signals || !p.libraryErrors || p.pid != os.Getpid() || p.hosts != nil {
-		t.Errorf("the process of the zero Options: signals %v, library errors %v, pid %d, hosts %v; want true, true, %d and none", p.signals, p.libraryErrors, p.pid, p.hosts, os.Getpid())
+	if p.signals == nil || !p.libraryErrors || p.pid != os.Getpid() || p.hosts != nil {
+		t.Errorf("the process of the zero Options: signals %v, library errors %v, pid %d, hosts %v; want true, true, %d and none", p.signals != nil, p.libraryErrors, p.pid, p.hosts, os.Getpid())
 	}
 	t.Setenv("RURALZ_TEST_OPTIONS", "the process's")
 	if v, ok := p.lookupEnv("RURALZ_TEST_OPTIONS"); !ok || v != "the process's" {
@@ -182,8 +192,8 @@ func TestOptionsProcess(t *testing.T) {
 	if clk, err := p.clock(); err != nil || clk != clock.Clock(fake) {
 		t.Errorf("clock = %v, %v; want the one of Options", clk, err)
 	}
-	if p.signals || p.libraryErrors {
-		t.Errorf("an embedded Node registers signals %v and library errors %v, want neither", p.signals, p.libraryErrors)
+	if p.signals != nil || p.libraryErrors {
+		t.Errorf("an embedded Node registers signals %v and library errors %v, want neither", p.signals != nil, p.libraryErrors)
 	}
 	if !slices.Equal(p.hosts, []string{"127.0.0.7"}) {
 		t.Errorf("hosts = %v, want 127.0.0.7", p.hosts)
@@ -233,6 +243,67 @@ func TestRunClockErrors(t *testing.T) {
 				t.Error("run read the environment before the process clock")
 			}
 		})
+	}
+}
+
+// TestNodeRegion: a Node hands its RURALZ_REGION to every request, whose
+// CEL variable region it is, and to the snapshot compiler, which holds the
+// allowedRegions of each AIModel against it.
+func TestNodeRegion(t *testing.T) {
+	rt, err := telemetry.New(telemetry.Options{
+		Service: telemetry.ServiceGateway, NodeID: "01JNODE", Version: "0.0.0", Stdout: io.Discard, Clock: clocktest.New(epoch()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Shutdown(context.WithoutCancel(t.Context())) }()
+	for _, region := range []string{"eu-central-1", ""} {
+		n := &node{rt: rt, s: setting.Settings{Region: region, Zone: "eu-central-1a"}}
+		if got := n.compileDeps(nil, nil, nil, compile.ModelDeps{}).Region; got != region {
+			t.Errorf("the snapshot compiler of a Node in %q gets the Region %q", region, got)
+		}
+		x := exchange.NewPool(n.exchangeDeps(nil)).Get()
+		x.Begin(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), &exchange.Start{Path: "/"})
+		if got := x.Exchange().Vars().Region; got != region {
+			t.Errorf("a request of a Node in %q reads the region %q", region, got)
+		}
+	}
+}
+
+// TestNodeModelDeps: the calls to LLM providers take their tokens from the registry that
+// the Node's Filters run, which nothing else would refresh, and use its egress guard, its
+// identity and its buffer budget; those of a Policy trust the roots of the Node. Without a
+// MAC key nothing tags the IDs of the state that a provider stores.
+func TestNodeModelDeps(t *testing.T) {
+	filters, err := builtin.New(builtin.Options{Clock: clocktest.New(epoch())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := egress.ParseAllow("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &node{filters: filters, clk: clocktest.New(epoch()), budget: body.NewBudget(1<<20, nil), nodeID: ulid.ULID{1}, p: process{roots: x509.NewCertPool()}}
+	d, err := n.modelDeps(guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := d.Credentials
+	if c.Registry == nil || !slices.Contains(filters.Components(), filter.Component(c.Registry)) {
+		t.Error("the credentials of the AIProviders have no registry that the Node runs")
+	}
+	if c.Guard != guard || c.NodeID() != n.nodeID.String() || c.Clock != n.clk || d.Budget != n.budget {
+		t.Errorf("the calls take %+v of the Node", d)
+	}
+	if c.TLS == nil || c.TLS.RootCAs != n.p.roots {
+		t.Error("the calls of a Policy do not trust the roots of the Node")
+	}
+	if d.Keeper != nil {
+		t.Error("a Node without a MAC key tags stored state")
+	}
+	n.p.roots = nil
+	if d, err := n.modelDeps(guard); err != nil || d.Credentials.TLS != nil {
+		t.Errorf("a Node with the system roots gives %+v, %v", d.Credentials.TLS, err)
 	}
 }
 

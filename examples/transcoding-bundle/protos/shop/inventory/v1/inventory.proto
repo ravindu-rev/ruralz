@@ -1,0 +1,47 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// The source of inventory.binpb, which the Upstream inventory pins. In protos/,
+// with a checkout of github.com/googleapis/googleapis beside it:
+//
+//	protoc -I . -I ../googleapis --include_imports \
+//	  --descriptor_set_out=inventory.binpb shop/inventory/v1/inventory.proto
+
+syntax = "proto3";
+
+package shop.inventory.v1;
+
+import "google/api/annotations.proto";
+
+// InventoryService describes a REST API to gRPC clients.
+service InventoryService {
+  // GetStock returns what is left of an article.
+  rpc GetStock(GetStockRequest) returns (Stock) {
+    option (google.api.http) = {get: "/stock/{sku}"};
+  }
+
+  // Reserve takes pieces of an article for an order.
+  rpc Reserve(ReserveRequest) returns (Stock) {
+    option (google.api.http) = {
+      post: "/stock/{sku}:reserve"
+      body: "*"
+    };
+  }
+}
+
+message GetStockRequest {
+  string sku = 1;
+  // Every warehouse when it is empty.
+  string warehouse = 2;
+}
+
+message ReserveRequest {
+  string sku = 1;
+  string order_id = 2;
+  int32 quantity = 3;
+}
+
+message Stock {
+  string sku = 1;
+  int32 available = 2;
+}

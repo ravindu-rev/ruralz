@@ -152,6 +152,7 @@ func (s *recSpan) SetAttr(k string, v slog.Value) {
 	s.attrs[k] = v.String()
 }
 
+func (*recSpan) Event(string, string)    {}
 func (*recSpan) SpanID() [8]byte         { return [8]byte{} }
 func (*recSpan) End(int, string, string) {}
 

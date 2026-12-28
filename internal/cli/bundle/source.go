@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 )
 
 // readLimited reads r to its end, or to one byte past limit, which tells a
@@ -35,9 +36,10 @@ func readFileLimited(path string, limit int64) ([]byte, error) {
 
 // stdinSource is a one-file Bundle of data, the bytes read from standard
 // input, whose file is named "-" in every diagnostic; a name without a
-// .yaml, .yml or .json extension reads as YAML.
+// .yaml, .yml or .json extension reads as YAML. It has no place for the files
+// it would pin.
 func stdinSource(data []byte) loader.Source {
-	return loader.Source{FS: oneFile{name: stdinName, data: data}, Path: stdinName}
+	return loader.Source{FS: oneFile{name: stdinName, data: data}, Path: stdinName, Pinned: pinned.None("cannot be read: the Bundle came from standard input")}
 }
 
 // oneFile is a file system that holds one regular file, name, in memory.

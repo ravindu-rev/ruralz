@@ -1,0 +1,20 @@
+{
+  "id": "msg_07",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    {"type": "fallback", "from": {"model": "claude-fable-5-2"}, "to": {"model": "claude-opus-5-5"}, "trigger": {"type": "refusal", "category": "cyber"}},
+    {"type": "text", "text": "Amber it is"}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 410,
+    "output_tokens": 210,
+    "iterations": [
+      {"type": "message", "model": "claude-fable-5-2", "input_tokens": 400, "output_tokens": 30, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+      {"type": "fallback_message", "model": "claude-opus-5-5", "input_tokens": 410, "output_tokens": 210, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 0}
+    ]
+  }
+}

@@ -1,0 +1,705 @@
+field	"project nightjar"	"nightjar"
+{"added_later":...}	other text	other text
+{"added_later":{"items":[...]}}	other text	other text
+{...:true}	other text	-
+additionalModelRequestFields	refused	refused
+additionalModelRequestFields{"added_later":...}	other text	other text
+additionalModelRequestFields{"added_later":{"items":[...]}}	other text	other text
+additionalModelRequestFields{...:true}	other text	-
+additionalModelRequestFields.anthropic_beta	beta	beta
+additionalModelRequestFields.anthropic_beta[0]	beta	beta
+additionalModelRequestFields.anthropic_beta[1]	beta	beta
+additionalModelRequestFields.cache_control	other text	other text
+additionalModelRequestFields.cache_control{"added_later":...}	other text	other text
+additionalModelRequestFields.cache_control{"added_later":{"items":[...]}}	other text	other text
+additionalModelRequestFields.cache_control{...:true}	other text	-
+additionalModelRequestFields.cache_control.type	other text	-
+additionalModelRequestFields.cache_control.ttl	other text	-
+additionalModelRequestFields.generationConfig	other text	other text
+additionalModelRequestFields.generationConfig{"added_later":...}	other text	other text
+additionalModelRequestFields.generationConfig{"added_later":{"items":[...]}}	other text	other text
+additionalModelRequestFields.generationConfig{...:true}	other text	-
+additionalModelRequestFields.generationConfig.maxOutputTokens	refused	refused
+additionalModelRequestFields.generationConfig.candidateCount	refused	refused
+additionalModelRequestFields.generationConfig.stopSequences	other text	other text
+additionalModelRequestFields.generationConfig.stopSequences[0]	other text	other text
+additionalModelRequestFields.inferenceConfig	other text	other text
+additionalModelRequestFields.inferenceConfig{"added_later":...}	other text	other text
+additionalModelRequestFields.inferenceConfig{"added_later":{"items":[...]}}	other text	other text
+additionalModelRequestFields.inferenceConfig{...:true}	other text	-
+additionalModelRequestFields.inferenceConfig.max_new_tokens	refused	refused
+additionalModelRequestFields.inferenceConfig.topK	other text	other text
+additionalModelRequestFields.inferenceConfig.note	other text	other text
+additionalModelRequestFields.max_tokens	refused	refused
+additionalModelRequestFields.reasoning_config	other text	other text
+additionalModelRequestFields.reasoning_config{"added_later":...}	other text	other text
+additionalModelRequestFields.reasoning_config{"added_later":{"items":[...]}}	other text	other text
+additionalModelRequestFields.reasoning_config{...:true}	other text	other text
+additionalModelRequestFields.reasoning_config.type	other text	other text
+additionalModelRequestFields.reasoning_config.budget_tokens	other text	other text
+additionalModelRequestFields.textGenerationConfig	other text	other text
+additionalModelRequestFields.textGenerationConfig{"added_later":...}	other text	other text
+additionalModelRequestFields.textGenerationConfig{"added_later":{"items":[...]}}	other text	other text
+additionalModelRequestFields.textGenerationConfig{...:true}	other text	-
+additionalModelRequestFields.textGenerationConfig.maxTokenCount	refused	refused
+additionalModelRequestFields.textGenerationConfig.stopSequences	other text	other text
+additionalModelRequestFields.textGenerationConfig.stopSequences[0]	other text	other text
+additionalModelRequestFields.tools	other text	other text
+additionalModelRequestFields.tools[0]	refused	refused
+additionalModelRequestFields.tools[0]{"added_later":...}	server-tools	server-tools
+additionalModelRequestFields.tools[0]{"added_later":{"items":[...]}}	server-tools	server-tools
+additionalModelRequestFields.tools[0]{...:true}	server-tools	server-tools
+additionalModelRequestFields.tools[0].type	server-tools	server-tools
+additionalModelRequestFields.tools[0].name	server-tools	server-tools
+additionalModelRequestFields.tools[1]	refused	refused
+additionalModelRequestFields.tools[1]{"added_later":...}	tool definition	tool definition
+additionalModelRequestFields.tools[1]{"added_later":{"items":[...]}}	tool definition	tool definition
+additionalModelRequestFields.tools[1]{...:true}	tool definition	tool definition
+additionalModelRequestFields.tools[1].name	tool definition	tool definition
+additionalModelRequestFields.tools[1].description	tool definition	tool definition
+additionalModelRequestFields.tools[1].input_schema	tool definition	tool definition
+additionalModelRequestFields.tools[1].input_schema{"added_later":...}	tool definition	tool definition
+additionalModelRequestFields.tools[1].input_schema{"added_later":{"items":[...]}}	tool definition	tool definition
+additionalModelRequestFields.tools[1].input_schema{...:true}	tool definition	tool definition
+additionalModelRequestFields.tools[1].input_schema.type	tool definition	tool definition
+additionalModelRequestFields.tools[1].cache_control	tool definition	tool definition
+additionalModelRequestFields.tools[1].cache_control{"added_later":...}	tool definition	tool definition
+additionalModelRequestFields.tools[1].cache_control{"added_later":{"items":[...]}}	tool definition	tool definition
+additionalModelRequestFields.tools[1].cache_control{...:true}	tool definition	tool definition
+additionalModelRequestFields.tools[1].cache_control.type	tool definition	-
+additionalModelRequestFields.top_k	other text	other text
+additionalModelResponseFieldPaths	other text	-
+additionalModelResponseFieldPaths[0]	other text	-
+guardrailConfig	other text	other text
+guardrailConfig{"added_later":...}	other text	other text
+guardrailConfig{"added_later":{"items":[...]}}	other text	other text
+guardrailConfig{...:true}	other text	-
+guardrailConfig.guardrailIdentifier	other text	-
+guardrailConfig.guardrailVersion	other text	-
+guardrailConfig.trace	other text	-
+guardrailConfig.streamProcessingMode	other text	-
+inferenceConfig	refused	refused
+inferenceConfig{"added_later":...}	other text	other text
+inferenceConfig{"added_later":{"items":[...]}}	other text	other text
+inferenceConfig{...:true}	other text	-
+inferenceConfig.maxTokens	refused	refused
+inferenceConfig.stopSequences	other text	other text
+inferenceConfig.stopSequences[0]	other text	other text
+inferenceConfig.temperature	other text	other text
+inferenceConfig.topP	other text	other text
+messages	refused	refused
+messages[0]	refused	refused
+messages[0]{"added_later":...}	other text	other text
+messages[0]{"added_later":{"items":[...]}}	other text	other text
+messages[0]{...:true}	other text	-
+messages[0].role	other text	other text
+messages[0].content	refused	refused
+messages[0].content[0]	refused	refused
+messages[0].content[0]{"added_later":...}	refused	refused
+messages[0].content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[0]{...:true}	refused	refused
+messages[0].content[0].text	text	text
+messages[0].content[1]	refused	refused
+messages[0].content[1]{"added_later":...}	refused	refused
+messages[0].content[1]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[1]{...:true}	refused	refused
+messages[0].content[1].image	refused	refused
+messages[0].content[1].image{"added_later":...}	other text	other text
+messages[0].content[1].image{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[1].image{...:true}	other text	-
+messages[0].content[1].image.format	other text	-
+messages[0].content[1].image.source	refused	refused
+messages[0].content[1].image.source{"added_later":...}	refused	refused
+messages[0].content[1].image.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[1].image.source{...:true}	refused	refused
+messages[0].content[1].image.source.bytes	inline-media	inline-media
+messages[0].content[2]	refused	refused
+messages[0].content[2]{"added_later":...}	refused	refused
+messages[0].content[2]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[2]{...:true}	refused	refused
+messages[0].content[2].image	refused	refused
+messages[0].content[2].image{"added_later":...}	other text	other text
+messages[0].content[2].image{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[2].image{...:true}	other text	-
+messages[0].content[2].image.format	other text	-
+messages[0].content[2].image.source	refused	refused
+messages[0].content[2].image.source{"added_later":...}	refused	refused
+messages[0].content[2].image.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[2].image.source{...:true}	refused	refused
+messages[0].content[2].image.source.s3Location	refused	refused
+messages[0].content[2].image.source.s3Location{"added_later":...}	by-reference	by-reference
+messages[0].content[2].image.source.s3Location{"added_later":{"items":[...]}}	by-reference	by-reference
+messages[0].content[2].image.source.s3Location{...:true}	by-reference	by-reference
+messages[0].content[2].image.source.s3Location.uri	by-reference, stored ID	by-reference, stored ID
+messages[0].content[2].image.source.s3Location.bucketOwner	by-reference	by-reference
+messages[0].content[3]	refused	refused
+messages[0].content[3]{"added_later":...}	refused	refused
+messages[0].content[3]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[3]{...:true}	refused	refused
+messages[0].content[3].document	refused	refused
+messages[0].content[3].document{"added_later":...}	other text	other text
+messages[0].content[3].document{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[3].document{...:true}	other text	-
+messages[0].content[3].document.format	other text	-
+messages[0].content[3].document.name	other text	other text
+messages[0].content[3].document.source	refused	refused
+messages[0].content[3].document.source{"added_later":...}	refused	refused
+messages[0].content[3].document.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[3].document.source{...:true}	refused	refused
+messages[0].content[3].document.source.bytes	inline-media	inline-media
+messages[0].content[3].document.context	text	text
+messages[0].content[3].document.citations	other text	other text
+messages[0].content[3].document.citations{"added_later":...}	other text	other text
+messages[0].content[3].document.citations{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[3].document.citations{...:true}	other text	-
+messages[0].content[3].document.citations.enabled	other text	other text
+messages[0].content[4]	refused	refused
+messages[0].content[4]{"added_later":...}	refused	refused
+messages[0].content[4]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[4]{...:true}	refused	refused
+messages[0].content[4].document	refused	refused
+messages[0].content[4].document{"added_later":...}	other text	other text
+messages[0].content[4].document{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[4].document{...:true}	other text	-
+messages[0].content[4].document.format	other text	-
+messages[0].content[4].document.name	other text	other text
+messages[0].content[4].document.source	refused	refused
+messages[0].content[4].document.source{"added_later":...}	refused	refused
+messages[0].content[4].document.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[4].document.source{...:true}	refused	refused
+messages[0].content[4].document.source.text	text	text
+messages[0].content[5]	refused	refused
+messages[0].content[5]{"added_later":...}	refused	refused
+messages[0].content[5]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[5]{...:true}	refused	refused
+messages[0].content[5].document	refused	refused
+messages[0].content[5].document{"added_later":...}	other text	other text
+messages[0].content[5].document{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[5].document{...:true}	other text	-
+messages[0].content[5].document.name	other text	other text
+messages[0].content[5].document.source	refused	refused
+messages[0].content[5].document.source{"added_later":...}	refused	refused
+messages[0].content[5].document.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[5].document.source{...:true}	refused	refused
+messages[0].content[5].document.source.content	refused	refused
+messages[0].content[5].document.source.content[0]	refused	refused
+messages[0].content[5].document.source.content[0]{"added_later":...}	refused	refused
+messages[0].content[5].document.source.content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[5].document.source.content[0]{...:true}	refused	refused
+messages[0].content[5].document.source.content[0].text	text	text
+messages[0].content[6]	refused	refused
+messages[0].content[6]{"added_later":...}	refused	refused
+messages[0].content[6]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[6]{...:true}	refused	refused
+messages[0].content[6].document	refused	refused
+messages[0].content[6].document{"added_later":...}	other text	other text
+messages[0].content[6].document{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[6].document{...:true}	other text	-
+messages[0].content[6].document.name	other text	other text
+messages[0].content[6].document.source	refused	refused
+messages[0].content[6].document.source{"added_later":...}	refused	refused
+messages[0].content[6].document.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[6].document.source{...:true}	refused	refused
+messages[0].content[6].document.source.s3Location	refused	refused
+messages[0].content[6].document.source.s3Location{"added_later":...}	by-reference	by-reference
+messages[0].content[6].document.source.s3Location{"added_later":{"items":[...]}}	by-reference	by-reference
+messages[0].content[6].document.source.s3Location{...:true}	by-reference	by-reference
+messages[0].content[6].document.source.s3Location.uri	by-reference, stored ID	by-reference, stored ID
+messages[0].content[7]	refused	refused
+messages[0].content[7]{"added_later":...}	refused	refused
+messages[0].content[7]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[7]{...:true}	refused	refused
+messages[0].content[7].video	refused	refused
+messages[0].content[7].video{"added_later":...}	other text	other text
+messages[0].content[7].video{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[7].video{...:true}	other text	-
+messages[0].content[7].video.format	other text	-
+messages[0].content[7].video.source	refused	refused
+messages[0].content[7].video.source{"added_later":...}	refused	refused
+messages[0].content[7].video.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[7].video.source{...:true}	refused	refused
+messages[0].content[7].video.source.bytes	inline-media	inline-media
+messages[0].content[8]	refused	refused
+messages[0].content[8]{"added_later":...}	refused	refused
+messages[0].content[8]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[8]{...:true}	refused	refused
+messages[0].content[8].video	refused	refused
+messages[0].content[8].video{"added_later":...}	other text	other text
+messages[0].content[8].video{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[8].video{...:true}	other text	-
+messages[0].content[8].video.format	other text	-
+messages[0].content[8].video.source	refused	refused
+messages[0].content[8].video.source{"added_later":...}	refused	refused
+messages[0].content[8].video.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[8].video.source{...:true}	refused	refused
+messages[0].content[8].video.source.s3Location	refused	refused
+messages[0].content[8].video.source.s3Location{"added_later":...}	by-reference	by-reference
+messages[0].content[8].video.source.s3Location{"added_later":{"items":[...]}}	by-reference	by-reference
+messages[0].content[8].video.source.s3Location{...:true}	by-reference	by-reference
+messages[0].content[8].video.source.s3Location.uri	by-reference, stored ID	by-reference, stored ID
+messages[0].content[9]	refused	refused
+messages[0].content[9]{"added_later":...}	refused	refused
+messages[0].content[9]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[9]{...:true}	refused	refused
+messages[0].content[9].audio	refused	refused
+messages[0].content[9].audio{"added_later":...}	other text	other text
+messages[0].content[9].audio{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[9].audio{...:true}	other text	-
+messages[0].content[9].audio.format	other text	-
+messages[0].content[9].audio.source	refused	refused
+messages[0].content[9].audio.source{"added_later":...}	refused	refused
+messages[0].content[9].audio.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[9].audio.source{...:true}	refused	refused
+messages[0].content[9].audio.source.bytes	inline-media	inline-media
+messages[0].content[10]	refused	refused
+messages[0].content[10]{"added_later":...}	refused	refused
+messages[0].content[10]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[10]{...:true}	refused	refused
+messages[0].content[10].cachePoint	other text	other text
+messages[0].content[10].cachePoint{"added_later":...}	other text	other text
+messages[0].content[10].cachePoint{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[10].cachePoint{...:true}	other text	-
+messages[0].content[10].cachePoint.type	other text	-
+messages[0].content[10].cachePoint.ttl	other text	-
+messages[0].content[11]	refused	refused
+messages[0].content[11]{"added_later":...}	refused	refused
+messages[0].content[11]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[11]{...:true}	refused	refused
+messages[0].content[11].guardContent	refused	refused
+messages[0].content[11].guardContent{"added_later":...}	refused	refused
+messages[0].content[11].guardContent{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[11].guardContent{...:true}	refused	refused
+messages[0].content[11].guardContent.text	refused	refused
+messages[0].content[11].guardContent.text{"added_later":...}	other text	other text
+messages[0].content[11].guardContent.text{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[11].guardContent.text{...:true}	other text	-
+messages[0].content[11].guardContent.text.text	text	text
+messages[0].content[11].guardContent.text.qualifiers	other text	-
+messages[0].content[11].guardContent.text.qualifiers[0]	other text	-
+messages[0].content[11].guardContent.text.qualifiers[1]	other text	-
+messages[0].content[12]	refused	refused
+messages[0].content[12]{"added_later":...}	refused	refused
+messages[0].content[12]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[12]{...:true}	refused	refused
+messages[0].content[12].guardContent	refused	refused
+messages[0].content[12].guardContent{"added_later":...}	refused	refused
+messages[0].content[12].guardContent{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[12].guardContent{...:true}	refused	refused
+messages[0].content[12].guardContent.image	refused	refused
+messages[0].content[12].guardContent.image{"added_later":...}	other text	other text
+messages[0].content[12].guardContent.image{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[12].guardContent.image{...:true}	other text	-
+messages[0].content[12].guardContent.image.format	other text	-
+messages[0].content[12].guardContent.image.source	refused	refused
+messages[0].content[12].guardContent.image.source{"added_later":...}	refused	refused
+messages[0].content[12].guardContent.image.source{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[12].guardContent.image.source{...:true}	refused	refused
+messages[0].content[12].guardContent.image.source.bytes	inline-media	inline-media
+messages[0].content[13]	refused	refused
+messages[0].content[13]{"added_later":...}	refused	refused
+messages[0].content[13]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[13]{...:true}	refused	refused
+messages[0].content[13].searchResult	refused	refused
+messages[0].content[13].searchResult{"added_later":...}	other text	other text
+messages[0].content[13].searchResult{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[13].searchResult{...:true}	other text	-
+messages[0].content[13].searchResult.source	text	text
+messages[0].content[13].searchResult.title	text	text
+messages[0].content[13].searchResult.content	refused	refused
+messages[0].content[13].searchResult.content[0]	refused	refused
+messages[0].content[13].searchResult.content[0]{"added_later":...}	refused	refused
+messages[0].content[13].searchResult.content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[0].content[13].searchResult.content[0]{...:true}	refused	refused
+messages[0].content[13].searchResult.content[0].text	text	text
+messages[0].content[13].searchResult.citations	other text	other text
+messages[0].content[13].searchResult.citations{"added_later":...}	other text	other text
+messages[0].content[13].searchResult.citations{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[13].searchResult.citations{...:true}	other text	-
+messages[0].content[13].searchResult.citations.enabled	other text	other text
+messages[1]	refused	refused
+messages[1]{"added_later":...}	other text	other text
+messages[1]{"added_later":{"items":[...]}}	other text	other text
+messages[1]{...:true}	other text	-
+messages[1].role	other text	other text
+messages[1].content	refused	refused
+messages[1].content[0]	refused	refused
+messages[1].content[0]{"added_later":...}	refused	refused
+messages[1].content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[0]{...:true}	refused	refused
+messages[1].content[0].reasoningContent	refused	refused
+messages[1].content[0].reasoningContent{"added_later":...}	refused	refused
+messages[1].content[0].reasoningContent{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[0].reasoningContent{...:true}	refused	refused
+messages[1].content[0].reasoningContent.reasoningText	refused	refused
+messages[1].content[0].reasoningContent.reasoningText{"added_later":...}	other text	other text
+messages[1].content[0].reasoningContent.reasoningText{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[0].reasoningContent.reasoningText{...:true}	other text	-
+messages[1].content[0].reasoningContent.reasoningText.text	reasoning	reasoning
+messages[1].content[0].reasoningContent.reasoningText.signature	other text	-
+messages[1].content[1]	refused	refused
+messages[1].content[1]{"added_later":...}	refused	refused
+messages[1].content[1]{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[1]{...:true}	refused	refused
+messages[1].content[1].reasoningContent	refused	refused
+messages[1].content[1].reasoningContent{"added_later":...}	refused	refused
+messages[1].content[1].reasoningContent{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[1].reasoningContent{...:true}	refused	refused
+messages[1].content[1].reasoningContent.redactedContent	by-reference	by-reference
+messages[1].content[2]	refused	refused
+messages[1].content[2]{"added_later":...}	refused	refused
+messages[1].content[2]{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[2]{...:true}	refused	refused
+messages[1].content[2].text	text	text
+messages[1].content[3]	refused	refused
+messages[1].content[3]{"added_later":...}	refused	refused
+messages[1].content[3]{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[3]{...:true}	refused	refused
+messages[1].content[3].toolUse	refused	refused
+messages[1].content[3].toolUse{"added_later":...}	other text	other text
+messages[1].content[3].toolUse{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[3].toolUse{...:true}	other text	-
+messages[1].content[3].toolUse.toolUseId	tool call	tool call
+messages[1].content[3].toolUse.name	tool call	tool call
+messages[1].content[3].toolUse.input	tool call	tool call
+messages[1].content[3].toolUse.input{"added_later":...}	tool call	tool call
+messages[1].content[3].toolUse.input{"added_later":{"items":[...]}}	tool call	tool call
+messages[1].content[3].toolUse.input{...:true}	tool call	tool call
+messages[1].content[3].toolUse.input.city	tool call	tool call
+messages[1].content[3].toolUse.input.days	tool call	tool call
+messages[1].content[4]	refused	refused
+messages[1].content[4]{"added_later":...}	refused	refused
+messages[1].content[4]{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[4]{...:true}	refused	refused
+messages[1].content[4].toolUse	refused	refused
+messages[1].content[4].toolUse{"added_later":...}	other text	other text
+messages[1].content[4].toolUse{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[4].toolUse{...:true}	other text	-
+messages[1].content[4].toolUse.toolUseId	tool call	tool call
+messages[1].content[4].toolUse.name	tool call	tool call
+messages[1].content[4].toolUse.input	tool call	tool call
+messages[1].content[4].toolUse.input{"added_later":...}	tool call	tool call
+messages[1].content[4].toolUse.input{"added_later":{"items":[...]}}	tool call	tool call
+messages[1].content[4].toolUse.input{...:true}	tool call	tool call
+messages[1].content[4].toolUse.type	other text	-
+messages[1].content[5]	refused	refused
+messages[1].content[5]{"added_later":...}	refused	refused
+messages[1].content[5]{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[5]{...:true}	refused	refused
+messages[1].content[5].citationsContent	refused	refused
+messages[1].content[5].citationsContent{"added_later":...}	other text	other text
+messages[1].content[5].citationsContent{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[5].citationsContent{...:true}	other text	-
+messages[1].content[5].citationsContent.content	refused	refused
+messages[1].content[5].citationsContent.content[0]	refused	refused
+messages[1].content[5].citationsContent.content[0]{"added_later":...}	refused	refused
+messages[1].content[5].citationsContent.content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[1].content[5].citationsContent.content[0]{...:true}	refused	refused
+messages[1].content[5].citationsContent.content[0].text	text	text
+messages[1].content[5].citationsContent.citations	other text	other text
+messages[1].content[5].citationsContent.citations[0]	other text	other text
+messages[1].content[5].citationsContent.citations[0]{"added_later":...}	other text	other text
+messages[1].content[5].citationsContent.citations[0]{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[5].citationsContent.citations[0]{...:true}	other text	-
+messages[1].content[5].citationsContent.citations[0].title	other text	other text
+messages[1].content[5].citationsContent.citations[0].source	other text	other text
+messages[1].content[5].citationsContent.citations[0].sourceContent	other text	other text
+messages[1].content[5].citationsContent.citations[0].sourceContent[0]	other text	other text
+messages[1].content[5].citationsContent.citations[0].sourceContent[0]{"added_later":...}	other text	other text
+messages[1].content[5].citationsContent.citations[0].sourceContent[0]{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[5].citationsContent.citations[0].sourceContent[0]{...:true}	other text	-
+messages[1].content[5].citationsContent.citations[0].sourceContent[0].text	other text	other text
+messages[1].content[5].citationsContent.citations[0].location	other text	other text
+messages[1].content[5].citationsContent.citations[0].location{"added_later":...}	other text	other text
+messages[1].content[5].citationsContent.citations[0].location{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[5].citationsContent.citations[0].location{...:true}	other text	-
+messages[1].content[5].citationsContent.citations[0].location.documentChar	other text	other text
+messages[1].content[5].citationsContent.citations[0].location.documentChar{"added_later":...}	other text	other text
+messages[1].content[5].citationsContent.citations[0].location.documentChar{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[5].citationsContent.citations[0].location.documentChar{...:true}	other text	-
+messages[1].content[5].citationsContent.citations[0].location.documentChar.documentIndex	other text	other text
+messages[1].content[5].citationsContent.citations[0].location.documentChar.start	other text	other text
+messages[1].content[5].citationsContent.citations[0].location.documentChar.end	other text	other text
+messages[1].content[5].citationsContent.citations[1]	other text	other text
+messages[1].content[5].citationsContent.citations[1]{"added_later":...}	other text	other text
+messages[1].content[5].citationsContent.citations[1]{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[5].citationsContent.citations[1]{...:true}	other text	-
+messages[1].content[5].citationsContent.citations[1].location	other text	other text
+messages[1].content[5].citationsContent.citations[1].location{"added_later":...}	other text	other text
+messages[1].content[5].citationsContent.citations[1].location{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[5].citationsContent.citations[1].location{...:true}	other text	-
+messages[1].content[5].citationsContent.citations[1].location.web	other text	other text
+messages[1].content[5].citationsContent.citations[1].location.web{"added_later":...}	other text	other text
+messages[1].content[5].citationsContent.citations[1].location.web{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[5].citationsContent.citations[1].location.web{...:true}	other text	-
+messages[1].content[5].citationsContent.citations[1].location.web.url	other text	other text
+messages[1].content[5].citationsContent.citations[1].location.web.domain	other text	other text
+messages[2]	refused	refused
+messages[2]{"added_later":...}	other text	other text
+messages[2]{"added_later":{"items":[...]}}	other text	other text
+messages[2]{...:true}	other text	-
+messages[2].role	other text	other text
+messages[2].content	refused	refused
+messages[2].content[0]	refused	refused
+messages[2].content[0]{"added_later":...}	refused	refused
+messages[2].content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0]{...:true}	refused	refused
+messages[2].content[0].toolResult	refused	refused
+messages[2].content[0].toolResult{"added_later":...}	other text	other text
+messages[2].content[0].toolResult{"added_later":{"items":[...]}}	other text	other text
+messages[2].content[0].toolResult{...:true}	other text	-
+messages[2].content[0].toolResult.toolUseId	tool result	tool result
+messages[2].content[0].toolResult.status	other text	-
+messages[2].content[0].toolResult.content	refused	refused
+messages[2].content[0].toolResult.content[0]	refused	refused
+messages[2].content[0].toolResult.content[0]{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[0]{...:true}	refused	refused
+messages[2].content[0].toolResult.content[0].text	tool result	tool result
+messages[2].content[0].toolResult.content[1]	refused	refused
+messages[2].content[0].toolResult.content[1]{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[1]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[1]{...:true}	refused	refused
+messages[2].content[0].toolResult.content[1].json	tool result	tool result
+messages[2].content[0].toolResult.content[1].json{"added_later":...}	tool result	tool result
+messages[2].content[0].toolResult.content[1].json{"added_later":{"items":[...]}}	tool result	tool result
+messages[2].content[0].toolResult.content[1].json{...:true}	tool result	tool result
+messages[2].content[0].toolResult.content[1].json.temperature	tool result	tool result
+messages[2].content[0].toolResult.content[1].json.sky	tool result	tool result
+messages[2].content[0].toolResult.content[2]	refused	refused
+messages[2].content[0].toolResult.content[2]{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[2]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[2]{...:true}	refused	refused
+messages[2].content[0].toolResult.content[2].image	refused	refused
+messages[2].content[0].toolResult.content[2].image{"added_later":...}	other text	other text
+messages[2].content[0].toolResult.content[2].image{"added_later":{"items":[...]}}	other text	other text
+messages[2].content[0].toolResult.content[2].image{...:true}	other text	-
+messages[2].content[0].toolResult.content[2].image.format	other text	-
+messages[2].content[0].toolResult.content[2].image.source	refused	refused
+messages[2].content[0].toolResult.content[2].image.source{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[2].image.source{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[2].image.source{...:true}	refused	refused
+messages[2].content[0].toolResult.content[2].image.source.bytes	inline-media	inline-media
+messages[2].content[0].toolResult.content[3]	refused	refused
+messages[2].content[0].toolResult.content[3]{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[3]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[3]{...:true}	refused	refused
+messages[2].content[0].toolResult.content[3].document	refused	refused
+messages[2].content[0].toolResult.content[3].document{"added_later":...}	other text	other text
+messages[2].content[0].toolResult.content[3].document{"added_later":{"items":[...]}}	other text	other text
+messages[2].content[0].toolResult.content[3].document{...:true}	other text	-
+messages[2].content[0].toolResult.content[3].document.name	other text	other text
+messages[2].content[0].toolResult.content[3].document.source	refused	refused
+messages[2].content[0].toolResult.content[3].document.source{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[3].document.source{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[3].document.source{...:true}	refused	refused
+messages[2].content[0].toolResult.content[3].document.source.bytes	inline-media	inline-media
+messages[2].content[0].toolResult.content[4]	refused	refused
+messages[2].content[0].toolResult.content[4]{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[4]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[4]{...:true}	refused	refused
+messages[2].content[0].toolResult.content[4].video	refused	refused
+messages[2].content[0].toolResult.content[4].video{"added_later":...}	other text	other text
+messages[2].content[0].toolResult.content[4].video{"added_later":{"items":[...]}}	other text	other text
+messages[2].content[0].toolResult.content[4].video{...:true}	other text	-
+messages[2].content[0].toolResult.content[4].video.format	other text	-
+messages[2].content[0].toolResult.content[4].video.source	refused	refused
+messages[2].content[0].toolResult.content[4].video.source{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[4].video.source{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[4].video.source{...:true}	refused	refused
+messages[2].content[0].toolResult.content[4].video.source.bytes	inline-media	inline-media
+messages[2].content[0].toolResult.content[5]	refused	refused
+messages[2].content[0].toolResult.content[5]{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[5]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[5]{...:true}	refused	refused
+messages[2].content[0].toolResult.content[5].searchResult	refused	refused
+messages[2].content[0].toolResult.content[5].searchResult{"added_later":...}	other text	other text
+messages[2].content[0].toolResult.content[5].searchResult{"added_later":{"items":[...]}}	other text	other text
+messages[2].content[0].toolResult.content[5].searchResult{...:true}	other text	-
+messages[2].content[0].toolResult.content[5].searchResult.source	tool result	tool result
+messages[2].content[0].toolResult.content[5].searchResult.title	tool result	tool result
+messages[2].content[0].toolResult.content[5].searchResult.content	refused	refused
+messages[2].content[0].toolResult.content[5].searchResult.content[0]	refused	refused
+messages[2].content[0].toolResult.content[5].searchResult.content[0]{"added_later":...}	refused	refused
+messages[2].content[0].toolResult.content[5].searchResult.content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[0].toolResult.content[5].searchResult.content[0]{...:true}	refused	refused
+messages[2].content[0].toolResult.content[5].searchResult.content[0].text	tool result	tool result
+messages[2].content[1]	refused	refused
+messages[2].content[1]{"added_later":...}	refused	refused
+messages[2].content[1]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[1]{...:true}	refused	refused
+messages[2].content[1].toolResult	refused	refused
+messages[2].content[1].toolResult{"added_later":...}	other text	other text
+messages[2].content[1].toolResult{"added_later":{"items":[...]}}	other text	other text
+messages[2].content[1].toolResult{...:true}	other text	-
+messages[2].content[1].toolResult.toolUseId	tool result	tool result
+messages[2].content[1].toolResult.type	other text	-
+messages[2].content[1].toolResult.content	refused	refused
+messages[2].content[1].toolResult.content[0]	refused	refused
+messages[2].content[1].toolResult.content[0]{"added_later":...}	refused	refused
+messages[2].content[1].toolResult.content[0]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[1].toolResult.content[0]{...:true}	refused	refused
+messages[2].content[1].toolResult.content[0].json	tool result	tool result
+messages[2].content[2]	refused	refused
+messages[2].content[2]{"added_later":...}	refused	refused
+messages[2].content[2]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[2]{...:true}	refused	refused
+messages[2].content[2].toolAddition	by-reference	by-reference
+messages[2].content[2].toolAddition{"added_later":...}	by-reference	by-reference
+messages[2].content[2].toolAddition{"added_later":{"items":[...]}}	by-reference	by-reference
+messages[2].content[2].toolAddition{...:true}	by-reference	by-reference
+messages[2].content[2].toolAddition.tool	by-reference	by-reference
+messages[2].content[2].toolAddition.tool{"added_later":...}	by-reference	by-reference
+messages[2].content[2].toolAddition.tool{"added_later":{"items":[...]}}	by-reference	by-reference
+messages[2].content[2].toolAddition.tool{...:true}	by-reference	by-reference
+messages[2].content[2].toolAddition.tool.type	by-reference	by-reference
+messages[2].content[2].toolAddition.tool.name	by-reference	by-reference
+messages[2].content[3]	refused	refused
+messages[2].content[3]{"added_later":...}	refused	refused
+messages[2].content[3]{"added_later":{"items":[...]}}	refused	refused
+messages[2].content[3]{...:true}	refused	refused
+messages[2].content[3].toolRemoval	by-reference	by-reference
+messages[2].content[3].toolRemoval{"added_later":...}	by-reference	by-reference
+messages[2].content[3].toolRemoval{"added_later":{"items":[...]}}	by-reference	by-reference
+messages[2].content[3].toolRemoval{...:true}	by-reference	by-reference
+messages[2].content[3].toolRemoval.tool	by-reference	by-reference
+messages[2].content[3].toolRemoval.tool{"added_later":...}	by-reference	by-reference
+messages[2].content[3].toolRemoval.tool{"added_later":{"items":[...]}}	by-reference	by-reference
+messages[2].content[3].toolRemoval.tool{...:true}	by-reference	by-reference
+messages[2].content[3].toolRemoval.tool.type	by-reference	by-reference
+messages[2].content[3].toolRemoval.tool.name	by-reference	by-reference
+outputConfig	other text	other text
+outputConfig{"added_later":...}	other text	other text
+outputConfig{"added_later":{"items":[...]}}	other text	other text
+outputConfig{...:true}	other text	-
+outputConfig.effort	other text	-
+outputConfig.textFormat	other text	other text
+outputConfig.textFormat{"added_later":...}	other text	other text
+outputConfig.textFormat{"added_later":{"items":[...]}}	other text	other text
+outputConfig.textFormat{...:true}	other text	-
+outputConfig.textFormat.type	other text	-
+outputConfig.textFormat.structure	other text	other text
+outputConfig.textFormat.structure{"added_later":...}	other text	other text
+outputConfig.textFormat.structure{"added_later":{"items":[...]}}	other text	other text
+outputConfig.textFormat.structure{...:true}	other text	-
+outputConfig.textFormat.structure.jsonSchema	schema	schema
+outputConfig.textFormat.structure.jsonSchema{"added_later":...}	schema	schema
+outputConfig.textFormat.structure.jsonSchema{"added_later":{"items":[...]}}	schema	schema
+outputConfig.textFormat.structure.jsonSchema{...:true}	schema	schema
+outputConfig.textFormat.structure.jsonSchema.schema	schema	schema
+outputConfig.textFormat.structure.jsonSchema.name	schema	schema
+outputConfig.textFormat.structure.jsonSchema.description	schema	schema
+performanceConfig	other text	other text
+performanceConfig{"added_later":...}	other text	other text
+performanceConfig{"added_later":{"items":[...]}}	other text	other text
+performanceConfig{...:true}	other text	-
+performanceConfig.latency	other text	-
+projectIdentifier	other text	other text
+promptVariables	refused	refused
+promptVariables{"added_later":...}	text	text
+promptVariables{"added_later":{"items":[...]}}	text	text
+promptVariables{...:true}	other text	-
+promptVariables.*	text	text
+promptVariables.*{"added_later":...}	text	text
+promptVariables.*{"added_later":{"items":[...]}}	text	text
+promptVariables.*{...:true}	text	text
+promptVariables.*.text	text	text
+requestMetadata	other text	other text
+requestMetadata{"added_later":...}	other text	other text
+requestMetadata{"added_later":{"items":[...]}}	other text	other text
+requestMetadata{...:true}	other text	other text
+requestMetadata.ticket	other text	other text
+serviceTier	other text	other text
+serviceTier{"added_later":...}	other text	other text
+serviceTier{"added_later":{"items":[...]}}	other text	other text
+serviceTier{...:true}	other text	-
+serviceTier.type	other text	-
+system	refused	refused
+system[0]	refused	refused
+system[0]{"added_later":...}	refused	refused
+system[0]{"added_later":{"items":[...]}}	refused	refused
+system[0]{...:true}	refused	refused
+system[0].text	text	text
+system[1]	refused	refused
+system[1]{"added_later":...}	refused	refused
+system[1]{"added_later":{"items":[...]}}	refused	refused
+system[1]{...:true}	refused	refused
+system[1].cachePoint	other text	other text
+system[1].cachePoint{"added_later":...}	other text	other text
+system[1].cachePoint{"added_later":{"items":[...]}}	other text	other text
+system[1].cachePoint{...:true}	other text	-
+system[1].cachePoint.type	other text	-
+system[2]	refused	refused
+system[2]{"added_later":...}	refused	refused
+system[2]{"added_later":{"items":[...]}}	refused	refused
+system[2]{...:true}	refused	refused
+system[2].guardContent	refused	refused
+system[2].guardContent{"added_later":...}	refused	refused
+system[2].guardContent{"added_later":{"items":[...]}}	refused	refused
+system[2].guardContent{...:true}	refused	refused
+system[2].guardContent.text	refused	refused
+system[2].guardContent.text{"added_later":...}	other text	other text
+system[2].guardContent.text{"added_later":{"items":[...]}}	other text	other text
+system[2].guardContent.text{...:true}	other text	-
+system[2].guardContent.text.text	text	text
+toolConfig	refused	refused
+toolConfig{"added_later":...}	other text	other text
+toolConfig{"added_later":{"items":[...]}}	other text	other text
+toolConfig{...:true}	other text	-
+toolConfig.toolChoice	other text	other text
+toolConfig.toolChoice{"added_later":...}	other text	other text
+toolConfig.toolChoice{"added_later":{"items":[...]}}	other text	other text
+toolConfig.toolChoice{...:true}	other text	-
+toolConfig.toolChoice.tool	other text	other text
+toolConfig.toolChoice.tool{"added_later":...}	other text	other text
+toolConfig.toolChoice.tool{"added_later":{"items":[...]}}	other text	other text
+toolConfig.toolChoice.tool{...:true}	other text	-
+toolConfig.toolChoice.tool.name	other text	other text
+toolConfig.tools	refused	refused
+toolConfig.tools[0]	refused	refused
+toolConfig.tools[0]{"added_later":...}	refused	refused
+toolConfig.tools[0]{"added_later":{"items":[...]}}	refused	refused
+toolConfig.tools[0]{...:true}	refused	refused
+toolConfig.tools[0].toolSpec	tool definition	tool definition
+toolConfig.tools[0].toolSpec{"added_later":...}	tool definition	tool definition
+toolConfig.tools[0].toolSpec{"added_later":{"items":[...]}}	tool definition	tool definition
+toolConfig.tools[0].toolSpec{...:true}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.name	tool definition	tool definition
+toolConfig.tools[0].toolSpec.description	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema{"added_later":...}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema{"added_later":{"items":[...]}}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema{...:true}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json{"added_later":...}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json{"added_later":{"items":[...]}}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json{...:true}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.type	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties{"added_later":...}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties{"added_later":{"items":[...]}}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties{...:true}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties.city	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties.city{"added_later":...}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties.city{"added_later":{"items":[...]}}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties.city{...:true}	tool definition	tool definition
+toolConfig.tools[0].toolSpec.inputSchema.json.properties.city.type	tool definition	tool definition
+toolConfig.tools[0].toolSpec.strict	tool definition	tool definition
+toolConfig.tools[1]	refused	refused
+toolConfig.tools[1]{"added_later":...}	refused	refused
+toolConfig.tools[1]{"added_later":{"items":[...]}}	refused	refused
+toolConfig.tools[1]{...:true}	refused	refused
+toolConfig.tools[1].cachePoint	other text	other text
+toolConfig.tools[1].cachePoint{"added_later":...}	other text	other text
+toolConfig.tools[1].cachePoint{"added_later":{"items":[...]}}	other text	other text
+toolConfig.tools[1].cachePoint{...:true}	other text	-
+toolConfig.tools[1].cachePoint.type	other text	-
+toolConfig.tools[1].cachePoint.ttl	other text	-
+toolConfig.tools[2]	refused	refused
+toolConfig.tools[2]{"added_later":...}	refused	refused
+toolConfig.tools[2]{"added_later":{"items":[...]}}	refused	refused
+toolConfig.tools[2]{...:true}	refused	refused
+toolConfig.tools[2].systemTool	server-tools	server-tools
+toolConfig.tools[2].systemTool{"added_later":...}	server-tools	server-tools
+toolConfig.tools[2].systemTool{"added_later":{"items":[...]}}	server-tools	server-tools
+toolConfig.tools[2].systemTool{...:true}	server-tools	server-tools
+toolConfig.tools[2].systemTool.name	server-tools	server-tools

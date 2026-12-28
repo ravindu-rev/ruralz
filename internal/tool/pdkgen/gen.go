@@ -162,3 +162,48 @@ func writeRust(g *protogen.GeneratedFile, enums []enum) {
 		g.P("}")
 	}
 }
+
+// writeTypeScript writes the TypeScript PDK's constants: per enum an object
+// of its values and the type of one, which erase to plain JavaScript, as a
+// TypeScript enum does not.
+func writeTypeScript(g *protogen.GeneratedFile, enums []enum) {
+	g.P("// ", header)
+	g.P()
+	writeTSDoc(g, "", []string{
+		"The constants of Plugin ABI v1, `ruralz.plugin.v1`: the Host Function",
+		"results and the numbered arguments, generated from the proto package of",
+		"the same name so that a guest carries no protobuf runtime. No message of",
+		"that package crosses the ABI.",
+		"",
+		"@module",
+	})
+	for _, e := range enums {
+		g.P()
+		writeTSDoc(g, "", e.comment)
+		g.P("export const ", e.name, " = {")
+		for _, v := range e.values {
+			writeTSDoc(g, "  ", v.comment)
+			g.P("  ", camel(v.suffix, nil), ": ", fmt.Sprint(v.number), ",")
+		}
+		g.P("} as const;")
+		g.P()
+		writeTSDoc(g, "", []string{"One value of {@link " + e.name + "}."})
+		g.P("export type ", e.name, " = (typeof ", e.name, ")[keyof typeof ", e.name, "];")
+	}
+}
+
+// writeTSDoc writes lines as a documentation comment, on one line when there
+// is one.
+func writeTSDoc(g *protogen.GeneratedFile, indent string, lines []string) {
+	switch len(lines) {
+	case 0:
+	case 1:
+		g.P(indent, "/** ", lines[0], " */")
+	default:
+		g.P(indent, "/**")
+		for _, l := range lines {
+			g.P(strings.TrimRight(indent+" * "+l, " "))
+		}
+		g.P(indent, " */")
+	}
+}

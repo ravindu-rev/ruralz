@@ -33,7 +33,7 @@ func (t *table) writeRootHelp(w io.Writer) error {
 	fmt.Fprintf(&b, "Usage: %s <noun> <verb> [ARGS] [FLAGS]\n\nCommands:\n", t.program)
 	var rows []*Spec
 	for _, s := range t.tops {
-		if s.Planned == "" {
+		if s.Planned.IsZero() {
 			rows = append(rows, s)
 		}
 	}
@@ -159,7 +159,11 @@ func flagDetail(f FlagSpec) string {
 	var parts []string
 	switch {
 	case len(f.Values) > 0:
-		parts = append(parts, joinOr(f.Values)+", default "+f.Default)
+		values := joinOr(f.Values)
+		if f.Default != "" {
+			values += ", default " + f.Default
+		}
+		parts = append(parts, values)
 		for _, m := range f.Modes {
 			when := make([]string, 0, len(m.When))
 			for _, n := range m.When {

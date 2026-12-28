@@ -365,3 +365,37 @@ func TestHeapOfOthers(t *testing.T) {
 		t.Errorf("the heap was %d bytes above what was reserved, those of another goroutine", h.Over)
 	}
 }
+
+// TestMeasure checks that a test finds what a budget passes over, since little is
+// reserved for it or nothing: a Heap measures wherever it is asked to, and so does a
+// Gauge, which counts from where it began to watch.
+func TestMeasure(t *testing.T) {
+	// More than a slice may take on the stack.
+	const more = 128 << 10
+	const size = 64 * more
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	l, g := &Ledger{}, &Gauge[int]{}
+	g.Add(0, more)
+	l.Heap = Watch()
+	if err := l.Reserve(size); err != nil {
+		t.Fatal(err)
+	}
+	taken := make([]byte, size)
+	_ = l.Reserve(more)
+	beside := make([]byte, 2*more)
+	if _ = l.Reserve(more); l.Heap.Over != 0 {
+		t.Errorf("the heap was %d bytes above what was reserved, where no budget looks", l.Heap.Over)
+	}
+	if l.Heap.Measure(l.Reserved - more); l.Heap.Over != more {
+		t.Errorf("the heap is %d bytes above what is reserved, want %d", l.Heap.Over, more)
+	}
+	runtime.KeepAlive(taken)
+	runtime.KeepAlive(beside)
+	g.Watch()
+	g.Add(0, more)
+	beside = make([]byte, 2*more)
+	if g.Measure(); g.Heap.Over != more {
+		t.Errorf("the heap is %d bytes above what a Gauge has seen since, want %d", g.Heap.Over, more)
+	}
+	runtime.KeepAlive(beside)
+}

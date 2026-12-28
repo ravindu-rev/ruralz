@@ -1,0 +1,35 @@
+frame 0 
+0.0 assistant reasoning reasoningContent at output.message.content[0].reasoningContent.reasoningText.text
+	text "Which lamp?"
+0.1 assistant reference (by-reference) redactedContent at output.message.content[1].reasoningContent.redactedContent
+0.2 assistant text text at output.message.content[2].text
+	text "The amber\tlamp"
+0.3 assistant text text at output.message.content[3].citationsContent.content[0].text
+	text "It is warm"
+0.4 assistant tool call toolUse at output.message.content[4].toolUse.input, id "tooluse_3", name "find_port"
+	text "find_port"
+	name "city"
+	text "amber"
+	name "deep"
+	number "4111"
+0.5 assistant media (inline-media) image at output.message.content[5].image.source.bytes
+-1.0  other text stop_sequence at additionalModelResponseFields.stop_sequence
+	text "amber end"
+-1.1  other text title at output.message.content[3].citationsContent.citations[0].title
+	text "Lamp guide"
+-1.2  other text source at output.message.content[3].citationsContent.citations[0].source
+	text "guide of lamps"
+-1.3  other text text at output.message.content[3].citationsContent.citations[0].sourceContent[0].text
+	text "amber lamps are warm"
+-1.4  other text url at output.message.content[3].citationsContent.citations[0].location.web.url
+	text "https://example.com/lamps"
+-1.5  other text domain at output.message.content[3].citationsContent.citations[0].location.web.domain
+	text "example.com"
+	output "Which lamp?", end true
+	output "The amber\tlamp", end true
+	output "It is warm", end true
+	output "find_port", end true
+	output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+content true, ended true, complete true, refused false
+stop tool "tool_use"
+usage final: {Input:125 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:60 Reasoning:0 WebSearches:0 WebFetches:0}

@@ -18,17 +18,17 @@ import (
 // mirrored is the tail of a Route that sets a field of schema level 1.
 const mirrored = "  mirrors:\n    - {upstream: orders, percent: 100}\n"
 
-// TestLevels renders a Bundle at a pinned schema level: one without newer
-// fields has the same digest at every level, and a newer field is
+// TestLevels renders a Bundle at a pinned schema level of ruralz/v1alpha1: one
+// without newer fields has the same digest at every level, and a newer field is
 // RZ-CFG-024 below its level and raises the level the Revision needs.
 func TestLevels(t *testing.T) {
-	p := newPipeline(t, Options{})
+	p := bothVersions(t)
 	own := p.Levels()
 	if own[v1alpha1.APIVersion] != p.HubIndex().Level() || own[v1alpha1.APIVersion] < 1 || len(own) != len(p.Converters().Served()) {
 		t.Fatalf("Levels = %v", own)
 	}
 	at := func(l int) map[string]int { return map[string]int{v1alpha1.APIVersion: l} }
-	plain := bundle(map[string]string{"ruralz.yaml": docs(gatewayDoc, upstreamDoc("orders"), routeDoc("a", "orders", ""))})
+	plain := bundle(map[string]string{"ruralz.yaml": alpha(docs(gatewayDoc, upstreamDoc("orders"), routeDoc("a", "orders", "")))})
 	want := run(t, p, plain, Request{})
 	wantClean(t, "no level", want.Diagnostics)
 	for _, l := range []int{0, 1, 99} {
@@ -38,7 +38,7 @@ func TestLevels(t *testing.T) {
 			t.Errorf("level %d renders another Revision, or one that needs level %d", l, got.Validated.Level)
 		}
 	}
-	newer := bundle(map[string]string{"ruralz.yaml": docs(gatewayDoc, upstreamDoc("orders"), routeDoc("a", "orders", mirrored), routeDoc("b", "orders", "  mirrors: []\n"))})
+	newer := bundle(map[string]string{"ruralz.yaml": alpha(docs(gatewayDoc, upstreamDoc("orders"), routeDoc("a", "orders", mirrored), routeDoc("b", "orders", "  mirrors: []\n")))})
 	got := run(t, p, newer, Request{Levels: at(0)})
 	wantTexts(t, "level 0", got.Diagnostics,
 		"ruralz.yaml:29:3 error RZ-CFG-024 Route/a spec.mirrors: field is at schema level 1, and this Bundle is rendered at level 0",

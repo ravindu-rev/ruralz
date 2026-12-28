@@ -17,17 +17,20 @@ import (
 )
 
 // seeded writes every kind of state onto c: an epoch, a Revision with
-// source and diff, a plan, users, sessions and tokens, an assignment, a
-// promotion, audit entries and a sealed segment.
+// source, pinned file and diff, a plan, users, sessions and tokens, an
+// assignment, a promotion, audit entries and a sealed segment.
 func seeded(t *testing.T, c *cluster) (rev controlstore.Object, old controlstore.Assignment, objs []controlstore.Object) {
 	t.Helper()
 	c.propose(controlstore.Proposal{Ops: []controlstore.Op{controlstore.AcceptAnchorSet{AnchorSet: controlstore.AnchorSet{Version: 11, Epoch: 11, Signed: []byte("root")}}}})
 	rev = controlstore.Object{Kind: controlstore.KindRevision, Format: "ruralz.canonical.v1", Data: []byte(`{"kind":"Route"}`)}
 	src := controlstore.Object{Kind: controlstore.KindSource, Format: "source.v1", Data: []byte("bundle tree")}
 	diff := controlstore.Object{Kind: controlstore.KindDiff, Format: "ruralz.diff.v1", Data: []byte(`{"ops":[]}`)}
+	pinned := controlstore.Object{Kind: controlstore.KindPinned, Format: "ruralz.pinned.v1", Data: []byte("\x0a\xffdescriptors")}
 	plan := controlstore.Object{Kind: controlstore.KindPlan, Format: "plan.v1", Data: []byte("nodes")}
-	c.propose(controlstore.Proposal{Content: []controlstore.Object{rev, src, diff}, Ops: []controlstore.Op{
-		controlstore.RecordRevision{Revision: controlstore.RevisionRecord{Environment: "prod", Digest: rev.Digest(), Source: src.Digest(), Diff: diff.Digest()}},
+	c.propose(controlstore.Proposal{Content: []controlstore.Object{rev, src, diff, pinned}, Ops: []controlstore.Op{
+		controlstore.RecordRevision{Revision: controlstore.RevisionRecord{
+			Environment: "prod", Digest: rev.Digest(), Source: src.Digest(), Diff: diff.Digest(), Pinned: []controlstore.Digest{pinned.Digest()},
+		}},
 	}})
 	c.propose(controlstore.Proposal{Content: []controlstore.Object{plan}, Ops: []controlstore.Op{
 		controlstore.Put{Bucket: "rollouts", Key: "01JR", Value: []byte("pending"), Refs: []controlstore.Digest{plan.Digest()}},
@@ -43,7 +46,7 @@ func seeded(t *testing.T, c *cluster) (rev controlstore.Object, old controlstore
 	if err := l.store.SealAudit(boundedCtx(t), seg, 1, 1); err != nil {
 		t.Fatal(err)
 	}
-	return rev, old, []controlstore.Object{rev, src, diff, plan, seg}
+	return rev, old, []controlstore.Object{rev, src, diff, pinned, plan, seg}
 }
 
 // TestBackupThenRestore: a backup at one index holds the state and every

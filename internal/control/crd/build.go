@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/control/builder"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -36,6 +37,9 @@ func NewRevisions(store Store, b *builder.Builder) *Revisions {
 func (r *Revisions) Stands(env fleet.Environment, last fleet.Build, source fleet.Source) (bool, error) {
 	return r.b.Stands(env, last, source)
 }
+
+// Converters implements Builder.
+func (r *Revisions) Converters() (*convert.Registry, error) { return r.b.Converters() }
 
 // Build implements Builder.
 func (r *Revisions) Build(ctx context.Context, c Change) error {

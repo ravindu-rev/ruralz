@@ -435,7 +435,9 @@ func (o *OCI) enter(ctx context.Context, trig Trigger, start time.Time, pulled *
 			ld.Result, ld.Err = nil, &PanicError{Value: v, Stack: debug.Stack()}
 		}
 	}()
-	res, err := o.cfg.Pipeline.FromCanonical(lctx, pipeline.CanonicalRequest{Content: pulled.Content, Digest: pulled.Revision, Name: o.name})
+	res, err := o.cfg.Pipeline.FromCanonical(lctx, pipeline.CanonicalRequest{
+		Content: pulled.Content, Digest: pulled.Revision, Name: o.name, Pinned: pulled.Pinned(),
+	})
 	switch {
 	case err == nil && res == nil:
 		ld.Err = errors.New("source: the pipeline returned neither a result nor an error")

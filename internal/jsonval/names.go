@@ -17,7 +17,7 @@ const NameBytes = 8
 // when it ends, in the order of their hashes.
 const linearNames = 16
 
-// Scratch bounds: a reused Scanner, Decoder or Encoder keeps at most
+// Scratch bounds: a reused Scanner, Index, Decoder or Encoder keeps at most
 // about maxScratch bytes in each scratch structure and drops larger ones, so
 // reuse never pins memory sized by a large body.
 const (

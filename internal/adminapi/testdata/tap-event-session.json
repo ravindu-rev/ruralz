@@ -1,0 +1,1 @@
+{"time":"2026-09-26T12:00:02Z","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","listener":"public","protocol":"sse","route":"prices","method":"GET","host":"api.example","path":"/prices","status":200,"durationMs":61000,"requestBytes":0,"responseBytes":4096,"messagesIn":0,"messagesOut":128,"upstream":"quotes","endpoint":"10.0.0.9:8080"}

@@ -18,12 +18,14 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
@@ -52,11 +54,24 @@ func newOCIRegistry(t *testing.T) *ociRegistry {
 // canonicalOf renders the Bundle at path to its canonical content.
 func canonicalOf(t *testing.T, path string) []byte {
 	t.Helper()
+	return validatedOf(t, path).Revision.Content
+}
+
+// validatedOf renders the Bundle at path, with the files beside it that it
+// pins.
+func validatedOf(t *testing.T, path string) *hub.Validated {
+	t.Helper()
+	return validatedAs(t, path, nil)
+}
+
+// validatedAs is validatedOf in a build that serves serving, nil for this one.
+func validatedAs(t *testing.T, path string, serving *milestone.Serving) *hub.Validated {
+	t.Helper()
 	celc, err := cel.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pipe, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: epoch})
+	pipe, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: epoch, Serving: serving})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,12 +79,13 @@ func canonicalOf(t *testing.T, path string) []byte {
 	if err != nil || res.HasErrors() || res.Validated == nil {
 		t.Fatalf("render %s: %v %+v", path, err, res.Diagnostics)
 	}
-	return res.Validated.Revision.Content
+	return res.Validated
 }
 
-// push pushes content as an OCI Revision tagged tag, signed for env at
-// seq unless seq is 0, and returns its manifest.
-func (r *ociRegistry) push(tag string, content []byte, env string, seq uint64) signing.Descriptor {
+// push pushes content as the OCI Revision that the tag prod names, with the
+// layers of the files it pins, signed for env at seq unless seq is 0, and
+// returns its manifest.
+func (r *ociRegistry) push(content []byte, env string, seq uint64, files ...hub.PinnedFile) signing.Descriptor {
 	r.t.Helper()
 	ctx := r.t.Context()
 	cfg, err := r.repo.PushBlob(ctx, signing.MediaTypeEmpty, []byte("{}"))
@@ -80,16 +96,26 @@ func (r *ociRegistry) push(tag string, content []byte, env string, seq uint64) s
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	layers := []any{map[string]any{"mediaType": signing.MediaTypeCanonical, "digest": layer.Digest.String(), "size": layer.Size}}
+	for _, f := range files {
+		d, err := r.repo.PushBlob(ctx, signing.MediaTypePinned, f.Data)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		layers = append(layers, map[string]any{
+			"mediaType": signing.MediaTypePinned, "digest": d.Digest.String(), "size": d.Size, "annotations": map[string]string{signing.AnnotationTitle: f.Path},
+		})
+	}
 	m, err := json.Marshal(map[string]any{
 		"schemaVersion": 2, "mediaType": signing.MediaTypeImageManifest, "artifactType": signing.ArtifactTypeRevision,
 		"config":      map[string]any{"mediaType": signing.MediaTypeEmpty, "digest": cfg.Digest.String(), "size": cfg.Size},
-		"layers":      []any{map[string]any{"mediaType": signing.MediaTypeCanonical, "digest": layer.Digest.String(), "size": layer.Size}},
+		"layers":      layers,
 		"annotations": map[string]string{"org.opencontainers.image.created": epoch().Format(time.RFC3339)},
 	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	md, err := r.repo.PushManifest(ctx, signing.MediaTypeImageManifest, m, tag)
+	md, err := r.repo.PushManifest(ctx, signing.MediaTypeImageManifest, m, "prod")
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -132,7 +158,7 @@ func TestRunPullsOCIRevisions(t *testing.T) {
 	up := upstreamServer(t)
 	f := newFixture(t, up.Listener.Addr().String())
 	reg := newOCIRegistry(t)
-	first := reg.push("prod", canonicalOf(t, f.bundle), "prod", 1)
+	first := reg.push(canonicalOf(t, f.bundle), "prod", 1)
 
 	dir := t.TempDir()
 	key := filepath.Join(dir, "release.pem")
@@ -171,7 +197,7 @@ func TestRunPullsOCIRevisions(t *testing.T) {
 
 	// The tag moves to a newer signed Revision routing /v2 only.
 	f.write(t, "/v2")
-	second := reg.push("prod", canonicalOf(t, f.bundle), "prod", 2)
+	second := reg.push(canonicalOf(t, f.bundle), "prod", 2)
 	n.eventually("the second Revision active", func() bool {
 		code, _, _ := get(t.Context(), webURL+"/v2/c", false)
 		miss, _, _ := get(t.Context(), webURL+"/c", false)
@@ -184,7 +210,7 @@ func TestRunPullsOCIRevisions(t *testing.T) {
 
 	// An unsigned Revision is refused: the second keeps serving.
 	f.write(t, "/v3")
-	reg.push("prod", canonicalOf(t, f.bundle), "", 0)
+	reg.push(canonicalOf(t, f.bundle), "", 0)
 	n.eventually("the refusal logged", func() bool { return strings.Contains(n.logs.String(), "RZ-CFG-033") })
 	if code, _, _ := get(t.Context(), webURL+"/v2/c", false); code != http.StatusOK {
 		t.Fatalf("GET /v2/c = %d after the refusal", code)

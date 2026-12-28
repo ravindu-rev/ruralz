@@ -10,7 +10,7 @@ import (
 )
 
 // None stands for no Rollout in a Transition: before it is recorded, and
-// after a rejected revert was discarded.
+// after a pending one was discarded.
 const None fleet.RolloutState = ""
 
 // Transition is one arrow between Rollout states.

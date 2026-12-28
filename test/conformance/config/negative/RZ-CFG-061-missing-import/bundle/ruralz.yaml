@@ -1,0 +1,23 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+# The set was built without the files that its own file imports.
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "orders.shop.svc:9090"
+  grpc:
+    descriptors:
+      file: raw/orders.binpb
+      digest: "sha256:c79e021419dd3d4d1e20ed7655914e4677b8bdca15a8ebb9d0e0d9a286980907"

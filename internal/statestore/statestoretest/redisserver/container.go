@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
-	tclog "github.com/testcontainers/testcontainers-go/log"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 	tcvalkey "github.com/testcontainers/testcontainers-go/modules/valkey"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -70,6 +70,41 @@ func containerUserArgs(u User) []string {
 	return []string{"--user", u.Name, "reset", "on", ">" + u.Password, "~*", "&*", "+@all"}
 }
 
+// TestLog passes what testcontainers logs to the test that starts a
+// deployment, until that test ends. The library gives the logger of a
+// process's first container to its reaper too, the container that removes what
+// a killed process leaves behind. The reaper outlives the test and exits when
+// no deployment has run for 10 s, and the next one to start logs that it is
+// replaced: a panic when every test of the first one's run has ended, as
+// between the runs of go test -count.
+type TestLog struct {
+	mu sync.Mutex
+	// tb is nil once the test has ended.
+	tb testing.TB
+}
+
+// NewTestLog returns the log of tb. It ends after the cleanups that tb
+// registers from here on, which stop the containers.
+func NewTestLog(tb testing.TB) *TestLog {
+	l := &TestLog{tb: tb}
+	tb.Cleanup(func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.tb = nil
+	})
+	return l
+}
+
+// Printf implements the Logger of testcontainers.
+func (l *TestLog) Printf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.tb != nil {
+		l.tb.Helper()
+		l.tb.Logf(format, args...)
+	}
+}
+
 // startContainer starts a container-flavor deployment.
 func startContainer(tb testing.TB, k Kind) (*Deployment, error) {
 	ctx, cancel := context.WithTimeout(tb.Context(), containerTimeout)
@@ -79,7 +114,7 @@ func startContainer(tb testing.TB, k Kind) (*Deployment, error) {
 		u := containerUser()
 		d.acc.user, d.acc.dial.user, d.acc.dial.password = &u, u.Name, u.Password
 	}
-	logger := testcontainers.WithLogger(tclog.TestLogger(tb))
+	logger := testcontainers.WithLogger(NewTestLog(tb))
 	switch k.Topology() {
 	case statestore.TopologyCluster:
 		if err := startContainerCluster(ctx, tb, d, logger); err != nil {
@@ -109,6 +144,8 @@ func startContainer(tb testing.TB, k Kind) (*Deployment, error) {
 		}
 		err = e
 	default:
+		// modules/valkey starts valkey-server itself, past the entry point
+		// that loads the modules of ImageValkeySearch.
 		c, e := testcontainers.Run(ctx, k.Image(), logger, testcontainers.WithExposedPorts(respPort),
 			testcontainers.WithWaitStrategy(wait.ForListeningPort(respPort)))
 		if c != nil {

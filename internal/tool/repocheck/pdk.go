@@ -21,9 +21,9 @@ const (
 )
 
 // pdkManifests are the manifests that make a directory of sdk/ a package
-// published on its own: a Go module or a crate.
+// published on its own: a Go module, a crate or an npm package.
 func pdkManifests() []string {
-	return []string{"Cargo.toml", "go.mod"}
+	return []string{"Cargo.toml", "go.mod", "package.json"}
 }
 
 // pdkDirs returns the directories directly under sdk/ that hold such a
@@ -41,11 +41,11 @@ func pdkDirs(r *repo) []string {
 }
 
 // checkPDKs verifies that every PDK directory carries the legal files of
-// its published package: a Go module is fetched as the tagged directory and
-// a crate holds the files its manifest includes, neither with anything from
-// the repository root. LICENSE is the repository's, NOTICE starts with the
-// repository's, and depgate -check holds NOTICE and THIRD_PARTY_LICENSES to
-// the dependencies.
+// its published package: a Go module is fetched as the tagged directory, and
+// a crate and an npm package hold the files their manifest includes, none of
+// them with anything from the repository root. LICENSE is the repository's,
+// NOTICE starts with the repository's, and depgate -check holds NOTICE and
+// THIRD_PARTY_LICENSES to what the package ships.
 func checkPDKs(r *repo) ([]finding, error) {
 	dirs := pdkDirs(r)
 	if len(dirs) == 0 {

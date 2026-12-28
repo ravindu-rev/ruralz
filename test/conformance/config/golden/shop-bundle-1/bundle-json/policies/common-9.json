@@ -1,0 +1,18 @@
+{
+  "apiVersion": "ruralz/v1alpha1",
+  "kind": "Policy",
+  "metadata": {
+    "name": "semantic-cache-support"
+  },
+  "spec": {
+    "type": "ai.semantic-cache",
+    "config": {
+      "key": "consumer.name",
+      "embedding": {
+        "provider": "openai-prod",
+        "model": "text-embedding-3-small",
+        "dimensions": 1536
+      }
+    }
+  }
+}

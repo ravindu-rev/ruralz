@@ -12,10 +12,15 @@
 test/fixtures/**/raw/** -text
 
 # The golden corpus of the configuration conformance suite: every file LF
-# on every checkout, except those under a raw/ directory, which hold CRLF
-# or a byte order mark and are stored byte for byte (Golden tests).
+# on every checkout, except those under a raw/ directory, which hold CRLF,
+# a byte order mark or what a Bundle pins by digest, and are stored byte for
+# byte (Golden tests).
 test/conformance/config/** text eol=lf
 test/conformance/config/**/raw/** -text
+
+# Descriptor sets, which a Bundle pins by digest, are stored byte for byte, those
+# of the golden corpus too, whose rule above makes a file text.
+*.binpb binary
 
 # Upstream conformance suites and the OpenAPI corpus vendored by
 # scripts/update-test-suites.sh are stored byte for byte, as their pinned
@@ -30,3 +35,5 @@ deploy/grafana/rules/*.yaml linguist-generated=true
 deploy/grafana/dashboards/*.json linguist-generated=true
 console/src/api/schema.gen.ts linguist-generated=true
 console/pnpm-lock.yaml linguist-generated=true
+sdk/typescript/src/abi/index.ts linguist-generated=true
+sdk/typescript/pnpm-lock.yaml linguist-generated=true

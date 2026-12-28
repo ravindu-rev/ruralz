@@ -1,0 +1,13 @@
+frame 0 , commits
+0.0 assistant text text at candidates[0].content.parts[0].text
+	text "The amber ]},{ \"lamp\""
+	output "The amber ]},{ \"lamp\"", end false
+frame 1 , commits
+0.0 assistant text text at candidates[0].content.parts[0].text
+	text " is on"
+	output " is on", end false
+frame 2 
+frame 3 
+content true, ended false, complete true, refused false
+stop length "MAX_TOKENS"
+usage final: {Input:8 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:6 Reasoning:0 WebSearches:0 WebFetches:0}

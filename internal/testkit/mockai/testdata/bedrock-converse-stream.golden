@@ -1,0 +1,15 @@
+200 application/vnd.amazon.eventstream
+:event-type=messageStart :content-type=application/json :message-type=event {"role":"assistant"}
+:event-type=contentBlockDelta :content-type=application/json :message-type=event {"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"Hm"}}}
+:event-type=contentBlockDelta :content-type=application/json :message-type=event {"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"m."}}}
+:event-type=contentBlockDelta :content-type=application/json :message-type=event {"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"bW9jay1zaWduYXR1cmU="}}}
+:event-type=contentBlockStop :content-type=application/json :message-type=event {"contentBlockIndex":0}
+:event-type=contentBlockDelta :content-type=application/json :message-type=event {"contentBlockIndex":1,"delta":{"text":"Hel"}}
+:event-type=contentBlockDelta :content-type=application/json :message-type=event {"contentBlockIndex":1,"delta":{"text":"lo <b>&"}}
+:event-type=contentBlockStop :content-type=application/json :message-type=event {"contentBlockIndex":1}
+:event-type=contentBlockStart :content-type=application/json :message-type=event {"contentBlockIndex":2,"start":{"toolUse":{"toolUseId":"tooluse_000000000000000000000002","name":"get_weather"}}}
+:event-type=contentBlockDelta :content-type=application/json :message-type=event {"contentBlockIndex":2,"delta":{"toolUse":{"input":"{\"city\":"}}}
+:event-type=contentBlockDelta :content-type=application/json :message-type=event {"contentBlockIndex":2,"delta":{"toolUse":{"input":"\"Paris\"}"}}}
+:event-type=contentBlockStop :content-type=application/json :message-type=event {"contentBlockIndex":2}
+:event-type=messageStop :content-type=application/json :message-type=event {"stopReason":"tool_use"}
+:event-type=metadata :content-type=application/json :message-type=event {"usage":{"inputTokens":1000,"outputTokens":50,"totalTokens":12050,"cacheReadInputTokens":4000,"cacheWriteInputTokens":7000,"cacheDetails":[{"ttl":"1h","inputTokens":2000},{"ttl":"5m","inputTokens":5000}]},"metrics":{"latencyMs":42}}

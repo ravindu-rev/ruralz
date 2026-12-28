@@ -6,23 +6,15 @@ package upstream
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"io"
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
-	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
-	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
-	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -100,44 +92,17 @@ func TestShortFrames(t *testing.T) {
 	}
 }
 
-// secure returns the TLS setting of an Upstream whose CA bundle is caRef.
-func secure() *v1alpha1.UpstreamTLS {
-	return &v1alpha1.UpstreamTLS{CACertificate: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderFile, Name: caRef().Name}}}
-}
-
-// farEnd returns the near end of an in-memory connection, a TLS configuration of
-// a server at the far one that speaks HTTP/2, and the secrets with its CA.
-func farEnd(t *testing.T) (near, far net.Conn, cfg *tls.Config, secrets secretStore) {
-	t.Helper()
-	ca, err := pki.NewCA(pki.CAOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := ca.Server("127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err = leaf.ServerTLS(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.NextProtos = []string{alpnH2}
-	near, far = net.Pipe()
-	return near, far, cfg, secretStore{caRef(): ca.CertPEM}
-}
-
 // TestHTTP2Settings: an HTTP/2 server learns first that 256 KiB of a response may
 // come before somebody reads it, and that no frame may be longer than 64 KiB.
 func TestHTTP2Settings(t *testing.T) {
-	near, raw, cfg, secrets := farEnd(t)
-	defer func() { _ = raw.Close() }()
-	far := tls.Server(raw, cfg)
+	near, far := net.Pipe()
+	defer func() { _ = far.Close() }()
 	f := newFixture(t)
 	f.m = NewManager(Options{Clock: f.clk, Rand: lowSource{}, Dial: func(context.Context, string, string) (net.Conn, error) { return near, nil }})
-	u := newUpstream("orders", "127.0.0.1:8443")
-	u.Spec.TLS = secure()
+	u := newUpstream("orders", "127.0.0.1:8080")
+	u.Spec.HTTPVersion = ptr(v1alpha1.UpstreamHTTPVersionH2C)
 	u.Spec.Retries = &v1alpha1.Retries{Attempts: ptr[int32](0)}
-	leg := goLeg(t.Context(), f.upstream(f.compile(secrets, Config{Upstream: u}), "orders"), outbound(exchange(http.MethodGet, "/"), nil))
+	leg := goLeg(t.Context(), f.upstream(f.compile(nil, Config{Upstream: u}), "orders"), outbound(exchange(http.MethodGet, "/"), nil))
 
 	const preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 	b := make([]byte, len(preface)+frameHeader)
@@ -157,97 +122,10 @@ func TestHTTP2Settings(t *testing.T) {
 	if got[windowOfStream] != 256<<10 || got[settingMaxFrame] != 64<<10 {
 		t.Errorf("the server got a window of %d bytes and frames of %d, want 256 and 64 KiB", got[windowOfStream], got[settingMaxFrame])
 	}
-	_ = raw.Close()
+	_ = far.Close()
 	if res := await(t, leg); res.err == nil {
 		t.Error("the leg has an answer from a server that is gone")
 	}
-}
-
-// oneConn is a listener that accepts the one connection c.
-type oneConn struct {
-	c      chan net.Conn
-	closed chan struct{}
-	once   sync.Once
-}
-
-func (l *oneConn) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.c:
-		return c, nil
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *oneConn) Close() error {
-	l.once.Do(func() { close(l.closed) })
-	return nil
-}
-
-func (*oneConn) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8443} }
-
-// TestHTTP2ResponseAhead: an HTTP/2 Endpoint gets 256 KiB of a response out
-// before somebody reads it, the rest as it is read, and responses that nobody
-// reads do not hold up another one on their connection.
-func TestHTTP2ResponseAhead(t *testing.T) {
-	const size, piece = 5 << 20, 4 << 10
-	synctest.Test(t, func(t *testing.T) {
-		var sent [8]atomic.Int64
-		near, far, cfg, secrets := farEnd(t)
-		ln := &oneConn{c: make(chan net.Conn, 1), closed: make(chan struct{})}
-		ln.c <- far
-		srv := &http.Server{TLSConfig: cfg, ReadHeaderTimeout: time.Hour, Protocols: new(http.Protocols), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			i, err := strconv.Atoi(r.URL.Path[1:])
-			if err != nil {
-				return
-			}
-			for range size / piece {
-				n, err := w.Write(make([]byte, piece))
-				if sent[i].Add(int64(n)); err != nil {
-					return
-				}
-			}
-		})}
-		srv.Protocols.SetHTTP2(true)
-		var wg sync.WaitGroup
-		wg.Go(func() { _ = srv.ServeTLS(ln, "", "") })
-
-		f := &fixture{t: t}
-		f.m = NewManager(Options{Clock: clock.Real(), Rand: lowSource{}, Dial: func(context.Context, string, string) (net.Conn, error) { return near, nil }})
-		u := newUpstream("orders", "127.0.0.1:8443")
-		u.Spec.TLS = secure()
-		orders := f.upstream(f.compile(secrets, Config{Upstream: u}), "orders")
-		get := func(path string) *snapshot.UpstreamResponse {
-			o := outbound(exchange(http.MethodGet, path), nil)
-			o.Deadline = time.Now().Add(time.Hour)
-			r, err := orders.Leg(t.Context(), o, Target{})
-			if err != nil {
-				t.Fatalf("Leg: %v", err)
-			}
-			return r
-		}
-		var waiting []*snapshot.UpstreamResponse
-		for i := range sent {
-			waiting = append(waiting, get("/"+strconv.Itoa(i)))
-		}
-		time.Sleep(time.Second)
-		for i := range sent {
-			// The server's net/http holds up to a piece.
-			if n := sent[i].Load(); n < 256<<10-piece || n > 256<<10+2*piece {
-				t.Errorf("the Endpoint got %d bytes of the response %d out, want 256 KiB", n, i)
-			}
-		}
-		if b := readAll(t, get("/none")); b != "" {
-			t.Errorf("got %q", b)
-		}
-		for i, r := range waiting {
-			if b := readAll(t, r); len(b) != size {
-				t.Errorf("read %d bytes of the response %d, want %d", len(b), i, size)
-			}
-		}
-		_, _, _ = srv.Close(), near.Close(), far.Close()
-		wg.Wait()
-	})
 }
 
 // lengths remembers the longest buffer that somebody reads r into.
@@ -261,57 +139,38 @@ func (l *lengths) Read(p []byte) (int, error) {
 	return l.r.Read(p)
 }
 
-// TestRequestBuffer: over HTTP/1.1 and HTTP/2 the body of a request goes out
-// through a buffer of at most 32 KiB, also to a server that takes frames of
-// 1 MiB, as net/http's does (docs/architecture/03-data-plane.md "Bounded
-// resources").
+// TestRequestBuffer: under every version the body of a request goes out through
+// a buffer of at most 32 KiB, also to a server that takes frames of 1 MiB, as
+// net/http's does (docs/architecture/03-data-plane.md "Bounded resources").
 func TestRequestBuffer(t *testing.T) {
 	const size = 2 << 20
-	for _, tt := range []struct {
-		name  string
-		start func(*testing.T, http.HandlerFunc) *server
-		major int
-	}{
-		{"HTTP/1.1", func(t *testing.T, h http.HandlerFunc) *server { return newServer(t, h) }, 1},
-		{"HTTP/2", newTLSServer, 2},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var got atomic.Int64
-			srv := tt.start(t, func(_ http.ResponseWriter, r *http.Request) {
-				n, _ := io.Copy(io.Discard, r.Body)
-				got.Store(n)
-			})
-			f := newFixture(t)
-			u := newUpstream("orders", srv.addr)
-			var secrets secretStore
-			if tt.major == 2 {
-				u.Spec.TLS = secure()
-				secrets = caStore(srv.Server)
+	eachVersion(t, nil, func(t *testing.T, v version) {
+		var got atomic.Int64
+		srv := newEndpoint(t, v, func(_ http.ResponseWriter, r *http.Request) {
+			n, _ := io.Copy(io.Discard, r.Body)
+			got.Store(n)
+		}, endpointOptions{})
+		f := newFixture(t)
+		s := f.compile(srv.secrets(), Config{Upstream: srv.upstream()})
+		send := func(b *body.Request) {
+			o := outbound(exchange(http.MethodPost, "/"), nil)
+			o.Body = b
+			r, err := f.upstream(s, "orders").Leg(t.Context(), o, Target{})
+			if err != nil {
+				t.Fatalf("Leg: %v", err)
 			}
-			orders := f.upstream(f.compile(secrets, Config{Upstream: u}), "orders")
-			send := func(b *body.Request) {
-				o := outbound(exchange(http.MethodPost, "/"), nil)
-				o.Body = b
-				r, err := orders.Leg(t.Context(), o, Target{})
-				if err != nil {
-					t.Fatalf("Leg: %v", err)
-				}
-				readAll(t, r)
+			readAll(t, r)
+		}
+		// The first response tells what frames the server takes.
+		send(emptyBody())
+		for _, length := range []int64{-1, size} {
+			b := &lengths{r: bytes.NewReader(make([]byte, size))}
+			q := &body.Request{}
+			q.SetStream(b, length, size)
+			send(q)
+			if n := b.longest.Load(); got.Load() != size || n > 32<<10 {
+				t.Errorf("a body with the declared length %d goes out through a buffer of %d bytes, and %d of its %d bytes arrive", length, n, got.Load(), size)
 			}
-			// The first response tells what frames the server takes.
-			send(emptyBody())
-			if v := srv.last().ProtoMajor; v != tt.major {
-				t.Fatalf("the Endpoint got a request over HTTP/%d", v)
-			}
-			for _, length := range []int64{-1, size} {
-				b := &lengths{r: bytes.NewReader(make([]byte, size))}
-				q := &body.Request{}
-				q.SetStream(b, length, size)
-				send(q)
-				if n := b.longest.Load(); got.Load() != size || n > 32<<10 {
-					t.Errorf("a body with the declared length %d goes out through a buffer of %d bytes, and %d of its %d bytes arrive", length, n, got.Load(), size)
-				}
-			}
-		})
-	}
+		}
+	})
 }

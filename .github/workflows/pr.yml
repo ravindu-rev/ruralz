@@ -8,26 +8,30 @@
 # with console beside unit:
 #   ci           make lint (golangci-lint with .golangci.yml, gofumpt and
 #                goimports, on the module, the Go PDK and the Go example
-#                Plugins, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned
-#                shellcheck, and the buf rules checks: buf format, buf
+#                Plugins, cargo fmt and clippy on the Rust workspaces and
+#                cargo fmt on the TypeScript PDK's engine, actionlint with the
+#                pinned shellcheck, and the buf rules checks: buf format, buf
 #                lint, buf breaking against origin/main and the newest
 #                release tags, and the generated protobuf code; helm lint
 #                on the chart), make dco
 #                (the sign-off of the change's own non-merge commits,
 #                Dependabot's aside) and make supply-chain (go mod verify,
-#                govulncheck, depgate, and depgate over the crates the Rust
-#                PDK ships)
+#                govulncheck, depgate, and depgate over the crates that the
+#                Rust PDK and the TypeScript PDK's engine ship)
 #   unit         make test: the race tests with cgo, then CGO_ENABLED=0,
 #                of the module and the Go PDK, then the Rust PDK's tests
 #   console      make console: Ruralz Console's frozen pnpm install, its npm
 #                license gate, tsc, ESLint, Prettier, Vitest, its Vite
 #                build and the Go handler's test over that build, with the
 #                pinned Node.js and pnpm it installs
-#   integration  make integration: the integration-tagged tests, with a
-#                local redis-server, the runner's Docker, both PDKs'
-#                toolchains, which the Plugin ABI suite requires, the
-#                pinned Helm, which renders the chart, and the pinned
-#                Scorecard, whose output the release tooling reads
+#   integration  make integration: make pdk-typescript, which builds the
+#                TypeScript PDK with the pinned Node.js, pnpm and C compiler
+#                for WASM it installs and runs its tests; then the
+#                integration-tagged tests, with a local redis-server, the
+#                runner's Docker, every PDK's toolchain, which the Plugin
+#                ABI suite requires, the pinned Helm, which renders the
+#                chart, and the pinned npm and Scorecard, which the release
+#                tooling runs and reads
 # Every job but console installs the Rust toolchain
 # sdk/rust/rust-toolchain.toml pins with the runner's rustup.
 #   pr           passes only when the four passed; the one required status
@@ -143,11 +147,13 @@ jobs:
     env:
       # The State Store suites run every kind of both flavors, the process
       # kinds on the local redis-server and the container kinds on the
-      # runner's Docker, and fail rather than skip when either cannot run;
-      # the process harness runs on the local redis-server.
+      # runner's Docker, which the OCI registry and the Autobahn test suite
+      # need too, and fail rather than skip when either cannot run; the
+      # process harness runs on the local redis-server.
       RURALZ_TEST_STATESTORE: process,container
       # The Plugin ABI suite fails rather than skip a PDK whose toolchain
-      # is missing: TinyGo from make integration, Rust from rustup.
+      # is missing: TinyGo, Node.js and the TypeScript PDK from make
+      # integration, Rust from rustup.
       RURALZ_TEST_PDK_TOOLCHAINS: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -62,15 +62,15 @@
 // to a HEAD request or with status 1xx, 204 or 304, it signs nothing, and on a
 // 206, which holds part of a body, it cannot decide: the part may hold claims
 // that were to be signed. The Upstreams of its Route are asked for no part. A
-// body is JSON when the response has exactly one Content-Type field line naming
-// JSON and no content coding (transform.JSONContent) and the bytes are strict
-// JSON (dotpath.Editor.Normalize). With config.paths an empty body passes
-// unchanged; with config.claims an empty body starts from an empty object and
-// takes Content-Type application/json. A rewritten body is the response's own
-// (filter.Message.SetReservedBody recomputes Content-Length and drops
-// Content-Encoding and the body digests); each strong ETag turns weak and
-// Accept-Ranges is removed (transform.MarkRewritten). A body no path matched
-// keeps its bytes.
+// body is JSON when the response's Content-Type is one well-formed media type
+// that names JSON, it has no content coding (transform.JSONContent) and the
+// bytes are strict JSON (dotpath.Editor.Normalize). With config.paths an empty
+// body passes unchanged; with config.claims an empty body starts from an empty
+// object and takes Content-Type application/json. A rewritten body is the
+// response's own (filter.Message.SetReservedBody recomputes Content-Length and
+// drops Content-Encoding and the body digests); each strong ETag turns weak
+// and Accept-Ranges is removed (transform.MarkRewritten). A body no path
+// matched keeps its bytes.
 //
 // # Configuration
 //

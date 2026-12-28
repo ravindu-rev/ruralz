@@ -1,0 +1,12 @@
+{
+  "promptFeedback": {
+    "blockReason": "PROHIBITED_CONTENT",
+    "blockReasonMessage": "The prompt was blocked."
+  },
+  "usageMetadata": {
+    "promptTokenCount": 12,
+    "totalTokenCount": 12
+  },
+  "modelVersion": "gemini-4-carbon",
+  "responseId": "bBH5aJ3eF6Ccz7IP0sKp-Qw"
+}

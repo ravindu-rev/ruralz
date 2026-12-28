@@ -14,8 +14,8 @@
 // (the default), cluster or sentinel, the resolved url, the TLS block and
 // the zone map; timeout, 50 ms by default, where 0 attempts no call; and
 // the optional cache connection, a second redis connection only the
-// Response Cache uses, with its own TLS block and zone map and the main
-// timeout. Without stateStore the Node uses RURALZ_STATE_STORE_URL, when
+// Response Cache and the Semantic Cache use, with its own TLS block and
+// zone map and the main timeout. Without stateStore the Node uses RURALZ_STATE_STORE_URL, when
 // it resolved, as a standalone redis URL without a zone map, else the
 // memory driver.
 //
@@ -51,6 +51,18 @@
 // Node's one in-flight ceiling (statestore.InFlight of Limits.InFlight,
 // 8,192), so the main and cache connections, and the old and new drivers
 // of a Hot Reload or a rotation, share it.
+//
+// # Semantic Cache
+//
+// Spec.Semantic names the indexes a Revision looks Semantic Cache entries up
+// in, on the cache connection when there is one and else on the main one. The
+// Manager hands the driver of that connection the union over its live
+// snapshots (statestore.SemanticHolder), each index with its longest TTL, at
+// Acquire, so before the swap, at Release when it changed, and at a rotation
+// before the new driver serves. The driver creates the indexes, opens the
+// connections of the vector commands with the first and closes them after the
+// last. A connection that retires leaves its driver the indexes it has, for
+// the stores still queued for it.
 //
 // # Rotated URL secrets
 //
@@ -89,10 +101,12 @@
 // memory driver, declared or the fallback, and the Node count is above 1;
 // state_store_breaker_open while a driver reports a breaker that is not
 // closed, state_store_eviction_policy while a store a ratelimit or quota
-// Policy uses reports another maxmemory-policy than noeviction or a store
-// a cache Policy uses, the dedicated cache connection or the shared main
-// one, reports neither noeviction nor volatile-ttl, and
-// state_store_unauthenticated. Drivers report through Status and leave
+// Policy or a Semantic Cache uses reports another maxmemory-policy than
+// noeviction or a store a cache Policy uses, the dedicated cache connection
+// or the shared main one, reports neither noeviction nor volatile-ttl,
+// state_store_unauthenticated, and semantic_cache_unsupported while a store
+// that a Semantic Cache uses reports that it offers no vector search, as the
+// memory driver always does. Drivers report through Status and leave
 // these to the Manager. It logs a warning when the memory fallback starts,
 // since memory multiplies every Rate Limit and Quota by the Node count,
 // when the memory driver starts serving a Cluster of several Nodes, and

@@ -5,8 +5,11 @@
 // secretRef providers, the remote providers kubernetes and vault through
 // their secret.Remote clients, the RURALZ_SECRET_ROOT and RURALZ_SECRET_
 // rules, per-kind size caps and checks, the Node-wide watch table, the 2 s
-// file poller and the followers of remote secrets. Only ruralzd links it
-// (depguard secretresolver).
+// file poller and the followers of remote secrets. Beside ruralzd, only
+// ruralz ai calibrate links it (depguard secretresolver): it resolves the
+// credentials of the providers it calls by the Node's rules, once, or reads
+// them from the operator's own files (FromFile), and never polls or follows
+// one.
 //
 // A remote reference names a key of one remote secret, a Kubernetes Secret
 // or a Vault path, which every reference to it shares: Resolve reads each

@@ -1,0 +1,70 @@
+rate limited: gemini: 429
+  {"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}
+overloaded: gemini: 503
+  {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}
+broken: gemini: 500
+  {"error":{"code":500,"message":"An internal error has occurred.","status":"INTERNAL"}}
+timed out: gemini: 504
+  {"error":{"code":504,"message":"The request did not finish within the deadline.","status":"DEADLINE_EXCEEDED"}}
+unauthenticated: gemini: 401
+  {"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}
+forbidden: gemini: 403
+  {"error":{"code":403,"message":"Your API key lacks permission for this resource.","status":"PERMISSION_DENIED"}}
+unknown model: gemini: 404
+  {"error":{"code":404,"message":"The specified model was not found.","status":"NOT_FOUND"}}
+unknown endpoint: gemini: 404
+  {"error":{"code":404,"message":"The requested URL was not found on this server.","status":"NOT_FOUND"}}
+context exceeded: gemini: 400
+  {"error":{"code":400,"message":"The input token count exceeds the maximum number of tokens allowed.","status":"INVALID_ARGUMENT"}}
+invalid: gemini: 400
+  {"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}
+rate limited: gemini stream:
+  data: {"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}<CR>
+  <CR>
+rate limited: gemini array:
+  [{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}]
+overloaded: gemini stream:
+  data: {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}<CR>
+  <CR>
+overloaded: gemini array:
+  [{"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}]
+broken: gemini stream:
+  data: {"error":{"code":500,"message":"An internal error has occurred.","status":"INTERNAL"}}<CR>
+  <CR>
+broken: gemini array:
+  [{"error":{"code":500,"message":"An internal error has occurred.","status":"INTERNAL"}}]
+timed out: gemini stream:
+  data: {"error":{"code":504,"message":"The request did not finish within the deadline.","status":"DEADLINE_EXCEEDED"}}<CR>
+  <CR>
+timed out: gemini array:
+  [{"error":{"code":504,"message":"The request did not finish within the deadline.","status":"DEADLINE_EXCEEDED"}}]
+unauthenticated: gemini stream:
+  data: {"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}<CR>
+  <CR>
+unauthenticated: gemini array:
+  [{"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}]
+forbidden: gemini stream:
+  data: {"error":{"code":403,"message":"Your API key lacks permission for this resource.","status":"PERMISSION_DENIED"}}<CR>
+  <CR>
+forbidden: gemini array:
+  [{"error":{"code":403,"message":"Your API key lacks permission for this resource.","status":"PERMISSION_DENIED"}}]
+unknown model: gemini stream:
+  data: {"error":{"code":404,"message":"The specified model was not found.","status":"NOT_FOUND"}}<CR>
+  <CR>
+unknown model: gemini array:
+  [{"error":{"code":404,"message":"The specified model was not found.","status":"NOT_FOUND"}}]
+unknown endpoint: gemini stream:
+  data: {"error":{"code":404,"message":"The requested URL was not found on this server.","status":"NOT_FOUND"}}<CR>
+  <CR>
+unknown endpoint: gemini array:
+  [{"error":{"code":404,"message":"The requested URL was not found on this server.","status":"NOT_FOUND"}}]
+context exceeded: gemini stream:
+  data: {"error":{"code":400,"message":"The input token count exceeds the maximum number of tokens allowed.","status":"INVALID_ARGUMENT"}}<CR>
+  <CR>
+context exceeded: gemini array:
+  [{"error":{"code":400,"message":"The input token count exceeds the maximum number of tokens allowed.","status":"INVALID_ARGUMENT"}}]
+invalid: gemini stream:
+  data: {"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}<CR>
+  <CR>
+invalid: gemini array:
+  [{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}]

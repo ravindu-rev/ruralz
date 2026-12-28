@@ -45,8 +45,9 @@ const (
 // Role says which connection of a Gateway a driver serves.
 type Role uint8
 
-// Roles: the main State Store and the optional Response Cache connection
-// (OQ-scalability-and-distributed-state-3 (a)).
+// Roles: the main State Store and the optional Response Cache connection,
+// stateStore.cache (docs/architecture/11-scalability-and-distributed-state.md
+// "Distributed caches").
 const (
 	RoleMain Role = iota + 1
 	RoleCache
@@ -153,9 +154,10 @@ func DigestOf(s string) Digest { return sha256.Sum256([]byte(s)) }
 // OpKind is one operation; String returns the ruralz_state_* op label.
 type OpKind uint8
 
-// Operations: those of the built-in Policy types, then the Plugin
-// operations (a guest's state_get and state_incr on its rzplg: keys). M3
-// adds budget, settle, semantic_get and semantic_set.
+// Operations: those of ratelimit, quota and cache, then the Plugin
+// operations (a guest's state_get and state_incr on its rzplg: keys), then
+// those of ai.token-budget, the reservation and its settlement, then those
+// of ai.semantic-cache, the lookup and the store.
 const (
 	OpGCRA OpKind = iota + 1
 	OpQuota
@@ -165,6 +167,10 @@ const (
 	OpRefund
 	OpPluginGet
 	OpPluginIncr
+	OpBudget
+	OpSettle
+	OpSemanticGet
+	OpSemanticSet
 )
 
 // String returns the op label.
@@ -186,6 +192,14 @@ func (o OpKind) String() string {
 		return "plugin_get"
 	case OpPluginIncr:
 		return "plugin_incr"
+	case OpBudget:
+		return "budget"
+	case OpSettle:
+		return "settle"
+	case OpSemanticGet:
+		return "semantic_get"
+	case OpSemanticSet:
+		return "semantic_set"
 	default:
 		return ""
 	}
@@ -213,6 +227,14 @@ func (o OpKind) Label() int {
 		return emit.StateOpPluginGet
 	case OpPluginIncr:
 		return emit.StateOpPluginIncr
+	case OpBudget:
+		return emit.StateOpBudget
+	case OpSettle:
+		return emit.StateOpSettle
+	case OpSemanticGet:
+		return emit.StateOpSemanticGet
+	case OpSemanticSet:
+		return emit.StateOpSemanticSet
 	default:
 		return -1
 	}
@@ -231,6 +253,10 @@ func (o OpKind) WriteLabel() int {
 		return emit.WriteCacheInvalidate
 	case OpPluginIncr:
 		return emit.WritePluginIncr
+	case OpSettle:
+		return emit.WriteSettle
+	case OpSemanticSet:
+		return emit.WriteSemanticSet
 	default:
 		return -1
 	}
@@ -469,6 +495,10 @@ type Call struct {
 	// Plugin is the operation of OpPluginGet (a Read call) and
 	// OpPluginIncr (a Consume call).
 	Plugin PluginState
+	// Budget is the reservation of OpBudget (a Consume call).
+	Budget Budget
+	// Semantic is the Semantic Cache lookup of OpSemanticGet (a Read call).
+	Semantic *SemanticLookup
 
 	// Done is true when the store decided (false after an earlier deny).
 	Done bool
@@ -577,22 +607,31 @@ type CacheLease struct {
 
 // Write is one post-commit write.
 type Write struct {
-	Kind OpKind // OpRefund, OpCacheSet, OpCacheInvalidate, OpPluginIncr
+	Kind OpKind // OpRefund, OpSettle, OpCacheSet, OpCacheInvalidate, OpPluginIncr, OpSemanticSet
 	// Timeout is the effective stateStoreTimeout of the Policy that
 	// enqueued the write (the per-request RequestBudget does not apply).
 	// The enqueuing Filter sets it from BuildEnv.StateStoreTimeout: quota
-	// refunds, cache stores and invalidations, revalidation lease writes.
+	// refunds, Token Budget settlements, cache stores and invalidations,
+	// revalidation lease writes, Semantic Cache stores.
 	// Zero means the write is not attempted, and drivers answer it with
 	// ErrNotAttempted, RZ-STS-004. The post-commit queue passes it
 	// unchanged.
-	Timeout    time.Duration
-	Refund     Refund
-	Cache      CacheStore
-	Lease      CacheLease
+	Timeout time.Duration
+	Refund  Refund
+	// Cache is the store of an OpCacheSet, and Lease the lease operation of
+	// one instead. A write with neither fails with RZ-STS-002.
+	Cache      *CacheStore
+	Lease      *CacheLease
 	Invalidate Digest // URI digest for OpCacheInvalidate
 	// Plugin is the onLog state_incr of a Plugin (OpPluginIncr); its
 	// result is discarded.
 	Plugin PluginState
+	// Settle is the settlement of OpSettle. Applied is false when no
+	// reservation waited for it: one settled already, never made or expired.
+	Settle *Settlement
+	// Semantic is the store of OpSemanticSet. Applied is true when the entry
+	// was stored; the store's Outcome says why it was not.
+	Semantic *SemanticStore
 	// Bump is the fresh token OpCacheInvalidate sets the URI's generation
 	// key to (SET with the 26 h TTL), so no entry written under an earlier
 	// token hits again.
@@ -618,10 +657,11 @@ type WriteClass uint8
 
 // Queue classes in writer turn order.
 const (
-	ClassSettle WriteClass = iota + 1 // Quota refunds (Token Budget settlement M3)
+	ClassSettle WriteClass = iota + 1 // Quota refunds and Token Budget settlements
 	ClassInvalidate
 	ClassStore
-	ClassPlugin // Plugin onLog writes: a sub-queue that never displaces settlement
+	ClassPlugin   // Plugin onLog writes: a sub-queue that never displaces settlement
+	ClassSemantic // Semantic Cache stores: a sub-queue with a writer of its own
 )
 
 // Enqueuer is the bounded post-commit queue. Enqueue never blocks and
@@ -648,7 +688,9 @@ type Store interface {
 	// one), in order, stopping at the first deny. It returns how many calls
 	// it took (at least 1); calls after a deny stay !Done.
 	Consume(ctx context.Context, rb *RequestBudget, calls []*Call) int
-	// Read runs independent read-only calls as one pipelined batch.
+	// Read runs independent read-only calls as one pipelined batch. A
+	// Semantic Cache lookup among them is a round trip of its own on a
+	// dedicated connection, after the batch's.
 	Read(ctx context.Context, rb *RequestBudget, calls []*Call)
 	// Write sends one batch of writes off the request path: a post-commit
 	// queue writer's batch, or a Response Cache revalidation worker's lease
@@ -684,8 +726,17 @@ type Status struct {
 	// while a cache Policy uses a store reporting No. The memory driver
 	// reports Yes.
 	CacheEvictionPolicy Tristate
-	Cleartext           bool
-	Unauthenticated     bool
+	// SemanticSearch reports whether the deployment offers the vector
+	// commands of the Semantic Cache
+	// (docs/architecture/11-scalability-and-distributed-state.md "Semantic
+	// Cache layout"): Yes when every shard was found to, No when any shard
+	// was found not to, and Unknown otherwise; semantic_cache_unsupported is
+	// raised while a snapshot uses the Semantic Cache of a store reporting
+	// No. The memory driver reports No. A driver that SetSemantic gave no
+	// index has not looked and reports Unknown.
+	SemanticSearch  Tristate
+	Cleartext       bool
+	Unauthenticated bool
 }
 
 // Tristate is yes, no or unknown.
@@ -764,16 +815,25 @@ func (e *Error) Result() Result {
 	}
 }
 
-// RequestBudget is pack 8.7 rule 2's per-request deadline: it starts at
-// the request's first blocking State Store call and lasts the Route's
-// largest stateStoreTimeout. Policies of one request run sequentially, so
+// RequestBudget is pack 8.7 rule 2's per-request deadline: how long one
+// request may wait for the State Store before commit, in all, which is the
+// Route's largest stateStoreTimeout. A driver spends the time of each round
+// trip on it (Spend), so the budget holds what the request waited for the
+// State Store and nothing else: a body that arrives slowly, or the declared
+// remote call of a Policy (pack 8.7 rule 6), between two calls costs the
+// second one none of its time. Policies of one request run sequentially, so
 // it needs no lock. It also carries the request's metric stripe, which
-// drivers use for emit.StateMetrics. The zero value means no State Store
-// Policy.
+// drivers use for emit.StateMetrics, and the clock that leaves its round
+// trips out of what the gateway adds (Measure). The zero value means no State
+// Store Policy.
 type RequestBudget struct {
-	max      time.Duration
-	deadline time.Time
-	stripe   emit.Stripe
+	max    time.Duration
+	spent  time.Duration
+	stripe emit.Stripe
+	// clock marks each round trip, and begun is when the one on its way
+	// began, zero while there is none.
+	clock emit.Excluder
+	begun time.Time
 }
 
 // NewRequestBudget returns a budget of routeMax (compile-time RouteMax)
@@ -785,26 +845,48 @@ func NewRequestBudget(routeMax time.Duration, s emit.Stripe) RequestBudget {
 // Stripe returns the request's metric stripe.
 func (b *RequestBudget) Stripe() emit.Stripe { return b.stripe }
 
-// CallTimeout starts the budget on first use and returns
-// min(policy, budget left, ctx deadline left); ok is false when spent
-// (RZ-STS-004).
+// CallTimeout returns min(policy, budget left, ctx deadline left) for a
+// call at now; ok is false when nothing is left (RZ-STS-004).
 func (b *RequestBudget) CallTimeout(ctx context.Context, now time.Time, policy time.Duration) (time.Duration, bool) {
-	if b.max <= 0 || policy <= 0 {
-		return 0, false
-	}
-	if b.deadline.IsZero() {
-		b.deadline = now.Add(b.max)
-	}
-	t := min(policy, b.deadline.Sub(now))
+	t := min(policy, b.max-b.spent)
 	if d, ok := ctx.Deadline(); ok {
 		t = min(t, d.Sub(now))
 	}
 	return t, t > 0
 }
 
+// Measure has clock mark each round trip of the request, whose time is none
+// that the gateway adds (docs/architecture/10-observability.md
+// "Gateway-added time").
+func (b *RequestBudget) Measure(clock emit.Excluder) { b.clock = clock }
+
+// Begin says that a round trip began at now, for the clock of the request. The
+// driver that makes the round trip calls it once and then Spend, which ends it;
+// a driver without round trips calls neither.
+func (b *RequestBudget) Begin(now time.Time) {
+	if b.clock != nil {
+		b.clock.Enter(now)
+		b.begun = now
+	}
+}
+
+// Spend takes waited, the time one round trip took or the timeout it ran
+// into, from the budget, and ends the round trip that Begin began. The driver
+// that made the round trip calls it once; round trips that ran at the same
+// time spend the longest of them.
+func (b *RequestBudget) Spend(waited time.Duration) {
+	waited = max(waited, 0)
+	b.spent += waited
+	if !b.begun.IsZero() {
+		b.clock.Leave(b.begun.Add(waited))
+		b.begun = time.Time{}
+	}
+}
+
 // RouteMax returns the largest effective stateStoreTimeout of the Route's
-// State Store Policies: ratelimit, quota, cache, and plugin with a Plugin
-// that holds state.read or state.write.
+// State Store Policies: ratelimit, quota, ai.token-budget, cache,
+// ai.semantic-cache, and plugin with a Plugin that holds state.read or
+// state.write.
 func RouteMax(timeouts []time.Duration) time.Duration {
 	var m time.Duration
 	for _, t := range timeouts {
@@ -829,6 +911,17 @@ type Limits struct {
 	ConnectsPerSecond              int
 	ShardsRefresh                  time.Duration
 	MemoryPollSlow, MemoryPollFast time.Duration
+	// SemanticTimeout is how long a dedicated connection waits for a vector
+	// command before the driver closes it. A caller waits no longer than its
+	// own timeout.
+	SemanticTimeout time.Duration
+	// SemanticPartitionEntries, SemanticPrincipalEntries and
+	// SemanticPrincipalBytes are the caps the store script enforces, and
+	// SemanticTrim is how many expired entries one store removes
+	// (docs/architecture/06-ai-llm-gateway.md "Semantic Cache", Storage).
+	SemanticPartitionEntries, SemanticPrincipalEntries int64
+	SemanticPrincipalBytes                             int64
+	SemanticTrim                                       int
 }
 
 // DefaultLimits returns the target values of the scalability document.
@@ -839,6 +932,8 @@ func DefaultLimits() Limits {
 		BreakerOpenMin: time.Second, BreakerOpenMax: 3 * time.Second, BreakerCloseAfter: 3,
 		ReconnectBase: 100 * time.Millisecond, ReconnectCap: 5 * time.Second, ConnectsPerSecond: 4,
 		ShardsRefresh: 10 * time.Second, MemoryPollSlow: 10 * time.Second, MemoryPollFast: time.Second,
+		SemanticTimeout: time.Second, SemanticPartitionEntries: 10_000, SemanticPrincipalEntries: 20_000,
+		SemanticPrincipalBytes: 128 << 20, SemanticTrim: 64,
 	}
 }
 

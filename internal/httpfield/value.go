@@ -88,7 +88,7 @@ func ValidValue[T string | []byte](v T) bool {
 // CheckValue reports why v is not a field value a Policy may write: nil,
 // or an error wrapping [ErrValueTooLong], [ErrValueControl] or
 // [ErrValueWhitespace], checked in that order.
-func CheckValue(v string) error {
+func CheckValue[T string | []byte](v T) error {
 	if len(v) > MaxValueBytes {
 		return fmt.Errorf("%w: %d bytes, the limit is %d", ErrValueTooLong, len(v), MaxValueBytes)
 	}
@@ -97,7 +97,7 @@ func CheckValue(v string) error {
 			return fmt.Errorf("%w at offset %d", ErrValueControl, i)
 		}
 	}
-	if v != "" && (isOWS(v[0]) || isOWS(v[len(v)-1])) {
+	if len(v) > 0 && (isOWS(v[0]) || isOWS(v[len(v)-1])) {
 		return ErrValueWhitespace
 	}
 	return nil

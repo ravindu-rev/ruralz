@@ -25,6 +25,9 @@ type Buffer struct {
 	held   int64 // increments reserved; cap(b) == held*Increment
 	stripe emit.Stripe
 	probe  [1]byte
+	// kept is set for a body that may be read for longer than it is held: its
+	// array serves no other body.
+	kept bool
 }
 
 // Bytes returns the body; nil or empty for an empty body. The slice is
@@ -46,17 +49,18 @@ func (g *Buffer) Reserved() int64 { return g.held * Increment }
 // Release returns the reservation and recycles the backing array (one of
 // one or two increments, at most PoolMax, goes back to the budget's pool,
 // where the next gate on the Node writes another body into it). No slice
-// obtained from Bytes may be used after Release. The Buffer is inert
-// afterwards: Bytes is empty and a second Release does nothing.
+// obtained from Bytes may be used after Release, but for the message of
+// Request.PrepareMessage, whose array is left to the garbage collector. The
+// Buffer is inert afterwards: Bytes is empty and a second Release does nothing.
 func (g *Buffer) Release() {
-	bud := g.bud
+	bud, b, held, kept := g.bud, g.b, g.held, g.kept
+	g.bud, g.b, g.held, g.kept = nil, nil, 0, false
 	if bud == nil {
-		g.b, g.held = nil, 0
 		return
 	}
-	b, held := g.b, g.held
-	g.bud, g.b, g.held = nil, nil, 0
-	bud.recycle(b)
+	if !kept {
+		bud.recycle(b)
+	}
 	bud.release(Gate, held, g.stripe)
 }
 
@@ -72,11 +76,17 @@ func (g *Buffer) Release() {
 // empty. A body passing limit is ErrTooLarge, detected by reading at most
 // one byte past it. ctx is checked between reads; the read deadline of the
 // client connection bounds a stalled client. The gauge records the
-// reservation on the request's stripe s. On any error the reservation is
-// returned and no Buffer is returned.
+// reservation on the request's stripe s. On any error, and when r panics, the
+// reservation is returned and no Buffer is returned.
 func ReadGate(ctx context.Context, r io.Reader, declared, limit int64, bud *Budget, s emit.Stripe) (*Buffer, error) {
-	g := &Buffer{}
-	if err := g.fill(ctx, r, declared, limit, bud, s); err != nil {
+	g, returned := &Buffer{}, false
+	defer func() {
+		if !returned {
+			g.Release()
+		}
+	}()
+	err := g.fill(ctx, r, declared, limit, bud, s)
+	if returned = true; err != nil {
 		return nil, err
 	}
 	return g, nil

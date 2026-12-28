@@ -14,9 +14,10 @@
 //
 // Operations lists the HTTP operations of the Bundle's Routes, the Routes
 // in canonical order by name. A Route qualifies when its match sets no
-// grpc, graphql or topic, its path is exact or template, and every
-// Upstream it reaches, through spec.upstreams or a composition step, has
-// protocol http; any other Route is a Skip naming the reason. The OpenAPI
+// grpc, graphql or topic, its path is exact or template, its effective client
+// chain runs no ai.mcp Policy, and every Upstream it reaches, through
+// spec.upstreams or a composition step, has protocol http; any other Route is
+// a Skip naming the reason. The OpenAPI
 // path is the exact path, or the template with its {name} captures as
 // written; an exact path holding a brace has none. OpenAPI holds one path
 // per hierarchy, so a template of the hierarchy of a path an earlier Route

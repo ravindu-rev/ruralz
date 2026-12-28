@@ -37,6 +37,9 @@ func opContent(op controlstore.Op) map[controlstore.Digest]controlstore.Kind {
 			out[d] = 0
 		}
 	case controlstore.RecordRevision:
+		for _, d := range o.Revision.Pinned {
+			out[d] = controlstore.KindPinned
+		}
 		out[o.Revision.Digest] = controlstore.KindRevision
 		if !o.Revision.Source.IsZero() {
 			out[o.Revision.Source] = controlstore.KindSource
@@ -69,7 +72,9 @@ func (s *Store) propose(ctx context.Context, p controlstore.Proposal) (controlst
 		if err := o.Validate(); err != nil {
 			return controlstore.Result{}, err
 		}
-		kinds[o.Digest()] = o.Kind
+		if d := o.Digest(); o.Kind != controlstore.KindPinned || kinds[d] == 0 {
+			kinds[d] = o.Kind
+		}
 	}
 	var version controlstore.Version
 	var set bool
@@ -80,7 +85,7 @@ func (s *Store) propose(ctx context.Context, p controlstore.Proposal) (controlst
 			for d, want := range opContent(op) {
 				got, inProposal := kinds[d]
 				switch {
-				case inProposal && want != 0 && got != want:
+				case inProposal && want != 0 && got != want && want != controlstore.KindPinned:
 					refErr = fmt.Errorf("%w: content %s is a %s object, not a %s", controlstore.ErrInvalid, d, got, want)
 				case !inProposal && !v.Referenced(d):
 					refErr = fmt.Errorf("%w: content %s is neither in the proposal nor referenced", controlstore.ErrInvalid, d)

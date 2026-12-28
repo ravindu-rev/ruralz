@@ -1,0 +1,1 @@
+ruralz.yaml:38:19 error RZ-CFG-059 AIModel/chat spec.allowedRegions: AIProvider "openai-us" processes data in region "us", and allowedRegions lists eu: Policy "moderation" sends it the model's data on Route "chat" (set region on the AIProvider to where it processes data, or use one that does so in an allowed Region) (declared in ruralz.yaml:28:11) (called from ruralz.yaml:74:45)

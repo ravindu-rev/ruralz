@@ -63,12 +63,16 @@ func TestURIEquivalentSpellings(t *testing.T) {
 }
 
 // TestPartitionDigest checks the Partition row: the SHA-256 of the Route
-// name, a NUL byte and the value, so neither moves into the other.
+// name, a NUL byte and the value, so neither moves into the other, with
+// another NUL byte before them for an internal request.
 func TestPartitionDigest(t *testing.T) {
-	if got, want := PartitionDigest("catalog", "acme"), sha256.Sum256([]byte("catalog\x00acme")); got != want {
+	if got, want := PartitionDigest("catalog", "acme", false), sha256.Sum256([]byte("catalog\x00acme")); got != want {
 		t.Errorf("PartitionDigest = %x, want %x", got, want)
 	}
-	if PartitionDigest("a", "bc") == PartitionDigest("ab", "c") {
+	if got, want := PartitionDigest("catalog", "acme", true), sha256.Sum256([]byte("\x00catalog\x00acme")); got != want {
+		t.Errorf("PartitionDigest of an internal request = %x, want %x", got, want)
+	}
+	if PartitionDigest("a", "bc", false) == PartitionDigest("ab", "c", false) {
 		t.Error("the NUL separator does not keep Route and value apart")
 	}
 }

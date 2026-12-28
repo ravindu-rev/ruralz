@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
@@ -668,6 +669,8 @@ func (f builderFunc) Build(ctx context.Context, c Change) error { return f(ctx, 
 func (f builderFunc) Stands(fleet.Environment, fleet.Build, fleet.Source) (bool, error) {
 	return false, nil
 }
+
+func (f builderFunc) Converters() (*convert.Registry, error) { return convert.Default(), nil }
 
 func TestUnreadableRecords(t *testing.T) {
 	// A record that does not decode stops the namespace's work with an error

@@ -5,6 +5,7 @@ package memory
 
 import (
 	"context"
+	"encoding/binary"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -291,11 +292,24 @@ func TestConcurrentMixedOps(t *testing.T) {
 	for g := range uint64(8) {
 		wg.Go(func() {
 			r := newRand(g, 7)
+			var reserved []*statestore.Budget
 			for range 500 {
 				dg := statestore.DigestOf(strconv.Itoa(r.IntN(40)))
 				ck := statestore.CacheKey{URI: dg, Partition: statestore.DigestOf(strconv.Itoa(r.IntN(3)))}
 				v := statestore.DigestOf(strconv.Itoa(r.IntN(10)))
-				switch r.IntN(8) {
+				switch r.IntN(10) {
+				case 8:
+					b := budgetCall(0, time.Duration(1+r.IntN(5))*time.Second, r.Int64N(60), dg)
+					binary.BigEndian.PutUint64(b.Budget.ID[:], g+1)
+					binary.BigEndian.PutUint64(b.Budget.ID[8:], r.Uint64())
+					d.Consume(context.Background(), nil, []*statestore.Call{quotaCall(time.Minute, 20, dg), b})
+					if b.Budget.Reserved {
+						reserved = append(reserved, &b.Budget)
+					}
+				case 9:
+					if len(reserved) > 0 {
+						d.Write(context.Background(), []*statestore.Write{settleWrite(reserved[r.IntN(len(reserved))], r.Int64N(90))})
+					}
 				case 0:
 					d.Consume(context.Background(), nil, []*statestore.Call{
 						gcraCall("p", dg, statestore.GCRALimit{Requests: 5, Window: time.Second, Burst: 5}),
@@ -304,14 +318,14 @@ func TestConcurrentMixedOps(t *testing.T) {
 				case 1:
 					d.Read(context.Background(), nil, []*statestore.Call{lookupCall(ck, v)})
 				case 2:
-					d.Write(context.Background(), []*statestore.Write{{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: statestore.CacheStore{
+					d.Write(context.Background(), []*statestore.Write{{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: &statestore.CacheStore{
 						Key: ck, Names: strconv.Itoa(r.IntN(2)), Variant: v, TTL: time.Minute, Entry: make([]byte, r.IntN(300)), Token: r.Uint64(),
 						Generation: gens[r.IntN(2)], Create: r.IntN(2) == 0,
 					}}})
 				case 3:
 					modes := []statestore.LeaseMode{statestore.LeaseTake, statestore.LeaseRefresh, statestore.LeaseEndStale}
 					mode := modes[r.IntN(len(modes))]
-					d.Write(context.Background(), []*statestore.Write{{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{
+					d.Write(context.Background(), []*statestore.Write{{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{
 						Key: ck, Variant: v, Mode: mode, Token: r.Uint64N(2), Entry: make([]byte, r.IntN(300)), TTL: time.Minute,
 						Generation: gens[r.IntN(2)],
 					}}})

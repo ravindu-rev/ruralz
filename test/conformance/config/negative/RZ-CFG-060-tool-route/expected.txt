@@ -1,0 +1,1 @@
+ruralz.yaml:42:16 error RZ-CFG-060 Policy/shop-tools spec.config.tools[name=get_order].route: Route "orders" cannot serve a tool: match.path is neither exact nor a template, and a call has one path (match the Route with path.exact or path.template) (declared in ruralz.yaml:27:11)

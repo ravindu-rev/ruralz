@@ -42,7 +42,8 @@ func golden(t *testing.T, name string, got []byte) {
 }
 
 // TestAccessGolden pins the access log encoder's golden bytes for a full
-// record, a minimal one, a truncated one and an unmatched one.
+// record, a minimal one, a truncated one, an unmatched one and one of a
+// request that called models.
 func TestAccessGolden(t *testing.T) {
 	var buf bytes.Buffer
 	full := &emit.AccessRecord{}
@@ -72,6 +73,11 @@ func TestAccessGolden(t *testing.T) {
 		UserAgent: "ua \"quoted\"\n\xff",
 	}
 	buf.WriteString(encode(unmatched) + "\n")
+
+	model := &emit.AccessRecord{}
+	fullRecord(model)
+	model.AI = calls(t)
+	buf.WriteString(encode(model) + "\n")
 	golden(t, "access.golden", buf.Bytes())
 }
 
@@ -131,6 +137,17 @@ func TestAccessOmissions(t *testing.T) {
 	if got := keys(t, encode(r2)); !slices.Contains(got, "attempts") || slices.Contains(got, "endpoint") {
 		t.Fatalf("upstream without endpoint: %v", got)
 	}
+}
+
+// The record of a stream or session whose messages were counted has both
+// counts behind its bytes, one of 0 too; any other record has neither, as
+// TestAccessFieldOrder and TestAccessOmissions show.
+func TestAccessMessageCounts(t *testing.T) {
+	line := encode(&emit.AccessRecord{Protocol: "sse", ResponseBytes: 187, Messages: true, MessagesOut: 12})
+	if want := `"response_bytes":187,"messages_in":0,"messages_out":12,"gateway_duration":`; !strings.Contains(line, want) {
+		t.Errorf("line %s\nlacks %s", line, want)
+	}
+	object(t, line)
 }
 
 // TestAccessTruncation covers the host, path and user_agent caps:

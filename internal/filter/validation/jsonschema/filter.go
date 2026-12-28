@@ -5,6 +5,7 @@ package jsonschema
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -151,29 +152,64 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 		}
 		return prev, nil
 	}
-	build := func() (any, error) { return compileShared(ctx, p) }
+	var held *Schema
 	if prev != nil && prev.schema.sum == p.sum {
-		// Same document under new limits: the previous Schema, also for
-		// the other Policies of this snapshot with the same document.
-		build = func() (any, error) { return prev.schema, nil }
+		// Same document under new limits.
+		held = prev.schema
+	}
+	schema, err := share(ctx, env.Shared, p, held)
+	if err != nil {
+		return nil, err
+	}
+	return newFilter(schema, status, limits), nil
+}
+
+// Load returns the Schema of the document raw for a Factory whose Policy holds
+// schemas of its own, as an ai.mcp Policy does: the one held returns for the
+// document's Sum, those of the previous snapshot's Filter, else the one that a
+// Policy of this snapshot has put into shared, else a new one. The snapshot
+// holds one per document either way. A document that does not compile is a
+// *CompileError with RZ-CFG-005; held and shared may be nil.
+func Load(ctx context.Context, shared filter.Shared, raw json.RawMessage, held func(sum [32]byte) *Schema) (*Schema, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p, issues := prepare(raw)
+	if len(issues) > 0 {
+		return nil, errcode.Wrap(CodeConfig, &CompileError{Issues: issues})
+	}
+	var s *Schema
+	if held != nil {
+		s = held(p.sum)
+	}
+	return share(ctx, shared, p, s)
+}
+
+// share returns the Schema of p that the snapshot's shared table holds, putting
+// held there when it is not nil and holds none yet, for the other Policies of
+// the snapshot with the same document, else a new one. An error of a compile
+// carries RZ-CFG-005; any other, such as a canceled snapshot compile, is not a
+// finding about the schema.
+func share(ctx context.Context, shared filter.Shared, p *prepared, held *Schema) (*Schema, error) {
+	build := func() (any, error) { return compileShared(ctx, p) }
+	if held != nil {
+		build = func() (any, error) { return held, nil }
 	}
 	var v any
 	var err error
-	if env.Shared != nil {
-		v, err = env.Shared.Get(sharedKey{p.sum}, build)
+	if shared != nil {
+		v, err = shared.Get(sharedKey{p.sum}, build)
 	} else {
 		v, err = build()
 	}
 	if err != nil {
-		// compileShared's own errors carry RZ-CFG-005; any other, such as a
-		// canceled snapshot compile, is not a finding about the schema.
 		return nil, err
 	}
 	schema, _ := v.(*Schema)
 	if schema == nil || schema.sum != p.sum {
 		return nil, fmt.Errorf("validation.json-schema: shared schema has type %T", v)
 	}
-	return newFilter(schema, status, limits), nil
+	return schema, nil
 }
 
 // compileShared compiles a prepared document, wrapping failures with
@@ -430,7 +466,7 @@ func (f *Filter) locate(ctx context.Context, x filter.Exchange, v any, scan *bod
 // reserves from b before it takes it: held bytes stay reserved for v, and
 // after an error none. An error that is not about the body matches
 // filter.ErrBudget.
-func (f *Filter) decode(body []byte, b jsonval.Budget) (v any, held int64, err error) {
+func (f *Filter) decode(body []byte, b Budget) (v any, held int64, err error) {
 	d, _ := f.decoders.Get().(*jsonval.Decoder)
 	if d == nil {
 		d = jsonval.NewDecoder(jsonval.Options{MapObjects: true, MaxCost: f.limits.decoded})
@@ -450,12 +486,12 @@ func (f *Filter) reject(detail string) filter.Result {
 	return filter.Reply(&filter.Response{Status: f.status, Code: CodeRejected, Detail: detail})
 }
 
-// jsonContentType checks the Content-Type field lines for JSON: one
-// line naming application/json or a */*+json type, whose parameters are
-// all charset=utf-8 (name and value case-insensitive, the value optionally
-// quoted); empty parameters are allowed as RFC 9110 allows them.
+// jsonContentType checks the Content-Type field lines for JSON
+// (jsonval.IsJSONContent), with parameters that are all charset=utf-8 (name and
+// value case-insensitive, the value optionally quoted); empty parameters are
+// allowed as RFC 9110 allows them.
 func jsonContentType(lines []string) bool {
-	if len(lines) != 1 || !jsonval.IsJSONMediaType(lines[0]) {
+	if !jsonval.IsJSONContent(lines) {
 		return false
 	}
 	_, params, found := strings.Cut(lines[0], ";")

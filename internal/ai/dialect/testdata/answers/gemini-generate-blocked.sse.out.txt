@@ -1,0 +1,4 @@
+frame 0 
+content false, ended false, complete true, refused true
+stop policy "SAFETY"
+usage final: {Input:12 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

@@ -53,7 +53,7 @@ func TestConnectionBuffers(t *testing.T) {
 	for _, tt := range []struct {
 		port    int
 		bounded bool
-	}{{PortAPI, true}, {PortStream, true}, {PortAdmin, true}, {PortPeer, false}} {
+	}{{PortAPI, true}, {PortStream, true}, {PortWebhook, true}, {PortAdmin, true}, {PortPeer, false}} {
 		t.Run(strconv.Itoa(tt.port), func(t *testing.T) {
 			like, accepted := connect(t, listenConfig(tt.port))
 			unsent := 128 << 10

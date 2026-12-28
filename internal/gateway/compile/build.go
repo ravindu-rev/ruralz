@@ -5,6 +5,8 @@ package compile
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -50,12 +53,28 @@ type attachment struct {
 	// the body, or is an auth.upstream-sigv4 that signs its payload
 	// (pipeline.Pipeline.PolicySite).
 	gatesBody bool
+	// readsRequest is set when the attachment reads the JSON of the request
+	// body: a CEL field of the Policy reads request.body there, or its Filter
+	// says so (filter.JSONReader). A JSON body then has to be strict JSON
+	// (docs/architecture/03-data-plane.md "Transform Policies").
+	readsRequest bool
 	// readsResponse is set when the attachment reads a response body whole,
 	// the client response's at Gateway and Route scope and its leg's at
 	// Upstream scope: a transform.response whose config needs the body or
 	// whose when reads it, every auth.jwt-sign, which signs into the body,
-	// and a Plugin in onUpstreamResponseBody.
+	// and a Plugin in onUpstreamResponseBody
+	// (registry.Registry.GatesResponse).
 	readsResponse bool
+	// valuesResponse is set when a CEL field of the Policy reads response.body
+	// there.
+	valuesResponse bool
+	// readsDocuments is set when the attachment reads a client response whole
+	// that is no stream of messages, and those of a stream one by one: an
+	// ai.guardrail, whose readsResponse is its streaming: buffer.
+	readsDocuments bool
+	// readsEstimate is set when a CEL field of the Policy reads
+	// ai.estimatedInputTokens there.
+	readsEstimate bool
 	when          expr.Program
 	filter        filter.Filter
 	consumptive   filter.Consumptive
@@ -83,18 +102,23 @@ type build struct {
 	loc    locator
 	opened resources
 
-	// collect fills these.
+	// collect fills these. uses are the Revision's CEL expressions that can
+	// run, by the resource that holds them.
 	atts      []*attachment
 	byKey     map[attachKey]*attachment
 	upstreams []string
+	uses      map[diag.ResourceID][]hub.CELUse
 	// limitPolicies and cachePolicies report a reached ratelimit, quota
 	// or ai.token-budget Policy and a reached cache Policy.
 	limitPolicies, cachePolicies bool
+	// semantic is the indexes the Routes' Semantic Caches use.
+	semantic []statestore.SemanticUse
 
 	stateTimeout time.Duration
 	limits       snapshot.Limits
 	secrets      secret.Store
 	consumers    map[string]*expr.Consumer
+	tiers        []string
 	views        map[string]*expr.Route
 	builder      expr.Builder
 	plan         emit.Plan
@@ -108,8 +132,13 @@ type build struct {
 	artifacts   []string
 	engineUsage hub.UsageTotal
 
+	// ai is what the AI Routes call providers with, nil without one
+	// (compileModels).
+	ai *modelSet
+
 	// compile fills these.
 	set           *upstream.Set
+	sharers       sharers
 	routes        []*snapshot.Route
 	routers       map[string]snapshot.Router
 	legChains     map[string]*snapshot.LegChain
@@ -122,7 +151,9 @@ type build struct {
 }
 
 // newBuild starts the compile of in, whose Revision must hold its
-// Gateway.
+// Gateway. The snapshot gets a view of its own: the pinned images change its
+// Bundle, and the bytes of the pinned files stay with the Input, since a
+// snapshot needs only what the hooks made of them.
 func (c *Compiler) newBuild(in Input) (*build, error) {
 	var gwRes *hub.Resource
 	for _, r := range in.Validated.Bundle.Resources() {
@@ -135,8 +166,10 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 	if !ok || gw == nil {
 		return nil, fmt.Errorf("%w: the Revision holds no Gateway", ErrInput)
 	}
+	v := *in.Validated
+	v.PinnedFiles = nil
 	b := &build{
-		c: c, in: in, v: in.Validated, b: in.Validated.Bundle, gw: gw, gwRes: gwRes,
+		c: c, in: in, v: &v, b: v.Bundle, gw: gw, gwRes: gwRes,
 		loc: locator{files: in.Files}, opened: resources{log: c.log},
 		stateTimeout: statestore.DefaultTimeout,
 	}
@@ -147,10 +180,16 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 }
 
 // collect finds what some Route reaches: the attachment of each Policy an
-// effective chain runs, client and upstream legs alike, and the Upstreams
-// the Routes name in upstreams, a composition step or a mirror.
+// effective chain runs, client and upstream legs alike, the indexes of its
+// Semantic Cache, and the Upstreams the Routes name in upstreams, a
+// composition step or a mirror. It indexes the CEL expressions of the
+// Revision by their resource.
 func (b *build) collect() {
 	b.byKey = map[attachKey]*attachment{}
+	b.uses = map[diag.ResourceID][]hub.CELUse{}
+	for _, u := range b.v.CEL {
+		b.uses[u.Resource] = append(b.uses[u.Resource], u)
+	}
 	ups := map[string]bool{}
 	for _, rt := range b.b.Routes() {
 		for _, u := range rt.Spec.Upstreams {
@@ -170,6 +209,7 @@ func (b *build) collect() {
 		if ch == nil {
 			continue
 		}
+		b.semantic = append(b.semantic, b.semanticUses(rt, ch)...)
 		for ph := range phase.Count {
 			for _, e := range ch.Client[ph] {
 				b.attach(e)
@@ -214,20 +254,81 @@ func (b *build) attach(e hub.Entry) {
 	}
 }
 
+// responseGates decides which attachments read a response body whole
+// (attachment.readsResponse) on the worker pool, before the metric label sets
+// are admitted: those of registry.Registry.GatesResponse, and an ai.guardrail
+// that checks a stream whole in onResponse (config.streaming: buffer). One that
+// checks a stream event by event still reads any other response whole
+// (docs/architecture/06-ai-llm-gateway.md "Guardrails"). An error is ctx's or a
+// fault of the release, since validation checked every attachment.
+func (b *build) responseGates(ctx context.Context) error {
+	errs := make([]error, len(b.atts))
+	if err := parallel(ctx, len(b.atts), b.c.workers, b.c.clk.Now, func(i int) {
+		a := b.atts[i]
+		gates, err := b.c.reg.GatesResponse(registry.Attachment{Policy: a.pol, Config: a.res.Config, Scope: a.key.scope}, a.key.phases, b.c.d.CEL)
+		if err != nil {
+			errs[i] = fmt.Errorf("compile: body need of Policy %q: %w", a.key.policy, err)
+			return
+		}
+		a.readsResponse = gates
+		if c, ok := a.res.Config.(*v1alpha1.AIGuardrailConfig); ok && c != nil && a.key.phases.Has(phase.OnResponse) {
+			a.readsDocuments = true
+			a.readsResponse = c.Streaming != nil && *c.Streaming == v1alpha1.GuardrailStreamingBuffer
+		}
+	}); err != nil {
+		return err
+	}
+	return errors.Join(errs...)
+}
+
+// reads reports whether one of the CEL expressions of the resource id reads
+// what of says at the site siteOf gives its use; siteOf returns false for a use
+// that does not count. The snapshot's Builder compiled each expression already,
+// for the Filter or the Forwarder that evaluates it there.
+func (b *build) reads(id diag.ResourceID, siteOf func(*hub.CELUse) (expr.Site, bool), of func(expr.Refs) bool) bool {
+	uses := b.uses[id]
+	for i := range uses {
+		site, ok := siteOf(&uses[i])
+		if !ok {
+			continue
+		}
+		if prg, _ := b.builder.Compile(site, uses[i].Expr); prg != nil && of(prg.Refs()) {
+			return true
+		}
+	}
+	return false
+}
+
+// readsRequestBody is what reads asks for request.body.
+func readsRequestBody(r expr.Refs) bool { return r.RequestBody }
+
+// readsResponseBody is what reads asks for response.body.
+func readsResponseBody(r expr.Refs) bool { return r.ResponseBody }
+
+// readsEstimate is what reads asks for ai.estimatedInputTokens.
+func readsEstimate(r expr.Refs) bool { return r.InputTokens }
+
 // shape returns what metric admission needs from the Revision: every
 // listener and Route, and only the Upstreams and Policies some Route
 // reaches, each Policy with the scopes and Phases it runs in; a Route
-// whose chain holds a cache Policy gets the Response Cache label sets, and
-// each mirror of a Route with upstreams the mirror label sets.
+// whose chain holds a cache Policy gets the Response Cache label sets, one
+// that gates a response body for a Policy the count of buffered event
+// streams, each mirror of a Route with upstreams the mirror label sets, and
+// each AI Route those of what it calls a provider for (aiShape).
 func (b *build) shape() emit.Shape {
-	s := emit.Shape{Upstreams: slices.Clone(b.upstreams)}
+	s := emit.Shape{Upstreams: slices.Clone(b.upstreams), AI: b.aiShape()}
 	for _, l := range b.gw.Spec.Listeners {
 		s.Listeners = append(s.Listeners, l.Name)
 	}
 	for _, rt := range b.b.Routes() {
 		s.Routes = append(s.Routes, rt.Metadata.Name)
-		if ch := b.v.Chains[rt.Metadata.Name]; ch != nil && holdsCache(ch) {
+		ch := b.v.Chains[rt.Metadata.Name]
+		if ch != nil && holds(ch, v1alpha1.PolicyTypeCache) {
 			s.CachedRoutes = append(s.CachedRoutes, rt.Metadata.Name)
+		}
+		// A redirect Route has no response of an Upstream to gate.
+		if ch != nil && rt.Spec.Redirect == nil && b.gatesResponse(ch) {
+			s.GatedRoutes = append(s.GatedRoutes, rt.Metadata.Name)
 		}
 		if len(rt.Spec.Upstreams) > 0 {
 			for _, m := range rt.Spec.Mirrors {
@@ -239,7 +340,7 @@ func (b *build) shape() emit.Shape {
 	for _, a := range b.atts {
 		ps := byName[a.key.policy]
 		if ps == nil {
-			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin}
+			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin, Calls: b.providerCalls(a.res)}
 			byName[a.key.policy] = ps
 		}
 		ps.Scopes |= phase.Scopes(a.key.scope)
@@ -252,11 +353,34 @@ func (b *build) shape() emit.Shape {
 	return s
 }
 
-// holdsCache reports whether chain ch holds a cache Policy.
-func holdsCache(ch *hub.Chain) bool {
+// gatesResponse reports whether a Policy of chain ch, on its client leg or
+// on one of its Upstream legs, reads a response body whole.
+func (b *build) gatesResponse(ch *hub.Chain) bool {
+	reads := func(phases *[phase.Count][]hub.Entry) bool {
+		for ph := range phase.Count {
+			for _, e := range phases[ph] {
+				if a := b.attachmentOf(e); a != nil && a.readsResponse {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return reads(&ch.Client) || slices.ContainsFunc(ch.Legs, func(l hub.Leg) bool { return reads(&l.Phases) })
+}
+
+// attachmentOf returns the attachment chain entry e runs, nil when collect
+// recorded none.
+func (b *build) attachmentOf(e hub.Entry) *attachment {
+	return b.byKey[attachKey{policy: e.Policy, scope: e.Scope, phases: e.Phases}]
+}
+
+// holds reports whether the client leg of chain ch holds a Policy of type
+// typ.
+func holds(ch *hub.Chain, typ v1alpha1.PolicyType) bool {
 	for ph := range phase.Count {
 		for _, e := range ch.Client[ph] {
-			if e.Type == v1alpha1.PolicyTypeCache {
+			if e.Type == typ {
 				return true
 			}
 		}

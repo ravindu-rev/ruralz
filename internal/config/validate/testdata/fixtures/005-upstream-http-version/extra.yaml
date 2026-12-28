@@ -1,0 +1,58 @@
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: auto-grpc}
+spec:
+  protocol: grpc
+  httpVersion: auto
+  endpoints: [{address: "a.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: h2c}
+spec:
+  protocol: http
+  httpVersion: h2c
+  endpoints: [{address: "a.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: h2c-grpc}
+spec:
+  protocol: grpc
+  httpVersion: h2c
+  endpoints: [{address: "a.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: h2c-tls}
+spec:
+  protocol: graphql
+  httpVersion: h2c
+  endpoints: [{address: "a.shop.svc:8443"}]
+  tls: {sni: a.shop.svc}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: http3}
+spec:
+  protocol: graphql
+  httpVersion: http3
+  endpoints: [{address: "a.shop.svc:8443"}]
+  tls: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: http3-cleartext}
+spec:
+  protocol: http
+  httpVersion: http3
+  endpoints: [{address: "a.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: http3-websocket}
+spec:
+  protocol: websocket
+  httpVersion: http3
+  endpoints: [{address: "a.shop.svc:8443"}]
+  tls: {}

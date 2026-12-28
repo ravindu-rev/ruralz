@@ -8,7 +8,6 @@ package upstream
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -115,10 +115,10 @@ func socketOption(c net.Conn, level, name int) (int, error) {
 	return v, serr
 }
 
-// TestConnectionBuffers: over every protocol the kernel holds 128 KiB unsent for
-// an Upstream that takes nothing. What nobody has read of a response has a bound
-// over HTTP/1.1, and none over HTTP/2, where net/http reads the connection at
-// once and one bound would hold for all of its responses together
+// TestConnectionBuffers: on every TCP connection the kernel holds 128 KiB unsent for
+// an Upstream that takes nothing. What nobody has read of a response or of a
+// WebSocket session has a bound over HTTP/1.1, and none on a connection for many of
+// them, which the Node reads at once and where one bound would hold for all together
 // (docs/architecture/03-data-plane.md "Bounded resources").
 func TestConnectionBuffers(t *testing.T) {
 	const (
@@ -143,29 +143,80 @@ func TestConnectionBuffers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Each opens one connection and uses it.
+	response := func(t *testing.T, f *fixture, v version) {
+		e := newEndpoint(t, v, status(http.StatusOK, "orders"), endpointOptions{})
+		r, err := f.upstream(f.compile(e.secrets(), Config{Upstream: e.upstream()}), "orders").Leg(t.Context(), outbound(exchange(http.MethodGet, "/"), nil), Target{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, proto := readAll(t, r), e.last().Proto; b != "orders" || proto != v.proto {
+			t.Fatalf("got %q over %s, want it over %s", b, proto, v.proto)
+		}
+	}
+	chat := func(e *endpoint, u *v1alpha1.Upstream) *v1alpha1.Upstream {
+		u.Spec.TLS = e.upstream().Spec.TLS
+		return u
+	}
+	session := func(t *testing.T, f *fixture, v version) {
+		e := newEndpoint(t, v, switching(nil, echo), endpointOptions{})
+		up := f.upstream(f.compile(e.secrets(), Config{Upstream: chat(e, chatUpstream(e.addr))}), "chat")
+		r, err := up.Leg(t.Context(), outbound(upgrading("/chat"), nil), Target{})
+		roundTrip(t, switchedOf(t, r, err))
+	}
+	shared := func(t *testing.T, f *fixture, v version) {
+		e := newEndpoint(t, v, muxing(echo), endpointOptions{})
+		up := f.upstream(f.compile(e.secrets(), Config{Upstream: chat(e, sharedUpstream(e.addr))}), "chat")
+		c := newCommons()
+		r, err := up.Leg(t.Context(), c.outbound(upgrading("/chat")), Target{})
+		seatedOn(t, r, err, e.addr, 1)
+		roundTrip(t, c.conn(t))
+	}
+	call := func(t *testing.T, f *fixture, v version) {
+		e, cfg := &endpoint{server: &server{}, v: v, ca: newCA(t)}, mockgrpc.Config{}
+		if v.tls {
+			leaf, err := e.ca.Server("127.0.0.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.TLS, err = leaf.ServerTLS(nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.addr = grpcServer(t, cfg, answer("order 42")).Addr()
+		u := grpcUpstream(e.addr)
+		u.Spec.TLS = e.upstream().Spec.TLS
+		r, err := f.upstream(f.compile(e.secrets(), Config{Upstream: u}), "orders").Leg(t.Context(), unaryCall(t, "id=42", nil), Target{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := readAll(t, r); b != "order 42" {
+			t.Fatalf("got %q", b)
+		}
+	}
+	h1 := version{value: v1alpha1.UpstreamHTTPVersionAuto, proto: "HTTP/1.1"}
+	h1s := version{value: v1alpha1.UpstreamHTTPVersionAuto, tls: true, proto: "HTTP/1.1"}
+	h2 := version{value: v1alpha1.UpstreamHTTPVersionAuto, tls: true, proto: "HTTP/2.0"}
+	h2c := version{value: v1alpha1.UpstreamHTTPVersionH2C, proto: "HTTP/2.0"}
 	for _, tt := range []struct {
-		name  string
-		start func(*testing.T, http.HandlerFunc) *server
-		tls   bool
-		major int
+		name    string
+		open    func(*testing.T, *fixture, version)
+		v       version
+		bounded bool
 	}{
-		{"HTTP/1.1", func(t *testing.T, h http.HandlerFunc) *server { return newServer(t, h) }, false, 1},
-		{"HTTP/1.1 over TLS", func(t *testing.T, h http.HandlerFunc) *server {
-			s := &server{Server: httptest.NewUnstartedServer(h)}
-			s.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
-			s.StartTLS()
-			t.Cleanup(s.Close)
-			s.addr = s.Listener.Addr().String()
-			return s
-		}, true, 1},
-		{"HTTP/2", newTLSServer, true, 2},
+		{"HTTP/1.1", response, h1, true},
+		{"HTTP/1.1 over TLS", response, h1s, true},
+		{"HTTP/2", response, h2, false},
+		{"HTTP/2 in cleartext", response, h2c, false},
+		{"a gRPC call", call, h2c, false},
+		{"a gRPC call over TLS", call, h2, false},
+		{"a WebSocket session", session, h1, true},
+		{"a WebSocket session over TLS", session, h1s, true},
+		{"shared WebSocket connection", shared, h1, false},
+		{"shared WebSocket connection over TLS", shared, h1s, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			major := 0
-			srv := tt.start(t, func(w http.ResponseWriter, r *http.Request) {
-				major = r.ProtoMajor
-				_, _ = w.Write([]byte("orders"))
-			})
 			f := newFixture(t)
 			var conns []net.Conn
 			f.m = NewManager(Options{Clock: f.clk, Rand: lowSource{}, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -173,18 +224,9 @@ func TestConnectionBuffers(t *testing.T) {
 				conns = append(conns, c)
 				return c, err
 			}})
-			u := newUpstream("orders", srv.addr)
-			var secrets secretStore
-			if tt.tls {
-				u.Spec.TLS = secure()
-				secrets = caStore(srv.Server)
-			}
-			r, err := f.upstream(f.compile(secrets, Config{Upstream: u}), "orders").Leg(t.Context(), outbound(exchange(http.MethodGet, "/"), nil), Target{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if b := readAll(t, r); b != "orders" || major != tt.major || len(conns) != 1 {
-				t.Fatalf("got %q over HTTP/%d on %d connections", b, major, len(conns))
+			tt.open(t, f, tt.v)
+			if len(conns) != 1 {
+				t.Fatalf("%d connections, want one", len(conns))
 			}
 			if v, err := socketOption(conns[0], syscall.IPPROTO_TCP, notSentLowat); err != nil || v != 128<<10 {
 				t.Errorf("the kernel holds %d bytes unsent, %v, want 128 KiB", v, err)
@@ -193,15 +235,15 @@ func TestConnectionBuffers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tt.major == 1 && v != bound {
+			if tt.bounded && v != bound {
 				t.Errorf("the kernel takes %d bytes for what nobody has read, want the %d of a bound of 256 KiB", v, bound)
 			}
 			lock, err := socketOption(conns[0], syscall.SOL_SOCKET, bufLock)
 			if errors.Is(err, syscall.ENOPROTOOPT) {
 				t.Skip("the kernel does not tell whether a buffer has a bound")
 			}
-			if err != nil || lock&readBufSet != 0 != (tt.major == 1) {
-				t.Errorf("SO_BUF_LOCK = %d, %v, want a bound over HTTP/1.1 alone", lock, err)
+			if err != nil || lock&readBufSet != 0 != tt.bounded {
+				t.Errorf("SO_BUF_LOCK = %d, %v, want a bound: %t", lock, err, tt.bounded)
 			}
 		})
 	}

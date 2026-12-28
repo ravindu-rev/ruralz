@@ -1,0 +1,25 @@
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: inventory-grpc
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    grpc: {service: shop.inventory.v1.InventoryService}
+  upstreams:
+    - name: inventory     # protocol http; its descriptors say which request a call becomes
+  timeout: 2s
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: inventory
+spec:
+  protocol: http
+  endpoints:
+    - address: "inventory.shop.svc:8080"
+  grpc:
+    descriptors:
+      file: protos/inventory.binpb
+      digest: "sha256:f691b86133151b8cb27b5cd8de3f7566fd06ab020a35f526bd9271c1ac1d4887"
+  timeout: 2s

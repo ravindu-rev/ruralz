@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 )
 
@@ -48,7 +49,7 @@ func (st *state) harden() string {
 	}
 	if r.ProtoMajor >= 2 {
 		for _, h := range r.Header["Host"] {
-			if !sameAuthority(h, r.Host, st.scheme) {
+			if !httpfield.SameAuthority(h, r.Host, st.scheme) {
 				return codeRejected
 			}
 		}
@@ -114,22 +115,4 @@ func contentLengthConflicts(r *http.Request) bool {
 		}
 	}
 	return false
-}
-
-// sameAuthority reports whether two authorities name the same host:
-// compared lowercased and without the scheme's default port.
-func sameAuthority(a, b, scheme string) bool {
-	return strings.EqualFold(withoutDefaultPort(a, scheme), withoutDefaultPort(b, scheme))
-}
-
-// withoutDefaultPort drops the scheme's default port from an authority.
-func withoutDefaultPort(a, scheme string) string {
-	port := ":80"
-	if scheme == "https" {
-		port = ":443"
-	}
-	if strings.HasSuffix(a, port) {
-		return a[:len(a)-len(port)]
-	}
-	return a
 }

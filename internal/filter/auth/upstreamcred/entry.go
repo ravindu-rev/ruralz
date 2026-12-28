@@ -15,10 +15,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// MsgFetchFailed is the warning each failed fetch logs, with the Policy
-// name and the failure.
+// MsgFetchFailed is the warning each failed fetch logs, with the name of
+// the Policy or the AIProvider and the failure.
 const MsgFetchFailed = "upstream credential fetch failed"
 
 // Failures of Get and of fetches; their messages carry no secret.
@@ -39,17 +40,34 @@ var (
 	ErrPanic = errors.New("credential fetch panicked")
 )
 
-// Key identifies an entry: one per Policy name and fetch parameters, so
-// one single-flight fetch per Policy and Node.
+// Key identifies an entry: one per Policy or AIProvider and fetch
+// parameters, so one single-flight fetch per Policy or AIProvider and
+// Node.
 type Key struct {
-	// Policy is the Policy's name.
+	// Policy is the name of the upstream-auth Policy that sends the
+	// credential, "" when an AIProvider does.
 	Policy string
+	// Provider is the name of the AIProvider whose credentials obtain it,
+	// "" when a Policy does, so a Policy and an AIProvider of one name
+	// never share an entry.
+	Provider string
 	// Params are the fetch parameters of the Policy's type: a comparable
 	// value of a type the type's package owns, so the entries of two
 	// types never meet.
 	Params any
 	// Timeout bounds each fetch; it is positive.
 	Timeout time.Duration
+}
+
+// logAttrs returns the log attributes that name the entry's holder.
+func (k Key) logAttrs() []slog.Attr {
+	if k.Provider != "" {
+		return []slog.Attr{
+			slog.String(catalog.KeyResourceKind, string(v1alpha1.KindAIProvider)),
+			slog.String(catalog.KeyResourceName, k.Provider),
+		}
+	}
+	return []slog.Attr{slog.String(catalog.KeyPolicy, k.Policy)}
 }
 
 // Credential is one obtained credential. It never prints: String,
@@ -137,7 +155,7 @@ func (f *flight) settle(c *Credential, err error) {
 	close(f.done)
 }
 
-// entry is the credential state of one Policy on this Node.
+// entry is the credential state of one Policy or AIProvider on this Node.
 type entry struct {
 	reg *Registry
 	key Key
@@ -177,10 +195,12 @@ type Lease struct {
 // Get returns a credential valid now and the Registry clock's now: the
 // held credential without a lock or a wait, else the result of the fetch
 // a miss joins or starts, waited for within ctx (package documentation
-// "Single flight and refresh"). It records the credential's age when it
-// changed.
-func (l *Lease) Get(ctx context.Context) (Credential, time.Time, error) {
-	c, now, err := l.e.get(ctx)
+// "Single flight and refresh"). That wait, and nothing else, is marked on
+// wait: it is a declared remote call, no time that the gateway adds
+// (docs/architecture/10-observability.md "Gateway-added time"). It records
+// the credential's age when it changed.
+func (l *Lease) Get(ctx context.Context, wait emit.Excluder) (Credential, time.Time, error) {
+	c, now, err := l.e.get(ctx, wait)
 	if err != nil {
 		return Credential{}, now, err
 	}
@@ -200,19 +220,19 @@ func (l *Lease) Close() {
 }
 
 // get returns a credential valid now and the Registry clock's now.
-func (e *entry) get(ctx context.Context) (*Credential, time.Time, error) {
+func (e *entry) get(ctx context.Context, wait emit.Excluder) (*Credential, time.Time, error) {
 	now := e.reg.clock.Now()
 	if c := e.cred.Load(); c != nil && now.Before(c.Expires) {
 		return c, now, nil
 	}
-	return e.miss(ctx)
+	return e.miss(ctx, wait)
 }
 
 // miss joins the entry's fetch or creates one for Run to start, then
-// waits for its result or the end of ctx. Within MinFetchInterval of a
-// failed fetch, once the entry closed and once Run returned, it fails at
-// once.
-func (e *entry) miss(ctx context.Context) (*Credential, time.Time, error) {
+// waits, marked on wait, for its result or the end of ctx. Within
+// MinFetchInterval of a failed fetch, once the entry closed and once Run
+// returned, it fails at once.
+func (e *entry) miss(ctx context.Context, wait emit.Excluder) (*Credential, time.Time, error) {
 	e.mu.Lock()
 	now := e.reg.clock.Now()
 	if c := e.cred.Load(); c != nil && now.Before(c.Expires) {
@@ -241,6 +261,8 @@ func (e *entry) miss(ctx context.Context) (*Credential, time.Time, error) {
 	} else {
 		e.mu.Unlock()
 	}
+	wait.Enter(now)
+	defer func() { wait.Leave(e.reg.clock.Now()) }()
 	select {
 	case <-f.done:
 		if f.err != nil {
@@ -355,7 +377,7 @@ func (e *entry) finish(ctx context.Context, f *flight, c *Credential, err error,
 		h.setAge(now.Sub(c.Obtained))
 	case !stopping:
 		h.failures.Add(0, 1)
-		h.log.WarnContext(ctx, MsgFetchFailed, catalog.KeyPolicy, e.key.Policy, catalog.KeyError, err.Error())
+		h.log.LogAttrs(ctx, slog.LevelWarn, MsgFetchFailed, append(e.key.logAttrs(), slog.String(catalog.KeyError, err.Error()))...)
 		if held != nil && now.Before(held.Expires) {
 			h.setAge(now.Sub(held.Obtained))
 		}

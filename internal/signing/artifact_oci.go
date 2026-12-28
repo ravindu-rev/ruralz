@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
@@ -28,6 +28,10 @@ var ErrArtifactLayout = errors.New("signing: the manifest is not an artifact of 
 
 // ArtifactLayout is the manifest layout of one kind of OCI artifact.
 type ArtifactLayout struct {
+	// AnyType admits an OCI image manifest of every artifact type and
+	// config, whose layers may be empty: the image that holds content pinned
+	// by digest is one. ArtifactType and ConfigMediaType are then not read.
+	AnyType bool
 	// ArtifactType is the artifact type the manifest must carry.
 	// Required.
 	ArtifactType string
@@ -56,6 +60,9 @@ type ArtifactOptions struct {
 	// SizeCode is the RZ code of layers that hold more than MaxBytes
 	// together, as their descriptors state; "" uses Code.
 	SizeCode string
+	// DigestCode is the RZ code of content that does not hash to its digest;
+	// "" uses Code.
+	DigestCode string
 	// Verifier checks the manifest's signatures under the trust policy
 	// that governs the artifact; nil, or one of mode off, checks none,
 	// which is a degraded state of the caller's to raise. Under ModeWarn
@@ -129,18 +136,18 @@ func artifactLayout(manifest []byte, want ArtifactLayout) ([]ociDescriptor, erro
 	switch {
 	case m.SchemaVersion != 2 || m.MediaType != MediaTypeImageManifest:
 		return nil, fmt.Errorf("%w: schema version %d and media type %q, want an OCI image manifest", ErrArtifactLayout, m.SchemaVersion, m.MediaType)
-	case m.ArtifactType != want.ArtifactType:
+	case !want.AnyType && m.ArtifactType != want.ArtifactType:
 		return nil, fmt.Errorf("%w: artifact type %q, want %s", ErrArtifactLayout, m.ArtifactType, want.ArtifactType)
-	case want.ConfigMediaType == "" && m.Config.MediaType != MediaTypeEmpty:
+	case !want.AnyType && want.ConfigMediaType == "" && m.Config.MediaType != MediaTypeEmpty:
 		return nil, fmt.Errorf("%w: config media type %q, want the OCI empty config", ErrArtifactLayout, m.Config.MediaType)
-	case want.ConfigMediaType != "" && m.Config.MediaType != want.ConfigMediaType:
+	case !want.AnyType && want.ConfigMediaType != "" && m.Config.MediaType != want.ConfigMediaType:
 		return nil, fmt.Errorf("%w: config media type %q, want %s", ErrArtifactLayout, m.Config.MediaType, want.ConfigMediaType)
 	case want.Layers == 0 && (len(m.Layers) == 0 || len(m.Layers) > maxArtifactLayers):
 		return nil, fmt.Errorf("%w: %d layers, want 1 to %d", ErrArtifactLayout, len(m.Layers), maxArtifactLayers)
 	case want.Layers > 0 && len(m.Layers) != want.Layers:
 		return nil, fmt.Errorf("%w: %d layers, want %d", ErrArtifactLayout, len(m.Layers), want.Layers)
 	}
-	if want.ConfigMediaType != "" {
+	if !want.AnyType && want.ConfigMediaType != "" {
 		if _, err := ParseDigest(m.Config.Digest); err != nil {
 			return nil, fmt.Errorf("%w: config digest: %w", ErrArtifactLayout, err)
 		}
@@ -158,11 +165,21 @@ func artifactLayout(manifest []byte, want ArtifactLayout) ([]ociDescriptor, erro
 		if _, err := ParseDigest(l.Digest); err != nil {
 			return nil, fmt.Errorf("%w: layer %d digest: %w", ErrArtifactLayout, i, err)
 		}
-		if l.Size <= 0 {
+		if l.Size < 0 || (l.Size == 0 && !want.AnyType) {
 			return nil, fmt.Errorf("%w: layer %d size %d", ErrArtifactLayout, i, l.Size)
 		}
 	}
 	return m.Layers, nil
+}
+
+// PinnedImageOptions returns how the image that a Bundle pins by digest is
+// pulled (docs/architecture/02-configuration-model.md "Content pinned by
+// digest"): an OCI image manifest with exactly one layer, whose bytes are the
+// content, its signature checked by v under the Plugin trust policy. Bytes
+// that do not hash to their digest are RZ-CFG-027, and every other
+// deterministic failure is RZ-CFG-063.
+func PinnedImageOptions(v *SigstoreVerifier) ArtifactOptions {
+	return ArtifactOptions{ArtifactLayout: ArtifactLayout{AnyType: true, Layers: 1}, Code: hub.CodePinnedContent, DigestCode: hub.CodePinnedDigest, Verifier: v}
 }
 
 // PullArtifact pulls the OCI artifact whose manifest is m from repo,
@@ -171,13 +188,13 @@ func artifactLayout(manifest []byte, want ArtifactLayout) ([]ociDescriptor, erro
 // digest, all within MaxBytes together. Nothing of the layers is read
 // before the signature passes, and nothing past MaxBytes is fetched: the
 // descriptors' sizes decide before any layer. The config is never
-// fetched. A layout of another kind and content that does not hash to its
-// digest carry o.Code, layers past MaxBytes o.SizeCode and a signature
-// that does not pass o.SignatureCode, each deterministic; a registry that
-// cannot answer (ErrUnavailable, ErrDenied, ErrNotFound) or the time
-// budget passing (ErrTimeout) carries none, so the caller retries.
+// fetched. A layout of another kind carries o.Code, content that does not
+// hash to its digest o.DigestCode, layers past MaxBytes o.SizeCode and a
+// signature that does not pass o.SignatureCode, each deterministic; a
+// registry that cannot answer (ErrUnavailable, ErrDenied, ErrNotFound) or
+// the time budget passing (ErrTimeout) carries none, so the caller retries.
 func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o ArtifactOptions) (*PulledArtifact, error) {
-	if o.ArtifactType == "" || o.Code == "" {
+	if (o.ArtifactType == "" && !o.AnyType) || o.Code == "" {
 		return nil, errors.New("signing: PullArtifact needs an artifact type and a code")
 	}
 	limit := o.MaxBytes
@@ -190,14 +207,23 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 	deterministic := func(err error) error { return errcode.Wrap(o.Code, err) }
 	signature := func(err error) error { return errcode.Wrap(cmp.Or(o.SignatureCode, o.Code), err) }
 	size := func(err error) error { return errcode.Wrap(cmp.Or(o.SizeCode, o.Code), err) }
+	// content is the failure of a fetch: bytes that are not what their digest
+	// names, more of them than the fetch takes, or the registry's answer.
+	content := func(err error) error {
+		switch {
+		case errors.Is(err, ErrMismatch):
+			return errcode.Wrap(cmp.Or(o.DigestCode, o.Code), err)
+		case errors.Is(err, ErrTooLarge):
+			return deterministic(err)
+		default:
+			return err
+		}
+	}
 	var out *PulledArtifact
 	err := repo.Within(ctx, FetchTimeout, func(ctx context.Context) error {
 		raw, err := repo.FetchManifest(ctx, m)
 		if err != nil {
-			if errors.Is(err, ErrMismatch) || errors.Is(err, ErrTooLarge) {
-				return deterministic(err)
-			}
-			return err
+			return content(err)
 		}
 		descs, err := artifactLayout(raw, o.ArtifactLayout)
 		if err != nil {
@@ -226,12 +252,9 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 		}
 		for i, d := range descs {
 			dg, _ := ParseDigest(d.Digest)
-			data, err := repo.FetchBlob(ctx, Descriptor{MediaType: d.MediaType, Digest: dg, Size: d.Size}, d.Size)
+			data, err := fetchLayer(ctx, repo, Descriptor{MediaType: d.MediaType, Digest: dg, Size: d.Size})
 			if err != nil {
-				if errors.Is(err, ErrMismatch) || errors.Is(err, ErrTooLarge) {
-					return deterministic(fmt.Errorf("layer %s: %w", strconv.Itoa(i), err))
-				}
-				return err
+				return content(fmt.Errorf("layer %d: %w", i, err))
 			}
 			p.Layers = append(p.Layers, ArtifactLayer{MediaType: d.MediaType, Title: d.Annotations[AnnotationTitle], Digest: dg, Data: data})
 		}

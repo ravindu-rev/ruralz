@@ -3,26 +3,31 @@
 
 // Package memory is the memory State Store driver
 // (docs/architecture/11-scalability-and-distributed-state.md): TATs, Quota
-// counters, Response Cache generations, partitions and leases held in the
-// Node with the semantics of the ruralz_v1.lua library, the same float64
-// arithmetic and 2026 epoch, and the injected clock as the server's TIME,
-// so a differential test against the redis driver gets identical decisions
-// and TATs for identical inputs.
+// and Token Budget counters, reservations, Response Cache generations,
+// partitions and leases held in the Node with the semantics of the
+// ruralz_v1.lua library, the same float64 arithmetic and 2026 epoch, and
+// the injected clock as the server's TIME, so a differential test against
+// the redis driver gets identical decisions, counts and TATs for identical
+// inputs.
 //
 // State lives in 256 mutex-guarded shards selected by the Redis Cluster
 // hash slot of each key's tag, so every limit of one call and every call
 // of one merged script (script_multi) runs under one lock, atomically.
 // Maps are keyed by comparable structs, so no key string is built. Bounds:
-// 1,048,576 counter, lease and cache keys and 64 MiB of cache entry bytes;
-// a full shard refuses new keys with RZ-STS-002, like a noeviction server
-// refusing writes. One sweeper goroutine, stopped by Close, reclaims
-// expired keys within 10 s of expiry.
+// 1,048,576 counter, reservation, lease and cache keys and 64 MiB of cache
+// entry bytes; a full shard refuses new keys with RZ-STS-002, like a
+// noeviction server refusing writes. One sweeper goroutine, stopped by
+// Close, reclaims expired keys within 10 s of expiry.
 //
 // memory never reports breaker, in-flight or timeout failures and its time
 // stays gateway-added (RoundTrips is false): calls count in
 // ruralz_state_calls_total and ruralz_state_ops_total on the request's
 // stripe, never in ruralz_state_call_duration_seconds. A single-limit GCRA
 // call makes no heap allocation.
+//
+// memory has no vector commands: a Semantic Cache lookup or store is
+// RZ-STS-005 without being attempted, and Status reports that it offers no
+// vector search.
 package memory
 
 import (
@@ -30,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,7 +51,7 @@ import (
 const (
 	// DefaultShards is the number of mutex-guarded shards.
 	DefaultShards = 256
-	// DefaultMaxEntries bounds counter, lease and cache keys.
+	// DefaultMaxEntries bounds counter, reservation, lease and cache keys.
 	DefaultMaxEntries = 1 << 20
 	// DefaultMaxCacheBytes bounds cache entry bytes; it is also the
 	// memory reading's maxmemory (policy noeviction).
@@ -69,10 +75,10 @@ type Options struct {
 	MaxCacheBytes int64
 	// SweepInterval is the sweeper period (DefaultSweepInterval).
 	SweepInterval time.Duration
-	// ServerClock plays the server's TIME: GCRA and Quota decisions, key
-	// expiry and generation values read it. Nil means Deps.Clock, the
-	// production setting; a differential test sets it apart from the Node
-	// clock that picks Quota window candidates.
+	// ServerClock plays the server's TIME: GCRA, Quota and Token Budget
+	// decisions, key expiry and generation values read it. Nil means
+	// Deps.Clock, the production setting; a differential test sets it apart
+	// from the Node clock that picks the candidate windows.
 	ServerClock clock.Clock
 }
 
@@ -184,12 +190,16 @@ func (d *Driver) Close(ctx context.Context) error {
 }
 
 // Status reports a noeviction store without breakers, TLS or credentials
-// concerns; noeviction suits Response Cache entries too.
+// concerns; noeviction suits Response Cache entries too. It offers no
+// vector search.
 func (d *Driver) Status() statestore.Status {
-	return statestore.Status{EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes}
+	return statestore.Status{
+		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.No,
+	}
 }
 
-// Supports reports the script command set; no vector search is served yet.
+// Supports reports the script command set alone: memory has no vector
+// commands.
 func (d *Driver) Supports(c statestore.Capability) bool { return c&^statestore.CapScripts == 0 }
 
 // RoundTrips is false: memory time stays gateway-added.
@@ -273,6 +283,9 @@ func (d *Driver) Consume(ctx context.Context, rb *statestore.RequestBudget, call
 	for _, c := range group {
 		c.Done, c.Err, c.Elapsed, c.Batch, c.Trip = false, nil, 0, batch, trip
 		timeout = min(timeout, c.Timeout)
+		if c.Kind == statestore.OpBudget {
+			c.Budget.Reset()
+		}
 	}
 	stripe := stripeOf(rb)
 	if slot < 0 {
@@ -294,87 +307,119 @@ func (d *Driver) Consume(ctx context.Context, rb *statestore.RequestBudget, call
 		nodeMs = d.node.Now().UnixMilli()
 	}
 	sh := d.shardOf(slot)
-	failed, skewed := false, -1
 	sh.mu.Lock()
-	for i, c := range group {
-		var ok, allowed bool
-		switch c.Kind {
-		case statestore.OpGCRA:
-			ok = d.gcra(sh, &c.GCRA, now)
-			allowed = c.GCRA.Allowed
-		case statestore.OpPluginIncr:
-			ok = d.pluginIncr(sh, &c.Plugin, now)
-			allowed = true
-		default: // statestore.OpQuota: SlotOf is -1 for every other kind
-			var skew bool
-			ok, skew = d.reserve(sh, &c.Quota, now, nodeMs)
-			if skew {
-				skewed = i
-			}
-			allowed = c.Quota.Allowed
-		}
-		if !ok {
-			failed = true
-			break
-		}
-		c.Done = true
-		if !allowed {
-			break
-		}
-	}
+	ok, skewed := d.script(sh, group, now, nodeMs)
 	sh.mu.Unlock()
 	res := statestore.ResultOK
-	if failed {
+	if !ok {
 		res = statestore.ResultError
 		for _, c := range group {
 			c.Done, c.Err = false, statestore.ErrFailed
+			if c.Kind == statestore.OpBudget {
+				c.Budget.Reset()
+			}
 		}
 	}
 	d.count(stripe, trip.Label(first.Kind), res)
 	for _, c := range group {
 		d.countOps(stripe, c.Kind.Label(), 1)
 	}
-	if skewed >= 0 && d.skewLog.allow(d.node.Now()) {
-		q := &group[skewed].Quota
-		window := q.Window.String()
-		if q.Month {
-			window = "month"
-		}
+	if skewed != nil && d.skewLog.allow(d.node.Now()) {
 		d.logger.WarnContext(ctx, "state store clock skew beyond half a quota window; call failed",
-			catalog.KeyCode, statestore.ErrFailed.Code(), "quota", q.Name, "window", window)
+			append([]any{catalog.KeyCode, statestore.ErrFailed.Code()}, skewed.LogAttrs()...)...)
 	}
 	return n
+}
+
+// script runs one consumptive group in order, stopping after the first
+// deny, and marks each call it ran Done; its budgets reserve once every
+// call allowed. The caller holds sh.mu. ok false is an error reply, which
+// fails the group; skewed is then the counter whose candidate windows both
+// miss the server clock, or nil for any other error.
+func (d *Driver) script(sh *shard, group []*statestore.Call, now instant, nodeMs int64) (ok bool, skewed *statestore.BudgetCounter) {
+	var h holding
+	for _, c := range group {
+		allowed := true
+		switch c.Kind {
+		case statestore.OpGCRA:
+			ok = d.gcra(sh, &c.GCRA, now)
+			allowed = c.GCRA.Allowed
+		case statestore.OpPluginIncr:
+			ok = d.pluginIncr(sh, &c.Plugin, now)
+		case statestore.OpBudget:
+			var limit int
+			if ok, limit = d.budget(sh, &h, &c.Budget, now, nodeMs); limit >= 0 {
+				skewed = &c.Budget.Limits[limit].BudgetCounter
+			}
+			allowed = c.Budget.Allowed
+		default: // statestore.OpQuota: SlotOf is -1 for every other kind
+			var skew bool
+			if ok, skew = d.reserve(sh, &c.Quota, now, nodeMs); skew {
+				skewed = &statestore.BudgetCounter{Quota: c.Quota.Name, Window: c.Quota.Window, Month: c.Quota.Month}
+			}
+			allowed = c.Quota.Allowed
+		}
+		if !ok {
+			return false, skewed
+		}
+		c.Done = true
+		if !allowed {
+			return true, nil
+		}
+	}
+	return len(h.budgets) == 0 || d.commit(sh, &h, now, nodeMs), nil
 }
 
 // Read runs Response Cache lookups and Plugin key reads as one pipelined
 // batch: per lookup the generation token (unless SkipToken), the
 // partition's names, and the variant's MAC-verified entry with its
-// resident time on the server clock; per Plugin read the key's value.
-// Every other kind is an error reply.
+// resident time on the server clock; per Plugin read the key's value. A
+// Semantic Cache lookup is not attempted (RZ-STS-005), and every other kind
+// is an error reply.
 func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) {
-	if len(calls) == 0 {
-		return
-	}
-	batch := -1
-	if len(calls) > 1 {
-		batch = 0
-	}
-	timeout := calls[0].Timeout
-	for _, c := range calls {
-		c.Done, c.Err, c.Elapsed, c.Batch, c.Trip = false, nil, 0, batch, statestore.TripPipeline
+	stripe := stripeOf(rb)
+	timeout := time.Duration(math.MaxInt64)
+	attempted, first := 0, -1
+	for i, c := range calls {
+		c.Done, c.Err, c.Elapsed, c.Batch, c.Trip = false, nil, 0, -1, statestore.TripPipeline
+		if c.Kind == statestore.OpSemanticGet {
+			if c.Semantic != nil {
+				c.Semantic.Reset()
+			}
+			c.Err, c.Trip = statestore.ErrUnsupported, statestore.TripSingle
+			d.count(stripe, emit.StateOpSemanticGet, statestore.ResultSkipped)
+			continue
+		}
+		if attempted++; attempted == 1 {
+			first = i
+		}
 		timeout = min(timeout, c.Timeout)
 	}
-	stripe := stripeOf(rb)
+	if attempted == 0 {
+		return
+	}
+	if attempted > 1 {
+		for _, c := range calls {
+			if c.Err == nil {
+				c.Batch = first
+			}
+		}
+	}
 	if err := d.precheck(ctx, rb, timeout); err != nil {
 		for _, c := range calls {
-			c.Err = err
-			d.count(stripe, c.Kind.Label(), err.Result())
+			if c.Err == nil {
+				c.Err = err
+				d.count(stripe, c.Kind.Label(), err.Result())
+			}
 		}
 		return
 	}
 	now := instantOf(d.server.Now())
 	res := statestore.ResultOK
 	for _, c := range calls {
+		if c.Err != nil {
+			continue
+		}
 		switch c.Kind {
 		case statestore.OpCacheGet:
 			d.lookup(ctx, &c.Lookup, now)
@@ -391,6 +436,15 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 	d.count(stripe, emit.StateOpPipeline, res)
 }
 
+var _ statestore.SemanticChecker = (*Driver)(nil)
+
+// CheckSemantic returns RZ-STS-005 and counts the lookup as skipped, as Read
+// does (statestore.SemanticChecker).
+func (d *Driver) CheckSemantic(_ context.Context, rb *statestore.RequestBudget, _ *statestore.Call) *statestore.Error {
+	d.count(stripeOf(rb), emit.StateOpSemanticGet, statestore.ResultSkipped)
+	return statestore.ErrUnsupported
+}
+
 // lookupReads returns the key reads of one lookup in
 // ruralz_state_ops_total{kind="cache_get"}: the partition's HMGET, and the
 // generation key's GET unless the hot-entry layer holds its token.
@@ -401,17 +455,27 @@ func lookupReads(l *statestore.CacheLookup) uint64 {
 	return 2
 }
 
-// Write applies one post-commit batch: refunds, cache stores, leases
-// (take, refresh, end-stale), invalidations and Plugin onLog increments. A write whose timeout is
-// 0 or whose context ended is not attempted (RZ-STS-004); the per-request
-// deadline does not apply. The attempted writes are one round trip,
-// labeled pipeline when there are several.
+// Write applies one post-commit batch: refunds, Token Budget settlements,
+// cache stores, leases (take, refresh, end-stale), invalidations and
+// Plugin onLog increments. A write whose timeout is 0 or whose context
+// ended is not attempted (RZ-STS-004), and neither is a Semantic Cache
+// store (RZ-STS-005); the per-request deadline does not apply. The
+// attempted writes are one round trip, labeled pipeline when there are
+// several.
 func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 	now := instantOf(d.server.Now())
 	attempted, label := 0, -1
 	res := statestore.ResultOK
 	for _, w := range batch {
 		w.Err, w.Applied = nil, false
+		if w.Kind == statestore.OpSemanticSet {
+			if w.Semantic != nil {
+				w.Semantic.Outcome = 0
+			}
+			w.Err = statestore.ErrUnsupported
+			d.count(0, emit.StateOpSemanticSet, statestore.ResultSkipped)
+			continue
+		}
 		if err := d.precheckWrite(ctx, w.Timeout); err != nil {
 			w.Err = err
 			d.count(0, w.Kind.Label(), err.Result())
@@ -423,11 +487,13 @@ func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 		switch w.Kind {
 		case statestore.OpRefund:
 			w.Applied, ok = d.refund(&w.Refund, now)
+		case statestore.OpSettle:
+			w.Applied, ok = d.settle(w.Settle, now)
 		case statestore.OpCacheSet:
-			if w.Lease.Mode != 0 {
-				w.Applied, ok = d.lease(&w.Lease, now)
-			} else {
-				w.Applied, ok = d.store(&w.Cache, now)
+			if w.Lease != nil {
+				w.Applied, ok = d.lease(w.Lease, now)
+			} else if w.Cache != nil {
+				w.Applied, ok = d.store(w.Cache, now)
 			}
 		case statestore.OpCacheInvalidate:
 			w.Applied, ok = d.invalidate(w.Invalidate, w.Bump, now)

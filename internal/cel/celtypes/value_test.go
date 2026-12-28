@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -358,6 +359,29 @@ func TestNativeMatchesAppendBody(t *testing.T) {
 	} {
 		if _, err := bad.Native(); err == nil {
 			t.Errorf("Native(%v) succeeded", bad.Val())
+		}
+	}
+}
+
+// TestPutJSONRepeatedPart checks that a value with one part of a request in many
+// places, as request.body.items.map(i, request.body.note) makes, is not written
+// past its limit: the text would be a thousand times as long as the request.
+func TestPutJSONRepeatedPart(t *testing.T) {
+	const limit = 1 << 20
+	note := strings.Repeat("n", limit/4)
+	native := make([]any, 4000)
+	views := make([]ref.Val, len(native))
+	for i := range native {
+		native[i], views[i] = note, nativeVal(map[string]any{"note": note})
+	}
+	for name, v := range map[string]*Value{
+		"native":  FromNative(native),
+		"CEL":     FromVal(celList(views...)),
+		"strings": FromVal(celMap(types.String("a"), types.String(note), types.String("b"), celList(slices.Repeat([]ref.Val{types.String(note)}, 4000)...))),
+		"bytes":   FromVal(celList(slices.Repeat([]ref.Val{types.Bytes(note)}, 4000)...)),
+	} {
+		if n, err := v.PutJSON(nil, limit, nil); err != nil || n <= limit || n > 2*limit {
+			t.Errorf("%s: PutJSON with at most %d bytes = %d, %v, want an end soon after the limit", name, limit, n, err)
 		}
 	}
 }

@@ -15,10 +15,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -73,18 +76,32 @@ type leg struct {
 	acct   body.Account
 	bodies int64
 
-	// This attempt's rewritten request body and its decoded view.
+	// sent is what the leg sends in place of the client request, nil when it sends
+	// that itself, and forms are those of the messages of the leg.
+	sent  *snapshot.Sent
+	forms forms
+
+	// This attempt's own request body, a rewritten one or that of a request the
+	// Node has worded itself, and its decoded view.
 	rewritten bool
 	reqBytes  []byte
 	reqDec    decoded
-	// This attempt's gated response body (or the gate's error) and its
-	// decoded view.
-	rb      *legBody
-	rbErr   error
-	respDec decoded
+	reqText   shown
+	// This attempt's gated response body (or the gate's error, and the code
+	// of that) and its decoded view.
+	rb       *legBody
+	rbErr    error
+	unread   string
+	respDec  decoded
+	respText shown
+
+	// chunk is the chunk of the current onChunk call.
+	chunk filter.Chunk
 
 	// scratch serves a message whose attempt has no request or response.
 	scratch http.Header
+	// editor is storage for editing the outgoing request's raw query.
+	editor httpfield.Query
 
 	rec record
 }
@@ -131,6 +148,12 @@ func (p *Pool) issue(x *Request, l *leg, upstream, step string) *legHandle {
 	l.up = expr.Upstream{Name: upstream}
 	l.vars.Upstream = &l.up
 	l.vars.Response, l.vars.Error, l.vars.Attempt = nil, nil, 0
+	l.forms = forms{request: x.forms.request, reply: x.forms.reply, unary: x.forms.unary}
+	if t := x.out.Transcoded; t != nil {
+		if l.sent = t.Sent(); l.sent != nil {
+			l.forms = forms{request: l.sent.Forms.Request, reply: l.sent.Forms.Reply, unary: l.sent.Unary}
+		}
+	}
 	l.copyRequestView()
 	l.vars.Request = &l.req
 	// A copy: a leg's State Store calls never race the client's or another
@@ -217,6 +240,23 @@ func (h *legHandle) SetLeg(a *filter.Leg) {
 	}
 }
 
+// SetChunk implements snapshot.RequestState: the chunk of the onChunk call
+// that follows, nil after it.
+func (h *legHandle) SetChunk(c filter.Chunk) {
+	if l := h.leg(); l != nil {
+		l.chunk = c
+	}
+}
+
+// OpenStream implements snapshot.RequestState: a stream of the leg's request;
+// on a released handle, a stream that is refused.
+func (h *legHandle) OpenStream(chain stream.Chain, codec stream.Codec) (*stream.Stream, error) {
+	if l := h.leg(); l != nil {
+		return l.parent.OpenStream(chain, codec)
+	}
+	return stream.Open(stream.Config{Chain: chain, Codec: codec})
+}
+
 // When implements snapshot.RequestState: p's decision on this leg.
 func (h *legHandle) When(p *snapshot.Policy) (decided, skip bool) {
 	if l := h.leg(); l != nil {
@@ -246,6 +286,14 @@ func (h *legHandle) RecordFailure(p *snapshot.Policy, ph phase.Phase, mode v1alp
 	if l := h.leg(); l != nil {
 		l.rec.failure(p, ph, mode)
 	}
+}
+
+// Unread implements snapshot.RequestState.
+func (h *legHandle) Unread() string {
+	if l := h.leg(); l != nil {
+		return l.unread
+	}
+	return ""
 }
 
 // Budget implements snapshot.RequestState: the leg's copy of the request's
@@ -282,17 +330,19 @@ func (l *leg) handOver(replies *body.Account) {
 		return
 	}
 	l.reqDec.drop(&l.acct)
+	l.reqText.drop(&l.acct)
 	l.respDec.drop(&l.acct)
+	l.respText.drop(&l.acct)
 	l.acct.Release(l.bodies)
 	l.bodies = 0
 	_ = l.acct.Move(l.acct.Charged(), replies) // All of it takes no more increments than l has.
 }
 
 // copyRequestView sets the leg's request view from the client's, with the
-// attempt's outgoing headers, query and path when it has a request: in
+// attempt's outgoing method, headers, query and path when it has a request: in
 // onUpstreamRequest CEL request describes the attempt's outgoing request,
 // such as a composition step's own path (docs/architecture/03-data-plane.md
-// "Transform Policies").
+// "Transform Policies"), or the call that the request was transcoded to.
 func (l *leg) copyRequestView() {
 	pr := &l.parent.req
 	l.req = expr.Request{
@@ -300,7 +350,14 @@ func (l *leg) copyRequestView() {
 		PathParams: pr.PathParams, Header: pr.Header,
 	}
 	l.req.SetRawQuery(pr.RawQuery())
+	if s := l.sent; s != nil {
+		l.req.Method, l.req.Path, l.req.Header = s.Method, s.Path, s.Header
+		l.req.SetRawQuery(s.RawQuery)
+	}
 	if a := l.attempt; a != nil && a.Request != nil {
+		if a.Request.Method != "" {
+			l.req.Method = a.Request.Method
+		}
 		if a.Request.Header != nil {
 			l.req.Header = a.Request.Header
 		}
@@ -319,22 +376,36 @@ func (l *leg) enter(p *snapshot.Policy, ph phase.Phase, span emit.Span) {
 	switch ph {
 	case phase.OnUpstreamRequest:
 		l.vars.Response = nil
-	case phase.OnUpstreamResponseHeaders, phase.OnUpstreamResponseBody:
+	case phase.OnUpstreamResponseHeaders, phase.OnUpstreamResponseBody, phase.OnChunk:
 		l.vars.Response = nil
 		if a := l.attempt; a != nil && a.Response != nil {
 			l.respV.Status, l.respV.Header = a.Response.StatusCode, a.Response.Header
 			l.vars.Response = &l.respV
+			if ph == phase.OnUpstreamResponseBody && l.replyForm() != nil {
+				presentJSON(a.Response.Header)
+			}
 		}
 	default:
 	}
 }
 
+// replyForm returns the form of the message that the attempt's response holds,
+// nil when it holds none.
+func (l *leg) replyForm() snapshot.Form {
+	if a := l.attempt; a == nil || a.Response == nil || a.Response.StatusCode != http.StatusOK {
+		return nil
+	}
+	return l.forms.reply
+}
+
 // setLeg makes a the current attempt (snapshot.RequestState.SetLeg). A new
 // attempt number starts from the client's input again: no rewritten
-// request body, no gated response, the outgoing request's view.
+// request body, no gated response, the outgoing request's view. So does the
+// attempt behind a nil a, whatever its number.
 func (l *leg) setLeg(a *filter.Leg) {
 	l.attempt = a
 	if a == nil {
+		l.attemptN = noAttempt
 		return
 	}
 	if a.Attempt != l.attemptN {
@@ -353,13 +424,17 @@ func (l *leg) setLeg(a *filter.Leg) {
 // newAttempt drops the previous attempt's body state and the header writes
 // a Filter made on an attempt without a message (scratchHeader);
 // reservations of a rewritten request body stay until Release, since a
-// transport may still read it.
+// transport may still read it. A request that the Node has worded itself has a
+// body of its own from the start (filter.Leg.Body).
 func (l *leg) newAttempt() {
 	clear(l.scratch)
-	l.rewritten, l.reqBytes = false, nil
+	l.reqBytes = l.attempt.Body
+	l.rewritten = l.reqBytes != nil
 	l.reqDec.drop(&l.acct)
-	l.rb, l.rbErr = nil, nil
+	l.reqText.drop(&l.acct)
+	l.rb, l.rbErr, l.unread = nil, nil, ""
 	l.respDec.drop(&l.acct)
+	l.respText.drop(&l.acct)
 	l.respV = expr.Response{}
 	l.copyRequestView()
 }
@@ -375,35 +450,36 @@ func (l *leg) reset() {
 	l.vars, l.req, l.up, l.errV, l.respV = expr.Vars{}, expr.Request{}, expr.Upstream{}, expr.AttemptError{}, expr.Response{}
 	l.cur, l.ph, l.span = nil, 0, nil
 	l.attempt, l.attemptN, l.budget = nil, noAttempt, statestore.RequestBudget{}
-	l.rewritten, l.reqBytes, l.reqDec = false, nil, decoded{}
-	l.rb, l.rbErr, l.respDec = nil, nil, decoded{}
+	l.sent, l.forms = nil, forms{}
+	l.rewritten, l.reqBytes, l.reqDec, l.reqText = false, nil, decoded{}, shown{}
+	l.rb, l.rbErr, l.unread, l.respDec, l.respText, l.chunk = nil, nil, "", decoded{}, shown{}, nil
 	l.acct.ReleaseAll()
 	l.bodies = 0
 }
 
-// activation returns the leg's CEL activation of the current Phase:
-// request.body is the leg's current body in onUpstreamRequest, and
-// response.body the gated response in onUpstreamResponseBody.
+// activation returns the leg's CEL activation of the current Phase: request.body is the
+// leg's current body in onUpstreamRequest, and response.body the gated response in
+// onUpstreamResponseBody, each where something reads it.
 //
-// In onUpstreamResponseBody the response body is gated and decoded for
-// CEL only when it is gated already, because a Filter read it, as a
-// Policy that needs the body does before it evaluates an expression, or
-// when the current Policy's spec.when reads response.body before any
-// Filter did. A Policy without a body need, such as a transform.response
-// that edits only headers, so runs while the body streams on
-// (docs/architecture/02-configuration-model.md "Body buffering and
-// limits").
+// In onUpstreamResponseBody the response body is decoded for CEL only when
+// it is gated already, because a Filter read it, as a Policy that needs the
+// body does before it evaluates an expression, or the executor did for a
+// spec.when that reads response.body. A Policy without a body need, such as
+// a transform.response that edits only headers, so runs while the body
+// streams on (docs/architecture/02-configuration-model.md "Body buffering
+// and limits").
 func (l *leg) activation() *expr.Vars {
 	switch l.ph {
 	case phase.OnUpstreamRequest:
+		if !l.parent.readsBody() {
+			break
+		}
 		if d, ok := l.requestDecoded(); ok {
 			l.req.Body = d.cel()
 		}
 	case phase.OnUpstreamResponseBody:
-		if l.rb != nil || l.rbErr != nil || l.whenReadsResponseBody() {
-			// The gate is read here with no request context when spec.when
-			// needs the body before any Filter read it; the Upstream
-			// response body is bound to the leg's own context.
+		if (l.rb != nil || l.rbErr != nil) && l.parent.readsReply() {
+			// The body is there, or it failed, so nothing is read here.
 			l.respV.Body = l.responseDecoded(context.Background()).cel()
 		}
 	default:
@@ -411,30 +487,51 @@ func (l *leg) activation() *expr.Vars {
 	return &l.vars
 }
 
-// whenReadsResponseBody reports whether the current Policy's spec.when
-// selects response.body.
-func (l *leg) whenReadsResponseBody() bool {
-	return l.cur != nil && l.cur.When != nil && l.cur.When.Refs().ResponseBody
+// requestBody returns this attempt's request body: its own one, the one the request
+// was transcoded to, or the client's gated input; nil when there is none of them.
+func (l *leg) requestBody() []byte {
+	switch {
+	case l.rewritten:
+		return l.reqBytes
+	case l.sent != nil:
+		return l.sent.Body.Buffered()
+	default:
+		b, _ := l.parent.gatedRequest()
+		return b
+	}
 }
 
-// requestBody returns this attempt's request body: the rewritten one, or
-// the client's gated input; ok is false when neither exists.
-func (l *leg) requestBody() (b []byte, ok bool) {
-	if l.rewritten {
-		return l.reqBytes, true
+// own reports whether the attempt has a request body of its own, whose text and
+// decoded view the leg makes itself. Any other is the client's.
+func (l *leg) own() bool { return l.rewritten || l.sent != nil }
+
+// requestText returns what Policies read of this attempt's request body: the
+// text of one that is a message, else the body itself; ok is false when there is
+// none.
+func (l *leg) requestText() (b []byte, ok bool, err error) {
+	if !l.own() {
+		if _, ok := l.parent.gatedRequest(); !ok {
+			return nil, false, nil
+		}
+		b, err = l.parent.requestText()
+		return b, true, err
 	}
-	return l.parent.gatedRequest()
+	b = l.requestBody()
+	if f := l.forms.request; f != nil {
+		b, err = l.reqText.of(f, &l.acct, b, l.parent.limits.MaxRequestBodyBytes)
+	}
+	return b, true, err
 }
 
 // requestDecoded returns the decoded view of this attempt's request body:
-// the leg's own after a rewrite, else the client's shared one.
+// the leg's own when the attempt has a body of its own, else the client's shared
+// one.
 func (l *leg) requestDecoded() (d *decoded, ok bool) {
-	if !l.rewritten {
+	if !l.own() {
 		return l.parent.requestView()
 	}
 	if !l.reqDec.done {
-		h := l.outHeader()
-		l.reqDec = l.pool.decode(&l.acct, h, l.reqBytes, l.parent.limits.MaxRequestBodyBytes)
+		l.reqDec = l.pool.view(&l.reqText, l.forms.request, &l.acct, l.outHeader(), l.requestBody(), l.parent.limits.MaxRequestBodyBytes)
 	}
 	return &l.reqDec, true
 }
@@ -442,35 +539,48 @@ func (l *leg) requestDecoded() (d *decoded, ok bool) {
 // setRequestBody installs b as this attempt's outgoing request body
 // (filter.Message.SetReservedBody in onUpstreamRequest): the leg's account, which
 // has held bytes of it, has all of it until Release. It is readable again through
-// GetBody, with the body fields updated.
+// GetBody, with the body fields updated. In a call b is the text of a message,
+// which takes its place.
 func (l *leg) setRequestBody(b []byte, held int64) error {
-	a := l.attempt
-	if a == nil || a.Request == nil {
+	a, x := l.attempt, l.parent
+	if a == nil || a.Request == nil || x.fixed {
 		return filter.ErrNotAvailable
 	}
-	size := int64(cap(b))
-	if err := l.acct.Reserve(size - held); err != nil {
+	err := replace(&l.acct, l.forms.request, l.requestBody(), b, held, x.limits.MaxRequestBodyBytes, func(next []byte, held int64) error {
+		size := int64(cap(next))
+		if err := l.acct.Reserve(size - held); err != nil {
+			return err
+		}
+		l.acct.Release(held - size)
+		l.bodies += size
+		l.rewritten, l.reqBytes = true, slices.Clip(next)
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	l.acct.Release(held - size)
-	l.bodies += size
-	b = slices.Clip(b)
-	installBody(a.Request, b)
+	installBody(a.Request, l.reqBytes, l.forms.unary)
 	setBodyFields(a.Request.Header, len(b))
-	l.rewritten, l.reqBytes = true, b
 	l.reqDec.drop(&l.acct)
+	l.reqText.drop(&l.acct)
 	l.req.Body = nil
 	return nil
 }
 
 // installBody makes b r's body, closing the body it replaces. GetBody
 // reopens b for the transport's own retries; it holds b itself, never the
-// pooled leg state.
-func installBody(r *http.Request, b []byte) {
+// pooled leg state. A message is handed over whole, and GetBody gives what a
+// signer signs, the message as the call carries it.
+func installBody(r *http.Request, b []byte, message bool) {
 	if r.Body != nil && r.Body != http.NoBody {
 		_ = r.Body.Close()
 	}
 	r.ContentLength = int64(len(b))
+	if message {
+		r.Body = body.NewMessage(b)
+		r.GetBody = func() (io.ReadCloser, error) { return body.Framed(b), nil }
+		return
+	}
 	if len(b) == 0 {
 		r.Body = http.NoBody
 		r.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
@@ -484,7 +594,10 @@ func installBody(r *http.Request, b []byte) {
 // (responseLimit) and puts the gated body in its place, once per attempt.
 // The gated body owns its buffer and reservation until it is closed (the
 // response may stream to the client after the leg ended); its Close closes
-// the original body.
+// the original body. The event stream of a plain leg, which is the client's
+// response, is told apart as in Request.GateResponse. A failure leaves the
+// leg without a response (snapshot.RequestState.Unread), since part of the
+// body may be read and gone.
 func (l *leg) gateResponse(ctx context.Context) (*legBody, error) {
 	switch {
 	case l.rb != nil:
@@ -498,8 +611,16 @@ func (l *leg) gateResponse(ctx context.Context) (*legBody, error) {
 	}
 	resp := a.Response
 	lb := &legBody{orig: resp.Body}
+	events := l.step == "" && l.parent.GatesStream(resp.Header)
 	if err := lb.q.Prepare(ctx, resp.Body, resp.ContentLength, true, l.responseLimit(), l.pool.budget, l.parent.stripe); err != nil {
-		l.rbErr = err
+		if events {
+			err = streamTimeout(ctx, err)
+		}
+		side := body.SideResponse
+		if l.step != "" {
+			side = body.SideStep
+		}
+		l.rbErr, l.unread = err, UnreadCode(ctx, err, side)
 		return nil, err
 	}
 	resp.Body = lb
@@ -518,7 +639,7 @@ func (l *leg) responseDecoded(ctx context.Context) *decoded {
 		l.respDec = decoded{done: true, err: err}
 		return &l.respDec
 	}
-	l.respDec = l.pool.decode(&l.acct, l.attempt.Response.Header, lb.bytes(), l.responseLimit())
+	l.respDec = l.pool.view(&l.respText, l.replyForm(), &l.acct, l.attempt.Response.Header, lb.bytes(), l.responseLimit())
 	return &l.respDec
 }
 
@@ -534,19 +655,30 @@ func (l *leg) responseLimit() int64 {
 
 // setResponseBody replaces this attempt's response body with b
 // (filter.Message.SetReservedBody in onUpstreamResponseBody), of which the leg's
-// account has held bytes.
+// account has held bytes: the text of a message in the reply of a call. A status
+// that comes without one has no body to replace.
 func (l *leg) setResponseBody(ctx context.Context, b []byte, held int64) error {
+	f := l.replyForm()
+	if a := l.attempt; f == nil && l.forms.unary && a != nil && a.Response != nil && a.Response.StatusCode != http.StatusOK {
+		return filter.ErrNotAvailable
+	}
 	lb, err := l.gateResponse(ctx)
 	if err != nil {
 		return err
 	}
-	if err := lb.replace(b, held, &l.acct); err != nil {
+	n := 0
+	err = replace(&l.acct, f, lb.bytes(), b, held, l.responseLimit(), func(next []byte, held int64) error {
+		n = len(next)
+		return lb.replace(next, held, &l.acct)
+	})
+	if err != nil {
 		return err
 	}
 	resp := l.attempt.Response
-	resp.ContentLength = int64(len(b))
-	setBodyFields(resp.Header, len(b))
+	resp.ContentLength = int64(n)
+	setBodyFields(resp.Header, n)
 	l.respDec.drop(&l.acct)
+	l.respText.drop(&l.acct)
 	l.respV.Body = nil
 	return nil
 }
@@ -790,10 +922,26 @@ func (v *legView) Message() filter.Message {
 	}
 }
 
+// Protocol implements filter.Exchange: the request's decoded request.
+func (v *legView) Protocol() any {
+	if x := v.parent(); x != nil {
+		return x.proto
+	}
+	return nil
+}
+
 // Leg implements filter.Exchange: the current attempt.
 func (v *legView) Leg() *filter.Leg {
 	if l := v.state(); l != nil {
 		return l.attempt
+	}
+	return nil
+}
+
+// Chunk implements filter.Exchange: the chunk SetChunk set.
+func (v *legView) Chunk() filter.Chunk {
+	if l := v.state(); l != nil {
+		return l.chunk
 	}
 	return nil
 }
@@ -856,6 +1004,13 @@ func (*legView) Charge(filter.Counter) (*filter.Charge, bool) { return nil, true
 // SetCacheResult implements filter.Exchange: nothing on a leg.
 func (*legView) SetCacheResult(string) {}
 
+// AddUsage implements filter.Exchange: a model call of the leg's request.
+func (v *legView) AddUsage(r usage.Record) {
+	if x := v.parent(); x != nil {
+		x.addUsage(r)
+	}
+}
+
 // Annotate implements filter.Exchange.
 func (v *legView) Annotate(key string, val slog.Value) {
 	if l := v.state(); l != nil && l.span != nil {
@@ -895,10 +1050,23 @@ func (v *legView) Stripe() emit.Stripe {
 	return 0
 }
 
+// Excluder implements filter.Exchange: that of the leg's request; never nil.
+func (v *legView) Excluder() emit.Excluder {
+	if x := v.parent(); x != nil {
+		return x.callClock
+	}
+	return emit.NoopExcluder()
+}
+
 // RouteMetrics implements filter.Exchange; never nil.
 func (v *legView) RouteMetrics() *emit.RouteMetrics {
 	if x := v.parent(); x != nil {
 		return x.routeMetrics()
 	}
 	return &v.l.pool.noop
+}
+
+// Internal implements filter.Exchange: filter.ErrNotAvailable on a leg.
+func (*legView) Internal(context.Context, *filter.InternalRequest) (*filter.InternalResponse, error) {
+	return nil, filter.ErrNotAvailable
 }

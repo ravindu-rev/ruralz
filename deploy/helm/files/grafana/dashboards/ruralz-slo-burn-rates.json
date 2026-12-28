@@ -1032,8 +1032,8 @@
     {
       "id": 15,
       "type": "stat",
-      "title": "SLO-CP-1 budget remaining",
-      "description": "SLO-CP-1: All-at-once Rollouts to at most 100 Nodes within 30 s, objective 95% over 30 days.",
+      "title": "SLO-AI-1 budget remaining",
+      "description": "SLO-AI-1: Model calls with reported usage, objective 99% over 30 days.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1080,7 +1080,7 @@
             "uid": "${datasource}"
           },
           "exemplar": false,
-          "expr": "1 - (1 - sum(rate(ruralz_control_rollout_duration_seconds_bucket{strategy=\"all-at-once\",size_class=\"le100\",le=\"30.0\"}[30d])) / sum(rate(ruralz_control_rollout_duration_seconds_count{strategy=\"all-at-once\",size_class=\"le100\"}[30d]))) / 0.05",
+          "expr": "1 - (sum(rate(ruralz_ai_usage_missing_total{reason=~\"none_reported|interrupted|oversized\"}[30d])) / (sum(rate(ruralz_ai_settlements_total[30d])) + sum(rate(ruralz_ai_usage_missing_total{reason=~\"none_reported|interrupted|oversized\"}[30d])))) / 0.01",
           "legendFormat": "remaining",
           "refId": "A"
         }
@@ -1088,6 +1088,151 @@
     },
     {
       "id": 16,
+      "type": "timeseries",
+      "title": "SLO-AI-1 burn rate",
+      "description": "Lines at 6 (ticket when the 6 h and 30 min windows both exceed it) and 14 (page when the 1 h and 5 min windows both exceed it).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 18,
+        "x": 6,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 6
+              },
+              {
+                "color": "red",
+                "value": 14
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "exemplar": false,
+          "expr": "(sum(rate(ruralz_ai_usage_missing_total{reason=~\"none_reported|interrupted|oversized\"}[5m])) / (sum(rate(ruralz_ai_settlements_total[5m])) + sum(rate(ruralz_ai_usage_missing_total{reason=~\"none_reported|interrupted|oversized\"}[5m])))) / 0.01",
+          "legendFormat": "5 min",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "exemplar": false,
+          "expr": "(sum(rate(ruralz_ai_usage_missing_total{reason=~\"none_reported|interrupted|oversized\"}[1h])) / (sum(rate(ruralz_ai_settlements_total[1h])) + sum(rate(ruralz_ai_usage_missing_total{reason=~\"none_reported|interrupted|oversized\"}[1h])))) / 0.01",
+          "legendFormat": "1 h",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "exemplar": false,
+          "expr": "(sum(rate(ruralz_ai_usage_missing_total{reason=~\"none_reported|interrupted|oversized\"}[6h])) / (sum(rate(ruralz_ai_settlements_total[6h])) + sum(rate(ruralz_ai_usage_missing_total{reason=~\"none_reported|interrupted|oversized\"}[6h])))) / 0.01",
+          "legendFormat": "6 h",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "SLO-CP-1 budget remaining",
+      "description": "SLO-CP-1: All-at-once Rollouts to at most 100 Nodes within 30 s, objective 95% over 30 days.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "exemplar": false,
+          "expr": "1 - (1 - sum(rate(ruralz_control_rollout_duration_seconds_bucket{strategy=\"all-at-once\",size_class=\"le100\",le=\"30.0\"}[30d])) / sum(rate(ruralz_control_rollout_duration_seconds_count{strategy=\"all-at-once\",size_class=\"le100\"}[30d]))) / 0.05",
+          "legendFormat": "remaining",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 18,
       "type": "timeseries",
       "title": "SLO-CP-1 burn rate",
       "description": "Lines at 6 (ticket when the 6 h and 30 min windows both exceed it) and 14 (page when the 1 h and 5 min windows both exceed it).",
@@ -1099,7 +1244,7 @@
         "h": 8,
         "w": 18,
         "x": 6,
-        "y": 56
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {
@@ -1175,7 +1320,7 @@
       ]
     },
     {
-      "id": 17,
+      "id": 19,
       "type": "stat",
       "title": "SLO-CP-2 budget remaining",
       "description": "SLO-CP-2: 5xx responses of the REST API, objective 99.9% over 30 days.",
@@ -1187,7 +1332,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 64
+        "y": 72
       },
       "fieldConfig": {
         "defaults": {
@@ -1232,7 +1377,7 @@
       ]
     },
     {
-      "id": 18,
+      "id": 20,
       "type": "timeseries",
       "title": "SLO-CP-2 burn rate",
       "description": "Lines at 6 (ticket when the 6 h and 30 min windows both exceed it) and 14 (page when the 1 h and 5 min windows both exceed it).",
@@ -1244,7 +1389,7 @@
         "h": 8,
         "w": 18,
         "x": 6,
-        "y": 64
+        "y": 72
       },
       "fieldConfig": {
         "defaults": {

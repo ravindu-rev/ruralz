@@ -839,6 +839,168 @@ func TestSkewedPromotionGivesWay(t *testing.T) {
 	}
 }
 
+// TestSkewIsNotKnownYet starts no Rollout of a Revision that needs a higher
+// schema level than its Cluster runs before a new leader heard from the Nodes,
+// each of which may be one that cannot read it. A Revision that needs no more
+// than the Cluster runs waits for none of them.
+func TestSkewIsNotKnownYet(t *testing.T) {
+	const waits = "Cluster eu: its Nodes have not all reported which schema levels they serve"
+	t.Run("Nodes that serve less", func(t *testing.T) {
+		w, _ := servedWorld(t, 3, nil)
+		b := w.buildWith("prod", commit("b"), "content b", fleet.RevisionMeta{Levels: levels(2)})
+		w.pass(time.Minute)
+		for range 3 {
+			w.elect()
+			w.term.Pass(t.Context()) // before a Node sent its next heartbeat
+			if p := w.newest(); p.State != fleet.PromotionRunning || p.Reason != waits {
+				t.Errorf("under a new leader the promotion is %s: %s, want %s", p.State, p.Reason, waits)
+			}
+			w.pass(time.Minute)
+			if p := w.newest(); p.State != fleet.PromotionRunning || !strings.HasPrefix(p.Reason, "RZ-CFG-024: ") {
+				t.Errorf("once the Nodes reported, the promotion is %s: %s", p.State, p.Reason)
+			}
+		}
+		if slices.ContainsFunc(w.rollouts("eu"), func(r fleet.Rollout) bool { return r.Digest == b }) {
+			t.Errorf("a Rollout started that no Node can serve:\n%s", w.describe())
+		}
+		c := w.build("prod", commit("c"), "content c")
+		w.until("complete", 2*time.Minute, w.is("eu", c, fleet.RolloutComplete))
+	})
+	t.Run("Nodes that serve it", func(t *testing.T) {
+		w, _ := servedWorld(t, 3, nil)
+		for _, n := range w.of("eu") {
+			n.status.SchemaLevels = levels(2)
+		}
+		w.elect()
+		b := w.buildWith("prod", commit("b"), "content b", fleet.RevisionMeta{Levels: levels(2)})
+		w.until("complete", 2*time.Minute, w.is("eu", b, fleet.RolloutComplete))
+	})
+	t.Run("a Node that is gone", func(t *testing.T) {
+		w, _ := servedWorld(t, 3, nil)
+		for _, n := range w.of("eu") {
+			n.status.SchemaLevels = levels(2)
+		}
+		w.of("eu")[2].drop(time.Time{})
+		w.pass(time.Minute)
+		w.elect()
+		b := w.buildWith("prod", commit("b"), "content b", fleet.RevisionMeta{Levels: levels(2)})
+		w.pass(ReconnectGrace - 20*time.Second)
+		if p := w.newest(); p.Digest != b || p.Reason != waits || w.last("eu").Digest == b {
+			t.Errorf("within the grace the promotion is %+v", p)
+		}
+		w.until("complete", 2*time.Minute, w.is("eu", b, fleet.RolloutComplete))
+	})
+	t.Run("a Revision that needs no more", func(t *testing.T) {
+		w, _ := servedWorld(t, 3, nil)
+		w.of("eu")[2].drop(time.Time{})
+		w.pass(time.Minute)
+		w.elect()
+		b := w.build("prod", commit("b"), "content b")
+		w.tick()
+		if r := w.last("eu"); r.Digest != b {
+			t.Errorf("no Rollout started of a Revision that every Node reads:\n%s", w.describe())
+		}
+	})
+	t.Run("a Cluster that joins from another Environment", func(t *testing.T) {
+		w, _ := servedWorld(t, 3, nil)
+		for _, n := range w.of("eu") {
+			n.status.SchemaLevels = levels(2)
+		}
+		b := w.buildWith("prod", commit("b"), "content b", fleet.RevisionMeta{Levels: levels(2)})
+		w.until("complete", 2*time.Minute, w.is("eu", b, fleet.RolloutComplete))
+		w.environment("dev", nil)
+		w.cluster("us", "dev", nil)
+		w.join("us", 2)
+		dev := w.build("dev", commit("a"), "dev a")
+		w.until("complete in its first Environment", 2*time.Minute, w.is("us", dev, fleet.RolloutComplete))
+		w.cluster("us", "prod", nil)
+		w.elect()
+		w.term.Pass(t.Context())
+		w.pass(time.Minute)
+		if r := w.last("us"); r.Digest != dev {
+			t.Errorf("a Cluster whose Nodes cannot read what its new Environment runs has the Rollout %+v", r)
+		}
+		for _, n := range w.of("us") {
+			n.status.SchemaLevels = levels(2)
+		}
+		w.until("complete in the other one", 2*time.Minute, w.is("us", b, fleet.RolloutComplete))
+	})
+	t.Run("a revert", func(t *testing.T) {
+		w, _, _, _ := history(t, 3)
+		for _, n := range w.of("eu") {
+			n.status.SchemaLevels = levels(2)
+		}
+		d := w.buildWith("prod", commit("d"), "content d", fleet.RevisionMeta{Levels: levels(2)})
+		w.until("complete", 5*time.Minute, w.is("eu", d, fleet.RolloutComplete))
+		e := w.build("prod", commit("e"), "content e")
+		w.until("complete", 5*time.Minute, w.is("eu", e, fleet.RolloutComplete))
+		w.elect()
+		w.term.Pass(t.Context())
+		if _, err := w.e.StartRollout(t.Context(), "eu", d, operator("omar")); codeOf(err) != CodeTransition || !strings.Contains(err.Error(), waits) {
+			t.Errorf("a revert to a Revision whose Nodes have not reported = %v, want %s: %s", err, CodeTransition, waits)
+		}
+		w.pass(time.Minute)
+		if _, err := w.e.StartRollout(t.Context(), "eu", d, operator("omar")); err != nil {
+			t.Errorf("a revert once the Nodes reported = %v", err)
+		}
+	})
+}
+
+// TestSkewFoundLate discards the pending Rollout of a Cluster whose Nodes were
+// all away, once they come back and serve a lower schema level than its
+// Revision needs. Its promotion waits in its place, so a newer change goes
+// past it, and it starts again once the Nodes were upgraded.
+func TestSkewFoundLate(t *testing.T) {
+	late := func(t *testing.T) (*world, controlstore.Digest, fleet.Rollout) {
+		t.Helper()
+		w, _ := servedWorld(t, 3, nil)
+		for _, n := range w.of("eu") {
+			n.drop(w.now().Add(2 * ReconnectGrace))
+		}
+		w.pass(ReconnectGrace + time.Minute)
+		b := w.buildWith("prod", commit("b"), "content b", fleet.RevisionMeta{Levels: levels(2)})
+		w.pass(time.Minute)
+		r := w.last("eu")
+		if r.Digest != b || r.State != fleet.RolloutPending {
+			t.Fatalf("with no Node connected the Rollout is %+v", r)
+		}
+		return w, b, r
+	}
+	gone := func(w *world, id string) func() bool {
+		return func() bool {
+			return !slices.ContainsFunc(w.rollouts("eu"), func(r fleet.Rollout) bool { return r.ID == id })
+		}
+	}
+	t.Run("a newer change", func(t *testing.T) {
+		w, b, r := late(t)
+		w.until("discarded", 2*ReconnectGrace, gone(w, r.ID))
+		if e := w.entries("discarded, 3 Nodes serve a lower schema level"); len(e) != 1 {
+			t.Errorf("the discarded Rollout is audited as %+v", e)
+		}
+		w.pass(time.Minute)
+		if p := w.newest(); p.Digest != b || p.State != fleet.PromotionRunning || !strings.HasPrefix(p.Reason, "RZ-CFG-024: ") {
+			t.Errorf("its promotion is %+v", p)
+		}
+		c := w.build("prod", commit("c"), "content c")
+		w.until("complete", 2*time.Minute, w.is("eu", c, fleet.RolloutComplete))
+		ps := w.promotions("prod")
+		if p := ps[len(ps)-2]; p.Digest != b || p.State != fleet.PromotionStopped {
+			t.Errorf("the promotion that the newer change went past is %+v", p)
+		}
+	})
+	t.Run("the Nodes upgraded", func(t *testing.T) {
+		w, b, r := late(t)
+		w.until("discarded", 2*ReconnectGrace, gone(w, r.ID))
+		for _, n := range w.of("eu") {
+			n.status.SchemaLevels = levels(2)
+		}
+		w.until("complete", 5*time.Minute, w.is("eu", b, fleet.RolloutComplete))
+		if p := w.newest(); p.State != fleet.PromotionComplete {
+			t.Errorf("its promotion is %+v", p)
+		}
+	})
+}
+
 // TestDeletedRevision promotes nothing whose Revision was deleted since its
 // build, nor an older change in its place, and stops the promotion of one
 // that is under way: neither a wait nor a retry brings it back.

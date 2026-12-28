@@ -6,17 +6,12 @@ package control
 import (
 	"bufio"
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha1" //nolint:gosec // G505: RFC 6238 TOTP, as the API computes it.
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	pkiTest "github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
@@ -52,7 +48,7 @@ func (n *node) client(t *testing.T) *apiClient {
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	return &apiClient{t: t, n: n, http: &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, Time: n.h.clk.Now},
+		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: n.host(), MinVersion: tls.VersionTLS13, Time: n.h.clk.Now},
 	}}}
 }
 
@@ -128,24 +124,32 @@ func with(h map[string]string, kv ...string) map[string]string {
 	return out
 }
 
-// totpFor returns the code of an otpauth URI's secret on the store clock.
+// totpFor returns the code of an otpauth URI's account on the store clock,
+// once that is no code of the steps before.
 func (h *harness) totpFor(t *testing.T, uri string) string {
 	t.Helper()
-	u, err := url.Parse(uri)
+	app, err := authenticator.New(uri)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret"))
-	if err != nil {
-		t.Fatal(err)
+	step := authenticator.StepOf(h.clk.Now())
+	for fresh := app.Fresh(step); step < fresh; step++ {
+		h.nextStep()
 	}
-	var msg [8]byte
-	binary.BigEndian.PutUint64(msg[:], uint64(h.clk.Now().Unix()/30)) //nolint:gosec // G115: positive.
-	mac := hmac.New(sha1.New, secret)
-	mac.Write(msg[:])
-	sum := mac.Sum(nil)
-	off := sum[len(sum)-1] & 0x0f
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[off:off+4])&0x7fffffff)%1_000_000)
+	return app.Code(step)
+}
+
+// TestCodeThatWasThere: a step whose code the one before it had passes, since a
+// replica may have taken that code.
+func TestCodeThatWasThere(t *testing.T) {
+	const uri, step = "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 62075369
+	h := newHarness(t)
+	h.clk.Set(authenticator.StartOf(step - 1))
+	first := h.totpFor(t, uri)
+	h.nextStep()
+	if second, now := h.totpFor(t, uri), authenticator.StepOf(h.clk.Now()); second == first || now != step+1 {
+		t.Errorf("after the code %s: %s at step %d, want another at step %d", first, second, now, step+1)
+	}
 }
 
 // nextStep moves the store clock to the next TOTP step, so a user's next

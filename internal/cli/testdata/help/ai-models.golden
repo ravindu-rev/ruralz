@@ -1,0 +1,25 @@
+Usage: ruralz ai models [DIR] [FLAGS]
+
+List AIModel candidates.
+
+Lists the candidates of every AIModel, one per line: the AIModel, whose name
+clients send as the model, and its strategy; then the candidate, its AIProvider
+with the dialect and region, the provider's model, the weight, the prices of a
+million input and output tokens, and the when expression that admits it. The
+candidates keep the order of their AIModel. Reads a Bundle, or with --revision a
+Revision of the Ruralz Control that --control names, --env then naming the
+Environment that recorded it. --output json adds the other prices. Exits 2 when
+the Bundle is invalid.
+
+Arguments:
+  DIR  Bundle directory or one-file Bundle, in place of --revision (default .)
+
+Flags:
+  --ca-file PATH            Extra trust anchors for --control
+  --control URL             The REST API base that --revision, and --env without --environments, are read from
+  --env NAME                Render with this Environment's overlay and variables, read from --environments, else from --control
+  --environments FILE       Local Environment resources
+  --help                    Print this help
+  --output text|json        Output format (text or json, default text)
+  --revision sha256:DIGEST  The Revision of --control to read in place of DIR, by its digest or as rev-<12 hex>
+  --token-file PATH         The API token of --control

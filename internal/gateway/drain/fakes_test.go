@@ -200,6 +200,7 @@ func newRig(t *testing.T, mod ...func(*rig, *Config)) *rig {
 		Notifier:   &fakeNotifier{ev: ev},
 		Lock:       r.lock,
 		StopSource: func() { ev.add("source") },
+		GoAway:     func(window time.Duration) { ev.add("goaway " + window.String()) },
 		Steps: []Step{
 			{Name: "admin", Run: func(context.Context) error { ev.add("step:admin"); return nil }},
 			{Name: "telemetry", Run: func(context.Context) error { ev.add("step:telemetry"); return nil }},
@@ -285,9 +286,10 @@ func eventsAt(at time.Duration, what ...string) []string {
 	return out
 }
 
-// wavesEvents are stop-accepting at stop and the waves after it.
+// wavesEvents are stop-accepting at stop, with the going-away signals over the
+// whole jitter window, and the waves after it.
 func wavesEvents(stop time.Duration, waves int) []string {
-	evs := eventsAt(stop, "stop")
+	evs := eventsAt(stop, "stop", "goaway 10s")
 	for i := range waves {
 		evs = append(evs, fmt.Sprintf("shard%d@%v", i, waveAt(stop, i)))
 	}

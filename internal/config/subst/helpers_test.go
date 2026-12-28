@@ -17,10 +17,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
-const v1 = "ruralz/v1alpha1"
+// v1 is the apiVersion of the documents of these tests, whichever one of this
+// source their text names, so that no column of a line that holds one depends
+// on the release.
+const v1 = v1beta1.APIVersion
 
 // embedded indexes the committed rendered view once per test binary.
 var embedded = sync.OnceValues(schemaidx.Embedded)
@@ -144,6 +149,7 @@ func docs(t testing.TB, files *tree.FileTable, path, src string) []*tree.Resourc
 }
 
 func docsErr(files *tree.FileTable, path, src string) ([]*tree.Resource, error) {
+	src = versions.In(v1, src)
 	id := files.Add(tree.File{Path: path, Role: tree.RoleBase})
 	var out []*tree.Resource
 	from := 0

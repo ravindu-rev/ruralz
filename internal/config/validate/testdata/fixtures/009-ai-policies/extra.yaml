@@ -1,0 +1,31 @@
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: openai}
+spec: {dialect: openai, credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: embeds}
+spec: {type: ai.semantic-cache, config: {embedding: {provider: openia, model: m, dimensions: 8}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: moderates}
+spec: {type: ai.guardrail, config: {detectors: [{name: moderated, moderation: {provider: orders, model: m}}]}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: get-order, route: get-ordr, description: One order., inputSchemaFrom: openapi}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: get-order}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v1/orders/{orderId}"}, methods: [GET]}
+  upstreams: [{name: orders}]

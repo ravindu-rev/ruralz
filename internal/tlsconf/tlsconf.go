@@ -9,6 +9,8 @@
 //     exactly the six ECDHE AEAD suites, ALPN h2 and http/1.1, certificate
 //     choice by SNI from a CertIndex that follows secret rotations, and the
 //     client-certificate request mode of auth.mtls;
+//   - QUICServer: the HTTP/3 side of those listeners, the same certificates
+//     and request mode under TLS 1.3 with ALPN h3;
 //   - Upstream and OTLP: TLS 1.2 or newer, server always verified against
 //     tls.caCertificate or the system roots, optional client certificate,
 //     rotated values reaching new connections;
@@ -46,6 +48,8 @@ const (
 
 // ALPN protocol identifiers served on https listeners.
 const (
+	// ProtoH3 is HTTP/3, over QUIC only.
+	ProtoH3 = "h3"
 	// ProtoH2 is HTTP/2 over TLS.
 	ProtoH2 = "h2"
 	// ProtoHTTP11 is HTTP/1.1.
@@ -82,7 +86,8 @@ func TLS12Suites() []uint16 {
 	}
 }
 
-// NextProtos returns the ALPN list of https listeners: h2, then http/1.1.
+// NextProtos returns the ALPN list of https listeners over TCP: h2, then
+// http/1.1.
 func NextProtos() []string { return []string{ProtoH2, ProtoHTTP11} }
 
 // ParseMinVersion maps a listener tls.minVersion to a crypto/tls version:

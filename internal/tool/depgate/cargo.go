@@ -39,6 +39,9 @@ type cargoPackage struct {
 	Source       *string       `json:"source"`
 	Targets      []cargoTarget `json:"targets"`
 	ManifestPath string        `json:"manifest_path"`
+	// Links is the native library the manifest says the crate links, null
+	// when absent.
+	Links *string `json:"links"`
 }
 
 // cargoTarget is one Cargo target of a package; a library target's kinds
@@ -95,6 +98,8 @@ func decodeCargo(r io.Reader) (cargoMetadata, error) {
 // the third-party packages it ships.
 type cargoArtifact struct {
 	roots, shipped []cargoPackage
+	// native holds the IDs of the shipped packages that build native code.
+	native map[string]bool
 }
 
 // cargoShipped resolves what a PDK ships (ADR-0002, "Non-Go license
@@ -103,9 +108,10 @@ type cargoArtifact struct {
 // through normal dependencies. dev-dependencies build only tests,
 // examples and benchmarks and build-dependencies only build scripts, and
 // a proc-macro crate runs inside the compiler, so none of them, nor what
-// only they reach, ends up in a Plugin. Workspace members are the PDK's
-// own packages, not third-party ones. The graph lists what cargo resolved
-// for the --filter-platform target, or for every platform without it.
+// only they reach, ends up in a Plugin. Workspace members and ownCrates are
+// Ruralz's own packages, not third-party ones. The graph lists what cargo
+// resolved for the --filter-platform target, or for every platform without
+// it.
 func cargoShipped(md cargoMetadata) (cargoArtifact, error) {
 	pkgs := map[string]cargoPackage{}
 	for _, p := range md.Packages {
@@ -119,7 +125,7 @@ func cargoShipped(md cargoMetadata) (cargoArtifact, error) {
 	if r := md.Resolve.Root; r != nil && *r != "" {
 		rootIDs = []string{*r}
 	}
-	var a cargoArtifact
+	a := cargoArtifact{native: map[string]bool{}}
 	seen := map[string]bool{}
 	queue := slices.Clone(rootIDs)
 	for len(queue) > 0 {
@@ -140,8 +146,9 @@ func cargoShipped(md cargoMetadata) (cargoArtifact, error) {
 		switch {
 		case slices.Contains(rootIDs, id):
 			a.roots = append(a.roots, p)
-		case !slices.Contains(md.WorkspaceMembers, id):
+		case !slices.Contains(md.WorkspaceMembers, id) && !isOwnCrate(p):
 			a.shipped = append(a.shipped, p)
+			a.native[id] = buildsNative(p, n, pkgs)
 		}
 		if isProcMacro(p) {
 			continue
@@ -175,6 +182,25 @@ func shipsWith(d cargoDep) bool {
 	}
 	return slices.ContainsFunc(d.DepKinds, func(k cargoDepKind) bool {
 		return k.Kind == nil || *k.Kind != "dev" && *k.Kind != "build"
+	})
+}
+
+// isOwnCrate reports whether a package is one of ownCrates, built from its
+// path. The published crate of the same name is a dependency like any other.
+func isOwnCrate(p cargoPackage) bool {
+	return p.Source == nil && slices.Contains(ownCrates(), p.Name)
+}
+
+// buildsNative reports whether a crate ships code besides its Rust sources:
+// its manifest names a native library, or its build script compiles with one
+// of nativeBuilders.
+func buildsNative(p cargoPackage, n cargoNode, pkgs map[string]cargoPackage) bool {
+	if p.Links != nil && *p.Links != "" {
+		return true
+	}
+	return slices.ContainsFunc(n.Deps, func(d cargoDep) bool {
+		return slices.Contains(nativeBuilders(), pkgs[d.Pkg].Name) &&
+			slices.ContainsFunc(d.DepKinds, func(k cargoDepKind) bool { return k.Kind != nil && *k.Kind == "build" })
 	})
 }
 
@@ -220,29 +246,44 @@ func crateSource(p cargoPackage, workspaceRoot string) string {
 
 // cargoResult is the gate's result on one Cargo artifact.
 type cargoResult struct {
-	// title names the PDK's root packages: "<name> <version>", comma
-	// separated.
+	// title names what is published: the PDK's root packages, "<name>
+	// <version>", comma separated, or the npm package that ships them.
 	title string
 	// plural is set when the title names several packages.
 	plural   bool
 	findings []string
-	// crates are the shipped crates with their legal texts, sorted.
+	// crates are the shipped crates, and the software that ships with them,
+	// with their legal texts, sorted.
 	crates []moduleNotice
 }
 
-// analyzeCargo applies G2 to every crate a PDK ships and collects their
-// legal texts.
+// finding records msg about a component.
+func (res *cargoResult) finding(name, version, msg string) {
+	res.findings = append(res.findings, fmt.Sprintf("%s: %s %s: %s", res.title, name, version, msg))
+}
+
+// analyzeCargo applies G2 to every crate a PDK ships, and to the software
+// that a crate which builds native code brings, and collects their legal
+// texts.
 func analyzeCargo(md cargoMetadata, pol spdxPolicy, read dirReader, readFile func(string) ([]byte, error)) (cargoResult, error) {
 	a, err := cargoShipped(md)
 	if err != nil {
 		return cargoResult{}, err
 	}
-	var res cargoResult
 	names := make([]string, len(a.roots))
 	for i, r := range a.roots {
 		names[i] = r.Name + " " + r.Version
 	}
-	res.title, res.plural = strings.Join(names, ", "), len(names) > 1
+	res := cargoResult{title: strings.Join(names, ", "), plural: len(names) > 1}
+	if err := res.addCrates(md, a, pol, nativeReviews(), read, readFile); err != nil {
+		return cargoResult{}, err
+	}
+	return res, nil
+}
+
+// addCrates gates the crates of a and the software its reviews found in
+// them.
+func (res *cargoResult) addCrates(md cargoMetadata, a cargoArtifact, pol spdxPolicy, reviews map[string]nativeReview, read dirReader, readFile func(string) ([]byte, error)) error {
 	for _, c := range a.shipped {
 		p := spdxPackage{Name: c.Name, Version: c.Version, Source: crateSource(c, md.WorkspaceRoot), Dir: filepath.Dir(c.ManifestPath)}
 		if c.License != nil {
@@ -256,13 +297,61 @@ func analyzeCargo(md cargoMetadata, pol spdxPolicy, read dirReader, readFile fun
 		}
 		m, finding := checkPackage(pol, p)
 		if finding != "" {
-			res.findings = append(res.findings, fmt.Sprintf("%s: %s %s: %s", res.title, c.Name, c.Version, finding))
+			res.finding(c.Name, c.Version, finding)
 		}
+		var err error
 		if m.Texts, err = packageTexts(read, readFile, p); err != nil {
-			return cargoResult{}, err
+			return err
+		}
+		if a.native[c.ID] {
+			review, ok := reviews[c.Name+"@"+c.Version]
+			if !ok {
+				res.finding(c.Name, c.Version, "builds native code, which its license expression need not cover; review what it ships and add the version to nativeReviews (G2)")
+			}
+			if review.texts != "" {
+				texts, err := reviewedTexts(review.texts)
+				if err != nil {
+					return err
+				}
+				m.Texts = append(m.Texts, texts...)
+			}
+			if err := res.addBundled(pol, review.bundled, p, read); err != nil {
+				return err
+			}
 		}
 		res.crates = append(res.crates, m)
 	}
 	sortPackages(res.crates)
-	return res, nil
+	return nil
+}
+
+// addBundled gates the software that ships with the crate p, or with the
+// toolchain for a p without a directory.
+func (res *cargoResult) addBundled(pol spdxPolicy, bundled []bundledSoftware, p spdxPackage, read dirReader) error {
+	for _, b := range bundled {
+		source := b.source
+		if source == "" {
+			source = p.Source + " (" + b.dir + "/)"
+		}
+		m, finding := checkPackage(pol, spdxPackage{Name: b.name, Version: b.version, Declared: b.license, Source: source})
+		if finding != "" {
+			res.finding(b.name, b.version, finding)
+		}
+		if b.dir != "" {
+			texts, err := read(filepath.Join(p.Dir, filepath.FromSlash(b.dir)))
+			if err != nil {
+				return fmt.Errorf("reading the legal texts of %s in %s %s: %w", b.name, p.Name, p.Version, err)
+			}
+			m.Texts = append(m.Texts, texts...)
+		}
+		if b.texts != "" {
+			texts, err := reviewedTexts(b.texts)
+			if err != nil {
+				return err
+			}
+			m.Texts = append(m.Texts, texts...)
+		}
+		res.crates = append(res.crates, m)
+	}
+	return nil
 }

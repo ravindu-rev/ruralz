@@ -1,0 +1,4 @@
+extra.yaml:15:58 error RZ-CFG-005 Route/empty-segment spec.graphql.operation.target: target "products..id" is not a valid dot path (empty segment) ("." separates segments; "\." writes a literal dot, "\*" a literal star and "\\" a backslash)
+extra.yaml:25:58 error RZ-CFG-005 Route/bare-star spec.graphql.operation.target: target "products*" is not a valid dot path (unescaped * inside a segment) ("." separates segments; "\." writes a literal dot, "\*" a literal star and "\\" a backslash)
+extra.yaml:34:16 error RZ-CFG-005 Route/bad-escape-to-http spec.graphql.operation: graphql.operation goes to graphql Upstreams or a supergraph, and Upstream "orders" has protocol http (declared in upstreams.yaml:1:1)
+extra.yaml:34:58 error RZ-CFG-005 Route/bad-escape-to-http spec.graphql.operation.target: target "products\\q" is not a valid dot path (invalid escape) ("." separates segments; "\." writes a literal dot, "\*" a literal star and "\\" a backslash)

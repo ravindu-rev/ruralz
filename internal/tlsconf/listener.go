@@ -4,6 +4,7 @@
 package tlsconf
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net"
@@ -32,14 +33,15 @@ type ListenerOptions struct {
 }
 
 // ListenerState is the immutable TLS state of one listener in one
-// snapshot, with its per-state *tls.Config built once. The listener's
-// Server configuration reads the current state per handshake, so a Hot
-// Reload reaches new handshakes only.
+// snapshot, with its per-state *tls.Config, and the one of its HTTP/3 side,
+// built once. The listener's Server and QUICServer configurations read the
+// current state per handshake, so a Hot Reload reaches new handshakes only.
 type ListenerState struct {
 	minVersion        uint16
 	certs             *CertIndex
 	requestClientCert bool
 	cfg               *tls.Config
+	quic              *tls.Config
 }
 
 // NewListenerState validates o and builds the per-state configuration:
@@ -48,8 +50,10 @@ type ListenerState struct {
 // unverified client certificate; auth.mtls verifies it against its own
 // anchors). With RequestClientCert, session tickets are off so every
 // connection's handshake requests the certificate afresh: a resumed
-// session would skip the request. An unknown MinVersion or a nil Certs is
-// RZ-CFG-005.
+// session would skip the request. The configuration of the HTTP/3 side
+// differs in two fields only: TLS 1.3 whatever the minimum version says,
+// because QUIC runs on no older one, and ALPN h3. An unknown MinVersion or
+// a nil Certs is RZ-CFG-005.
 func NewListenerState(o ListenerOptions) (*ListenerState, error) {
 	minVersion, err := ParseMinVersion(o.MinVersion)
 	if err != nil {
@@ -70,11 +74,15 @@ func NewListenerState(o ListenerOptions) (*ListenerState, error) {
 		cfg.ClientAuth = tls.RequestClientCert
 		cfg.SessionTicketsDisabled = true
 	}
+	quic := cfg.Clone()
+	quic.MinVersion = tls.VersionTLS13
+	quic.NextProtos = []string{ProtoH3}
 	return &ListenerState{
 		minVersion:        minVersion,
 		certs:             o.Certs,
 		requestClientCert: o.RequestClientCert,
 		cfg:               cfg,
+		quic:              quic,
 	}, nil
 }
 
@@ -92,7 +100,11 @@ func (s *ListenerState) Certs() *CertIndex { return s.certs }
 // shared: callers must not modify it.
 func (s *ListenerState) Config() *tls.Config { return s.cfg }
 
-// ClientCertRecorder is implemented by the listener's connection wrapper:
+// QUICConfig returns the per-state configuration returned to HTTP/3
+// handshakes. It is shared: callers must not modify it.
+func (s *ListenerState) QUICConfig() *tls.Config { return s.quic }
+
+// ClientCertRecorder is implemented by the listener's connection record:
 // the Server configuration records on it whether the handshake requested a
 // client certificate, so an auth.mtls Route reached over a connection that
 // requested none gets 421 RZ-AUTH-008 and one that requested one but got
@@ -111,11 +123,32 @@ func (r *ClientCertRequest) SetClientCertRequested(requested bool) { r.requested
 // ClientCertRequested reports the recorded mode.
 func (r *ClientCertRequest) ClientCertRequested() bool { return r.requested.Load() }
 
-// ServerOptions configures the listener Server configuration.
+// recorderKey is the context key of WithClientCertRecorder.
+type recorderKey struct{}
+
+// WithClientCertRecorder returns a copy of ctx that carries r. A QUIC
+// handshake runs on no connection of its own, only on one that names its
+// addresses, so QUICServer finds the recorder in the handshake's context.
+func WithClientCertRecorder(ctx context.Context, r ClientCertRecorder) context.Context {
+	return context.WithValue(ctx, recorderKey{}, r)
+}
+
+// ServerOptions configures the Server and QUICServer configurations of a
+// listener.
 type ServerOptions struct {
 	// State returns the listener's state from the currently published
 	// snapshot; it is called once per handshake and must not block.
 	State func() *ListenerState
+}
+
+// state returns the current state, or ErrNoListenerState without one.
+func (o ServerOptions) state() (*ListenerState, error) {
+	if o.State != nil {
+		if st := o.State(); st != nil {
+			return st, nil
+		}
+	}
+	return nil, ErrNoListenerState
 }
 
 // Server returns the static configuration of an https listener: every
@@ -141,15 +174,38 @@ func Server(o ServerOptions) *tls.Config {
 		CipherSuites: TLS12Suites(),
 		NextProtos:   NextProtos(),
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-			var st *ListenerState
-			if o.State != nil {
-				st = o.State()
-			}
-			if st == nil {
-				return nil, ErrNoListenerState
+			st, err := o.state()
+			if err != nil {
+				return nil, err
 			}
 			recordClientCertMode(hello.Conn, st.requestClientCert)
 			return st.cfg, nil
+		},
+	}
+}
+
+// QUICServer returns the static configuration of the HTTP/3 side of an
+// https listener with http3: true. As in Server, every handshake reads
+// o.State(), so both sides serve the same certificates and ask for a
+// client certificate under the same rule, and records the request mode, on
+// the ClientCertRecorder of its context (WithClientCertRecorder). QUIC
+// needs TLS 1.3, so tls.minVersion 1.2 reaches the TCP side only. The
+// configuration holds the session ticket keys, which crypto/tls rotates,
+// so a listener keeps one for as long as its UDP socket lives.
+func QUICServer(o ServerOptions) *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+		NextProtos: []string{ProtoH3},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			st, err := o.state()
+			if err != nil {
+				return nil, err
+			}
+			if r, ok := hello.Context().Value(recorderKey{}).(ClientCertRecorder); ok {
+				r.SetClientCertRequested(st.requestClientCert)
+			}
+			return st.quic, nil
 		},
 	}
 }

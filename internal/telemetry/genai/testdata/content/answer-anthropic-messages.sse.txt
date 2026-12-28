@@ -1,0 +1,64 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "The amber lamp first.\n"
+      },
+      {
+        "type": "anthropic.redacted_thinking"
+      },
+      {
+        "type": "text",
+        "content": "The amber lamp \u00abis\u00bb on"
+      },
+      {
+        "type": "server_tool_call",
+        "id": "srvtoolu_01",
+        "name": "web_search",
+        "server_tool_call": {
+          "type": "server_tool_use",
+          "arguments": {
+            "query": "amber lamp"
+          }
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "id": "srvtoolu_01",
+        "server_tool_call_response": {
+          "type": "web_search_tool_result",
+          "response": [
+            {
+              "type": "web_search_result",
+              "title": "All lamps",
+              "url": "https://example.com/lamps",
+              "page_age": null
+            }
+          ]
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "toolu_01",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber",
+          "n": 4111
+        }
+      }
+    ]
+  }
+]

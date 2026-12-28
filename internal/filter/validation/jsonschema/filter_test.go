@@ -6,6 +6,7 @@ package jsonschema
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -470,6 +471,8 @@ func TestJSONContentType(t *testing.T) {
 		{[]string{`application/json; charset="utf-8`}, false},
 		{[]string{"application/json; charset=utf8"}, false},
 		{[]string{"application/json", "application/json"}, false},
+		{[]string{"application/json, application/json"}, false},
+		{[]string{"application/json; charset=utf-8, text/plain"}, false},
 		{nil, false},
 	} {
 		if got := jsonContentType(tc.lines); got != tc.want {
@@ -644,6 +647,71 @@ func TestBuild(t *testing.T) {
 	_, err = Factory{}.Build(ctx, e)
 	if code, coded := errcode.CodeOf(err); !errors.Is(err, canceled) || coded {
 		t.Errorf("a Shared failure = %v (code %q), want it unchanged", err, code)
+	}
+}
+
+// TestLoad covers the Schema of a Factory whose Policy holds several, as an
+// ai.mcp Policy does: one per document of the snapshot, whichever Policy of it
+// builds first, the previous one where the document is unchanged, and
+// RZ-CFG-005 for a document that does not compile.
+func TestLoad(t *testing.T) {
+	ctx := t.Context()
+	first := buildFilter(t, matrixSchema, testLimit)
+	held := func(want *Schema) func([32]byte) *Schema {
+		return func(sum [32]byte) *Schema {
+			if want != nil && want.Sum() == sum {
+				return want
+			}
+			return nil
+		}
+	}
+
+	if s, err := Load(ctx, nil, json.RawMessage(matrixSchema), nil); err != nil || s == nil || s == first.schema || s.Sum() != first.schema.Sum() {
+		t.Errorf("Load without a snapshot = %v, %v, want a new Schema of the document", s, err)
+	}
+	if s, err := Load(ctx, nil, json.RawMessage(" "+matrixSchema), held(first.schema)); err != nil || s != first.schema {
+		t.Errorf("Load of an unchanged document = %v, %v, want the Schema held", s, err)
+	}
+	if s, err := Load(ctx, nil, json.RawMessage(`{"type":"null"}`), held(first.schema)); err != nil || s == first.schema {
+		t.Errorf("Load of a changed document = %v, %v, want a new Schema", s, err)
+	}
+
+	// One Schema per document of a snapshot, in either build order.
+	shared := &fakeShared{}
+	loaded, err := Load(ctx, shared, json.RawMessage(matrixSchema), held(first.schema))
+	if err != nil || loaded != first.schema {
+		t.Fatalf("Load = %v, %v, want the Schema held", loaded, err)
+	}
+	e := filter.BuildEnv{Config: configOf(matrixSchema), Limits: filter.Limits{MaxRequestBodyBytes: testLimit}, Shared: shared}
+	if f, err := (Factory{}).Build(ctx, e); err != nil || f.(*Filter).schema != loaded || shared.builds != 1 {
+		t.Errorf("a Policy of the same document = %v, builds %d, want the Schema loaded", err, shared.builds)
+	}
+	shared = &fakeShared{}
+	e.Shared = shared
+	built, err := Factory{}.Build(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Load(ctx, shared, json.RawMessage(matrixSchema), held(first.schema)); err != nil || s != built.(*Filter).schema || shared.builds != 1 {
+		t.Errorf("Load after a Policy of the document = %v, builds %d, want the snapshot's Schema", err, shared.builds)
+	}
+
+	for name, doc := range map[string]string{"invalid JSON": `{`, "invalid schema": `{"pattern":"(?=x)"}`, "invalid keyword": `{"type":7}`} {
+		_, err := Load(ctx, &fakeShared{}, json.RawMessage(doc), nil)
+		var ce *CompileError
+		if code, _ := errcode.CodeOf(err); code != CodeConfig || !errors.As(err, &ce) || len(ce.Issues) == 0 {
+			t.Errorf("%s: Load = %v (code %q), want a CompileError with %s", name, err, code, CodeConfig)
+		}
+	}
+	canceled := errors.New("snapshot compile canceled")
+	_, err = Load(ctx, failingShared{err: canceled}, json.RawMessage(matrixSchema), nil)
+	if _, coded := errcode.CodeOf(err); !errors.Is(err, canceled) || coded {
+		t.Errorf("a Shared failure = %v, want it unchanged", err)
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := Load(ended, nil, json.RawMessage(matrixSchema), nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Load of an ended compile = %v, want context.Canceled", err)
 	}
 }
 

@@ -43,7 +43,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/replay"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
@@ -144,6 +146,7 @@ type node struct {
 	units     *admission.Units
 	conns     *admission.ConnLimiter
 	budget    *body.Budget
+	streams   *stream.Registry
 	retirer   *retire.Holder
 	mirrors   *mirror.Runner
 	tracker   *readiness.Tracker
@@ -364,7 +367,7 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 // the Node runs in; without one, as outside a Pod, its Upstreams are empty
 // and stale with the reason.
 func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
-	o := upstream.Options{Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), EndpointSlicesUnavailable: n.noKube}
+	o := upstream.Options{Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, EndpointSlicesUnavailable: n.noKube}
 	if n.kube != nil {
 		slices, err := n.kube.EndpointSlices()
 		if err != nil {
@@ -419,7 +422,11 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("cel: %w", err)
 	}
-	n.pipe, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: n.p.wall.Now})
+	pipe := pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: celc, Now: n.p.wall.Now,
+		Serving: n.p.serving,
+	}
+	n.pipe, err = pipeline.New(pipe)
 	if err != nil {
 		return fail("configuration pipeline: %w", err)
 	}
@@ -464,18 +471,20 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		Deps: storeDeps, Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
 	})
 	n.onClose(func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
+	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
 	n.ups = n.upstreams(guard)
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	n.conns = admission.NewConnLimiter(admission.DefaultConnections)
-	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
 	engine := composition.New(composition.Deps{
 		Clock: clk, Budget: n.budget, Units: n.units, Decoder: celc, Logger: rt.Logger(componentComposition),
 	})
-	exchanges := exchange.NewPool(exchange.Deps{Budget: n.budget, Decoder: celc})
+	exchanges := exchange.NewPool(n.exchangeDeps(celc))
 	exec := executor.New(executor.Deps{Clock: n.p.wall, Tracer: rt.Tracer(), Logger: rt.Logger(componentFilter)})
+	n.streams = stream.NewRegistry(clk, n.p.rand)
 	n.retirer = retire.New(retire.Config{
 		Clock: clk, Wall: n.p.wall, Logger: rt.Logger(componentRetire), Stripes: meter.Stripes(), NewStripe: meter.NewStripe,
 		RetiredSnapshots: nm.Config.RetiredSnapshots, RetirementEnded: nm.Config.RetirementEnded, Status: rt,
+		OnClosing: func(s *snapshot.Snapshot) { n.streams.Retire(&s.Streams) },
 	})
 	tracer := rt.Tracer()
 	requestID := admin.RequestID(tracer)
@@ -485,12 +494,11 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("replay: %w", err)
 	}
-	compiler, err := compile.New(compile.Deps{
-		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
-		Secrets: n.res, LookupEnv: n.p.lookupEnv,
-		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: meter, Status: rt, Clock: clk,
-		Logger: rt.Logger(componentCompile), Replayer: replayer,
-	})
+	models, err := n.modelDeps(guard)
+	if err != nil {
+		return refuse("%s: %w", setting.EnvStateStoreMACKeyFile, err)
+	}
+	compiler, err := compile.New(n.compileDeps(celc, engine, replayer, models))
 	if err != nil {
 		return fail("snapshot compiler: %w", err)
 	}
@@ -504,7 +512,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	h, err := handler.New(handler.Deps{
 		Snapshots: n.retirer, Units: n.units, PreRouting: admission.NewPreRouting(admission.DefaultPreRouting, n.p.wall),
 		Exchanges: exchanges, Executor: exec, Tracer: tracer, AccessLog: rt.AccessLog(), Node: nm, Tap: hub,
-		Mirrors: n.mirrors, Clock: clk, Wall: n.p.wall, Logger: rt.Logger(componentHandler),
+		Mirrors: n.mirrors, Streams: n.streams, Clock: clk, Wall: n.p.wall, Logger: rt.Logger(componentHandler),
 	})
 	if err != nil {
 		return fail("request handler: %w", err)
@@ -580,7 +588,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		boot = reload.BootSuccessor
 	}
 	loader, err = reload.New(reload.Config{ //nolint:contextcheck // the loader reads its pointers here and only logs with its context.
-		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
+		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Pinned: n.artifacts.Pinned(), Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{
 			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget},
@@ -621,7 +629,8 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 	var err error
 	n.drainer, err = drain.New(drain.Config{
 		Readiness: n.tracker, Listeners: n.set, Retirer: n.retirer, Notifier: n.notifier, Lock: n.lock,
-		StopSource: n.loader.Stop, Connections: n.conns.Open, Steps: steps, Clock: n.clk, Rand: n.p.rand,
+		StopSource: n.loader.Stop, GoAway: n.streams.Drain,
+		Connections: n.conns.Open, Steps: steps, Clock: n.clk, Rand: n.p.rand,
 		Logger: n.rt.Logger(componentDrain),
 	})
 	if err != nil {

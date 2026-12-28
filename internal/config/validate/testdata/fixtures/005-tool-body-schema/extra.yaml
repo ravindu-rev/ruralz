@@ -1,0 +1,98 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: array-body, route: array-body, description: A tool., inputSchemaFrom: openapi}
+      - {name: any-body, route: any-body, description: A tool., inputSchemaFrom: openapi}
+      - {name: capture-in-body, route: capture-in-body, description: A tool., inputSchemaFrom: openapi}
+      - {name: annotated-body, route: annotated-body, description: A tool., inputSchemaFrom: openapi}
+      - {name: own-schema, route: array-body, description: A tool., inputSchema: {type: object}}
+      - {name: merged, route: merged, description: A tool., inputSchemaFrom: openapi}
+      - {name: no-body, route: no-body, description: A tool., inputSchemaFrom: openapi}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: any-body}
+spec: {type: validation.json-schema, config: {schema: true}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: array-body}
+spec: {type: validation.json-schema, config: {schema: {type: array, items: {type: string}}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: annotated-body}
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      properties:
+        amount: {type: number, x-mcp-header: Amount}
+        lines: {type: array, items: {type: string, x-mcp-header: Line}}
+        region: {type: string, x-mcp-header: Region}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: order-body}
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      properties:
+        orderId: {type: string}
+        note: {type: string}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: annotated-body}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /annotated}, methods: [POST]}
+  policies: [{name: annotated-body}]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: any-body}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /any}, methods: [POST]}
+  policies: [{name: any-body}]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: array-body}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/array/{id}"}, methods: [POST]}
+  policies: [{name: array-body}]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: capture-in-body}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v1/shops/{shopId}/orders/{orderId}"}, methods: [PUT]}
+  policies: [{name: quota-daily}, {name: order-body}]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: merged}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v1/carts/{cartId}/orders"}, methods: [POST]}
+  policies: [{name: order-body}]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: no-body}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v1/orders/{orderId}"}, methods: [GET]}
+  policies: [{name: quota-daily}]
+  upstreams: [{name: orders}]

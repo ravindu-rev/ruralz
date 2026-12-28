@@ -19,15 +19,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/h3"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 )
 
 // TestClassify checks the error kind and ejection cause of attempt
 // errors: the pool's dial and handshake failures are connect and tls
-// whatever their cause, a deadline is timeout, a reset is reset, and an
-// HTTP/2 ping close is reset whose cause bypasses the ejection cap like a
-// connect error.
+// whatever their cause, a deadline is timeout, a reset is reset, and the
+// close of an HTTP/2 or HTTP/3 connection for an unanswered ping is reset
+// whose cause bypasses the ejection cap like a connect error.
 func TestClassify(t *testing.T) {
 	live := context.Background()
 	expired, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
@@ -46,8 +47,12 @@ func TestClassify(t *testing.T) {
 		{"handshake verification", live, &handshakeError{err: x509.UnknownAuthorityError{}}, resilience.KindTLS, health.CauseOther},
 		{"handshake EOF", live, &handshakeError{err: io.EOF}, resilience.KindTLS, health.CauseOther},
 		{"handshake timeout", live, &handshakeError{err: fmt.Errorf("%w: %w", errHandshakeTimeout, context.Canceled)}, resilience.KindTLS, health.CauseOther},
+		{"silent over QUIC", live, &dialError{err: context.DeadlineExceeded}, resilience.KindConnect, health.CauseConnect},
+		{"QUIC handshake", live, &h3.HandshakeError{Err: x509.UnknownAuthorityError{}}, resilience.KindTLS, health.CauseOther},
+		{"QUIC handshake timeout", live, &h3.HandshakeError{Err: h3.ErrHandshakeTimeout}, resilience.KindTLS, health.CauseOther},
 		{"reset", live, io.ErrUnexpectedEOF, resilience.KindReset, health.CauseOther},
 		{"ping close", live, errors.New("http2: client connection lost"), resilience.KindReset, health.CauseConnect},
+		{"QUIC ping close", live, fmt.Errorf("the request: %w", h3.ErrSilent), resilience.KindReset, health.CauseConnect},
 		{"deadline", expired, refused, resilience.KindTimeout, health.CauseTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -115,7 +115,7 @@ func TestHandleReservesFirst(t *testing.T) {
 		x, m := memoryExchange(t, body)
 		x.Budget.Heap = allocs.Watch()
 		wantNext(t, tc.name, f.Handle(t.Context(), phase.OnRequestBody, x))
-		x.Budget.Heap.Compare(x.Budget.Reserved)
+		x.Budget.Heap.Measure(x.Budget.Reserved)
 		if over := x.Budget.Heap.Over; over > 8<<10 {
 			t.Errorf("%s: the heap was %d bytes above what was reserved", tc.name, over)
 		}

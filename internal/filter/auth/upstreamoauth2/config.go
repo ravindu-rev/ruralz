@@ -33,7 +33,8 @@ const (
 	// CodeNotHTTPS is a config.tokenUrl that is not an https URL.
 	CodeNotHTTPS = "RZ-CFG-037"
 	// CodeUpstreamAuth is an upstream credential that was not obtained: the
-	// code of every CannotDecide the Filter returns (401).
+	// code of every CannotDecide the Filter returns (401) and of every
+	// failure of Tokens.Authorization.
 	CodeUpstreamAuth = "RZ-AUTH-020"
 )
 
@@ -56,18 +57,38 @@ const (
 	grantTokenExchange     = v1alpha1.OAuth2GrantTokenExchange
 )
 
-// Configuration errors; their messages carry no secret.
+// Rules a field breaks on its own; a message starts with the field.
 var (
-	errTokenURL = errors.New("config.tokenUrl is not an absolute https URL")
-	// errTimeout: a zero config.timeout would end every fetch before it
-	// starts, so a non-positive timeout is RZ-CFG-005.
-	errTimeout = errors.New("config.timeout must be positive")
-	errGrant   = errors.New("config.grantType is not a grant type this release serves")
+	errTokenURL = errors.New("is not an absolute https URL")
+	// errTimeout: a zero timeout would end every fetch before it starts, so
+	// a non-positive one is RZ-CFG-005.
+	errTimeout = errors.New("must be positive")
+	errGrant   = errors.New("is not a grant type this release serves")
 )
 
-// settings are the fetch parameters of one Policy config. They are
-// comparable: with the Policy name they key a Registry entry, so a config
-// change gets a new token.
+// site is where a config sits: the path of its fields and the name its
+// messages give it.
+type site struct {
+	path diag.Path
+	name string
+}
+
+// policySite is the site of an auth.upstream-oauth2 Policy's config, whose
+// fields the package documentation names.
+func policySite() site {
+	return site{path: diag.Path{diag.Field("spec"), diag.Field("config")}, name: "config"}
+}
+
+// providerSite is the site of an AIProvider's credentials.oauth2, which
+// takes the fields of a Policy's config under the same rules
+// (docs/architecture/02-configuration-model.md "AIProvider").
+func providerSite() site {
+	return site{path: diag.Path{diag.Field("spec"), diag.Field("credentials"), diag.Field("oauth2")}, name: "credentials.oauth2"}
+}
+
+// settings are the fetch parameters of one config. They are comparable:
+// with the name of the Policy or the AIProvider they key a Registry entry,
+// so a config change gets a new token.
 type settings struct {
 	// grant is config.grantType.
 	grant grant
@@ -121,13 +142,18 @@ func refOf(v *v1alpha1.SecretValue) secret.Ref {
 	return secret.RefOf(v.SecretRef)
 }
 
-// settingsOf validates cfg and derives its settings: the rules of Check
-// (configErrors), so the Factory refuses on a Node exactly what the
-// offline check reports.
+// settingsOf validates the config of a Policy and derives its settings: the
+// rules of Check (configErrors), so the Factory refuses on a Node exactly
+// what the offline check reports.
 func settingsOf(cfg *v1alpha1.AuthUpstreamOAuth2Config) (settings, error) {
+	return settingsAt(cfg, policySite())
+}
+
+// settingsAt is settingsOf for the config at a site, which its error names.
+func settingsAt(cfg *v1alpha1.AuthUpstreamOAuth2Config, at site) (settings, error) {
 	if errs := configErrors(cfg); len(errs) > 0 {
 		e := errs[0]
-		return settings{}, errcode.Wrap(e.code, &ruleError{msg: messageOf(e), rule: e.err})
+		return settings{}, errcode.Wrap(e.code, &ruleError{msg: at.message(e), rule: e.err})
 	}
 	timeout := DefaultTimeout
 	if cfg.Timeout != nil {
@@ -198,21 +224,21 @@ type ruleError struct {
 func (e *ruleError) Error() string { return e.msg }
 func (e *ruleError) Unwrap() error { return e.rule }
 
-// configError is one rule a config breaks, at config.<field>, under the
-// config's grant type.
+// configError is one rule a config breaks, at its field, under the config's
+// grant type.
 type configError struct {
 	code, field string
 	grant       grant
 	err         error
 }
 
-// The rules configErrors states; their messages name fields, never
-// values.
+// The rules configErrors states about several fields; a message starts with
+// the field and names the other one, never a value (site.message).
 var (
 	errMissing     = errors.New("is required by grantType")
 	errNotTaken    = errors.New("is not taken by grantType")
-	errWithScopes  = errors.New("is not used beside config.audience, which requests an ID token")
-	errIDTokenOnly = errors.New("requests an ID token, which grantType token-exchange obtains only by impersonating config.serviceAccount")
+	errWithScopes  = errors.New("is not used beside an audience, which requests an ID token")
+	errIDTokenOnly = errors.New("requests an ID token, which grantType token-exchange obtains only by impersonating a serviceAccount")
 )
 
 // grantFields returns the config fields each grant takes besides scopes
@@ -311,20 +337,22 @@ var _ hub.PolicyCheck = Check
 // hub.PolicyCheck run at stage H by every binary), reporting each rule of
 // configErrors at its spec.config field: RZ-CFG-037 for a tokenUrl that is
 // not an absolute https URL, RZ-CFG-005 for every other rule, exactly as
-// the Factory refuses them on a Node. A missing field is reported at its
-// path, which loc maps to the nearest authored ancestor. It reads no file
-// or network. A resource whose Config is not a decoded
-// AuthUpstreamOAuth2Config yields nothing.
+// the Factory refuses them on a Node. On an AIProvider with
+// credentials.oauth2, which takes the same fields, it reports the same
+// rules at spec.credentials.oauth2, as Factory.Tokens refuses them. A
+// missing field is reported at its path, which loc maps to the nearest
+// authored ancestor. It reads no file or network. A resource that holds
+// neither yields nothing.
 func Check(r *hub.Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic)) {
 	if r == nil || add == nil {
 		return
 	}
-	cfg, ok := r.Config.(*v1alpha1.AuthUpstreamOAuth2Config)
-	if !ok || cfg == nil {
+	cfg, at := configOf(r)
+	if cfg == nil {
 		return
 	}
 	for _, e := range configErrors(cfg) {
-		p := diag.Path{diag.Field("spec"), diag.Field("config"), diag.Field(e.field)}
+		p := at.path.Append(diag.Field(e.field))
 		var l diag.Location
 		if loc != nil {
 			l = loc(p)
@@ -335,20 +363,37 @@ func Check(r *hub.Resource, loc func(diag.Path) diag.Location, add func(diag.Dia
 			Location: l,
 			Resource: &diag.ResourceID{Kind: string(r.Kind), Name: r.Name},
 			Path:     p,
-			Message:  messageOf(e),
+			Message:  at.message(e),
 		})
 	}
 }
 
-// messageOf returns the diagnostic message of e: a field the grant type
-// misses or does not take names both.
-func messageOf(e configError) string {
+// configOf returns the config r holds and its site: the decoded config of
+// an auth.upstream-oauth2 Policy, or the credentials.oauth2 of an
+// AIProvider; nil for any other resource.
+func configOf(r *hub.Resource) (*v1alpha1.AuthUpstreamOAuth2Config, site) {
+	if cfg, ok := r.Config.(*v1alpha1.AuthUpstreamOAuth2Config); ok && cfg != nil {
+		return cfg, policySite()
+	}
+	if p, ok := hub.Object[v1alpha1.AIProvider](r); ok && p != nil && p.Spec.Credentials != nil {
+		return p.Spec.Credentials.OAuth2, providerSite()
+	}
+	return nil, site{}
+}
+
+// message returns the diagnostic message of e at the site: a field the
+// grant type misses or does not take names both, and a rule about two
+// fields the other one.
+func (at site) message(e configError) string {
+	field := at.name + "." + e.field + " "
 	switch {
 	case errors.Is(e.err, errMissing), errors.Is(e.err, errNotTaken):
-		return "config." + e.field + " " + e.err.Error() + " " + string(e.grant)
-	case errors.Is(e.err, errWithScopes), errors.Is(e.err, errIDTokenOnly):
-		return "config." + e.field + " " + e.err.Error()
+		return field + e.err.Error() + " " + string(e.grant)
+	case errors.Is(e.err, errWithScopes):
+		return field + "is not used beside " + at.name + ".audience, which requests an ID token"
+	case errors.Is(e.err, errIDTokenOnly):
+		return field + "requests an ID token, which grantType token-exchange obtains only by impersonating " + at.name + ".serviceAccount"
 	default:
-		return e.err.Error()
+		return field + e.err.Error()
 	}
 }

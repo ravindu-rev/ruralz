@@ -541,7 +541,8 @@ type addrConn struct {
 func (a addrConn) RemoteAddr() net.Addr { return a.remote }
 
 // TestPeerOf: handlers find the PROXY peer through TLS and other
-// wrappers; plain TCP connections give their unmapped TCP peer.
+// wrappers; plain TCP connections give their unmapped TCP peer, and QUIC
+// connections their unmapped UDP peer.
 func TestPeerOf(t *testing.T) {
 	l := listen(t, ListenerOptions{Clock: clock.Real()})
 	client, c := pair(t, l)
@@ -562,6 +563,7 @@ func TestPeerOf(t *testing.T) {
 		{"wrapper over TLS over Conn", wrapConn{tls.Server(wrapConn{c}, &tls.Config{MinVersion: tls.VersionTLS13})}, proxied},
 		{"plain TCP", client, tcpPeer(t, c.NetConn())},
 		{"mapped TCP peer", addrConn{remote: mapped}, netip.MustParseAddrPort("192.0.2.44:99")},
+		{"mapped UDP peer of a QUIC connection", addrConn{remote: &net.UDPAddr{IP: net.ParseIP("::ffff:192.0.2.45"), Port: 98}}, netip.MustParseAddrPort("192.0.2.45:98")},
 		{"textual tcp address", addrConn{remote: otherAddr("tcp")}, netip.MustParseAddrPort("198.51.100.1:9")},
 		{"unix address", addrConn{remote: &net.UnixAddr{Name: "/run/x.sock", Net: "unix"}}, netip.AddrPort{}},
 		{"non-TCP network", addrConn{remote: otherAddr("pipe")}, netip.AddrPort{}},

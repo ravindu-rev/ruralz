@@ -320,6 +320,27 @@ func TestBodyGateFailures(t *testing.T) {
 	}
 }
 
+// TestBodyThatIsNotItsJSON checks a body that claims to be JSON and is not
+// strict JSON, which only an earlier Policy can have written: it cannot
+// decide, 403 RZ-AUTH-015, although the rule admits a request whose body it
+// reads as null.
+func TestBodyThatIsNotItsJSON(t *testing.T) {
+	rec := &decisions{}
+	f := build(t, `request.body == null || request.body.role != "admin"`, bodyOnly, rec)
+	v := vars(t)
+	v.Request.Body = celtest.JSON(t, `null`)
+	if r := f.Handle(t.Context(), phase.OnRequestBody, exchange(v, nil)); r.Outcome != filter.Continue {
+		t.Fatalf("Handle over a null body = %+v, want Continue", r)
+	}
+	r := f.Handle(t.Context(), phase.OnRequestBody, exchange(v, &failingBody{err: filter.ErrInvalidJSON}))
+	if r.Outcome != filter.CannotDecide || r.Code != "RZ-AUTH-015" || !errors.Is(r.Err, filter.ErrInvalidJSON) {
+		t.Errorf("Handle = %+v, want cannot decide, RZ-AUTH-015", r)
+	}
+	if allows, denies := rec.counts(); allows != 1 || len(denies) != 1 || denies[0] != "RZ-AUTH-015" {
+		t.Errorf("recorded %d allows, denies %v; want the refusal counted", allows, denies)
+	}
+}
+
 // TestBuildRejectsInvalidConfig checks every Build refusal: a config of
 // another type or an empty rule (RZ-CFG-005); a syntax, type or
 // unavailable-variable error (RZ-CFG-014) and an estimate over the cost

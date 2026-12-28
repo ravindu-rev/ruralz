@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-43","object":"chat.completion.chunk","created":1790000031,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"The"},"finish_reason":null}]}
+
+data: {"error":{"message":"an error was encountered while running the model: unexpected EOF","type":"api_error","param":null,"code":null}}
+

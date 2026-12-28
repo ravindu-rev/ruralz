@@ -85,9 +85,11 @@ linters:
             - github.com/aws/aws-sdk-go-v2/credentials
             - github.com/aws/aws-sdk-go-v2/service/kms
             - google.golang.org/api/option
-            # The gRPC and GraphQL study's modules, used only by test/study
-            # until M3; each has a Tech stack catalog row.
+            # M3 modules; each has a Tech stack catalog row, and the quic,
+            # tokenizer, graphql and websocket rules below confine them.
             - github.com/coder/websocket
+            - github.com/quic-go/quic-go
+            - github.com/tiktoken-go/tokenizer
             - github.com/wundergraph/astjson
             - github.com/wundergraph/graphql-go-tools/v2
             - go.etcd.io/bbolt
@@ -155,17 +157,30 @@ linters:
             - pkg: golang.org/x/crypto
               desc: no binary imports x/crypto itself (gate G3); the tests' Git server and signature tests speak SSH with it
         connect:
-          files: ["$all", "!**/internal/gen/proto/**", "!**/internal/controlstream/**", "!**/test/study/grpc/**"]
+          files: ["$all", "!**/internal/gen/proto/**", "!**/internal/controlstream/**", "!**/internal/gateway/grpc/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/study/grpc/**"]
           deny:
             - pkg: connectrpc.com/connect
-              desc: the Control Stream's connect client and server live in internal/controlstream, beside the generated internal/gen/proto (ADR-0007)
+              desc: connect serves the Control Stream in internal/controlstream, beside the generated internal/gen/proto (ADR-0007), and the clients of gRPC Routes in internal/gateway/grpc
         graphql:
-          files: ["$all", "!**/test/study/graphql/**"]
+          files: ["$all", "!**/internal/graphql/**", "!**/internal/gateway/graphql/**", "!**/test/study/graphql/**"]
           deny:
             - pkg: github.com/wundergraph
-              desc: graphql-go-tools and its astjson serve only the GraphQL study until Ruralz's internal/ GraphQL interface exists (ADR-0012)
+              desc: graphql-go-tools and its astjson are wrapped by internal/graphql, which every binary links, and by the engine of internal/gateway/graphql (ADR-0012)
+        websocket:
+          files: ["$all", "!**/internal/gateway/websocket/**", "!**/internal/gateway/graphql/**", "!**/internal/cli/testrun/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/study/graphql/**"]
+          deny:
             - pkg: github.com/coder/websocket
-              desc: WebSocket framing is Planned (M3); only the GraphQL study's subgraph uses it
+              desc: WebSocket framing is confined to the sessions of internal/gateway/websocket, the subscriptions of internal/gateway/graphql and the cases of internal/cli/testrun
+        quic:
+          files: ["$all", "!**/internal/gateway/listener/**", "!**/internal/gateway/upstream/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/integration/**"]
+          deny:
+            - pkg: github.com/quic-go
+              desc: quic-go breaks its API on minor releases, so the HTTP/3 listener and the Upstream transport alone wrap it (ADR-0009)
+        tokenizer:
+          files: ["$all", "!**/internal/ai/estimate/**"]
+          deny:
+            - pkg: github.com/tiktoken-go
+              desc: token estimates are internal/ai/estimate's; provider usage stays authoritative (ADR-0014)
         graphqlengines:
           files: ["$all"]
           deny:
@@ -285,10 +300,10 @@ linters:
             - pkg: github.com/prometheus
               desc: /metrics exposition is internal/telemetry's
         grpc:
-          files: ["$all", "!**/internal/telemetry/**", "!**/internal/testkit/otlpsink/**", "!**/test/study/grpc/**"]
+          files: ["$all", "!**/internal/telemetry/**", "!**/internal/gateway/grpc/**", "!**/internal/testkit/**", "!**/internal/cli/testrun/*_test.go", "!**/test/conformance/protocol/**", "!**/test/study/grpc/**"]
           deny:
             - pkg: google.golang.org/grpc
-              desc: gRPC links only for OTLP export in internal/telemetry, and in the gRPC study, until M3
+              desc: gRPC links for OTLP export in internal/telemetry and for grpc Upstreams in internal/gateway/grpc, and in tests
         xsys:
           files: ["$all", "!**/internal/gateway/reuseport/**", "!**/internal/gateway/handover/**", "!**/internal/testkit/proc/**"]
           deny:
@@ -305,7 +320,7 @@ linters:
             - pkg: github.com/testcontainers
               desc: test tooling, never linked into a binary
         testsupport:
-          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**"]
+          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**", "!**/internal/ai/modelcall/modelcalltest/**"]
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/testkit
               desc: test support is imported by tests only
@@ -326,11 +341,15 @@ linters:
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest
               desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest
+              desc: test support is imported by tests only
         secretresolver:
-          files: ["**/internal/cli/**", "**/internal/config/**", "**/internal/control/**", "**/internal/filter/**"]
+          files: ["**/internal/cli/**", "!**/internal/cli/ai/**", "**/internal/config/**", "**/internal/control/**", "**/internal/filter/**"]
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/secret/resolver
-              desc: only ruralzd resolves secrets; others read secret.Store
+              desc: only ruralzd, and ruralz ai calibrate for the providers it measures, resolve secrets; others read secret.Store
         config:
           files: ["**/internal/config/**", "**/internal/expr/**", "**/internal/cel/**"]
           deny:
@@ -355,10 +374,13 @@ linters:
               desc: the CLI is never linked into filters
         contracts:
           list-mode: strict
-          files: ["**/internal/phase/**", "**/internal/expr/**", "**/internal/clock/*.go", "**/internal/problem/**", "**/internal/adminapi/**", "**/internal/telemetry/catalog/**", "**/internal/telemetry/emit/**", "**/internal/config/diag/**", "**/internal/config/revision/**", "!$test"]
+          files: ["**/internal/phase/**", "**/internal/expr/**", "**/internal/clock/*.go", "**/internal/problem/**", "**/internal/adminapi/**", "**/internal/milestone/**", "**/internal/telemetry/catalog/**", "**/internal/telemetry/emit/**", "**/internal/config/diag/**", "**/internal/config/revision/**", "!$test"]
           allow:
             - $gostd
             - github.com/ravindu-rev/ruralz/pkg/config/v1alpha1
+            - github.com/ravindu-rev/ruralz/internal/ai$
+            - github.com/ravindu-rev/ruralz/internal/ai/price
+            - github.com/ravindu-rev/ruralz/internal/ai/usage
             - github.com/ravindu-rev/ruralz/internal/phase
             - github.com/ravindu-rev/ruralz/internal/errcode
             - github.com/ravindu-rev/ruralz/internal/telemetry/catalog

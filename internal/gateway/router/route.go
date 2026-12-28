@@ -14,7 +14,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // route is one compiled Route.
@@ -42,15 +45,22 @@ type route struct {
 	// when grpcPrefix is set; empty without a grpc criterion.
 	grpc       string
 	grpcPrefix bool
-	when       expr.Program
+	// graphql is the graphql criterion, nil without one.
+	graphql *operation
+	when    expr.Program
+}
+
+// operation is a graphql criterion: the members of an operation that it
+// compares, and what they have to be.
+type operation struct {
+	needs graphql.Needs
+	want  graphql.Selector
 }
 
 // compileRoute checks and compiles in's criteria.
 func compileRoute(in *Route) (*route, error) {
 	c := routematch.CriteriaOf(in.Match)
 	switch {
-	case c.GraphQL != nil:
-		return nil, errcode.Errorf(codeUnserved, "match.graphql needs the request body; the Router matches pre-body data only")
 	case c.Topic != "":
 		return nil, errcode.Errorf(codeUnserved, "match.topic matches event ingress, which the HTTP Router does not serve")
 	case c.When != "" && in.When == nil:
@@ -101,7 +111,27 @@ func compileRoute(in *Route) (*route, error) {
 			rt.grpc = "/" + g.Service + "/" + g.Method
 		}
 	}
+	if g := c.GraphQL; g != nil {
+		if rt.graphql, err = compileOperation(g); err != nil {
+			return nil, err
+		}
+	}
 	return rt, nil
+}
+
+// compileOperation compiles a graphql criterion. One that sets nothing matches
+// every operation.
+func compileOperation(g *routematch.GraphQLCriteria) (*operation, error) {
+	op := &operation{
+		needs: graphql.Needs{Type: g.OperationType != "", Name: g.OperationName != ""},
+		want:  graphql.Selector{Type: syntax.OperationType(g.OperationType), Name: g.OperationName},
+	}
+	switch op.want.Type {
+	case "", syntax.Query, syntax.Mutation, syntax.Subscription:
+		return op, nil
+	default:
+		return nil, errcode.Errorf(routematch.CodeInvalid, "match.graphql.operationType is %q; want query, mutation or subscription", g.OperationType)
+	}
 }
 
 // compilePath checks p, which sets exactly one form, and keeps the exact
@@ -170,6 +200,27 @@ func newTemplate(t routematch.Template) *template {
 	return tp
 }
 
+// Captures returns the function that a snapshot.Route has for the captures of its
+// path template (snapshot.Route.Captures), for the match criteria m, or nil when
+// they have no template. Its error is a template that does not parse.
+func Captures(m *v1alpha1.RouteMatch) (func(path string) ([]expr.Param, bool), error) {
+	c := routematch.CriteriaOf(m)
+	if c.Path == nil || c.Path.Template == "" {
+		return nil, nil
+	}
+	t, err := routematch.ParseTemplate(c.Path.Template)
+	if err != nil {
+		return nil, err
+	}
+	tp := newTemplate(t)
+	return func(path string) ([]expr.Param, bool) {
+		if _, ok := tp.t.Match(path, make([]string, 0, len(tp.names))); !ok {
+			return nil, false
+		}
+		return tp.capture(path, make([]expr.Param, 0, len(tp.names))), true
+	}, nil
+}
+
 // capture appends the captures of path, which tp matches, to params: each
 // decoded for request.pathParams and as the path holds it, still
 // percent-encoded, for request.rawPathParams (a substring of path, so it
@@ -201,11 +252,16 @@ type matcher struct {
 	won   []expr.Param
 	// err is the RZ-RT-006 error of a failed match.when.
 	err error
+	// undecided is the graphql criterion that ended the match, since the
+	// request was not read for what it compares; nil for any other end.
+	undecided *operation
 }
 
 // try checks rt's criteria beyond host and path, in the order of
 // docs/architecture/03-data-plane.md Figure 2. It reports whether matching
-// is over: rt won, or its match.when failed.
+// is over: rt won, its match.when failed, or the request is to be read for the
+// operation that its match.graphql compares, which comes last: no request is
+// read for a Route that its header section alone keeps from it.
 func (m *matcher) try(rt *route) bool {
 	q := m.q
 	if !routematch.MethodMatch(rt.methods, q.Method) && (m.preflight == "" || !slices.Contains(rt.methods, m.preflight)) {
@@ -235,8 +291,34 @@ func (m *matcher) try(rt *route) bool {
 			return false
 		}
 	}
+	if rt.graphql != nil {
+		ok, known := rt.graphql.match(&q.Operation)
+		if !known {
+			m.undecided = rt.graphql
+			return true
+		}
+		if !ok {
+			return false
+		}
+	}
 	m.route, m.won = rt.index, params
 	return true
+}
+
+// match reports whether op, what is known of the request's operation, is what
+// the criterion wants. known is false while that takes more than op says: a
+// member that differs decides alone, whatever another one is.
+func (c *operation) match(op *snapshot.Operation) (ok, known bool) {
+	switch {
+	case op.None,
+		c.needs.Type && op.Known.Type && op.Type != c.want.Type,
+		c.needs.Name && op.Known.Name && op.Name != c.want.Name:
+		return false, true
+	case !op.Read, c.needs.Type && !op.Known.Type, c.needs.Name && !op.Known.Name:
+		return false, false
+	default:
+		return true, true
+	}
 }
 
 // setPathParams sets request.pathParams of the activation, if any.

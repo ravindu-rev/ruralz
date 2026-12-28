@@ -1,0 +1,14 @@
+// {{.Name}}: a Ruralz Plugin built with the TypeScript PDK.
+
+import { CONTINUE } from "@ruralz/pdk";
+import type { PhaseResult } from "@ruralz/pdk";
+
+/** Takes the Policy's config, JSON; returning false refuses it. */
+export function configure(_config: unknown): boolean {
+  return true;
+}
+
+/** Runs in onRequestHeaders. */
+export function onRequestHeaders(): PhaseResult {
+  return CONTINUE;
+}

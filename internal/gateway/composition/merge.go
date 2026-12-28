@@ -197,10 +197,16 @@ func (r *run) merged() (*snapshot.UpstreamResponse, error) {
 		return nil, r.composite(err)
 	}
 	b.data = data
+	return r.response(merged, b), nil
+}
+
+// response returns the merged response over the body b, whose header fields come
+// from the steps merged.
+func (r *run) response(merged []int, b *heldBody) *snapshot.UpstreamResponse {
 	cacheControl, vary := r.cacheFields(merged, r.c.e.clk.Now())
 	h := http.Header{
 		"Content-Type":   {"application/json"},
-		"Content-Length": {strconv.Itoa(len(data))},
+		"Content-Length": {strconv.Itoa(len(b.data))},
 		"Cache-Control":  {cacheControl},
 	}
 	if vary != "" {
@@ -213,7 +219,7 @@ func (r *run) merged() (*snapshot.UpstreamResponse, error) {
 	return &snapshot.UpstreamResponse{
 		Status: http.StatusOK, Header: h, Body: b, Partial: r.partial,
 		Upstream: upstreamName, Endpoint: endpoint, Attempts: attempts,
-	}, nil
+	}
 }
 
 // encode returns the merge of the steps with these numbers as JSON, an object of

@@ -31,19 +31,34 @@
 #                  (the whole release tree in bin/tinygo-<version>/, run
 #                  through the bin/tinygo wrapper, since TinyGo finds its
 #                  root from its own path)
-#   node, pnpm     make console: Node.js runs Ruralz Console's toolchain,
-#                  which pnpm installs from console/pnpm-lock.yaml; only
-#                  the node binary of the release archive is installed, and
-#                  pnpm is its native executable, which needs no Node.js
+#   node, pnpm     make console and make pdk-typescript: Node.js runs the
+#                  toolchains of Ruralz Console and of the TypeScript PDK,
+#                  which pnpm installs from their pnpm-lock.yaml; of the
+#                  release archive only the node binary and the npm it ships
+#                  are installed (bin/node-<version>/, run through the
+#                  bin/npm wrapper), which packages the PDK and publishes
+#                  it; pnpm is its native executable, which needs no Node.js
+#   wasi-sdk       make pdk-typescript: the C compiler of the TypeScript
+#                  PDK's engine, clang with its libraries and headers
+#                  (bin/wasi-sdk/) and without the SDK's own C library,
+#                  which the engine does not link. Its version is that of
+#                  sdk/typescript/engine/wasi-sdk-version, since another
+#                  compiler makes another engine
 #   helm           make lint and make integration: the lint and the render
 #                  tests of the chart in deploy/helm/; the release: the audit
 #                  of the packaged chart
+#   h2spec, h3spec make integration: the external HTTP/2 cases, and those of
+#                  QUIC and HTTP/3, that the protocol suite runs
 #
-# Pins cover linux and darwin on amd64 and arm64. The SHA-256 values come
-# from each release's checksums file; shellcheck and TinyGo publish none,
-# so their values are the digests GitHub records for the release assets,
-# read when the version was pinned, and pnpm's are those of the packages
-# that matched the SHA-512 integrity the npm registry signs then.
+# Pins cover linux and darwin on amd64 and arm64, but for h2spec, which is
+# released for amd64 alone, and h3spec, for linux on amd64 and darwin on
+# arm64: elsewhere nothing is installed, and the protocol suite skips their
+# cases. The SHA-256 values come from each release's checksums file; the
+# releases of shellcheck, TinyGo, the WASI SDK and h3spec have none, so their
+# values are the digests GitHub records for the release assets, read when the
+# version was pinned, pnpm's are those of the packages that matched the SHA-512
+# integrity the npm registry signs then, and h2spec's, which nobody publishes,
+# those of the archives read when the version was pinned.
 # TOOLS_BIN overrides the install directory (default bin/).
 set -euo pipefail
 
@@ -60,6 +75,8 @@ NODE_VERSION=26.15.1
 PNPM_VERSION=12.18.0
 HELM_VERSION=4.3.3
 SCORECARD_VERSION=5.7.0
+H2SPEC_VERSION=2.6.0
+H3SPEC_VERSION=0.1.15
 
 # pin <tool> <os>-<arch> prints the SHA-256 of that tool's release asset.
 pin() {
@@ -104,6 +121,10 @@ pin() {
     "pnpm linux-arm64") echo 2e326930b9b670712df1c93849d725c85f6b897cdf9239ee724b587c50ddd5bc ;;
     "pnpm darwin-amd64") echo 0c27f789778383d617abec146293db8ad871de119d1747c6177c06363d9bc8fe ;;
     "pnpm darwin-arm64") echo 755615cb521051e182a8c1eb80478466b72d0652b2baa36515c99089daabc82e ;;
+    "wasi-sdk linux-amd64") echo 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72 ;;
+    "wasi-sdk linux-arm64") echo 9f80f1cf1a9fcbcd205a9ac1f0a73b3e979b1f21a91838969429a4fd6401c76d ;;
+    "wasi-sdk darwin-amd64") echo 6499bc021cfe4d9130505ea54e3fa2334c994db8839051fb400eefbbe55f3b52 ;;
+    "wasi-sdk darwin-arm64") echo 257b6c4cf1fa06006418c59e7c53a5ccf7d7020a8f18698ddef5550c17db3109 ;;
     "helm linux-amd64") echo 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;;
     "helm linux-arm64") echo 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;;
     "helm darwin-amd64") echo 5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe ;;
@@ -112,6 +133,10 @@ pin() {
     "scorecard linux-arm64") echo 4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2 ;;
     "scorecard darwin-amd64") echo d996794804b497d8bb267b8e7c6d5d91416437218cfbae97ecf85c7030c103dc ;;
     "scorecard darwin-arm64") echo 5b9d68508787a16edadabc9559743d0ef8388b730dbccaaf3052788947050202 ;;
+    "h2spec linux-amd64") echo 157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318 ;;
+    "h2spec darwin-amd64") echo 981cb9f90a6f5e36300063022bd4eb7438d3dcf66d63a146a8541359697d1601 ;;
+    "h3spec linux-amd64") echo c3c5f497153f4ba81f82023791ba7f9a4bc46d4141211e614196f141c5996830 ;;
+    "h3spec darwin-arm64") echo a8ca5692abd82ffe09c9f8595b91b87a1700acd6900617b81d8434558006ac32 ;;
     *) echo "install-tools: no pinned $1 for $2" >&2; return 1 ;;
   esac
 }
@@ -164,10 +189,13 @@ current() {
     cosign) "$bin/$1" version 2>&1 | grep -q "GitVersion: *v$2\$" ;;
     promtool) "$bin/$1" --version 2>&1 | grep -q "version $2 " ;;
     tinygo) "$bin/$1" version 2>&1 | grep -q "^tinygo version $2 " ;;
-    node) "$bin/$1" --version 2>&1 | grep -qx "v$2" ;;
+    node) "$bin/$1" --version 2>&1 | grep -qx "v$2" && [[ -f "$bin/npm" && -f "$bin/node-$2/go.mod" ]] ;;
     pnpm) "$bin/$1" --version 2>&1 | grep -qx "$2" ;;
     helm) "$bin/$1" version --template '{{.Version}}' 2>/dev/null | grep -qx "v$2" ;;
     scorecard) "$bin/$1" version 2>&1 | grep -q "^GitVersion: *v$2\$" ;;
+    wasi-sdk) [[ -x "$bin/$1/bin/clang" && -f "$bin/$1/go.mod" ]] && head -n 1 "$bin/$1/VERSION" | grep -Eqx "${2//./\\.}(\+.*)?" ;;
+    h2spec) "$bin/$1" --version 2>&1 | grep -q "^Version: $2 " ;;
+    h3spec) "$bin/$1" -v 2>&1 | grep -qx "h3spec $2" ;;
     *) return 1 ;;
   esac
 }
@@ -306,12 +334,28 @@ node_platform() {
   echo "${plat/-amd64/-x64}"
 }
 
+# install_node installs the node binary, the npm of the same archive as
+# bin/node-<version>/npm/, with a go.mod of its own as TinyGo's tree, and
+# bin/npm, a wrapper that runs that npm with that node.
 install_node() {
-  local plat
+  local plat want tmp root release
+  current node "$NODE_VERSION" && return
   plat=$(node_platform)
-  install_archive node "$NODE_VERSION" \
-    "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-$plat.tar.gz" \
-    "node-v$NODE_VERSION-$plat/bin/node"
+  want=$(pin node "$(platform)")
+  tmp="$work/node"
+  root="$bin/node-$NODE_VERSION"
+  release="node-v$NODE_VERSION-$plat"
+  mkdir -p "$tmp"
+  fetch "https://nodejs.org/dist/v$NODE_VERSION/$release.tar.gz" "$want" "$tmp/archive.tar.gz"
+  tar -xzf "$tmp/archive.tar.gz" -C "$tmp" "$release/bin/node" "$release/lib/node_modules/npm"
+  rm -rf "$bin"/node-*/
+  mkdir -p "$root"
+  mv "$tmp/$release/lib/node_modules/npm" "$root/npm"
+  printf 'module node\n' >"$root/go.mod"
+  printf '#!/bin/sh\nbin=$(dirname "$0")\nexec "$bin/node" "$bin/node-%s/npm/bin/npm-cli.js" "$@"\n' "$NODE_VERSION" >"$tmp/wrapper"
+  install -m 0755 "$tmp/wrapper" "$bin/npm"
+  install -m 0755 "$tmp/$release/bin/node" "$bin/node"
+  echo "installed node $NODE_VERSION"
 }
 
 install_pnpm() {
@@ -320,6 +364,30 @@ install_pnpm() {
   install_archive pnpm "$PNPM_VERSION" \
     "https://registry.npmjs.org/@pnpm/exe.$plat/-/exe.$plat-$PNPM_VERSION.tgz" \
     package/pnpm
+}
+
+# install_wasi_sdk installs the compiler of the WASI SDK as bin/wasi-sdk/:
+# its binaries, their libraries and clang's own headers, but not the C
+# library, most of the release, since the engine brings the one it links.
+# The files take the time of the install, by which make sees them current.
+# Like TinyGo's tree it gets a go.mod of its own.
+install_wasi_sdk() {
+  local version plat want tmp
+  version=$(<"$root/sdk/typescript/engine/wasi-sdk-version")
+  current wasi-sdk "$version" && return
+  plat=$(platform)
+  want=$(pin wasi-sdk "$plat")
+  tmp="$work/wasi-sdk"
+  mkdir -p "$tmp/tree"
+  # Its release assets name the architectures x86_64 and arm64, and macos.
+  plat=${plat/darwin/macos}
+  plat=${plat/amd64/x86_64}
+  fetch "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${version%.0}/wasi-sdk-$version-${plat#*-}-${plat%-*}.tar.gz" "$want" "$tmp/archive.tar.gz"
+  tar -xzmf "$tmp/archive.tar.gz" -C "$tmp/tree" --strip-components=1 --exclude='*/share/*'
+  printf 'module wasi-sdk\n' >"$tmp/tree/go.mod"
+  rm -rf "$bin/wasi-sdk"
+  mv "$tmp/tree" "$bin/wasi-sdk"
+  echo "installed wasi-sdk $version"
 }
 
 install_helm() {
@@ -336,6 +404,41 @@ install_scorecard() {
   install_archive scorecard "$SCORECARD_VERSION" \
     "https://github.com/ossf/scorecard/releases/download/v$SCORECARD_VERSION/scorecard_${SCORECARD_VERSION}_${plat/-/_}.tar.gz" \
     scorecard
+}
+
+# unreleased <tool> <platform> says that a tool's release has no asset for the
+# host and removes one that another version left.
+unreleased() {
+  rm -f "$bin/$1"
+  echo "install-tools: $1 has no release for $2: the protocol suite skips its cases"
+}
+
+install_h2spec() {
+  local plat
+  plat=$(platform)
+  if [[ "$plat" != *-amd64 ]]; then
+    unreleased h2spec "$plat"
+    return
+  fi
+  install_archive h2spec "$H2SPEC_VERSION" \
+    "https://github.com/summerwind/h2spec/releases/download/v$H2SPEC_VERSION/h2spec_${plat/-/_}.tar.gz" \
+    h2spec
+}
+
+install_h3spec() {
+  local plat asset
+  plat=$(platform)
+  # The h3spec release assets name the platforms linux-x86_64 and mac-arm64.
+  case "$plat" in
+    linux-amd64) asset=linux-x86_64 ;;
+    darwin-arm64) asset=mac-arm64 ;;
+    *)
+      unreleased h3spec "$plat"
+      return
+      ;;
+  esac
+  install_binary h3spec "$H3SPEC_VERSION" \
+    "https://github.com/kazu-yamamoto/h3spec/releases/download/v$H3SPEC_VERSION/h3spec-$asset"
 }
 
 # install_protoc_plugin <tool> <module> <package> builds a protoc plugin from
@@ -370,9 +473,10 @@ install_govulncheck() {
 }
 
 # With no arguments install the tools of `make tools` (make lint, generate,
-# supply-chain, integration and console); otherwise only the named ones.
+# supply-chain, integration, pdk-typescript and console); otherwise only the
+# named ones.
 tools=("$@")
-(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo node pnpm helm)
+(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo node pnpm wasi-sdk helm h2spec h3spec)
 for tool in "${tools[@]}"; do
   case "$tool" in
     golangci-lint) install_golangci_lint ;;
@@ -388,8 +492,11 @@ for tool in "${tools[@]}"; do
     tinygo) install_tinygo ;;
     node) install_node ;;
     pnpm) install_pnpm ;;
+    wasi-sdk) install_wasi_sdk ;;
     helm) install_helm ;;
     scorecard) install_scorecard ;;
+    h2spec) install_h2spec ;;
+    h3spec) install_h3spec ;;
     *) echo "install-tools: unknown tool $tool" >&2; exit 2 ;;
   esac
 done

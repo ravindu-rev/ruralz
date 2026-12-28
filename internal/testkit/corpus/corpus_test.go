@@ -291,6 +291,30 @@ func TestEntryPathAndFile(t *testing.T) {
 	}
 }
 
+// TestNewest checks the numbering of an example's entries: <example>-<k>
+// follows <example>, k compares as a number, and an entry of another base,
+// a name whose last word is no number, and an entry of another kind are not
+// among them.
+func TestNewest(t *testing.T) {
+	c := &Corpus{Entries: []Entry{
+		{Kind: Golden, Name: "golden/shop"},
+		{Kind: Golden, Name: "golden/shop-10"},
+		{Kind: Golden, Name: "golden/shop-9"},
+		{Kind: Golden, Name: "golden/shop-diff"},
+		{Kind: Golden, Name: "golden/shop-diff-1"},
+		{Kind: Golden, Name: "golden/shop-011"},
+		{Kind: Negative, Name: "golden/shop-12"},
+	}}
+	for base, want := range map[string]string{"shop": "golden/shop-10", "shop-diff": "golden/shop-diff-1", "shop-011": "golden/shop-011"} {
+		if e, ok := c.Newest(base); !ok || e.Name != want {
+			t.Errorf("Newest(%q) = %+v, %v; want %s", base, e, ok, want)
+		}
+	}
+	if e, ok := c.Newest("cart"); ok {
+		t.Errorf("Newest of an unknown base = %+v", e)
+	}
+}
+
 func TestSeeds(t *testing.T) { // YAML, JSON and canonical seeds
 	c, err := Load(sampleTree(t))
 	if err != nil {

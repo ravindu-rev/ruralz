@@ -1,0 +1,10 @@
+format: ruralz.plugintest.v1
+name: {{.Name}}
+cases:
+  - name: continues a request
+    request:
+      method: GET
+      path: /
+    phases: [onRequestHeaders]
+    expect:
+      result: continue

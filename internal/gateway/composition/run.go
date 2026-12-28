@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -67,14 +68,22 @@ type result struct {
 	trailer http.Header
 	stream  io.ReadCloser
 	gen     *filter.Response
+	// source and leg go with stream when it is one of messages
+	// (snapshot.UpstreamResponse).
+	source stream.Source
+	leg    *snapshot.LegStream
 	// buf is the gated body and data its bytes (or a generated response's
-	// literal body).
+	// literal body); cut is set when a Filter ended the stream it came from
+	// before its end.
 	buf  *body.Buffer
 	data []byte
+	cut  bool
 	// celBody is the body later steps read as steps.<name>.body; contrib
-	// is the value the step merges.
+	// is the value the step merges, and answer what was read of the body of a
+	// Single.
 	celBody expr.Value
 	contrib any
+	answer  Answer
 	// acct charges the step's decoded values.
 	acct body.Account
 	// deferred is set for a non-2xx result of a step that merges nothing:
@@ -114,7 +123,19 @@ func (c *Composition) Forward(ctx context.Context, o *snapshot.Outbound) (*snaps
 	}
 	r := c.e.getRun(c, o)
 	defer c.e.putRun(r)
-	switch c.mode {
+	u, err := r.answer(ctx)
+	if u != nil {
+		u.Composed = true
+	}
+	return u, err
+}
+
+// answer runs the steps as the composition's mode has them.
+func (r *run) answer(ctx context.Context) (*snapshot.UpstreamResponse, error) {
+	if r.c.read != nil {
+		return r.single(ctx)
+	}
+	switch r.c.mode {
 	case v1alpha1.CompositionModeAggregate:
 		return r.aggregate(ctx)
 	case v1alpha1.CompositionModeSequential:
@@ -211,7 +232,10 @@ func (r *run) parallel(ctx context.Context, cancel context.CancelCauseFunc, i in
 		defer u.Release(1)
 	}
 	r.exec(ctx, i)
-	if res := &r.res[i]; res.failed && !r.c.steps[i].optional && !res.consequence {
+	res := &r.res[i]
+	// The other steps can take long, and the merge reads no more than this.
+	res.header, res.trailer = PartHeader(res.header), nil
+	if res.failed && !r.c.steps[i].optional && !res.consequence {
 		cancel(errSibling)
 	}
 }
@@ -248,7 +272,7 @@ func (r *run) sequential(ctx context.Context) (*snapshot.UpstreamResponse, error
 			if st.optional {
 				continue
 			}
-			r.fail(ctx, i, errcode.Wrap(CodeStepFailed, err), nil, failIO)
+			r.fail(ctx, i, errcode.Wrap(ExpressionCode(ctx, r.o.X, err), err), nil, failIO)
 			return r.failure(i)
 		}
 		if !ok {
@@ -320,7 +344,7 @@ func (r *run) conditional(ctx context.Context) (*snapshot.UpstreamResponse, erro
 			if st.optional {
 				continue
 			}
-			r.fail(ctx, i, errcode.Wrap(CodeStepFailed, err), nil, failIO)
+			r.fail(ctx, i, errcode.Wrap(ExpressionCode(ctx, r.o.X, err), err), nil, failIO)
 			return r.failure(i)
 		}
 		if !ok {

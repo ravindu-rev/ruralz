@@ -51,8 +51,8 @@ type Spec struct {
 	// Main configures the store of Rate Limits and Quotas; Acquire sets
 	// its Role.
 	Main statestore.Config
-	// Cache configures the Response Cache connection, Gateway
-	// spec.stateStore.cache; nil shares Main.
+	// Cache configures the connection of the Response Cache and the Semantic
+	// Cache, Gateway spec.stateStore.cache; nil shares Main.
 	Cache *statestore.Config
 	// MainURL and CacheURL are the secret references the redis
 	// connections' URLs were read from: stateStore.url and
@@ -68,11 +68,15 @@ type Spec struct {
 	Limits bool
 	// Caches reports a cache Policy in the Revision.
 	Caches bool
+	// Semantic is the indexes the Revision's ai.semantic-cache Policies look
+	// entries up in, on Cache when it is set and else on Main; nil without
+	// such a Policy.
+	Semantic []statestore.SemanticUse
 }
 
 // SpecOf resolves Gateway spec.stateStore, with its url values read from
-// secrets, into driver configurations; Limits and Caches stay for the
-// caller. Without stateStore it uses the fallback URL when secrets holds
+// secrets, into driver configurations; Limits, Caches and Semantic stay for
+// the caller. Without stateStore it uses the fallback URL when secrets holds
 // EnvRef, else the memory driver (SourceFallback). URL values lose
 // surrounding SP, HTAB, CR and LF, as the resolver's URL check ignores
 // them. Each redis connection's url reference and secrets go into the

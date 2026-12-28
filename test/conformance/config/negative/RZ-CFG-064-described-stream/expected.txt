@@ -1,0 +1,1 @@
+ruralz.yaml:46:7 error RZ-CFG-064 Route/orders spec.policies[name=cache]: Policy "cache" (cache) needs a response to cache, which a gRPC stream never has: the grpc.descriptors of Upstream "orders" do not prove every matched method unary

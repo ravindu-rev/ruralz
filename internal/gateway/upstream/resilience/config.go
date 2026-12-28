@@ -13,10 +13,14 @@ import (
 // its parent object is absent, so the runtime values equal the defaults of
 // docs/architecture/09-traffic-management-and-resilience.md "Deadlines".
 const (
-	// DefaultRouteTimeout is Route.spec.timeout for every M1 Route: the
-	// default its protocol computes, a runtime rule kept out of the
-	// canonical form.
+	// DefaultRouteTimeout is Route.spec.timeout for a request that is one
+	// exchange: a default computed from the Route's protocol, a runtime
+	// rule kept out of the canonical form.
 	DefaultRouteTimeout = 15 * time.Second
+	// DefaultStreamTimeout is Route.spec.timeout for a WebSocket session, a
+	// streamed gRPC call, a GraphQL subscription and every request of an ai
+	// Route, by the same rule.
+	DefaultStreamTimeout = time.Hour
 	// DefaultAttempts is retries.attempts: one retry.
 	DefaultAttempts = 1
 	// DefaultMaxConnections is circuitBreaker.maxConnections.

@@ -4,7 +4,6 @@
 package pluginhost
 
 import (
-	"bytes"
 	"encoding/binary"
 	"net/http"
 	"net/textproto"
@@ -393,55 +392,44 @@ func hostResponseSend(c *call, m api.Memory, stack []uint64) int32 {
 	return 0
 }
 
-// Chunker is what onChunk sources give the Plugin host: the chunk of the
-// call, its direction and its replacement. The streaming sources that call
-// onChunk (SSE, WebSocket and LLM token streams) implement it on their
-// Exchange.
-type Chunker interface {
-	// Chunk returns the chunk and whether it travels from the Upstream to
-	// the client.
-	Chunk() (data []byte, toClient bool)
-	// ReplaceChunk replaces the chunk forwarded.
-	ReplaceChunk(b []byte) error
-	// EndStream ends the stream after this chunk (END_STREAM).
-	EndStream()
-}
-
-// hostChunkRead is chunk_read(o, c, out): the chunk's bytes from where the
-// call's last read ended, 0 at the end, and its direction at out.
+// hostChunkRead is chunk_read(o, c, out): the bytes of the chunk the call
+// got from where its last read ended, 0 at the end, and its direction at out.
 func hostChunkRead(c *call, m api.Memory, stack []uint64) int32 {
 	o, n, out := u32(stack, 0), u32(stack, 1), u32(stack, 2)
 	checkRange(m, o, n)
 	checkRange(m, out, 4)
-	ch, ok := c.x.(Chunker)
-	if !ok {
+	ch := c.x.Chunk()
+	if ch == nil {
 		return errAbsent
 	}
-	data, toClient := ch.Chunk()
+	if !c.chunkSeen {
+		c.chunk, c.chunkSeen = ch.Data(), true
+	}
 	dir := directionToUpstream
-	if toClient {
+	if ch.ToClient() {
 		dir = directionToClient
 	}
 	m.WriteUint32Le(out, uint32(dir))
-	if c.chunkOff >= len(data) {
+	if c.chunkOff >= len(c.chunk) {
 		return 0
 	}
-	w := partial(m, o, n, data[c.chunkOff:])
+	w := partial(m, o, n, c.chunk[c.chunkOff:])
 	c.chunkOff += int(w)
 	return w
 }
 
-// hostChunkReplace is chunk_replace(p, l).
+// hostChunkReplace is chunk_replace(p, l): ERR_LIMIT for one the stream
+// refuses, over limits.maxChunkBytes or what the buffer budget has free.
 func hostChunkReplace(c *call, m api.Memory, stack []uint64) int32 {
-	b := bytes.Clone(view(m, u32(stack, 0), u32(stack, 1)))
-	ch, ok := c.x.(Chunker)
-	if !ok {
+	b := view(m, u32(stack, 0), u32(stack, 1)) // Replace copies it.
+	ch := c.x.Chunk()
+	if ch == nil {
 		return errAbsent
 	}
-	if b == nil {
-		b = []byte{}
+	if !c.chunkSeen {
+		c.chunk, c.chunkSeen = ch.Data(), true
 	}
-	if err := ch.ReplaceChunk(b); err != nil {
+	if err := ch.Replace(b); err != nil {
 		return errLimit
 	}
 	return 0

@@ -1,0 +1,7 @@
+frame 0 
+0.0 assistant text text at output.message.content[0].text
+	text "Sorry, the shop cannot help with that."
+	output "Sorry, the shop cannot help with that.", end true
+content true, ended true, complete true, refused false
+stop guardrail "guardrail_intervened"
+usage final: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

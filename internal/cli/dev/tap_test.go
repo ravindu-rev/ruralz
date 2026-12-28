@@ -495,9 +495,14 @@ func TestTapColors(t *testing.T) {
 	}
 }
 
+// tokens is a count of a tap event.
+func tokens(n int64) *int64 { return &n }
+
 // TestFormatEvent checks the text form's edge cases: members that are
 // empty left out, a zero duration kept, control characters in text the
-// Node chose replaced, so a line cannot break or drive a terminal.
+// Node chose replaced, so a line cannot break or drive a terminal, and the
+// sizes and token counts of a request that called a model provider, zeros
+// included.
 func TestFormatEvent(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -509,6 +514,12 @@ func TestFormatEvent(t *testing.T) {
 		{"control characters", adminapi.TapEvent{Time: "t", Path: "/a\x1b[31mb", Route: "r\nx", DurationMs: 0.5}, "t /a�[31mb route=r�x 0.5ms"},
 		{"invalid UTF-8", adminapi.TapEvent{Route: "r\xff"}, "route=r� 0ms"},
 		{"header value", adminapi.TapEvent{Route: "r", RequestHeaders: map[string][]string{"x": {"a\rb"}}}, "route=r 0ms\n  > x: a�b"},
+		{"sizes without a model", adminapi.TapEvent{Route: "r", RequestBytes: 7, ResponseBytes: 9}, "route=r 0ms"},
+		{
+			"a model",
+			adminapi.TapEvent{Route: "r", RequestBytes: 96, InputTokens: tokens(812), OutputTokens: tokens(0), ResponseHeaders: map[string][]string{"x": {"y"}}},
+			"route=r 0ms requestBytes=96 responseBytes=0 inputTokens=812 outputTokens=0\n  < x: y",
+		},
 	} {
 		if got := string(formatEvent(c.ev, false)); got != c.want {
 			t.Errorf("%s: formatEvent = %q, want %q", c.name, got, c.want)

@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
@@ -116,11 +115,19 @@ type Set struct {
 	// holds an equal share of the Node's connections, however they spread
 	// over the listeners.
 	turn atomic.Uint64
+	// handshakes counts the QUIC handshakes under way, on every listener.
+	handshakes atomic.Int64
 
-	mu        sync.Mutex
-	active    map[snapshot.ListenerKey]*endpoint
-	ports     map[int]*endpoint             // the endpoint serving each bound port
-	groups    map[groupKey]*reuseport.Group // per bound host and port with a listening socket
+	mu     sync.Mutex
+	active map[snapshot.ListenerKey]*endpoint
+	ports  map[int]*endpoint             // the endpoint serving each bound port
+	groups map[groupKey]*reuseport.Group // per bound host and port with a listening socket
+	// udpGroups are the reuseport groups of the UDP sockets, which are apart
+	// from those of the TCP sockets on the same host and port.
+	udpGroups map[groupKey]*reuseport.Group
+	// quics are the HTTP/3 sides whose sockets are not closed yet: those
+	// serving and those whose connections finish or linger.
+	quics     map[*quicEndpoint]struct{}
 	lingering map[*endpoint]struct{}
 	// unlingered is closed, and cleared, once no socket lingers; nil until
 	// WaitLingers waits.
@@ -176,6 +183,8 @@ func New(o Options) (*Set, error) {
 		active:    make(map[snapshot.ListenerKey]*endpoint),
 		ports:     make(map[int]*endpoint),
 		groups:    make(map[groupKey]*reuseport.Group),
+		udpGroups: make(map[groupKey]*reuseport.Group),
+		quics:     make(map[*quicEndpoint]struct{}),
 		lingering: make(map[*endpoint]struct{}),
 		servers:   make(map[*server]struct{}),
 		steer:     o.Steer,
@@ -225,6 +234,10 @@ type update struct {
 	ep      *endpoint
 	metrics *emit.ListenerMetrics
 	tls     *tlsState // nil when the TLS settings did not change
+	// http3 is whether the listener serves HTTP/3 from now on; quic is its
+	// HTTP/3 side, bound and not serving, when it did not before.
+	http3 bool
+	quic  *quicEndpoint
 }
 
 // Prepare readies the listeners of next before the snapshot swap: an
@@ -232,7 +245,8 @@ type update struct {
 // state when its TLS settings changed); every other listener binds a new
 // socket on its port for each of Options.Hosts, or one on every
 // interface, each after a probe bind when the Set steers and does not
-// serve that host and port yet. Two listeners
+// serve that host and port yet. A listener that sets http3, kept or not,
+// binds its UDP sockets the same way unless it has them. Two listeners
 // on one port, a listener on the admin port, a port another process
 // listens on and a port that cannot be bound are RZ-CFG-039; a TLS state
 // that cannot be built carries its tlsconf code (RZ-CFG-026 for
@@ -258,14 +272,10 @@ func (s *Set) Prepare(ctx context.Context, next *snapshot.Snapshot, secrets secr
 	for _, l := range next.Listeners {
 		key := l.Key()
 		if ep, ok := s.active[key]; ok {
-			u := update{ep: ep, metrics: metricsOf(l)}
-			if cur := ep.tls.Load(); ep.https && !cur.same(l.TLS) {
-				st, err := newTLSState(l.TLS, secrets)
-				if err != nil {
-					p.release()
-					return nil, fmt.Errorf("listener %q: %w", l.Name, err)
-				}
-				u.tls = st
+			u, err := s.newUpdateLocked(ctx, ep, l, secrets)
+			if err != nil {
+				p.releaseLocked()
+				return nil, err
 			}
 			p.kept = append(p.kept, u)
 			keep[key] = true
@@ -273,7 +283,7 @@ func (s *Set) Prepare(ctx context.Context, next *snapshot.Snapshot, secrets secr
 		}
 		ep, err := s.newEndpoint(ctx, l, secrets)
 		if err != nil {
-			p.release()
+			p.releaseLocked()
 			return nil, err
 		}
 		p.added = append(p.added, ep)
@@ -287,6 +297,41 @@ func (s *Set) Prepare(ctx context.Context, next *snapshot.Snapshot, secrets secr
 	s.pending = p
 	return p, nil
 }
+
+// newUpdateLocked returns what l changes on ep, which keeps its sockets.
+func (s *Set) newUpdateLocked(ctx context.Context, ep *endpoint, l *snapshot.Listener, secrets secret.Store) (update, error) {
+	u := update{ep: ep, metrics: metricsOf(l), http3: l.HTTP3}
+	if cur := ep.tls.Load(); ep.https && !cur.same(l.TLS) {
+		st, err := newTLSState(l.TLS, secrets)
+		if err != nil {
+			return update{}, fmt.Errorf("listener %q: %w", l.Name, err)
+		}
+		u.tls = st
+	}
+	if l.HTTP3 && ep.quic == nil {
+		q, err := s.newQUICLocked(ctx, ep)
+		if err != nil {
+			if u.tls != nil {
+				u.tls.close()
+			}
+			return update{}, bindError(ctx, label(l.Name), err)
+		}
+		u.quic = q
+	}
+	return u, nil
+}
+
+// bindError returns the error of what, a listener or the admin port, that
+// cannot be bound: ctx's error when ctx ended, else RZ-CFG-039.
+func bindError(ctx context.Context, what string, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	return errcode.Wrap(codeBind, fmt.Errorf("%s: %w", what, err))
+}
+
+// label names a listener in an error.
+func label(name string) string { return "listener " + strconv.Quote(name) }
 
 // checkPorts refuses two listeners on one port and a listener on the
 // admin port; port 0, which binds a free port, is exempt.
@@ -308,9 +353,11 @@ func checkPorts(next *snapshot.Snapshot) error {
 }
 
 // freePortAttempts bounds the binds of a listener on port 0, a free port:
-// the kernel picks a port free on the first host, which a later host may
-// find taken, and the listener then binds again on another free port.
-const freePortAttempts = 8
+// the kernel picks a port free for TCP on the first host, which a later host
+// or the UDP sockets may find taken, and the listener then binds again on
+// another free port. Windows picks the next port each time and may reserve
+// several hundred in a row for one protocol, which the attempts walk through.
+const freePortAttempts = 1024
 
 // newEndpoint builds the endpoint of l: its TLS state on https, then one
 // socket per host of the Set, each bound without listening where the
@@ -320,8 +367,9 @@ const freePortAttempts = 8
 // with another RURALZ_DATA_DIR, refuses the Revision instead of joining
 // that process's reuseport group (docs/architecture/03-data-plane.md
 // "Listeners and protocols"); port 0 needs no probe on its first host,
-// which binds a free port that every later host then binds. The caller
-// holds s.mu.
+// which binds a free port that every later host then binds. A listener that
+// sets http3 then binds its UDP sockets on the same port. The caller holds
+// s.mu.
 func (s *Set) newEndpoint(ctx context.Context, l *snapshot.Listener, secrets secret.Store) (*endpoint, error) {
 	ep := &endpoint{s: s, key: l.Key(), stopped: make(chan struct{}), unlinger: make(chan struct{})}
 	ep.metrics.Store(metricsOf(l))
@@ -340,17 +388,16 @@ func (s *Set) newEndpoint(ctx context.Context, l *snapshot.Listener, secrets sec
 	}
 	for attempt := 1; ; attempt++ {
 		err := s.bindLocked(ctx, ep, l.Port)
+		if err == nil && l.HTTP3 {
+			ep.quic, err = s.newQUICLocked(ctx, ep)
+		}
 		if err == nil {
 			return ep, nil
 		}
 		ep.closeSockets()
-		retry := l.Port == 0 && len(s.hosts) > 1 && attempt < freePortAttempts && errors.Is(err, syscall.EADDRINUSE)
-		if !retry {
+		if l.Port != 0 || attempt == freePortAttempts || ctx.Err() != nil {
 			ep.discard()
-			if cerr := ctx.Err(); cerr != nil {
-				return nil, cerr
-			}
-			return nil, errcode.Wrap(codeBind, fmt.Errorf("listener %q: %w", l.Name, err))
+			return nil, bindError(ctx, label(l.Name), err)
 		}
 	}
 }
@@ -401,10 +448,12 @@ func portOfAddr(a net.Addr) int {
 
 // Commit applies the plan right after the snapshot swap: new sockets
 // listen and serve and their ports are steered to them, kept endpoints
-// take the new snapshot's metric handles and TLS states, removed listeners
-// stop accepting and their Servers shut down, and sockets replaced on the
-// same port linger first. A socket that fails to listen is closed and its
-// error returned; the rest of the plan still applies.
+// take the new snapshot's metric handles and TLS states and start or stop
+// serving HTTP/3, removed listeners stop accepting and their Servers shut
+// down, and sockets replaced on the same port linger first. A socket that
+// fails to listen is closed and its error returned, RZ-CFG-039; the rest of
+// the plan still applies, the TCP side of a listener whose HTTP/3 side fails
+// included.
 func (p *Plan) Commit() error {
 	s := p.s
 	s.mu.Lock()
@@ -424,10 +473,16 @@ func (p *Plan) Commit() error {
 		}
 	}
 	for _, u := range p.kept {
-		s.updateLocked(u)
+		if err := s.updateLocked(u); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	for _, ep := range p.gone {
 		delete(s.active, ep.key)
+		if ep.quic != nil {
+			s.leaveQUICLocked(context.Background(), ep.quic)
+			ep.quic = nil
+		}
 		if cur := s.ports[ep.port()]; cur != nil && cur != ep {
 			s.lingerLocked(ep)
 			continue
@@ -451,11 +506,12 @@ func (p *Plan) Abort() {
 	if s.pending == p {
 		s.pending = nil
 	}
-	p.release()
+	p.releaseLocked()
 }
 
-// release closes the plan's new sockets and TLS states.
-func (p *Plan) release() {
+// releaseLocked closes the plan's new sockets and TLS states; the caller
+// holds Set.mu.
+func (p *Plan) releaseLocked() {
 	for _, ep := range p.added {
 		ep.discard()
 	}
@@ -463,13 +519,17 @@ func (p *Plan) release() {
 		if u.tls != nil {
 			u.tls.close()
 		}
+		if u.quic != nil {
+			p.s.closeQUICLocked(u.quic)
+		}
 	}
 }
 
 // startLocked makes ep listen and serve: every socket listens, takes the
 // ceiling and PROXY v2 wrappers and its place in its reuseport group; then
 // ep's first group of Server shards and one dispatching accept loop per
-// socket start. A socket that cannot listen closes every socket of ep.
+// socket start, and its HTTP/3 side does. A socket that cannot listen closes
+// every socket of ep.
 func (s *Set) startLocked(ep *endpoint) error {
 	for _, sk := range ep.socks {
 		if sk.tcp != nil {
@@ -479,7 +539,7 @@ func (s *Set) startLocked(ep *endpoint) error {
 		if err != nil {
 			ep.discard()
 			s.log.Error("listener cannot listen", catalog.KeyListener, ep.key.Name, catalog.KeyError, err.Error())
-			return fmt.Errorf("listener %q: %w", ep.key.Name, err)
+			return errcode.Wrap(codeBind, fmt.Errorf("%s: %w", label(ep.key.Name), err))
 		}
 		sk.tcp, sk.sock = tcp, nil
 	}
@@ -520,29 +580,60 @@ func (s *Set) startLocked(ep *endpoint) error {
 		go sk.acceptLoop()
 	}
 	s.log.Info("listener serving", catalog.KeyListener, ep.key.Name)
+	if ep.quic != nil {
+		return s.serveQUICLocked(ep, ep.quic)
+	}
+	return nil
+}
+
+// serveQUICLocked makes q the HTTP/3 side of ep, which serves already; when
+// q cannot start, ep serves without one.
+func (s *Set) serveQUICLocked(ep *endpoint, q *quicEndpoint) error {
+	ep.quic = q
+	if err := s.startQUICLocked(q); err != nil {
+		ep.quic = nil
+		s.log.Error("HTTP/3 listener cannot start", catalog.KeyListener, ep.key.Name, catalog.KeyError, err.Error())
+		return errcode.Wrap(codeBind, fmt.Errorf("%s: %w", label(ep.key.Name), err))
+	}
 	return nil
 }
 
 // updateLocked applies a kept endpoint's update. A changed client
 // certificate request mode starts a new group of Server shards on the
 // socket and shuts the previous group down, so connections negotiated
-// under the old mode end (Security and identity, "Mutual TLS").
-func (s *Set) updateLocked(u update) {
+// under the old mode end (Security and identity, "Mutual TLS"); the HTTP/3
+// shards change the same way. An endpoint that serves HTTP/3 no more keeps
+// its TCP sockets and connections.
+func (s *Set) updateLocked(u update) error {
 	ep := u.ep
 	ep.metrics.Store(u.metrics)
-	if u.tls == nil {
-		return
+	if !u.http3 && ep.quic != nil {
+		s.leaveQUICLocked(context.Background(), ep.quic)
+		ep.quic = nil
 	}
-	old := ep.tls.Swap(u.tls)
-	if old == nil {
-		return
+	if u.tls != nil {
+		if old := ep.tls.Swap(u.tls); old != nil {
+			old.close()
+			if old.mtls != u.tls.mtls {
+				s.replaceGroupsLocked(ep)
+			}
+		}
 	}
-	old.close()
-	if old.mtls == u.tls.mtls {
-		return
+	if u.quic != nil {
+		return s.serveQUICLocked(ep, u.quic)
 	}
+	return nil
+}
+
+// replaceGroupsLocked starts new groups of Server shards on ep's sockets and
+// shuts the previous ones down.
+func (s *Set) replaceGroupsLocked(ep *endpoint) {
 	prev := ep.group.Swap(s.newGroupLocked(ep))
 	s.shutdownGroupLocked(context.Background(), prev)
+	if ep.quic != nil {
+		prev = ep.quic.group.Swap(s.newQUICGroupLocked(ep.quic))
+		s.shutdownGroupLocked(context.Background(), prev)
+	}
 }
 
 // lingerLocked keeps a replaced socket accepting for the Linger, then
@@ -571,10 +662,7 @@ func (s *Set) lingerLocked(ep *endpoint) {
 func (s *Set) stopLocked(ctx context.Context, ep *endpoint, shutdown bool) {
 	ep.stopOnce.Do(func() {
 		delete(s.lingering, ep)
-		if len(s.lingering) == 0 && s.unlingered != nil {
-			close(s.unlingered)
-			s.unlingered = nil
-		}
+		s.unlingeredLocked()
 		port := ep.port()
 		repin := false
 		for _, sk := range ep.socks {
@@ -607,6 +695,28 @@ func (s *Set) stopLocked(ctx context.Context, ep *endpoint, shutdown bool) {
 		if g := ep.group.Load(); g != nil {
 			s.shutdownGroupLocked(ctx, g)
 		}
+	}
+}
+
+// lingersLocked reports whether a socket that another one replaced on its
+// port is still open.
+func (s *Set) lingersLocked() bool {
+	if len(s.lingering) > 0 {
+		return true
+	}
+	for q := range s.quics {
+		if q.steered {
+			return true
+		}
+	}
+	return false
+}
+
+// unlingeredLocked wakes WaitLingers once no socket lingers.
+func (s *Set) unlingeredLocked() {
+	if s.unlingered != nil && !s.lingersLocked() {
+		close(s.unlingered)
+		s.unlingered = nil
 	}
 }
 
@@ -671,25 +781,29 @@ func (s *Set) serve(sv *server) {
 	}
 }
 
-// shutdownLocked starts sv's graceful shutdown, once: HTTP/2 GOAWAY, idle
-// connections closed, Connection: close on busy HTTP/1.1 ones, then it
-// waits for every connection to end. The end of ctx, Shutdown's deadline
-// or Close cuts it short, closing the remaining connections. After Close
-// it closes sv at once.
+// shutdownLocked starts sv's graceful shutdown, once: HTTP/2 and HTTP/3
+// GOAWAY, idle connections closed, Connection: close on busy HTTP/1.1 ones,
+// then it waits for every connection to end. The end of ctx, Shutdown's
+// deadline or Close cuts it short, closing the remaining connections. After
+// Close it closes sv at once. The last HTTP/3 shard of a side that is
+// leaving takes its UDP sockets along.
 func (s *Set) shutdownLocked(ctx context.Context, sv *server) {
 	if sv.shutting {
 		return
 	}
 	sv.shutting = true
+	srv := sv.server()
 	if s.closed {
-		_ = sv.http.Close()
+		_ = srv.Close()
 		return
 	}
-	// The HTTP/1.1 half of Shutdown at once, before the goroutine runs it:
-	// idle connections close and every later response carries Connection:
-	// close, so a response written as the shutdown starts cannot keep its
-	// connection alive.
-	sv.http.SetKeepAlivesEnabled(false)
+	if sv.http != nil {
+		// The HTTP/1.1 half of Shutdown at once, before the goroutine runs it:
+		// idle connections close and every later response carries Connection:
+		// close, so a response written as the shutdown starts cannot keep its
+		// connection alive.
+		sv.http.SetKeepAlivesEnabled(false)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	sv.cancel = cancel
 	s.wg.Add(1)
@@ -697,12 +811,16 @@ func (s *Set) shutdownLocked(ctx context.Context, sv *server) {
 		defer s.wg.Done()
 		defer close(sv.done)
 		defer cancel()
-		if err := sv.http.Shutdown(ctx); err != nil {
-			_ = sv.http.Close()
+		if err := srv.Shutdown(ctx); err != nil {
+			_ = srv.Close()
 		}
 		s.mu.Lock()
+		defer s.mu.Unlock()
 		delete(s.servers, sv)
-		s.mu.Unlock()
+		if sv.quic != nil {
+			sv.quic.live--
+			s.settleQUICLocked(sv.quic)
+		}
 	}()
 }
 
@@ -751,7 +869,8 @@ func (s *Set) Addrs(name string) []net.Addr {
 // the lock holder's pinning of ADR-0015. A handover successor calls it
 // once it holds the lock, when the previous holder's sockets are closed;
 // a holder calls it to re-pin each group to its own sockets when the
-// successor it steered to is lost during the linger, and keeps serving.
+// successor it steered to is lost during the linger, and keeps serving: new
+// QUIC connections too, while those it had before the steering end.
 // Off Linux it returns errors.ErrUnsupported.
 func (s *Set) Pin() error {
 	s.mu.Lock()
@@ -763,6 +882,12 @@ func (s *Set) Pin() error {
 			if err := s.groups[sk.groupKey()].Pin(sk.tcp); err != nil {
 				errs = append(errs, fmt.Errorf("listener %q: %w", ep.key.Name, err))
 			}
+		}
+		if ep.quic != nil {
+			if err := s.pinQUIC(ep.quic); err != nil {
+				errs = append(errs, fmt.Errorf("listener %q: HTTP/3: %w", ep.key.Name, err))
+			}
+			s.takeBackQUICLocked(ep.quic)
 		}
 	}
 	return errors.Join(errs...)
@@ -779,7 +904,7 @@ func (s *Set) Pin() error {
 func (s *Set) WaitLingers(ctx context.Context) error {
 	for {
 		s.mu.Lock()
-		if len(s.lingering) == 0 {
+		if !s.lingersLocked() {
 			s.mu.Unlock()
 			return nil
 		}
@@ -799,7 +924,10 @@ func (s *Set) WaitLingers(ctx context.Context) error {
 // SteerToSuccessor steers every port's reuseport group to the socket a
 // handover successor added after this process's sockets (ADR-0015
 // "Steering") and stops pinning; the sockets keep accepting until
-// StopAccepting. Off Linux it returns errors.ErrUnsupported.
+// StopAccepting. The datagrams of the open QUIC connections go to the
+// successor too, which does not know them, so each connection gets GOAWAY
+// and is closed at the latest by StopAccepting. Off Linux it returns
+// errors.ErrUnsupported.
 func (s *Set) SteerToSuccessor() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -809,6 +937,23 @@ func (s *Set) SteerToSuccessor() error {
 		if err := g.SteerTo(g.Len()); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", key, err))
 		}
+	}
+	for _, ep := range s.active {
+		if ep.quic == nil {
+			continue
+		}
+		var failed error
+		for _, u := range ep.quic.socks {
+			g := s.udpGroups[u.groupKey()]
+			if err := g.SteerTo(g.Len()); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("%s: HTTP/3: %w", u.groupKey(), err))
+			}
+		}
+		if failed != nil {
+			errs = append(errs, failed)
+			continue
+		}
+		s.handQUICLocked(ep.quic)
 	}
 	return errors.Join(errs...)
 }
@@ -834,9 +979,12 @@ func (s *Set) Bound() bool {
 
 // StopAccepting closes every socket, lingering ones included, and so
 // every dispatching listener, while the Server shards keep serving their
-// connections; a pending Plan is aborted and Prepare then fails. It is the
-// Drain's stop-accepting step, and a handover's holder calls it at the
-// linger's end. It is idempotent.
+// connections; a pending Plan is aborted and Prepare then fails. A UDP
+// socket carries its connections, so it refuses new ones and closes after
+// its last shard, but at once, with its connections, when its port was
+// steered to another socket. StopAccepting is the Drain's stop-accepting
+// step, and a handover's holder calls it at the linger's end. It is
+// idempotent.
 func (s *Set) StopAccepting() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -845,11 +993,11 @@ func (s *Set) StopAccepting() {
 
 // ShutdownShard starts the graceful shutdown of Server shard i of every
 // client listener, lingering and removed ones included: Server.Shutdown
-// sends one HTTP/2 GOAWAY (NO_ERROR) on each of the shard's connections,
-// closes its idle HTTP/1.1 ones and gives each busy HTTP/1.1 one
-// Connection: close on its next response. Its HTTP/1.1 part is done when
-// it returns, so a response written after it carries Connection: close;
-// it does not wait for the shard's connections, which finish in the
+// sends one HTTP/2 or HTTP/3 GOAWAY (NO_ERROR) on each of the shard's
+// connections, closes its idle HTTP/1.1 ones and gives each busy HTTP/1.1
+// one Connection: close on its next response. Its HTTP/1.1 part is done
+// when it returns, so a response written after it carries Connection:
+// close; it does not wait for the shard's connections, which finish in the
 // background until Shutdown or Close cuts them short. A shard already
 // shutting down is left as it is, and an i outside [0, Shards) shuts down
 // nothing. The Drain calls it for each i across its jitter window, after
@@ -876,11 +1024,23 @@ func (s *Set) stopAllLocked(ctx context.Context, shutdown bool) {
 	if p := s.pending; p != nil {
 		p.done = true
 		s.pending = nil
-		p.release()
+		p.releaseLocked()
 	}
 	for _, ep := range s.endpointsLocked() {
 		ep.endLinger()
 		s.stopLocked(ctx, ep, shutdown)
+	}
+	for q := range s.quics {
+		if q.steered || q.handed {
+			s.cutQUICLocked(q) //nolint:contextcheck // a cut ends every connection at once and waits for nothing.
+			continue
+		}
+		q.refusing.Store(true)
+		q.leaving = true
+		if shutdown {
+			s.shutdownGroupLocked(ctx, q.group.Load())
+		}
+		s.settleQUICLocked(q)
 	}
 }
 
@@ -947,7 +1107,10 @@ func (s *Set) Close() error {
 			if sv.cancel != nil {
 				sv.cancel()
 			}
-			_ = sv.http.Close()
+			_ = sv.server().Close()
+		}
+		for q := range s.quics {
+			s.cutQUICLocked(q)
 		}
 		if s.opts.Status != nil {
 			s.opts.Status.SetCleartextHops(catalog.HopClient, 0)

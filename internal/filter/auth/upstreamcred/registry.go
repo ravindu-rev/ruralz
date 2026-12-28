@@ -24,7 +24,7 @@ const ComponentName = "upstream credential registry"
 // of one entry: 1 s. It floors the refresh and retry times, and a miss
 // within it of a failed fetch fails at once instead of starting another,
 // so a failing endpoint gets at most one request per MinFetchInterval per
-// Policy and Node however many requests arrive.
+// Policy or AIProvider and Node however many requests arrive.
 const MinFetchInterval = time.Second
 
 // ErrRunning reports a Run while another Run of the same Registry is
@@ -52,9 +52,10 @@ type Options struct {
 }
 
 // Registry is the upstream credential registry: the Node-wide
-// filter.Component holding one entry per Policy name and fetch parameters
-// (package documentation). The upstream-auth Factories build their
-// Filters on it.
+// filter.Component holding one entry per Policy or AIProvider and fetch
+// parameters (package documentation). The upstream-auth Factories build
+// their Filters on it, and the credentials of AIProviders are obtained
+// through it.
 type Registry struct {
 	clock      clock.Clock
 	log        *slog.Logger
@@ -96,7 +97,7 @@ func (*Registry) Name() string { return ComponentName }
 // Acquire returns a Lease on the entry of k, creating the entry, with the
 // Source newSource returns, when the Registry holds none, and makes h its
 // newest holder. It fetches nothing: the first Get does. Close the Lease
-// once its Filter retires, or the entry keeps refreshing.
+// once its snapshot retires, or the entry keeps refreshing.
 func (r *Registry) Acquire(k Key, newSource func() Source, h Holder) *Lease {
 	hd := &holder{secrets: h.Secrets, log: h.Log, age: h.Age, failures: h.Failures}
 	if hd.log == nil {
@@ -175,8 +176,8 @@ func (r *Registry) dispatch(ctx context.Context, fetches *sync.WaitGroup) time.T
 	return next
 }
 
-// Len returns the number of entries the Registry holds: one per Policy
-// name and fetch parameters some live Lease holds.
+// Len returns the number of entries the Registry holds: one per Policy or
+// AIProvider and fetch parameters some live Lease holds.
 func (r *Registry) Len() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

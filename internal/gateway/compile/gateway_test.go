@@ -21,15 +21,16 @@ import (
 )
 
 // TestLimitsOf covers the effective limits: each spec.limits field, else
-// its schema default, and maxRequestHeaderBytes capped at the 256 KiB
-// process ceiling, which marks the limits capped.
+// its schema default, maxRequestHeaderBytes capped at the 256 KiB process
+// ceiling, which marks the limits capped, and maxChunkBytes lowered to the
+// stream share of a small maxBufferedBytes.
 func TestLimitsOf(t *testing.T) {
 	defaults := snapshot.Limits{
 		MaxRequestBodyBytes: 10 << 20, MaxResponseBodyBytes: 10 << 20, MaxBufferedBytes: 512 << 20,
-		MaxCompositionSteps: 16, MaxRequestHeaderBytes: 64 << 10,
+		MaxCompositionSteps: 16, MaxRequestHeaderBytes: 64 << 10, MaxChunkBytes: 1 << 20, MaxLongLivedPercent: 50,
 	}
 	b := func(n int64) *v1alpha1.ByteSize { v := v1alpha1.ByteSize(n); return &v }
-	steps := int32(4)
+	steps, percent := int32(4), int32(80)
 	for _, tc := range []struct {
 		name string
 		in   *v1alpha1.Limits
@@ -39,11 +40,16 @@ func TestLimitsOf(t *testing.T) {
 		{"empty", &v1alpha1.Limits{}, defaults},
 		{"set", &v1alpha1.Limits{
 			MaxRequestBodyBytes: b(1 << 20), MaxResponseBodyBytes: b(2 << 20), MaxBufferedBytes: b(64 << 20),
-			MaxCompositionSteps: &steps, MaxRequestHeaderBytes: b(32 << 10),
+			MaxCompositionSteps: &steps, MaxRequestHeaderBytes: b(32 << 10), MaxChunkBytes: b(4 << 20), MaxLongLivedPercent: &percent,
 		}, snapshot.Limits{
 			MaxRequestBodyBytes: 1 << 20, MaxResponseBodyBytes: 2 << 20, MaxBufferedBytes: 64 << 20,
-			MaxCompositionSteps: 4, MaxRequestHeaderBytes: 32 << 10,
+			MaxCompositionSteps: 4, MaxRequestHeaderBytes: 32 << 10, MaxChunkBytes: 4 << 20, MaxLongLivedPercent: 80,
 		}},
+		{"small buffers", &v1alpha1.Limits{MaxBufferedBytes: b(2 << 20)}, func() snapshot.Limits {
+			l := defaults
+			l.MaxBufferedBytes, l.MaxChunkBytes = 2<<20, 512<<10
+			return l
+		}()},
 		{"at the ceiling", &v1alpha1.Limits{MaxRequestHeaderBytes: b(256 << 10)}, func() snapshot.Limits {
 			l := defaults
 			l.MaxRequestHeaderBytes = 256 << 10
@@ -77,7 +83,10 @@ func TestDefaultsMatchSchema(t *testing.T) {
 	}
 	want := snapshot.Gateway{
 		AdminPort: 9901, TraceSampling: 0.01, StateStoreTimeout: 50 * time.Millisecond,
-		Limits: snapshot.Limits{MaxRequestBodyBytes: 10 << 20, MaxResponseBodyBytes: 10 << 20, MaxBufferedBytes: 512 << 20, MaxCompositionSteps: 16, MaxRequestHeaderBytes: 64 << 10},
+		Limits: snapshot.Limits{
+			MaxRequestBodyBytes: 10 << 20, MaxResponseBodyBytes: 10 << 20, MaxBufferedBytes: 512 << 20, MaxCompositionSteps: 16,
+			MaxRequestHeaderBytes: 64 << 10, MaxChunkBytes: 1 << 20, MaxLongLivedPercent: 50,
+		},
 	}
 	if !gatewayEqual(absent, want) {
 		t.Errorf("Gateway defaults = %+v, want %+v", absent, want)
@@ -239,6 +248,42 @@ func TestListeners(t *testing.T) {
 	}
 	if secure.TLS == nil || secure.TLS.MinVersion != tls.VersionTLS13 || !secure.TLS.RequestClientCert || len(secure.TLS.Certificates) != 1 || secure.Port != 8444 {
 		t.Errorf("secure TLS = %+v, want TLS 1.3 requesting a client certificate", secure.TLS)
+	}
+}
+
+// TestListenerHTTP3 covers the HTTP/3 side of an https listener: off without
+// http3, and with it the Alt-Svc value naming http3AdvertisedPort, by
+// default the listener's port, neither of which makes it another listener
+// to a Hot Reload.
+func TestListenerHTTP3(t *testing.T) {
+	ca, err := pki.NewCA(pki.CAOptions{NotBefore: t0.Add(-time.Hour), NotAfter: t0.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessOf(t, previewToolchain)
+	h.env.set("RURALZ_SECRET_CRT", string(ca.CertPEM))
+	h.env.set("RURALZ_SECRET_KEY", string(ca.KeyPEM))
+	key := snapshot.ListenerKey{Name: "edge", Port: 8443, Protocol: v1alpha1.ListenerProtocolHTTPS}
+	for _, tt := range []struct {
+		fields string
+		http3  bool
+		altSvc []string
+	}{
+		{"", false, nil},
+		{"      http3: false\n", false, nil},
+		{"      http3: true\n", true, []string{`h3=":8443"; ma=3600`}},
+		{"      http3: true\n      http3AdvertisedPort: 443\n", true, []string{`h3=":443"; ma=3600`}},
+	} {
+		s := h.mustCompile(h.validate(
+			doc("Gateway", "edge", "  listeners:\n    - name: edge\n      protocol: https\n      port: 8443\n"+tt.fields+"      tls:\n        certificates:\n"+
+				"          - name: c\n            certificate: {secretRef: {provider: env, name: RURALZ_SECRET_CRT}}\n"+
+				"            privateKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEY}}\n"),
+			upstreamDoc("up", "127.0.0.1:9000", ""), routeDoc("r", "/", "up", ""),
+		), nil).Snapshot
+		l := s.Listeners[0]
+		if l.HTTP3 != tt.http3 || !slices.Equal(l.AltSvc, tt.altSvc) || l.Key() != key {
+			t.Errorf("%q: HTTP3 %v, AltSvc %q, key %+v; want %v, %q, %+v", tt.fields, l.HTTP3, l.AltSvc, l.Key(), tt.http3, tt.altSvc, key)
+		}
 	}
 }
 

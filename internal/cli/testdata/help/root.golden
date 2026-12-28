@@ -1,6 +1,9 @@
 Usage: ruralz <noun> <verb> [ARGS] [FLAGS]
 
 Commands:
+  ai calibrate      Measure tokenEstimate ratios with each provider's own token counts
+  ai cost           Cost attribution from provider-reported usage
+  ai models         List AIModel candidates
   bundle audit      Security and best-practice findings
   bundle build      Build a Revision, print its digest
   bundle diff       Compare FROM with TO

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -112,6 +113,59 @@ func TestSetRouteFixesRouteAndBudget(t *testing.T) {
 	}
 }
 
+// TestWaitsAreMarked checks on which clock the State Store round trips and the
+// declared remote calls of a request and of its legs are marked: the one it was
+// begun with for them, or its own Timer, which the next request of the pooled
+// state has again.
+func TestWaitsAreMarked(t *testing.T) {
+	const wait, total = 4 * time.Millisecond, 30 * time.Millisecond
+	for _, tt := range []struct {
+		name string
+		give func(*Start, emit.Excluder)
+		mark func(filter.Exchange, time.Time)
+	}{
+		{"State Store round trips", func(s *Start, c emit.Excluder) { s.StateClock = c }, func(x filter.Exchange, at time.Time) {
+			x.StateBudget().Begin(at)
+			x.StateBudget().Spend(wait)
+		}},
+		{"declared remote calls", func(s *Start, c emit.Excluder) { s.CallClock = c }, func(x filter.Exchange, at time.Time) {
+			x.Excluder().Enter(at)
+			x.Excluder().Leave(at.Add(wait))
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			for _, given := range []bool{true, false} {
+				clock := &emit.GatewayTimer{}
+				clock.Reset(testStart())
+				s := start("/v1/orders")
+				if given {
+					tt.give(s, clock)
+				}
+				x := f.pool.Get()
+				x.Begin(serverRequest(http.MethodGet, "/v1/orders", "", nil), s)
+				x.SetRoute(testRoute("orders", snapshot.BodyNeeds{}), nil)
+				l := x.Leg("orders", "")
+				for i, v := range []filter.Exchange{x.Exchange(), l.Exchange()} {
+					tt.mark(v, testStart().Add(time.Duration(i)*10*time.Millisecond))
+				}
+				marked, other := x.Timer(), clock
+				if given {
+					marked, other = clock, x.Timer()
+				}
+				if d, ok := marked.Result(testStart().Add(total)); !ok || d != total-2*wait {
+					t.Errorf("clock given %t: %v, %t outside the waits, want %v", given, d, ok, total-2*wait)
+				}
+				if d, ok := other.Result(testStart().Add(total)); !ok || d != total {
+					t.Errorf("clock given %t: the other clock has %v, %t, want all of %v", given, d, ok, total)
+				}
+				l.Release()
+				f.pool.Put(x)
+			}
+		})
+	}
+}
+
 // TestSetIdentityOnce checks Security and identity rule 2: a second
 // successful authentication is filter.ErrSecondBinding and keeps the
 // first; the first sets CEL consumer and auth, and auth.mtls sets
@@ -198,6 +252,8 @@ func TestRouteMetricsNeverNil(t *testing.T) {
 	m.Cache[emit.CacheHit].Add(testStripe, 1)
 	m.Requests.Inc(testStripe, http.StatusOK)
 	m.Duration.Record(testStripe, 1)
+	m.AI.Lookup(testStripe, usage.CacheMiss)
+	m.AI.StoreSkipped[emit.AISkipMemory].Add(testStripe, 1)
 	rt := testRoute("r", snapshot.BodyNeeds{})
 	rt.Metrics = &emit.RouteMetrics{}
 	x.SetRoute(rt, nil)
@@ -227,6 +283,7 @@ func TestPutDropsRequestState(t *testing.T) {
 		t.Fatal(err)
 	}
 	*x.Exchange().PolicyState() = "state"
+	x.SetProtocol("decoded")
 	x.SetWhen(p, true)
 	x.RecordFailure(p, phase.OnRequestBody, v1alpha1.FailureModeOpen)
 	x.RecordShortCircuit(p, phase.OnRequestBody, http.StatusBadRequest)
@@ -255,6 +312,9 @@ func TestPutDropsRequestState(t *testing.T) {
 	}
 	if x.vars != (expr.Vars{}) || !reflect.ValueOf(x.out).IsZero() {
 		t.Error("Put kept the activation or the Outbound")
+	}
+	if x.Exchange().Protocol() != nil {
+		t.Error("Put kept the decoded request")
 	}
 	f.pool.Put(x) // a second Put does nothing
 	if x.live.Load() {

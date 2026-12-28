@@ -9,36 +9,95 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 const crdDir = "../../../deploy/crds"
 
-// realCRDs generates the CustomResourceDefinitions from the Go types.
-func realCRDs(t *testing.T) (manifests, list []byte) {
+// crdsAt generates the CustomResourceDefinitions from the Go types, as a
+// release that serves what release says commits them.
+func crdsAt(t *testing.T, release milestone.Serving) (manifests, list []byte) {
 	t.Helper()
-	view, err := generate(realInput(t), rendered)
+	served, err := definedVersions(pkgDir, release)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifests, list, err = crds(view)
+	manifests, list, err = crds(served)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return manifests, list
 }
 
+// form is the definitions as a release ships them.
+type form struct {
+	// versions are the versions they serve, the storage version first.
+	versions []string
+	docs     []map[string]any
+}
+
+// crdForms returns the committed definitions, which serve what the release
+// serves, and the ones that a release with the whole milestone in progress
+// ships, generated here since they are not committed before it exits. Every
+// rule of the definitions holds for both.
+func crdForms(t *testing.T) map[string]form {
+	t.Helper()
+	committed, err := os.ReadFile(filepath.Join(crdDir, crdFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, _ := crdsAt(t, milestone.Preview())
+	return map[string]form{
+		"the release":               {versions: servedNames(milestone.Released()), docs: parseCRDs(t, committed)},
+		"the milestone in progress": {versions: servedNames(milestone.Preview()), docs: parseCRDs(t, preview)},
+	}
+}
+
+// servedNames returns the version part of the apiVersions that release
+// serves, v1alpha1 first.
+func servedNames(release milestone.Serving) []string {
+	var out []string
+	for _, v := range convert.DefaultFor(release).Served() {
+		out = append(out, strings.TrimPrefix(v, bundleGroup+"/"))
+	}
+	return out
+}
+
+// servedCount is how many versions the two forms of crdForms serve together.
+func servedCount() int {
+	return len(servedNames(milestone.Released())) + len(servedNames(milestone.Preview()))
+}
+
+// eachCRD calls check for every definition of both forms, in subtests named
+// after the form, with the versions the form serves.
+func eachCRD(t *testing.T, check func(t *testing.T, kind string, versions []string, doc map[string]any)) {
+	t.Helper()
+	for name, f := range crdForms(t) {
+		t.Run(name, func(t *testing.T) {
+			if len(f.docs) != len(crdKinds()) {
+				t.Fatalf("%d definitions, want one per kind, %d", len(f.docs), len(crdKinds()))
+			}
+			for _, doc := range f.docs {
+				check(t, dig(t, doc, "spec", "names", "kind").(string), f.versions, doc)
+			}
+		})
+	}
+}
+
 // TestCommittedCRDsAreCurrent fails when the committed definitions differ
 // from what the Go types generate, the drift check of
 // docs/adr/0016-kubernetes-helm-and-crds.md; run `make generate`.
 func TestCommittedCRDsAreCurrent(t *testing.T) {
-	manifests, list := realCRDs(t)
+	manifests, list := crdsAt(t, milestone.Released())
 	for name, got := range map[string][]byte{crdFile: manifests, checksFile: list} {
 		want, err := os.ReadFile(filepath.Join(crdDir, name)) //nolint:gosec // Test reads the committed files.
 		if err != nil {
@@ -50,21 +109,17 @@ func TestCommittedCRDsAreCurrent(t *testing.T) {
 	}
 	// A second run writes the same bytes: nothing follows map order.
 	for range 3 {
-		again, listAgain := realCRDs(t)
+		again, listAgain := crdsAt(t, milestone.Released())
 		if !bytes.Equal(again, manifests) || !bytes.Equal(listAgain, list) {
 			t.Fatal("two runs wrote different files")
 		}
 	}
 }
 
-// manifestDocs parses the committed file as an applying client does and
-// returns each document as a JSON value.
-func manifestDocs(t *testing.T) []map[string]any {
+// parseCRDs parses a definitions file as an applying client does and returns
+// each document as a JSON value.
+func parseCRDs(t *testing.T, data []byte) []map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(crdDir, crdFile))
-	if err != nil {
-		t.Fatal(err)
-	}
 	files := &tree.FileTable{}
 	id := files.Add(tree.File{Path: crdFile, Role: tree.RoleBase})
 	docs, diags, err := profile.Parse(t.Context(), data, id, crdFile, profile.FormatYAML, profile.Options{})
@@ -78,18 +133,36 @@ func manifestDocs(t *testing.T) []map[string]any {
 	return out
 }
 
-// openAPISchema returns the schema of the one version of a definition.
-func openAPISchema(t *testing.T, doc map[string]any) map[string]any {
+// crdVersions returns the entries of a definition's versions by name, after
+// checking that they are the ones of versions in that order.
+func crdVersions(t *testing.T, doc map[string]any, versions []string) map[string]map[string]any {
 	t.Helper()
-	versions, _ := dig(t, doc, "spec", "versions").([]any)
-	if len(versions) != 1 {
-		t.Fatalf("%d versions, want 1", len(versions))
+	out := map[string]map[string]any{}
+	var names []string
+	for _, v := range asList(dig(t, doc, "spec", "versions")) {
+		entry := v.(map[string]any)
+		name := entry["name"].(string)
+		out[name], names = entry, append(names, name)
 	}
-	return dig(t, versions[0], "schema", "openAPIV3Schema").(map[string]any)
+	if !slices.Equal(names, versions) {
+		t.Fatalf("%v serves the versions %v, want %v", dig(t, doc, "metadata", "name"), names, versions)
+	}
+	return out
 }
 
-// TestCRDNames checks the group, version, names, scope and conversion of
-// every kind (docs/adr/0016-kubernetes-helm-and-crds.md).
+// openAPISchemas returns the schema of every version of a definition by name.
+func openAPISchemas(t *testing.T, doc map[string]any, versions []string) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for name, entry := range crdVersions(t, doc, versions) {
+		out[name] = dig(t, entry, "schema", "openAPIV3Schema").(map[string]any)
+	}
+	return out
+}
+
+// TestCRDNames checks the group, versions, names and scope of every kind
+// (docs/adr/0016-kubernetes-helm-and-crds.md): every version the form serves
+// is served, and only v1alpha1 is stored.
 func TestCRDNames(t *testing.T) {
 	want := []struct{ kind, plural, short, scope string }{
 		{"Gateway", "gateways", "rzgw", "Namespaced"},
@@ -103,35 +176,192 @@ func TestCRDNames(t *testing.T) {
 		{"Environment", "environments", "rzenv", "Cluster"},
 		{"Cluster", "clusters", "rzcluster", "Cluster"},
 	}
-	docs := manifestDocs(t)
-	if len(docs) != len(want) {
-		t.Fatalf("%d definitions, want %d", len(docs), len(want))
-	}
-	for i, w := range want {
-		doc := docs[i]
+	i := map[string]int{}
+	eachCRD(t, func(t *testing.T, _ string, versions []string, doc map[string]any) {
+		w := want[i[t.Name()]]
+		i[t.Name()]++
 		names := dig(t, doc, "spec", "names").(map[string]any)
-		version := dig(t, doc, "spec", "versions").([]any)[0].(map[string]any)
 		got := map[string]any{
 			"apiVersion": doc["apiVersion"], "kind": doc["kind"], "name": dig(t, doc, "metadata", "name"),
 			"group": dig(t, doc, "spec", "group"), "scope": dig(t, doc, "spec", "scope"),
-			"conversion": dig(t, doc, "spec", "conversion", "strategy"),
-			"resource":   names["kind"], "list": names["listKind"], "plural": names["plural"], "singular": names["singular"],
+			"resource": names["kind"], "list": names["listKind"], "plural": names["plural"], "singular": names["singular"],
 			"short": fmt.Sprint(names["shortNames"]), "categories": fmt.Sprint(names["categories"]),
-			"version": version["name"], "served": version["served"], "storage": version["storage"],
-			"status": fmt.Sprint(dig(t, version, "subresources", "status")),
 		}
 		for field, value := range map[string]any{
 			"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "name": w.plural + ".ruralz.io",
-			"group": "ruralz.io", "scope": w.scope, "conversion": "None",
+			"group": "ruralz.io", "scope": w.scope,
 			"resource": w.kind, "list": w.kind + "List", "plural": w.plural, "singular": strings.ToLower(w.kind),
 			"short": "[" + w.short + "]", "categories": "[ruralz]",
-			"version": "v1alpha1", "served": true, "storage": true, "status": "map[]",
 		} {
 			if got[field] != value {
 				t.Errorf("%s: %s = %v, want %v", w.kind, field, got[field], value)
 			}
 		}
+		for name, v := range crdVersions(t, doc, versions) {
+			if v["served"] != true || v["storage"] != (name == "v1alpha1") || fmt.Sprint(dig(t, v, "subresources", "status")) != "map[]" {
+				t.Errorf("%s: %s is served %v, stored %v, with the status subresource %v", w.kind, name, v["served"], v["storage"], dig(t, v, "subresources", "status"))
+			}
+		}
+	})
+}
+
+// TestCRDConversion checks who says how a definition converts: with one
+// version the file does, None, and with several it leaves spec.conversion
+// out, so that an apply keeps the webhook that the leader of Ruralz Control
+// writes there, and says so.
+func TestCRDConversion(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		release milestone.Serving
+		want    any
+		note    bool
+	}{
+		{"one version", milestone.Serving{Release: 2}, map[string]any{"strategy": "None"}, false},
+		{"several versions", milestone.Serving{Release: 3}, nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			manifests, _ := crdsAt(t, c.release)
+			for _, doc := range parseCRDs(t, manifests) {
+				spec := dig(t, doc, "spec").(map[string]any)
+				if got := spec["conversion"]; !reflect.DeepEqual(got, c.want) {
+					t.Errorf("%v: spec.conversion is %v, want %v", dig(t, doc, "metadata", "name"), got, c.want)
+				}
+			}
+			if got := strings.Contains(string(manifests), "# spec.conversion is left out"); got != c.note {
+				t.Errorf("the file says that spec.conversion is left out: %v, want %v", got, c.note)
+			}
+			if _, after, ok := strings.Cut(string(manifests), "\n---\n"); !ok || strings.HasPrefix(after, "#") {
+				t.Error("the header does not end at the first document")
+			}
+		})
 	}
+}
+
+// TestDefinedVersions checks that the milestone alone decides which versions
+// the definitions serve, that a version beside the first changes nothing of
+// it, and that the schema of a version is the one of its own view.
+func TestDefinedVersions(t *testing.T) {
+	one, listOne := crdsAt(t, milestone.Serving{Release: 2})
+	for _, c := range []struct {
+		name    string
+		release milestone.Serving
+		want    []string
+	}{
+		{"M2", milestone.Serving{Release: 2}, []string{"v1alpha1"}},
+		{"M2 with every track of M3", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI, milestone.GRPCGraphQL, milestone.WebSocketSSE, milestone.HTTP3}}, []string{"v1alpha1"}},
+		{"the milestone in progress", milestone.Serving{Release: 2, InProgress: true}, []string{"v1alpha1", "v1beta1"}},
+		{"M3", milestone.Serving{Release: 3}, []string{"v1alpha1", "v1beta1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			manifests, list := crdsAt(t, c.release)
+			first := parseCRDs(t, one)
+			for i, doc := range parseCRDs(t, manifests) {
+				versions := crdVersions(t, doc, c.want)
+				if !reflect.DeepEqual(versions["v1alpha1"], dig(t, first[i], "spec", "versions").([]any)[0]) {
+					t.Errorf("%v: v1alpha1 is another one beside %v", dig(t, doc, "metadata", "name"), c.want[1:])
+				}
+				for name, v := range versions {
+					text := fmt.Sprint(dig(t, v, "schema", "openAPIV3Schema", "properties", "apiVersion", "description"))
+					if text != "The API version, ruralz.io/"+name+"." {
+						t.Errorf("%v: the schema of %s describes its apiVersion as %q", dig(t, doc, "metadata", "name"), name, text)
+					}
+				}
+			}
+			// The two versions have the same fields, so the same checks are
+			// left to Ruralz Control.
+			if !bytes.Equal(list, listOne) {
+				t.Errorf("%s differs from the one of v1alpha1 alone", checksFile)
+			}
+		})
+	}
+}
+
+// TestDeprecatedVersion checks what the API server tells whoever names a
+// deprecated version: which release removes it and what to use, for the
+// deprecated version alone and within the API server's limit.
+func TestDeprecatedVersion(t *testing.T) {
+	served, err := definedVersions(pkgDir, milestone.Preview())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The table is the one that warns the author of a Bundle.
+	for i, v := range versions() {
+		notice, deprecated := convert.Deprecated(v.apiVersion)
+		if got := served[i].notice; (got != nil) != deprecated || deprecated && *got != notice {
+			t.Errorf("%s: the definitions have the notice %v, a Bundle %v (deprecated %v)", v.apiVersion, got, notice, deprecated)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		notice *convert.Notice
+		want   string // empty: not deprecated
+	}{
+		{"not deprecated", nil, ""},
+		{"a replacement", &convert.Notice{Removal: "0.9.0", Replacement: "ruralz/v1beta1"}, "ruralz.io/v1alpha1 Route is deprecated and is removed in 0.9.0; use ruralz.io/v1beta1"},
+		{"no replacement", &convert.Notice{Removal: "0.9.0"}, "ruralz.io/v1alpha1 Route is deprecated and is removed in 0.9.0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withNotice := slices.Clone(served)
+			withNotice[0].notice = c.notice
+			manifests, _, err := crds(withNotice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, doc := range parseCRDs(t, manifests) {
+				if dig(t, doc, "spec", "names", "kind") != "Route" {
+					continue
+				}
+				versions := crdVersions(t, doc, []string{"v1alpha1", "v1beta1"})
+				if got, _ := versions["v1alpha1"]["deprecationWarning"].(string); got != c.want || (versions["v1alpha1"]["deprecated"] == true) != (c.want != "") {
+					t.Errorf("v1alpha1 is deprecated %v with %q, want %q", versions["v1alpha1"]["deprecated"], got, c.want)
+				}
+				if versions["v1beta1"]["deprecated"] != nil || versions["v1beta1"]["deprecationWarning"] != nil {
+					t.Errorf("v1beta1 is deprecated %v with %v", versions["v1beta1"]["deprecated"], versions["v1beta1"]["deprecationWarning"])
+				}
+			}
+		})
+	}
+	served[0].notice = &convert.Notice{Removal: strings.Repeat("0", maxWarning)}
+	if _, _, err := crds(served); err == nil || !strings.Contains(err.Error(), "over the API server's limit of 256") {
+		t.Errorf("a warning over the limit: err = %v, want it refused", err)
+	}
+}
+
+// TestCRDSizes checks that the API server takes every definition however it
+// is applied. A client-side kubectl apply keeps the applied object in an
+// annotation, and the annotations of an object hold 262144 bytes together.
+// The object with that annotation and with the fields its writers manage,
+// which name each field once, fits in one request to etcd, 1.5 MiB by
+// default.
+func TestCRDSizes(t *testing.T) {
+	const (
+		annotation     = "kubectl.kubernetes.io/last-applied-configuration"
+		maxAnnotations = 262144
+		maxEtcdRequest = 1.5 * (1 << 20)
+	)
+	eachCRD(t, func(t *testing.T, kind string, _ []string, doc map[string]any) {
+		applied := map[string]any{}
+		for k, v := range doc {
+			applied[k] = v
+		}
+		meta := map[string]any{"name": dig(t, doc, "metadata", "name"), "annotations": map[string]any{}}
+		applied["metadata"] = meta
+		text, err := json.Marshal(applied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(annotation) + len(text) + 1; n > maxAnnotations {
+			t.Errorf("%s: the annotation of a client-side apply takes %d bytes, over the limit of %d", kind, n, maxAnnotations)
+		}
+		meta["annotations"] = map[string]any{annotation: string(text) + "\n"}
+		stored, err := json.Marshal(applied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(stored) + len(text); n > maxEtcdRequest {
+			t.Errorf("%s: %d bytes stored with their managed fields, over the %d of a request to etcd", kind, n, int(maxEtcdRequest))
+		}
+	})
 }
 
 // TestCRDColumns checks the printer columns: each path names a field of the
@@ -141,36 +371,35 @@ func TestCRDColumns(t *testing.T) {
 		"Upstream": {"Protocol"}, "Plugin": {"Image"}, "Policy": {"Type"}, "Consumer": {"Tier"}, "AIProvider": {"Dialect"},
 		"AIModel": {"Strategy"}, "Environment": {"From", "Approval"}, "Cluster": {"Environment", "Strategy"},
 	}
-	for _, doc := range manifestDocs(t) {
-		kind := dig(t, doc, "spec", "names", "kind").(string)
-		schema := openAPISchema(t, doc)
-		columns, _ := dig(t, doc, "spec", "versions").([]any)[0].(map[string]any)["additionalPrinterColumns"].([]any)
-		var names []string
-		for _, c := range columns {
-			column := c.(map[string]any)
-			names = append(names, column["name"].(string))
-			path := column["jsonPath"].(string)
-			if condition, ok := strings.CutPrefix(path, ".status.conditions[?(@.type==\""); ok {
-				if condition != column["name"].(string)+"\")].status" {
-					t.Errorf("%s: the column %s reads %s", kind, column["name"], path)
+	eachCRD(t, func(t *testing.T, kind string, versions []string, doc map[string]any) {
+		for version, entry := range crdVersions(t, doc, versions) {
+			var names []string
+			for _, c := range asList(entry["additionalPrinterColumns"]) {
+				column := c.(map[string]any)
+				names = append(names, column["name"].(string))
+				path := column["jsonPath"].(string)
+				if condition, ok := strings.CutPrefix(path, ".status.conditions[?(@.type==\""); ok {
+					if condition != column["name"].(string)+"\")].status" {
+						t.Errorf("%s %s: the column %s reads %s", kind, version, column["name"], path)
+					}
+					continue
 				}
-				continue
+				if path == ".metadata.creationTimestamp" {
+					continue
+				}
+				node := dig(t, entry, "schema", "openAPIV3Schema").(map[string]any)
+				for _, field := range strings.Split(path, ".")[1:] {
+					node = dig(t, node, "properties", field).(map[string]any)
+				}
+				if node["type"] != column["type"] {
+					t.Errorf("%s %s: the column %s is a %s of the %v %s", kind, version, column["name"], column["type"], node["type"], path)
+				}
 			}
-			if path == ".metadata.creationTimestamp" {
-				continue
-			}
-			node := schema
-			for _, field := range strings.Split(path, ".")[1:] {
-				node = dig(t, node, "properties", field).(map[string]any)
-			}
-			if node["type"] != column["type"] {
-				t.Errorf("%s: the column %s is a %s of the %v %s", kind, column["name"], column["type"], node["type"], path)
+			if w := append(slices.Clone(want[kind]), "Accepted", "Programmed", "Age"); !slices.Equal(names, w) {
+				t.Errorf("%s %s: columns %v, want %v", kind, version, names, w)
 			}
 		}
-		if w := append(slices.Clone(want[kind]), "Accepted", "Programmed", "Age"); !slices.Equal(names, w) {
-			t.Errorf("%s: columns %v, want %v", kind, names, w)
-		}
-	}
+	})
 }
 
 // TestCRDsAreStructural walks every schema with the rules of a Kubernetes
@@ -184,8 +413,9 @@ func TestCRDsAreStructural(t *testing.T) {
 		"x-kubernetes-int-or-string", "x-kubernetes-preserve-unknown-fields", "x-kubernetes-list-type",
 		"x-kubernetes-list-map-keys", "x-kubernetes-validations",
 	}
-	var walk func(at string, n map[string]any)
-	walk = func(at string, n map[string]any) {
+	var walk func(t *testing.T, at string, n map[string]any)
+	walk = func(t *testing.T, at string, n map[string]any) {
+		t.Helper()
 		for k := range n {
 			if !slices.Contains(keywords, k) {
 				t.Errorf("%s: keyword %s", at, k)
@@ -222,20 +452,20 @@ func TestCRDsAreStructural(t *testing.T) {
 			}
 		}
 		for _, name := range sortedKeys(props) {
-			walk(at+"."+name, props[name].(map[string]any))
+			walk(t, at+"."+name, props[name].(map[string]any))
 		}
 		if extra, ok := n["additionalProperties"]; ok {
 			values, isSchema := extra.(map[string]any)
 			if !isSchema || props != nil {
 				t.Errorf("%s: additionalProperties %v beside the properties %v", at, extra, sortedKeys(props))
 			}
-			walk(at+"{}", values)
+			walk(t, at+"{}", values)
 		}
 		if (n["type"] == "array") != (n["items"] != nil) || (n["type"] == "array") != (n["x-kubernetes-list-type"] != nil) {
 			t.Errorf("%s: a %v with items %v and list type %v", at, n["type"], n["items"], n["x-kubernetes-list-type"])
 		}
 		if item, ok := n["items"].(map[string]any); ok {
-			walk(at+"[]", item)
+			walk(t, at+"[]", item)
 			fields, _ := item["properties"].(map[string]any)
 			for _, key := range stringList(n["x-kubernetes-list-map-keys"]) {
 				field, _ := fields[key].(map[string]any)
@@ -248,34 +478,26 @@ func TestCRDsAreStructural(t *testing.T) {
 			}
 		}
 	}
-	for _, doc := range manifestDocs(t) {
-		kind := dig(t, doc, "spec", "names", "kind").(string)
-		schema := openAPISchema(t, doc)
-		if schema["type"] != "object" || fmt.Sprint(schema["required"]) != "[spec]" {
-			t.Errorf("%s: the root is a %v that requires %v", kind, schema["type"], schema["required"])
-		}
-		// Of metadata a definition may constrain only the name, and the
-		// API server owns the shape of apiVersion and kind.
-		meta := dig(t, schema, "properties", "metadata").(map[string]any)
-		if len(meta) != 2 || meta["type"] != "object" || !slices.Equal(sortedKeys(meta["properties"].(map[string]any)), []string{"name"}) {
-			t.Errorf("%s: metadata %v", kind, meta)
-		}
-		for _, name := range []string{"apiVersion", "kind"} {
-			if field := dig(t, schema, "properties", name).(map[string]any); len(field) != 2 || field["type"] != "string" {
-				t.Errorf("%s: %s %v", kind, name, field)
+	eachCRD(t, func(t *testing.T, kind string, versions []string, doc map[string]any) {
+		for version, schema := range openAPISchemas(t, doc, versions) {
+			at := kind + " " + version
+			if schema["type"] != "object" || fmt.Sprint(schema["required"]) != "[spec]" {
+				t.Errorf("%s: the root is a %v that requires %v", at, schema["type"], schema["required"])
 			}
+			// Of metadata a definition may constrain only the name, and the
+			// API server owns the shape of apiVersion and kind.
+			meta := dig(t, schema, "properties", "metadata").(map[string]any)
+			if len(meta) != 2 || meta["type"] != "object" || !slices.Equal(sortedKeys(meta["properties"].(map[string]any)), []string{"name"}) {
+				t.Errorf("%s: metadata %v", at, meta)
+			}
+			for _, name := range []string{"apiVersion", "kind"} {
+				if field := dig(t, schema, "properties", name).(map[string]any); len(field) != 2 || field["type"] != "string" {
+					t.Errorf("%s: %s %v", at, name, field)
+				}
+			}
+			walk(t, at, schema)
 		}
-		walk(kind, schema)
-		// kubectl apply keeps the applied object in an annotation, whose
-		// limit is 262144 bytes.
-		size, err := json.Marshal(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(size) >= 262144 {
-			t.Errorf("%s: %d bytes are more than kubectl apply stores", kind, len(size))
-		}
-	}
+	})
 }
 
 // TestCRDsRefuseSubstitution checks that every string an enum or a pattern
@@ -283,12 +505,13 @@ func TestCRDsAreStructural(t *testing.T) {
 // as docs/architecture/02-configuration-model.md, "Kubernetes mapping",
 // says.
 func TestCRDsRefuseSubstitution(t *testing.T) {
-	constrained := 0
-	var walk func(at string, n map[string]any)
-	walk = func(at string, n map[string]any) {
+	constrained := map[string]int{}
+	var walk func(t *testing.T, version, at string, n map[string]any)
+	walk = func(t *testing.T, version, at string, n map[string]any) {
+		t.Helper()
 		pattern, _ := n["pattern"].(string)
 		if pattern != "" {
-			constrained++
+			constrained[version]++
 			re, err := regexp.Compile(pattern)
 			if err != nil {
 				t.Errorf("%s: %v", at, err)
@@ -301,57 +524,75 @@ func TestCRDsRefuseSubstitution(t *testing.T) {
 			}
 		}
 		if values := stringList(n["enum"]); len(values) > 0 {
-			constrained++
+			constrained[version]++
 			if slices.ContainsFunc(values, func(v string) bool { return strings.Contains(v, "$") }) {
 				t.Errorf("%s: the enum %v", at, values)
 			}
 		}
 		for _, key := range []string{"items", "additionalProperties"} {
 			if child, ok := n[key].(map[string]any); ok {
-				walk(at+"/"+key, child)
+				walk(t, version, at+"/"+key, child)
 			}
 		}
 		props, _ := n["properties"].(map[string]any)
 		for name, child := range props {
-			walk(at+"."+name, child.(map[string]any))
+			walk(t, version, at+"."+name, child.(map[string]any))
 		}
 	}
-	for _, doc := range manifestDocs(t) {
-		walk(dig(t, doc, "spec", "names", "kind").(string)+".spec", dig(t, openAPISchema(t, doc), "properties", "spec").(map[string]any))
+	eachCRD(t, func(t *testing.T, kind string, versions []string, doc map[string]any) {
+		for version, schema := range openAPISchemas(t, doc, versions) {
+			walk(t, t.Name()+" "+version, kind+" "+version+".spec", dig(t, schema, "properties", "spec").(map[string]any))
+		}
+	})
+	if want := servedCount(); len(constrained) != want {
+		t.Errorf("constrained strings found in %v, want them in the %d versions of the two forms", constrained, want)
 	}
-	if constrained < 40 {
-		t.Errorf("only %d constrained strings found", constrained)
+	for version, n := range constrained {
+		if n < 40 {
+			t.Errorf("%s: only %d constrained strings found", version, n)
+		}
 	}
 }
 
 // TestCRDStatus checks that the conditions Ruralz Control writes have the
 // shape of the Kubernetes Condition type.
 func TestCRDStatus(t *testing.T) {
-	for _, doc := range manifestDocs(t) {
-		conditions := dig(t, openAPISchema(t, doc), "properties", "status", "properties", "conditions").(map[string]any)
-		if conditions["x-kubernetes-list-type"] != "map" || fmt.Sprint(conditions["x-kubernetes-list-map-keys"]) != "[type]" {
-			t.Errorf("conditions are the list %v of %v", conditions["x-kubernetes-list-type"], conditions["x-kubernetes-list-map-keys"])
+	eachCRD(t, func(t *testing.T, kind string, versions []string, doc map[string]any) {
+		for version, schema := range openAPISchemas(t, doc, versions) {
+			at := kind + " " + version
+			conditions := dig(t, schema, "properties", "status", "properties", "conditions").(map[string]any)
+			if conditions["x-kubernetes-list-type"] != "map" || fmt.Sprint(conditions["x-kubernetes-list-map-keys"]) != "[type]" {
+				t.Errorf("%s: conditions are the list %v of %v", at, conditions["x-kubernetes-list-type"], conditions["x-kubernetes-list-map-keys"])
+			}
+			item := conditions["items"].(map[string]any)
+			if got := fmt.Sprint(item["required"]); got != "[lastTransitionTime message reason status type]" {
+				t.Errorf("%s: a condition requires %s", at, got)
+			}
+			if got := fmt.Sprint(dig(t, item, "properties", "status", "enum")); got != "[True False Unknown]" {
+				t.Errorf("%s: a condition's status is one of %s", at, got)
+			}
+			if got := sortedKeys(item["properties"].(map[string]any)); !slices.Equal(got, []string{"lastTransitionTime", "message", "observedGeneration", "reason", "status", "type"}) {
+				t.Errorf("%s: a condition has %v", at, got)
+			}
 		}
-		item := conditions["items"].(map[string]any)
-		if got := fmt.Sprint(item["required"]); got != "[lastTransitionTime message reason status type]" {
-			t.Errorf("a condition requires %s", got)
-		}
-		if got := fmt.Sprint(dig(t, item, "properties", "status", "enum")); got != "[True False Unknown]" {
-			t.Errorf("a condition's status is one of %s", got)
-		}
-		if got := sortedKeys(item["properties"].(map[string]any)); !slices.Equal(got, []string{"lastTransitionTime", "message", "observedGeneration", "reason", "status", "type"}) {
-			t.Errorf("a condition has %v", got)
-		}
-	}
+	})
 }
 
-// TestCRDsKeepEverySpecField checks that no field of the rendered view is
-// missing in the definitions: the API server drops what they do not name.
+// TestCRDsKeepEverySpecField checks that no field of a version's rendered
+// view is missing in that version of the definitions: the API server drops
+// what it does not name.
 func TestCRDsKeepEverySpecField(t *testing.T) {
-	view := committed(t, rendered)
-	defs := definitions(t, view)
-	var compare func(at string, n, crd map[string]any)
-	compare = func(at string, n, crd map[string]any) {
+	views := map[string]map[string]any{}
+	for _, v := range versions() {
+		data, err := os.ReadFile(filepath.Join(viewDir(v), outputs()[rendered]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		views[v.name] = definitions(t, decode(t, data))
+	}
+	var compare func(t *testing.T, defs map[string]any, at string, n, crd map[string]any)
+	compare = func(t *testing.T, defs map[string]any, at string, n, crd map[string]any) {
+		t.Helper()
 		if ref, ok := n["$ref"].(string); ok {
 			n = defs[strings.TrimPrefix(ref, defsPrefix)].(map[string]any)
 		}
@@ -362,51 +603,60 @@ func TestCRDsKeepEverySpecField(t *testing.T) {
 			return
 		}
 		for name, child := range props {
-			compare(at+"."+name, child.(map[string]any), lowered[name].(map[string]any))
+			compare(t, defs, at+"."+name, child.(map[string]any), lowered[name].(map[string]any))
 		}
 		for _, key := range []string{"items", "additionalProperties"} {
 			if child, ok := n[key].(map[string]any); ok {
-				compare(at+"/"+key, child, crd[key].(map[string]any))
+				compare(t, defs, at+"/"+key, child, crd[key].(map[string]any))
 			}
 		}
 	}
-	for _, doc := range manifestDocs(t) {
-		kind := dig(t, doc, "spec", "names", "kind").(string)
-		compare(kind+".spec", dig(t, defs[kind], "properties", "spec").(map[string]any), dig(t, openAPISchema(t, doc), "properties", "spec").(map[string]any))
-	}
+	eachCRD(t, func(t *testing.T, kind string, versions []string, doc map[string]any) {
+		for version, schema := range openAPISchemas(t, doc, versions) {
+			defs := views[version]
+			compare(t, defs, kind+" "+version+".spec", dig(t, defs[kind], "properties", "spec").(map[string]any), dig(t, schema, "properties", "spec").(map[string]any))
+		}
+	})
 }
 
 // TestPreservedFields checks that only the content the configuration model
 // leaves to Ruralz Control is stored without a schema.
 func TestPreservedFields(t *testing.T) {
-	var got []string
-	var walk func(at string, n map[string]any)
-	walk = func(at string, n map[string]any) {
+	got := map[string][]string{}
+	var walk func(version, at string, n map[string]any)
+	walk = func(version, at string, n map[string]any) {
 		if n["x-kubernetes-preserve-unknown-fields"] == true {
-			got = append(got, at)
+			got[version] = append(got[version], at)
 		}
 		props, _ := n["properties"].(map[string]any)
 		for _, name := range sortedKeys(props) {
-			walk(at+"."+name, props[name].(map[string]any))
+			walk(version, at+"."+name, props[name].(map[string]any))
 		}
 		for _, key := range []string{"items", "additionalProperties"} {
 			if child, ok := n[key].(map[string]any); ok {
-				walk(at+"[]", child)
+				walk(version, at+"[]", child)
 			}
 		}
 	}
-	for _, doc := range manifestDocs(t) {
-		walk(dig(t, doc, "spec", "names", "kind").(string), openAPISchema(t, doc))
+	eachCRD(t, func(t *testing.T, kind string, versions []string, doc map[string]any) {
+		for version, schema := range openAPISchemas(t, doc, versions) {
+			walk(t.Name()+" "+version, kind, schema)
+		}
+	})
+	if want := servedCount(); len(got) != want {
+		t.Errorf("fields stored without a schema in %v, want them in the %d versions of the two forms", got, want)
 	}
-	if want := []string{"Plugin.spec.configSchema", "Policy.spec.config"}; !slices.Equal(got, want) {
-		t.Errorf("fields stored without a schema: %v, want %v", got, want)
+	for version, fields := range got {
+		if want := []string{"Plugin.spec.configSchema", "Policy.spec.config"}; !slices.Equal(fields, want) {
+			t.Errorf("%s: fields stored without a schema: %v, want %v", version, fields, want)
+		}
 	}
 }
 
 // TestControlOnlyList checks the generated list: one row per check with the
 // fields it covers, a reason, and the semantic checks no schema states.
 func TestControlOnlyList(t *testing.T) {
-	_, list := realCRDs(t)
+	_, list := crdsAt(t, milestone.Released())
 	text := string(list)
 	if !strings.HasPrefix(text, "<!-- Code generated by schemagen") {
 		t.Errorf("the list starts with %.60q", text)
@@ -453,10 +703,36 @@ func TestCRDErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if _, _, err := crds([]byte(c.view)); err == nil || !strings.Contains(err.Error(), c.want) {
+			if _, _, err := crds([]definedVersion{{view: []byte(c.view), storage: true}}); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v, want %q", err, c.want)
 			}
 		})
+	}
+	served, err := definedVersions(pkgDir, milestone.Preview())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta := served[0], served[1]
+	fewer := bytes.Replace(beta.view, []byte("\"Gateway\","), nil, 1)
+	both, second := beta, beta
+	both.storage, second.view = true, fewer
+	for _, c := range []struct {
+		name   string
+		served []definedVersion
+		want   string
+	}{
+		{"no version", nil, "0 of 0 versions are the storage version, want 1"},
+		{"no storage version", []definedVersion{beta}, "0 of 1 versions are the storage version, want 1"},
+		{"two storage versions", []definedVersion{alpha, both}, "2 of 2 versions are the storage version, want 1"},
+		{"one version twice", []definedVersion{alpha, alpha}, "two views of ruralz/v1alpha1"},
+		{"versions of other kinds", []definedVersion{alpha, second}, "ruralz/v1alpha1 has the kinds [Gateway Upstream"},
+	} {
+		if _, _, err := crds(c.served); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
+	}
+	if _, err := definedVersions(filepath.Join(t.TempDir(), "v1alpha1"), milestone.Preview()); err == nil {
+		t.Error("a directory without the source packages was accepted")
 	}
 	for _, v := range []any{nil, 1.5, []any{nil}, map[string]any{"a": struct{}{}}} {
 		if _, err := yamlNode(v); err == nil {

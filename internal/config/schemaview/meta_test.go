@@ -17,13 +17,23 @@ import (
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
-// views returns both embedded views of ruralz/v1alpha1 by name.
-func views() map[string][]byte {
-	return map[string][]byte{
-		"authoring": schema.AuthoringV1alpha1(),
-		"rendered":  schema.RenderedV1alpha1(),
+// embeddedView is one embedded schema file.
+type embeddedView struct {
+	apiVersion string
+	data       []byte
+}
+
+// views returns both embedded views of every apiVersion by name.
+func views() map[string]embeddedView {
+	return map[string]embeddedView{
+		"v1alpha1 authoring": {v1alpha1.APIVersion, schema.AuthoringV1alpha1()},
+		"v1alpha1 rendered":  {v1alpha1.APIVersion, schema.RenderedV1alpha1()},
+		"v1beta1 authoring":  {v1beta1.APIVersion, schema.AuthoringV1beta1()},
+		"v1beta1 rendered":   {v1beta1.APIVersion, schema.RenderedV1beta1()},
 	}
 }
 
@@ -49,16 +59,17 @@ func refs(v any, out *[]string) {
 	}
 }
 
-// TestMetaViewsCompile compiles both schema files against draft 2020-12
-// with the Ruralz vocabulary asserting the x-ruralz-* keyword shapes, each
+// TestMetaViewsCompile compiles both schema files of every apiVersion against
+// draft 2020-12 with the Ruralz vocabulary asserting the x-ruralz-* keyword
+// shapes, each
 // with the index loaded from its own bytes as Compile requires (never the
 // authoring view with the rendered view's index), resolves every $ref and
 // compiles every definition.
 func TestMetaViewsCompile(t *testing.T) {
-	for name, data := range views() {
+	for name, file := range views() {
 		t.Run(name, func(t *testing.T) {
-			viewOf(t, data)
-			doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+			viewOf(t, file.apiVersion, file.data)
+			doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.data))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,16 +104,16 @@ func TestMetaViewsCompile(t *testing.T) {
 	}
 }
 
-// TestMetaDispatch checks that both views dispatch all ten kinds and every
-// registered Policy type.
+// TestMetaDispatch checks that both views of every apiVersion dispatch all ten
+// kinds and every registered Policy type.
 func TestMetaDispatch(t *testing.T) {
 	types := registry.New().Types()
-	if len(types) != 24 {
-		t.Fatalf("registry has %d Policy types, want the 24 of foundation pack section 10", len(types))
+	if len(types) != 26 {
+		t.Fatalf("registry has %d Policy types, want the 26 of foundation pack section 10", len(types))
 	}
-	for name, data := range views() {
+	for name, file := range views() {
 		var doc map[string]any
-		if err := json.Unmarshal(data, &doc); err != nil {
+		if err := json.Unmarshal(file.data, &doc); err != nil {
 			t.Fatal(err)
 		}
 		kinds := kindRefs(doc)
@@ -510,15 +521,15 @@ func checkKeywords(t *testing.T, ptr string, got schemaidx.Keywords, want keywor
 // own index (viewOf).
 func authoringView(t *testing.T) *View {
 	t.Helper()
-	return viewOf(t, schema.AuthoringV1alpha1())
+	return viewOf(t, v1alpha1.APIVersion, schema.AuthoringV1alpha1())
 }
 
-// viewOf compiles a view of ruralz/v1alpha1 with the index loaded from the
-// same bytes, as Compile requires: the mapping reads dispatch, list types,
-// secret marks and hint names from the index.
-func viewOf(t *testing.T, data []byte) *View {
+// viewOf compiles a view of apiVersion with the index loaded from the same
+// bytes, as Compile requires: the mapping reads dispatch, list types, secret
+// marks and hint names from the index.
+func viewOf(t *testing.T, apiVersion string, data []byte) *View {
 	t.Helper()
-	idx, err := schemaidx.Load("ruralz/v1alpha1", data)
+	idx, err := schemaidx.Load(apiVersion, data)
 	if err != nil {
 		t.Fatalf("schemaidx.Load() error = %v", err)
 	}

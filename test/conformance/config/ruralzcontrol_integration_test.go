@@ -20,7 +20,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
@@ -138,46 +137,39 @@ func (p *builtControlPath) validate(ctx context.Context, r run) (outcome, error)
 	if err != nil {
 		return outcome{}, d.explain(err)
 	}
-	if def.findings != nil {
-		// No Environment is there to send the Bundle for.
-		return controlOutcome(def.unmarked(def.findings), "")
+	if def.refused {
+		return undefined(in.file, def.unmarked(def.findings))
 	}
 	a, err := p.send(ctx, d, sentBundle{environment: cmp.Or(r.env, controlEnvironment) + def.mark, digest: r.digest, files: def.files(in.bundle)})
 	if err != nil {
 		return outcome{}, d.explain(err)
 	}
-	return a.outcome(def, r.digest != "")
+	return a.outcome(in.file, def, r.digest != "")
 }
 
-// outcome returns the answer as an outcome. rendered says that ruralz renders
-// the Bundle to a digest: a push then runs the online check too, which finds
-// no artifact for the Plugin of a Bundle of the suite, since its digest pins
-// one that no registry has. That finding stands apart (outcome.after), and
-// the Bundle is refused for it.
-func (a answer) outcome(def *definitionFile, rendered bool) (outcome, error) {
+// outcome returns the answer as an outcome, with the findings of the
+// environments file def, which ruralz calls file. rendered says that ruralz
+// renders the Bundle to a digest: a push then runs the online check too, which
+// finds no artifact for the Plugin of a Bundle of the suite, since its digest
+// pins one that no registry has. That finding stands apart (outcome.after),
+// and the Bundle is refused for it.
+func (a answer) outcome(file string, def *definitionFile, rendered bool) (outcome, error) {
 	findings := json.RawMessage(def.unmarked(a.Diagnostics))
 	var after []string
 	if rendered && a.Digest == "" {
-		var all []json.RawMessage
-		if err := json.Unmarshal(findings, &all); err != nil {
-			return outcome{}, fmt.Errorf("ruralz-control refuses the Bundle with the diagnostics %q: %w", findings, err)
+		all, err := findingsOf(findings)
+		if err != nil {
+			return outcome{}, err
 		}
-		var kept [][]byte
-		for _, raw := range all {
-			var d diag.Diagnostic
-			if err := json.Unmarshal(raw, &d); err != nil {
-				return outcome{}, fmt.Errorf("ruralz-control answers with the diagnostic %s: %w", raw, err)
+		findings = arrayOf(slices.DeleteFunc(all, func(f finding) bool {
+			artifact := f.d.Code == codeArtifact && f.d.Resource != nil && f.d.Resource.Kind == string(v1alpha1.KindPlugin)
+			if artifact {
+				after = append(after, string(f.d.AppendText(nil)))
 			}
-			if d.Code == codeArtifact && d.Resource != nil && d.Resource.Kind == string(v1alpha1.KindPlugin) {
-				after = append(after, string(d.AppendText(nil)))
-			} else {
-				kept = append(kept, raw)
-			}
-		}
-		// The bytes of each stay those of the answer.
-		findings = slices.Concat([]byte("["), bytes.Join(kept, []byte(",")), []byte("]"))
+			return artifact
+		}))
 	}
-	o, err := controlOutcome(findings, a.Digest)
+	o, err := controlOutcome(file, def.unmarked(def.findings), findings, a.Digest)
 	o.after, o.refused = after, after != nil
 	return o, err
 }
@@ -195,8 +187,10 @@ type definitionFile struct {
 	gated []string
 	// text is the file with the marks.
 	text []byte
-	// findings are those of a file with errors, which defines nothing.
+	// findings are those about the file, and refused reports that there is an
+	// error among them, so that it defines nothing.
 	findings json.RawMessage
+	refused  bool
 }
 
 // path is where the repository holds the file.
@@ -333,12 +327,13 @@ func TestBuiltRuralzControlRunner(t *testing.T) {
 		}
 		for _, p := range paths {
 			r := fixtureRun(s, e)
-			ref, err := cliPath{s}.validate(t.Context(), s.runsOf(t, p, r)[0])
+			one := s.runsOf(t, p, r)[0]
+			ref, err := cliPath{s}.validate(t.Context(), one)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(ref.text, e.ExpectedText) {
-				t.Errorf("%s: ruralz reports for one Environment\n%s\nexpected.txt holds\n%s", name, ref.text, e.ExpectedText)
+			if own := s.pinned(t, s.reads(one), one, ref); !bytes.Equal(own.text, e.ExpectedText) {
+				t.Errorf("%s: ruralz reports for one Environment\n%s\nexpected.txt holds\n%s", name, own.text, e.ExpectedText)
 			}
 			s.agree(t, p, r, ref)
 		}
@@ -391,7 +386,7 @@ func TestBuiltRuralzControlBuildsCommits(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), controlLimit)
 	defer cancel()
-	def, err := d.define(ctx, t, []byte(environmentText(committedEnvironment)))
+	def, err := d.define(ctx, t, []byte(environmentText(s.cli, committedEnvironment)))
 	if err != nil {
 		t.Fatal(d.explain(err))
 	}
@@ -408,14 +403,14 @@ func TestBuiltRuralzControlBuildsCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(d.explain(err))
 	}
-	got, err := controlOutcome(def.unmarked(built.Diagnostics), built.Digest)
+	got, err := controlOutcome(environmentsName, def.unmarked(def.findings), def.unmarked(built.Diagnostics), built.Digest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got.text, want.text) || !bytes.Equal(got.json, want.json) || got.digest != want.digest {
 		t.Errorf("ruralz-control records %q with\n%s\nruralz reports %q with\n%s", got.digest, got.text, want.digest, want.text)
 	}
-	if levels := map[string]int{v1alpha1.APIVersion: s.cli.HubIndex().Level()}; !maps.Equal(built.SchemaLevels, levels) {
+	if levels := s.cli.Levels(); !maps.Equal(built.SchemaLevels, levels) {
 		t.Errorf("ruralz-control builds at the schema levels %v, want %v", built.SchemaLevels, levels)
 	}
 }

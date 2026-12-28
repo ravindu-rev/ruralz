@@ -43,10 +43,15 @@ spec:
 	}
 }
 
-// convertArgs returns the arguments of a conversion of dir into out with
-// the environments file envs.
+// convertArgs returns the arguments of a conversion of dir into out, to the
+// newest apiVersion of the build, with the environments file envs.
 func convertArgs(dir, out, envs string, extra ...string) []string {
-	args := []string{"bundle", "render", "--api-version", v1alpha1.APIVersion, "--output-dir", out, "--environments", envs}
+	return convertTo(convert.Default().Newest(), dir, out, envs, extra...)
+}
+
+// convertTo is convertArgs to version.
+func convertTo(version, dir, out, envs string, extra ...string) []string {
+	args := []string{"bundle", "render", "--api-version", version, "--output-dir", out, "--environments", envs}
 	return append(append(args, extra...), dir)
 }
 
@@ -100,15 +105,27 @@ func TestConvertEnv(t *testing.T) {
 }
 
 // TestConvertUnservedVersion: an unserved VERSION is RZ-CFG-007 and exits
-// 2, writing nothing.
+// 2, writing nothing. A release of milestone M2 serves ruralz/v1alpha1
+// alone, and its hint names nothing else.
 func TestConvertUnservedVersion(t *testing.T) {
-	dir := writeBundle(t, convertBundle())
-	out := filepath.Join(t.TempDir(), "converted")
-	r := run(t, "bundle", "render", "--api-version", "ruralz/v9", "--output-dir", out, "--environments", envFile(t), dir)
-	r.want(t, "convert to ruralz/v9", command.ExitNoResult, "",
-		"- error RZ-CFG-007: --api-version \"ruralz/v9\" is not served by this release (served apiVersions: ruralz/v1alpha1)\n")
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		t.Errorf("DIR exists after a refused conversion: %v", err)
+	dir := writeBundle(t, filesIn(alpha, convertBundle()))
+	envs := writeFile(t, "environments.yaml", alpha(environmentDoc("prod", " {}")))
+	for _, tc := range []struct {
+		build   func() (*pipeline.Pipeline, error)
+		version string
+		served  string
+	}{
+		{olderPipeline, "ruralz/v9", "ruralz/v1alpha1"},
+		{olderPipeline, "ruralz/v1beta1", "ruralz/v1alpha1"},
+		{bothPipeline, "ruralz/v9", "ruralz/v1alpha1, ruralz/v1beta1"},
+	} {
+		out := filepath.Join(t.TempDir(), "converted")
+		r := execute(t, optionsWith(tc.build), nil, "bundle", "render", "--api-version", tc.version, "--output-dir", out, "--environments", envs, dir)
+		r.want(t, "convert to "+tc.version, command.ExitNoResult, "",
+			"- error RZ-CFG-007: --api-version \""+tc.version+"\" is not served by this release (served apiVersions: "+tc.served+")\n")
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Errorf("DIR exists after a refused conversion: %v", err)
+		}
 	}
 }
 
@@ -234,19 +251,17 @@ func TestConvertDiffers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := newTestPipeline(pipeline.Options{Converters: reg})
-	if err != nil {
-		t.Fatal(err)
+	dir := writeBundle(t, filesIn(alpha, convertBundle()))
+	envs := writeFile(t, "environments.yaml", alpha(environmentDoc("staging", " {}")))
+	o := optionsWith(pipelineWith(reg))
+	args := func(out string, extra ...string) []string {
+		return convertTo(v1alpha1.APIVersion, dir, out, envs, extra...)
 	}
-	o := testOptions()
-	o.pipelineFunc = func(Options) (*pipeline.Pipeline, error) { return p, nil }
-	dir := writeBundle(t, convertBundle())
-	envs := writeFile(t, "environments.yaml", environmentDoc("staging", " {}"))
-	before := build(t, dir, envs, "staging").Digest
+	before := buildWith(t, bothPipeline, dir, envs, "staging").Digest
 	out := filepath.Join(t.TempDir(), "converted")
-	r := execute(t, o, nil, convertArgs(dir, out, envs)...)
+	r := execute(t, o, nil, args(out)...)
 	r.wantCode(t, "convert", command.ExitNegative)
-	after := build(t, out, envs, "staging").Digest
+	after := buildWith(t, bothPipeline, out, envs, "staging").Digest
 	want := "staging: " + before.Short() + " -> " + after.Short() + " differs\n\n" +
 		"ruralz bundle diff: " + before.Short() + " -> " + after.Short() + " (environment: staging)\n\n" +
 		"~ Route/orders                                  routes/orders.json           [traffic]\n" +
@@ -256,17 +271,17 @@ func TestConvertDiffers(t *testing.T) {
 		t.Errorf("stdout =\n%s\nstderr %q\nwant\n%s", r.stdout, r.stderr, want)
 	}
 	o.terminal = func(io.Writer) bool { return true }
-	colored := execute(t, o, nil, convertArgs(dir, filepath.Join(t.TempDir(), "c"), envs)...)
+	colored := execute(t, o, nil, args(filepath.Join(t.TempDir(), "c"))...)
 	if !strings.Contains(colored.stdout, ansiYellow+"    ~ spec.timeout: 5s -> 9s"+ansiReset) {
 		t.Errorf("the diff on a terminal is not colored:\n%s", colored.stdout)
 	}
 	report := filepath.Join(t.TempDir(), "report.txt")
-	execute(t, o, nil, convertArgs(dir, filepath.Join(t.TempDir(), "f"), envs, "--output-file", report)...).
+	execute(t, o, nil, args(filepath.Join(t.TempDir(), "f"), "--output-file", report)...).
 		wantCode(t, "convert --output-file", command.ExitNegative)
 	if got := readFile(t, report); got != want {
 		t.Errorf("--output-file on a terminal holds\n%q\nwant the plain report\n%q", got, want)
 	}
-	r = execute(t, o, nil, convertArgs(dir, filepath.Join(t.TempDir(), "j"), envs, "--output", "json")...)
+	r = execute(t, o, nil, args(filepath.Join(t.TempDir(), "j"), "--output", "json")...)
 	var res []struct {
 		Equal bool            `json:"equal"`
 		Diff  json.RawMessage `json:"diff"`

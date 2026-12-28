@@ -1,0 +1,121 @@
+gen_ai.input.messages [
+  {
+    "role": "system",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Answer in one sentence."
+      }
+    ]
+  },
+  {
+    "role": "system",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Use the metric system."
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "What is in \u0022these\u0022 files?\n"
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "openai.image_url"
+      },
+      {
+        "type": "blob",
+        "modality": "audio"
+      },
+      {
+        "type": "blob",
+        "modality": "document"
+      },
+      {
+        "type": "openai.file"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Let me look."
+      },
+      {
+        "type": "text",
+        "content": "I cannot open one of them."
+      },
+      {
+        "type": "text",
+        "content": "Not that one."
+      },
+      {
+        "type": "openai.audio"
+      },
+      {
+        "type": "tool_call",
+        "id": "call_1",
+        "name": "look_up",
+        "arguments": {
+          "city": "Oslo",
+          "days": 3
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "call_2",
+        "name": "shell",
+        "arguments": "ls -l"
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "call_1",
+        "response": "{\"temperature\": 7}"
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "call_2",
+        "response": "total 0"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "tool_call",
+        "name": "old_style",
+        "arguments": {}
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "response": "done"
+      }
+    ]
+  }
+]

@@ -516,6 +516,10 @@ func TestPlanObject(t *testing.T) {
 			t.Errorf("ParsePlan accepted %s", name)
 		}
 	}
+	o.Kind, o.Format = controlstore.KindPinned, "ruralz.pinned.v1"
+	if got, err := ParsePlan(o); err != nil || got.Rollout != "r1" {
+		t.Errorf("a plan whose bytes a Revision pins as a file: ParsePlan = %+v, %v", got, err)
+	}
 }
 
 func TestServed(t *testing.T) {

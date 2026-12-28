@@ -5,12 +5,14 @@ package transform
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -269,6 +271,7 @@ func TestBodyUnchanged(t *testing.T) {
 func TestNullBody(t *testing.T) {
 	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
 	twice := http.Header{"Content-Type": {"application/json", "application/json"}}
+	list := http.Header{"Content-Type": {"application/json; x=1, text/plain"}}
 	jsonCT := jsonHeader()
 	deep := strings.Repeat("[", 65) + strings.Repeat("]", 65)
 	failing := []struct {
@@ -281,6 +284,7 @@ func TestNullBody(t *testing.T) {
 		{"duplicate names", jsonCT, `{"a": 1, "a": 2}`},
 		{"too deep", jsonCT, deep},
 		{"two Content-Type lines", twice, `{"a": 1}`},
+		{"a list of Content-Types", list, `{"a": 1}`},
 		{"invalid UTF-8", jsonCT, "{\"a\": \"\xff\"}"},
 		{"a content coding", http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"deflate"}}, `{"a": 1}`},
 	}
@@ -453,6 +457,58 @@ func TestContentTypeOrder(t *testing.T) {
 		if got := m.Hdr["Content-Type"]; len(got) != 1 || got[0] != tc.want {
 			t.Errorf("%s: Content-Type %q, want %q (header %v)", tc.name, got, tc.want, m.Hdr)
 		}
+	}
+}
+
+// repeating is an expression's result that holds one part of a request in many
+// places: its text is longer than any limit. It notes the highest limit that it is
+// given, and whether somebody wrote it without one.
+type repeating struct {
+	expr.Value
+	limit     int
+	unlimited bool
+}
+
+func (v *repeating) AppendBody(dst []byte) ([]byte, error) {
+	v.unlimited = true
+	return append(dst, '['), nil
+}
+
+func (v *repeating) PutBody(_ []byte, most int, _ expr.Budget) (int, error) {
+	v.limit = max(v.limit, most)
+	return most + 1, nil
+}
+
+func (v *repeating) PutJSON(dst []byte, most int, b expr.Budget) (int, error) {
+	return v.PutBody(dst, most, b)
+}
+
+// TestResultWrittenWithinOutputCap checks that the result of an expression is
+// written as far as the output cap and no further, as the body and as an entry of
+// it, and not first whole and then refused.
+func TestResultWrittenWithinOutputCap(t *testing.T) {
+	const limit = 30
+	for _, tc := range []struct {
+		name string
+		do   func(r *run) error
+	}{
+		{"body", (*run).buildBody},
+		{"set entry", func(r *run) error { return r.setBody(&op{kind: opSetBody, at: "config.set[0]"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := &repeating{}
+			r := &run{f: &Filter{typ: "transform.request", emptyDoc: []byte("{}")}, s: &scratch{vals: []expr.Value{v}}, limit: limit, bodyVal: v, curBuf: -1, docBuf: -1}
+			r.x, _ = onRequest(t, jsonHeader(), "", "")
+			r.s.reset(r.x, limit)
+			err := tc.do(r)
+			var oe *opError
+			if !errors.As(err, &oe) || oe.kind != errTypeOutputCap {
+				t.Errorf("error = %v, want one of the output cap", err)
+			}
+			if v.limit != limit || v.unlimited {
+				t.Errorf("the result was written with the limit %d (without one: %t), want %d", v.limit, v.unlimited, limit)
+			}
+		})
 	}
 }
 

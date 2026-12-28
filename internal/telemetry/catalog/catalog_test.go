@@ -30,13 +30,17 @@ type family struct {
 
 const (
 	sc    = "status_class=1xx|2xx|3xx|4xx|5xx"
-	proto = "protocol=http1|http2"
-	ph    = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
-	ops   = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr"
+	proto = "protocol=http1|http2|http3"
+	// reqProto are the protocols a request counts under, sessionProto
+	// those of the ones measured as sessions.
+	reqProto     = proto + "|sse|websocket|grpc|graphql"
+	sessionProto = "protocol=sse|websocket|grpc|graphql"
+	ph           = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
+	ops          = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle|semantic_get|semantic_set"
 	// singleOps is the `kind` of ruralz_state_ops_total, "any
 	// single-operation op" in Observability: ops without the round-trip
 	// labels.
-	singleOps = "gcra|quota|cache_get|cache_set|cache_invalidate|refund|plugin_get|plugin_incr"
+	singleOps = "gcra|quota|cache_get|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle|semantic_get|semantic_set"
 )
 
 // contractDeviations lists the families whose committed labels differ
@@ -57,9 +61,10 @@ func m1Families() []family {
 	L, R, U, P, G := ClassListener, ClassRoute, ClassUpstream, ClassPolicy, ClassPlugin
 	return []family{
 		{HTTPRequestsTotal, Counter, BoundsNone, "{requests}", []string{"route", sc}, R, true},
-		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []string{"listener", proto, sc, "origin=upstream|node|dependency"}, L, true},
+		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []string{"listener", reqProto, sc, "origin=upstream|node|dependency"}, L, true},
 		{HTTPNodeResponsesTotal, Counter, BoundsNone, "{responses}", []string{"code!"}, L, false},
 		{HTTPRequestDurationSeconds, Histogram, BoundsRequest, "s", []string{"route"}, R, true},
+		{HTTPSessionDurationSeconds, Histogram, BoundsControl, "s", []string{"listener", sessionProto}, L, false},
 		{HTTPGatewayDurationSeconds, Histogram, BoundsFast, "s", []string{"listener"}, L, true},
 		{HTTPGatewayDurationSkippedTotal, Counter, BoundsNone, "{requests}", []string{"reason=clock_anomaly"}, L, false},
 		{HTTPRequestBodyBytes, Histogram, BoundsBytes, "By", []string{"listener"}, L, true},
@@ -93,13 +98,13 @@ func m1Families() []family {
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []string{"upstream"}, U, false},
 		{UpstreamProbesSkippedTotal, Counter, BoundsNone, "{probes}", []string{"upstream"}, U, false},
 		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []string{"upstream", "reason=panic|discovery_stale|balancer_budget"}, U, false},
-		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []string{"upstream", "field=hashKey|retryOn|failureWhen"}, U, false},
+		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []string{"upstream", "field=hashKey|retryOn|failureWhen|when"}, U, false},
 		{UpstreamPoolConnections, Gauge, BoundsNone, "{connections}", []string{"upstream", "state=idle|active"}, U, false},
 		{UpstreamMirrorsTotal, Counter, BoundsNone, "{mirrors}", []string{"route", "upstream", "result=sent|dropped|failed"}, R, false},
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []string{"op=" + ops, "zone=same|cross|unknown"}, L, true},
 		{StateCallsTotal, Counter, BoundsNone, "{calls}", []string{"op=" + ops, "result=ok|error|timeout|skipped"}, L, true},
 		{StateOpsTotal, Counter, BoundsNone, "{operations}", []string{"kind=" + singleOps}, L, true},
-		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []string{"kind=refund|cache_set|cache_invalidate|plugin_incr"}, L, false},
+		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []string{"kind=refund|cache_set|cache_invalidate|plugin_incr|settle|semantic_set"}, L, false},
 		{StateWriteQueueItems, Gauge, BoundsNone, "{items}", nil, L, false},
 		{StateInflightCalls, Gauge, BoundsNone, "{calls}", nil, L, false},
 		{PluginCallDurationSeconds, Histogram, BoundsFast, "s", []string{"policy", ph}, P, false},
@@ -110,6 +115,7 @@ func m1Families() []family {
 		{PluginMemoryReservedBytes, Gauge, BoundsNone, "By", []string{"plugin"}, G, false},
 		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []string{"policy", "name"}, P, false},
 		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []string{"policy", "result=written|truncated|dropped"}, P, false},
+		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []string{"route"}, R, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []string{"revision", "role=active|lkg"}, L, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []string{"result=activated|rejected", "code!"}, L, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []string{"stage=verify|plugin_compile|compile|swap|total", "size_class=le1000|le10000|gt10000"}, L, false},
@@ -152,7 +158,7 @@ func labelSpec(l Label) string {
 }
 
 func TestFamiliesMatchSpec(t *testing.T) {
-	want := m1Families()
+	want := append(m1Families(), aiFamilySpecs()...)
 	got := Families()
 	if len(got) != len(want) {
 		t.Fatalf("%d families, want the %d spec families", len(got), len(want))
@@ -252,7 +258,8 @@ func TestNaming(t *testing.T) {
 				t.Errorf("%s is a counted noun without _total", n)
 			}
 		}
-		if f.Class < ClassListener || f.Class > ClassPlugin {
+		// ClassNamed is for the families of Ruralz Control.
+		if f.Class < ClassListener || f.Class > ClassAIProvider || f.Class == ClassNamed {
 			t.Errorf("%s has class %d", n, f.Class)
 		}
 	}
@@ -262,8 +269,12 @@ func TestLabels(t *testing.T) {
 	// Resource labels carry names, enumerations are fixed, codes are
 	// registered RZ codes; names are snake_case.
 	name := regexp.MustCompile(`^[a-z][a-z_]*$`)
-	// name is the event name a Plugin's guest gives.
-	resource := []string{"route", "upstream", "policy", "plugin", "listener", "revision", "instrument", "name"}
+	// name is the event name a Plugin's guest gives. tier and currency are
+	// those of Consumers and AIProviders, and from and to are AIProviders.
+	resource := []string{
+		"route", "upstream", "policy", "plugin", "listener", "revision", "instrument", "name",
+		"aimodel", "provider", "model", "tier", "currency", "from", "to",
+	}
 	for _, f := range Families() {
 		seen := map[string]bool{}
 		for _, l := range f.Labels {
@@ -294,7 +305,10 @@ func TestLabels(t *testing.T) {
 			}
 		}
 		// Resource classes carry their resource label first.
-		want := map[Class]string{ClassRoute: "route", ClassUpstream: "upstream", ClassPolicy: "policy", ClassPlugin: "plugin"}[f.Class]
+		want := map[Class]string{
+			ClassRoute: "route", ClassUpstream: "upstream", ClassPolicy: "policy", ClassPlugin: "plugin",
+			ClassAIModel: "aimodel", ClassAIProvider: "provider",
+		}[f.Class]
 		if want != "" && (len(f.Labels) == 0 || f.Labels[0].Name != want) {
 			t.Errorf("%s: class %d family does not start with %s", f.Name, f.Class, want)
 		}
@@ -343,14 +357,15 @@ func TestLookup(t *testing.T) {
 }
 
 func TestReasons(t *testing.T) {
-	// The M1 degraded reasons plus crl_stale and
-	// cache_revalidation_saturated, then the authz.geoip database's
+	// The M1 degraded reasons plus semantic_cache_unsupported, crl_stale
+	// and cache_revalidation_saturated, then the authz.geoip database's
 	// geoip_database_stale, the Plugin host's reasons, the artifact
 	// signing reasons, the revocation list's and those of Control mode.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
-		"state_store_breaker_open", "state_store_eviction_policy", "upstream_panic", "discovery_stale",
-		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
+		"state_store_breaker_open", "state_store_eviction_policy", "semantic_cache_unsupported",
+		"upstream_panic", "discovery_stale", "balancer_budget", "probes_skipped", "header_limit_capped",
+		"snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
@@ -378,7 +393,8 @@ func TestReasons(t *testing.T) {
 		ReasonCacheRevalidationSaturated.String() != "cache_revalidation_saturated" ||
 		ReasonGeoIPDatabaseStale.String() != "geoip_database_stale" || ReasonDetached.String() != "detached" ||
 		ReasonStateStoreMemoryMultiNode.String() != "state_store_memory_multi_node" ||
-		ReasonNodeCountUnknown.String() != "node_count_unknown" {
+		ReasonNodeCountUnknown.String() != "node_count_unknown" ||
+		ReasonSemanticCacheUnsupported.String() != "semantic_cache_unsupported" {
 		t.Error("named reasons do not match their constants")
 	}
 }
@@ -433,7 +449,7 @@ func TestHops(t *testing.T) {
 func TestOpsAndWriteKinds(t *testing.T) {
 	// The op enumeration: the M1 single ops first, then the round-trip
 	// labels, then the post-commit write kinds, then the Plugin host's
-	// plugin_get and plugin_incr.
+	// plugin_get and plugin_incr, then the Token Budgets' budget and settle.
 	if got := strings.Join(Ops(), "|"); got != ops {
 		t.Fatalf("Ops = %s", got)
 	}
@@ -505,8 +521,11 @@ func TestSpansAndKeys(t *testing.T) {
 	}
 	attrs := []string{
 		AttrRoute, AttrListener, AttrRevision, AttrConsumer, AttrTier, AttrCode, AttrPolicyType, AttrPhase,
+		AttrSemanticCacheResult, AttrSemanticCacheReason,
 		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrCompStep,
 		AttrCluster, AttrEnvironment, AttrRollout, AttrRolloutBatch, AttrRolloutNodes, AttrNode, AttrOperation,
+		AttrChunkCount, AttrChunkDuration, EventStreamEnded, AttrAICandidate, AttrAIProvider, AttrAICandidates,
+		AttrGuardrailAction, AttrGuardrailDetectors, AttrGuardrailUninspected,
 	}
 	attr := regexp.MustCompile(`^ruralz\.[a-z_]+(\.[a-z_]+)*$`)
 	for _, a := range attrs {
@@ -518,8 +537,10 @@ func TestSpansAndKeys(t *testing.T) {
 	// (sloglint forbidden-keys).
 	keys := []string{
 		KeyComponent, KeyNodeID, KeyRevision, KeyTraceID, KeySpanID, KeyCode, KeyError, KeyFile, KeyLine,
+		KeyResult,
 		KeyColumn, KeyResourceKind, KeyResourceName, KeyPath, KeyProvider, KeyReference, KeyShard, KeyPolicy,
 		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
+		KeyAction, KeyDetectors, KeyUninspected,
 	}
 	snake := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 	seen := map[string]bool{}

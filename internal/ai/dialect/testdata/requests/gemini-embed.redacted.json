@@ -1,0 +1,1 @@
+{"outputDimensionality":256,"content":{"role":"user","parts":[{"text":"The quick brown <***>"},{"inline_data":{"mime_type":"image/png","data":"iVBORw0KGgo="}}]},"model":"models/vectors","task_type":"RETRIEVAL_DOCUMENT","title":"A fable"}

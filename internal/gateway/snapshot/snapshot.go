@@ -11,9 +11,13 @@
 // packages: Forwarder and Outbound (handler to Upstream layer), LegHooks
 // and LegRun (Upstream layer to executor), RequestBody (body buffering to
 // Upstream layer), RequestState (exchange to executor), Redirector
-// (redirect to handler), and MirrorSink and MirrorLegs (Upstream layer to
-// handler, mirror legs to Upstream layer). It holds data and interfaces
-// only, plus the pin stripes.
+// (redirect to handler), Decoder, Server and Call (the protocols beside
+// HTTP to handler), Transcoder and Transcoding (a leg that speaks another
+// protocol than its client, to handler and Upstream layer), LegStream
+// (Upstream layer to whoever reads a leg's response as a stream), and
+// MirrorSink and MirrorLegs (Upstream layer to handler, mirror legs to
+// Upstream layer). It holds data and interfaces only, plus the pin stripes
+// and the once-only end of a LegStream.
 package snapshot
 
 import (
@@ -31,6 +35,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -55,6 +62,11 @@ type Snapshot struct {
 	Routers map[string]Router
 	// Routes are indexed by Route.Index.
 	Routes []*Route
+	// Documents finds the GraphQL document that a request names by its hash
+	// alone, for a Router that compares the operation of a request whose Route
+	// is not known yet: the documents that clients of the Node registered and
+	// those that a Policy trusts. nil when no Route has match.graphql.
+	Documents graphql.Documents
 	// Consumers are the compiled Consumers by name.
 	Consumers map[string]*expr.Consumer
 	// Programs is the CEL program set, passed as prev to the next Builder.
@@ -96,6 +108,10 @@ type Snapshot struct {
 	PluginTimeout time.Duration
 	// Pins counts requests running on the snapshot.
 	Pins *Pins
+	// Streams are its long-lived streams and sessions, which the Node's
+	// stream.Registry guards and tells to go away once the snapshot becomes
+	// closing.
+	Streams stream.Group
 }
 
 // StoreHandle is a snapshot's reference to a State Store driver.
@@ -140,6 +156,13 @@ type Limits struct {
 	MaxResponseBodyBytes int64
 	MaxBufferedBytes     int64
 	MaxCompositionSteps  int
+	// MaxChunkBytes caps one chunk of a stream; unless limits.maxChunkBytes
+	// sets it, it is at most the stream share of MaxBufferedBytes.
+	MaxChunkBytes int64
+	// MaxLongLivedPercent is the share of the Node's in-flight units that
+	// long-lived operations may hold together
+	// (docs/architecture/03-data-plane.md "Bounded resources").
+	MaxLongLivedPercent int
 	// MaxRequestHeaderBytes is min(configured, 256 KiB).
 	MaxRequestHeaderBytes int64
 	// HeaderLimitCapped raises header_limit_capped while active.
@@ -155,12 +178,18 @@ type Listener struct {
 	// Hostnames limits the listener; empty accepts any host.
 	Hostnames []string
 	// TLS is set for https.
-	TLS     *ListenerTLS
+	TLS *ListenerTLS
+	// HTTP3 serves HTTP/3 on the UDP port of the same number; https only.
+	HTTP3 bool
+	// AltSvc is the Alt-Svc field of every HTTP/1.1 and HTTP/2 response,
+	// which sends clients to HTTP/3: one value, read-only, or nil without
+	// HTTP3.
+	AltSvc  []string
 	Metrics *emit.ListenerMetrics
 }
 
 // ListenerKey is the identity that decides whether a Hot Reload needs a
-// new socket: TLS and hostnames changes never do.
+// new TCP socket: TLS, hostnames and HTTP/3 changes never do.
 type ListenerKey struct {
 	Name          string
 	Port          int
@@ -199,7 +228,8 @@ type Router interface {
 	Match(q *MatchRequest, params []expr.Param) MatchResult
 }
 
-// MatchRequest is the pre-body request data routing uses.
+// MatchRequest is the request data routing uses: what stands before the body,
+// and of the body what Operation says.
 type MatchRequest struct {
 	// Host is the request host (r.Host); the Router normalizes it.
 	Host string
@@ -210,6 +240,21 @@ type MatchRequest struct {
 	// Vars is the pre-route activation (request, source, now) for
 	// match.when; Match sets its request.pathParams.
 	Vars *expr.Vars
+	// Operation is what the request was found to carry for match.graphql. Only
+	// a Router that has such a Route next asks for it (MatchResult.Undecided),
+	// so it is zero for every other request.
+	Operation Operation
+}
+
+// Operation is what is known of the GraphQL operation that a request carries
+// (docs/architecture/07-multi-protocol.md "Route selection by operation").
+type Operation struct {
+	// Read is set once the request was read for its operation, and None too
+	// when it can carry none, which no match.graphql matches.
+	Read, None bool
+	// Known says which members of Selector are known, the others being empty.
+	Known graphql.Needs
+	graphql.Selector
 }
 
 // MatchResult is the Router's answer.
@@ -220,6 +265,12 @@ type MatchResult struct {
 	Params []expr.Param
 	// Err is a match.when runtime error: RZ-RT-006, no fallthrough.
 	Err error
+	// Undecided is set when the Route that comes next has match.graphql and
+	// MatchRequest.Operation does not say whether it matches: the request is to
+	// be read for Needs, the members that the Route compares, and matched
+	// again. Route is -1 then.
+	Undecided bool
+	Needs     graphql.Needs
 }
 
 // Route is one compiled Route.
@@ -230,19 +281,50 @@ type Route struct {
 	View *expr.Route
 	// Listeners are the bound listener names.
 	Listeners []string
-	// Protocol is the protocol of the Route's Upstreams; the handler's
-	// dispatch table is keyed by it. Only http is served (the ruralzd serve
-	// check rejects every other protocol with RZ-CFG-040); M3 and M4 add
-	// handlers.
+	// Protocol is the protocol of the Route's upstreams, all of one
+	// protocol: graphql for a supergraph, and http for a composition,
+	// whose steps decode the bodies they send themselves, a redirect Route
+	// and one an ai.mcp Policy answers. The handler dispatches on it, on
+	// the request and on Decoder, Transcoder, Upgrade and Calls
+	// (docs/architecture/07-multi-protocol.md "One listener, dispatch after
+	// the match"); a protocol the release does not serve never reaches a
+	// snapshot, as the serve check refuses it with RZ-CFG-040.
 	Protocol v1alpha1.UpstreamProtocol
-	// Timeout is the effective Route timeout (15 s by default).
+	// Decoder reads the requests Forward serves before their onRequestBody
+	// Policies run; nil on a Route whose protocol decodes none.
+	Decoder Decoder
+	// Transcoder makes the calls that Forward sends out of the requests of a
+	// Route with HTTP criteria to grpc Upstreams; nil on every other Route.
+	Transcoder Transcoder
+	// Upgrade serves the WebSocket upgrades of the Route; nil on a Route
+	// that serves no session, whose upgrades get 400 RZ-RT-023.
+	Upgrade Server
+	// Calls serves every request but an upgrade in its protocol's framing,
+	// the gRPC, gRPC-Web and Connect calls of a match.grpc Route; nil on a
+	// Route whose requests are HTTP exchanges.
+	Calls Server
+	// Timeout is the effective Route timeout: spec.timeout, else the
+	// default of its protocol (docs/architecture/09-traffic-management-and-resilience.md
+	// "Deadlines").
 	Timeout time.Duration
+	// StreamTimeout is the timeout of a request that turns out to be a
+	// long-lived operation, a streamed gRPC call or a GraphQL
+	// subscription: spec.timeout, else the default of such operations. It
+	// equals Timeout where every request of the Route is one.
+	StreamTimeout time.Duration
 	// StateStoreMax is the largest stateStoreTimeout of its State Store
 	// Policies (statestore.RouteMax); 0 when none.
 	StateStoreMax time.Duration
+	// Captures returns the captures of the Route's path template in a normalized
+	// path, and false for a path that the template does not match: the Params of a
+	// MatchResult, for a request that comes to its Route without a match, as one
+	// that the Response Cache saved. It is nil on a Route without a template.
+	Captures func(path string) ([]expr.Param, bool)
 	// Chain holds the compiled Policies.
 	Chain Chain
-	// Forward runs plain upstreams or composition; nil on a redirect Route.
+	// Forward runs plain upstreams, a composition or a supergraph's plans;
+	// nil on a redirect Route, on one an ai.mcp Policy answers and on one
+	// whose every request Upgrade or Calls serves.
 	Forward Forwarder
 	// Redirect answers a redirect Route's requests after onRequestHeaders
 	// (docs/architecture/09-traffic-management-and-resilience.md
@@ -252,9 +334,26 @@ type Route struct {
 	// nil without (docs/architecture/09-traffic-management-and-resilience.md
 	// "Mirroring").
 	Mirrors []*Mirror
+	// Internal describes the internal requests the Filters of the Route make,
+	// the tool calls of an ai.mcp Policy; nil on a Route that makes none.
+	Internal *Internal
 	// Body says which bodies are gated or teed.
 	Body    BodyNeeds
 	Metrics *emit.RouteMetrics
+}
+
+// Internal describes the internal requests of a Route's Filters
+// (docs/architecture/03-data-plane.md "Internal requests").
+type Internal struct {
+	// Targets holds the header fields that authenticate the client to each
+	// Route such a request may be for, by the Route's name: Authorization and
+	// the config.header of its auth.api-key Policies, in canonical form. An
+	// internal request copies no other field of the client's request.
+	Targets map[string][]string
+	// Keep lists every field of Targets once. The handler keeps their values
+	// as the client sent them, since an auth Policy of the calling Route takes
+	// the credential it reads out of the request.
+	Keep []string
 }
 
 // Redirector answers the requests of a redirect Route; internal/gateway/redirect
@@ -354,13 +453,40 @@ type BodyNeeds struct {
 	RequestGate bool
 	// ResponseGate buffers the client response before onResponse.
 	ResponseGate bool
-	// ResponseTee copies the response for the Response Cache store.
+	// DocumentGate buffers a client response that is no stream of messages
+	// before onResponse, for a Policy that reads those of one in onChunk and
+	// any other response whole, as ai.guardrail does.
+	DocumentGate bool
+	// ResponseTee copies the response for the store of the Response Cache, or for
+	// that of the Semantic Cache where the Policies of the Route rewrite responses.
 	ResponseTee bool
+	// Chunks is set when a Policy of the Route or of an Upstream it forwards
+	// to subscribes to onChunk: it reads the events of an event stream.
+	Chunks bool
 	// Readable is set when a Policy of the Route or of an Upstream it forwards
-	// to reads the body an Upstream answers with, so that the legs ask for a
-	// response the Node can read (Outbound.Readable).
+	// to reads what an Upstream answers, a body whole or the events of a
+	// stream (Chunks), so that the legs ask for a response the Node can read
+	// (Outbound.Readable).
 	Readable bool
+	// StrictJSON is set when a CEL field of the Route, or a Policy on its
+	// client leg or on an Upstream leg, reads the JSON of the request body: a
+	// body that claims to be JSON and is not strict JSON is refused before a
+	// Policy reads it, 400 RZ-RT-028 (docs/architecture/03-data-plane.md
+	// "Transform Policies").
+	StrictJSON bool
+	// DecodedJSON takes the place of StrictJSON on a Route whose Decoder refuses
+	// such a body itself, in the words of its protocol.
+	DecodedJSON bool
+	// ResponseJSON is set when a CEL field of a Policy on the client leg or on an
+	// Upstream leg reads response.body. Where none does, a response that is whole for
+	// another reason is not decoded for CEL.
+	ResponseJSON bool
 }
+
+// RequestJSON reports whether a CEL field or a Policy of the Route reads the JSON of the
+// request body. Where nothing does, a body that is whole for another reason is not
+// decoded for CEL.
+func (n BodyNeeds) RequestJSON() bool { return n.StrictJSON || n.DecodedJSON }
 
 // Chain is a Route's compiled Filter Chain, built from hub.Chain.
 type Chain struct {
@@ -430,8 +556,12 @@ func (p *Policy) Authenticates() bool {
 }
 
 // Forwarder sends a request to its Upstream legs: the Upstream layer
-// (plain upstreams) or the composition engine. Exactly one of the results
-// is non-nil; a failure error carries its RZ code (errcode.CodeOf).
+// (plain upstreams), the composition engine or the protocol of the Route.
+// Exactly one of the results is non-nil; a failure error carries its RZ code
+// (errcode.CodeOf), and a response the Forwarder makes in place of a leg goes
+// back as UpstreamResponse.Generated. The request is still in its last request
+// Phase, so a Forwarder that has to send another body or query string than the
+// Policies left sets it on o.X.Message before its first leg.
 type Forwarder interface {
 	Forward(ctx context.Context, o *Outbound) (*UpstreamResponse, error)
 }
@@ -452,6 +582,18 @@ type Outbound struct {
 	X filter.Exchange
 	// Body is the client request body.
 	Body RequestBody
+	// Own says that Body is none of the client's: a Forwarder has worded the
+	// request that its legs send, as a fixed GraphQL operation
+	// (docs/architecture/07-multi-protocol.md "Fixed operations"). Its bytes are
+	// all in memory, and the Policies of an Upstream read them in the place of the
+	// client's (filter.Leg.Body).
+	Own bool
+	// Written has the parameters of the request's query string that Policies
+	// wrote (filter.Message.EditQuery), whatever the client sent, for a
+	// Forwarder that leaves the client's own ones behind
+	// (docs/architecture/07-multi-protocol.md "Reading a document"); nil for a
+	// request that no Policy of a Route has seen.
+	Written *httpfield.Query
 	// Trace is the request's sampling decision; every leg injects it
 	// (emit.Tracer.Inject).
 	Trace *emit.Decision
@@ -469,7 +611,7 @@ type Outbound struct {
 	// Via is the entry every leg request gains after the Via entries the
 	// client sent (docs/architecture/07-multi-protocol.md "HTTP
 	// intermediary behavior"): the client hop's protocol version and the
-	// pseudonym ruralz, such as "1.1 ruralz" or "2 ruralz"; "" adds none,
+	// pseudonym ruralz: "1.1 ruralz", "2 ruralz" or "3 ruralz"; "" adds none,
 	// as for a Response Cache replay, which has no client hop.
 	Via string
 	// Trailer is the client request's trailer section
@@ -483,15 +625,23 @@ type Outbound struct {
 	// every leg removes the forwarding fields and adds none.
 	Replay bool
 	// Readable has every leg ask for a response whose body the Node can read,
-	// since a Policy or the composition engine does (BodyNeeds.Readable). The
-	// Node decodes no content coding, reads text as UTF-8 and rewrites no part
-	// of a body, and a client that chose one of these would take the body past
-	// its reader: a leg sends Accept-Encoding: identity in place of the
-	// client's, and none of its Accept-Charset, Range, If-Range and A-IM, which
-	// asks for a delta (RFC 3229)
-	// (docs/architecture/02-configuration-model.md "Body buffering and
+	// since a Policy, the composition engine or a Filter's internal request
+	// does (BodyNeeds.Readable). The Node decodes no content coding, reads
+	// text as UTF-8 and rewrites no part of a body, and a client that chose
+	// one of these would take the body past its reader: a leg sends
+	// Accept-Encoding: identity in place of the client's, and none of its
+	// Accept-Charset, Range, If-Range and A-IM, which asks for a delta (RFC
+	// 3229) (docs/architecture/02-configuration-model.md "Body buffering and
 	// limits").
 	Readable bool
+	// Withheld holds, by the name of a header field in canonical form, how
+	// many of its values, counted from the first, no Upstream may get: the
+	// credentials an internal request carries for the Policies of its Route
+	// alone (docs/architecture/06-ai-llm-gateway.md "MCP Server"). Every leg
+	// leaves them out of its outgoing request, before a Policy of its Upstream
+	// runs; a value after them is one a Policy of the Route added. nil
+	// withholds nothing.
+	Withheld map[string]int
 	// Hints relays the 103 Early Hints responses of a plain upstreams leg
 	// to the client before the final response; nil relays none, and a
 	// composition step never relays.
@@ -500,12 +650,69 @@ type Outbound struct {
 	// with mirrors; nil mirrors nothing, and a composition step never
 	// mirrors.
 	Mirror MirrorSink
+	// Admit is asked about the final response of a plain upstreams leg, by
+	// its status and header section, before an onUpstreamResponseBody Policy
+	// reads its body: an event stream needs room among the Node's long-lived
+	// operations. When it reports false none of them runs, and the response
+	// goes back as it arrived for the caller to answer in its place. nil
+	// admits every response, and a composition step never asks.
+	Admit func(status int, h http.Header) bool
+	// Gates is told of the stream that a Forwarder reads whole itself where the
+	// Route gates its streams (BodyNeeds.ResponseGate), before it reads on; nil is
+	// told nothing, and a composition step tells nobody.
+	Gates StreamGates
+	// Messages is what a leg to a grpc Upstream must know of the call.
+	Messages Messages
+	// Transcoded has every leg send what it makes of the request, and makes the
+	// response of what a leg returned: on a Route with a Transcoder, which sets
+	// it, and for a call whose message came with it (Message.Transcoded). The
+	// response is read whole, so a leg asks for one that the Node can read
+	// (Readable). nil sends the request itself.
+	Transcoded Transcoding
 	// Reached, when set, records that an attempt of the request reached an
 	// Upstream: the transport gave it a connection, connected and past
 	// TLS, so the Upstream may have served it. Composition steps share the
 	// pointer, so it holds for the whole request
 	// (filter.Final.UpstreamReached).
 	Reached *atomic.Bool
+	// Shares has the connections that a leg to an Upstream takes its place on
+	// whose sessions share them (websocket.mode multiplex). The Server of a
+	// Route with such an Upstream sets it; every other leg leaves it alone.
+	Shares Sharer
+	// Gone reports that the client went away, so that nobody waits for an
+	// answer any more, and false for a request that the Node itself ends. nil
+	// says that nobody knows. It may be called until onLog.
+	Gone func() bool
+}
+
+// Messages is what a leg to a grpc Upstream must know of the call besides its
+// request (docs/architecture/07-multi-protocol.md "The leg to a grpc Upstream").
+type Messages struct {
+	// MaxBytes is the most bytes a message of the Upstream may have:
+	// limits.maxResponseBodyBytes for the reply of a unary call,
+	// limits.maxChunkBytes for a message of a stream.
+	MaxBytes int64
+	// Upload tells that the Upstream answers only once it has every message of
+	// the client: the method takes a stream and gives one reply.
+	Upload bool
+	// Memory takes the room for the messages of a stream that are larger than what the
+	// Upstream may send unasked, before it sends them. nil has a stream take it from
+	// nowhere. For the reply of a unary call the Upstream layer takes it from the
+	// Node's buffer budget.
+	Memory MessageMemory
+}
+
+// MessageMemory is what the transport of a call has reserved for the messages of an
+// Upstream before they come. One goroutine at a time uses it: the one that reads the
+// messages or, while that waits for one, another.
+type MessageMemory interface {
+	// Reserve takes n bytes for a message of size bytes that is about to come, or fails
+	// at once.
+	Reserve(size, n int64) error
+	// Await is Reserve for a message that waits for its memory, until ctx ends.
+	Await(ctx context.Context, size, n int64) error
+	// Release gives back n of the bytes, as the message is read.
+	Release(n int64)
 }
 
 // EarlyHints relays an Upstream's 103 Early Hints responses to the client
@@ -522,6 +729,16 @@ type EarlyHints interface {
 	// RelayHints writes the fields of h as a 103 response to the client
 	// while token is current and nothing final was written.
 	RelayHints(token uint64, h http.Header)
+}
+
+// StreamGates counts the requests whose stream of messages is read whole before
+// the client gets any of it (ruralz_sse_buffered_total). The exchange of the
+// request implements it.
+type StreamGates interface {
+	// GatesStream reports whether a response with the header h is a stream of
+	// messages, and counts the request with its first one. Whoever is about to read
+	// the body whole calls it, on the goroutine of the request.
+	GatesStream(h http.Header) bool
 }
 
 // ErrNotReplayable is returned by RequestBody.Open when the body cannot be
@@ -556,11 +773,23 @@ type LegHooks interface {
 	// composition step. Legs of an aggregate composition run concurrently,
 	// each with its own LegRun.
 	BeginLeg(ctx context.Context, upstream, step string) LegRun
+	// Whole readies u, what a leg returned, for a caller that reads its Body
+	// to the end instead of handing it to the client: a composition step's
+	// gate, or a Response Cache revalidation. When u is a stream of messages
+	// (Source, or an event stream whose leg goes on for its onChunk
+	// Policies), Body then reads them as those Policies leave them, and fails
+	// with the error of a stream one of them ended (stream.NewReader). A
+	// stream that cannot be opened is refused before it is read: Body is
+	// closed and nil, and Generated the response in its place. It leaves any
+	// other response as it is. The legs of a request may call it at once,
+	// each with its own u.
+	Whole(ctx context.Context, u *UpstreamResponse)
 }
 
 // LegRun is one leg's hooks; its methods are called from the leg's
 // goroutine only. End must be called exactly once, after the leg's last
-// attempt; it runs Finish for the leg's Filters and releases the leg view.
+// attempt or, when Keep says so, after its response's stream; it runs Finish
+// for the leg's Filters and releases the leg view.
 type LegRun interface {
 	// OnUpstreamRequest runs per attempt; a non-nil response ends the leg
 	// without retry.
@@ -582,8 +811,69 @@ type LegRun interface {
 	OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg) (retry bool, replace *filter.Response)
 	// OnUpstreamResponseBody runs once per leg when subscribed.
 	OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *filter.Response
+	// Keep reports whether a Policy of the leg subscribes to onChunk, the
+	// last Phase of a leg. The leg then outlives the call that ran it: it
+	// goes back in UpstreamResponse.Leg, and ends with the stream. leg is
+	// its final attempt, which Keep copies, and attempt the attempt's span,
+	// under which the onChunk spans start until End.
+	Keep(leg *filter.Leg, attempt emit.Span) bool
+	// Join has the messages of a stream that was opened before the leg
+	// (StreamConfig.Early) pass the leg's onChunk Policies as well, from now
+	// on: the attempt leg, whose span is attempt, is about to send them. It
+	// takes the place of the attempt that joined before. The Upstream layer
+	// calls it as the last step before the attempt of a call whose request is a
+	// stream goes out.
+	Join(leg *filter.Leg, attempt emit.Span)
 	// End finishes the leg.
 	End(ctx context.Context)
+}
+
+// LegStream is an upstream leg whose response went back to the request while
+// its onChunk Policies (LegRun.Keep) wait for the messages of the response's
+// stream. Whoever reads the response runs them (Call.Stream, and the request
+// handler for an event stream) and ends the leg after the last message, so
+// that its records reach the access record; closing the response's body ends
+// a leg nobody else did.
+type LegStream struct {
+	run   LegRun
+	first func()
+	then  func()
+	ended atomic.Bool
+}
+
+// NewLegStream returns the LegStream of run, which Keep keeps open, or of a leg
+// without hooks, whose end somebody waits for all the same, when run is nil.
+// then, when not nil, runs once the leg ended.
+func NewLegStream(run LegRun, then func()) *LegStream { return &LegStream{run: run, then: then} }
+
+// Before has first run once the leg is to end, before its hooks do: whoever
+// made the calls of the leg writes down how the last one ended, for the onLog
+// Policies to read. The one who returns the leg sets it, before anybody else has
+// the leg.
+func (l *LegStream) Before(first func()) { l.first = first }
+
+// Run returns the leg's hooks, for the executor that began the leg.
+func (l *LegStream) Run() LegRun { return l.run }
+
+// Ended reports whether End was called; a nil LegStream never ends.
+func (l *LegStream) Ended() bool { return l != nil && l.ended.Load() }
+
+// End finishes the leg, once, however often it is called and by whom; a nil
+// LegStream has nothing to end. A panic in one of its steps skips none of the
+// others.
+func (l *LegStream) End(ctx context.Context) {
+	if l == nil || !l.ended.CompareAndSwap(false, true) {
+		return
+	}
+	if l.then != nil {
+		defer l.then()
+	}
+	if l.run != nil {
+		defer l.run.End(ctx)
+	}
+	if l.first != nil {
+		l.first()
+	}
 }
 
 // RequestState is the per-request state the executor drives, implemented
@@ -597,8 +887,14 @@ type RequestState interface {
 	// Enter selects the Policy and Phase of the next Filter call and the
 	// span Annotate writes to (nil when the request is not sampled).
 	Enter(p *Policy, ph phase.Phase, span emit.Span)
-	// SetLeg sets the attempt of a leg state (Leg and Message follow it).
+	// SetLeg sets the attempt of a leg state (Leg and Message follow it), which
+	// its number tells from the one before. nil ends an attempt: the next one
+	// starts from the client's input again even with the same number, as one
+	// does that follows a request nobody sent.
 	SetLeg(l *filter.Leg)
+	// SetChunk sets the chunk of the onChunk call that follows, nil after it
+	// (Chunk follows it).
+	SetChunk(c filter.Chunk)
 	// When returns p's recorded spec.when decision: decided is false until
 	// SetWhen, skip is true when the Policy is skipped. A client state
 	// records one decision per request, a leg state one per leg.
@@ -611,8 +907,20 @@ type RequestState interface {
 	// Filter metrics labels and /tap.
 	RecordShortCircuit(p *Policy, ph phase.Phase, status int)
 	RecordFailure(p *Policy, ph phase.Phase, mode v1alpha1.FailureMode)
+	// OpenStream opens a stream over chain on the Node's buffer budget, with
+	// chunks up to limits.maxChunkBytes (stream.Open), which the caller
+	// closes.
+	OpenStream(chain stream.Chain, codec stream.Codec) (*stream.Stream, error)
 	// Budget is the per-request State Store deadline and stripe.
 	Budget() *statestore.RequestBudget
+	// Unread returns the code of the failure that kept a leg's Policies from
+	// reading the response body of the current attempt to its end, "" while
+	// none did. Part of the body is gone then, so the leg has no response any
+	// more, whoever read it and whatever that made of the failure. It is ""
+	// too where the request ended meanwhile, whose client gets no Upstream
+	// response in any case, and on the client state, since the handler gates
+	// the client's response before the Phases that act on it.
+	Unread() string
 	// Leg returns a leg state: the client request read-only, and its own
 	// Leg, Message, Vars copy (upstream fields replaced), PolicyState slots
 	// and when decisions for leg Policies.
@@ -629,8 +937,35 @@ type UpstreamResponse struct {
 	Status  int
 	Header  http.Header
 	Trailer http.Header
-	// Body streams the response; Close releases the bulkhead slot.
+	// Body streams the response; Close releases the bulkhead slot. One that
+	// implements stream.Interrupter can be ended while another goroutine
+	// reads it, as an event stream is that has to go away: with any other,
+	// that waits for the Upstream's next bytes. A Read that ends in
+	// stream.ErrEnd ends a stream that a Filter ended on purpose: what came is
+	// all the client gets, and nothing stores it as a whole response. That of
+	// a 101 is a Switched.
 	Body io.ReadCloser
+	// Source reads Body as the messages of a protocol of its own, whose
+	// events it writes for the client: a model provider's stream, or a
+	// GraphQL subscription. nil leaves a text/event-stream Body to the
+	// request handler, which passes its events through.
+	Source stream.Source
+	// Held says that Body has the whole stream already, on a Route that gates
+	// its streams (BodyNeeds.ResponseGate), and that the Decoder of the Route
+	// finds its messages again (Replayer): the onChunk Policies of the client
+	// chain then see them behind onResponse, as it left them.
+	Held bool
+	// Sent takes what the client has got of the response, as the Filters have left
+	// it: piece by piece as it was written, whole messages of a stream that a Source
+	// reads, and last once the client has all of it, which may come without a byte.
+	// b is valid during the call alone. A response that a Filter or the Response
+	// Cache puts in the place of this one goes by without it, as does one whose
+	// client gets no body. nil is for nobody who asks.
+	Sent func(b []byte, last bool)
+	// Leg is the leg the response came from while a Policy of it still waits
+	// for the messages of Body, or something else for the end of the response
+	// (LegStream.Before); nil when the leg ended.
+	Leg *LegStream
 	// Generated is set when a leg Filter responded.
 	Generated *filter.Response
 	// Partial sets ruralz-partial: true (optional steps failed).
@@ -640,6 +975,35 @@ type UpstreamResponse struct {
 	Endpoint  string
 	Attempts  int
 	ErrorKind string
+	// Composed is set by a composition for whatever it answers with, the response of
+	// its last step too: what the Response Cache keeps of it comes from a run of the
+	// whole composition and from none of its Upstreams alone.
+	Composed bool
+	// Live says that the header section is the Node's own: that of a session whose
+	// handshake the Node answers itself, so that nobody behind it has judged which page
+	// asks for the session (docs/architecture/07-multi-protocol.md "Pages of other
+	// origins").
+	Live bool
+}
+
+// Switched is the Body of the 101 of a leg to a websocket Upstream, the one
+// protocol a leg switches to: the connection behind a handshake the Upstream
+// layer checked, whose frames its owner reads and writes
+// (docs/architecture/07-multi-protocol.md "WebSocket"). One goroutine at a
+// time reads and one writes, with no deadline and none of the leg's context,
+// and neither is excluded from any measured time. The attempt lasts until
+// Close, which any goroutine may call and which leaves UpstreamResponse.Leg
+// to its owner, since a Policy of it may be at a message then.
+type Switched interface {
+	io.ReadWriteCloser
+	// Interrupter cuts the connection, without a TLS goodbye: what is being
+	// read or written fails now, and everything after it.
+	stream.Interrupter
+	// Window returns the bits of the LZ77 window, 8 to 15, in which a message
+	// to the Upstream may be compressed once the handshake agreed on
+	// permessage-deflate, without context takeover on either side, and 0 when
+	// it did not.
+	Window() int
 }
 
 // EndReason says why the data plane ended a pinned request.
@@ -653,11 +1017,14 @@ const (
 )
 
 // PinnedRequest is the pooled per-request record the ending protocol acts
-// on. Mu guards Committed and Ended; the handler commits under Mu.
+// on. Mu guards Committed, Words and Ended; the handler commits under Mu.
 type PinnedRequest struct {
 	Mu        sync.Mutex
 	Committed bool
-	Ended     EndReason
+	// Words is set for a stream that tells its client in its protocol's words,
+	// behind what it was sent, that it was ended (LongLived.Words).
+	Words bool
+	Ended EndReason
 	// Cancel cancels the request's root context.
 	Cancel context.CancelFunc
 	// RC sets deadlines on the client connection.

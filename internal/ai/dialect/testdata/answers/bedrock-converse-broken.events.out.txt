@@ -1,0 +1,14 @@
+frame 0 messageStart
+frame 1 contentBlockDelta, commits
+0.0 assistant text text at delta.text
+	text "The amber"
+	output "The amber", end false
+frame 2 modelStreamErrorException
+failure pre_content, status 500, code "modelStreamErrorException"
+-1.0  other text message at message
+	text "The system encountered an unexpected error during processing. Try your request again."
+-1.1  other text originalMessage at originalMessage
+	text "lamp out"
+content true, ended true, complete true, refused false
+stop error "modelStreamErrorException"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

@@ -1,0 +1,36 @@
+frame 0 , commits
+0.0 assistant reasoning text at candidates[0].content.parts[0].text
+	text "**Looking for the lamp**\n\n"
+	output "**Looking for the lamp**\n\n", end false
+frame 1 , commits
+0.1 assistant text text at candidates[0].content.parts[0].text
+	text "The amber"
+	output "The amber", end false
+frame 2 , commits
+0.1 assistant text text at candidates[0].content.parts[0].text
+	text " lamp"
+-1.0  other text uri at candidates[0].citationMetadata.citationSources[0].uri
+	text "https://example.com/lamps"
+	output " lamp", end false
+frame 3 , commits
+0.2 assistant tool call functionCall at candidates[0].content.parts[0].functionCall.args, id "fc-1", name "find_port"
+	text "find_port"
+	name "city"
+	text "amber"
+	name "n"
+	number "4111"
+0.3 assistant tool call functionCall at candidates[0].content.parts[1].functionCall.args, name "lamp_on"
+	text "lamp_on"
+	name "lamp"
+	text "amber"
+	output "find_port", end true
+	output "{\"city\": \"amber\",\"n\": 4111}", end true
+	output "lamp_on", end true
+	output "{\"lamp\": \"amber\"}", end true
+frame 4 , commits
+0.4 assistant text text at candidates[0].content.parts[0].text
+	text ""
+	output "", end false
+content true, ended false, complete true, refused false
+stop tool "STOP"
+usage final: {Input:29 CacheRead:16 CacheWrite:0 ExtendedCacheWrite:0 Output:39 Reasoning:18 WebSearches:0 WebFetches:0}

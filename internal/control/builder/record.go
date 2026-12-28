@@ -19,6 +19,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
+	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
@@ -194,7 +196,11 @@ func (b *Builder) refused(ctx context.Context, environment string, entries [][]b
 // error in it.
 func (b *Builder) render(ctx context.Context, env fleet.Environment, c Change) (*Rendered, error) {
 	if !c.Findings.HasErrors() {
-		r, err := b.Render(ctx, env, c.Files, true)
+		src := loader.Source{FS: c.Files, Path: "."}
+		if c.Source.Kind == fleet.SourceCRD {
+			src.Pinned = pinned.None("cannot be read: a Bundle of Kubernetes custom resources has no files of its own")
+		}
+		r, err := b.renderSource(ctx, env, src, true)
 		if err != nil {
 			return nil, err
 		}
@@ -213,12 +219,12 @@ func (b *Builder) render(ctx context.Context, env fleet.Environment, c Change) (
 }
 
 // tooLarge adds the finding of a Revision whose record passes the bound of
-// an entry. Only the references of its artifacts grow without a bound of
-// their own.
+// an entry. Only the references of its artifacts and the digests of its
+// pinned files grow without a bound of their own.
 func (r *Rendered) tooLarge() {
 	r.Findings = append(r.Findings, diag.Diagnostic{
 		Code: codeLimit, Severity: diag.SeverityError,
-		Message: "the Revision's record, which names every Plugin and policy artifact, passes the 1 MiB one entry of the Control Store holds",
+		Message: "the Revision's record, which names every artifact and pinned file, passes the 1 MiB one entry of the Control Store holds",
 	})
 }
 
@@ -414,13 +420,19 @@ func (r *Rendered) sourceOf(c Change, before history) fleet.Source {
 }
 
 // revision returns what records a Revision for the first time: its content,
-// source files and diff from the Revision before it, and the record.
+// source files, pinned files and diff from the Revision before it, and the
+// record. A pinned file is an object of its own, which the Revisions that pin
+// it share, so the source files leave it out.
 func (b *Builder) revision(ctx context.Context, r *Rendered, source fleet.Source, from controlstore.Digest, now time.Time) (controlstore.Proposal, error) {
 	delta, err := b.compare(ctx, Recorded{r.Environment, from}, r.state, r.Environment)
 	if err != nil {
 		return controlstore.Proposal{}, err
 	}
-	files, err := r.read.Tree()
+	var paths []string
+	for _, f := range r.state.PinnedPaths() {
+		paths = append(paths, f.Path)
+	}
+	files, err := r.read.Tree(paths...)
 	if err != nil {
 		return controlstore.Proposal{}, fmt.Errorf("builder: the source files of Environment %s: %w", r.Environment, err)
 	}
@@ -446,9 +458,14 @@ func (b *Builder) revision(ctx context.Context, r *Rendered, source fleet.Source
 		{Kind: controlstore.KindSource, Format: sourcetree.Format, Data: encoded},
 		{Kind: controlstore.KindDiff, Format: diff.Format, Data: delta.AppendJSON(nil)},
 	}
-	return controlstore.Proposal{Content: objects, Ops: []controlstore.Op{controlstore.RecordRevision{Revision: controlstore.RevisionRecord{
+	record := controlstore.RevisionRecord{
 		Environment: r.Environment, Digest: r.Digest(), Source: objects[1].Digest(), Diff: objects[2].Digest(), Meta: meta, RecordedAt: now,
-	}}}}, nil
+	}
+	for _, f := range r.state.PinnedFiles {
+		objects = append(objects, controlstore.Object{Kind: controlstore.KindPinned, Format: pinned.Format, Data: f.Data})
+		record.Pinned = append(record.Pinned, f.Digest.Bytes())
+	}
+	return controlstore.Proposal{Content: objects, Ops: []controlstore.Op{controlstore.RecordRevision{Revision: record}}}, nil
 }
 
 // Bounds of the signatures a Revision's record names (target).

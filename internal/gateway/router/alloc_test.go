@@ -9,6 +9,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -23,6 +24,7 @@ func allocSpecs() []spec {
 		}},
 		spec{"rx", v1alpha1.RouteMatch{Hosts: []string{"rx.example"}, Path: regexPath("/v2/[a-z]+")}},
 		spec{"grpc", v1alpha1.RouteMatch{Hosts: []string{"grpc.example"}, GRPC: &v1alpha1.GRPCMatch{Service: "pkg.Svc", Method: "Get"}}},
+		spec{"graphql", v1alpha1.RouteMatch{Hosts: []string{"graph.example"}, GraphQL: byOperation("query", "Orders")}},
 	)
 }
 
@@ -34,16 +36,18 @@ func matchRequest(method, host, path string, h http.Header) *snapshot.MatchReque
 }
 
 // TestMatchAllocatesNothing checks that Match allocates nothing for every
-// path tier, header criteria, a grpc criterion, a capture, a CORS
-// preflight, a miss and a host outside the listener hostnames. Hosts are lower-case, as the
-// handler passes them; an upper-case host is lower-cased into a new
-// string.
+// path tier, header criteria, a grpc criterion, a graphql criterion before and
+// after the request was read for it, a capture, a CORS preflight, a miss and a
+// host outside the listener hostnames. Hosts are lower-case, as the handler
+// passes them; an upper-case host is lower-cased into a new string.
 func TestMatchAllocatesNothing(t *testing.T) {
 	if raceEnabled {
 		t.Skip("allocation counts are meaningless under -race")
 	}
 	open := newFixture(t, nil, allocSpecs()...).r
 	gated := newFixture(t, []string{"api.shop.example"}, workedExample()[:4]...).r
+	read := matchRequest("POST", "graph.example", "/graphql", nil)
+	reveal(&read.Operation, op(syntax.Query, "Orders"), both)
 	cases := []struct {
 		name string
 		r    *Router
@@ -57,6 +61,8 @@ func TestMatchAllocatesNothing(t *testing.T) {
 		{"headers", open, matchRequest("GET", "api.shop.example", "/v1/tier", http.Header{"X-Tier": {"gold"}})},
 		{"regex", open, matchRequest("GET", "rx.example", "/v2/abc", nil)},
 		{"grpc", open, matchRequest("POST", "grpc.example", "/pkg.Svc/Get", nil)},
+		{"graphql not read", open, matchRequest("POST", "graph.example", "/graphql", nil)},
+		{"graphql", open, read},
 		{"CORS preflight", open, matchRequest("OPTIONS", "api.shop.example", "/v1/orders/42/summary", http.Header{
 			"Origin": {"https://portal.acme.example"}, "Access-Control-Request-Method": {"GET"},
 		})},

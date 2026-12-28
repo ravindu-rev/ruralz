@@ -36,12 +36,13 @@ const onLogPhase = "onLog"
 // Attribute buffer sizes per span kind: the most attributes each kind
 // sets. Every attribute is collected in the buffer and handed to the
 // SDK in one call at End, so the SDK allocates the span's attribute
-// slice once; a full buffer is flushed early.
+// slice once; a full buffer is flushed early, as that of an attempt at an
+// AIProvider is, whose gen_ai attributes no other upstream span has.
 const (
-	serverAttrs   = 17
+	serverAttrs   = 20
 	matchAttrs    = 4
 	filterAttrs   = 10
-	upstreamAttrs = 7
+	upstreamAttrs = 10
 	rpcAttrs      = 9
 	requestAttrs  = 14
 )
@@ -67,7 +68,17 @@ type span struct {
 	kind   spanKind
 	method string // server: http.request.method, the first word of the name
 	route  string // server: ruralz.route, the second word of the name
+	rpc    string // rpc.response.status_code of a call, which decides on its error
 	attrs  []attribute.KeyValue
+
+	// content is the text the span is exported with, or nil, and proc what takes
+	// it then. ended is set by End, and awaits as long as the span waits for its
+	// text: one that has ended meanwhile was over at that time.
+	content *content
+	proc    *Processor
+	ended   bool
+	awaits  bool
+	over    time.Time
 }
 
 // Spans with their attribute buffer in the same allocation.
@@ -98,9 +109,9 @@ type (
 	}
 )
 
-// newSpan returns a span of kind k over sdk with an empty buffer: one
-// allocation.
-func newSpan(k spanKind, sdk trace.Span, id [8]byte) *span {
+// newSpan returns a span of kind k over sdk, which ends into p, with an empty
+// buffer: one allocation.
+func newSpan(k spanKind, sdk trace.Span, id [8]byte, p *Processor) *span {
 	var s *span
 	switch k {
 	case kindServer:
@@ -128,24 +139,38 @@ func newSpan(k spanKind, sdk trace.Span, id [8]byte) *span {
 		b.attrs = b.buf[:0]
 		s = &b.span
 	}
-	s.sdk, s.kind, s.id = sdk, k, id
+	s.sdk, s.kind, s.id, s.proc = sdk, k, id, p
 	return s
 }
 
 var _ emit.Span = (*span)(nil)
 
 // SetAttr sets one attribute; slog kinds map to OTLP types (durations as
-// seconds, such as ruralz.state.duration). On the server span,
-// ruralz.route also names the span "<method> <route>" at End.
+// seconds, such as ruralz.state.duration), and a []string to an array of
+// strings. On the server span,
+// ruralz.route also names the span "<method> <route>" at End, and
+// rpc.response.status_code decides there whether a call failed.
 func (s *span) SetAttr(key string, v slog.Value) {
 	kv, ok := attrOf(key, v)
 	if !ok {
 		return
 	}
-	if s.kind == kindServer && key == catalog.AttrRoute {
+	switch {
+	case s.kind == kindServer && key == catalog.AttrRoute:
 		s.route = kv.Value.AsString()
+	case key == catalog.AttrRPCStatus:
+		s.rpc = kv.Value.AsString()
 	}
 	s.put(kv)
+}
+
+// Event adds an event to the span, at most MaxSpanEvents of them.
+func (s *span) Event(name, code string) {
+	if code == "" {
+		s.sdk.AddEvent(name)
+		return
+	}
+	s.sdk.AddEvent(name, trace.WithAttributes(attribute.String(catalog.AttrCode, code)))
 }
 
 // SpanID returns the span's ID.
@@ -164,15 +189,25 @@ func (s *span) End(status int, code, errorType string) {
 	failed := errorType != ""
 	switch s.kind {
 	case kindServer:
-		// Status Error for 5xx only; semconv sets error.type to the
-		// status code when nothing more specific is known.
-		failed = status >= 500
-		if errorType == "" && failed {
+		// Status Error for 5xx only, and for a call whose status says as much,
+		// which it may give behind the response headers of a 200; semconv sets
+		// error.type to the status code when nothing more specific is known.
+		failed = status >= 500 || serverFailed(s.rpc)
+		switch {
+		case errorType != "" || !failed:
+		case s.rpc != "":
+			errorType = s.rpc
+		default:
 			errorType = strconv.Itoa(status)
 		}
 	case kindUpstream:
-		// Status Error for 4xx, 5xx or an error.
-		failed = failed || status >= 400
+		// Status Error for 4xx, 5xx, a call that did not end with OK, or an
+		// error.
+		refused := s.rpc != "" && s.rpc != rpcOK
+		if errorType == "" && refused {
+			errorType = s.rpc
+		}
+		failed = failed || refused || status >= 400
 	case kindMatch, kindFilter, kindRPC, kindRequest:
 	}
 	if errorType != "" {
@@ -185,7 +220,7 @@ func (s *span) End(status int, code, errorType string) {
 	if failed {
 		s.sdk.SetStatus(codes.Error, "")
 	}
-	s.sdk.End()
+	s.end()
 }
 
 // put buffers kv, replacing an earlier value of the same key. A string
@@ -290,6 +325,9 @@ var _ emit.Span = noopSpan{}
 // SetAttr does nothing.
 func (noopSpan) SetAttr(string, slog.Value) {}
 
+// Event does nothing.
+func (noopSpan) Event(string, string) {}
+
 // SpanID returns the zero ID.
 func (noopSpan) SpanID() [8]byte { return [8]byte{} }
 
@@ -306,6 +344,9 @@ var _ emit.Span = (*noopServer)(nil)
 
 // SetAttr does nothing.
 func (*noopServer) SetAttr(string, slog.Value) {}
+
+// Event does nothing.
+func (*noopServer) Event(string, string) {}
 
 // SpanID returns the Decision's server span ID.
 func (n *noopServer) SpanID() [8]byte { return n.ServerSpanID }
@@ -343,8 +384,21 @@ func attrOf(key string, v slog.Value) (attribute.KeyValue, bool) {
 	case slog.KindGroup:
 		return attribute.KeyValue{}, false
 	default: // slog.KindAny, slog.KindLogValuer after Resolve
+		if list, ok := v.Any().([]string); ok {
+			return attribute.StringSlice(key, fitList(list)), true
+		}
 		return attribute.String(key, v.String()), true
 	}
+}
+
+// fitList returns the first MaxAttributeListLen strings of list, each made
+// what an attribute may hold.
+func fitList(list []string) []string {
+	out := make([]string, 0, min(len(list), MaxAttributeListLen))
+	for _, v := range list[:cap(out)] {
+		out = append(out, fitValue(v))
+	}
+	return out
 }
 
 // fitValue returns v as at most MaxAttributeValueLen bytes of UTF-8, with
@@ -393,6 +447,8 @@ func protocolVersion(p string) string {
 		return "1.0"
 	case "http2", "HTTP/2.0", "HTTP/2", "2":
 		return "2"
+	case "http3", "HTTP/3.0", "HTTP/3", "3":
+		return "3"
 	default:
 		return p
 	}

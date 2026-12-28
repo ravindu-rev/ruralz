@@ -20,6 +20,12 @@
 // holds the EndpointSlice watches that kubernetes discovery shares, one per
 // Service.
 //
+// An Upstream may have several runtimes, each with a name of its own
+// (Config.Runtime), as an ai Upstream has one for each candidate of its
+// AIModels. They share the Upstream's name in spans, Phases, CEL, errors and
+// metrics, whose gauges hold the sum over them (shared): those a Hot Reload
+// leaves out stop counting at the snapshot swap.
+//
 // Compile builds a snapshot's Set off the request path: each Upstream's
 // settings from Upstream.spec with the schema defaults, a new source when
 // the Revision changed it (resolved now, switched in at activation), the
@@ -44,39 +50,55 @@
 //
 // # Connection pools
 //
-// Pools are keyed by protocol, TLS setting (SNI and secret references,
-// never values), connection bounds (connectTimeout, tls.handshakeTimeout,
-// healthCheck.pingTimeout) and Endpoint, and carried across Hot Reloads
-// that keep the key. A pool is an http.Transport whose dialer reaches only
+// Pools are keyed by protocol, httpVersion, TLS setting (SNI and secret
+// references, never values), connection bounds (connectTimeout,
+// tls.handshakeTimeout, healthCheck.pingTimeout) and Endpoint, and carried
+// across Hot Reloads that keep the key. The dialer of a pool reaches only
 // its Endpoint: the cached addresses in answer order within one
-// connectTimeout (1 s by default), each through the egress guard; TLS
+// connectTimeout (1 s by default), each through the egress guard, and TLS
 // within tls.handshakeTimeout (2 s by default) with the rotating client
-// configuration, h2 or http/1.1 by ALPN; cleartext is HTTP/1.1. HTTP/2
-// connections ping after 1 s of silence (health.PingAfter, fixed) and
-// close after healthCheck.pingTimeout (5 s by default) unanswered; a
-// server's stream limit opens another connection. The transport never asks for or decodes compression,
-// and caps a response header block at the client header ceiling, 256 KiB
-// (MaxResponseHeaderBytes). The body of a request goes to an HTTP/2 server in
-// frames of at most 32 KiB, as long as the buffer that net/http holds for it
-// (shortFrames). A response comes about 256 KiB ahead of who reads it
-// (maxAhead): over HTTP/2 net/http holds that much of each response, and over
-// HTTP/1.1 the kernel of each connection. Of what an Upstream does not take
-// the kernel holds 128 KiB unsent (sockbuf.Unsent), whatever the protocol.
-// Connections count in ruralz_upstream_pool_connections, active while an
-// attempt uses them. Idle connections close after 90 s (IdleConnTimeout).
+// configuration.
+//
+// httpVersion decides what a pool speaks
+// (docs/architecture/07-multi-protocol.md "Upstream HTTP versions"). With
+// auto it is an http.Transport, for HTTP/1.1 in cleartext and for h2 or
+// http/1.1 by ALPN over TLS; with h2c an http.Transport for HTTP/2 alone,
+// with prior knowledge and without TLS; with http3 an h3.Pool on quic-go.
+// Nothing probes and nothing falls back: an Endpoint that speaks another
+// version fails the attempt. A QUIC handshake is dial and TLS handshake in
+// one, so connectTimeout bounds it until a server answers and
+// tls.handshakeTimeout from there on.
+//
+// HTTP/2 and HTTP/3 connections ping after 1 s of silence (health.PingAfter,
+// fixed) and close after healthCheck.pingTimeout (5 s by default)
+// unanswered; a server's stream limit opens another connection. No pool asks
+// for or decodes compression, and each caps a response header block at the
+// client header ceiling, 256 KiB (MaxResponseHeaderBytes). The body of a
+// request goes to an HTTP/2 server in frames of at most 32 KiB, as long as the
+// buffer that net/http holds for it (shortFrames). A response comes about 256 KiB
+// ahead of who reads it (maxAhead): net/http holds that much of each one over
+// HTTP/2 and quic-go over HTTP/3, and over HTTP/1.1 the kernel of each connection
+// that no other session shares. Of what an Upstream does not take the kernel holds
+// 128 KiB unsent on each TCP connection (sockbuf.Unsent). Connections count in
+// ruralz_upstream_pool_connections, active while an attempt uses them. Idle
+// connections close after 90 s (IdleConnTimeout).
 //
 // # The attempt loop
 //
 // Upstream.Leg runs one leg on the caller's goroutine: a Route deadline
 // already past is RZ-RT-007; an empty set RZ-UP-008 and an open breaker
-// RZ-UP-005 refuse the leg. Each attempt takes a bulkhead slot (a full
+// RZ-UP-005 refuse the leg. A leg that speaks another protocol than the client
+// (snapshot.Outbound.Transcoded) asks once, before its first attempt, for the
+// request that its attempts send in place of the client's, whose refusal ends the
+// leg with the code and the detail it has. Each attempt takes a bulkhead slot (a full
 // queue is RZ-UP-006; a waiter is bounded by its attempt context), picks an
 // Endpoint (ring-hash by the leg's hashKey; tried, suspect, stalled and
 // capped Endpoints avoided while another remains; ejected and unhealthy
 // ones only in panic mode), runs onUpstreamRequest, then the
 // transport-time signing hook (snapshot.LegRun.Sign: foundation pack
 // section 8.12 rule 6), the last step before the round trip, so a
-// request-signing Policy signs the request exactly as it is sent and a
+// request-signing Policy signs the request exactly as it is sent, which for a
+// call is what its transport makes of it (transport.AsSent), and a
 // signing failure ends the leg without retry, and sends the client
 // request through the copy-free forwarding writer: the client's fields
 // share their values with the outgoing request's pooled header, capped so
@@ -122,7 +144,10 @@
 // start. The final response runs onUpstreamResponseBody, its body capped by
 // the Target's MaxBodyBytes (a composition step's maxBodyBytes,
 // filter.Leg.MaxBodyBytes), and keeps its bulkhead slot until its body is
-// closed or read to the end; the body's Trailer method gives the
+// closed or read to the end. On a plain upstreams leg snapshot.Outbound.Admit
+// is asked before that Phase, so an event stream that the Node has no room
+// for is not read whole first; one it does not admit goes back unread, for
+// the caller to answer in its place. The body's Trailer method gives the
 // response's trailer section once it was read, fields the Upstream did not
 // declare included, without the fields the response's Connection field
 // names, which are hop-by-hop in either section (RFC 9110 section 7.6.1).
@@ -149,6 +174,38 @@
 // response and onUpstreamResponseBody, get it through
 // emit.Tracer.ContextWithSpan, and the span stays open until such a Phase
 // ends.
+//
+// # Shared connections
+//
+// The attempts of a leg to a websocket Upstream in multiplex mode
+// (docs/architecture/07-multi-protocol.md "Multiplexing") pick their Endpoint
+// first, by the request of the session, and then ask snapshot.Outbound.Shares for
+// a place on the connection there. Where there is one, the attempt sends nothing:
+// it takes no slot, asks no breaker and no retry budget, runs no Policy and counts
+// nowhere but in the Endpoint's load, for as long as the session has its place.
+// Where there is none, one leg gets the dial (snapshot.SharedDial) and the others
+// wait for it, each within its own attempt deadline. The dial is an attempt as any
+// other, with the breaker, the budget, the bulkhead, the Policies of the Upstream,
+// the span and the metrics of one, but on a request of the Node's own, so nothing
+// of the client that came first is on a connection that others share. Whatever it
+// comes to counts once for the Upstream, and is the end of the attempt of everybody
+// who waited: each of them then decides on a retry by its own request, attempts and
+// deadline (dialFailure). A dial that its leg gives up for a reason of its own, its
+// client, deadline, budget or a fault, goes to one of the others instead. An answer
+// other than 101 refuses the connection, and no client sees it. An open connection
+// keeps the slot of its attempt until it closes, and nothing else of the request
+// (switchedBody.detach).
+//
+// # Callers
+//
+// The attempts of an ai Upstream do not forward the client's request: a
+// Caller (Target.Caller) makes the request that the Policies see and, from
+// what they leave, the one that goes out, with a credential no Policy gets
+// to see. It reads the start of the response, or all of it, before the
+// Policies and the retry decision, still within the attempt's deadline: a
+// provider that answers 200 and then stalls or reports an error has failed
+// the attempt. The rest of the loop is the same, and the hooks, the attempt
+// numbers and the deadline may span the legs of several candidates.
 //
 // Times come from the injected clock.Clock and randomness from the
 // injected source, so tests run on clocktest.Fake. The package logs

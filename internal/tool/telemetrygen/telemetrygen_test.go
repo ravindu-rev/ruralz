@@ -283,15 +283,9 @@ func documentedRules(t *testing.T) []documentedRule {
 
 // TestRulesMatchDocument: every rule of OBS "Alert rules" is generated in its
 // group with the document's expression, for duration and severity, in the
-// document's order, but for the AI gateway's, which is M3; and no other
-// threshold rule is.
+// document's order, and no other threshold rule is.
 func TestRulesMatchDocument(t *testing.T) {
-	var want []documentedRule
-	for _, r := range documentedRules(t) {
-		if r.name != "RuralzAIProviderCredential" {
-			want = append(want, r)
-		}
-	}
+	want := documentedRules(t)
 	var got []documentedRule
 	for _, g := range ruleGroups() {
 		if strings.HasSuffix(g.name, "-slo-burn-rate") {
@@ -301,8 +295,8 @@ func TestRulesMatchDocument(t *testing.T) {
 			got = append(got, documentedRule{group: g.name, name: r.name, expr: r.expr, forDur: r.forDur, severity: r.severity})
 		}
 	}
-	if len(want) != 16 {
-		t.Errorf("the document lists %d rules, want 16", len(want))
+	if len(want) != 18 {
+		t.Errorf("the document lists %d rules, want 18", len(want))
 	}
 	for i := range max(len(got), len(want)) {
 		var g, w documentedRule
@@ -362,6 +356,7 @@ func TestBurnRateRules(t *testing.T) {
 		"SLO-GW-5": {"0.14", "0.06"},
 		"SLO-GW-6": {"0.14", "0.06"},
 		"SLO-GW-7": {"0.014", "0.006"},
+		"SLO-AI-1": {"0.14", "0.06"},
 		"SLO-CP-1": {"0.7", "0.3"},
 		"SLO-CP-2": {"0.014", "0.006"},
 	}
@@ -415,13 +410,13 @@ func TestCheckRulesProblems(t *testing.T) {
 }
 
 // TestDashboardPack: the dashboards of OBS "Grafana dashboard pack" in
-// order, the AI gateway's (M3) aside, each a valid Grafana model with unique
-// panel IDs inside the 24-column grid.
+// order, each a valid Grafana model with unique panel IDs inside the
+// 24-column grid.
 func TestDashboardPack(t *testing.T) {
 	want := []string{
 		"Ruralz Gateway overview", "Route detail", "Policies and Filter Chain", "Upstreams and resilience",
 		"State Store, Rate Limits and Quotas", "Node runtime and configuration", "Telemetry health", "SLO burn rates",
-		"Plugins", "Ruralz Control and Rollouts",
+		"Plugins", "Ruralz Control and Rollouts", "AI gateway",
 	}
 	if got := dashboardTitles(); !slices.Equal(got, want) {
 		t.Fatalf("dashboard titles = %q, want %q", got, want)
@@ -631,6 +626,82 @@ func TestControlPanels(t *testing.T) {
 	}
 }
 
+// TestAIPanels: the AI gateway dashboard charts every AI family, keeps costs
+// apart by currency, never adds the reasoning tokens to the output tokens they
+// are a part of, and narrows each query by every variable whose label its
+// family has.
+func TestAIPanels(t *testing.T) {
+	d := aiDashboard()
+	n := 0
+	for _, f := range catalog.Families() {
+		if !strings.HasPrefix(f.Name, "ruralz_ai_") {
+			continue
+		}
+		n++
+		if len(panelsReading(d, f.Name)) == 0 {
+			t.Errorf("no panel charts %s", f.Name)
+		}
+	}
+	if n != 17 {
+		t.Errorf("the catalog has %d AI families, want 17", n)
+	}
+	vars := map[string]string{"route": "route", "aimodel": "aimodel", "provider": "provider", "from": "provider"}
+	for _, p := range d.panels {
+		for _, tg := range p.targets {
+			if strings.Contains(tg.expr, catalog.AICostTotal) && !strings.Contains(tg.expr, ", currency) (") {
+				t.Errorf("panel %q adds costs up over currencies: %s", p.title, tg.expr)
+			}
+			if strings.Contains(tg.expr, catalog.AITokensTotal) && !strings.Contains(tg.expr, "by (type)") &&
+				!strings.Contains(tg.expr, "type!=\"reasoning\"") && !strings.Contains(tg.expr, `type=~"input|`) {
+				t.Errorf("panel %q counts reasoning tokens twice: %s", p.title, tg.expr)
+			}
+			s := &exprScanner{src: tg.expr}
+			s.scan()
+			for _, sel := range s.selectors {
+				f, _, ok := resolveFamily(sel.name)
+				if !ok || !strings.HasPrefix(f.Name, "ruralz_ai_") {
+					continue
+				}
+				// The failures of an AIProvider have no AIModel, so the attempts
+				// they are divided by are those of every AIModel.
+				all := p.title == "Share of attempts that failed"
+				for _, l := range f.Labels {
+					v, ok := vars[l.Name]
+					if !ok || all && v == "aimodel" {
+						continue
+					}
+					if !slices.ContainsFunc(sel.matchers, func(m matcher) bool {
+						return m.label == l.Name && (m.value == "$"+v || l.Name == "aimodel" && m.value == "")
+					}) {
+						t.Errorf("panel %q does not narrow %s by $%s: %s", p.title, f.Name, v, tg.expr)
+					}
+				}
+			}
+		}
+	}
+	const w = "[$__rate_interval]"
+	lost := `sum by (provider) (rate(ruralz_ai_usage_missing_total{provider=~"$provider",reason=~"none_reported|interrupted|oversized"}` + w + `))`
+	want := map[string]string{
+		"Model calls with reported usage": "1 - " + lost + ` / (sum by (provider) (rate(ruralz_ai_settlements_total{provider=~"$provider"}` + w + `)) + ` + lost + `)`,
+		"Semantic Cache hit ratio": `sum by (route) (rate(ruralz_ai_semantic_cache_requests_total{route=~"$route",result="hit"}` + w +
+			`)) / sum by (route) (rate(ruralz_ai_semantic_cache_requests_total{route=~"$route",result!="bypass"}` + w + `))`,
+		"Share of requests a Token Budget refused": `sum by (policy) (rate(ruralz_ai_budget_decisions_total{result=~"denied|no_quota|fail_closed"}` + w +
+			`)) / sum by (policy) (rate(ruralz_ai_budget_decisions_total` + w + `))`,
+		"Semantic Cache degraded reasons": `max by (instance, reason) (ruralz_node_degraded_info{reason=~"semantic_cache_unsupported|state_store_eviction_policy"}) > 0`,
+	}
+	for _, p := range d.panels {
+		if expr, ok := want[p.title]; ok {
+			if len(p.targets) != 1 || p.targets[0].expr != expr {
+				t.Errorf("panel %q = %+v, want %q", p.title, p.targets, expr)
+			}
+			delete(want, p.title)
+		}
+	}
+	for title := range want {
+		t.Errorf("no panel %q", title)
+	}
+}
+
 // TestPromtoolSaturatedTicketCase: the promtool fixture has a group that
 // raises cache_revalidation_saturated alone and expects the
 // RuralzNodeDegraded ticket after its 5 minutes, nothing before, and no
@@ -711,8 +782,9 @@ func readFixture(t *testing.T, path string) string {
 
 // TestPromtoolFixtureCoverage: the promtool test files pre-create every
 // series the rules alert on at 0 (every degraded reason, hop, dropped-write
-// kind and foldable family of a Node, and every enumeration label set of a
-// leader), and every generated alert has a firing case in its file's tests.
+// kind and foldable family of a Node, every enumeration label set of what its
+// AI Routes call and store, and every one of a leader), and every generated
+// alert has a firing case in its file's tests.
 func TestPromtoolFixtureCoverage(t *testing.T) {
 	src := readFixture(t, gatewayRulesFile)
 	var want []string
@@ -730,6 +802,16 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 			want = append(want, `ruralz_telemetry_folded_label_sets{instance="n1",instrument="`+f.Name+`"}'`+"\n        values: '0x40'")
 		}
 	}
+	for _, c := range catalog.AIErrorClasses() {
+		want = append(want, `ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="`+c+`"}'`+"\n        values: '0x40'")
+	}
+	for _, r := range catalog.AISemanticCacheSkipReasons() {
+		want = append(want, `ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="`+r+`"}'`+"\n        values: '0x40'")
+	}
+	for _, r := range catalog.AIUsageMissingReasons() {
+		want = append(want, `ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="`+r+`"}'`+"\n        values: '0x40'")
+	}
+	want = append(want, `ruralz_ai_settlements_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5"}'`+"\n        values: '0x40'")
 	for _, w := range want {
 		if !strings.Contains(src, w) {
 			t.Errorf("testdata/ruralz.rules.test.yaml does not pre-create %s", strings.SplitN(w, "'", 2)[0])

@@ -1,0 +1,12 @@
+[
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "graph-limits",
+    "type": "validation.graphql",
+    "filterClass": "validation",
+    "slot": "graphql",
+    "from": "Route",
+    "reason": "slot graphql"
+  }
+]

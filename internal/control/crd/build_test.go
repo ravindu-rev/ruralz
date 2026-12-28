@@ -23,9 +23,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // buildRig is the Builder of a replica over an in-memory Control Store.
@@ -58,7 +61,7 @@ func (r *buildRig) Fetch(context.Context, string) ([]byte, error) {
 
 var _ hub.PluginArtifacts = (*buildRig)(nil)
 
-func newBuildRig(t *testing.T) *buildRig {
+func newBuildRig(t *testing.T, edit ...func(*builder.Options)) *buildRig {
 	t.Helper()
 	clk := clocktest.New(testTime())
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -66,14 +69,19 @@ func newBuildRig(t *testing.T) *buildRig {
 		t.Fatal(err)
 	}
 	r := &buildRig{store: controlstoretest.New(clk), key: key}
-	b, err := builder.New(builder.Options{Store: r.store, Clock: clk, Workers: 1, PluginArtifacts: r, Signer: func() (signed.Signer, error) {
+	o := builder.Options{Store: r.store, Clock: clk, Workers: 1, PluginArtifacts: r, Signer: func() (signed.Signer, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.key == nil {
 			return nil, errcode.Errorf(builder.CodeKey, "no online key")
 		}
 		return signed.KeySigner{Key: r.key}, nil
-	}})
+	}}
+	for _, e := range edit {
+		e(&o)
+	}
+	r.store = o.Store.(*controlstoretest.Store)
+	b, err := builder.New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +203,78 @@ func TestRevisionsBuild(t *testing.T) {
 	if err := r.Build(t.Context(), c); err != nil || r.store.Proposals != proposals {
 		t.Errorf("the same change again: %v, %d proposals", err, r.store.Proposals-proposals)
 	}
+}
+
+// TestRevisionsOfADeprecatedVersion builds the objects of a namespace once a
+// release deprecates the version that the API server stores, through a
+// lifecycle table that no release has. The API server warns the authors, and
+// no build warns of the version an object is stored in: neither while the
+// Control Store's version does not serve the successor, nor once it does,
+// when the files are in the successor. The Revision stays the same.
+func TestRevisionsOfADeprecatedVersion(t *testing.T) {
+	r := newBuildRig(t, func(o *builder.Options) {
+		o.Store = controlstoretest.NewAt(o.Clock, controlstore.Version{Major: 0, Minor: 3})
+		o.Releases = []builder.Release{
+			{Version: controlstore.Version{Major: 0, Minor: 3}, Levels: map[string]int{v1alpha1.APIVersion: 2}},
+			{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}},
+		}
+		o.Converters = versions.Deprecating()
+	})
+	r.define(t, "dev", "orders.dev:80")
+	build := func(version string) (Files, fleet.Build) {
+		t.Helper()
+		conv, err := r.Converters()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := shop("dev")
+		c.Source.Ref += version
+		if c.Files, err = assemble(t.Context(), orders(), conv); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Build(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		_, b := r.newest(t, "dev")
+		if !b.Succeeded() || len(b.Diagnostics) > 0 {
+			t.Errorf("succeeded %t with %s, want a Revision without a finding", b.Succeeded(), b.Diagnostics)
+		}
+		for name, text := range c.Files {
+			if strings.Count(string(text), version) != 1 {
+				t.Errorf("%s = %s\nwant it in %s", name, text, version)
+			}
+		}
+		return c.Files, b
+	}
+	before, first := build(v1alpha1.APIVersion)
+	if err := r.store.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	after, second := build(v1beta1.APIVersion)
+	for name, text := range before {
+		if want := versions.In(v1beta1.APIVersion, string(text)); string(after[name]) != want || want == string(text) {
+			t.Errorf("%s = %s\nwant %s", name, after[name], want)
+		}
+	}
+	if first.ID == second.ID || first.Digest != second.Digest {
+		t.Errorf("builds %s of %s and %s of %s, want another one of the same Revision", first.ID, first.Digest, second.ID, second.Digest)
+	}
+}
+
+// orders are the objects of shop as a source reads them.
+func orders() []*entry {
+	var out []*entry
+	for _, o := range []struct {
+		kind       v1alpha1.Kind
+		name, spec string
+	}{
+		{v1alpha1.KindGateway, "edge", `{"listeners":[{"name":"http","protocol":"http","port":8080}]}`},
+		{v1alpha1.KindRoute, "orders", `{"match":{"path":{"prefix":"/orders"}},"upstreams":[{"name":"orders"}]}`},
+		{v1alpha1.KindUpstream, "orders", `{"protocol":"http","endpoints":[{"address":"${ORDERS_ADDR}"}]}`},
+	} {
+		out = append(out, newEntry(o.kind, kube.Object{Name: o.name, Spec: []byte(o.spec)}))
+	}
+	return out
 }
 
 func TestRevisionsWithoutAnArtifact(t *testing.T) {

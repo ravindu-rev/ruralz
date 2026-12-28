@@ -54,7 +54,7 @@ func TestRepositoryRefusesWhatIsNoRegistry(t *testing.T) {
 
 func TestSplitAcceptsOnlyWhatRepositoryWrites(t *testing.T) {
 	for _, name := range []string{
-		"", "geo", "/geo", "ghcr.io/", "ghcr.io//geo", "GHCR.io/geo", "host_/geo", "host_05/geo", "host_5000_1/geo", "_5000/geo",
+		"", Pinned, "geo", "/geo", "ghcr.io/", "ghcr.io//geo", "GHCR.io/geo", "host_/geo", "host_05/geo", "host_5000_1/geo", "_5000/geo",
 		"ipv6__1/geo", "ipv6__0000-0000-0000-0000-0000-0000-0000-001/geo", "ipv6__0000-0000-0000-0000-0000-0000-0000-000G/geo",
 		"ipv6__0000-0000-0000-0000-0000-0000-0000-000A/geo",
 		"ipv6__0000-0000-0000-0000-0000-0000-0000-0001_0/geo",

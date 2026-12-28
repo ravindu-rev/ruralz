@@ -81,7 +81,7 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	}
 	rcv := x.Received()
 	st.whole = rcv.Whole
-	if rcv.ContentLength != 0 || st.req.NoStore {
+	if rcv.ContentLength != 0 || rcv.Uncached || st.req.NoStore {
 		return f.bypass(x, st)
 	}
 	value, ok := f.partition(ctx, x)
@@ -90,7 +90,7 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	}
 	st.credentialed, st.authorized = f.credentialsOf(x, h)
 	now := f.clk.Now()
-	st.key = statestore.CacheKey{URI: f.uri(x), Partition: PartitionDigest(st.route, value)}
+	st.key = statestore.CacheKey{URI: f.uri(x), Partition: PartitionDigest(st.route, value, rcv.Internal)}
 	st.names = f.f.names.get(st.key.URI)
 	st.variant = Variant(h, st.names)
 	lk, serr := f.lookup(ctx, x, st, now)

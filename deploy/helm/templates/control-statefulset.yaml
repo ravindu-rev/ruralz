@@ -178,6 +178,10 @@ spec:
               containerPort: 8091
             - name: peer
               containerPort: 8092
+            {{- if include "ruralz.conversionWebhook" . }}
+            - name: webhook
+              containerPort: 8093
+            {{- end }}
             - name: admin
               containerPort: 9902
           {{- include "ruralz.probes" $admin | trim | nindent 10 }}

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
@@ -184,10 +185,12 @@ type suite struct {
 	main, retry *mockup.Server
 }
 
-// place is one M1 CEL place, with the failureMode or optional variant
-// its runtime-error rule depends on.
+// place is one CEL place, with the failureMode or optional variant its
+// runtime-error rule depends on.
 type place struct {
-	name   string
+	name string
+	// needs are the items a ruralzd has to serve for the place.
+	needs  []milestone.Item
 	path   string
 	method string
 	body   string
@@ -374,7 +377,7 @@ func (s *suite) check(t *testing.T, p *place, k kind) {
 	}
 }
 
-// TestPlaces drives every M1 CEL place through each runtime-error kind:
+// TestPlaces drives every served CEL place through each runtime-error kind:
 // first a control whose expression evaluates, then an evaluation error
 // and the cost limit, reached in one call and inside the comprehension,
 // each with the place's runtime-error behavior and signal and with the
@@ -385,6 +388,7 @@ func TestPlaces(t *testing.T) {
 	s := startSuite(t)
 	for _, p := range places() {
 		t.Run(p.name, func(t *testing.T) {
+			bins.NeedServed(t, p.needs...)
 			if p.control != nil {
 				p.control(t, s, &p)
 			} else {
@@ -426,7 +430,12 @@ func startSuite(t *testing.T) *suite {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: []byte(bundle(main.Addr(), retry.Addr()))})
+	var provider string
+	var secrets map[string][]byte
+	if bins.Serves(aiRoutes()) {
+		provider, secrets = startProvider(t, top)
+	}
+	n, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: []byte(bundle(main.Addr(), retry.Addr(), provider)), Secrets: secrets})
 	if err != nil {
 		t.Fatal(err)
 	}

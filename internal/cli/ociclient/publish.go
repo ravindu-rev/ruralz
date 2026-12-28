@@ -87,12 +87,14 @@ func (b Blob) descriptor() signing.Descriptor {
 }
 
 // Artifact is an OCI artifact a command publishes: an image manifest of
-// its type over a config and one layer.
+// its type over a config and its layers.
 type Artifact struct {
 	// Type is the artifact type.
 	Type string
-	// Config and Layer are the manifest's config and its one layer.
-	Config, Layer Blob
+	// Config is the manifest's config.
+	Config Blob
+	// Layers are its layers, at least one, in manifest order.
+	Layers []Blob
 	// Signed are the annotations its signature signs beside the manifest
 	// digest, such as an OCI Revision's (signing.RevisionAnnotations).
 	Signed map[string]string
@@ -128,7 +130,11 @@ type Publisher struct {
 // whose signature a Node polling it cannot find yet. The manifest carries
 // now as its creation time, which makes each push a new manifest.
 func (p Publisher) Publish(ctx context.Context, tag string, a Artifact, now time.Time) (Published, error) {
-	manifest, err := signing.ArtifactManifest(a.Type, a.Config.descriptor(), []signing.Descriptor{a.Layer.descriptor()},
+	layers := make([]signing.Descriptor, len(a.Layers))
+	for i, l := range a.Layers {
+		layers[i] = l.descriptor()
+	}
+	manifest, err := signing.ArtifactManifest(a.Type, a.Config.descriptor(), layers,
 		map[string]string{signing.AnnotationCreated: now.UTC().Format(time.RFC3339)})
 	if err != nil {
 		return Published{}, err
@@ -146,7 +152,7 @@ func (p Publisher) Publish(ctx context.Context, tag string, a Artifact, now time
 	if err != nil {
 		return Published{}, fmt.Errorf("%w: %w", ErrUnverified, err)
 	}
-	for _, b := range []Blob{a.Config, a.Layer} {
+	for _, b := range append([]Blob{a.Config}, a.Layers...) {
 		if _, err := p.Repository.PushBlob(ctx, b.MediaType, b.Content); err != nil {
 			return Published{}, err
 		}

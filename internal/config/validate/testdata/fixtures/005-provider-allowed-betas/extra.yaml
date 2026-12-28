@@ -1,0 +1,62 @@
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: bad-values}
+spec:
+  dialect: anthropic
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_BAD_VALUES}}}
+  allowedBetas:
+    - interleaved-thinking-2025-05-14
+    - ""
+    - "two,values"
+    - "a space"
+    - "a\ttab"
+    - "a\u007fdelete"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: bedrock}
+spec:
+  dialect: bedrock
+  baseUrl: https://bedrock-runtime.eu-central-1.amazonaws.com
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_BEDROCK}}}
+  allowedBetas: [context-1m-2025-08-07]
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: gemini}
+spec:
+  dialect: gemini
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_GEMINI}}}
+  allowedBetas: ["", a-value]
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: mistral}
+spec:
+  dialect: mistral
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_MISTRAL}}}
+  allowedBetas: [a-value]
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: ollama}
+spec:
+  dialect: ollama
+  baseUrl: https://ollama.example
+  allowedBetas: [a-value]
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: no-values}
+spec:
+  dialect: gemini
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_NO_VALUES}}}
+  allowedBetas: []
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: openai}
+spec:
+  dialect: openai
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}}
+  allowedBetas: [responses_multi_agent=v1, realtime=v1]

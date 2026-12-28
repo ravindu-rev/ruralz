@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -142,8 +143,10 @@ type message struct {
 	filtertest.Message
 	// bodyErr fails Body, setBodyErr SetReservedBody and decodedErr Decoded.
 	bodyErr, setBodyErr, decodedErr error
-	// bodyReads, setBodies, setQueries and setPaths count the calls.
-	bodyReads, setBodies, setQueries, setPaths int
+	// bodyReads, setBodies, editQueries and setPaths count the calls.
+	bodyReads, setBodies, editQueries, setPaths int
+	// written is what the edits of the query wrote.
+	written httpfield.Query
 }
 
 // Body counts the read and fails with bodyErr when set.
@@ -172,10 +175,11 @@ func (m *message) Decoded(ctx context.Context) (expr.Value, error) {
 	return m.Message.Decoded(ctx)
 }
 
-// SetRawQuery counts the write.
-func (m *message) SetRawQuery(q string) {
-	m.setQueries++
-	m.Message.SetRawQuery(q)
+// EditQuery counts the call and keeps what the edits write by themselves.
+func (m *message) EditQuery(edits ...httpfield.QueryEdit) {
+	m.editQueries++
+	m.written.Edit(edits...)
+	m.Message.EditQuery(edits...)
 }
 
 // SetPath counts the write.

@@ -44,8 +44,16 @@ type member struct {
 // stack; a longer run of Consumptive Policies allocates its slice.
 const batchContexts = 8
 
-// batch runs a run of consecutive Consumptive Policies of onRequestHeaders
-// (pack 8.7 rule 3):
+// batched reports whether p makes its State Store call as a member of a batch
+// in ph: a Consumptive Policy consumes in the first Phase it runs in, such as
+// quota in onRequestHeaders and ai.token-budget in onRequestBody, and any
+// later Phase calls its Handle.
+func batched(p *snapshot.Policy, ph phase.Phase) bool {
+	return p.Consumptive != nil && p.FirstPhase == ph
+}
+
+// batch runs a run of consecutive Consumptive Policies of ph, the first Phase
+// of each (pack 8.7 rule 3):
 //
 //  1. In chain order, each admitted member's Prepare runs every Node-local
 //     step on its own PolicyState. A member that decides locally is
@@ -59,13 +67,14 @@ const batchContexts = 8
 //  3. Complete settles each member in chain order; the first deny or
 //     closed failure (every call of a failed round trip carries the same
 //     failure, and each member applies its own failureMode) ends the
-//     request, and every later member that took local tokens gets Undo.
+//     request, and every later member gets Undo, which returns the local
+//     tokens it took and releases what a script whose reply was lost may
+//     have reserved for it. Its call keeps the answer until the batch ends.
 //
 // Prepare, Complete and Undo get the member's ruralz.filter.<name> span
 // context, as Handle does. The contexts live in a local array, never in
 // the pooled Run (a context is never stored in a struct).
-func (r *Run) batch(ctx context.Context, list []*snapshot.Policy) *filter.Response {
-	const ph = phase.OnRequestHeaders
+func (r *Run) batch(ctx context.Context, ph phase.Phase, list []*snapshot.Policy) *filter.Response {
 	if cap(r.calls) < len(list) {
 		r.calls = make([]statestore.Call, len(list))
 	}
@@ -88,7 +97,7 @@ func (r *Run) batch(ctx context.Context, list []*snapshot.Policy) *filter.Respon
 		*call = statestore.Call{Batch: -1}
 		r.rs.Enter(p, ph, span)
 		t0 := r.e.clock.Now()
-		res, done := r.e.prepare(sctx, p, p.Consumptive, r.x, call)
+		res, done := r.e.prepare(sctx, p, ph, p.Consumptive, r.x, call)
 		d := r.e.clock.Since(t0)
 		m := member{p: p, c: p.Consumptive, span: span, whenErr: whenErr, d: d, state: pending}
 		if !done {
@@ -103,7 +112,7 @@ func (r *Run) batch(ctx context.Context, list []*snapshot.Policy) *filter.Respon
 		if v == respond {
 			// A local deny sends nothing: the members waiting for a
 			// round trip return what they took.
-			r.undo(ms, ctxs, false) //nolint:contextcheck // ctxs hold the members' span contexts, derived from ctx by startSpan.
+			r.undo(ph, ms, ctxs, false) //nolint:contextcheck // ctxs hold the members' span contexts, derived from ctx by startSpan.
 			return resp
 		}
 		m.state = admitted
@@ -151,11 +160,11 @@ func (r *Run) batch(ctx context.Context, list []*snapshot.Policy) *filter.Respon
 			r.stateAttrs(m.span, call, q, k, n)
 			r.rs.Enter(m.p, ph, m.span)
 			t1 := r.e.clock.Now()
-			res := r.e.complete(ctxs[i], m.p, m.c, r.x, call) //nolint:contextcheck // ctxs[i] is the member's span context, derived from ctx by startSpan.
+			res := r.e.complete(ctxs[i], m.p, ph, m.c, r.x, call) //nolint:contextcheck // ctxs[i] is the member's span context, derived from ctx by startSpan.
 			m.d += r.e.clock.Since(t1)
 			m.state = settled
 			if v, resp := r.settle(ctx, m.p, ph, res, m.span, m.d, false, m.whenErr); v == respond {
-				r.undo(ms[i+1:], ctxs[i+1:], true) //nolint:contextcheck // ctxs hold the members' span contexts, derived from ctx by startSpan.
+				r.undo(ph, ms[i+1:], ctxs[i+1:], true) //nolint:contextcheck // ctxs hold the members' span contexts, derived from ctx by startSpan.
 				return resp
 			}
 		}
@@ -173,26 +182,27 @@ func (r *Run) endBatch() {
 	r.members, r.ptrs, r.pend = r.members[:0], r.ptrs[:0], r.pend[:0]
 }
 
-// undo returns local tokens after a deny or closed failure: every pending
-// member of ms gets Undo, with its span context from ctxs (indexed like
-// ms), and its span ends as skipped; with all, members that were admitted
-// locally get Undo too (they follow the first deny in chain order).
-func (r *Run) undo(ms []member, ctxs []context.Context, all bool) {
+// undo gives back what the members of ms hold after a deny or closed failure
+// in ph: every pending member gets Undo, with its span context from ctxs
+// (indexed like ms), and its span ends as skipped; with all, members that
+// were admitted locally get Undo too (they follow the first deny in chain
+// order).
+func (r *Run) undo(ph phase.Phase, ms []member, ctxs []context.Context, all bool) {
 	for i := range ms {
 		m := &ms[i]
 		switch m.state {
 		case pending:
-			r.rs.Enter(m.p, phase.OnRequestHeaders, m.span)
-			r.e.undo(ctxs[i], m.p, m.c, r.x)
-			if pm := m.p.Metrics; pm != nil && pm.Duration[phase.OnRequestHeaders] != nil {
-				pm.Duration[phase.OnRequestHeaders].Record(r.stripe, nanos(m.d))
+			r.rs.Enter(m.p, ph, m.span)
+			r.e.undo(ctxs[i], m.p, ph, m.c, r.x)
+			if pm := m.p.Metrics; pm != nil && pm.Duration[ph] != nil {
+				pm.Duration[ph].Record(r.stripe, nanos(m.d))
 			}
 			endSpan(m.span, emit.OutcomeSkipped, whenMode(m.whenErr), 0, "", m.whenErr)
 			m.state = settled
 		case admitted:
 			if all {
-				r.rs.Enter(m.p, phase.OnRequestHeaders, nil)
-				r.e.undo(ctxs[i], m.p, m.c, r.x)
+				r.rs.Enter(m.p, ph, nil)
+				r.e.undo(ctxs[i], m.p, ph, m.c, r.x)
 				m.state = settled
 			}
 		case settled:

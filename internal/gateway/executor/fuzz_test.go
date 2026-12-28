@@ -26,6 +26,8 @@ import (
 //   - no panic escapes, and every Filter call follows Enter for its Policy;
 //   - a request Phase call never follows a short-circuit;
 //   - a Policy that failed open is never called again;
+//   - a Consumptive Policy is prepared at most once, in the first Phase it
+//     runs in, where Handle never runs;
 //   - Finish runs exactly for the Finishers that ran, in request order,
 //     after every onLog call;
 //   - RecordFailure and the failure metric agree, spec.when runtime errors
@@ -93,7 +95,7 @@ func fuzzOne(t *testing.T, data []byte) {
 			s.when = &constProgram{panic: true}
 		}
 		switch {
-		case subs&0x80 != 0 && class == phase.ClassAdmission && slices.Contains(phases, phase.OnRequestHeaders):
+		case subs&0x80 != 0 && class == phase.ClassAdmission && phases[0].CanShortCircuit():
 			c := h.consumer(name)
 			c.script = script
 			switch next() % 4 {
@@ -171,6 +173,15 @@ func fuzzOne(t *testing.T, data []byte) {
 		}
 		if last >= 0 && !strings.HasSuffix(evs[last], fr.ph.String()) && !strings.HasSuffix(evs[last], ".complete") && !strings.HasSuffix(evs[last], ".prepare") {
 			t.Fatalf("%s called after failing open in %s: %v", fr.policy, fr.ph, evs)
+		}
+	}
+	// Consumptive Policies are batched in their first Phase.
+	for _, p := range ps {
+		if p.Consumptive == nil {
+			continue
+		}
+		if n := len(h.ev.with(p.Name + ".prepare")); n > 1 || slices.Contains(evs, p.Name+"."+p.FirstPhase.String()) {
+			t.Fatalf("%s, first in %s: prepared %d times, events %v", p.Name, p.FirstPhase, n, evs)
 		}
 	}
 	// Finish: exactly the Finishers that ran, request order, after onLog.

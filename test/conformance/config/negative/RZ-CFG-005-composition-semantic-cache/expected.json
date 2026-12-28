@@ -1,0 +1,21 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 55,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "digest"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "semantic-cache"
+      }
+    ],
+    "message": "Policy \"semantic-cache\" (ai.semantic-cache) reads the one decoded request of its Route, and a composition sends one per ai step"
+  }
+]

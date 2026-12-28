@@ -128,7 +128,9 @@ type walker struct {
 	// from detect or headerValue: one already warned, or one an error
 	// left holding its authored ${ expression.
 	quiet map[*tree.Node]bool
-	// full is set once the diagnostic beyond Options.MaxDiagnostics was
+	// errs and warnings count the diagnostics recorded.
+	errs, warnings int
+	// full is set once the error beyond Options.MaxDiagnostics was
 	// recorded or the output limit was spent; the walk then stops.
 	full bool
 	// units counts the work units since the last Yield call, and bytes
@@ -164,6 +166,9 @@ type level struct {
 	// needs to know.
 	cred credState
 }
+
+// hintSecretRef is the hint of a warning about a credential in the Bundle.
+const hintSecretRef = "keep credentials out of the Bundle: reference a secret with secretRef"
 
 // credState says whether a path element shows a credential.
 type credState uint8
@@ -317,16 +322,40 @@ func (w *walker) holds(n *tree.Node) bool {
 	return false
 }
 
-// report records d unless the budget is spent; the diagnostic beyond
-// Options.MaxDiagnostics is the last one recorded and sets full. d names
-// the resource as resourceID shows it.
+// report records the error d unless the budget is spent; the error beyond
+// Options.MaxDiagnostics is the last one recorded and sets full.
 func (w *walker) report(d diag.Diagnostic) {
 	if w.full {
 		return
 	}
-	if d.Severity == 0 {
-		d.Severity = diag.SeverityError
+	d.Severity = diag.SeverityError
+	w.record(d)
+	w.errs++
+	w.full = w.errs > w.s.opts.MaxDiagnostics
+}
+
+// warns reports whether another warning is recorded: the one beyond
+// Options.MaxDiagnostics is the last. The walk goes on after it, since no
+// number of warnings fails a resource, so every rule that only warns asks
+// before it reads a text, and what is not recorded costs nothing.
+func (w *walker) warns() bool { return !w.full && w.warnings <= w.s.opts.MaxDiagnostics }
+
+// warning records an RZ-CFG-013 warning about the position at. Its path is
+// the current one with extra (schema names) appended, without a credential
+// (warnPath).
+func (w *walker) warning(at diag.Location, message, hint string, extra ...diag.PathElem) {
+	if !w.warns() {
+		return
 	}
+	w.record(diag.Diagnostic{
+		Code: CodeWarning, Severity: diag.SeverityWarning, Location: at, Path: w.warnPath(extra...),
+		Message: message, Hint: hint,
+	})
+	w.warnings++
+}
+
+// record keeps d, which names the resource as resourceID shows it.
+func (w *walker) record(d diag.Diagnostic) {
 	if d.Resource == nil && w.id != (tree.ID{}) {
 		if w.resource == nil {
 			w.resource = resourceID(w.id)
@@ -335,7 +364,6 @@ func (w *walker) report(d diag.Diagnostic) {
 		d.Resource = &r
 	}
 	w.diags = append(w.diags, d)
-	w.full = len(w.diags) > w.s.opts.MaxDiagnostics
 }
 
 // envelope reports RZ-CFG-011 for ${ in apiVersion or kind of a resource
@@ -483,15 +511,14 @@ func (w *walker) visitMap(n *tree.Node, static *schemaidx.Node, parent place, e 
 // whether the key shows a credential (credentialAt) for the warnings below
 // it.
 func (w *walker) keyWarning(m tree.Member) bool {
+	if !w.warns() {
+		return false
+	}
 	name := w.match(m.Key)
 	if name == "" {
 		return false
 	}
-	w.report(diag.Diagnostic{
-		Code: CodeWarning, Severity: diag.SeverityWarning, Location: w.loc(m.KeyPos), Path: w.warnPath(),
-		Message: "credential-shaped mapping key (" + name + ")",
-		Hint:    "keep credentials out of the Bundle: reference a secret with secretRef",
-	})
+	w.warning(w.loc(m.KeyPos), "credential-shaped mapping key ("+name+")", hintSecretRef)
 	return true
 }
 
@@ -610,19 +637,15 @@ func (w *walker) lenientUses(n *tree.Node, authored string) {
 // secretName reports the RZ-CFG-013 warning for a use of name when it
 // looks like a secret.
 func (w *walker) secretName(n *tree.Node, name string) {
-	if secretLike(name, w.read) {
-		w.report(diag.Diagnostic{
-			Code: CodeWarning, Severity: diag.SeverityWarning, Location: w.loc(n.Pos), Path: w.warnPath(),
-			Message: "variable " + strconv.Quote(clip(name)) + " looks like a secret",
-			Hint:    "use a secretRef with provider: env instead of substitution",
-		})
+	if w.warns() && secretLike(name, w.read) {
+		w.warning(w.loc(n.Pos), "variable "+strconv.Quote(clip(name))+" looks like a secret", "use a secretRef with provider: env instead of substitution")
 	}
 }
 
 // check reports the secret-like names and undefined variables of
 // authored, n's valid text, in order, and returns the size of the
 // substituted text and whether a variable is undefined. It stops once the
-// diagnostic budget is spent.
+// budget of errors is spent.
 func (w *walker) check(n *tree.Node, authored string) (size int64, undefined bool) {
 	scanEach(authored, false, w.read, func(sg segment) bool {
 		if w.full {
@@ -761,7 +784,7 @@ func (w *walker) undefined(n *tree.Node, name string) {
 // expressions outside an x-ruralz-secret subtree, naming the detector,
 // never the value: all of its text is authored text.
 func (w *walker) detect(n *tree.Node, pl place) {
-	if pl.inSecret || n.Kind != tree.KindString {
+	if pl.inSecret || n.Kind != tree.KindString || !w.warns() {
 		return
 	}
 	if name := w.match(n.Text); name != "" {
@@ -781,6 +804,9 @@ func (w *walker) detect(n *tree.Node, pl place) {
 // scalar calls it only outside forbidden positions, so never inside an
 // x-ruralz-secret subtree, and whatever type re-typing gave n.
 func (w *walker) detectRuns(n *tree.Node, authored string) {
+	if !w.warns() {
+		return
+	}
 	eachRun(authored, w.read, func(r run) bool {
 		if name := w.match(r.text); name != "" {
 			w.warn(n, nil, "credential-shaped value ("+name+")")
@@ -819,11 +845,7 @@ func (w *walker) warn(n *tree.Node, extra []diag.PathElem, msg string) {
 		return
 	}
 	w.silence(n)
-	w.report(diag.Diagnostic{
-		Code: CodeWarning, Severity: diag.SeverityWarning, Location: w.loc(n.Pos), Path: w.warnPath(extra...),
-		Message: msg,
-		Hint:    "keep credentials out of the Bundle: reference a secret with secretRef",
-	})
+	w.warning(w.loc(n.Pos), msg, hintSecretRef, extra...)
 }
 
 // headerSetEntry reports the schema of a headers Policy request or
@@ -874,7 +896,7 @@ func (w *walker) headerSlot(n *tree.Node, sel *schemaidx.Node) header {
 // never a variable's value. A value an error left unresolved, or one a
 // detector already warned about, takes no warning here (warn skips both).
 func (w *walker) headerValue(n *tree.Node, pl place, h header) {
-	if h.value == nil || pl.inSecret {
+	if h.value == nil || pl.inSecret || !w.warns() {
 		return
 	}
 	name, ok := w.get(n, "name")
