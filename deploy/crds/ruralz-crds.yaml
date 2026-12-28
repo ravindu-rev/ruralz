@@ -1260,7 +1260,7 @@ spec:
                       type: string
                   type: object
                 websocket:
-                  description: "WebSocket configures the sessions of a websocket Upstream. Planned (M3: WebSocket and SSE)."
+                  description: "WebSocket configures the sessions of a websocket Upstream."
                   properties:
                     claims:
                       description: "Claims are the auth claims copied into the envelope that opens a session; multiplex only."

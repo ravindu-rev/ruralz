@@ -16,8 +16,7 @@ const (
 	// UpstreamProtocolGraphQL is Planned (M3: gRPC and GraphQL).
 	// +ruralz:planned=M3:grpc-graphql
 	UpstreamProtocolGraphQL UpstreamProtocol = "graphql"
-	// UpstreamProtocolWebSocket is Planned (M3: WebSocket and SSE).
-	// +ruralz:planned=M3:websocket-sse
+	// UpstreamProtocolWebSocket serves WebSocket sessions.
 	UpstreamProtocolWebSocket UpstreamProtocol = "websocket"
 	// UpstreamProtocolKafka is Planned (M4).
 	// +ruralz:planned=M4
@@ -93,10 +92,9 @@ type UpstreamSpec struct {
 	// +ruralz:since=2
 	// +ruralz:planned=M3:grpc-graphql
 	GRPC *UpstreamGRPC `json:"grpc,omitempty"`
-	// WebSocket configures the sessions of a websocket Upstream. Planned (M3: WebSocket and SSE).
+	// WebSocket configures the sessions of a websocket Upstream.
 	// +ruralz:impact=traffic
 	// +ruralz:since=2
-	// +ruralz:planned=M3:websocket-sse
 	WebSocket *UpstreamWebSocket `json:"websocket,omitempty"`
 	// GraphQL says how a graphql Upstream serves subscriptions. Planned (M3: gRPC and GraphQL).
 	// +ruralz:impact=traffic
@@ -134,8 +132,7 @@ const (
 )
 
 // UpstreamWebSocket configures the sessions of a websocket Upstream. claims
-// without mode multiplex and a zero writeTimeout are RZ-CFG-005. Planned
-// (M3: WebSocket and SSE).
+// without mode multiplex and a zero writeTimeout are RZ-CFG-005.
 type UpstreamWebSocket struct {
 	// Mode is direct or multiplex.
 	// +ruralz:default=direct

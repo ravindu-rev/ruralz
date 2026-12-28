@@ -27,18 +27,17 @@ Pack name: **M3** AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3. M3 delivers differe
 
 | Area | Planned (M3) items |
 |---|---|
-| Protocols | gRPC ingress and gRPC proxying: `match.grpc` or `path` match to a `grpc` Upstream, gRPC-Web and Connect; HTTP/JSON transcoding; GraphQL query and mutation, GraphQL subscription, `match.graphql`, `validation.graphql`, other requests to a `graphql` Upstream, REST to one fixed operation, federation; `Upgrade: websocket`, direct and multiplexer; REST and plain HTTP over HTTP/3 (HTTP/3 downstream, client UDP 8443), losing QUIC connections on upgrade (OQ-system-overview-18); h2c and HTTP/3 toward `http` and `graphql` Upstreams; content pinned by digest; the Route fixed by header match for every protocol; GraphQL module, limits and transport in `ruralzd`, `ruralz-control` and `ruralz`; TypeScript PDK in `sdk/` |
+| Protocols | gRPC ingress and gRPC proxying: `match.grpc` or `path` match to a `grpc` Upstream, gRPC-Web and Connect; HTTP/JSON transcoding; GraphQL query and mutation, GraphQL subscription, `match.graphql`, `validation.graphql`, other requests to a `graphql` Upstream, REST to one fixed operation, federation; REST and plain HTTP over HTTP/3 (HTTP/3 downstream, client UDP 8443), losing QUIC connections on upgrade (OQ-system-overview-18); h2c and HTTP/3 toward `http` and `graphql` Upstreams; content pinned by digest; the Route fixed by header match for every protocol; GraphQL module, limits and transport in `ruralzd`, `ruralz-control` and `ruralz`; TypeScript PDK in `sdk/` |
 | Operations | QUIC handshakes in `ruralz_listener_tls_handshake_duration_seconds`; Kubernetes Node Service with UDP 8443; `ruralz/v1beta1`, and `ruralz-crds.yaml` changes serving `ruralz.io/v1beta1` with its conversion webhook on port 8093 of `ruralz-control`; traceparent injection into gRPC legs |
-| Quality | h2spec and h3spec in the protocol suite; `ruralz test run` cases for gRPC and WebSocket |
+| Quality | h2spec and h3spec in the protocol suite; `ruralz test run` cases for gRPC |
 
 ### M3 exit criteria
 
-M3 exits per track, and three are left: gRPC and GraphQL; WebSocket and SSE; HTTP/3. A track exits once its own criteria and the shared criteria hold for its features. M3 exits with its last track, which also carries the M3 items outside the four tracks, such as the TypeScript PDK and `ruralz/v1beta1`. The items tagged with a track are served from the track's exit on ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)).
+M3 exits per track, and two are left: gRPC and GraphQL; HTTP/3. A track exits once its own criteria and the shared criteria hold for its features. M3 exits with its last track, which also carries the M3 items outside the four tracks, such as the TypeScript PDK and `ruralz/v1beta1`. The items tagged with a track are served from the track's exit on ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)).
 
 | Track | Criteria |
 |---|---|
 | gRPC and GraphQL | Protocol conformance passes 100% of cases (target) for gRPC and GraphQL |
-| WebSocket and SSE | Protocol conformance passes 100% of cases (target) for WebSocket and SSE |
 | HTTP/3 | Protocol conformance passes 100% of cases (target) for HTTP/3 |
 
 Shared criteria, for the features of the track that exits:

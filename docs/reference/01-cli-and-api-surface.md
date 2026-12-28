@@ -599,7 +599,7 @@ cases:
 | `name`, `cases[].name` | Required; reported in results |
 | `cases[].request` | Required: `method`, `path`, `headers` (a string or `{file: PATH}`), optional `body` (string) or `json` |
 | `cases[].expect` | At least one of `status`, `headers` (exact), `json` (subset match), `bodyContains` |
-| `cases[].protocol` | `http` (default), `sse`, `grpc` (Planned (M3: gRPC and GraphQL)) or `websocket` (Planned (M3: WebSocket and SSE)) ([Protocol cases](#protocol-cases)) |
+| `cases[].protocol` | `http` (default), `sse`, `grpc` (Planned (M3: gRPC and GraphQL)) or `websocket` ([Protocol cases](#protocol-cases)) |
 | `cases[].repeat` | How many times the case runs, one after another, 1 (default) to 1,000 (target) |
 | `cases[].tls` | Sends the case over TLS, with the fields `sni`, `caCertificate`, `clientCertificate` and `clientKey` of an Upstream's `tls`, each certificate or key as `{file: PATH}` |
 | `cases[].steps` | The messages of a `websocket` case, in order |

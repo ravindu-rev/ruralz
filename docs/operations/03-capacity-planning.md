@@ -341,7 +341,7 @@ The Token Budget binds, not CPU: each Consumer's Quota MUST cover its concurrent
 
 ### Example 3: 200k WebSocket connections (target)
 
-A notification service holds 200,000 (target) WebSocket sessions over TLS, with `auth.jwt` and a `ratelimit` on the upgrade and no `onChunk` Policy, so no stream share. Planned (M3: WebSocket and SSE).
+A notification service holds 200,000 (target) WebSocket sessions over TLS, with `auth.jwt` and a `ratelimit` on the upgrade and no `onChunk` Policy, so no stream share.
 
 | Input | Value |
 |---|---|

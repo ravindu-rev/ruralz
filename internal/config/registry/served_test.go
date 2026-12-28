@@ -173,13 +173,14 @@ kind: Upstream
 metadata: {name: up}
 spec: {protocol: ai}
 `, nil},
-		{"websocket upstream", `apiVersion: ruralz/v1alpha1
+		{"served websocket upstream", `apiVersion: ruralz/v1alpha1
 kind: Upstream
 metadata: {name: up}
 spec:
   protocol: websocket
   endpoints: [{address: up.internal:80}]
-`, []string{`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "websocket" is not served by this release (Planned (M3: WebSocket and SSE))`}},
+  websocket: {mode: multiplex}
+`, nil},
 	}
 	for _, c := range cases {
 		got := checkDoc(t, reg, "gw.yaml", c.src)
@@ -360,7 +361,7 @@ spec:
 kind: Upstream
 metadata: {name: up}
 spec:
-  protocol: websocket
+  protocol: grpc
   endpoints: [{address: up.internal:80}]
 `
 	const route = `apiVersion: ruralz/v1alpha1
@@ -372,20 +373,20 @@ spec:
 `
 	const (
 		noHTTP3 = `gw.yaml:6:57 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`
-		noWS    = `gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "websocket" is not served by this release (Planned (M3: WebSocket and SSE))`
+		noGRPC  = `gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`
 		noTopic = `gw.yaml:5:18 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`
 	)
 	after := func(tracks ...milestone.Track) milestone.Serving {
-		return milestone.Serving{Release: 2, Exited: append([]milestone.Track{milestone.AI, milestone.GRPCGraphQL}, tracks...)}
+		return milestone.Serving{Release: 2, Exited: append([]milestone.Track{milestone.AI, milestone.WebSocketSSE}, tracks...)}
 	}
 	tests := []struct {
 		name              string
 		serving           milestone.Serving
 		gateway, upstream []string
 	}{
-		{"neither track exited", after(), []string{noHTTP3}, []string{noWS}},
-		{"WebSocket and SSE exited", after(milestone.WebSocketSSE), []string{noHTTP3}, nil},
-		{"HTTP/3 exited", after(milestone.HTTP3), nil, []string{noWS}},
+		{"neither track exited", after(), []string{noHTTP3}, []string{noGRPC}},
+		{"gRPC and GraphQL exited", after(milestone.GRPCGraphQL), []string{noHTTP3}, nil},
+		{"HTTP/3 exited", after(milestone.HTTP3), nil, []string{noGRPC}},
 		{"M3 exited", milestone.Serving{Release: 3}, nil, nil},
 		{"the preview build", milestone.Preview(), nil, nil},
 	}

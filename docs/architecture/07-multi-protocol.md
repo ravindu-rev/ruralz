@@ -22,7 +22,7 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 | gRPC-Web and Connect | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | GraphQL query and mutation | Not planned | Not planned | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | N/A |
 | GraphQL subscription | N/A | N/A | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | N/A |
-| WebSocket | N/A | N/A | N/A | Planned (M3: WebSocket and SSE) | Not planned | Not planned | Not planned | N/A |
+| WebSocket | N/A | N/A | N/A | Yes | Not planned | Not planned | Not planned | N/A |
 | Server-Sent Events | Yes | Not planned | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | Yes |
 | MQTT, embedded broker mode | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
 | Topic consumption from Kafka, NATS or MQTT | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
@@ -49,14 +49,14 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 |---|---|---|
 | `match.grpc` | gRPC, gRPC-Web and Connect calls ([gRPC](#grpc)) | Planned (M3: gRPC and GraphQL) |
 | `path` match to a `grpc` Upstream | HTTP/JSON transcoder | Planned (M3: gRPC and GraphQL) |
-| `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | Planned (M3: gRPC and GraphQL); to a `websocket` Upstream Planned (M3: WebSocket and SSE) |
+| `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | To a `graphql` Upstream or a supergraph Planned (M3: gRPC and GraphQL) |
 | Other requests to a `graphql` Upstream or a supergraph | GraphQL pass-through, or with a supergraph the engine, with the client's operation or that of `graphql.operation` | Planned (M3: gRPC and GraphQL) |
 | `ai` Upstream | AI surface decoder ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) | |
 | No Upstream, an `ai.mcp` Policy | MCP Server ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | |
 | `kafka`, `nats` or `mqtt` Upstream | Publisher | Planned (M4) |
 | Anything else | HTTP reverse proxy: a response without `Content-Length` or with `text/event-stream` flushes after every Upstream read, trailers follow the body and a 103 Early Hints is relayed ([Streaming](03-data-plane.md#streaming), [Upstream layer](03-data-plane.md#upstream-layer)) | |
 
-A WebSocket upgrade, `Upgrade: websocket`, on a Route that serves no session, such as one whose Upstream protocol is `http`, is rejected after the match and before `onRequestHeaders` with 400 `RZ-RT-023`, and the response Phases run on it as on any generated response. Any other `Upgrade` token, `h2c` included, is dropped with the other hop-by-hop fields, and the request is served as HTTP/1.1. A plain request to a `websocket` Upstream is rejected at the same point with 426 `RZ-RT-030` and `Upgrade: websocket`, a field an HTTP/2 or HTTP/3 client does not get, Planned (M3: WebSocket and SSE).
+A WebSocket upgrade, `Upgrade: websocket`, on a Route that serves no session, such as one whose Upstream protocol is `http`, is rejected after the match and before `onRequestHeaders` with 400 `RZ-RT-023`, and the response Phases run on it as on any generated response. Any other `Upgrade` token, `h2c` included, is dropped with the other hop-by-hop fields, and the request is served as HTTP/1.1. A plain request to a `websocket` Upstream is rejected at the same point with 426 `RZ-RT-030` and `Upgrade: websocket`, a field an HTTP/2 or HTTP/3 client does not get.
 
 The body of a request comes ahead of the Node that reads it by about 256 KiB (target) over HTTP/1.1 and HTTP/3, and by 64 KiB (target) over HTTP/2 ([Bounded resources](03-data-plane.md#bounded-resources)). About as much comes in one round trip, so one large upload over HTTP/1.1 from a client 50 ms away has 5 MB/s, from 10 ms away 28 MB/s and from 1 ms away 280 MB/s, and one over HTTP/2 about a quarter of that (hypothesis). Several uploads on connections of their own do not share that bound.
 
@@ -67,7 +67,7 @@ Toward the client the Node answers as the origin server, and toward the Upstream
 | Case | The Node's answer | Rule |
 |---|---|---|
 | `Expect: 100-continue` | A request Phase that rejects sends its final status without reading the body; otherwise `100 Continue` goes out when the Node first reads the body. The Upstream request carries no `Expect`. On HTTP/1.1, `net/http` answers any other expectation with a plain 417 before any handler, and ignores the `100-continue` of an HTTP/1.0 request ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)); on HTTP/2 and HTTP/3 another expectation is dropped | RFC 9110 section 10.1.1 |
-| `Upgrade` | On HTTP/1.1, `websocket` on a Route whose Upstream protocol is `http` is 400 `RZ-RT-023`, and on one to a `websocket` Upstream it opens a session, Planned (M3: WebSocket and SSE) ([Session lifecycle](#session-lifecycle)); any other token, `h2c` included, is dropped and the request is served as HTTP/1.1 ([above](#one-listener-dispatch-after-the-match)). An HTTP/1.0 request's `Upgrade` is ignored. On HTTP/2 and HTTP/3, `Upgrade` is a connection-specific field that makes the request malformed, which `net/http` answers with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 7.8; RFC 9113 section 8.2.2; RFC 9114 section 4.2 |
+| `Upgrade` | On HTTP/1.1, `websocket` on a Route whose Upstream protocol is `http` is 400 `RZ-RT-023`, and on one to a `websocket` Upstream it opens a session ([Session lifecycle](#session-lifecycle)); any other token, `h2c` included, is dropped and the request is served as HTTP/1.1 ([above](#one-listener-dispatch-after-the-match)). An HTTP/1.0 request's `Upgrade` is ignored. On HTTP/2 and HTTP/3, `Upgrade` is a connection-specific field that makes the request malformed, which `net/http` answers with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 7.8; RFC 9113 section 8.2.2; RFC 9114 section 4.2 |
 | 1xx responses | An Upstream's 103 Early Hints on a Route with `upstreams` is relayed to an HTTP/1.1 or later client before the final response, as [Upstream layer](03-data-plane.md#upstream-layer) states; an HTTP/1.0 client gets no 1xx. `100 Continue` is handled per hop: a client sees only the Node's own (the `Expect` row), never an Upstream's. Other 1xx responses are not forwarded | RFC 9110 section 15.2 |
 | Trailer fields | An Upstream's trailers reach the client as [Upstream layer](03-data-plane.md#upstream-layer) states; a client's request trailers reach the Upstream after the body by the same rule, without hop-by-hop and framing fields, and those of an HTTP/2 or HTTP/3 request only when its `Trailer` field announced them. No Phase reads or edits them | RFC 9110 section 6.5; RFC 9112 section 7.1.2; RFC 9113 section 8.1; RFC 9114 section 4.1 |
 | `TE` | Hop-by-hop: a `trailers` member reaches the Upstream as exactly `TE: trailers`, and no other member does. An HTTP/2 or HTTP/3 request whose `TE` holds anything else is malformed, which `net/http` answers with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 10.1.4; RFC 9113 sections 8.1.1 and 8.2.2; RFC 9114 section 4.2 |
@@ -1339,7 +1339,6 @@ spec:
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3: WebSocket and SSE) |
 | Use cases | Chat, collaboration, live feeds; many clients sharing one Upstream connection (multiplexer mode) |
 | Kind mapping | A Route matching the HTTP/1.1 upgrade; `Upstream.spec.protocol: websocket`; mode (direct or multiplexer) and session settings in `Upstream.spec.websocket` |
 | Policy applicability | Header-Phase types run once at the upgrade, so `ratelimit` and `quota` admit sessions; `cache` and anything using `onRequestBody` are rejected; data messages run `onChunk` Plugins. The `policies` of an Upstream in multiplexer mode run once for each [shared connection](#shared-connections) |
@@ -1436,7 +1435,7 @@ A Policy subscribed to `onChunk` reads each message whole and decompressed, text
 
 ### Multiplexing
 
-The multiplexer mode, Planned (M3: WebSocket and SSE), keeps one Upstream connection per Route and Endpoint on a Node, which the sessions of all clients there share: each message crosses it in an envelope that names its session. `websocket.mode: multiplex` selects it; `direct`, the default, keeps one Upstream connection per client. The envelope below is fixed by this document, not configurable.
+The multiplexer mode keeps one Upstream connection per Route and Endpoint on a Node, which the sessions of all clients there share: each message crosses it in an envelope that names its session. `websocket.mode: multiplex` selects it; `direct`, the default, keeps one Upstream connection per client. The envelope below is fixed by this document, not configurable.
 
 #### Shared connections
 

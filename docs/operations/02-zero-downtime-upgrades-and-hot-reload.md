@@ -296,7 +296,7 @@ gantt
 
 ### Long-lived WebSocket and SSE connections
 
-Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). gRPC and GraphQL subscriptions are Planned (M3: gRPC and GraphQL), WebSocket Planned (M3: WebSocket and SSE) and the MQTT broker Planned (M4); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
+Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). gRPC and GraphQL subscriptions are Planned (M3: gRPC and GraphQL) and the MQTT broker Planned (M4); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
 
 | Traffic | At stop-accepting | Within the 10 s jitter window (target) | At the drain deadline |
 |---|---|---|---|

@@ -88,7 +88,7 @@ Ruralz treats configuration as code: a Bundle in Git is validated, rendered, dif
 | SSO and SAML for Ruralz Console | Planned (M5) | Operator sign-in through an external identity provider over OIDC and SAML; timing per OQ-feature-catalog-15 | [Security and identity: Operator identity, SSO and RBAC](../architecture/08-security-and-identity.md#operator-identity-sso-and-rbac) |
 | Configuration audit | 0.2.0 | `ruralz bundle audit` reports findings such as a `Route` without an auth Policy or broad `Plugin` Capabilities, on the rendered Bundle | [CLI and API surface: Bundle audit](../reference/01-cli-and-api-surface.md#bundle-audit) |
 | End-to-end testing | 0.2.0 | `ruralz test run` sends declarative request cases, kept outside the Bundle, to a local `ruralzd` or a URL and checks each `Route` response | [CLI and API surface: Test case format](../reference/01-cli-and-api-surface.md#test-case-format) |
-| End-to-end tests for gRPC, SSE, WebSocket and TLS | 0.3.0 | `ruralz test run` cases with `protocol`, `tls` and, for limits, `repeat`; gRPC cases Planned (M3: gRPC and GraphQL), WebSocket cases with `steps` Planned (M3: WebSocket and SSE) | [CLI and API surface: Protocol cases](../reference/01-cli-and-api-surface.md#protocol-cases) |
+| End-to-end tests for gRPC, SSE, WebSocket and TLS | 0.3.0 | `ruralz test run` cases with `protocol`, `steps`, `tls` and, for limits, `repeat`; gRPC cases Planned (M3: gRPC and GraphQL) | [CLI and API surface: Protocol cases](../reference/01-cli-and-api-surface.md#protocol-cases) |
 | Content pinned by digest | Planned (M3: gRPC and GraphQL) | A gRPC descriptor set, a GraphQL supergraph or a trusted-document list, named by `file` or OCI `image` with its `digest`, travels beside the Revision and is checked against its pin on every Node | [Configuration model: Content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) |
 | OpenAPI import | 0.2.0 | `ruralz bundle import openapi` generates `Route` and `Upstream` resources from an OpenAPI 3.x document into an ordinary Bundle | [CLI and API surface: OpenAPI import](../reference/01-cli-and-api-surface.md#openapi-import) |
 | OpenAPI export | 0.2.0 | `ruralz bundle export openapi` emits OpenAPI 3.x for a rendered Bundle's HTTP `Route` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
@@ -242,8 +242,8 @@ Ruralz carries protocols natively through `Route` matching and `Upstream.spec.pr
 | GraphQL subscriptions | Planned (M3: gRPC and GraphQL) | Subscriptions from clients over WebSocket and SSE, and toward the `graphql` Upstream as `graphql.subscriptions` says: `websocket` or `sse` | [Multi-protocol: Subscriptions](../architecture/07-multi-protocol.md#subscriptions) |
 | GraphQL depth, complexity and persisted queries | Planned (M3: gRPC and GraphQL) | `validation.graphql`: depth, alias, field and complexity limits after fragment expansion, whose defaults apply without the Policy too, with automatic persisted queries and trusted documents | [Multi-protocol: Depth, complexity and persisted queries](../architecture/07-multi-protocol.md#depth-complexity-and-persisted-queries) |
 | Server-Sent Events with per-event Policies | 0.3.0 | SSE responses stream through `onChunk`, where Policies such as `ai.guardrail` act per event | [Multi-protocol: Server-Sent Events](../architecture/07-multi-protocol.md#server-sent-events) |
-| Direct WebSockets | Planned (M3: WebSocket and SSE) | `Upgrade: websocket` on a `Route` to a `websocket` Upstream, set up by `Upstream` `websocket`; `onChunk` per message | [Multi-protocol: Backpressure and per-message Policies](../architecture/07-multi-protocol.md#backpressure-and-per-message-policies) |
-| WebSocket multiplexing | Planned (M3: WebSocket and SSE) | `Upstream` `websocket.mode: multiplex`: one shared connection per Route and Endpoint per Node, envelope `ruralz.mux.v1` | [Multi-protocol: Multiplexing](../architecture/07-multi-protocol.md#multiplexing) |
+| Direct WebSockets | 0.4.0 | `Upgrade: websocket` on a `Route` to a `websocket` Upstream, set up by `Upstream` `websocket`; `onChunk` per message | [Multi-protocol: Backpressure and per-message Policies](../architecture/07-multi-protocol.md#backpressure-and-per-message-policies) |
+| WebSocket multiplexing | 0.4.0 | `Upstream` `websocket.mode: multiplex`: one shared connection per Route and Endpoint per Node, envelope `ruralz.mux.v1` | [Multi-protocol: Multiplexing](../architecture/07-multi-protocol.md#multiplexing) |
 | HTTP publish to Kafka, NATS and MQTT | Planned (M4) | A REST `Route` to a `kafka`, `nats` or `mqtt` Upstream publishes the body as a message | [Multi-protocol: Publishing from HTTP](../architecture/07-multi-protocol.md#publishing-from-http) |
 | Kafka Upstreams | Planned (M4) | `Upstream` `protocol: kafka` with `messaging.topic` and CEL `messaging.key` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
 | Advanced Kafka options | Planned (M4) | Further `messaging` options on the `kafka` Upstream; options per OQ-multi-protocol-8, credentials per OQ-multi-protocol-9 | [Multi-protocol: Advanced Kafka options](../architecture/07-multi-protocol.md#advanced-kafka-options) |
@@ -337,19 +337,19 @@ These features are deliberately outside M0 to M5.
 
 Counts of catalog rows per category and status, a release or a milestone still planned; each row sums across to its Total, and the category rows sum to the Total row. Not planned features are counted separately below.
 
-| Category | 0.1.0 | 0.2.0 | 0.3.0 | M3 | M4 | M5 | Total |
-|---|---|---|---|---|---|---|---|
-| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 2 | 31 |
-| Request and response transformation | 16 | 3 | 0 | 0 | 1 | 3 | 23 |
-| Security | 10 | 3 | 0 | 0 | 0 | 1 | 14 |
-| Routing | 9 | 2 | 0 | 0 | 0 | 0 | 11 |
-| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 0 | 15 |
-| AI gateway | 0 | 0 | 25 | 0 | 0 | 1 | 26 |
-| Services connectivity | 2 | 1 | 1 | 11 | 7 | 3 | 25 |
-| Traffic management | 14 | 1 | 0 | 0 | 2 | 0 | 17 |
-| Observability | 10 | 1 | 2 | 0 | 0 | 3 | 16 |
-| API governance and monetization | 3 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 12 | 10 | 14 | 182 |
+| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | M3 | M4 | M5 | Total |
+|---|---|---|---|---|---|---|---|---|
+| CI/CD, GitOps and development tools | 12 | 15 | 1 | 0 | 1 | 0 | 2 | 31 |
+| Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 3 | 23 |
+| Security | 10 | 3 | 0 | 0 | 0 | 0 | 1 | 14 |
+| Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 11 |
+| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 0 | 0 | 15 |
+| AI gateway | 0 | 0 | 25 | 0 | 0 | 0 | 1 | 26 |
+| Services connectivity | 2 | 1 | 1 | 2 | 9 | 7 | 3 | 25 |
+| Traffic management | 14 | 1 | 0 | 0 | 0 | 2 | 0 | 17 |
+| Observability | 10 | 1 | 2 | 0 | 0 | 0 | 3 | 16 |
+| API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
+| Total | 85 | 32 | 29 | 2 | 10 | 10 | 14 | 182 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -360,7 +360,8 @@ flowchart LR
     C["182 features, all free"] --> R1["0.1.0: 85"]
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
-    C --> M3["Planned (M3): 12"]
+    C --> R4["0.4.0: 2"]
+    C --> M3["Planned (M3): 10"]
     C --> M4["Planned (M4): 10"]
     C --> M5["Planned (M5): 14"]
 ```

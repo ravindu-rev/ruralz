@@ -136,7 +136,7 @@ flowchart TB
 
 | Part | Responsibility | Hot-path rule |
 |---|---|---|
-| Listeners | HTTP/1.1, HTTP/2, SSE; gRPC via `connectrpc.com/connect` Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3: HTTP/3) | Reads only the snapshot pointer |
+| Listeners | HTTP/1.1, HTTP/2, SSE, WebSocket; gRPC via `connectrpc.com/connect` Planned (M3: gRPC and GraphQL); HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3: HTTP/3) | Reads only the snapshot pointer |
 | Router | Matches a request to a Route | Prebuilt per Revision; span `ruralz.route.match` |
 | Filter Chain executor | Runs the Route's pre-resolved Filters and Plugins | Built at compile time; span `ruralz.filter.<name>` |
 | Plugin host | wazero, `ruralz.plugin.v1`, Capabilities, instance pools | Never compiles or instantiates; an exhausted pool rejects with `RZ-PLG-<NNN>` after a brief wait |
@@ -151,7 +151,7 @@ flowchart TB
 | (1) WASM plugin system | [WASM plugin system](05-wasm-plugin-system.md) | proxy-wasm adapter Planned (M4) |
 | (2) AI/LLM gateway | [AI/LLM gateway](06-ai-llm-gateway.md) | M3: AI gateway |
 | (3) built-in control plane + GitOps | [Control plane and GitOps](04-control-plane-and-gitops.md) | |
-| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE M3; gRPC, GraphQL Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
+| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE, WebSocket M3; gRPC, GraphQL Planned (M3: gRPC and GraphQL); HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
 
 ## Request lifecycle
 

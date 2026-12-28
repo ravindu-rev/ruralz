@@ -28,7 +28,5 @@ func plannedFeatures() []Feature {
 		{Kind: "Upstream", Path: "spec.protocol", Value: "kafka", Planned: milestone.Item{Milestone: 4}},
 		{Kind: "Upstream", Path: "spec.protocol", Value: "mqtt", Planned: milestone.Item{Milestone: 4}},
 		{Kind: "Upstream", Path: "spec.protocol", Value: "nats", Planned: milestone.Item{Milestone: 4}},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "websocket", Planned: milestone.Item{Milestone: 3, Track: "websocket-sse"}},
-		{Kind: "Upstream", Path: "spec.websocket", Planned: milestone.Item{Milestone: 3, Track: "websocket-sse"}},
 	}
 }

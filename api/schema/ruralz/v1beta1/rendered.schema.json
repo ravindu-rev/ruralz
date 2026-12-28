@@ -6715,7 +6715,7 @@
         },
         "websocket": {
           "$ref": "#/$defs/UpstreamWebSocket",
-          "description": "WebSocket configures the sessions of a websocket Upstream. Planned (M3: WebSocket and SSE).",
+          "description": "WebSocket configures the sessions of a websocket Upstream.",
           "x-ruralz-impact": [
             "traffic"
           ]
@@ -6768,7 +6768,7 @@
     },
     "UpstreamWebSocket": {
       "additionalProperties": false,
-      "description": "UpstreamWebSocket configures the sessions of a websocket Upstream. claims without mode multiplex and a zero writeTimeout are RZ-CFG-005. Planned (M3: WebSocket and SSE).",
+      "description": "UpstreamWebSocket configures the sessions of a websocket Upstream. claims without mode multiplex and a zero writeTimeout are RZ-CFG-005.",
       "properties": {
         "claims": {
           "description": "Claims are the auth claims copied into the envelope that opens a session; multiplex only.",
